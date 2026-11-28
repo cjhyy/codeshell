@@ -31,13 +31,36 @@ import {
   transcriptRecoveryFailed,
   latestRecoveryOutputCursor,
 } from "../transcriptHydration";
-import { recoverDesktopOutputJournal } from "./outputJournalRecovery";
+import {
+  OutputJournalUnavailableError,
+  recoverDesktopOutputJournal,
+} from "./outputJournalRecovery";
 import type { SequencedStreamEvent } from "../streamCoalescer";
 
 export const INITIAL_CHAT_HISTORY_BYTES = 512 * 1024;
 const MAX_CHAT_HISTORY_BYTES = 128 * 1024 * 1024;
 const HISTORY_PREVIEW_WAIT_MS = 400;
 const NO_PROTECTED_BUCKETS = new Set<string>();
+/**
+ * A load whose journal is known to exist but cannot be read back yet (a new
+ * Session still starting) is tried again after each of these waits, and keeps
+ * showing as loading meanwhile; it shows as failed only if the last one fails
+ * too. Every other failure keeps its own handling: coverage and integrity
+ * failures are reported at once, and a Host that comes back reloads by itself.
+ */
+export const HYDRATION_RETRY_DELAYS_MS: readonly number[] = [300, 1_000, 2_000];
+
+function withRetrying(
+  previous: Record<string, true>,
+  bucket: string,
+  retrying: boolean,
+): Record<string, true> {
+  if (retrying === (previous[bucket] === true)) return previous;
+  const next = { ...previous };
+  if (retrying) next[bucket] = true;
+  else delete next[bucket];
+  return next;
+}
 
 interface HistoryPageState {
   engineId: string | undefined;
@@ -118,6 +141,8 @@ export interface TranscriptBucketsParams {
   busySinceRef: MutableRefObject<Map<string, number>>;
   setBusyKeys: Dispatch<SetStateAction<Set<string>>>;
   protectedBuckets?: ReadonlySet<string>;
+  /** Waits before each automatic retry of a failed history load. */
+  hydrationRetryDelaysMs?: readonly number[];
 }
 
 /** Owns transcript hydration/persistence and the retained snapshot cursor. */
@@ -133,6 +158,7 @@ export function useTranscriptBuckets({
   busySinceRef,
   setBusyKeys,
   protectedBuckets = NO_PROTECTED_BUCKETS,
+  hydrationRetryDelaysMs = HYDRATION_RETRY_DELAYS_MS,
 }: TranscriptBucketsParams): {
   state: MessagesReducerState;
   /** An unverified recent page for the chat view while the live join runs. */
@@ -162,6 +188,27 @@ export function useTranscriptBuckets({
     (session) => session.id === activeSessionId,
   )?.engineSessionId;
   const [retryEpoch, setRetryEpoch] = useState(0);
+  // Automatic retries of a failed history load per bucket: the attempts made
+  // and the pending wait. A bucket that is retrying shows as loading, not failed.
+  const hydrationRetriesRef = useRef(
+    new Map<string, { attempts: number; timer?: ReturnType<typeof setTimeout> }>(),
+  );
+  const [retryingBuckets, setRetryingBuckets] = useState<Record<string, true>>({});
+  const retryDelaysRef = useRef(hydrationRetryDelaysMs);
+  retryDelaysRef.current = hydrationRetryDelaysMs;
+  const activeBucketRef = useRef(activeBucket);
+  activeBucketRef.current = activeBucket;
+  const cancelHydrationRetry = useCallback((bucket: string) => {
+    clearTimeout(hydrationRetriesRef.current.get(bucket)?.timer);
+    hydrationRetriesRef.current.delete(bucket);
+    setRetryingBuckets((previous) => withRetrying(previous, bucket, false));
+  }, []);
+  useEffect(
+    () => () => {
+      for (const retry of hydrationRetriesRef.current.values()) clearTimeout(retry.timer);
+    },
+    [],
+  );
   useEffect(() => {
     let previous: string | undefined;
     return window.codeshell.onDesktopHostStatus?.((status) => {
@@ -185,6 +232,8 @@ export function useTranscriptBuckets({
   const [historicalGaps, setHistoricalGaps] = useState<Record<string, boolean>>({});
   const beginOutputHistoryRecovery = useCallback(() => {
     if (!engineId) return;
+    // An explicit recovery replaces any automatic retry of the plain load.
+    cancelHydrationRetry(activeBucket);
     const token = (hydrationGenerationsRef.current.get(activeBucket) ?? 0) + 1;
     hydrationGenerationsRef.current.set(activeBucket, token);
     hydratedBucketsRef.current.delete(activeBucket);
@@ -208,13 +257,14 @@ export function useTranscriptBuckets({
       suspended: true,
     });
     setOutputRecoveries((previous) => ({ ...previous, [activeBucket]: "held" }));
-  }, [activeBucket, engineId, dispatch]);
+  }, [activeBucket, engineId, dispatch, cancelHydrationRetry]);
   const reloadOutputHistory = useCallback(() => {
+    cancelHydrationRetry(activeBucket);
     freshJournalBucketsRef.current.add(activeBucket);
     hydratedBucketsRef.current.delete(activeBucket);
     setOutputRecoveries((previous) => ({ ...previous, [activeBucket]: "loading" }));
     setRetryEpoch((epoch) => epoch + 1);
-  }, [activeBucket]);
+  }, [activeBucket, cancelHydrationRetry]);
   const transcriptsRef = useRef(transcripts);
   transcriptsRef.current = transcripts;
   const sessionIndicesRef = useRef(sessionIndices);
@@ -333,6 +383,12 @@ export function useTranscriptBuckets({
     const freshJournal = freshJournalBucketsRef.current.has(activeBucket);
     let local = freshJournal ? INITIAL_STATE : loadTranscript(activeProjectId, activeSessionId);
     const bucket = activeBucket;
+    // This load is the retry a pending wait was for.
+    const pendingRetry = hydrationRetriesRef.current.get(bucket);
+    if (pendingRetry?.timer) {
+      clearTimeout(pendingRetry.timer);
+      pendingRetry.timer = undefined;
+    }
     hydrationGenerationsRef.current.set(
       bucket,
       (hydrationGenerationsRef.current.get(bucket) ?? 0) + 1,
@@ -375,6 +431,7 @@ export function useTranscriptBuckets({
       let snapshotEpoch: string | undefined;
       let snapshotLoaded = !engineId;
       let snapshotFailed = false;
+      let journalNotReady = false;
       let page: SessionTranscriptPage | undefined;
       let loadedBytes = INITIAL_CHAT_HISTORY_BYTES;
       let outputCursor: string | undefined;
@@ -549,6 +606,7 @@ export function useTranscriptBuckets({
           snapshotFailed = true;
           snapshotLoaded = false;
           historyLoaded = false;
+          journalNotReady = error instanceof OutputJournalUnavailableError;
           window.codeshell.log("session.hydrate.fail", {
             bucket,
             stage: "snapshot",
@@ -612,6 +670,33 @@ export function useTranscriptBuckets({
       if (canCommit()) {
         historyLoaded = historyLoaded && snapshotLoaded;
         if (historyLoaded) hydratedBucketsRef.current.set(bucket, engineId);
+        // A journal that is not ready yet is loaded again quietly before the load
+        // shows as failed. An explicit recovery reports its own result.
+        const attempts = hydrationRetriesRef.current.get(bucket)?.attempts ?? 0;
+        const retryDelay =
+          historyLoaded || freshJournal || !journalNotReady
+            ? undefined
+            : retryDelaysRef.current[attempts];
+        if (retryDelay === undefined) {
+          hydrationRetriesRef.current.delete(bucket);
+          setRetryingBuckets((previous) => withRetrying(previous, bucket, false));
+        } else {
+          const timer = setTimeout(() => {
+            const retry = hydrationRetriesRef.current.get(bucket);
+            if (retry?.timer !== timer) return;
+            retry.timer = undefined;
+            if (activeBucketRef.current !== bucket) {
+              // Left before the retry: the next visit loads it from the start.
+              hydrationRetriesRef.current.delete(bucket);
+              setRetryingBuckets((previous) => withRetrying(previous, bucket, false));
+              return;
+            }
+            setRetryEpoch((epoch) => epoch + 1);
+          }, retryDelay);
+          hydrationRetriesRef.current.set(bucket, { attempts: attempts + 1, timer });
+          setRetryingBuckets((previous) => withRetrying(previous, bucket, true));
+          window.codeshell.log("session.hydrate.retry", { bucket, attempt: attempts + 1 });
+        }
         if (freshJournal)
           setOutputRecoveries((previous) => ({
             ...previous,
@@ -882,20 +967,23 @@ export function useTranscriptBuckets({
   );
   const historyPage = historyPages[activeBucket];
   const activeHistoryPage = historyPage?.engineId === engineId ? historyPage : undefined;
+  // While a failed load is retried it is still loading, not failed.
+  const retrying = retryingBuckets[activeBucket] === true;
   const awaitingHydration =
     activeSessionId !== null &&
     (!hydratedBucketsRef.current.has(activeBucket) ||
       hydratedBucketsRef.current.get(activeBucket) !== engineId) &&
     (displayMessages ?? state.messages).length === 0 &&
-    !activeHistoryPage?.failed;
+    (!activeHistoryPage?.failed || retrying);
 
   return {
     state,
     displayMessages,
     awaitingHydration,
     historyHasMore: activePreview?.hasMore ?? activeHistoryPage?.hasMore ?? false,
-    historyLoading: activeHistoryPage?.loading ?? false,
-    historyFailed: !!outputRecoveries[activeBucket] || (activeHistoryPage?.failed ?? false),
+    historyLoading: (activeHistoryPage?.loading ?? false) || retrying,
+    historyFailed:
+      !retrying && (!!outputRecoveries[activeBucket] || (activeHistoryPage?.failed ?? false)),
     outputRecoveryPending: !!outputRecoveries[activeBucket],
     historicalGap: historicalGaps[activeBucket] === true,
     beginOutputHistoryRecovery,

@@ -21,8 +21,10 @@ breaking.
   recovery" right after its first message. Loading its history could start
   before the conversation had written its output record, most often with
   Claude Code or Codex, and treated the record as lost. The desktop app, the
-  phone and the Hub web app now read the record again. They still report it
-  lost if it cannot be read on that second read.
+  phone and the Hub web app now read the record again once it is known to
+  exist. If the desktop app still cannot read it, the history keeps showing as
+  loading and is tried again for a few seconds before it is reported lost.
+  Damaged or incomplete records are still reported at once.
 - The plugin detail page reads an open log again after you restart the
   plugin or refresh its status, so it no longer shows the previous process.
 - A native plugin's log keeps the output its process wrote just before it
