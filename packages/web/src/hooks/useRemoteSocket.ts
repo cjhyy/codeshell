@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { MobileClientEvent, MobileServerEvent } from "@cjhyy/code-shell-core";
 import { deviceStore } from "../lib/storage.js";
 import { generateSecret } from "../lib/deviceCredential.js";
-import { parsePairingToken } from "../lib/pairing.js";
+import { hostWebSocketUrl, remotePlatform } from "../lib/platform.js";
 import { ConnectionLiveness, connectionPageHidden } from "../lib/connectionLiveness.js";
 import {
   AccountRelaySessionExpired,
@@ -112,8 +112,8 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
     } else deviceStore.clearId();
     closedByUs.current = true;
     stopSocket.current?.();
-    // Drop the pairing token from the URL and reload into the unpaired state.
-    window.history.replaceState(null, "", window.location.pathname);
+    // Drop the pairing token and return to the unpaired state.
+    remotePlatform().clearPairingToken();
     statusRef.current = "unpaired";
     setStatus("unpaired");
   }, []);
@@ -185,7 +185,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
       const attempt = new AbortController();
       bootstrap = attempt;
       try {
-        const credential = window.location.origin.startsWith("https://")
+        const credential = remotePlatform().accountRelay()
           ? await loadAccountRelayCredential(attempt.signal, {
               renew: accountRenewalRequired,
               expectedAccount: accountSession,
@@ -221,20 +221,9 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
       // A proactive renewal keeps the old socket usable until its replacement
       // credential is ready. Reconnection then uses the existing read-only resync.
       if (wsRef.current) retire(wsRef.current, false);
-      const wsUrl = window.location.origin.replace(/^http/, "ws") + "/ws";
-      const ws = new WebSocket(wsUrl);
+      const ws = new WebSocket(hostWebSocketUrl());
       let pairingFallback: { token: string; name: string; secretHash: string } | undefined;
-      const clearPairingUrl = () => {
-        const query = new URLSearchParams(window.location.search);
-        if (!query.has("pairing")) return;
-        query.delete("pairing");
-        const search = query.toString();
-        window.history.replaceState(
-          null,
-          "",
-          window.location.pathname + (search ? `?${search}` : "") + (window.location.hash ?? ""),
-        );
-      };
+      const clearPairingUrl = () => remotePlatform().clearPairingToken();
       wsRef.current = ws;
       statusRef.current = "connecting";
       setStatus("connecting");
@@ -251,7 +240,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
         if (wsRef.current !== ws || closedByUs.current) return;
         socketHealth.authenticating();
         retryRef.current = 0;
-        const pairingToken = parsePairingToken(window.location.search);
+        const pairingToken = remotePlatform().readPairingToken();
         const { deviceId, secretHash: secret } = remoteDeviceCredential();
         const name = deviceStore.getOrCreateName();
         setDeviceName(name);
@@ -417,21 +406,17 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
       reconnectNow();
     };
     reconnectRef.current = reconnectNow;
-    const onOnline = () => resyncOrReconnect("online");
-    const onVisible = () => {
-      if (document.visibilityState === "visible") resyncOrReconnect("visible");
-      else {
+    const unsubscribeLifecycle = remotePlatform().subscribeLifecycle({
+      online: () => resyncOrReconnect("online"),
+      focus: () => resyncOrReconnect("focus"),
+      pageshow: () => resyncOrReconnect("pageshow"),
+      visible: () => resyncOrReconnect("visible"),
+      hidden: () => {
         health?.pause();
         bootstrap?.abort();
         if (retryTimer) clearTimeout(retryTimer);
-      }
-    };
-    const onFocus = () => resyncOrReconnect("focus");
-    const onPageShow = () => resyncOrReconnect("pageshow");
-    window.addEventListener("online", onOnline);
-    window.addEventListener("focus", onFocus);
-    window.addEventListener("pageshow", onPageShow);
-    document.addEventListener("visibilitychange", onVisible);
+      },
+    });
 
     connect();
     const stop = () => {
@@ -441,10 +426,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
       if (refreshTimer) clearTimeout(refreshTimer);
       health?.stop();
       health = undefined;
-      window.removeEventListener("online", onOnline);
-      window.removeEventListener("focus", onFocus);
-      window.removeEventListener("pageshow", onPageShow);
-      document.removeEventListener("visibilitychange", onVisible);
+      unsubscribeLifecycle();
       const ws = wsRef.current;
       if (ws) retire(ws, false);
     };

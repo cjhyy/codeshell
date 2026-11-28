@@ -1,0 +1,121 @@
+/**
+ * Host-platform seam for the remote client.
+ *
+ * The browser build (Web SPA and Desktop's /mobile page) is served by the Host
+ * it talks to, so it derives everything from the page: the WebSocket origin,
+ * the one-use pairing token in the URL, tab visibility and localStorage. A
+ * native shell (the React Native app) has no page origin, so it installs its
+ * own implementation with `configureRemotePlatform()` before mounting
+ * `useRemoteApp`. The browser default keeps existing callers unchanged.
+ */
+
+/** Synchronous key/value storage. Native shells hydrate it before mounting. */
+export interface RemoteKeyValueStore {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+/** Signals that should trigger a resync or reconnect. */
+export interface RemoteLifecycleHandlers {
+  online(): void;
+  focus(): void;
+  pageshow(): void;
+  /** The client became visible / foreground again. */
+  visible(): void;
+  /** The client went to background; pause liveness checks and retries. */
+  hidden(): void;
+}
+
+export interface RemotePlatform {
+  /** `http(s)://host[:port]` of the Host serving `/ws` and `/api/mobile/*`. */
+  hostOrigin(): string;
+  /** Whether the account-relay cookie bootstrap applies (browser on https). */
+  accountRelay(): boolean;
+  storage(): RemoteKeyValueStore | undefined;
+  isHidden(): boolean;
+  subscribeLifecycle(handlers: RemoteLifecycleHandlers): () => void;
+  /** One-use pairing token, if the user just scanned or opened a pairing link. */
+  readPairingToken(): string | null;
+  /** Drop the pairing token once consumed (or on logout). */
+  clearPairingToken(): void;
+  /** Fetch against the Host. Receives Host-relative paths (`/api/mobile/…`);
+   *  shells without a page origin resolve them with `hostUrl()`. */
+  fetch: typeof fetch;
+  /** Human label for a newly paired device, e.g. "iPhone · Safari".
+   *  Omitted in the browser, which derives it from the user agent. */
+  describeDevice?(): string;
+  /** Raw platform string, used only to recognise legacy generated names. */
+  legacyPlatform(): string;
+  randomBytes(n: number): Uint8Array;
+}
+
+function browserStorage(): RemoteKeyValueStore | undefined {
+  try {
+    return globalThis.localStorage ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The page-derived behaviour every browser build has always had. */
+export const browserRemotePlatform: RemotePlatform = {
+  hostOrigin: () => window.location.origin,
+  accountRelay: () => window.location.origin.startsWith("https://"),
+  storage: browserStorage,
+  isHidden: () => typeof document !== "undefined" && document.visibilityState === "hidden",
+  subscribeLifecycle(handlers) {
+    const onVisible = () => {
+      if (document.visibilityState === "visible") handlers.visible();
+      else handlers.hidden();
+    };
+    const { online, focus, pageshow } = handlers;
+    window.addEventListener("online", online);
+    window.addEventListener("focus", focus);
+    window.addEventListener("pageshow", pageshow);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("online", online);
+      window.removeEventListener("focus", focus);
+      window.removeEventListener("pageshow", pageshow);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  },
+  readPairingToken: () => new URLSearchParams(window.location.search).get("pairing"),
+  clearPairingToken() {
+    const query = new URLSearchParams(window.location.search);
+    if (!query.has("pairing")) return;
+    query.delete("pairing");
+    const search = query.toString();
+    window.history.replaceState(
+      null,
+      "",
+      window.location.pathname + (search ? `?${search}` : "") + (window.location.hash ?? ""),
+    );
+  },
+  fetch: (input, init) => window.fetch(input, init),
+  legacyPlatform: () => (typeof navigator !== "undefined" ? navigator.platform : ""),
+  randomBytes: (n) => crypto.getRandomValues(new Uint8Array(n)),
+};
+
+let current: RemotePlatform = browserRemotePlatform;
+
+/** Install a non-browser platform. Call once, before mounting `useRemoteApp`. */
+export function configureRemotePlatform(platform: RemotePlatform): void {
+  current = platform;
+}
+
+export function remotePlatform(): RemotePlatform {
+  return current;
+}
+
+/** Resolve a Host-relative path (`/ws`, `/api/mobile/uploads/…`) to an absolute URL. */
+export function hostUrl(path: string): string {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(path)) return path;
+  return current.hostOrigin().replace(/\/+$/, "") + (path.startsWith("/") ? path : `/${path}`);
+}
+
+/** WebSocket URL of the Host's remote channel. */
+export function hostWebSocketUrl(): string {
+  return hostUrl("/ws").replace(/^http/, "ws");
+}

@@ -1,4 +1,5 @@
 /** Connection health only: a long-running task is never given a deadline here. */
+import { remotePlatform } from "./platform.js";
 const CONNECT_MS = 10_000;
 const CHECK_MS = 15_000;
 const PROBE_MS = 5_000;
@@ -102,5 +103,5 @@ export class ConnectionLiveness {
 }
 
 export function connectionPageHidden(): boolean {
-  return typeof document !== "undefined" && document.visibilityState === "hidden";
+  return remotePlatform().isHidden();
 }
