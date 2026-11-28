@@ -8,12 +8,26 @@ breaking.
 
 ## [Unreleased]
 
+## [0.12.0-rc.4] - 2026-11-28
+
+Same requirements as 0.12.0-rc.1.
+
+### Added
+
+- The desktop code review panel has file navigation, folding for the files in
+  view, and word wrap. The current file's header stays visible while you
+  scroll, and opening a file is a separate control you can reach with the
+  keyboard.
+
 ### Changed
 
 - Native plugins are on by default. Approved native plugins load in the
   desktop app without turning on a feature flag; set
   `featureFlags.native_plugins` to `false` in your user settings to turn them
   all off.
+- Switching sessions in the desktop app asks its background service for less.
+  Repeated settings, profile, plugin and Git reads are combined, and bulk
+  reads wait their turn so the commands you run stay responsive.
 
 ### Fixed
 
@@ -36,6 +50,9 @@ breaking.
 - Sending the first message of a new conversation no longer logs a failed
   browser registration. The conversation's browser is registered when its run
   starts, as before.
+- Refreshing a file in the review panel shows its new contents.
+- A busy background service no longer shows a passing error in the project
+  trust dialog. The read is retried while the project stays selected.
 
 ## [0.12.0-rc.3] - 2026-11-27
 
