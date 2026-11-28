@@ -1,4 +1,6 @@
-import { test, expect } from "bun:test";
+import { describe, test, expect } from "bun:test";
+import { chatReducer } from "../hooks/remoteChatReducer";
+import { createStreamBatcher, type StreamBatcherScheduler } from "./streamBatcher";
 import {
   reduceScopedStream,
   reduceStream,
@@ -680,4 +682,154 @@ test("scoped parent feed keeps child output in the child row, like Desktop's age
     ev({ type: "tool_use_start", toolCall: { id: "t1", toolName: "Read", args: {} } }),
   ].reduce(reduceScopedStream, initialChatState());
   expect(child.items.map((item) => item.kind)).toEqual(["assistant", "tool"]);
+});
+
+// ── Render batching (streamBatcher) ──────────────────────────────────
+
+function batchEvent(event: Record<string, unknown>, sessionId = "s1") {
+  return { method: "agent/streamEvent", params: { event, sessionId } };
+}
+
+/** Manually driven frame/timeout queue. */
+function manualBatchScheduler() {
+  const frames = new Set<() => void>();
+  const timeouts = new Set<() => void>();
+  const scheduler: StreamBatcherScheduler = {
+    frame: (callback) => {
+      frames.add(callback);
+      return () => frames.delete(callback);
+    },
+    timeout: (callback) => {
+      timeouts.add(callback);
+      return () => timeouts.delete(callback);
+    },
+  };
+  const run = (set: Set<() => void>) => {
+    for (const callback of [...set]) {
+      set.delete(callback);
+      callback();
+    }
+  };
+  return {
+    scheduler,
+    frames,
+    timeouts,
+    runFrame: () => run(frames),
+    runTimeout: () => run(timeouts),
+  };
+}
+
+describe("createStreamBatcher", () => {
+  test("buffers deltas and applies them in arrival order in one flush per frame", () => {
+    const clock = manualBatchScheduler();
+    const flushes: unknown[][] = [];
+    const batcher = createStreamBatcher((events) => flushes.push(events), {
+      scheduler: clock.scheduler,
+    });
+    const events = [
+      batchEvent({ type: "text_delta", text: "a" }),
+      batchEvent({ type: "thinking_delta", text: "b" }),
+      batchEvent({ type: "tool_use_args_delta", toolCallId: "t", args: {} }),
+      batchEvent({ type: "text_delta", text: "c" }),
+    ];
+    for (const e of events) batcher.push(e);
+    expect(flushes).toEqual([]);
+    expect(batcher.pending).toBe(4);
+    // One frame + one fallback timer, not one per event.
+    expect(clock.frames.size).toBe(1);
+    expect(clock.timeouts.size).toBe(1);
+
+    clock.runFrame();
+    expect(flushes).toEqual([events]);
+    // The fallback timer was cancelled by the frame flush.
+    expect(clock.timeouts.size).toBe(0);
+    expect(batcher.pending).toBe(0);
+  });
+
+  test("falls back to the timeout when frames stall (hidden tab)", () => {
+    const clock = manualBatchScheduler();
+    const flushes: unknown[][] = [];
+    const batcher = createStreamBatcher((events) => flushes.push(events), {
+      scheduler: clock.scheduler,
+    });
+    batcher.push(batchEvent({ type: "text_delta", text: "x" }));
+    clock.runTimeout();
+    expect(flushes).toHaveLength(1);
+    expect(clock.frames.size).toBe(0);
+  });
+
+  test("non-delta events flush immediately together with everything before them", () => {
+    const clock = manualBatchScheduler();
+    const flushes: unknown[][] = [];
+    const batcher = createStreamBatcher((events) => flushes.push(events), {
+      scheduler: clock.scheduler,
+    });
+    const delta = batchEvent({ type: "text_delta", text: "done" });
+    const complete = batchEvent({ type: "turn_complete", reason: "completed" });
+    batcher.push(delta);
+    batcher.push(complete);
+    expect(flushes).toEqual([[delta, complete]]);
+    expect(clock.frames.size + clock.timeouts.size).toBe(0);
+
+    const error = batchEvent({ type: "error", error: "boom" });
+    batcher.push(error);
+    expect(flushes[1]).toEqual([error]);
+
+    // Run-state boundaries are not held behind a frame either.
+    const start = batchEvent({ type: "stream_request_start" });
+    const echo = batchEvent({ type: "session_user_message", text: "hi", clientMessageId: "c1" });
+    batcher.push(echo);
+    batcher.push(start);
+    expect(flushes.slice(2)).toEqual([[echo], [start]]);
+  });
+
+  test("explicit flush applies pending events before a dependent action; discard drops them", () => {
+    const clock = manualBatchScheduler();
+    const flushes: unknown[][] = [];
+    const batcher = createStreamBatcher((events) => flushes.push(events), {
+      scheduler: clock.scheduler,
+    });
+    batcher.flush();
+    expect(flushes).toEqual([]);
+    batcher.push(batchEvent({ type: "text_delta", text: "a" }));
+    batcher.flush();
+    expect(flushes).toHaveLength(1);
+    batcher.push(batchEvent({ type: "text_delta", text: "b" }));
+    batcher.discard();
+    clock.runFrame();
+    clock.runTimeout();
+    expect(flushes).toHaveLength(1);
+  });
+
+  test("a batched append reduces to the same state as per-event raw dispatches", () => {
+    const events = [
+      batchEvent({ type: "session_user_message", text: "hi" }),
+      batchEvent({ type: "stream_request_start" }),
+      batchEvent({ type: "thinking_delta", text: "hmm" }),
+      batchEvent({ type: "text_delta", text: "Hel" }),
+      batchEvent({ type: "text_delta", text: "lo" }),
+      batchEvent({ type: "tool_use_start", toolCall: { id: "t1", toolName: "Read", args: {} } }),
+      batchEvent({ type: "tool_result", toolCallId: "t1", result: "ok" }),
+      batchEvent({ type: "stream_request_start" }),
+      batchEvent({ type: "text_delta", text: "after" }),
+      batchEvent({ type: "turn_complete", reason: "completed" }),
+    ];
+    const perEvent = events.reduce(
+      (state, raw) => chatReducer(state, { kind: "raw", raw }),
+      initialChatState(),
+    );
+    const clock = manualBatchScheduler();
+    let batched = initialChatState();
+    const batcher = createStreamBatcher(
+      (batch) => {
+        batched = chatReducer(batched, { kind: "append", events: batch });
+      },
+      { scheduler: clock.scheduler },
+    );
+    for (const e of events) batcher.push(e);
+    expect(batched).toEqual(perEvent);
+    expect(perEvent).toEqual(events.reduce(reduceScopedStream, initialChatState()));
+    const assistants = perEvent.items.filter((item) => item.kind === "assistant");
+    expect(assistants.map((item) => item.text)).toEqual(["Hello", "after"]);
+  });
 });
