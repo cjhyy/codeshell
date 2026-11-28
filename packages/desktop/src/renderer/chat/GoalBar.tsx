@@ -15,7 +15,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { useT } from "../i18n/I18nProvider";
 import type { ActiveGoal } from "../types";
-import { goalElapsedMs } from "../goalClock";
+import { goalElapsedMs, goalQuestionOf } from "../goalClock";
 import { GoalReplyCard } from "./GoalReplyCard";
 import type { GoalReplyChoices } from "./GoalReplyChoices";
 import type { MarkdownRootStatus } from "../Markdown";
@@ -90,6 +90,8 @@ export function GoalBar({
     goal.round,
     goal.waitingForUser,
     goal.waitingDetail,
+    goal.openQuestion,
+    goal.openDetail,
   ]);
   // Keep a failed one-click answer visible through the optimistic
   // waiting -> running -> failed launch transition, for this question only.
@@ -146,7 +148,10 @@ export function GoalBar({
         })
       : elapsed && t("chat.goal.barElapsed", { elapsed });
   // Paused wins: a paused Goal does not continue even after the user replies.
-  const waiting = !goal.paused && !!goal.waitingForUser;
+  const question = goal.paused ? undefined : goalQuestionOf(goal);
+  const waiting = question?.parked === true;
+  // Asked, but still running beside the question: answerable while it works.
+  const asking = question !== undefined && !question.parked;
   // A limit that ran out pauses the Goal until the next message; a pause the
   // user asked for stays, and a turn running beside it is not the Goal's.
   const limitPaused =
@@ -170,7 +175,9 @@ export function GoalBar({
           : t("chat.goal.barPaused")
     : waiting
       ? t("chat.goal.barWaiting")
-      : t("chat.goal.barActive");
+      : asking
+        ? t("chat.goal.barAsking")
+        : t("chat.goal.barActive");
   const saveEdit = (): void => {
     const objective = draft.trim();
     if (!objective) return;
@@ -194,6 +201,7 @@ export function GoalBar({
       )}
       data-goal-state={goal.paused ? "paused" : waiting ? "waiting" : busy ? "running" : "active"}
       data-goal-pause={goal.paused ? (goal.pauseReason ?? "user") : undefined}
+      data-goal-question={asking ? "open" : waiting ? "parked" : undefined}
     >
       <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 py-1">
         {goal.paused ? (
@@ -202,11 +210,11 @@ export function GoalBar({
             className="shrink-0 text-status-warn"
             aria-label={t("misc.status.paused")}
           />
-        ) : waiting ? (
+        ) : waiting || asking ? (
           <MessageCircleQuestion
             size={15}
             className="shrink-0 text-primary"
-            aria-label={t("chat.goal.barWaiting")}
+            aria-label={t(waiting ? "chat.goal.barWaiting" : "chat.goal.barAsking")}
           />
         ) : (
           <Target
@@ -218,14 +226,20 @@ export function GoalBar({
         <span
           className={cn(
             "min-w-0 truncate font-medium",
-            goal.paused ? "text-status-warn" : waiting ? "text-primary" : "text-foreground",
+            goal.paused
+              ? "text-status-warn"
+              : waiting || asking
+                ? "text-primary"
+                : "text-foreground",
           )}
           title={
             goal.paused
               ? pausedHint
               : waiting
-                ? `${t("chat.goal.barWaitingHint")} ${goal.waitingForUser}`
-                : undefined
+                ? `${t("chat.goal.barWaitingHint")} ${question!.text}`
+                : asking
+                  ? `${t("chat.goal.barAskingHint")} ${question!.text}`
+                  : undefined
           }
         >
           {label}
@@ -360,7 +374,7 @@ export function GoalBar({
           {goal.paused && <p className="mt-1.5 text-xs text-status-warn">{pausedHint}</p>}
         </div>
       )}
-      {waiting && replyQueued && (
+      {(waiting || asking) && replyQueued && (
         <p
           className="border-t border-primary/20 py-1.5 text-xs text-muted-foreground"
           data-goal-reply-queued
@@ -368,11 +382,12 @@ export function GoalBar({
           {t("chat.goal.replyQueued")}
         </p>
       )}
-      {waiting && !replyQueued && (
+      {(waiting || asking) && !replyQueued && (
         <GoalReplyCard
           key={replyKey}
-          question={goal.waitingForUser!}
-          detail={goal.waitingDetail}
+          question={question!.text}
+          detail={question!.detail}
+          running={asking}
           choices={replyChoices.key === replyKey ? replyChoices.choices : undefined}
           onChoicesChange={(choices) => {
             setReplyChoices({ key: replyKey, choices });
@@ -380,7 +395,8 @@ export function GoalBar({
           }}
           onReply={reply}
           failed={replyFailed || failedReplyKey === replyKey}
-          disabled={pending || busy || replyDisabled}
+          // A running Goal takes the answer at its next turn boundary.
+          disabled={pending || (busy && !asking) || replyDisabled}
           sessionId={sessionId}
           cwd={cwd}
           rootId={rootId}

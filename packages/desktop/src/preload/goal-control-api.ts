@@ -95,6 +95,9 @@ export interface GoalControlApi {
      */
     waitingForUser?: string;
     waitingForUserDetail?: GoalQuestionDetail;
+    /** A question the goal still runs beside (not parked on it). */
+    openQuestion?: string;
+    openQuestionDetail?: GoalQuestionDetail;
   }>;
 }
 

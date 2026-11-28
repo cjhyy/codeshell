@@ -200,6 +200,48 @@ const scenarios: Scenario[] = [
     ],
   },
   {
+    name: "a consent question the Goal runs beside asks the owner once and blocks nothing",
+    events: [
+      started(),
+      goal("not_met", {
+        openQuestion: "Push the branch?",
+        openQuestionDetail: { level: "consent" },
+      }),
+      tool("Bash"),
+      // Every later marker repeats the open question; it is not asked again.
+      goal("not_met", {
+        openQuestion: "Push the branch?",
+        openQuestionDetail: { level: "consent" },
+        gaps: "still working",
+      }),
+      complete(),
+    ],
+    outcomes: [
+      {
+        ...running,
+        kind: "blocked",
+        reason: "user",
+        question: "Push the branch?",
+        goalId: "g-1",
+        revision: 2,
+      },
+      { ...closing, kind: "done", scope: "turn", summary },
+    ],
+  },
+  {
+    name: "a preference question the Goal runs beside is not reported until it parks",
+    events: [
+      started(),
+      goal("not_met", {
+        openQuestion: "rc or final?",
+        openQuestionDetail: { level: "preference" },
+      }),
+      tool("Bash"),
+      complete(),
+    ],
+    outcomes: [{ ...closing, kind: "done", scope: "turn", summary }],
+  },
+  {
     name: "the Goal is exhausted and the run fails",
     events: [
       started(),

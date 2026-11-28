@@ -2184,6 +2184,56 @@ describe("goal waiting for the user", () => {
     ]);
   });
 
+  test("a question the Goal runs beside stays open across markers and moves to the wait when it parks", () => {
+    const detail = { level: "consent" };
+    const marker = (round: number, extra: object) =>
+      ev("goal_progress", {
+        goalId: "g",
+        revision: 1,
+        status: "not_met",
+        round,
+        ...extra,
+      } as never);
+    const records = (state: typeof INITIAL_STATE) =>
+      state.messages.filter((m) => m.kind === "goal_progress" && m.waitingForUser !== undefined);
+    const asked = dispatch(INITIAL_STATE, [
+      ev("goal_set", { goalId: "g", revision: 1, objective: "优化", replaced: false } as never),
+      marker(1, { openQuestion: "可以推送吗？", openQuestionDetail: detail }),
+    ]);
+    expect(asked.activeGoal).toMatchObject({ openQuestion: "可以推送吗？", openDetail: detail });
+    expect(asked.activeGoal?.waitingForUser).toBeUndefined();
+    // The stream records it once, as asked: the Goal is not waiting on it.
+    expect(records(asked)).toMatchObject([
+      { waitingForUser: "可以推送吗？", questionClosed: true },
+    ]);
+
+    // Later markers repeat it: still open, no second record.
+    const working = dispatch(asked, [
+      marker(2, { gaps: "继续", openQuestion: "可以推送吗？", openQuestionDetail: detail }),
+    ]);
+    expect(working.activeGoal?.openQuestion).toBe("可以推送吗？");
+    expect(records(working)).toHaveLength(1);
+
+    // Parked on it: the question becomes the wait.
+    const parked = dispatch(working, [
+      marker(3, {
+        gaps: "等待你的回复",
+        waitingForUser: "可以推送吗？",
+        waitingForUserDetail: detail,
+      }),
+    ]);
+    expect(parked.activeGoal).toMatchObject({
+      waitingForUser: "可以推送吗？",
+      waitingDetail: detail,
+    });
+    expect(parked.activeGoal?.openQuestion).toBeUndefined();
+
+    // A reply while it still runs beside the question answers it.
+    const replied = dispatch(working, [ev("session_user_message", { text: "同意" })]);
+    expect(replied.activeGoal?.openQuestion).toBeUndefined();
+    expect(replied.activeGoal?.openDetail).toBeUndefined();
+  });
+
   test("the user's reply clears the wait even before any new progress", () => {
     const waiting = dispatch(INITIAL_STATE, [
       ev("goal_set", { goalId: "g", revision: 1, objective: "优化设计", replaced: false } as never),

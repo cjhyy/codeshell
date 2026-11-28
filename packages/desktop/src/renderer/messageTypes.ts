@@ -231,6 +231,14 @@ export interface ActiveGoal {
   /** Structure of that question, when the asker supplied it. */
   waitingDetail?: GoalQuestionDetail;
   /**
+   * A question shown while the Goal keeps running beside it (an external
+   * runtime's non-blocking ask). It does not stop the clock; once the Goal
+   * parks on it, it moves to `waitingForUser`.
+   */
+  openQuestion?: string;
+  /** Structure of `openQuestion`, when the asker supplied it. */
+  openDetail?: GoalQuestionDetail;
+  /**
    * Goal-level active time (running + background waits), settled up to
    * `clockSinceMs` when that is set, else final. Absent before any marker
    * carried progress (older servers) — unknown history is not estimated.

@@ -121,6 +121,34 @@ describe("SessionManager GoalLifecycleV1 migration", () => {
     });
   });
 
+  test("an open question is recorded on the running Goal, survives re-arms and is cleared", () => {
+    const { state } = manager.create("/repo", "model", "provider", "open-question");
+    const goal = { objective: "ship", goalId: "goal-q", revision: 2 };
+    expect(manager.saveActiveGoal(state, goal)).toBe(true);
+    const question = { text: "可以推送吗？", detail: { level: "consent" } };
+    expect(manager.setGoalQuestion(state, goal, { runId: "run-1", question })).toBe(true);
+    expect(raw("open-question")).toMatchObject({
+      goalLifecycle: { phase: "active", runId: "run-1", question },
+    });
+    // The next run re-arms the same Goal without answering the question.
+    const rearm = { expectedGoalId: "goal-q", expectedRevision: 2 };
+    expect(manager.saveActiveGoal(state, goal, rearm)).toBe(true);
+    expect(raw("open-question")).toMatchObject({ goalLifecycle: { phase: "active", question } });
+    // A background park and its wake keep it too.
+    expect(manager.markGoalWaiting(state, goal, "background")).toBe(true);
+    expect(manager.saveActiveGoal(state, goal, rearm)).toBe(true);
+    expect(raw("open-question")).toMatchObject({ goalLifecycle: { phase: "active", question } });
+    // The user replied.
+    expect(manager.setGoalQuestion(state, goal, {})).toBe(true);
+    expect(
+      (raw("open-question").goalLifecycle as Record<string, unknown>).question,
+    ).toBeUndefined();
+    // A stale version is fenced; a paused Goal records nothing.
+    expect(manager.setGoalQuestion(state, { ...goal, revision: 1 }, { question })).toBe(false);
+    expect(manager.updateActiveGoal("open-question", { paused: true, ...rearm })).toBeDefined();
+    expect(manager.setGoalQuestion(state, { ...goal, revision: 3 }, { question })).toBe(false);
+  });
+
   test("a fenced waiting re-arm cannot overwrite a newer revision of the same Goal", () => {
     const { state } = manager.create("/repo", "model", "provider", "waiting-edited");
     const goal = { objective: "wait for render", goalId: "goal-wait", revision: 4 };

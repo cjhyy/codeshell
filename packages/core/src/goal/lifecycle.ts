@@ -215,7 +215,16 @@ interface GoalLifecycleBaseV1 {
 }
 
 export type GoalLifecycleV1 =
-  | (GoalLifecycleBaseV1 & { phase: "active" })
+  | (GoalLifecycleBaseV1 & {
+      phase: "active";
+      /**
+       * A question the host showed the user while the Goal keeps running (an
+       * external runtime's non-blocking wait_for_user), and the run that asked.
+       * Optional keys: older decoders ignore them; a park keeps them.
+       */
+      runId?: string;
+      question?: GoalWaitQuestion;
+    })
   | (GoalLifecycleBaseV1 & {
       phase: "paused";
       /**
@@ -234,7 +243,11 @@ export type GoalLifecycleV1 =
       waitingSinceMs: number;
       waitingFor: "finite_background_work";
       waitKind?: GoalWaitKind;
-      /** `user` waits only, when the writer recorded them (see `GoalWaitDetail`). */
+      /**
+       * The open question and the run that asked (see `GoalWaitDetail`). A
+       * `user` wait is parked on it; a `background` wait may carry one the
+       * user has not answered yet.
+       */
       runId?: string;
       question?: GoalWaitQuestion;
     })
@@ -413,7 +426,8 @@ export function decodeGoalLifecycle(value: unknown): GoalLifecycleV1 | undefined
         ...(runId ? { runId } : {}),
       };
     }
-    return { ...base, phase };
+    // Lenient like progress: a malformed question drops the question, never the goal.
+    return { ...base, phase, ...decodeGoalWaitDetail(candidate) };
   }
   if (phase === "waiting") {
     if (hasTerminalField) return undefined;
@@ -436,7 +450,7 @@ export function decodeGoalLifecycle(value: unknown): GoalLifecycleV1 | undefined
       waitingSinceMs: candidate.waitingSinceMs,
       ...(waitKind ? { waitKind } : {}),
       // Lenient like progress: a malformed question drops the question, never the goal.
-      ...(waitKind === "user" ? decodeGoalWaitDetail(candidate) : {}),
+      ...decodeGoalWaitDetail(candidate),
     };
   }
   if (phase === "terminal") {
@@ -477,28 +491,33 @@ export function waitGoalLifecycle(
   detail?: GoalWaitDetail,
 ): GoalLifecycleV1 | undefined {
   if (lifecycle.phase !== "active") return undefined;
+  // An open question carries over into the wait; a `user` wait's own detail replaces it.
+  const { runId, question, ...rest } = lifecycle;
+  const carried =
+    waitKind === "user" && detail ? decodeGoalWaitDetail(detail) : { runId, question };
   return {
-    ...lifecycle,
+    ...rest,
     phase: "waiting",
     updatedAtMs: nowMs,
     waitingSinceMs: nowMs,
     waitingFor: "finite_background_work",
     waitKind,
-    ...(waitKind === "user" && detail ? decodeGoalWaitDetail(detail) : {}),
+    ...(carried.runId ? { runId: carried.runId } : {}),
+    ...(carried.question ? { question: carried.question } : {}),
   };
 }
 
 /**
- * Replace what an open `user` wait records (its asking run and question)
- * without restarting the wait; an empty `detail` clears both.
+ * Replace the open question an active Goal or an open wait records (with the
+ * run that asked) without restarting a wait; an empty `detail` clears both.
  */
 export function withGoalWaitDetail(
   lifecycle: GoalLifecycleV1,
   detail: GoalWaitDetail,
 ): GoalLifecycleV1 {
-  if (lifecycle.phase !== "waiting" || lifecycle.waitKind !== "user") return lifecycle;
+  if (lifecycle.phase !== "waiting" && lifecycle.phase !== "active") return lifecycle;
   const { runId: _runId, question: _question, ...rest } = lifecycle;
-  return { ...rest, ...decodeGoalWaitDetail(detail) };
+  return { ...rest, ...decodeGoalWaitDetail(detail) } as GoalLifecycleV1;
 }
 
 /** Name the run a pause ended on its paused record; other phases are returned as they are. */
@@ -521,11 +540,10 @@ export function armGoalLifecycle(
     waitingSinceMs: _waitingSinceMs,
     waitingFor: _waitingFor,
     waitKind: _waitKind,
-    runId: _runId,
-    question: _question,
     progress: _progress,
     ...base
   } = lifecycle;
+  // A question still open (not answered by whatever ended the wait) stays recorded.
   return { ...base, ...(progress ? { progress } : {}), phase: "active", updatedAtMs: nowMs };
 }
 

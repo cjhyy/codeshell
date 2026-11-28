@@ -26,6 +26,7 @@ import { loadHistory, pushHistory } from "./promptHistory";
 import { PermissionPill, type PermissionMode } from "./chat/PermissionPill";
 import { GoalToggle } from "./chat/GoalToggle";
 import { GoalBar } from "./chat/GoalBar";
+import { goalQuestionOf } from "./goalClock";
 import { ModelPill, type ModelOption } from "./chat/ModelPill";
 import { Lightbox, type LightboxItem } from "./chat/Lightbox";
 import { QueuedInputCard, type QueuedInputPreview } from "./chat/QueuedInputCard";
@@ -1051,7 +1052,7 @@ export function ChatView({
   // ask_user card goes first; the goal question then waits its turn.
   const goalQuestionOpen =
     variant === "main" &&
-    !!activeGoal?.waitingForUser &&
+    !!(activeGoal?.waitingForUser || activeGoal?.openQuestion) &&
     !activeGoal.paused &&
     !messages.some((m) => m.kind === "ask_user" && m.answer === undefined && !m.asynchronous);
   const [failedGoalReply, setFailedGoalReply] = useState<string | null>(null);
@@ -1343,7 +1344,8 @@ export function ChatView({
     else {
       // A message typed while the goal waits on its question is the answer:
       // it continues that goal instead of starting a new one.
-      const question = goalQuestionOpen && !loopInvocation ? activeGoal?.waitingForUser : undefined;
+      const question =
+        goalQuestionOpen && !loopInvocation ? goalQuestionOf(activeGoal)?.text : undefined;
       const sent = onSend(withAnchors, {
         ...routeOpts,
         attachments: runAttachments,
@@ -2185,13 +2187,25 @@ export function ChatView({
               cwd={conversationRoot}
               rootId={conversationRootId}
               rootStatus={conversationRootStatus}
-              replyDisabled={controlsDisabled}
+              replyDisabled={inputDisabled}
               replyQueued={!!openAsk}
               replyFailed={
-                failedGoalReply !== null && failedGoalReply === activeGoal.waitingForUser
+                failedGoalReply !== null && failedGoalReply === goalQuestionOf(activeGoal)?.text
               }
               onReply={(answer) => {
-                if (controlsDisabled || goalPending || !activeGoal.waitingForUser) return;
+                const question = goalQuestionOf(activeGoal);
+                if (inputDisabled || goalPending || !question) return;
+                if (busy) {
+                  // The Goal is running beside its question: the answer queues and
+                  // the Goal yields to it at its next turn boundary.
+                  if (question.parked || !onQueueInput) return;
+                  onQueueInput(answer, {
+                    ...(sendBucket ? { bucket: sendBucket } : {}),
+                    ...rememberLinkSubmission(answer, sendBucket),
+                  });
+                  setSendEpoch((epoch) => epoch + 1);
+                  return;
+                }
                 setFailedGoalReply(null);
                 const sent = onSend(answer, {
                   ...(sendBucket ? { bucket: sendBucket } : {}),

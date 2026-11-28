@@ -92,6 +92,12 @@ export function carryGoalClock(
           waitingDetail: next.waitingForUser ? next.waitingDetail : previous.waitingDetail,
         }
       : {}),
+    ...(previous.objective === next.objective && previous.openQuestion
+      ? {
+          openQuestion: next.openQuestion ?? previous.openQuestion,
+          openDetail: next.openQuestion ? next.openDetail : previous.openDetail,
+        }
+      : {}),
     // A metadata refresh of the same paused revision keeps why it paused.
     ...(previous.pauseReason && next.paused && previous.revision === next.revision
       ? { pauseReason: next.pauseReason ?? previous.pauseReason }
@@ -175,9 +181,26 @@ export function adoptPersistedGoalQuestion(
   goal: ActiveGoal | null,
   waitingForUser: string | undefined,
   waitingDetail: ActiveGoal["waitingDetail"],
+  openQuestion?: string,
+  openDetail?: ActiveGoal["openDetail"],
 ): ActiveGoal | null {
-  if (!goal || !waitingForUser || goal.waitingForUser) return goal;
-  return { ...goal, waitingForUser, ...(waitingDetail ? { waitingDetail } : {}) };
+  if (!goal || goal.waitingForUser || goal.openQuestion) return goal;
+  if (waitingForUser)
+    return { ...goal, waitingForUser, ...(waitingDetail ? { waitingDetail } : {}) };
+  // A question the goal runs beside does not stop its clock.
+  if (openQuestion) return { ...goal, openQuestion, ...(openDetail ? { openDetail } : {}) };
+  return goal;
+}
+
+/** The goal's unanswered question, and whether the goal is parked on it. */
+export function goalQuestionOf(
+  goal: ActiveGoal | null | undefined,
+): { text: string; detail?: ActiveGoal["waitingDetail"]; parked: boolean } | undefined {
+  if (!goal) return undefined;
+  if (goal.waitingForUser)
+    return { text: goal.waitingForUser, detail: goal.waitingDetail, parked: true };
+  if (goal.openQuestion) return { text: goal.openQuestion, detail: goal.openDetail, parked: false };
+  return undefined;
 }
 
 /**

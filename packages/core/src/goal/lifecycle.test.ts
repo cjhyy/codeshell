@@ -544,17 +544,34 @@ describe("what a stopped goal records for a restart", () => {
   const started = () => createGoalLifecycle({ objective: "ship", goalId: "goal-a" }, "active", 100);
   const question = { text: "用哪个数据库？", detail: { level: "consent" } };
 
-  test("a user wait keeps its asking run and question; arming or ending the goal drops them", () => {
+  test("a user wait keeps its asking run and question; ending the goal drops them", () => {
     const waiting = waitGoalLifecycle(started(), 200, "user", { runId: "run-1", question })!;
     expect(waiting).toMatchObject({ phase: "waiting", waitKind: "user", runId: "run-1", question });
     expect(decodeGoalLifecycle(JSON.parse(JSON.stringify(waiting)))).toEqual(waiting);
-    const armed = armGoalLifecycle(waiting, 300)!;
-    expect(armed).not.toHaveProperty("question");
-    expect(armed).not.toHaveProperty("runId");
     const ended = terminateGoalLifecycle(waiting, "completed", 300)!;
     expect(ended).not.toHaveProperty("question");
     expect(decodeGoalLifecycle(ended)).toEqual(ended);
-    // Only a user wait carries a question.
+  });
+
+  test("an open question rides along an active goal and its waits until it is cleared", () => {
+    // Asked while the goal keeps running: recorded on the active record.
+    const asking = withGoalWaitDetail(started(), { runId: "run-1", question });
+    expect(asking).toMatchObject({ phase: "active", runId: "run-1", question });
+    expect(decodeGoalLifecycle(JSON.parse(JSON.stringify(asking)))).toEqual(asking);
+    // A background park carries it; arming again keeps it (nothing answered it).
+    const background = waitGoalLifecycle(asking, 200, "background")!;
+    expect(background).toMatchObject({ waitKind: "background", runId: "run-1", question });
+    expect(decodeGoalLifecycle(JSON.parse(JSON.stringify(background)))).toEqual(background);
+    expect(armGoalLifecycle(background, 300)).toMatchObject({ phase: "active", question });
+    // Parking on the user records the wait's own detail.
+    const parked = waitGoalLifecycle(asking, 200, "user", { runId: "run-2", question })!;
+    expect(parked).toMatchObject({ waitKind: "user", runId: "run-2", question });
+    expect(armGoalLifecycle(parked, 300)).toMatchObject({ phase: "active", runId: "run-2" });
+    // Clearing (the user replied) drops both keys.
+    const cleared = withGoalWaitDetail(asking, {});
+    expect(cleared).toEqual(started());
+    // A plain active record and an older one without the keys decode as before.
+    expect(decodeGoalLifecycle(JSON.parse(JSON.stringify(started())))).toEqual(started());
     expect(waitGoalLifecycle(started(), 200, "background", { question })).not.toHaveProperty(
       "question",
     );
@@ -568,7 +585,12 @@ describe("what a stopped goal records for a restart", () => {
     expect(cleared).toMatchObject({ phase: "waiting", waitKind: "user", waitingSinceMs: 200 });
     expect(cleared).not.toHaveProperty("question");
     expect(cleared).not.toHaveProperty("runId");
-    expect(withGoalWaitDetail(started(), { question })).toEqual(started());
+    const paused = createGoalLifecycle(
+      { objective: "ship", goalId: "goal-a", paused: true },
+      "paused",
+      100,
+    );
+    expect(withGoalWaitDetail(paused, { question })).toEqual(paused);
   });
 
   test("a malformed question or run id is dropped, never the goal; older records decode as before", () => {

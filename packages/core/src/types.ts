@@ -910,6 +910,24 @@ type StreamEventPayload =
         }>;
       };
       /**
+       * A question shown to the user while the Goal keeps running (an external
+       * runtime's non-blocking wait_for_user). Unlike `waitingForUser` it does
+       * not stop the Goal or its clock; a marker that parks on it carries
+       * `waitingForUser` instead. Repeated on every marker while unanswered.
+       */
+      openQuestion?: string;
+      /** Structure of `openQuestion`, shaped like `waitingForUserDetail`. */
+      openQuestionDetail?: {
+        level: "preference" | "consent";
+        questions?: Array<{
+          id: string;
+          header?: string;
+          question: string;
+          options: Array<{ label: string; description?: string }>;
+          default?: string;
+        }>;
+      };
+      /**
        * The Goal paused with this marker, and why: one of its limits ran out,
        * or the user stopped it. `gaps` restates it for people; code that
        * branches on the cause (notices, clients) reads this field.

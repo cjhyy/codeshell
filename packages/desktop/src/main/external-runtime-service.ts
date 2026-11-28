@@ -1929,9 +1929,9 @@ export class ExternalRuntimeService {
               });
             }
             finalOutcome = entry.recorder.finishIfMissing();
-            // Running work parks the Goal only when the model asked (or idled).
-            const waitingForBackgroundWork =
-              this.goals.backgroundTurnEnd(goalRun, this.awaitsBackground(sessionId)) === "park";
+            // The Goal parks only when the model asked to (or idled): on running
+            // background work, else on its open question.
+            const wait = this.goals.turnEndWait(goalRun, this.awaitsBackground(sessionId));
             if (
               !goalRun ||
               finalOutcome.reason !== "completed" ||
@@ -1941,27 +1941,30 @@ export class ExternalRuntimeService {
                   goalRun,
                   entry.recorder.turnTokensUsed,
                   finalOutcome!.text ?? "",
-                  waitingForBackgroundWork,
+                  wait === "background",
+                  wait === "user",
                 ),
               ) ||
               entry.recorder.outputFailed
             ) {
               return finalOutcome;
             }
-            if (waitingForBackgroundWork) {
+            if (wait) {
               // A final reply can hand work to DriveAgent. Keep the Goal alive,
               // but release this submission until its completion notification
-              // arrives; immediately prompting again would poll the same job.
-              const waiting = this.withGoalOutput(sessionId, publishGoalOutput, () =>
-                this.goals.waitForBackgroundWork(
-                  goalRun,
-                  this.deps.backgroundWork?.listRunning?.(sessionId),
-                ),
+              // (or the user's reply) arrives; prompting again would poll the job.
+              const parked = this.withGoalOutput(sessionId, publishGoalOutput, () =>
+                wait === "user"
+                  ? this.goals.waitForUserAnswer(goalRun)
+                  : this.goals.waitForBackgroundWork(
+                      goalRun,
+                      this.deps.backgroundWork?.listRunning?.(sessionId),
+                    ),
               );
-              if (waiting) {
+              if (parked && wait === "background") {
                 finalOutcome = { ...finalOutcome, completionKind: "background_wait" };
-              } else if (this.goals.isCurrent(goalRun)) {
-                const error = "Could not persist the Goal background wait; retry the submission.";
+              } else if (!parked && this.goals.isCurrent(goalRun)) {
+                const error = `Could not persist the Goal ${wait === "user" ? "wait for the user's reply; send a message to continue" : "background wait; retry the submission"}.`;
                 publishGoalOutput({ type: "error", error });
                 finalOutcome = { ...finalOutcome, ok: false, reason: "model_error", text: error };
               }

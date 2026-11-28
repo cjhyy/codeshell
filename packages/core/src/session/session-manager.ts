@@ -788,10 +788,16 @@ export class SessionManager {
     }
     return this.mergeSessionState(
       sessionId,
-      () => ({ project: { ...project }, cwd: mainRoot, workspace: { root: mainRoot, kind: "main" } }),
+      () => ({
+        project: { ...project },
+        cwd: mainRoot,
+        workspace: { root: mainRoot, kind: "main" },
+      }),
       undefined,
-      commitTicket === undefined ? undefined : () =>
-        claimRootMigration(this.sessionsDir, sessionId, commitTicket, { ...project, mainRoot }),
+      commitTicket === undefined
+        ? undefined
+        : () =>
+            claimRootMigration(this.sessionsDir, sessionId, commitTicket, { ...project, mainRoot }),
     );
   }
 
@@ -1549,10 +1555,18 @@ export class SessionManager {
       ) {
         latest.goalLifecycle = armGoalLifecycle(current) ?? current;
       } else {
-        latest.goalLifecycle = carryGoalProgress(
+        const next = carryGoalProgress(
           createGoalLifecycle(armedGoal, armedGoal.paused === true ? "paused" : "active"),
           current?.phase === "terminal" ? undefined : current,
         );
+        // Re-arming the same active Goal keeps the question it still has open.
+        latest.goalLifecycle =
+          current?.phase === "active" &&
+          next.phase === "active" &&
+          current.goalId === armedGoal.goalId &&
+          current.revision === (armedGoal.revision ?? 1)
+            ? withGoalWaitDetail(next, { runId: current.runId, question: current.question })
+            : next;
       }
       hydrateGoalLifecycle(latest);
       const result = this.saveStateAttempt(latest);
@@ -1603,6 +1617,38 @@ export class SessionManager {
           : undefined;
       if (!waiting) return false;
       latest.goalLifecycle = waiting;
+      hydrateGoalLifecycle(latest);
+      const result = this.saveStateAttempt(latest);
+      if (result.ok) {
+        rebaseLiveState(state, latest);
+        return true;
+      }
+      if (result.reason !== "revision_conflict") return false;
+    }
+    return false;
+  }
+
+  /**
+   * Record (or, with an empty `detail`, clear) the question the user has not
+   * answered yet, on the expected concrete Goal version while it is active or
+   * waiting. Does not change the phase: a question alone never parks a Goal.
+   */
+  setGoalQuestion(state: SessionState, goal: GoalConfig, detail: GoalWaitDetail): boolean {
+    const expectedGoalId = goal.goalId ?? deriveLegacyGoalId(state.sessionId, goal);
+    const expectedRevision = Math.max(1, Math.floor(goal.revision ?? 1));
+    for (let attempt = 0; attempt <= SESSION_STATE_LOCK_RETRY_DELAYS_MS.length; attempt++) {
+      const latest = this.readPersistedState(state.sessionId);
+      const lifecycle = latest.goalLifecycle;
+      if (
+        !lifecycle ||
+        lifecycle.goalId !== expectedGoalId ||
+        lifecycle.revision !== expectedRevision ||
+        (lifecycle.phase !== "active" && lifecycle.phase !== "waiting")
+      ) {
+        rebaseLiveState(state, latest);
+        return false;
+      }
+      latest.goalLifecycle = withGoalWaitDetail(lifecycle, detail);
       hydrateGoalLifecycle(latest);
       const result = this.saveStateAttempt(latest);
       if (result.ok) {

@@ -4,6 +4,7 @@ import {
   adoptPersistedGoalProgress,
   adoptPersistedGoalQuestion,
   goalElapsedMs,
+  goalQuestionOf,
 } from "./goalClock";
 import type { ActiveGoal } from "./types";
 
@@ -98,6 +99,28 @@ describe("adoptPersistedGoalQuestion", () => {
       adoptPersistedGoalProgress(waiting, { rounds: 2, activeMs: 5_000, runningSinceMs: 1 })
         ?.clockSinceMs,
     ).toBeUndefined();
+  });
+
+  test("a question the goal runs beside is adopted without stopping its clock", () => {
+    const open = adoptPersistedGoalQuestion(goal, undefined, undefined, "可以推送吗？", {
+      level: "consent",
+    });
+    expect(open).toEqual({
+      ...goal,
+      openQuestion: "可以推送吗？",
+      openDetail: { level: "consent" },
+    });
+    expect(
+      adoptPersistedGoalProgress(open, { rounds: 2, activeMs: 5_000, runningSinceMs: 1 })
+        ?.clockSinceMs,
+    ).toBe(1);
+    expect(goalQuestionOf(open)).toEqual({
+      text: "可以推送吗？",
+      detail: { level: "consent" },
+      parked: false,
+    });
+    expect(goalQuestionOf({ ...goal, waitingForUser: "等你" })).toMatchObject({ parked: true });
+    expect(goalQuestionOf(goal)).toBeUndefined();
   });
 
   test("the replayed question is kept, and a host that reports none changes nothing", () => {
