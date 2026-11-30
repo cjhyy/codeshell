@@ -20,6 +20,7 @@ const argument = (name, fallback) => {
 };
 const RUNS = Number(argument("--runs", "3"));
 const JSON_OUT = argument("--json");
+const SHOTS = argument("--shots");
 const WIDTH = 1440;
 const HEIGHT = 900;
 
@@ -155,6 +156,7 @@ const SAMPLER = `(() => {
       t: performance.timeOrigin + now,
       x: rect?.left ?? NaN, y: rect?.top ?? NaN,
       action: body?.getAttribute("data-action") ?? "none",
+      segment: body?.getAttribute("data-segment") ?? "none",
       overlays: document.querySelectorAll(".mimi-work > div").length,
     });
     requestAnimationFrame(tick);
@@ -184,6 +186,11 @@ async function runOnce(browser, run) {
     if (wait > 0) await new Promise((ok) => setTimeout(ok, wait));
     browser.webContents.send("bench:state", { ...step.state });
     marks.push({ mark: step.mark, at: Date.now(), position: step.state.position });
+    if (SHOTS && run === 0 && step.mark !== "idle")
+      setTimeout(async () => {
+        const image = await browser.webContents.capturePage();
+        writeFileSync(join(resolve(SHOTS), `${step.ms}-${step.mark.replace(":", "-")}.png`), image.toPNG());
+      }, 650);
   }
   await new Promise((ok) => setTimeout(ok, Math.max(0, t0 + durationMs - Date.now())));
   clearInterval(cpuTimer);
@@ -215,7 +222,10 @@ async function runOnce(browser, run) {
     frameIntervalP95: quantile(intervals, 0.95),
     startLatencyTypeMs: moved("start:type"),
     startLatencyClickMs: moved("start:click"),
-    restFramesWithinRun: runSamples.filter((s) => s.action === "idle").length,
+    // Rest = the director's rest segment (no segment attribute: the old renderer's idle).
+    restFramesWithinRun: runSamples.filter((s) =>
+      s.segment === "none" ? s.action === "idle" : s.segment === "rest",
+    ).length,
     overlayFramesWithinRun: runSamples.filter((s) => s.overlays > 0).length,
     finaleHoldMs: finale.length ? finale.at(-1).t - finale[0].t : 0,
     rendererCpuAvg: cpu.length ? cpu.reduce((a, b) => a + b, 0) / cpu.length : NaN,

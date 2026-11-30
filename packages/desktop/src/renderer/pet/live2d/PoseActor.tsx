@@ -66,11 +66,25 @@ function useBehaviorPose(props: CharacterActorProps, resting: boolean): string |
  * held, with a contact beat and a sound-effect word. A moment the library has
  * no pose for falls back to the character's base atlas.
  */
+/** Gestures that all mean "press this control". */
+const PRESS_POSES = new Set(["kick", "stomp", "point"]);
+
 export function PoseActor(props: CharacterActorProps) {
   const { state, reducedMotion, moving, cueActive, onReady, onError, onContact } = props;
   const character = spriteCharacter(state.appearance);
   const poses = character.poses;
-  const picked = poses && posePick(poses.library, state, cueActive, moving);
+  const rule = poses && posePick(poses.library, state, cueActive, moving);
+  // The composer may swap one "press" gesture for an equivalent one; it never
+  // changes what kind of gesture the situation calls for.
+  const picked =
+    cueActive &&
+    rule &&
+    props.pose &&
+    PRESS_POSES.has(rule) &&
+    PRESS_POSES.has(props.pose) &&
+    poses?.library.poses[props.pose]
+      ? props.pose
+      : rule;
   // Her own flourishes replace only the plain standing pose.
   const behavior = useBehaviorPose(props, !cueActive && !moving && picked === "stand");
   const name = behavior ?? picked;

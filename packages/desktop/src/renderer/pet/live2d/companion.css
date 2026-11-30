@@ -832,3 +832,120 @@ body,
 .mimi-scene--still .mimi-work * {
   animation: none !important;
 }
+
+/* Composed character effects (companion-compositor): pooled nodes, one
+ * transform + opacity each, written per frame by useCompanionMotion. */
+.mimi-companion__pose {
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 90%;
+  will-change: transform;
+}
+.mimi-fx-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.mimi-fx {
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin: -6px 0 0 -6px;
+  font-style: normal;
+  line-height: 1;
+  will-change: transform, opacity;
+}
+.mimi-fx--particle[data-shape="dust"] {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: rgba(150, 140, 130, 0.55);
+}
+.mimi-fx--particle[data-shape="keycap"] {
+  width: 12px;
+  height: 11px;
+  border-radius: 3px;
+  background: #fff;
+  box-shadow:
+    0 1px 0 #b9bdc8,
+    0 0 0 1px #d6d9e0;
+}
+.mimi-fx--particle[data-shape="confetti"] {
+  width: 7px;
+  height: 10px;
+  background: var(--mimi-confetti, #ff7aa8);
+}
+.mimi-fx--particle[data-shape="confetti"]:nth-child(3n) {
+  --mimi-confetti: #6c8cff;
+}
+.mimi-fx--particle[data-shape="confetti"]:nth-child(3n + 1) {
+  --mimi-confetti: #ffd166;
+}
+.mimi-fx--particle[data-shape="ghost"] {
+  width: 40px;
+  height: 52px;
+  margin: -26px 0 0 -20px;
+  border-radius: 50% 50% 40% 40%;
+  background: rgba(140, 160, 255, 0.18);
+  filter: blur(3px);
+}
+.mimi-fx--particle[data-shape="note"],
+.mimi-fx--particle[data-shape="spark"],
+.mimi-fx--particle[data-shape="rain"] {
+  font-size: 14px;
+  color: #6c8cff;
+}
+.mimi-fx--particle[data-shape="spark"] {
+  color: #ffc23d;
+}
+.mimi-fx--fx {
+  font-size: 22px;
+  font-weight: 800;
+  color: #ffb02e;
+  text-shadow:
+    0 1px 0 #fff,
+    0 0 6px rgba(255, 176, 46, 0.6);
+}
+.mimi-fx--sfx {
+  margin: -10px 0 0 -18px;
+  padding: 2px 6px;
+  border-radius: 8px;
+  background: #fff;
+  color: #2b2d36;
+  font:
+    800 14px/1.2 system-ui,
+    sans-serif;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
+  white-space: nowrap;
+}
+.mimi-work__press {
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--tone) 22%, transparent);
+  animation: mimi-work-sweep 220ms ease-out forwards;
+}
+.mimi-work__shimmer {
+  border-radius: 6px;
+  background: linear-gradient(
+    100deg,
+    transparent 30%,
+    color-mix(in srgb, var(--tone) 25%, transparent) 50%,
+    transparent 70%
+  );
+  opacity: 0.8;
+}
+.mimi-work__scan {
+  border-top: 2px solid color-mix(in srgb, var(--tone) 60%, transparent);
+  opacity: 0.6;
+}
+.mimi-work__scroll-trail {
+  border-right: 3px solid color-mix(in srgb, var(--tone) 55%, transparent);
+  animation: mimi-work-sweep 700ms ease-out forwards;
+}
+.mimi-work__shake-red {
+  border: 2px solid var(--mimi-error);
+  border-radius: 10px;
+  animation: mimi-work-sweep 400ms ease-out forwards;
+}
+.mimi-scene--still .mimi-fx-layer {
+  display: none;
+}

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { MimiCompanionApi, MimiCompanionState } from "../../../shared/mimi-companion";
 import { effectAction, SPRITE_EFFECTS, type CharacterRenderer } from "./character-renderer";
-import { companionLocomotion, HOP_MS, type CompanionLocomotion } from "./companion-locomotion";
+import { companionLocomotion } from "./companion-locomotion";
 import { companionActionLabel, companionYields } from "./companion-pose";
 import { companionCueDuration } from "./sprite-animation";
 import { CompanionBadge, CompanionHandoff } from "./CompanionBubbles";
@@ -10,6 +10,7 @@ import { PoseActor } from "./PoseActor";
 import { SpriteActor } from "./SpriteActor";
 import { useCompanionGesture } from "./useCompanionGesture";
 import { WorkStateLayer } from "./WorkStateLayer";
+import { useCompanionMotion } from "./useCompanionMotion";
 import { useT } from "../../i18n";
 import "./companion.css";
 
@@ -48,13 +49,13 @@ export function MimiCompanionWindow() {
   // Callbacks registered once still speak the current language.
   const tRef = useRef(t);
   tRef.current = t;
-  const [travel, setTravel] = useState<CompanionLocomotion>({ kind: "none" });
   /** The activity whose move just made contact; shows the impact burst. */
   const [impact, setImpact] = useState<string | null>(null);
   const impactTimer = useRef<number | undefined>(undefined);
   const lastPosition = useRef<{ x: number; y: number } | undefined>(undefined);
-  const lastOrigin = useRef<{ x: number; y: number } | undefined>(undefined);
-  const travelTimer = useRef<number | undefined>(undefined);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const poseRef = useRef<HTMLDivElement>(null);
+  const effectsRef = useRef<HTMLDivElement>(null);
   const [cueActivity, setCueActivity] = useState<MimiCompanionState["activity"] | null>(null);
   const currentCue = useRef<MimiCompanionState["activity"] | null>(null);
   const cueTimer = useRef<number | undefined>(undefined);
@@ -83,6 +84,16 @@ export function MimiCompanionWindow() {
       setError(phase === "start" ? null : tRef.current("pet.companion.chatUnavailable")),
   });
   const humanActive = Boolean(state?.humanActive || hovered || held || menuOpen);
+  const motion = useCompanionMotion({
+    state,
+    visible,
+    humanActive,
+    reducedMotion,
+    dragging: !!dragPosition,
+    root: rootRef,
+    pose: poseRef,
+    effects: effectsRef,
+  });
 
   useEffect(() => {
     let alive = true;
@@ -111,7 +122,6 @@ export function MimiCompanionWindow() {
       off();
       query.removeEventListener("change", changed);
       window.clearTimeout(cueTimer.current);
-      window.clearTimeout(travelTimer.current);
       window.clearTimeout(impactTimer.current);
     };
   }, []);
@@ -187,38 +197,22 @@ export function MimiCompanionWindow() {
     if (remaining > 0) play(remaining);
   }, [state?.activity.id, state?.activity.action, state?.activity.phase, humanActive, visible]);
 
-  // Host relocations walk (or hop, when far) instead of gliding at one speed.
-  // A human drag moves the body directly and is never animated here.
+  // The motion engine moves her (director → composer → compositor). Pointer
+  // targets arrive after their gesture began (the native cursor update): the
+  // one-shot gesture plays where she arrives, not before.
   useEffect(() => {
     if (!state) return;
     const from = lastPosition.current;
-    const origin = state.windowOrigin;
-    const previousOrigin = lastOrigin.current;
     lastPosition.current = state.position;
-    lastOrigin.current = origin;
     if (dragPosition) return;
-    // Another display means another overlay window: there is no path to walk.
-    const crossed =
-      !!origin &&
-      !!previousOrigin &&
-      (origin.x !== previousOrigin.x || origin.y !== previousOrigin.y);
-    const next: CompanionLocomotion =
-      crossed && !reducedMotion && visible && !state.avoidInput
-        ? { kind: "hop", duration: HOP_MS }
-        : companionLocomotion(from, state.position, {
-            reducedMotion,
-            immediate: Boolean(state.avoidInput) || !visible,
-            pace: CHARACTER_RENDERERS[state.appearance]?.pace,
-          });
-    window.clearTimeout(travelTimer.current);
-    setTravel(next);
-    if (next.kind !== "none")
-      travelTimer.current = window.setTimeout(() => setTravel({ kind: "none" }), next.duration);
-    // Pointer targets arrive after their gesture began (the native cursor
-    // update). The gesture plays where the character arrives, not before.
+    const trip = companionLocomotion(from, state.position, {
+      reducedMotion,
+      immediate: Boolean(state.avoidInput) || !visible,
+      pace: CHARACTER_RENDERERS[state.appearance]?.pace,
+    });
     const activity = state.activity;
     if (
-      next.kind !== "none" &&
+      trip.kind !== "none" &&
       activity.phase === "start" &&
       oneShot.current === activity.id &&
       !humanActive &&
@@ -233,10 +227,10 @@ export function MimiCompanionWindow() {
           currentCue.current = null;
           setCueActivity(null);
         },
-        next.duration + companionCueDuration(state),
+        trip.duration + companionCueDuration(state),
       );
     }
-  }, [state?.position.x, state?.position.y, state?.windowOrigin?.x, state?.windowOrigin?.y]);
+  }, [state?.position.x, state?.position.y]);
 
   const ready = useCallback(() => {
     setError(null);
@@ -247,7 +241,7 @@ export function MimiCompanionWindow() {
     window.mimiCompanion.ready({ error: message });
   }, []);
   if (!state) return null;
-  const { Actor, effects, pace } =
+  const { Actor, effects } =
     CHARACTER_RENDERERS[state.appearance] ?? CHARACTER_RENDERERS["mimi-sprite"];
   const cueActive = Boolean(cueActivity && !humanActive && visible);
   // Waiting for the user, a refusal, or a window out of sight speaks first.
@@ -267,7 +261,7 @@ export function MimiCompanionWindow() {
       : state;
   const typing = cueActive && ["type", "key"].includes(presented.activity.action);
   const targetEffect = cueActive && ["click", "scroll", "drag"].includes(presented.activity.action);
-  const position = dragPosition ?? state.position;
+  const position = dragPosition ?? motion.position() ?? state.position;
   const yielding = companionYields(state, humanActive);
   // The docked widget's work badge, carried over her head: what needs the
   // human first, then finished work not yet seen, else a quiet "busy" dot.
@@ -281,8 +275,13 @@ export function MimiCompanionWindow() {
       style={{ visibility: visible ? "visible" : "hidden" }}
     >
       {!humanActive && (
-        <WorkStateLayer state={state} highlights={state.preferences?.highlights !== false} />
+        <WorkStateLayer
+          state={state}
+          extra={motion.overlays}
+          highlights={state.preferences?.highlights !== false}
+        />
       )}
+      <div ref={effectsRef} className="mimi-fx-layer" aria-hidden="true" />
       {targetEffect && state.target && (
         <div
           key={state.activity.id}
@@ -294,23 +293,18 @@ export function MimiCompanionWindow() {
         </div>
       )}
       <div
-        className={`mimi-companion${held ? " mimi-companion--held" : ""}${travel.kind === "hop" ? " mimi-companion--hop" : ""}${travel.kind === "walk" && !reducedMotion ? ` mimi-companion--dash-${travel.facing}` : ""}${yielding ? " mimi-companion--yield" : ""}`}
+        ref={rootRef}
+        className={`mimi-companion${held ? " mimi-companion--held" : ""}${yielding ? " mimi-companion--yield" : ""}`}
         data-appearance={state.appearance}
         data-action={cueActive ? presented.activity.action : "idle"}
         data-perch={state.perch ?? "beside-target"}
-        data-travel={travel.kind}
+        data-segment={motion.segment}
         style={{
           width: Math.round(state.size * 0.7),
           height: state.size,
+          // The engine writes this every frame; a render repeats its last value.
           transform: `translate3d(${position.x}px, ${position.y}px, 0)`,
-          transition:
-            held || state.avoidInput || travel.kind === "hop"
-              ? "none"
-              : travel.kind === "walk"
-                ? `transform ${travel.duration}ms ${pace === "fly" ? "cubic-bezier(0.34, 1.3, 0.64, 1)" : "cubic-bezier(0.33, 0.8, 0.4, 1)"}, width ${travel.duration}ms, height ${travel.duration}ms`
-                : reducedMotion
-                  ? undefined
-                  : "transform 280ms ease-out, width 180ms, height 180ms",
+          transition: held || reducedMotion ? "none" : "width 180ms, height 180ms",
         }}
       >
         <button
@@ -322,19 +316,22 @@ export function MimiCompanionWindow() {
           aria-expanded={menuOpen}
           {...bodyProps}
         >
-          <Actor
-            state={presented}
-            reducedMotion={reducedMotion}
-            moving={moving ?? (travel.kind === "walk" ? travel.facing : null)}
-            cueActive={cueActive}
-            onReady={ready}
-            onError={failed}
-            onContact={() => {
-              setImpact(presented.activity.id);
-              window.clearTimeout(impactTimer.current);
-              impactTimer.current = window.setTimeout(() => setImpact(null), 320);
-            }}
-          />
+          <div ref={poseRef} className="mimi-companion__pose">
+            <Actor
+              state={presented}
+              reducedMotion={reducedMotion}
+              moving={moving ?? motion.facing}
+              cueActive={cueActive}
+              pose={motion.pose}
+              onReady={ready}
+              onError={failed}
+              onContact={() => {
+                setImpact(presented.activity.id);
+                window.clearTimeout(impactTimer.current);
+                impactTimer.current = window.setTimeout(() => setImpact(null), 320);
+              }}
+            />
+          </div>
         </button>
         {/* Sitting on the field, the paws already type; the field is the keyboard. */}
         {typing && state.perch !== "on-field" && (
