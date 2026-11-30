@@ -378,7 +378,6 @@ try {
       own.every((row) => row.outcome === "completed") &&
       own.filter((row) => row.purpose === "main").length === 3 &&
       own.filter((row) => row.purpose === "tool_summary").length === 1 &&
-      state.costState.summary.requests === 4 &&
       state.tokenUsage.totalTokens === 44 &&
       state.status === "unverified_write"
     ) {

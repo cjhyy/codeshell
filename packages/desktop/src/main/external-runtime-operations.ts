@@ -66,25 +66,11 @@ export class ExternalRuntimeOperationRun {
       // individual model calls, or the subscription's actual bill. Keep known
       // Host costs without presenting the subtotal as an exact lifetime total.
       this.usage.noteHistoricalGap(input.sessionId, this.root);
-      // Admission needs an accounting owner, not a fresh billing report. A cold
-      // sessionState() scanned every receipt in the shared store synchronously
-      // while holding this Session's state lock, freezing Electron on each send.
-      // Preserve the adopted checkpoint; explicit history queries recompute it
-      // off Main. The external CLI's own bill remains unknown in either case.
-      const previousSummary = adopted ? state.costState?.summary : undefined;
-      const checkpoint =
-        previousSummary && typeof previousSummary === "object" && !Array.isArray(previousSummary)
-          ? { ...previousSummary, partial: true }
-          : {
-              ...this.usage.summary(),
-              scope: "session",
-              sessionId: input.sessionId,
-              partial: true,
-            };
+      // Admission needs an accounting owner, not a billing report: Session state
+      // keeps only the reference, and history queries read the receipts.
       return {
         costState: {
           ...this.usage.sessionReference(input.sessionId, this.root),
-          summary: checkpoint,
           // Engine restores this opaque store when returning to the native loop.
           // Carry only its documented slot from a validated accounting owner.
           ...(adopted && state.costState?.legacyStore !== undefined

@@ -1,5 +1,5 @@
 import { initialToolsFixtureModule } from "./initial-tools-preset.fixture.js";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -270,6 +270,24 @@ test("protocol usage defaults to owned Session and rejects aggregate escalation 
     scope: "store",
   });
   expect(paidCalls).toBe(1);
+});
+
+test("a run never summarizes receipts and persists only the accounting reference", async () => {
+  const root = directory();
+  const e = engine(root);
+  const summaries = spyOn(e.usageLedger, "summary");
+  try {
+    const result = await e.run("A question", { sessionId: "hot-path", behaviorMode: "quiet" });
+    expect(result.reason).toBe("completed");
+    expect(summaries).not.toHaveBeenCalled();
+  } finally {
+    summaries.mockRestore();
+  }
+  const costState = e.getSessionManager().readSessionState("hot-path").costState!;
+  expect(costState).toMatchObject({ kind: "usage-ledger", sessionId: "hot-path" });
+  expect(costState.accountingSessionId).toEqual(expect.any(String));
+  expect(costState).not.toHaveProperty("summary");
+  expect(e.getUsageSummary({ scope: "session", sessionId: "hot-path" }).requests).toBe(paidCalls);
 });
 
 test("identity-bearing external tool billing updates the owning budget counters once", async () => {

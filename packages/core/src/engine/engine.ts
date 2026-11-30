@@ -3899,9 +3899,10 @@ export class Engine {
     this.usageLedger.recordExternal(this.usageOwnerForSession(sessionId), input);
   }
 
+  /** The accounting reference only: run boundaries never read billing history. */
   private usageCostState(sessionId: string): Record<string, unknown> {
     return {
-      ...this.usageLedger.sessionState(sessionId, this.sessionManager.getStorageDir()),
+      ...this.usageLedger.sessionReference(sessionId, this.sessionManager.getStorageDir()),
       ...(this.config.costStore ? { legacyStore: this.config.costStore.serialize() } : {}),
     };
   }

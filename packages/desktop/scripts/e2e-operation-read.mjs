@@ -641,7 +641,6 @@ try {
       physicalRequests === 4 &&
       own.length === 4 &&
       own.every((row) => row.outcome === "completed") &&
-      state.costState.summary.requests === 4 &&
       state.status === "unverified_write"
     )
       break;
@@ -650,7 +649,6 @@ try {
         `Actual auxiliary requests did not settle: ${JSON.stringify({
           physicalRequests,
           receipts: own.map((row) => row.outcome),
-          summaryRequests: state.costState.summary.requests,
           status: state.status,
         })}`,
       );

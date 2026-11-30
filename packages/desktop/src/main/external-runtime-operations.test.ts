@@ -374,8 +374,8 @@ test("external model billing remains incomplete even before its first token even
   expect(state.costState).toMatchObject({
     kind: "usage-ledger",
     historicalCoverageIncomplete: true,
-    summary: { partial: true, requests: 0 },
   });
+  expect(state.costState).not.toHaveProperty("summary");
 });
 
 test("cold external submissions never scan disk billing history", () => {
@@ -389,11 +389,9 @@ test("cold external submissions never scan disk billing history", () => {
     const f = fixture();
     for (const origin of ["first-follow-up", "next-follow-up"]) {
       f.begin(origin);
-      expect(f.sessions.readSessionState(f.sessionId)?.costState).toMatchObject({
-        kind: "usage-ledger",
-        historicalCoverageIncomplete: true,
-        summary: { partial: true },
-      });
+      const costState = f.sessions.readSessionState(f.sessionId)?.costState;
+      expect(costState).toMatchObject({ kind: "usage-ledger", historicalCoverageIncomplete: true });
+      expect(costState).not.toHaveProperty("summary");
     }
   } finally {
     scan.mockRestore();
@@ -420,9 +418,10 @@ test("cold external leases retain the adopted cost store and auxiliary receipts"
   ledger.settle(receipt, usage);
   ledger.finish(receipt, "completed");
   const costState = {
-    ...ledger.sessionState(f.sessionId, f.root),
+    ...ledger.sessionReference(f.sessionId, f.root),
     legacyStore: { marker: "preserved" },
   };
+  const expectedSummary = ledger.summary({ scope: "session", sessionId: f.sessionId }, f.root);
   f.sessions.recordAuxiliaryUsage(f.sessionId, usage, costState);
   f.sessions.updateSessionState(f.sessionId, {
     title: "retained title",
@@ -445,7 +444,7 @@ test("cold external leases retain the adopted cost store and auxiliary receipts"
     const restarted = new UsageLedger({ storageDir: join(f.root, ".usage-ledger") });
     expect(restarted.adoptSession(f.sessionId, state.costState, f.root)).toBe(true);
     const summary = restarted.summary({ scope: "session", sessionId: f.sessionId }, f.root);
-    expect(summary).toEqual(costState.summary);
+    expect(summary).toEqual(expectedSummary);
     expect(summary.byPurpose).toMatchObject([
       { purpose: "aux_summary", promptTokens: 30, cacheReadTokens: 27, cacheCreationTokens: 1 },
     ]);
