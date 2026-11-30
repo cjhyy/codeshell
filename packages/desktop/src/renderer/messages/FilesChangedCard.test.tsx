@@ -27,12 +27,12 @@ describe("FilesChangedCard", () => {
     expect(html).not.toContain("a.ts");
   });
 
-  test("renders as an inset card instead of a flush-to-edge bar", () => {
+  test("an additions-only summary shows just the added lines", () => {
     const html = renderToStaticMarkup(
-      <FilesChangedCard message={card()} cwd={null} sessionId={null} isLatest />,
+      <FilesChangedCard message={card({ totalRemoved: 0 })} cwd={null} sessionId={null} isLatest />,
     );
-    expect(html).toContain('class="px-3 py-2"');
-    expect(html).toContain("rounded-lg border bg-card p-3 shadow-sm");
+    expect(html).toContain("+5");
+    expect(html).not.toContain(">-0<");
   });
 
   test("multi-file totals", () => {

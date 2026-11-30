@@ -1,5 +1,14 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, ChevronDown, RotateCcw, RotateCw, Eye, X } from "lucide-react";
+import {
+  ChevronRight,
+  ArrowUpRight,
+  Files,
+  FileText,
+  LoaderCircle,
+  RotateCcw,
+  RotateCw,
+  X,
+} from "lucide-react";
 import type { FilesChangedSummaryMessage } from "../types";
 import type { TurnUndoResult } from "../../preload/types";
 import { basename } from "../tool-cards/utils";
@@ -27,6 +36,16 @@ interface Props {
 }
 
 const INITIAL_VISIBLE = 3;
+
+function ChangeCounts({ added, removed }: { added: number; removed: number }) {
+  if (!added && !removed) return null;
+  return (
+    <span className="inline-flex shrink-0 items-baseline gap-2 font-mono text-xs tabular-nums">
+      {added > 0 && <span className="text-status-ok">+{added}</span>}
+      {removed > 0 && <span className="text-status-err">-{removed}</span>}
+    </span>
+  );
+}
 
 /**
  * Codex-style per-turn summary: "已编辑 N 个文件 +X -Y" folded by
@@ -91,6 +110,9 @@ function FilesChangedCardImpl({ message, cwd, sessionId, isLatest }: Props) {
   // Undo/redo needs the session's FileHistory; only the latest turn is peelable.
   const canUndo = localActions && !!sessionId && files.length > 0 && isLatest;
 
+  const historyAction = !canUndo ? "undoDisabled" : undone ? "redo" : "undo";
+  const HistoryIcon = undoing ? LoaderCircle : canUndo && undone ? RotateCw : RotateCcw;
+
   const summarize = (kind: "undo" | "redo", results: TurnUndoResult[]): string => {
     const failures = results.filter((r) => !r.ok);
     if (failures.length > 0) {
@@ -147,32 +169,33 @@ function FilesChangedCardImpl({ message, cwd, sessionId, isLatest }: Props) {
   return (
     <>
       <div className="px-3 py-2">
-        <div className={`rounded-lg border bg-card p-3 shadow-sm${open ? " open" : ""}`}>
-          <div className="flex items-center justify-between gap-2">
-            <Button
+        <div className="min-w-0 rounded-xl border border-border/60 bg-card text-card-foreground">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
+            <button
               type="button"
-              variant="ghost"
-              className="h-auto min-w-0 flex-1 justify-start gap-2 p-0 text-left hover:bg-transparent"
+              className="group inline-flex min-h-7 max-w-full items-center gap-2 rounded text-left text-[13px] font-medium focus-visible:outline-2 focus-visible:outline-ring"
               onClick={() => setOpen((v) => !v)}
               aria-expanded={open}
             >
-              {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-              <span className="font-medium text-foreground">
-                {t("msg.files.editedCount", { count: files.length })}
-              </span>
-              <span className="shrink-0 text-xs tabular-nums">
-                <span className="text-status-ok">+{totalAdded}</span>
-                <span className="text-status-err">-{totalRemoved}</span>
-              </span>
-            </Button>
-            {(canReview || canUndo || (localActions && !!sessionId && files.length > 0)) && (
-              <div className="flex h-7 items-center gap-1">
+              <Files size={15} aria-hidden="true" className="shrink-0 text-muted-foreground" />
+              <span>{t("msg.files.editedCount", { count: files.length })}</span>
+              <ChevronRight
+                size={12}
+                aria-hidden="true"
+                className={`shrink-0 text-muted-foreground group-hover:text-foreground ${open ? "rotate-90" : ""}`}
+              />
+            </button>
+            {(!open || files.length > 1) && (
+              <ChangeCounts added={totalAdded} removed={totalRemoved} />
+            )}
+            {(canReview || (localActions && !!sessionId && files.length > 0)) && (
+              <div className="ml-auto flex shrink-0 items-center gap-1">
                 {canReview && (
                   <Button
                     type="button"
-                    variant="ghost"
+                    variant="secondary"
                     size="sm"
-                    className="h-7 gap-1 px-2 text-xs"
+                    className="h-7 gap-1 border-transparent bg-muted px-2.5 text-xs hover:border-border [&_svg]:size-3"
                     onClick={() => {
                       // Open the docked review panel focused on this card's files
                       // (App listens for this). Fall back to the inline modal if
@@ -194,85 +217,67 @@ function FilesChangedCardImpl({ message, cwd, sessionId, isLatest }: Props) {
                     aria-label={t("msg.files.reviewAria")}
                     title={t("msg.files.reviewTitle")}
                   >
-                    <Eye size={12} />
                     <span>{t("msg.files.review")}</span>
+                    <ArrowUpRight aria-hidden="true" />
                   </Button>
                 )}
-                {/* Undo / Redo toggle — only the latest turn is interactive.
-                  An older card shows a disabled undo explaining it can only
-                  peel from the newest turn. */}
-                {localActions && !!sessionId && files.length > 0 && !isLatest && (
+                {localActions && !!sessionId && files.length > 0 && (
                   <Button
                     type="button"
                     variant="ghost"
-                    size="sm"
-                    className="h-7 gap-1 px-2 text-xs"
-                    disabled
-                    aria-label={t("msg.files.undoDisabledAria")}
-                    title={t("msg.files.undoDisabledTitle")}
+                    size="icon"
+                    className="size-7 text-muted-foreground hover:text-foreground [&_svg]:size-3.5"
+                    disabled={!canUndo || undoing}
+                    aria-busy={undoing}
+                    aria-label={t(`msg.files.${historyAction}Aria`)}
+                    title={t(`msg.files.${historyAction}Title`)}
+                    onClick={undone ? () => void onRedo() : () => setConfirmUndo(true)}
                   >
-                    <RotateCcw size={12} />
-                    <span>{t("msg.files.undo")}</span>
-                  </Button>
-                )}
-                {canUndo && !undone && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 gap-1 px-2 text-xs text-status-err hover:text-status-err"
-                    onClick={() => setConfirmUndo(true)}
-                    disabled={undoing}
-                    aria-label={t("msg.files.undoAria")}
-                    title={t("msg.files.undoTitle")}
-                  >
-                    <RotateCcw size={12} />
-                    <span>{undoing ? t("msg.files.undoing") : t("msg.files.undo")}</span>
-                  </Button>
-                )}
-                {canUndo && undone && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 gap-1 px-2 text-xs"
-                    onClick={() => void onRedo()}
-                    disabled={undoing}
-                    aria-label={t("msg.files.redoAria")}
-                    title={t("msg.files.redoTitle")}
-                  >
-                    <RotateCw size={12} />
-                    <span>{undoing ? t("msg.files.redoing") : t("msg.files.redo")}</span>
+                    <HistoryIcon
+                      aria-hidden="true"
+                      className={undoing ? "motion-safe:animate-spin" : undefined}
+                    />
                   </Button>
                 )}
               </div>
             )}
           </div>
           {undoStatus && (
-            <div className="mt-2 rounded bg-muted/40 p-2 text-xs text-muted-foreground">
+            <div
+              role="status"
+              className="border-t border-border/50 px-3 py-2 text-xs text-muted-foreground"
+            >
               {undoStatus}
             </div>
           )}
           {open && (
-            <div className="mt-2 flex flex-col gap-1">
+            <ul className="m-0 list-none divide-y divide-border/40 rounded-b-xl border-t border-border/50 bg-muted/20 p-0">
               {visible.map((f) => (
-                <div key={f.path} className="flex items-center gap-2 rounded px-2 py-1 text-xs">
+                <li
+                  key={f.path}
+                  className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 px-3 py-2 text-xs"
+                >
+                  <FileText size={14} aria-hidden="true" className="text-muted-foreground" />
                   {localActions ? (
                     <a
                       href="#"
-                      className="min-w-0 flex-1 truncate font-mono"
+                      className="truncate font-mono hover:underline underline-offset-2 focus-visible:outline-ring"
                       title={f.path}
                       onClick={(e) => openFileTarget(e, { path: f.path, cwd, reference: f.origin })}
                     >
                       {basename(f.path)}
                     </a>
                   ) : (
-                    <span className="min-w-0 flex-1 truncate font-mono" title={f.path}>
+                    <span className="truncate font-mono" title={f.path}>
                       {basename(f.path)}
                     </span>
                   )}
+                  <ChangeCounts added={f.added} removed={f.removed} />
                   {f.origin && (
-                    <span className="shrink-0 text-muted-foreground" data-file-origin>
+                    <span
+                      className="col-span-2 col-start-2 text-[11px] text-muted-foreground empty:hidden"
+                      data-file-origin
+                    >
                       {[
                         f.origin.ref?.presence === "missing" ? t("externalFiles.missing") : null,
                         f.origin.ref?.contentRef?.linkedWorktree ? t("externalFiles.linked") : null,
@@ -289,22 +294,22 @@ function FilesChangedCardImpl({ message, cwd, sessionId, isLatest }: Props) {
                         .join(" · ")}
                     </span>
                   )}
-                  <span className="text-status-ok">+{f.added}</span>
-                  <span className="text-status-err">-{f.removed}</span>
-                </div>
+                </li>
               ))}
               {remaining > 0 && (
-                <Button
-                  type="button"
-                  variant="link"
-                  size="sm"
-                  className="mt-1 h-auto justify-start p-0 text-xs"
-                  onClick={() => setShowAll(true)}
-                >
-                  {t("msg.files.showMore", { count: remaining })}
-                </Button>
+                <li>
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="sm"
+                    className="h-8 pl-9 text-xs text-muted-foreground hover:text-foreground"
+                    onClick={() => setShowAll(true)}
+                  >
+                    {t("msg.files.showMore", { count: remaining })}
+                  </Button>
+                </li>
               )}
-            </div>
+            </ul>
           )}
         </div>
       </div>
