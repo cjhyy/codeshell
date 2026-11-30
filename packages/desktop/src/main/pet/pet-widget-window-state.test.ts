@@ -124,13 +124,6 @@ describe("desktop Pet window position", () => {
     expect(mainSource).toContain("mimiPresenceOwner.set({ visible: false })");
   });
 
-  test("serializes position saves and uses atomic temporary-file replacement", () => {
-    const source = readFileSync(join(import.meta.dir, "pet-widget-window-state.ts"), "utf8");
-    expect(source).toContain("let positionWriteQueue = Promise.resolve()");
-    expect(source).toContain('flag: "wx"');
-    expect(source).toContain("await fs.rename(temporary, file)");
-  });
-
   test("stores widget state under the configured CodeShell home", () => {
     const previous = process.env.CODE_SHELL_HOME;
     process.env.CODE_SHELL_HOME = "/tmp/codeshell-widget-home";

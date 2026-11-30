@@ -71,6 +71,7 @@ import type {
   MobilePermissionMode,
   MobilePermissionModeSnapshotEntry,
   PetPeek,
+  SelectionForkSessionResult,
   SummaryForkSessionResult,
 } from "../preload/types";
 import {
@@ -97,7 +98,9 @@ import { TrustGate } from "./workspace-trust/TrustGate";
 import { loadGitPrefs } from "./gitPrefs";
 import { createEventCoalescer } from "./streamCoalescer";
 import { fromSettingsPermissionMode, type PermissionMode } from "./chat/PermissionPill";
-import { copyContextPackageOverrides } from "./contextSelection";
+import { copyContextPackageOverrides, handoffSummaryFromTurn } from "./contextSelection";
+import { MAX_HANDOFF_CHARS } from "./externalRuntimeRun";
+import { parseExternalRuntimeModelKey } from "../shared/external-runtime-models";
 import type { ModelOption } from "./chat/ModelPill";
 import {
   isExternalRuntimeModelKey,
@@ -199,6 +202,9 @@ function PageLoading({ label }: { label: string }) {
   );
 }
 
+/** Per-message search match counts for the current query (see matchCount). */
+const searchMatchCounts = new WeakMap<object, { query: string; count: number }>();
+
 function App() {
   useThemeAudio();
   const toast = useToast();
@@ -286,6 +292,10 @@ function App() {
     () => setContextSelectionRequest((request) => request + 1),
     [],
   );
+  // Stable identity for the memoized chat view; the handler itself reads live state.
+  const summaryHandoffsRef = useRef(new Set<string>());
+  const summarizeToNewSessionRef = useRef<() => void>(() => {});
+  const requestSummaryHandoff = useCallback(() => summarizeToNewSessionRef.current(), []);
   /** Cmd+P / sidebar 搜索 — cross-project session picker (modal). */
   const [sessionSearchOpen, setSessionSearchOpen] = useState(false);
   // The GLOBAL default model — the choice that seeds *new* sessions. Lives in
@@ -1774,6 +1784,10 @@ function App() {
           ? m.text
           : "";
       if (!text) return n;
+      // Messages are immutable snapshots: while a query is open only the
+      // streaming tail is recounted on each batch, not the whole transcript.
+      const cached = searchMatchCounts.get(m);
+      if (cached?.query === q) return n + cached.count;
       let count = 0;
       const lower = text.toLowerCase();
       let idx = lower.indexOf(q);
@@ -1781,6 +1795,7 @@ function App() {
         count++;
         idx = lower.indexOf(q, idx + q.length);
       }
+      searchMatchCounts.set(m, { query: q, count });
       return n + count;
     }, 0);
   }, [searchMessages, searchQuery]);
@@ -2091,7 +2106,7 @@ function App() {
   };
 
   const handleContextPackageCreated = async (
-    result: SummaryForkSessionResult,
+    result: SelectionForkSessionResult | SummaryForkSessionResult,
     sourceBucket: string,
     options?: ContextPackageCreatedOptions,
   ): Promise<void> => {
@@ -2145,6 +2160,61 @@ function App() {
       [projectBucketSegmentFor(projectId)]: loadSessionIndex(projectId),
     }));
     if (options?.shouldActivate() ?? true) handleSelectSession(projectId, created.sessionId);
+  };
+
+  /**
+   * One click: the session's own main model writes a handoff summary as an
+   * ordinary turn, then a new session starts from that text. Whatever runs the
+   * session writes it (the Engine, Claude Code, Codex), so nothing here has to
+   * resolve a model, and the user watches the summary arrive and can stop it.
+   */
+  summarizeToNewSessionRef.current = (): void => {
+    const bucket = activeBucket;
+    const sourceSessionId = resolveEngineSessionIdForBucket(bucket);
+    if (!sourceSessionId || busy || summaryHandoffsRef.current.has(bucket)) return;
+    const clientMessageId = crypto.randomUUID();
+    const sourceTitle = sessionTitleForTop?.trim();
+    summaryHandoffsRef.current.add(bucket);
+    void send(t("chat.contextPackage.summaryPrompt"), { clientMessageId, suppressGoal: true })
+      .then(async () => {
+        // The run settles one render before its last message is folded.
+        let turn = handoffSummaryFromTurn([], clientMessageId);
+        for (let attempt = 0; attempt < 60 && turn.status === "pending"; attempt += 1) {
+          turn = handoffSummaryFromTurn(
+            transcriptsRef.current[bucket]?.messages ?? [],
+            clientMessageId,
+          );
+          if (turn.status === "pending") await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        // A stopped or failed turn already explained itself in the stream.
+        if (turn.status === "failed") return;
+        if (turn.status !== "ready") throw new Error(t("chat.contextPackage.summaryMissing"));
+        const result = await window.codeshell.forkSession({
+          sourceSessionId,
+          mode: "summary",
+          summary: turn.summary,
+        });
+        if (result.mode !== "summary") throw new Error(t("chat.contextPackage.summaryMissing"));
+        await handleContextPackageCreated(
+          {
+            ...result,
+            ...(sourceTitle
+              ? { titleSuggestion: t("chat.contextPackage.summaryTitle", { title: sourceTitle }) }
+              : {}),
+          },
+          bucket,
+          { shouldActivate: () => activeBucketRef.current === bucket },
+        );
+      })
+      .catch((error) => {
+        toast({
+          message: t("chat.contextPackage.failed", {
+            error: error instanceof Error ? error.message : String(error),
+          }),
+          variant: "error",
+        });
+      })
+      .finally(() => summaryHandoffsRef.current.delete(bucket));
   };
 
   const platformClass = isMac ? "platform-darwin" : "";
@@ -2673,6 +2743,10 @@ function App() {
                     turnEpoch={state.turnEpoch}
                     engineSessionId={state.sessionId ?? engineSessionIdForActive()}
                     liveTurnActive={liveTurnActive}
+                    onSummarizeToNewSession={requestSummaryHandoff}
+                    handoffCharLimit={
+                      parseExternalRuntimeModelKey(activeModelKey) ? MAX_HANDOFF_CHARS : undefined
+                    }
                     onContextPackageCreated={(result, options) =>
                       handleContextPackageCreated(result, activeBucket, options)
                     }

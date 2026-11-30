@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import type { RawTranscriptEvent, SummaryForkSessionResult } from "../preload/types";
+import type { RawTranscriptEvent, SelectionForkSessionResult } from "../preload/types";
 import { ensureMiniDom, flushMicrotasks } from "./test-utils/renderHook";
 import { MessageStream } from "./MessageStream";
 import type { Message } from "./types";
@@ -76,19 +76,17 @@ const rawEvents: RawTranscriptEvent[] = [
   },
 ];
 
-const summaryResult: SummaryForkSessionResult = {
+const summaryResult: SelectionForkSessionResult = {
   sessionId: "packaged-target",
-  mode: "summary",
-  summary: "packaged context",
-  sourceRange: { fromEventId: "old-user", toEventId: "old-boundary" },
-  estimatedTokens: 42,
+  mode: "selection",
   forkedFrom: {
     sessionId: "old-session",
-    mode: "summary",
+    mode: "selection",
     sourceEventCount: 2,
     createdAt: 3,
   },
   workspace: { root: "/tmp/project", kind: "main" },
+  copiedEventCount: 2,
 };
 
 const displayMessages: Message[] = [
@@ -164,15 +162,14 @@ describe("MessageStream context selection session boundary", () => {
     expect(contextTurnButtons(container)).toHaveLength(0);
   });
 
-  test("cancelling while the summary is packaging cancels the source session run", async () => {
-    const pendingFork = deferred<SummaryForkSessionResult>();
+  test("keeps the selection open while the copy is in flight, without cancelling the source", async () => {
+    const pendingFork = deferred<SelectionForkSessionResult>();
     const cancelled: Array<string | undefined> = [];
     const created: string[] = [];
     Object.assign(window.codeshell, {
       forkSession: () => pendingFork.promise,
       cancel: async (sessionId?: string) => {
         cancelled.push(sessionId);
-        pendingFork.reject(new Error("Run aborted"));
       },
     });
     const render = async (contextSelectionRequest: number) => {
@@ -212,15 +209,19 @@ describe("MessageStream context selection session boundary", () => {
       await flushMicrotasks();
     });
 
-    expect(cancelled).toEqual(["old-session"]);
-    expect(created).toEqual([]);
-    expect(renderedText(container)).not.toContain("Run aborted");
-    expect(reactPropsOf(mergeButton(container)).disabled).toBe(false);
+    // Copying runs no model, so there is nothing to cancel in the source session.
+    expect(cancelled).toEqual([]);
     expect(contextTurnButtons(container)).toHaveLength(1);
+    await act(async () => {
+      pendingFork.resolve(summaryResult);
+      await flushMicrotasks();
+    });
+    expect(created).toEqual(["packaged-target"]);
+    expect(contextTurnButtons(container)).toHaveLength(0);
   });
 
   test("registers a deferred package without activating it after the source session changes", async () => {
-    const pendingFork = deferred<SummaryForkSessionResult>();
+    const pendingFork = deferred<SelectionForkSessionResult>();
     const registered: string[] = [];
     let activeSessionId = "old-session";
     Object.assign(window.codeshell, {
@@ -228,7 +229,7 @@ describe("MessageStream context selection session boundary", () => {
     });
 
     const onContextPackageCreated = (
-      result: SummaryForkSessionResult,
+      result: SelectionForkSessionResult,
       options?: { shouldActivate?: () => boolean },
     ) => {
       registered.push(result.sessionId);
@@ -274,8 +275,8 @@ describe("MessageStream context selection session boundary", () => {
   });
 
   test("ignores a deferred packaging rejection after the source session changes", async () => {
-    const oldFork = deferred<SummaryForkSessionResult>();
-    const newFork = deferred<SummaryForkSessionResult>();
+    const oldFork = deferred<SelectionForkSessionResult>();
+    const newFork = deferred<SelectionForkSessionResult>();
     Object.assign(window.codeshell, {
       forkSession: ({ sourceSessionId }: { sourceSessionId: string }) =>
         sourceSessionId === "old-session" ? oldFork.promise : newFork.promise,
@@ -329,8 +330,8 @@ describe("MessageStream context selection session boundary", () => {
     expect(contextTurnButtons(container)).toHaveLength(1);
   });
 
-  test("freezes the selected range while packaging, including manually invoked turn handlers", async () => {
-    const pendingFork = deferred<SummaryForkSessionResult>();
+  test("freezes the picked turns while copying, including manually invoked turn handlers", async () => {
+    const pendingFork = deferred<SelectionForkSessionResult>();
     const calls: unknown[] = [];
     const registered: Array<{ sessionId: string; shouldActivate: boolean }> = [];
     const events: RawTranscriptEvent[] = ["first", "second", "third"].flatMap((text, index) => [
@@ -409,17 +410,13 @@ describe("MessageStream context selection session boundary", () => {
     expect(calls).toEqual([
       {
         sourceSessionId: "old-session",
-        mode: "summary",
-        fromEventId: "u1",
-        toEventId: "b2",
+        mode: "selection",
+        ranges: [{ fromEventId: "u1", toEventId: "b2" }],
       },
     ]);
 
     await act(async () => {
-      pendingFork.resolve({
-        ...summaryResult,
-        sourceRange: { fromEventId: "u1", toEventId: "b2" },
-      });
+      pendingFork.resolve(summaryResult);
       await flushMicrotasks();
     });
     expect(registered).toEqual([{ sessionId: "packaged-target", shouldActivate: true }]);
@@ -427,8 +424,8 @@ describe("MessageStream context selection session boundary", () => {
   });
 
   test("coalesces merge clicks before commit and unlocks the same selection after a failed fork", async () => {
-    const firstFork = deferred<SummaryForkSessionResult>();
-    const retryFork = deferred<SummaryForkSessionResult>();
+    const firstFork = deferred<SelectionForkSessionResult>();
+    const retryFork = deferred<SelectionForkSessionResult>();
     const calls: unknown[] = [];
     const registered: string[] = [];
     Object.assign(window.codeshell, {
@@ -495,9 +492,8 @@ describe("MessageStream context selection session boundary", () => {
     expect(calls).toEqual([
       {
         sourceSessionId: "old-session",
-        mode: "summary",
-        fromEventId: "old-user",
-        toEventId: "old-boundary",
+        mode: "selection",
+        ranges: [{ fromEventId: "old-user", toEventId: "old-boundary" }],
       },
       calls[0],
     ]);
@@ -510,7 +506,7 @@ describe("MessageStream context selection session boundary", () => {
     expect(contextTurnButtons(container)).toHaveLength(0);
   });
 
-  test("sends the inclusive raw-event range for a reverse continuous turn selection", async () => {
+  test("sends one verbatim range per picked turn, skipping the turns left unpicked", async () => {
     const calls: unknown[] = [];
     const createdTitles: Array<string | undefined> = [];
     const events: RawTranscriptEvent[] = [
@@ -587,11 +583,64 @@ describe("MessageStream context selection session boundary", () => {
     expect(calls).toEqual([
       {
         sourceSessionId: "old-session",
-        mode: "summary",
-        fromEventId: "u1",
-        toEventId: "b3",
+        mode: "selection",
+        ranges: [
+          { fromEventId: "u1", toEventId: "b1" },
+          { fromEventId: "u3", toEventId: "b3" },
+        ],
       },
     ]);
     expect(createdTitles).toEqual(["first"]);
+  });
+
+  test("with nothing picked, the same button asks the session's model for a summary", async () => {
+    const forks: unknown[] = [];
+    let summaries = 0;
+    Object.assign(window.codeshell, {
+      getSessionRawEvents: async (): Promise<RawTranscriptEvent[]> => [
+        {
+          id: "u1",
+          type: "message",
+          turnNumber: 0,
+          timestamp: 1,
+          data: { role: "user", content: "first" },
+        },
+        { id: "b1", type: "turn_boundary", turnNumber: 1, timestamp: 2, data: {} },
+      ],
+      forkSession: async (params: unknown) => {
+        forks.push(params);
+        return summaryResult;
+      },
+    });
+    const render = async (contextSelectionRequest: number) =>
+      act(async () => {
+        root?.render(
+          <MessageStream
+            messages={multiTurnDisplayMessages}
+            engineSessionId="old-session"
+            liveTurnActive={false}
+            onContextPackageCreated={() => {}}
+            onSummarizeToNewSession={() => {
+              summaries += 1;
+            }}
+            contextSelectionRequest={contextSelectionRequest}
+          />,
+        );
+        await flushMicrotasks();
+      });
+    await render(0);
+    await render(1);
+
+    expect(renderedText(mergeButton(container))).toBe("让模型写摘要并开新会话");
+    expect(reactPropsOf(mergeButton(container)).disabled).toBe(false);
+    await act(async () => {
+      reactPropsOf(mergeButton(container)).onClick();
+      await flushMicrotasks();
+    });
+
+    expect(summaries).toBe(1);
+    // The summary is a turn of the source session, not a copy made here.
+    expect(forks).toEqual([]);
+    expect(contextTurnButtons(container)).toHaveLength(0);
   });
 });

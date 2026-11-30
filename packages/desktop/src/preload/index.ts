@@ -799,14 +799,14 @@ contextBridge.exposeInMainWorld("codeshell", {
   forkSession: (params: {
     sourceSessionId: string;
     targetSessionId?: string;
-    mode: "full" | "summary";
+    mode: "full" | "summary" | "selection";
     forkKind?: "side";
     throughEventId?: string;
-    fromEventId?: string;
-    toEventId?: string;
+    ranges?: Array<{ fromEventId: string; toEventId: string }>;
+    summary?: string;
     quickChatClaimId?: string;
   }) =>
-    rpc("agent/forkSession", params, params.mode === "summary" ? 0 : undefined).then(
+    rpc("agent/forkSession", params).then(
       rpcResult<ForkSessionResult>,
     ),
   compactSession: (sessionId: string) =>
@@ -1376,6 +1376,16 @@ contextBridge.exposeInMainWorld("codeshell", {
   setBadgeCount: (count: number) => ipcRenderer.invoke("badge:set", count),
   newWindow: () => ipcRenderer.invoke("window:new"),
   getAppVersion: () => ipcRenderer.invoke("app:version"),
+  perfDebug: Object.freeze({
+    request: (request: import("../shared/perf-debug").PerfDebugRequest) =>
+      ipcRenderer.invoke("debug:perf", request),
+    onChanged: (cb: (state: import("../shared/perf-debug").PerfDebugState) => void) => {
+      const h = (_e: IpcRendererEvent, state: import("../shared/perf-debug").PerfDebugState) =>
+        cb(state);
+      ipcRenderer.on("debug:perf:changed", h);
+      return () => ipcRenderer.removeListener("debug:perf:changed", h);
+    },
+  }),
   managedRuntimes: Object.freeze({
     list: () => ipcRenderer.invoke("managed-runtimes:list"),
     resolve: (id: string) => ipcRenderer.invoke("managed-runtimes:resolve", id),

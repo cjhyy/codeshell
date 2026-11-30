@@ -1425,16 +1425,45 @@ export class AgentServer {
       typeof params.targetSessionId === "string" ? params.targetSessionId : undefined;
     const throughEventId =
       typeof params.throughEventId === "string" ? params.throughEventId : undefined;
-    const fromEventId = typeof params.fromEventId === "string" ? params.fromEventId : undefined;
-    const toEventId = typeof params.toEventId === "string" ? params.toEventId : undefined;
     const mode = params.mode;
     const isSideFork = params.forkKind === "side";
-    if (!sourceSessionId || (mode !== "full" && mode !== "summary")) {
+    if (!sourceSessionId || (mode !== "full" && mode !== "summary" && mode !== "selection")) {
       this.transport.send(
         createErrorResponse(
           req.id,
           ErrorCodes.InvalidParams,
-          "forkSession requires sourceSessionId and mode=full|summary",
+          "forkSession requires sourceSessionId and mode=full|summary|selection",
+        ),
+      );
+      return;
+    }
+    // A summary is written by the source's own model as an ordinary turn and
+    // handed in as text. This process never writes one, so it never has to
+    // resolve the source's model.
+    if (
+      mode === "summary" &&
+      (typeof params.summary !== "string" ||
+        !params.summary.trim() ||
+        ["fromEventId", "toEventId", "throughEventId", "forkKind", "quickChatClaimId"].some(
+          (field) => params[field] !== undefined,
+        ))
+    ) {
+      this.transport.send(
+        createErrorResponse(
+          req.id,
+          ErrorCodes.InvalidParams,
+          "summary fork requires only non-empty summary text covering the whole source",
+        ),
+      );
+      return;
+    }
+    const ranges = mode === "selection" ? selectionForkRanges(params) : undefined;
+    if (mode === "selection" && !ranges) {
+      this.transport.send(
+        createErrorResponse(
+          req.id,
+          ErrorCodes.InvalidParams,
+          "selection fork requires only a non-empty ranges list of fromEventId/toEventId",
         ),
       );
       return;
@@ -1455,31 +1484,6 @@ export class AgentServer {
     if (params.throughEventId !== undefined && typeof params.throughEventId !== "string") {
       this.transport.send(
         createErrorResponse(req.id, ErrorCodes.InvalidParams, "throughEventId must be a string"),
-      );
-      return;
-    }
-    if (mode === "summary" && (!fromEventId || !toEventId)) {
-      this.transport.send(
-        createErrorResponse(
-          req.id,
-          ErrorCodes.InvalidParams,
-          "summary fork requires fromEventId and toEventId",
-        ),
-      );
-      return;
-    }
-    if (
-      mode === "summary" &&
-      (params.throughEventId !== undefined ||
-        params.forkKind !== undefined ||
-        params.quickChatClaimId !== undefined)
-    ) {
-      this.transport.send(
-        createErrorResponse(
-          req.id,
-          ErrorCodes.InvalidParams,
-          "summary fork only accepts fromEventId/toEventId range fields",
-        ),
       );
       return;
     }
@@ -1551,7 +1555,8 @@ export class AgentServer {
           (await this.chatManager.getOrCreatePersisted(
             sourceSessionId,
             this.lastSliceBySession.get(sourceSessionId),
-            mode === "summary",
+            // No fork runs a model here, so the source's model is not restored.
+            false,
           )) ?? undefined;
         if (source) {
           this.rememberSessionSlice(sourceSessionId, {
@@ -1603,62 +1608,33 @@ export class AgentServer {
     }
     try {
       if (mode === "summary") {
-        const sourceRange = { fromEventId: fromEventId!, toEventId: toEventId! };
-        const packageAndPublish = async (signal?: AbortSignal) => {
-          const selected = engine.selectContextPackage(sourceSessionId, sourceRange);
-          const packaged = await engine.summarizeContextPackage(
-            selected.messages,
-            signal,
-            sourceSessionId,
-          );
-          const result = engine.createSummaryFork(sourceSessionId, {
-            targetSessionId,
-            ...sourceRange,
-            summary: packaged.summary,
-            sourceEventCount: selected.sourceEventCount,
-            estimatedTokens: packaged.estimatedTokens,
-          });
-          return { selected, packaged, result };
-        };
-        let packagedResult: Awaited<ReturnType<typeof packageAndPublish>>;
-        if (source) {
-          packagedResult = await source.runExclusive(packageAndPublish);
-        } else {
-          if (this.running)
-            throw new Error("source session is still producing or has queued turns");
-          this.running = true;
-          this.abortController = new AbortController();
-          try {
-            packagedResult = await packageAndPublish(this.abortController.signal);
-          } finally {
-            this.abortController = null;
-            this.running = false;
-          }
-        }
-        const { packaged, result } = packagedResult;
-        const workspace = result.bundle.state.workspace ?? {
-          root: result.bundle.state.cwd,
-          kind: "main" as const,
-        };
+        const summary = params.summary as string;
+        const published = engine.createProvidedSummaryFork(sourceSessionId, {
+          targetSessionId,
+          summary,
+        });
+        const state = published.result.bundle.state;
         this.transport.send(
           createResponse(req.id, {
-            sessionId: result.bundle.state.sessionId,
+            sessionId: state.sessionId,
             mode: "summary",
-            summary: packaged.summary,
-            sourceRange,
-            estimatedTokens: packaged.estimatedTokens,
-            forkedFrom: result.lineage,
-            workspace,
+            summary,
+            sourceRange: published.sourceRange,
+            estimatedTokens: published.estimatedTokens,
+            forkedFrom: published.result.lineage,
+            workspace: state.workspace ?? { root: state.cwd, kind: "main" as const },
           }),
         );
         return;
       }
-      const result = engine.forkSession(
-        sourceSessionId,
-        isSideFork
-          ? { targetSessionId, snapshotMode: "completed", ephemeral: true }
-          : { targetSessionId, throughEventId },
-      );
+      const result = ranges
+        ? engine.createSelectionFork(sourceSessionId, { targetSessionId, ranges })
+        : engine.forkSession(
+            sourceSessionId,
+            isSideFork
+              ? { targetSessionId, snapshotMode: "completed", ephemeral: true }
+              : { targetSessionId, throughEventId },
+          );
       const workspace = result.bundle.state.workspace ?? {
         root: result.bundle.state.cwd,
         kind: "main" as const,
@@ -1666,7 +1642,7 @@ export class AgentServer {
       this.transport.send(
         createResponse(req.id, {
           sessionId: result.bundle.state.sessionId,
-          mode: "full",
+          mode: ranges ? "selection" : "full",
           forkedFrom: result.lineage,
           workspace,
           copiedEventCount: result.copiedEventCount,
@@ -4286,4 +4262,22 @@ function isValidPermissionMode(value: unknown): value is PermissionMode {
     value === "auto" ||
     value === "plan"
   );
+}
+
+/** A selection fork carries only ranges; reject stray cursor fields from other fork modes. */
+function selectionForkRanges(
+  params: Record<string, unknown>,
+): Array<{ fromEventId: string; toEventId: string }> | undefined {
+  const stray = ["throughEventId", "fromEventId", "toEventId", "forkKind", "quickChatClaimId"];
+  if (stray.some((key) => params[key] !== undefined)) return undefined;
+  const raw = params.ranges;
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const ranges: Array<{ fromEventId: string; toEventId: string }> = [];
+  for (const item of raw) {
+    const { fromEventId, toEventId } = (item ?? {}) as Record<string, unknown>;
+    if (typeof fromEventId !== "string" || !fromEventId) return undefined;
+    if (typeof toEventId !== "string" || !toEventId) return undefined;
+    ranges.push({ fromEventId, toEventId });
+  }
+  return ranges;
 }

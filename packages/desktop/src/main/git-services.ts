@@ -3,10 +3,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
-import {
-  isManagedWorktreeBranch,
-  normalizeWorktreeBranchPrefix,
-} from "@cjhyy/code-shell-capability-coding/git";
+import { isManagedWorktreeBranch } from "@cjhyy/code-shell-capability-coding/git";
 import { canonicalPath } from "@cjhyy/code-shell-core/internal";
 
 const execFileAsync = promisify(execFile);
@@ -27,20 +24,6 @@ export interface GitBranches {
   isRepo: boolean;
   current: string | null;
   branches: string[];
-}
-
-export interface WorktreeInfo {
-  path: string;
-  branch: string | null;
-  head: string | null;
-  current: boolean;
-}
-
-export interface CreatedWorktree {
-  path: string;
-  name: string;
-  branch: string;
-  originalBranch: string | null;
 }
 
 export type StaleWorktreeSkipReason =
@@ -144,84 +127,6 @@ export async function getGitStatusForReview(cwd: string): Promise<GitStatus> {
   return { branch, entries, clean: entries.length === 0 };
 }
 
-/**
- * Per-file added/removed line counts for the changed-files tree (TODO 2.3a).
- * `git diff --numstat HEAD` covers both staged and unstaged changes vs HEAD in
- * one shot; binary files report "-\t-" (we map to 0/0). Untracked files don't
- * appear in numstat — callers fall back to no badge for those. Returns a map
- * keyed by repo-relative path. Best-effort: an error yields an empty map.
- */
-export async function getGitNumstat(
-  cwd: string,
-): Promise<Record<string, { added: number; removed: number }>> {
-  const out: Record<string, { added: number; removed: number }> = {};
-  let raw: string;
-  try {
-    raw = await gitRun(cwd, ["diff", "--numstat", "HEAD"]);
-  } catch {
-    // No HEAD yet (fresh repo) or not a repo — try the index-only form.
-    try {
-      raw = await gitRun(cwd, ["diff", "--numstat", "--cached"]);
-    } catch {
-      return out;
-    }
-  }
-  for (const line of raw.split("\n")) {
-    if (!line.trim()) continue;
-    // Format: "<added>\t<removed>\t<path>"; binary → "-\t-\t<path>".
-    const m = /^(\S+)\t(\S+)\t(.+)$/.exec(line);
-    if (!m) continue;
-    const added = m[1] === "-" ? 0 : parseInt(m[1], 10) || 0;
-    const removed = m[2] === "-" ? 0 : parseInt(m[2], 10) || 0;
-    out[m[3].trim()] = { added, removed };
-  }
-  return out;
-}
-
-/**
- * Changed files for a committed range (TODO 2.3a — committed/branch review
- * scopes). `range` is a git revision range:
- *   - "HEAD~1..HEAD"           → the last commit's files (committed scope)
- *   - "<base>...HEAD"          → diverged-from-base files (branch scope)
- * Returns status-like entries (porcelain X-slot letter from --name-status) +
- * per-file numstat, so the review tree renders the same way as the working-tree
- * scopes. Best-effort: an error (e.g. no HEAD~1 on a 1-commit repo) yields empty.
- */
-export async function getGitRangeChanges(
-  cwd: string,
-  range: string,
-): Promise<{
-  entries: GitStatusEntry[];
-  numstat: Record<string, { added: number; removed: number }>;
-}> {
-  const entries: GitStatusEntry[] = [];
-  const numstat: Record<string, { added: number; removed: number }> = {};
-  try {
-    const nameStatus = await gitRun(cwd, ["diff", "--name-status", range]);
-    for (const line of nameStatus.split("\n")) {
-      if (!line.trim()) continue;
-      // "<X>\t<path>" or "R100\t<old>\t<new>" for renames.
-      const parts = line.split("\t");
-      const x = parts[0]?.[0] ?? "M"; // A/M/D/R…
-      const path = (parts.length >= 3 ? parts[2] : parts[1])?.trim();
-      if (path) entries.push({ code: `${x} `, path });
-    }
-    const ns = await gitRun(cwd, ["diff", "--numstat", range]);
-    for (const line of ns.split("\n")) {
-      if (!line.trim()) continue;
-      const m = /^(\S+)\t(\S+)\t(.+)$/.exec(line);
-      if (!m) continue;
-      numstat[m[3].trim()] = {
-        added: m[1] === "-" ? 0 : parseInt(m[1], 10) || 0,
-        removed: m[2] === "-" ? 0 : parseInt(m[2], 10) || 0,
-      };
-    }
-  } catch {
-    // empty
-  }
-  return { entries, numstat };
-}
-
 /** The base branch to diff against for "branch" review scope: main/master if
  *  present, else the upstream tracking branch, else empty (caller skips). */
 export async function getGitBranchBase(cwd: string): Promise<string> {
@@ -284,7 +189,11 @@ export async function getGitBranches(cwd: string): Promise<GitBranches> {
   return { ...head, branches };
 }
 
-export async function switchGitBranch(cwd: string, branch: string, beforeChange?: () => Promise<void>): Promise<GitBranches> {
+export async function switchGitBranch(
+  cwd: string,
+  branch: string,
+  beforeChange?: () => Promise<void>,
+): Promise<GitBranches> {
   const trimmed = branch.trim();
   if (!trimmed) throw new Error("Branch is required");
 
@@ -297,7 +206,11 @@ export async function switchGitBranch(cwd: string, branch: string, beforeChange?
   return getGitBranches(cwd);
 }
 
-export async function stashAndSwitchGitBranch(cwd: string, branch: string, beforeChange?: () => Promise<void>): Promise<GitBranches> {
+export async function stashAndSwitchGitBranch(
+  cwd: string,
+  branch: string,
+  beforeChange?: () => Promise<void>,
+): Promise<GitBranches> {
   const trimmed = branch.trim();
   if (!trimmed) throw new Error("Branch is required");
 
@@ -315,69 +228,6 @@ export async function stashAndSwitchGitBranch(cwd: string, branch: string, befor
   ]);
   await gitRun(cwd, ["switch", trimmed]);
   return getGitBranches(cwd);
-}
-
-export async function createPermanentWorktree(
-  cwd: string,
-  requestedName: string,
-  branchPrefix?: string,
-): Promise<CreatedWorktree> {
-  const root = (await gitRun(cwd, ["rev-parse", "--show-toplevel"])).trim();
-  const name = normalizeWorktreeName(requestedName);
-  const suffix = Date.now().toString(36);
-  const prefix = normalizeWorktreeBranchPrefix(branchPrefix);
-  const branch = `${prefix}${name}-${suffix}`;
-  const worktreePath = path.resolve(root, "..", ".worktrees", `${name}-${suffix}`);
-
-  let originalBranch: string | null;
-  try {
-    originalBranch = (await gitRun(root, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
-  } catch {
-    originalBranch = null;
-  }
-
-  await fs.mkdir(path.dirname(worktreePath), { recursive: true });
-  await gitRun(root, ["worktree", "add", "-b", branch, worktreePath]);
-  // No node_modules / .venv / .pnpm-store symlinks: in a bun or pnpm
-  // workspace monorepo, root node_modules holds RELATIVE symlinks like
-  // `@scope/pkg -> ../../packages/pkg`. Symlinking the whole tree into
-  // ../.worktrees/foo would make those workspace links resolve to the
-  // SOURCE repo's packages/*, not the worktree's — silent
-  // edits-don't-take-effect bugs. Users should `bun install` in the
-  // worktree themselves; correct over fast.
-  return { path: worktreePath, name, branch, originalBranch };
-}
-
-export async function listGitWorktrees(cwd: string): Promise<WorktreeInfo[]> {
-  let root: string;
-  try {
-    root = (await gitRun(cwd, ["rev-parse", "--show-toplevel"])).trim();
-  } catch {
-    return [];
-  }
-
-  const raw = await gitRun(root, ["worktree", "list", "--porcelain"]);
-  const out: WorktreeInfo[] = [];
-  let cur: WorktreeInfo | null = null;
-
-  for (const line of raw.split("\n")) {
-    if (!line.trim()) {
-      if (cur) out.push(cur);
-      cur = null;
-      continue;
-    }
-    if (line.startsWith("worktree ")) {
-      if (cur) out.push(cur);
-      const p = line.slice("worktree ".length);
-      cur = { path: p, branch: null, head: null, current: path.resolve(p) === path.resolve(root) };
-    } else if (cur && line.startsWith("HEAD ")) {
-      cur.head = line.slice("HEAD ".length, "HEAD ".length + 8);
-    } else if (cur && line.startsWith("branch ")) {
-      cur.branch = line.slice("branch ".length).replace(/^refs\/heads\//, "");
-    }
-  }
-  if (cur) out.push(cur);
-  return out;
 }
 
 function errorDetail(error: unknown): string {
@@ -1010,7 +860,8 @@ async function assertUndoParent(root: string, parent: string): Promise<void> {
       const entry = await fs.lstat(current).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "ENOENT") throw error;
       });
-      if (entry) throw Error("refused: undo path contains an unavailable directory", { cause: error });
+      if (entry)
+        throw Error("refused: undo path contains an unavailable directory", { cause: error });
     }
   }
 }
@@ -1077,14 +928,4 @@ export async function undoFiles(
     }
   }
   return results;
-}
-
-function normalizeWorktreeName(input: string): string {
-  const slug = input
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 48);
-  return slug || "worktree";
 }

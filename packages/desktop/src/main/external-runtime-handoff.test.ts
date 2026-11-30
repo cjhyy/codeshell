@@ -72,6 +72,31 @@ describe("buildExternalRuntimeHandoffFromEvents", () => {
     expect(handoff).not.toContain("old-0-");
     expect(handoff!.length).toBeLessThan(50_000);
   });
+
+  test("keeps a forwarded session's summary even when the tail fills the budget", () => {
+    const transfer: RawTranscriptEvent = {
+      id: "transfer",
+      type: "context_transfer",
+      timestamp: 0,
+      turnNumber: 0,
+      data: { summary: "where the previous session stopped" },
+    };
+    const summaryOnly = buildExternalRuntimeHandoffFromEvents([transfer]);
+    expect(summaryOnly).toContain(
+      "BACKGROUND SUMMARY OF THE PREVIOUS SESSION: where the previous session stopped",
+    );
+
+    const crowded = buildExternalRuntimeHandoffFromEvents([
+      transfer,
+      ...Array.from({ length: 6 }, (_, index) =>
+        event("user", `turn-${index}-${"x".repeat(12_000)}`),
+      ),
+    ]);
+    expect(crowded).toContain("where the previous session stopped");
+    expect(crowded).toContain("turn-5-");
+    expect(crowded).not.toContain("turn-0-");
+    expect(crowded!.length).toBeLessThan(50_000);
+  });
 });
 
 const privacyRoots: string[] = [];

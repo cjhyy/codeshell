@@ -1,0 +1,57 @@
+import { useEffect, useState } from "react";
+import { ActivityIndicator, View } from "react-native";
+import { StatusBar } from "expo-status-bar";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import { ConnectScreen } from "./src/ConnectScreen";
+import { RemoteScreen } from "./src/RemoteScreen";
+import { forgetLastHost, installHostPlatform, loadLastHost, type HostTarget } from "./src/platform";
+import { colors, ui } from "./src/theme";
+
+type Phase =
+  | { kind: "booting" }
+  | { kind: "connect"; error?: string }
+  | { kind: "remote"; origin: string; mount: number };
+
+export default function App() {
+  const [phase, setPhase] = useState<Phase>({ kind: "booting" });
+
+  const connect = async (target: HostTarget) => {
+    setPhase({ kind: "booting" });
+    try {
+      // The shared client reads credentials synchronously; hydrate first.
+      await installHostPlatform(target);
+      setPhase({ kind: "remote", origin: target.origin, mount: Date.now() });
+    } catch (error) {
+      setPhase({ kind: "connect", error: error instanceof Error ? error.message : String(error) });
+    }
+  };
+
+  useEffect(() => {
+    loadLastHost()
+      .then((origin) => (origin ? connect({ origin }) : setPhase({ kind: "connect" })))
+      .catch(() => setPhase({ kind: "connect" }));
+  }, []);
+
+  return (
+    <SafeAreaProvider>
+      <StatusBar style="light" />
+      {phase.kind === "booting" ? (
+        <View style={[ui.screen, { alignItems: "center", justifyContent: "center" }]}>
+          <ActivityIndicator color={colors.muted} />
+        </View>
+      ) : phase.kind === "connect" ? (
+        <ConnectScreen initialError={phase.error} onConnect={connect} />
+      ) : (
+        <RemoteScreen
+          // A new Host or a fresh pairing grant remounts the whole client state.
+          key={`${phase.origin}#${phase.mount}`}
+          origin={phase.origin}
+          onDisconnect={(error) => {
+            void forgetLastHost();
+            setPhase({ kind: "connect", error });
+          }}
+        />
+      )}
+    </SafeAreaProvider>
+  );
+}

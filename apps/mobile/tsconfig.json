@@ -1,0 +1,13 @@
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true,
+    "paths": {
+      "@codeshell/web/*": ["../../packages/web/src/*"],
+      "@cjhyy/code-shell-core": ["../../packages/core/dist/index.d.ts"],
+      "@cjhyy/code-shell-core/internal": ["../../packages/core/dist/index.internal.d.ts"]
+    }
+  },
+  "include": ["**/*.ts", "**/*.tsx"],
+  "exclude": ["node_modules", "scripts"]
+}

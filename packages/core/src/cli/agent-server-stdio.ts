@@ -35,6 +35,7 @@ import { createDesktopOperationBatchAuthorityClient } from "../operations/deskto
 
 import { join } from "node:path";
 import { observeSessionIndexWrites } from "./session-index-notifications.js";
+import { startWorkerPerfSampler, WORKER_PERF_SAMPLE_METHOD } from "./worker-perf-sampler.js";
 import { createManagedDocumentParserResolver } from "../sources/documents/runtime.js";
 import { existsSync, readdirSync } from "node:fs";
 import { Engine } from "../engine/engine.js";
@@ -439,6 +440,10 @@ if (process.env.CODE_SHELL_NOTIFY_SESSION_INDEX === "1") {
   );
   observeSessionIndexWrites(notificationSessionsDir, (ids) =>
     stdioTransport.send(createNotification("host/sessionIndexChanged", { ids })),
+  );
+  // Desktop developer mode: Main consumes these and records them only while it is on.
+  startWorkerPerfSampler((sample) =>
+    stdioTransport.send(createNotification(WORKER_PERF_SAMPLE_METHOD, { ...sample })),
   );
 }
 if (operationBatchEnabled) {

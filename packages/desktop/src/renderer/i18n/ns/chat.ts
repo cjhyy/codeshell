@@ -120,7 +120,7 @@ export const chat = {
       contextPackage: {
         select: "转发到新会话",
         title: "转发到新会话",
-        hint: "选择起点和终点，中间的对话会一起带入。",
+        hint: "点选要带走的对话，可以跳着选；不选则带走摘要。",
         create: "创建新会话",
         cancel: "取消",
         cancelAria: "退出上下文选择",
@@ -131,9 +131,15 @@ export const chat = {
         readFailed: "暂时无法读取对话",
         alignRequired: "暂时无法对齐对话历史。请退出选择并加载更早的历史后重试。",
         selected: "已选择 {count} 轮对话",
-        selectionHint: "所选内容将整理成摘要，作为新会话的背景。",
-        rangeStart: "起点",
-        rangeEnd: "终点",
+        selectionHint: "所选对话会原样带入新会话，不生成摘要。",
+        summarize: "让模型写摘要并开新会话",
+        summaryHint: "不选对话，就由当前会话的模型写一份摘要带过去；选了则原样带入。",
+        overLimit:
+          "所选内容约 {selected} 千字符，超过这个运行时开场能接收的 {limit} 千字符，较早的部分不会送到。可以少选几轮，或不选改用摘要。",
+        summaryPrompt:
+          "请写一份交接摘要，我会带着它开新会话继续：目标与当前进度、关键决定及原因、涉及的文件/分支/命令、未完成事项与下一步、要注意的约束。不要调用工具；新会话看不到这次对话，摘要要能独立读懂。",
+        summaryTitle: "续：{title}",
+        summaryMissing: "这一轮没有写出摘要，未创建新会话。",
         turnSelected: "已选择",
         turnLabel: "第 {number} 轮对话",
         turnAria: "选择任务回合 {number}",
@@ -479,7 +485,7 @@ export const chat = {
       contextPackage: {
         select: "Forward to a new session",
         title: "Forward to a new session",
-        hint: "Choose a start and end. The turns between them are included.",
+        hint: "Pick the turns to bring along, adjacent or not. Pick none to carry a summary.",
         create: "Create session",
         cancel: "Cancel",
         cancelAria: "Exit context selection",
@@ -491,9 +497,16 @@ export const chat = {
         alignRequired:
           "Conversation history could not be aligned. Exit selection and load earlier history before retrying.",
         selected: "{count} conversation turns selected",
-        selectionHint: "Selected content becomes background context in the new session.",
-        rangeStart: "Start",
-        rangeEnd: "End",
+        selectionHint: "Selected turns are copied as-is into the new session, with no summary.",
+        summarize: "Summarize into a new session",
+        summaryHint:
+          "With nothing picked, this session's model writes a summary to carry over. Picked turns are copied as-is.",
+        overLimit:
+          "About {selected}k characters are picked, more than the {limit}k this runtime accepts when it starts, so the earliest part will not reach it. Pick fewer turns, or pick none to carry a summary.",
+        summaryPrompt:
+          "Write a handoff summary so I can continue in a new session that starts from it: the goal and progress, key decisions and why, the files, branches and commands involved, what is unfinished and the next step, and constraints to remember. Do not call tools. The new session cannot see this conversation, so the summary must stand on its own.",
+        summaryTitle: "Continued: {title}",
+        summaryMissing: "This turn produced no summary, so no session was created.",
         turnSelected: "Selected",
         turnLabel: "Conversation turn {number}",
         turnAria: "Select task turn {number}",

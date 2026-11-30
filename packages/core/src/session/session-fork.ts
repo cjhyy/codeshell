@@ -147,6 +147,65 @@ export function freezeForkSnapshot(
   return { sourceState: structuredClone(sourceState), copiedEvents };
 }
 
+/** Compaction bookkeeping rewrites what precedes it; a hand-picked copy must not carry it. */
+const SELECTION_DROPPED_TYPES: ReadonlySet<TranscriptEventType> = new Set([
+  "summary",
+  "range_archive",
+]);
+
+/**
+ * Freeze hand-picked source ranges, in source order, for a verbatim copy.
+ * Each range is validated like a context package (whole tool rounds, no engine
+ * context); turn boundaries are kept so the copy still divides into turns.
+ * Wherever user turns were skipped, a note says so: a reply that leans on a
+ * turn left behind would otherwise read as if nothing were missing.
+ */
+export function selectForkRanges(
+  events: readonly TranscriptEvent[],
+  ranges: ReadonlyArray<{ fromEventId: string; toEventId: string }>,
+): { events: TranscriptEvent[]; sourceEventCount: number } {
+  const selected: TranscriptEvent[] = [];
+  let sourceEventCount = 0;
+  let previousEnd = -1;
+  for (const range of ranges) {
+    const kept = new Set(Transcript.selectContextRange(events, range).events.map((e) => e.id));
+    const from = events.findIndex((event) => event.id === range.fromEventId);
+    const to = events.findIndex((event) => event.id === range.toEventId);
+    if (from <= previousEnd) {
+      throw new SessionError("Invalid selection: ranges must be in source order without overlap");
+    }
+    const skippedTurns = events
+      .slice(previousEnd + 1, from)
+      .filter(
+        (event) =>
+          event.type === "message" && event.data.role === "user" && event.data.injected !== true,
+      ).length;
+    if (skippedTurns > 0) {
+      selected.push({
+        id: nanoid(12),
+        type: "message",
+        timestamp: events[from]!.timestamp,
+        turnNumber: events[from]!.turnNumber,
+        data: {
+          role: "user",
+          injected: true,
+          content: `<system-reminder>${skippedTurns} turn(s) of the original conversation were left out here when it was forwarded to this session.</system-reminder>`,
+        },
+      });
+    }
+    previousEnd = to;
+    for (const event of events.slice(from, to + 1)) {
+      if (SELECTION_DROPPED_TYPES.has(event.type)) continue;
+      if (kept.has(event.id) || event.type === "turn_boundary") {
+        selected.push(event);
+        sourceEventCount += 1;
+      }
+    }
+  }
+  if (sourceEventCount === 0) throw new SessionError("Invalid selection: nothing to copy");
+  return { events: selected, sourceEventCount };
+}
+
 /** The single context_transfer event that seeds a summary-only fork. */
 export function buildSummaryTransferEvent(
   sourceSessionId: string,

@@ -45,7 +45,8 @@ export interface ExternalMemorySnapshot {
   cwd: string;
   kind: ExternalRuntimeKind;
   model?: string;
-  messages: ReadonlyArray<{ role: string; content: string }>;
+  /** Materialized only by legacy whole-window maintenance. */
+  readMessages(): ReadonlyArray<{ role: string; content: string }>;
   /** The transcript's raw events at the same moment; read by a segment closure. */
   events: ReadonlyArray<TranscriptEvent>;
   assertCurrent(): void;
@@ -158,9 +159,9 @@ export class ExternalRuntimeMemory {
   schedule(snapshot: ExternalMemorySnapshot): void {
     const closure = this.closureEnabled();
     if (!closure) {
-      if (snapshot.messages.length < 8) return;
+      const length = snapshot.readMessages().length;
+      if (length < 8) return;
       const last = this.processed.get(snapshot.sessionId);
-      const length = snapshot.messages.length;
       // A shorter transcript was rewritten (compaction/restore): treat it as new.
       if (
         last !== undefined &&
@@ -215,10 +216,11 @@ export class ExternalRuntimeMemory {
         timer.unref?.();
         try {
           assertCurrent();
+          const closure = this.closureEnabled();
           const operation = Promise.resolve().then(() =>
             this.deps.run
               ? this.deps.run(snapshot, abort.signal, assertCurrent)
-              : this.run(snapshot, abort.signal, assertCurrent),
+              : this.run(snapshot, abort.signal, assertCurrent, closure),
           );
           this.inFlight.add(operation);
           void operation.then(
@@ -226,7 +228,8 @@ export class ExternalRuntimeMemory {
             () => this.inFlight.delete(operation),
           );
           await untilAborted(abort.signal, () => operation);
-          this.processed.set(snapshot.sessionId, snapshot.messages.length);
+          if (closure) this.processed.delete(snapshot.sessionId);
+          else this.processed.set(snapshot.sessionId, snapshot.readMessages().length);
         } catch (error) {
           if (!abort.signal.aborted) {
             withModelTraceContext(
@@ -303,6 +306,7 @@ export class ExternalRuntimeMemory {
     snapshot: ExternalMemorySnapshot,
     signal: AbortSignal,
     assertOwner: () => void,
+    closure: boolean,
   ): Promise<void> {
     const readSettings =
       this.deps.readSettings ?? ((cwd: string) => new SettingsManager(cwd, "full").get());
@@ -315,7 +319,6 @@ export class ExternalRuntimeMemory {
     };
     assertCurrent();
     const selected = resolveExternalMemoryModel(settings);
-    const closure = this.closureEnabled();
     if (closure && selected.kind === "current-runtime") {
       // Only a model the user picked reads an external session for memories;
       // the session's own model is never borrowed for it. The cursor stays
@@ -348,7 +351,7 @@ export class ExternalRuntimeMemory {
       });
       return;
     }
-    const transcript = plan?.run ? plan.transcript : [...snapshot.messages];
+    const transcript = plan?.run ? plan.transcript : [...snapshot.readMessages()];
     const client =
       selected.kind === "api"
         ? await (this.deps.createClient ?? createLLMClient)(selected.config, {

@@ -89,6 +89,7 @@ import {
   buildSummaryTransferEvent,
   cleanupStaleForkStaging,
   freezeForkSnapshot,
+  selectForkRanges,
   type FrozenForkSnapshot,
 } from "./session-fork.js";
 import { listSessionEntries, type SessionListEntry } from "./session-list.js";
@@ -187,6 +188,12 @@ export interface SummaryForkOptions {
   estimatedTokens: number;
 }
 
+export interface SelectionForkOptions {
+  targetSessionId?: string;
+  /** Inclusive source ranges, in source order and non-overlapping. */
+  ranges: ReadonlyArray<{ fromEventId: string; toEventId: string }>;
+}
+
 export type SessionWorkspaceResumeResolution =
   | {
       ok: true;
@@ -225,6 +232,32 @@ export class SessionManager {
 
   private processLocalBundle(sessionId: string): SessionBundle | undefined {
     return processLocalSessionBundles.get(this.processLocalKey(sessionId));
+  }
+
+  /**
+   * Tolerant state read for the cheap single-field probes below: the
+   * process-local state when loaded, otherwise state.json. Undefined for an
+   * unsafe id, a Quick Chat without process-local state, or a missing or
+   * unparseable file. The process-local object is returned by reference, so
+   * callers must copy nested values they hand out.
+   */
+  private peekSessionState(sessionId: string): SessionState | undefined {
+    try {
+      assertSafeSessionId(sessionId);
+    } catch {
+      return undefined;
+    }
+    const processLocal = this.processLocalBundle(sessionId);
+    if (processLocal) return processLocal.state;
+    if (sessionId.startsWith("qchat-")) return undefined;
+    try {
+      const state: unknown = JSON.parse(
+        readFileSync(join(this.sessionsDir, sessionId, "state.json"), "utf-8"),
+      );
+      return state && typeof state === "object" ? (state as SessionState) : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   private storeProcessLocalBundle(bundle: SessionBundle): void {
@@ -491,90 +524,34 @@ export class SessionManager {
    * fallback when a worktree is unavailable or is being released.
    */
   readSessionMainRoot(sessionId: string): string | undefined {
-    try {
-      assertSafeSessionId(sessionId);
-    } catch {
-      return undefined;
-    }
-    const processLocal = this.processLocalBundle(sessionId);
-    if (processLocal) return sessionMainRoot(processLocal.state);
-    if (sessionId.startsWith("qchat-")) return undefined;
-    const stateFile = join(this.sessionsDir, sessionId, "state.json");
-    if (!existsSync(stateFile)) return undefined;
-    try {
-      const state = JSON.parse(readFileSync(stateFile, "utf-8")) as SessionState;
-      return sessionMainRoot(state);
-    } catch {
-      return undefined;
-    }
+    const state = this.peekSessionState(sessionId);
+    return state ? sessionMainRoot(state) : undefined;
   }
 
   /** Cheap durable project-binding read; absent for legacy/no-repo Sessions. */
   readSessionProjectBinding(
     sessionId: string,
   ): import("../types.js").SessionProjectBinding | undefined {
-    try {
-      assertSafeSessionId(sessionId);
-      const processLocal = this.processLocalBundle(sessionId);
-      const state = processLocal
-        ? processLocal.state
-        : sessionId.startsWith("qchat-")
-          ? undefined
-          : (JSON.parse(
-              readFileSync(join(this.sessionsDir, sessionId, "state.json"), "utf-8"),
-            ) as SessionState);
-      const project = state?.project;
-      return project &&
-        typeof project.projectId === "string" &&
-        project.projectId.length > 0 &&
-        typeof project.mainRootId === "string" &&
-        project.mainRootId.length > 0
-        ? { projectId: project.projectId, mainRootId: project.mainRootId }
-        : undefined;
-    } catch {
-      return undefined;
-    }
+    const project = this.peekSessionState(sessionId)?.project;
+    return project &&
+      typeof project.projectId === "string" &&
+      project.projectId.length > 0 &&
+      typeof project.mainRootId === "string" &&
+      project.mainRootId.length > 0
+      ? { projectId: project.projectId, mainRootId: project.mainRootId }
+      : undefined;
   }
 
   /** Cheap durable classification read. Legacy sessions are ordinary work sessions. */
   readSessionKind(sessionId: string): SessionKind | undefined {
-    try {
-      assertSafeSessionId(sessionId);
-    } catch {
-      return undefined;
-    }
-    const processLocal = this.processLocalBundle(sessionId);
-    if (processLocal) return normalizedSessionKind(processLocal.state.kind);
-    if (sessionId.startsWith("qchat-")) return undefined;
-    const stateFile = join(this.sessionsDir, sessionId, "state.json");
-    if (!existsSync(stateFile)) return undefined;
-    try {
-      const state = JSON.parse(readFileSync(stateFile, "utf-8")) as SessionState;
-      return normalizedSessionKind(state.kind);
-    } catch {
-      return undefined;
-    }
+    const state = this.peekSessionState(sessionId);
+    return state ? normalizedSessionKind(state.kind) : undefined;
   }
 
   /** Cheap durable digital-human binding read. */
   readSessionWorkspaceProfile(sessionId: string): string | undefined {
-    try {
-      assertSafeSessionId(sessionId);
-      const processLocal = this.processLocalBundle(sessionId);
-      if (processLocal) {
-        const profile = processLocal.state.workspaceProfile;
-        return typeof profile === "string" && profile ? profile : undefined;
-      }
-      if (sessionId.startsWith("qchat-")) return undefined;
-      const stateFile = join(this.sessionsDir, sessionId, "state.json");
-      if (!existsSync(stateFile)) return undefined;
-      const state = JSON.parse(readFileSync(stateFile, "utf-8")) as SessionState;
-      return typeof state.workspaceProfile === "string" && state.workspaceProfile
-        ? state.workspaceProfile
-        : undefined;
-    } catch {
-      return undefined;
-    }
+    const profile = this.peekSessionState(sessionId)?.workspaceProfile;
+    return typeof profile === "string" && profile ? profile : undefined;
   }
 
   /** Clear this binding only while its latest durable value still matches. */
@@ -682,27 +659,8 @@ export class SessionManager {
 
   /** Direct-parent ACL metadata. Undefined means unprovable/corrupt. */
   readParentSessionId(sessionId: string): string | null | undefined {
-    try {
-      assertSafeSessionId(sessionId);
-    } catch {
-      return undefined;
-    }
-    const processLocal = this.processLocalBundle(sessionId);
-    if (processLocal) {
-      const parent = processLocal.state.parentSessionId;
-      return parent === null || typeof parent === "string" ? parent : undefined;
-    }
-    if (sessionId.startsWith("qchat-")) return undefined;
-    const stateFile = join(this.sessionsDir, sessionId, "state.json");
-    if (!existsSync(stateFile)) return undefined;
-    try {
-      const state = JSON.parse(readFileSync(stateFile, "utf-8")) as SessionState;
-      return state.parentSessionId === null || typeof state.parentSessionId === "string"
-        ? state.parentSessionId
-        : undefined;
-    } catch {
-      return undefined;
-    }
+    const parent = this.peekSessionState(sessionId)?.parentSessionId;
+    return parent === null || typeof parent === "string" ? parent : undefined;
   }
 
   /** Validated frozen child scope. Missing/corrupt snapshots cannot authorize resume. */
@@ -723,29 +681,11 @@ export class SessionManager {
    * `state.cwd`; the read is intentionally non-mutating.
    */
   getSessionWorkspace(sessionId: string): SessionWorkspace | undefined {
-    try {
-      assertSafeSessionId(sessionId);
-    } catch {
-      return undefined;
-    }
-    const processLocal = this.processLocalBundle(sessionId);
-    if (processLocal) {
-      const state = processLocal.state;
-      if (isSessionWorkspace(state.workspace)) return structuredClone(state.workspace);
-      const mainRoot = sessionMainRoot(state);
-      return mainRoot ? { root: mainRoot, kind: "main" } : undefined;
-    }
-    if (sessionId.startsWith("qchat-")) return undefined;
-    const stateFile = join(this.sessionsDir, sessionId, "state.json");
-    if (!existsSync(stateFile)) return undefined;
-    try {
-      const state = JSON.parse(readFileSync(stateFile, "utf-8")) as SessionState;
-      if (isSessionWorkspace(state.workspace)) return state.workspace;
-      const mainRoot = sessionMainRoot(state);
-      return mainRoot ? { root: mainRoot, kind: "main" } : undefined;
-    } catch {
-      return undefined;
-    }
+    const state = this.peekSessionState(sessionId);
+    if (!state) return undefined;
+    if (isSessionWorkspace(state.workspace)) return structuredClone(state.workspace);
+    const mainRoot = sessionMainRoot(state);
+    return mainRoot ? { root: mainRoot, kind: "main" } : undefined;
   }
 
   /**
@@ -851,22 +791,8 @@ export class SessionManager {
 
   /** Read the durable archival timestamp; undefined = not archived / unprovable. */
   readSessionArchivedAt(sessionId: string): number | undefined {
-    try {
-      assertSafeSessionId(sessionId);
-    } catch {
-      return undefined;
-    }
-    const processLocal = this.processLocalBundle(sessionId);
-    if (processLocal) return processLocal.state.archivedAt;
-    if (sessionId.startsWith("qchat-")) return undefined;
-    const stateFile = join(this.sessionsDir, sessionId, "state.json");
-    if (!existsSync(stateFile)) return undefined;
-    try {
-      const state = JSON.parse(readFileSync(stateFile, "utf-8")) as SessionState;
-      return typeof state.archivedAt === "number" ? state.archivedAt : undefined;
-    } catch {
-      return undefined;
-    }
+    const archivedAt = this.peekSessionState(sessionId)?.archivedAt;
+    return typeof archivedAt === "number" ? archivedAt : undefined;
   }
 
   /** Set (number) or clear (undefined) the durable archival marker. */
@@ -1922,16 +1848,10 @@ export class SessionManager {
     return { bundle, lineage, copiedEventCount: snapshot.copiedEvents.length };
   }
 
-  /** Freeze and validate an inclusive source range before any model call. */
-  selectContextPackage(
-    sourceSessionId: string,
-    range: { fromEventId: string; toEventId: string },
-  ): ReturnType<typeof Transcript.selectContextRange> {
+  private readSourceEvents(sourceSessionId: string): readonly TranscriptEvent[] {
     assertSafeSessionId(sourceSessionId);
     const processLocal = this.processLocalBundle(sourceSessionId);
-    if (processLocal) {
-      return Transcript.selectContextRange(processLocal.transcript.getEvents(), range);
-    }
+    if (processLocal) return processLocal.transcript.getEvents();
     if (sourceSessionId.startsWith("qchat-")) {
       throw new SessionError(`Session not found: ${sourceSessionId}`);
     }
@@ -1944,7 +1864,20 @@ export class SessionManager {
         `Session transcript is malformed for ${sourceSessionId}: ${parsed.malformedLineCount} invalid line(s)`,
       );
     }
-    return Transcript.selectContextRange(parsed.events, range);
+    return parsed.events;
+  }
+
+  /** The inclusive range covering everything the source has recorded so far. */
+  wholeSourceRange(sourceSessionId: string): {
+    fromEventId: string;
+    toEventId: string;
+    sourceEventCount: number;
+  } {
+    const events = this.readSourceEvents(sourceSessionId);
+    const first = events[0];
+    const last = events[events.length - 1];
+    if (!first || !last) throw new SessionError("Invalid summary fork: the source is empty");
+    return { fromEventId: first.id, toEventId: last.id, sourceEventCount: events.length };
   }
 
   /** Publish a summary-only top-level fork after summarization has succeeded. */
@@ -1972,6 +1905,31 @@ export class SessionManager {
     const summaryEvent = buildSummaryTransferEvent(sourceSessionId, options, createdAt);
     const bundle = this.publishSessionAtomically(targetSessionId, state, [meta!, summaryEvent]);
     return { bundle, lineage, copiedEventCount: 0 };
+  }
+
+  /** Publish a top-level fork holding only hand-picked source ranges, copied verbatim. */
+  createSelectionFork(sourceSessionId: string, options: SelectionForkOptions): ForkSessionResult {
+    assertSafeSessionId(sourceSessionId);
+    if (options.targetSessionId !== undefined) assertSafeSessionId(options.targetSessionId);
+    if (options.ranges.length === 0) {
+      throw new SessionError("Selection fork requires at least one source event range");
+    }
+    const source = this.resume(sourceSessionId);
+    const selected = selectForkRanges(this.readSourceEvents(sourceSessionId), options.ranges);
+    const targetSessionId = options.targetSessionId ?? nanoid(16);
+    const createdAt = Date.now();
+    const lineage: SessionForkLineage = {
+      sessionId: sourceSessionId,
+      mode: "selection",
+      fromEventId: options.ranges[0]!.fromEventId,
+      throughEventId: options.ranges[options.ranges.length - 1]!.toEventId,
+      sourceEventCount: selected.sourceEventCount,
+      createdAt,
+    };
+    const state = buildForkState(source.state, targetSessionId, lineage, createdAt);
+    const events = buildForkTranscript(selected.events, state);
+    const bundle = this.publishSessionAtomically(targetSessionId, state, events);
+    return { bundle, lineage, copiedEventCount: selected.sourceEventCount };
   }
 
   private readForkSnapshot(
