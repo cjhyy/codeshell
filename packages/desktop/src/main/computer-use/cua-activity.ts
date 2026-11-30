@@ -199,15 +199,11 @@ function classify(name: string, args: RecordValue): Pick<CuaActivityEvent, "acti
           observe?.include_screenshot === true || typeof observe?.screenshot_out_file === "string",
       };
     }
-    case "get_guide":
-    case "set_agent_cursor_badge":
-    case "get_accessibility_tree":
     case "list_apps":
     case "list_windows":
     case "get_cursor_position":
     case "get_screen_size":
     case "check_permissions":
-    case "get_agent_cursor_state":
       return { action: "observe", capture: false };
     case "get_desktop_state":
     case "zoom":
@@ -294,10 +290,7 @@ export class CuaActivityTracker {
     this.pending.delete(key);
     const result = record(response.result);
     const failed = response.error !== undefined || result?.isError === true;
-    if (
-      failed ||
-      (pending.event.action !== "observe" && pending.name !== "get_agent_cursor_state")
-    ) {
+    if (failed || pending.event.action !== "observe") {
       // A mutation can move a window or invalidate an element's placement. Require
       // another observed snapshot rather than inventing a path from old geometry.
       // The tokens are kept aside: a diff read of the same snapshot lists only

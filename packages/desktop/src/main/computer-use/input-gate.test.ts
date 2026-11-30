@@ -64,9 +64,6 @@ describe("input gate policy", () => {
     expect(
       inputLane("run_steps", { steps: Array.from({ length: 65 }, () => ({ click: {} })) }),
     ).toBe("foreground");
-    // Guides and the cursor badge are reads.
-    expect(inputLane("get_guide", { topic: "batching" })).toBe("read");
-    expect(inputLane("set_agent_cursor_badge", {})).toBe("read");
   });
 
   test("a background batch passes while the user is active; a foreground one is refused", () => {
@@ -121,6 +118,18 @@ describe("input gate policy", () => {
       });
     for (const name of ["run_steps", "start_session", "clipboard_read", "set_window_frame"])
       expect(gateDecision(open, call(name)).allow).toBe(true);
+    // A whitelist: a tool a future driver adds stays hidden until reviewed.
+    expect(gateDecision(open, call("brand_new_tool"))).toMatchObject({
+      allow: false,
+      reason: "tool-not-offered",
+    });
+    // A batch cannot carry a step the model is not offered.
+    expect(
+      gateDecision(open, call("run_steps", { steps: [{ click: {} }, { kill_app: { pid: 3 } }] })),
+    ).toMatchObject({ allow: false, reason: "tool-not-offered" });
+    expect(
+      gateDecision(open, call("run_steps", { steps: [{ tool: "browser_click", args: {} }] })),
+    ).toMatchObject({ allow: false, reason: "tool-withheld" });
     expect(
       refusalResponse(1, { allow: false, lane: "read", reason: "tool-not-offered" }),
     ).toMatchObject({

@@ -34,32 +34,59 @@ export const MAX_SESSION_LINEAGE = 8;
 export const MAX_CANCELLED_SESSIONS = 64;
 const SESSION_ID = /^[A-Za-z0-9_.:-]{1,160}$/;
 
-const READ_TOOLS = new Set([
+/** The driver tools the model is offered (pinned 0.66). Everything else the
+ * driver lists is withheld: its browser route (CodeShell's own browser owns web
+ * pages), administration and updates, recording, the agent cursor's look (the
+ * character is the cursor), session bookkeeping, deprecated tools, opaque
+ * scripts (`run_script`), virtual displays and `kill_app`. A tool a future
+ * driver adds stays hidden until it is reviewed and listed here. */
+const OFFERED_TOOLS = new Set([
+  // Reads
   "get_window_state",
-  "get_accessibility_tree",
+  "get_desktop_state",
   "list_apps",
   "list_windows",
   "get_cursor_position",
   "get_screen_size",
   "check_permissions",
-  "get_agent_cursor_state",
-  "get_desktop_state",
-  "get_app_state",
   "zoom",
   "verify_state",
-  "get_config",
-  "get_recording_state",
-  "health_report",
-  "check_for_update",
-  "get_guide",
-  // Presentation of the agent's own virtual cursor; no user-visible input.
+  "parse_visual_regions",
+  "clipboard_read",
+  // Sessions (presentation of the agent's own virtual cursor only)
   "start_session",
   "end_session",
-  "set_agent_cursor_enabled",
-  "set_agent_cursor_motion",
-  "set_agent_cursor_style",
-  "set_agent_cursor_badge",
-  "stop_recording",
+  // Input
+  "click",
+  "double_click",
+  "right_click",
+  "type_text",
+  "set_value",
+  "press_key",
+  "hotkey",
+  "scroll",
+  "drag",
+  "move_cursor",
+  "run_steps",
+  "clipboard_write",
+  "launch_app",
+  "bring_to_front",
+  "invoke_menu",
+  "set_window_frame",
+]);
+
+const READ_TOOLS = new Set([
+  "get_window_state",
+  "get_desktop_state",
+  "list_apps",
+  "list_windows",
+  "get_cursor_position",
+  "get_screen_size",
+  "check_permissions",
+  "zoom",
+  "verify_state",
+  "start_session",
+  "end_session",
 ]);
 
 /** Accessibility or per-process delivery that neither fronts an app nor moves
@@ -70,59 +97,22 @@ const BACKGROUND_TOOLS = new Set([
   "right_click",
   "type_text",
   "set_value",
-  "select_text",
-  "perform_secondary_action",
   "press_key",
   "hotkey",
   "scroll",
   "drag",
   "move_cursor",
-  "start_recording",
 ]);
 
-/** The driver's own browser route: DevTools control of a bound (possibly signed-in)
- * browser, including page scripts. CodeShell's built-in browser tools own web
- * pages, so these are neither listed nor forwarded, whatever the gate state. */
-const WITHHELD_TOOLS = new Set(["page", "get_browser_state"]);
-
-/** Driver tools the model is not offered: CodeShell owns their job (driver
- * administration, recording, the cursor's look: the character is the cursor,
- * session bookkeeping), they are deprecated upstream, they act outside any
- * window the gate and the character can follow (`run_script`, virtual displays),
- * or they are destructive with no window to anchor to (`kill_app`). */
-const NOT_OFFERED_TOOLS = new Set([
-  "agent_display",
-  "check_for_update",
-  "install_extension",
-  "install_ffmpeg",
-  "get_accessibility_tree",
-  "replay_trajectory",
-  "get_config",
-  "set_config",
-  "health_report",
-  "get_guide",
-  "start_recording",
-  "stop_recording",
-  "get_recording_state",
-  "get_agent_cursor_state",
-  "set_agent_cursor_enabled",
-  "set_agent_cursor_motion",
-  "set_agent_cursor_style",
-  "set_agent_cursor_theme",
-  "set_agent_cursor_badge",
-  "get_session",
-  "list_sessions",
-  "kill_app",
-  "run_script",
-]);
-
+/** The driver's own browser route: DevTools control of a bound (possibly
+ * signed-in) browser, including page scripts. Refused with browser guidance. */
 function isBrowserRoute(name: string): boolean {
-  return name.startsWith("browser_") || WITHHELD_TOOLS.has(name);
+  return name.startsWith("browser_") || name === "page" || name === "get_browser_state";
 }
 
 /** Neither listed for nor forwarded from the model, whatever the gate state. */
 export function isWithheldTool(name: string): boolean {
-  return isBrowserRoute(name) || NOT_OFFERED_TOOLS.has(name);
+  return !OFFERED_TOOLS.has(name);
 }
 
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -200,7 +190,17 @@ export function gateDecision(
 ): InputGateDecision {
   const lane = inputLane(call.name, call.args);
   if (isBrowserRoute(call.name)) return { allow: false, lane, reason: "tool-withheld" };
-  if (NOT_OFFERED_TOOLS.has(call.name)) return { allow: false, lane, reason: "tool-not-offered" };
+  if (isWithheldTool(call.name)) return { allow: false, lane, reason: "tool-not-offered" };
+  // A batch cannot smuggle in a step the model is not offered.
+  if (call.name === "run_steps") {
+    const hidden = batchSteps(call.args)?.find((step) => isWithheldTool(step.name));
+    if (hidden)
+      return {
+        allow: false,
+        lane,
+        reason: isBrowserRoute(hidden.name) ? "tool-withheld" : "tool-not-offered",
+      };
+  }
   if (lane === "read") return { allow: true, lane };
   if (!state) return { allow: false, lane, reason: "host-unavailable" };
   if (call.sessionIds.some((id) => state.cancelledSessions.includes(id)))

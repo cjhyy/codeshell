@@ -35,17 +35,19 @@ action automatically.
 
 ### Tools offered to the model
 
-The activity proxy (`cua-activity-proxy.ts`) filters `tools/list` and refuses
-the same names on `tools/call` (`input-gate-policy.ts`):
+The activity proxy (`cua-activity-proxy.ts`) offers the model a **whitelist**
+(`OFFERED_TOOLS` in `input-gate-policy.ts`): `tools/list` keeps only those
+names and `tools/call` refuses every other name, including as a `run_steps`
+step. With 0.66 that is 29 of 63 tools. Not offered: the driver's browser
+route (`tool-withheld`: CodeShell's built-in browser owns web pages), driver
+administration and updates, recording, the agent cursor's look, session
+bookkeeping, deprecated tools, `run_script` (opaque to the gate and the
+character), `agent_display` and `kill_app` (`tool-not-offered`). A tool a
+future driver adds stays hidden until it is reviewed and added to the list, so
+nothing needs to name deprecated tools.
 
-- the driver's browser route (`browser_*`, `page`, `get_browser_state`):
-  CodeShell's built-in browser owns web pages (`tool-withheld`);
-- driver administration, recording, the agent cursor's look, session
-  bookkeeping, deprecated tools, `run_script` (opaque to the gate and the
-  character), `agent_display` and `kill_app` (`tool-not-offered`).
-
-With 0.66 that leaves 29 of 63 driver tools. `run_steps` is the default way to
-act; its steps are classified individually by the input gate.
+`run_steps` is the default way to act; its steps are classified individually
+by the input gate.
 
 See the upstream
 [embedding contract](https://github.com/trycua/cua/blob/cua-driver-rs-v0.66.0/libs/cua-driver/rust/Skills/cua-driver/EMBEDDING.md)
