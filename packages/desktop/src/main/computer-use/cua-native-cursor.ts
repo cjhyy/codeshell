@@ -164,6 +164,11 @@ export class CuaNativeCursorBridge {
     this.intervalMs = options.intervalMs ?? 80;
   }
 
+  /** This proxy's own driver transport identity, once verified. */
+  get session(): string | undefined {
+    return this.transportSession;
+  }
+
   observeRequest(message: unknown): void {
     const request = object(message);
     if (request?.method === "initialize" && request.id !== undefined)

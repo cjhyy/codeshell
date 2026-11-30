@@ -377,6 +377,14 @@ export function MimiCompanionWindow() {
   const { Actor, effects, pace } =
     CHARACTER_RENDERERS[state.appearance] ?? CHARACTER_RENDERERS["mimi-sprite"];
   const cueActive = Boolean(cueActivity && !humanActive && visible);
+  // Waiting for the user, a refusal, or a window out of sight speaks first.
+  const workNotice = state.work?.held
+    ? t("pet.companion.heldForUser")
+    : state.work?.refused
+      ? t("pet.companion.inputRefused")
+      : state.work?.visibility
+        ? t("pet.companion.windowOutOfSight")
+        : undefined;
   const presented =
     cueActive && cueActivity
       ? {
@@ -552,16 +560,17 @@ export function MimiCompanionWindow() {
         {state.preview && (
           <div className="mimi-companion__preview">{t("pet.companion.preview")}</div>
         )}
-        {(error || cueActive || state.control?.stopped) && (
+        {(error || cueActive || state.control?.stopped || workNotice) && (
           <div
             className="mimi-companion__activity"
             role="status"
-            data-notice={error || state.control?.stopped ? "true" : undefined}
+            data-notice={error || state.control?.stopped || workNotice ? "true" : undefined}
           >
             {error ??
               (state.control?.stopped && !cueActive
                 ? t("pet.companion.computerStopped")
                 : undefined) ??
+              workNotice ??
               (presented.activity.action === "type"
                 ? presented.activity.phase === "start"
                   ? t("pet.companion.typing")

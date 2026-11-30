@@ -4,6 +4,7 @@ import {
   gateDecision,
   gateFullyOpen,
   inputLane,
+  inputTarget,
   parseInputGateState,
   refusalResponse,
 } from "./input-gate-policy.js";
@@ -135,6 +136,34 @@ describe("input gate policy", () => {
     ).toMatchObject({
       result: { structuredContent: { reason: "tool-not-offered" } },
     });
+  });
+
+  test("inputTarget names the window an input call acts in", () => {
+    expect(inputTarget("click", { pid: 3, window_id: 9, x: 1, y: 1 })).toEqual({
+      pid: 3,
+      windowId: 9,
+    });
+    expect(inputTarget("press_key", { pid: 3, key: "a" })).toEqual({ pid: 3 });
+    expect(inputTarget("click", { target: { kind: "window", pid: 4, window_id: 5 } })).toEqual({
+      pid: 4,
+      windowId: 5,
+    });
+    expect(inputTarget("get_window_state", { pid: 3, window_id: 9 })).toBeUndefined();
+    expect(inputTarget("click", { pid: 3, scope: "desktop" })).toBeUndefined();
+    expect(inputTarget("click", { x: 1, y: 1 })).toBeUndefined();
+    // A batch acts where its steps do; steps in two apps have no one target.
+    expect(
+      inputTarget("run_steps", {
+        pid: 3,
+        window_id: 9,
+        steps: [{ click: { element_token: "s1:1" } }, { type_text: { text: "x" } }],
+      }),
+    ).toEqual({ pid: 3, windowId: 9 });
+    expect(
+      inputTarget("run_steps", {
+        steps: [{ click: { pid: 3, x: 1, y: 1 } }, { click: { pid: 4, x: 1, y: 1 } }],
+      }),
+    ).toBeUndefined();
   });
 
   test("decisions: reads always pass; cancel and stop refuse every input lane", () => {

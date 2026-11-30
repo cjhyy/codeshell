@@ -199,6 +199,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       activity: choreographer.activity,
       preview,
       ...(attention ? { attention: { ...attention } } : {}),
+      ...(choreographer.work ? { work: choreographer.work } : {}),
       control: options.gate.status(),
     };
   };
@@ -239,8 +240,13 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     if (!window || window.isDestroyed() || disposed) return;
     const next = state();
     window.webContents.send("mimiCompanion:state", next);
-    // The only place this window becomes visible: only while presented.
-    if (presenting && next.visible && ready && !error) {
+    // The only place this window becomes visible: only while presented. A
+    // capture turns a shown window transparent rather than hiding it, so it
+    // keeps its place in the window order and on every Space.
+    if (presenting && ready && !error && choreographer.capturing && window.isVisible()) {
+      window.setOpacity(0);
+    } else if (presenting && next.visible && ready && !error) {
+      window.setOpacity(1);
       window.showInactive();
       elevate(window);
     } else window.hide();
@@ -405,6 +411,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
   const unsubscribeBus = options.bus.subscribe({
     onOperation: (event) => (disposed ? undefined : choreographer.receive(event)),
     onRun: (run) => choreographer.run(run),
+    onNotice: (notice) => choreographer.notice(notice),
   });
   const unsubscribeGate = options.gate.subscribe(() => publish());
   const ownOverlay = (sender: WebContents, frame: unknown) =>
@@ -799,7 +806,13 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       publish();
     },
     isVisible() {
-      return presenting && !!window && !window.isDestroyed() && window.isVisible();
+      return (
+        presenting &&
+        !!window &&
+        !window.isDestroyed() &&
+        window.isVisible() &&
+        !choreographer.capturing
+      );
     },
     /** Counts for the badge over her head; undefined or all zero hides it. */
     setAttention(next: MimiCompanionAttention | undefined) {

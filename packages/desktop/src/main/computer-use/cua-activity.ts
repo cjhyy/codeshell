@@ -47,7 +47,14 @@ export interface CuaActivityEvent {
   sessionId?: string;
   /** Target process and its window frame (global points), when observed. */
   pid?: number;
+  /** Start only: the driver's id of the target window, when the call names one. */
+  windowId?: number;
   window?: CuaAvoidRect;
+  /** Start only: the target window is known to be covered, minimized, on another
+   * Space, or closed (CUA window tracker). Absent when visible or unknown. */
+  visibility?: "hidden" | "closed";
+  /** Start only: number of action steps in a `run_steps` batch. */
+  batch?: { total: number };
   /** Category of the control the action lands on. */
   element?: CuaElementKind;
   /** CodeShell app profile id of the target app, when one matches. */
@@ -57,9 +64,10 @@ export interface CuaActivityEvent {
   action: CuaActivityAction;
   phase: "start" | "update" | "end";
   target?: { x: number; y: number };
-  /** Where `target` came from. Only `set_value` uses its element's AX frame:
-   * it has no pointer, so no native cursor position will ever describe it. */
-  targetSource?: "native-cursor" | "element";
+  /** Where `target` came from: the element's AX frame, the pixel the call names
+   * in the window's latest screenshot (same capture, no mutation since), or the
+   * driver's agent cursor. */
+  targetSource?: "native-cursor" | "element" | "pixel";
   avoidRect?: CuaAvoidRect;
   capture: boolean;
   failed?: boolean;
@@ -185,20 +193,12 @@ function classify(name: string, args: RecordValue): Pick<CuaActivityEvent, "acti
       return { action: "key", capture: false };
     case "move_cursor":
       return { action: "working", capture: false };
+    // A window-scoped screenshot never contains the character or other
+    // windows (measured with 0.66: 0 overlay pixels), so nothing hides for it.
     case "get_window_state":
-      return {
-        action: "observe",
-        capture: args.include_screenshot !== false || typeof args.screenshot_out_file === "string",
-      };
-    case "run_steps": {
-      // The end-of-batch read is text-only unless it asks for pixels.
-      const observe = record(args.observe);
-      return {
-        action: "working",
-        capture:
-          observe?.include_screenshot === true || typeof observe?.screenshot_out_file === "string",
-      };
-    }
+      return { action: "observe", capture: false };
+    case "run_steps":
+      return { action: "working", capture: false };
     case "list_apps":
     case "list_windows":
     case "get_cursor_position":
@@ -241,13 +241,27 @@ export class CuaActivityTracker {
     const identity = windowIdentity(args);
     const classified = classify(name, args);
     const steps = name === "run_steps" ? batchSteps(args) : undefined;
-    // A batch is shown at its first element-addressed step; later steps follow
-    // the native cursor.
-    const lead = steps && steps.find((step) => typeof step.args.element_token === "string")?.args;
-    const subject = lead
-      ? { ...lead, pid: lead.pid ?? args.pid, window_id: lead.window_id ?? args.window_id }
-      : args;
-    const target = classified.capture ? undefined : this.target(subject, name);
+    // A batch is shown at its first step whose landing point is known (element
+    // or pixel); later steps follow the native cursor.
+    let subject = args;
+    let target: CuaActivityEvent["target"];
+    if (!classified.capture) {
+      for (const step of steps ?? [{ name, args }]) {
+        const candidate = steps
+          ? {
+              ...step.args,
+              pid: step.args.pid ?? args.pid,
+              window_id: step.args.window_id ?? args.window_id,
+            }
+          : step.args;
+        const found = this.target(candidate, step.name);
+        if (found || !steps) {
+          subject = candidate;
+          target = found;
+          break;
+        }
+      }
+    }
     const element = classified.capture ? undefined : this.element(subject);
     const avoidRect = element?.avoidRect;
     const frame = classified.capture ? undefined : this.frame(identity);
@@ -259,13 +273,17 @@ export class CuaActivityTracker {
       ...(lineage.length ? { sessionId: lineage[lineage.length - 1] } : {}),
       phase: "start",
       ...(identity.pid !== undefined ? { pid: identity.pid } : {}),
+      ...(identity.windowId !== undefined ? { windowId: identity.windowId } : {}),
       ...(frame ? { window: { ...frame } } : {}),
       ...(element ? { element: element.kind } : {}),
       ...(target ? { target } : {}),
       // A token names a row of the snapshot the driver still holds (a superseded
-      // token is refused), so its frame is where the action lands. Pointer input
-      // is later refined by the native cursor; a value write has no cursor.
-      ...(target && element ? { targetSource: "element" as const } : {}),
+      // token is refused), so its frame is where the action lands. A pixel is
+      // mapped through the latest read's screenshot geometry; every mutation
+      // drops that geometry, so it describes the window as the model saw it.
+      // Pointer input is later refined by the native cursor, when it reports.
+      ...(target ? { targetSource: element ? ("element" as const) : ("pixel" as const) } : {}),
+      ...(steps ? { batch: { total: steps.length } } : {}),
       ...(avoidRect ? { avoidRect: { ...avoidRect } } : {}),
     };
     this.pending.set(key, {

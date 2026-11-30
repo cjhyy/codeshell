@@ -79,6 +79,10 @@ class FakeWindow extends EventEmitter {
   hide() {
     this.visible = false;
   }
+  opacity = 1;
+  setOpacity(value: number) {
+    this.opacity = value;
+  }
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
@@ -403,11 +407,14 @@ try {
       await capture;
       assert.equal(latestState(win).humanActive, true);
       assert.equal(latestState(win).visible, false, "capture hides even a hovered Mimi");
-      assert.equal(win.isVisible(), false);
+      // Transparent, not hidden: the panel keeps its place in the window order.
+      assert.equal(win.opacity, 0);
+      assert.equal(win.isVisible(), true);
       assert.equal(host.isVisible(), false);
       await bus.publish({ id: "capture-1", phase: "end", action: "observe" } as any);
       await tick();
       assert.equal(host.isVisible(), true, "current desired surface returns after capture");
+      assert.equal(win.opacity, 1);
       assert.deepEqual(captureChanges, [true, false]);
       break;
     }
