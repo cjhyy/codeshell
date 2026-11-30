@@ -161,6 +161,33 @@ describe("GoalBar", () => {
     expect(paused).not.toContain("data-goal-reply");
   });
 
+  test("a question the Goal runs beside is answerable while it works, and its clock runs", () => {
+    const html = renderToStaticMarkup(
+      <GoalBar
+        goal={{
+          ...goal,
+          activeMs: 65_000,
+          clockSinceMs: 0,
+          openQuestion: "可以推送分支并开 PR 吗？",
+          openDetail: { level: "consent" },
+        }}
+        busy
+        now={at(10_000)}
+        onReply={() => {}}
+      />,
+    );
+    expect(html).toContain('data-goal-state="running"');
+    expect(html).toContain('data-goal-question="open"');
+    expect(html).toContain("有问题等你回答");
+    expect(html).not.toContain("等待你的回复");
+    expect(html).toContain('data-goal-reply-level="consent"');
+    // A running turn does not lock the answer: it is taken at the next turn boundary.
+    expect(html).not.toMatch(/disabled=""[^>]*data-goal-reply-choice/);
+    expect(html).toContain("这一步要你明确同意才会执行");
+    // The clock keeps running beside an open question.
+    expect(html).toContain("1m 15s");
+  });
+
   test("a waiting question is shown without its own input: the main composer answers it", () => {
     const html = renderToStaticMarkup(
       <GoalBar

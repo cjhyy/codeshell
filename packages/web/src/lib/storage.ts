@@ -1,10 +1,11 @@
 /**
- * Thin typed wrapper over localStorage for the mobile remote's persisted
+ * Thin typed wrapper over the platform key/value store (localStorage in browsers) for the mobile remote's persisted
  * device identity. Keys keep the historical `cs.*` names so an already-paired
  * phone (paired against the old inline UI) keeps working after the rebuild.
  */
 import { translate } from "../i18n/translate.js";
 import { loadUILanguage } from "./uiLanguage.js";
+import { remotePlatform } from "./platform.js";
 
 const K = {
   deviceId: "cs.deviceId",
@@ -29,7 +30,9 @@ const unpersisted = new Map<string, string>();
  */
 function safeSet(key: string, value: string): void {
   try {
-    localStorage.setItem(key, value);
+    const store = remotePlatform().storage();
+    if (!store) throw new Error("storage unavailable");
+    store.setItem(key, value);
     unpersisted.delete(key);
   } catch {
     /* quota / disabled storage — keep the value for the rest of this page */
@@ -41,7 +44,7 @@ function safeGet(key: string): string | null {
   const local = unpersisted.get(key);
   if (local !== undefined) return local;
   try {
-    return localStorage.getItem(key);
+    return remotePlatform().storage()?.getItem(key) ?? null;
   } catch {
     return null;
   }
@@ -53,7 +56,7 @@ export const deviceStore = {
   clearId: (): void => {
     unpersisted.delete(K.deviceId);
     try {
-      localStorage.removeItem(K.deviceId);
+      remotePlatform().storage()?.removeItem(K.deviceId);
     } catch {
       /* disabled storage has nothing persisted to remove */
     }
@@ -73,7 +76,8 @@ export const deviceStore = {
   /** Device display name, defaulting to a readable device · browser label on first use. */
   getOrCreateName: (): string => {
     let n = safeGet(K.deviceName);
-    const platform = typeof navigator !== "undefined" ? navigator.platform : "";
+    const host = remotePlatform();
+    const platform = host.legacyPlatform();
     // Earlier builds stored the raw `navigator.platform` ("MacIntel 浏览器"). That
     // exact generated value is not a name the user chose, so it is replaced.
     const legacy =
@@ -82,8 +86,9 @@ export const deviceStore = {
         (language) => n === translate(language, "mobile.storage.browserDevice", { platform }),
       );
     if (!n || legacy) {
-      n =
-        typeof navigator !== "undefined"
+      n = host.describeDevice
+        ? host.describeDevice()
+        : typeof navigator !== "undefined"
           ? describeDevice(navigator.userAgent, platform, navigator.maxTouchPoints)
           : "";
       if (!n)

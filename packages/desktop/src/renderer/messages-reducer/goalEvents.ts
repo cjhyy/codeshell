@@ -65,7 +65,13 @@ export function applyGoalProgress(
     ...(event.waiting
       ? { waiting: { sinceMs: event.waiting.sinceMs, tasks: event.waiting.tasks } }
       : {}),
-    ...(event.waitingForUser ? { waitingForUser: event.waitingForUser } : {}),
+    ...(event.waitingForUser
+      ? { waitingForUser: event.waitingForUser }
+      : // The marker that asks a question the Goal keeps running beside records
+        // it once, already as asked: the Goal is not waiting on it.
+        event.openQuestion && event.openQuestion !== state.activeGoal?.openQuestion
+        ? { waitingForUser: event.openQuestion, questionClosed: true }
+        : {}),
   };
   // The "approaching_limit" marker carries the "再续" button. Only prune it
   // when the moment has TRULY passed:
@@ -107,6 +113,9 @@ export function applyGoalProgress(
               // Any later progress means the Goal is moving again.
               waitingForUser: event.waitingForUser,
               waitingDetail: event.waitingForUser ? event.waitingForUserDetail : undefined,
+              // Every marker repeats a question the Goal still runs beside.
+              openQuestion: event.openQuestion,
+              openDetail: event.openQuestion ? event.openQuestionDetail : undefined,
             },
             event,
             now() ?? Date.now(),

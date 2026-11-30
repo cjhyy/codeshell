@@ -1,0 +1,381 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ActivityIndicator,
+  FlatList,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  RefreshControl,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useRemoteApp, type RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
+import type { MobileSessionMeta } from "@cjhyy/code-shell-core";
+import { ChatItemView } from "./ChatItemView";
+import { ApprovalCard } from "./ApprovalCard";
+import { colors, ui } from "./theme";
+
+const STATUS_LABEL: Record<RemoteApp["status"], string> = {
+  connecting: "连接中…",
+  authenticating: "验证中…",
+  unpaired: "未配对",
+  online: "已连接",
+  offline: "已断开，正在重连…",
+};
+
+function relativeTime(ms: number): string {
+  const diff = Date.now() - ms;
+  if (diff < 60_000) return "刚刚";
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+  return `${Math.floor(diff / 86_400_000)} 天前`;
+}
+
+function projectName(cwd: string | null | undefined): string {
+  if (!cwd) return "无项目";
+  return cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd;
+}
+
+export function RemoteScreen({
+  origin,
+  onDisconnect,
+}: {
+  origin: string;
+  onDisconnect: (reason?: string) => void;
+}) {
+  const app = useRemoteApp();
+  const insets = useSafeAreaInsets();
+  const [view, setView] = useState<"sessions" | "chat">("sessions");
+
+  useEffect(() => {
+    if (app.status === "online") app.refreshSessions();
+    // Mirrors the web client: pull the catalog whenever the socket comes online.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [app.status]);
+
+  const logout = () => {
+    app.logout();
+    onDisconnect();
+  };
+
+  if (app.status === "unpaired") {
+    return (
+      <View style={[ui.screen, styles.center, { paddingTop: insets.top }]}>
+        <Text style={ui.title}>这台手机还没有和电脑配对</Text>
+        <Text style={[ui.muted, styles.centerText]}>
+          配对码只能用一次，10 分钟内有效。请在电脑上打开「手机遥控」，重新生成二维码后再扫。
+        </Text>
+        <Pressable style={ui.button} onPress={() => onDisconnect()}>
+          <Text style={ui.buttonText}>重新扫码</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
+  return (
+    <View style={[ui.screen, { paddingTop: insets.top }]}>
+      <Header
+        app={app}
+        origin={origin}
+        view={view}
+        onBack={() => setView("sessions")}
+        onLogout={logout}
+      />
+      {app.notice ? <Text style={styles.notice}>{app.notice}</Text> : null}
+      {view === "sessions" ? (
+        <SessionList
+          app={app}
+          onOpen={(id) => {
+            if (id) app.selectSession(id);
+            else app.newSession();
+            setView("chat");
+          }}
+        />
+      ) : (
+        <ChatView app={app} bottomInset={insets.bottom} />
+      )}
+    </View>
+  );
+}
+
+function Header({
+  app,
+  origin,
+  view,
+  onBack,
+  onLogout,
+}: {
+  app: RemoteApp;
+  origin: string;
+  view: "sessions" | "chat";
+  onBack: () => void;
+  onLogout: () => void;
+}) {
+  const online = app.status === "online";
+  const active = app.sessions.find((s) => s.id === app.activeSessionId);
+  const title =
+    view === "chat" ? app.chat.title || active?.title || "新对话" : app.deviceName || "CodeShell";
+  return (
+    <View style={styles.header}>
+      {view === "chat" ? (
+        <Pressable onPress={onBack} hitSlop={12} accessibilityLabel="返回会话列表">
+          <Text style={styles.headerAction}>‹ 会话</Text>
+        </Pressable>
+      ) : null}
+      <View style={{ flex: 1, marginHorizontal: 8 }}>
+        <Text style={ui.title} numberOfLines={1}>
+          {title}
+        </Text>
+        <View style={ui.row}>
+          <View style={[styles.dot, { backgroundColor: online ? colors.ok : colors.warn }]} />
+          <Text style={ui.muted} numberOfLines={1}>
+            {STATUS_LABEL[app.status]} · {origin.replace(/^https?:\/\//, "")}
+          </Text>
+        </View>
+      </View>
+      {!online ? (
+        <Pressable onPress={app.reconnectNow} hitSlop={12}>
+          <Text style={styles.headerAction}>重连</Text>
+        </Pressable>
+      ) : view === "sessions" ? (
+        <Pressable onPress={onLogout} hitSlop={12} accessibilityLabel="断开并忘记这台电脑">
+          <Text style={[styles.headerAction, { color: colors.muted }]}>断开</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+function SessionList({ app, onOpen }: { app: RemoteApp; onOpen: (id?: string) => void }) {
+  const renderItem = useCallback(
+    ({ item }: { item: MobileSessionMeta }) => {
+      const unread = app.unreadSessionIds.has(item.id);
+      const active = item.id === app.activeSessionId;
+      return (
+        <Pressable
+          style={[styles.sessionRow, active && { backgroundColor: colors.panelAlt }]}
+          onPress={() => onOpen(item.id)}
+        >
+          <View style={ui.row}>
+            {unread ? <View style={[styles.dot, { backgroundColor: colors.accent }]} /> : null}
+            <Text style={[ui.text, { flex: 1, fontWeight: "500" }]} numberOfLines={1}>
+              {item.title || "未命名会话"}
+            </Text>
+            <Text style={ui.muted}>{relativeTime(item.updatedAt)}</Text>
+          </View>
+          <Text style={[ui.muted, { marginTop: 2 }]} numberOfLines={1}>
+            {projectName(item.cwd)}
+            {item.model ? ` · ${item.model}` : ""}
+          </Text>
+        </Pressable>
+      );
+    },
+    [app.unreadSessionIds, app.activeSessionId, onOpen],
+  );
+
+  return (
+    <View style={{ flex: 1 }}>
+      <Pressable
+        style={[ui.button, { margin: 12 }]}
+        onPress={() => onOpen()}
+        disabled={app.status !== "online"}
+      >
+        <Text style={ui.buttonText}>新对话</Text>
+      </Pressable>
+      <FlatList
+        data={app.sessions}
+        keyExtractor={(s) => s.id}
+        renderItem={renderItem}
+        refreshControl={
+          <RefreshControl
+            refreshing={app.loading.sessions}
+            onRefresh={() => app.refreshSessions()}
+            tintColor={colors.muted}
+          />
+        }
+        onEndReached={() => app.sessionsHasMore && app.loadMoreSessions?.()}
+        ListEmptyComponent={
+          <Text style={[ui.muted, styles.centerText]}>
+            {app.status === "online"
+              ? app.loading.sessions
+                ? "正在读取会话…"
+                : "还没有会话"
+              : "连接后显示电脑上的会话"}
+          </Text>
+        }
+      />
+    </View>
+  );
+}
+
+function ChatView({ app, bottomInset }: { app: RemoteApp; bottomInset: number }) {
+  const list = useRef<FlatList>(null);
+  const atBottom = useRef(true);
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const running = app.chat.run === "running" || app.chat.run === "waiting";
+  const approvals = app.approvals.filter(
+    (a) => !a.sessionId || !app.activeSessionId || a.sessionId === app.activeSessionId,
+  );
+
+  const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+    atBottom.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 80;
+  };
+
+  const send = async () => {
+    const text = draft.trim();
+    if (!text || sending) return;
+    setSending(true);
+    atBottom.current = true;
+    try {
+      const ok = await app.sendChat({
+        text,
+        attachments: [],
+        onRejected: () => setDraft((current) => current || text),
+      });
+      if (ok) setDraft("");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <KeyboardAvoidingView
+      style={{ flex: 1 }}
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      keyboardVerticalOffset={0}
+    >
+      {app.chat.goal ? (
+        <Text style={styles.goal} numberOfLines={2}>
+          🎯 {app.chat.goal}
+        </Text>
+      ) : null}
+      {app.loading.sessionHistory ? (
+        <View style={[ui.row, styles.loading]}>
+          <ActivityIndicator color={colors.muted} />
+          <Text style={[ui.muted, { marginLeft: 8 }]}>正在载入会话…</Text>
+        </View>
+      ) : null}
+      <FlatList
+        ref={list}
+        style={{ flex: 1 }}
+        data={app.chat.items}
+        keyExtractor={(item) => item.id}
+        renderItem={({ item }) => <ChatItemView item={item} />}
+        onScroll={onScroll}
+        scrollEventThrottle={64}
+        onContentSizeChange={() => {
+          if (atBottom.current) list.current?.scrollToEnd({ animated: false });
+        }}
+        ListHeaderComponent={
+          app.historyHasEarlier ? (
+            <Pressable
+              style={[ui.ghostButton, { margin: 12 }]}
+              onPress={() => void app.loadEarlierHistory?.()}
+              disabled={app.historyLoadingEarlier}
+            >
+              <Text style={ui.ghostText}>
+                {app.historyLoadingEarlier ? "载入中…" : "载入更早的消息"}
+              </Text>
+            </Pressable>
+          ) : undefined
+        }
+        ListEmptyComponent={
+          app.loading.sessionHistory ? undefined : (
+            <Text style={[ui.muted, styles.centerText]}>发一条消息开始</Text>
+          )
+        }
+        keyboardDismissMode="interactive"
+      />
+      {approvals.map((approval) => (
+        <ApprovalCard key={approval.requestId} approval={approval} respond={app.respondApproval} />
+      ))}
+      <View style={[styles.composer, { paddingBottom: Math.max(bottomInset, 8) }]}>
+        <TextInput
+          style={[ui.input, styles.composerInput]}
+          value={draft}
+          onChangeText={setDraft}
+          placeholder={app.status === "online" ? "给 CodeShell 发消息" : "连接恢复后可发送"}
+          placeholderTextColor={colors.muted}
+          multiline
+          accessibilityLabel="消息输入框"
+        />
+        {running && !draft.trim() ? (
+          <Pressable
+            style={[ui.button, styles.sendButton, { backgroundColor: colors.err }]}
+            onPress={app.stopRun}
+          >
+            <Text style={ui.buttonText}>停止</Text>
+          </Pressable>
+        ) : (
+          <Pressable
+            style={[
+              ui.button,
+              styles.sendButton,
+              (!draft.trim() || app.status !== "online") && { opacity: 0.5 },
+            ]}
+            onPress={send}
+            disabled={!draft.trim() || app.status !== "online" || sending}
+            accessibilityLabel="发送"
+          >
+            <Text style={ui.buttonText}>{sending ? "…" : "发送"}</Text>
+          </Pressable>
+        )}
+      </View>
+    </KeyboardAvoidingView>
+  );
+}
+
+const styles = StyleSheet.create({
+  center: { alignItems: "center", justifyContent: "center", paddingHorizontal: 28 },
+  centerText: { textAlign: "center", marginVertical: 20, lineHeight: 20 },
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+  },
+  headerAction: { color: colors.accent, fontSize: 15 },
+  dot: { width: 7, height: 7, borderRadius: 4, marginRight: 6 },
+  notice: {
+    color: colors.err,
+    backgroundColor: "#3a1f24",
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    fontSize: 13,
+  },
+  sessionRow: {
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+  },
+  goal: {
+    color: colors.text,
+    backgroundColor: colors.panel,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    fontSize: 13,
+  },
+  loading: { paddingHorizontal: 14, paddingVertical: 8 },
+  composer: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingTop: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+    backgroundColor: colors.bg,
+  },
+  composerInput: { flex: 1, maxHeight: 140 },
+  sendButton: { minWidth: 64 },
+});

@@ -92,13 +92,19 @@ export function appendUserMessage(
   if (
     !(injected ?? existing?.injected) &&
     !pending &&
-    state.activeGoal?.waitingForUser &&
+    (state.activeGoal?.waitingForUser || state.activeGoal?.openQuestion) &&
     (!existing || (existing.pending === true && pending === false))
   ) {
     state = {
       ...state,
       messages: closeGoalQuestions(state.messages),
-      activeGoal: { ...state.activeGoal, waitingForUser: undefined, waitingDetail: undefined },
+      activeGoal: {
+        ...state.activeGoal,
+        waitingForUser: undefined,
+        waitingDetail: undefined,
+        openQuestion: undefined,
+        openDetail: undefined,
+      },
     };
   }
   if (clientMessageId) {

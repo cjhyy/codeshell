@@ -80,6 +80,7 @@ import {
   type SessionStreamCursor,
   type ApprovalRoute,
 } from "./remoteAppSync.js";
+import { remotePlatform } from "../lib/platform.js";
 
 /** The host explicitly refused a message, so it was not admitted. */
 class MessageRejectedError extends Error {}
@@ -2671,7 +2672,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           prepared?.attachments ??
           (await prepareMobileAttachments(input.attachments, {
             beginUpload: (metadata) => beginMobileUpload(metadata, connectionGeneration),
-            fetch: window.fetch.bind(window),
+            fetch: ((input, init) => remotePlatform().fetch(input, init)) as typeof fetch,
             signal: upload.signal,
           }));
       } catch (error) {

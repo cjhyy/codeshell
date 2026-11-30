@@ -33,9 +33,10 @@ const CONTRACTS: Record<
   },
   wait_for_user: {
     description:
-      "Stop the CodeShell goal until the user replies, when you need their decision, consent or missing information. " +
+      "Ask the user for a decision, consent or missing information without stopping the CodeShell goal. " +
       "For a choice between known options, pass `questions` so the user picks from a banner; never write a multiple-choice question as text. " +
-      "CodeShell shows the question to the user: do not repeat it in your reply text. At most one call per turn; never re-ask a question that is still unanswered or that the user already passed over.",
+      "CodeShell shows the question to the user: do not repeat it in your reply text. The goal keeps running: continue with work that does not depend on the answer, and never perform an action you asked consent for before the user agrees. " +
+      "Only when nothing else is left, call it again with the same open question: the goal then waits for the reply. At most one call per turn and one open question at a time; never re-ask a question the user already answered or passed over.",
     properties: { ...IDENTITY, ...GOAL_WAIT_FOR_USER_PROPERTIES },
     required: ["goalId", "revision"],
   },

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager, type StreamEvent } from "@cjhyy/code-shell-core";
 import { persistedGoalAttention } from "./external-runtime-goal-attention.js";
-import { ExternalRuntimeGoals } from "./external-runtime-goals.js";
+import { ExternalRuntimeGoals, type ExternalGoalRun } from "./external-runtime-goals.js";
 
 let previousHome: string | undefined;
 let testHome: string;
@@ -27,6 +27,24 @@ beforeEach(() => {
     () => now,
   );
 });
+
+/**
+ * A later turn of `run` asks its open question again (nothing else is left),
+ * and the turn's end parks the Goal on it, as the service loop does.
+ */
+function reaskAndPark(run: ExternalGoalRun, g: ExternalRuntimeGoals = goals): void {
+  const question = g.pendingQuestion(run.sessionId)!;
+  expect(
+    g.waitForUser(run.sessionId, {
+      goalId: run.goal.goalId,
+      revision: run.goal.revision,
+      question,
+    }),
+  ).toMatchObject({ ok: true, message: expect.stringContaining("end your turn now") });
+  expect(g.userQuestionTurnEnd(run)).toBe("park");
+  expect(g.afterTurn(run, 10, "等你回复", false, true)).toBe(true);
+  expect(g.waitForUserAnswer(run)).toBe(true);
+}
 
 afterEach(() => {
   if (previousHome === undefined) delete process.env.CODE_SHELL_HOME;
@@ -153,29 +171,40 @@ describe("external Goal lifecycle", () => {
       revision: third.goal.revision,
       question: "要发布吗？",
     });
+    // Asking does not stop the goal or its clock.
     expect(events.at(-1)).toMatchObject({
       round: 3,
-      waitingForUser: "要发布吗？",
+      openQuestion: "要发布吗？",
       progress: { rounds: 3, activeMs: 29 * minute },
     });
-    expect(goals.afterTurn(third, 10, "等你决定")).toBe(false);
+    expect(events.at(-1)).not.toHaveProperty("waitingForUser");
+    expect(goals.userQuestionTurnEnd(third)).toBe("none");
+    expect(goals.afterTurn(third, 10, "先做不依赖答案的部分")).toBe(true);
+    now += minute;
+    // Nothing else is left: it parks on the question, and the clock stops there.
+    reaskAndPark(third);
+    expect(events.at(-1)).toMatchObject({
+      round: 4,
+      waitingForUser: "要发布吗？",
+      progress: { rounds: 4, activeMs: 30 * minute },
+    });
     goals.end(third);
 
     // Half an hour waiting for the reply is not goal time.
     now += 30 * minute;
     expect(manager.readGoalProgress(sessionId)).toEqual({
       goalId: third.goal.goalId,
-      rounds: 3,
-      activeMs: 29 * minute,
+      rounds: 4,
+      activeMs: 30 * minute,
     });
     // agent/goalGet hands the same totals to a reloading window.
     expect(goals.get(sessionId)).toMatchObject({
       goalId: third.goal.goalId,
-      progress: { rounds: 3, activeMs: 29 * minute },
+      progress: { rounds: 4, activeMs: 30 * minute },
     });
   }
 
-  test("asking the user freezes time even when the provider finishes much later", () => {
+  test("an open question keeps the clock running; parking on it stops the clock", () => {
     const run = goals.start(sessionId, "等用户确认")!;
     now += 2_000;
     goals.waitForUser(sessionId, {
@@ -183,16 +212,20 @@ describe("external Goal lifecycle", () => {
       revision: run.goal.revision,
       question: "继续吗？",
     });
+    goals.userQuestionTurnEnd(run);
+    goals.afterTurn(run, 10, "先做别的");
+    now += 3_000;
+    reaskAndPark(run);
+    // The provider finishing much later is not counted.
     now += 600_000;
-    goals.afterTurn(run, 10, "请确认");
     goals.end(run);
-    expect(manager.readGoalProgress(sessionId)).toMatchObject({ rounds: 1, activeMs: 2_000 });
+    expect(manager.readGoalProgress(sessionId)).toMatchObject({ rounds: 2, activeMs: 5_000 });
     goals.userReplied(sessionId);
     const resumed = goals.start(sessionId)!;
     now += 3_000;
     goals.afterTurn(resumed, 10, "继续处理");
     goals.end(resumed);
-    expect(manager.readGoalProgress(sessionId)).toMatchObject({ rounds: 2, activeMs: 5_000 });
+    expect(manager.readGoalProgress(sessionId)).toMatchObject({ rounds: 3, activeMs: 8_000 });
   });
 
   test("pausing freezes time before an in-flight provider call has completed", () => {
@@ -373,27 +406,46 @@ describe("external Goal lifecycle", () => {
     expect(goals.yieldAfterTurn(sessionId)).toBe(false);
   });
 
-  test("wait_for_user ends the run without pausing and keeps the question until the user replies", () => {
+  test("wait_for_user shows the question and keeps the goal running until it parks on it", () => {
     const run = goals.start(sessionId, { objective: "安装面板" })!;
-    expect(
-      goals.waitForUser(sessionId, {
-        goalId: run.goal.goalId,
-        revision: run.goal.revision,
-        question: "允许三项新权限并安装吗？",
-      }),
-    ).toMatchObject({ ok: true });
+    const result = goals.waitForUser(sessionId, {
+      goalId: run.goal.goalId,
+      revision: run.goal.revision,
+      question: "允许三项新权限并安装吗？",
+    });
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain("keeps running");
+    expect(result.message).not.toContain("End your turn now");
     expect(events.at(-1)).toMatchObject({
       type: "goal_progress",
       status: "not_met",
-      waitingForUser: "允许三项新权限并安装吗？",
+      openQuestion: "允许三项新权限并安装吗？",
+      openQuestionDetail: { level: "preference" },
     });
-    expect(goals.afterTurn(run, 10, "已提问")).toBe(false);
+    // The turn that asked continues the goal, and so does the next working one.
+    expect(goals.userQuestionTurnEnd(run)).toBe("none");
+    expect(goals.afterTurn(run, 10, "已提问，先做别的")).toBe(true);
+    expect(events.at(-1)).toMatchObject({ openQuestion: "允许三项新权限并安装吗？" });
+    expect(goals.isWaitingForUser(sessionId)).toBe(false);
     expect(goals.get(sessionId)).toMatchObject({
       goal: "安装面板",
       paused: false,
-      waitingForUser: "允许三项新权限并安装吗？",
-      waitingForUserDetail: { level: "preference" },
+      openQuestion: "允许三项新权限并安装吗？",
+      openQuestionDetail: { level: "preference" },
     });
+    expect(goals.get(sessionId)).not.toHaveProperty("waitingForUser");
+    expect(goals.instruction(run)).toContain(
+      "Continue with work that does not depend on that answer",
+    );
+    // Nothing else left: the same question again parks the goal on it.
+    reaskAndPark(run);
+    expect(events.at(-1)).toMatchObject({
+      gaps: "等待你的回复",
+      waitingForUser: "允许三项新权限并安装吗？",
+    });
+    expect(events.at(-1)).not.toHaveProperty("openQuestion");
+    expect(goals.isWaitingForUser(sessionId)).toBe(true);
+    expect(goals.get(sessionId)).toMatchObject({ waitingForUser: "允许三项新权限并安装吗？" });
     goals.end(run);
     expect(goals.pendingQuestion(sessionId)).toBe("允许三项新权限并安装吗？");
     // A resume or other automatic continuation must still see the open question.
@@ -402,6 +454,39 @@ describe("external Goal lifecycle", () => {
     goals.end(resumed);
     goals.userReplied(sessionId);
     expect(goals.pendingQuestion(sessionId)).toBeUndefined();
+  });
+
+  test("turns without work beside an open question park the goal on the second one", () => {
+    const run = goals.start(sessionId, { objective: "发布" })!;
+    goals.waitForUser(sessionId, {
+      goalId: run.goal.goalId,
+      revision: run.goal.revision,
+      question: "要推送到远端吗？",
+      level: "consent",
+    });
+    expect(goals.userQuestionTurnEnd(run)).toBe("none");
+    expect(goals.afterTurn(run, 10, "已提问")).toBe(true);
+    // A turn that works resets the count.
+    run.turnToolCalls = 2;
+    expect(goals.userQuestionTurnEnd(run)).toBe("none");
+    goals.backgroundTurnEnd(run, false);
+    expect(goals.afterTurn(run, 10, "继续整理")).toBe(true);
+    // First idle turn: reminded, still running.
+    expect(goals.userQuestionTurnEnd(run)).toBe("none");
+    goals.backgroundTurnEnd(run, false);
+    expect(goals.afterTurn(run, 10, "在等你")).toBe(true);
+    expect(goals.continuation(run)).toContain("<open_question>");
+    // Second idle turn in a row: parks, and is not counted as no progress.
+    expect(goals.userQuestionTurnEnd(run)).toBe("park");
+    goals.backgroundTurnEnd(run, false);
+    expect(goals.afterTurn(run, 10, "在等你", false, true)).toBe(true);
+    expect(run.stopBlocks).toBe(0);
+    expect(goals.waitForUserAnswer(run)).toBe(true);
+    expect(events.at(-1)).toMatchObject({
+      waitingForUser: "要推送到远端吗？",
+      waitingForUserDetail: { level: "consent" },
+    });
+    expect(goals.get(sessionId).paused).toBe(false);
   });
 
   test("wait_for_user refuses a stale identity or an empty question", () => {
@@ -498,11 +583,11 @@ describe("external Goal lifecycle", () => {
     ).toMatchObject({ ok: true });
     expect(events.at(-1)).toMatchObject({
       type: "goal_progress",
-      gaps: "等待你的回复",
-      waitingForUser: "部署方式: 服务端怎么部署？ [执行机 / 这次不部署]",
-      waitingForUserDetail: { level: "preference", questions },
+      openQuestion: "部署方式: 服务端怎么部署？ [执行机 / 这次不部署]",
+      openQuestionDetail: { level: "preference", questions },
     });
     expect(events.at(-1)).not.toHaveProperty("waitingQuestions");
+    expect(events.at(-1)).not.toHaveProperty("gaps");
     // The reminder spells the choices out once, without doubling the question.
     expect(goals.instruction(run)).toContain(
       "your question: 部署方式: 服务端怎么部署？ [执行机 / 这次不部署] It is still",
@@ -615,8 +700,8 @@ describe("external Goal questions", () => {
     ).toMatchObject({ ok: true });
     const event = events.at(-1) as Extract<StreamEvent, { type: "goal_progress" }>;
     expect(event).toMatchObject({
-      waitingForUser: "发 rc 还是正式版？",
-      waitingForUserDetail: {
+      openQuestion: "发 rc 还是正式版？",
+      openQuestionDetail: {
         level: "preference",
         questions: [
           {
@@ -627,17 +712,16 @@ describe("external Goal questions", () => {
           },
         ],
       },
-      gaps: "等待你的回复",
     });
-    expect(event.gaps).not.toContain("发 rc");
+    expect(event.gaps).toBeUndefined();
   });
 
   test("a bare question stays valid and defaults to a preference", () => {
     const run = goals.start(sessionId, "发布")!;
     expect(ask(run, { question: "继续吗？" })).toMatchObject({ ok: true });
     expect(events.at(-1)).toMatchObject({
-      waitingForUser: "继续吗？",
-      waitingForUserDetail: { level: "preference" },
+      openQuestion: "继续吗？",
+      openQuestionDetail: { level: "preference" },
     });
   });
 
@@ -653,16 +737,17 @@ describe("external Goal questions", () => {
         ],
       }),
     ).toMatchObject({ ok: false, message: expect.stringContaining("single question") });
-    expect(
-      ask(run, {
-        question: "要把新密钥写入生产服务器吗？",
-        level: "consent",
-        options: ["写入", "不写"],
-        default: "写入",
-      }),
-    ).toMatchObject({ ok: true });
+    const result = ask(run, {
+      question: "要把新密钥写入生产服务器吗？",
+      level: "consent",
+      options: ["写入", "不写"],
+      default: "写入",
+    });
+    expect(result).toMatchObject({ ok: true });
+    // Consent holds back the asked action, not the goal.
+    expect(result.message).toContain("Do not perform the action you asked about");
     const detail = (events.at(-1) as Extract<StreamEvent, { type: "goal_progress" }>)
-      .waitingForUserDetail;
+      .openQuestionDetail;
     expect(detail).toEqual({ level: "consent" });
   });
 
@@ -730,24 +815,28 @@ describe("external Goal questions", () => {
         ok: true,
       },
     );
+    goals.userQuestionTurnEnd(first);
     goals.afterTurn(first, 1, "已提问");
     goals.end(first);
     // A resume (not a user message) starts another run with the question open.
     const resumed = goals.start(sessionId)!;
+    const before = events.length;
     const other = ask(resumed, { question: "要不要顺便发公告？" });
     expect(other.ok).toBe(false);
     expect(other.message).toContain("发 rc 还是正式版？");
+    expect(events).toHaveLength(before);
     expect(goals.pendingQuestion(sessionId)).toBe("发 rc 还是正式版？");
+    // The refused ask does not park: the goal keeps running beside the original.
+    expect(goals.userQuestionTurnEnd(resumed)).toBe("none");
+    expect(goals.afterTurn(resumed, 1, "继续做别的")).toBe(true);
     expect(events.at(-1)).toMatchObject({
-      waitingForUser: "发 rc 还是正式版？",
-      waitingForUserDetail: {
+      openQuestion: "发 rc 还是正式版？",
+      openQuestionDetail: {
         questions: [
           { question: "发 rc 还是正式版？", options: [{ label: "rc" }, { label: "正式版" }] },
         ],
       },
     });
-    // The Goal keeps waiting on the original instead of continuing by itself.
-    expect(goals.afterTurn(resumed, 1, "仍在等")).toBe(false);
     expect(goals.get(sessionId).paused).toBe(false);
   });
 
@@ -1053,16 +1142,22 @@ describe("what a restart keeps of a stopped external Goal", () => {
     beginRun("run-ask");
     const asked = { goalId: run.goal.goalId, revision: run.goal.revision, ...choice };
     expect(goals.waitForUser(sessionId, asked)).toMatchObject({ ok: true });
+    const question = {
+      text: choice.question,
+      detail: { level: "preference", questions: [{ id: "db", question: "用哪个数据库？" }] },
+    };
+    // Recorded on the running goal; a preference does not need the owner yet.
+    expect(lifecycle()).toMatchObject({ phase: "active", runId: "run-ask", question });
+    expect(attention()).toBeUndefined();
+    goals.userQuestionTurnEnd(run);
     goals.afterTurn(run, 10, "已提问");
+    reaskAndPark(run);
     goals.end(run);
     expect(lifecycle()).toMatchObject({
       phase: "waiting",
       waitKind: "user",
       runId: "run-ask",
-      question: {
-        text: choice.question,
-        detail: { level: "preference", questions: [{ id: "db", question: "用哪个数据库？" }] },
-      },
+      question,
     });
     expect(attention()).toMatchObject({
       kind: "question",
@@ -1083,23 +1178,42 @@ describe("what a restart keeps of a stopped external Goal", () => {
       waitingForUser: marker.waitingForUser!,
       waitingForUserDetail: marker.waitingForUserDetail!,
     });
-    // An automatic continuation re-arms the Goal; the model is still held to the question.
+    // An automatic continuation re-arms the Goal; the question stays open beside it.
     const resumed = restarted.start(sessionId)!;
+    expect(lifecycle()).toMatchObject({ phase: "active", question });
+    expect(restarted.isWaitingForUser(sessionId)).toBe(false);
     expect(restarted.instruction(resumed)).toContain("用哪个数据库？");
-    // Asked again in a later run: the same question, now named by that run.
-    beginRun("run-again");
-    restarted.waitForUser(sessionId, { ...asked, revision: resumed.goal.revision });
-    expect(lifecycle()).toMatchObject({ runId: "run-again", question: { text: choice.question } });
     restarted.end(resumed);
 
     restarted.userReplied(sessionId);
     expect(restarted.pendingQuestion(sessionId)).toBeUndefined();
     expect(restarted.get(sessionId)).not.toHaveProperty("waitingForUser");
-    // The wait itself is ended by the run the reply starts; the question is gone at once.
-    expect(lifecycle()).toMatchObject({ phase: "waiting", waitKind: "user" });
+    expect(restarted.get(sessionId)).not.toHaveProperty("openQuestion");
     expect(lifecycle()).not.toHaveProperty("question");
-    expect(attention()).toMatchObject({ kind: "waiting" });
+    expect(attention()).toBeUndefined();
     expect(new ExternalRuntimeGoals(() => {}).pendingQuestion(sessionId)).toBeUndefined();
+  });
+
+  test("an open consent question needs the owner at once, while the goal still runs", () => {
+    const run = goals.start(sessionId, { objective: "发布" })!;
+    beginRun("run-consent");
+    goals.waitForUser(sessionId, {
+      goalId: run.goal.goalId,
+      revision: run.goal.revision,
+      question: "可以推送分支并开 PR 吗？",
+      level: "consent",
+    });
+    expect(lifecycle()).toMatchObject({ phase: "active" });
+    expect(attention()).toMatchObject({
+      kind: "question",
+      runId: "run-consent",
+      question: { text: "可以推送分支并开 PR 吗？", level: "consent" },
+    });
+    // The same key when it later parks on it: the ledger tells the owner once.
+    goals.userQuestionTurnEnd(run);
+    goals.afterTurn(run, 10, "已提问");
+    reaskAndPark(run);
+    expect(attention()).toMatchObject({ kind: "question", runId: "run-consent" });
   });
 
   test("a continuation that is the first thing after a restart still holds the model to the question", () => {

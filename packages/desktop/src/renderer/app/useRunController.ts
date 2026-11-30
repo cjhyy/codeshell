@@ -409,7 +409,11 @@ export function useRunController({
           !previousRunIds.has(run.runId),
       );
     const restoreUnsentGoalReply = (): boolean => {
-      if (!sendOpts.continueGoal || !ownsCurrentLaunch() || !goalBeforeSend?.waitingForUser)
+      if (
+        !sendOpts.continueGoal ||
+        !ownsCurrentLaunch() ||
+        !(goalBeforeSend?.waitingForUser || goalBeforeSend?.openQuestion)
+      )
         return false;
       const current = transcriptsRef.current[bucket];
       const goal = current?.activeGoal;
@@ -421,6 +425,7 @@ export function useRunController({
         goal.objective !== goalBeforeSend.objective ||
         goal.paused ||
         goal.waitingForUser ||
+        goal.openQuestion ||
         goal.round !== goalBeforeSend.round ||
         Object.values(current.streamRuns ?? {}).some(
           (run) => run.clientMessageId === clientMessageId,
@@ -435,6 +440,8 @@ export function useRunController({
           ...goal,
           waitingForUser: goalBeforeSend.waitingForUser,
           waitingDetail: goalBeforeSend.waitingDetail,
+          openQuestion: goalBeforeSend.openQuestion,
+          openDetail: goalBeforeSend.openDetail,
         },
       });
       return true;

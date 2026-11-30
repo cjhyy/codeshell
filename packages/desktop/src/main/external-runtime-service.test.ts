@@ -2551,7 +2551,7 @@ describe("ExternalRuntimeService", () => {
   });
 
   test.each([false, true])(
-    "wait_for_user stops continuation until the user replies, holding background results (restart=%s)",
+    "a goal parked on its question waits for the user's reply, holding background results (restart=%s)",
     async (restart) => {
       let listener: ((sessionId: string, event: StreamEvent) => void) | undefined;
       let pending: string | undefined;
@@ -2580,6 +2580,8 @@ describe("ExternalRuntimeService", () => {
       );
       await svc.start(request);
       try {
+        // Turn 1 asks; the goal keeps running. Turn 2 has nothing else left and
+        // asks the same question again, which parks the goal on it.
         providerSend = async (args) => {
           const goal = svc.getGoal(request.sessionId);
           await (args.registry as ToolRegistry).executeTool("wait_for_user", {
@@ -2589,7 +2591,8 @@ describe("ExternalRuntimeService", () => {
           });
         };
         await svc.send(request.sessionId, { text: "安装面板", goal: "安装求职面板" });
-        expect(providerInputs).toHaveLength(1);
+        expect(providerInputs).toHaveLength(2);
+        expect(providerInputs[1]!.text).toContain("has not yet answered");
         expect(svc.getGoal(request.sessionId)).toMatchObject({
           goal: "安装求职面板",
           paused: false,
@@ -2630,7 +2633,7 @@ describe("ExternalRuntimeService", () => {
           enqueuedAt: Date.now(),
         });
         await new Promise((resolve) => setTimeout(resolve, 0));
-        expect(providerInputs).toHaveLength(1);
+        expect(providerInputs).toHaveLength(2);
         expect(pending).toBe("后台检查已完成");
 
         providerSend = async (args, input) => {
@@ -2651,7 +2654,7 @@ describe("ExternalRuntimeService", () => {
           });
         };
         await svc.send(request.sessionId, { text: "允许，安装吧" });
-        expect(providerInputs).toHaveLength(2);
+        expect(providerInputs).toHaveLength(3);
         expect(svc.getGoal(request.sessionId).goal).toBeNull();
       } finally {
         await svc.stopAll();
@@ -2659,13 +2662,63 @@ describe("ExternalRuntimeService", () => {
     },
   );
 
-  test("wait_for_user publishes no wait when its durable transition fails", async () => {
+  test("asking does not stop the goal: it continues beside the question, then parks when idle", async () => {
+    const svc = service({ external_agent_runtime: true, external_host_tools: true });
+    await svc.start(request);
+    let turn = 0;
+    try {
+      providerSend = async (args) => {
+        turn += 1;
+        const goal = svc.getGoal(request.sessionId);
+        if (turn === 1) {
+          await (args.registry as ToolRegistry).executeTool("wait_for_user", {
+            goalId: goal.goalId,
+            revision: goal.revision,
+            question: "可以推送分支并开 PR 吗？",
+            level: "consent",
+          });
+          return;
+        }
+        const emit = (args.hooks as { onEvent: (event: StreamEvent) => void }).onEvent;
+        // Turn 2 does other work; turns 3 and 4 do none.
+        if (turn === 2)
+          emit({
+            type: "tool_use_start",
+            toolCall: { id: "call-2", toolName: "Bash", arguments: { command: "bun test" } },
+          } as StreamEvent);
+        emit({ type: "text_delta", text: `第 ${turn} 轮` });
+      };
+      await svc.send(request.sessionId, { text: "优化", goal: "优化直到额度刷新" });
+      // Asked (1), worked (2), idle and reminded (3), idle again and parked (4).
+      expect(providerInputs).toHaveLength(4);
+      expect(providerInputs[1]!.text).toContain("可以推送分支并开 PR 吗？");
+      expect(providerInputs[3]!.text).toContain("<open_question>");
+      expect(
+        streamEvents.some(
+          (event) =>
+            event.type === "goal_progress" && event.openQuestion === "可以推送分支并开 PR 吗？",
+        ),
+      ).toBe(true);
+      expect(streamEvents.findLast((event) => event.type === "goal_progress")).toMatchObject({
+        waitingForUser: "可以推送分支并开 PR 吗？",
+        waitingForUserDetail: { level: "consent" },
+      });
+      expect(new SessionManager().readSessionState(request.sessionId)?.goalLifecycle).toMatchObject(
+        { phase: "waiting", waitKind: "user" },
+      );
+      expect(svc.getGoal(request.sessionId).paused).toBe(false);
+    } finally {
+      await svc.stopAll();
+    }
+  });
+
+  test("wait_for_user publishes no question when it cannot be persisted", async () => {
     const manager = new SessionManager();
     manager.create(request.cwd, "codex/test", "codex", request.sessionId, null, "desktop");
     const events: StreamEvent[] = [];
     const goals = new ExternalRuntimeGoals((_id, event) => events.push(event));
     const run = goals.start(request.sessionId, "等待显示确认")!;
-    const persist = spyOn(SessionManager.prototype, "markGoalWaiting").mockReturnValue(false);
+    const persist = spyOn(SessionManager.prototype, "setGoalQuestion").mockReturnValue(false);
     try {
       expect(
         goals.waitForUser(request.sessionId, {
@@ -2675,10 +2728,13 @@ describe("ExternalRuntimeService", () => {
         }),
       ).toMatchObject({ ok: false });
       expect(goals.isWaitingForUser(request.sessionId)).toBe(false);
-      expect(run.awaitingUser).toBeUndefined();
-      expect(events.some((event) => event.type === "goal_progress" && event.waitingForUser)).toBe(
-        false,
-      );
+      expect(goals.pendingQuestion(request.sessionId)).toBeUndefined();
+      expect(run.askedThisTurn).toBe(false);
+      expect(
+        events.some(
+          (event) => event.type === "goal_progress" && (event.waitingForUser || event.openQuestion),
+        ),
+      ).toBe(false);
       expect(manager.readSessionState(request.sessionId)?.goalLifecycle?.phase).toBe("active");
     } finally {
       persist.mockRestore();
