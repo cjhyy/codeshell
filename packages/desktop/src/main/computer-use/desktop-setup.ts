@@ -173,7 +173,11 @@ export async function initializeDesktopComputerUse(options: {
   const applyPreferences = () => {
     const current = preferences!.get();
     control?.gate.setYieldToUser(current.yieldToUser);
-    companion?.setPreferences({ highlights: current.highlights, motion: current.motion });
+    companion?.setPreferences({
+      highlights: current.highlights,
+      motion: current.motion,
+      ...(current.motionProfile ? { motionProfile: current.motionProfile } : {}),
+    });
   };
   applyPreferences();
   unsubscribePreferences?.();

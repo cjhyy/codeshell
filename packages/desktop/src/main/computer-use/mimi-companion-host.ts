@@ -860,8 +860,17 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     characterRect,
     /** Highlights and animation intensity from Settings → Computer Use. */
     setPreferences(next: NonNullable<MimiCompanionState["preferences"]>) {
-      if (preferences?.highlights === next.highlights && preferences.motion === next.motion) return;
-      preferences = { highlights: next.highlights, motion: next.motion };
+      if (
+        preferences?.highlights === next.highlights &&
+        preferences.motion === next.motion &&
+        preferences.motionProfile === next.motionProfile
+      )
+        return;
+      preferences = {
+        highlights: next.highlights,
+        motion: next.motion,
+        ...(next.motionProfile ? { motionProfile: next.motionProfile } : {}),
+      };
       publish();
     },
     /** Visual feet in global DIP, using the size actually drawn (working scale included). */

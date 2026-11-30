@@ -66,7 +66,8 @@ export function baseWorkOverlays(
   if (frame) {
     overlays.push({ id: "outline", kind: "outline", rect: frame, tone });
     const text = work?.held ? label("held") : work?.steps ? label("step", work.steps) : undefined;
-    if (text) overlays.push({ id: "pill", kind: "pill", rect: frame, tone, text });
+    // Keyed by its text, so a new step flips the pill instead of editing it.
+    if (text) overlays.push({ id: `pill-${text}`, kind: "pill", rect: frame, tone, text });
   }
   // A held window keeps only its outline: the user is working there.
   if (work?.held) return overlays;

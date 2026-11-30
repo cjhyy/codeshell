@@ -353,6 +353,12 @@ test("work preferences ride the companion channel, are validated and persisted",
       yieldToUser: false,
     });
     expect(parseComputerUsePreferences("nonsense").motion).toBe("standard");
+    // Edited motion rules: a bounded JSON object, saved as text; "" restores defaults.
+    const rules = JSON.stringify({ rules: [{ segment: "perform", use: ["stomp"] }] });
+    expect((await set({ motionProfile: rules })).preferences.motionProfile).toBe(rules);
+    expect(() => set({ motionProfile: "[1,2]" })).toThrow();
+    expect(() => set({ motionProfile: "x".repeat(40_000) })).toThrow();
+    expect((await set({ motionProfile: "" })).preferences.motionProfile).toBeUndefined();
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }

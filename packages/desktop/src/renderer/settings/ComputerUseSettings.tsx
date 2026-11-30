@@ -7,6 +7,11 @@ import type {
   ComputerUseSettingsStatus,
 } from "../../shared/computer-use";
 import { useT } from "../i18n";
+import {
+  DEFAULT_MOTION_PROFILE,
+  mergeProfile,
+  validateProfile,
+} from "../pet/live2d/motion-profile";
 
 /** OS permission prompts are issued only by an explicit action in this card. */
 export function ComputerUseSettings({
@@ -319,6 +324,17 @@ export function ComputerUseSettings({
                   ))}
                 </div>
               </div>
+              <MotionRulesEditor
+                saved={status.preferences.motionProfile ?? ""}
+                busy={!!busy}
+                onSave={(motionProfile) =>
+                  void perform("preferences", async () => {
+                    const next = await window.codeshell.computerUse.setCompanion({ motionProfile });
+                    if (motionProfile) await window.codeshell.computerUse.previewCompanion();
+                    return next;
+                  })
+                }
+              />
               <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
                 {t("settingsX.computerUse.workYield")}
                 <Switch
@@ -430,5 +446,77 @@ export function ComputerUseSettings({
         </>
       )}
     </section>
+  );
+}
+
+/** Edit the MotionProfile diff; checked with the same validator the character uses. */
+function MotionRulesEditor(props: { saved: string; busy: boolean; onSave(text: string): void }) {
+  const { t } = useT();
+  const [text, setText] = useState(props.saved);
+  const [report, setReport] = useState<string[] | "invalid" | null>(null);
+  useEffect(() => setText(props.saved), [props.saved]);
+  const check = (): string[] | null => {
+    if (!text.trim()) return [];
+    try {
+      const diff = JSON.parse(text);
+      if (!diff || typeof diff !== "object" || Array.isArray(diff)) return null;
+      return validateProfile(mergeProfile(DEFAULT_MOTION_PROFILE, diff)).problems;
+    } catch {
+      return null;
+    }
+  };
+  return (
+    <details className="text-sm" data-work-rules>
+      <summary className="cursor-pointer">{t("settingsX.computerUse.workRules")}</summary>
+      <p className="m-0 my-1 text-xs text-muted-foreground">
+        {t("settingsX.computerUse.workRulesHint")}
+      </p>
+      <textarea
+        className="h-40 w-full rounded-md border border-border bg-transparent p-2 font-mono text-xs"
+        spellCheck={false}
+        value={text}
+        placeholder='{ "rules": [ { "segment": "perform", "action": "click", "use": ["stomp", "impact-star@contact"] } ] }'
+        onChange={(event) => {
+          setText(event.target.value);
+          setReport(null);
+        }}
+      />
+      {report && (
+        <p className="m-0 text-xs text-muted-foreground" role="status" data-work-rules-report>
+          {report === "invalid"
+            ? t("settingsX.computerUse.workRulesInvalid")
+            : report.length
+              ? report.slice(0, 6).join("；")
+              : t("settingsX.computerUse.workRulesOk")}
+        </p>
+      )}
+      <div className="mt-2 flex gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => setReport(check() ?? "invalid")}
+        >
+          {t("settingsX.computerUse.workRulesCheck")}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          disabled={props.busy || check() === null}
+          onClick={() => props.onSave(text.trim())}
+        >
+          {t("settingsX.computerUse.workRulesSave")}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={props.busy || !props.saved}
+          onClick={() => props.onSave("")}
+        >
+          {t("settingsX.computerUse.workRulesReset")}
+        </Button>
+      </div>
+    </details>
   );
 }

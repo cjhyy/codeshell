@@ -35,7 +35,12 @@ export interface ComputerUsePreferences {
   motion: CompanionMotionLevel;
   /** Hold input to the window the user is working in until they pause. */
   yieldToUser: boolean;
+  /** Edited motion rules: JSON of a MotionProfile diff over the defaults. */
+  motionProfile?: string;
 }
+
+/** Largest edited motion profile accepted (characters of JSON). */
+export const MAX_MOTION_PROFILE_CHARS = 32_768;
 
 export const DEFAULT_COMPUTER_USE_PREFERENCES: ComputerUsePreferences = {
   highlights: true,

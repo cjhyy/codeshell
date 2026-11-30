@@ -681,3 +681,26 @@ describe("compositor", () => {
     expect(loop.running).toBe(false);
   });
 });
+
+describe("edited motion rules", () => {
+  test("an edit goes in front of the defaults; a broken edit falls back to them", async () => {
+    const { editedProfile } = await import("./useCompanionMotion");
+    const { DEFAULT_MOTION_PROFILE } = await import("./motion-profile");
+    expect(editedProfile(undefined)).toBe(DEFAULT_MOTION_PROFILE);
+    expect(editedProfile("{not json")).toBe(DEFAULT_MOTION_PROFILE);
+    const edited = editedProfile(
+      JSON.stringify({ rules: [{ segment: "perform", action: "click", use: ["stomp"] }] }),
+    );
+    expect(edited.rules.length).toBe(DEFAULT_MOTION_PROFILE.rules.length + 1);
+    expect(edited.rules[0]).toMatchObject({
+      segment: "perform",
+      action: ["click"],
+      use: ["stomp"],
+    });
+    // An unknown atom is skipped, never fatal.
+    const skipped = editedProfile(
+      JSON.stringify({ rules: [{ segment: "perform", use: ["no-such-atom"] }] }),
+    );
+    expect(skipped.rules.length).toBeGreaterThanOrEqual(DEFAULT_MOTION_PROFILE.rules.length);
+  });
+});

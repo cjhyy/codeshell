@@ -13,7 +13,26 @@ import {
   type Motion,
 } from "./companion-compositor";
 import { CompanionDirector, type Segment } from "./companion-director";
-import { DEFAULT_MOTION_PROFILE, type Anchor, type MotionAction } from "./motion-profile";
+import {
+  DEFAULT_MOTION_PROFILE,
+  mergeProfile,
+  validateProfile,
+  type Anchor,
+  type MotionAction,
+  type MotionProfile,
+} from "./motion-profile";
+
+/** The defaults with the user's edited rules (Settings), validated; unreadable
+ * parts are skipped, so a bad edit can never leave her without a pose. */
+export function editedProfile(text: string | undefined): MotionProfile {
+  if (!text) return DEFAULT_MOTION_PROFILE;
+  try {
+    const diff = JSON.parse(text);
+    return validateProfile(mergeProfile(DEFAULT_MOTION_PROFILE, diff)).profile;
+  } catch {
+    return DEFAULT_MOTION_PROFILE;
+  }
+}
 import type { WorkOverlay, WorkOverlayKind } from "./WorkStateLayer";
 
 type Point = { x: number; y: number };
@@ -189,8 +208,21 @@ export function useCompanionMotion(options: {
     overlays: [],
   });
 
+  const profileText = state?.preferences?.motionProfile;
+  const profile = useRef<{ text?: string; value: MotionProfile }>({
+    value: DEFAULT_MOTION_PROFILE,
+  });
+  if (profile.current.text !== profileText) {
+    profile.current = { text: profileText, value: editedProfile(profileText) };
+    // New timings and rules: a fresh director, from where she is now.
+    if (director.current && state)
+      director.current = new CompanionDirector(profile.current.value, {
+        now: () => performance.now(),
+        position: frame.current?.root ?? state.position,
+      });
+  }
   if (state && !director.current)
-    director.current = new CompanionDirector(DEFAULT_MOTION_PROFILE, {
+    director.current = new CompanionDirector(profile.current.value, {
       now: () => performance.now(),
       position: state.position,
     });
@@ -246,7 +278,7 @@ export function useCompanionMotion(options: {
       const segment = d.tick();
       if (segment.id !== segmentId.current) {
         segmentId.current = segment.id;
-        const composition = compose(segment, DEFAULT_MOTION_PROFILE, {
+        const composition = compose(segment, profile.current.value, {
           intensity: state.preferences?.motion ?? "standard",
           reducedMotion,
           lastPicks: lastPicks.current,

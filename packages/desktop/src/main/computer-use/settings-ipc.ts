@@ -149,7 +149,9 @@ export function registerComputerUseSettingsIpc(deps: ComputerUseSettingsDependen
     // The same channel carries the work-state preferences (no new IPC route).
     const preferencePatch =
       Object.keys(input).length > 0 &&
-      Object.keys(input).every((key) => ["highlights", "motion", "yieldToUser"].includes(key))
+      Object.keys(input).every((key) =>
+        ["highlights", "motion", "yieldToUser", "motionProfile"].includes(key),
+      )
         ? parsePreferencesPatch(input)
         : undefined;
     if (preferencePatch) {
