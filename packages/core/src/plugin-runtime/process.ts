@@ -11,6 +11,7 @@ import { execFile, fork, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   createWriteStream,
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -21,7 +22,6 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { finished } from "node:stream";
-import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "../utils/file-mutex.js";
 import { buildSandboxEnv, groupAlive, killProcessGroup } from "../runtime/spawn-common.js";
@@ -568,27 +568,49 @@ export class PluginProcess {
   }
 }
 
-const execFileAsync = promisify(execFile);
+function queryProcess(executable: string, args: string[], timeout: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      executable,
+      args,
+      { encoding: "utf8", timeout, windowsHide: true },
+      (error, stdout) => {
+        if (error) reject(error);
+        else resolve(stdout);
+      },
+    );
+    child.stdin?.end();
+  });
+}
 
 async function processInfo(pid: number): Promise<{ parent: number; command: string } | undefined> {
   try {
     if (process.platform === "win32") {
-      const shell = join(
-        process.env.SystemRoot ?? "C:\\Windows",
-        "System32",
-        "WindowsPowerShell",
-        "v1.0",
-        "powershell.exe",
+      const modernShell = join(
+        process.env.ProgramFiles ?? "C:\\Program Files",
+        "PowerShell",
+        "7",
+        "pwsh.exe",
       );
-      const { stdout } = await execFileAsync(
+      const shell = existsSync(modernShell)
+        ? modernShell
+        : join(
+            process.env.SystemRoot ?? "C:\\Windows",
+            "System32",
+            "WindowsPowerShell",
+            "v1.0",
+            "powershell.exe",
+          );
+      const stdout = await queryProcess(
         shell,
         [
+          "-NoLogo",
           "-NoProfile",
           "-NonInteractive",
           "-Command",
-          `Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' -ErrorAction Stop | Select-Object ParentProcessId,CommandLine | ConvertTo-Json -Compress`,
+          `Get-CimInstance Win32_Process -Property ParentProcessId,CommandLine -Filter 'ProcessId = ${pid}' -ErrorAction Stop | Select-Object ParentProcessId,CommandLine | ConvertTo-Json -Compress`,
         ],
-        { encoding: "utf8", timeout: 8_000, windowsHide: true },
+        8_000,
       );
       const row = JSON.parse(stdout);
       return Number.isInteger(row?.ParentProcessId) &&
@@ -597,10 +619,7 @@ async function processInfo(pid: number): Promise<{ parent: number; command: stri
         ? { parent: row.ParentProcessId, command: row.CommandLine }
         : undefined;
     }
-    const { stdout } = await execFileAsync("ps", ["-o", "ppid=,command=", "-p", String(pid)], {
-      encoding: "utf8",
-      timeout: 2_000,
-    });
+    const stdout = await queryProcess("ps", ["-o", "ppid=,command=", "-p", String(pid)], 2_000);
     const match = /^\s*(\d+)\s+([\s\S]*)$/.exec(stdout);
     return match ? { parent: Number(match[1]), command: match[2]! } : undefined;
   } catch {
