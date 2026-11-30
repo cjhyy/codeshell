@@ -71,6 +71,7 @@ import type {
   MobilePermissionMode,
   MobilePermissionModeSnapshotEntry,
   PetPeek,
+  SelectionForkSessionResult,
   SummaryForkSessionResult,
 } from "../preload/types";
 import {
@@ -97,7 +98,9 @@ import { TrustGate } from "./workspace-trust/TrustGate";
 import { loadGitPrefs } from "./gitPrefs";
 import { createEventCoalescer } from "./streamCoalescer";
 import { fromSettingsPermissionMode, type PermissionMode } from "./chat/PermissionPill";
-import { copyContextPackageOverrides } from "./contextSelection";
+import { copyContextPackageOverrides, handoffSummaryFromTurn } from "./contextSelection";
+import { MAX_HANDOFF_CHARS } from "./externalRuntimeRun";
+import { parseExternalRuntimeModelKey } from "../shared/external-runtime-models";
 import type { ModelOption } from "./chat/ModelPill";
 import {
   isExternalRuntimeModelKey,
@@ -130,6 +133,7 @@ import { useSessionNavigation } from "./app/useSessionNavigation";
 import { useNewProjectDialog } from "./projects/NewProjectDialog";
 import { useNotificationSessionNavigation } from "./app/useNotificationSessionNavigation";
 import { useSessionHistorySync } from "./app/useSessionHistorySync";
+import { recentRead } from "./app/composerGlobalReads";
 import { useSessionWorkspaceProfiles } from "./app/useSessionWorkspaceProfiles";
 import { useHostSubscriptions } from "./app/useHostSubscriptions";
 import { useRunController } from "./app/useRunController";
@@ -197,6 +201,9 @@ function PageLoading({ label }: { label: string }) {
     </div>
   );
 }
+
+/** Per-message search match counts for the current query (see matchCount). */
+const searchMatchCounts = new WeakMap<object, { query: string; count: number }>();
 
 function App() {
   useThemeAudio();
@@ -285,6 +292,10 @@ function App() {
     () => setContextSelectionRequest((request) => request + 1),
     [],
   );
+  // Stable identity for the memoized chat view; the handler itself reads live state.
+  const summaryHandoffsRef = useRef(new Set<string>());
+  const summarizeToNewSessionRef = useRef<() => void>(() => {});
+  const requestSummaryHandoff = useCallback(() => summarizeToNewSessionRef.current(), []);
   /** Cmd+P / sidebar 搜索 — cross-project session picker (modal). */
   const [sessionSearchOpen, setSessionSearchOpen] = useState(false);
   // The GLOBAL default model — the choice that seeds *new* sessions. Lives in
@@ -384,6 +395,18 @@ function App() {
     sessionUiAuthority.configurationAvailable,
     settingsRevision,
   );
+  // A sidebar click changes the transcript immediately. Give secondary toolbar
+  // and repository reads a chance to disappear if the user keeps navigating.
+  const [settledSession, setSettledSession] = useState(activeEngineSessionId);
+  useEffect(() => {
+    if (!activeEngineSessionId) {
+      setSettledSession(null);
+      return;
+    }
+    const timer = setTimeout(() => setSettledSession(activeEngineSessionId), 180);
+    return () => clearTimeout(timer);
+  }, [activeEngineSessionId]);
+  const sessionDetailsReady = !activeEngineSessionId || settledSession === activeEngineSessionId;
   const reviewAvailability = useReviewAvailability(
     activeEngineSessionId,
     sessionUiAuthority.rootStatus === "ok" && sessionUiAuthority.workspaceRoot
@@ -394,6 +417,7 @@ function App() {
           activeProject?.roots,
         ])
       : null,
+    sessionDetailsReady && !cloudSelected,
   );
   const modelOptions = useMemo<ModelOption[]>(() => {
     const options: ModelOption[] = [...configuredModelOptions, ...externalRuntimeModels];
@@ -593,7 +617,8 @@ function App() {
     () => null,
   );
   const sessionWorkspaceProfiles = useSessionWorkspaceProfiles({
-    configurationAvailable: sessionUiAuthority.configurationAvailable,
+    configurationAvailable:
+      sessionDetailsReady && !cloudSelected && sessionUiAuthority.configurationAvailable,
     configurationTarget: sessionUiAuthority.configurationTarget,
     refreshKey: view.viewMode,
   });
@@ -696,10 +721,10 @@ function App() {
     return absPath;
   }
 
-  const [activeGitMeta, setActiveGitMeta] = useState<{
-    branch: string | null;
-    clean: boolean | null;
-  }>({ branch: null, clean: null });
+  const [draftGitStatus, setDraftGitStatus] = useState<{
+    projectId: string;
+    clean: boolean;
+  } | null>(null);
 
   /**
    * Per-session sidebar status, keyed by the SAME bucketKey() the Sidebar
@@ -882,32 +907,35 @@ function App() {
   useEffect(() => {
     let cancelled = false;
     const target = sessionUiAuthority.configurationTarget;
-    if (!sessionUiAuthority.configurationAvailable || "noRepo" in target) {
-      setActiveGitMeta({ branch: null, clean: null });
-      return () => {
-        cancelled = true;
-      };
+    if (
+      activeEngineSessionId ||
+      cloudSelected ||
+      view.viewMode !== "chat" ||
+      !sessionUiAuthority.configurationAvailable ||
+      !("projectId" in target)
+    ) {
+      setDraftGitStatus(null);
+      return;
     }
-    const status =
-      "sessionId" in target
-        ? window.codeshell.getSessionGitStatus(target.sessionId)
-        : window.codeshell.getProjectGitStatus(target.projectId);
-    void status
-      .then((status) => {
-        if (!cancelled) {
-          setActiveGitMeta({
-            branch: status.branch,
-            clean: status.clean,
-          });
-        }
+    void window.codeshell
+      .getProjectGitStatus(target.projectId)
+      .then(({ clean }) => {
+        if (!cancelled) setDraftGitStatus({ projectId: target.projectId, clean });
       })
       .catch(() => {
-        if (!cancelled) setActiveGitMeta({ branch: null, clean: null });
+        if (!cancelled) setDraftGitStatus(null);
       });
     return () => {
       cancelled = true;
     };
-  }, [busy, sessionUiAuthority.configurationAvailable, sessionUiAuthority.configurationTarget]);
+  }, [
+    activeEngineSessionId,
+    busy,
+    cloudSelected,
+    view.viewMode,
+    sessionUiAuthority.configurationAvailable,
+    sessionUiAuthority.configurationTarget,
+  ]);
 
   // No auto-create here: a null activeSessionId is the legitimate
   // "draft" state. A real session row only appears after the user
@@ -1503,6 +1531,19 @@ function App() {
     return off;
   }, [projects, toggleSidebar, toggleInspector, navigateFromSidebar]);
 
+  const [composerFocusRevision, setComposerFocusRevision] = useState(0);
+  useEffect(() => {
+    const refresh = () => setComposerFocusRevision((revision) => revision + 1);
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, []);
+  const composerGlobals = useMemo(
+    () => ({
+      settings: recentRead(() => window.codeshell.getSettings("user")),
+      catalog: recentRead(() => window.codeshell.getModelCatalog()),
+    }),
+    [settingsRevision, composerFocusRevision],
+  );
   // Refresh model list + active selection + permission from settings.
   useEffect(() => {
     let cancelled = false;
@@ -1523,14 +1564,18 @@ function App() {
           (await window.codeshell.getConfigurationSettings(
             sessionUiAuthority.configurationTarget,
           )) ?? {};
-        const userS = (await window.codeshell.getSettings("user")) ?? {};
+        if (cancelled) return;
+        const [settings, catalog] = await Promise.all([
+          composerGlobals.settings(),
+          composerGlobals.catalog().catch(() => []),
+        ]);
+        if (cancelled) return;
+        const userS = settings ?? {};
         const merged: Record<string, unknown> = { ...userS, ...projectS };
         // Unified catalog (统一模型接入方案 §6): the composer picker lists text
         // `modelConnections` resolved through the catalog — the same store the
         // engine pool keys by instance id. The explicit session preference can
         // also select an external runtime; defaults.text remains the native default.
-        const catalog = await window.codeshell.getModelCatalog().catch(() => []);
-        if (cancelled) return;
         const configuredDefault = defaultSessionModelKeyFromSettingsLayers(userS, projectS);
         setDefaultActiveModelKey(
           configuredDefault ? normalizeExternalRuntimeModelKey(configuredDefault) : null,
@@ -1592,7 +1637,7 @@ function App() {
     sessionUiAuthority.configurationAvailable,
     sessionUiAuthority.configurationTarget,
     view.viewMode,
-    settingsRevision,
+    composerGlobals,
   ]);
 
   useEffect(() => {
@@ -1739,6 +1784,10 @@ function App() {
           ? m.text
           : "";
       if (!text) return n;
+      // Messages are immutable snapshots: while a query is open only the
+      // streaming tail is recounted on each batch, not the whole transcript.
+      const cached = searchMatchCounts.get(m);
+      if (cached?.query === q) return n + cached.count;
       let count = 0;
       const lower = text.toLowerCase();
       let idx = lower.indexOf(q);
@@ -1746,6 +1795,7 @@ function App() {
         count++;
         idx = lower.indexOf(q, idx + q.length);
       }
+      searchMatchCounts.set(m, { query: q, count });
       return n + count;
     }, 0);
   }, [searchMessages, searchQuery]);
@@ -2056,7 +2106,7 @@ function App() {
   };
 
   const handleContextPackageCreated = async (
-    result: SummaryForkSessionResult,
+    result: SelectionForkSessionResult | SummaryForkSessionResult,
     sourceBucket: string,
     options?: ContextPackageCreatedOptions,
   ): Promise<void> => {
@@ -2110,6 +2160,61 @@ function App() {
       [projectBucketSegmentFor(projectId)]: loadSessionIndex(projectId),
     }));
     if (options?.shouldActivate() ?? true) handleSelectSession(projectId, created.sessionId);
+  };
+
+  /**
+   * One click: the session's own main model writes a handoff summary as an
+   * ordinary turn, then a new session starts from that text. Whatever runs the
+   * session writes it (the Engine, Claude Code, Codex), so nothing here has to
+   * resolve a model, and the user watches the summary arrive and can stop it.
+   */
+  summarizeToNewSessionRef.current = (): void => {
+    const bucket = activeBucket;
+    const sourceSessionId = resolveEngineSessionIdForBucket(bucket);
+    if (!sourceSessionId || busy || summaryHandoffsRef.current.has(bucket)) return;
+    const clientMessageId = crypto.randomUUID();
+    const sourceTitle = sessionTitleForTop?.trim();
+    summaryHandoffsRef.current.add(bucket);
+    void send(t("chat.contextPackage.summaryPrompt"), { clientMessageId, suppressGoal: true })
+      .then(async () => {
+        // The run settles one render before its last message is folded.
+        let turn = handoffSummaryFromTurn([], clientMessageId);
+        for (let attempt = 0; attempt < 60 && turn.status === "pending"; attempt += 1) {
+          turn = handoffSummaryFromTurn(
+            transcriptsRef.current[bucket]?.messages ?? [],
+            clientMessageId,
+          );
+          if (turn.status === "pending") await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        // A stopped or failed turn already explained itself in the stream.
+        if (turn.status === "failed") return;
+        if (turn.status !== "ready") throw new Error(t("chat.contextPackage.summaryMissing"));
+        const result = await window.codeshell.forkSession({
+          sourceSessionId,
+          mode: "summary",
+          summary: turn.summary,
+        });
+        if (result.mode !== "summary") throw new Error(t("chat.contextPackage.summaryMissing"));
+        await handleContextPackageCreated(
+          {
+            ...result,
+            ...(sourceTitle
+              ? { titleSuggestion: t("chat.contextPackage.summaryTitle", { title: sourceTitle }) }
+              : {}),
+          },
+          bucket,
+          { shouldActivate: () => activeBucketRef.current === bucket },
+        );
+      })
+      .catch((error) => {
+        toast({
+          message: t("chat.contextPackage.failed", {
+            error: error instanceof Error ? error.message : String(error),
+          }),
+          variant: "error",
+        });
+      })
+      .finally(() => summaryHandoffsRef.current.delete(bucket));
   };
 
   const platformClass = isMac ? "platform-darwin" : "";
@@ -2204,7 +2309,9 @@ function App() {
           <TopBar
             projectName={sessionChromeVisible ? (activeProject?.name ?? null) : null}
             projectPath={
-              sessionChromeVisible && !cloudSelected ? sessionUiAuthority.mainRoot : null
+              sessionChromeVisible && !cloudSelected && sessionDetailsReady
+                ? sessionUiAuthority.mainRoot
+                : null
             }
             sessionId={sessionChromeVisible && !cloudSelected ? engineSessionIdForActive() : null}
             sessionTitle={
@@ -2221,6 +2328,11 @@ function App() {
             }
             workspaceProfiles={
               sessionChromeVisible && !cloudSelected ? sessionWorkspaceProfiles : []
+            }
+            workspaceActiveProfileLabel={
+              "sessionId" in sessionUiAuthority.configurationTarget
+                ? (sessionWorkspaceProfiles.find((profile) => profile.active)?.label ?? null)
+                : undefined
             }
             workspaceProfileSwitchDisabled={busy || profileSwitchBusy}
             onWorkspaceProfileChange={
@@ -2631,6 +2743,10 @@ function App() {
                     turnEpoch={state.turnEpoch}
                     engineSessionId={state.sessionId ?? engineSessionIdForActive()}
                     liveTurnActive={liveTurnActive}
+                    onSummarizeToNewSession={requestSummaryHandoff}
+                    handoffCharLimit={
+                      parseExternalRuntimeModelKey(activeModelKey) ? MAX_HANDOFF_CHARS : undefined
+                    }
                     onContextPackageCreated={(result, options) =>
                       handleContextPackageCreated(result, activeBucket, options)
                     }
@@ -2762,7 +2878,11 @@ function App() {
                     conversationRoot={sessionUiAuthority.workspaceRoot}
                     conversationRootId={sessionUiAuthority.mainRootId}
                     conversationRootStatus={sessionUiAuthority.rootStatus}
-                    repoClean={activeGitMeta.clean}
+                    repoClean={
+                      draftGitStatus && draftGitStatus.projectId === activeProjectId
+                        ? draftGitStatus.clean
+                        : null
+                    }
                     welcomeNode={
                       showWelcome ? (
                         <div className="cs-chat-welcome flex w-full min-w-0 max-w-xl flex-col items-center gap-3 text-center">

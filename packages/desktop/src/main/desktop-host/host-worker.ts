@@ -268,11 +268,7 @@ export function bindHostWorker(
         throw new Error("Worker generation changed");
       const outcome = await core.request(request.method, JSON.parse(normalized.outLine).params, {
         id: admission.id,
-        timeoutMs:
-          request.method === "agent/run" ||
-          (request.method === "agent/forkSession" && request.params.mode === "summary")
-            ? 0
-            : 30_000,
+        timeoutMs: request.method === "agent/run" ? 0 : 30_000,
         failFast: true,
         settleOnExit: true,
         consume: true,

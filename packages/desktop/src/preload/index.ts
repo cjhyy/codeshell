@@ -540,7 +540,9 @@ ipcRenderer.on("externalRuntime:approvalResolved", (_e, payload: { requestId?: u
 
 const desktopHost =
   process.isMainFrame && process.argv.includes("--codeshell-desktop-host")
-    ? new DesktopHostClient()
+    ? new DesktopHostClient(undefined, (data) =>
+        ipcRenderer.send("desktop:log", { msg: "desktop_host.read_queue", data }),
+      )
     : undefined;
 
 const configurationHost = desktopHostRoutes.configuration === "host" ? desktopHost : undefined;
@@ -797,14 +799,14 @@ contextBridge.exposeInMainWorld("codeshell", {
   forkSession: (params: {
     sourceSessionId: string;
     targetSessionId?: string;
-    mode: "full" | "summary";
+    mode: "full" | "summary" | "selection";
     forkKind?: "side";
     throughEventId?: string;
-    fromEventId?: string;
-    toEventId?: string;
+    ranges?: Array<{ fromEventId: string; toEventId: string }>;
+    summary?: string;
     quickChatClaimId?: string;
   }) =>
-    rpc("agent/forkSession", params, params.mode === "summary" ? 0 : undefined).then(
+    rpc("agent/forkSession", params).then(
       rpcResult<ForkSessionResult>,
     ),
   compactSession: (sessionId: string) =>

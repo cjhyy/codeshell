@@ -18,6 +18,18 @@ type DesktopPage = OutputJournalPage & {
 };
 
 const RECOVERY_PAGE_FRAMES = 2048;
+
+/**
+ * The Session's journal is known to exist but could not be read back. A new
+ * Session can be in this state briefly while it starts; anything else that
+ * stops recovery is a coverage or integrity failure and is reported at once.
+ */
+export class OutputJournalUnavailableError extends Error {
+  constructor() {
+    super("Output recovery journal is unavailable");
+    this.name = "OutputJournalUnavailableError";
+  }
+}
 type JournalDelta = Extract<StreamEvent, { type: "text_delta" | "thinking_delta" }>;
 
 /** Rebuild a complete output prefix, then join it to actual Main snapshots. */
@@ -44,11 +56,14 @@ export async function recoverDesktopOutputJournal(args: {
       {},
       () => false,
     );
-    if (snapshot.outputCursor || args.latestObservedCursor()) {
+    // A new Session can create and commit its journal after the first read;
+    // an external runtime also buffers its first frames, so the snapshot may
+    // carry the committed identity without any cursor yet. Either proof means
+    // the journal exists now: read it again, and only a second miss is a loss.
+    if (snapshot.outputCursor || args.latestObservedCursor() || snapshot.outputJournalIdentity) {
       page = await read();
-      if (page.status === "unavailable") throw new Error("Output recovery journal is unavailable");
+      if (page.status === "unavailable") throw new OutputJournalUnavailableError();
     } else {
-      if (snapshot.outputJournalIdentity) throw new Error("Output recovery journal is unavailable");
       return null;
     }
   }

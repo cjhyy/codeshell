@@ -74,6 +74,7 @@ describe("transcript history hydration after a background resume", () => {
   let readSnapshot: () => Promise<SessionSnapshot>;
   let readGoal: () => Promise<Record<string, unknown>>;
   let bindEngine: boolean;
+  let retryDelays: readonly number[];
 
   function installSnapshotReader(
     readTranscript: NonNullable<typeof window.codeshell.sessionCatalog>["readTranscript"],
@@ -129,8 +130,20 @@ describe("transcript history hydration after a background resume", () => {
       runningBucketRef,
       busySinceRef,
       setBusyKeys,
+      hydrationRetryDelaysMs: retryDelays,
     });
     return { ...result, transcripts, dispatch, setActive, busyKeys };
+  }
+
+  // act() applies a timer's state update only when its callback returns, so
+  // wait in short steps to let each automatic retry start the next load.
+  async function waitInSteps(ms: number) {
+    for (let waited = 0; waited < ms; waited += 30) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        await flushMicrotasks();
+      });
+    }
   }
 
   beforeEach(() => {
@@ -157,6 +170,8 @@ describe("transcript history hydration after a background resume", () => {
     );
     diskReads = 0;
     bindEngine = true;
+    // As in the app, a journal that is not ready yet is retried (here quickly).
+    retryDelays = [5, 5];
     readDisk = async () => oldHistory;
     readSnapshot = async () => emptySnapshot;
     readGoal = async () => ({ ok: true });
@@ -1247,6 +1262,8 @@ describe("transcript history hydration after a background resume", () => {
 
   test("a non-revocation snapshot failure is not retried", async () => {
     initial = {};
+    // Retries are on: only a journal that is not ready yet is retried.
+    retryDelays = [5, 5];
     let reads = 0;
     readSnapshot = async () => {
       reads++;
@@ -1259,6 +1276,90 @@ describe("transcript history hydration after a background resume", () => {
     });
     expect(reads).toBe(1);
     expect(hook.result.current.historyFailed).toBe(true);
+  });
+
+  // A new Session can commit its journal identity before the journal can be
+  // read back, and before Main has seen any of its output.
+  function journalNotReadyAtFirst(root: string, notReadyReads: number) {
+    const manager = new SessionManager(root);
+    const session = manager.create(root, "fixture", "fixture", "saved");
+    manager.startSessionRun(session.state, "run");
+    const writer = new SessionOutputJournal(root, "saved", "run");
+    const snapshots = new SessionSnapshotStore({
+      coverage: new SessionOutputCoverageStore(() => root),
+    });
+    for (const event of [
+      { type: "session_started", sessionId: "saved", promptTokens: 0 },
+      { type: "stream_request_start", turnNumber: 1, messageId: "first-reply" },
+      { type: "text_delta", text: "first answer" },
+    ] as StreamEvent[])
+      snapshots.append("saved", { ...event, outputCursor: writer.append(event) });
+    const ready = snapshots.get("saved") as SessionSnapshot;
+    let journalReads = 0;
+    window.codeshell.getSessionOutputJournal = async (_id, options) =>
+      ++journalReads <= notReadyReads
+        ? { version: 1, status: "unavailable", frames: [], complete: false }
+        : {
+            ...readOutputJournal(root, "saved", options),
+            legacyBaseComplete: true,
+            legacyBaseItems: [],
+          };
+    readSnapshot = async () =>
+      journalReads <= notReadyReads
+        ? {
+            epoch: ready.epoch,
+            events: [],
+            nextSeq: 1,
+            topLevelRunning: false,
+            outputJournalIdentity: ready.outputJournalIdentity,
+            outputCoverageIdentity: ready.outputCoverageIdentity,
+          }
+        : ready;
+    return { journalReads: () => journalReads };
+  }
+
+  test("a journal that is not ready yet is loaded again quietly instead of shown as failed", async () => {
+    const root = mkdtempSync(join(tmpdir(), "journal-not-ready-"));
+    try {
+      initial = {};
+      retryDelays = [20, 20];
+      // The first load reads twice before giving up; the retry finds the journal.
+      const journal = journalNotReadyAtFirst(root, 2);
+      hook = await renderHook(useHarness);
+      expect(hook.result.current.historyFailed).toBe(false);
+      expect(hook.result.current.historyLoading).toBe(true);
+      await waitInSteps(150);
+      expect(journal.journalReads()).toBeGreaterThan(2);
+      expect(hook.result.current.historyFailed).toBe(false);
+      expect(hook.result.current.historyLoading).toBe(false);
+      expect(hook.result.current.state.messages).toContainEqual(
+        expect.objectContaining({ kind: "assistant", text: "first answer" }),
+      );
+    } finally {
+      await hook?.unmount();
+      hook = undefined;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a journal that never becomes readable is reported only once its retries run out", async () => {
+    const root = mkdtempSync(join(tmpdir(), "journal-never-ready-"));
+    try {
+      initial = {};
+      retryDelays = [20, 20];
+      const journal = journalNotReadyAtFirst(root, Number.POSITIVE_INFINITY);
+      hook = await renderHook(useHarness);
+      expect(hook.result.current.historyFailed).toBe(false);
+      await waitInSteps(300);
+      // Two reads per load: the first load and its two retries.
+      expect(journal.journalReads()).toBe(6);
+      expect(hook.result.current.historyFailed).toBe(true);
+      expect(hook.result.current.historyLoading).toBe(false);
+    } finally {
+      await hook?.unmount();
+      hook = undefined;
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test("a switched-away recovery completes only its retained raw tail in the background", async () => {

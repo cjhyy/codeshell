@@ -50,10 +50,6 @@ describe("external runtime durable state", () => {
     recorder.onEvent({ type: "turn_complete", reason: "completed" });
     recorder.finishIfMissing();
     const snapshot = recorder.memorySnapshot()!;
-    expect(snapshot.messages.map((message) => message.content)).toEqual([
-      "old user intent",
-      "old completed outcome",
-    ]);
     expect(() => snapshot.assertCurrent()).not.toThrow();
     const sessions = new SessionManager();
     const state = sessions.readSessionState("memory-snapshot")!;
@@ -64,7 +60,11 @@ describe("external runtime durable state", () => {
     sessions.updateSessionState("memory-snapshot", { costState: state.costState });
     recorder.beginTurn({ text: "new user correction" });
     expect(() => snapshot.assertCurrent()).toThrow();
-    expect(snapshot.messages.map((message) => message.content)).not.toContain(
+    expect(snapshot.readMessages().map((message) => message.content)).toEqual([
+      "old user intent",
+      "old completed outcome",
+    ]);
+    expect(snapshot.readMessages().map((message) => message.content)).not.toContain(
       "new user correction",
     );
   });
@@ -327,6 +327,24 @@ describe("external runtime durable state", () => {
     });
     removeExternalRuntimeBinding("external-binding-test");
     expect(readExternalRuntimeBinding("external-binding-test")).toBeUndefined();
+  });
+
+  test("drops the model connection a session kept from running on the Engine", () => {
+    const sessionId = "external-stale-connection-test";
+    const manager = new SessionManager();
+    manager.create("/tmp/project", "native-model", "openai", sessionId);
+    manager.updateSessionState(sessionId, { modelConnectionId: "native-connection" });
+
+    new ExternalRuntimeSessionRecorder(
+      sessionId,
+      "/tmp/project",
+      "claude-code/opus",
+      "claude-code",
+    );
+
+    const state = new SessionManager().readSessionState(sessionId);
+    expect(state).toMatchObject({ model: "claude-code/opus", provider: "claude-code" });
+    expect(state?.modelConnectionId).toBeUndefined();
   });
 
   test("refuses to retarget an existing business session to another project", () => {

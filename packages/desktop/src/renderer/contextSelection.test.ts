@@ -5,8 +5,10 @@ import {
   alignContextSelectionGroups,
   copyContextPackageOverrides,
   groupStreamItemsIntoContextTurns,
-  selectedTurnRange,
+  handoffSummaryFromTurn,
+  selectedTurnRanges,
 } from "./contextSelection";
+import { buildExternalRuntimeHandoff } from "./externalRuntimeRun";
 import type { Message } from "./types";
 
 const event = (
@@ -199,8 +201,12 @@ describe("MessageStream context selection", () => {
       false,
     );
 
-    expect(selectedTurnRange(turns, 0, 1)).toEqual({ fromEventId: "u1", toEventId: "b2" });
-    expect(() => selectedTurnRange(turns, 2, 1)).toThrow(/order/i);
+    expect(selectedTurnRanges(turns, [1, 0])).toEqual([{ fromEventId: "u1", toEventId: "b2" }]);
+    expect(selectedTurnRanges(turns, new Set([2, 0]))).toEqual([
+      { fromEventId: "u1", toEventId: "b1" },
+      { fromEventId: "u3", toEventId: "b3" },
+    ]);
+    expect(() => selectedTurnRanges(turns, [3])).toThrow(/outside/i);
   });
 
   it("pins the source model and permission/plan mode onto the target without inheriting goal", () => {
@@ -219,5 +225,94 @@ describe("MessageStream context selection", () => {
       permissionOverrides: { "repo::target": "plan" },
       goalOverrides: { "repo::source": true, "repo::target": false },
     });
+  });
+
+  it("reads the handoff summary only from the completed turn that was asked for it", () => {
+    const user = (id: string, clientMessageId: string): Message =>
+      ({ kind: "user", id, text: "ask", clientMessageId }) as Message;
+    const assistant = (id: string, text: string, done = true): Message => ({
+      kind: "assistant",
+      id,
+      text,
+      done,
+    });
+    const asked = [user("u1", "earlier"), assistant("a1", "older answer"), user("u2", "handoff")];
+
+    expect(handoffSummaryFromTurn(asked, "handoff")).toEqual({ status: "pending" });
+    expect(handoffSummaryFromTurn(asked, "unknown")).toEqual({ status: "pending" });
+    expect(
+      handoffSummaryFromTurn([...asked, assistant("a2", "still writing", false)], "handoff"),
+    ).toEqual({ status: "pending" });
+    // The last finished assistant text of that turn wins; a later turn is not part of it.
+    expect(
+      handoffSummaryFromTurn(
+        [
+          ...asked,
+          assistant("a2", "let me look"),
+          assistant("a3", " the summary "),
+          user("u3", "next"),
+          assistant("a4", "unrelated"),
+        ],
+        "handoff",
+      ),
+    ).toEqual({ status: "ready", summary: "the summary" });
+    expect(
+      handoffSummaryFromTurn(
+        [...asked, assistant("a2", "partial"), { kind: "turn_end", id: "e1", reason: "stopped" }],
+        "handoff",
+      ),
+    ).toEqual({ status: "failed" });
+  });
+
+  it("hands a forwarded session's summary to the external runtime ahead of the tail", () => {
+    const card: Message = {
+      kind: "context_boundary",
+      id: "card",
+      strategy: "summary",
+      before: 0,
+      after: 0,
+      contextTransfer: {
+        summary: "where the previous session stopped",
+        sourceSessionId: "source",
+        fromEventId: "a",
+        toEventId: "z",
+        sourceEventCount: 9,
+        estimatedTokens: 7,
+      },
+    };
+    expect(buildExternalRuntimeHandoff([card])).toContain(
+      "BACKGROUND SUMMARY OF THE PREVIOUS SESSION: where the previous session stopped",
+    );
+
+    const crowded = buildExternalRuntimeHandoff([
+      card,
+      ...Array.from(
+        { length: 6 },
+        (_, index) =>
+          ({
+            kind: "user",
+            id: `u${index}`,
+            text: `turn-${index}-${"x".repeat(12_000)}`,
+          }) as Message,
+      ),
+    ]);
+    expect(crowded).toContain("where the previous session stopped");
+    expect(crowded).toContain("turn-5-");
+    expect(crowded).not.toContain("turn-0-");
+  });
+
+  it("sizes each turn the way the external handoff counts it", () => {
+    const turns = buildSelectableContextTurns(
+      [
+        event("u1", "message", 0, { role: "user", content: "x".repeat(100) }),
+        event("a1", "message", 0, { role: "assistant", content: "y".repeat(20_000) }),
+        event("b1", "turn_boundary", 1),
+        event("u2", "message", 1, { role: "user", content: "short" }),
+        event("b2", "turn_boundary", 2),
+      ],
+      false,
+    );
+    // One line is capped at 12k, so a huge reply cannot claim more than that.
+    expect(turns.map((turn) => turn.handoffChars)).toEqual([12_100, 5]);
   });
 });

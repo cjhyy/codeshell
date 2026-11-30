@@ -8,12 +8,51 @@ breaking.
 
 ## [Unreleased]
 
+## [0.12.0-rc.4] - 2026-11-28
+
+Same requirements as 0.12.0-rc.1.
+
+### Added
+
+- The desktop code review panel has file navigation, folding for the files in
+  view, and word wrap. The current file's header stays visible while you
+  scroll, and opening a file is a separate control you can reach with the
+  keyboard.
+
 ### Changed
 
 - Native plugins are on by default. Approved native plugins load in the
   desktop app without turning on a feature flag; set
   `featureFlags.native_plugins` to `false` in your user settings to turn them
   all off.
+- Switching sessions in the desktop app asks its background service for less.
+  Repeated settings, profile, plugin and Git reads are combined, and bulk
+  reads wait their turn so the commands you run stay responsive.
+
+### Fixed
+
+- A new conversation no longer shows "this conversation's history needs
+  recovery" right after its first message. Loading its history could start
+  before the conversation had written its output record, most often with
+  Claude Code or Codex, and treated the record as lost. The desktop app, the
+  phone and the Hub web app now read the record again once it is known to
+  exist. If the desktop app still cannot read it, the history keeps showing as
+  loading and is tried again for a few seconds before it is reported lost.
+  Damaged or incomplete records are still reported at once.
+- The plugin detail page reads an open log again after you restart the
+  plugin or refresh its status, so it no longer shows the previous process.
+- A native plugin's log keeps the output its process wrote just before it
+  exited, such as a crash message on stderr, and stopping a plugin returns
+  only once its log is complete. That output could be dropped before.
+- `code-shell plugin install <directory>` waits for the install to finish: it
+  prints where the plugin went instead of `[object Promise]`, and a failed
+  install is reported as an error instead of a success followed by a crash.
+- Sending the first message of a new conversation no longer logs a failed
+  browser registration. The conversation's browser is registered when its run
+  starts, as before.
+- Refreshing a file in the review panel shows its new contents.
+- A busy background service no longer shows a passing error in the project
+  trust dialog. The read is retried while the project stays selected.
 
 ## [0.12.0-rc.3] - 2026-11-27
 
