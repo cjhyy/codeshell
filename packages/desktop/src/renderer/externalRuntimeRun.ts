@@ -89,7 +89,10 @@ const turnTails = new Map<string, Promise<void>>();
 /** Invalidates queued/in-flight cache updates when a session is forgotten. */
 const sessionEpochs = new Map<string, number>();
 
-const MAX_HANDOFF_CHARS = 48_000;
+/** The most conversation text a freshly started external runtime is handed. */
+export const MAX_HANDOFF_CHARS = 48_000;
+/** A session that starts from a summary has nothing else; never trim it away. */
+const SUMMARY_PREFIX = "BACKGROUND SUMMARY OF THE PREVIOUS SESSION: ";
 
 /** Bounded renderer projection used only when no durable runtime thread resumes. */
 export function buildExternalRuntimeHandoff(messages: readonly Message[]): string | undefined {
@@ -111,9 +114,16 @@ export function buildExternalRuntimeHandoff(messages: readonly Message[]): strin
         return [];
     }
   });
-  if (lines.length === 0) return undefined;
+  // The summary a forwarded session starts from is its whole background: it is
+  // the oldest line, so newest-first trimming alone would drop it first.
+  const summaries = messages.flatMap((message) =>
+    message.kind === "context_boundary" && message.contextTransfer?.summary.trim()
+      ? [`${SUMMARY_PREFIX}${message.contextTransfer.summary}`.slice(0, MAX_HANDOFF_CHARS / 2)]
+      : [],
+  );
+  if (lines.length === 0 && summaries.length === 0) return undefined;
   const selected: string[] = [];
-  let used = 0;
+  let used = summaries.reduce((total, summary) => total + summary.length, 0);
   for (let index = lines.length - 1; index >= 0; index -= 1) {
     const line = lines[index]!.slice(0, 12_000);
     if (used + line.length > MAX_HANDOFF_CHARS) break;
@@ -123,6 +133,7 @@ export function buildExternalRuntimeHandoff(messages: readonly Message[]): strin
   return [
     "<codeshell_conversation_handoff>",
     "Continue the existing CodeShell task using this recent conversation. Do not ask the user to repeat context already present here.",
+    ...summaries,
     ...selected,
     "</codeshell_conversation_handoff>",
   ].join("\n\n");

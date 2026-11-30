@@ -52,9 +52,8 @@ const source = `
       window.forks.push(params);
       return new Promise((resolve,reject)=>{
         window.failFork=()=>reject(new Error(longError));
-        window.finishFork=()=>resolve({sessionId:'target-session',mode:'summary',summary:summary[window.language],
-          sourceRange:{fromEventId:params.fromEventId,toEventId:params.toEventId},estimatedTokens:3296,
-          forkedFrom:{sessionId:params.sourceSessionId,mode:'summary',sourceEventCount:9,createdAt:3},
+        window.finishFork=()=>resolve({sessionId:'target-session',mode:'selection',copiedEventCount:6,
+          forkedFrom:{sessionId:params.sourceSessionId,mode:'selection',sourceEventCount:6,createdAt:3},
           workspace:{root:'/fixture/project',kind:'main'}});
       });
     },
@@ -74,8 +73,8 @@ const source = `
     },[]);
     const transcript=created?[
       {kind:'context_boundary',id:'transferred',strategy:'summary',before:9000,after:3296,contextTransfer:{
-        summary:created.summary,sourceSessionId:created.forkedFrom.sessionId,
-        fromEventId:created.sourceRange.fromEventId,toEventId:created.sourceRange.toEventId,
+        summary:summary[lang],sourceSessionId:created.forkedFrom.sessionId,
+        fromEventId:'raw-user-1',toEventId:'raw-boundary-3',
         sourceEventCount:9,estimatedTokens:3296}},
       {kind:'user',id:'follow-up',text:lang==='zh'?'在这个基础上，我们先画一个首页草图。':'Let’s use that background to sketch the home page.'},
     ]:messages(lang);
@@ -90,7 +89,7 @@ const source = `
     document.documentElement.classList.toggle('dark',props.theme==='dark');
     window.forks=[];window.registrations=[];
     window.labels={cancel:translate(props.lang,'chat.contextPackage.cancelAria'),cancelText:translate(props.lang,'chat.contextPackage.cancel'),loading:translate(props.lang,'chat.contextPackage.loading'),
-      empty:translate(props.lang,'chat.contextPackage.empty'),selected3:translate(props.lang,'chat.contextPackage.selected',{count:3})};
+      empty:translate(props.lang,'chat.contextPackage.empty'),selected2:translate(props.lang,'chat.contextPackage.selected',{count:2})};
     window.sourceSession=sourceSession;window.otherSession=otherSession;window.longError=longError;
     root.render(<I18nProvider key={JSON.stringify(props)}><Fixture {...props}/></I18nProvider>);
   };
@@ -260,11 +259,11 @@ try {
           await turn(2).click();
           assert.equal(
             await selected.count(),
-            3,
-            `${label}: forward endpoints select every intervening turn`,
+            2,
+            `${label}: picked turns leave the one between them unselected`,
           );
           assert.ok(
-            (await page.locator("#forward-fixture").textContent()).includes(labels.selected3),
+            (await page.locator("#forward-fixture").textContent()).includes(labels.selected2),
             `${label}: selected count is shown`,
           );
           await fits(page, `${label}/selected`);
@@ -286,15 +285,17 @@ try {
             [
               {
                 sourceSessionId: sourceSession,
-                mode: "summary",
-                fromEventId: "raw-user-1",
-                toEventId: "raw-boundary-3",
+                mode: "selection",
+                ranges: [
+                  { fromEventId: "raw-user-1", toEventId: "raw-boundary-1" },
+                  { fromEventId: "raw-user-3", toEventId: "raw-boundary-3" },
+                ],
               },
             ],
-            `${label}: exact inclusive raw range`,
+            `${label}: one raw range per picked turn`,
           );
           assert.ok(await merge.isDisabled());
-          // Both cancel controls stay available to stop the running summary (R74).
+          // Both cancel controls stay focusable while the short copy is in flight.
           assert.ok(await cancel.isEnabled(), `${label}: header cancel can stop packaging`);
           assert.ok(
             await page.getByRole("button", { name: labels.cancelText, exact: true }).isEnabled(),
@@ -305,8 +306,8 @@ try {
           await turn(1).evaluate((node) => node.click());
           assert.equal(
             await selected.count(),
-            3,
-            `${label}: packaging cannot mutate the visible range`,
+            2,
+            `${label}: packaging cannot mutate the picked turns`,
           );
           await fits(page, `${label}/packaging`);
           await screenshot("packaging");
@@ -339,17 +340,19 @@ try {
           await turn(2).waitFor();
           await turn(2).click();
           await turn(0).click();
-          assert.equal(await selected.count(), 3, `${label}: reverse endpoints remain contiguous`);
+          assert.equal(await selected.count(), 2, `${label}: pick order does not matter`);
           await merge.click();
           assert.deepEqual(
             (await page.evaluate(() => window.forks)).at(-1),
             {
               sourceSessionId: otherSession,
-              mode: "summary",
-              fromEventId: "raw-user-1",
-              toEventId: "raw-boundary-3",
+              mode: "selection",
+              ranges: [
+                { fromEventId: "raw-user-1", toEventId: "raw-boundary-1" },
+                { fromEventId: "raw-user-3", toEventId: "raw-boundary-3" },
+              ],
             },
-            `${label}: reverse selection uses raw boundaries`,
+            `${label}: ranges follow source order, not click order`,
           );
           await page.evaluate(() => window.finishFork());
           await merge.waitFor({ state: "hidden" });

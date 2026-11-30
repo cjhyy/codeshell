@@ -145,6 +145,8 @@ interface Props {
   engineSessionId?: string | null;
   liveTurnActive?: boolean;
   onContextPackageCreated?: ContextPackageCreatedHandler;
+  onSummarizeToNewSession?: () => void;
+  handoffCharLimit?: number;
   onViewSubagent?: (selection: SubagentSelection) => void;
   contextSelectionRequest?: number;
   sendBucket?: string;
@@ -434,6 +436,8 @@ export function ChatView({
   engineSessionId,
   liveTurnActive,
   onContextPackageCreated,
+  onSummarizeToNewSession,
+  handoffCharLimit,
   onViewSubagent,
   contextSelectionRequest,
   sendBucket,
@@ -2073,6 +2077,8 @@ export function ChatView({
             rootStatus={conversationRootStatus}
             sendEpoch={sendEpoch}
             onContextPackageCreated={onContextPackageCreated}
+            onSummarizeToNewSession={onSummarizeToNewSession}
+            handoffCharLimit={handoffCharLimit}
             onViewSubagent={onViewSubagent}
             onContextSelectionChange={setContextSelectionOpen}
             contextSelectionRequest={contextSelectionRequest}

@@ -240,9 +240,7 @@ export class DesktopHostSupervisor {
     return this.request(
       "host/workbenchCommand",
       { caller, method, params },
-      method === "agent/run" || (method === "agent/forkSession" && params.mode === "summary")
-        ? 0
-        : 30_000,
+      method === "agent/run" ? 0 : 30_000,
     );
   }
   readWorkbenchOutput(caller: DesktopHostIdentity, sessionId: string, sinceSeq: number) {
