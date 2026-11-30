@@ -41,6 +41,7 @@ const source = `
   const failures=new Set(),held=new Set(),pending=new Map();
   const calls=[],attached=[],anchors=[];
   window.fixture={calls,attached,anchors,longName,failures,held,
+    code:'const review = "ready";\\nconst nested = true;\\n',
     release(dir){held.delete(dir);const resolve=pending.get(dir);pending.delete(dir);resolve?.();},
     comment:{cancel:0,submit:[]}};
   window.addEventListener('codeshell:add-anchor',event=>anchors.push(event.detail.anchor));
@@ -57,7 +58,7 @@ const source = `
     },
     readProjectFileContent:async(projectId,rootId,target)=>{
       assertProject(projectId);check(rootId,target);calls.push({kind:'file',rootId,path:target});
-      return {path:target,size:200,text:target.endsWith('.md')?'# CodeShell UI review\\n\\nRead the current layout and check alignment.\\n\\n- Chat and composer\\n- Sidebar and panels\\n- Settings and navigation\\n':'const review = "ready";\\nconst nested = true;\\n'};
+      return {path:target,size:200,text:target.endsWith('.md')?'# CodeShell UI review\\n\\nRead the current layout and check alignment.\\n\\n- Chat and composer\\n- Sidebar and panels\\n- Settings and navigation\\n':window.fixture.code};
     },
   };
   function assertProject(id){if(id!=='fixture-project')throw new Error('Unexpected fixture project');}
@@ -328,6 +329,21 @@ try {
     await page.getByRole("button", { name: "src", exact: true }).click();
     await page.getByRole("button", { name: "deep", exact: true }).click();
     await page.getByRole("button", { name: "nested.ts", exact: true }).click();
+    const sourceLines = page.locator("[data-file-code-view] diffs-container [data-line]");
+    await sourceLines.filter({ hasText: 'const review = "ready";' }).first().waitFor();
+    // Reload without navigating away: both versions have exactly the same length.
+    await page.evaluate(() => {
+      window.fixture.code = window.fixture.code.replace('"ready"', '"fresh"');
+    });
+    await page.getByRole("button", { name: "刷新", exact: true }).last().click();
+    await sourceLines.filter({ hasText: 'const review = "fresh";' }).first().waitFor();
+    assert.equal(await sourceLines.filter({ hasText: '"ready"' }).count(), 0);
+    // Automatic refresh while the same file remains selected.
+    await page.evaluate(() => {
+      window.fixture.code = window.fixture.code.replace('"fresh"', '"updated"');
+      window.dispatchEvent(new Event("codeshell:files-changed"));
+    });
+    await sourceLines.filter({ hasText: 'const review = "updated";' }).first().waitFor();
     // Pierre owns the rows: select line 1 by its number, then comment on it
     // from the keyboard-reachable toolbar button.
     // The hover comment button covers the right of the number cell; select
@@ -369,6 +385,10 @@ try {
     assert.equal(await page.evaluate(() => window.fixture.anchors.length), 0);
     await input.press("Control+Enter");
     assert.equal(await page.evaluate(() => window.fixture.anchors[0].comment), "保留中文评论");
+    assert.equal(
+      await page.evaluate(() => window.fixture.anchors[0].locator.代码),
+      'const review = "updated";',
+    );
     assert.ok(await comment.evaluate((el) => document.activeElement === el));
     await comment.press("Enter");
     await input.fill("取消本条评论");
