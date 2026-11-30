@@ -88,6 +88,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
   let dragged = false;
   let handoff: { app: string } | undefined;
   let attention: MimiCompanionAttention | undefined;
+  let preferences: MimiCompanionState["preferences"];
   let handoffTimer: ReturnType<typeof setTimeout> | undefined;
   let pickedUpOn: Promise<{ pid: number; app: string } | undefined> = Promise.resolve(undefined);
   const initialAnchor = hooks.initial?.anchor;
@@ -201,6 +202,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       ...(attention ? { attention: { ...attention } } : {}),
       ...(choreographer.work ? { work: choreographer.work } : {}),
       ...stageIn(bounds),
+      ...(preferences ? { preferences: { ...preferences } } : {}),
       control: options.gate.status(),
     };
   };
@@ -856,6 +858,12 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       publish();
     },
     characterRect,
+    /** Highlights and animation intensity from Settings → Computer Use. */
+    setPreferences(next: NonNullable<MimiCompanionState["preferences"]>) {
+      if (preferences?.highlights === next.highlights && preferences.motion === next.motion) return;
+      preferences = { highlights: next.highlights, motion: next.motion };
+      publish();
+    },
     /** Visual feet in global DIP, using the size actually drawn (working scale included). */
     feet(): { x: number; y: number } | undefined {
       if (window && !window.isDestroyed() && presenting) {

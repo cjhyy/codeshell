@@ -280,7 +280,9 @@ export function MimiCompanionWindow() {
       aria-hidden={!visible}
       style={{ visibility: visible ? "visible" : "hidden" }}
     >
-      {!humanActive && <WorkStateLayer state={state} />}
+      {!humanActive && (
+        <WorkStateLayer state={state} highlights={state.preferences?.highlights !== false} />
+      )}
       {targetEffect && state.target && (
         <div
           key={state.activity.id}

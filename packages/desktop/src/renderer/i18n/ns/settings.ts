@@ -42,6 +42,15 @@ export const settingsNs = {
         companionStatusMoving: "当前：Mimi 以移动模式显示。",
         companionStatusOff: "当前：未使用移动模式。",
         companionOpenSettings: "打开 Mimi 设置",
+        workTitle: "操作展示",
+        workHighlights: "显示操作高亮",
+        workHighlightsHint: "在目标窗口上显示描边、步数和控件锁定框；录屏或共享屏幕时可以关掉。",
+        workMotion: "动画强度",
+        workMotionLight: "轻",
+        workMotionStandard: "标准",
+        workMotionRich: "丰富",
+        workYield: "你操作目标窗口时暂停",
+        workYieldHint: "你在 Mimi 正在操作的窗口里打字或点击时，她先等你停手 2 秒再继续。",
         inputTitle: "电脑输入控制",
         inputRunning:
           "AI 可以发送键盘和鼠标输入。你正在操作时，会前置应用或移动指针的输入会自动等待。",
@@ -1269,6 +1278,17 @@ export const settingsNs = {
         companionStatusMoving: "Now: Mimi is shown in moving mode.",
         companionStatusOff: "Now: moving mode is not in use.",
         companionOpenSettings: "Open Mimi settings",
+        workTitle: "Work display",
+        workHighlights: "Show work highlights",
+        workHighlightsHint:
+          "Outline, step count and control lock-on on the target window; turn off while recording or sharing your screen.",
+        workMotion: "Animation intensity",
+        workMotionLight: "Light",
+        workMotionStandard: "Standard",
+        workMotionRich: "Rich",
+        workYield: "Pause while you use the target window",
+        workYieldHint:
+          "When you type or click in the window Mimi is working in, she waits until you stop for 2 seconds.",
         inputTitle: "Computer input control",
         inputRunning:
           "The AI may send keyboard and mouse input. While you are using the computer, input that brings an app forward or moves the pointer waits.",

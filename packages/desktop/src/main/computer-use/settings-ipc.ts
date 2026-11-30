@@ -8,8 +8,10 @@ import type {
   ComputerUseInputStatus,
   ComputerUsePermissionKind,
   ComputerUsePermissionStatus,
+  ComputerUsePreferences,
   ComputerUseSettingsStatus,
 } from "../../shared/computer-use.js";
+import { parsePreferencesPatch } from "./computer-use-preferences.js";
 
 export interface ComputerUseSettingsDependencies {
   ipcMain: Pick<IpcMain, "handle">;
@@ -34,6 +36,11 @@ export interface ComputerUseSettingsDependencies {
     status(): MimiCompanionSettings;
     update(value: { enabled?: boolean; size?: number }): Promise<void>;
     preview(): Promise<void>;
+  };
+  /** Highlights, animation intensity, pause-for-the-user (design §9). */
+  preferences?: {
+    get(): ComputerUsePreferences;
+    update(patch: Partial<ComputerUsePreferences>): ComputerUsePreferences;
   };
   /** Execution gate. Stop/resume never depend on the character window. */
   input?: {
@@ -75,6 +82,7 @@ export function registerComputerUseSettingsIpc(deps: ComputerUseSettingsDependen
       permissions,
       ...(deps.companion ? { companion: deps.companion.status() } : {}),
       ...(deps.input ? { input: deps.input.status() } : {}),
+      ...(deps.preferences ? { preferences: deps.preferences.get() } : {}),
     };
   };
   const mutate = async <T>(work: () => Promise<T>): Promise<T> => {
@@ -138,6 +146,17 @@ export function registerComputerUseSettingsIpc(deps: ComputerUseSettingsDependen
     owner(event);
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("无效的角色设置。");
     const input = raw as Record<string, unknown>;
+    // The same channel carries the work-state preferences (no new IPC route).
+    const preferencePatch =
+      Object.keys(input).length > 0 &&
+      Object.keys(input).every((key) => ["highlights", "motion", "yieldToUser"].includes(key))
+        ? parsePreferencesPatch(input)
+        : undefined;
+    if (preferencePatch) {
+      if (!deps.preferences) throw new Error("当前平台不支持这些设置。");
+      deps.preferences.update(preferencePatch);
+      return status();
+    }
     if (
       Object.keys(input).some((key) => key !== "enabled" && key !== "size") ||
       (input.enabled !== undefined && typeof input.enabled !== "boolean") ||

@@ -268,6 +268,75 @@ export function ComputerUseSettings({
               )}
             </div>
           )}
+          {status.preferences && (
+            <div
+              className="flex flex-col gap-2 rounded-lg border border-border p-3"
+              data-computer-work-preferences
+            >
+              <div className="text-sm font-medium">{t("settingsX.computerUse.workTitle")}</div>
+              <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
+                {t("settingsX.computerUse.workHighlights")}
+                <Switch
+                  checked={status.preferences.highlights}
+                  disabled={!!busy}
+                  data-work-highlights
+                  onCheckedChange={(highlights) =>
+                    void perform("preferences", () =>
+                      window.codeshell.computerUse.setCompanion({ highlights }),
+                    )
+                  }
+                />
+              </label>
+              <p className="m-0 text-xs text-muted-foreground">
+                {t("settingsX.computerUse.workHighlightsHint")}
+              </p>
+              <div className="flex items-center justify-between gap-3 text-sm">
+                {t("settingsX.computerUse.workMotion")}
+                <div className="flex gap-1" role="radiogroup" data-work-motion>
+                  {(["light", "standard", "rich"] as const).map((motion) => (
+                    <Button
+                      key={motion}
+                      type="button"
+                      size="sm"
+                      role="radio"
+                      aria-checked={status.preferences?.motion === motion}
+                      variant={status.preferences?.motion === motion ? "default" : "outline"}
+                      disabled={!!busy}
+                      onClick={() =>
+                        void perform("preferences", () =>
+                          window.codeshell.computerUse.setCompanion({ motion }),
+                        )
+                      }
+                    >
+                      {t(
+                        motion === "light"
+                          ? "settingsX.computerUse.workMotionLight"
+                          : motion === "rich"
+                            ? "settingsX.computerUse.workMotionRich"
+                            : "settingsX.computerUse.workMotionStandard",
+                      )}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+              <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
+                {t("settingsX.computerUse.workYield")}
+                <Switch
+                  checked={status.preferences.yieldToUser}
+                  disabled={!!busy}
+                  data-work-yield
+                  onCheckedChange={(yieldToUser) =>
+                    void perform("preferences", () =>
+                      window.codeshell.computerUse.setCompanion({ yieldToUser }),
+                    )
+                  }
+                />
+              </label>
+              <p className="m-0 text-xs text-muted-foreground">
+                {t("settingsX.computerUse.workYieldHint")}
+              </p>
+            </div>
+          )}
           {/* Mimi has one switch; its moving mode is configured on the Mimi page. */}
           <div
             className="flex flex-col gap-2 rounded-lg border border-border p-3"

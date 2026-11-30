@@ -108,6 +108,8 @@ export interface MimiCompanionState {
   /** Where the work happens, in this surface's local DIP: the target window's
    * frame and the control's frame. Only while that window is in sight. */
   stage?: { window?: MimiCompanionRect; element?: MimiCompanionRect };
+  /** Settings → Computer Use: highlights on/off and animation intensity. */
+  preferences?: { highlights: boolean; motion: "light" | "standard" | "rich" };
   /** Execution gate as the user should see it. The character cannot enforce it. */
   control?: {
     stopped: boolean;

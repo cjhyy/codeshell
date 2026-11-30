@@ -24,6 +24,25 @@ export interface ComputerUseInputStatus {
   shortcutUnavailable?: boolean;
 }
 
+/** Animation intensity: light keeps outline, field focus and travel only;
+ * rich adds trails, confetti, thought bubbles (design §9). */
+export const COMPANION_MOTION_LEVELS = ["light", "standard", "rich"] as const;
+export type CompanionMotionLevel = (typeof COMPANION_MOTION_LEVELS)[number];
+
+export interface ComputerUsePreferences {
+  /** Draw the work-state highlights (outline, pill, lock-on…). */
+  highlights: boolean;
+  motion: CompanionMotionLevel;
+  /** Hold input to the window the user is working in until they pause. */
+  yieldToUser: boolean;
+}
+
+export const DEFAULT_COMPUTER_USE_PREFERENCES: ComputerUsePreferences = {
+  highlights: true,
+  motion: "standard",
+  yieldToUser: true,
+};
+
 export interface ComputerUseSettingsStatus {
   enabled: boolean;
   active: boolean;
@@ -33,6 +52,7 @@ export interface ComputerUseSettingsStatus {
   permissions: ComputerUsePermissionStatus;
   companion?: MimiCompanionSettings;
   input?: ComputerUseInputStatus;
+  preferences?: ComputerUsePreferences;
 }
 
 export interface ComputerUseSettingsApi {
@@ -41,7 +61,9 @@ export interface ComputerUseSettingsApi {
   requestPermission(kind: ComputerUsePermissionKind): Promise<ComputerUseSettingsStatus>;
   openSettings(kind: ComputerUsePermissionKind): Promise<void>;
   restart(): Promise<void>;
-  setCompanion(value: { enabled?: boolean; size?: number }): Promise<ComputerUseSettingsStatus>;
+  setCompanion(
+    value: { enabled?: boolean; size?: number } | Partial<ComputerUsePreferences>,
+  ): Promise<ComputerUseSettingsStatus>;
   previewCompanion(): Promise<ComputerUseSettingsStatus>;
   /** Stop or resume computer input; `forceStop` also ends the shared driver. */
   controlInput?(action: "stop" | "resume" | "forceStop"): Promise<ComputerUseSettingsStatus>;

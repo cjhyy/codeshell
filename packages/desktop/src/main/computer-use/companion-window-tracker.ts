@@ -272,7 +272,9 @@ export interface HoldOptions {
   target: WindowTarget;
   sessionIds: readonly string[];
   /** The host's input gate as last pushed; undefined while unreachable. */
-  gate(): { userActive: boolean; holdAll?: string; cancelledSessions: string[] } | undefined;
+  gate():
+    | { userActive: boolean; holdAll?: string; cancelledSessions: string[]; noYield?: true }
+    | undefined;
   windows(maxAgeMs: number): Promise<DriverWindow[] | undefined>;
   limitMs: number;
   pollMs?: number;
@@ -291,7 +293,7 @@ export async function holdWhileUserInTarget(options: HoldOptions): Promise<boole
     options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const busy = async (maxAgeMs: number) => {
     const gate = options.gate();
-    if (!gate?.userActive || gate.holdAll) return false;
+    if (!gate?.userActive || gate.holdAll || gate.noYield) return false;
     if (options.sessionIds.some((id) => gate.cancelledSessions.includes(id))) return false;
     const listed = await options.windows(maxAgeMs);
     return !!listed && targetInFront(listed, options.target);

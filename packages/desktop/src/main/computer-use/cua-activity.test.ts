@@ -589,6 +589,7 @@ describe("CompanionWindowTracker", () => {
       userActive: boolean;
       holdAll?: string;
       cancelledSessions: string[];
+      noYield?: true;
     };
     let clock = 0;
     const notices: unknown[] = [];
@@ -608,6 +609,12 @@ describe("CompanionWindowTracker", () => {
         },
       });
     };
+    // The user turned pausing off: never held.
+    gate = { userActive: true, cancelledSessions: [], noYield: true } as typeof gate;
+    expect(await run()).toBe(true);
+    expect(notices).toEqual([]);
+    gate = { userActive: true, cancelledSessions: [] };
+    clock = 0;
     // Another window in front: no wait at all.
     expect(await run({ pid: 20, windowId: 2 })).toBe(true);
     expect(notices).toEqual([]);
