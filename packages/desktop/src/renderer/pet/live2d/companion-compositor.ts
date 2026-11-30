@@ -220,7 +220,7 @@ function sampleKeys(keys: ModifierKey[], phase: number): Required<Omit<ModifierK
     sy: k?.sy ?? 1,
     rotate: k?.rotate ?? 0,
   });
-  let i = keys.findIndex((k) => k.at >= phase);
+  const i = keys.findIndex((k) => k.at >= phase);
   if (i <= 0) return value(keys[i === -1 ? keys.length - 1 : 0]);
   const a = value(keys[i - 1]);
   const b = value(keys[i]);
@@ -262,9 +262,10 @@ export function composeFrame(
     const spec = i.atom.spec;
     const elapsed = now - i.startAt;
     if (spec.kind === "pose") {
-      if (i.startAt >= poseStart)
-        ((poseStart = i.startAt),
-          (frame.pose = { atom: i.atom.name, name: spec.pose, sprite: spec.sprite }));
+      if (i.startAt >= poseStart) {
+        poseStart = i.startAt;
+        frame.pose = { atom: i.atom.name, name: spec.pose, sprite: spec.sprite };
+      }
     } else if (spec.kind === "modifier") {
       const period = spec.duration.mode === "loop" ? spec.duration.periodMs : i.atom.durationMs;
       const phase = !period

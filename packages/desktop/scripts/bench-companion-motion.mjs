@@ -189,7 +189,10 @@ async function runOnce(browser, run) {
     if (SHOTS && run === 0 && step.mark !== "idle")
       setTimeout(async () => {
         const image = await browser.webContents.capturePage();
-        writeFileSync(join(resolve(SHOTS), `${step.ms}-${step.mark.replace(":", "-")}.png`), image.toPNG());
+        writeFileSync(
+          join(resolve(SHOTS), `${step.ms}-${step.mark.replace(":", "-")}.png`),
+          image.toPNG(),
+        );
       }, 650);
   }
   await new Promise((ok) => setTimeout(ok, Math.max(0, t0 + durationMs - Date.now())));
