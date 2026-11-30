@@ -591,7 +591,9 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   async function gateFor(call: ToolCall): Promise<InputGateState | undefined> {
     // Read-only and withheld calls never wait; input waits (bounded) for the first push.
     const decision = gateDecision(undefined, call);
-    return decision.allow || decision.reason === "tool-withheld"
+    return decision.allow ||
+      decision.reason === "tool-withheld" ||
+      decision.reason === "tool-not-offered"
       ? undefined
       : channel.waitForGate();
   }

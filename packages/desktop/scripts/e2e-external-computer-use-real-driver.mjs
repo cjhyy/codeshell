@@ -439,14 +439,14 @@ try {
   });
   await cli.script([
     {
-      computer: [read, press("1"), read, { name: "get_agent_cursor_state" }],
+      computer: [read, press("1"), read],
       text: "real: pressed 1",
     },
   ]);
   await send(win, "press 1");
   const pressed = await claudeTurn(win, cli, 2, { noCard: true });
   await evidence("real-02-press-1.json", pressed.computer);
-  const [before, click, after, cursor] = pressed.computer;
+  const [before, click, after] = pressed.computer;
   assert(
     click.unresolved === undefined && click.result && !click.result.isError,
     `The button was not pressed: ${JSON.stringify({
@@ -468,8 +468,7 @@ try {
   await win.getByText("real: pressed 1").first().waitFor({ timeout: 15_000 });
   await evidence("real-02-after-press.png");
   console.log(
-    `acceptance: AX press on "1" landed in pid ${targetPid}: display ${display(before) || "(empty)"} -> ${display(after)}; ` +
-      `driver agent cursor at ${JSON.stringify(structured(cursor).position)}`,
+    `acceptance: AX press on "1" landed in pid ${targetPid}: display ${display(before) || "(empty)"} -> ${display(after)}`,
   );
 
   // --- Stop mid-turn: the next real input is refused, and the display proves it.

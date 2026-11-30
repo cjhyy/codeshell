@@ -33,6 +33,20 @@ Stopping the helper closes the daemon and its MCP connections. After a crash,
 the runtime may start a new generation, but it never replays an interrupted
 action automatically.
 
+### Tools offered to the model
+
+The activity proxy (`cua-activity-proxy.ts`) filters `tools/list` and refuses
+the same names on `tools/call` (`input-gate-policy.ts`):
+
+- the driver's browser route (`browser_*`, `page`, `get_browser_state`):
+  CodeShell's built-in browser owns web pages (`tool-withheld`);
+- driver administration, recording, the agent cursor's look, session
+  bookkeeping, deprecated tools, `run_script` (opaque to the gate and the
+  character), `agent_display` and `kill_app` (`tool-not-offered`).
+
+With 0.66 that leaves 29 of 63 driver tools. `run_steps` is the default way to
+act; its steps are classified individually by the input gate.
+
 See the upstream
 [embedding contract](https://github.com/trycua/cua/blob/cua-driver-rs-v0.66.0/libs/cua-driver/rust/Skills/cua-driver/EMBEDDING.md)
 for TCC responsibility inheritance, and Apple's

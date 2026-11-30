@@ -204,11 +204,16 @@ describe("CUA activity proxy", () => {
           { name: "click", description: "Click." },
           { name: "page", description: "Legacy browser." },
           { name: "get_browser_state", description: "Browser state." },
+          { name: "run_script", description: "Script." },
+          { name: "set_agent_cursor_motion", description: "Cursor." },
+          { name: "start_recording", description: "Record." },
+          { name: "kill_app", description: "Kill." },
+          { name: "run_steps", description: "Batch." },
         ],
       },
     };
     const annotated = annotateToolList(listed) as any;
-    expect(annotated.result.tools.map((tool: any) => tool.name)).toEqual(["click"]);
+    expect(annotated.result.tools.map((tool: any) => tool.name)).toEqual(["click", "run_steps"]);
     expect(annotateToolList(annotated)).toBeUndefined();
   });
 

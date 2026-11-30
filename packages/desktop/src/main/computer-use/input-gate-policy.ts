@@ -8,7 +8,8 @@ export type InputRefusalReason =
   | "user-active"
   | "session-cancelled"
   | "host-unavailable"
-  | "tool-withheld";
+  | "tool-withheld"
+  | "tool-not-offered";
 
 export interface InputGateState {
   /** Monotonic; the proxy ignores an older push. */
@@ -84,8 +85,44 @@ const BACKGROUND_TOOLS = new Set([
  * pages, so these are neither listed nor forwarded, whatever the gate state. */
 const WITHHELD_TOOLS = new Set(["page", "get_browser_state"]);
 
-export function isWithheldTool(name: string): boolean {
+/** Driver tools the model is not offered: CodeShell owns their job (driver
+ * administration, recording, the cursor's look: the character is the cursor,
+ * session bookkeeping), they are deprecated upstream, they act outside any
+ * window the gate and the character can follow (`run_script`, virtual displays),
+ * or they are destructive with no window to anchor to (`kill_app`). */
+const NOT_OFFERED_TOOLS = new Set([
+  "agent_display",
+  "check_for_update",
+  "install_extension",
+  "install_ffmpeg",
+  "get_accessibility_tree",
+  "replay_trajectory",
+  "get_config",
+  "set_config",
+  "health_report",
+  "get_guide",
+  "start_recording",
+  "stop_recording",
+  "get_recording_state",
+  "get_agent_cursor_state",
+  "set_agent_cursor_enabled",
+  "set_agent_cursor_motion",
+  "set_agent_cursor_style",
+  "set_agent_cursor_theme",
+  "set_agent_cursor_badge",
+  "get_session",
+  "list_sessions",
+  "kill_app",
+  "run_script",
+]);
+
+function isBrowserRoute(name: string): boolean {
   return name.startsWith("browser_") || WITHHELD_TOOLS.has(name);
+}
+
+/** Neither listed for nor forwarded from the model, whatever the gate state. */
+export function isWithheldTool(name: string): boolean {
+  return isBrowserRoute(name) || NOT_OFFERED_TOOLS.has(name);
 }
 
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -162,7 +199,8 @@ export function gateDecision(
   call: { name: string; args: Record<string, unknown>; sessionIds: readonly string[] },
 ): InputGateDecision {
   const lane = inputLane(call.name, call.args);
-  if (isWithheldTool(call.name)) return { allow: false, lane, reason: "tool-withheld" };
+  if (isBrowserRoute(call.name)) return { allow: false, lane, reason: "tool-withheld" };
+  if (NOT_OFFERED_TOOLS.has(call.name)) return { allow: false, lane, reason: "tool-not-offered" };
   if (lane === "read") return { allow: true, lane };
   if (!state) return { allow: false, lane, reason: "host-unavailable" };
   if (call.sessionIds.some((id) => state.cancelledSessions.includes(id)))
@@ -235,6 +273,8 @@ const GUIDANCE: Record<InputRefusalReason, string> = {
     "CodeShell cannot confirm the user's control state, so computer input is refused. Do not retry; report the problem to the user.",
   "tool-withheld":
     "CodeShell does not offer the computer-use driver's browser tools. For web pages use CodeShell's built-in browser tools (browser_navigate, browser_observe, browser_act); use computer tools only for desktop apps.",
+  "tool-not-offered":
+    "CodeShell does not offer this computer-use driver tool. Use only the listed computer tools; for several actions in a row use run_steps.",
 };
 
 /** A local MCP tool result; the request never reaches the driver. */

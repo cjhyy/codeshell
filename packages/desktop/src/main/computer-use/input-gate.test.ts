@@ -5,6 +5,7 @@ import {
   gateFullyOpen,
   inputLane,
   parseInputGateState,
+  refusalResponse,
 } from "./input-gate-policy.js";
 
 const call = (name: string, args: Record<string, unknown> = {}, sessionIds: string[] = []) => ({
@@ -99,6 +100,32 @@ describe("input gate policy", () => {
       reason: "tool-withheld",
     });
     expect(gateDecision(open, call("get_window_state"))).toEqual({ allow: true, lane: "read" });
+  });
+
+  test("driver administration, cursor look, recording, scripts and kill_app are not offered", () => {
+    const open = { version: 1, userActive: false, cancelledSessions: [] };
+    for (const name of [
+      "run_script",
+      "kill_app",
+      "agent_display",
+      "set_agent_cursor_motion",
+      "get_agent_cursor_state",
+      "start_recording",
+      "set_config",
+      "get_session",
+      "install_ffmpeg",
+    ])
+      expect(gateDecision(open, call(name))).toMatchObject({
+        allow: false,
+        reason: "tool-not-offered",
+      });
+    for (const name of ["run_steps", "start_session", "clipboard_read", "set_window_frame"])
+      expect(gateDecision(open, call(name)).allow).toBe(true);
+    expect(
+      refusalResponse(1, { allow: false, lane: "read", reason: "tool-not-offered" }),
+    ).toMatchObject({
+      result: { structuredContent: { reason: "tool-not-offered" } },
+    });
   });
 
   test("decisions: reads always pass; cancel and stop refuse every input lane", () => {
