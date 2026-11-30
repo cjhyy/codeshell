@@ -14,6 +14,7 @@
  * declaring anything other than the gated proxy, must change a test here.
  */
 import { describe, expect, test } from "bun:test";
+import { CUA_DRIVER_ENV } from "./computer-use/driver-env.js";
 import { CuaDriverHost } from "./computer-use/cua-driver-host.js";
 import {
   EXTERNAL_COMPUTER_USE_INSTRUCTIONS,
@@ -85,7 +86,7 @@ describe("Computer Use for external runtime sessions", () => {
     expect(server!.args).toEqual(native.args);
     expect(server!.args[0]).toBe(PROXY.entryPath);
     expect(server!.env).toEqual({
-      CUA_DRIVER_EMBEDDED: "1",
+      ...CUA_DRIVER_ENV,
       ELECTRON_RUN_AS_NODE: "1",
       CODE_SHELL_CUA_ACTIVITY_SOCKET: PROXY.socketPath,
       CODE_SHELL_CUA_APP_PROFILES: PROXY.appProfilesDir,
