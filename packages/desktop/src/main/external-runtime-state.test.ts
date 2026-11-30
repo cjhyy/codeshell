@@ -50,10 +50,6 @@ describe("external runtime durable state", () => {
     recorder.onEvent({ type: "turn_complete", reason: "completed" });
     recorder.finishIfMissing();
     const snapshot = recorder.memorySnapshot()!;
-    expect(snapshot.messages.map((message) => message.content)).toEqual([
-      "old user intent",
-      "old completed outcome",
-    ]);
     expect(() => snapshot.assertCurrent()).not.toThrow();
     const sessions = new SessionManager();
     const state = sessions.readSessionState("memory-snapshot")!;
@@ -64,7 +60,11 @@ describe("external runtime durable state", () => {
     sessions.updateSessionState("memory-snapshot", { costState: state.costState });
     recorder.beginTurn({ text: "new user correction" });
     expect(() => snapshot.assertCurrent()).toThrow();
-    expect(snapshot.messages.map((message) => message.content)).not.toContain(
+    expect(snapshot.readMessages().map((message) => message.content)).toEqual([
+      "old user intent",
+      "old completed outcome",
+    ]);
+    expect(snapshot.readMessages().map((message) => message.content)).not.toContain(
       "new user correction",
     );
   });
