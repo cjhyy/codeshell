@@ -11,9 +11,9 @@
  * auth.failed. (See also [[project_beta1_feedback_batch_fixes]]: addDevice
  * is get-or-create BY secretHash, so the secret must be stable per browser.)
  */
+import { remotePlatform } from "./platform.js";
 export function generateSecret(
-  randomBytes: (n: number) => Uint8Array = (n) =>
-    crypto.getRandomValues(new Uint8Array(n)),
+  randomBytes: (n: number) => Uint8Array = (n) => remotePlatform().randomBytes(n),
 ): string {
   const b = randomBytes(32);
   return Array.from(b)

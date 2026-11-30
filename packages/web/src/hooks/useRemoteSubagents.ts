@@ -10,6 +10,7 @@ import {
   type ChatItem,
   type ChatState,
 } from "../lib/streamReducer.js";
+import { remotePlatform } from "../lib/platform.js";
 
 /**
  * Read-only subagent views for the remote Workbench, using the data Desktop's
@@ -260,7 +261,7 @@ export function useRemoteSubagents(send: (event: MobileClientEvent) => boolean) 
   useEffect(() => {
     if (!running) return;
     const timer = setInterval(() => {
-      if (typeof document === "undefined" || document.visibilityState !== "hidden") refresh();
+      if (!remotePlatform().isHidden()) refresh();
     }, SUBAGENT_POLL_MS);
     return () => clearInterval(timer);
   }, [running, refresh]);
