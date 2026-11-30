@@ -12,6 +12,7 @@ import { PetStateProvider } from "./pet/PetStateProvider";
 import { PetDesktopWindow } from "./pet/PetDesktopWindow";
 import { installQuickChatPanelApp } from "./panels/apps/quickChatPanelApp";
 import { SessionPersistenceGate } from "./SessionPersistenceGate";
+import { PerfHud } from "./perf-debug/PerfHud";
 
 initTheme();
 
@@ -81,6 +82,7 @@ if (params.get("popout") === "pet") {
                 <App />
               </PetStateProvider>
             </SessionPersistenceGate>
+            <PerfHud />
           </ToastProvider>
         </DialogProvider>
       </I18nProvider>

@@ -1,3 +1,5 @@
+// Must stay first: wraps ipcMain.handle before any handler registers.
+import { registerPerfDebugIpc } from "./perf-debug/index.js";
 import { createMimiRuntimeShell } from "./shell/mimi-runtime.js";
 import { dispatchGatewayPetChat } from "./shell/mimi-gateway.js";
 import { trustedMimiWindows } from "./shell/mimi-windows.js";
@@ -965,6 +967,7 @@ ipcMain.handle("updater:download", async () => downloadUpdate());
 ipcMain.handle("updater:install", async () => quitAndInstall());
 ipcMain.handle("updater:status", async () => getLastStatus());
 ipcMain.handle("app:version", () => app.getVersion());
+registerPerfDebugIpc();
 
 desktopManagedRuntimes.registerIpc(
   ipcMain,
