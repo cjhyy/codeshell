@@ -843,6 +843,8 @@ jobs:
         run: |
           bun run --filter '@cjhyy/code-shell-link' build
           bun run --filter '@cjhyy/code-shell-core' build
+      - name: Verify native plugin process recovery with real Windows PIDs
+        run: node scripts/run-bun-test-shard.mjs --timeout 30000 -t "a process left spinning|another worker starting" packages/core/src/plugin-runtime/process.test.ts
       - name: windows-port unit suites
         # The win32 code paths (shell selection, taskkill, PATHEXT resolution,
         # case-insensitive paths, CRLF, sandbox fail-open) are only mock-tested

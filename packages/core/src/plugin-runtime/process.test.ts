@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   PluginCallError,
   PluginProcess,
@@ -355,20 +355,18 @@ export default {
     expect(readdirSync(join(home, "pids"))).toEqual([]);
   });
 
-  test.skipIf(process.platform === "win32")(
-    "a process left spinning by a killed worker is stopped by the next one",
-    async () => {
-      const here = dirname(fileURLToPath(import.meta.url));
-      const root = join(home, "orphan-root");
-      mkdirSync(root, { recursive: true });
-      writeFileSync(
-        join(root, "index.js"),
-        `export default { setup(ctx) { ctx.hooks.on("pre_tool_use", () => { while (true) {} }); } };`,
-      );
-      const script = join(home, "worker.ts");
-      writeFileSync(
-        script,
-        `import { PluginProcess } from ${JSON.stringify(join(here, "process.ts"))};
+  test("a process left spinning by a killed worker is stopped by the next one", async () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const root = join(home, "orphan-root");
+    mkdirSync(root, { recursive: true });
+    writeFileSync(
+      join(root, "index.js"),
+      `export default { setup(ctx) { ctx.hooks.on("pre_tool_use", () => { while (true) {} }); } };`,
+    );
+    const script = join(home, "worker.ts");
+    writeFileSync(
+      script,
+      `import { PluginProcess } from ${JSON.stringify(pathToFileURL(join(here, "process.ts")).href)};
          const plugin = new PluginProcess(${JSON.stringify({
            ...spec(),
            root,
@@ -377,49 +375,42 @@ export default {
          plugin.invoke("hook", "pre_tool_use", { data: {} }, { timeoutMs: 60000 }).catch(() => {});
          setTimeout(() => { console.log("spinning " + plugin.stats.pid); }, 300);
          setInterval(() => {}, 1000);`,
-      );
-      const worker = spawn(process.execPath, [script], { stdio: ["ignore", "pipe", "inherit"] });
-      const pid = await new Promise<number>((resolve, reject) => {
-        worker.stdout.on("data", (chunk: Buffer) => {
-          const match = /spinning (\d+)/.exec(chunk.toString());
-          if (match) resolve(Number(match[1]));
-        });
-        worker.once("exit", () => reject(new Error("worker exited early")));
+    );
+    const worker = spawn(process.execPath, [script], { stdio: ["ignore", "pipe", "inherit"] });
+    const pid = await new Promise<number>((resolve, reject) => {
+      worker.stdout.on("data", (chunk: Buffer) => {
+        const match = /spinning (\d+)/.exec(chunk.toString());
+        if (match) resolve(Number(match[1]));
       });
-      const alive = () => {
-        try {
-          process.kill(pid, 0);
-          return true;
-        } catch {
-          return false;
-        }
-      };
-      worker.kill("SIGKILL");
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      // The plugin never saw the channel close: it is still burning a core.
-      expect(alive()).toBe(true);
+      worker.once("exit", () => reject(new Error("worker exited early")));
+    });
+    const alive = () => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    worker.kill("SIGKILL");
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    // The plugin never saw the channel close: it is still burning a core.
+    expect(alive()).toBe(true);
 
-      expect(await reapLeftoverPluginProcesses(join(home, "pids"))).toEqual([
-        "plugin-demo-0123abcd",
-      ]);
-      expect(alive()).toBe(false);
-      expect(readdirSync(join(home, "pids"))).toEqual([]);
-    },
-    20_000,
-  );
+    expect(await reapLeftoverPluginProcesses(join(home, "pids"))).toEqual(["plugin-demo-0123abcd"]);
+    expect(alive()).toBe(false);
+    expect(readdirSync(join(home, "pids"))).toEqual([]);
+  }, 20_000);
 
-  test.skipIf(process.platform === "win32")(
-    "another worker starting does not stop a live worker's plugin",
-    async () => {
-      const plugin = create();
-      await plugin.start();
-      // What a second worker sharing this home directory does when it starts.
-      expect(await reapLeftoverPluginProcesses(join(home, "pids"))).toEqual([]);
-      expect(plugin.isReady).toBe(true);
-      expect(readdirSync(join(home, "pids"))).toHaveLength(1);
-      expect(await hook(plugin, "Write")).toEqual({ decision: "deny", messages: ["read only"] });
-    },
-  );
+  test("another worker starting does not stop a live worker's plugin", async () => {
+    const plugin = create();
+    await plugin.start();
+    // What a second worker sharing this home directory does when it starts.
+    expect(await reapLeftoverPluginProcesses(join(home, "pids"))).toEqual([]);
+    expect(plugin.isReady).toBe(true);
+    expect(readdirSync(join(home, "pids"))).toHaveLength(1);
+    expect(await hook(plugin, "Write")).toEqual({ decision: "deny", messages: ["read only"] });
+  });
 
   const EFFECTS = `
 import { appendFileSync } from "node:fs";
@@ -540,6 +531,7 @@ export default { setup(ctx) {
       join(home, "pids", "self.json"),
       JSON.stringify({
         pid: process.pid,
+        owner: 2_147_483_647,
         token: "00000000-0000-0000-0000-000000000000",
         moduleId: "plugin-other-00000000",
       }),

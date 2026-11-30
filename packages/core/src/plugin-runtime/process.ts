@@ -7,7 +7,7 @@
  * job. This class only moves messages and decides when a process is dead.
  */
 
-import { execFileSync, fork, type ChildProcess } from "node:child_process";
+import { execFile, fork, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   createWriteStream,
@@ -17,12 +17,13 @@ import {
   renameSync,
   rmSync,
   statSync,
-  writeFileSync,
   type WriteStream,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { finished } from "node:stream";
+import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { writeFileAtomic } from "../utils/file-mutex.js";
 import { buildSandboxEnv, groupAlive, killProcessGroup } from "../runtime/spawn-common.js";
 import {
   EFFECT_CLEANUP_MS,
@@ -204,9 +205,9 @@ export class PluginProcess {
     this.openLog();
     this.writeLog("info", `started pid ${child.pid} from ${spec.root}`);
     if (child.pid !== undefined) {
-      this.pidFile = join(spec.pidDir, `${child.pid}.json`);
+      this.pidFile = join(spec.pidDir, `${child.pid}-${token}.json`);
       try {
-        writeFileSync(
+        writeFileAtomic(
           this.pidFile,
           JSON.stringify({
             pid: child.pid,
@@ -215,7 +216,7 @@ export class PluginProcess {
             owner: process.pid,
             startedAt: Date.now(),
           }),
-          { mode: 0o600 },
+          0o600,
         );
       } catch {
         this.pidFile = undefined;
@@ -567,15 +568,40 @@ export class PluginProcess {
   }
 }
 
-function processInfo(pid: number): { parent: number; command: string } | undefined {
-  if (process.platform === "win32") return undefined;
+const execFileAsync = promisify(execFile);
+
+async function processInfo(pid: number): Promise<{ parent: number; command: string } | undefined> {
   try {
-    const out = execFileSync("ps", ["-o", "ppid=,command=", "-p", String(pid)], {
+    if (process.platform === "win32") {
+      const shell = join(
+        process.env.SystemRoot ?? "C:\\Windows",
+        "System32",
+        "WindowsPowerShell",
+        "v1.0",
+        "powershell.exe",
+      );
+      const { stdout } = await execFileAsync(
+        shell,
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          `Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' -ErrorAction Stop | Select-Object ParentProcessId,CommandLine | ConvertTo-Json -Compress`,
+        ],
+        { encoding: "utf8", timeout: 8_000, windowsHide: true },
+      );
+      const row = JSON.parse(stdout);
+      return Number.isInteger(row?.ParentProcessId) &&
+        typeof row.CommandLine === "string" &&
+        row.CommandLine
+        ? { parent: row.ParentProcessId, command: row.CommandLine }
+        : undefined;
+    }
+    const { stdout } = await execFileAsync("ps", ["-o", "ppid=,command=", "-p", String(pid)], {
       encoding: "utf8",
       timeout: 2_000,
-      stdio: ["ignore", "pipe", "ignore"],
     });
-    const match = /^\s*(\d+)\s+([\s\S]*)$/.exec(out);
+    const match = /^\s*(\d+)\s+([\s\S]*)$/.exec(stdout);
     return match ? { parent: Number(match[1]), command: match[2]! } : undefined;
   } catch {
     return undefined;
@@ -590,8 +616,8 @@ function processInfo(pid: number): { parent: number; command: string } | undefin
  * Several workers can share one home directory, so a record alone proves
  * nothing. A process is only stopped when it still carries the record's random
  * token on its command line (a recycled process id is never signalled) and the
- * worker that started it is no longer its parent (a live worker keeps its
- * plugins). Returns the module ids whose processes were stopped.
+ * worker that started it has exited. On POSIX the plugin is reparented; on
+ * Windows we probe the creator PID. Returns the ids of the stopped plugins.
  */
 export async function reapLeftoverPluginProcesses(pidDir: string): Promise<string[]> {
   let names: string[];
@@ -611,22 +637,29 @@ export async function reapLeftoverPluginProcesses(pidDir: string): Promise<strin
         moduleId?: unknown;
         owner?: unknown;
       };
-      const pid = record.pid;
-      const info =
+      const { pid, owner, token } = record;
+      if (
         typeof pid === "number" &&
         Number.isInteger(pid) &&
         pid > 1 &&
-        typeof record.token === "string" &&
-        /^[a-f0-9-]{36}$/.test(record.token) &&
+        typeof owner === "number" &&
+        Number.isInteger(owner) &&
+        owner > 0 &&
+        typeof token === "string" &&
+        /^[a-f0-9-]{36}$/.test(token) &&
         groupAlive(pid)
-          ? processInfo(pid)
-          : undefined;
-      if (info?.command.includes(`${PROCESS_MARKER}${record.token}`)) {
-        // Still a child of the worker that started it: that worker is alive
-        // and owns both the process and this record.
-        if (info.parent === record.owner) continue;
-        await killProcessGroup(pid as number, { graceMs: 0 });
-        reaped.push(String(record.moduleId ?? pid));
+      ) {
+        // Windows keeps the creator PID after its exit. Preserve the record if
+        // that PID is still live (also conservative if it has been reused).
+        if (process.platform === "win32" && (owner === 1 || groupAlive(owner))) continue;
+        const info = await processInfo(pid);
+        if (!info) continue; // Unknown identity: leave it for the next sweep.
+        if (info.command.includes(`${PROCESS_MARKER}${token}`)) {
+          if (process.platform !== "win32" && info.parent === owner) continue;
+          await killProcessGroup(pid, { graceMs: 0 });
+          if (process.platform === "win32" && groupAlive(pid)) continue;
+          reaped.push(String(record.moduleId ?? pid));
+        }
       }
     } catch {
       /* an unreadable record is only removed */
