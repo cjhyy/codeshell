@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { execFileSync, spawn } from "node:child_process";
 import {
   createReadStream,
@@ -12,7 +14,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   PluginCallError,
   PluginProcess,
@@ -408,18 +409,57 @@ export default {
     20_000,
   );
 
-  test.skipIf(process.platform === "win32")(
-    "another worker starting does not stop a live worker's plugin",
-    async () => {
-      const plugin = create();
-      await plugin.start();
-      // What a second worker sharing this home directory does when it starts.
-      expect(await reapLeftoverPluginProcesses(join(home, "pids"))).toEqual([]);
-      expect(plugin.isReady).toBe(true);
-      expect(readdirSync(join(home, "pids"))).toHaveLength(1);
-      expect(await hook(plugin, "Write")).toEqual({ decision: "deny", messages: ["read only"] });
-    },
-  );
+  test("an orphan left by an exited worker is identified and reaped", async () => {
+    // Windows job objects can kill attached children with the worker.
+    // A detached child gives the reaper a known survivor on every platform.
+    const token = randomUUID();
+    const marker = `--codeshell-plugin-process=${token}`;
+    const output = execFileSync(
+      "node",
+      [
+        "-e",
+        `
+      const { spawn } = require("node:child_process");
+      const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", "--", ${JSON.stringify(marker)}], {
+        detached: true, stdio: "ignore",
+      });
+      child.unref();
+      console.log(JSON.stringify({ pid: child.pid, owner: process.pid }));
+    `,
+      ],
+      { encoding: "utf8", timeout: 8000 },
+    );
+    const { pid, owner } = JSON.parse(output) as { pid: number; owner: number };
+    expect(pid).toBeGreaterThan(1);
+    const dir = join(home, "pids");
+    try {
+      expect(() => process.kill(pid, 0)).not.toThrow();
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, `${pid}.json`),
+        JSON.stringify({ pid, owner, token, moduleId: "orphan" }),
+      );
+      expect(await reapLeftoverPluginProcesses(dir)).toEqual(["orphan"]);
+      expect(() => process.kill(pid, 0)).toThrow();
+      expect(readdirSync(dir)).toEqual([]);
+    } finally {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        /* already reaped */
+      }
+    }
+  }, 20_000);
+
+  test("another worker starting does not stop a live worker's plugin", async () => {
+    const plugin = create();
+    await plugin.start();
+    // What a second worker sharing this home directory does when it starts.
+    expect(await reapLeftoverPluginProcesses(join(home, "pids"))).toEqual([]);
+    expect(plugin.isReady).toBe(true);
+    expect(readdirSync(join(home, "pids"))).toHaveLength(1);
+    expect(await hook(plugin, "Write")).toEqual({ decision: "deny", messages: ["read only"] });
+  });
 
   const EFFECTS = `
 import { appendFileSync } from "node:fs";
@@ -540,6 +580,7 @@ export default { setup(ctx) {
       join(home, "pids", "self.json"),
       JSON.stringify({
         pid: process.pid,
+        owner: 2_147_483_647,
         token: "00000000-0000-0000-0000-000000000000",
         moduleId: "plugin-other-00000000",
       }),

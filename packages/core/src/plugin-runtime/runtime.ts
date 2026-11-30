@@ -660,11 +660,17 @@ export class NativePluginRuntime {
         }
         continue;
       }
+      const wasFenced = slot.fenced;
       slot.fenced = false;
-      if (candidate.recordDigest === slot.recordDigest) continue;
-      // Already tried and reported; it stays that way until the next start.
-      if (slot.declined?.recordDigest === candidate.recordDigest) continue;
-      await this.replace(slot, candidate);
+      if (
+        candidate.recordDigest !== slot.recordDigest &&
+        candidate.recordDigest !== slot.declined?.recordDigest
+      ) {
+        await this.replace(slot, candidate);
+      }
+      // Reapproval may keep the original snapshot. Its background effects
+      // need a process even when no session subsequently calls this plugin.
+      if (wasFenced && !slot.process) slot.revive();
     }
     for (const candidate of candidates) {
       if (this.slots.has(candidate.installKey)) continue;

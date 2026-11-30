@@ -468,6 +468,30 @@ describe("native plugin runtime", () => {
     expect(state("bg@local")?.pid).toBeGreaterThan(1);
   });
 
+  test("reapproving the same background plugin restores its effect without a call", async () => {
+    const log = join(home, "effects.log");
+    const dir = writeBackgroundSource(
+      "bg",
+      `import { appendFileSync } from "node:fs";\n` +
+        source("v1", `ctx.effect(() => { appendFileSync(${JSON.stringify(log)}, "start\\n"); });`),
+    );
+    await installPluginFromPath(dir, "bg", "t1");
+    approvePlugin("bg");
+    await start();
+    await waitFor(() => existsSync(log));
+    const firstPid = state("bg@local")!.pid;
+    revokePlugin("bg");
+    await runtime!.refresh();
+    expect(state("bg@local")?.pid).toBeUndefined();
+    approvePlugin("bg");
+    await runtime!.refresh();
+    await runtime!.refresh();
+    await waitFor(() => readFileSync(log, "utf8") === "start\nstart\n");
+    expect(readFileSync(log, "utf8")).toBe("start\nstart\n");
+    expect(state("bg@local")?.pid).toBeGreaterThan(1);
+    expect(state("bg@local")?.pid).not.toBe(firstPid);
+  });
+
   test("a plugin with background logic comes back by itself after its process died", async () => {
     await installBackground("bg");
     await start();

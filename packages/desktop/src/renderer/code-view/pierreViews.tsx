@@ -127,6 +127,9 @@ function PierreWorkerPool({ children }: { children: React.ReactNode }) {
   );
 }
 
+// Pierre compares item versions to decide whether to accept new contents or annotations.
+let nextFilePreviewRevision = 0;
+
 /**
  * Continuous, virtualized file view (Codex parity). Pierre renders only the
  * rows near the viewport, highlights in its worker pool when one is mounted,
@@ -158,18 +161,28 @@ export const PierreFileCodeView = memo(function PierreFileCodeView({
   const name = fileDisplayName(path);
   const lines = useMemo(() => text.split("\n"), [text]);
 
+  // Keep highlights across annotation changes. Live contents have no Git blob
+  // identity, so give each new snapshot its own cache entry, even for equal-length edits.
+  const file = useMemo(
+    () => ({
+      name,
+      contents: text,
+      cacheKey: cacheKey ?? `live-preview-${++nextFilePreviewRevision}`,
+    }),
+    [name, text, cacheKey],
+  );
   const items = useMemo<CodeViewItem<CommentAnnotation>[]>(
     () => [
       {
         id: path,
         type: "file",
-        file: { name, contents: text, cacheKey: cacheKey ?? `${path}\0${text.length}` },
+        file,
         annotations:
           commenting === null ? [] : [{ lineNumber: commenting, metadata: { kind: "comment" } }],
-        version: commenting ?? 0,
+        version: ++nextFilePreviewRevision,
       },
     ],
-    [path, name, text, cacheKey, commenting],
+    [path, file, commenting],
   );
 
   return (
