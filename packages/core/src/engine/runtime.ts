@@ -71,10 +71,16 @@ export class EngineRuntime {
       });
     this.costTracker.bindLedger?.(this.usageLedger);
     if (opts.usageSessionsRoot)
-      void scheduleLegacyUsageMigration(opts.usageSessionsRoot).then((moved) => {
-        if (moved.moved || moved.quarantined || moved.failed)
-          logger.info("usage.legacy_receipts_moved", { ...moved });
-      });
+      void scheduleLegacyUsageMigration(opts.usageSessionsRoot).then(
+        (moved) => {
+          if (moved.moved || moved.quarantined || moved.failed)
+            logger.info("usage.legacy_receipts_moved", { ...moved });
+        },
+        (error: unknown) =>
+          logger.warn("usage.legacy_receipts_move_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          }),
+      );
     if (opts.memoryClosureIdleMs !== undefined) {
       const closures = new MemoryClosureScheduler({
         idleMs: opts.memoryClosureIdleMs,
