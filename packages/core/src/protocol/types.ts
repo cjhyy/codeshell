@@ -288,16 +288,31 @@ export interface FullForkSessionParams {
   quickChatClaimId?: string;
 }
 
+/**
+ * Start from a summary of the whole source that its own main model already
+ * wrote as an ordinary turn. No model runs here, so the source's model does
+ * not have to be one this process can resolve.
+ */
 export interface SummaryForkSessionParams {
   sourceSessionId: string;
   targetSessionId?: string;
   mode: "summary";
-  /** Inclusive stable source event range. */
-  fromEventId: string;
-  toEventId: string;
+  summary: string;
 }
 
-export type ForkSessionParams = FullForkSessionParams | SummaryForkSessionParams;
+/** Copy hand-picked source ranges verbatim. No model runs. */
+export interface SelectionForkSessionParams {
+  sourceSessionId: string;
+  targetSessionId?: string;
+  mode: "selection";
+  /** Inclusive stable source event ranges, in source order and non-overlapping. */
+  ranges: Array<{ fromEventId: string; toEventId: string }>;
+}
+
+export type ForkSessionParams =
+  | FullForkSessionParams
+  | SummaryForkSessionParams
+  | SelectionForkSessionParams;
 
 export interface FullForkSessionResult {
   sessionId: string;
@@ -319,7 +334,19 @@ export interface SummaryForkSessionResult {
   titleSuggestion?: string;
 }
 
-export type ForkSessionResult = FullForkSessionResult | SummaryForkSessionResult;
+export interface SelectionForkSessionResult {
+  sessionId: string;
+  mode: "selection";
+  forkedFrom: SessionForkLineage;
+  workspace: SessionWorkspace;
+  copiedEventCount: number;
+  titleSuggestion?: string;
+}
+
+export type ForkSessionResult =
+  | FullForkSessionResult
+  | SummaryForkSessionResult
+  | SelectionForkSessionResult;
 
 /** Respond to an approval request from the server. */
 export interface ApproveParams {

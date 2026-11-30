@@ -212,9 +212,13 @@ try {
     : [
         {
           sourceSessionId: session,
-          mode: "summary",
-          fromEventId: scenario === "normal" ? "old-user" : "recent-user",
-          toEventId: scenario === "steer" ? "steer-boundary" : "recent-boundary",
+          mode: "selection",
+          ranges: [
+            {
+              fromEventId: scenario === "normal" ? "old-user" : "recent-user",
+              toEventId: scenario === "steer" ? "steer-boundary" : "recent-boundary",
+            },
+          ],
         },
       ];
   console.log(

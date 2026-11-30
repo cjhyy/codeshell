@@ -89,6 +89,7 @@ import {
   buildSummaryTransferEvent,
   cleanupStaleForkStaging,
   freezeForkSnapshot,
+  selectForkRanges,
   type FrozenForkSnapshot,
 } from "./session-fork.js";
 import { listSessionEntries, type SessionListEntry } from "./session-list.js";
@@ -185,6 +186,12 @@ export interface SummaryForkOptions {
   summary: string;
   sourceEventCount: number;
   estimatedTokens: number;
+}
+
+export interface SelectionForkOptions {
+  targetSessionId?: string;
+  /** Inclusive source ranges, in source order and non-overlapping. */
+  ranges: ReadonlyArray<{ fromEventId: string; toEventId: string }>;
 }
 
 export type SessionWorkspaceResumeResolution =
@@ -1795,16 +1802,10 @@ export class SessionManager {
     return { bundle, lineage, copiedEventCount: snapshot.copiedEvents.length };
   }
 
-  /** Freeze and validate an inclusive source range before any model call. */
-  selectContextPackage(
-    sourceSessionId: string,
-    range: { fromEventId: string; toEventId: string },
-  ): ReturnType<typeof Transcript.selectContextRange> {
+  private readSourceEvents(sourceSessionId: string): readonly TranscriptEvent[] {
     assertSafeSessionId(sourceSessionId);
     const processLocal = this.processLocalBundle(sourceSessionId);
-    if (processLocal) {
-      return Transcript.selectContextRange(processLocal.transcript.getEvents(), range);
-    }
+    if (processLocal) return processLocal.transcript.getEvents();
     if (sourceSessionId.startsWith("qchat-")) {
       throw new SessionError(`Session not found: ${sourceSessionId}`);
     }
@@ -1817,7 +1818,20 @@ export class SessionManager {
         `Session transcript is malformed for ${sourceSessionId}: ${parsed.malformedLineCount} invalid line(s)`,
       );
     }
-    return Transcript.selectContextRange(parsed.events, range);
+    return parsed.events;
+  }
+
+  /** The inclusive range covering everything the source has recorded so far. */
+  wholeSourceRange(sourceSessionId: string): {
+    fromEventId: string;
+    toEventId: string;
+    sourceEventCount: number;
+  } {
+    const events = this.readSourceEvents(sourceSessionId);
+    const first = events[0];
+    const last = events[events.length - 1];
+    if (!first || !last) throw new SessionError("Invalid summary fork: the source is empty");
+    return { fromEventId: first.id, toEventId: last.id, sourceEventCount: events.length };
   }
 
   /** Publish a summary-only top-level fork after summarization has succeeded. */
@@ -1845,6 +1859,31 @@ export class SessionManager {
     const summaryEvent = buildSummaryTransferEvent(sourceSessionId, options, createdAt);
     const bundle = this.publishSessionAtomically(targetSessionId, state, [meta!, summaryEvent]);
     return { bundle, lineage, copiedEventCount: 0 };
+  }
+
+  /** Publish a top-level fork holding only hand-picked source ranges, copied verbatim. */
+  createSelectionFork(sourceSessionId: string, options: SelectionForkOptions): ForkSessionResult {
+    assertSafeSessionId(sourceSessionId);
+    if (options.targetSessionId !== undefined) assertSafeSessionId(options.targetSessionId);
+    if (options.ranges.length === 0) {
+      throw new SessionError("Selection fork requires at least one source event range");
+    }
+    const source = this.resume(sourceSessionId);
+    const selected = selectForkRanges(this.readSourceEvents(sourceSessionId), options.ranges);
+    const targetSessionId = options.targetSessionId ?? nanoid(16);
+    const createdAt = Date.now();
+    const lineage: SessionForkLineage = {
+      sessionId: sourceSessionId,
+      mode: "selection",
+      fromEventId: options.ranges[0]!.fromEventId,
+      throughEventId: options.ranges[options.ranges.length - 1]!.toEventId,
+      sourceEventCount: selected.sourceEventCount,
+      createdAt,
+    };
+    const state = buildForkState(source.state, targetSessionId, lineage, createdAt);
+    const events = buildForkTranscript(selected.events, state);
+    const bundle = this.publishSessionAtomically(targetSessionId, state, events);
+    return { bundle, lineage, copiedEventCount: selected.sourceEventCount };
   }
 
   private readForkSnapshot(
