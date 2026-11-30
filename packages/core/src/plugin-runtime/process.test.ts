@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { execFileSync, spawn } from "node:child_process";
 import {
   createReadStream,
@@ -354,82 +356,97 @@ export default {
     expect(readdirSync(join(home, "pids"))).toEqual([]);
   });
 
-  test("a process left spinning by a killed worker is stopped by the next one", async () => {
-    const windows = process.platform === "win32";
-    // Use Desktop's Node process model on Windows. Bun can tear down its
-    // child processes when the worker exits, leaving no orphan to exercise.
-    const runtime = new URL(
-      windows ? "../../dist/plugin-runtime/process.js" : "./process.ts",
-      import.meta.url,
-    );
-    const root = join(home, "orphan-root");
-    const spinning = join(home, "spinning");
-    mkdirSync(root, { recursive: true });
-    writeFileSync(
-      join(root, "index.mjs"),
-      `import { writeFileSync } from "node:fs";
-       export default { setup(ctx) { ctx.hooks.on("pre_tool_use", () => {
-         writeFileSync(${JSON.stringify(spinning)}, String(process.pid));
-         while (true) {}
-       }); } };`,
-    );
-    const script = join(home, "worker.mjs");
-    writeFileSync(
-      script,
-      `import { PluginProcess } from ${JSON.stringify(runtime.href)};
-       import { existsSync, readFileSync } from "node:fs";
-       const plugin = new PluginProcess(${JSON.stringify({ ...spec(), root, main: "index.mjs" })});
-       await plugin.start();
-       plugin.invoke("hook", "pre_tool_use", { data: {} }, { timeoutMs: 60000 }).catch(() => {});
-       const timer = setInterval(() => {
-         if (existsSync(${JSON.stringify(spinning)})) {
-           clearInterval(timer);
-           console.log("spinning " + readFileSync(${JSON.stringify(spinning)}, "utf8"));
-         }
-       }, 30);`,
-    );
-    const worker = spawn(windows ? "node" : process.execPath, [script], {
-      stdio: ["ignore", "pipe", "inherit"],
-    });
-    const exited = new Promise<void>((resolve) => worker.once("exit", () => resolve()));
-    let pid: number | undefined;
-    try {
-      const pluginPid = await new Promise<number>((resolve, reject) => {
-        const timer = setTimeout(
-          () => reject(new Error("plugin did not enter its handler")),
-          8_000,
-        );
-        worker.once("exit", () => clearTimeout(timer));
+  test.skipIf(process.platform === "win32")(
+    "a process left spinning by a killed worker is stopped by the next one",
+    async () => {
+      const here = dirname(fileURLToPath(import.meta.url));
+      const root = join(home, "orphan-root");
+      mkdirSync(root, { recursive: true });
+      writeFileSync(
+        join(root, "index.js"),
+        `export default { setup(ctx) { ctx.hooks.on("pre_tool_use", () => { while (true) {} }); } };`,
+      );
+      const script = join(home, "worker.ts");
+      writeFileSync(
+        script,
+        `import { PluginProcess } from ${JSON.stringify(join(here, "process.ts"))};
+         const plugin = new PluginProcess(${JSON.stringify({
+           ...spec(),
+           root,
+         })});
+         await plugin.start();
+         plugin.invoke("hook", "pre_tool_use", { data: {} }, { timeoutMs: 60000 }).catch(() => {});
+         setTimeout(() => { console.log("spinning " + plugin.stats.pid); }, 300);
+         setInterval(() => {}, 1000);`,
+      );
+      const worker = spawn(process.execPath, [script], { stdio: ["ignore", "pipe", "inherit"] });
+      const pid = await new Promise<number>((resolve, reject) => {
         worker.stdout.on("data", (chunk: Buffer) => {
           const match = /spinning (\d+)/.exec(chunk.toString());
-          if (match) {
-            clearTimeout(timer);
-            resolve(Number(match[1]));
-          }
+          if (match) resolve(Number(match[1]));
         });
-        worker.once("error", reject);
         worker.once("exit", () => reject(new Error("worker exited early")));
       });
-      pid = pluginPid;
-      if (windows) execFileSync("taskkill", ["/PID", String(worker.pid), "/F"]);
-      else worker.kill("SIGKILL");
-      await exited;
-      // The handler is still spinning after the worker's IPC channel closed.
-      expect(() => process.kill(pluginPid, 0)).not.toThrow();
+      const alive = () => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      worker.kill("SIGKILL");
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      // The plugin never saw the channel close: it is still burning a core.
+      expect(alive()).toBe(true);
+
       expect(await reapLeftoverPluginProcesses(join(home, "pids"))).toEqual([
         "plugin-demo-0123abcd",
       ]);
-      expect(() => process.kill(pluginPid, 0)).toThrow();
-      pid = undefined;
+      expect(alive()).toBe(false);
       expect(readdirSync(join(home, "pids"))).toEqual([]);
+    },
+    20_000,
+  );
+
+  test("an orphan left by an exited worker is identified and reaped", async () => {
+    // Windows job objects can kill attached children with the worker.
+    // A detached child gives the reaper a known survivor on every platform.
+    const token = randomUUID();
+    const marker = `--codeshell-plugin-process=${token}`;
+    const output = execFileSync(
+      "node",
+      [
+        "-e",
+        `
+      const { spawn } = require("node:child_process");
+      const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", "--", ${JSON.stringify(marker)}], {
+        detached: true, stdio: "ignore",
+      });
+      child.unref();
+      console.log(JSON.stringify({ pid: child.pid, owner: process.pid }));
+    `,
+      ],
+      { encoding: "utf8", timeout: 8000 },
+    );
+    const { pid, owner } = JSON.parse(output) as { pid: number; owner: number };
+    expect(pid).toBeGreaterThan(1);
+    const dir = join(home, "pids");
+    try {
+      expect(() => process.kill(pid, 0)).not.toThrow();
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, `${pid}.json`),
+        JSON.stringify({ pid, owner, token, moduleId: "orphan" }),
+      );
+      expect(await reapLeftoverPluginProcesses(dir)).toEqual(["orphan"]);
+      expect(() => process.kill(pid, 0)).toThrow();
+      expect(readdirSync(dir)).toEqual([]);
     } finally {
-      if (worker.exitCode === null && worker.signalCode === null) worker.kill("SIGKILL");
-      if (pid !== undefined) {
-        try {
-          process.kill(pid, "SIGKILL");
-        } catch {
-          /* already reaped */
-        }
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        /* already reaped */
       }
     }
   }, 20_000);

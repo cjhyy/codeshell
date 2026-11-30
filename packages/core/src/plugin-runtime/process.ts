@@ -655,7 +655,9 @@ export async function reapLeftoverPluginProcesses(pidDir: string): Promise<strin
         const info = await processInfo(pid);
         if (!info) continue; // Unknown identity: leave it for the next sweep.
         if (info.command.includes(`${PROCESS_MARKER}${token}`)) {
-          if (process.platform !== "win32" && info.parent === owner) continue;
+          // The creator stays recorded on Windows, while POSIX adopts orphans.
+          if (process.platform === "win32" ? info.parent !== owner : info.parent === owner)
+            continue;
           await killProcessGroup(pid, { graceMs: 0 });
           if (process.platform === "win32" && groupAlive(pid)) continue;
           reaped.push(String(record.moduleId ?? pid));
