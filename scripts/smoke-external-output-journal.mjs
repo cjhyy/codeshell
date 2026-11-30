@@ -285,7 +285,7 @@ process.env.CODESHELL_OUTPUT_PARTS = "1";
   // Production Engine persists an opaque CostStateStore only in legacyStore,
   // alongside a scope-pinned UsageLedger reference, never as arbitrary ledger fields.
   const costState = {
-    ...ledger.sessionState(id, ledgerRoot),
+    ...ledger.sessionReference(id, ledgerRoot),
     legacyStore: { marker: "preserved" },
   };
   manager.recordAuxiliaryUsage(id, auxiliaryUsage, costState);
@@ -362,7 +362,7 @@ process.env.CODESHELL_OUTPUT_PARTS = "1";
     assert.equal(state.costState.legacyStore.marker, "preserved");
     const expectedCostState = JSON.parse(JSON.stringify(costState));
     expectedCostState.historicalCoverageIncomplete = true;
-    expectedCostState.summary.partial = true;
+    // Admission keeps the accounting reference only; history reads the receipts.
     assert.deepEqual(state.costState, expectedCostState);
     // Reopen independently: keep the auxiliary API request and this CLI turn
     // separate, without importing the provider's older thread totals.
