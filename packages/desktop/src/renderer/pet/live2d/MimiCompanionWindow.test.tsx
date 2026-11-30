@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import type { MimiCompanionApi, MimiCompanionState } from "../../../shared/mimi-companion";
 import { ensureMiniDom, flushMicrotasks } from "../../test-utils/renderHook";
 import { MimiCompanionWindow } from "./MimiCompanionWindow";
+import { baseWorkOverlays } from "./WorkStateLayer";
 
 function props(node: unknown): Record<string, any> {
   const current = node as Record<string, any>;
@@ -345,5 +346,53 @@ describe("moving pet mouse release", () => {
     expect(chats).toBe(1);
     expect(captured.size).toBe(0);
     expect(interactions.at(-1)).toBe("end");
+  });
+});
+
+describe("work state overlays", () => {
+  const label = (key: string, count?: number) => (count ? `${key}:${count}` : key);
+  const win = { x: 10, y: 20, width: 400, height: 300 };
+  const field = { x: 50, y: 60, width: 120, height: 24 };
+  const base = {
+    visible: true,
+    target: { x: 60, y: 70 },
+    stage: { window: win, element: field },
+    activity: { id: "a1", action: "type", phase: "start", startedAt: 0 },
+  } as const;
+  const kinds = (state: Parameters<typeof baseWorkOverlays>[0], highlights?: boolean) =>
+    baseWorkOverlays(state, label, { highlights }).map((overlay) => overlay.kind);
+
+  test("typing: window outline, pill with the step, lock-on and focus on the field", () => {
+    const overlays = baseWorkOverlays({ ...base, work: { steps: 3 } }, label);
+    expect(overlays.map((o) => o.kind)).toEqual(["outline", "pill", "lock-on", "focus-glow"]);
+    expect(overlays[1]!.text).toBe("step:3");
+    expect(overlays[2]!.rect).toEqual(field);
+  });
+
+  test("a click ripples at the target; element effects end with the operation", () => {
+    const click = { ...base, activity: { ...base.activity, action: "click" } } as const;
+    expect(kinds(click)).toEqual(["outline", "lock-on", "ripple"]);
+    expect(kinds({ ...click, activity: { ...click.activity, phase: "end" } })).toEqual(["outline"]);
+  });
+
+  test("waiting for the user keeps only the amber outline and its pill", () => {
+    const overlays = baseWorkOverlays({ ...base, work: { held: true } }, label);
+    expect(overlays.map((o) => [o.kind, o.tone])).toEqual([
+      ["outline", "wait"],
+      ["pill", "wait"],
+    ]);
+  });
+
+  test("a window out of sight shows only the background card", () => {
+    expect(kinds({ ...base, work: { visibility: "hidden", steps: 2 } })).toEqual(["card"]);
+    expect(
+      baseWorkOverlays({ ...base, work: { visibility: "closed", steps: 2 } }, label)[0]!.text,
+    ).toBe("background · step:2");
+  });
+
+  test("idle and highlights-off draw nothing", () => {
+    const idle = { ...base, activity: { ...base.activity, action: "idle", phase: "end" } } as const;
+    expect(kinds(idle)).toEqual([]);
+    expect(kinds(base, false)).toEqual([]);
   });
 });

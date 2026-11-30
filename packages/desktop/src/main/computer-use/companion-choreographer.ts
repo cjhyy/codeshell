@@ -118,16 +118,37 @@ export class CompanionChoreographer {
       this.windows.set(key, hidden);
       while (this.windows.size > 32) this.windows.delete(this.windows.keys().next().value!);
       const operation = this.active.get(this.current.id);
+      const current = operation && `${operation.pid}:${operation.windowId}` === key;
+      // The window moved (or its frame is first known): everything anchored to
+      // it moves with it, so the character and highlights stay on the work.
+      if (current && !hidden && notice.frame && !this.host.suppressed()) {
+        const from = operation.window;
+        const dx = from ? notice.frame.x - from.x : 0;
+        const dy = from ? notice.frame.y - from.y : 0;
+        const shift = <T extends { x: number; y: number }>(value?: T) =>
+          value && { ...value, x: value.x + dx, y: value.y + dy };
+        const moved = {
+          ...operation,
+          window: { ...notice.frame },
+          target: shift(operation.target),
+          avoidRect: shift(operation.avoidRect),
+        };
+        this.active.set(operation.id, moved);
+        if (dx || dy || !from || was)
+          this.place(
+            moved.target,
+            moved.targetSource === "element" ? moved.avoidRect : this.placed.avoidRect,
+            {
+              window: moved.window,
+              element: moved.element,
+              elementFrame: moved.avoidRect,
+              appId: moved.appId,
+            },
+          );
+      }
       // The window she is working in went out of sight: stay where she is
       // instead of standing on the window now in front of it.
-      if (
-        hidden &&
-        !was &&
-        operation &&
-        `${operation.pid}:${operation.windowId}` === key &&
-        !this.host.suppressed()
-      )
-        this.place(undefined);
+      if (hidden && !was && current && !this.host.suppressed()) this.place(undefined);
     } else return;
     this.host.publish();
   }

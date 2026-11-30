@@ -200,9 +200,28 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       preview,
       ...(attention ? { attention: { ...attention } } : {}),
       ...(choreographer.work ? { work: choreographer.work } : {}),
+      ...stageIn(bounds),
       control: options.gate.status(),
     };
   };
+
+  /** The work's window and control, local to this surface, while in sight. */
+  function stageIn(bounds: { x: number; y: number }): Pick<MimiCompanionState, "stage"> {
+    if (!target || choreographer.work?.visibility || (!scene.window && !scene.elementFrame))
+      return {};
+    const local = (rect: { x: number; y: number; width: number; height: number }) => ({
+      x: rect.x - bounds.x,
+      y: rect.y - bounds.y,
+      width: rect.width,
+      height: rect.height,
+    });
+    return {
+      stage: {
+        ...(scene.window ? { window: local(scene.window) } : {}),
+        ...(scene.elementFrame ? { element: local(scene.elementFrame) } : {}),
+      },
+    };
+  }
 
   /** The character box as drawn right now, in global DIP. */
   function characterRect(): MimiCompanionRect | undefined {

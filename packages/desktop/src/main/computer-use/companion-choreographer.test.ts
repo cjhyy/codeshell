@@ -255,4 +255,40 @@ describe("CompanionChoreographer", () => {
     expect(f.choreographer.work).toBeUndefined();
     expect(f.log.filter((entry) => entry === "publish")).toHaveLength(4);
   });
+
+  test("a moved window carries the character and the control with it", async () => {
+    const f = fixture();
+    await f.choreographer.receive(
+      op({
+        id: "m1",
+        target: { x: 110, y: 220 },
+        targetSource: "element",
+        avoidRect: { x: 100, y: 210, width: 40, height: 20 },
+        pid: 3,
+        windowId: 4,
+        window: { x: 0, y: 0, width: 500, height: 400 },
+      }),
+    );
+    f.choreographer.notice({
+      kind: "window",
+      pid: 3,
+      windowId: 4,
+      visibility: "moved",
+      frame: { x: 30, y: -10, width: 500, height: 400 },
+    });
+    expect(f.placed.at(-1)).toEqual([
+      { x: 140, y: 210 },
+      { x: 130, y: 200, width: 40, height: 20 },
+    ]);
+    // Another window moving changes nothing.
+    const count = f.placed.length;
+    f.choreographer.notice({
+      kind: "window",
+      pid: 9,
+      windowId: 9,
+      visibility: "moved",
+      frame: { x: 0, y: 0, width: 10, height: 10 },
+    });
+    expect(f.placed).toHaveLength(count);
+  });
 });
