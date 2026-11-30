@@ -2672,7 +2672,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           prepared?.attachments ??
           (await prepareMobileAttachments(input.attachments, {
             beginUpload: (metadata) => beginMobileUpload(metadata, connectionGeneration),
-            fetch: (input, init) => remotePlatform().fetch(input, init),
+            fetch: ((input, init) => remotePlatform().fetch(input, init)) as typeof fetch,
             signal: upload.signal,
           }));
       } catch (error) {

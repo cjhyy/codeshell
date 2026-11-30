@@ -93,7 +93,8 @@ export const browserRemotePlatform: RemotePlatform = {
       window.location.pathname + (search ? `?${search}` : "") + (window.location.hash ?? ""),
     );
   },
-  fetch: (input, init) => window.fetch(input, init),
+  // Resolved per call: `window` need not exist when this module is imported.
+  fetch: ((input, init) => window.fetch(input, init)) as typeof fetch,
   legacyPlatform: () => (typeof navigator !== "undefined" ? navigator.platform : ""),
   randomBytes: (n) => crypto.getRandomValues(new Uint8Array(n)),
 };
