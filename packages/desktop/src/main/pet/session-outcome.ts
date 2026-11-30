@@ -344,6 +344,11 @@ export class SessionOutcomeDeriver {
    * tells them apart.
    */
   private readonly queuedUserMessages = new Map<string, number>();
+  /**
+   * The consent question each Session's Goal still runs beside, once reported:
+   * every later marker repeats it, and the owner is told about it only once.
+   */
+  private readonly openConsent = new Map<string, string>();
   private turnSequence = 0;
   private readonly now: () => number;
 
@@ -525,7 +530,8 @@ export class SessionOutcomeDeriver {
     const question = stated && boundedText(stated.question, MAX_FACT_LENGTH);
     const options = stated?.options;
     const exhausted = event.status === "exhausted";
-    if (!waiting && !exhausted) return [];
+    if (!waiting && !exhausted) return this.openConsentQuestion(sessionId, base, event);
+    this.openConsent.delete(sessionId);
     const reason = exhausted ? "goal_exhausted" : "user";
     // Exhaustion closes the Goal; a pause earlier in the same turn does not outrank it.
     if (exhausted || state.blocked === undefined) state.blocked = reason;
@@ -538,6 +544,41 @@ export class SessionOutcomeDeriver {
         ...(question ? { question } : {}),
         ...(options ? { options } : {}),
         ...(gaps ? { summary: gaps } : {}),
+        ...(goalId ? { goalId } : {}),
+        ...(typeof event.revision === "number" ? { revision: event.revision } : {}),
+      },
+    ];
+  }
+
+  /**
+   * A consent question the Goal keeps running beside (`openQuestion`): the
+   * owner is asked now, since the asked step waits for them, but the run is
+   * not blocked: it goes on and closes as it otherwise would.
+   */
+  private openConsentQuestion(
+    sessionId: string,
+    base: SessionOutcomeBase,
+    event: Record<string, unknown>,
+  ): SessionOutcome[] {
+    const asked = boundedText(event.openQuestion, MAX_FACT_LENGTH);
+    const detail = event.openQuestionDetail as { level?: unknown } | undefined;
+    if (asked === undefined || detail?.level !== "consent") {
+      if (asked === undefined) this.openConsent.delete(sessionId);
+      return [];
+    }
+    const text = (event.openQuestion as string).trim();
+    if (this.openConsent.get(sessionId) === text) return [];
+    this.openConsent.set(sessionId, text);
+    const stated = noticeQuestion(text, event.openQuestionDetail);
+    const question = stated && boundedText(stated.question, MAX_FACT_LENGTH);
+    const goalId = nonEmptyString(event.goalId);
+    return [
+      {
+        ...base,
+        kind: "blocked",
+        reason: "user",
+        ...(question ? { question } : {}),
+        ...(stated?.options ? { options: stated.options } : {}),
         ...(goalId ? { goalId } : {}),
         ...(typeof event.revision === "number" ? { revision: event.revision } : {}),
       },

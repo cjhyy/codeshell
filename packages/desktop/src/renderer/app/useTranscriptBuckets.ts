@@ -768,6 +768,8 @@ export function useTranscriptBuckets({
             progress,
             waitingForUser,
             waitingForUserDetail,
+            openQuestion,
+            openQuestionDetail,
           } = await window.codeshell.goalGet(engineId);
           goalLookupSucceeded = ok !== false;
           if (ok !== false && goal) {
@@ -796,6 +798,8 @@ export function useTranscriptBuckets({
                     state.activeGoal,
                     waitingForUser,
                     waitingForUserDetail,
+                    openQuestion,
+                    openQuestionDetail,
                   ),
                   progress,
                 ),

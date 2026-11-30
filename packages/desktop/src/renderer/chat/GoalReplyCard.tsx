@@ -22,6 +22,8 @@ interface Props {
   choices?: GoalReplyChoices;
   onChoicesChange?: (choices: GoalReplyChoices) => void;
   disabled?: boolean;
+  /** The goal keeps running beside this question (it is not parked on it). */
+  running?: boolean;
   /** Send a picked answer. Typed answers go through the main composer. */
   onReply?: (answer: string) => void | Promise<void>;
   failed?: boolean;
@@ -43,6 +45,7 @@ export const GoalReplyCard = React.memo(function GoalReplyCard({
   choices = {},
   onChoicesChange,
   disabled = false,
+  running = false,
   onReply,
   failed = false,
   sessionId,
@@ -161,7 +164,15 @@ export const GoalReplyCard = React.memo(function GoalReplyCard({
       )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-muted-foreground">
-          {t(consent ? "chat.goal.replyConsentHint" : "chat.goal.replyHint")}
+          {t(
+            running
+              ? consent
+                ? "chat.goal.replyRunningConsentHint"
+                : "chat.goal.replyRunningHint"
+              : consent
+                ? "chat.goal.replyConsentHint"
+                : "chat.goal.replyHint",
+          )}
         </p>
         {onReply && questions && questions.length > 1 && (
           <Button

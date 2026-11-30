@@ -35,12 +35,31 @@ export function isExternalGoalToolName(toolName: string): boolean {
 const sameQuestion = (text: string) => text.replace(/\s+/gu, " ").trim().toLowerCase();
 
 /** A question's structure as `goal_progress.waitingForUserDetail` carries it. */
-const questionDetail = (question: GoalQuestion) => ({
-  waitingForUserDetail: {
-    level: question.level,
-    ...(question.questions ? { questions: question.questions } : {}),
-  },
+const questionStructure = (question: GoalQuestion) => ({
+  level: question.level,
+  ...(question.questions ? { questions: question.questions } : {}),
 });
+const questionDetail = (question: GoalQuestion) => ({
+  waitingForUserDetail: questionStructure(question),
+});
+
+/**
+ * A marker's question fields: `waitingForUser` once the Goal parked on the
+ * question, `openQuestion` while it keeps running beside it.
+ */
+const questionFields = (question: GoalQuestion | undefined, parked: boolean) =>
+  !question
+    ? {}
+    : parked
+      ? { waitingForUser: question.text, ...questionDetail(question) }
+      : { openQuestion: question.text, openQuestionDetail: questionStructure(question) };
+
+/**
+ * Turns in a row, after a question was asked, that run no work tool before
+ * the Goal parks on it: the first one is reminded that only work independent
+ * of the answer is left, the next one parks.
+ */
+export const EXTERNAL_GOAL_IDLE_TURNS_BEFORE_USER_PARK = 2;
 
 /** Why a paused Goal is paused, as its lifecycle record persists it. */
 type PersistedPauseReason = NonNullable<GoalConfig["pauseReason"]>;
@@ -93,8 +112,15 @@ export interface ExternalGoalRun {
   stopped: boolean;
   /** End after the current provider turn without pausing (the user has input queued). */
   yieldRequested?: boolean;
-  /** The model called wait_for_user this turn; end the run and wait for a reply. */
-  awaitingUser?: boolean;
+  /** The model called wait_for_user this turn (at most one question per turn). */
+  askedThisTurn?: boolean;
+  /**
+   * The model re-asked its open question: nothing is left but the answer, so
+   * the Goal parks on it when this turn ends.
+   */
+  parkForUser?: boolean;
+  /** Turns in a row without a work tool while a question is open (see the park rule). */
+  idleTurnsWithQuestion?: number;
   /** The model called wait_for_background this turn; park when the turn ends. */
   awaitingBackground?: boolean;
   /** The last continuation told the model background work is still running. */
@@ -181,7 +207,7 @@ export class ExternalRuntimeGoals {
     const question = goal ? this.pending(sessionId) : undefined;
     return {
       ...goalGetPayload(goal, goal ? this.manager.readGoalProgress(sessionId) : undefined),
-      ...(question ? { waitingForUser: question.text, ...questionDetail(question) } : {}),
+      ...questionFields(question, this.isWaitingForUser(sessionId)),
     };
   }
 
@@ -329,10 +355,12 @@ export class ExternalRuntimeGoals {
   }
 
   /**
-   * The model needs the user's answer before it can continue (an approval,
-   * a choice, missing information). The run ends after this provider turn
-   * without pausing the Goal; automatic continuations do not drive it until
-   * the user replies, and every later instruction repeats the open question.
+   * The model needs the user's answer for part of its work (an approval, a
+   * choice, missing information). Asking does not stop the Goal: the question
+   * is shown and persisted, and the Goal keeps running on work that does not
+   * depend on the answer, every later instruction repeating the question.
+   * The Goal parks on it only when nothing else is left: the model re-asks the
+   * same question, or turns in a row run no work tool (`userQuestionTurnEnd`).
    */
   waitForUser(sessionId: string, args: Record<string, unknown>) {
     const run = this.runs.get(sessionId);
@@ -347,11 +375,11 @@ export class ExternalRuntimeGoals {
         message: "Goal changed or is not running; read get_goal before retrying.",
       };
     }
-    if (run.awaitingUser) {
+    if (run.askedThisTurn) {
       return {
         ok: false,
         message:
-          "You already asked the user a question in this turn; only one is allowed. End your turn now and wait for the reply.",
+          "You already called wait_for_user in this turn; only one call is accepted. Continue with work that does not depend on the answer.",
       };
     }
     const parsed = normalizeGoalQuestion(args);
@@ -364,48 +392,127 @@ export class ExternalRuntimeGoals {
           "The user already replied to or passed over this question. Do not ask it again: act on their reply, or keep the default you stated and mention it in your summary.",
       };
     }
-    // An unanswered question stays the one on screen; a new one never replaces it.
-    const question = pending ?? parsed.question;
-    const replaced = pending && sameQuestion(pending.text) !== sameQuestion(parsed.question.text);
+    run.askedThisTurn = true;
+    if (pending) {
+      // An unanswered question stays the one on screen; a new one never replaces it.
+      if (sameQuestion(pending.text) !== sameQuestion(parsed.question.text)) {
+        return {
+          ok: false,
+          message: `Your earlier question is still open, so the new one was not shown: ${goalQuestionFullText(pending.text, pending.questions)} Continue with work that does not depend on it. If nothing else is left, call wait_for_user again with that same question; the goal then waits for the reply.`,
+        };
+      }
+      // Asked again: nothing is left but the answer.
+      run.parkForUser = true;
+      return {
+        ok: true,
+        message:
+          "The question is still shown to the user. The goal waits for their reply when this turn ends: end your turn now and do not repeat the question in your reply text.",
+      };
+    }
+    const question = parsed.question;
     const state = this.manager.readSessionState(sessionId);
-    // The question and the run that asked are persisted with the wait, so the
+    // The question and the run that asked are persisted with the Goal, so the
     // reply banner and the owner's notice can be rebuilt after a restart.
     const asked = {
       ...(state?.runId ? { runId: state.runId } : {}),
-      question: { text: question.text, detail: questionDetail(question).waitingForUserDetail },
+      question: { text: question.text, detail: questionStructure(question) },
     };
-    if (!state || !this.manager.markGoalWaiting(state, run.goal, "user", asked)) {
+    if (!state || !this.manager.setGoalQuestion(state, run.goal, asked)) {
+      run.askedThisTurn = false;
       return {
         ok: false,
-        message: "Could not persist the goal's user wait; retry before ending the turn.",
+        message: "Could not persist the question; retry the call.",
       };
     }
-    run.awaitingUser = true;
-    run.clockStoppedAtMs ??= this.now();
     this.pendingQuestions.set(sessionId, question);
     this.questionsRestored.add(sessionId);
+    run.idleTurnsWithQuestion = 0;
     this.emit(sessionId, {
       type: "goal_progress",
       goalId: run.goal.goalId,
       revision: run.goal.revision,
       status: "not_met",
       ...this.progress(run, run.turns + 1),
-      // The question itself travels in `waitingForUser`; never duplicate it here.
-      gaps: "等待你的回复",
-      waitingForUser: question.text,
-      ...questionDetail(question),
+      ...questionFields(question, false),
     });
-    if (replaced) {
-      return {
-        ok: false,
-        message: `Your earlier question is still waiting for the user's reply, so the new one was not shown: ${goalQuestionFullText(pending.text, pending.questions)} The goal keeps waiting on it. End your turn now.`,
-      };
-    }
     return {
       ok: true,
       message:
-        "CodeShell shows the question to the user and the goal waits for their reply. End your turn now; do not repeat the question in your reply text.",
+        question.level === "consent"
+          ? "CodeShell shows the question to the user; the goal keeps running. Do not perform the action you asked about until the user explicitly agrees. Continue now with work that does not depend on the answer, and do not repeat the question in your reply text. If nothing else is left, call wait_for_user again with the same question; the goal then waits for the reply."
+          : "CodeShell shows the question to the user; the goal keeps running. Continue now with work that does not depend on the answer, and do not repeat the question in your reply text. If nothing else is left, call wait_for_user again with the same question; the goal then waits for the reply.",
     };
+  }
+
+  /**
+   * Whether the Goal parks on its open question when this provider turn ends:
+   * the model re-asked it, or this is the second turn in a row (after the
+   * question) that ran no work tool. Call before `backgroundTurnEnd`, which
+   * resets the turn's tool count.
+   */
+  userQuestionTurnEnd(run: ExternalGoalRun | undefined): "park" | "none" {
+    if (!run) return "none";
+    const asked = run.askedThisTurn === true;
+    const requested = run.parkForUser === true;
+    run.askedThisTurn = false;
+    run.parkForUser = false;
+    if (!this.pending(run.sessionId)) {
+      run.idleTurnsWithQuestion = 0;
+      return "none";
+    }
+    if (requested) return "park";
+    // The turn that asked is not counted: its reply is where the model hands over.
+    if (asked || run.turnToolCalls > 0) {
+      run.idleTurnsWithQuestion = 0;
+      return "none";
+    }
+    run.idleTurnsWithQuestion = (run.idleTurnsWithQuestion ?? 0) + 1;
+    return run.idleTurnsWithQuestion >= EXTERNAL_GOAL_IDLE_TURNS_BEFORE_USER_PARK ? "park" : "none";
+  }
+
+  /**
+   * What the Goal parks on when this provider turn ends, if anything. Running
+   * background work wins: its completion wakes the Goal, which then still has
+   * its question open beside it.
+   */
+  turnEndWait(
+    run: ExternalGoalRun | undefined,
+    backgroundRunning: boolean,
+  ): "background" | "user" | undefined {
+    // Read the question first: the background check resets the turn's tool count.
+    const user = this.userQuestionTurnEnd(run) === "park";
+    if (this.backgroundTurnEnd(run, backgroundRunning) === "park") return "background";
+    return user ? "user" : undefined;
+  }
+
+  /** Park the matching live Goal on its open question until the user replies. */
+  waitForUserAnswer(run: ExternalGoalRun): boolean {
+    const question = this.pending(run.sessionId);
+    if (!question || !this.isCurrent(run)) return false;
+    const state = this.manager.readSessionState(run.sessionId);
+    const persisted = state?.goalLifecycle;
+    const runId =
+      persisted && "runId" in persisted && typeof persisted.runId === "string"
+        ? persisted.runId
+        : state?.runId;
+    const asked = {
+      ...(runId ? { runId } : {}),
+      question: { text: question.text, detail: questionStructure(question) },
+    };
+    if (!state || !this.manager.markGoalWaiting(state, run.goal, "user", asked)) return false;
+    run.idleTurnsWithQuestion = 0;
+    run.clockStoppedAtMs ??= this.now();
+    this.emit(run.sessionId, {
+      type: "goal_progress",
+      goalId: run.goal.goalId,
+      revision: run.goal.revision,
+      status: "not_met",
+      ...this.progress(run, run.turns),
+      // The question itself travels in `waitingForUser`; never duplicate it here.
+      gaps: "等待你的回复",
+      ...questionFields(question, true),
+    });
+    return true;
   }
 
   /**
@@ -490,6 +597,17 @@ export class ExternalRuntimeGoals {
         ].join("\n"),
       );
     }
+    // The turn before ran no work tool beside the open question: the next idle one parks.
+    if ((run.idleTurnsWithQuestion ?? 0) > 0 && this.pending(run.sessionId)) {
+      lines.push(
+        [
+          "<open_question>",
+          `Your last turn did no work while your question is still unanswered: ${this.pendingQuestionForModel(run.sessionId)}`,
+          "Continue now with work that does not depend on the answer. If nothing is left, call mcp__codeshell_tools__wait_for_user again with the same question and end your turn; a turn without work also makes the goal wait for the reply.",
+          "</open_question>",
+        ].join("\n"),
+      );
+    }
     lines.push(this.instruction(run));
     return lines.join("\n\n");
   }
@@ -504,11 +622,18 @@ export class ExternalRuntimeGoals {
     return goalQuestionFullText(pending.text, pending.questions);
   }
 
-  /** Automatic work must respect a user wait after the in-memory question is gone. */
+  /**
+   * The Goal is parked on the user's answer: automatic work must not drive it.
+   * An open question alone (the Goal still running beside it) is not a wait.
+   */
   isWaitingForUser(sessionId: string): boolean {
-    if (this.pending(sessionId)) return true;
     const lifecycle = this.manager.readSessionState(sessionId)?.goalLifecycle;
     return lifecycle?.phase === "waiting" && lifecycle.waitKind === "user";
+  }
+
+  /** Question fields for a marker of this Session: open, or parked on. */
+  private markerQuestion(sessionId: string) {
+    return questionFields(this.pending(sessionId), this.isWaitingForUser(sessionId));
   }
 
   /** A real user message (not an automatic continuation) answers the open question. */
@@ -521,7 +646,7 @@ export class ExternalRuntimeGoals {
     const state = this.manager.readSessionState(sessionId);
     const goal = this.read(sessionId);
     if (state && goal && persistedGoalQuestion(state))
-      this.manager.markGoalWaiting(state, goal, "user", {});
+      this.manager.setGoalQuestion(state, goal, {});
     // Whatever the user wrote, they saw this question: it is not asked twice.
     this.closedQuestions.set(
       sessionId,
@@ -678,6 +803,7 @@ export class ExternalRuntimeGoals {
         sinceMs: this.now(),
         ...(tasks.length > 0 ? { tasks } : {}),
       },
+      ...this.markerQuestion(run.sessionId),
     });
     return true;
   }
@@ -687,16 +813,19 @@ export class ExternalRuntimeGoals {
     tokens: number,
     output: string,
     waitingForBackgroundWork = false,
+    waitingForUser = false,
   ): boolean {
     run.turns++;
     if (Number.isFinite(tokens) && tokens > 0) run.tokensUsed += tokens;
     // No progress: the same reply again, or a turn that ran no tool. A turn
-    // that parks on background work is a wait, not a turn without progress.
-    const idle = run.lastTurnIdle === true && !waitingForBackgroundWork;
+    // that parks (on background work or the user's answer) is a wait, not a
+    // turn without progress.
+    const parks = waitingForBackgroundWork || waitingForUser;
+    const idle = run.lastTurnIdle === true && !parks;
     run.lastTurnIdle = undefined;
-    run.stopBlocks = run.lastOutput === output || idle ? run.stopBlocks + 1 : 0;
+    run.stopBlocks = parks ? 0 : run.lastOutput === output || idle ? run.stopBlocks + 1 : 0;
     run.lastOutput = output;
-    if (!this.isCurrent(run) || run.yieldRequested || run.awaitingUser) return false;
+    if (!this.isCurrent(run) || run.yieldRequested) return false;
     const limit: ExternalGoalPauseReason | undefined =
       run.tokenBudget !== undefined && run.tokensUsed >= run.tokenBudget
         ? "token_budget"
@@ -711,7 +840,7 @@ export class ExternalRuntimeGoals {
       this.pause(run, limit);
       return false;
     }
-    if (waitingForBackgroundWork) return true;
+    if (parks) return true;
     const remaining = run.maxTurns !== undefined ? run.maxTurns - run.turns : Infinity;
     this.emit(run.sessionId, {
       type: "goal_progress",
@@ -721,6 +850,7 @@ export class ExternalRuntimeGoals {
       ...this.progress(run, run.turns),
       gaps: "外部运行器尚未声明目标完成，继续处理。",
       ...(remaining <= 2 ? { turnsRemaining: remaining, nearest: "turns" as const } : {}),
+      ...this.markerQuestion(run.sessionId),
     });
     return true;
   }
@@ -754,6 +884,7 @@ export class ExternalRuntimeGoals {
         ...this.progress(run, run.turns),
         gaps: `${PAUSE_TEXT[reason]}；目标已暂停，可继续。`,
         pauseReason: reason,
+        ...this.markerQuestion(run.sessionId),
       });
     }
   }
@@ -826,14 +957,14 @@ export class ExternalRuntimeGoals {
       `CodeShell does not stop this goal on a timer or after a number of turns. It stops driving it only when the user pauses it, when ${run.maxStopBlocks} turns in a row make no progress (the same reply again, or a turn that runs no tool), or when a budget the user set for it runs out${this.budgetNote(run)}. If it stops, do not claim completion.`,
       "CodeShell sends automatic continuation messages (such as 继续处理尚未完成的目标 or 继续执行已保存的目标) to keep this goal moving. Such a message is not a reply from the user: it never answers a question you asked and never grants an approval you requested.",
       'Decisions come in three levels. L0, a reversible engineering or quality decision (how to split a change, which step first, naming): decide it yourself and do not ask. L1, a preference with a sensible default (for example which kind of release was meant): state the default you are taking, proceed with it, and list it in your final summary so the user can change it. L2, anything irreversible or outward-facing: writes to production or live systems, publishing or sending to other people, deleting data that cannot be restored, creating or installing credentials or keys, granting new permissions, spending money. For L2 you must ask with level "consent" and act only after the user explicitly agrees; a reply that is ambiguous, off-topic or merely asks you to look into it is not consent, so do the other safe work and leave that step undone.',
-      'To ask, call mcp__codeshell_tools__wait_for_user with this goalId and revision and a level ("preference" or "consent"). When the answer is a choice between known options, pass them as `questions` (1-3 short questions, each with 2-4 options, the recommended one first; add `default` only when you would take another one); the user picks them in a banner. Never write a multiple-choice question as text. Keep `question` to one or two sentences (it is optional when `questions` is given) and put longer background in your reply. A consent call is a single yes/no question. CodeShell shows the question to the user and the goal stops until they reply: do not repeat the question in your reply text, and end your turn after the call. Only one wait_for_user call is accepted per turn, so put every open decision into that one call.',
+      'To ask, call mcp__codeshell_tools__wait_for_user with this goalId and revision and a level ("preference" or "consent"). When the answer is a choice between known options, pass them as `questions` (1-3 short questions, each with 2-4 options, the recommended one first; add `default` only when you would take another one); the user picks them in a banner. Never write a multiple-choice question as text. Keep `question` to one or two sentences (it is optional when `questions` is given) and put longer background in your reply. A consent call is a single yes/no question. CodeShell shows the question to the user and the goal keeps running: do not repeat the question in your reply text, and continue with work that does not depend on the answer (for consent, never perform the asked action before the user agrees). Only when nothing else is left, call wait_for_user again with the same question and end your turn; the goal then waits for the reply. Only one wait_for_user call is accepted per turn, and only one question is open at a time, so put every open decision into that one call.',
       "Ask sparingly. Never ask again a question the user has already answered, skipped or left unanswered: act on their answer, or keep the default you stated and mention it in your summary.",
       "When background work you started is still running, CodeShell tells you when it completes; do not poll or sleep. Keep doing work that does not depend on it. Only when nothing is left to do until it finishes, call mcp__codeshell_tools__wait_for_background with this goalId and revision and end your turn; the goal then parks and resumes on completion.",
       "Never present the current state of a live, remote or production system (what is deployed, what a server or database contains, what is published) as fact unless you checked it in this session. Otherwise label the claim explicitly as inferred from documentation and unverified, and verify before planning irreversible steps on it.",
       "When the objective is a matter of judgment (looks good enough, no obvious differences, acceptable quality), the user's verdict decides it. If the user says the current result is acceptable or good enough (for example 可以接受, 还好, 行, 就这样), take that as acceptance of the result as a whole, not only of the part you showed, unless they explicitly limit it. Then finish wrap-up work such as committing and recording known limitations, and call mcp__codeshell_tools__complete_goal; do not ask the user to accept the remaining items one by one.",
       ...(this.pending(run.sessionId)
         ? [
-            `The user has not yet answered your question: ${this.pendingQuestionForModel(run.sessionId)} It is still shown to them. Do not proceed with anything that depends on that answer; if nothing else is left to do, call wait_for_user with the same question to keep waiting.`,
+            `The user has not yet answered your question: ${this.pendingQuestionForModel(run.sessionId)} It is still shown to them. Continue with work that does not depend on that answer, and do not perform anything that does (for consent, the asked action). If nothing else is left, call wait_for_user again with the same question and end your turn; the goal then waits for the reply.`,
           ]
         : []),
       "</codeshell_goal>",
