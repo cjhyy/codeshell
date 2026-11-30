@@ -341,7 +341,7 @@ try {
     // Automatic refresh while the same file remains selected.
     await page.evaluate(() => {
       window.fixture.code = window.fixture.code.replace('"fresh"', '"updated"');
-      window.dispatchEvent(new Event("codeshell:files-changed"));
+      window.dispatchEvent(new window.Event("codeshell:files-changed"));
     });
     await sourceLines.filter({ hasText: 'const review = "updated";' }).first().waitFor();
     // Pierre owns the rows: select line 1 by its number, then comment on it
