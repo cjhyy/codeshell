@@ -172,4 +172,47 @@ describe("registering the browser of a Session that does not exist yet", () => {
       false,
     );
   });
+
+  // The panel of a brand-new conversation attaches its first tab before the
+  // first message creates the Session. The tab must still be registered.
+  test("a tab attached before its Session exists is registered without a Session", async () => {
+    const { resolvePersistedBrowserSession, sessionForAttachedGuest } =
+      await import("./renderer-browser-session-ipc-authority.js");
+    const id = `s-not-created-${process.pid}-${Date.now()}`;
+    const prepared: unknown[] = [];
+    expect(
+      await sessionForAttachedGuest(id, async (sessionId) => {
+        prepared.push(sessionId);
+        await resolvePersistedBrowserSession(String(sessionId));
+      }),
+    ).toBeUndefined();
+    expect(prepared).toEqual([id]);
+  });
+
+  test("a tab reported with no Session is registered without asking for one", async () => {
+    const { sessionForAttachedGuest } = await import("./renderer-browser-session-ipc-authority.js");
+    const refuse = async () => {
+      throw new Error("authority must not be consulted without a Session");
+    };
+    expect(await sessionForAttachedGuest(undefined, refuse)).toBeUndefined();
+    expect(await sessionForAttachedGuest(null, refuse)).toBeUndefined();
+  });
+
+  test("a tab of an existing Session keeps it, and any other refusal still refuses", async () => {
+    const { sessionForAttachedGuest } = await import("./renderer-browser-session-ipc-authority.js");
+    expect(await sessionForAttachedGuest("saved-session", async () => undefined)).toBe(
+      "saved-session",
+    );
+    await expect(
+      sessionForAttachedGuest("saved-session", async () => {
+        throw new Error("browser operation belongs to another window");
+      }),
+    ).rejects.toThrow("belongs to another window");
+    // An ENOENT about some other path is not this Session being new.
+    await expect(
+      sessionForAttachedGuest("saved-session", async () => {
+        throw Object.assign(new Error("gone"), { code: "ENOENT", path: "/tmp/other" });
+      }),
+    ).rejects.toThrow("gone");
+  });
 });

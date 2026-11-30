@@ -8,6 +8,7 @@ import {
   createRendererBrowserSessionEventAccess,
   resolvePersistedBrowserSession,
   browserPartitionForBucket,
+  sessionForAttachedGuest,
   sessionNotCreatedYet,
 } from "./renderer-browser-session-ipc-authority.js";
 import {
@@ -140,6 +141,7 @@ export function registerBrowserSessionIpc(deps: BrowserSessionIpcDeps) {
         bucket?: unknown;
         partition?: unknown;
         engineSessionId?: unknown;
+        active?: unknown;
       },
     ) => {
       try {
@@ -161,17 +163,19 @@ export function registerBrowserSessionIpc(deps: BrowserSessionIpcDeps) {
         }
         const ownerWindow = BrowserWindow.fromWebContents(e.sender);
         if (!ownerWindow) return;
-        if (payload?.engineSessionId !== undefined) {
-          await prepareRendererBrowserSession(e, payload.engineSessionId, bucket);
-        }
+        const engineSessionId = await sessionForAttachedGuest(
+          payload?.engineSessionId,
+          (sessionId) => prepareRendererBrowserSession(e, sessionId, bucket),
+        );
         registerAttachedGuestMetadata({
           guestId,
           bucket,
           partition,
-          engineSessionId:
-            typeof payload?.engineSessionId === "string" ? payload.engineSessionId : undefined,
+          engineSessionId,
           windowId: ownerWindow.id,
           source: "panel",
+          // A tab the user is not viewing is listed, but is not the viewed one.
+          active: payload?.active !== false,
         });
       } catch (err) {
         dlog("browser", "guest_attached_failed", { error: String(err) });

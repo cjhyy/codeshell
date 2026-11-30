@@ -1572,11 +1572,13 @@ export interface CodeshellApi
     bucket: string;
     partition?: string;
   }): void;
+  /** Register a panel tab. `active: false` is a tab the user is not viewing. */
   registerBrowserGuest(payload: {
     guestId: number;
     bucket: string;
     partition: string;
     engineSessionId?: string | null;
+    active?: boolean;
   }): void;
   /** Grant an exact tab; "session" lifetime lasts until revoke, close, or authority loss. */
   grantBuiltInBrowserToRuntime(payload: {

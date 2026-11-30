@@ -185,6 +185,48 @@ describe("bucket-aware browser guest registry", () => {
     expect(activeGuestForBucket("bucket-a")?.guest).toBe(a);
   });
 
+  // Every tab of the panel is listed for the agent; only the selected one is
+  // the tab the user is viewing.
+  test("a tab the user is not viewing is listed without becoming the viewed one", () => {
+    const bucket = "bucket-a";
+    const partition = browserPartitionForBucket(bucket);
+    const viewed = guest(52, "https://viewed.example/", "Viewed");
+    const hidden = guest(53, "https://hidden.example/", "Hidden");
+    for (const tab of [viewed, hidden])
+      rememberAttachedGuest({ guest: tab, windowId: 7, partition });
+    registerAttachedGuestMetadata({ guestId: 52, windowId: 7, bucket, partition });
+    registerAttachedGuestMetadata({ guestId: 53, windowId: 7, bucket, partition, active: false });
+
+    expect(listGuestsForBucket(bucket)).toEqual([
+      { tabId: "52", url: "https://viewed.example/", title: "Viewed", active: true },
+      { tabId: "53", url: "https://hidden.example/", title: "Hidden", active: false },
+    ]);
+
+    // The user selects the hidden tab: the renderer registers it again as viewed.
+    registerAttachedGuestMetadata({ guestId: 53, windowId: 7, bucket, partition });
+    expect(activeGuestForBucket(bucket)?.guest).toBe(hidden);
+    // A later page load in the tab they left never takes it back.
+    registerAttachedGuestMetadata({ guestId: 52, windowId: 7, bucket, partition, active: false });
+    expect(activeGuestForBucket(bucket)?.guest).toBe(hidden);
+
+    // With the viewed tab closed, the remaining one is the only candidate.
+    (hidden as unknown as FakeGuest).destroy();
+    expect(activeGuestForBucket(bucket)?.guest).toBe(viewed);
+  });
+
+  test("a hidden tab that registers first is replaced by the viewed one", () => {
+    const bucket = "bucket-a";
+    const partition = browserPartitionForBucket(bucket);
+    const hidden = guest(54, "https://hidden.example/", "Hidden");
+    const viewed = guest(55, "https://viewed.example/", "Viewed");
+    for (const tab of [hidden, viewed])
+      rememberAttachedGuest({ guest: tab, windowId: 7, partition });
+    registerAttachedGuestMetadata({ guestId: 54, windowId: 7, bucket, partition, active: false });
+    expect(activeGuestForBucket(bucket)?.guest).toBe(hidden);
+    registerAttachedGuestMetadata({ guestId: 55, windowId: 7, bucket, partition });
+    expect(activeGuestForBucket(bucket)?.guest).toBe(viewed);
+  });
+
   test("rejects renderer-forged guest ids, owner windows, partitions, and session rebinds", () => {
     const a = guest(61, "https://a.example/", "A");
     expect(() =>

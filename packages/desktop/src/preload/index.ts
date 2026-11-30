@@ -1679,6 +1679,7 @@ contextBridge.exposeInMainWorld("codeshell", {
     bucket: string;
     partition: string;
     engineSessionId?: string | null;
+    active?: boolean;
   }) => ipcRenderer.send("browser:guest-attached", payload),
   grantBuiltInBrowserToRuntime: (payload: {
     sessionId: string;

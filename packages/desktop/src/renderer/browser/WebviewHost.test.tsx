@@ -86,15 +86,25 @@ describe("WebviewHost readiness", () => {
     expect(bucketRegistrations).toHaveLength(1);
   });
 
-  test("a retained hidden tab cannot replace the selected automation guest", async () => {
+  test("a retained hidden tab is registered, but never as the tab the user is viewing", async () => {
+    let readyEvents = 0;
     const render = (active: boolean) => (
       <WebviewHost
         initialUrl="https://example.test"
         bucket="project::session"
         engineSessionId="session-1"
         active={active}
+        onDomReady={() => {
+          readyEvents += 1;
+        }}
       />
     );
+    const registration = {
+      guestId: 42,
+      bucket: "project::session",
+      partition: "persist:browser",
+      engineSessionId: "session-1",
+    };
     await act(async () => {
       root?.render(render(false));
       await flushMicrotasks();
@@ -105,25 +115,36 @@ describe("WebviewHost readiness", () => {
       view.dispatchEvent(new Event("dom-ready"));
       await flushMicrotasks();
     });
-    expect(guestRegistrations).toEqual([]);
+    // Listed for the agent, but not the viewed tab, not ready for handoff, and
+    // it does not bind the Session's bucket.
+    expect(guestRegistrations).toEqual([{ ...registration, active: false }]);
     expect(bucketRegistrations).toEqual([]);
+    expect(readyEvents).toBe(0);
 
     await act(async () => {
       root?.render(render(true));
       await flushMicrotasks();
     });
     expect(findElement(container, "WEBVIEW")).toBe(view);
-    expect(guestRegistrations).toHaveLength(1);
+    expect(guestRegistrations.at(-1)).toEqual(registration);
     expect(bucketRegistrations).toHaveLength(1);
+    expect(readyEvents).toBeGreaterThan(0);
 
     await act(async () => {
       root?.render(render(false));
       await flushMicrotasks();
     });
+    const selectedRegistrations = guestRegistrations.filter(
+      (entry) => (entry as { active?: boolean }).active !== false,
+    ).length;
     await act(async () => {
       view.dispatchEvent(new Event("dom-ready"));
       await flushMicrotasks();
     });
-    expect(guestRegistrations).toHaveLength(1);
+    // Hidden again: a later page load never re-registers it as the viewed tab.
+    expect(guestRegistrations.at(-1)).toEqual({ ...registration, active: false });
+    expect(
+      guestRegistrations.filter((entry) => (entry as { active?: boolean }).active !== false),
+    ).toHaveLength(selectedRegistrations);
   });
 });
