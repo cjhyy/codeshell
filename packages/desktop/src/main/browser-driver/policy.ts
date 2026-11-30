@@ -9,6 +9,8 @@
  * Spec: docs/superpowers/specs/2026-06-16-browser-automation-mvp.md §7.
  */
 
+import type { BrowserConfirmation } from "../../shared/browser-confirmation.js";
+
 export interface BrowserAutomationPolicy {
   /**
    * Allowed host patterns. Empty array → allow all (whitelist disabled, the
@@ -102,21 +104,54 @@ function hostOfUrl(url: string | undefined): string {
 
 /**
  * What the user is asked to confirm before a high-consequence action: the
- * action, the control's own name and the site. Typed text is never echoed,
+ * action, the control's own name and the site. Typed text is never carried,
  * because it is asked about exactly when it looks like a card number.
  */
 export function describeSensitiveAction(
   req: { action: string; ref?: string },
   elementName: string | undefined,
   url: string | undefined,
-): string {
+): BrowserConfirmation {
   const host = hostOfUrl(url);
-  const where = host ? `（${host}）` : "";
-  const name = elementName?.trim();
-  return req.action === "type" && !name
-    ? `浏览器敏感输入：向 ${req.ref || "输入框"} 写入疑似卡号的内容${where}`
-    : `浏览器高后果操作：${req.action}「${name || req.ref || ""}」${where}`;
+  const element = elementName?.trim();
+  return {
+    action: req.action,
+    ...(element ? { element } : {}),
+    ...(host ? { host } : {}),
+    ...(req.action === "type" && !element ? { secretInput: true as const } : {}),
+  };
 }
+
+/** What the model is told when the user declined, or did not answer, a confirmation. */
+export const UNCONFIRMED_ACTION_DETAIL =
+  "The user did not confirm this high-consequence action (declined or no answer). " +
+  "Do not retry it unless they ask.";
+
+/**
+ * Added to the result of an action the user confirmed. The model otherwise
+ * sees an ordinary success and tells the user that nothing needed confirming.
+ */
+export const CONFIRMED_ACTION_NOTE =
+  "the host asked the user to confirm this high-consequence action, and they confirmed it";
+
+/** A successful result that says the user confirmed it; anything else is returned as is. */
+export function withConfirmationNote<T>(result: T): T {
+  if (!result || typeof result !== "object" || (result as { ok?: unknown }).ok !== true)
+    return result;
+  const detail = (result as { detail?: unknown }).detail;
+  return {
+    ...result,
+    detail:
+      typeof detail === "string" && detail
+        ? `${detail}; ${CONFIRMED_ACTION_NOTE}`
+        : CONFIRMED_ACTION_NOTE,
+  };
+}
+
+/** The same refusal when the run has nobody to ask (an unattended run). */
+export const UNASKABLE_ACTION_DETAIL =
+  "This high-consequence action needs the user's confirmation, and this run has nobody to ask. " +
+  "Leave it for the user.";
 
 /**
  * Whether an action can change the page or submit something, and therefore

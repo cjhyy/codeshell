@@ -513,7 +513,8 @@ export async function browserActTool(
       if (!ref) return `Error: ref is required for ${action}`;
       if (typeof text !== "string") return `Error: text is required for ${action}`;
       const r = await b.type(ref, text);
-      if (r.ok) return `Typed into ${ref}`;
+      // The host's note (the user confirmed it, say) is part of what happened.
+      if (r.ok) return `Typed into ${ref}${r.detail ? ` — ${r.detail}` : ""}`;
       return r.staleRef ? STALE(ref) : browserFailure(r, `${action} failed`, true);
     }
     case "select": {
@@ -527,7 +528,7 @@ export async function browserActTool(
     case "press_key": {
       const key = (args.key as string) || "Enter";
       const r = await b.pressKey(key, ref);
-      if (r.ok) return `Pressed ${key}`;
+      if (r.ok) return `Pressed ${key}${r.detail ? ` — ${r.detail}` : ""}`;
       return r.staleRef && ref ? STALE(ref) : browserFailure(r, "press_key failed", true);
     }
     case "hover": {
@@ -597,8 +598,9 @@ export const browserNavigateToolDef: ToolDefinition = {
     "Open a URL in CodeShell's built-in browser. Default for web page tasks unless the " +
     "user asks for their own browser or a required capability is unavailable. It loads in " +
     "the current tab, which starts as your own background tab sharing the project's " +
-    'sign-ins. show:"panel" opens the page in the user\'s browser panel instead and drives ' +
-    "it there, for when the user wants to watch or asked you to open something for them; " +
+    'sign-ins. show:"panel" opens the page in a new tab of the user\'s browser panel and ' +
+    "drives it there, for when the user wants to watch or asked you to open something for " +
+    "them (a tab you opened this way is reused; a page the user has open is never replaced); " +
     'show:"hidden" returns to your background tab. browser_act(request_takeover) reveals ' +
     "the background tab when the user needs to sign in. After the user finishes, call " +
     "browser_act(resume_control), then browser_observe to inspect the page. " +

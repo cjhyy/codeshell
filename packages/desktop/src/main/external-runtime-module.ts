@@ -75,9 +75,9 @@ export function createExternalRuntimeModule(
       // Session's user to confirm a high-consequence action, through the same
       // approval card every other prompt uses, and find the Session's window.
       installBrowserHostHooks({
-        confirm: async (sessionId, summary, signal) =>
+        confirm: async (sessionId, confirmation, signal) =>
           (
-            await runtimeApprovals.request(sessionId, browserConfirmationRequest(summary), {
+            await runtimeApprovals.request(sessionId, browserConfirmationRequest(confirmation), {
               signal,
             })
           ).approved,

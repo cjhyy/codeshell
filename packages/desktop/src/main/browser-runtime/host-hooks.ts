@@ -7,12 +7,21 @@
  * is refused, exactly as it was before a prompt could be raised.
  */
 
+import {
+  browserConfirmationText,
+  type BrowserConfirmation,
+} from "../../shared/browser-confirmation.js";
+
 export interface BrowserHostHooks {
   /**
    * Ask the Session's user to confirm one high-consequence browser action.
    * Aborting `signal` withdraws the prompt.
    */
-  confirm(sessionId: string, summary: string, signal: AbortSignal): Promise<boolean>;
+  confirm(
+    sessionId: string,
+    confirmation: BrowserConfirmation,
+    signal: AbortSignal,
+  ): Promise<boolean>;
   /** The renderer that owns a Session, when one is known. */
   ownerWebContentsId?(sessionId: string): number | undefined;
 }
@@ -40,7 +49,7 @@ export function browserHostHooks(): BrowserHostHooks | undefined {
  */
 export async function confirmBrowserAction(
   sessionId: string,
-  summary: string,
+  confirmation: BrowserConfirmation,
   timeoutMs = BROWSER_CONFIRM_TIMEOUT_MS,
 ): Promise<boolean> {
   const hooks = installed;
@@ -49,7 +58,7 @@ export async function confirmBrowserAction(
   const timer = setTimeout(() => withdrawn.abort(), timeoutMs);
   timer.unref?.();
   try {
-    return (await hooks.confirm(sessionId, summary, withdrawn.signal)) === true;
+    return (await hooks.confirm(sessionId, confirmation, withdrawn.signal)) === true;
   } catch {
     return false;
   } finally {
@@ -58,20 +67,28 @@ export async function confirmBrowserAction(
 }
 
 /** The approval card for one browser confirmation, in the shared request shape. */
-export function browserConfirmationRequest(summary: string): {
+export function browserConfirmationRequest(confirmation: BrowserConfirmation): {
   toolName: string;
   description: string;
   args: Record<string, unknown>;
   riskLevel: "high";
   onceOnly: true;
+  mustAsk: true;
+  browserConfirm: BrowserConfirmation;
 } {
   return {
     // Not a tool name the user could have allowed before: this card is never remembered.
     toolName: "Browser: confirm action",
-    description: summary,
-    args: { action: summary },
+    // The plain wording, for clients that show it as given.
+    description: browserConfirmationText(confirmation),
+    args: { ...confirmation },
     riskLevel: "high",
     onceOnly: true,
+    // "Full access" stops the per-tool prompts. It does not answer this one:
+    // the user confirms a payment or a deletion themselves in every mode.
+    mustAsk: true,
+    // The desktop card words the request from this, in the user's language.
+    browserConfirm: confirmation,
   };
 }
 

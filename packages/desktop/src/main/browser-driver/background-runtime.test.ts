@@ -24,7 +24,10 @@ function harness(options?: {
   beforeCreateDriver?: () => Promise<void>;
   beforeResumeDriver?: () => Promise<void>;
   onDetach?: () => void;
-  approve?: (ownerId: string, summary: string) => Promise<boolean> | undefined;
+  approve?: (
+    ownerId: string,
+    confirmation: { action: string; element?: string; host?: string },
+  ) => Promise<boolean> | undefined;
 }): Harness {
   const openOptions: BrowserHostOpenOptions[] = [];
   const calls: string[] = [];
@@ -644,8 +647,8 @@ describe("BackgroundBrowserRuntime", () => {
     let answer: Promise<boolean> | undefined = Promise.resolve(false);
     let clicked = 0;
     const h = harness({
-      approve: (ownerId, summary) => {
-        asked.push(`${ownerId}|${summary}`);
+      approve: (ownerId, confirmation) => {
+        asked.push(`${ownerId}|${JSON.stringify(confirmation)}`);
         return answer;
       },
       overrides: {
@@ -671,7 +674,9 @@ describe("BackgroundBrowserRuntime", () => {
     expect(clicked).toBe(0);
     // A refusal does not hand the page over: it stays hidden and usable.
     expect(h.state.visible).toBe(false);
-    expect(asked).toEqual(["interactive:s1|浏览器高后果操作：click「确认订单」（example.com）"]);
+    expect(asked).toEqual([
+      'interactive:s1|{"action":"click","element":"确认订单","host":"example.com"}',
+    ]);
 
     answer = Promise.resolve(true);
     expect(await lease.bridge.click("e2")).toMatchObject({ ok: true });

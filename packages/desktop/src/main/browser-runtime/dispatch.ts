@@ -34,6 +34,24 @@ function rememberOwnTab(ownerId: string): void {
   }
 }
 
+/**
+ * Panel tabs the agent opened itself, per Session. A later "show me this page"
+ * loads into such a tab instead of piling up tabs; a tab the user opened is
+ * never replaced that way. Ids are Electron webContents ids, never reused
+ * within a process, so a closed tab's entry is inert.
+ */
+const agentOpenedPanelTabs = new Map<string, Set<number>>();
+
+function rememberAgentOpenedTab(sessionId: string, guestId: number): void {
+  const tabs = agentOpenedPanelTabs.get(sessionId) ?? new Set<number>();
+  tabs.add(guestId);
+  agentOpenedPanelTabs.delete(sessionId);
+  agentOpenedPanelTabs.set(sessionId, tabs);
+  while (agentOpenedPanelTabs.size > MAX_TRACKED_OWN_TABS) {
+    agentOpenedPanelTabs.delete(agentOpenedPanelTabs.keys().next().value!);
+  }
+}
+
 function result(ok: boolean, code: string, detail: string): string {
   return JSON.stringify({ ok, code, retryable: false, detail });
 }
@@ -199,8 +217,14 @@ async function navigateInPanel(
   if (!/^https?:\/\//iu.test(url)) {
     return result(false, "INVALID_ARGS", "the browser panel opens http(s) pages only");
   }
-  // Already driving a panel tab: load the page there instead of piling up tabs.
-  if (builtInTabClaimBackend.status(sessionId).granted) {
+  // Already driving a tab it opened itself: load the page there instead of
+  // piling up tabs. A tab the user opened keeps its page; this one gets a new tab.
+  const selected = builtInTabClaimBackend.status(sessionId);
+  if (
+    selected.granted &&
+    selected.guestId !== undefined &&
+    agentOpenedPanelTabs.get(sessionId)?.has(selected.guestId)
+  ) {
     const { show: _show, ...navigate } = request;
     const handled = await builtInTabClaimBackend.dispatch(sessionId, navigate);
     if (handled !== undefined) return handled;
@@ -217,8 +241,10 @@ async function navigateInPanel(
         'or the panel did not open in time. Use show:"hidden" to work in the background instead.',
     );
   }
-  const selected = selectPanelTab(sessionId, guestId);
-  return succeeded(selected) ? result(true, "OK", "opened in the browser panel") : selected;
+  const selection = selectPanelTab(sessionId, guestId);
+  if (!succeeded(selection)) return selection;
+  rememberAgentOpenedTab(sessionId, guestId);
+  return result(true, "OK", "opened in a new tab of the browser panel");
 }
 
 /**

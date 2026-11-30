@@ -17,6 +17,7 @@ import type {
   BrowserWaitCondition,
 } from "@cjhyy/code-shell-core";
 import type { WebContents } from "electron";
+import type { BrowserConfirmation } from "../../shared/browser-confirmation.js";
 import {
   acquireElectronBrowser,
   authorizeElectronBrowser,
@@ -29,6 +30,9 @@ import {
   isSensitiveAction,
   isWriteAction,
   SENSITIVE_WORDS,
+  UNASKABLE_ACTION_DETAIL,
+  UNCONFIRMED_ACTION_DETAIL,
+  withConfirmationNote,
   type BrowserAutomationPolicy,
 } from "./policy.js";
 
@@ -171,7 +175,7 @@ export interface AutomationDeps {
   policy: () => BrowserAutomationPolicy;
   /** Ask the user to approve a sensitive/off-whitelist action. Resolves true to
    *  proceed. Undefined → no approver wired → sensitive actions are refused. */
-  approve?: (summary: string) => Promise<boolean>;
+  approve?: (confirmation: BrowserConfirmation) => Promise<boolean>;
   /**
    * Open the browser panel (and optionally navigate to `url`) when no guest is
    * active yet, then resolve once a guest attaches (or reject/false on timeout).
@@ -298,12 +302,21 @@ async function performBrowserAction(
   // user to click through approvals.
   const externalWrite = deps.strictApproval?.() === true && isWriteAction(req.action);
   const learnedName = req.ref ? sensitiveRefsByGuest.get(guest.id)?.get(req.ref) : undefined;
+  let confirmedByUser = false;
   if (externalWrite || isSensitiveAction(req) || learnedName !== undefined) {
     const ok = await requestApproval(
       deps,
       describeSensitiveAction(req, learnedName, safeUrl(guest)),
     );
-    if (!ok) return JSON.stringify({ ok: false, detail: "sensitive action declined" });
+    if (!ok) {
+      return JSON.stringify({
+        ok: false,
+        code: "NEEDS_HUMAN",
+        retryable: false,
+        detail: deps.approve ? UNCONFIRMED_ACTION_DETAIL : UNASKABLE_ACTION_DETAIL,
+      });
+    }
+    confirmedByUser = true;
   }
 
   // Exclusive-writer check, last gate before execution. Only writes consult
@@ -394,7 +407,7 @@ async function performBrowserAction(
       default:
         result = { ok: false, detail: `unknown action: ${(req as { action: string }).action}` };
     }
-    return JSON.stringify(result);
+    return JSON.stringify(confirmedByUser ? withConfirmationNote(result) : result);
   } catch (e) {
     return JSON.stringify({ ok: false, detail: e instanceof Error ? e.message : String(e) });
   }
@@ -494,10 +507,13 @@ export async function dispatchBrowserBridgeAction(
   }
 }
 
-async function requestApproval(deps: AutomationDeps, summary: string): Promise<boolean> {
+async function requestApproval(
+  deps: AutomationDeps,
+  confirmation: BrowserConfirmation,
+): Promise<boolean> {
   if (!deps.approve) return false; // no approver → refuse (fail-closed)
   try {
-    return await deps.approve(summary);
+    return await deps.approve(confirmation);
   } catch {
     return false;
   }

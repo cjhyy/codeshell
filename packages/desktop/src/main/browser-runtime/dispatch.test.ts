@@ -15,6 +15,7 @@ import { chromeExtensionBackend } from "./chrome-extension-singleton.js";
 import { panelAccessRequests } from "./panel-access-request.js";
 import type { SessionPanelTabs } from "./session-tabs.js";
 import {
+  browserConfirmationRequest,
   confirmBrowserAction,
   installBrowserHostHooks,
   sessionIdForRuntimeOwner,
@@ -446,14 +447,15 @@ describe("browser host hooks", () => {
 
   test("a confirmation is refused without a host, and withdrawn when it is not answered in time", async () => {
     installBrowserHostHooks(undefined);
-    expect(await confirmBrowserAction("s-1", "pay")).toBe(false);
+    const click = (element: string) => ({ action: "click", element, host: "shop.example.test" });
+    expect(await confirmBrowserAction("s-1", click("pay"))).toBe(false);
 
-    const seen: Array<[string, string]> = [];
+    const seen: Array<[string, string | undefined]> = [];
     let withdrawn = false;
     installBrowserHostHooks({
-      confirm: (sessionId, summary, signal) => {
-        seen.push([sessionId, summary]);
-        if (summary === "slow") {
+      confirm: (sessionId, confirmation, signal) => {
+        seen.push([sessionId, confirmation.element]);
+        if (confirmation.element === "slow") {
           return new Promise<boolean>((resolve) =>
             signal.addEventListener("abort", () => {
               withdrawn = true;
@@ -461,18 +463,36 @@ describe("browser host hooks", () => {
             }),
           );
         }
-        return Promise.resolve(summary === "yes");
+        return Promise.resolve(confirmation.element === "yes");
       },
     });
     try {
-      expect(await confirmBrowserAction("s-1", "yes")).toBe(true);
-      expect(await confirmBrowserAction("s-1", "no")).toBe(false);
-      expect(await confirmBrowserAction("s-1", "slow", 5)).toBe(false);
+      expect(await confirmBrowserAction("s-1", click("yes"))).toBe(true);
+      expect(await confirmBrowserAction("s-1", click("no"))).toBe(false);
+      expect(await confirmBrowserAction("s-1", click("slow"), 5)).toBe(false);
       expect(withdrawn).toBe(true);
       expect(seen.map(([sessionId]) => sessionId)).toEqual(["s-1", "s-1", "s-1"]);
     } finally {
       installBrowserHostHooks(undefined);
     }
+  });
+
+  test("the confirmation card is asked in every permission mode and never remembered", () => {
+    const pay = { action: "click", element: "Pay now", host: "shop.example.test" };
+    expect(browserConfirmationRequest(pay)).toEqual({
+      toolName: "Browser: confirm action",
+      description: "浏览器高后果操作：click「Pay now」（shop.example.test）",
+      args: pay,
+      riskLevel: "high",
+      onceOnly: true,
+      mustAsk: true,
+      browserConfirm: pay,
+    });
+    // Typed text is never carried, only that it looked like a card number.
+    expect(
+      browserConfirmationRequest({ action: "type", host: "pay.example.test", secretInput: true })
+        .description,
+    ).toBe("浏览器敏感输入：写入形似卡号的内容（pay.example.test）");
   });
 });
 
@@ -692,14 +712,39 @@ describe("the panel tabs of a Session's browser", () => {
       });
       expect(opened).toHaveLength(2);
 
-      // Already driving a panel tab: the page loads there, not in one more tab.
+      // Driving a tab the user opened: their page stays, this one gets a new tab.
+      guest = 44;
       status.mockImplementation((sessionId) => selected(sessionId, 41));
       expect(await navigate("https://shop.example.test/next")).toMatchObject({ ok: true });
+      expect(opened).toEqual([
+        "https://shop.example.test/cart",
+        "https://shop.example.test/cart",
+        "https://shop.example.test/next",
+      ]);
+      expect(claimed).not.toHaveBeenCalled();
+      expect(grant).toHaveBeenLastCalledWith("tabs-open", 44);
+
+      // Driving a tab it opened itself: the next page loads there, not in one more tab.
+      status.mockImplementation((sessionId) => selected(sessionId, 44));
+      expect(await navigate("https://shop.example.test/checkout")).toMatchObject({ ok: true });
       expect(claimed).toHaveBeenCalledWith("tabs-open", {
         action: "navigate",
-        url: "https://shop.example.test/next",
+        url: "https://shop.example.test/checkout",
       });
-      expect(opened).toHaveLength(2);
+      expect(opened).toHaveLength(3);
+      // Another conversation's own tab ids mean nothing here.
+      expect(
+        JSON.parse(
+          await dispatchInteractiveBrowserRuntimeAction(
+            "tabs-open-other",
+            { action: "navigate", url: "https://shop.example.test/other", show: "panel" },
+            runtime,
+            undefined,
+            panel,
+          ),
+        ),
+      ).toMatchObject({ ok: true });
+      expect(opened).toHaveLength(4);
       expect(acquisitions).toEqual([]);
     } finally {
       status.mockRestore();

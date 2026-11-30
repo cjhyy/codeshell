@@ -523,6 +523,24 @@ describe("browser_act", () => {
     );
   });
 
+  // The host says so when the user confirmed a high-consequence action; the
+  // model must see it, or it reports that nothing needed confirming.
+  test("a success carries the host's note to the model", async () => {
+    const note = "the host asked the user to confirm this high-consequence action";
+    const ctx = ctxWith({
+      click: async () => ({ ok: true, detail: note }),
+      type: async () => ({ ok: true, detail: note }),
+      pressKey: async () => ({ ok: true, detail: note }),
+    });
+    expect(await browserActTool({ action: "click", ref: "e1" }, ctx)).toBe(`Clicked e1 — ${note}`);
+    expect(await browserActTool({ action: "set_value", ref: "e1", text: "x" }, ctx)).toBe(
+      `Typed into e1 — ${note}`,
+    );
+    expect(await browserActTool({ action: "press_key", ref: "e1" }, ctx)).toBe(
+      `Pressed Enter — ${note}`,
+    );
+  });
+
   test("select reports match / passes value", async () => {
     const ctx = ctxWith({
       selectOption: async (_ref, v) => ({ ok: true, detail: `selected "${v}"` }),

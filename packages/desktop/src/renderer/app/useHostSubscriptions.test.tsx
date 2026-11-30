@@ -1001,6 +1001,21 @@ describe("host subscriptions and recovery", () => {
     expect(approvals.value).toEqual([]);
   });
 
+  // A payment or a deletion in a page is confirmed by the user in every mode.
+  test("full access does not answer a confirmation Main marks must-ask", async () => {
+    userSettings = { permissionMode: "bypass" };
+    hook = await renderHook(() => useHostSubscriptions(params));
+    const confirmation = approval("external-approval-pay", "Browser: confirm action");
+    Object.assign(confirmation.request, { onceOnly: true, mustAsk: true });
+    await act(async () => {
+      listeners.get("onApprovalRequest")!({ ...confirmation, source: "external-runtime" });
+      listeners.get("onApprovalRequest")!(approval("approval-write"));
+      await flushMicrotasks();
+    });
+    expect(approveCalls).toEqual([["pinned-1", "approval-write", "approve"]]);
+    expect(approvals.value.map((entry) => entry.requestId)).toEqual(["external-approval-pay"]);
+  });
+
   test("the target project default overrides global full access across permission aliases", async () => {
     userSettings = { permissionMode: "bypass" };
     readPermissionSettings = async () => ({ permissions: { defaultMode: "default" } });

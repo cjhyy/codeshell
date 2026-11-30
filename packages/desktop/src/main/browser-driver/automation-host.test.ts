@@ -343,6 +343,7 @@ describe("handleBrowserAction", () => {
   test("snapshot-learned destructive ref requires approval before dispatch", async () => {
     let approvalRequests = 0;
     let clicks = 0;
+    let answer = false;
     const guest = fakeGuest({ elements: [{ role: "button", name: "删除账号" }] });
     const d = deps({
       activeGuest: () => guest,
@@ -355,16 +356,33 @@ describe("handleBrowserAction", () => {
         }),
       approve: async () => {
         approvalRequests++;
-        return false;
+        return answer;
       },
     });
 
     const snapshot = JSON.parse(await handleBrowserAction({ action: "snapshot" }, d));
     const out = await handleBrowserAction({ action: "click", ref: snapshot.elements[0].ref }, d);
 
-    expect(JSON.parse(out)).toMatchObject({ ok: false, detail: "sensitive action declined" });
+    expect(JSON.parse(out)).toMatchObject({
+      ok: false,
+      code: "NEEDS_HUMAN",
+      retryable: false,
+      detail: expect.stringContaining("did not confirm this high-consequence action"),
+    });
     expect(approvalRequests).toBe(1);
     expect(clicks).toBe(0);
+
+    // Confirmed: the click runs, and its result says the user was asked, so the
+    // model does not report that nothing needed confirming.
+    answer = true;
+    const confirmed = JSON.parse(
+      await handleBrowserAction({ action: "click", ref: snapshot.elements[0].ref }, d),
+    );
+    expect(confirmed).toMatchObject({
+      ok: true,
+      detail: expect.stringContaining("they confirmed it"),
+    });
+    expect(clicks).toBe(1);
   });
 });
 

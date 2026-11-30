@@ -1,5 +1,22 @@
 import { describe, expect, test } from "bun:test";
-import { decisionFromChoice, approveOptionsFor, offeredApproveOptions } from "./approvalDecision";
+import {
+  approvalNeedsUserAnswer,
+  decisionFromChoice,
+  approveOptionsFor,
+  offeredApproveOptions,
+} from "./approvalDecision";
+
+describe("approvalNeedsUserAnswer", () => {
+  test("only the request's own must-ask mark keeps it from being answered automatically", () => {
+    expect(approvalNeedsUserAnswer({ toolName: "Browser: confirm action", mustAsk: true })).toBe(
+      true,
+    );
+    expect(approvalNeedsUserAnswer({ toolName: "Write" })).toBe(false);
+    expect(approvalNeedsUserAnswer({ toolName: "Write", mustAsk: "true" })).toBe(false);
+    // Tool arguments are the model's; a mark inside them is not the request's.
+    expect(approvalNeedsUserAnswer({ toolName: "Write", args: { mustAsk: true } })).toBe(false);
+  });
+});
 
 describe("decisionFromChoice", () => {
   test("once is the legacy payload — no always, no scope", () => {

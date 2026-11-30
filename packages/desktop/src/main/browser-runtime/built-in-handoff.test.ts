@@ -690,8 +690,10 @@ describe("BuiltInBrowserHandoffGrants", () => {
       bucketForSession: () => "task-bucket",
       authorizeGuest: () => {},
       releaseGuest: () => {},
-      approve: async (sessionId, summary) => {
-        asked.push(`${sessionId}:${summary}`);
+      approve: async (sessionId, confirmation) => {
+        asked.push(
+          `${sessionId}:${confirmation.action}:${confirmation.element}:${confirmation.host}`,
+        );
         return answer;
       },
       dispatchAction: (request, deps) =>
@@ -706,8 +708,7 @@ describe("BuiltInBrowserHandoffGrants", () => {
     expect(declined).toMatchObject({ ok: false });
     expect(clicked).toEqual([]);
     expect(asked).toHaveLength(1);
-    expect(asked[0]).toContain("session-1:");
-    expect(asked[0]).toContain("Delete account");
+    expect(asked[0]).toBe("session-1:click:Delete account:signed-in.example.test");
 
     answer = true;
     const approved = JSON.parse(

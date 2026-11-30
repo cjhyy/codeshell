@@ -29,6 +29,7 @@ import type {
 } from "@cjhyy/code-shell-core";
 import type { WebContents } from "electron";
 import { randomUUID } from "node:crypto";
+import type { BrowserConfirmation } from "../../shared/browser-confirmation.js";
 import {
   openBrowserHost,
   type BrowserHostHandle,
@@ -46,6 +47,8 @@ import {
   isDomainAllowed,
   isSensitiveAction,
   SENSITIVE_WORDS,
+  UNCONFIRMED_ACTION_DETAIL,
+  withConfirmationNote,
   type BrowserAutomationPolicy,
 } from "./policy.js";
 
@@ -145,7 +148,7 @@ interface BackgroundBrowserRuntimeDeps {
    * for an owner with no one to ask (unattended work), the action is refused
    * and the page held for a human, as before.
    */
-  approve?: (ownerId: string, summary: string) => Promise<boolean> | undefined;
+  approve?: (ownerId: string, confirmation: BrowserConfirmation) => Promise<boolean> | undefined;
 }
 
 export interface BackgroundBrowserRuntimeOptions {
@@ -392,8 +395,7 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
             ok: false,
             code: "NEEDS_HUMAN",
             retryable: false,
-            detail:
-              "The user did not confirm this high-consequence action. Do not retry it unless they ask.",
+            detail: UNCONFIRMED_ACTION_DETAIL,
           };
     };
 
@@ -470,17 +472,15 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
             use(async (target, epoch) => {
               if (!allowed(target)) return { ok: false, detail: deniedDetail(target) };
               const name = entry.interactiveOnlyRefs.get(ref);
-              if (name !== undefined) {
-                const refused = await unconfirmed(
-                  target,
-                  epoch,
-                  { action: "click", ref },
-                  name,
-                  "high-consequence action requires an interactive browser session",
-                );
-                if (refused) return refused;
-              }
-              return target.driver.click(ref);
+              if (name === undefined) return target.driver.click(ref);
+              const refused = await unconfirmed(
+                target,
+                epoch,
+                { action: "click", ref },
+                name,
+                "high-consequence action requires an interactive browser session",
+              );
+              return refused ?? withConfirmationNote(await target.driver.click(ref));
             }),
           failResult,
         ),
@@ -490,17 +490,16 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
             use(async (target, epoch) => {
               if (!allowed(target)) return { ok: false, detail: deniedDetail(target) };
               const name = entry.interactiveOnlyRefs.get(ref);
-              if (name !== undefined || isSensitiveAction({ action: "type", ref, text })) {
-                const refused = await unconfirmed(
-                  target,
-                  epoch,
-                  { action: "type", ref },
-                  name,
-                  "sensitive input requires an interactive browser session",
-                );
-                if (refused) return refused;
-              }
-              return target.driver.type(ref, text);
+              if (name === undefined && !isSensitiveAction({ action: "type", ref, text }))
+                return target.driver.type(ref, text);
+              const refused = await unconfirmed(
+                target,
+                epoch,
+                { action: "type", ref },
+                name,
+                "sensitive input requires an interactive browser session",
+              );
+              return refused ?? withConfirmationNote(await target.driver.type(ref, text));
             }),
           failResult,
         ),
@@ -605,17 +604,15 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
             use(async (target, epoch) => {
               if (!allowed(target)) return { ok: false, detail: deniedDetail(target) };
               const name = ref ? entry.interactiveOnlyRefs.get(ref) : undefined;
-              if (name !== undefined) {
-                const refused = await unconfirmed(
-                  target,
-                  epoch,
-                  { action: "press_key", ref },
-                  name,
-                  "sensitive input requires an interactive browser session",
-                );
-                if (refused) return refused;
-              }
-              return target.driver.pressKey(key, ref);
+              if (name === undefined) return target.driver.pressKey(key, ref);
+              const refused = await unconfirmed(
+                target,
+                epoch,
+                { action: "pressKey", ref },
+                name,
+                "sensitive input requires an interactive browser session",
+              );
+              return refused ?? withConfirmationNote(await target.driver.pressKey(key, ref));
             }),
           failResult,
         ),
@@ -926,9 +923,11 @@ export const backgroundBrowserRuntime = new BackgroundBrowserRuntime({
   deps: {
     // Interactive Sessions have a user to ask once the Host can raise a prompt;
     // unattended owners (automation) and an early start have no one, and hold.
-    approve: (ownerId, summary) => {
+    approve: (ownerId, confirmation) => {
       const sessionId = sessionIdForRuntimeOwner(ownerId);
-      return sessionId && browserHostHooks() ? confirmBrowserAction(sessionId, summary) : undefined;
+      return sessionId && browserHostHooks()
+        ? confirmBrowserAction(sessionId, confirmation)
+        : undefined;
     },
   },
 });
