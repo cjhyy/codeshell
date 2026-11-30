@@ -7,6 +7,7 @@ import type { WorkbenchAdmission, WorkbenchRequest } from "./desktop-host/ingres
 import type { DesktopWorkerDriver } from "./desktop-host/worker-wire.js";
 import { isBackgroundWorkChange, type BackgroundWorkChange } from "@cjhyy/code-shell-core/internal";
 import { WorkerCredentialInputs } from "./worker-credential-inputs.js";
+import { consumeWorkerPerfLine } from "./perf-debug/recorder-instance.js";
 /**
  * AgentBridge — Electron main ↔ agent worker subprocess broker.
  *
@@ -640,6 +641,7 @@ export class AgentBridge implements PetStateBridge {
     const message = parsedLine.message as
       | { method?: unknown; params?: unknown; id?: unknown }
       | undefined;
+    if (consumeWorkerPerfLine(message)) return;
     if (message?.method === "host/backgroundWorkChanged") {
       if (message.id === undefined && isBackgroundWorkChange(message.params))
         this.onWorkerBackgroundWorkChanged?.(message.params);

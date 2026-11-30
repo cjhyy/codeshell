@@ -4,6 +4,7 @@ import { AlertCircle, Download, ExternalLink, Loader2, RefreshCw } from "lucide-
 import { Button } from "@/components/ui/button";
 import { useT, type TFunction } from "../i18n/I18nProvider";
 import { useToast } from "../ui/ToastProvider";
+import { useDeveloperMode, useMultiClick } from "../perf-debug/useDeveloperMode";
 
 const SIDEBAR_UPDATE_ACTION_CLASS =
   "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md border border-primary/30 bg-primary/10 px-2 text-xs font-medium text-primary transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30";
@@ -252,6 +253,21 @@ export function UpdaterSettingsRow() {
     if (document.activeElement === document.body) checkButton.current?.focus();
   });
 
+  const toast = useToast();
+  const developerMode = useDeveloperMode();
+  const onVersionClick = useMultiClick(() => {
+    const next = !developerMode.enabled;
+    developerMode
+      .setEnabled(next)
+      .then((on) => toast({ message: t(on ? "perfDebug.enabled" : "perfDebug.disabled") }))
+      .catch((cause) =>
+        toast({
+          message: t("perfDebug.toggleFailed", { error: errorMessage(cause) }),
+          variant: "error",
+        }),
+      );
+  });
+
   const statusBusy = ["checking", "downloading", "installing"].includes(status.kind);
   const disabled = loading || !!statusError || pending !== null || statusBusy;
   const invoke = async (kind: string, run: () => Promise<unknown>): Promise<void> => {
@@ -274,7 +290,9 @@ export function UpdaterSettingsRow() {
       <h3 className="text-sm font-semibold">{t("misc.updater.autoUpdate")}</h3>
       <div className="text-sm">
         <span className="text-muted-foreground">{t("misc.updater.currentVersionLabel")}</span>
-        <span>{appVersion ?? (versionError ? t("misc.updater.versionUnavailable") : "…")}</span>
+        <span title={t("perfDebug.versionHint")} onClick={onVersionClick} className="select-none">
+          {appVersion ?? (versionError ? t("misc.updater.versionUnavailable") : "…")}
+        </span>
       </div>
       <div className="text-sm">
         <span className="text-muted-foreground">{t("misc.updater.statusLabel")}</span>

@@ -2407,6 +2407,18 @@ export interface CodeshellApi
   newWindow(): Promise<void>;
   /** The running app version (from Electron `app.getVersion()`). */
   getAppVersion(): Promise<string>;
+  /** Developer mode (hidden; triple-click the version in Settings) and its perf instrumentation. */
+  perfDebug: {
+    request(
+      request: { op: "state" } | { op: "setEnabled"; enabled: boolean },
+    ): Promise<import("../shared/perf-debug").PerfDebugState>;
+    request(request: { op: "snapshot" }): Promise<import("../shared/perf-debug").PerfSnapshot>;
+    request(
+      request: { op: "startTrace" } | { op: "stopTrace" },
+    ): Promise<import("../shared/perf-debug").PerfTraceResult>;
+    request(request: import("../shared/perf-debug").PerfDebugRequest): Promise<unknown>;
+    onChanged(cb: (state: import("../shared/perf-debug").PerfDebugState) => void): Unsubscribe;
+  };
   /** Application-owned runtimes; discovery does not install, run, or authorize code. */
   managedRuntimes: {
     list(): Promise<ManagedRuntimeDescriptor[]>;

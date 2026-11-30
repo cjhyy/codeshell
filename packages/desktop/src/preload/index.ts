@@ -1376,6 +1376,16 @@ contextBridge.exposeInMainWorld("codeshell", {
   setBadgeCount: (count: number) => ipcRenderer.invoke("badge:set", count),
   newWindow: () => ipcRenderer.invoke("window:new"),
   getAppVersion: () => ipcRenderer.invoke("app:version"),
+  perfDebug: Object.freeze({
+    request: (request: import("../shared/perf-debug").PerfDebugRequest) =>
+      ipcRenderer.invoke("debug:perf", request),
+    onChanged: (cb: (state: import("../shared/perf-debug").PerfDebugState) => void) => {
+      const h = (_e: IpcRendererEvent, state: import("../shared/perf-debug").PerfDebugState) =>
+        cb(state);
+      ipcRenderer.on("debug:perf:changed", h);
+      return () => ipcRenderer.removeListener("debug:perf:changed", h);
+    },
+  }),
   managedRuntimes: Object.freeze({
     list: () => ipcRenderer.invoke("managed-runtimes:list"),
     resolve: (id: string) => ipcRenderer.invoke("managed-runtimes:resolve", id),

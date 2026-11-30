@@ -44,10 +44,12 @@ import { activityApprovals } from "./ns/activity-approvals";
 import { activitySessions } from "./ns/activity-sessions";
 import { observability } from "./ns/observability";
 import { usagePage } from "./ns/usage";
+import { perfDebug } from "./ns/perf-debug";
 
 export const messages = {
   zh: {
     ...usagePage.zh,
+    ...perfDebug.zh,
     ...observability.zh,
     ...activity.zh,
     ...activityApprovals.zh,
@@ -71,6 +73,7 @@ export const messages = {
   },
   en: {
     ...usagePage.en,
+    ...perfDebug.en,
     ...observability.en,
     ...activity.en,
     ...activityApprovals.en,
