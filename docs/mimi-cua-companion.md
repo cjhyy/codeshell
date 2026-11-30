@@ -84,7 +84,7 @@ it the driver reports `ax_window_unresolved` and finds no fields.
 bun run preview:companion --native-cua --native-smoke
 ```
 
-Background `type_text` into web content is refused by cua-driver 0.34.1
+Background `type_text` into web content is refused by cua-driver (0.34.1, still in 0.66.0)
 (`background_unavailable`); the fixture writes with `set_value`, which works
 without focus.
 

@@ -34,7 +34,7 @@ the runtime may start a new generation, but it never replays an interrupted
 action automatically.
 
 See the upstream
-[embedding contract](https://github.com/trycua/cua/blob/cua-driver-rs-v0.34.1/libs/cua-driver/rust/Skills/cua-driver/EMBEDDING.md)
+[embedding contract](https://github.com/trycua/cua/blob/cua-driver-rs-v0.66.0/libs/cua-driver/rust/Skills/cua-driver/EMBEDDING.md)
 for TCC responsibility inheritance, and Apple's
 [NSWorkspace launch configuration](https://developer.apple.com/documentation/appkit/nsworkspace/openconfiguration)
 for launching a new instance at an exact application URL.
