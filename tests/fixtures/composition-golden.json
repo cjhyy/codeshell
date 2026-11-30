@@ -188,7 +188,10 @@
         "name": "AgentStatus",
         "moduleId": "core",
         "exposure": "preset-tags",
-        "presetTags": []
+        "presetTags": [
+          "harness-min",
+          "general"
+        ]
       },
       {
         "name": "AgentCancel",
@@ -203,7 +206,10 @@
         "name": "AgentSendInput",
         "moduleId": "core",
         "exposure": "preset-tags",
-        "presetTags": []
+        "presetTags": [
+          "harness-min",
+          "general"
+        ]
       },
       {
         "name": "EnterPlanMode",

@@ -31,6 +31,13 @@ describe("coding module presets", () => {
     }
   });
 
+  it.each(["general", "terminal-coding"])("offers sub-agent continuation in %s", (name) => {
+    const preset = resolvePresetFromComposition(composition, name);
+    expect(resolveToolNamesForPreset({ preset, adjusters })).toEqual(
+      expect.arrayContaining(["Agent", "AgentSendInput", "AgentStatus"]),
+    );
+  });
+
   it("keeps external agent tools in the composed general profile", () => {
     expect(CODING_GENERAL_PRESET.builtinTools).toContain("DriveAgent");
     expect(CODING_GENERAL_PRESET.builtinTools).toContain("DriveAgentJobs");
