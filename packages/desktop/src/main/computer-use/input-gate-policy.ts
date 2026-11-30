@@ -272,7 +272,7 @@ const GUIDANCE: Record<InputRefusalReason, string> = {
   "host-unavailable":
     "CodeShell cannot confirm the user's control state, so computer input is refused. Do not retry; report the problem to the user.",
   "tool-withheld":
-    "CodeShell does not offer the computer-use driver's browser tools. For web pages use CodeShell's built-in browser tools (browser_navigate, browser_observe, browser_act); use computer tools only for desktop apps.",
+    "The driver's DevTools browser tools are not offered. To work in the user's own browser (Chrome, Safari, Edge…), use the computer tools on its window: read it with get_window_state, write fields with set_value, press elements with click on their element_token. CodeShell's built-in browser tools are another option when the user does not need their own browser.",
   "tool-not-offered":
     "CodeShell does not offer this computer-use driver tool. Use only the listed computer tools; for several actions in a row use run_steps.",
 };
