@@ -309,7 +309,12 @@ describe("built stdio worker native plugins", () => {
           expect(pluginPid).toBeGreaterThan(1);
           expect(alive(pluginPid!)).toBe(true);
           expect(names).toContain("plugin__demo__lookup");
-          expect(readdirSync(pidDir)).toEqual([`${pluginPid}.json`]);
+          const records = readdirSync(pidDir);
+          expect(records).toHaveLength(1);
+          const record = JSON.parse(readFileSync(join(pidDir, records[0]!), "utf8"));
+          expect(record).toMatchObject({ pid: pluginPid, owner: worker.pid });
+          expect(record.token).toMatch(/^[a-f0-9-]{36}$/);
+          expect(records[0]).toBe(`${pluginPid}-${record.token}.json`);
         } else {
           expect(status.error?.message).toContain("Unknown query type");
           expect(names).not.toContain("plugin__demo__lookup");
