@@ -56,10 +56,7 @@ function snapshot(fields: Partial<ExternalMemorySnapshot> = {}): ExternalMemoryS
     cwd: directory,
     kind: "claude-code",
     model: "claude-actual-model",
-    messages: Array.from({ length: 8 }, (_, index) => ({
-      role: index % 2 ? "assistant" : "user",
-      content: `turn ${index}`,
-    })),
+    readMessages: () => grown(0),
     events: turns(8),
     assertCurrent() {},
     ...fields,
@@ -442,9 +439,9 @@ test("consecutive turns collapse into one run after the session goes quiet", asy
   jobs.push(memory);
   memory.schedule(snapshot({ runId: "turn-1" }));
   await wait(5);
-  memory.schedule(snapshot({ runId: "turn-2", messages: grown(2) }));
+  memory.schedule(snapshot({ runId: "turn-2", readMessages: () => grown(2) }));
   await wait(5);
-  memory.schedule(snapshot({ runId: "turn-3", messages: grown(4) }));
+  memory.schedule(snapshot({ runId: "turn-3", readMessages: () => grown(4) }));
   expect(runs).toEqual([]);
   await wait(60);
   await memory.idle("memory-session");
@@ -495,11 +492,11 @@ test("reruns wait until enough new messages accumulate", async () => {
   jobs.push(memory);
   memory.schedule(snapshot({ runId: "first" }));
   await memory.idle("memory-session");
-  memory.schedule(snapshot({ runId: "too-few", messages: grown(2) }));
+  memory.schedule(snapshot({ runId: "too-few", readMessages: () => grown(2) }));
   await memory.idle("memory-session");
-  memory.schedule(snapshot({ runId: "enough", messages: grown(4) }));
+  memory.schedule(snapshot({ runId: "enough", readMessages: () => grown(4) }));
   await memory.idle("memory-session");
-  memory.schedule(snapshot({ runId: "rewritten", messages: grown(0).slice(0, 8) }));
+  memory.schedule(snapshot({ runId: "rewritten", readMessages: () => grown(0).slice(0, 8) }));
   await memory.idle("memory-session");
   expect(runs).toEqual(["first", "enough", "rewritten"]);
 });
@@ -518,7 +515,7 @@ test("a failed run does not count as processed", async () => {
   jobs.push(memory);
   memory.schedule(snapshot({ runId: "fails" }));
   await memory.idle("memory-session");
-  memory.schedule(snapshot({ runId: "retry", messages: grown(1) }));
+  memory.schedule(snapshot({ runId: "retry", readMessages: () => grown(1) }));
   await memory.idle("memory-session");
   expect(runs).toEqual(["fails", "retry"]);
 });
@@ -604,6 +601,23 @@ test("segment closure reads only what follows the cursor and records how far it 
   expect(fixture.cursor()!.eventId).toBe("turn-9");
 });
 
+test("segment maintenance only reads events, including after successful extraction", async () => {
+  const fixture = closureFixture();
+  let replayCount = 0;
+  fixture.memory.schedule(
+    snapshot({
+      readMessages() {
+        replayCount++;
+        return grown(0);
+      },
+    }),
+  );
+  await fixture.memory.idle("memory-session");
+  expect(fixture.errors).toEqual([]);
+  expect(fixture.requests.length).toBeGreaterThan(0);
+  expect(replayCount).toBe(0);
+});
+
 test("segment closure skips a stretch that only holds injected turns", async () => {
   const fixture = closureFixture();
   fixture.memory.schedule(snapshot({ kind: "codex", events: turns(12, { injected: true }) }));
@@ -633,9 +647,13 @@ test("segment closure waits for the session to go quiet, whatever the transcript
   });
   jobs.push(memory);
   // Two turns: far below the old eight-message floor, which a closure checks itself.
-  memory.schedule(snapshot({ runId: "first", messages: grown(0).slice(0, 2), events: turns(2) }));
+  memory.schedule(
+    snapshot({ runId: "first", readMessages: () => grown(0).slice(0, 2), events: turns(2) }),
+  );
   await wait(10);
-  memory.schedule(snapshot({ runId: "second", messages: grown(0).slice(0, 4), events: turns(4) }));
+  memory.schedule(
+    snapshot({ runId: "second", readMessages: () => grown(0).slice(0, 4), events: turns(4) }),
+  );
   await wait(10);
   expect(runs).toEqual([]);
   await wait(60);

@@ -90,6 +90,7 @@ import {
   type ForkSessionOptions,
   type ForkSessionResult,
   type SummaryForkOptions,
+  type SelectionForkOptions,
   type SessionBundle,
   type SessionStateFieldPatch,
   type SessionRunFinalStatePatch,
@@ -1307,15 +1308,33 @@ export class Engine {
     return this.sessionManager.fork(sourceSessionId, options);
   }
 
-  selectContextPackage(
-    sourceSessionId: string,
-    range: { fromEventId: string; toEventId: string },
-  ): ReturnType<SessionManager["selectContextPackage"]> {
-    return this.sessionManager.selectContextPackage(sourceSessionId, range);
-  }
-
   createSummaryFork(sourceSessionId: string, options: SummaryForkOptions): ForkSessionResult {
     return this.sessionManager.createSummaryFork(sourceSessionId, options);
+  }
+
+  /** Publish a fork from a summary the source's own model wrote. No model runs. */
+  createProvidedSummaryFork(
+    sourceSessionId: string,
+    options: { targetSessionId?: string; summary: string },
+  ): {
+    result: ForkSessionResult;
+    sourceRange: { fromEventId: string; toEventId: string };
+    estimatedTokens: number;
+  } {
+    const { sourceEventCount, ...sourceRange } =
+      this.sessionManager.wholeSourceRange(sourceSessionId);
+    const estimatedTokens = estimateTokens([{ role: "user", content: options.summary }]);
+    const result = this.sessionManager.createSummaryFork(sourceSessionId, {
+      ...options,
+      ...sourceRange,
+      sourceEventCount,
+      estimatedTokens,
+    });
+    return { result, sourceRange, estimatedTokens };
+  }
+
+  createSelectionFork(sourceSessionId: string, options: SelectionForkOptions): ForkSessionResult {
+    return this.sessionManager.createSelectionFork(sourceSessionId, options);
   }
 
   /** Summarize a selected transcript package using the configured aux tier. */

@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   SessionManager,
+  Transcript,
   sessionsRoot,
   type ContentBlock,
   type SessionProjectBinding,
@@ -338,6 +339,12 @@ export class ExternalRuntimeSessionRecorder {
         tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
       });
     }
+    // A session that once ran on the Engine keeps that model connection. Left
+    // behind, it lets core reopen this external session on the old native
+    // model and overwrite the runtime it now belongs to.
+    if (bundle.state.modelConnectionId !== undefined) {
+      this.manager.updateSessionState(this.sessionId, { modelConnectionId: undefined });
+    }
   }
 
   assertNewSubmission(input: RecordedExternalRuntimeTurnInput): void {
@@ -500,26 +507,30 @@ export class ExternalRuntimeSessionRecorder {
         current.costState?.accountingSessionId,
       ]);
     const capturedSource = sourceKey(state);
-    // A session that also ran on the native engine carries its context
-    // messages (memory index, skills); they are not conversation to remember.
-    const messages = this.transcript
-      .toConversationMessages()
-      .filter((message) => message.role === "user" || message.role === "assistant")
-      .map((message) => {
-        const content = sanitizeContent(message.content);
-        return Object.freeze({
-          role: message.role,
-          content: typeof content === "string" ? content : JSON.stringify(content),
-        });
-      });
+    const events = Object.freeze(this.transcript.getEvents());
+    let messages: ReturnType<ExternalMemorySnapshot["readMessages"]> | undefined;
     return Object.freeze({
       sessionId: this.sessionId,
       runId,
       cwd: this.cwd,
-      messages: Object.freeze(messages),
-      // Raw events for a segment closure: it reads what follows the session's
-      // memory cursor and tells typed turns from injected ones by their fields.
-      events: Object.freeze(this.transcript.getEvents()),
+      events,
+      readMessages: () => {
+        // Replay the captured boundary even if the recorder has since advanced.
+        // Include the same checkpoint/archive and engine-context rules as a live replay.
+        messages ??= Object.freeze(
+          Transcript.fromMemoryEvents(runId, events)
+            .toConversationMessages()
+            .filter((message) => message.role === "user" || message.role === "assistant")
+            .map((message) => {
+              const content = sanitizeContent(message.content);
+              return Object.freeze({
+                role: message.role,
+                content: typeof content === "string" ? content : JSON.stringify(content),
+              });
+            }),
+        );
+        return messages;
+      },
       assertCurrent: () => {
         this.assertOwner();
         const current = this.manager.readSessionState(this.sessionId);

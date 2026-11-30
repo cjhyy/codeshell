@@ -2,7 +2,7 @@
  * DiffLine — single source of truth for diff line rendering.
  *
  * Used everywhere a `+`/`-` line is shown (PermissionPrompt previews,
- * ToolCallResult expansions, DiffView, StructuredDiff). Centralizing here
+ * ToolCallResult expansions). Centralizing here
  * means a styling tweak hits every diff surface at once.
  *
  * Visual contract (matches Claude Code's transcript style):

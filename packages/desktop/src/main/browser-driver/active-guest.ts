@@ -263,16 +263,8 @@ export function sessionIdsForBucket(bucket: string | undefined): string[] {
   return workspaces.sessionsFor(bucket);
 }
 
-export function bucketForGuestId(guestId: number): BrowserBucket | null {
-  return liveRecord(guestId)?.bucket ?? null;
-}
-
 export function guestRecordForId(guestId: number): GuestRecord | null {
   return liveRecord(guestId);
-}
-
-export function hasRegisteredBucket(bucket: string | undefined): boolean {
-  return typeof bucket === "string" && partitionByBucket.has(bucket);
 }
 
 export function partitionForSession(sessionId: string | undefined): BrowserPartition | null {
@@ -311,11 +303,6 @@ export function listGuestsForBucket(bucket: BrowserBucket): GuestTab[] {
   return out;
 }
 
-export function listGuestsForSession(sessionId: string | undefined): GuestTab[] {
-  const bucket = bucketForSession(sessionId);
-  return bucket ? listGuestsForBucket(bucket) : [];
-}
-
 /** Make a tab active by focusing it, but only when it belongs to the bucket. */
 export function focusGuestForBucket(bucket: BrowserBucket, tabId: string): boolean {
   const id = Number(tabId);
@@ -330,11 +317,6 @@ export function focusGuestForBucket(bucket: BrowserBucket, tabId: string): boole
     /* focus best-effort; active is already updated */
   }
   return true;
-}
-
-export function focusGuestForSession(sessionId: string | undefined, tabId: string): boolean {
-  const bucket = bucketForSession(sessionId);
-  return bucket ? focusGuestForBucket(bucket, tabId) : false;
 }
 
 export function forgetSession(sessionId: string): void {
@@ -352,21 +334,6 @@ export function activeGuest(): WebContents | null {
   return record?.guest ?? null;
 }
 
-/** Legacy: list all live guest tabs. Automation must use listGuestsForSession. */
-export function listGuests(): GuestTab[] {
-  const cur = activeGuest();
-  const out: GuestTab[] = [];
-  for (const record of liveRecords()) {
-    out.push({
-      tabId: String(record.guestId),
-      url: safe(() => record.guest.getURL()) ?? "",
-      title: safe(() => record.guest.getTitle()) ?? "",
-      active: record.guest === cur,
-    });
-  }
-  return out;
-}
-
 /** List distinct Electron sessions backing live browser guests. */
 export function listGuestSessions(): Session[] {
   const out: Session[] = [];
@@ -378,22 +345,6 @@ export function listGuestSessions(): Session[] {
     out.push(sess);
   }
   return out;
-}
-
-/** Resolve a tabId (webContents.id string) back to its live guest, or null. */
-export function guestById(tabId: string): WebContents | null {
-  const id = Number(tabId);
-  if (!Number.isFinite(id)) return null;
-  return liveRecord(id)?.guest ?? null;
-}
-
-/** Legacy global focus. Automation must use focusGuestForSession. */
-export function focusGuest(tabId: string): boolean {
-  const id = Number(tabId);
-  if (!Number.isFinite(id)) return false;
-  const record = liveRecord(id);
-  if (!record) return false;
-  return focusGuestForBucket(record.bucket, tabId);
 }
 
 function assertExpectedPartition(bucket: string, partition: string): void {

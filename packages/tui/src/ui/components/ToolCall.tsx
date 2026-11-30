@@ -368,7 +368,7 @@ function clampLine(s: string): string {
 /**
  * Renders one line of tool output. Diff lines (Edit / ApplyPatch / `git diff`
  * output) delegate to the shared <DiffLine> so every diff surface in the app
- * (PermissionPrompt previews, DiffView, ToolCall expansions) looks identical.
+ * (PermissionPrompt previews, ToolCall expansions) looks identical.
  *
  * Plain (non-diff) rows keep the `⎿` gutter so the result body still groups
  * visually under the `✓ ToolName` header.

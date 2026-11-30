@@ -3,6 +3,8 @@ import type { RawTranscriptEvent } from "./rawTranscript.js";
 
 const MAX_HANDOFF_CHARS = 48_000;
 const MAX_LINE_CHARS = 12_000;
+/** A session that starts from a summary has nothing else; never trim it away. */
+const SUMMARY_PREFIX = "BACKGROUND SUMMARY OF THE PREVIOUS SESSION: ";
 
 function boundedJson(value: unknown): string {
   try {
@@ -53,10 +55,17 @@ export function buildExternalRuntimeHandoffFromEvents(
     if (role === "user") return [`USER: ${text}`];
     return [];
   });
-  if (lines.length === 0) return undefined;
+  // Same rule as the renderer builder: the summary is the oldest line, so
+  // newest-first trimming alone would drop a forwarded session's background.
+  const summaries = events.flatMap((event): string[] => {
+    if (event.type !== "context_transfer") return [];
+    const summary = typeof event.data.summary === "string" ? event.data.summary.trim() : "";
+    return summary ? [`${SUMMARY_PREFIX}${summary}`.slice(0, MAX_HANDOFF_CHARS / 2)] : [];
+  });
+  if (lines.length === 0 && summaries.length === 0) return undefined;
 
   const selected: string[] = [];
-  let used = 0;
+  let used = summaries.reduce((total, summary) => total + summary.length, 0);
   for (let index = lines.length - 1; index >= 0; index -= 1) {
     const line = lines[index]!.slice(0, MAX_LINE_CHARS);
     if (used + line.length > MAX_HANDOFF_CHARS) break;
@@ -66,6 +75,7 @@ export function buildExternalRuntimeHandoffFromEvents(
   return [
     "<codeshell_conversation_handoff>",
     "Continue the existing CodeShell task using this recent conversation. Do not ask the user to repeat context already present here.",
+    ...summaries,
     ...selected,
     "</codeshell_conversation_handoff>",
   ].join("\n\n");
