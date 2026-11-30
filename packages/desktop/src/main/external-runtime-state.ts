@@ -339,6 +339,12 @@ export class ExternalRuntimeSessionRecorder {
         tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
       });
     }
+    // A session that once ran on the Engine keeps that model connection. Left
+    // behind, it lets core reopen this external session on the old native
+    // model and overwrite the runtime it now belongs to.
+    if (bundle.state.modelConnectionId !== undefined) {
+      this.manager.updateSessionState(this.sessionId, { modelConnectionId: undefined });
+    }
   }
 
   assertNewSubmission(input: RecordedExternalRuntimeTurnInput): void {

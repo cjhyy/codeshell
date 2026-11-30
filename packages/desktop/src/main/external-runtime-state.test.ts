@@ -329,6 +329,24 @@ describe("external runtime durable state", () => {
     expect(readExternalRuntimeBinding("external-binding-test")).toBeUndefined();
   });
 
+  test("drops the model connection a session kept from running on the Engine", () => {
+    const sessionId = "external-stale-connection-test";
+    const manager = new SessionManager();
+    manager.create("/tmp/project", "native-model", "openai", sessionId);
+    manager.updateSessionState(sessionId, { modelConnectionId: "native-connection" });
+
+    new ExternalRuntimeSessionRecorder(
+      sessionId,
+      "/tmp/project",
+      "claude-code/opus",
+      "claude-code",
+    );
+
+    const state = new SessionManager().readSessionState(sessionId);
+    expect(state).toMatchObject({ model: "claude-code/opus", provider: "claude-code" });
+    expect(state?.modelConnectionId).toBeUndefined();
+  });
+
   test("refuses to retarget an existing business session to another project", () => {
     new ExternalRuntimeSessionRecorder(
       "external-project-fence-test",

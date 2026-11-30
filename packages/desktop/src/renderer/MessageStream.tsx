@@ -30,12 +30,12 @@ import { ChevronDown } from "./ui/icons";
 import { Lightbox, type LightboxItem } from "./chat/Lightbox";
 import { timePhase } from "./perf";
 import { useT } from "./i18n/I18nProvider";
-import type { SummaryForkSessionResult } from "../preload/types";
+import type { SelectionForkSessionResult, SummaryForkSessionResult } from "../preload/types";
 import {
   buildSelectableContextTurns,
   alignContextSelectionGroups,
   groupStreamItemsIntoContextTurns,
-  selectedTurnRange,
+  selectedTurnRanges,
   type SelectableContextTurn,
 } from "./contextSelection";
 import { DriveAgentJobsLoader } from "./tool-cards/DriveAgentJobsContext";
@@ -66,7 +66,7 @@ export interface ContextPackageCreatedOptions {
 }
 
 export type ContextPackageCreatedHandler = (
-  result: SummaryForkSessionResult,
+  result: SelectionForkSessionResult | SummaryForkSessionResult,
   options?: ContextPackageCreatedOptions,
 ) => void | Promise<void>;
 
@@ -140,6 +140,10 @@ interface Props {
   sendEpoch?: number;
   /** Registers a summary fork as a normal host session after core publishes it. */
   onContextPackageCreated?: ContextPackageCreatedHandler;
+  /** With nothing picked, the same button has the session's own model write a summary. */
+  onSummarizeToNewSession?: () => void;
+  /** Set for an external runtime: picks beyond this many characters are not all handed over. */
+  handoffCharLimit?: number;
   /** Lets the chat shell replace its composer while merge-forward selection is active. */
   onContextSelectionChange?: (open: boolean) => void;
   /** Monotonic request from the title-bar context-selection button. */
@@ -167,6 +171,8 @@ export function MessageStream({
   rootStatus,
   sendEpoch,
   onContextPackageCreated,
+  onSummarizeToNewSession,
+  handoffCharLimit,
   onContextSelectionChange,
   contextSelectionRequest,
   onViewSubagent,
@@ -235,15 +241,12 @@ export function MessageStream({
   }, []);
   const [selectionOpen, setSelectionOpen] = useState(false);
   const [selectionTurns, setSelectionTurns] = useState<SelectableContextTurn[]>([]);
-  const [selectionAnchor, setSelectionAnchor] = useState<number | null>(null);
-  const [selectionEnd, setSelectionEnd] = useState<number | null>(null);
+  // Picked turn indexes. Turns need not be adjacent: each is copied verbatim.
+  const [selectedTurns, setSelectedTurns] = useState<ReadonlySet<number>>(new Set());
   const [selectionStatus, setSelectionStatus] = useState<"idle" | "loading" | "packaging">("idle");
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const selectionLoadEpochRef = useRef(0);
   const packagingEpochRef = useRef<number | null>(null);
-  // The source session whose summary is running, and whether the user asked to
-  // stop it; a cancelled package returns to the selection without an error.
-  const packagingCancelRef = useRef<{ sourceSessionId: string; requested: boolean } | null>(null);
   const contextSelectionRequestRef = useRef(contextSelectionRequest);
   const currentSessionIdRef = useRef(engineSessionId);
   currentSessionIdRef.current = engineSessionId;
@@ -253,8 +256,7 @@ export function MessageStream({
     packagingEpochRef.current = null;
     setSelectionOpen(false);
     setSelectionTurns([]);
-    setSelectionAnchor(null);
-    setSelectionEnd(null);
+    setSelectedTurns(new Set());
     setSelectionStatus("idle");
     setSelectionError(null);
   }, [engineSessionId]);
@@ -275,13 +277,7 @@ export function MessageStream({
       selectionStatus === "packaging" ||
       packagingEpochRef.current === selectionLoadEpochRef.current
     ) {
-      // The summary runs the model under the source session's exclusive lock;
-      // cancelling must stop it there, not just hide this surface.
-      const packaging = packagingCancelRef.current;
-      if (packaging && !packaging.requested) {
-        packaging.requested = true;
-        void window.codeshell.cancel(packaging.sourceSessionId).catch(() => undefined);
-      }
+      // The copy is a short atomic publish; let it finish rather than hide it.
       return;
     }
     // Invalidate an in-flight raw-event read so cancelling cannot reopen or
@@ -289,8 +285,7 @@ export function MessageStream({
     selectionLoadEpochRef.current += 1;
     setSelectionOpen(false);
     setSelectionTurns([]);
-    setSelectionAnchor(null);
-    setSelectionEnd(null);
+    setSelectedTurns(new Set());
     setSelectionStatus("idle");
     setSelectionError(null);
   };
@@ -313,8 +308,7 @@ export function MessageStream({
       const raw = await window.codeshell.getSessionRawEvents(engineSessionId);
       if (loadEpoch !== selectionLoadEpochRef.current) return;
       setSelectionTurns(buildSelectableContextTurns(raw, false));
-      setSelectionAnchor(null);
-      setSelectionEnd(null);
+      setSelectedTurns(new Set());
     } catch (error) {
       if (loadEpoch !== selectionLoadEpochRef.current) return;
       setSelectionError(error instanceof Error ? error.message : String(error));
@@ -348,38 +342,11 @@ export function MessageStream({
       packagingEpochRef.current === selectionLoadEpochRef.current
     )
       return;
-    if (selectionAnchor === null || selectionEnd === null) {
-      setSelectionAnchor(index);
-      setSelectionEnd(index);
-      return;
-    }
-    const low = Math.min(selectionAnchor, selectionEnd);
-    const high = Math.max(selectionAnchor, selectionEnd);
-    if (index < low || index > high) {
-      setSelectionAnchor(Math.min(low, index));
-      setSelectionEnd(Math.max(high, index));
-      return;
-    }
-    if (low === high) {
-      setSelectionAnchor(null);
-      setSelectionEnd(null);
-      return;
-    }
-    if (index === low) {
-      setSelectionAnchor(low + 1);
-      setSelectionEnd(high);
-      return;
-    }
-    if (index === high) {
-      setSelectionAnchor(low);
-      setSelectionEnd(high - 1);
-      return;
-    }
-    // A closed context package cannot contain a hole. Clicking a selected
-    // middle row starts a new one-row selection, matching message-forwarding
-    // UIs without silently forwarding rows the user just deselected.
-    setSelectionAnchor(index);
-    setSelectionEnd(index);
+    setSelectedTurns((current) => {
+      const next = new Set(current);
+      if (!next.delete(index)) next.add(index);
+      return next;
+    });
   };
 
   const createContextPackage = async () => {
@@ -387,8 +354,7 @@ export function MessageStream({
       !localRuntime ||
       !engineSessionId ||
       !selectionAligned ||
-      selectionAnchor === null ||
-      selectionEnd === null ||
+      selectedTurns.size === 0 ||
       selectionStatus !== "idle" ||
       packagingEpochRef.current === selectionLoadEpochRef.current
     )
@@ -399,21 +365,16 @@ export function MessageStream({
     const operationIsCurrent = () =>
       operationEpoch === selectionLoadEpochRef.current &&
       sourceSessionId === currentSessionIdRef.current;
-    const cancellation = { sourceSessionId, requested: false };
-    packagingCancelRef.current = cancellation;
     setSelectionStatus("packaging");
     setSelectionError(null);
     try {
-      const from = Math.min(selectionAnchor, selectionEnd);
-      const to = Math.max(selectionAnchor, selectionEnd);
-      const range = selectedTurnRange(selectionTurns, from, to);
       const result = await window.codeshell.forkSession({
         sourceSessionId,
-        mode: "summary",
-        ...range,
+        mode: "selection",
+        ranges: selectedTurnRanges(selectionTurns, selectedTurns),
       });
-      if (result.mode !== "summary") throw new Error("Unexpected full-fork response");
-      const selectedTitle = selectionTurns[from]?.preview.trim();
+      if (result.mode !== "selection") throw new Error("Unexpected fork response");
+      const selectedTitle = selectionTurns[Math.min(...selectedTurns)]?.preview.trim();
       await onContextPackageCreated?.(
         selectedTitle && !result.titleSuggestion
           ? { ...result, titleSuggestion: selectedTitle.slice(0, 60) }
@@ -423,19 +384,21 @@ export function MessageStream({
       if (!operationIsCurrent()) return;
       setSelectionOpen(false);
     } catch (error) {
-      if (!operationIsCurrent() || cancellation.requested) return;
+      if (!operationIsCurrent()) return;
       setSelectionError(error instanceof Error ? error.message : String(error));
     } finally {
-      if (packagingCancelRef.current === cancellation) packagingCancelRef.current = null;
       if (packagingEpochRef.current === operationEpoch) packagingEpochRef.current = null;
       if (operationIsCurrent()) setSelectionStatus("idle");
     }
   };
 
-  const selectedTurnCount =
-    selectionAnchor === null || selectionEnd === null
-      ? 0
-      : Math.abs(selectionEnd - selectionAnchor) + 1;
+  const selectedTurnCount = selectedTurns.size;
+  const selectedHandoffChars = selectionTurns.reduce(
+    (total, turn, index) => total + (selectedTurns.has(index) ? turn.handoffChars : 0),
+    0,
+  );
+  const handoffOverLimit =
+    handoffCharLimit !== undefined && selectedHandoffChars > handoffCharLimit;
 
   // Two-level fold (see messages/streamGroups.ts):
   //   - level 1: adjacent tool calls → ToolGroup
@@ -879,18 +842,8 @@ export function MessageStream({
                   );
                 }
                 const turn = selectionTurns[index];
-                const low = Math.min(selectionAnchor ?? -1, selectionEnd ?? -1);
-                const high = Math.max(selectionAnchor ?? -1, selectionEnd ?? -1);
-                const selected = selectionAnchor !== null && index >= low && index <= high;
+                const selected = selectedTurns.has(index);
                 const selectable = !!turn;
-                const rangeLabel =
-                  low === high
-                    ? "chat.contextPackage.turnSelected"
-                    : index === low
-                      ? "chat.contextPackage.rangeStart"
-                      : index === high
-                        ? "chat.contextPackage.rangeEnd"
-                        : "chat.contextPackage.turnSelected";
                 return (
                   <div
                     key={group.key}
@@ -930,7 +883,7 @@ export function MessageStream({
                         </span>
                         {selected && (
                           <span className="shrink-0 rounded-md bg-primary/10 px-2 py-1 text-[10px] font-medium text-primary">
-                            {t(rangeLabel)}
+                            {t("chat.contextPackage.turnSelected")}
                           </span>
                         )}
                       </button>
@@ -974,8 +927,20 @@ export function MessageStream({
                     )}
                   </div>
                   <p className="mt-1 text-[11px] leading-4 text-muted-foreground">
-                    {t("chat.contextPackage.selectionHint")}
+                    {t(
+                      selectedTurns.size === 0 && onSummarizeToNewSession
+                        ? "chat.contextPackage.summaryHint"
+                        : "chat.contextPackage.selectionHint",
+                    )}
                   </p>
+                  {handoffOverLimit && (
+                    <p className="mt-1 text-[11px] leading-4 text-amber-600" role="alert">
+                      {t("chat.contextPackage.overLimit", {
+                        selected: Math.ceil(selectedHandoffChars / 1000),
+                        limit: Math.floor(handoffCharLimit / 1000),
+                      })}
+                    </p>
+                  )}
                 </div>
                 <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
                   <Button type="button" variant="ghost" size="sm" onClick={closeContextSelection}>
@@ -988,12 +953,14 @@ export function MessageStream({
                     data-context-action="merge"
                     aria-busy={selectionStatus === "packaging"}
                     disabled={
-                      selectionAnchor === null ||
-                      selectionEnd === null ||
-                      !selectionAligned ||
-                      selectionStatus !== "idle"
+                      selectionStatus !== "idle" ||
+                      (selectedTurns.size === 0 ? !onSummarizeToNewSession : !selectionAligned)
                     }
-                    onClick={() => void createContextPackage()}
+                    onClick={() => {
+                      if (selectedTurns.size > 0) return void createContextPackage();
+                      closeContextSelection();
+                      onSummarizeToNewSession?.();
+                    }}
                   >
                     {selectionStatus === "packaging" ? (
                       <Loader2 size={14} className="animate-spin" aria-hidden="true" />
@@ -1002,7 +969,9 @@ export function MessageStream({
                     )}
                     {selectionStatus === "packaging"
                       ? t("chat.contextPackage.packaging")
-                      : t("chat.contextPackage.create")}
+                      : selectedTurns.size === 0 && onSummarizeToNewSession
+                        ? t("chat.contextPackage.summarize")
+                        : t("chat.contextPackage.create")}
                   </Button>
                 </div>
               </div>

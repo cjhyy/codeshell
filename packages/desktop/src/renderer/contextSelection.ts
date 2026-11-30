@@ -1,5 +1,6 @@
 import type { RawTranscriptEvent } from "../preload/types";
 import type { PermissionMode } from "./chat/PermissionPill";
+import type { Message } from "./types";
 
 export interface SelectableContextTurn {
   turnNumber: number;
@@ -8,6 +9,18 @@ export interface SelectableContextTurn {
   eventIds: string[];
   preview: string;
   clientMessageId?: string;
+  /** Roughly what this turn costs of an external runtime's bounded handoff. */
+  handoffChars: number;
+}
+
+const HANDOFF_LINE_CHARS = 12_000;
+
+/** Mirrors the handoff builders: each message or tool line is capped on its own. */
+function eventHandoffChars(event: RawTranscriptEvent): number {
+  if (!SELECTABLE_TYPES.has(event.type)) return 0;
+  const content = event.type === "message" ? event.data.content : event.data;
+  const size = typeof content === "string" ? content.length : JSON.stringify(content ?? "").length;
+  return Math.min(size, HANDOFF_LINE_CHARS);
 }
 
 const SELECTABLE_TYPES = new Set([
@@ -56,6 +69,10 @@ export function buildSelectableContextTurns(
       const continuation = segment.filter((event) => event.type !== "session_meta");
       if (continuation.length === 0) return;
       previous.eventIds.push(...continuation.map((event) => event.id));
+      previous.handoffChars += continuation.reduce(
+        (total, event) => total + eventHandoffChars(event),
+        0,
+      );
       previous.toEventId = continuation[continuation.length - 1]!.id;
       return;
     }
@@ -74,6 +91,7 @@ export function buildSelectableContextTurns(
       fromEventId: first.id,
       toEventId: last.id,
       eventIds: taskTurn.map((event) => event.id),
+      handoffChars: taskTurn.reduce((total, event) => total + eventHandoffChars(event), 0),
       ...(typeof realUserEvent.data.clientMessageId === "string" &&
       realUserEvent.data.clientMessageId
         ? { clientMessageId: realUserEvent.data.clientMessageId }
@@ -178,16 +196,25 @@ export function alignContextSelectionGroups<T extends ContextSelectableDisplayIt
   return aligned;
 }
 
-export function selectedTurnRange(
+/** Picked turns as inclusive event ranges; adjacent picks merge into one range. */
+export function selectedTurnRanges(
   turns: readonly SelectableContextTurn[],
-  fromIndex: number,
-  toIndex: number,
-): { fromEventId: string; toEventId: string } {
-  if (fromIndex > toIndex) throw new Error("Selected turn range is out of order");
-  const from = turns[fromIndex];
-  const to = turns[toIndex];
-  if (!from || !to) throw new Error("Selected turn range is outside the available turns");
-  return { fromEventId: from.fromEventId, toEventId: to.toEventId };
+  indexes: Iterable<number>,
+): Array<{ fromEventId: string; toEventId: string }> {
+  const ordered = [...new Set(indexes)].sort((a, b) => a - b);
+  const ranges: Array<{ fromEventId: string; toEventId: string }> = [];
+  let previous: number | undefined;
+  for (const index of ordered) {
+    const turn = turns[index];
+    if (!turn) throw new Error("Selected turn is outside the available turns");
+    if (previous !== undefined && index === previous + 1) {
+      ranges[ranges.length - 1]!.toEventId = turn.toEventId;
+    } else {
+      ranges.push({ fromEventId: turn.fromEventId, toEventId: turn.toEventId });
+    }
+    previous = index;
+  }
+  return ranges;
 }
 
 export function copyContextPackageOverrides(options: {
@@ -215,4 +242,29 @@ export function copyContextPackageOverrides(options: {
       : options.permissionOverrides,
     goalOverrides: { ...options.goalOverrides, [options.targetBucket]: false },
   };
+}
+
+/**
+ * The summary the source session wrote for one handoff request, read from its
+ * own folded messages. `pending` only covers the render that follows the run
+ * settling; a stopped or failed turn never yields a summary.
+ */
+export function handoffSummaryFromTurn(
+  messages: readonly Message[],
+  clientMessageId: string,
+): { status: "ready"; summary: string } | { status: "pending" | "failed" } {
+  let request = -1;
+  messages.forEach((message, index) => {
+    if (message.kind === "user" && message.clientMessageId === clientMessageId) request = index;
+  });
+  if (request < 0) return { status: "pending" };
+  let summary: string | undefined;
+  for (const message of messages.slice(request + 1)) {
+    if (message.kind === "user") break;
+    if (message.kind === "turn_end") return { status: "failed" };
+    if (message.kind === "assistant" && message.done && message.text.trim()) {
+      summary = message.text.trim();
+    }
+  }
+  return summary ? { status: "ready", summary } : { status: "pending" };
 }

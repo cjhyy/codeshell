@@ -57,35 +57,23 @@ function fakeEngine() {
         copiedEventCount: 4,
       };
     },
-    selectContextPackage: (sourceSessionId: string, range: unknown) => {
-      calls.push({ sourceSessionId, range, operation: "select" });
+    createSelectionFork: (sourceSessionId: string, options: unknown) => {
+      calls.push({ sourceSessionId, options, operation: "selection" });
       return {
-        messages: [{ role: "user", content: "selected" }],
-        sourceEventCount: 2,
+        bundle: { state: { sessionId: "picked", cwd: "/project" } },
+        lineage: { sessionId: "source", mode: "selection", sourceEventCount: 3, createdAt: 3 },
+        copiedEventCount: 3,
       };
     },
-    summarizeContextPackage: async (messages: unknown) => {
-      calls.push({ messages, operation: "summarize" });
-      return { summary: "packaged summary", estimatedTokens: 42 };
-    },
-    createSummaryFork: (sourceSessionId: string, options: unknown) => {
-      calls.push({ sourceSessionId, options, operation: "publish" });
+    createProvidedSummaryFork: (sourceSessionId: string, options: unknown) => {
+      calls.push({ sourceSessionId, options, operation: "provided" });
       return {
-        bundle: {
-          state: {
-            sessionId: "summary-target",
-            cwd: "/project",
-            workspace: { root: "/project/worktree", kind: "worktree" },
-          },
+        result: {
+          bundle: { state: { sessionId: "handoff", cwd: "/project" } },
+          lineage: { sessionId: "source", mode: "summary", sourceEventCount: 9, createdAt: 4 },
         },
-        lineage: {
-          sessionId: "source",
-          mode: "summary",
-          fromEventId: "b",
-          throughEventId: "c",
-          sourceEventCount: 2,
-          createdAt: 2,
-        },
+        sourceRange: { fromEventId: "a", toEventId: "z" },
+        estimatedTokens: 7,
       };
     },
   });
@@ -190,7 +178,7 @@ describe("AgentServer agent/forkSession", () => {
     ]);
   });
 
-  it("summarizes a validated event range before publishing the target", async () => {
+  it("copies picked ranges from a cold source without restoring its model", async () => {
     const fake = fakeEngine();
     const manager = new ChatSessionManager({
       runtime: {} as never,
@@ -202,64 +190,55 @@ describe("AgentServer agent/forkSession", () => {
     });
     const transport = makeTransport();
     new AgentServer({ transport: transport.transport, chatManager: manager });
+    const ranges = [
+      { fromEventId: "a", toEventId: "b" },
+      { fromEventId: "e", toEventId: "f" },
+    ];
 
     transport.deliver({
       jsonrpc: "2.0",
-      id: 9,
+      id: 1,
       method: Methods.ForkSession,
-      params: {
-        sourceSessionId: "source",
-        targetSessionId: "summary-target",
-        mode: "summary",
-        fromEventId: "b",
-        toEventId: "c",
-      },
+      params: { sourceSessionId: "source", mode: "selection", ranges },
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(transport.sent.at(-1)?.result).toEqual({
-      sessionId: "summary-target",
-      mode: "summary",
-      summary: "packaged summary",
-      sourceRange: { fromEventId: "b", toEventId: "c" },
-      estimatedTokens: 42,
-      forkedFrom: expect.objectContaining({ mode: "summary" }),
-      workspace: { root: "/project/worktree", kind: "worktree" },
+      sessionId: "picked",
+      mode: "selection",
+      forkedFrom: { sessionId: "source", mode: "selection", sourceEventCount: 3, createdAt: 3 },
+      workspace: { root: "/project", kind: "main" },
+      copiedEventCount: 3,
     });
-    expect(fake.calls.map((call: any) => call.operation).filter(Boolean)).toEqual([
-      "restore-model",
-      "select",
-      "summarize",
-      "publish",
-    ]);
-    expect(fake.calls[1]).toEqual({
-      sourceSessionId: "source",
-      range: { fromEventId: "b", toEventId: "c" },
-      operation: "select",
-    });
-    expect(fake.calls[2]).toEqual({
-      messages: [{ role: "user", content: "selected" }],
-      operation: "summarize",
-    });
-    expect(fake.calls[3]).toEqual({
-      sourceSessionId: "source",
-      operation: "publish",
-      options: {
-        targetSessionId: "summary-target",
-        fromEventId: "b",
-        toEventId: "c",
-        summary: "packaged summary",
-        sourceEventCount: 2,
-        estimatedTokens: 42,
+    // No model is needed to copy messages, so an unresolvable source model cannot fail this.
+    expect(fake.calls).toEqual([
+      {
+        sourceSessionId: "source",
+        options: { targetSessionId: undefined, ranges },
+        operation: "selection",
       },
-    });
+    ]);
+
+    for (const params of [
+      { ranges: [] },
+      { ranges: [{ fromEventId: "a" }] },
+      { ranges, throughEventId: "z" },
+      { ranges, fromEventId: "a", toEventId: "b" },
+    ]) {
+      transport.deliver({
+        jsonrpc: "2.0",
+        id: 2,
+        method: Methods.ForkSession,
+        params: { sourceSessionId: "source", mode: "selection", ...params },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(transport.sent.at(-1)?.error?.code).toBe(ErrorCodes.InvalidParams);
+    }
   });
 
-  it("does not publish a target when context summarization fails", async () => {
+  it("publishes a summary the source already wrote without restoring its model", async () => {
     const fake = fakeEngine();
-    (fake.engine as any).summarizeContextPackage = async () => {
-      throw new Error("summary service unavailable");
-    };
+    const restored: boolean[] = [];
     const manager = new ChatSessionManager({
       runtime: {} as never,
       sessionMetadata: {
@@ -268,25 +247,55 @@ describe("AgentServer agent/forkSession", () => {
       },
       engineFactory: () => fake.engine,
     });
+    const getOrCreatePersisted = manager.getOrCreatePersisted.bind(manager);
+    manager.getOrCreatePersisted = ((id, slice, restorePersistedModel) => {
+      restored.push(restorePersistedModel === true);
+      return getOrCreatePersisted(id, slice, restorePersistedModel);
+    }) as typeof manager.getOrCreatePersisted;
     const transport = makeTransport();
     new AgentServer({ transport: transport.transport, chatManager: manager });
 
     transport.deliver({
       jsonrpc: "2.0",
-      id: 10,
+      id: 1,
       method: Methods.ForkSession,
-      params: {
-        sourceSessionId: "source",
-        targetSessionId: "summary-target",
-        mode: "summary",
-        fromEventId: "b",
-        toEventId: "c",
-      },
+      params: { sourceSessionId: "source", mode: "summary", summary: "written by the source" },
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(transport.sent.at(-1)?.error).toMatchObject({ code: ErrorCodes.InternalError });
-    expect(fake.calls.some((call: any) => call.operation === "publish")).toBe(false);
+    expect(transport.sent.at(-1)?.result).toEqual({
+      sessionId: "handoff",
+      mode: "summary",
+      summary: "written by the source",
+      sourceRange: { fromEventId: "a", toEventId: "z" },
+      estimatedTokens: 7,
+      forkedFrom: { sessionId: "source", mode: "summary", sourceEventCount: 9, createdAt: 4 },
+      workspace: { root: "/project", kind: "main" },
+    });
+    expect(restored).toEqual([false]);
+    // Neither the aux summarizer nor the range selector runs.
+    expect(fake.calls).toEqual([
+      {
+        sourceSessionId: "source",
+        options: { targetSessionId: undefined, summary: "written by the source" },
+        operation: "provided",
+      },
+    ]);
+
+    for (const params of [
+      { summary: "   " },
+      { summary: 3 },
+      { summary: "text", fromEventId: "a", toEventId: "b" },
+    ]) {
+      transport.deliver({
+        jsonrpc: "2.0",
+        id: 2,
+        method: Methods.ForkSession,
+        params: { sourceSessionId: "source", mode: "summary", ...params },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(transport.sent.at(-1)?.error?.code).toBe(ErrorCodes.InvalidParams);
+    }
   });
 
   it("rejects full-only quickChatClaimId on a summary fork", async () => {
@@ -310,8 +319,7 @@ describe("AgentServer agent/forkSession", () => {
         sourceSessionId: "source",
         targetSessionId: "summary-target",
         mode: "summary",
-        fromEventId: "b",
-        toEventId: "c",
+        summary: "written by the source",
         quickChatClaimId: "qchat-generation",
       },
     });
@@ -351,111 +359,6 @@ describe("AgentServer agent/forkSession", () => {
     expect(transport.sent.at(-1)?.error).toMatchObject({ code: ErrorCodes.InvalidParams });
     expect(fake.calls).toHaveLength(0);
   });
-
-  it("queues a run arriving during summary packaging until usage/publication finishes", async () => {
-    const fake = fakeEngine();
-    let releaseSummary!: () => void;
-    let markSummaryStarted!: () => void;
-    const summaryStarted = new Promise<void>((resolve) => {
-      markSummaryStarted = resolve;
-    });
-    const summaryGate = new Promise<void>((resolve) => {
-      releaseSummary = resolve;
-    });
-    const order: string[] = [];
-    (fake.engine as any).summarizeContextPackage = async () => {
-      order.push("summary-start");
-      markSummaryStarted();
-      await summaryGate;
-      order.push("summary-end");
-      return { summary: "packaged summary", estimatedTokens: 42 };
-    };
-    (fake.engine as any).createSummaryFork = (...args: unknown[]) => {
-      order.push("publish");
-      return (fakeEngine().engine as any).createSummaryFork(...args);
-    };
-    (fake.engine as any).run = async () => {
-      order.push("run");
-      return {
-        text: "ok",
-        reason: "completed",
-        sessionId: "source",
-        turnCount: 1,
-        usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
-      };
-    };
-    const manager = new ChatSessionManager({
-      runtime: {} as never,
-      sessionMetadata: {
-        exists: (id) => fake.engine.sessionExistsOnDisk(id),
-        readSessionMainRoot: (id) => fake.engine.getSessionManager().readSessionMainRoot(id),
-      },
-      engineFactory: () => fake.engine,
-    });
-    await manager.getOrCreate("source", {} as never);
-    const transport = makeTransport();
-    new AgentServer({ transport: transport.transport, chatManager: manager });
-
-    transport.deliver({
-      jsonrpc: "2.0",
-      id: 12,
-      method: Methods.ForkSession,
-      params: {
-        sourceSessionId: "source",
-        targetSessionId: "summary-target",
-        mode: "summary",
-        fromEventId: "b",
-        toEventId: "c",
-      },
-    });
-    await summaryStarted;
-    transport.deliver({
-      jsonrpc: "2.0",
-      id: 13,
-      method: Methods.Run,
-      params: { sessionId: "source", task: "new work" },
-    });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    expect(order).toEqual(["summary-start"]);
-    expect(manager.get("source")?.queueDepth()).toBe(1);
-
-    releaseSummary();
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(order).toEqual(["summary-start", "summary-end", "publish", "run"]);
-  });
-
-  for (const sourceState of ["busy", "queued"] as const) {
-    it(`rejects a live ${sourceState} source without forking`, async () => {
-      const fake = fakeEngine();
-      const manager = new ChatSessionManager({
-        runtime: {} as never,
-        sessionMetadata: {
-          exists: (id) => fake.engine.sessionExistsOnDisk(id),
-          readSessionMainRoot: (id) => fake.engine.getSessionManager().readSessionMainRoot(id),
-        },
-        engineFactory: () => fake.engine,
-      });
-      const live = await manager.getOrCreate("source", {} as never);
-      live.isBusy = () => sourceState === "busy";
-      live.queueDepth = () => (sourceState === "queued" ? 1 : 0);
-      const transport = makeTransport();
-      new AgentServer({ transport: transport.transport, chatManager: manager });
-
-      transport.deliver({
-        jsonrpc: "2.0",
-        id: 1,
-        method: Methods.ForkSession,
-        params: { sourceSessionId: "source", mode: "full" },
-      });
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(transport.sent.at(-1)?.error).toEqual({
-        code: ErrorCodes.Overloaded,
-        message: "source session is still producing or has queued turns",
-      });
-      expect(fake.calls).toHaveLength(0);
-    });
-  }
 
   it("forks a busy source as a completed side snapshot without weakening normal fork guard", async () => {
     const fake = fakeEngine();

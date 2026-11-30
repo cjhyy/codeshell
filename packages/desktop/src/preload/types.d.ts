@@ -256,15 +256,26 @@ export interface FullForkSessionParams {
   quickChatClaimId?: string;
 }
 
+/** A summary of the whole source that its own main model already wrote; no model runs. */
 export interface SummaryForkSessionParams {
   sourceSessionId: string;
   targetSessionId?: string;
   mode: "summary";
-  fromEventId: string;
-  toEventId: string;
+  summary: string;
 }
 
-export type ForkSessionParams = FullForkSessionParams | SummaryForkSessionParams;
+/** Copy hand-picked source ranges verbatim; no model runs. */
+export interface SelectionForkSessionParams {
+  sourceSessionId: string;
+  targetSessionId?: string;
+  mode: "selection";
+  ranges: Array<{ fromEventId: string; toEventId: string }>;
+}
+
+export type ForkSessionParams =
+  | FullForkSessionParams
+  | SummaryForkSessionParams
+  | SelectionForkSessionParams;
 
 export interface FullForkSessionResult {
   sessionId: string;
@@ -286,7 +297,19 @@ export interface SummaryForkSessionResult {
   titleSuggestion?: string;
 }
 
-export type ForkSessionResult = FullForkSessionResult | SummaryForkSessionResult;
+export interface SelectionForkSessionResult {
+  sessionId: string;
+  mode: "selection";
+  forkedFrom: SessionForkLineage;
+  workspace: SessionWorkspace;
+  copiedEventCount: number;
+  titleSuggestion?: string;
+}
+
+export type ForkSessionResult =
+  | FullForkSessionResult
+  | SummaryForkSessionResult
+  | SelectionForkSessionResult;
 
 /** One step in replaying a persisted transcript into renderer state. */
 export type FoldItem =
