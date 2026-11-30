@@ -19,10 +19,8 @@ import {
   sessionIdsForBucket,
 } from "./browser-driver/active-guest.js";
 import {
-  browserRuntime,
   builtInBrowserHandoffGrants,
   chromeExtensionRuntimeService,
-  interactiveBrowserRuntimeOwner,
   parseBuiltInBrowserGrantLifetime,
   registerPanelAccessResponses,
   type ChromeNativeRegistrationResult,
@@ -207,10 +205,10 @@ export function registerBrowserSessionIpc(deps: BrowserSessionIpcDeps) {
           ? payload.ttlMs
           : undefined,
     });
-    // Switching targets is explicit. Dispose the independent runtime target so
-    // there is never a second browser silently continuing in the background.
+    // Selecting a panel tab retires an external-browser source. The agent's
+    // own background tab stays: it is another tab of the same browser, and the
+    // model returns to it with switch_tab.
     chromeExtensionRuntimeService.forgetSession(sessionId);
-    browserRuntime.close(interactiveBrowserRuntimeOwner(sessionId));
     return status;
   });
 

@@ -24,6 +24,7 @@ import {
   driverFor,
 } from "./electron-cdp.js";
 import {
+  describeSensitiveAction,
   isDomainAllowed,
   isSensitiveAction,
   isWriteAction,
@@ -35,7 +36,8 @@ import {
 const drivers = new Map<number, BrowserBridge>();
 const knownGuests = new Map<number, WebContents>();
 const guestDestroyListeners = new Map<number, () => void>();
-const sensitiveRefsByGuest = new Map<number, Set<string>>();
+/** High-consequence refs of the latest snapshot, with the name the user is asked about. */
+const sensitiveRefsByGuest = new Map<number, Map<string, string>>();
 const actionTails = new Map<number, Promise<void>>();
 
 async function driverForGuest(guest: WebContents, deps: AutomationDeps): Promise<BrowserBridge> {
@@ -130,6 +132,8 @@ export interface BrowserActionRequest {
   refs?: string[];
   /** switchTab: target tab id (webContents id string). */
   tabId?: string;
+  /** navigate: put the page in the user's panel, or back in the Session's own tab. */
+  show?: "hidden" | "panel";
 }
 
 /** Resolve a target webContents and approve sensitive actions. Injected so
@@ -293,9 +297,12 @@ async function performBrowserAction(
   // observing changes nothing, and prompting on every snapshot would train the
   // user to click through approvals.
   const externalWrite = deps.strictApproval?.() === true && isWriteAction(req.action);
-  const learnedSensitiveRef = Boolean(req.ref && sensitiveRefsByGuest.get(guest.id)?.has(req.ref));
-  if (externalWrite || isSensitiveAction(req) || learnedSensitiveRef) {
-    const ok = await requestApproval(deps, `敏感浏览器操作:${req.action} ${req.ref ?? ""}`);
+  const learnedName = req.ref ? sensitiveRefsByGuest.get(guest.id)?.get(req.ref) : undefined;
+  if (externalWrite || isSensitiveAction(req) || learnedName !== undefined) {
+    const ok = await requestApproval(
+      deps,
+      describeSensitiveAction(req, learnedName, safeUrl(guest)),
+    );
     if (!ok) return JSON.stringify({ ok: false, detail: "sensitive action declined" });
   }
 
@@ -338,12 +345,12 @@ async function performBrowserAction(
         result = await driver.snapshot();
         sensitiveRefsByGuest.set(
           guest.id,
-          new Set(
+          new Map(
             (result as BrowserSnapshot).elements
               .filter(
                 (element) => element.sensitive === true || hasHighConsequenceName(element.name),
               )
-              .map((element) => element.ref),
+              .map((element) => [element.ref, element.name ?? ""] as const),
           ),
         );
         break;

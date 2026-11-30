@@ -89,6 +89,7 @@ export function parseBrowserActionLine(
         ? (a.refs.filter((x) => typeof x === "string") as string[])
         : undefined,
       tabId: typeof a.tabId === "string" ? a.tabId : undefined,
+      show: a.show === "panel" || a.show === "hidden" ? a.show : undefined,
       cursor: typeof a.cursor === "string" ? a.cursor : undefined,
       maxChars: typeof a.maxChars === "number" ? a.maxChars : undefined,
       inspect:

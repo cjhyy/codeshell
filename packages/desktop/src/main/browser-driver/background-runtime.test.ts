@@ -24,6 +24,7 @@ function harness(options?: {
   beforeCreateDriver?: () => Promise<void>;
   beforeResumeDriver?: () => Promise<void>;
   onDetach?: () => void;
+  approve?: (ownerId: string, summary: string) => Promise<boolean> | undefined;
 }): Harness {
   const openOptions: BrowserHostOpenOptions[] = [];
   const calls: string[] = [];
@@ -116,6 +117,7 @@ function harness(options?: {
       },
       policy: () => ({ allowedDomains: options?.allowedDomains ?? [] }),
       now: options?.now ?? (() => 100),
+      ...(options?.approve ? { approve: options.approve } : {}),
     },
   });
   return { runtime, openOptions, calls, state, closeTarget };
@@ -633,6 +635,54 @@ describe("BackgroundBrowserRuntime", () => {
     expect(h.state.visible).toBe(false);
     expect(clicked).toBe(false);
 
+    lease.release();
+    h.runtime.closeAll();
+  });
+
+  test("a high-consequence step asks the owner's user when someone can answer", async () => {
+    const asked: string[] = [];
+    let answer: Promise<boolean> | undefined = Promise.resolve(false);
+    let clicked = 0;
+    const h = harness({
+      approve: (ownerId, summary) => {
+        asked.push(`${ownerId}|${summary}`);
+        return answer;
+      },
+      overrides: {
+        snapshot: async () => ({
+          url: "https://example.com/checkout",
+          elements: [{ ref: "e2", role: "button", name: "确认订单" }],
+        }),
+        click: async () => {
+          clicked += 1;
+          return { ok: true };
+        },
+      },
+    });
+    const lease = h.runtime.acquire({
+      ownerId: "interactive:s1",
+      partition: backgroundBrowserPartition("s1"),
+      initialUrl: "https://example.com/checkout",
+    });
+    await lease.bridge.snapshot();
+
+    const declined = await lease.bridge.click("e2");
+    expect(declined).toMatchObject({ ok: false, code: "NEEDS_HUMAN" });
+    expect(clicked).toBe(0);
+    // A refusal does not hand the page over: it stays hidden and usable.
+    expect(h.state.visible).toBe(false);
+    expect(asked).toEqual(["interactive:s1|浏览器高后果操作：click「确认订单」（example.com）"]);
+
+    answer = Promise.resolve(true);
+    expect(await lease.bridge.click("e2")).toMatchObject({ ok: true });
+    expect(clicked).toBe(1);
+
+    // Nobody to ask for this owner: the page is held for a human, as before.
+    answer = undefined;
+    const held = await lease.bridge.click("e2");
+    expect(held).toMatchObject({ ok: false });
+    expect(held.detail).toContain("interactive browser session");
+    expect(clicked).toBe(1);
     lease.release();
     h.runtime.closeAll();
   });

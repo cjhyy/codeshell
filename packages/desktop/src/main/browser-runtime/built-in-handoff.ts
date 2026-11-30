@@ -10,6 +10,7 @@ import {
   type BrowserActionRequest,
 } from "../browser-driver/automation-host.js";
 import { loadBrowserAutomationPolicy } from "../browser-driver/load-policy.js";
+import { confirmBrowserAction } from "./host-hooks.js";
 
 const DEFAULT_GRANT_TTL_MS = 30 * 60 * 1000;
 const MAX_GRANT_TTL_MS = 60 * 60 * 1000;
@@ -48,6 +49,11 @@ interface BuiltInHandoffDeps {
   authorizeGuest: typeof authorizeGuest;
   releaseGuest: typeof releaseGuest;
   dispatchAction: typeof handleBrowserAction;
+  /**
+   * Ask the Session's user to confirm one high-consequence action. Absent:
+   * such actions are refused, as they were before a prompt could be shown.
+   */
+  approve?: (sessionId: string, summary: string) => Promise<boolean>;
 }
 
 export interface GrantBuiltInBrowserInput {
@@ -86,7 +92,33 @@ export class BuiltInTabClaimBackend {
     };
   }
 
+  /** The user's own selection, made in the window that owns the tab. */
   grant(input: GrantBuiltInBrowserInput): BuiltInBrowserHandoffStatus {
+    return this.select(input, false);
+  }
+
+  /**
+   * The Host selecting a tab on the agent's behalf: the model named a tab of
+   * its own Session's browser (`switch_tab`, a `tabId`), or opened a page in
+   * the panel. No window gesture is involved, so the owning window is the
+   * tab's own. The tab must still belong to this Session's bucket; that check
+   * is what keeps one conversation out of another's pages.
+   */
+  grantFromHost(sessionId: string, guestId: number): BuiltInBrowserHandoffStatus {
+    return this.select({ sessionId, guestId, sourceWindowId: 0, lifetime: "session" }, true);
+  }
+
+  /** A new request starts clean: an ended selection no longer blocks the Session's own tab. */
+  beginRun(sessionId: string): void {
+    this.revoked.delete(sessionId);
+  }
+
+  /** The selection ended (the user stopped it, or the tab closed) and nothing replaced it. */
+  selectionEnded(sessionId: string): boolean {
+    return this.revoked.has(sessionId) && !this.grants.has(sessionId);
+  }
+
+  private select(input: GrantBuiltInBrowserInput, fromHost: boolean): BuiltInBrowserHandoffStatus {
     input.assertCurrent?.();
     const lifetime = parseBuiltInBrowserGrantLifetime(input.lifetime, input.ttlMs);
     const sessionId = input.sessionId.trim();
@@ -107,9 +139,10 @@ export class BuiltInTabClaimBackend {
     if (!bucket || record.bucket !== bucket) {
       throw new Error("the selected browser tab does not belong to this task");
     }
-    if (!record.windowId || record.windowId !== input.sourceWindowId) {
+    if (!fromHost && (!record.windowId || record.windowId !== input.sourceWindowId)) {
       throw new Error("browser handoff must be granted from the window that owns the tab");
     }
+    const sourceWindowId = fromHost ? (record.windowId ?? 0) : input.sourceWindowId;
 
     const previous = this.liveGrant(sessionId);
     if (
@@ -117,7 +150,7 @@ export class BuiltInTabClaimBackend {
       previous?.expiresAt === undefined &&
       previous?.guestId === record.guestId &&
       previous.bucket === bucket &&
-      previous.sourceWindowId === input.sourceWindowId
+      previous.sourceWindowId === sourceWindowId
     ) {
       // Reselecting an already-bound tab is not a new capability or a resume
       // gesture. Preserve the driver, in-flight work, and human-takeover epoch.
@@ -129,7 +162,7 @@ export class BuiltInTabClaimBackend {
       sessionId,
       guestId: record.guestId,
       bucket,
-      sourceWindowId: input.sourceWindowId,
+      sourceWindowId,
       grantedAt,
       expiresAt:
         lifetime === "session" ? undefined : grantedAt + Math.min(MAX_GRANT_TTL_MS, requestedTtl),
@@ -207,7 +240,9 @@ export class BuiltInTabClaimBackend {
             code: "NEEDS_HUMAN",
             retryable: false,
             detail:
-              "The granted browser tab was revoked or expired. Explicitly grant a tab again; automation will not switch to another target.",
+              "The user stopped control of that panel tab, or it is no longer selected. Do not pick " +
+              "another tab on your own: tell the user, or return to your own tab with switch_tab " +
+              "when the rest of the task does not need that page.",
           })
         : undefined;
     const record = this.deps.guestRecordForId(grant.guestId);
@@ -218,9 +253,9 @@ export class BuiltInTabClaimBackend {
         code: "NEEDS_HUMAN",
         retryable: false,
         detail:
-          "The granted BrowserPanel tab was closed. Stop browser actions; do not reopen it or " +
-          "switch to another target automatically. The user must explicitly grant a tab again " +
-          "or select another browser source through the browser UI before continuing.",
+          "The selected BrowserPanel tab was closed. Do not reopen it or pick another tab on " +
+          "your own: tell the user, or return to your own tab with switch_tab when the rest " +
+          "of the task does not need that page.",
       });
     }
 
@@ -243,9 +278,9 @@ export class BuiltInTabClaimBackend {
       policy: loadBrowserAutomationPolicy,
       listTabs: () => [tabFromRecord(record)],
       switchTab: (tabId) => tabId === String(record.guestId),
-      // No per-action approval UI is wired here. Secret-shaped input and refs
-      // marked sensitive by the snapshot therefore fail closed.
-      approve: undefined,
+      // Secret-shaped input and refs the snapshot marked high-consequence are
+      // confirmed with the user; with no approver wired they fail closed.
+      approve: this.deps.approve ? (summary) => this.deps.approve!(sessionId, summary) : undefined,
     });
   }
 
@@ -271,7 +306,9 @@ export class BuiltInTabClaimBackend {
   }
 }
 
-export const builtInTabClaimBackend = new BuiltInTabClaimBackend();
+export const builtInTabClaimBackend = new BuiltInTabClaimBackend({
+  approve: (sessionId, summary) => confirmBrowserAction(sessionId, summary),
+});
 
 /** @deprecated Use BuiltInTabClaimBackend. */
 export { BuiltInTabClaimBackend as BuiltInBrowserHandoffGrants };

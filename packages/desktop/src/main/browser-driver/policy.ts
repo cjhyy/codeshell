@@ -91,6 +91,33 @@ function looksLikeSecret(text: string): boolean {
 
 export { SENSITIVE_WORDS };
 
+function hostOfUrl(url: string | undefined): string {
+  if (!url) return "";
+  try {
+    return new URL(url).host;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * What the user is asked to confirm before a high-consequence action: the
+ * action, the control's own name and the site. Typed text is never echoed,
+ * because it is asked about exactly when it looks like a card number.
+ */
+export function describeSensitiveAction(
+  req: { action: string; ref?: string },
+  elementName: string | undefined,
+  url: string | undefined,
+): string {
+  const host = hostOfUrl(url);
+  const where = host ? `（${host}）` : "";
+  const name = elementName?.trim();
+  return req.action === "type" && !name
+    ? `浏览器敏感输入：向 ${req.ref || "输入框"} 写入疑似卡号的内容${where}`
+    : `浏览器高后果操作：${req.action}「${name || req.ref || ""}」${where}`;
+}
+
 /**
  * Whether an action can change the page or submit something, and therefore
  * needs exclusive write control over the tab.
