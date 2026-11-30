@@ -148,6 +148,11 @@ export const panels = {
       },
       terminal: {
         title: "终端",
+        copySelection: "复制选区",
+        copied: "已复制",
+        copyFailed: "复制失败",
+        newTab: "新建终端",
+        rename: "重命名终端",
         processExited: "[进程已退出 (code {code})]",
         startFailed: "[终端启动失败: {detail}]",
         workspaceChanged: "工作区已切换；此终端仍在旧目录。新建终端以使用新工作区。",
@@ -591,6 +596,11 @@ export const panels = {
       },
       terminal: {
         title: "Terminal",
+        copySelection: "Copy selection",
+        copied: "Copied",
+        copyFailed: "Copy failed",
+        newTab: "New terminal",
+        rename: "Rename terminal",
         processExited: "[Process exited (code {code})]",
         startFailed: "[Terminal failed to start: {detail}]",
         workspaceChanged:

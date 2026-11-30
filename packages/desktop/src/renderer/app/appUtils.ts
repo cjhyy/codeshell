@@ -65,7 +65,7 @@ export interface ApprovalHistoryEntry {
 
 export interface PanelBucketState {
   open: boolean;
-  tabs: { id: string; kind: PanelTab; cliTask?: string }[];
+  tabs: { id: string; kind: PanelTab; cliTask?: string; terminalName?: string }[];
   activeId: string | null;
   requestNonce: number;
   requestKind: PanelTab | null;

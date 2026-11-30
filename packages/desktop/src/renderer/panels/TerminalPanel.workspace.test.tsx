@@ -12,6 +12,10 @@ class FakeTerminal {
   focus() {}
   write() {}
   dispose() {}
+  attachCustomKeyEventHandler() {}
+  onSelectionChange() {
+    return { dispose() {} };
+  }
   onData() {
     return { dispose() {} };
   }

@@ -29,7 +29,15 @@ const source = `
   import {translate} from './i18n/translate';
   import {saveUILanguage} from './uiLanguage';
   const SINGLE='launcher-notes',APP='launcher-data',LINK='launcher-link',INTERNAL='launcher-private',LAST='launcher-final';
-  window.codeshell={openPanelAppWindow:async input=>{window.openRequests.push(input)}};
+  const outputListeners=new Set();
+  window.ptyStarts=[];window.ptyWrites=[];
+  window.codeshell={windowToken:"fixture",
+    onPtyData:cb=>{outputListeners.add(cb);return ()=>outputListeners.delete(cb)},
+    onPtyExit:()=>()=>{},ptyResize:async()=>{},ptyWrite:async(id,data)=>window.ptyWrites.push([id,data]),
+    ptyStart:async({sessionId})=>{window.ptyStarts.push(sessionId);
+      for(const cb of outputListeners)cb({sessionId,data:"selected output"});
+      return {ok:true}},
+    openPanelAppWindow:async input=>{window.openRequests.push(input)}};
   // Chrome has no Electron guest. This readiness stub only checks renderer orchestration; the native fixture exercises real binding.
   function RetainedPanel({context,app,manualReady}){
     const [draft,setDraft]=React.useState('');
@@ -78,6 +86,7 @@ const bundle = await build({
   define: { "process.env.NODE_ENV": '"development"' },
   loader: { ".css": "empty", ".png": "dataurl", ".svg": "dataurl", ".webp": "dataurl" },
 });
+const terminalCss = await readFile(require.resolve("@xterm/xterm/css/xterm.css"), "utf8");
 const cssPath = path.join(renderer, "styles/tailwind.css");
 const compiled = await compile(await readFile(cssPath, "utf8"), {
   base: path.dirname(cssPath),
@@ -104,10 +113,13 @@ const failures = [],
 let emptyCatalogCases = 0;
 let sourceReadinessCases = 0;
 await context.route("**/*", (route) => {
-  if (route.request().url() === "http://panel-launcher.test/")
+  if (
+    ["http://panel-launcher.test/", "https://panel-launcher.test/"].includes(route.request().url())
+  )
     return route.fulfill({
       contentType: "text/html",
-      body: `<!doctype html><html><head><meta charset="utf-8"><style>${css}</style></head><body><div id="root"></div><script>${bundle.outputFiles[0].text}</script></body></html>`,
+      body: `<!doctype html><html><head><meta charset="utf-8"><style>${css}
+${terminalCss}</style></head><body><div id="root"></div><script>${bundle.outputFiles[0].text}</script></body></html>`,
     });
   blocked.push(route.request().url());
   return route.abort();
@@ -183,7 +195,104 @@ async function preserved(label) {
     label + ": no panel was unmounted",
   );
 }
+async function checkTerminalTabs() {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], {
+    origin: "https://panel-launcher.test",
+  });
+  await page.goto("https://panel-launcher.test/");
+  await page.evaluate(() =>
+    window.renderFixture({ pane: 600, onlyNote: true, lang: "en", mode: "light" }),
+  );
+  await plus.click();
+  await launcher.locator('[data-panel-launcher-kind="terminal"]').click();
+  const panel = page.locator('[data-panel-active="true"][data-panel-id="terminal"]');
+  const firstRow = panel.locator(".xterm-rows > div").first();
+  await firstRow.getByText("selected output", { exact: false }).first().waitFor();
+  const bounds = await firstRow.evaluate((row) => {
+    const range = document.createRange();
+    range.selectNodeContents(row);
+    const rect = range.getBoundingClientRect();
+    return { x: rect.x + 1, end: rect.right - 1, y: rect.y + rect.height / 2 };
+  });
+  await page.mouse.move(bounds.x, bounds.y);
+  await page.mouse.down();
+  await page.mouse.move(bounds.end, bounds.y, { steps: 15 });
+  await page.mouse.up();
+  const selection = panel.locator(".xterm-selection div").first();
+  const selectedColor = () =>
+    selection.evaluate((node) => window.getComputedStyle(node).backgroundColor);
+  const light = await selectedColor();
+  assert.notEqual(light, "rgb(255, 255, 255)", "selection is visible on the white terminal");
+  if (process.platform === "darwin") {
+    await page.keyboard.press("Meta+c");
+    await page.waitForFunction(
+      async () => (await window.navigator.clipboard.readText()) === "selected output",
+    );
+  }
+  await panel.getByRole("button", { name: "Copy selection" }).click();
+  assert.equal(await page.evaluate(() => window.navigator.clipboard.readText()), "selected output");
+  await panel.getByText("Copied", { exact: true }).waitFor();
+  const input = panel.locator(".xterm-helper-textarea");
+  await input.focus();
+  await page.evaluate(() => window.navigator.clipboard.writeText("before shortcut"));
+  await page.keyboard.press("Control+Shift+c");
+  await page.waitForFunction(
+    async () => (await window.navigator.clipboard.readText()) === "selected output",
+  );
+  assert.equal(
+    await page.evaluate(() => window.ptyWrites.length),
+    0,
+    "copy never sends data to the shell",
+  );
+  await page.evaluate(() => document.documentElement.classList.add("dark"));
+  await settle();
+  assert.notEqual(
+    await selectedColor(),
+    light,
+    "selection follows theme without replacing the terminal",
+  );
+  const tab = page.getByRole("tab", { name: "Terminal", exact: true });
+  await tab.dblclick();
+  const rename = page.getByRole("textbox", { name: "Rename terminal" });
+  await rename.fill("build");
+  await rename.press("Enter");
+  await page.getByRole("tab", { name: "build", exact: true }).press("F2");
+  await rename.fill("cancelled");
+  await rename.press("Escape");
+  await page.getByRole("tab", { name: "build", exact: true }).waitFor();
+  await page.getByRole("button", { name: "New terminal", exact: true }).click();
+  await panel
+    .locator(".xterm-rows")
+    .getByText("selected output", { exact: false })
+    .first()
+    .waitFor();
+  assert.ok(
+    await input.evaluate((node) => node === document.activeElement),
+    "new shell is ready for typing",
+  );
+  await page.keyboard.press("Control+Tab");
+  await page.waitForFunction(
+    () =>
+      document.querySelector("[role=tab][aria-selected=true]")?.textContent === "build" &&
+      document.activeElement?.closest("[data-panel-active=true]") !== null,
+  );
+  await page.keyboard.press("Control+Shift+Tab");
+  await page.waitForFunction(
+    () => document.querySelector("[role=tab][aria-selected=true]")?.textContent === "Terminal 2",
+  );
+  await page.keyboard.press("ControlOrMeta+v");
+  await page.waitForFunction(() => window.ptyWrites.some(([, data]) => data === "selected output"));
+  await page.keyboard.press("Control+c");
+  const state = await page.evaluate(() => ({ starts: window.ptyStarts, writes: window.ptyWrites }));
+  assert.equal(new Set(state.starts).size, 2);
+  assert.deepEqual(state.writes, [
+    [state.starts[1], "selected output"],
+    [state.starts[1], "\x03"],
+  ]);
+  await page.goto("http://panel-launcher.test/");
+}
 try {
+  await checkTerminalTabs();
   await page.setViewportSize({ width: 360, height: 360 });
   await page.evaluate((props) => window.renderFixture(props), {
     lang: "zh",

@@ -299,7 +299,7 @@ function transcriptKey(projectId: string | null, sessionId: string): string {
  */
 export interface PanelStateSnapshot<K extends string = string> {
   open: boolean;
-  tabs: { id: string; kind: K }[];
+  tabs: { id: string; kind: K; terminalName?: string }[];
   activeId: string | null;
 }
 
@@ -317,15 +317,19 @@ export function loadPanelState<K extends string = string>(bucket: string): Panel
     const raw = localStorage.getItem(panelStateKey(bucket));
     if (!raw) return { ...(EMPTY_PANEL_STATE as PanelStateSnapshot<K>) };
     const parsed = JSON.parse(raw) as Partial<PanelStateSnapshot<K>>;
-    // Keep only the tab identity: a CC Room tab's task binding refers to an
+    // Restore tab identity and user-assigned terminal names: a CC Room tab's task binding refers to an
     // in-memory request that does not survive a reload.
     const tabs = Array.isArray(parsed.tabs)
       ? parsed.tabs
           .filter(
-            (t): t is { id: string; kind: K } =>
+            (t): t is { id: string; kind: K; terminalName?: string } =>
               !!t && typeof t.id === "string" && typeof (t as { kind?: unknown }).kind === "string",
           )
-          .map(({ id, kind }) => ({ id, kind }))
+          .map(({ id, kind, terminalName }) =>
+            kind === "terminal" && typeof terminalName === "string" && terminalName.trim()
+              ? { id, kind, terminalName: terminalName.trim().slice(0, 64) }
+              : { id, kind },
+          )
       : [];
     return {
       open: parsed.open === true,

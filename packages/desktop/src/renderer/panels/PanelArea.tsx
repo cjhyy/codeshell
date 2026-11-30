@@ -10,6 +10,7 @@ import React, {
 } from "react";
 import {
   CircleOff,
+  SquareTerminal,
   Plus,
   Maximize2,
   Minimize2,
@@ -56,6 +57,7 @@ export interface OpenTab {
   kind: PanelTab;
   /** Set on the one CC Room tab that shows a DriveAgent task page (see cliTaskTabs). */
   cliTask?: string;
+  terminalName?: string;
 }
 
 interface Props {
@@ -266,8 +268,17 @@ function ResolvedPanelArea({
       ? candidateActiveId
       : (activeTabs[0]?.id ?? null);
   const activeTab = activeTabs.find((tab) => tab.id === visibleActiveId);
+  const terminalTabs = activeTabs.filter((tab) => tab.kind === "terminal");
+  const pendingShellFocus = useRef<string | null>(null);
   const pendingTabFocus = useRef<string | null>(null);
   useEffect(() => {
+    if (!hidden && pendingShellFocus.current && pendingShellFocus.current === visibleActiveId) {
+      document
+        .getElementById(`${panelDomId}-body-${visibleActiveId}`)
+        ?.querySelector("textarea")
+        ?.focus();
+      pendingShellFocus.current = null;
+    }
     if (!hidden && pendingTabFocus.current === visibleActiveId) {
       document.getElementById(`${panelDomId}-tab-${visibleActiveId}`)?.focus();
       pendingTabFocus.current = null;
@@ -429,7 +440,8 @@ function ResolvedPanelArea({
       }
     }
     const tab = { id: mkId(kind), kind };
-    pendingTabFocus.current = tab.id;
+    if (kind === "terminal") pendingShellFocus.current = tab.id;
+    else pendingTabFocus.current = tab.id;
     setTabs((prev) =>
       launcherId
         ? prev.map((existing) => (existing.id === launcherId ? tab : existing))
@@ -579,6 +591,29 @@ function ResolvedPanelArea({
       // full-page views keep the dock invisible but laid out enough for webview
       // guests to stay alive instead of returning blank after display:none.
       style={panelStyle}
+      onKeyDownCapture={(event) => {
+        if (
+          hidden ||
+          activeTab?.kind !== "terminal" ||
+          !event.ctrlKey ||
+          event.altKey ||
+          event.metaKey ||
+          event.key !== "Tab" ||
+          terminalTabs.length < 2 ||
+          !(event.target instanceof HTMLElement) ||
+          !event.target.closest(".xterm")
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        const index = terminalTabs.findIndex((tab) => tab.id === activeTab.id);
+        const next =
+          terminalTabs[
+            (index + (event.shiftKey ? -1 : 1) + terminalTabs.length) % terminalTabs.length
+          ]!;
+        pendingShellFocus.current = next.id;
+        setActiveId(next.id);
+      }}
       data-theme-surface="panel"
       aria-hidden={hidden || undefined}
       inert={hidden || undefined}
@@ -608,6 +643,17 @@ function ResolvedPanelArea({
                 cwd,
                 engineSessionId: engineSessionId ?? null,
               });
+              if (tab.kind === "terminal") {
+                const title = t("panels.terminal.title");
+                return {
+                  id: tab.id,
+                  label:
+                    tab.terminalName ||
+                    (terminalTabs.length > 1 ? `${title} ${terminalTabs.indexOf(tab) + 1}` : title),
+                  renameLabel: t("panels.terminal.rename"),
+                  icon: SquareTerminal,
+                };
+              }
               return {
                 id: tab.id,
                 label:
@@ -630,6 +676,15 @@ function ResolvedPanelArea({
             label={t("panels.area.tabsLabel")}
             closeLabel={t("panels.common.closeTab")}
             onActivate={setActiveId}
+            onRename={(id, name) =>
+              setTabs((prev) =>
+                prev.map((tab) =>
+                  tab.kind === "terminal" && tab.id === id
+                    ? { ...tab, terminalName: name || undefined }
+                    : tab,
+                ),
+              )
+            }
             onClose={closeTab}
             onRestoreFocus={hidden ? undefined : onRestoreFocus}
           />
@@ -641,6 +696,19 @@ function ResolvedPanelArea({
         )}
 
         <div className="flex shrink-0 items-center gap-0.5 border-l border-border/70 pl-1.5">
+          {activeTab?.kind === "terminal" && (
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              className="size-7"
+              aria-label={t("panels.terminal.newTab")}
+              title={t("panels.terminal.newTab")}
+              onClick={() => addTab("terminal")}
+            >
+              <SquareTerminal className="size-4" />
+            </Button>
+          )}
           {/* Dock actions stay visible when the tab list overflows. */}
           <Button
             type="button"
