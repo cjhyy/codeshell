@@ -1,5 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Terminal, type ILink, type ILinkProvider, type IBufferLine } from "@xterm/xterm";
+import { Check, Copy, TerminalSquare } from "lucide-react";
+import { copyText } from "../lib/clipboard";
+import {
+  Terminal,
+  type ITheme,
+  type ILink,
+  type ILinkProvider,
+  type IBufferLine,
+} from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { findTerminalLinks, splitPathAndLine } from "./terminalLinks";
@@ -36,6 +44,21 @@ export function TerminalPanel({ cwd, sessionId: baseId, engineSessionId }: Props
   const spawnCwdRef = useRef(cwd);
   const spawnSessionRef = useRef(engineSessionId);
   const spawnCwd = spawnCwdRef.current;
+  const termRef = useRef<Terminal | null>(null);
+  const [hasSelection, setHasSelection] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<"copied" | "copyFailed" | null>(null);
+  const copySelection = async () => {
+    const term = termRef.current;
+    const text = term?.getSelection();
+    if (!text) return;
+    const copied = await copyText(text);
+    if (termRef.current === term) setCopyStatus(copied ? "copied" : "copyFailed");
+  };
+  useEffect(() => {
+    if (!copyStatus) return;
+    const timer = setTimeout(() => setCopyStatus(null), 2000);
+    return () => clearTimeout(timer);
+  }, [copyStatus]);
   const [remoteViewers, setRemoteViewers] = useState(0);
   useEffect(
     () =>
@@ -63,6 +86,38 @@ export function TerminalPanel({ cwd, sessionId: baseId, engineSessionId }: Props
     term.loadAddon(fit);
     term.open(host);
     fit.fit();
+    termRef.current = term;
+    const selection = term.onSelectionChange(() => {
+      setHasSelection(term.hasSelection());
+      setCopyStatus(null);
+    });
+    term.attachCustomKeyEventHandler((event) => {
+      if (
+        !event.altKey &&
+        !event.metaKey &&
+        event.ctrlKey &&
+        event.shiftKey &&
+        event.key.toLowerCase() === "c"
+      ) {
+        event.preventDefault();
+        if (event.type === "keydown" && !event.repeat) void copySelection();
+        return false;
+      }
+      return true;
+    });
+    // xterm's native copy handler writes its buffer selection before this event bubbles.
+    const onCopy = (event: ClipboardEvent) => {
+      if (event.defaultPrevented && event.clipboardData && term.hasSelection())
+        setCopyStatus("copied");
+    };
+    host.addEventListener("copy", onCopy);
+    const themeObserver = new MutationObserver(() => {
+      term.options.theme = readTheme();
+    });
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class"],
+    });
 
     // Make file paths and URLs in shell output clickable. xterm asks us, per
     // buffer row, which ranges are links; findTerminalLinks does the matching
@@ -145,6 +200,10 @@ export function TerminalPanel({ cwd, sessionId: baseId, engineSessionId }: Props
     return () => {
       disposed = true;
       ro.disconnect();
+      themeObserver.disconnect();
+      selection.dispose();
+      host.removeEventListener("copy", onCopy);
+      termRef.current = null;
       offInput.dispose();
       offData();
       offExit();
@@ -159,13 +218,33 @@ export function TerminalPanel({ cwd, sessionId: baseId, engineSessionId }: Props
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
       <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
-        <span className="text-sm font-medium text-foreground">{t("panels.terminal.title")}</span>
-        <span className="truncate text-xs text-muted-foreground">{spawnCwd ?? "~"}</span>
+        <TerminalSquare size={15} aria-hidden="true" className="shrink-0 text-muted-foreground" />
+        <span className="text-xs font-medium text-foreground">{t("panels.terminal.title")}</span>
+        <span
+          className="min-w-0 truncate font-mono text-xs text-muted-foreground"
+          title={spawnCwd ?? "~"}
+        >
+          {spawnCwd ?? "~"}
+        </span>
         {remoteViewers > 0 && (
-          <span className="ml-auto shrink-0 rounded bg-status-warn/15 px-1.5 py-0.5 text-xs text-status-warn">
+          <span className="shrink-0 rounded bg-status-warn/15 px-1.5 py-0.5 text-xs text-status-warn">
             {t("panels.terminal.remoteViewers", { count: remoteViewers })}
           </span>
         )}
+        <span role="status" className="ml-auto shrink-0 text-xs text-muted-foreground">
+          {copyStatus && t(`panels.terminal.${copyStatus}`)}
+        </span>
+        <button
+          type="button"
+          disabled={!hasSelection}
+          aria-label={t("panels.terminal.copySelection")}
+          title={t("panels.terminal.copySelection")}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => void copySelection()}
+          className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent focus-visible:outline-ring disabled:opacity-40"
+        >
+          {copyStatus === "copied" ? <Check size={14} /> : <Copy size={14} />}
+        </button>
       </div>
       {cwd !== spawnCwd && (
         <div className="shrink-0 border-b border-status-warn/30 bg-status-warn/10 px-3 py-1.5 text-xs text-status-warn">
@@ -227,10 +306,22 @@ function registerTerminalLinks(
 }
 
 /** Map the app's light/dark theme onto xterm colors. */
-function readTheme(): { background: string; foreground: string; cursor: string } {
+function readTheme(): ITheme {
   const dark =
     typeof document !== "undefined" && document.documentElement.classList.contains("dark");
   return dark
-    ? { background: "#09090b", foreground: "#e4e4e7", cursor: "#e4e4e7" }
-    : { background: "#ffffff", foreground: "#18181b", cursor: "#18181b" };
+    ? {
+        background: "#09090b",
+        foreground: "#e4e4e7",
+        cursor: "#e4e4e7",
+        selectionBackground: "#548eda99",
+        selectionInactiveBackground: "#548eda66",
+      }
+    : {
+        background: "#ffffff",
+        foreground: "#18181b",
+        cursor: "#18181b",
+        selectionBackground: "#498ced66",
+        selectionInactiveBackground: "#498ced44",
+      };
 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -7,6 +7,7 @@ interface PanelStripTab {
   id: string;
   label: string;
   icon: LucideIcon;
+  renameLabel?: string;
 }
 
 interface Props {
@@ -17,6 +18,7 @@ interface Props {
   label: string;
   closeLabel: string;
   onActivate: (id: string) => void;
+  onRename?: (id: string, label: string) => void;
   onClose: (id: string) => void;
   /** The focused last tab disappeared; its host owns the surviving opener. */
   onRestoreFocus?: () => void;
@@ -31,11 +33,20 @@ export function PanelTabStrip({
   label,
   closeLabel,
   onActivate,
+  onRename,
   onClose,
   onRestoreFocus,
 }: Props) {
   const tabButtons = useRef(new Map<string, HTMLButtonElement>());
 
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const renameInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (renaming) {
+      renameInput.current?.focus();
+      renameInput.current?.select();
+    }
+  }, [renaming]);
   useEffect(() => {
     if (hidden || !activeId) return;
     tabButtons.current.get(activeId)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
@@ -72,53 +83,85 @@ export function PanelTabStrip({
                 : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground",
             )}
           >
-            <Button
-              ref={(node) => {
-                if (node) tabButtons.current.set(tab.id, node);
-                else tabButtons.current.delete(tab.id);
-              }}
-              type="button"
-              role="tab"
-              id={`${idPrefix}-tab-${tab.id}`}
-              aria-controls={`${idPrefix}-body-${tab.id}`}
-              aria-selected={active}
-              tabIndex={active ? 0 : -1}
-              title={tab.label}
-              variant="ghost"
-              className="h-full min-w-0 max-w-44 justify-start gap-1.5 rounded-l-lg rounded-r-none py-0 pl-2.5 pr-1.5 text-xs hover:bg-transparent focus-visible:ring-inset"
-              onClick={() => onActivate(tab.id)}
-              onKeyDown={(event) => {
-                if (event.altKey || event.ctrlKey || event.metaKey) return;
-                let nextIndex: number;
-                switch (event.key) {
-                  case "ArrowLeft":
-                    nextIndex = (index - 1 + tabs.length) % tabs.length;
-                    break;
-                  case "ArrowRight":
-                    nextIndex = (index + 1) % tabs.length;
-                    break;
-                  case "Home":
-                    nextIndex = 0;
-                    break;
-                  case "End":
-                    nextIndex = tabs.length - 1;
-                    break;
-                  case "Delete":
-                    event.preventDefault();
-                    close(tab.id, event.currentTarget === document.activeElement);
+            {renaming === tab.id && tab.renameLabel ? (
+              <input
+                ref={renameInput}
+                defaultValue={tab.label}
+                maxLength={64}
+                className="mx-1 h-6 w-32 rounded border border-ring bg-background px-1.5 text-xs text-foreground"
+                aria-label={tab.renameLabel}
+                onBlur={(event) => {
+                  onRename?.(tab.id, event.currentTarget.value.trim());
+                  setRenaming(null);
+                }}
+                onKeyDown={(event) => {
+                  if (
+                    event.nativeEvent.isComposing ||
+                    (event.key !== "Enter" && event.key !== "Escape")
+                  )
                     return;
-                  default:
-                    return;
-                }
-                event.preventDefault();
-                const nextId = tabs[nextIndex].id;
-                onActivate(nextId);
-                tabButtons.current.get(nextId)?.focus();
-              }}
-            >
-              <Icon className={cn("size-3.5", active && "text-primary")} />
-              <span className="truncate">{tab.label}</span>
-            </Button>
+                  event.preventDefault();
+                  if (event.key === "Enter") onRename?.(tab.id, event.currentTarget.value.trim());
+                  setRenaming(null);
+                  requestAnimationFrame(() => tabButtons.current.get(tab.id)?.focus());
+                }}
+              />
+            ) : (
+              <Button
+                ref={(node) => {
+                  if (node) tabButtons.current.set(tab.id, node);
+                  else tabButtons.current.delete(tab.id);
+                }}
+                type="button"
+                role="tab"
+                id={`${idPrefix}-tab-${tab.id}`}
+                aria-controls={`${idPrefix}-body-${tab.id}`}
+                aria-selected={active}
+                tabIndex={active ? 0 : -1}
+                title={tab.renameLabel ? `${tab.label} · ${tab.renameLabel} (F2)` : tab.label}
+                onDoubleClick={tab.renameLabel ? () => setRenaming(tab.id) : undefined}
+                variant="ghost"
+                className="h-full min-w-0 max-w-44 justify-start gap-1.5 rounded-l-lg rounded-r-none py-0 pl-2.5 pr-1.5 text-xs hover:bg-transparent focus-visible:ring-inset"
+                onClick={() => onActivate(tab.id)}
+                onKeyDown={(event) => {
+                  if (event.altKey || event.ctrlKey || event.metaKey) return;
+                  let nextIndex: number;
+                  switch (event.key) {
+                    case "F2":
+                      if (tab.renameLabel) {
+                        event.preventDefault();
+                        setRenaming(tab.id);
+                      }
+                      return;
+                    case "ArrowLeft":
+                      nextIndex = (index - 1 + tabs.length) % tabs.length;
+                      break;
+                    case "ArrowRight":
+                      nextIndex = (index + 1) % tabs.length;
+                      break;
+                    case "Home":
+                      nextIndex = 0;
+                      break;
+                    case "End":
+                      nextIndex = tabs.length - 1;
+                      break;
+                    case "Delete":
+                      event.preventDefault();
+                      close(tab.id, event.currentTarget === document.activeElement);
+                      return;
+                    default:
+                      return;
+                  }
+                  event.preventDefault();
+                  const nextId = tabs[nextIndex].id;
+                  onActivate(nextId);
+                  tabButtons.current.get(nextId)?.focus();
+                }}
+              >
+                <Icon className={cn("size-3.5", active && "text-primary")} />
+                <span className="truncate">{tab.label}</span>
+              </Button>
+            )}
             <Button
               type="button"
               aria-label={`${closeLabel}: ${tab.label}`}
