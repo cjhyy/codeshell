@@ -115,6 +115,7 @@ import {
 } from "./run-state-persistence.js";
 import { logger, runWithSid } from "../logging/logger.js";
 import { UsageLedger } from "../cost-ledger/store.js";
+import { descendantSessionIds } from "../session/session-list.js";
 import { withEngineAuxiliaryModelTrace, withEngineRunTrace } from "./model-trace-scope.js";
 import { withUsageOwner, type UsageOwner } from "../cost-ledger/context.js";
 import type { UsagePurpose, UsageQuery, ExternalBilledUsage } from "../cost-ledger/types.js";
@@ -675,11 +676,7 @@ export class Engine {
     this.usageLedger =
       config.usageLedger ??
       this.runtime?.usageLedger ??
-      new UsageLedger({
-        storageDir: config.sessionStorageDir
-          ? join(config.sessionStorageDir, ".usage-ledger")
-          : undefined,
-      });
+      new UsageLedger({ sessionsRoot: config.sessionStorageDir });
     const hostScope =
       config.lifetimeScope ?? this.runtime?.lifetime ?? new LifetimeScope("host", "standalone");
     this.lifetime = hostScope.child("engine", `engine-${Math.random().toString(36).slice(2)}`);
@@ -3892,7 +3889,15 @@ export class Engine {
 
   getUsageSummary(query: UsageQuery = {}) {
     if (query.sessionId) this.usageOwnerForSession(query.sessionId);
-    return this.usageLedger.summary(query, this.sessionManager.getStorageDir());
+    const root = this.sessionManager.getStorageDir();
+    const sessionIds =
+      query.scope === "session" && query.sessionId
+        ? [
+            query.sessionId,
+            ...(query.includeChildren ? descendantSessionIds(root, query.sessionId) : []),
+          ]
+        : undefined;
+    return this.usageLedger.summary(query, root, sessionIds);
   }
 
   recordExternalUsage(sessionId: string, input: ExternalBilledUsage): void {

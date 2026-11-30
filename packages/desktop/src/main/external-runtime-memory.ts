@@ -335,7 +335,7 @@ export class ExternalRuntimeMemory {
       );
     }
     const storage = this.deps.storageDir ?? sessionsRoot();
-    const ledger = new UsageLedger({ storageDir: join(storage, ".usage-ledger") });
+    const ledger = new UsageLedger({ sessionsRoot: storage });
     const sessions = new SessionManager(storage);
     const state = sessions.readSessionState(snapshot.sessionId);
     if (!state || !ledger.adoptSession(snapshot.sessionId, state.costState, storage))

@@ -6,7 +6,7 @@ import {
   type UsageQuery,
   type UsageSummary,
 } from "@cjhyy/code-shell-core";
-import { join } from "node:path";
+import { descendantSessionIds } from "@cjhyy/code-shell-core/internal";
 import { assertDesktopSessionId } from "./session-validation.js";
 
 export function readUsageHistory(
@@ -17,7 +17,7 @@ export function readUsageHistory(
     throw new Error("Invalid usage query");
   const scope = query.scope ?? (query.sessionId ? "session" : "store");
   if (scope !== "session" && scope !== "store") throw new Error("Invalid history scope");
-  const ledger = new UsageLedger({ storageDir: join(sessionsDir, ".usage-ledger") });
+  const ledger = new UsageLedger({ sessionsRoot: sessionsDir });
   if (scope === "session") {
     assertDesktopSessionId(query.sessionId!);
     const state = new SessionManager(sessionsDir).readSessionState(query.sessionId!);
@@ -28,5 +28,12 @@ export function readUsageHistory(
     )
       ledger.noteHistoricalGap(query.sessionId!, sessionsDir);
   }
-  return ledger.summary({ ...query, scope }, sessionsDir);
+  const sessionIds =
+    scope === "session"
+      ? [
+          query.sessionId!,
+          ...(query.includeChildren ? descendantSessionIds(sessionsDir, query.sessionId!) : []),
+        ]
+      : undefined;
+  return ledger.summary({ ...query, scope }, sessionsDir, sessionIds);
 }

@@ -722,7 +722,7 @@ describe("ExternalRuntimeService", () => {
           { text: "record actual submission", clientMessageId: "cli-record" },
           77,
         );
-        const ledger = new UsageLedger({ storageDir: join(sessionsRoot(), ".usage-ledger") });
+        const ledger = new UsageLedger({ sessionsRoot: sessionsRoot() });
         expect(ledger.summary({ scope: "store" })).toMatchObject({
           requests: 1,
           totalTokens: 23,

@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { join } from "node:path";
 import { UsageLedger, type TokenUsage, type TerminalReason } from "@cjhyy/code-shell-core";
 
 /** A CLI submission can contain several models and API calls. */
@@ -15,7 +14,7 @@ export function captureExternalRuntimeUsage(input: {
   /** Recheck directory/run custody, then return its current accounting reference. */
   currentCostState(): unknown;
 }): (usage: TokenUsage | undefined, reason: TerminalReason) => void {
-  const ledger = new UsageLedger({ storageDir: join(input.root, ".usage-ledger") });
+  const ledger = new UsageLedger({ sessionsRoot: input.root });
   // Only the operation lease may establish accounting ownership. Never mint a
   // replacement owner here or scan historical receipts on the send path.
   if (!ledger.adoptSession(input.sessionId, input.costState, input.root))

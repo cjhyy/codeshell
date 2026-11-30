@@ -23,7 +23,7 @@ function fixture() {
   const key = { wrapped: "enc:fixture:ledger", secret: randomBytes(32).toString("hex") };
   const sid = "fixture",
     runId = "first";
-  const usage = new UsageLedger({ storageDir: join(root, ".usage-ledger") });
+  const usage = new UsageLedger({ sessionsRoot: root });
   mkdirSync(join(root, sid));
   const state = {
     sessionId: sid,

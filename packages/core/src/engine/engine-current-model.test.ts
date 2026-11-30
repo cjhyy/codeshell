@@ -43,7 +43,7 @@ describe("shared current model configuration", () => {
       settings: new SettingsManager(a, "full"),
       mcpPool: new MCPManager(registry),
       costTracker: {} as never,
-      usageStorageDir: join(a, "usage"),
+      usageSessionsRoot: join(a, "usage"),
     });
     mkdirSync(join(home, ".code-shell"), { recursive: true });
     writeFileSync(
@@ -380,7 +380,7 @@ describe("shared current model configuration", () => {
       settings: new SettingsManager(cwd, "project"),
       mcpPool,
       costTracker: {} as never,
-      usageStorageDir: join(cwd, "usage"),
+      usageSessionsRoot: join(cwd, "usage"),
     });
     const catalogFile = join(home, ".code-shell", "model-catalog.user.json");
     mkdirSync(join(home, ".code-shell"), { recursive: true });

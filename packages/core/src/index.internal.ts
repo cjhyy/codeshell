@@ -76,6 +76,9 @@ export {
   withoutLocalContextState,
 } from "./session/context-messages.js";
 export { isEphemeralSessionState, listSessionEntries } from "./session/session-manager.js";
+// Session deletion keeps billed usage; hosts move legacy flat receipts once.
+export { detachSessionUsage, migrateLegacyUsageReceipts } from "./cost-ledger/receipt-files.js";
+export { descendantSessionIds } from "./session/session-list.js";
 export { sanitizeContent } from "./logging/sanitize-messages.js";
 export { McpResponseTooLargeError } from "./tool-system/mcp-results.js";
 export {

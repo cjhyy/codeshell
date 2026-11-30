@@ -107,17 +107,13 @@ function runtime(root: string) {
     mcpPool: new MCPManager(registry),
     settings: new SettingsManager(root, "isolated"),
     costTracker: new CostTracker(),
-    usageStorageDir: join(root, "ledger"),
+    usageSessionsRoot: join(root, "ledger"),
   });
   cleanups.push(() => value.close());
   return value;
 }
 
-test("real Engine child execution rolls up leaf costs once and keeps Session/Runtime views distinct", async () => {
-  const root = directory();
-  const rt = runtime(root);
-  // Each Session's tools come from its own preset; load the host tool eagerly.
-  const parent = engine(root, rt, ["CostChild"]);
+function registerCostChild(parent: Engine) {
   parent.registerCustomTool(
     {
       name: "CostChild",
@@ -139,6 +135,14 @@ test("real Engine child execution rolls up leaf costs once and keeps Session/Run
       ).text;
     },
   );
+}
+
+test("real Engine child execution rolls up leaf costs once and keeps Session/Runtime views distinct", async () => {
+  const root = directory();
+  const rt = runtime(root);
+  // Each Session's tools come from its own preset; load the host tool eagerly.
+  const parent = engine(root, rt, ["CostChild"]);
+  registerCostChild(parent);
   const result = await parent.run("Run the fixture", {
     sessionId: "cost-parent",
     behaviorMode: "quiet",
@@ -165,6 +169,19 @@ test("real Engine child execution rolls up leaf costs once and keeps Session/Run
   expect(rt.usageLedger.summary().totalTokens).toBe(paidCalls * 120);
   expect(rt.usageLedger.summary().byPurpose.find((p) => p.purpose === "title")?.requests).toBe(1);
   expect(rt.usageLedger.summary().unknownCostRequests).toBe(0);
+});
+
+test("a restarted Engine rolls persisted child receipts into the parent", async () => {
+  const root = directory();
+  const parent = engine(root, undefined, ["CostChild"]);
+  registerCostChild(parent);
+  await parent.run("Run the fixture", { sessionId: "disk-parent", behaviorMode: "quiet" });
+  const total = paidCalls;
+  await parent.dispose();
+  const restarted = engine(root);
+  const query = { scope: "session", sessionId: "disk-parent" } as const;
+  expect(restarted.getUsageSummary({ ...query, includeChildren: true }).requests).toBe(total);
+  expect(restarted.getUsageSummary(query).requests).toBeLessThan(total);
 });
 
 test("late title stays with its original Session while same SID in another identity bills separately", async () => {

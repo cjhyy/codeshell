@@ -16,7 +16,7 @@ function fixture() {
   const root = mkdtempSync(join(tmpdir(), "codeshell-usage-buckets-"));
   roots.push(root);
   let clock = 0;
-  const ledger = new UsageLedger({ storageDir: root, now: () => clock });
+  const ledger = new UsageLedger({ sessionsRoot: root, now: () => clock });
   const bill = (
     at: number,
     options: {

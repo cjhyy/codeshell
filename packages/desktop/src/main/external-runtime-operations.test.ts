@@ -400,7 +400,7 @@ test("cold external submissions never scan disk billing history", () => {
 
 test("cold external leases retain the adopted cost store and auxiliary receipts", () => {
   const f = fixture();
-  const ledger = new UsageLedger({ storageDir: join(f.root, ".usage-ledger") });
+  const ledger = new UsageLedger({ sessionsRoot: f.root });
   expect(
     ledger.adoptSession(f.sessionId, f.sessions.readSessionState(f.sessionId)!.costState, f.root),
   ).toBe(true);
@@ -441,7 +441,7 @@ test("cold external leases retain the adopted cost store and auxiliary receipts"
       cumulativeCacheCreationTokens: 0,
     });
     expect(state.costState).toEqual(JSON.parse(JSON.stringify(costState)));
-    const restarted = new UsageLedger({ storageDir: join(f.root, ".usage-ledger") });
+    const restarted = new UsageLedger({ sessionsRoot: f.root });
     expect(restarted.adoptSession(f.sessionId, state.costState, f.root)).toBe(true);
     const summary = restarted.summary({ scope: "session", sessionId: f.sessionId }, f.root);
     expect(summary).toEqual(expectedSummary);
@@ -492,7 +492,7 @@ test("invalid or superseded accounting owners cannot replace Session metadata", 
 
 test("a migrated data directory rejects adoption repeatedly without rewriting either ledger or state", () => {
   const f = fixture();
-  const usage = new UsageLedger({ storageDir: join(f.root, ".usage-ledger") });
+  const usage = new UsageLedger({ sessionsRoot: f.root });
   usage.adoptSession(f.sessionId, f.sessions.readSessionState(f.sessionId)!.costState, f.root);
   const receipt = usage.begin(usage.owner(f.sessionId, "paid-history", [], "main", f.root), {
     provider: "openai",
@@ -510,7 +510,7 @@ test("a migrated data directory rejects adoption repeatedly without rewriting ei
   const original = readFileSync(join(f.root, f.sessionId, "state.json"));
   const migratedState = readFileSync(join(migrated, f.sessionId, "state.json"));
   const ledgerSnapshot = (root: string) =>
-    readdirSync(join(root, ".usage-ledger"), { recursive: true, withFileTypes: true })
+    readdirSync(join(root, f.sessionId, "usage"), { recursive: true, withFileTypes: true })
       .filter((file) => file.isFile())
       .map((file) => readFileSync(join(file.parentPath, file.name)).toString());
   const ledger = ledgerSnapshot(migrated);

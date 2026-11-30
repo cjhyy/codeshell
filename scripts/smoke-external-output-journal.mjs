@@ -268,7 +268,7 @@ process.env.CODESHELL_OUTPUT_PARTS = "1";
     workspaceProfile: "fixture-profile",
   });
   const ledgerRoot = manager.getStorageDir();
-  const ledger = new core.UsageLedger({ storageDir: join(ledgerRoot, ".usage-ledger") });
+  const ledger = new core.UsageLedger({ sessionsRoot: ledgerRoot });
   const auxiliaryUsage = {
     promptTokens: 30,
     completionTokens: 3,
@@ -367,7 +367,7 @@ process.env.CODESHELL_OUTPUT_PARTS = "1";
     // Reopen independently: keep the auxiliary API request and this CLI turn
     // separate, without importing the provider's older thread totals.
     const restartedLedger = new core.UsageLedger({
-      storageDir: join(ledgerRoot, ".usage-ledger"),
+      sessionsRoot: ledgerRoot,
     });
     assert.equal(restartedLedger.adoptSession(id, state.costState, ledgerRoot), true);
     const summary = restartedLedger.summary({ scope: "session", sessionId: id }, ledgerRoot);

@@ -1,5 +1,4 @@
 import { lstatSync } from "node:fs";
-import { join } from "node:path";
 import {
   SessionManager,
   UsageLedger,
@@ -56,7 +55,7 @@ export class ExternalRuntimeOperationRun {
     this.input = input = Object.freeze({ ...input });
     this.root = input.root ?? sessionsRoot();
     const sessions = new SessionManager(this.root);
-    this.usage = new UsageLedger({ storageDir: join(this.root, ".usage-ledger") });
+    this.usage = new UsageLedger({ sessionsRoot: this.root });
     sessions.updateSessionRunState(input.sessionId, input.runId, (state) => {
       if (state.status !== "active" || !input.isCurrent()) throw new Error("External run changed");
       const adopted = this.usage.adoptSession(input.sessionId, state.costState, this.root);

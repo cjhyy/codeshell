@@ -88,7 +88,7 @@ test("temporary auxiliary sources obey the independent ephemeral switch; an unkn
 test("helper usage is charged to the source Session's ledger under an auxiliary purpose", () => {
   const { root, sessions } = fixture();
   sessions.create("/workspace/mimi", "fixture", "fixture", "mimi-source");
-  const writer = new UsageLedger({ storageDir: join(root, ".usage-ledger") });
+  const writer = new UsageLedger({ sessionsRoot: root });
   const reference = writer.sessionReference("mimi-source", root);
   sessions.updateSessionState("mimi-source", { costState: reference });
   const state = sessions.readSessionState("mimi-source");

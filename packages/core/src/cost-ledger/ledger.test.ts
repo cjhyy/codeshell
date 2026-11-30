@@ -1,6 +1,9 @@
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { createHash } from "node:crypto";
 import {
+  existsSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -16,6 +19,7 @@ import { installFixtureNetworkGuard } from "../../../../tests/helpers/network-fi
 const network = installFixtureNetworkGuard();
 afterAll(() => network.restore());
 const { UsageLedger } = await import("./store.js");
+const { detachSessionUsage, migrateLegacyUsageReceipts } = await import("./receipt-files.js");
 const { withUsageOwner } = await import("./context.js");
 const { createLLMClient } = await import("../llm/client-factory.js");
 const { LLMClientBase } = await import("../llm/client-base.js");
@@ -47,6 +51,9 @@ function directory() {
   roots.push(root);
   return root;
 }
+const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+/** Where a ledger without a Session directory keeps one Session's receipts. */
+const detached = (root: string, sid: string) => join(root, ".usage-ledger", "sessions", sid);
 function bill(ledger: InstanceType<typeof UsageLedger>, sid: string, ancestors: string[] = []) {
   const receipt = ledger.begin(ledger.owner(sid, "run", ancestors), identity);
   ledger.settle(receipt, usage);
@@ -71,8 +78,8 @@ const options = { systemPrompt: "", messages: [{ role: "user" as const, content:
 
 test("same SID in two Runtimes is isolated; restart requires its matching persisted reference", () => {
   const storageDir = directory();
-  const first = new UsageLedger({ storageDir });
-  const second = new UsageLedger({ storageDir });
+  const first = new UsageLedger({ sessionsRoot: storageDir });
+  const second = new UsageLedger({ sessionsRoot: storageDir });
   bill(first, "same");
   bill(second, "same");
   expect(first.summary().requests).toBe(1);
@@ -80,18 +87,18 @@ test("same SID in two Runtimes is isolated; restart requires its matching persis
   expect(first.summary({ scope: "session", sessionId: "same" }).requests).toBe(1);
   expect(second.summary({ scope: "session", sessionId: "same" }).requests).toBe(1);
   expect(first.summary({ scope: "store" }).requests).toBe(2);
-  const restarted = new UsageLedger({ storageDir });
+  const restarted = new UsageLedger({ sessionsRoot: storageDir });
   expect(restarted.summary({ scope: "session", sessionId: "same" }).requests).toBe(0);
   expect(restarted.adoptSession("same", first.sessionState("same"))).toBe(true);
   expect(restarted.summary({ scope: "session", sessionId: "same" }).requests).toBe(1);
   expect(restarted.adoptSession("fork", first.sessionState("same"))).toBe(false);
-  const foreign = new UsageLedger({ storageDir, namespace: "another-host" });
+  const foreign = new UsageLedger({ sessionsRoot: storageDir, namespace: "another-host" });
   expect(foreign.adoptSession("same", first.sessionState("same"))).toBe(false);
   expect(foreign.summary({ scope: "store" }).requests).toBe(0);
 });
 
 test("ownership references do not read or summarize historical receipts", () => {
-  const ledger = new UsageLedger({ storageDir: directory() });
+  const ledger = new UsageLedger({ sessionsRoot: directory() });
   const scan = spyOn(ledger, "summary").mockImplementation(() => {
     throw new Error("history scan on admission");
   });
@@ -110,7 +117,7 @@ test("ownership references do not read or summarize historical receipts", () => 
 
 test("fresh readers share parsed receipts without sharing runtime or Session owners", () => {
   const storageDir = directory();
-  const writer = new UsageLedger({ storageDir });
+  const writer = new UsageLedger({ sessionsRoot: storageDir });
   const receipt = bill(writer, "same");
   const reference = writer.sessionReference("same");
   const originalParse = JSON.parse;
@@ -121,32 +128,31 @@ test("fresh readers share parsed receipts without sharing runtime or Session own
   });
   const now = spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
   try {
-    const first = new UsageLedger({ storageDir });
+    const first = new UsageLedger({ sessionsRoot: storageDir });
     expect(first.adoptSession("same", reference)).toBe(true);
     expect(first.summary({ scope: "session", sessionId: "same" }).requests).toBe(1);
     expect(receiptParses).toBe(1);
-    const second = new UsageLedger({ storageDir });
+    const second = new UsageLedger({ sessionsRoot: storageDir });
     expect(second.summary({ scope: "session", sessionId: "same" }).requests).toBe(0);
     expect(second.summary().requests).toBe(0);
     expect(second.adoptSession("same", reference)).toBe(true);
     expect(second.summary({ scope: "session", sessionId: "same" }).requests).toBe(1);
     expect(receiptParses).toBe(1);
-    const folder = join(storageDir, readdirSync(storageDir)[0]!);
-    const file = join(folder, `${receipt.requestId}.json`);
+    const file = join(detached(storageDir, "same"), `${receipt.requestId}.json`);
     writeFileSync(
       `${file}.tmp`,
       JSON.stringify({ ...receipt, usage: { ...usage, promptTokens: 300, totalTokens: 320 } }),
     );
     renameSync(`${file}.tmp`, file);
-    const third = new UsageLedger({ storageDir });
+    const third = new UsageLedger({ sessionsRoot: storageDir });
     expect(third.adoptSession("same", reference)).toBe(true);
     expect(third.summary({ scope: "session", sessionId: "same" }).promptTokens).toBe(300);
     expect(receiptParses).toBe(2);
     rmSync(file);
     expect(first.summary({ scope: "session", sessionId: "same" }).requests).toBe(0);
-    const anotherRoot = new UsageLedger({ storageDir: directory() });
+    const anotherRoot = new UsageLedger({ sessionsRoot: directory() });
     expect(anotherRoot.summary({ scope: "store" }).requests).toBe(0);
-    const anotherNamespace = new UsageLedger({ storageDir, namespace: "other" });
+    const anotherNamespace = new UsageLedger({ sessionsRoot: storageDir, namespace: "other" });
     expect(anotherNamespace.summary({ scope: "store" }).requests).toBe(0);
     expect(anotherNamespace.adoptSession("same", reference)).toBe(false);
   } finally {
@@ -170,7 +176,7 @@ test("parent rollup includes each child receipt once while Runtime sums only lea
 
 test("unknown pricing, missing usage, pending and corrupt records never become free requests", () => {
   const storageDir = directory();
-  const ledger = new UsageLedger({ storageDir });
+  const ledger = new UsageLedger({ sessionsRoot: storageDir });
   const owner = ledger.owner("source");
   const unpriced = ledger.begin(owner, { provider: "custom", model: "gpt-4o" });
   ledger.settle(unpriced, usage);
@@ -180,9 +186,8 @@ test("unknown pricing, missing usage, pending and corrupt records never become f
   expect(summary.unknownCostRequests).toBe(2);
   expect(summary.unknownUsageRequests).toBe(1);
   expect(summary.knownEstimatedCostUsd).toBe(0);
-  const folder = join(storageDir, readdirSync(storageDir)[0]!);
-  writeFileSync(join(folder, `${"a".repeat(64)}.json`), "broken");
-  const restarted = new UsageLedger({ storageDir });
+  writeFileSync(join(detached(storageDir, "source"), `${"a".repeat(64)}.json`), "broken");
+  const restarted = new UsageLedger({ sessionsRoot: storageDir });
   expect(restarted.summary({ scope: "store" }).partial).toBe(true);
   expect(restarted.summary({ scope: "store" }).unknownUsageRequests).toBe(1);
   expect(restarted.summary({ scope: "store", limit: 1 }).nextCursor).toBeDefined();
@@ -190,13 +195,13 @@ test("unknown pricing, missing usage, pending and corrupt records never become f
 
 test("external receipts deduplicate across restart and reject conflicting usage/owners", () => {
   const storageDir = directory();
-  const ledger = new UsageLedger({ storageDir });
+  const ledger = new UsageLedger({ sessionsRoot: storageDir });
   const input = { ...identity, source: "external-test", requestId: "physical-call-1", usage };
   const reference = ledger.sessionState("source");
   ledger.recordExternal(ledger.owner("source"), input);
   ledger.recordExternal(ledger.owner("source"), input);
   expect(ledger.summary().requests).toBe(1);
-  const restarted = new UsageLedger({ storageDir });
+  const restarted = new UsageLedger({ sessionsRoot: storageDir });
   restarted.adoptSession("source", reference);
   restarted.recordExternal(restarted.owner("source"), input);
   expect(restarted.summary({ scope: "session", sessionId: "source" }).requests).toBe(1);
@@ -207,7 +212,7 @@ test("external receipts deduplicate across restart and reject conflicting usage/
       usage: { ...usage, promptTokens: 200 },
     }),
   ).toThrow("conflict");
-  const folder = join(storageDir, readdirSync(storageDir)[0]!);
+  const folder = detached(storageDir, "source");
   const raw = readFileSync(join(folder, readdirSync(folder)[0]!), "utf8");
   expect(raw).not.toContain("test-secret");
   expect(JSON.parse(raw).pricing.source).toBe("model-metadata");
@@ -215,7 +220,7 @@ test("external receipts deduplicate across restart and reject conflicting usage/
 
 test("ledger and legacy observer exceptions cannot cause additional paid provider attempts", async () => {
   const storageDir = directory();
-  const ledger = new UsageLedger({ storageDir });
+  const ledger = new UsageLedger({ sessionsRoot: storageDir });
   // A regular file at the configured root forces all durable writes to fail.
   rmSync(storageDir, { recursive: true });
   writeFileSync(storageDir, "blocked");
@@ -409,7 +414,7 @@ test("two processes cannot overwrite an external receipt after both observe it a
   const code = `import { UsageLedger } from ${JSON.stringify(modulePath)};
     import { existsSync, writeFileSync } from 'node:fs';
     const [root, ready, gate] = process.argv.slice(-3);
-    const ledger = new UsageLedger({storageDir:root});
+    const ledger = new UsageLedger({sessionsRoot:root});
     const original = ledger.begin.bind(ledger);
     ledger.begin = (...args) => {
       writeFileSync(ready, 'ready');
@@ -445,7 +450,9 @@ test("two processes cannot overwrite an external receipt after both observe it a
       }),
     );
     expect(outputs.sort()).toEqual(["External usage identity conflict", "written"]);
-    expect(new UsageLedger({ storageDir }).summary({ scope: "store" }).requests).toBe(1);
+    expect(new UsageLedger({ sessionsRoot: storageDir }).summary({ scope: "store" }).requests).toBe(
+      1,
+    );
   } finally {
     for (const child of processes) child.kill();
   }
@@ -453,14 +460,13 @@ test("two processes cannot overwrite an external receipt after both observe it a
 
 function foreignSessionLedger(sid: string) {
   const storageDir = directory();
-  const writer = new UsageLedger({ storageDir });
+  const writer = new UsageLedger({ sessionsRoot: storageDir });
   const receipt = bill(writer, sid);
   // A second Runtime (worker restart, another process) sees the receipt only on
   // disk. Its clock is past the settle window, so unchanged files are cacheable.
-  const reader = new UsageLedger({ storageDir, now: () => Date.now() + 60_000 });
+  const reader = new UsageLedger({ sessionsRoot: storageDir, now: () => Date.now() + 60_000 });
   expect(reader.adoptSession(sid, writer.sessionState(sid))).toBe(true);
-  const folder = join(storageDir, readdirSync(storageDir)[0]!);
-  return { reader, file: join(folder, `${receipt.requestId}.json`) };
+  return { reader, file: join(detached(storageDir, sid), `${receipt.requestId}.json`) };
 }
 
 test.skipIf(process.platform === "win32")(
@@ -515,7 +521,7 @@ test("legacy coverage gaps remain explicit after the Session reference is saved 
 
 test("copied Session references cannot adopt the same SID in another storage scope", () => {
   const storageDir = directory();
-  const ledger = new UsageLedger({ storageDir });
+  const ledger = new UsageLedger({ sessionsRoot: storageDir });
   const owner = ledger.owner("same", undefined, [], "main", "/private/session-scope-A");
   const receipt = ledger.begin(owner, identity);
   ledger.settle(receipt, usage);
@@ -527,7 +533,7 @@ test("copied Session references cannot adopt the same SID in another storage sco
   expect(
     ledger.summary({ scope: "session", sessionId: "same" }, "/private/session-scope-B").requests,
   ).toBe(0);
-  const restarted = new UsageLedger({ storageDir });
+  const restarted = new UsageLedger({ sessionsRoot: storageDir });
   expect(
     restarted.adoptSession("same", structuredClone(reference), "/private/session-scope-B"),
   ).toBe(false);
@@ -539,12 +545,16 @@ test("copied Session references cannot adopt the same SID in another storage sco
   ).toBe(1);
   const unpinned = { ...reference, sessionScopeId: undefined };
   expect(
-    new UsageLedger({ storageDir }).adoptSession("same", unpinned, "/private/session-scope-A"),
+    new UsageLedger({ sessionsRoot: storageDir }).adoptSession(
+      "same",
+      unpinned,
+      "/private/session-scope-A",
+    ),
   ).toBe(false);
 });
 
 test("public ledger queries reject malformed scope, ownership and pagination before scanning", () => {
-  const ledger = new UsageLedger({ storageDir: directory() });
+  const ledger = new UsageLedger({ sessionsRoot: directory() });
   for (const invalid of [
     null,
     [],
@@ -562,4 +572,121 @@ test("public ledger queries reject malformed scope, ownership and pagination bef
   }
   expect(() => ledger.summary({ scope: "session" })).toThrow("Session is required");
   expect(ledger.summary().persistenceErrors).toBe(0);
+});
+
+test("receipts live in their Session directory, or in the detached area when it is absent", () => {
+  const root = directory();
+  mkdirSync(join(root, "kept"));
+  const ledger = new UsageLedger({ sessionsRoot: root });
+  const kept = bill(ledger, "kept");
+  const gone = bill(ledger, "gone");
+  expect(readdirSync(join(root, "kept", "usage"))).toEqual([`${kept.requestId}.json`]);
+  expect(readdirSync(detached(root, "gone"))).toEqual([`${gone.requestId}.json`]);
+  expect(existsSync(join(root, "gone"))).toBe(false);
+  const restarted = new UsageLedger({ sessionsRoot: root });
+  expect(restarted.summary({ scope: "store" })).toMatchObject({ requests: 2, partial: false });
+});
+
+test("a late write never recreates a deleted Session directory", () => {
+  const root = directory();
+  mkdirSync(join(root, "deleting"));
+  const ledger = new UsageLedger({ sessionsRoot: root });
+  const receipt = ledger.begin(ledger.owner("deleting", "run"), identity);
+  rmSync(join(root, "deleting"), { recursive: true });
+  ledger.settle(receipt, usage);
+  ledger.finish(receipt, "completed");
+  expect(existsSync(join(root, "deleting"))).toBe(false);
+  expect(new UsageLedger({ sessionsRoot: root }).summary({ scope: "store" }).requests).toBe(1);
+});
+
+test("Session ids that are not plain directory names are hashed, never joined", () => {
+  const root = directory();
+  const ledger = new UsageLedger({ sessionsRoot: root });
+  for (const sid of ["../escape", ".usage-ledger", "a/b"]) bill(ledger, sid);
+  expect(existsSync(join(root, "..", "escape"))).toBe(false);
+  expect(readdirSync(root)).toEqual([".usage-ledger"]);
+  expect(readdirSync(join(root, ".usage-ledger", "sessions")).sort()).toEqual(
+    ["../escape", ".usage-ledger", "a/b"].map(sha256).sort(),
+  );
+});
+
+test("a Session query parses only that Session's receipts", () => {
+  const root = directory();
+  for (const sid of ["mine", "other"]) mkdirSync(join(root, sid));
+  const writer = new UsageLedger({ sessionsRoot: root });
+  bill(writer, "mine");
+  const foreign = [bill(writer, "other"), bill(writer, "other")].map((r) => r.requestId);
+  const reference = writer.sessionReference("mine");
+  const originalParse = JSON.parse;
+  let foreignParses = 0;
+  const parse = spyOn(JSON, "parse").mockImplementation((raw, reviver) => {
+    if (typeof raw === "string" && foreign.some((id) => raw.includes(id))) foreignParses++;
+    return originalParse(raw, reviver);
+  });
+  try {
+    const reader = new UsageLedger({ sessionsRoot: root });
+    expect(reader.adoptSession("mine", reference)).toBe(true);
+    expect(reader.summary({ scope: "session", sessionId: "mine" }).requests).toBe(1);
+    expect(foreignParses).toBe(0);
+  } finally {
+    parse.mockRestore();
+  }
+});
+
+test("child rollups read the descendant Sessions the caller names", () => {
+  const root = directory();
+  for (const sid of ["parent", "child"]) mkdirSync(join(root, sid));
+  const writer = new UsageLedger({ sessionsRoot: root });
+  bill(writer, "parent");
+  bill(writer, "child", ["parent"]);
+  const reader = new UsageLedger({ sessionsRoot: root });
+  expect(reader.adoptSession("parent", writer.sessionReference("parent"))).toBe(true);
+  const query = { scope: "session", sessionId: "parent", includeChildren: true } as const;
+  expect(reader.summary(query, "default", ["parent", "child"]).requests).toBe(2);
+  expect(reader.summary(query, "default", ["parent"]).requests).toBe(1);
+});
+
+test("legacy flat receipts move once into Session storage, even with concurrent migrations", async () => {
+  const root = directory();
+  mkdirSync(join(root, "kept"));
+  const legacy = join(root, ".usage-ledger", sha256("default"));
+  mkdirSync(legacy, { recursive: true });
+  const memory = new UsageLedger();
+  const kept = bill(memory, "kept");
+  const gone = bill(memory, "gone");
+  for (const receipt of [kept, gone])
+    writeFileSync(join(legacy, `${receipt.requestId}.json`), JSON.stringify(receipt));
+  writeFileSync(join(legacy, `${"a".repeat(64)}.json`), "broken");
+  writeFileSync(join(legacy, `.${kept.requestId}.leftover.tmp`), "partial write");
+  expect(new UsageLedger({ sessionsRoot: root }).summary({ scope: "store" }).partial).toBe(true);
+  await Promise.all([migrateLegacyUsageReceipts(root), migrateLegacyUsageReceipts(root)]);
+  expect(existsSync(legacy)).toBe(false);
+  expect(readdirSync(join(root, "kept", "usage"))).toEqual([`${kept.requestId}.json`]);
+  expect(readdirSync(detached(root, "gone"))).toEqual([`${gone.requestId}.json`]);
+  expect(readdirSync(join(root, ".usage-ledger", "invalid"))).toEqual([`${"a".repeat(64)}.json`]);
+  expect(new UsageLedger({ sessionsRoot: root }).summary({ scope: "store" })).toMatchObject({
+    requests: 2,
+    partial: false,
+  });
+  await migrateLegacyUsageReceipts(root);
+  expect(existsSync(legacy)).toBe(false);
+});
+
+test("deleting a Session first moves its receipts to the detached area", async () => {
+  const root = directory();
+  mkdirSync(join(root, "doomed"));
+  const ledger = new UsageLedger({ sessionsRoot: root });
+  const first = bill(ledger, "doomed");
+  await detachSessionUsage(root, "doomed");
+  expect(existsSync(join(root, "doomed", "usage"))).toBe(false);
+  expect(readdirSync(detached(root, "doomed"))).toEqual([`${first.requestId}.json`]);
+  const second = bill(ledger, "doomed");
+  expect(readdirSync(join(root, "doomed", "usage"))).toEqual([`${second.requestId}.json`]);
+  await detachSessionUsage(root, "doomed");
+  expect(readdirSync(detached(root, "doomed")).sort()).toEqual(
+    [first, second].map((r) => `${r.requestId}.json`).sort(),
+  );
+  await detachSessionUsage(root, "never-had-usage");
+  await detachSessionUsage(root, "../escape");
+  expect(new UsageLedger({ sessionsRoot: root }).summary({ scope: "store" }).requests).toBe(2);
 });

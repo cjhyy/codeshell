@@ -13,7 +13,7 @@ function fixture() {
   const sessionsDir = mkdtempSync(join(tmpdir(), "desktop-cost-history-"));
   directories.push(sessionsDir);
   const sessions = new SessionManager(sessionsDir);
-  const ledger = new UsageLedger({ storageDir: join(sessionsDir, ".usage-ledger") });
+  const ledger = new UsageLedger({ sessionsRoot: sessionsDir });
   for (const sid of ["parent", "child", "other"]) {
     sessions.create("/workspace", "gpt-4o", "openai", sid, sid === "child" ? "parent" : null);
     const owner = ledger.owner(

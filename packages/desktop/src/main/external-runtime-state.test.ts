@@ -129,7 +129,7 @@ describe("external runtime durable state", () => {
       recorder.finishIfMissing();
     }
     const sessions = new SessionManager();
-    const ledger = new UsageLedger({ storageDir: join(sessionsRoot(), ".usage-ledger") });
+    const ledger = new UsageLedger({ sessionsRoot: sessionsRoot() });
     sessions.updateSessionState("late-memory-owner", {
       costState: ledger.sessionState("late-memory-owner", sessionsRoot()),
     });
@@ -1096,10 +1096,9 @@ describe("external CLI usage receipts", () => {
     const recorder = new ExternalRuntimeSessionRecorder(sessionId, testHome, "requested", provider);
     const manager = new SessionManager();
     const root = manager.getStorageDir();
-    const ledger = new UsageLedger({ storageDir: join(root, ".usage-ledger") });
+    const ledger = new UsageLedger({ sessionsRoot: root });
     manager.updateSessionState(sessionId, { costState: ledger.sessionReference(sessionId, root) });
-    const summary = () =>
-      new UsageLedger({ storageDir: join(root, ".usage-ledger") }).summary({ scope: "store" });
+    const summary = () => new UsageLedger({ sessionsRoot: root }).summary({ scope: "store" });
     return { recorder, manager, root, ledger, sessionId, summary };
   }
 

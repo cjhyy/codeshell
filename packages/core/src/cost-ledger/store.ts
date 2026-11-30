@@ -1,10 +1,26 @@
 import { createHash, randomUUID } from "node:crypto";
-import { linkSync, mkdirSync, opendirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  linkSync,
+  opendirSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+  type Dir,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import type { TokenUsage } from "../types.js";
 import type { UsageOwner } from "./context.js";
 import { PinnedFileCache } from "./pinned-file-cache.js";
 import { estimateReceipt } from "./pricing.js";
+import {
+  allReceiptDirectories,
+  ensureReceiptDirectory,
+  legacyReceiptDirectory,
+  RECEIPT_FILE,
+  receiptDirectory,
+  sessionReceiptDirectories,
+} from "./receipt-files.js";
 import { summarizeReceipts } from "./summary.js";
 import type {
   ExternalBilledUsage,
@@ -15,6 +31,7 @@ import type {
 } from "./types.js";
 
 const MAX_RECEIPTS = 10_000;
+const MAX_QUERY_SESSIONS = 10_000;
 const MAX_RECEIPT_BYTES = 16_384;
 // A receipt changed this recently may still be rewritten within the same
 // timestamp tick, so its file identity cannot yet prove a parsed copy current.
@@ -91,12 +108,13 @@ function normalizeUsage(value: unknown): TokenUsage | null {
       : { cacheCreationTokens: usage.cacheCreationTokens }),
   };
 }
-function validReceipt(value: unknown, namespace: string): value is UsageReceipt {
+/** Namespaces share Session folders: readers validate the shape and skip foreign namespaces. */
+function validReceipt(value: unknown): value is UsageReceipt {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const r = value as UsageReceipt;
   return (
     r.version === 1 &&
-    r.namespace === namespace &&
+    textId(r.namespace) &&
     /^[a-f0-9]{64}$/.test(r.requestId) &&
     textId(r.runtimeId) &&
     textId(r.sessionId) &&
@@ -134,12 +152,11 @@ function validReceipt(value: unknown, namespace: string): value is UsageReceipt 
 }
 
 function receiptCache(
-  directory: string | undefined,
-  namespace: string,
+  sessionsRoot: string | undefined,
   now?: () => number,
 ): PinnedFileCache<UsageReceipt> {
   // Custom clocks belong to their caller; do not share timestamp assumptions.
-  const cacheKey = directory && !now ? JSON.stringify([resolve(directory), namespace]) : undefined;
+  const cacheKey = sessionsRoot && !now ? resolve(sessionsRoot) : undefined;
   const cached = cacheKey ? receiptCaches.get(cacheKey) : undefined;
   if (cached) {
     receiptCaches.delete(cacheKey!);
@@ -154,7 +171,7 @@ function receiptCache(
     now: now ?? (() => Date.now()),
     parse: (raw, id) => {
       const receipt: unknown = JSON.parse(raw);
-      return validReceipt(receipt, namespace) && receipt.requestId === id ? receipt : undefined;
+      return validReceipt(receipt) && receipt.requestId === id ? receipt : undefined;
     },
   });
   if (cacheKey) {
@@ -165,11 +182,15 @@ function receiptCache(
   return cache;
 }
 
-/** Per-request atomic files avoid a shared read/add/write total and asynchronous locks. */
+/**
+ * Per-request atomic files avoid a shared read/add/write total and asynchronous
+ * locks. Each Session keeps its receipts in its own folder (see receipt-files).
+ */
 export class UsageLedger {
   readonly namespace: string;
   readonly runtimeId: string;
-  private readonly directory?: string;
+  /** The Sessions root; without one, receipts live in memory only. */
+  private readonly root?: string;
   private readonly now: () => number;
   private readonly records = new Map<string, UsageReceipt>();
   /**
@@ -194,7 +215,7 @@ export class UsageLedger {
 
   constructor(
     options: {
-      storageDir?: string;
+      sessionsRoot?: string;
       namespace?: string;
       runtimeId?: string;
       now?: () => number;
@@ -204,11 +225,9 @@ export class UsageLedger {
     this.runtimeId = options.runtimeId ?? randomUUID();
     if (!textId(this.namespace) || !textId(this.runtimeId))
       throw new Error("Invalid usage namespace");
-    this.directory =
-      options.storageDir &&
-      join(options.storageDir, createHash("sha256").update(this.namespace).digest("hex"));
+    this.root = options.sessionsRoot;
     this.now = options.now ?? Date.now;
-    this.diskReceipts = receiptCache(this.directory, this.namespace, options.now);
+    this.diskReceipts = receiptCache(this.root, options.now);
   }
 
   owner(
@@ -347,7 +366,7 @@ export class UsageLedger {
     const id = createHash("sha256")
       .update(JSON.stringify([this.namespace, input.source, input.requestId]))
       .digest("hex");
-    const existing = this.records.get(id) ?? this.read(id);
+    const existing = this.records.get(id) ?? this.readOwned(id, owner.sessionId);
     if (existing) {
       if (
         existing.sessionId !== owner.sessionId ||
@@ -413,7 +432,16 @@ export class UsageLedger {
     return true;
   }
 
-  summary(query: UsageQuery = {}, sessionScope = "default"): UsageSummary {
+  /**
+   * `sessionIds` names the persisted Sessions a Session query reads: the
+   * Session itself, plus its descendants for `includeChildren` (callers
+   * resolve them from Session state). Store queries read every Session.
+   */
+  summary(
+    query: UsageQuery = {},
+    sessionScope = "default",
+    sessionIds?: readonly string[],
+  ): UsageSummary {
     if (
       !query ||
       typeof query !== "object" ||
@@ -439,36 +467,30 @@ export class UsageLedger {
       (query.cursor !== undefined &&
         (typeof query.cursor !== "string" || !/^[a-f0-9]{64}$/.test(query.cursor))) ||
       (query.since !== undefined && query.until !== undefined && query.since > query.until) ||
-      !validBucket(query)
+      !validBucket(query) ||
+      (sessionIds !== undefined &&
+        (!Array.isArray(sessionIds) ||
+          sessionIds.length > MAX_QUERY_SESSIONS ||
+          !sessionIds.every(textId)))
     )
       throw new Error("Invalid usage query");
     const ids = new Set(this.records.keys());
+    const files = new Map<string, string>();
     let partial = false;
-    let listed = false;
-    if (this.directory && scope !== "runtime") {
-      try {
-        const directory = opendirSync(this.directory);
-        try {
-          let count = 0;
-          for (let entry = directory.readSync(); entry; entry = directory.readSync()) {
-            if (++count > 50_000) {
-              partial = true;
-              break;
-            }
-            if (entry.isFile() && /^[a-f0-9]{64}\.json$/.test(entry.name))
-              ids.add(entry.name.slice(0, -5));
-          }
-          listed = true;
-        } finally {
-          directory.closeSync();
-        }
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.persistenceErrors++;
-      }
-    }
-    if (listed && !partial) {
+    if (this.root && scope !== "runtime") {
+      const listing = this.listReceipts(
+        scope === "store"
+          ? allReceiptDirectories(this.root)
+          : sessionReceiptDirectories(this.root, sessionIds ?? [query.sessionId!]),
+        files,
+      );
+      for (const id of files.keys()) ids.add(id);
+      partial = listing === "truncated";
       // Forget receipts whose files are gone so the cache stays bounded by the store.
-      this.diskReceipts.retain(ids);
+      if (scope === "store" && listing === "complete")
+        this.diskReceipts.retain(new Set(files.keys()));
+      // Receipts still in the pre-Session layout are not read until they are moved.
+      if (existsSync(legacyReceiptDirectory(this.root, this.namespace))) partial = true;
     }
     const ordered = [...ids].sort().filter((id) => !query.cursor || id > query.cursor);
     const selected = ordered.slice(0, limit);
@@ -476,11 +498,13 @@ export class UsageLedger {
     const receipts: UsageReceipt[] = [];
     this.invalidReceipts = 0;
     for (const id of selected) {
-      const receipt = this.records.get(id) ?? this.read(id);
+      const file = files.get(id);
+      const receipt = this.records.get(id) ?? (file ? this.diskReceipts.read(id, file) : undefined);
       if (!receipt) {
         this.invalidReceipts++;
         continue;
       }
+      if (receipt.namespace !== this.namespace) continue;
       if (scope === "runtime" && receipt.runtimeId !== this.runtimeId) continue;
       if (
         scope === "session" &&
@@ -523,21 +547,61 @@ export class UsageLedger {
     );
   }
 
-  private read(id: string): UsageReceipt | undefined {
-    if (!this.directory) return undefined;
-    return this.diskReceipts.read(id, join(this.directory, `${id}.json`));
+  /** Lists receipt files of these folders into `files`; absent folders are empty. */
+  private listReceipts(
+    directories: readonly string[],
+    files: Map<string, string>,
+  ): "complete" | "truncated" | "failed" {
+    let count = 0;
+    let outcome: "complete" | "failed" = "complete";
+    for (const directory of directories) {
+      let handle: Dir;
+      try {
+        handle = opendirSync(directory);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT" && code !== "ENOTDIR") {
+          this.persistenceErrors++;
+          outcome = "failed";
+        }
+        continue;
+      }
+      try {
+        for (let entry = handle.readSync(); entry; entry = handle.readSync()) {
+          if (++count > 50_000) return "truncated";
+          if (entry.isFile() && RECEIPT_FILE.test(entry.name)) {
+            const id = entry.name.slice(0, -5);
+            if (!files.has(id)) files.set(id, join(directory, entry.name));
+          }
+        }
+      } finally {
+        handle.closeSync();
+      }
+    }
+    return outcome;
+  }
+
+  /** A persisted receipt of this Session, wherever its Session keeps receipts. */
+  private readOwned(id: string, sessionId: string): UsageReceipt | undefined {
+    if (!this.root) return undefined;
+    for (const directory of sessionReceiptDirectories(this.root, [sessionId])) {
+      const receipt = this.diskReceipts.read(id, join(directory, `${id}.json`));
+      if (receipt) return receipt;
+    }
+    return undefined;
   }
 
   private persist(receipt: UsageReceipt, exclusive = false): "written" | "exists" | "failed" {
-    if (!this.directory) return "written";
-    const temporary = join(this.directory, `.${receipt.requestId}.${randomUUID()}.tmp`);
+    if (!this.root) return "written";
+    const location = receiptDirectory(this.root, receipt.sessionId);
+    const temporary = join(location.directory, `.${receipt.requestId}.${randomUUID()}.tmp`);
     try {
-      mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+      ensureReceiptDirectory(location);
       const raw = JSON.stringify(receipt);
       if (Buffer.byteLength(raw) > MAX_RECEIPT_BYTES)
         throw new Error("Usage receipt exceeds limit");
       writeFileSync(temporary, raw, { mode: 0o600, flag: "wx" });
-      const target = join(this.directory, `${receipt.requestId}.json`);
+      const target = join(location.directory, `${receipt.requestId}.json`);
       if (exclusive) {
         linkSync(temporary, target);
         unlinkSync(temporary);

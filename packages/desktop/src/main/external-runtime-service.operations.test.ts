@@ -165,8 +165,8 @@ test("rejected accounting custody remains retryable without replacing a healthy 
   );
   const sessions = new SessionManager();
   const costState = sessions.readSessionState(sessionId)!.costState!;
-  const ledgerPath = join(sessionsRoot(), ".usage-ledger");
-  const usage = new UsageLedger({ storageDir: ledgerPath });
+  const ledgerPath = join(sessionsRoot(), sessionId, "usage");
+  const usage = new UsageLedger({ sessionsRoot: sessionsRoot() });
   usage.adoptSession(sessionId, costState, sessionsRoot());
   usage.begin(usage.owner(sessionId, "paid-history", [], "main", sessionsRoot()), {
     provider: "fixture",

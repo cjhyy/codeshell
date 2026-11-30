@@ -416,7 +416,10 @@ try {
   );
   await writeFile(
     join(isolated.codeShellHome, "desktop/trust.json"),
-    JSON.stringify({ [projectRoot]: "trusted", [join(isolated.codeShellHome, "no-repo")]: "untrusted" }),
+    JSON.stringify({
+      [projectRoot]: "trusted",
+      [join(isolated.codeShellHome, "no-repo")]: "untrusted",
+    }),
   );
   await writeFile(
     join(isolated.home, "read-fixture.json"),
@@ -618,11 +621,7 @@ try {
   await engine.dispose();
   engine = undefined;
   const sessionPath = join(isolated.codeShellHome, "sessions", sessionId);
-  const usagePath = join(
-    isolated.codeShellHome,
-    "sessions/.usage-ledger",
-    createHash("sha256").update("default").digest("hex"),
-  );
+  const usagePath = join(sessionPath, "usage");
   stage = "wait for real auxiliary callbacks and persisted idle state";
   for (let attempt = 0; ; attempt++) {
     const state = JSON.parse(await readFile(join(sessionPath, "state.json"), "utf8"));

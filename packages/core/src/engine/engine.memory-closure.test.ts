@@ -359,7 +359,7 @@ describe("Engine memory closure after a run", () => {
       settings: new SettingsManager(scratch, "isolated"),
       mcpPool: new MCPManager(registry),
       costTracker: {} as never,
-      usageStorageDir: join(scratch, "usage"),
+      usageSessionsRoot: join(scratch, "usage"),
       // Long enough that a busy test process cannot fire it before the run returns.
       memoryClosureIdleMs: 500,
     });

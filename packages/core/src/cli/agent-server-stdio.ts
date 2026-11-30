@@ -264,7 +264,7 @@ const runtime = new EngineRuntime({
   settings: sharedSettings,
   mcpPool,
   costTracker,
-  usageStorageDir: join(dataSessionsDir ?? sessionsRoot(), ".usage-ledger"),
+  usageSessionsRoot: dataSessionsDir ?? sessionsRoot(),
   // This process outlives its sessions, so memories wait for a work segment to end.
   memoryClosureIdleMs: MEMORY_CLOSURE_IDLE_MS,
 });
