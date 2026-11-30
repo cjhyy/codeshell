@@ -20,11 +20,15 @@ const network = installFixtureNetworkGuard();
 afterAll(() => network.restore());
 const { UsageLedger } = await import("./store.js");
 const { detachSessionUsage, migrateLegacyUsageReceipts } = await import("./receipt-files.js");
+const { reconcileUsageIndex } = await import("./usage-index.js");
+const { sqliteDriver } = await import("../storage/driver.js");
+const { migrate } = await import("../storage/schema.js");
 const { withUsageOwner } = await import("./context.js");
 const { createLLMClient } = await import("../llm/client-factory.js");
 const { LLMClientBase } = await import("../llm/client-base.js");
 
 const roots: string[] = [];
+const databases: Array<{ close(): void }> = [];
 let browserGlobals: Array<[string, PropertyDescriptor | undefined]> = [];
 beforeEach(() => {
   // Bun shares a process with renderer suites. Their mini-DOM must not make
@@ -41,6 +45,7 @@ afterEach(() => {
     else Reflect.deleteProperty(globalThis, name);
   }
   browserGlobals = [];
+  for (const db of databases.splice(0)) db.close();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   LLMClientBase.onUsage = undefined;
 });
@@ -689,4 +694,58 @@ test("deleting a Session first moves its receipts to the detached area", async (
   await detachSessionUsage(root, "never-had-usage");
   await detachSessionUsage(root, "../escape");
   expect(new UsageLedger({ sessionsRoot: root }).summary({ scope: "store" }).requests).toBe(2);
+});
+
+function usageIndex(root: string) {
+  const db = sqliteDriver()!(join(root, "usage-index.sqlite"));
+  databases.push(db);
+  migrate(db);
+  return db;
+}
+
+test("the usage index answers Session, child and store queries without the receipt files", () => {
+  const root = directory();
+  for (const sid of ["parent", "child", "other"]) mkdirSync(join(root, sid));
+  const writer = new UsageLedger({ sessionsRoot: root });
+  bill(writer, "parent");
+  bill(writer, "child", ["parent"]);
+  bill(writer, "other");
+  const reference = writer.sessionReference("parent");
+  const db = usageIndex(root);
+  expect(reconcileUsageIndex(db, root)).toEqual({ complete: true, reads: 3 });
+  const fromFiles = new UsageLedger({ sessionsRoot: root }).summary({
+    scope: "store",
+    bucketMs: 3_600_000,
+  });
+  for (const sid of ["parent", "child", "other"])
+    rmSync(join(root, sid, "usage"), { recursive: true });
+  const reader = new UsageLedger({ sessionsRoot: root, index: { db, complete: true } });
+  expect(reader.adoptSession("parent", reference)).toBe(true);
+  expect(reader.summary({ scope: "session", sessionId: "parent" }).requests).toBe(1);
+  expect(
+    reader.summary({ scope: "session", sessionId: "parent", includeChildren: true }).requests,
+  ).toBe(2);
+  expect(reader.summary({ scope: "store", bucketMs: 3_600_000 })).toEqual(fromFiles);
+  const catchingUp = new UsageLedger({ sessionsRoot: root, index: { db, complete: false } });
+  expect(catchingUp.summary({ scope: "store" })).toMatchObject({ requests: 3, partial: true });
+});
+
+test("index reconciliation reads only changed folders, within its budget", () => {
+  const root = directory();
+  for (const sid of ["a", "b"]) mkdirSync(join(root, sid));
+  const ledger = new UsageLedger({ sessionsRoot: root });
+  for (let round = 0; round < 3; round++) {
+    bill(ledger, "a");
+    bill(ledger, "b");
+  }
+  const db = usageIndex(root);
+  expect(reconcileUsageIndex(db, root, 4)).toEqual({ complete: false, reads: 4 });
+  expect(reconcileUsageIndex(db, root, 4)).toEqual({ complete: true, reads: 2 });
+  expect(reconcileUsageIndex(db, root, 4)).toEqual({ complete: true, reads: 0 });
+  bill(ledger, "b");
+  expect(reconcileUsageIndex(db, root, 4)).toEqual({ complete: true, reads: 1 });
+  rmSync(join(root, "a"), { recursive: true });
+  expect(reconcileUsageIndex(db, root, 4)).toEqual({ complete: true, reads: 0 });
+  const reader = new UsageLedger({ sessionsRoot: root, index: { db, complete: true } });
+  expect(reader.summary({ scope: "store" }).requests).toBe(4);
 });

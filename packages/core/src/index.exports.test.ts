@@ -29,7 +29,7 @@ const expectedRuntimeExportsByPartition = {
     "resolveConfiguredTextModel",
   ],
   hostSharedServices: ["McpProbeConnectionError", "createMcpProbeConnection", "listSessionEntries"],
-  sessionUsageStorage: ["descendantSessionIds", "detachSessionUsage", "migrateLegacyUsageReceipts"],
+  sessionUsageStorage: ["descendantSessionIds", "detachSessionUsage", "reconcileUsageIndex"],
   modelTraces: [
     "ModelTraceStore",
     "DEFAULT_MODEL_TRACE_CONFIG",

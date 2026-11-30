@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, type Dirent } from "node:fs";
 import { mkdir, readdir, readFile, rename, rmdir, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { listSessionEntries } from "../session/session-list.js";
 
 /**
  * Where usage receipts live under a Sessions root.
@@ -112,6 +113,37 @@ export function allReceiptDirectories(sessionsRoot: string): string[] {
   const detached = join(ledgerFolder(sessionsRoot), "sessions");
   for (const entry of subfolders(detached)) directories.push(join(detached, entry.name));
   return directories;
+}
+
+/**
+ * Persisted descendants of a Session by parent link, nearest first. Reads every
+ * Session's state, so only child rollups without the usage index call it.
+ */
+export function descendantSessionIds(
+  sessionsDir: string,
+  sessionId: string,
+  max = 9_999,
+): string[] {
+  const children = new Map<string, string[]>();
+  for (const entry of listSessionEntries(sessionsDir, Number.MAX_SAFE_INTEGER, {
+    includePreview: false,
+  })) {
+    if (!entry.parentSessionId) continue;
+    const siblings = children.get(entry.parentSessionId) ?? [];
+    siblings.push(entry.sessionId);
+    children.set(entry.parentSessionId, siblings);
+  }
+  const found: string[] = [];
+  const seen = new Set([sessionId]);
+  for (let index = -1; index < found.length && found.length < max; index++) {
+    const parent = index < 0 ? sessionId : found[index]!;
+    for (const child of children.get(parent) ?? []) {
+      if (seen.has(child) || found.length >= max) continue;
+      seen.add(child);
+      found.push(child);
+    }
+  }
+  return found;
 }
 
 /**

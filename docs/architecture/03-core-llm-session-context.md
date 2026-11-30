@@ -543,7 +543,7 @@ persist 节流：非立即写时 200ms 合并（`context.ts:199`）。原则："
 身份：`sessionId`、`kind`（work/pet）、`ephemeral`、`origin`、`parentSessionId`、`subAgentContinuation`、`forkedFrom`（lineage）。
 并发：`stateRevision`（CAS 版本）、`runId`、`clientMessageId`、`turnSeq`。
 位置：`cwd`、`workspace`（main | worktree）、`project`、`workspaceProfile`。
-模型与用量：`model`、`provider`、`tokenUsage`、`cacheUsageVersion`、`cumulativePromptTokens/CacheRead/CacheCreation`、`contextUsageAnchor`、`costState`（UsageLedger.sessionState 引用）。
+模型与用量：`model`、`provider`、`tokenUsage`、`cacheUsageVersion`、`cumulativePromptTokens/CacheRead/CacheCreation`、`contextUsageAnchor`、`costState`（只存记账引用 `UsageLedger.sessionReference()`，不存汇总；花费按会话读 `<会话>/usage/` 的收据）。
 生命周期：`status`（active/paused/TerminalReason）、`lastCompletionKind`、`turnCount`、`startedAt`、`archivedAt`、`completedThroughEventId`、`completedSnapshotVersion`、`title`、`summary`、`sessionBrief`、`toolSelection`。
 指令/技能：`instructionContextStartEventId`、`instructionContextRevisions`、`instructionSnapshots`、`invokedSkills`。
 Goal：`goalLifecycle`、`activeGoal`、`goalTerminal(s)`（`hydrateGoalLifecycle` 兼容旧字段）。

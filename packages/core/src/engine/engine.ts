@@ -115,7 +115,7 @@ import {
 } from "./run-state-persistence.js";
 import { logger, runWithSid } from "../logging/logger.js";
 import { UsageLedger } from "../cost-ledger/store.js";
-import { descendantSessionIds } from "../session/session-list.js";
+import { descendantSessionIds } from "../cost-ledger/receipt-files.js";
 import { withEngineAuxiliaryModelTrace, withEngineRunTrace } from "./model-trace-scope.js";
 import { withUsageOwner, type UsageOwner } from "../cost-ledger/context.js";
 import type { UsagePurpose, UsageQuery, ExternalBilledUsage } from "../cost-ledger/types.js";

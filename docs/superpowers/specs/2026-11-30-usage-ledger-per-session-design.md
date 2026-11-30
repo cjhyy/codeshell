@@ -1,7 +1,7 @@
 # 用量账本按会话存储与索引
 
 - 日期：2026-11-30
-- 状态：设计已确认，待写实施计划
+- 状态：已实施（分支 `claude/core/usage-ledger-per-session`），与设计的差异见第 11 节
 - 基线：`origin/main` @ `412771458`（文中行号以此为准）
 - 相关：[第 17 章 Host 进程与存储层](../../architecture/17-host-process-and-storage.md)
 - 路径约定：`core/…`、`desktop/…`、`server/…` 分别指 `packages/<包>/src/…`
@@ -173,3 +173,11 @@ sessions/.usage-ledger/sessions/<会话>/<requestId>.json  会话目录不存在
 
 - 第 17 章：第 6.2 节（0.12 之后迁入）的清单加入用量索引；第 6.3 节"保持文件"加入按会话存放的收据。
 - `docs/architecture/03-core-llm-session-context.md:546` 中对 `costState` 的说明，改为"记账引用"。
+
+## 11. 实施时的调整
+
+- **老会话的缓存计数迁移保留。** `migrateCacheUsage` 在会话恢复时读磁盘上已有的旧 `summary`，早于运行开始覆盖 `costState`。不再写新的汇总，旧汇总会在下次写入时被覆盖掉，所以这里不需要删。
+- **旧收据的一次性迁移由引擎运行时触发。** `EngineRuntime` 在启动 5 秒后，于后台执行（每个进程、每个会话根只执行一次）。Desktop 的 worker、TUI 和 serve 都会经过这里。Host 的存储线程只负责建索引。
+- **有索引时，"含子代理"直接查祖先表**，不扫描 state.json 去找子孙会话。找子孙会话的 `descendantSessionIds` 只在没有索引时使用，放在 `cost-ledger/receipt-files.ts`。
+- **对账按批进行。** 每次最多读 128 个有变化的收据文件。Host 启动 15 秒后在后台循环补建索引；每次用量查询前先对账一批，结果没追上时标记 `partial`。存储不可用时，用量页退回历史 worker 读文件。
+- **内部入口新增 2 条导出语句**（`descendantSessionIds`、`detachSessionUsage`，以及 `reconcileUsageIndex`），架构预算从 135 调到 137。

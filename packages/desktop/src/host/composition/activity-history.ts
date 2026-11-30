@@ -1,4 +1,5 @@
 import type { UsageQuery } from "@cjhyy/code-shell-core";
+import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import type { ActivityReads, ActivityOperations } from "../../shared/activity-history-contracts.js";
 import type { BusinessMethods } from "./business-calls.js";
 import { ActivityHistoryWorker } from "../../main/activity-history-worker-client.js";
@@ -9,6 +10,7 @@ import {
   textArgument,
 } from "../../main/desktop-host/business-read.js";
 import { assertDesktopSessionId } from "../../main/session-validation.js";
+import { indexedUsageReads } from "./usage-index.js";
 
 function logQuery(input: unknown): ActivityReads["activity/logTail"]["params"] {
   const { bucket, lines } = businessArguments(input, ["bucket", "lines"]);
@@ -58,7 +60,11 @@ function runList(input: unknown) {
 const runId = (input: unknown) => ({
   runId: textArgument(businessArguments(input, ["runId"]).runId),
 });
-export function hostedActivityHistory(worker: ActivityHistoryWorker) {
+/** With `storage`, usage history is read from the state database's usage index. */
+export function hostedActivityHistory(
+  worker: ActivityHistoryWorker,
+  storage?: Promise<StateStorage>,
+) {
   function view<K extends keyof ActivityReads>(
     method: K,
     parse: (args: unknown) => ActivityReads[K]["params"],
@@ -73,7 +79,14 @@ export function hostedActivityHistory(worker: ActivityHistoryWorker) {
   });
   const titles = view("activity/titles", noBusinessArguments);
   const logs = view("activity/logTail", logQuery);
-  const usage = view("activity/usage", usageQuery);
+  const indexedUsage =
+    storage && indexedUsageReads(storage, (params) => worker.view("activity/usage", params));
+  const usage = indexedUsage
+    ? {
+        run: (args: unknown) => indexedUsage(usageQuery(args)),
+        port: businessRead("activity/usage", usageQuery, indexedUsage),
+      }
+    : view("activity/usage", usageQuery);
   const runs = view("activity/runs", runList);
   const run = view("activity/run", runId);
   return {

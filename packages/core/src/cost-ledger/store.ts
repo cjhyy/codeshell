@@ -9,6 +9,7 @@ import {
   type Dir,
 } from "node:fs";
 import { join, resolve } from "node:path";
+import type { StorageDatabase } from "../storage/driver.js";
 import type { TokenUsage } from "../types.js";
 import type { UsageOwner } from "./context.js";
 import { PinnedFileCache } from "./pinned-file-cache.js";
@@ -32,7 +33,7 @@ import type {
 
 const MAX_RECEIPTS = 10_000;
 const MAX_QUERY_SESSIONS = 10_000;
-const MAX_RECEIPT_BYTES = 16_384;
+export const MAX_RECEIPT_BYTES = 16_384;
 // A receipt changed this recently may still be rewritten within the same
 // timestamp tick, so its file identity cannot yet prove a parsed copy current.
 const RECEIPT_CACHE_SETTLE_MS = 2_000;
@@ -109,7 +110,7 @@ function normalizeUsage(value: unknown): TokenUsage | null {
   };
 }
 /** Namespaces share Session folders: readers validate the shape and skip foreign namespaces. */
-function validReceipt(value: unknown): value is UsageReceipt {
+export function validReceipt(value: unknown): value is UsageReceipt {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const r = value as UsageReceipt;
   return (
@@ -182,6 +183,23 @@ function receiptCache(
   return cache;
 }
 
+function parseIndexed(json: string | null): UsageReceipt | undefined {
+  if (json === null) return undefined;
+  try {
+    const receipt: unknown = JSON.parse(json);
+    return validReceipt(receipt) ? receipt : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A state-database projection of the receipt files (see usage-index). */
+export interface UsageReceiptIndex {
+  db: Pick<StorageDatabase, "all">;
+  /** False while some receipt folder has not been indexed yet. */
+  complete: boolean;
+}
+
 /**
  * Per-request atomic files avoid a shared read/add/write total and asynchronous
  * locks. Each Session keeps its receipts in its own folder (see receipt-files).
@@ -191,6 +209,8 @@ export class UsageLedger {
   readonly runtimeId: string;
   /** The Sessions root; without one, receipts live in memory only. */
   private readonly root?: string;
+  /** When set, persisted receipts are read from the index instead of their files. */
+  private readonly index?: UsageReceiptIndex;
   private readonly now: () => number;
   private readonly records = new Map<string, UsageReceipt>();
   /**
@@ -216,6 +236,7 @@ export class UsageLedger {
   constructor(
     options: {
       sessionsRoot?: string;
+      index?: UsageReceiptIndex;
       namespace?: string;
       runtimeId?: string;
       now?: () => number;
@@ -226,6 +247,7 @@ export class UsageLedger {
     if (!textId(this.namespace) || !textId(this.runtimeId))
       throw new Error("Invalid usage namespace");
     this.root = options.sessionsRoot;
+    this.index = options.index;
     this.now = options.now ?? Date.now;
     this.diskReceipts = receiptCache(this.root, options.now);
   }
@@ -476,8 +498,15 @@ export class UsageLedger {
       throw new Error("Invalid usage query");
     const ids = new Set(this.records.keys());
     const files = new Map<string, string>();
+    const indexed = new Map<string, string | null>();
     let partial = false;
-    if (this.root && scope !== "runtime") {
+    if (this.root && scope !== "runtime" && this.index) {
+      for (const row of this.indexedReceipts(scope, query, sessionScope)) {
+        ids.add(row.request_id);
+        indexed.set(row.request_id, row.receipt_json);
+      }
+      partial = !this.index.complete;
+    } else if (this.root && scope !== "runtime") {
       const listing = this.listReceipts(
         scope === "store"
           ? allReceiptDirectories(this.root)
@@ -489,9 +518,14 @@ export class UsageLedger {
       // Forget receipts whose files are gone so the cache stays bounded by the store.
       if (scope === "store" && listing === "complete")
         this.diskReceipts.retain(new Set(files.keys()));
-      // Receipts still in the pre-Session layout are not read until they are moved.
-      if (existsSync(legacyReceiptDirectory(this.root, this.namespace))) partial = true;
     }
+    // Receipts still in the pre-Session layout are not read until they are moved.
+    if (
+      this.root &&
+      scope !== "runtime" &&
+      existsSync(legacyReceiptDirectory(this.root, this.namespace))
+    )
+      partial = true;
     const ordered = [...ids].sort().filter((id) => !query.cursor || id > query.cursor);
     const selected = ordered.slice(0, limit);
     partial ||= selected.length < ordered.length;
@@ -499,7 +533,13 @@ export class UsageLedger {
     this.invalidReceipts = 0;
     for (const id of selected) {
       const file = files.get(id);
-      const receipt = this.records.get(id) ?? (file ? this.diskReceipts.read(id, file) : undefined);
+      const receipt =
+        this.records.get(id) ??
+        (indexed.has(id)
+          ? parseIndexed(indexed.get(id)!)
+          : file
+            ? this.diskReceipts.read(id, file)
+            : undefined);
       if (!receipt) {
         this.invalidReceipts++;
         continue;
@@ -545,6 +585,34 @@ export class UsageLedger {
         ? undefined
         : { sizeMs: query.bucketMs, offsetMs: query.bucketOffsetMs ?? 0 },
     );
+  }
+
+  /** Index rows a query can match: by time for the store, by accounting id for a Session. */
+  private indexedReceipts(
+    scope: "session" | "store",
+    query: UsageQuery,
+    sessionScope: string,
+  ): Array<{ request_id: string; receipt_json: string | null }> {
+    const db = this.index!.db;
+    if (scope === "store")
+      return db.all(
+        `SELECT request_id, receipt_json FROM usage_requests
+         WHERE receipt_json IS NULL OR (started_at >= ? AND started_at <= ?)`,
+        [query.since ?? 0, query.until ?? Number.MAX_VALUE],
+      );
+    const owner = this.sessionAccountingIds.get(JSON.stringify([sessionScope, query.sessionId]));
+    if (!owner) return [];
+    return query.includeChildren
+      ? db.all(
+          `SELECT request_id, receipt_json FROM usage_requests WHERE accounting_session_id = ?
+           UNION SELECT r.request_id, r.receipt_json FROM usage_requests r
+           JOIN usage_ancestors a ON a.request_id = r.request_id WHERE a.ancestor_accounting_id = ?`,
+          [owner, owner],
+        )
+      : db.all(
+          "SELECT request_id, receipt_json FROM usage_requests WHERE accounting_session_id = ?",
+          [owner],
+        );
   }
 
   /** Lists receipt files of these folders into `files`; absent folders are empty. */

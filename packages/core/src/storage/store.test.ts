@@ -45,6 +45,7 @@ test("WAL shares committed batches between hosts, isolates sibling roots, and ro
     { version: 1 },
     { version: 2 },
     { version: 3 },
+    { version: 4 },
   ]);
   await a.close();
   expect(peer.read("SELECT id FROM sessions")).toEqual([{ id: "committed" }]);
@@ -78,6 +79,7 @@ test("quarantines corruption and unknown schemas together with their sidecars, w
     { version: 1 },
     { version: 2 },
     { version: 3 },
+    { version: 4 },
   ]);
   expect(await quarantines()).toHaveLength(2);
   expect(await readFile(facts, "utf8")).toBe('{"title":"preserved"}');
@@ -95,6 +97,7 @@ test("an incompatible live peer falls back without renaming another process's op
     { version: 1 },
     { version: 2 },
     { version: 3 },
+    { version: 4 },
     { version: 99 },
   ]);
   await owner.close();

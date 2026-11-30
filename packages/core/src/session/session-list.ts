@@ -152,37 +152,6 @@ export function listSessionEntries(
   return sessions;
 }
 
-/**
- * Persisted descendants of a Session by parent link, nearest first. Reads every
- * Session's state, so only explicit child rollups call it.
- */
-export function descendantSessionIds(
-  sessionsDir: string,
-  sessionId: string,
-  max = 9_999,
-): string[] {
-  const children = new Map<string, string[]>();
-  for (const entry of listSessionEntries(sessionsDir, Number.MAX_SAFE_INTEGER, {
-    includePreview: false,
-  })) {
-    if (!entry.parentSessionId) continue;
-    const siblings = children.get(entry.parentSessionId) ?? [];
-    siblings.push(entry.sessionId);
-    children.set(entry.parentSessionId, siblings);
-  }
-  const found: string[] = [];
-  const seen = new Set([sessionId]);
-  for (let index = -1; index < found.length && found.length < max; index++) {
-    const parent = index < 0 ? sessionId : found[index]!;
-    for (const child of children.get(parent) ?? []) {
-      if (seen.has(child) || found.length >= max) continue;
-      seen.add(child);
-      found.push(child);
-    }
-  }
-  return found;
-}
-
 /** Never follow a leaf symlink or block on a FIFO while listing optional metadata. */
 function openRegularSessionListFile(file: string): { fd: number; size: number } {
   let directory: number | undefined;
