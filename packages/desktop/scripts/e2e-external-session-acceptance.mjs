@@ -1,8 +1,8 @@
 /*
  * Real Electron acceptance for external-runtime (Claude Code) sessions: the
- * project browser partition, panel access prompt (unanswered, denied, granted),
- * Goal question banner, Goal pause truthfulness across a restart, and orphaned
- * partition cleanup. The unanswered request waits out its real 60 s timeout.
+ * project browser partition, the panel tab listed and driven by id without a
+ * grant, Goal question banner, Goal pause truthfulness across a restart, and
+ * orphaned partition cleanup.
  *
  * Opt-in (not part of `test:e2e`). Never needs OS key storage, so it always
  * runs in the harness's mock-keychain acceptance mode; `claude` and `codex`
@@ -168,7 +168,10 @@ try {
   }
   page = createServer((_request, response) => {
     response.writeHead(200, { "content-type": "text/html" });
-    response.end("<!doctype html><title>Acceptance page</title><h1>Acceptance page</h1>");
+    response.end(
+      "<!doctype html><title>Acceptance page</title><h1>Acceptance page</h1>" +
+        "<button onclick=\"document.querySelector('h1').textContent='Order paid'\">Pay now</button>",
+    );
   });
   page.listen(0, "127.0.0.1");
   await once(page, "listening");
@@ -192,13 +195,9 @@ try {
   await dismissTrust();
   await screenshot("01-project-registered.png");
   await selectModel();
-  await cli.script([{ text: "fixture: first reply" }]);
-  await send("hello fixture");
-  await waitForTurns(1);
-  await win.getByText("fixture: first reply").first().waitFor({ timeout: 15_000 });
-  await screenshot("02-first-external-turn.png");
 
-  // --- Browser: the session's panel tab lives in the project's partition.
+  // --- Browser: the user opens a page in the panel of a brand-new conversation,
+  // before its first message. The tab lives in the project's partition.
   const pageUrl = `http://127.0.0.1:${page.address().port}/`;
   const toggle = win.locator('[data-panel-action="toggle"]');
   if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
@@ -234,109 +233,86 @@ try {
   );
   console.log(`acceptance: external session panel tab uses ${partition}`);
 
-  const prompt = win.getByRole("status", { name: /请求操作此标签页|asks to use this tab/ });
-  const panelTools = [
-    { name: "browser_act", arguments: { action: "request_panel_access" } },
-    { name: "browser_act", arguments: { action: "list_tabs" } },
-  ];
-  // Nobody answers: the request times out by itself (60 s), the bar goes away,
-  // and a second request in the same turn is refused without prompting again.
-  const requestPanel = panelTools[0];
-  await cli.script([
-    {
-      tools: [requestPanel, requestPanel, panelTools[1]],
-      text: "fixture: panel request unanswered",
-    },
-  ]);
-  await send("use the page in my browser panel, I will not answer");
-  // Default permission mode: the tool call itself is approved first.
-  await waitForTurns(2, { until: () => prompt.isVisible() });
-  const promptShownAt = Date.now();
-  await screenshot("03a-panel-access-prompt-unanswered.png");
-  let promptsAfterTimeout = 0;
-  const unanswered = await waitForTurns(2, {
-    timeout: 100_000,
-    until: async () => {
-      // Once the first prompt has expired, any bar is a second prompt.
-      if (Date.now() - promptShownAt > 65_000 && (await prompt.isVisible())) promptsAfterTimeout++;
-      return false;
-    },
-  });
-  const waitedMs = Date.now() - promptShownAt;
-  assert(waitedMs >= 50_000, `An unanswered panel request returned after only ${waitedMs} ms`);
+  // The tab was attached before the Session existed. The first turn already
+  // finds it: a tab is registered with its conversation, not with a Session.
+  const listTabs = { name: "browser_act", arguments: { action: "list_tabs" } };
+  await cli.script([{ tools: [listTabs], text: "fixture: first reply" }]);
+  await send("hello fixture");
+  const first = await waitForTurns(1);
   assert(
-    /Error: The user did not grant the BrowserPanel tab/.test(unanswered.tools[0].body),
-    `An unanswered panel request returned ${unanswered.tools[0].body.slice(0, 300)}`,
+    first.tools[0].body.includes(pageUrl) && /\(panel/.test(first.tools[0].body),
+    `A tab opened before the first message is not listed: ${first.tools[0].body.slice(0, 300)}`,
   );
-  assert(
-    /already declined or did not answer/.test(unanswered.tools[1].body),
-    "A second panel request in the same turn was not refused outright",
-  );
-  assert(
-    !unanswered.tools[2].body.includes(pageUrl),
-    "An unanswered panel tab was still listed as drivable",
-  );
-  assert(
-    promptsAfterTimeout === 0 && !(await prompt.isVisible()),
-    "The panel access bar is still shown after its request timed out",
-  );
-  await win.getByText("fixture: panel request unanswered").first().waitFor({ timeout: 15_000 });
-  await screenshot("03b-panel-access-prompt-expired.png");
+  await win.getByText("fixture: first reply").first().waitFor({ timeout: 15_000 });
+  await screenshot("02-first-external-turn.png");
   console.log(
-    `acceptance: unanswered panel request declined itself after ${Math.round(waitedMs / 1000)} s; no second prompt in that turn`,
+    "acceptance: a panel tab opened before the first message is listed in the first turn",
   );
 
-  // The next user message may ask once more.
-  await cli.script([{ tools: panelTools, text: "fixture: panel request denied" }]);
-  await send("please use the page in my browser panel");
-  // Default permission mode: the tool call itself is approved first.
-  await waitForTurns(3, { until: () => prompt.isVisible() });
-  await screenshot("03-panel-access-prompt.png");
-  await prompt.getByRole("button", { name: /^(拒绝|Deny)$/ }).click();
-  const denied = await waitForTurns(3);
-  assert(/Error: /.test(denied.tools[0].body), "A denied panel request reported a grant");
-  assert(
-    !denied.tools[1].body.includes(pageUrl),
-    "A denied panel tab was still listed as drivable",
+  // --- The panel tab is one of this conversation's tabs: it is listed next to
+  // the agent's own background tab and driven by id, with no grant and no
+  // prompt in the panel.
+  const prompt = win.getByRole("status", { name: /请求操作此标签页|asks to use this tab/ });
+  const [panelTabId] = await app.evaluate(({ webContents }) =>
+    webContents
+      .getAllWebContents()
+      .filter((contents) => contents.getType() === "webview")
+      .map((contents) => String(contents.id)),
   );
-  await win.getByText("fixture: panel request denied").first().waitFor({ timeout: 15_000 });
-
   await cli.script([
     {
-      tools: [...panelTools, { name: "browser_observe", arguments: {} }],
-      text: "fixture: panel request granted",
+      tools: [
+        listTabs,
+        { name: "browser_act", arguments: { action: "switch_tab", tabId: panelTabId } },
+        { name: "browser_observe", arguments: {} },
+        listTabs,
+      ],
+      text: "fixture: panel tab used directly",
     },
   ]);
-  await send("ask again, I will allow it");
-  await waitForTurns(4, { until: () => prompt.isVisible() });
-  await prompt.getByRole("button", { name: /^(允许|Allow)$/ }).click();
-  const granted = await waitForTurns(4);
+  await send("read the page I have open in the browser panel");
+  // Even in the default permission mode, ordinary browser actions do not ask.
+  let approveOnce = win.getByRole("button", { name: /^(仅本次批准|Approve once)$/ });
+  const direct = await waitForTurns(2, {
+    approve: false,
+    until: () => approveOnce.first().isVisible(),
+  });
+  assert(direct, "An ordinary browser action asked for approval");
   assert(
-    /BrowserPanel tab granted/.test(granted.tools[0].body),
-    "The grant did not reach the tool",
+    direct.tools[0].body.includes(pageUrl) && /\(panel/.test(direct.tools[0].body),
+    `The panel tab is not listed among this conversation's tabs: ${direct.tools[0].body.slice(0, 300)}`,
   );
-  assert(granted.tools[1].body.includes(pageUrl), "The granted panel tab is not the driven tab");
-  assert(/Acceptance page/.test(granted.tools[2].body), "Observation did not read the panel tab");
-  await win.getByText("fixture: panel request granted").first().waitFor({ timeout: 15_000 });
-  await screenshot("04-panel-access-granted.png");
+  assert(/hidden, yours/.test(direct.tools[0].body), "The agent's own tab is not listed");
+  assert(
+    !/Error: /.test(direct.tools[1].body),
+    `Switching to the panel tab failed: ${direct.tools[1].body.slice(0, 300)}`,
+  );
+  assert(/Acceptance page/.test(direct.tools[2].body), "Observation did not read the panel tab");
+  assert(
+    direct.tools[3].body.includes(`[${panelTabId}] (active)`),
+    "The panel tab is not the driven tab after switching to it",
+  );
+  assert(!(await prompt.isVisible()), "Using a panel tab still showed an access prompt");
+  await win.getByText("fixture: panel tab used directly").first().waitFor({ timeout: 15_000 });
+  await screenshot("04-panel-tab-used-directly.png");
   assert(
     !(await readdir(partitions)).some((name) => name.includes("external-runtime")),
     "An external-runtime partition was created",
   );
-  console.log("acceptance: panel access denied then granted; granted tab is drivable");
+  console.log("acceptance: panel tab listed and driven by id, without a grant or a prompt");
 
   // --- "Allow for this session" on a Host tool is remembered for the session.
-  let approveOnce = win.getByRole("button", { name: /^(仅本次批准|Approve once)$/ });
+  // Developer inspection is a Host tool that still asks.
   const forSession = win.getByRole("button", {
     name: /^(本会话一直允许|Always allow this session)$/,
   });
-  const listTabs = { name: "browser_act", arguments: { action: "list_tabs" } };
+  const inspectDom = { name: "browser_inspect", arguments: { mode: "dom" } };
   let turns = (await cli.invocations()).length;
   await cli.script([
-    { tools: [listTabs, listTabs], text: "fixture: allowed for the session" },
-    { tools: [listTabs], text: "fixture: still allowed" },
+    { tools: [inspectDom, inspectDom], text: "fixture: allowed for the session" },
+    { tools: [inspectDom], text: "fixture: still allowed" },
   ]);
-  await send("list the tabs twice");
+  await send("inspect the page twice");
   await forSession.first().waitFor({ timeout: 20_000 });
   assert(
     (await win.getByRole("button", { name: /^(选择批准范围|Select approval scope)$/ }).count()) ===
@@ -354,7 +330,7 @@ try {
     sameTurn?.tools.length === 2 && sameTurn.tools.every((tool) => !/Error: /.test(tool.body)),
     "The same tool asked again after it was allowed for the session",
   );
-  await send("list them once more");
+  await send("inspect it once more");
   const nextTurn = await waitForTurns(turns + 2, {
     approve: false,
     until: () => approveOnce.first().isVisible(),
@@ -366,6 +342,68 @@ try {
   await win.getByText("fixture: still allowed").first().waitFor({ timeout: 15_000 });
   // Another tool still asks: the DriveAgent launch below waits for its own card.
   console.log("acceptance: allow-for-session kept for the same tool across turns");
+  turns = (await cli.invocations()).length;
+
+  // --- A high-consequence click asks on its own once-only card. Declining
+  // leaves the page alone; confirming lets that one click through.
+  const confirmation = win.getByText(/^(确认浏览器操作|Confirm browser action)$/);
+  const observe = { name: "browser_observe", arguments: {} };
+  const readPage = { name: "browser_observe", arguments: { mode: "read" } };
+  const pay = {
+    name: "browser_act",
+    arguments: { action: "click" },
+    refFrom: { call: 0, name: "Pay now" },
+  };
+  await cli.script([
+    { tools: [observe, pay, readPage], text: "fixture: payment declined" },
+    { tools: [observe, pay, readPage], text: "fixture: payment confirmed" },
+  ]);
+  await send("pay on that page, I will say no");
+  await confirmation.first().waitFor({ timeout: 20_000 });
+  assert(
+    (await forSession.count()) === 0,
+    "A browser confirmation offers an approval it would not remember",
+  );
+  // The card names the control and the site, not an internal request name.
+  assert(
+    (await win.getByText(/「Pay now」|“Pay now”/).count()) > 0 &&
+      (await win.getByText("Browser: confirm action").count()) === 0,
+    "The browser confirmation does not say what is about to be clicked",
+  );
+  await screenshot("04c-browser-confirmation.png");
+  await win
+    .getByRole("button", { name: /^(拒绝|Deny)$/ })
+    .first()
+    .click();
+  await confirmation.first().waitFor({ state: "hidden", timeout: 10_000 });
+  const declined = await waitForTurns(turns + 1, {
+    approve: false,
+    until: () => approveOnce.first().isVisible(),
+  });
+  assert(
+    /Pay now/.test(declined?.tools[0].body ?? "") &&
+      /Error: The user did not confirm/.test(declined.tools[1].body),
+    `A declined click returned ${declined?.tools[1].body.slice(0, 300)}`,
+  );
+  assert(!/Order paid/.test(declined.tools[2].body), "A declined click still reached the page");
+  await win.getByText("fixture: payment declined").first().waitFor({ timeout: 15_000 });
+  await send("pay on that page");
+  await confirmation.first().waitFor({ timeout: 20_000 });
+  await approveOnce.first().click();
+  await confirmation.first().waitFor({ state: "hidden", timeout: 10_000 });
+  const confirmed = await waitForTurns(turns + 2, {
+    approve: false,
+    until: () => approveOnce.first().isVisible(),
+  });
+  assert(
+    confirmed && !/Error: /.test(confirmed.tools[1].body),
+    `A confirmed click failed: ${confirmed?.tools[1].body.slice(0, 300)}`,
+  );
+  assert(/Order paid/.test(confirmed.tools[2].body), "The confirmed click did not reach the page");
+  await win.getByText("fixture: payment confirmed").first().waitFor({ timeout: 15_000 });
+  console.log(
+    "acceptance: a high-consequence click asked once; declined left the page alone, confirmed went through",
+  );
   turns = (await cli.invocations()).length;
 
   // --- Goal questions: one banner above the composer, answered three ways.
@@ -701,7 +739,11 @@ try {
   console.log("CodeShell external session acceptance: passed");
 } catch (error) {
   await screenshot("failure.png").catch(() => undefined);
-  if (cli) console.error(JSON.stringify(await cli.invocations().catch(() => [])).slice(0, 6000));
+  // The failing turn is among the latest ones.
+  if (cli) {
+    const recent = (await cli.invocations().catch(() => [])).slice(-3);
+    console.error(JSON.stringify(recent).slice(0, 8000));
+  }
   throw error;
 } finally {
   await app?.close().catch(() => undefined);

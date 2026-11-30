@@ -96,3 +96,67 @@
 - Spec 3.2 rules 1 to 6: rule 1 and 2 are Task 4; rule 3 is the absence of any focus-driven retarget in Task 4 (asserted by the "switching the visible tab does not change the target" case); rule 4 is `show:"panel"`; rule 5 is unchanged takeover; rule 6 is the bucket check kept in `grantFromHost` and the child-task case.
 - Spec 3.4 "removed": claim and request are replaced by Task 3 and 4 (the UI stays as the indicator); the preset ask rule is Task 1; confirm-not-refuse is Task 5.
 - Not covered in v1 and listed under "Out of scope": waiting while the user types in a panel tab, and everything on the computer-use side.
+
+## Implementation record
+
+What shipped, where it differs from the tasks above, and what real use showed.
+
+**Verification.** Unit and contract tests for every touched file; the
+external-session acceptance (`test:e2e:external-session-acceptance`) for the
+scripted path; and trial runs in real Electron with real models through a
+provider key, on a throwaway home: a cheap model, an expensive one, and the
+default one, each asked in plain language to read the page open in the panel,
+click an ordinary button, click "Pay now" (declined, then confirmed), open a page
+in the panel, open a page in the background, and switch to a panel tab the user
+is not looking at.
+
+**Found by the trials, fixed here.**
+
+- A panel tab opened in a brand-new conversation was never registered. The
+  panel attaches its first tab before the first message creates the Session;
+  the registration asked for the Session, failed, and was dropped. The tab is
+  now registered with its conversation and found once the Session exists
+  (`sessionForAttachedGuest`).
+- "Full access" answered the confirmation by itself. The renderer approves
+  every prompt in that mode, so a payment click went through with nobody
+  asked. A confirmation is now marked `mustAsk` and shown in every mode.
+- `show:"panel"` replaced the page the user had open when the agent was
+  already driving that tab. It now opens a new tab; only a tab the agent
+  opened itself is reused.
+- Only the selected panel tab was registered, so a tab the user had not
+  clicked since launch could not be listed. Every mounted tab registers; a tab
+  nobody is viewing never becomes "the one the user is viewing".
+- The card showed an internal request name twice. It is worded from a
+  structured presentation (`shared/browser-confirmation.ts`): what is about to
+  be done, to which control, on which site, and why this one is always asked.
+- A confirmed click looked like any other success, so every model told the
+  user that nothing had needed confirming. The result now says the host asked
+  and the user confirmed.
+- A careful model asked in chat before it would click a payment button, on top
+  of the host's own confirmation. The prompt now says to attempt an action the
+  user asked for and let the host's confirmation be where they decide.
+
+**One instruction for the whole job.** Given a single message (expand the
+details, pay, open a second page in the panel, look at a third in the
+background, then report), all three models finished it in one turn with one
+confirmation card and no other prompt.
+
+**Differences from the tasks.** `host-hooks.ts` replaced `browser-approvals.ts`
+and `session-tabs.ts` replaced `panel-open.ts`. A confirmation carries a
+structured `BrowserConfirmation`, not a summary string. A declined
+confirmation returns `NEEDS_HUMAN` with one sentence shared by both paths.
+The acceptance fixture can take a `ref` from an earlier observation
+(`refFrom`), since refs carry a per-snapshot prefix.
+
+**Known limits.**
+
+- A popped-out panel is labelled as a panel tab, not as a separate window.
+- An idle-evicted tab has no page and is not listed until it is selected again.
+- The words that mark a control as high-consequence are the existing list
+  (`SENSITIVE_WORDS`). It is broad ("confirm", "remove"); the confirmation
+  policy shared with computer use is later work.
+- With no per-click prompt, a model may click an ordinary control while
+  reading a page the user has open. One model expanded a "details" section
+  unprompted; it left "Pay now" alone and said why.
+- Browser tools are discovered through tool search, which costs a round trip
+  on a conversation's first browser request.
