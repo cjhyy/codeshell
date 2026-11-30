@@ -11,6 +11,21 @@ import { fileURLToPath } from "node:url";
 import { createBunTestEnvironment } from "../../../scripts/bun-test-completion.mjs";
 import { getElectronKeychainPreflightDiagnostic } from "./electron-keychain-preflight.mjs";
 
+/** Every usage receipt under a Sessions root: each Session's usage/ and the detached area. */
+async function usageReceiptFiles(sessionsDir) {
+  const folders = (await readdir(sessionsDir, { withFileTypes: true }))
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+    .map((entry) => join(sessionsDir, entry.name, "usage"));
+  const detached = join(sessionsDir, ".usage-ledger", "sessions");
+  for (const entry of await readdir(detached, { withFileTypes: true }).catch(() => []))
+    if (entry.isDirectory()) folders.push(join(detached, entry.name));
+  const files = [];
+  for (const folder of folders)
+    for (const name of await readdir(folder).catch(() => []))
+      if (/^[a-f0-9]{64}\.json$/.test(name)) files.push(join(folder, name));
+  return files;
+}
+
 const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repository = resolve(appDir, "../..");
 const root = await mkdtemp(join(tmpdir(), "codeshell-cost-gui-"));
@@ -233,7 +248,7 @@ try {
   const { UsageLedger, SessionManager } = await import("@cjhyy/code-shell-core");
   const sessionsDir = join(isolated.codeShellHome, "sessions");
   const sessions = new SessionManager(sessionsDir);
-  const ledger = new UsageLedger({ storageDir: join(sessionsDir, ".usage-ledger") });
+  const ledger = new UsageLedger({ sessionsRoot: sessionsDir });
   const bundles = sessionIds.map((sid) =>
     sessions.create(isolated.home, "gpt-4o", "openai", sid, null, "desktop"),
   );
@@ -329,7 +344,7 @@ try {
   assert.equal(expected.store.partial, false);
   assert.equal(expected.interrupted.partial, true);
 
-  const cold = new UsageLedger({ storageDir: join(sessionsDir, ".usage-ledger") });
+  const cold = new UsageLedger({ sessionsRoot: sessionsDir });
   assert.equal(
     cold.adoptSession(
       sessionIds[0],
@@ -538,18 +553,9 @@ try {
     beforeRestart.mainPid,
     "Cold restart uses another native Electron main process",
   );
-  const namespace = (await readdir(join(sessionsDir, ".usage-ledger")))[0];
-  const receiptFiles = (await readdir(join(sessionsDir, ".usage-ledger", namespace))).filter(
-    (name) => /^[a-f0-9]{64}\.json$/.test(name),
-  );
+  const receiptFiles = await usageReceiptFiles(sessionsDir);
   assert.equal(receiptFiles.length, 6);
-  const raw = (
-    await Promise.all(
-      receiptFiles.map((name) =>
-        readFile(join(sessionsDir, ".usage-ledger", namespace, name), "utf8"),
-      ),
-    )
-  ).join("\n");
+  const raw = (await Promise.all(receiptFiles.map((file) => readFile(file, "utf8")))).join("\n");
   assert.doesNotMatch(raw, /PRIVATE_SYNTHETIC|apiKey|authorization|rawPrompt/);
   processes = beforeRestart;
   assert.equal(rendererErrors.length, 0);

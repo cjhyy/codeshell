@@ -188,7 +188,7 @@ export async function runCommand(options: RunOptions): Promise<void> {
     settings: settingsManager,
     mcpPool,
     costTracker: runCostTracker,
-    usageStorageDir: join(settings.session.storageDir ?? sessionsRoot(), ".usage-ledger"),
+    usageSessionsRoot: settings.session.storageDir ?? sessionsRoot(),
   });
 
   // 4. ChatSessionManager — one session per `run` invocation (UUID)

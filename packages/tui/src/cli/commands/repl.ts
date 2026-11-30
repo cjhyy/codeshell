@@ -221,7 +221,7 @@ export async function replCommand(options: ReplOptions): Promise<void> {
     settings: settingsManager,
     mcpPool,
     costTracker: sessionCostTracker,
-    usageStorageDir: join(settings.session.storageDir ?? sessionsRoot(), ".usage-ledger"),
+    usageSessionsRoot: settings.session.storageDir ?? sessionsRoot(),
   });
 
   // 4. ChatSessionManager — single session "tui-main" (or resumed sid)

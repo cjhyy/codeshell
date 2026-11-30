@@ -276,18 +276,28 @@ try {
   assert.equal(tuiCode, tuiResult.reason === "completed" ? 0 : 1, errors.slice(-2000));
   assert.match(output, /cost consumer ok/);
   const tuiLedger = new core.UsageLedger({
-    storageDir: join(root, "tui-sessions", ".usage-ledger"),
+    sessionsRoot: join(root, "tui-sessions"),
   }).summary({ scope: "store" });
   assert.ok(tuiLedger.requests >= 1);
   // CLI may exit while its best-effort title is pending; keep that attempt unknown.
   assert.equal(tuiLedger.unknownCostRequests, tuiLedger.unknownUsageRequests);
   assert.ok(tuiLedger.knownEstimatedCostUsd > 0);
-  const ledgerDir = join(root, "data", "sessions", ".usage-ledger");
-  const namespace = readdirSync(ledgerDir)[0];
-  const raw = readdirSync(join(ledgerDir, namespace))
-    .filter((file) => file.endsWith(".json"))
-    .map((file) => readFileSync(join(ledgerDir, namespace, file), "utf8"))
+  const sessionsDir = join(root, "data", "sessions");
+  const detached = join(sessionsDir, ".usage-ledger", "sessions");
+  const receiptFolders = [
+    ...readdirSync(sessionsDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+      .map((entry) => join(sessionsDir, entry.name, "usage")),
+    ...(existsSync(detached) ? readdirSync(detached).map((name) => join(detached, name)) : []),
+  ].filter((folder) => existsSync(folder));
+  const raw = receiptFolders
+    .flatMap((folder) =>
+      readdirSync(folder)
+        .filter((file) => /^[a-f0-9]{64}\.json$/.test(file))
+        .map((file) => readFileSync(join(folder, file), "utf8")),
+    )
     .join("\n");
+  assert.ok(raw.length > 0, "the Desktop worker wrote Session usage receipts");
   assert.doesNotMatch(raw, /synthetic-local-key|Return one confirmation|127\.0\.0\.1/);
   succeeded = true;
   console.log(

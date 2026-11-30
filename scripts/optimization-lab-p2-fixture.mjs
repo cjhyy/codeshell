@@ -328,7 +328,14 @@ try {
   assert.equal(existsSync(join(process.env.CODE_SHELL_HOME, "dream")), false);
   assert.equal(existsSync(join(process.env.CODE_SHELL_HOME, "sessions", ".operations")), false);
   assert.equal(existsSync(join(home, ".code-shell", "request-keys")), false);
-  assert.equal(existsSync(join(process.env.CODE_SHELL_HOME, "sessions", ".usage-ledger")), false);
+  const sessionsDir = join(process.env.CODE_SHELL_HOME, "sessions");
+  assert.equal(existsSync(join(sessionsDir, ".usage-ledger")), false);
+  assert.deepEqual(
+    existsSync(sessionsDir)
+      ? readdirSync(sessionsDir).filter((id) => existsSync(join(sessionsDir, id, "usage")))
+      : [],
+    [],
+  );
   assert.equal(defaultSignerCalls, 0);
   setDefaultModelRequestSigner(undefined);
   const binding = store.adopt({

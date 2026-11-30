@@ -14,6 +14,7 @@ import {
 import { sandboxCacheKey } from "./sandbox-cache-key.js";
 import { LifetimeScope, onceDispose, type Dispose } from "../composition/lifetime.js";
 import { UsageLedger } from "../cost-ledger/store.js";
+import { scheduleLegacyUsageMigration } from "../cost-ledger/receipt-files.js";
 import { MemoryClosureScheduler } from "../services/memory-closure.js";
 import { logger } from "../logging/logger.js";
 
@@ -24,7 +25,8 @@ export interface EngineRuntimeOptions {
   mcpPool: MCPManager;
   costTracker: CostTracker;
   usageLedger?: UsageLedger;
-  usageStorageDir?: string;
+  /** Sessions root whose Session folders hold usage receipts. */
+  usageSessionsRoot?: string;
   /**
    * A long-lived host sets this to how long a session must stay quiet before
    * its memories are extracted. Without it (one-shot hosts, tests) an Engine
@@ -65,9 +67,20 @@ export class EngineRuntime {
     this.usageLedger =
       opts.usageLedger ??
       new UsageLedger({
-        storageDir: opts.usageStorageDir,
+        sessionsRoot: opts.usageSessionsRoot,
       });
     this.costTracker.bindLedger?.(this.usageLedger);
+    if (opts.usageSessionsRoot)
+      void scheduleLegacyUsageMigration(opts.usageSessionsRoot).then(
+        (moved) => {
+          if (moved.moved || moved.quarantined || moved.failed)
+            logger.info("usage.legacy_receipts_moved", { ...moved });
+        },
+        (error: unknown) =>
+          logger.warn("usage.legacy_receipts_move_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          }),
+      );
     if (opts.memoryClosureIdleMs !== undefined) {
       const closures = new MemoryClosureScheduler({
         idleMs: opts.memoryClosureIdleMs,

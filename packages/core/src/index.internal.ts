@@ -76,6 +76,10 @@ export {
   withoutLocalContextState,
 } from "./session/context-messages.js";
 export { isEphemeralSessionState, listSessionEntries } from "./session/session-manager.js";
+// Session usage storage for Hosts: keep billed usage when a Session is deleted,
+// resolve child rollups without the index, and keep the state database index current.
+export { descendantSessionIds, detachSessionUsage } from "./cost-ledger/receipt-files.js";
+export { reconcileUsageIndex } from "./cost-ledger/usage-index.js";
 export { sanitizeContent } from "./logging/sanitize-messages.js";
 export { McpResponseTooLargeError } from "./tool-system/mcp-results.js";
 export {

@@ -48,6 +48,7 @@ import {
 } from "@cjhyy/code-shell-core/internal/storage";
 import { serveSessionIndexWorker } from "@cjhyy/code-shell-server/storage";
 import { createTaskInboxStorageHandlers } from "./task-projection-storage.js";
+import { usageIndexCommand } from "../usage-history-service.js";
 
 const port = workerData?.config?.schedulerPort;
 if (port instanceof MessagePort) attachCronStorage(port);
@@ -79,6 +80,8 @@ await serveSessionIndexWorker({
     if (command === "sources/addLinkedFiles") return commitLinkedFileSources(payload as LinkedFileWork);
     if (command === "transcripts/context")
       return readTranscriptContext(ctx.sessionsRoot, payload as Parameters<typeof readTranscriptContext>[1]);
+    if (command === "usage/reconcile" || command === "usage/summary")
+      return usageIndexCommand(ctx, command, payload);
     if (command === "sessions/archive" || command === "sessions/deleteFiles")
       return changeSessionFiles(ctx.sessionsRoot, command, payload as Parameters<typeof changeSessionFiles>[2]);
     if (command === "goals/read" || command === "goals/resume" || command === "goals/recent" || command === "goals/attention")

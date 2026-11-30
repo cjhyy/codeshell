@@ -16,7 +16,7 @@ export interface OperationSessionOwner {
 export function readOperationSessionOwner(
   root: string,
   sessionId: string,
-  usageLedger = new UsageLedger({ storageDir: join(root, ".usage-ledger") }),
+  usageLedger = new UsageLedger({ sessionsRoot: root }),
 ): OperationSessionOwner {
   if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/.test(sessionId) || sessionId.includes(".."))
     throw new Error("Invalid operation Session");

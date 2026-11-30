@@ -268,7 +268,7 @@ process.env.CODESHELL_OUTPUT_PARTS = "1";
     workspaceProfile: "fixture-profile",
   });
   const ledgerRoot = manager.getStorageDir();
-  const ledger = new core.UsageLedger({ storageDir: join(ledgerRoot, ".usage-ledger") });
+  const ledger = new core.UsageLedger({ sessionsRoot: ledgerRoot });
   const auxiliaryUsage = {
     promptTokens: 30,
     completionTokens: 3,
@@ -285,7 +285,7 @@ process.env.CODESHELL_OUTPUT_PARTS = "1";
   // Production Engine persists an opaque CostStateStore only in legacyStore,
   // alongside a scope-pinned UsageLedger reference, never as arbitrary ledger fields.
   const costState = {
-    ...ledger.sessionState(id, ledgerRoot),
+    ...ledger.sessionReference(id, ledgerRoot),
     legacyStore: { marker: "preserved" },
   };
   manager.recordAuxiliaryUsage(id, auxiliaryUsage, costState);
@@ -362,12 +362,12 @@ process.env.CODESHELL_OUTPUT_PARTS = "1";
     assert.equal(state.costState.legacyStore.marker, "preserved");
     const expectedCostState = JSON.parse(JSON.stringify(costState));
     expectedCostState.historicalCoverageIncomplete = true;
-    expectedCostState.summary.partial = true;
+    // Admission keeps the accounting reference only; history reads the receipts.
     assert.deepEqual(state.costState, expectedCostState);
     // Reopen independently: keep the auxiliary API request and this CLI turn
     // separate, without importing the provider's older thread totals.
     const restartedLedger = new core.UsageLedger({
-      storageDir: join(ledgerRoot, ".usage-ledger"),
+      sessionsRoot: ledgerRoot,
     });
     assert.equal(restartedLedger.adoptSession(id, state.costState, ledgerRoot), true);
     const summary = restartedLedger.summary({ scope: "session", sessionId: id }, ledgerRoot);

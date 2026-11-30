@@ -93,6 +93,7 @@ const { registerProvider } = await import("../../packages/core/src/llm/client-fa
 const { ChatSessionManager } =
   await import("../../packages/core/src/protocol/chat-session-manager.js");
 const { SessionManager } = await import("../../packages/core/src/session/session-manager.js");
+const { UsageLedger } = await import("../../packages/core/src/cost-ledger/store.js");
 
 function deferred() {
   let resolve!: () => void;
@@ -208,6 +209,7 @@ function fixture(
     settings: new SettingsManager(cwd, "isolated"),
     mcpPool: new MCPManager(registry),
     costTracker: new CostTracker(),
+    usageSessionsRoot: sessionsDir,
   });
   const manager = new ChatSessionManager({
     runtime,
@@ -314,7 +316,22 @@ function fixture(
     await manager.closeAllAsync();
     await runtime.close();
   });
-  return { manager, runtime, sessions: new SessionManager(sessionsDir), sid: name };
+  return {
+    manager,
+    runtime,
+    sessions: new SessionManager(sessionsDir),
+    sessionsDir,
+    sid: name,
+  };
+}
+/** The Session's billed usage as a fresh reader finds it on disk through its persisted reference. */
+function persistedUsage(
+  f: { sessionsDir: string; sid: string },
+  state: ReturnType<typeof stateFields>,
+) {
+  const ledger = new UsageLedger({ sessionsRoot: f.sessionsDir });
+  assert.equal(ledger.adoptSession(f.sid, state.costState, f.sessionsDir), true);
+  return ledger.summary({ scope: "session", sessionId: f.sid }, f.sessionsDir);
 }
 function stateFields(state: SessionState | undefined) {
   assert.ok(state);
@@ -389,7 +406,12 @@ function receipt(sessions: InstanceType<typeof SessionManager>, sid: string): En
   return value;
 }
 
-function expectFinalState(after: ReturnType<typeof stateFields>, result: EngineResult) {
+/** `usage` is read from disk when `after` is captured, before any later run bills more. */
+function expectFinalState(
+  after: ReturnType<typeof stateFields>,
+  result: EngineResult,
+  usage: ReturnType<typeof persistedUsage>,
+) {
   expect(result.reason).toBe("aborted_streaming");
   expect(after.status).toBe(result.reason);
   expect(after.tokenUsage).toEqual({ ...firstUsage, cacheCreationTokens: 0 });
@@ -397,10 +419,9 @@ function expectFinalState(after: ReturnType<typeof stateFields>, result: EngineR
   expect(after.cumulativePromptTokens).toBe(11);
   expect(after.cumulativeCacheReadTokens).toBe(4);
   expect(after.contextUsageAnchor).toMatchObject({ promptTokens: 11 });
-  expect(after.costState).toMatchObject({
-    kind: "usage-ledger",
-    summary: { requests: 1, totalTokens: 18, unknownCostRequests: 1 },
-  });
+  expect(after.costState).toMatchObject({ kind: "usage-ledger" });
+  expect(after.costState).not.toHaveProperty("summary");
+  expect(usage).toMatchObject({ requests: 1, totalTokens: 18, unknownCostRequests: 1 });
 }
 
 test("ordinary cancel persists the actual Engine terminal state and usage", async () => {
@@ -411,7 +432,7 @@ test("ordinary cancel persists the actual Engine terminal state and usage", asyn
   const result = await f.turn;
   const after = stateFields(f.sessions.readSessionState(f.sid));
   record(f.sid, { before: f.before, after, result, receipt: receipt(f.sessions, f.sid) });
-  expectFinalState(after, result);
+  expectFinalState(after, result, persistedUsage(f, after));
 });
 
 test("active individual close preserves terminal state and the immediate successor fence", async () => {
@@ -436,6 +457,7 @@ test("active individual close preserves terminal state and the immediate success
   const result = await f.turn;
   await closing;
   const after = stateFields(f.sessions.readSessionState(f.sid));
+  const afterUsage = persistedUsage(f, after);
   const firstReceipt = receipt(f.sessions, f.sid);
   const successor = await reopening;
   const reopenedBeforeRun = stateFields(f.sessions.readSessionState(f.sid));
@@ -461,13 +483,16 @@ test("active individual close preserves terminal state and the immediate success
   });
   expect(next.reason).toBe("max_turns");
   expect(successorAfter.status).toBe(next.reason);
-  expectFinalState(after, result);
+  expectFinalState(after, result, afterUsage);
   expect(reopenedBeforeRun).toEqual(after);
   expect(successorAfter.cumulativePromptTokens).toBe(24);
   expect(successorAfter.cumulativeCacheReadTokens).toBe(4);
   expect(successorAfter.contextUsageAnchor).toMatchObject({ promptTokens: 13 });
-  expect(successorAfter.costState).toMatchObject({
-    summary: { requests: 2, totalTokens: 34, promptTokens: 24, cacheReadTokens: 4 },
+  expect(persistedUsage(f, successorAfter)).toMatchObject({
+    requests: 2,
+    totalTokens: 34,
+    promptTokens: 24,
+    cacheReadTokens: 4,
   });
 });
 
@@ -487,7 +512,7 @@ test("active manager shutdown awaits finalization and persists terminal state", 
   const after = stateFields(f.sessions.readSessionState(f.sid));
   record(f.sid, { before: f.before, after, result, receipt: receipt(f.sessions, f.sid) });
   expect(control.events).toEqual(["cancelled-request-settled", "engine-disposed"]);
-  expectFinalState(after, result);
+  expectFinalState(after, result, persistedUsage(f, after));
 });
 
 test("direct Runtime shutdown persists terminal state without a manager close epoch", async () => {
@@ -499,7 +524,7 @@ test("direct Runtime shutdown persists terminal state without a manager close ep
   await closing;
   const after = stateFields(f.sessions.readSessionState(f.sid));
   record(f.sid, { before: f.before, after, result, receipt: receipt(f.sessions, f.sid) });
-  expectFinalState(after, result);
+  expectFinalState(after, result, persistedUsage(f, after));
 });
 
 test("a different actual Engine owner can replace the run without being overwritten by close", async () => {
@@ -582,8 +607,9 @@ for (const phase of ["before", "after", "both"] as const) {
     expect(after.cumulativePromptTokens).toBe(11);
     expect(after.cumulativeCacheReadTokens).toBe(4);
     expect(after.contextUsageAnchor).toEqual(anchor);
-    expect(after.costState).toMatchObject({
-      summary: { requests: 1 + auxCalls, totalTokens: 18 + extraTotal },
+    expect(persistedUsage(f, after)).toMatchObject({
+      requests: 1 + auxCalls,
+      totalTokens: 18 + extraTotal,
     });
     expect(f.sessions.readSessionState(f.sid)).toMatchObject({
       title: "Independent title",
@@ -624,7 +650,7 @@ test("a previous run's real delayed title billing does not become the next run's
   expect(after.tokenUsage.totalTokens).toBe(41);
   expect(after.cumulativePromptTokens).toBe(24);
   expect(after.cumulativeCacheReadTokens).toBe(4);
-  expect(after.costState).toMatchObject({ summary: { requests: 3, totalTokens: 41 } });
+  expect(persistedUsage(f, after)).toMatchObject({ requests: 3, totalTokens: 41 });
 });
 
 test("a normal next run retains previous-run delayed title usage in disk and live cumulative updates", async () => {
@@ -666,7 +692,7 @@ test("a normal next run retains previous-run delayed title usage in disk and liv
     cumulativePromptTokens: 24,
     cumulativeCacheReadTokens: 4,
   });
-  expect(after.costState).toMatchObject({ summary: { requests: 3, totalTokens: 41 } });
+  expect(persistedUsage(f, after)).toMatchObject({ requests: 3, totalTokens: 41 });
 });
 
 test("normal progress preserves independent usage between checkpoints without counting it twice at finalization", async () => {
@@ -716,7 +742,7 @@ test("normal progress preserves independent usage between checkpoints without co
     cumulativePromptTokens: 24,
     cumulativeCacheReadTokens: 4,
   });
-  expect(after.costState).toMatchObject({ summary: { totalTokens: 41 } });
+  expect(persistedUsage(f, after)).toMatchObject({ totalTokens: 41 });
 });
 
 test("repeated successful normal progress and final saves do not count own or independent usage twice", async () => {
@@ -840,15 +866,13 @@ test("a CAS retry refreshes foreign receipts and checkpoints only its captured o
   });
   expect(result.reason).toBe("completed");
   expect(retryCallbacks).toBe(2);
-  expect(winningSnapshot).toMatchObject({
-    tokenUsage: { totalTokens: 46 },
-    costState: { summary: { totalTokens: 46 } },
-  });
+  // Session state keeps only the accounting reference; billing is read from receipts below.
+  expect(winningSnapshot).toMatchObject({ tokenUsage: { totalTokens: 46 } });
   expect(checkpointAtFinal).toMatchObject({ totalTokens: 34 });
   expect(after.tokenUsage.totalTokens).toBe(50);
   expect(after.cumulativePromptTokens).toBe(24);
   expect(after.cumulativeCacheReadTokens).toBe(4);
-  expect(after.costState).toMatchObject({ summary: { totalTokens: 50 } });
+  expect(persistedUsage(f, after)).toMatchObject({ totalTokens: 50 });
 });
 
 test("a failed progress commit retains its checkpoint and only successful finalization publishes cumulative usage", async () => {
@@ -1037,7 +1061,7 @@ test("foreign billing after close stays in the ledger without reopening ordinary
   expect(after.status).toBe("aborted_streaming");
   expect(after.tokenUsage.totalTokens).toBe(34);
   expect(after.cumulativePromptTokens).toBe(24);
-  expect(after.costState).toMatchObject({ summary: { requests: 3, totalTokens: 41 } });
+  expect(persistedUsage(f, after)).toMatchObject({ requests: 3, totalTokens: 41 });
 });
 
 test("a successful turn checkpoint is added only once when the next request closes", async () => {
@@ -1062,7 +1086,7 @@ test("a successful turn checkpoint is added only once when the next request clos
   expect(after.tokenUsage.totalTokens).toBe(34);
   expect(after.cumulativePromptTokens).toBe(24);
   expect(after.cumulativeCacheReadTokens).toBe(4);
-  expect(after.costState).toMatchObject({ summary: { totalTokens: 34 } });
+  expect(persistedUsage(f, after)).toMatchObject({ totalTokens: 34 });
 });
 
 test("close waits through final hooks and includes real late billing owned by the same run", async () => {
@@ -1115,7 +1139,7 @@ test("close waits through final hooks and includes real late billing owned by th
   expect(after.tokenUsage.totalTokens).toBe(41);
   expect(after.cumulativePromptTokens).toBe(24);
   expect(after.cumulativeCacheReadTokens).toBe(4);
-  expect(after.costState).toMatchObject({ summary: { totalTokens: 41 } });
+  expect(persistedUsage(f, after)).toMatchObject({ totalTokens: 41 });
   for (const proof of cumulativeProof as Array<{
     event: { cumulativePromptTokens: number };
     durable: { cumulativePromptTokens: number };

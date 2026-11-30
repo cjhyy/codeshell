@@ -9,6 +9,7 @@ import {
  */
 
 import { SessionManager, sessionsRoot } from "@cjhyy/code-shell-core";
+import { detachSessionUsage } from "@cjhyy/code-shell-core/internal";
 import {
   scanSessionDirectories,
   readSessionListState,
@@ -104,6 +105,8 @@ export async function deleteSessionDir(
   baseDir: string = sessionsRoot(),
 ): Promise<void> {
   if (!SAFE_ID.test(id) || id === "." || id === "..") return;
+  // Billed usage outlives the Session; a failed move keeps the Session.
+  await detachSessionUsage(baseDir, id);
   // Directory form (current).
   await fs.rm(path.join(baseDir, id), { recursive: true, force: true });
   // Legacy flat files.
@@ -169,11 +172,19 @@ export async function cleanupStaleQuickChatSessions(
     if (SAFE_ID.test(id) && isQuickChatSessionId(id)) ids.add(id);
   }
 
-  for (const id of ids) await deleteSessionDir(id, baseDir);
+  const removed: string[] = [];
+  for (const id of ids) {
+    try {
+      await deleteSessionDir(id, baseDir);
+      removed.push(id);
+    } catch {
+      // Its usage could not be kept: leave the Session for the next start.
+    }
+  }
   for (const stagingDir of stagingDirs) {
     await fs.rm(path.join(baseDir, stagingDir), { recursive: true, force: true });
   }
-  return [...ids, ...stagingDirs];
+  return [...removed, ...stagingDirs];
 }
 
 export type {

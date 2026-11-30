@@ -169,10 +169,7 @@ function fixture() {
     status: "unverified_write",
     stateRevision: 3,
     runId: "original-run",
-    costState: new UsageLedger({ storageDir: join(root, ".usage-ledger") }).sessionState(
-      sessionId,
-      root,
-    ),
+    costState: new UsageLedger({ sessionsRoot: root }).sessionState(sessionId, root),
   };
   const save = () => writeFileSync(join(directory, "state.json"), JSON.stringify(state));
   save();

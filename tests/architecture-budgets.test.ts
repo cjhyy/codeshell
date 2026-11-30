@@ -515,7 +515,9 @@ describe("architecture growth budgets", () => {
       // `turn_complete.outcome` (and its trigger) with the same rules as Engine.
       // +1 the memory closure planner, so Desktop's external runtime closes a work
       // segment with the same window, human-input gate and quiet period as Engine.
-      "packages/core/src/index.internal.ts": 135,
+      // +2 Host-only Session usage storage: receipt folders (keep billed usage when
+      // a Session is deleted, child rollup ids) and the state-database usage index.
+      "packages/core/src/index.internal.ts": 137,
       "packages/coding/src/index.ts": 12,
       // +1 for conversation-session.ts, which re-exports the four modules
       // behind entering a Work Session from a chat (route record, IM list,

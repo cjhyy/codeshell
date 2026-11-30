@@ -238,7 +238,7 @@ function engine(root: string, revision = "v1", chat = false) {
     settings: new SettingsManager(root, "isolated"),
     mcpPool: new MCPManager(registry),
     costTracker: new CostTracker(),
-    usageStorageDir: join(root, "usage"),
+    usageSessionsRoot: join(root, "usage"),
   });
   cleanups.push(() => runtime.close());
   const value = new Engine({

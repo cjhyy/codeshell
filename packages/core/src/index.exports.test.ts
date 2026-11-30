@@ -29,6 +29,7 @@ const expectedRuntimeExportsByPartition = {
     "resolveConfiguredTextModel",
   ],
   hostSharedServices: ["McpProbeConnectionError", "createMcpProbeConnection", "listSessionEntries"],
+  sessionUsageStorage: ["descendantSessionIds", "detachSessionUsage", "reconcileUsageIndex"],
   modelTraces: [
     "ModelTraceStore",
     "DEFAULT_MODEL_TRACE_CONFIG",
@@ -465,7 +466,7 @@ const hostOnlySamples = [
   "uninstallPluginByNameAsync",
   "uninstallPluginAsync",
   "addMarketplace",
-    "createMarketplaceLifetime",
+  "createMarketplaceLifetime",
   "parseMarketplaceInput",
   "resolveApiKey",
   "detectEnvKeys",

@@ -193,7 +193,10 @@ try {
   );
   await writeFile(
     join(isolated.codeShellHome, "desktop/trust.json"),
-    JSON.stringify({ [projectRoot]: "trusted", [join(isolated.codeShellHome, "no-repo")]: "untrusted" }),
+    JSON.stringify({
+      [projectRoot]: "trusted",
+      [join(isolated.codeShellHome, "no-repo")]: "untrusted",
+    }),
   );
   stage = "launch actual guarded Main";
   const rendererErrors = await launch();
@@ -355,11 +358,7 @@ try {
   // Engine.run has really returned its terminal result. Tool summaries settle
   // asynchronously, so wait for their actual completed receipts and persisted
   // accounting projection; never overwrite state to manufacture idleness.
-  const usagePath = join(
-    isolated.codeShellHome,
-    "sessions/.usage-ledger",
-    createHash("sha256").update("default").digest("hex"),
-  );
+  const usagePath = join(sessionPath, "usage");
   for (let attempt = 0; ; attempt++) {
     const state = JSON.parse(await readFile(join(sessionPath, "state.json"), "utf8"));
     const receipts = await Promise.all(
@@ -378,7 +377,6 @@ try {
       own.every((row) => row.outcome === "completed") &&
       own.filter((row) => row.purpose === "main").length === 3 &&
       own.filter((row) => row.purpose === "tool_summary").length === 1 &&
-      state.costState.summary.requests === 4 &&
       state.tokenUsage.totalTokens === 44 &&
       state.status === "unverified_write"
     ) {

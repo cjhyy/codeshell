@@ -36,7 +36,7 @@ export function usageOwnerFor(
 ): UsageOwner | undefined {
   if (!state?.costState) return undefined;
   try {
-    const ledger = new UsageLedger({ storageDir: join(sessionsRootDir, ".usage-ledger") });
+    const ledger = new UsageLedger({ sessionsRoot: sessionsRootDir });
     if (!ledger.adoptSession(sessionId, state.costState, sessionsRootDir)) return undefined;
     return ledger.owner(
       sessionId,

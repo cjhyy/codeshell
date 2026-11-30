@@ -52,7 +52,7 @@ test("model keys resolve the current project connection without changing the sha
     settings: new SettingsManager(a, "full"),
     mcpPool: new MCPManager(registry),
     costTracker: {} as any,
-    usageStorageDir: join(dir, "usage"),
+    usageSessionsRoot: join(dir, "usage"),
   });
   runtime.reloadModelsFromSettings();
   const requests: any[] = [];

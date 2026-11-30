@@ -32,18 +32,17 @@ test("real history scans leave the caller responsive and retain validation, owne
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   const sessions = new SessionManager(root);
   sessions.create("/workspace", "gpt-4o", "openai", "owned");
-  const ledger = new UsageLedger({ storageDir: join(root, ".usage-ledger") });
+  const ledger = new UsageLedger({ sessionsRoot: root });
   const owner = ledger.owner("owned", "run", [], "main", root);
   const reference = ledger.sessionState("owned", root);
   sessions.updateSessionState("owned", { costState: reference });
   const receipt = ledger.begin(owner, { provider: "openai", model: "gpt-4o" });
   ledger.settle(receipt, { promptTokens: 100, completionTokens: 20, totalTokens: 120 });
   ledger.finish(receipt, "completed");
-  const namespace = createHash("sha256").update("default").digest("hex");
   for (let index = 0; index < 1500; index++) {
     const requestId = createHash("sha256").update(`fixture-${index}`).digest("hex");
     writeFileSync(
-      join(root, ".usage-ledger", namespace, `${requestId}.json`),
+      join(root, "owned", "usage", `${requestId}.json`),
       JSON.stringify({ ...receipt, requestId }),
     );
   }

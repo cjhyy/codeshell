@@ -1,5 +1,5 @@
 import { initialToolsFixtureModule } from "./initial-tools-preset.fixture.js";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -107,17 +107,13 @@ function runtime(root: string) {
     mcpPool: new MCPManager(registry),
     settings: new SettingsManager(root, "isolated"),
     costTracker: new CostTracker(),
-    usageStorageDir: join(root, "ledger"),
+    usageSessionsRoot: join(root, "ledger"),
   });
   cleanups.push(() => value.close());
   return value;
 }
 
-test("real Engine child execution rolls up leaf costs once and keeps Session/Runtime views distinct", async () => {
-  const root = directory();
-  const rt = runtime(root);
-  // Each Session's tools come from its own preset; load the host tool eagerly.
-  const parent = engine(root, rt, ["CostChild"]);
+function registerCostChild(parent: Engine) {
   parent.registerCustomTool(
     {
       name: "CostChild",
@@ -139,6 +135,14 @@ test("real Engine child execution rolls up leaf costs once and keeps Session/Run
       ).text;
     },
   );
+}
+
+test("real Engine child execution rolls up leaf costs once and keeps Session/Runtime views distinct", async () => {
+  const root = directory();
+  const rt = runtime(root);
+  // Each Session's tools come from its own preset; load the host tool eagerly.
+  const parent = engine(root, rt, ["CostChild"]);
+  registerCostChild(parent);
   const result = await parent.run("Run the fixture", {
     sessionId: "cost-parent",
     behaviorMode: "quiet",
@@ -165,6 +169,19 @@ test("real Engine child execution rolls up leaf costs once and keeps Session/Run
   expect(rt.usageLedger.summary().totalTokens).toBe(paidCalls * 120);
   expect(rt.usageLedger.summary().byPurpose.find((p) => p.purpose === "title")?.requests).toBe(1);
   expect(rt.usageLedger.summary().unknownCostRequests).toBe(0);
+});
+
+test("a restarted Engine rolls persisted child receipts into the parent", async () => {
+  const root = directory();
+  const parent = engine(root, undefined, ["CostChild"]);
+  registerCostChild(parent);
+  await parent.run("Run the fixture", { sessionId: "disk-parent", behaviorMode: "quiet" });
+  const total = paidCalls;
+  await parent.dispose();
+  const restarted = engine(root);
+  const query = { scope: "session", sessionId: "disk-parent" } as const;
+  expect(restarted.getUsageSummary({ ...query, includeChildren: true }).requests).toBe(total);
+  expect(restarted.getUsageSummary(query).requests).toBeLessThan(total);
 });
 
 test("late title stays with its original Session while same SID in another identity bills separately", async () => {
@@ -270,6 +287,24 @@ test("protocol usage defaults to owned Session and rejects aggregate escalation 
     scope: "store",
   });
   expect(paidCalls).toBe(1);
+});
+
+test("a run never summarizes receipts and persists only the accounting reference", async () => {
+  const root = directory();
+  const e = engine(root);
+  const summaries = spyOn(e.usageLedger, "summary");
+  try {
+    const result = await e.run("A question", { sessionId: "hot-path", behaviorMode: "quiet" });
+    expect(result.reason).toBe("completed");
+    expect(summaries).not.toHaveBeenCalled();
+  } finally {
+    summaries.mockRestore();
+  }
+  const costState = e.getSessionManager().readSessionState("hot-path").costState!;
+  expect(costState).toMatchObject({ kind: "usage-ledger", sessionId: "hot-path" });
+  expect(costState.accountingSessionId).toEqual(expect.any(String));
+  expect(costState).not.toHaveProperty("summary");
+  expect(e.getUsageSummary({ scope: "session", sessionId: "hot-path" }).requests).toBe(paidCalls);
 });
 
 test("identity-bearing external tool billing updates the owning budget counters once", async () => {

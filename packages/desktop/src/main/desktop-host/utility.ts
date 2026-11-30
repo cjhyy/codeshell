@@ -30,6 +30,7 @@ import { ccRoomReads } from "../../host/composition/cc-room-reads.js";
 import { hostedMediaProtocol } from "../../host/composition/media-protocol.js";
 import { attachmentOperations } from "../../host/composition/attachments.js";
 import { hostedActivityHistory } from "../../host/composition/activity-history.js";
+import { backfillUsageIndex } from "../../host/composition/usage-index.js";
 import { ActivityHistoryWorker } from "../activity-history-worker-client.js";
 import { memoryReads } from "./memory-reads.js";
 import { memoryOperations } from "../../host/composition/memory.js";
@@ -178,7 +179,11 @@ const attention = hostedMimiAttention(projection, async (call, permit) => {
   (error) => console.warn("[Desktop Host] Mimi attention", error));
 historyWorker.onExternalActivityChanged = () => projection.activityChanged();
 const profileLibrary = hostedProfileLibrary(storage, historyWorker, (options) => catalog.list(options));
-const activities = hostedActivityHistory(historyWorker);
+const activities = hostedActivityHistory(historyWorker, storage);
+// Index usage receipts once startup has settled; reads stay correct meanwhile.
+void backfillUsageIndex(storage).catch((error) =>
+  console.warn("[Desktop Host] usage index", error),
+);
 const roomReads = ccRoomReads(historyWorker);
 const runtimeCatalog = externalRuntimeCatalogOperations();
 const mediaProtocol = hostedMediaProtocol();

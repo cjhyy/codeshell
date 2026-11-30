@@ -33,10 +33,7 @@ function fixture(pause?: Promise<void>) {
       runId: "run",
       stateRevision: 3,
       privateFixture: "must not cross the pipe",
-      costState: new UsageLedger({ storageDir: join(root, ".usage-ledger") }).sessionState(
-        sessionId,
-        root,
-      ),
+      costState: new UsageLedger({ sessionsRoot: root }).sessionState(sessionId, root),
     }),
   );
   const vault = new Map<string, string>();

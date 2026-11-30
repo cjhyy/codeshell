@@ -190,7 +190,7 @@ export async function installOperationBatchNativeFixture(core, { home, projectRo
   bundle.state.status = "paused";
   bundle.state.project = { projectId: nativeBatchIds.projectId, mainRootId: nativeBatchIds.rootId };
   bundle.state.costState = new core.UsageLedger({
-    storageDir: join(root, ".usage-ledger"),
+    sessionsRoot: root,
   }).sessionState(nativeBatchIds.sessionId, root);
   assert.equal(sessions.saveState(bundle.state), true);
   const statePath = join(root, nativeBatchIds.sessionId, "state.json");

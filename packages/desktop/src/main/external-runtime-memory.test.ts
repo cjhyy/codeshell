@@ -48,7 +48,7 @@ function snapshot(fields: Partial<ExternalMemorySnapshot> = {}): ExternalMemoryS
   const sessions = new SessionManager(storage);
   if (!sessions.exists(sessionId))
     sessions.create(directory, "fixture-chat", "claude-code", sessionId, null, "desktop");
-  const ledger = new UsageLedger({ storageDir: join(storage, ".usage-ledger") });
+  const ledger = new UsageLedger({ sessionsRoot: storage });
   sessions.updateSessionState(sessionId, { costState: ledger.sessionState(sessionId, storage) });
   return {
     sessionId,
@@ -142,7 +142,7 @@ test("Claude follow uses the captured CLI model and persists a scoped memory", a
     purpose: "aux_summary",
     estimatedCostUsd: null,
   });
-  const ledger = new UsageLedger({ storageDir: join(storage, ".usage-ledger") });
+  const ledger = new UsageLedger({ sessionsRoot: storage });
   expect(
     ledger.adoptSession(
       "memory-session",

@@ -36,6 +36,21 @@ const migrations = [
      errors_json TEXT NOT NULL, intent_version INTEGER NOT NULL);`,
   `CREATE TABLE session_history (id TEXT PRIMARY KEY, stamp TEXT NOT NULL, file TEXT, title TEXT, size INTEGER, created_at REAL, updated_at REAL);
    CREATE INDEX session_history_updated ON session_history(updated_at DESC);`,
+  // Rebuildable projection of the usage receipt files kept with each Session.
+  // A NULL receipt_json marks a file that is not a valid receipt.
+  `CREATE TABLE usage_requests (
+     request_id TEXT PRIMARY KEY, dir TEXT NOT NULL, session_id TEXT, accounting_session_id TEXT,
+     started_at REAL, file_size INTEGER NOT NULL, file_mtime_ns TEXT NOT NULL, receipt_json TEXT
+   );
+   CREATE INDEX usage_requests_dir ON usage_requests(dir);
+   CREATE INDEX usage_requests_accounting ON usage_requests(accounting_session_id);
+   CREATE INDEX usage_requests_started ON usage_requests(started_at);
+   CREATE TABLE usage_ancestors (
+     request_id TEXT NOT NULL, ancestor_accounting_id TEXT NOT NULL,
+     PRIMARY KEY (request_id, ancestor_accounting_id)
+   );
+   CREATE INDEX usage_ancestors_ancestor ON usage_ancestors(ancestor_accounting_id);
+   CREATE TABLE usage_dirs (dir TEXT PRIMARY KEY, mtime_ns TEXT NOT NULL);`,
 ];
 
 export class UnrecognizedStorageSchema extends Error {}

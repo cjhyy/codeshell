@@ -7,7 +7,7 @@ import {
   registerSecondInstanceFocus,
   runOwnedQuickChatStartupCleanup,
 } from "./quick-chat-startup-cleanup";
-import { cleanupStaleQuickChatSessions } from "@cjhyy/code-shell-server/storage";
+import { cleanupStaleQuickChatSessions, deleteSessionDir } from "@cjhyy/code-shell-server/storage";
 
 const tempDirs: string[] = [];
 
@@ -123,4 +123,45 @@ test("the startup main window shares the restorer with Dock activation", async (
   const source = await readFile(new URL("./shell/startup.ts", import.meta.url), "utf8");
   const startup = source.match(/const initialWindowReady = ([^;]+);/);
   expect(startup?.[1]).toBe("restoreMainWindow()");
+});
+
+describe("Session deletion keeps the usage already billed", () => {
+  const receipt = `${"b".repeat(64)}.json`;
+  function sessionsWithUsage(...ids: string[]) {
+    const sessionsDir = mkdtempSync(join(tmpdir(), "session-delete-usage-"));
+    tempDirs.push(sessionsDir);
+    for (const id of ids) {
+      mkdirSync(join(sessionsDir, id, "usage"), { recursive: true });
+      writeFileSync(join(sessionsDir, id, "usage", receipt), "{}");
+    }
+    return sessionsDir;
+  }
+
+  test("deleting a Session first moves its receipts to the detached area", async () => {
+    const sessionsDir = sessionsWithUsage("billed");
+    await deleteSessionDir("billed", sessionsDir);
+    expect(existsSync(join(sessionsDir, "billed"))).toBe(false);
+    expect(existsSync(join(sessionsDir, ".usage-ledger", "sessions", "billed", receipt))).toBe(
+      true,
+    );
+  });
+
+  test("a Session whose receipts cannot be moved is not deleted", async () => {
+    const sessionsDir = sessionsWithUsage("stuck");
+    writeFileSync(join(sessionsDir, ".usage-ledger"), "blocks the detached area");
+    await expect(deleteSessionDir("stuck", sessionsDir)).rejects.toThrow();
+    expect(existsSync(join(sessionsDir, "stuck", "usage", receipt))).toBe(true);
+  });
+
+  test("stale quick-chat cleanup keeps spend and skips a Session it cannot detach", async () => {
+    const sessionsDir = sessionsWithUsage("qchat-stale-billed");
+    expect(await cleanupStaleQuickChatSessions(sessionsDir)).toEqual(["qchat-stale-billed"]);
+    expect(
+      existsSync(join(sessionsDir, ".usage-ledger", "sessions", "qchat-stale-billed", receipt)),
+    ).toBe(true);
+    const blocked = sessionsWithUsage("qchat-stale-blocked");
+    writeFileSync(join(blocked, ".usage-ledger"), "blocks the detached area");
+    expect(await cleanupStaleQuickChatSessions(blocked)).toEqual([]);
+    expect(existsSync(join(blocked, "qchat-stale-blocked", "usage", receipt))).toBe(true);
+  });
 });
