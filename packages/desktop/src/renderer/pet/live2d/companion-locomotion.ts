@@ -7,17 +7,20 @@ export type CompanionLocomotion =
   /** Too far to walk legibly before the action lands: vanish and reappear. */
   | { kind: "hop"; duration: number };
 
-/** Walking pace and limits, in logical points and milliseconds. */
-export const WALK_MIN_MS = 280;
-export const WALK_MAX_MS = 760;
-const WALK_MS_PER_POINT = 0.55;
+/** Walking pace and limits, in logical points and milliseconds. The character
+ * now sets off when the action starts, together with the driver's own cursor,
+ * whose glide takes at least 600 ms: travel takes about as long, so the trip
+ * stays readable and both arrive together. */
+export const WALK_MIN_MS = 520;
+export const WALK_MAX_MS = 900;
+const WALK_MS_PER_POINT = 1;
 /** Beyond this the walk would still be under way when the action lands. */
 export const HOP_DISTANCE = 900;
 export const HOP_MS = 220;
-/** Key-pose characters fly: about twice the pace, so they reach farther in time. */
-export const FLY_MIN_MS = 160;
-export const FLY_MAX_MS = 420;
-const FLY_MS_PER_POINT = 0.28;
+/** Key-pose characters fly: a little quicker, and they reach farther before hopping. */
+export const FLY_MIN_MS = 480;
+export const FLY_MAX_MS = 800;
+const FLY_MS_PER_POINT = 0.75;
 const FLY_HOP_DISTANCE = 1800;
 
 /** How the character travels between two host placements. Execution never

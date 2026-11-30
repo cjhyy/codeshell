@@ -478,6 +478,10 @@ body,
 .mimi-pose-motion--sit-ledge[data-working] {
   animation: mimi-hold-tap 260ms ease-in-out infinite;
 }
+/* Typing: left hand, right hand — a small nod toward each side. */
+.mimi-pose-body[data-typing] {
+  animation: mimi-hold-type 420ms ease-in-out infinite;
+}
 .mimi-pose-motion--lie-ledge {
   animation: mimi-hold-sway 2200ms ease-in-out infinite;
 }
@@ -527,6 +531,67 @@ body,
 @keyframes mimi-hold-tap {
   50% {
     transform: translateY(-2.5%) scale(1.01, 0.99);
+  }
+}
+@keyframes mimi-hold-type {
+  0%,
+  50%,
+  100% {
+    transform: translateY(0) rotate(0);
+  }
+  25% {
+    transform: translateY(-2.5%) rotate(-1.4deg);
+  }
+  75% {
+    transform: translateY(-2.5%) rotate(1.4deg);
+  }
+}
+.mimi-typing {
+  position: absolute;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.mimi-typing i {
+  position: absolute;
+  left: -7px;
+  bottom: 0;
+  width: 14px;
+  height: 12px;
+  border-radius: 3px;
+  background: #fff;
+  border: 2px solid #ef4f86;
+  box-shadow: 0 2px 0 #b8325f;
+  opacity: 0;
+  animation: mimi-keycap 1100ms ease-out infinite;
+}
+.mimi-typing i:nth-child(1) {
+  --mimi-key-x: -78px;
+}
+.mimi-typing i:nth-child(2) {
+  --mimi-key-x: 64px;
+  animation-delay: 275ms;
+}
+.mimi-typing i:nth-child(3) {
+  --mimi-key-x: -52px;
+  animation-delay: 550ms;
+}
+.mimi-typing i:nth-child(4) {
+  --mimi-key-x: 86px;
+  animation-delay: 825ms;
+}
+@keyframes mimi-keycap {
+  0% {
+    opacity: 0;
+    transform: translate(calc(var(--mimi-key-x) * 0.3), 0) scale(0.5);
+  }
+  15% {
+    opacity: 1;
+    transform: translate(calc(var(--mimi-key-x) * 0.45), -12px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--mimi-key-x), -40px) scale(0.8) rotate(18deg);
   }
 }
 @keyframes mimi-hold-bounce {

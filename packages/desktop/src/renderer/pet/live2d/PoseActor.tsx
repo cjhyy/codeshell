@@ -131,6 +131,11 @@ export function PoseActor(props: CharacterActorProps) {
     poseFacesLeft(state, moving),
     cueActive && state.activity.action === "click",
   );
+  const typing =
+    !reducedMotion &&
+    !moving &&
+    cueActive &&
+    (state.activity.action === "type" || state.activity.action === "key");
   return (
     <div
       className="mimi-pose-stage"
@@ -141,6 +146,7 @@ export function PoseActor(props: CharacterActorProps) {
       <div
         className={`mimi-pose-body${reducedMotion ? "" : ` mimi-pose-motion--${name}`}`}
         data-working={cueActive || undefined}
+        data-typing={typing || undefined}
         // At rest the whole drawn pose is the character you hover, click and
         // drag (it sits inside the body button). While acting it stays
         // click-through: a pose drawn over a real control must not take its clicks.
@@ -165,6 +171,23 @@ export function PoseActor(props: CharacterActorProps) {
           style={{ transformOrigin: layout.origin }}
         />
       </div>
+      {typing && (
+        // Keycaps popping off the keyboard while text is going in.
+        <span
+          className="mimi-typing"
+          aria-hidden="true"
+          style={{
+            left: layout.left + layout.width * 0.5,
+            // About where the lap keyboard sits in the seated typing pose.
+            bottom: layout.bottom + layout.height * 0.4,
+          }}
+        >
+          <i />
+          <i />
+          <i />
+          <i />
+        </span>
+      )}
       {sfx?.id === beat && (
         <span
           className="mimi-sfx"
