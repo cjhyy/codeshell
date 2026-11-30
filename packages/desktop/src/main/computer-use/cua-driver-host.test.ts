@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { CUA_DRIVER_ENV } from "./driver-env.js";
+import { CUA_DRIVER_ENV, PINNED_CUA_DRIVER_VERSION } from "./driver-env.js";
 import { EventEmitter } from "node:events";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -110,6 +110,11 @@ describe("CuaDriverHost", () => {
       DO_NOT_TRACK: "1",
       CUA_DRIVER_RS_UPDATE_CHECK: "false",
     });
+    // Native contracts (cursor identity) are checked against the pinned driver.
+    const lock = JSON.parse(
+      readFileSync(join(import.meta.dir, "../../../resources/cua-driver.lock.json"), "utf8"),
+    );
+    expect(PINNED_CUA_DRIVER_VERSION).toBe(lock.version);
     expect(host.mcpDeclaration()).toEqual({
       command: "/app/electron",
       args: [

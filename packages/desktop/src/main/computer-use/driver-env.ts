@@ -7,3 +7,7 @@ export const CUA_DRIVER_ENV: Readonly<Record<string, string>> = {
   DO_NOT_TRACK: "1",
   CUA_DRIVER_RS_UPDATE_CHECK: "false",
 };
+
+/** The driver version CodeShell pins (resources/cua-driver.lock.json). Native
+ * contracts this code derives from the driver are verified against it. */
+export const PINNED_CUA_DRIVER_VERSION = "0.66.0";
