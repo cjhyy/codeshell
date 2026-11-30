@@ -278,7 +278,12 @@ async function setValueInOwnEditor() {
 
   const readEditor = {
     name: "get_window_state",
-    arguments: { pid: editorPid, window_id: editorWindow, include_screenshot: false },
+    arguments: {
+      pid: editorPid,
+      window_id: editorWindow,
+      include_screenshot: false,
+      tree_format: "elements",
+    },
   };
   const VALUE = "CodeShell set_value 验收 ✓";
   const has = (entry) => JSON.stringify(structured(entry)).includes(VALUE);
@@ -420,7 +425,12 @@ try {
   await win.getByRole("option", { name: /完全访问权限|Full access/ }).click();
   const read = {
     name: "get_window_state",
-    arguments: { pid: targetPid, window_id: windowId, include_screenshot: false },
+    arguments: {
+      pid: targetPid,
+      window_id: windowId,
+      include_screenshot: false,
+      tree_format: "elements",
+    },
   };
   const press = (label, call = 0) => ({
     name: "click",

@@ -371,9 +371,14 @@ describe("CUA activity proxy", () => {
     );
     expect(responses).toHaveLength(2);
     expect(responses[0].id).toBe(1);
-    expect(responses[0].result.structuredContent.elements).toHaveLength(7);
+    // The full page was read (with frames for presentation), but the model asked
+    // for no elements, so it gets none.
+    expect(responses[0].result.structuredContent.elements).toBeUndefined();
     // The caller sees the private re-read's answer, which got the default budget.
-    expect(seen(responses[0])).toMatchObject({ read: 2, args: { timeout_ms: 3000 } });
+    expect(seen(responses[0])).toMatchObject({
+      read: 2,
+      args: { timeout_ms: 3000, tree_format: "both" },
+    });
     expect(seen(responses[0]).id).toMatch(/^codeshell-reread-/);
     // An explicit budget is the caller's; the page is no longer sparse.
     expect(seen(responses[1])).toMatchObject({ id: 2, read: 3, args: { timeout_ms: 800 } });

@@ -4,6 +4,7 @@
  * helper then supervises the embedded Cua daemon. Workers connect only through
  * the bundled driver's stdio MCP proxy and this host's private socket.
  */
+import { CUA_DRIVER_ENV } from "./driver-env.js";
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
@@ -227,7 +228,7 @@ export class CuaDriverHost {
         command: proxy.command,
         args: [proxy.entryPath, "--driver", this.options.driverPath, "--socket", this.socketPath],
         env: {
-          CUA_DRIVER_EMBEDDED: "1",
+          ...CUA_DRIVER_ENV,
           ELECTRON_RUN_AS_NODE: "1",
           CODE_SHELL_CUA_ACTIVITY_SOCKET: proxy.socketPath,
           CODE_SHELL_CUA_ACTIVITY_TOKEN: proxy.token,
@@ -239,7 +240,7 @@ export class CuaDriverHost {
     return {
       command: this.options.driverPath,
       args: ["mcp", "--embedded", "--socket", this.socketPath],
-      env: { CUA_DRIVER_EMBEDDED: "1" },
+      env: { ...CUA_DRIVER_ENV },
       inlineImages: true,
     };
   }

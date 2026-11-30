@@ -25,6 +25,10 @@ private func cleanEnvironment() -> [String: String] {
     environment["CUA_DRIVER_EMBEDDED"] = "1"
     environment["CUA_DRIVER_HOST_BUNDLE_ID"] = helperBundleID
     environment["CUA_DRIVER_PERMISSION_MODE"] = "standard"
+    // The embedded driver must not phone home: CodeShell pins and updates it.
+    environment["CUA_DRIVER_RS_TELEMETRY_ENABLED"] = "false"
+    environment["DO_NOT_TRACK"] = "1"
+    environment["CUA_DRIVER_RS_UPDATE_CHECK"] = "false"
     return environment
 }
 

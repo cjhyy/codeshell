@@ -50,12 +50,14 @@ const READ_TOOLS = new Set([
   "get_recording_state",
   "health_report",
   "check_for_update",
+  "get_guide",
   // Presentation of the agent's own virtual cursor; no user-visible input.
   "start_session",
   "end_session",
   "set_agent_cursor_enabled",
   "set_agent_cursor_motion",
   "set_agent_cursor_style",
+  "set_agent_cursor_badge",
   "stop_recording",
 ]);
 
@@ -92,9 +94,62 @@ function object(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+/** Most steps one `run_steps` batch may carry (the driver's own limit). */
+const MAX_BATCH_STEPS = 64;
+
+/** The `{tool, args}` calls of a `run_steps` batch, in the driver's three step
+ * spellings: `{tool, args}`, `{tool, ...args}` and `{<tool>: args}`. A step that
+ * is only a `wait_for` / `expect` check has no call. Undefined when the batch
+ * cannot be read, so the caller fails closed. */
+export function batchSteps(
+  args: Record<string, unknown>,
+): Array<{ name: string; args: Record<string, unknown> }> | undefined {
+  if (!Array.isArray(args.steps) || args.steps.length > MAX_BATCH_STEPS) return undefined;
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  for (const raw of args.steps) {
+    const step = object(raw);
+    if (!step) return undefined;
+    if (typeof step.tool === "string") {
+      const { tool, args: nested, wait_for: _w, expect: _e, timeout_ms: _t, ...rest } = step;
+      calls.push({ name: tool, args: object(nested) ?? rest });
+      continue;
+    }
+    const named = Object.keys(step).filter(
+      (key) => key !== "wait_for" && key !== "expect" && key !== "timeout_ms",
+    );
+    if (named.length === 0) continue;
+    if (named.length !== 1) return undefined;
+    const nested = object(step[named[0]!]);
+    if (!nested) return undefined;
+    calls.push({ name: named[0]!, args: nested });
+  }
+  return calls;
+}
+
+/** A batch runs in the strictest lane of its steps; batch-level delivery
+ * defaults and the foreground retry count as foreground. */
+function batchLane(args: Record<string, unknown>): InputLane {
+  const steps = batchSteps(args);
+  if (!steps) return "foreground";
+  if (args.foreground_fallback === true) return "foreground";
+  let lane: InputLane = "read";
+  for (const step of steps) {
+    const inherited =
+      step.args.delivery_mode === undefined && args.delivery_mode !== undefined
+        ? { ...step.args, delivery_mode: args.delivery_mode }
+        : step.args;
+    if (step.name === "run_steps") return "foreground";
+    const stepLane = inputLane(step.name, inherited);
+    if (stepLane === "foreground") return "foreground";
+    if (stepLane === "background") lane = "background";
+  }
+  return lane;
+}
+
 /** Unknown tools are treated as foreground input: fail closed, not open. */
 export function inputLane(name: string, args: Record<string, unknown>): InputLane {
   if (READ_TOOLS.has(name)) return "read";
+  if (name === "run_steps") return batchLane(args);
   if (!BACKGROUND_TOOLS.has(name)) return "foreground";
   if (args.delivery_mode === "foreground") return "foreground";
   // Desktop scope drives the real OS pointer rather than a window.
@@ -219,6 +274,8 @@ export const INPUT_POLICY_NOTES: Readonly<Record<string, string>> = {
   click:
     'CodeShell policy: use background delivery by default. Use delivery_mode:"foreground" only after background_occluded or background_unavailable, and tell the user.',
   drag: 'CodeShell policy: use delivery_mode:"foreground" only after background_unavailable, and tell the user.',
+  run_steps:
+    "CodeShell policy: the default for two or more known actions. Pass observe:{} instead of a separate get_window_state; add include_screenshot only when you must see pixels. Leave foreground_fallback off unless a step was refused as background_unavailable, and tell the user before retrying in the foreground.",
 };
 
 export const REFUSAL_POLICY_NOTE =

@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { CUA_DRIVER_ENV } from "./driver-env.js";
 import { EventEmitter } from "node:events";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -102,6 +103,13 @@ describe("CuaDriverHost", () => {
         },
       },
     });
+    // The driver never reports usage or checks for updates on its own.
+    expect(CUA_DRIVER_ENV).toMatchObject({
+      CUA_DRIVER_EMBEDDED: "1",
+      CUA_DRIVER_RS_TELEMETRY_ENABLED: "false",
+      DO_NOT_TRACK: "1",
+      CUA_DRIVER_RS_UPDATE_CHECK: "false",
+    });
     expect(host.mcpDeclaration()).toEqual({
       command: "/app/electron",
       args: [
@@ -112,7 +120,7 @@ describe("CuaDriverHost", () => {
         "/tmp/codeshell-cua-test.sock",
       ],
       env: {
-        CUA_DRIVER_EMBEDDED: "1",
+        ...CUA_DRIVER_ENV,
         ELECTRON_RUN_AS_NODE: "1",
         CODE_SHELL_CUA_ACTIVITY_SOCKET: "/tmp/actor/activity.sock",
         CODE_SHELL_CUA_ACTIVITY_TOKEN: "host-token",
@@ -164,7 +172,7 @@ describe("CuaDriverHost", () => {
     expect(host.mcpDeclaration()).toEqual({
       command: "/opt/cua/cua-driver",
       args: ["mcp", "--embedded", "--socket", "/tmp/codeshell-cua-test.sock"],
-      env: { CUA_DRIVER_EMBEDDED: "1" },
+      env: { ...CUA_DRIVER_ENV },
       inlineImages: true,
     });
   });

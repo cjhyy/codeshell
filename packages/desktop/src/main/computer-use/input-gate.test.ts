@@ -26,6 +26,64 @@ describe("input gate policy", () => {
     expect(inputLane("page", {})).toBe("foreground");
   });
 
+  test("a run_steps batch takes the strictest lane of its steps; unreadable batches fail closed", () => {
+    const background = {
+      steps: [
+        { tool: "click", args: { element_token: "s00000001:3" } },
+        { tool: "type_text", text: "hello" },
+        { set_value: { role: "textfield", name: "Email", value: "a@b.c" } },
+        { expect: [{ text: "Thanks" }] },
+      ],
+      observe: {},
+    };
+    expect(inputLane("run_steps", background)).toBe("background");
+    expect(inputLane("run_steps", { steps: [{ wait_for: { text: "Ready" } }] })).toBe("read");
+    // Any foreground step, a batch-level foreground default or the foreground
+    // retry makes the whole batch foreground.
+    expect(
+      inputLane("run_steps", {
+        steps: [{ click: { x: 1, y: 2 } }, { click: { x: 3, y: 4, delivery_mode: "foreground" } }],
+      }),
+    ).toBe("foreground");
+    expect(inputLane("run_steps", { ...background, delivery_mode: "foreground" })).toBe(
+      "foreground",
+    );
+    expect(inputLane("run_steps", { ...background, foreground_fallback: true })).toBe("foreground");
+    expect(inputLane("run_steps", { steps: [{ click: { scope: "desktop" } }] })).toBe("foreground");
+    expect(inputLane("run_steps", { steps: [{ tool: "launch_app", args: {} }] })).toBe(
+      "foreground",
+    );
+    expect(inputLane("run_steps", { steps: [{ tool: "run_steps", args: { steps: [] } }] })).toBe(
+      "foreground",
+    );
+    // Unreadable shapes fail closed.
+    expect(inputLane("run_steps", {})).toBe("foreground");
+    expect(inputLane("run_steps", { steps: ["click"] })).toBe("foreground");
+    expect(inputLane("run_steps", { steps: [{ click: {}, scroll: {} }] })).toBe("foreground");
+    expect(
+      inputLane("run_steps", { steps: Array.from({ length: 65 }, () => ({ click: {} })) }),
+    ).toBe("foreground");
+    // Guides and the cursor badge are reads.
+    expect(inputLane("get_guide", { topic: "batching" })).toBe("read");
+    expect(inputLane("set_agent_cursor_badge", {})).toBe("read");
+  });
+
+  test("a background batch passes while the user is active; a foreground one is refused", () => {
+    const active = { version: 1, userActive: true, cancelledSessions: [] };
+    expect(
+      gateDecision(
+        active,
+        call("run_steps", { steps: [{ click: { element_token: "s00000001:1" } }] }),
+      ),
+    ).toEqual({ allow: true, lane: "background" });
+    expect(
+      gateDecision(
+        active,
+        call("run_steps", { steps: [{ click: {} }], foreground_fallback: true }),
+      ),
+    ).toMatchObject({ allow: false, reason: "user-active" });
+  });
+
   test("the driver's browser route is withheld whatever the gate state", () => {
     const open = { version: 1, userActive: false, cancelledSessions: [] };
     for (const name of ["browser_navigate", "browser_prepare", "browser_future", "page"])
