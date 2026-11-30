@@ -250,7 +250,12 @@ export interface BrowserBridge {
   snapshot(): Promise<BrowserSnapshot>;
   click(ref: string): Promise<BrowserResult>;
   type(ref: string, text: string): Promise<BrowserResult>;
-  navigate(url: string): Promise<BrowserResult>;
+  /**
+   * Load a URL in the session's current tab. `show: "panel"` asks the host to
+   * put the page in the user-visible browser panel and drive it there;
+   * `show: "hidden"` returns to the session's own background tab first.
+   */
+  navigate(url: string, options?: BrowserNavigateOptions): Promise<BrowserResult>;
   scroll(dir: "up" | "down", amount?: number): Promise<BrowserResult>;
   /** Read the page's main readable text content (for summarizing / extraction). */
   readContent(options?: BrowserReadOptions): Promise<BrowserContent>;
@@ -290,6 +295,11 @@ export interface BrowserBridge {
   switchTab(tabId: string): Promise<BrowserResult>;
 }
 
+/** Where `navigate` should put the page. Omitted: the session's current tab. */
+export interface BrowserNavigateOptions {
+  show?: "hidden" | "panel";
+}
+
 /** One open browser tab, as the agent sees it. */
 export interface BrowserTab {
   /** Closed task-owned targets can be listed with a URL for explicit recovery. */
@@ -300,6 +310,14 @@ export interface BrowserTab {
   title: string;
   /** True for the tab automation currently drives. */
   active: boolean;
+  /**
+   * Where the tab lives. `hidden` is the session's own background tab, `panel`
+   * a tab in the user-visible browser panel, `window` a tab the user can see
+   * in a separate browser window. Absent on hosts with a single kind of tab.
+   */
+  placement?: "hidden" | "panel" | "window";
+  /** True for the panel tab the user most recently looked at. */
+  focused?: boolean;
 }
 
 /**

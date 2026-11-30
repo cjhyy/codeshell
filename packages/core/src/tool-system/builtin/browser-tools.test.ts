@@ -605,6 +605,46 @@ describe("browser_act", () => {
     expect(out).toContain("https://b.com");
   });
 
+  test("list_tabs says where each tab lives and which one the user is viewing", async () => {
+    const ctx = ctxWith({
+      listTabs: async () => [
+        { tabId: "background", url: "", title: "", active: true, placement: "hidden" },
+        {
+          tabId: "7",
+          url: "https://a.com",
+          title: "A",
+          active: false,
+          placement: "panel",
+          focused: true,
+        },
+        { tabId: "8", url: "https://b.com", title: "B", active: false, placement: "panel" },
+        { tabId: "9", url: "https://c.com", title: "C", active: false, placement: "window" },
+      ],
+    });
+    const out = await browserActTool({ action: "list_tabs" }, ctx);
+    expect(out).toContain("[background] (active) (hidden, yours)");
+    expect(out).toContain("[7] (panel, user is viewing) A — https://a.com");
+    expect(out).toContain("[8] (panel) B — https://b.com");
+    expect(out).toContain("[9] (separate window) C — https://c.com");
+  });
+
+  test("set_value writes the whole field through the same path as type", async () => {
+    const calls: Array<[string, string]> = [];
+    const ctx = ctxWith({
+      type: async (ref, text) => {
+        calls.push([ref, text]);
+        return { ok: true };
+      },
+    });
+    expect(await browserActTool({ action: "set_value", ref: "e3", text: "hello" }, ctx)).toBe(
+      "Typed into e3",
+    );
+    expect(calls).toEqual([["e3", "hello"]]);
+    expect(await browserActTool({ action: "set_value", text: "x" }, ctx)).toContain(
+      "ref is required",
+    );
+  });
+
   test("switch_tab requires tabId / reports success", async () => {
     const ctx = ctxWith({ switchTab: async () => ({ ok: true }) });
     expect(await browserActTool({ action: "switch_tab" }, ctx)).toContain("tabId is required");
@@ -683,6 +723,30 @@ describe("browser_navigate", () => {
     expect(await browserNavigateTool({ url: "https://x.com" }, ctx)).toBe(
       "Navigated to https://x.com",
     );
+  });
+
+  test("show selects where the page opens and rejects an unknown place", async () => {
+    const seen: unknown[] = [];
+    const ctx = ctxWith({
+      navigate: async (_url, options) => {
+        seen.push(options);
+        return { ok: true };
+      },
+    });
+    expect(await browserNavigateTool({ url: "https://x.com" }, ctx)).toBe(
+      "Navigated to https://x.com",
+    );
+    expect(await browserNavigateTool({ url: "https://x.com", show: "panel" }, ctx)).toContain(
+      "in the browser panel",
+    );
+    expect(await browserNavigateTool({ url: "https://x.com", show: "hidden" }, ctx)).toContain(
+      "in your own background tab",
+    );
+    expect(seen).toEqual([undefined, { show: "panel" }, { show: "hidden" }]);
+    expect(await browserNavigateTool({ url: "https://x.com", show: "tv" }, ctx)).toContain(
+      "show must be",
+    );
+    expect(seen).toHaveLength(3);
   });
 
   test("reports the load state the driver observed", async () => {

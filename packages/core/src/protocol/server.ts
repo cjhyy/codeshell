@@ -3546,7 +3546,7 @@ export class AgentServer {
       snapshot: () => call("snapshot", {}),
       click: (ref) => call("click", { ref }),
       type: (ref, text) => call("type", { ref, text }),
-      navigate: (url) => call("navigate", { url }),
+      navigate: (url, options) => call("navigate", { url, show: options?.show }),
       scroll: (dir, amount) => call("scroll", { dir, amount }),
       readContent: (options) => call("readContent", { ...(options ?? {}) }),
       extractLinks: () => call("extractLinks", {}),

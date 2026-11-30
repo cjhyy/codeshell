@@ -1127,12 +1127,11 @@ const BUILTIN_CONTRIBUTIONS: Array<{
   },
   // Browser automation — 3 semantic tools driving the in-app webview via the
   // BrowserBridge (CDP). All serial on one webview (isConcurrencySafe:false).
-  // browser_observe is read-only. browser_act declares a UI hint of allow; its
-  // sensitive actions (click/type/select) are escalated to "ask" by a preset
-  // PermissionRule keyed on argsPattern { action } (see preset/index.ts §4.6) —
-  // so one tool carries per-action gating. Sensitive-action + domain-whitelist
-  // enforcement also lives main-side in the bridge. Tools self-gate to
-  // unavailable when no bridge is wired (headless).
+  // browser_observe is read-only. browser_act is allowed for every action: an
+  // ordinary click or field write is not asked about. The host confirms
+  // high-consequence actions (pay / order / delete, secret-shaped input) with
+  // the user when they happen, and enforces the domain list. Tools self-gate
+  // to unavailable when no bridge is wired (headless).
   {
     definition: {
       ...browserObserveToolDef,
@@ -1158,7 +1157,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
     definition: {
       ...browserActToolDef,
       source: "builtin",
-      permissionDefault: "allow", // UI hint; per-action execution gating is the preset rule.
+      permissionDefault: "allow",
       isReadOnly: false,
       isConcurrencySafe: false,
       timeoutMs: 90_000, // wait accepts up to 60s; include connection/RPC headroom
@@ -1172,14 +1171,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
           "Click / type / interact — the mutating third of the browser surface, and the one that combines with InjectCredential to act as the logged-in user. Exposed on the product owner's call, under the same ToolExecutor rules as every other entry here.",
       },
       availability: (ctx) => ctx.hasBrowserAutomation === true,
-      defaultPermissionRules: [
-        {
-          tool: browserActToolDef.name,
-          argsPattern: { action: "^(click|type|select)$" },
-          decision: "ask",
-          reason: "browser_act click/type/select mutate the page",
-        },
-      ],
+      defaultPermissionRules: allow(browserActToolDef.name),
       promptSections: ["browser"],
     }),
   },
