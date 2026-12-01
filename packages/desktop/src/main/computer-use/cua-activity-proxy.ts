@@ -534,10 +534,10 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
     tracker.clear();
     delivered.clear();
     cursor.close();
-    windows.close();
   };
   const stop = (): void => {
     disableObserver();
+    windows.close();
     releaseTurn();
     channel.close();
     child.kill("SIGTERM");
@@ -571,8 +571,13 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       const call = toolCall(message);
       let bytes = part.bytes;
       if (call) {
+        // The first host push also carries user activity. Read it before deciding
+        // whether this input should wait, then check the latest gate after the wait.
+        if (!channel.gate()) await gateFor(call);
         const aimed = inputTarget(call.name, call.args);
-        if (aimed) windows.watch(aimed);
+        if (aimed && call.name !== "run_steps")
+          aimed.windowId ??= tracker.elementWindowId(call.args);
+        if (aimed && observing) windows.watch(aimed);
         if (aimed && !(await holdForUser(call, aimed))) {
           const refusal = {
             allow: false as const,
@@ -585,7 +590,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           await write(process.stdout, line(refusalResponse(call.id, refusal)));
           continue;
         }
-        const decision = gateDecision(channel.gate() ?? (await gateFor(call)), call);
+        const decision = gateDecision(channel.gate(), call);
         if (!decision.allow) {
           // The character shows refusals of real input, not of tools never offered.
           if (decision.reason !== "tool-withheld" && decision.reason !== "tool-not-offered")
@@ -765,6 +770,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   void outgoing.catch(stop);
   const exitCode = await exited;
   cursor.close();
+  windows.close();
   releaseTurn();
   process.stdin.destroy();
   await Promise.allSettled([incoming, outgoing]);

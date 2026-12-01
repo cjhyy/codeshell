@@ -81,6 +81,25 @@ Design: `docs/superpowers/specs/2026-11-28-cua-smoothness-design.md` §4–5.
 - **Tools offered.** 29 of the driver's 63 tools; see
   `docs/desktop-computer-use.md`.
 
+### macOS driver 0.66 trial (2026-12-01)
+
+- An isolated Desktop using the signed helper and the scripted Claude Code and Codex clients
+  drove Calculator with background accessibility input. Approving changed the display, declining
+  preserved it, and Stop refused the next input from each cancelled session.
+- With `--no-overlay`, `get_agent_cursor_state` returned `facility_unavailable` after a
+  successful accessibility click. The side connection could still list the test window both
+  with and without a transport session. Covering and uncovering the window produced
+  visible → hidden → visible in the production tracker.
+- Two `set_value` steps in one driver batch updated a disposable native field to the expected
+  Unicode value. On three displays (2×, 1×, 2×, including a negative desktop X coordinate),
+  the production tracker mapped the element token and screenshot pixel to the same point.
+  Each was within one logical point of the native test button's center.
+- On the left display the test window entered native fullscreen at 1920×1080. The real
+  driver reported it on the current Space and a second fixture window off that Space.
+  The first window returned to its original size when fullscreen ended.
+- Physical typing during a run, the on-screen companion during Space changes, and a live
+  model choosing a batch remain to be checked on the installed candidate.
+
 ## Motion engine and work display (P2/P3, 2026-11-30)
 
 - **Pipeline** (renderer, `renderer/pet/live2d/`): `companion-director.ts`

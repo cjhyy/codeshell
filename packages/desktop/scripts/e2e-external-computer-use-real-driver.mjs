@@ -12,6 +12,9 @@
  *   CODESHELL_E2E_REAL_COMPUTER_USE=act-on-my-desktop
  *   CODESHELL_E2E_REAL_COMPUTER_USE_BUNDLE=/abs/path/CodeShell Computer Use.app
  *
+ * Pass --calculator-only to exercise Calculator without opening TextEdit or
+ * inspecting its saved-state directories.
+ *
  * The bundle must be one macOS already trusts for Accessibility (for example
  * the helper inside an installed CodeShell). A freshly built helper is ad-hoc
  * signed and is refused here: starting it could make macOS ask for permission.
@@ -139,9 +142,10 @@ async function preflight() {
     `${TARGET.name} is already running; this spec only acts on an instance it started`,
   );
   // TextEdit may hold the user's documents: if it runs, set_value is skipped.
-  if ((await pids("-x", EDITOR.name)).length)
+  if (process.argv.includes("--calculator-only")) editorSkipped = "--calculator-only";
+  else if ((await pids("-x", EDITOR.name)).length)
     editorSkipped = `${EDITOR.name} is already running for the user`;
-  editorStateBefore = await editorState();
+  else editorStateBefore = await editorState();
   console.log(
     `acceptance: preflight ok — ${version}, ${requirement.split("\n").find((line) => line.includes("designated =>"))}`,
   );
@@ -195,14 +199,11 @@ const structured = (entry) => entry?.result?.structuredContent ?? {};
 const refusal = (entry) => structured(entry).reason;
 const buttons = (entry) =>
   (structured(entry).elements ?? []).filter((element) => element.role === "AXButton");
-/** What the calculator shows: its static texts, as the driver's tree prints them. */
+/** Non-interactive display text lives in observations on driver 0.66. */
 const display = (entry) =>
-  (structured(entry).tree_markdown ?? "")
-    .split("\n")
-    .filter((line) => line.includes('AXStaticText = "'))
-    .map((line) =>
-      line.slice(line.indexOf('= "') + 3, line.lastIndexOf('"')).replace(/\u200e/g, ""),
-    )
+  (structured(entry).observations ?? [])
+    .filter((item) => item.role === "AXStaticText" && typeof item.value === "string")
+    .map((item) => item.value.replace(/\u200e/g, ""))
     .join(" | ");
 
 async function permissionMode(option) {
@@ -382,10 +383,18 @@ try {
   );
   const chain = await run("/usr/bin/pgrep", ["-fl", `cs-cua-${appPid}-`]);
   assert(
-    chain.includes(`${helperPath} launch serve`) && chain.includes(`${driverPath} serve`),
+    chain.includes(`${helperPath} launch serve`) &&
+      chain
+        .split("\n")
+        .some(
+          (line) =>
+            line.includes(`${driverPath} serve`) && line.split(/\s+/).includes("--no-overlay"),
+        ),
     `The app did not start the given helper and driver:\n${chain}`,
   );
-  console.log("acceptance: the app started the real helper and its driver daemon");
+  console.log(
+    "acceptance: the app started the real helper and its driver daemon with --no-overlay",
+  );
 
   await registerProject(app, win, projectPath);
   await dismissTrust(win);
