@@ -125,6 +125,9 @@ import {
   scanPluginCommands,
   MAX_PLUGIN_COMMAND_ARGUMENT_CHARS,
 } from "../plugins/pluginCommandsLoader.js";
+
+class ArchivedSessionError extends Error {}
+
 interface ChildHostScope {
   sourceSessionId: string;
   bindingId: string;
@@ -1724,6 +1727,23 @@ export class AgentServer {
       }
     }
 
+    const requireUnarchived = params.requireUnarchived
+      ? () => {
+          if (cm.readSessionArchivedAt(params.sessionId!, sessionConfig) !== undefined)
+            throw new ArchivedSessionError(`Session is archived: ${params.sessionId}`);
+        }
+      : undefined;
+    try {
+      requireUnarchived?.();
+    } catch (error) {
+      const code =
+        error instanceof ArchivedSessionError
+          ? ErrorCodes.SessionArchived
+          : ErrorCodes.InternalError;
+      this.transport.send(createErrorResponse(req.id, code, (error as Error).message));
+      return;
+    }
+
     const acceptance = runAcceptance(params, req.id, (payload) =>
       this.notify(Methods.RunAccepted, payload),
     );
@@ -1856,6 +1876,7 @@ export class AgentServer {
           petWorkspaces: params.petWorkspaces,
           kind: params.kind,
           approvalRouter: this.approvalRouter,
+          assertCanStart: requireUnarchived,
         });
         // ChatSession now owns cancellation, including turns queued behind an
         // active run. Do not let a later cancel affect a newer preparation.
@@ -1891,9 +1912,12 @@ export class AgentServer {
           return;
         }
         this.observeRunBoundary(sid, "error");
-        this.transport.send(
-          createErrorResponse(req.id, ErrorCodes.InternalError, (err as Error).message),
-        );
+        const code =
+          err instanceof ArchivedSessionError
+            ? ErrorCodes.SessionArchived
+            : ErrorCodes.InternalError;
+        this.transport.send(createErrorResponse(req.id, code, (err as Error).message));
+        if (err instanceof ArchivedSessionError) return;
         // Even on a failed run the session goes idle — re-check so a background
         // completion that landed during the failed run isn't orphaned.
         this.maybeWakeIdleSession(sid);
@@ -1917,6 +1941,16 @@ export class AgentServer {
     const inputError = this.validateRunInput(params);
     if (inputError) {
       this.transport.send(createErrorResponse(req.id, ErrorCodes.InvalidParams, inputError));
+      return;
+    }
+    if (params.requireUnarchived) {
+      this.transport.send(
+        createErrorResponse(
+          req.id,
+          ErrorCodes.InvalidParams,
+          "requireUnarchived needs a session manager",
+        ),
+      );
       return;
     }
     if (typeof params.sessionId === "string" && params.sessionId.length > 0) {

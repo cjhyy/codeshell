@@ -7,6 +7,7 @@ import {
 import { ErrorCodes } from "@cjhyy/code-shell-core";
 import { makeCronRunnerWithResume } from "./automation-host.js";
 import { automationLifecycleNotification } from "./automation-notification.js";
+import { AUTOMATION_ARCHIVED_SESSION_REASON } from "./automation-authority.js";
 import {
   createAutomationResumeTurn,
   type AutomationResumeBridge,
@@ -96,6 +97,7 @@ describe("automation resume turn", () => {
     expect(calls[0]?.params).toMatchObject({
       sessionId: "s-bound",
       requireExisting: true,
+      requireUnarchived: true,
       trigger: "host_message",
     });
     await new Promise((resolve) => setTimeout(resolve, 30));
@@ -134,6 +136,26 @@ describe("automation resume turn", () => {
     expect(events.map((event) => event.type)).toEqual(["job_start", "job_stopped"]);
     expect(missing).toHaveLength(1);
     expect(scheduler.get(job.id)?.enabled).toBe(false);
+    scheduler.stopAll();
+  });
+
+  test("an archive rejection from the worker stops the job with a recovery message", async () => {
+    const { bridge } = fakeBridge(async () => ({
+      ok: false,
+      code: ErrorCodes.SessionArchived,
+      message: "Session is archived",
+    }));
+    const { scheduler, events, job, missing } = setup(bridge);
+    scheduler.runNow(job.id);
+    await tick();
+
+    expect(events.map((event) => event.type)).toEqual(["job_start", "job_stopped"]);
+    expect(scheduler.get(job.id)).toMatchObject({
+      enabled: false,
+      disabledReason: AUTOMATION_ARCHIVED_SESSION_REASON,
+      resumeSessionId: "s-bound",
+    });
+    expect(missing).toEqual([]);
     scheduler.stopAll();
   });
 

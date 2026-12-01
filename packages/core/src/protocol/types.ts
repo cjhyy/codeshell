@@ -100,6 +100,7 @@ export const ErrorCodes = {
    * red toast — just clear busy and stop streaming.
    */
   Cancelled: -32005,
+  SessionArchived: -32006,
 } as const;
 
 // ─── Client → Server Requests ───────────────────────────────────────
@@ -249,6 +250,8 @@ export interface RunParams {
    * a blank context. Omitted/false → the normal resume-or-create behavior.
    */
   requireExisting?: boolean;
+  /** With requireExisting, refuse archived targets at admission and when the queued turn starts. */
+  requireUnarchived?: boolean;
   /**
    * Goal mode for this run. When set, the engine runs loop-until-done:
    * on each natural completion a GoalStopHook judges whether this goal is

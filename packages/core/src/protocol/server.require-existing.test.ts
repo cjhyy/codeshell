@@ -35,7 +35,9 @@ function makeFakeEngine(existsOnDisk: boolean, goal?: GoalConfig) {
   const state = { runs: 0, options: undefined as unknown };
   const engine = createFakeEngine({
     // Preserve the optional-capability fallbacks exercised by this fixture.
+    dispose: undefined,
     getSessionManager: undefined,
+    prepareSessionCloseFinalization: undefined,
 
     isHeadless: () => false,
     sessionExistsOnDisk: () => existsOnDisk,
@@ -180,6 +182,88 @@ describe("agent/run requireExisting", () => {
 
     expect(lastError(t.sent)).toBeUndefined();
     expect(state.runs).toBe(1);
+  });
+
+  it("rejects an archived target before opening a cold session", async () => {
+    const { engine, state } = makeFakeEngine(true);
+    const chatManager = new ChatSessionManager({
+      runtime: {} as never,
+      engineFactory: () => engine,
+      sessionMetadata: {
+        exists: () => true,
+        readSessionMainRoot: () => undefined,
+        readSessionArchivedAt: () => 0,
+      },
+    });
+    const t = makeTransport();
+    new AgentServer({ transport: t.transport, chatManager });
+    t.deliver({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "agent/run",
+      params: {
+        sessionId: "archived",
+        task: "cron",
+        requireExisting: true,
+        requireUnarchived: true,
+      },
+    });
+
+    expect(lastError(t.sent)?.code).toBe(ErrorCodes.SessionArchived);
+    expect(chatManager.get("archived")).toBeUndefined();
+    expect(state.runs).toBe(0);
+    expect(t.sent.some((event) => event.method === "agent/runAccepted")).toBe(false);
+  });
+
+  it("rechecks archival before a queued turn starts and allows other turns to proceed", async () => {
+    let archivedAt: number | undefined;
+    const running = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { engine, state } = makeFakeEngine(true);
+    const run = engine.run.bind(engine);
+    engine.run = async (task, opts) => {
+      if (task === "first") {
+        running.resolve();
+        await release.promise;
+      }
+      return run(task, opts);
+    };
+    const chatManager = new ChatSessionManager({
+      runtime: {} as never,
+      engineFactory: () => engine,
+      sessionMetadata: {
+        exists: () => true,
+        readSessionMainRoot: () => undefined,
+        readSessionArchivedAt: () => archivedAt,
+      },
+    });
+    const t = makeTransport();
+    new AgentServer({ transport: t.transport, chatManager });
+    const send = (id: number, task: string, requireUnarchived = false) =>
+      t.deliver({
+        jsonrpc: "2.0",
+        id,
+        method: "agent/run",
+        params: { sessionId: "bound", task, requireExisting: true, requireUnarchived },
+      });
+
+    send(1, "first");
+    await running.promise;
+    try {
+      send(2, "cron", true);
+      send(3, "third");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(chatManager.get("bound")?.queueDepth()).toBe(2);
+      archivedAt = 8_000;
+    } finally {
+      release.resolve();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(t.sent.find((event) => event.id === 2)?.error?.code).toBe(ErrorCodes.SessionArchived);
+    expect(t.sent.find((event) => event.id === 3)?.result?.reason).toBe("completed");
+    expect(state.runs).toBe(2);
+    await chatManager.closeAllAsync();
   });
 
   it("without requireExisting, an absent session still runs (create-fresh, unchanged)", async () => {

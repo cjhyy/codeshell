@@ -20,6 +20,7 @@ export interface ResolvedAutomationAuthority {
 
 export interface AutomationSessionAuthority {
   sessionId: string;
+  archivedAt?: number;
   /** Durable Session main-root spelling, or the no-repo/legacy cwd. */
   cwd: string;
   /** Current worktree spelling, accepted only as a caller consistency hint. */
@@ -39,6 +40,9 @@ export interface AutomationAuthorityDeps {
   /** Must re-read the durable Session state; callers must not answer from a stale projection. */
   resolveSessionAuthority: (sessionId: string) => Promise<AutomationSessionAuthority | undefined>;
 }
+
+export const AUTOMATION_ARCHIVED_SESSION_REASON =
+  "绑定的对话已归档。请恢复对话或更换绑定后重新启用任务。";
 
 export type AutomationResumeAuthorityValidation =
   | { ok: true; authority: ResolvedAutomationAuthority }
@@ -224,6 +228,7 @@ export function resolveAutomationUpdateAuthority(
 export async function validateAutomationResumeAuthority(
   job: AutomationWorkspaceAuthorityInput,
   deps: AutomationAuthorityDeps,
+  options: { allowArchived?: boolean } = {},
 ): Promise<AutomationResumeAuthorityValidation> {
   const sessionId = nonEmptyResumeSessionId(job);
   if (!sessionId) return { ok: false, reason: "automation has no resume Session binding" };
@@ -239,6 +244,9 @@ export async function validateAutomationResumeAuthority(
     };
   }
   if (!session) return { ok: false, reason: `resume Session is missing: ${sessionId}` };
+  if (session.archivedAt !== undefined && !options.allowArchived) {
+    return { ok: false, reason: AUTOMATION_ARCHIVED_SESSION_REASON };
+  }
 
   if (session.projectId || session.rootId) {
     if (!session.projectId || !session.rootId) {
@@ -309,6 +317,11 @@ export function desktopAutomationAuthorityDeps(): AutomationAuthorityDeps {
     resolveSessionAuthority: async (sessionId) => {
       const entry = await getSessionCwdIndex().refresh(sessionId);
       if (!entry || entry.status !== "confirmed") return undefined;
+      const metadata = {
+        sessionId,
+        archivedAt: entry.archivedAt,
+        ...(entry.workspaceRoot ? { workspaceCwd: entry.workspaceRoot } : {}),
+      };
       if (entry.projectId && entry.mainRootId) {
         const resolved = projectStore.resolveRunProjectSync(
           entry.projectId,
@@ -317,9 +330,8 @@ export function desktopAutomationAuthorityDeps(): AutomationAuthorityDeps {
           entry.mainRootId,
         );
         return {
-          sessionId,
+          ...metadata,
           cwd: resolved.mainRoot.path,
-          ...(entry.workspaceRoot ? { workspaceCwd: entry.workspaceRoot } : {}),
           projectId: resolved.project.id,
           rootId: resolved.mainRoot.id,
         };
@@ -329,9 +341,8 @@ export function desktopAutomationAuthorityDeps(): AutomationAuthorityDeps {
         throw new Error(validation.message ?? `project root status ${validation.status}`);
       }
       return {
-        sessionId,
+        ...metadata,
         cwd: entry.cwd,
-        ...(entry.workspaceRoot ? { workspaceCwd: entry.workspaceRoot } : {}),
         ...(entry.projectId ? { projectId: entry.projectId } : {}),
         ...(entry.mainRootId ? { rootId: entry.mainRootId } : {}),
       };

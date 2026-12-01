@@ -11,6 +11,7 @@ const DEFAULT_TENTATIVE_TTL_MS = 60_000;
 export interface SessionCwdIndexState {
   sessionId?: unknown;
   cwd?: unknown;
+  archivedAt?: unknown;
   workspace?: { root?: unknown; kind?: unknown };
   project?: { projectId?: unknown; mainRootId?: unknown };
 }
@@ -18,6 +19,7 @@ export interface SessionCwdIndexState {
 export interface SessionCwdIndexEntry {
   sessionId: string;
   cwd: string;
+  archivedAt?: number;
   workspaceRoot?: string;
   projectId?: string;
   mainRootId?: string;
@@ -338,6 +340,7 @@ function parseState(
   return {
     sessionId,
     cwd: state.cwd,
+    ...(typeof state.archivedAt === "number" ? { archivedAt: state.archivedAt } : {}),
     ...(workspaceRoot ? { workspaceRoot } : {}),
     ...(projectId ? { projectId } : {}),
     ...(mainRootId ? { mainRootId } : {}),
@@ -346,10 +349,11 @@ function parseState(
 }
 
 function publicEntry(entry: SessionCwdIndexEntry | TentativeEntry): SessionCwdIndexEntry {
-  const { sessionId, cwd, workspaceRoot, projectId, mainRootId, status } = entry;
+  const { sessionId, cwd, archivedAt, workspaceRoot, projectId, mainRootId, status } = entry;
   return {
     sessionId,
     cwd,
+    ...(archivedAt !== undefined ? { archivedAt } : {}),
     ...(workspaceRoot ? { workspaceRoot } : {}),
     ...(projectId ? { projectId } : {}),
     ...(mainRootId ? { mainRootId } : {}),

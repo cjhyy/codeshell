@@ -746,12 +746,16 @@ export class CronScheduler {
    * Mirrors `pause` but also stamps `disabledReason`. Idempotent-safe: a
    * subsequent `resume()` clears the reason.
    */
-  disableWithReason(id: string, reason: string): boolean {
+  disableWithReason(
+    id: string,
+    reason: string,
+    matches?: (job: Readonly<CronJob>) => boolean,
+  ): boolean {
     if (this.store) {
       const tx = this.store.mutate((jobs) => {
         let changed = false;
         const next = jobs.map((j) => {
-          if (j.id !== id) return j;
+          if (j.id !== id || (matches && !matches(j))) return j;
           changed = true;
           return { ...j, enabled: false, disabledReason: reason };
         });
@@ -763,7 +767,7 @@ export class CronScheduler {
     }
 
     const job = this.jobs.get(id);
-    if (!job) return false;
+    if (!job || (matches && !matches(job))) return false;
     job.enabled = false;
     job.disabledReason = reason;
     this.clearTimer(id);

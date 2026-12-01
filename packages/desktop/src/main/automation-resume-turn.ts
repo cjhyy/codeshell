@@ -1,6 +1,7 @@
 import { ErrorCodes } from "@cjhyy/code-shell-core";
 import type { CronJob, CronRunResult } from "@cjhyy/code-shell-core/internal";
 import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
+import { AUTOMATION_ARCHIVED_SESSION_REASON } from "./automation-authority.js";
 
 type WorkerOutcome = { ok: true; result: unknown } | { ok: false; message: string; code?: number };
 
@@ -66,6 +67,7 @@ export function createAutomationResumeTurn(deps: {
         task: prompt,
         sessionId,
         requireExisting: true,
+        requireUnarchived: true,
         trigger: "host_message",
         ...(job?.projectId ? { projectId: job.projectId } : {}),
         ...(job?.rootId ? { rootId: job.rootId } : {}),
@@ -92,6 +94,13 @@ export function createAutomationResumeTurn(deps: {
     if (res.ok) {
       const r = res.result as { text?: string; reason?: string } | undefined;
       return { text: r?.text ?? "", reason: r?.reason ?? "done" };
+    }
+    if (res.code === ErrorCodes.SessionArchived) {
+      return {
+        text: "",
+        reason: "resume-target-archived",
+        stop: { reason: AUTOMATION_ARCHIVED_SESSION_REASON },
+      };
     }
     if (res.code === ErrorCodes.SessionNotFound) {
       // A missing bound conversation is rare and consequential, so notify even while focused.
