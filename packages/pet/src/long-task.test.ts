@@ -27,6 +27,19 @@ function created() {
 }
 
 describe("Pet long-task state machine", () => {
+  test("retains the shared request and the individual launch identity after reloading", () => {
+    const first = createPetLongTask({
+      ...created(),
+      requestClientMessageId: "shared-turn",
+      at: 100,
+    });
+    expect(parsePetLongTask(JSON.parse(JSON.stringify(first)))).toMatchObject({
+      requestClientMessageId: "shared-turn",
+      originClientMessageId: "message-1",
+    });
+    expect(parsePetLongTask(created())?.requestClientMessageId).toBeUndefined();
+  });
+
   test("rejects an old queued start after a new launch was prepared without a run id", () => {
     const prepared = transitionPetLongTask(created(), {
       kind: "run-prepared",

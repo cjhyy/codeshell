@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { PetPendingDecision, PetSessionProjection } from "../../preload/types";
+import { buildPetProgress, taskProgressState } from "./petProgress";
+import type { PetLongTask, PetPendingDecision, PetSessionProjection } from "../../preload/types";
 import { buildPetWorkMap } from "./petWorkMap";
 import type { PetWorkGroup, PetWorkspaceWorkGroup } from "./petWorkMap";
 
@@ -333,5 +334,86 @@ describe("buildPetWorkMap external + risk tags", () => {
     );
     expect(findItem(map, "orphan")?.risk).toEqual({ level: "medium", toolName: "Write" });
     expect(findItem(map, "orphan")?.external).toBeUndefined();
+  });
+});
+
+describe("Mimi work progress", () => {
+  function task(
+    id: string,
+    status: PetLongTask["status"],
+    overrides: Partial<PetLongTask> = {},
+  ): PetLongTask {
+    return {
+      schemaVersion: 1,
+      id,
+      originClientMessageId: id,
+      objective: id,
+      workspacePath: null,
+      sessionId: "reused",
+      verificationMode: "turn",
+      status,
+      phase: "executing",
+      attempt: 1,
+      revision: 1,
+      createdAt: 1,
+      updatedAt: 2,
+      events: [],
+      artifacts: [],
+      ...overrides,
+    };
+  }
+
+  test("joins explicit steps even across restarts and sessions without absorbing other work in a reused session", () => {
+    const steps = [
+      task("a", "completed", { requestClientMessageId: "turn" }),
+      task("b", "waiting", {
+        requestClientMessageId: "turn",
+        sessionId: "second",
+        phase: "waiting-worker",
+        closureDecision: {
+          key: "c",
+          text: "continue",
+          decidedAt: 2,
+          launch: { sessionId: "reused", taskId: "c", at: 2 },
+        },
+      }),
+      task("c", "paused", { createdAt: 3 }),
+      task("other", "completed"),
+    ];
+    const rows = buildPetProgress(steps, [], [], [], []);
+    expect(rows).toHaveLength(2);
+    expect(rows.find((r) => r.id === "task:a")).toMatchObject({
+      state: "next",
+      entry: { kind: "delegation", tasks: [{ id: "a" }, { id: "b" }, { id: "c" }] },
+    });
+    expect(rows.find((r) => r.id === "task:other")?.state).toBe("completed");
+    expect(taskProgressState(steps[1]!)).toBe("running");
+  });
+
+  test("keeps exact request navigation and treats host stops as next steps", () => {
+    const sessions = [
+      session("reused", { runId: "now" }),
+      session("limit", { completionKind: "limit_stop", terminal: { status: "completed", at: 10 } }),
+    ];
+    const map = buildPetWorkMap(sessions, [
+      pending("reused", { requestId: "a" }),
+      pending("reused", { requestId: "b" }),
+    ]);
+    const rows = buildPetProgress(
+      [task("past", "completed", { runId: "old" }), task("current", "running", { runId: "now" })],
+      [],
+      map.allItems!,
+      sessions,
+      [],
+    );
+    expect(rows).toHaveLength(3);
+    expect(rows.find((r) => r.id === "task:past")?.state).toBe("completed");
+    const current = rows.find((r) => r.id === "task:current")!;
+    expect(current.state).toBe("pending");
+    expect(
+      current.entry.kind === "delegation" &&
+        current.entry.requests.map((i) => i.navigation.requestId),
+    ).toEqual(["a", "b"]);
+    expect(rows.find((r) => r.title === "limit")?.state).toBe("next");
   });
 });

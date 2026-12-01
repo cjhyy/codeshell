@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { DialogProvider } from "../ui/DialogProvider";
-import { countVisibleFollowUps, PetWorldPane } from "./PetWorldPane";
+import { selectVisibleFollowUps, PetWorldPane } from "./PetWorldPane";
 
 const reclaimed: PetProjectionSnapshot = {
   version: 1,
@@ -22,11 +22,12 @@ function reactPropsOf(node: unknown): Record<string, any> {
   return key ? current[key] : {};
 }
 
-function findElementByProp(node: unknown, prop: string): any {
+function findElementByProp(node: unknown, prop: string, value?: string): any {
   const current = node as { childNodes?: unknown[] };
-  if (reactPropsOf(current)[prop] !== undefined) return current;
+  const foundValue = reactPropsOf(current)[prop];
+  if (foundValue !== undefined && (value === undefined || foundValue === value)) return current;
   for (const child of current.childNodes ?? []) {
-    const found = findElementByProp(child, prop);
+    const found = findElementByProp(child, prop, value);
     if (found) return found;
   }
   return undefined;
@@ -42,7 +43,7 @@ function textOf(node: unknown): string {
 describe("PetWorldPane", () => {
   test("header count follows registered status instead of legacy dismissal ids", () => {
     expect(
-      countVisibleFollowUps(
+      selectVisibleFollowUps(
         [
           {
             followUpId: "open",
@@ -60,12 +61,12 @@ describe("PetWorldPane", () => {
           },
         ],
         new Set(["follow-up:open"]),
-      ),
+      ).length,
     ).toBe(1);
   });
   test("counts only the canonical Needs follow-up rows that remain visible", () => {
     expect(
-      countVisibleFollowUps(
+      selectVisibleFollowUps(
         [
           {
             followUpId: "followup-handled",
@@ -83,10 +84,10 @@ describe("PetWorldPane", () => {
           },
         ],
         new Set(["follow-up:followup-handled"]),
-      ),
+      ).length,
     ).toBe(1);
     expect(
-      countVisibleFollowUps(
+      selectVisibleFollowUps(
         Array.from({ length: 25 }, (_, index) => ({
           followUpId: `followup-${index}`,
           sessionId: `session-${index}`,
@@ -95,7 +96,7 @@ describe("PetWorldPane", () => {
           text: "next",
         })),
         new Set(),
-      ),
+      ).length,
     ).toBe(25);
   });
 
@@ -109,7 +110,7 @@ describe("PetWorldPane", () => {
     );
 
     expect(html).toContain("目前没有工作记录");
-    expect(html).toContain("工作收件箱");
+    expect(html).toContain("工作总览");
     expect(html).not.toContain("工作会话");
     expect(html).not.toContain("待你决定");
     expect(html).toContain('data-pet-world-pane="deterministic"');
@@ -130,7 +131,7 @@ describe("PetWorldPane", () => {
       </DialogProvider>,
     );
     expect(html).toContain("正在加载工作状态");
-    expect(html).toContain("正在整理工作收件箱");
+    expect(html).not.toContain("目前没有工作记录");
   });
 
   test("reports snapshot failure as retrying instead of looking freshly updated", () => {
@@ -142,7 +143,7 @@ describe("PetWorldPane", () => {
       </DialogProvider>,
     );
     expect(html).toContain("加载失败，正在重试");
-    expect(html).toContain("暂时无法加载会话");
+    expect(html).not.toContain("目前没有工作记录");
     expect(html).not.toContain("刚刚更新");
   });
 
@@ -191,6 +192,9 @@ describe("PetWorldPane", () => {
         </DialogProvider>,
       );
       await flushMicrotasks();
+    });
+    await act(async () => {
+      reactPropsOf(findElementByProp(container, "data-pet-rail-view", "activity")).onClick();
     });
     await act(async () => {
       const drawer = reactPropsOf(findElementByProp(container, "data-pet-work-drawer"));
@@ -281,6 +285,9 @@ describe("PetWorldPane", () => {
     expect(textOf(container)).not.toContain("已处理的跟进事项");
 
     await act(async () => {
+      reactPropsOf(findElementByProp(container, "data-pet-rail-view", "activity")).onClick();
+    });
+    await act(async () => {
       const drawer = reactPropsOf(findElementByProp(container, "data-pet-work-drawer"));
       if (!drawer["aria-expanded"]) drawer.onClick();
       await flushMicrotasks();
@@ -357,6 +364,9 @@ describe("PetWorldPane", () => {
         </DialogProvider>,
       );
       await flushMicrotasks();
+    });
+    await act(async () => {
+      reactPropsOf(findElementByProp(container, "data-pet-rail-view", "activity")).onClick();
     });
     await act(async () => {
       const drawer = reactPropsOf(findElementByProp(container, "data-pet-work-drawer"));

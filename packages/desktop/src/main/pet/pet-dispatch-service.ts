@@ -65,6 +65,8 @@ export { formatPetLongTaskClosureMessage } from "./pet-closure-turn.js";
 export { stringifyBoundedPetWorld, type PetWorldContextInput } from "./pet-dispatch-helpers.js";
 
 export interface PetAutoDelegation {
+  /** Shared Mimi turn for distinct launches issued together. */
+  requestClientMessageId?: string;
   clientMessageId: string;
   task: string;
   workspacePath: string | null;
@@ -2090,6 +2092,9 @@ export class PetDispatchService {
                   resolvedDelegations.length === 1
                     ? delegationClientMessageId
                     : `${delegationClientMessageId}:${index}:work`,
+                ...(resolvedDelegations.length > 1
+                  ? { requestClientMessageId: delegationClientMessageId }
+                  : {}),
                 task: entry.objective,
                 workspacePath: workspacePathById.get(entry.workspaceId) ?? null,
                 ...(selectedAttachments.length

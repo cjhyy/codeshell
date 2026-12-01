@@ -719,7 +719,11 @@ function PetChatRowView({
   }
   if (row.role === "user") {
     return (
-      <div className="flex justify-end pl-10">
+      <div
+        id={"pet-chat-origin-" + row.id}
+        tabIndex={-1}
+        className="flex justify-end rounded-lg pl-10 focus-visible:outline-primary"
+      >
         <div className="max-w-[88%] rounded-2xl rounded-br-md bg-primary px-3.5 py-2.5 text-sm leading-6 text-primary-foreground shadow-sm">
           {row.source && (
             <div className="mb-1.5 text-[10px] font-medium text-primary-foreground/70">
