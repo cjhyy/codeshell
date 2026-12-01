@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { MimiCompanionState } from "../../../shared/mimi-companion";
 import { companionActionLabel, companionYields } from "./companion-pose";
-import { companionCueDuration, spriteAnimation } from "./sprite-animation";
+import {
+  COMPLETE_CUE_MS,
+  companionCueDuration,
+  ERROR_CUE_MS,
+  spriteAnimation,
+} from "./sprite-animation";
 import { effectAction, SPRITE_EFFECTS, type EffectSet } from "./character-renderer";
 
 const state: MimiCompanionState = {
@@ -38,9 +43,13 @@ describe("companion action presentation", () => {
       spriteAnimation({ ...state, activity: { ...state.activity, action: "drag" } }, null),
     ).toBe("running");
     expect(companionCueDuration(state)).toBe(400);
+    // A finished run is held long enough to read, within the host's dwell.
+    expect(
+      companionCueDuration({ ...state, activity: { ...state.activity, action: "complete" } }),
+    ).toBe(COMPLETE_CUE_MS);
     expect(
       companionCueDuration({ ...state, activity: { ...state.activity, action: "error" } }),
-    ).toBeLessThanOrEqual(800);
+    ).toBe(ERROR_CUE_MS);
   });
 
   test("an appearance degrades missing actions through its fallbacks, then to idle", () => {

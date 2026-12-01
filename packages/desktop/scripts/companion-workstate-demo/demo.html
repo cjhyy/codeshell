@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>LOADING</title>
+<style>
+  :root { --accent: #ef4f86; --accent-soft: rgba(239, 79, 134, 0.16); --amber: #f5a524; --green: #2fb36b; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 1440px; height: 900px; overflow: hidden; font: 15px -apple-system, "PingFang SC", sans-serif; color: #1f2430; }
+  #desk { position: absolute; inset: 0; background: radial-gradient(1200px 700px at 70% 20%, #c9d8ff 0%, #9fb4e8 40%, #6f86c6 100%); }
+  #menubar { position: absolute; left: 0; right: 0; top: 0; height: 28px; background: rgba(255,255,255,0.55); backdrop-filter: blur(10px); display: flex; align-items: center; padding: 0 16px; gap: 18px; font-size: 13px; }
+  #dock { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); width: 520px; height: 64px; border-radius: 18px; background: rgba(255,255,255,0.45); display: flex; gap: 12px; align-items: center; justify-content: center; }
+  #dock i { width: 44px; height: 44px; border-radius: 11px; background: linear-gradient(135deg, #fff, #dfe6f5); box-shadow: 0 2px 6px rgba(0,0,0,.15); }
+  #caption { position: absolute; left: 24px; top: 44px; padding: 6px 12px; border-radius: 8px; background: rgba(20,24,40,.72); color: #fff; font-size: 13px; letter-spacing: .3px; }
+
+  /* The mock application the agent works on. */
+  #app { position: absolute; left: 430px; top: 170px; width: 620px; height: 540px; border-radius: 12px; background: #fff; box-shadow: 0 24px 60px rgba(20,30,60,.35); overflow: hidden; }
+  #app .bar { height: 36px; background: #f0f1f4; border-bottom: 1px solid #e3e5ea; display: flex; align-items: center; padding: 0 12px; gap: 8px; }
+  #app .bar b { width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; } #app .bar b:nth-child(2) { background: #febc2e; } #app .bar b:nth-child(3) { background: #28c840; }
+  #app .bar span { flex: 1; text-align: center; color: #666; font-size: 13px; margin-right: 60px; }
+  #app .body { padding: 26px 34px; }
+  #app h2 { margin: 0 0 18px; font-size: 20px; }
+  #app label { display: block; font-size: 13px; color: #667; margin: 0 0 6px; }
+  #field { position: relative; height: 44px; border: 1px solid #c9ccd4; border-radius: 8px; padding: 0 12px; display: flex; align-items: center; font-size: 15px; }
+  #field .caret { width: 1px; height: 20px; background: #333; margin-left: 1px; animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  #list { position: relative; margin-top: 18px; height: 170px; border: 1px solid #e1e3e8; border-radius: 8px; overflow: hidden; }
+  #list .rows { position: absolute; left: 0; right: 0; top: 0; transition: transform 1100ms cubic-bezier(.3,.7,.3,1); }
+  #list .row { height: 42px; display: flex; align-items: center; padding: 0 14px; border-bottom: 1px solid #f0f1f4; }
+  #list .row.sel { background: #eaf1ff; color: #1d5bd8; font-weight: 600; }
+  #submit { margin-top: 22px; display: inline-block; padding: 11px 30px; border-radius: 8px; background: #2d6cdf; color: #fff; font-size: 15px; }
+  #done { display: inline-block; margin-left: 14px; color: var(--green); opacity: 0; transition: opacity 300ms; }
+
+  /* Another app the user switches to in the middle of the run. */
+  #mail { position: absolute; left: 330px; top: 215px; width: 760px; height: 470px; border-radius: 12px; background: #fff; box-shadow: 0 24px 60px rgba(20,30,60,.4); overflow: hidden; opacity: 0; transform: scale(.98); transition: opacity 180ms, transform 180ms; }
+  #mail.on { opacity: 1; transform: none; }
+  #mail .bar { height: 36px; background: #f0f1f4; border-bottom: 1px solid #e3e5ea; display: flex; align-items: center; padding: 0 12px; gap: 8px; }
+  #mail .bar b { width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; } #mail .bar b:nth-child(2) { background: #febc2e; } #mail .bar b:nth-child(3) { background: #28c840; }
+  #mail .bar span { flex: 1; text-align: center; color: #666; font-size: 13px; margin-right: 60px; }
+  #mail .side { position: absolute; left: 0; top: 36px; bottom: 0; width: 220px; background: #f7f8fa; border-right: 1px solid #eceef2; }
+  #mail .side div { height: 58px; margin: 8px; border-radius: 8px; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  #mail .main { position: absolute; left: 240px; top: 56px; right: 24px; }
+  #mail .main p { height: 12px; border-radius: 6px; background: #eceef2; margin: 0 0 14px; }
+
+  /* ---------- Work-state overlay (click-through in the real product) ---------- */
+  #overlay { position: absolute; inset: 0; pointer-events: none; }
+  .outline { position: absolute; border: 2px solid var(--accent); border-radius: 16px; box-shadow: 0 0 0 5px var(--accent-soft); opacity: 0; transition: opacity 350ms, border-color 350ms, box-shadow 350ms; }
+  .outline.on { opacity: 1; }
+  .outline.wait { border-color: var(--amber); box-shadow: 0 0 0 5px rgba(245,165,36,.22); }
+  .outline.ok { border-color: var(--green); box-shadow: 0 0 0 5px rgba(47,179,107,.22); }
+  #sweep { position: absolute; overflow: visible; opacity: 0; }
+  #sweep rect { fill: none; stroke: var(--green); stroke-width: 4; stroke-linecap: round; stroke-dasharray: 100 100; stroke-dashoffset: 100; }
+  #sweep.run { opacity: 1; } #sweep.run rect { animation: sweep 900ms ease-in-out forwards; }
+  @keyframes sweep { to { stroke-dashoffset: 0; } }
+  .pill { position: absolute; transform: translate(-50%, -100%); display: flex; align-items: center; gap: 8px; padding: 7px 14px 7px 8px; border-radius: 999px; background: #fff; box-shadow: 0 6px 18px rgba(20,30,60,.22); font-size: 13px; white-space: nowrap; opacity: 0; transition: opacity 300ms, background 300ms, color 300ms; }
+  .pill.on { opacity: 1; }
+  .pill .dot { width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 12px; display: grid; place-items: center; font-weight: 700; }
+  .pill.wait { background: #fff4df; color: #8a5a00; } .pill.wait .dot { background: var(--amber); }
+  .pill.ok { background: #e7f8ee; color: #17663c; } .pill.ok .dot { background: var(--green); }
+  .pill .text { transition: opacity 160ms; }
+  .lock { position: absolute; border: 2px dashed var(--accent); border-radius: 10px; opacity: 0; }
+  .lock.on { opacity: 1; }
+  .ripple { position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; border: 3px solid var(--accent); animation: ripple 600ms ease-out forwards; }
+  @keyframes ripple { from { transform: scale(.4); opacity: 1; } to { transform: scale(3.4); opacity: 0; } }
+  .press { position: absolute; border-radius: 9px; background: var(--accent-soft); animation: press 260ms ease-out forwards; }
+  @keyframes press { from { opacity: 1; transform: scale(.985); } to { opacity: 0; transform: scale(1); } }
+  .focus { position: absolute; border: 2px solid var(--accent); border-radius: 11px; box-shadow: 0 0 0 6px var(--accent-soft), 0 0 22px rgba(239,79,134,.25); opacity: 0; transition: opacity 220ms; }
+  .focus.on { opacity: 1; animation: focusPulse 1400ms ease-in-out infinite; }
+  .focus.confirm { opacity: 1; border-color: var(--green); box-shadow: 0 0 0 7px rgba(47,179,107,.25); transition: none; }
+  @keyframes focusPulse { 50% { box-shadow: 0 0 0 9px var(--accent-soft), 0 0 28px rgba(239,79,134,.32); } }
+  .shimmer { position: absolute; height: 3px; border-radius: 3px; overflow: hidden; opacity: 0; transition: opacity 200ms; background: rgba(239,79,134,.18); }
+  .shimmer.on { opacity: 1; }
+  .shimmer::after { content: ""; position: absolute; top: 0; bottom: 0; width: 35%; background: linear-gradient(90deg, transparent, var(--accent), transparent); animation: shimmer 900ms linear infinite; }
+  @keyframes shimmer { from { left: -35%; } to { left: 100%; } }
+  .scan { position: absolute; overflow: hidden; border-radius: 0 0 12px 12px; }
+  .scan i { position: absolute; left: 0; right: 0; height: 90px; top: -90px; background: linear-gradient(180deg, transparent, rgba(239,79,134,.14) 60%, rgba(239,79,134,.35) 98%, transparent); animation: scan 1000ms cubic-bezier(.4,0,.2,1) forwards; }
+  @keyframes scan { to { top: 100%; } }
+  .arrows { position: absolute; display: flex; flex-direction: column; align-items: center; gap: 2px; color: var(--accent); font-weight: 900; font-size: 18px; line-height: 14px; }
+  .arrows span { animation: chev 700ms ease-in-out infinite; opacity: .2; }
+  .arrows span:nth-child(2) { animation-delay: 120ms; } .arrows span:nth-child(3) { animation-delay: 240ms; }
+  @keyframes chev { 40% { opacity: 1; transform: translateY(3px); } }
+  .keycap { position: absolute; transform: translate(-50%, -100%); padding: 6px 12px; border-radius: 8px; background: #fff; border: 2px solid var(--accent); box-shadow: 0 3px 0 #b8325f; font-weight: 700; font-size: 14px; animation: pop 220ms cubic-bezier(.34,1.56,.64,1); }
+  @keyframes pop { from { transform: translate(-50%, -100%) scale(.5); opacity: 0; } }
+  .check { position: absolute; width: 40px; height: 40px; margin: -20px 0 0 -20px; border-radius: 50%; background: var(--green); color: #fff; font-size: 24px; font-weight: 900; display: grid; place-items: center; box-shadow: 0 6px 16px rgba(47,179,107,.4); animation: popc 380ms cubic-bezier(.34,1.56,.64,1); }
+  @keyframes popc { from { transform: scale(0); } }
+  .shake { animation: shake 360ms ease-in-out; }
+  @keyframes shake { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
+  .card { position: absolute; right: 36px; bottom: 96px; width: 340px; padding: 40px 16px 16px 132px; border-radius: 14px; background: #fff; box-shadow: 0 12px 30px rgba(20,30,60,.3); opacity: 0; transform: translateY(12px); transition: opacity 220ms, transform 220ms; }
+  .card.on { opacity: 1; transform: none; }
+  .card .app { font-size: 12px; color: #889; }
+  .card .what { font-size: 15px; font-weight: 600; margin: 4px 0 10px; }
+  .card .bar { position: relative; height: 4px; border-radius: 4px; background: rgba(239,79,134,.18); overflow: hidden; }
+  .card .bar::after { content: ""; position: absolute; top: 0; bottom: 0; width: 35%; background: linear-gradient(90deg, transparent, var(--accent), transparent); animation: shimmer 900ms linear infinite; }
+  .card .go { position: absolute; right: 12px; top: 12px; font-size: 12px; color: var(--accent); border: 1px solid var(--accent); border-radius: 999px; padding: 3px 9px; }
+  #user-cursor { position: absolute; width: 22px; height: 30px; opacity: 0; transition: opacity 200ms; }
+
+  /* ---------- Character ---------- */
+  #maki { position: absolute; left: 0; top: 0; will-change: transform; }
+  #maki .flip { transform-origin: var(--ax) var(--ay); }
+  #maki img { display: block; }
+  #maki.yield { opacity: .45; transition: opacity 300ms; }
+  #maki .hold { transform-origin: var(--ax) var(--ay); }
+  .m-breathe { animation: breathe 2400ms ease-in-out infinite; }
+  @keyframes breathe { 50% { transform: scale(1, 1.02); } }
+  .m-lean { animation: lean 1400ms ease-in-out infinite; }
+  @keyframes lean { 50% { transform: rotate(3deg); } }
+  .m-fly { animation: fly 360ms ease-in-out infinite; }
+  @keyframes fly { 50% { transform: translateY(-6%) rotate(1deg); } }
+  .m-type { animation: type 420ms ease-in-out infinite; }
+  @keyframes type { 25% { transform: translateY(-2.5%) rotate(-1.4deg); } 50% { transform: none; } 75% { transform: translateY(-2.5%) rotate(1.4deg); } }
+  .m-bounce { animation: bounce 520ms cubic-bezier(.3,0,.5,1) infinite; }
+  @keyframes bounce { 50% { transform: translateY(-10%); } }
+  .m-strike { animation: strike 420ms cubic-bezier(.2,.9,.3,1) 1; }
+  @keyframes strike { 0% { transform: translateX(-8%) scale(.96); } 35% { transform: translateX(4%) scale(1.06,.95); } }
+  .m-jab { animation: jab 700ms ease-in-out infinite; }
+  @keyframes jab { 50% { transform: translateX(4%); } }
+  .sfx { position: absolute; font: 900 26px/1 "PingFang SC", sans-serif; color: #fff; -webkit-text-stroke: 5px var(--accent); paint-order: stroke fill; text-shadow: 0 3px 0 #b8325f; white-space: nowrap; animation: sfx 700ms cubic-bezier(.34,1.56,.64,1) forwards; }
+  @keyframes sfx { from { opacity: 0; transform: translate(-50%, 30%) scale(.4) rotate(-14deg); } 25% { opacity: 1; transform: translate(-50%, 0) scale(1.15) rotate(-8deg); } 80% { opacity: 1; transform: translate(-50%, -10%) rotate(-8deg); } to { opacity: 0; transform: translate(-50%, -30%) rotate(-8deg); } }
+  .keys { position: absolute; width: 0; height: 0; }
+  .keys i { position: absolute; left: -7px; bottom: 0; width: 14px; height: 12px; border-radius: 3px; background: #fff; border: 2px solid var(--accent); box-shadow: 0 2px 0 #b8325f; opacity: 0; animation: key 1100ms ease-out infinite; }
+  .keys i:nth-child(1) { --x: -78px; } .keys i:nth-child(2) { --x: 64px; animation-delay: 275ms; } .keys i:nth-child(3) { --x: -52px; animation-delay: 550ms; } .keys i:nth-child(4) { --x: 86px; animation-delay: 825ms; }
+  @keyframes key { 0% { opacity: 0; transform: translate(calc(var(--x) * .3), 0) scale(.5); } 15% { opacity: 1; transform: translate(calc(var(--x) * .45), -12px); } 100% { opacity: 0; transform: translate(var(--x), -40px) scale(.8) rotate(18deg); } }
+</style>
+</head>
+<body>
+<div id="desk">
+  <div id="menubar"><b></b><span>预约助手</span><span>文件</span><span>编辑</span><span>窗口</span></div>
+  <div id="dock"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <div id="caption">交互状态演示 · 离屏渲染，不影响你的电脑</div>
+  <div id="app">
+    <div class="bar"><b></b><b></b><b></b><span>预约表单</span></div>
+    <div class="body">
+      <h2>预约一次产品演示</h2>
+      <label>留言</label>
+      <div id="field"><span id="text"></span><span class="caret"></span></div>
+      <label style="margin-top:18px">可选时间</label>
+      <div id="list"><div class="rows" id="rows"></div></div>
+      <div><span id="submit">提交预约</span><span id="done">已提交 ✓</span></div>
+    </div>
+  </div>
+</div>
+<div id="mail"><div class="bar"><b></b><b></b><b></b><span>邮件</span></div><div class="side"><div></div><div></div><div></div><div></div><div></div></div><div class="main"><p style="width:60%"></p><p></p><p></p><p style="width:80%"></p><p></p><p style="width:40%"></p></div></div>
+<div id="overlay">
+  <div class="outline" id="outline"></div>
+  <svg id="sweep"><rect pathLength="100" rx="16" ry="16"></rect></svg>
+  <div class="pill" id="pill"><span class="dot">M</span><span class="text" id="pillText"></span></div>
+  <div class="lock" id="lock"></div>
+  <div class="focus" id="focus"></div>
+  <div class="shimmer" id="shimmer"></div>
+  <div class="card" id="card"><span class="go">切过去看看</span><div class="app">预约表单 · 在后台</div><div class="what" id="cardText">输入中 · 第 2 步</div><div class="bar"></div></div>
+  <svg id="user-cursor" viewBox="0 0 22 30"><path d="M2 2 L2 24 L8 18 L12 28 L16 26 L12 17 L20 17 Z" fill="#000" stroke="#fff" stroke-width="2"/></svg>
+</div>
+<div id="maki"><div class="flip" id="flip"><div class="hold" id="hold"><img id="pose" /></div></div></div>
+<script>
+const POSES = {
+  stand: { w: 282, h: 640, ax: 95, ay: 634 }, look: { w: 376, h: 640, ax: 125, ay: 634, facing: "right" },
+  point: { w: 373, h: 640, ax: 115, ay: 634, facing: "right" }, kick: { w: 488, h: 640, ax: 130, ay: 634, facing: "right", contact: [478, 210] },
+  stomp: { w: 329, h: 640, ax: 85, ay: 634 }, dash: { w: 1229, h: 640, ax: 500, ay: 600, facing: "right" },
+  "sit-ledge": { w: 346, h: 640, ax: 165, ay: 415 }, cheer: { w: 415, h: 640, ax: 200, ay: 634 }, twirl: { w: 288, h: 640, ax: 120, ay: 634 },
+};
+const SCALE = 0.44;
+const $ = (id) => document.getElementById(id);
+const overlay = $("overlay");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const rectOf = (el, pad = 0) => { const r = el.getBoundingClientRect(); return { x: r.left - pad, y: r.top - pad, w: r.width + pad * 2, h: r.height + pad * 2 }; };
+const place = (el, r) => Object.assign(el.style, { left: r.x + "px", top: r.y + "px", width: r.w + "px", height: r.h + "px" });
+const center = (r) => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
+
+// Mock application content.
+const times = ["周一 10:00", "周一 14:00", "周二 09:30", "周二 16:00", "周三 11:00", "周三 15:00", "周四 10:30", "周四 17:00"];
+$("rows").innerHTML = times.map((t, i) => `<div class="row" data-i="${i}">${t}</div>`).join("");
+
+// ---------------- Character: one rAF loop owns its position ----------------
+const maki = { x: 250, y: 760, pose: "stand", faceLeft: false, travel: null };
+function setPose(name, hold, faceLeft = maki.faceLeft) {
+  const p = POSES[name];
+  maki.pose = name; maki.faceLeft = faceLeft;
+  const img = $("pose");
+  img.src = `../../src/renderer/assets/maki/poses/${name}.webp`;
+  img.style.width = p.w * SCALE + "px"; img.style.height = p.h * SCALE + "px";
+  const box = $("maki");
+  box.style.setProperty("--ax", p.ax * SCALE + "px"); box.style.setProperty("--ay", p.ay * SCALE + "px");
+  // Art facing right is mirrored to face left; front-facing art never flips.
+  $("flip").style.transform = p.facing === "right" && faceLeft ? "scaleX(-1)" : "none";
+  $("hold").className = "hold " + (hold || "");
+  render();
+}
+function render() {
+  const p = POSES[maki.pose];
+  $("maki").style.transform = `translate(${maki.x - p.ax * SCALE}px, ${maki.y - p.ay * SCALE}px)`;
+}
+const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+/** Fly along a soft arc; duration follows distance (480–800 ms), like the driver glide. */
+function travel(to, arrivePose, arriveHold, faceLeft) {
+  return new Promise((resolve) => {
+    const from = { x: maki.x, y: maki.y };
+    const dx = to.x - from.x, dy = to.y - from.y, dist = Math.hypot(dx, dy);
+    const dur = Math.min(800, Math.max(480, dist * 0.75));
+    const lift = Math.min(90, dist * 0.22);
+    setPose("dash", "m-fly", dx < 0);
+    const t0 = performance.now();
+    const step = (now) => {
+      const t = Math.min(1, (now - t0) / dur), e = easeInOut(t);
+      maki.x = from.x + dx * e; maki.y = from.y + dy * e - Math.sin(Math.PI * e) * lift;
+      render();
+      if (t < 1) requestAnimationFrame(step);
+      else { setPose(arrivePose, arriveHold, faceLeft ?? dx < 0); resolve(dur); }
+    };
+    requestAnimationFrame(step);
+  });
+}
+function sfx(text, dx = 0.55, dy = 0.75) {
+  const p = POSES[maki.pose], left = maki.x - p.ax * SCALE + p.w * SCALE * dx, top = maki.y - p.h * SCALE * dy;
+  const s = document.createElement("div"); s.className = "sfx"; s.textContent = text; Object.assign(s.style, { left: left + "px", top: top + "px" });
+  document.body.appendChild(s); setTimeout(() => s.remove(), 800);
+}
+let keysEl = null;
+function typingKeys(on) {
+  if (on && !keysEl) {
+    keysEl = document.createElement("div"); keysEl.className = "keys";
+    keysEl.innerHTML = "<i></i><i></i><i></i><i></i>";
+    const p = POSES[maki.pose];
+    Object.assign(keysEl.style, { left: maki.x + "px", top: maki.y - 30 * SCALE + "px" });
+    document.body.appendChild(keysEl);
+  } else if (!on && keysEl) { keysEl.remove(); keysEl = null; }
+}
+
+// ---------------- Work-state overlay ----------------
+const winRect = () => rectOf($("app"), 6);
+function outline(state) {
+  const o = $("outline"); place(o, winRect());
+  o.className = "outline" + (state ? " on" : "") + (state === "wait" ? " wait" : state === "ok" ? " ok" : "");
+}
+function pill(text, state) {
+  const r = winRect(), p = $("pill");
+  Object.assign(p.style, { left: r.x + r.w / 2 + "px", top: r.y - 10 + "px" });
+  p.className = "pill" + (text ? " on" : "") + (state ? " " + state : "");
+  const t = $("pillText"); t.style.opacity = 0;
+  setTimeout(() => { t.textContent = text || t.textContent; t.style.opacity = 1; }, 140);
+  $("caption").textContent = "交互状态演示 · " + (text || "空闲");
+}
+function lockOn(target, dur) {
+  const l = $("lock"), big = { x: target.x - 26, y: target.y - 18, w: target.w + 52, h: target.h + 36 };
+  l.style.transition = "none"; place(l, big); l.className = "lock on"; void l.offsetWidth;
+  l.style.transition = `left ${dur}ms cubic-bezier(.2,.8,.2,1), top ${dur}ms cubic-bezier(.2,.8,.2,1), width ${dur}ms cubic-bezier(.2,.8,.2,1), height ${dur}ms cubic-bezier(.2,.8,.2,1), opacity 200ms`;
+  place(l, { x: target.x - 4, y: target.y - 4, w: target.w + 8, h: target.h + 8 });
+}
+const lockOff = () => { $("lock").className = "lock"; };
+function ripple(at) { const d = document.createElement("div"); d.className = "ripple"; Object.assign(d.style, { left: at.x + "px", top: at.y + "px" }); overlay.appendChild(d); setTimeout(() => d.remove(), 650); }
+function press(r) { const d = document.createElement("div"); d.className = "press"; place(d, r); overlay.appendChild(d); setTimeout(() => d.remove(), 300); }
+function focusOn(r, on) { const f = $("focus"); place(f, { x: r.x - 3, y: r.y - 3, w: r.w + 6, h: r.h + 6 }); f.className = "focus" + (on ? " on" : ""); const s = $("shimmer"); place(s, { x: r.x + 8, y: r.y + r.h + 6, w: r.w - 16, h: 3 }); s.className = "shimmer" + (on ? " on" : ""); }
+function confirmFocus() { const f = $("focus"); f.className = "focus confirm"; $("shimmer").className = "shimmer"; setTimeout(() => (f.className = "focus"), 420); }
+function scan() { const r = rectOf($("app")); const s = document.createElement("div"); s.className = "scan"; place(s, { x: r.x, y: r.y + 36, w: r.w, h: r.h - 36 }); s.innerHTML = "<i></i>"; overlay.appendChild(s); setTimeout(() => s.remove(), 1100); }
+function arrows(r, on) { let a = document.getElementById("arrows"); if (!on) { a && a.remove(); return; } a = document.createElement("div"); a.id = "arrows"; a.className = "arrows"; a.innerHTML = "<span>⌄</span><span>⌄</span><span>⌄</span>"; Object.assign(a.style, { left: r.x + r.w - 26 + "px", top: r.y + r.h / 2 - 24 + "px" }); overlay.appendChild(a); }
+function keycap(text, at) { const k = document.createElement("div"); k.className = "keycap"; k.textContent = text; Object.assign(k.style, { left: at.x + "px", top: at.y + "px" }); overlay.appendChild(k); setTimeout(() => k.remove(), 900); }
+function sweepComplete() { const r = winRect(), s = $("sweep"); Object.assign(s.style, { left: r.x - 2 + "px", top: r.y - 2 + "px", width: r.w + 4 + "px", height: r.h + 4 + "px" }); const rect = s.querySelector("rect"); rect.setAttribute("x", 2); rect.setAttribute("y", 2); rect.setAttribute("width", r.w); rect.setAttribute("height", r.h); s.setAttribute("class", "run"); }
+function check(at) { const c = document.createElement("div"); c.className = "check"; c.textContent = "✓"; Object.assign(c.style, { left: at.x + "px", top: at.y + "px" }); overlay.appendChild(c); return c; }
+async function userMoves(on) {
+  const c = $("user-cursor"); c.style.opacity = on ? 1 : 0;
+  if (!on) return;
+  const pts = [[980, 420], [1040, 470], [1010, 560], [1120, 520], [1080, 430]];
+  for (const [x, y] of pts) { c.style.transition = "left 330ms ease-in-out, top 330ms ease-in-out, opacity 200ms"; c.style.left = x + "px"; c.style.top = y + "px"; await sleep(340); }
+}
+
+// ---------------- Visibility: the target window is covered by another app ----------------
+let background = false;
+async function userSwitchesAway(on) {
+  // The user brings Mail to the front (or back). The tracker notices within ~200 ms.
+  $("mail").className = on ? "on" : "";
+  $("user-cursor").style.opacity = 0;
+  await sleep(200);
+  background = on;
+  const field = rectOf($("field"));
+  if (on) {
+    // Nothing may stay drawn on top of the window the user is now using.
+    outline(null); $("pill").className = "pill"; focusOn(field, false); typingKeys(false);
+    $("caption").textContent = "交互状态演示 · 目标窗口被挡住 → 后台模式";
+    $("card").className = "card on";
+    const card = rectOf($("card"));
+    await travel({ x: card.x + 64, y: card.y + 2 }, "sit-ledge", "m-type", false);
+    typingKeys(true);
+  } else {
+    $("card").className = "card"; typingKeys(false);
+    outline("on"); pill("输入中 · 第 2 步");
+    await travel({ x: field.x + field.w - 70, y: field.y + 2 }, "sit-ledge", "m-type", false);
+    focusOn(field, true); typingKeys(true);
+  }
+}
+
+// ---------------- Director: one run, operation by operation ----------------
+async function run() {
+  setPose("stand", "m-breathe", false); render();
+  await sleep(900);
+  // Run starts: the window being worked on is marked.
+  outline("on"); pill("Maki · 开始工作");
+  await sleep(700);
+  // 1. Read the window.
+  const app = rectOf($("app"));
+  await travel({ x: app.x - 70, y: app.y + 470 }, "look", "m-lean", false);
+  pill("读界面"); scan(); await sleep(1150);
+  // 2. Click into the field: lock on while she travels, contact on arrival.
+  const field = rectOf($("field"));
+  pill("点进输入框 · 第 1 步");
+  const seat = { x: field.x + field.w - 70, y: field.y + 2 };
+  lockOn(field, 640);
+  await travel(seat, "sit-ledge", "", false);
+  lockOff(); ripple({ x: field.x + 24, y: field.y + field.h / 2 }); press(field);
+  await sleep(320);
+  // 3. Type: field focus + progress shimmer; she types on her lap keyboard.
+  pill("输入中 · 第 2 步"); focusOn(field, true); setPose("sit-ledge", "m-type", false); typingKeys(true);
+  const sentence = "你好，想预约下周三的演示，谢谢！";
+  for (const [i, ch] of [...sentence].entries()) {
+    $("text").textContent += ch;
+    await sleep(150);
+    if (i === 4) await userSwitchesAway(true);   // the user looks at Mail…
+    if (i === 11) await userSwitchesAway(false); // …and comes back
+  }
+  typingKeys(false); setPose("sit-ledge", "", false); confirmFocus();
+  await sleep(450);
+  // 4. A key: only modifiers and named keys are ever shown.
+  pill("按键 ⇥ · 第 3 步"); keycap("⇥ Tab", { x: field.x + 60, y: field.y - 10 });
+  await sleep(800);
+  // 5. Scroll the list.
+  const list = rectOf($("list"));
+  pill("滚动 · 第 4 步");
+  await travel({ x: list.x + list.w + 75, y: list.y + list.h + 40 }, "look", "m-lean", true);
+  arrows(list, true); $("rows").style.transform = "translateY(-126px)";
+  await sleep(1250); arrows(list, false);
+  // 6. Pick a time.
+  const item = rectOf(document.querySelector('.row[data-i="5"]'));
+  pill("选择时间 · 第 5 步"); lockOn(item, 520);
+  await travel({ x: item.x + item.w + 40, y: item.y + item.h + 150 }, "point", "m-jab", true);
+  lockOff(); ripple({ x: item.x + 70, y: item.y + item.h / 2 }); press(item); sfx("这里!", 0.2, 0.85);
+  document.querySelector('.row[data-i="5"]').classList.add("sel");
+  await sleep(900);
+  // 7. The user takes the mouse: input pauses, she steps back, the window turns amber.
+  outline("wait"); pill("你在操作，我先等等", "wait"); $("maki").classList.add("yield");
+  await userMoves(true); await sleep(250); await userMoves(false);
+  $("maki").classList.remove("yield"); outline("on"); pill("继续 · 第 6 步");
+  await sleep(500);
+  // 8. Submit.
+  const submit = rectOf($("submit"));
+  pill("提交 · 第 6 步"); lockOn(submit, 600);
+  const kick = POSES.kick;
+  // Put the sole (contact pixel) on the button: feet sit left of it.
+  const feet = { x: submit.x + submit.w / 2 - (kick.contact[0] - kick.ax) * SCALE, y: submit.y + submit.h / 2 + (kick.ay - kick.contact[1]) * SCALE };
+  await travel(feet, "kick", "m-strike", false);
+  lockOff(); ripple(center(submit)); press(submit); sfx("咚!", 0.85, 0.7);
+  $("done").style.opacity = 1;
+  await sleep(700);
+  // 9. The run completes.
+  outline("ok"); sweepComplete(); pill("完成 ✓", "ok");
+  const ok = check({ x: app.x + app.w - 6, y: app.y - 6 });
+  await travel({ x: app.x + app.w + 110, y: app.y + 470 }, "cheer", "m-bounce", false);
+  sfx("搞定!", 0.5, 0.95);
+  await sleep(1700);
+  // Rest.
+  pill(""); outline(null); ok.remove(); $("sweep").setAttribute("class", "");
+  setPose("stand", "m-breathe", false);
+  await sleep(1200);
+  document.title = "DONE";
+}
+window.startDemo = () => run();
+// Preload every pose so nothing pops in late.
+Promise.all(Object.keys(POSES).map((n) => new Promise((ok) => { const i = new Image(); i.onload = i.onerror = ok; i.src = `../../src/renderer/assets/maki/poses/${n}.webp`; }))).then(() => { setPose("stand", "m-breathe", false); document.title = "READY"; });
+</script>
+</body>
+</html>

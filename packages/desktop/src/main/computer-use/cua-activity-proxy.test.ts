@@ -204,11 +204,16 @@ describe("CUA activity proxy", () => {
           { name: "click", description: "Click." },
           { name: "page", description: "Legacy browser." },
           { name: "get_browser_state", description: "Browser state." },
+          { name: "run_script", description: "Script." },
+          { name: "set_agent_cursor_motion", description: "Cursor." },
+          { name: "start_recording", description: "Record." },
+          { name: "kill_app", description: "Kill." },
+          { name: "run_steps", description: "Batch." },
         ],
       },
     };
     const annotated = annotateToolList(listed) as any;
-    expect(annotated.result.tools.map((tool: any) => tool.name)).toEqual(["click"]);
+    expect(annotated.result.tools.map((tool: any) => tool.name)).toEqual(["click", "run_steps"]);
     expect(annotateToolList(annotated)).toBeUndefined();
   });
 
@@ -371,9 +376,14 @@ describe("CUA activity proxy", () => {
     );
     expect(responses).toHaveLength(2);
     expect(responses[0].id).toBe(1);
-    expect(responses[0].result.structuredContent.elements).toHaveLength(7);
+    // The full page was read (with frames for presentation), but the model asked
+    // for no elements, so it gets none.
+    expect(responses[0].result.structuredContent.elements).toBeUndefined();
     // The caller sees the private re-read's answer, which got the default budget.
-    expect(seen(responses[0])).toMatchObject({ read: 2, args: { timeout_ms: 3000 } });
+    expect(seen(responses[0])).toMatchObject({
+      read: 2,
+      args: { timeout_ms: 3000, tree_format: "both" },
+    });
     expect(seen(responses[0]).id).toMatch(/^codeshell-reread-/);
     // An explicit budget is the caller's; the page is no longer sparse.
     expect(seen(responses[1])).toMatchObject({ id: 2, read: 3, args: { timeout_ms: 800 } });

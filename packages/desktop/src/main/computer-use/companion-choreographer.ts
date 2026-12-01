@@ -16,7 +16,8 @@ export type CompanionActivity = MimiCompanionState["activity"];
 
 /** A finished gesture stays legible this long before the next one or idle. */
 export const GESTURE_DWELL_MS = 700;
-export const COMPLETE_DWELL_MS = 1_200;
+/** Kept above the renderer's COMPLETE_CUE_MS / ERROR_CUE_MS so the cue finishes first. */
+export const COMPLETE_DWELL_MS = 1_800;
 export const ERROR_DWELL_MS = 2_000;
 
 export interface ChoreographerHost {

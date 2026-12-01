@@ -76,7 +76,7 @@ describe("CuaActivityTracker", () => {
     ).toEqual({ x: 790, y: 220, width: 2, height: 23 });
   });
 
-  test("only a pointerless value write marks its AX element as the target", () => {
+  test("an element-addressed action claims its AX element as the target at once", () => {
     const tracker = new CuaActivityTracker("proxy");
     observe(tracker);
     const write = { pid: 10, window_id: 20, element_token: "s12345678:1", value: "整段" };
@@ -85,7 +85,16 @@ describe("CuaActivityTracker", () => {
       target: { x: 200, y: 290 },
       targetSource: "element",
     });
-    expect(tracker.begin(request(3, "click", write))?.targetSource).toBeUndefined();
+    // The character can leave for the control when the action starts; the
+    // native cursor still refines pointer input afterwards.
+    expect(tracker.begin(request(3, "click", write))).toMatchObject({
+      target: { x: 200, y: 290 },
+      targetSource: "element",
+    });
+    // Screenshot pixels are not a token: they wait for the native cursor.
+    expect(
+      tracker.begin(request(5, "click", { pid: 10, window_id: 20, x: 50, y: 50 }))?.targetSource,
+    ).toBeUndefined();
     // Without a fresh snapshot of that element there is no position to claim.
     expect(
       tracker.begin(request(4, "set_value", { ...write, element_token: "s12345678:9" })),
@@ -245,13 +254,7 @@ describe("CuaActivityTracker", () => {
 
   test("never projects content and conservatively hides for unknown or composite invocations", () => {
     const tracker = new CuaActivityTracker("proxy");
-    for (const [i, name] of [
-      "page",
-      "run_script",
-      "run_steps",
-      "browser_click",
-      "future_tool",
-    ].entries()) {
+    for (const [i, name] of ["page", "run_script", "browser_click", "future_tool"].entries()) {
       const event = tracker.begin(
         request(i, name, { code: "secret", text: "private", x: 5, y: 6 }),
       );
@@ -277,6 +280,15 @@ describe("CuaActivityTracker", () => {
       )?.capture,
     ).toBe(true);
     expect(tracker.begin(request(11, "click", { debug_image_out: "private" }))?.capture).toBe(true);
+    // A batch hides the character only when its end-of-batch read takes pixels.
+    const batch = { steps: [{ click: { element_token: "s00000001:1" } }] };
+    const plain = tracker.begin(request(12, "run_steps", batch));
+    expect(plain).toMatchObject({ action: "working", capture: false, lane: "background" });
+    expect(
+      tracker.begin(request(13, "run_steps", { ...batch, observe: { include_screenshot: true } }))
+        ?.capture,
+    ).toBe(true);
+    expect(tracker.begin(request(14, "run_steps", { ...batch, observe: {} }))?.capture).toBe(false);
   });
 
   test("correlates numeric and string RPC ids separately and ignores notifications", () => {
@@ -372,5 +384,100 @@ describe("CuaActivityTracker", () => {
     expect(cuaElementKind("AXScrollArea")).toBe("scroll");
     expect(cuaElementKind("AXStaticText")).toBe("other");
     expect(cuaElementKind(undefined)).toBe("other");
+  });
+});
+
+describe("CuaActivityTracker diff reads", () => {
+  const full = (snapshot: string, rows: Array<[number, number]>) => ({
+    pid: 10,
+    window_id: 20,
+    snapshot_id: snapshot,
+    since_status: "full",
+    elements: rows.map(([row, x]) => ({
+      element_index: row,
+      element_token: `${snapshot}:${row}`,
+      role: "AXButton",
+      frame: { x, y: 100, w: 20, h: 20 },
+    })),
+  });
+  const diff = (since: string, snapshot: string, rows: Array<[number, number]>, tree = "") => ({
+    ...full(snapshot, rows),
+    since_status: "diff",
+    since,
+    tree_diff: tree,
+  });
+  const read = (tracker: CuaActivityTracker, id: number, value: unknown) => {
+    tracker.begin(request(id, "get_window_state", { pid: 10, window_id: 20 }));
+    tracker.finish(response(id, value));
+  };
+  const clickAt = (tracker: CuaActivityTracker, id: number, token: string) =>
+    tracker.begin(request(id, "click", { pid: 10, window_id: 20, element_token: token }));
+  const act = (tracker: CuaActivityTracker, id: number, name = "click", args = {}) => {
+    tracker.begin(request(id, name, { pid: 10, window_id: 20, ...args }));
+    tracker.finish(response(id, {}));
+  };
+
+  test("unchanged rows carry into the new snapshot across an action; changed rows are replaced", () => {
+    const tracker = new CuaActivityTracker("proxy");
+    read(
+      tracker,
+      1,
+      full("s00000001", [
+        [1, 100],
+        [2, 200],
+      ]),
+    );
+    act(tracker, 2);
+    // The action retired the geometry: nothing is claimed until a new read.
+    expect(clickAt(tracker, 3, "s00000001:1")?.target).toBeUndefined();
+    read(tracker, 4, diff("s00000001", "s00000002", [[2, 400]]));
+    expect(clickAt(tracker, 5, "s00000002:1")?.target).toEqual({ x: 110, y: 110 });
+    expect(clickAt(tracker, 6, "s00000002:2")?.target).toEqual({ x: 410, y: 110 });
+    // The superseded snapshot's tokens are gone.
+    expect(clickAt(tracker, 7, "s00000001:1")?.target).toBeUndefined();
+  });
+
+  test("a reindexed diff, a diff against another snapshot or a scroll carries nothing", () => {
+    const tracker = new CuaActivityTracker("proxy");
+    read(tracker, 1, full("s00000001", [[1, 100]]));
+    read(tracker, 2, diff("s00000001", "s00000002", [], "reindexed: 3→4\n+ [4] AXButton"));
+    expect(clickAt(tracker, 3, "s00000002:1")?.target).toBeUndefined();
+
+    read(tracker, 4, full("s00000003", [[1, 100]]));
+    read(tracker, 5, diff("s000000ff", "s00000004", []));
+    expect(clickAt(tracker, 6, "s00000004:1")?.target).toBeUndefined();
+
+    read(tracker, 7, full("s00000005", [[1, 100]]));
+    act(tracker, 8, "scroll", { direction: "down" });
+    read(tracker, 9, diff("s00000005", "s00000006", []));
+    expect(clickAt(tracker, 10, "s00000006:1")?.target).toBeUndefined();
+  });
+
+  test("a batch's end-of-batch read is observed after its steps, and its first token leads", () => {
+    const tracker = new CuaActivityTracker("proxy");
+    read(
+      tracker,
+      1,
+      full("s00000001", [
+        [1, 100],
+        [2, 200],
+      ]),
+    );
+    const started = tracker.begin(
+      request(2, "run_steps", {
+        pid: 10,
+        window_id: 20,
+        steps: [{ click: { element_token: "s00000001:2" } }, { type_text: { text: "x" } }],
+        observe: {},
+      }),
+    );
+    expect(started).toMatchObject({ target: { x: 210, y: 110 }, targetSource: "element" });
+    tracker.finish(
+      response(2, {
+        executed: 2,
+        observation: { ok: true, state: diff("s00000001", "s00000002", []) },
+      }),
+    );
+    expect(clickAt(tracker, 3, "s00000002:1")?.target).toEqual({ x: 110, y: 110 });
   });
 });

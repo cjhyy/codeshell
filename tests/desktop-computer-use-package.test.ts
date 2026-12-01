@@ -37,7 +37,7 @@ async function fixture() {
     LSUIElement: true,
   };
   const outputs = new Map([
-    [driver, "cua-driver 0.34.1\n"],
+    [driver, "cua-driver 0.66.0\n"],
     [permissions, "codeshell-computer-use 1\n"],
   ]);
   const run = async (command: string, args: string[]) => {
@@ -54,7 +54,7 @@ describe("packaged computer use release acceptance", () => {
     const f = await fixture();
     expect(await verifyComputerUsePackage(f.app, { run: f.run })).toEqual({
       app: f.app,
-      driverVersion: "0.34.1",
+      driverVersion: "0.66.0",
       helperVersion: 1,
       helperBundleId: "com.cjhyy.codeshell.computer-use",
       architectures: ["arm64", "x64"],
@@ -129,7 +129,7 @@ describe("packaged computer use release acceptance", () => {
       const f = await fixture();
       f.outputs.set(
         f[executable],
-        executable === "driver" ? "cua-driver 0.34.0" : "codeshell-computer-use 2",
+        executable === "driver" ? "cua-driver 0.65.0" : "codeshell-computer-use 2",
       );
       await expect(verifyComputerUsePackage(f.app, { run: f.run })).rejects.toThrow(
         "version mismatch",

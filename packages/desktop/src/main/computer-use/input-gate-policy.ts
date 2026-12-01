@@ -8,7 +8,8 @@ export type InputRefusalReason =
   | "user-active"
   | "session-cancelled"
   | "host-unavailable"
-  | "tool-withheld";
+  | "tool-withheld"
+  | "tool-not-offered";
 
 export interface InputGateState {
   /** Monotonic; the proxy ignores an older push. */
@@ -33,30 +34,59 @@ export const MAX_SESSION_LINEAGE = 8;
 export const MAX_CANCELLED_SESSIONS = 64;
 const SESSION_ID = /^[A-Za-z0-9_.:-]{1,160}$/;
 
-const READ_TOOLS = new Set([
+/** The driver tools the model is offered (pinned 0.66). Everything else the
+ * driver lists is withheld: its browser route (CodeShell's own browser owns web
+ * pages), administration and updates, recording, the agent cursor's look (the
+ * character is the cursor), session bookkeeping, deprecated tools, opaque
+ * scripts (`run_script`), virtual displays and `kill_app`. A tool a future
+ * driver adds stays hidden until it is reviewed and listed here. */
+const OFFERED_TOOLS = new Set([
+  // Reads
   "get_window_state",
-  "get_accessibility_tree",
+  "get_desktop_state",
   "list_apps",
   "list_windows",
   "get_cursor_position",
   "get_screen_size",
   "check_permissions",
-  "get_agent_cursor_state",
-  "get_desktop_state",
-  "get_app_state",
   "zoom",
   "verify_state",
-  "get_config",
-  "get_recording_state",
-  "health_report",
-  "check_for_update",
-  // Presentation of the agent's own virtual cursor; no user-visible input.
+  "parse_visual_regions",
+  "clipboard_read",
+  // Sessions (presentation of the agent's own virtual cursor only)
   "start_session",
   "end_session",
-  "set_agent_cursor_enabled",
-  "set_agent_cursor_motion",
-  "set_agent_cursor_style",
-  "stop_recording",
+  // Input
+  "click",
+  "double_click",
+  "right_click",
+  "type_text",
+  "set_value",
+  "press_key",
+  "hotkey",
+  "scroll",
+  "drag",
+  "move_cursor",
+  "run_steps",
+  "clipboard_write",
+  "launch_app",
+  "bring_to_front",
+  "invoke_menu",
+  "set_window_frame",
+]);
+
+const READ_TOOLS = new Set([
+  "get_window_state",
+  "get_desktop_state",
+  "list_apps",
+  "list_windows",
+  "get_cursor_position",
+  "get_screen_size",
+  "check_permissions",
+  "zoom",
+  "verify_state",
+  "start_session",
+  "end_session",
 ]);
 
 /** Accessibility or per-process delivery that neither fronts an app nor moves
@@ -67,23 +97,22 @@ const BACKGROUND_TOOLS = new Set([
   "right_click",
   "type_text",
   "set_value",
-  "select_text",
-  "perform_secondary_action",
   "press_key",
   "hotkey",
   "scroll",
   "drag",
   "move_cursor",
-  "start_recording",
 ]);
 
-/** The driver's own browser route: DevTools control of a bound (possibly signed-in)
- * browser, including page scripts. CodeShell's built-in browser tools own web
- * pages, so these are neither listed nor forwarded, whatever the gate state. */
-const WITHHELD_TOOLS = new Set(["page", "get_browser_state"]);
+/** The driver's own browser route: DevTools control of a bound (possibly
+ * signed-in) browser, including page scripts. Refused with browser guidance. */
+function isBrowserRoute(name: string): boolean {
+  return name.startsWith("browser_") || name === "page" || name === "get_browser_state";
+}
 
+/** Neither listed for nor forwarded from the model, whatever the gate state. */
 export function isWithheldTool(name: string): boolean {
-  return name.startsWith("browser_") || WITHHELD_TOOLS.has(name);
+  return !OFFERED_TOOLS.has(name);
 }
 
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -92,9 +121,62 @@ function object(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+/** Most steps one `run_steps` batch may carry (the driver's own limit). */
+const MAX_BATCH_STEPS = 64;
+
+/** The `{tool, args}` calls of a `run_steps` batch, in the driver's three step
+ * spellings: `{tool, args}`, `{tool, ...args}` and `{<tool>: args}`. A step that
+ * is only a `wait_for` / `expect` check has no call. Undefined when the batch
+ * cannot be read, so the caller fails closed. */
+export function batchSteps(
+  args: Record<string, unknown>,
+): Array<{ name: string; args: Record<string, unknown> }> | undefined {
+  if (!Array.isArray(args.steps) || args.steps.length > MAX_BATCH_STEPS) return undefined;
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  for (const raw of args.steps) {
+    const step = object(raw);
+    if (!step) return undefined;
+    if (typeof step.tool === "string") {
+      const { tool, args: nested, wait_for: _w, expect: _e, timeout_ms: _t, ...rest } = step;
+      calls.push({ name: tool, args: object(nested) ?? rest });
+      continue;
+    }
+    const named = Object.keys(step).filter(
+      (key) => key !== "wait_for" && key !== "expect" && key !== "timeout_ms",
+    );
+    if (named.length === 0) continue;
+    if (named.length !== 1) return undefined;
+    const nested = object(step[named[0]!]);
+    if (!nested) return undefined;
+    calls.push({ name: named[0]!, args: nested });
+  }
+  return calls;
+}
+
+/** A batch runs in the strictest lane of its steps; batch-level delivery
+ * defaults and the foreground retry count as foreground. */
+function batchLane(args: Record<string, unknown>): InputLane {
+  const steps = batchSteps(args);
+  if (!steps) return "foreground";
+  if (args.foreground_fallback === true) return "foreground";
+  let lane: InputLane = "read";
+  for (const step of steps) {
+    const inherited =
+      step.args.delivery_mode === undefined && args.delivery_mode !== undefined
+        ? { ...step.args, delivery_mode: args.delivery_mode }
+        : step.args;
+    if (step.name === "run_steps") return "foreground";
+    const stepLane = inputLane(step.name, inherited);
+    if (stepLane === "foreground") return "foreground";
+    if (stepLane === "background") lane = "background";
+  }
+  return lane;
+}
+
 /** Unknown tools are treated as foreground input: fail closed, not open. */
 export function inputLane(name: string, args: Record<string, unknown>): InputLane {
   if (READ_TOOLS.has(name)) return "read";
+  if (name === "run_steps") return batchLane(args);
   if (!BACKGROUND_TOOLS.has(name)) return "foreground";
   if (args.delivery_mode === "foreground") return "foreground";
   // Desktop scope drives the real OS pointer rather than a window.
@@ -107,7 +189,18 @@ export function gateDecision(
   call: { name: string; args: Record<string, unknown>; sessionIds: readonly string[] },
 ): InputGateDecision {
   const lane = inputLane(call.name, call.args);
-  if (isWithheldTool(call.name)) return { allow: false, lane, reason: "tool-withheld" };
+  if (isBrowserRoute(call.name)) return { allow: false, lane, reason: "tool-withheld" };
+  if (isWithheldTool(call.name)) return { allow: false, lane, reason: "tool-not-offered" };
+  // A batch cannot smuggle in a step the model is not offered.
+  if (call.name === "run_steps") {
+    const hidden = batchSteps(call.args)?.find((step) => isWithheldTool(step.name));
+    if (hidden)
+      return {
+        allow: false,
+        lane,
+        reason: isBrowserRoute(hidden.name) ? "tool-withheld" : "tool-not-offered",
+      };
+  }
   if (lane === "read") return { allow: true, lane };
   if (!state) return { allow: false, lane, reason: "host-unavailable" };
   if (call.sessionIds.some((id) => state.cancelledSessions.includes(id)))
@@ -179,7 +272,9 @@ const GUIDANCE: Record<InputRefusalReason, string> = {
   "host-unavailable":
     "CodeShell cannot confirm the user's control state, so computer input is refused. Do not retry; report the problem to the user.",
   "tool-withheld":
-    "CodeShell does not offer the computer-use driver's browser tools. For web pages use CodeShell's built-in browser tools (browser_navigate, browser_observe, browser_act); use computer tools only for desktop apps.",
+    "The driver's DevTools browser tools are not offered. To work in the user's own browser (Chrome, Safari, Edge…), use the computer tools on its window: read it with get_window_state, write fields with set_value, press elements with click on their element_token. CodeShell's built-in browser tools are another option when the user does not need their own browser.",
+  "tool-not-offered":
+    "CodeShell does not offer this computer-use driver tool. Use only the listed computer tools; for several actions in a row use run_steps.",
 };
 
 /** A local MCP tool result; the request never reaches the driver. */
@@ -219,6 +314,8 @@ export const INPUT_POLICY_NOTES: Readonly<Record<string, string>> = {
   click:
     'CodeShell policy: use background delivery by default. Use delivery_mode:"foreground" only after background_occluded or background_unavailable, and tell the user.',
   drag: 'CodeShell policy: use delivery_mode:"foreground" only after background_unavailable, and tell the user.',
+  run_steps:
+    "CodeShell policy: the default for two or more known actions. Pass observe:{} instead of a separate get_window_state; add include_screenshot only when you must see pixels. Leave foreground_fallback off unless a step was refused as background_unavailable, and tell the user before retrying in the foreground.",
 };
 
 export const REFUSAL_POLICY_NOTE =

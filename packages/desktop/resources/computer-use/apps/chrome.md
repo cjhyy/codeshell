@@ -22,4 +22,4 @@ stage:
 - With page elements present, write a field with `set_value` on its element and press controls with `click` on their `element_token`, then read again to confirm. Background `type_text` does not reach a page field, and a pixel `click` presses whatever element lies under the point (an empty spot presses the whole page).
 - Use screenshot coordinates only for canvas, video or custom-drawn content.
 - Never submit a form, send a message or buy anything unless the user asked for that exact step.
-- For work that only reads or tests a web page, CodeShell's built-in browser tools (`browser_navigate`, `browser_observe`, `browser_act`) are usually faster.
+- Work in the user's own browser when they ask for it or the page needs their sign-in. When they don't mind which browser and the work only reads or tests a page, CodeShell's built-in browser tools (`browser_navigate`, `browser_observe`, `browser_act`) are usually faster.

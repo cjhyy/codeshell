@@ -5,6 +5,7 @@ import {
   gateFullyOpen,
   inputLane,
   parseInputGateState,
+  refusalResponse,
 } from "./input-gate-policy.js";
 
 const call = (name: string, args: Record<string, unknown> = {}, sessionIds: string[] = []) => ({
@@ -26,6 +27,61 @@ describe("input gate policy", () => {
     expect(inputLane("page", {})).toBe("foreground");
   });
 
+  test("a run_steps batch takes the strictest lane of its steps; unreadable batches fail closed", () => {
+    const background = {
+      steps: [
+        { tool: "click", args: { element_token: "s00000001:3" } },
+        { tool: "type_text", text: "hello" },
+        { set_value: { role: "textfield", name: "Email", value: "a@b.c" } },
+        { expect: [{ text: "Thanks" }] },
+      ],
+      observe: {},
+    };
+    expect(inputLane("run_steps", background)).toBe("background");
+    expect(inputLane("run_steps", { steps: [{ wait_for: { text: "Ready" } }] })).toBe("read");
+    // Any foreground step, a batch-level foreground default or the foreground
+    // retry makes the whole batch foreground.
+    expect(
+      inputLane("run_steps", {
+        steps: [{ click: { x: 1, y: 2 } }, { click: { x: 3, y: 4, delivery_mode: "foreground" } }],
+      }),
+    ).toBe("foreground");
+    expect(inputLane("run_steps", { ...background, delivery_mode: "foreground" })).toBe(
+      "foreground",
+    );
+    expect(inputLane("run_steps", { ...background, foreground_fallback: true })).toBe("foreground");
+    expect(inputLane("run_steps", { steps: [{ click: { scope: "desktop" } }] })).toBe("foreground");
+    expect(inputLane("run_steps", { steps: [{ tool: "launch_app", args: {} }] })).toBe(
+      "foreground",
+    );
+    expect(inputLane("run_steps", { steps: [{ tool: "run_steps", args: { steps: [] } }] })).toBe(
+      "foreground",
+    );
+    // Unreadable shapes fail closed.
+    expect(inputLane("run_steps", {})).toBe("foreground");
+    expect(inputLane("run_steps", { steps: ["click"] })).toBe("foreground");
+    expect(inputLane("run_steps", { steps: [{ click: {}, scroll: {} }] })).toBe("foreground");
+    expect(
+      inputLane("run_steps", { steps: Array.from({ length: 65 }, () => ({ click: {} })) }),
+    ).toBe("foreground");
+  });
+
+  test("a background batch passes while the user is active; a foreground one is refused", () => {
+    const active = { version: 1, userActive: true, cancelledSessions: [] };
+    expect(
+      gateDecision(
+        active,
+        call("run_steps", { steps: [{ click: { element_token: "s00000001:1" } }] }),
+      ),
+    ).toEqual({ allow: true, lane: "background" });
+    expect(
+      gateDecision(
+        active,
+        call("run_steps", { steps: [{ click: {} }], foreground_fallback: true }),
+      ),
+    ).toMatchObject({ allow: false, reason: "user-active" });
+  });
+
   test("the driver's browser route is withheld whatever the gate state", () => {
     const open = { version: 1, userActive: false, cancelledSessions: [] };
     for (const name of ["browser_navigate", "browser_prepare", "browser_future", "page"])
@@ -41,6 +97,44 @@ describe("input gate policy", () => {
       reason: "tool-withheld",
     });
     expect(gateDecision(open, call("get_window_state"))).toEqual({ allow: true, lane: "read" });
+  });
+
+  test("driver administration, cursor look, recording, scripts and kill_app are not offered", () => {
+    const open = { version: 1, userActive: false, cancelledSessions: [] };
+    for (const name of [
+      "run_script",
+      "kill_app",
+      "agent_display",
+      "set_agent_cursor_motion",
+      "get_agent_cursor_state",
+      "start_recording",
+      "set_config",
+      "get_session",
+      "install_ffmpeg",
+    ])
+      expect(gateDecision(open, call(name))).toMatchObject({
+        allow: false,
+        reason: "tool-not-offered",
+      });
+    for (const name of ["run_steps", "start_session", "clipboard_read", "set_window_frame"])
+      expect(gateDecision(open, call(name)).allow).toBe(true);
+    // A whitelist: a tool a future driver adds stays hidden until reviewed.
+    expect(gateDecision(open, call("brand_new_tool"))).toMatchObject({
+      allow: false,
+      reason: "tool-not-offered",
+    });
+    // A batch cannot carry a step the model is not offered.
+    expect(
+      gateDecision(open, call("run_steps", { steps: [{ click: {} }, { kill_app: { pid: 3 } }] })),
+    ).toMatchObject({ allow: false, reason: "tool-not-offered" });
+    expect(
+      gateDecision(open, call("run_steps", { steps: [{ tool: "browser_click", args: {} }] })),
+    ).toMatchObject({ allow: false, reason: "tool-withheld" });
+    expect(
+      refusalResponse(1, { allow: false, lane: "read", reason: "tool-not-offered" }),
+    ).toMatchObject({
+      result: { structuredContent: { reason: "tool-not-offered" } },
+    });
   });
 
   test("decisions: reads always pass; cancel and stop refuse every input lane", () => {
