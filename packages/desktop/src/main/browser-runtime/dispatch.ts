@@ -13,7 +13,6 @@ import { browserRuntime, type BrowserRuntimeLike } from "./runtime.js";
 import { builtInTabClaimBackend } from "./built-in-handoff.js";
 import { chromeExtensionBackend } from "./chrome-extension-singleton.js";
 import { interactiveBrowserRuntimeOwner } from "./dispatch-owner.js";
-import { panelAccessRequests, type PanelAccessRequests } from "./panel-access-request.js";
 import { sessionPanelTabs, type SessionPanelTabs } from "./session-tabs.js";
 
 export { interactiveBrowserRuntimeOwner } from "./dispatch-owner.js";
@@ -156,12 +155,11 @@ export function cancelBrowserRunForSession(
 export function beginBrowserRunForStartedRun(
   message: { method?: unknown; params?: unknown },
   runtime: BrowserRuntimeLike = browserRuntime,
-  panelAccess: Pick<PanelAccessRequests, "beginRun"> = panelAccessRequests,
 ): boolean {
   if (message.method !== "agent/run") return false;
   const sessionId = (message.params as { sessionId?: unknown } | undefined)?.sessionId;
   if (typeof sessionId !== "string" || !sessionId) return false;
-  beginBrowserRunForSession(sessionId, runtime, panelAccess);
+  beginBrowserRunForSession(sessionId, runtime);
   return true;
 }
 
@@ -172,11 +170,9 @@ export function beginBrowserRunForStartedRun(
 export function beginBrowserRunForSession(
   sessionId: string,
   runtime: Pick<BrowserRuntimeLike, "beginRun"> = browserRuntime,
-  panelAccess: Pick<PanelAccessRequests, "beginRun"> = panelAccessRequests,
 ): void {
   if (browserRuns.get(sessionId)?.signal.aborted) browserRuns.delete(sessionId);
   runtime.beginRun?.(interactiveBrowserRuntimeOwner(sessionId));
-  panelAccess.beginRun(sessionId);
   // A panel tab the user stopped (or closed) blocks only the request that saw it.
   builtInTabClaimBackend.beginRun(sessionId);
 }

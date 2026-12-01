@@ -53,7 +53,6 @@ import { createSessionTranscriptApi } from "./session-transcript-api";
 import { createBackgroundWorkApi, type BackgroundJobProgress } from "./background-work-api";
 import { createModelTraceApi } from "./model-trace-api";
 import { createQuotaApi } from "./quota-api";
-import { createBrowserPanelAccessApi } from "./browser-panel-access-api";
 import { createProfilePluginExportApi } from "./profile-plugin-export-api";
 import { createProfileMemoryPromotionApi } from "./profile-memory-promotion-api";
 import { createPetApi } from "./pet-api";
@@ -1013,7 +1012,6 @@ contextBridge.exposeInMainWorld("codeshell", {
   renameSession: (id: string, title: string) => ipcRenderer.invoke("sessions:rename", id, title),
   ...createSessionTranscriptApi(ipcRenderer, desktopHost),
   modelTraces: createModelTraceApi(ipcRenderer),
-  browserPanelAccess: createBrowserPanelAccessApi(ipcRenderer),
   /**
    * Re-subscribe to a session's main-held event snapshot after a remount.
    * Returns events past `sinceSeq` plus the next cursor, so the renderer can

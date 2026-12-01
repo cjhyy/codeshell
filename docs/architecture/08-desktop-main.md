@@ -50,7 +50,7 @@ flowchart LR
 | C1  | **agent worker 子进程（全局唯一）**                            | `WorkerBridgeCore.ensureWorker()`（`packages/server/src/worker-bridge-core.ts:171`）                                       | `process.execPath` + `@cjhyy/code-shell-core/bin/agent-server-stdio`（`agent-bridge.ts:211`）         | 懒启动：只有 `agent/run`（及 fork/compact 查询）会 spawn；崩溃 3 次/60s 判 `gave_up`，**不主动重启**，下一次 run 再 spawn                  |
 | C2  | **External Agent Runtime 子进程**（Codex / Claude Code）       | `ExternalRuntimeService.start/ensure`（`external-runtime-service.ts:554/566`）→ `startExternalRuntimeSession`（coding 包） | —                                                                                                     | 每会话一个子进程 + 一个监听端口；`before-quit` 显式 `stopAll()`                                                                            |
 | C3  | **CC Room 常驻 CLI 子进程**                                    | `RoomManager.createAgent`（`index.ts:1207`）→ `ResidentAgentProcess("claude")` / `CodexRoomAgent("codex")`（server 包）    | —                                                                                                     | 「双端房间」：桌面与手机共用同一个常驻 CLI                                                                                                 |
-| C4  | **Playwright 独立 Chromium**                                   | `DedicatedPlaywrightBackend`（`browser-runtime/playwright-backend.ts:77`）                                                 | `playwright-core`（不打包，运行时依赖）                                                               | 仅自动化（`backendPreference:"dedicated-playwright"`）或显式 `auto` 时使用；懒启动、最多 3 个 context、5 分钟空闲回收                      |
+| C4 | 旧定时任务数据迁移 | `automation-profile-migration.ts` | 旧版任务使用的 Chromium | 首次迁移时读取这个任务自己的持久登录状态。完成后从任务独立的 Electron 分区运行。 |
 | C5  | **CodeShell Computer Use.app 与 cua-driver**（feature flag） | `CuaDriverHost` 启动 CLI bridge，bridge 通过 LaunchServices 启动独立 helper | `native/computer-use.swift` → `cua-driver serve --embedded` | helper 以 `com.cjhyy.codeshell.computer-use` 拥有 TCC 权限；driver 是 helper 的直接子进程。worker 通过 `CODE_SHELL_HOST_MCP_SERVERS` 得到 `host:cua-driver` MCP 代理声明 |
 | C6  | **node-pty 终端**                                              | `pty-service.ts:262 ptyStart`                                                                                              | `node-pty`（native，asarUnpack）                                                                      | 每个 renderer webContents 拥有各自 pty；窗口销毁后 `ptyReapDestroyed` 回收                                                                 |
 | C7  | **git / 编辑器 / 登录 shell 探测等短命子进程**                 | `desktop-services.ts`（`execFile("git")`）、`login-shell-path.ts`、`editor.ts`、`link-cli-installer.ts`…                   | —                                                                                                     | 一次性                                                                                                                                     |
@@ -79,7 +79,7 @@ flowchart LR
   W["agent worker 子进程<br/>ELECTRON_RUN_AS_NODE=1<br/>core agent-server-stdio<br/>Engine + coding/pet 能力模块"]
   EXT["Codex / Claude Code<br/>外部运行时子进程"]
   CC["CC Room 常驻 CLI"]
-  PW["Playwright Chromium"]
+  PW["旧任务 Chromium（首次迁移）"]
   CUB["Computer Use CLI bridge<br/>main 直接子进程，监督 helper 生命周期"]
   CUH["CodeShell Computer Use.app<br/>独立 TCC 身份 / 权限检查与申请"]
   CUA["cua-driver 守护进程<br/>embedded，继承 helper 权限"]
@@ -294,8 +294,8 @@ flowchart LR
 | `main/browser-runtime/runtime.ts`                       | 339     | `DesktopBrowserRuntime`：产品级运行时，按 owner/profile 选择后端、懒租约、进度守卫；单例 `browserRuntime`                                 |
 | `main/browser-runtime/backend.ts`                       | 39      | 后端接口（`in-app` / `dedicated-playwright`）                                                                                             |
 | `main/browser-runtime/in-app-browser-backend.ts`        | 114     | 默认后端：在会话 BrowserPanel 同 partition 中开任务自有隐藏目标                                                                           |
-| `main/browser-runtime/playwright-backend.ts`            | 571     | `DedicatedPlaywrightBackend`：独立 Chromium 持久 profile（`~/.code-shell/browser-runtime/profiles`）                                      |
-| `main/browser-runtime/playwright-driver.ts`             | 752     | `PlaywrightBrowserDriver`：BrowserBridge 的 Playwright 实现                                                                               |
+| `main/browser-runtime/automation-browser.ts` | — | 定时任务的私有浏览器连接、任务分区与活动租约 |
+| `main/browser-runtime/automation-profile-migration.ts` | — | 首次迁移、核对持久登录态和保留旧任务数据 |
 | `main/browser-runtime/built-in-handoff.ts`              | 267     | `BuiltInTabClaimBackend`：用户显式把某个可见 tab 授权给会话（TTL 30 分钟、最长 60 分钟）                                                  |
 | `main/browser-runtime/chrome-extension-runtime.ts`      | 621     | `ChromeExtensionBackend`：配对码、tab 授权、经扩展驱动用户 Chrome                                                                         |
 | `main/browser-runtime/chrome-extension-singleton.ts`    | 14      | 单例                                                                                                                                      |
@@ -856,15 +856,15 @@ partition（= Cookie jar）
 - 历史上 partition 由带 sessionId 的 bucket 派生，导致每开新会话就丢登录（文件头注释提到 72 个分区目录 1.9 GB），现改为按 profile。
 - `BrowserWorkspaceRegistry`（`shared/browser-workspace.ts`）把「操作哪些页面」与「用哪个登录」分开：默认每会话独立 workspace、共享 project profile。
 - main 侧注册表 `browser-driver/active-guest.ts`：`registerSessionBucket(sessionId, bucket, partition?)`（`:107`）、`rememberAttachedGuest`（`:118`）+ `registerAttachedGuestMetadata`（`:135`）两阶段登记 guest、`partitionForSession`（`:278`）、`bucketForSession`（`:255`）、`sessionIdsForBucket`、`listGuestsForSession`、`focusGuestForSession`、`forgetSession`（`:328`）。`assertExpectedPartition` 保证 bucket 与 partition 一致。
-- 自动化等无 renderer 的 runtime 用 `browserRuntimePartition(profileId)` = `persist:browser-runtime:<id>`（`browser-runtime/profile.ts`）；Playwright 用文件系统 profile `~/.code-shell/browser-runtime/profiles/<id>`。
+- 每个独立定时任务使用由任务 ID 的完整 SHA-256 派生的持久 Electron 分区。旧任务迁移成功后继续使用已导入的分区。交互面板使用自己的项目 profile。
 
 #### 3.8.2 路由：`dispatchInteractiveBrowserRuntimeAction(sessionId, request, runtime, child?)`（`browser-runtime/dispatch.ts:49`）
 
-优先级（非子 agent）：
+普通会话按任务目标选路。
 
-1. `builtInTabClaimBackend.dispatch(sessionId, req)`（`:68`）——用户显式授权的可见 tab（`BuiltInTabClaimBackend`，`built-in-handoff.ts:61`：`grant/revoke/clearSession/revokeGuest/status/dispatch`；授权过期/被撤后返回 `NEEDS_HUMAN`，**不会**自动换目标）。内部调用 `handleBrowserAction`（webview guest 路径）。
-2. `chromeExtensionBackend.dispatch(sessionId, req)`（`:70`）——用户 Chrome 中授权的 tab（`ChromeExtensionBackend`：`start/stop/beginPairing/status/revoke/forgetSession/dispatch/handleExtensionMessage`，配对 2 分钟、授权 30 分钟、高后果动作名需要严格审批）。
-3. 否则 `runtime.acquire({ownerId:"interactive:<sid>", profileId: sessionId, visibility:"milestones"})`（`:109`）→ `dispatchBrowserBridgeAction(request, lease.bridge)`（`:124`）。`requestTakeover` 则以 `visibility:"full"` 获取并 `lease.show()`。
+1. 面板标签页由所属会话直接选择。标签列表区分用户正在看的页和任务选中的页。用户切换标签不改变任务目标，关闭目标、显式接手、停止会取消等待中的操作。已送达的输入保留在批量结果中。
+2. 用户自己的 Chrome、Safari 等应用走 macOS 电脑操控。首次访问向所属窗口请求应用授权，代理在送达驱动前核对签名身份、会话和停止状态。设置支持按应用撤销授权。扩展和本机消息宿主仍保留，设置隐藏配对入口。Windows 暂不支持操作用户自己的浏览器。
+3. 内置浏览器默认使用会话拥有的后台标签。需要人工登录时展示同一页面，待用户恢复后继续。模型根据用户任务决定是否提问，页面上按钮的名字不会触发宿主确认。外部 Claude Code、Codex 和原生会话共用选路说明。
 
 子 agent（`childHost`）有独立 owner `interactive:<sid>:child:<src>:<binding>`，必须先 `activateChildBrowserRuntime`，释放后所有调用返回 `TARGET_CLOSED`。
 
@@ -873,7 +873,7 @@ partition（= Cookie jar）
 #### 3.8.3 `DesktopBrowserRuntime`（`browser-runtime/runtime.ts:83`，单例 `browserRuntime` `:339`）
 
 - `acquire(options)`（`:112`）：一个 owner 只能绑定一个 profile；返回**懒租约**（`bridge` 是 `lazyBrowserBridge`，首次调用才 `acquireBackend`），`withProgressGuard` 检测重复 read/scroll 无进展
-- `acquireBackend`（`:167`）：按 `backendPreference`（默认 `in-app`，自动化指定 `dedicated-playwright`，`auto` 时按序回落）选择并记住后端；失败时 `backend.close(ownerId)` 防半开
+- `acquireBackend` 绑定当前 owner 和内置后端。获取失败时关闭未完成的目标。
 - `close(ownerId)` / `closeAll()`（`:213`/`:220`）
 
 后端：
@@ -881,7 +881,7 @@ partition（= Cookie jar）
 | 后端                   | 类                                                         | 实现                                                                                                                                                                                                                            |
 | ---------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `in-app`               | `InAppBrowserBackend`（`in-app-browser-backend.ts:40`）    | `partitionForSession(profileId)` 找到会话 BrowserPanel 的 partition，`backgroundBrowserRuntime.acquire({ownerId, partition})`（`:60`）开**同 partition 的隐藏窗口**——共享 Cookie，但不控制用户 tab；`withIdentity` 打上来源标识 |
-| `dedicated-playwright` | `DedicatedPlaywrightBackend`（`playwright-backend.ts:77`） | 系统 Chrome/Edge 候选 `defaultLaunchCandidates()`，`launchPersistentContext`；最多 3 context、5 min 空闲回收、每 entry 串行队列                                                                                                 |
+| 定时任务 | `AutomationBrowsers` | 通过私有调度连接访问任务自己的内置浏览器。需要人工选择文件或完成验证时，任务报告阻塞。 |
 
 `BackgroundBrowserRuntime`（`browser-driver/background-runtime.ts:141`）：`acquire`（`:172`，懒）、`ensureTarget`（`:620`，`openBrowserHost({show:false, partition})` → `deps.createDriver(webContents)` 即 `getElectronBrowser`）、`bridgeFor`（`:260`，所有动作入串行队列、执行域名策略 `isDomainAllowed`、敏感输入 `isSensitiveAction` fail-closed、`requestHumanTakeover` 时 `revealTargetForHuman`）、`pauseTarget`、`scheduleIdleEviction`、`makeTargetCapacity`（上限 3）、`disposeEntry`、`pruneContinuity`（记住最近目标 1 小时以便恢复）。
 
@@ -955,7 +955,7 @@ sequenceDiagram
 - runner 三分支：
   1. Mimi follow-up 唤醒任务 → `petFollowUpWakeCoordinator.wake(job)`
   2. `job.resumeSessionId` 存在 → `makeCronRunnerWithResume`（`automation-host.ts:438`）先 `validateAutomationResumeAuthority`，再 `injectResumeTurn` → `injectAndAwaitResult(bridge, "agent/run", {task, sessionId, requireExisting:true})`；会话已删返回 `stop` 自动停用并通知
-  3. 否则 `buildDesktopAutomationRunner`（`:246`）：`resolveDesktopAutomationWorkspace` → `resolveLLMConfigForTag` → `readAutomationMemory` 拼 `appendSystemPrompt` → `browserRuntime.acquire({backendPreference:"dedicated-playwright", visibility:"hidden", profileId:"automation:<jobId>"})` → `new Engine({headless:true, origin:"automation", mcpServers:{}, disabledBuiltinTools: AUTOMATION_DISABLED_TOOLS, allowBackgroundShells:false, sandbox, browserBridge})`（`:298`）→ 注册 `UpdateAutomationMemory` 自定义工具 → `engine.run(prompt, {onStream})`；`session_started` 时 `onSession` 公告（→`bridge.broadcastAutomationSession`），事件经 `SessionOutputPublisher` → `bridge.ingestExternalEvent(..., {browserVisibility:"hidden"})`；`finally` 中 `engine.dispose()` + 释放浏览器租约。
+  3. 否则 `buildDesktopAutomationRunner`（`:246`）：`resolveDesktopAutomationWorkspace` → `resolveLLMConfigForTag` → `readAutomationMemory` 拼 `appendSystemPrompt` → `通过调度连接取得该任务的独立内置浏览器` → `new Engine({headless:true, origin:"automation", mcpServers:{}, disabledBuiltinTools: AUTOMATION_DISABLED_TOOLS, allowBackgroundShells:false, sandbox, browserBridge})`（`:298`）→ 注册 `UpdateAutomationMemory` 自定义工具 → `engine.run(prompt, {onStream})`；`session_started` 时 `onSession` 公告（→`bridge.broadcastAutomationSession`），事件经 `SessionOutputPublisher` → `bridge.ingestExternalEvent(..., {browserVisibility:"hidden"})`；`finally` 中 `engine.dispose()` + 释放浏览器租约。
 - worker 里 AI 调 `CronCreate` 时：worker 发 `desktop/automationCreate` → main 鉴权创建（`desktopAutomationAuthorityDeps`）；之后 worker 发 `agent/cronChanged` → `reloadAutomations()`。
 
 ### 3.11 Panel 宿主
@@ -1205,7 +1205,7 @@ sequenceDiagram
 5. **浏览器默认不碰用户的 tab**。旧实现「操作当前激活 webview」已经被替换：默认目标是 `InAppBrowserBackend` 在同 partition 中打开的隐藏窗口（共享登录但不共享页面），可见 tab 必须显式 `grant-built-in`，用户 Chrome 必须配对。授权过期返回 `NEEDS_HUMAN` 而不是静默换目标。文档/调试时不要再假设「agent 在用户眼前的 tab 上点」。
 6. **partition = Cookie jar，且字节级一致**。`shared/browser-partition.ts` 与 `browser-profile.ts` 是唯一定义，main 与 renderer 都从这里派生；`sanitizeBrowserBucket` 不 trim。历史 bug：partition 曾按 sessionId 派生，每个新会话都丢登录；迁移旧数据时要按 URL 编码后的目录名查找。
 7. **Puppeteer facade 是自研适配**。`electron-puppeteer.ts` 冒充 `chrome.debugger`；token 是连接代际而非 webContents id；打开 DevTools 会使控制失效（会话会看到「控制已暂停」）；`Browser.*`/`Target.*` 被拦截。升级 `puppeteer-core`（当前 23.7.1，deep import `lib/esm/puppeteer/puppeteer-core-browser.js`）时要重点回归。
-8. **两处 main 内 Engine 是白名单例外**。`automation-host.ts` 与 `dream-service.ts` 在 `lint:engine-bypass` 白名单里；新增 `new Engine(` 会被 lint 拦下。自动化 Engine 关闭 MCP、剥离 cron/AskUser/后台 shell 工具、用独立 Playwright profile（`automation:<jobId>`），而 resume 型任务则完全不建 Engine，直接把 prompt 注入现有会话。
+8. **两处 main 内 Engine 是白名单例外**。`automation-host.ts` 与 `dream-service.ts` 在 `lint:engine-bypass` 白名单里；新增 `new Engine(` 会被 lint 拦下。自动化 Engine 关闭 MCP、剥离 cron/AskUser/后台 shell 工具、用任务独立的内置浏览器 profile（`automation:<jobId>`），而 resume 型任务则完全不建 Engine，直接把 prompt 注入现有会话。
 9. **大部分 IPC 在模块顶层注册**，但 `agent:msg` 等 3 个通道在第一个窗口创建时（`AgentBridge` 构造）注册，`pet:*` 在第一个窗口的 `createWindow` 中、`loadRenderer` 之前注册（handler 内部等待 `petInitialization`）。改动启动顺序时要保证 renderer 加载前这些 handler 已存在。
 10. **`index.ts` 是 7330 行的巨型组合根**。它同时是依赖注入容器和大量 handler 的实现处；很多 handler 依赖 `let` 变量（`bridge`、`petDispatchService`、`externalRuntimeService`…）在运行时才被赋值，调用前都要判空（`bridge?.`）。抽取子模块时，常见做法是 `registerXxxIpc(deps)` 返回 disposer（参考 `activity-history-ipc.ts`、`session-catalog-ipc.ts`）。
 11. **关停是「失败即不退出」**。`createDesktopShutdownHandler` 任一步抛错就 `pending=undefined` 并保留应用运行（用户需再次退出），这是为了不丢 renderer 未落盘的会话目录与操作审阅状态；不要在 cleanup 中加入可能长期挂起的步骤（已用 `Promise.allSettled` 收敛）。Windows 上外部运行时子进程与端口不会随父进程死，必须 `stopAll()`。

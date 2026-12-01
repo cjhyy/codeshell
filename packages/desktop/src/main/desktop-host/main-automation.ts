@@ -58,7 +58,7 @@ export class NativeAutomationClient {
       (method, input, signal) => {
         switch (method) {
           case "browser/open":
-            return browsers.open(input);
+            return browsers.open(input, signal);
           case "browser/credential":
             return browsers.inject(input, signal);
           case "browser/action":

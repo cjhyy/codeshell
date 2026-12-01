@@ -11,7 +11,6 @@ import {
   builtInBrowserHandoffGrants,
   forgetBrowserRun,
   chromeExtensionRuntimeService,
-  panelAccessRequests,
 } from "../browser-runtime/index.js";
 import { cookieCredentialAutoRefresh } from "../cookie-credential-auto-refresh.js";
 import { isBrowserPartition } from "../../shared/browser-partition.js";
@@ -80,7 +79,6 @@ export function registerSessionLifecycle({
     forgetComputerUseSession(id);
     forgetBrowserRun(id);
     builtInBrowserHandoffGrants.clearSession(id);
-    panelAccessRequests.forgetSession(id);
     chromeExtensionRuntimeService.forgetSession(id);
     const browserPartition = partitionForSession(id);
     const ephemeralBrowserPartition = id.startsWith("qchat-") ? browserPartition : null;

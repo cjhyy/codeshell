@@ -24,7 +24,6 @@ import {
   chromeExtensionRuntimeService,
   parseBuiltInBrowserGrantLifetime,
   cancelBrowserRunForSession,
-  registerPanelAccessResponses,
   type ChromeNativeRegistrationResult,
 } from "./browser-runtime/index.js";
 import { dlog } from "./desktop-logger.js";
@@ -217,7 +216,6 @@ export function registerBrowserSessionIpc(deps: BrowserSessionIpcDeps) {
     return status;
   });
 
-  registerPanelAccessResponses(ipcMain, (sender) => BrowserWindow.fromWebContents(sender)?.id);
   ipcMain.handle("browser-runtime:revoke-built-in", async (event, rawSessionId: unknown) => {
     const { sessionId } = await prepareRendererBrowserSession(event, rawSessionId);
     cancelBrowserRunForSession(sessionId);

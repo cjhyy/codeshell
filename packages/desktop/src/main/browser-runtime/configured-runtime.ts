@@ -14,7 +14,7 @@ export interface BrowserRuntimeAcquireOptions {
   profileId: string;
   /** Controls UI projection only; the complete trace remains available. */
   visibility: BrowserRuntimeVisibility;
-  /** Omit for the in-app default; dedicated Playwright must be explicit. */
+  /** Omit to use the in-app backend. */
   backendPreference?: BrowserRuntimeBackendPreference;
   initialUrl?: string;
   title?: string;

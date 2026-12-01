@@ -7,6 +7,14 @@
  * a real CDP screenshot.
  */
 
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { chromium } from "playwright-core";
+import { defaultLaunchCandidates } from "../src/main/browser-runtime/legacy-chromium.js";
+import {
+  defaultBrowserRuntimeProfilesRoot,
+  browserRuntimeProfilePath,
+} from "../src/main/browser-runtime/profile.js";
 import { randomUUID } from "node:crypto";
 import {
   AutomationBrowsers,
@@ -29,6 +37,15 @@ async function listen(): Promise<{
   close: () => Promise<void>;
 }> {
   const server = createServer((request, response) => {
+    if (request.url === "/old-account") {
+      response.writeHead(200, { "content-type": "text/html" });
+      response.end(
+        '<main id="status"></main><script>statusText=document.getElementById("status");statusText.textContent=' +
+          JSON.stringify(request.headers.cookie === "fixture=previous" ? "signed in " : "guest ") +
+          '+(localStorage.getItem("legacy-pref") || "no preference")</script>',
+      );
+      return;
+    }
     if (request.url === "/account") {
       response.writeHead(200, { "content-type": "text/html" });
       response.end(
@@ -77,6 +94,13 @@ async function listen(): Promise<{
 async function main(): Promise<void> {
   // Reclamation intentionally closes the only window before this smoke reopens it.
   app.on("window-all-closed", () => undefined);
+  const home = process.env.CODESHELL_BROWSER_SMOKE_HOME;
+  if (!home) throw new Error("Launch this test using smoke:background-browser");
+  const userData = join(home, "electron");
+  mkdirSync(userData);
+  app.setPath("home", home);
+  app.setPath("userData", userData);
+  app.setPath("sessionData", userData);
   await app.whenReady();
   const page = await listen();
   const scheduler = new AutomationBrowsers();
@@ -84,13 +108,59 @@ async function main(): Promise<void> {
   const secondJob = randomUUID();
   const testSignal = new AbortController().signal;
   try {
+    const oldJob = randomUUID();
+    const profile = browserRuntimeProfilePath(
+      defaultBrowserRuntimeProfilesRoot(home),
+      "automation:" + oldJob,
+    );
+    const [candidate] = defaultLaunchCandidates();
+    if (!candidate) throw new Error("The previous Chromium is required for migration acceptance");
+    const previous = await chromium.launchPersistentContext(profile, {
+      headless: true,
+      ...(candidate.channel
+        ? { channel: candidate.channel }
+        : { executablePath: candidate.executablePath }),
+    });
+    try {
+      const previousPage = await previous.newPage();
+      await previousPage.goto(page.url);
+      await previousPage.evaluate(() => localStorage.setItem("legacy-pref", "saved preference"));
+      await previous.addCookies([
+        {
+          url: page.url,
+          name: "fixture",
+          value: "previous",
+          httpOnly: true,
+          expires: Math.floor(Date.now() / 1000) + 3600,
+        },
+      ]);
+    } finally {
+      await previous.close();
+    }
+    for (const [id, expected] of [
+      [oldJob, "signed in saved preference"],
+      [secondJob, "guest no preference"],
+      [oldJob, "signed in saved preference"],
+    ] as const) {
+      const token = await scheduler.open(id);
+      try {
+        const act = (request: BrowserActionRequest) =>
+          scheduler.act({ token, request }, testSignal);
+        await act({ action: "navigate", url: page.url + "old-account" });
+        const result = await act({ action: "readContent" });
+        if (!result.text?.includes(expected))
+          throw new Error("Previous automation account or web storage did not survive migration");
+      } finally {
+        scheduler.close(token);
+      }
+    }
     await session.fromPartition(partitionForAutomation(firstJob)).cookies.set({
       url: page.url,
       name: "fixture",
       value: "first",
     });
     for (const job of [firstJob, secondJob, firstJob]) {
-      const token = scheduler.open(job);
+      const token = await scheduler.open(job);
       const action = (request: BrowserActionRequest) =>
         scheduler.act({ token, request }, testSignal);
       const loaded = await action({ action: "navigate", url: page.url + "account" });
@@ -254,6 +324,7 @@ async function main(): Promise<void> {
         screenshotBytes: Math.floor((screenshot.base64.length * 3) / 4),
         runtime: runtime.stats(),
         automationAccountIsolation: true,
+        previousJobLoginAndWebStorage: true,
         keyboardShortcut: true,
         targetRecovery: true,
         userCloseStopsRun: true,

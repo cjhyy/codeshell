@@ -1,15 +1,9 @@
 /**
  * Desktop Browser Runtime.
  *
- * This is the ownership boundary between agent browser tools and concrete
- * browser targets. The built-in BrowserPanel is a user-facing product surface
- * and is deliberately not consulted here. A runtime lease always targets a
- * task-owned browser session. It never controls a user-opened BrowserPanel tab
- * unless that exact tab is explicitly claimed by the handoff service.
- *
- * The default backend is a background in-app-browser target sharing the task's
- * BrowserPanel profile. Dedicated Playwright remains available for isolated
- * crawling, scheduled work, and other explicitly unattended execution.
+ * Leases bind an owner to one in-app target and its storage profile.
+ * Scheduled jobs have their own persistent partition. Interactive calls can
+ * also address an existing panel tab through its owning session.
  */
 
 import { ConfiguredBrowserRuntime } from "./configured-runtime.js";
@@ -22,7 +16,6 @@ export type {
 import type { BackgroundBrowserLease } from "../browser-driver/background-runtime.js";
 import type { BrowserRuntimeBackend, BrowserRuntimeBackendPreference } from "./backend.js";
 import { InAppBrowserBackend, inAppBrowserBackend } from "./in-app-browser-backend.js";
-import { dedicatedPlaywrightBackend } from "./playwright-backend.js";
 export { browserRuntimePartition } from "./profile.js";
 
 export interface RuntimeTargetPool {
@@ -43,7 +36,7 @@ export interface DesktopBrowserRuntimeOptions {
   targetPool?: RuntimeTargetPool;
   /** Test seam for resolving the in-app partition used by targetPool. */
   inAppPartitionForProfile?: (profileId: string) => string | null;
-  /** Ordered concrete backends. Production uses in-app, then optional Playwright. */
+  /** Injectable backends for the in-app target. */
   backends?: BrowserRuntimeBackend[];
   /** Default is in-app. "auto" is opt-in fallback behavior. */
   backendPreference?: BrowserRuntimeBackendPreference;
@@ -61,7 +54,7 @@ export class DesktopBrowserRuntime extends ConfiguredBrowserRuntime {
             partitionForProfile: options.inAppPartitionForProfile,
           }),
         ]
-      : (options.backends ?? [inAppBrowserBackend, dedicatedPlaywrightBackend]);
+      : (options.backends ?? [inAppBrowserBackend]);
     super(backends, options.backendPreference ?? "in-app");
   }
 }

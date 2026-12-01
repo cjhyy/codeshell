@@ -1,7 +1,7 @@
 import type { BrowserBridge } from "@cjhyy/code-shell-core";
 
 /** Runtime-owned target kinds. Explicit tab claims are routed before lease acquisition. */
-export type BrowserRuntimeBackendKind = "in-app" | "dedicated-playwright";
+export type BrowserRuntimeBackendKind = "in-app";
 
 export type BrowserRuntimeBackendPreference = "auto" | BrowserRuntimeBackendKind;
 

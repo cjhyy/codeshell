@@ -8,19 +8,11 @@ import {
   buildDesktopAutomationRunner,
   type AutomationSessionMeta,
 } from "../../main/automation-host.js";
-import { ConfiguredBrowserRuntime } from "../../main/browser-runtime/configured-runtime.js";
-import { DedicatedPlaywrightBackend } from "../../main/browser-runtime/playwright-backend.js";
-
 import type { EngineConfig } from "@cjhyy/code-shell-core";
 import type { BrowserActionRequest } from "../../main/browser-driver/automation-host.js";
 import type { CronPeer } from "../automation/peer.js";
 import type { BrowserRuntimeLike } from "../../main/browser-runtime/configured-runtime.js";
 import { browserActionBridge } from "../../shared/browser-action-bridge.js";
-import { existsSync } from "node:fs";
-import {
-  defaultBrowserRuntimeProfilesRoot,
-  browserRuntimeProfilePath,
-} from "../../main/browser-runtime/profile.js";
 import type { HostRunOperations } from "./run-operations.js";
 
 export type AutomationRunNotice =
@@ -38,10 +30,6 @@ interface AutomationRunServices {
 /** Only the native scheduler can submit a persisted job. The utility derives its
  * execution policy from the job and publishes output directly to the durable stream. */
 export class HostAutomationRuns {
-  private readonly runtime = new ConfiguredBrowserRuntime(
-    [new DedicatedPlaywrightBackend()],
-    "dedicated-playwright",
-  );
   private readonly running = new Map<string, Promise<CronRunResult>>();
   constructor(private readonly services: AutomationRunServices) {}
 
@@ -87,7 +75,7 @@ export class HostAutomationRuns {
     let token: Promise<string> | undefined;
     const runToken = () => {
       signal.throwIfAborted();
-      return (token ??= native.call<string>("browser/open", job.id));
+      return (token ??= native.call<string>("browser/open", job.id, signal));
     };
     let needsHuman = false;
     const isolated: Pick<BrowserRuntimeLike, "acquire"> = {
@@ -118,21 +106,16 @@ export class HostAutomationRuns {
         release: () => {},
       }),
     };
-    const hasLegacyProfile = existsSync(
-      browserRuntimeProfilePath(defaultBrowserRuntimeProfilesRoot(), `automation:${job.id}`),
+    const execute = this.runner(
+      isolated,
+      (cwd) =>
+        async (id, scope = "full", approval) =>
+          native.call(
+            "browser/credential",
+            { token: await runToken(), cwd, id, scope, approval },
+            signal,
+          ),
     );
-    const execute = hasLegacyProfile
-      ? this.runner(this.runtime)
-      : this.runner(
-          isolated,
-          (cwd) =>
-            async (id, scope = "full", approval) =>
-              native.call(
-                "browser/credential",
-                { token: await runToken(), cwd, id, scope, approval },
-                signal,
-              ),
-        );
     const result = execute({
       job,
       prompt: job.prompt,
@@ -156,6 +139,5 @@ export class HostAutomationRuns {
 
   async close(): Promise<void> {
     await Promise.allSettled(this.running.values());
-    this.runtime.closeAll();
   }
 }

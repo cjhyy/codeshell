@@ -1,6 +1,8 @@
 import { readDesktopCookie } from "../credential-file-client.js";
 import { isRestorableCookieJar, restoreCookiesToBrowser } from "../credentials-service.js";
-import { createHash, randomUUID } from "node:crypto";
+import { prepareAutomationPartition } from "./automation-profile-migration.js";
+export { partitionForAutomation } from "./automation-profile-migration.js";
+import { randomUUID } from "node:crypto";
 import {
   backgroundBrowserRuntime,
   type BackgroundBrowserLease,
@@ -17,19 +19,20 @@ interface JobBrowser {
   credential?: Promise<{ ok: boolean; count?: number; verified?: number; error?: string }>;
 }
 
-export function partitionForAutomation(jobId: string): string {
-  return "persist:automation-browser-" + createHash("sha256").update(jobId).digest("hex");
-}
-
 /** One instance per private scheduler connection. A run token grants only its own window. */
 export class AutomationBrowsers {
   private readonly leases = new Map<string, JobBrowser>();
 
-  open(jobId: unknown): string {
+  private generation = 0;
+
+  async open(jobId: unknown, signal?: AbortSignal): Promise<string> {
     if (typeof jobId !== "string" || !jobId.trim() || jobId.length > 256)
       throw new Error("Invalid automation job identity");
     const token = randomUUID();
-    const partition = partitionForAutomation(jobId);
+    const generation = this.generation;
+    const partition = await prepareAutomationPartition(jobId);
+    signal?.throwIfAborted();
+    if (this.generation !== generation) throw new Error("Automation scheduler disconnected");
     this.leases.set(token, {
       partition,
       used: false,
@@ -122,6 +125,7 @@ export class AutomationBrowsers {
   }
 
   disconnect(): void {
+    this.generation++;
     for (const token of this.leases.keys()) this.close(token);
   }
 }

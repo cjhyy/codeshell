@@ -12,7 +12,6 @@ import {
 } from "./dispatch.js";
 import { builtInTabClaimBackend } from "./built-in-handoff.js";
 import { chromeExtensionBackend } from "./chrome-extension-singleton.js";
-import { panelAccessRequests } from "./panel-access-request.js";
 import type { SessionPanelTabs } from "./session-tabs.js";
 
 function runtimeDispatchTestBridge(overrides: Partial<BrowserBridge> = {}): BrowserBridge {
@@ -396,12 +395,9 @@ test("a new agent/run lets the session's user-closed task window reopen", () => 
 
 test("an external-runtime user turn resets the same per-request browser state", () => {
   const begun: string[] = [];
-  const asked: string[] = [];
   const runtime = { beginRun: (ownerId: string) => begun.push(ownerId) } as never;
-  beginBrowserRunForSession("s1", runtime, { beginRun: (id) => asked.push(id) });
+  beginBrowserRunForSession("s1", runtime);
   expect(begun).toEqual([interactiveBrowserRuntimeOwner("s1")]);
-  // A declined panel request may be asked again on the user's next message.
-  expect(asked).toEqual(["s1"]);
 });
 
 test("a child task cannot ask the user for their BrowserPanel tab", async () => {
@@ -576,7 +572,6 @@ describe("the panel tabs of a Session's browser", () => {
     const grant = spyOn(builtInTabClaimBackend, "grantFromHost").mockImplementation(
       (sessionId, guestId) => selected(sessionId, guestId),
     );
-    const asked = spyOn(panelAccessRequests, "request");
     const { runtime, acquisitions } = ownTabRuntime();
     const request = (panel: SessionPanelTabs) =>
       dispatchInteractiveBrowserRuntimeAction(
@@ -593,11 +588,9 @@ describe("the panel tabs of a Session's browser", () => {
         ok: false,
         code: "NEEDS_HUMAN",
       });
-      expect(asked).not.toHaveBeenCalled();
       expect(acquisitions).toEqual([]);
     } finally {
       grant.mockRestore();
-      asked.mockRestore();
     }
   });
 
