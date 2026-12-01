@@ -8,6 +8,24 @@ breaking.
 
 ## [Unreleased]
 
+## [0.12.0-rc.5] - 2026-12-01
+
+### Changed
+
+- Desktop computer use now runs cua-driver 0.66. Mimi can follow a target
+  control across displays, show when work moves behind another window, and
+  wait while you type in the target window. Computer Use settings include
+  controls for highlights, motion intensity, and pausing for user input.
+- Desktop can preview local HTML files and forward selected chat messages.
+
+### Fixed
+
+- Computer input waits for the host's initial activity state. Once Mimi has
+  paused for you, an incomplete window list keeps the pending input on hold.
+- Element clicks can identify a window from its observed control, and matching
+  accessibility updates retain the window outline.
+- A queued image appears once in the chat composer.
+
 ## [0.12.0-rc.4] - 2026-11-28
 
 Same requirements as 0.12.0-rc.1.

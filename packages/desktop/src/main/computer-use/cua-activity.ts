@@ -81,6 +81,7 @@ export interface CuaAvoidRect {
 }
 
 interface ElementGeometry {
+  windowId: number;
   x: number;
   y: number;
   avoidRect?: CuaAvoidRect;
@@ -263,6 +264,7 @@ export class CuaActivityTracker {
       }
     }
     const element = classified.capture ? undefined : this.element(subject);
+    if (!steps && identity.pid !== undefined) identity.windowId ??= element?.windowId;
     const avoidRect = element?.avoidRect;
     const frame = classified.capture ? undefined : this.frame(identity);
     const lineage = parseSessionLineage(record(params._meta)?.[SESSION_META_KEY]);
@@ -385,6 +387,11 @@ export class CuaActivityTracker {
     return this.fresh(geometry) ? geometry.frame : undefined;
   }
 
+  /** A token-only action can still name the exact window last observed for its pid. */
+  elementWindowId(args: RecordValue): number | undefined {
+    return this.element(args)?.windowId;
+  }
+
   private element(args: RecordValue): ElementGeometry | undefined {
     if (
       args.from_zoom === true ||
@@ -395,13 +402,17 @@ export class CuaActivityTracker {
     )
       return;
     const identity = windowIdentity(args);
+    let match: ElementGeometry | undefined;
     for (const item of this.windows.values()) {
       if (!this.fresh(item)) continue;
       if (identity.pid !== undefined && item.pid !== identity.pid) continue;
       if (identity.windowId !== undefined && item.windowId !== identity.windowId) continue;
       const element = item.tokens.get(args.element_token);
-      if (element) return element;
+      if (!element) continue;
+      if (match) return undefined;
+      match = element;
     }
+    return match;
   }
 
   /** The previous snapshot's tokens, renamed into `snapshotId`, when `value` is
@@ -459,7 +470,9 @@ export class CuaActivityTracker {
       if (!value) return;
       pid = integer(value.pid);
       windowId = integer(value.window_id);
-    } else if (pending.name !== "get_window_state") return;
+    } else if (pending.name === "get_window_state") {
+      windowId ??= integer(value.window_id);
+    } else return;
     if (pid === undefined || windowId === undefined) return;
     const key = `${pid}:${windowId}`;
     const previous = this.windows.get(key) ?? this.carried.get(key);
@@ -471,11 +484,11 @@ export class CuaActivityTracker {
     const extended = this.extended(previous, value, snapshotId);
     if (extended) {
       geometry.tokens = extended;
-      // A diff read without pixels still describes the same window frame.
-      if (!record(value.window_bounds)) geometry.frame = previous?.frame;
     }
     const bounds = record(value.window_bounds);
-    geometry.frame = parseCuaAvoidRect(bounds);
+    // A matching diff may omit the frame. Only the outline carries forward.
+    geometry.frame =
+      extended && value.window_bounds === undefined ? previous?.frame : parseCuaAvoidRect(bounds);
     if (
       value.screenshot_frame_valid === true &&
       bounds &&
@@ -539,6 +552,7 @@ export class CuaActivityTracker {
         }
       }
       geometry.tokens.set(element.element_token, {
+        windowId,
         x: frame.x + frame.w / 2,
         y: frame.y + frame.h / 2,
         avoidRect: parseCuaAvoidRect({

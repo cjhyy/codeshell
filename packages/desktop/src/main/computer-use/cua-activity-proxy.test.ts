@@ -22,7 +22,7 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
 
-async function activityServer(ack = true, gate: InputGateState | null = OPEN) {
+async function activityServer(ack = true, gate: InputGateState | null = OPEN, gateDelayMs = 0) {
   const folder = mkdtempSync(join(tmpdir(), "cua-act-"));
   const path = join(folder, "a.sock");
   const events: any[] = [];
@@ -42,7 +42,10 @@ async function activityServer(ack = true, gate: InputGateState | null = OPEN) {
         const event = JSON.parse(buffer.slice(0, newline));
         buffer = buffer.slice(newline + 1);
         if (event.type === "hello") {
-          if (gate) socket.write(`${JSON.stringify({ type: "gate", gate })}\n`);
+          if (gate)
+            setTimeout(() => {
+              if (!socket.destroyed) socket.write(`${JSON.stringify({ type: "gate", gate })}\n`);
+            }, gateDelayMs);
           continue;
         }
         if (event.type === "notice") {
@@ -281,13 +284,20 @@ describe("CUA activity proxy", () => {
     lines: unknown[],
     driverScript = ECHO_DRIVER,
     extraEnv: Record<string, string> = {},
+    driverSocket = "/x.sock",
   ) {
     const driver = join(server.folder, `fake-driver-${Math.random().toString(16).slice(2)}`);
     writeFileSync(driver, driverScript);
     chmodSync(driver, 0o755);
     const child = spawn(
       process.execPath,
-      [join(import.meta.dir, "cua-activity-proxy.ts"), "--driver", driver, "--socket", "/x.sock"],
+      [
+        join(import.meta.dir, "cua-activity-proxy.ts"),
+        "--driver",
+        driver,
+        "--socket",
+        driverSocket,
+      ],
       {
         env: {
           ...process.env,
@@ -406,6 +416,46 @@ describe("CUA activity proxy", () => {
     expect(responses[0].result.isError).toBeUndefined();
     expect(seen(responses[0])).toMatchObject({ id: 1, read: 1 });
   }, 10_000);
+
+  test("the first background input waits for the host and yields to the active window", async () => {
+    const host = await activityServer(true, { ...OPEN, userActive: true }, 150);
+    const path = join(host.folder, "driver.sock");
+    const side = createServer((socket) => {
+      socket.once("data", () => {
+        const window = {
+          pid: 77,
+          window_id: 5,
+          bounds: { x: 0, y: 0, width: 100, height: 100 },
+          z_index: 1,
+        };
+        socket.end(
+          JSON.stringify({ ok: true, result: { structuredContent: { windows: [window] } } }) + "\n",
+        );
+      });
+    });
+    await new Promise<void>((resolve) => side.listen(path, resolve));
+    cleanups.push(() => side.close());
+    // The host stops this session while the proxy is waiting. No click may reach the driver.
+    const timer = setInterval(() => {
+      if (!host.notices.some((notice) => notice.kind === "held")) return;
+      for (const socket of host.sockets)
+        socket.write(
+          JSON.stringify({ type: "gate", gate: { ...OPEN, version: 2, holdAll: "user-stop" } }) +
+            "\n",
+        );
+      clearInterval(timer);
+    }, 5);
+    cleanups.push(() => clearInterval(timer));
+    const [response] = await runProxy(
+      host,
+      [call(1, "click", { pid: 77, window_id: 5 })],
+      ECHO_DRIVER,
+      {},
+      path,
+    );
+    expect(response.result.structuredContent?.reason).toBe("user-stop");
+    expect(host.notices.map((notice) => notice.kind)).toContain("held");
+  }, 5000);
 
   test("a held gate refuses input locally while observation still reaches the driver", async () => {
     const server = await activityServer(true, { ...OPEN, holdAll: "user-stop" });

@@ -83,13 +83,16 @@ export function frontWindow(windows: readonly DriverWindow[]): DriverWindow | un
 }
 
 /** True when the frontmost window belongs to `target` (its window, when named). */
-export function targetInFront(windows: readonly DriverWindow[], target: WindowTarget): boolean {
-  const front = frontWindow(windows);
+function matchesTarget(front: DriverWindow, target: WindowTarget): boolean {
   return (
-    !!front &&
     front.pid === target.pid &&
     (target.windowId === undefined || front.windowId === target.windowId)
   );
+}
+
+export function targetInFront(windows: readonly DriverWindow[], target: WindowTarget): boolean {
+  const front = frontWindow(windows);
+  return !!front && matchesTarget(front, target);
 }
 
 function overlap(a: TrackerRect, b: TrackerRect): TrackerRect | undefined {
@@ -296,7 +299,8 @@ export async function holdWhileUserInTarget(options: HoldOptions): Promise<boole
     if (!gate?.userActive || gate.holdAll || gate.noYield) return false;
     if (options.sessionIds.some((id) => gate.cancelledSessions.includes(id))) return false;
     const listed = await options.windows(maxAgeMs);
-    return !!listed && targetInFront(listed, options.target);
+    const front = listed && frontWindow(listed);
+    return front && matchesTarget(front, options.target);
   };
   if (!(await busy(150))) return true;
   const where = {
@@ -308,7 +312,8 @@ export async function holdWhileUserInTarget(options: HoldOptions): Promise<boole
   let released = false;
   while (now() < deadline) {
     await sleep(options.pollMs ?? 100);
-    if (!(await busy(300))) {
+    // A missing sample is not evidence the user switched windows.
+    if ((await busy(300)) === false) {
       released = true;
       break;
     }

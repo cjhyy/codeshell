@@ -389,6 +389,31 @@ describe("CuaActivityTracker", () => {
     expect(JSON.stringify([write, press])).not.toMatch(/secret|private|Alice/);
   });
 
+  test("a pid-only element action follows its unique observed window", () => {
+    const tracker = new CuaActivityTracker("proxy");
+    const args = { pid: 10, element_token: "s12345678:1" };
+    const state = {
+      pid: 10,
+      window_id: 20,
+      elements: [{ element_token: args.element_token, frame: { x: 100, y: 200, w: 40, h: 20 } }],
+    };
+    tracker.begin(request(1, "get_window_state", { pid: 10 }));
+    tracker.finish(response(1, state));
+    expect(tracker.begin(request(2, "click", args))).toMatchObject({
+      pid: 10,
+      windowId: 20,
+      target: { x: 120, y: 210 },
+    });
+    // Two matching snapshots cannot identify a window without the window id.
+    tracker.begin(request(3, "get_window_state", { pid: 10, window_id: 21 }));
+    tracker.finish(response(3, { ...state, window_id: 21 }));
+    expect(tracker.begin(request(4, "click", args))?.target).toBeUndefined();
+    expect(tracker.begin(request(5, "click", { ...args, window_id: 21 }))?.target).toEqual({
+      x: 120,
+      y: 210,
+    });
+  });
+
   test("control categories come from the AX role alone", () => {
     expect(cuaElementKind("AXTextField")).toBe("text");
     expect(cuaElementKind("AXTextArea")).toBe("text");
@@ -454,6 +479,23 @@ describe("CuaActivityTracker diff reads", () => {
     expect(clickAt(tracker, 6, "s00000002:2")?.target).toEqual({ x: 410, y: 110 });
     // The superseded snapshot's tokens are gone.
     expect(clickAt(tracker, 7, "s00000001:1")?.target).toBeUndefined();
+  });
+
+  test("a matching diff retains the window outline without reusing screenshot pixels", () => {
+    const tracker = new CuaActivityTracker("proxy");
+    const bounds = { x: -900, y: 80, width: 600, height: 400 };
+    read(tracker, 1, {
+      ...full("s00000001", [[1, -800]]),
+      window_bounds: bounds,
+      screenshot_frame_valid: true,
+      screenshot_width: 1200,
+      screenshot_height: 800,
+    });
+    read(tracker, 2, diff("s00000001", "s00000002", []));
+    expect(clickAt(tracker, 3, "s00000002:1")?.window).toEqual(bounds);
+    expect(
+      tracker.begin(request(4, "click", { pid: 10, window_id: 20, x: 10, y: 10 }))?.target,
+    ).toBeUndefined();
   });
 
   test("a reindexed diff, a diff against another snapshot or a scroll carries nothing", () => {
@@ -581,6 +623,32 @@ describe("CompanionWindowTracker", () => {
     expect(queries - before).toBeLessThanOrEqual(1);
     tracker.close();
     expect(await tracker.windows(0)).toBeUndefined();
+  });
+
+  test("an inconclusive window read cannot release a confirmed hold", async () => {
+    const target = { pid: 10, windowId: 1 };
+    const front = parseDriverWindows([row(1, 2, [0, 0, 100, 100])])!;
+    const switched = parseDriverWindows([row(2, 3, [0, 0, 90, 90])])!;
+    const samples = [front, undefined, [], [{ ...front[0]!, z: undefined }], switched];
+    let reads = 0;
+    let clock = 0;
+    const notices: string[] = [];
+    expect(
+      await holdWhileUserInTarget({
+        target,
+        sessionIds: [],
+        gate: () => ({ userActive: true, cancelledSessions: [] }),
+        windows: async () => samples[reads++],
+        limitMs: 1000,
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+        },
+        notice: ({ kind }) => notices.push(kind),
+      }),
+    ).toBe(true);
+    expect(reads).toBe(samples.length);
+    expect(notices).toEqual(["held", "released"]);
   });
 
   test("input to the window the user works in waits until they pause", async () => {
