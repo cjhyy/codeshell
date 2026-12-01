@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import type { BrowserPanelAccessPrompt } from "../../preload/browser-panel-access-api";
 import type { BrowserRuntimeHandoffStatus } from "../../preload/types";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { ToastProvider, useToastHistory } from "../ui/ToastProvider";
@@ -38,8 +37,6 @@ let container: HTMLElement;
 let sessionId: string;
 let partition: string;
 let bucketPrefix: string;
-let requestAccess: (prompt: BrowserPanelAccessPrompt) => void;
-let accessAnswers: Array<[string, boolean]>;
 let visible: boolean;
 let statuses: Map<string, BrowserRuntimeHandoffStatus>;
 let grants: Array<{ sessionId: string; guestId: number; lifetime?: string }>;
@@ -120,7 +117,6 @@ beforeEach(async () => {
   sessionId = "session-a";
   partition = "persist:browser:p:project";
   bucketPrefix = "project";
-  accessAnswers = [];
   visible = true;
   statuses = new Map();
   grants = [];
@@ -156,15 +152,6 @@ beforeEach(async () => {
       popupCount++;
     },
     codeshell: {
-      browserPanelAccess: {
-        onRequest(callback: typeof requestAccess) {
-          requestAccess = callback;
-          return () => {};
-        },
-        respond(id: string, granted: boolean) {
-          accessAnswers.push([id, granted]);
-        },
-      },
       probeLocalhostPorts: async () => [],
       registerBrowserSessionBucket() {},
       registerBrowserGuest() {},
@@ -214,145 +201,51 @@ afterEach(async () => {
   globalThis.clearTimeout = originalClearTimeout;
 });
 
-test("selecting the exact tab is quiet and reused across rerenders and Chrome status failures", async () => {
-  const view = await ready(0, 42, "A");
-  await click(button("用于当前对话"));
-  expect(grants).toEqual([{ sessionId: "session-a", guestId: 42, lifetime: "session" }]);
-  expect(props(button("当前对话正在使用")).disabled).toBe(true);
-  // Even an already queued click on the selected button is idempotent.
-  await click(button("当前对话正在使用"));
-  await render();
+async function refreshStatus() {
   await act(async () => {
     intervals.forEach((callback) => callback());
     await flushMicrotasks();
   });
-  expect(grants).toHaveLength(1);
-  expect(revokes).toEqual([]);
-  expect(textOf(container)).toContain("当前对话使用：Page 42");
-  expect(popupCount).toBe(0);
-  expect(toastCount).toBe(0);
+}
 
-  visible = false;
-  await render();
-  expect(evictionTimers.size).toBe(0);
-  expect(elements(container, "WEBVIEW")[0]).toBe(view);
-  await click(button("停止使用"));
-  expect(evictionTimers.size).toBe(1);
-  await act(async () => {
-    evictionTimers.forEach((callback) => callback());
-    await flushMicrotasks();
-  });
-  expect(elements(container, "WEBVIEW")).toHaveLength(0);
-});
-
-test("another tab replaces the target directly; switching back preserves readiness and blank tabs permit stop", async () => {
-  await ready(0, 42, "A");
-  await click(button("用于当前对话"));
-  await act(async () => {
-    openTab({ url: "https://example.test/b", bucket: "project::session-a" });
-    await flushMicrotasks();
-  });
-  await ready(1, 43, "B");
-  expect(props(button("用于当前对话")).disabled).toBe(false);
-  expect(textOf(container)).toContain("当前对话使用：Page 42");
-  await click(button("用于当前对话"));
-  expect(grants.map((input) => input.guestId)).toEqual([42, 43]);
-  expect(revokes).toEqual([]);
-  await click(button("A"));
-  expect(props(button("用于当前对话")).disabled).toBe(false);
-  await click(button("B"));
-  expect(props(button("当前对话正在使用")).disabled).toBe(true);
-  await click(button("新选项卡"));
-  expect(props(button("用于当前对话")).disabled).toBe(true);
-  expect(props(button("停止使用")).disabled).toBe(false);
-  await click(button("停止使用"));
-  expect(revokes).toEqual(["session-a"]);
-  expect(grants).toHaveLength(2);
-  expect(button("停止使用")).toBeUndefined();
-  expect(popupCount).toBe(0);
-  expect(toastCount).toBe(0);
-});
-
-test("a pending selection cannot populate a different session or an A→B→A remount", async () => {
-  await ready(0, 42, "A");
-  grantResult = deferred();
-  await click(button("用于当前对话"));
-  sessionId = "session-b";
-  await render();
-  expect(button("停止使用")).toBeUndefined();
-  sessionId = "session-a";
-  await render();
-  await act(async () => {
-    grantResult!.resolve({
-      sessionId: "session-a",
-      guestId: 42,
-      granted: true,
-      title: "Stale grant",
-    });
-    await flushMicrotasks();
-  });
-  expect(button("停止使用")).toBeUndefined();
-  expect(textOf(container)).not.toContain("Stale grant");
-});
-
-test("an older status request cannot undo a completed explicit selection", async () => {
-  await ready(0, 42, "A");
-  statusResult = deferred();
-  await act(async () => {
-    intervals.forEach((callback) => callback());
-    await flushMicrotasks();
-  });
-  await click(button("用于当前对话"));
-  await act(async () => {
-    statusResult!.resolve({ sessionId: "session-a", granted: false });
-    await flushMicrotasks();
-  });
-  expect(props(button("当前对话正在使用")).disabled).toBe(true);
-  expect(textOf(container)).toContain("当前对话使用：Page 42");
-});
-
-test("an old timed grant is upgraded once, while another session never inherits the selection", async () => {
+test("the host-selected tab stays identified when the user switches, and Stop releases it", async () => {
   await ready(0, 42, "A");
   statuses.set("session-a", {
     sessionId: "session-a",
     guestId: 42,
     granted: true,
-    expiresAt: Date.now() + 1_800_000,
+    title: "Page A",
   });
+  await refreshStatus();
+  expect(button("用于当前对话")).toBeUndefined();
+  expect(textOf(container)).toContain("Page A");
   await act(async () => {
-    intervals.forEach((callback) => callback());
+    openTab({ url: "https://example.test/b", bucket: "project::session-a" });
     await flushMicrotasks();
   });
-  expect(props(button("用于当前对话")).disabled).toBe(false);
-  await click(button("用于当前对话"));
-  expect(grants).toEqual([{ sessionId: "session-a", guestId: 42, lifetime: "session" }]);
-  sessionId = "session-b";
-  await render();
+  await ready(1, 43, "B");
+  expect(textOf(container)).toContain("当前对话使用：Page A");
+  await click(button("停止使用"));
+  expect(revokes).toEqual(["session-a"]);
   expect(button("停止使用")).toBeUndefined();
-  expect(props(button("用于当前对话")).disabled).toBe(false);
-  expect(grants).toHaveLength(1);
-  sessionId = "session-a";
-  await render();
-  expect(props(button("当前对话正在使用")).disabled).toBe(true);
-  expect(grants).toHaveLength(1);
-});
-
-test("a failed selection reports an inline error and permits retry without any popup", async () => {
-  await ready(0, 42, "A");
-  grantResult = deferred();
-  await click(button("用于当前对话"));
-  await act(async () => {
-    grantResult!.reject(new Error("guest closed"));
-    await flushMicrotasks();
-  });
-  expect(textOf(container)).toContain("无法使用此标签: guest closed");
-  expect(props(button("用于当前对话")).disabled).toBe(false);
+  expect(grants).toEqual([]);
   expect(popupCount).toBe(0);
   expect(toastCount).toBe(0);
-  grantResult = null;
-  await click(button("用于当前对话"));
-  expect(props(button("当前对话正在使用")).disabled).toBe(true);
-  expect(textOf(container)).not.toContain("guest closed");
+});
+
+test("a late host status cannot mark another session's tab in use", async () => {
+  statusResult = deferred();
+  await refreshStatus();
+  sessionId = "session-b";
+  const old = statusResult;
+  statusResult = null;
+  await render();
+  await act(async () => {
+    old.resolve({ sessionId: "session-a", guestId: 42, granted: true, title: "Stale grant" });
+    await flushMicrotasks();
+  });
+  expect(button("停止使用")).toBeUndefined();
+  expect(textOf(container)).not.toContain("Stale grant");
 });
 
 test("a hidden panel keeps checking its grant at a slower interval", async () => {
@@ -366,207 +259,6 @@ test("a hidden panel keeps checking its grant at a slower interval", async () =>
   expect(live().every((delay) => delay === 15_000)).toBe(true);
 });
 
-test("a failed status check preserves the selected guest until an explicit ungranted response", async () => {
-  const view = await ready(0, 42, "A");
-  await click(button("用于当前对话"));
-  visible = false;
-  await render();
-  statusResult = deferred();
-  await act(async () => {
-    intervals.forEach((callback) => callback());
-    statusResult!.reject(new Error("status temporarily unavailable"));
-    await flushMicrotasks();
-  });
-  expect(textOf(container)).toContain("暂时无法核对标签状态，正在重试");
-  expect(evictionTimers.size).toBe(0);
-  expect(elements(container, "WEBVIEW")[0]).toBe(view);
-  statusResult = null;
-  statuses.set("session-a", { sessionId: "session-a", granted: false });
-  await act(async () => {
-    intervals.forEach((callback) => callback());
-    await flushMicrotasks();
-  });
-  expect(button("停止使用")).toBeUndefined();
-  expect(evictionTimers.size).toBe(1);
-  expect(grants).toHaveLength(1);
+test("the panel hides the Chrome extension pairing entry", () => {
+  expect(button("连接已登录的 Chrome 标签")).toBeUndefined();
 });
-
-test("late inactive guest readiness never substitutes the currently visible guest identity", async () => {
-  const a = await ready(0, 42, "A");
-  await act(async () => {
-    openTab({ url: "https://example.test/b" });
-    await flushMicrotasks();
-  });
-  await ready(1, 43, "B");
-  await act(async () => {
-    a.dispatchEvent(new Event("dom-ready"));
-    await flushMicrotasks();
-  });
-  await click(button("用于当前对话"));
-  expect(grants.at(-1)?.guestId).toBe(43);
-  await click(button("A"));
-  await click(button("用于当前对话"));
-  expect(grants.at(-1)?.guestId).toBe(42);
-  visible = false;
-  await render();
-  // Only B may be evicted; the selected A remains pinned.
-  await act(async () => {
-    evictionTimers.forEach((callback) => callback());
-    await flushMicrotasks();
-  });
-  expect(elements(container, "WEBVIEW")).toEqual([a]);
-});
-
-test("a late Chrome pairing response cannot populate another session or show a success popup", async () => {
-  const pairing =
-    deferred<Awaited<ReturnType<typeof window.codeshell.beginChromeBrowserRuntimePairing>>>();
-  window.codeshell.beginChromeBrowserRuntimePairing = async () => pairing.promise;
-  window.codeshell.getChromeBrowserRuntimeInstallation = async () =>
-    ({
-      extensionPath: "/test/extension",
-    }) as Awaited<ReturnType<typeof window.codeshell.getChromeBrowserRuntimeInstallation>>;
-  await click(button("连接已登录的 Chrome 标签"));
-  sessionId = "session-b";
-  await render();
-  await act(async () => {
-    pairing.resolve({
-      sessionId: "session-a",
-      connected: false,
-      pairing: { code: "TEST", label: "Test", expiresAt: 123 },
-    });
-    await flushMicrotasks();
-  });
-  expect(button("断开 Chrome Runtime")).toBeUndefined();
-  expect(button("连接已登录的 Chrome 标签")).toBeDefined();
-  expect(textOf(container)).not.toContain("TEST");
-  expect(toastCount).toBe(0);
-});
-
-const accessRequest = (
-  overrides: Partial<BrowserPanelAccessPrompt> = {},
-): BrowserPanelAccessPrompt => ({
-  requestId: "request-a",
-  sessionId: "session-a",
-  guestId: 42,
-  url: "https://example.test/a",
-  title: "Page A",
-  expiresAt: Date.now() + 60_000,
-  ...overrides,
-});
-async function deliverAccess(prompt = accessRequest()) {
-  await act(async () => {
-    requestAccess(prompt);
-    await flushMicrotasks();
-  });
-}
-
-test("agent requests use only the exact guest and direct selection also answers quietly", async () => {
-  await ready(0, 42, "A");
-  await deliverAccess(accessRequest({ guestId: 99 }));
-  expect(button("允许")).toBeUndefined();
-  expect(accessAnswers).toEqual([]);
-  await deliverAccess();
-  expect(button("允许")).toBeDefined();
-  expect(elements(container, "DIV").some((node) => props(node).role === "alertdialog")).toBe(false);
-  await click(button("用于当前对话"));
-  expect(grants).toEqual([{ sessionId: "session-a", guestId: 42, lifetime: "session" }]);
-  expect(accessAnswers).toEqual([["request-a", true]]);
-  expect(button("允许")).toBeUndefined();
-  expect(popupCount).toBe(0);
-  expect(toastCount).toBe(0);
-  await deliverAccess(accessRequest({ requestId: "already-selected" }));
-  await click(button("允许"));
-  expect(grants).toHaveLength(1);
-  expect(accessAnswers.at(-1)).toEqual(["already-selected", true]);
-});
-
-test("failed grants answer false instead of reporting a successful request", async () => {
-  await ready(0, 42, "A");
-  grantResult = deferred<BrowserRuntimeHandoffStatus>();
-  await deliverAccess();
-  await click(button("允许"));
-  expect(props(button("拒绝")).disabled).toBe(true);
-  await act(async () => {
-    grantResult!.reject(new Error("grant refused"));
-    await flushMicrotasks();
-  });
-  expect(accessAnswers).toEqual([["request-a", false]]);
-  expect(textOf(container)).toContain("grant refused");
-  expect(popupCount).toBe(0);
-  expect(toastCount).toBe(0);
-});
-
-test.each(["session", "bucket", "profile", "tab", "guest"])(
-  "changing %s invalidates the pending exact-target request and queued click",
-  async (change) => {
-    await ready(0, 42, "A");
-    await deliverAccess();
-    const allow = props(button("允许")).onClick;
-    const oldListener = requestAccess;
-    if (change === "session") sessionId = "session-b";
-    if (change === "bucket") bucketPrefix = "other-project";
-    if (change === "profile") partition = "persist:browser:p:other";
-    if (change === "tab") await click(button("新选项卡"));
-    else if (change === "guest") await ready(0, 43, "Replacement");
-    else await render();
-    expect(accessAnswers).toEqual([["request-a", false]]);
-    expect(button("允许")).toBeUndefined();
-    await act(async () => {
-      allow();
-      oldListener(accessRequest({ requestId: "late" }));
-      await flushMicrotasks();
-    });
-    expect(grants).toEqual([]);
-    expect(button("允许")).toBeUndefined();
-  },
-);
-
-test("an expired queued Allow cannot grant the tab", async () => {
-  await ready(0, 42, "A");
-  const deadline = Date.now() + 60_000;
-  await deliverAccess(accessRequest({ expiresAt: deadline }));
-  const allow = props(button("允许")).onClick;
-  const original = Date.now;
-  try {
-    Date.now = () => deadline + 1;
-    await act(async () => {
-      allow();
-      await flushMicrotasks();
-    });
-  } finally {
-    Date.now = original;
-  }
-  expect(accessAnswers).toEqual([["request-a", false]]);
-  expect(grants).toEqual([]);
-});
-
-test("a grant finishing after scope changes never answers a different session's request", async () => {
-  await ready(0, 42, "A");
-  grantResult = deferred<BrowserRuntimeHandoffStatus>();
-  await deliverAccess();
-  await click(button("允许"));
-  sessionId = "session-b";
-  await render();
-  expect(accessAnswers).toEqual([["request-a", false]]);
-  await act(async () => {
-    grantResult!.resolve({ sessionId: "session-a", guestId: 42, granted: true });
-    await flushMicrotasks();
-  });
-  expect(accessAnswers).toEqual([["request-a", false]]);
-  expect(textOf(container)).not.toContain("当前对话使用：");
-});
-
-test.each([{ granted: false }, { granted: true, guestId: 99 }])(
-  "an ungranted or mismatched status cannot answer Allow as success: %j",
-  async (result) => {
-    await ready(0, 42, "A");
-    grantResult = deferred<BrowserRuntimeHandoffStatus>();
-    await deliverAccess();
-    await click(button("允许"));
-    await act(async () => {
-      grantResult!.resolve({ sessionId: "session-a", ...result });
-      await flushMicrotasks();
-    });
-    expect(accessAnswers).toEqual([["request-a", false]]);
-  },
-);

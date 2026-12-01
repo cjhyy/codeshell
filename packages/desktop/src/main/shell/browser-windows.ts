@@ -2,7 +2,12 @@ import { BrowserWindow, ipcMain, type WebContents } from "electron";
 import { HTML_PREVIEW_PARTITION, HTML_PREVIEW_SCHEME } from "../../shared/html-preview.js";
 import { htmlPreviewGrantOwner, isSameHtmlPreview } from "../html-preview-protocol.js";
 import { resolve } from "node:path";
-import { guestRecordForId, rememberAttachedGuest } from "../browser-driver/active-guest.js";
+import {
+  guestRecordForId,
+  rememberAttachedGuest,
+  registerAttachedGuestMetadata,
+  type GuestRecord,
+} from "../browser-driver/active-guest.js";
 import { BROWSER_PARTITION } from "../credentials-service.js";
 import { isProfileBrowserPartition } from "../../shared/browser-profile.js";
 import {
@@ -77,7 +82,10 @@ export function createBrowserWindowShell({
     });
   }
 
-  function hardenWebviewGuests(win: BrowserWindow): void {
+  function hardenWebviewGuests(
+    win: BrowserWindow,
+    popoutSource?: Pick<GuestRecord, "bucket" | "partition">,
+  ): void {
     const pendingWebviews: Array<
       | { kind: "browser"; partition: string }
       | { kind: "html-preview"; src: string }
@@ -156,6 +164,10 @@ export function createBrowserWindowShell({
       // Partition = the profile's cookie jar, shared by panel, task window and Cookie restore.
       // Refuse session-derived jars (nothing else writes them); absent → legacy shared partition.
       const wantPartition = typeof params.partition === "string" ? params.partition : "";
+      if (popoutSource && wantPartition !== popoutSource.partition) {
+        event.preventDefault();
+        return;
+      }
       if (wantPartition && !isProfileBrowserPartition(wantPartition)) {
         dlog("browser", "webview_partition_rejected", { partition: wantPartition.slice(0, 200) });
         event.preventDefault();
@@ -187,6 +199,16 @@ export function createBrowserWindowShell({
       }
       const partition = attached.partition;
       rememberAttachedGuest({ guest, windowId: win.id, partition });
+      if (popoutSource) {
+        registerAttachedGuestMetadata({
+          guestId: guest.id,
+          windowId: win.id,
+          partition,
+          bucket: popoutSource.bucket,
+          source: "popout",
+          active: true,
+        });
+      }
       // A page link wanting a new window (target=_blank, window.open) used to be
       // DENIED outright (→ kicked to the OS browser, or silently nothing — the
       // "点了没反应"). Instead, route http(s) popups back to the renderer to open as
@@ -220,7 +242,11 @@ export function createBrowserWindowShell({
    * Element-pick anchors made in here are forwarded to `parent` so they land in
    * the main window's composer.
    */
-  async function createBrowserPopout(parent: BrowserWindow, initialUrl?: string): Promise<void> {
+  async function createBrowserPopout(
+    parent: BrowserWindow,
+    initialUrl?: string,
+    source?: Pick<GuestRecord, "bucket" | "partition">,
+  ): Promise<void> {
     const win = new BrowserWindow({
       width: 1100,
       height: 800,
@@ -240,7 +266,7 @@ export function createBrowserWindowShell({
     // Same guest hardening as the main window — the popout hosts a BrowserPanel
     // too, so without this its <webview> guest landed in defaultSession and got
     // our renderer CSP (refusing the site's own fonts). Pins it to persist:browser.
-    hardenWebviewGuests(win);
+    hardenWebviewGuests(win, source);
 
     // Diagnose a blank popout: surface load failures + the popout renderer's own
     // console errors into the main log (the popout has no DevTools by default).
@@ -253,6 +279,7 @@ export function createBrowserWindowShell({
     });
 
     const query: Record<string, string> = { popout: "browser" };
+    if (source) Object.assign(query, { bucket: source.bucket, partition: source.partition });
     if (initialUrl) query.url = initialUrl;
     const devUrl = process.env.VITE_DEV_URL;
     try {
@@ -277,7 +304,7 @@ export function createBrowserWindowShell({
 
   // Open the standalone browser popout, parented to the requesting window so its
   // element-pick anchors route back to that window's composer.
-  ipcMain.handle("browser:popout", async (e, initialUrl?: string) => {
+  ipcMain.handle("browser:popout", async (e, initialUrl?: string, sourceGuestId?: unknown) => {
     appRendererNavigation.assertSender(e);
     const parent = BrowserWindow.fromWebContents(e.sender);
     if (!parent || !mainWindows.has(parent)) return;
@@ -296,7 +323,10 @@ export function createBrowserWindowShell({
       }
       normalizedUrl = parsed.toString();
     }
-    await createBrowserPopout(parent, normalizedUrl);
+    const source = typeof sourceGuestId === "number" ? guestRecordForId(sourceGuestId) : undefined;
+    if (sourceGuestId !== undefined && (!source || source.windowId !== parent.id))
+      throw new Error("The browser tab is no longer attached to the requesting window");
+    await createBrowserPopout(parent, normalizedUrl, source ?? undefined);
   });
 
   registerBrowserPopoutIpc({ mainWindows, popoutParents, browserAnchorsByParent });

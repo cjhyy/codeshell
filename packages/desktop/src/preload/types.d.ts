@@ -1549,7 +1549,7 @@ export interface CodeshellApi
   }>;
   probeLocalhostPorts(ports?: number[]): Promise<number[]>;
   /** Open the standalone browser window, optionally at an initial URL. */
-  openBrowserPopout(initialUrl?: string): Promise<void>;
+  openBrowserPopout(initialUrl?: string, sourceGuestId?: number): Promise<void>;
   /** Open or focus a separate view of an already-bound installed Panel tab. */
   openPanelAppWindow(target: PanelAppWindowTarget): Promise<void>;
   /** From a popout: send an element-pick anchor back to the parent window. */

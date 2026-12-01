@@ -67,53 +67,32 @@ export function useBrowserSessionTarget(
     };
   }, [scope, sessionId, visible]);
 
-  const update = useCallback(
-    async (guestId?: number): Promise<BrowserRuntimeHandoffStatus | null> => {
-      if (!sessionId || current.current !== scope || pending.current === scope) return null;
-      if (
-        guestId !== undefined &&
-        status.granted &&
-        status.guestId === guestId &&
-        status.expiresAt === undefined &&
-        !state.unavailable
-      )
-        return status;
-      pending.current = scope;
-      const requestRevision = ++revision.current;
-      setState({ scope, status, busy: true });
-      try {
-        const next =
-          guestId === undefined
-            ? await window.codeshell.revokeBuiltInBrowserFromRuntime(sessionId)
-            : await window.codeshell.grantBuiltInBrowserToRuntime({
-                sessionId,
-                guestId,
-                lifetime: "session",
-              });
-        if (current.current !== scope || revision.current !== requestRevision) return null;
-        if (next.sessionId !== sessionId)
-          throw new Error("browser selection belongs to another session");
-        if (guestId !== undefined && (!next.granted || next.guestId !== guestId))
-          throw new Error("browser selection was not granted for this tab");
-        setState({ scope, status: next });
-        return next;
-      } catch (error) {
-        if (current.current !== scope || revision.current !== requestRevision) return null;
-        setState({ scope, status, error: error instanceof Error ? error.message : String(error) });
-        return null;
-      } finally {
-        if (pending.current === scope) pending.current = null;
-      }
-    },
-    [scope, sessionId, state.unavailable, status],
-  );
+  const revoke = useCallback(async (): Promise<BrowserRuntimeHandoffStatus | null> => {
+    if (!sessionId || current.current !== scope || pending.current === scope) return null;
+    pending.current = scope;
+    const requestRevision = ++revision.current;
+    setState({ scope, status, busy: true });
+    try {
+      const next = await window.codeshell.revokeBuiltInBrowserFromRuntime(sessionId);
+      if (current.current !== scope || revision.current !== requestRevision) return null;
+      if (next.sessionId !== sessionId)
+        throw new Error("browser selection belongs to another session");
+      setState({ scope, status: next });
+      return next;
+    } catch (error) {
+      if (current.current !== scope || revision.current !== requestRevision) return null;
+      setState({ scope, status, error: error instanceof Error ? error.message : String(error) });
+      return null;
+    } finally {
+      if (pending.current === scope) pending.current = null;
+    }
+  }, [scope, sessionId, status]);
 
   return {
     status,
     busy: state.scope === scope && Boolean(state.busy),
     error: state.scope === scope ? state.error : undefined,
     unavailable: state.scope === scope && Boolean(state.unavailable),
-    select: (guestId: number) => update(guestId),
-    revoke: () => update(),
+    revoke,
   };
 }

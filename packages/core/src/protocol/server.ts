@@ -3553,6 +3553,7 @@ export class AgentServer {
       waitForLoad: (timeoutMs, condition) => call("waitForLoad", { timeoutMs, condition }),
       hover: (ref) => call("hover", { ref }),
       selectOption: (ref, value) => call("selectOption", { ref, value }),
+      insertText: (ref, text) => call("insertText", { ref, text }),
       pressKey: (key, ref) => call("pressKey", { key, ref }),
       fetchImages: (refs) => call("fetchImages", { refs }),
       screenshot: (ref) => call("screenshot", { ref }),

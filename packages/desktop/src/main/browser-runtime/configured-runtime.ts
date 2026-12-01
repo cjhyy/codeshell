@@ -281,6 +281,12 @@ function lazyBrowserBridge(resolve: () => Promise<BrowserBridge>): BrowserBridge
     snapshot: async () => (await resolve()).snapshot(),
     click: async (ref) => (await resolve()).click(ref),
     type: async (ref, text) => (await resolve()).type(ref, text),
+    insertText: async (ref, text) => {
+      const target = await resolve();
+      return target.insertText
+        ? target.insertText(ref, text)
+        : { ok: false, detail: "Text insertion unavailable" };
+    },
     navigate: async (url) => (await resolve()).navigate(url),
     scroll: async (dir, amount) => (await resolve()).scroll(dir, amount),
     readContent: async (options) => (await resolve()).readContent(options),

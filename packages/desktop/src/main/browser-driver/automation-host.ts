@@ -92,6 +92,7 @@ export interface BrowserActionRequest {
     | "waitForLoad"
     | "hover"
     | "selectOption"
+    | "insertText"
     | "pressKey"
     | "fetchImages"
     | "screenshot"
@@ -356,6 +357,11 @@ async function performBrowserAction(
       case "selectOption":
         result = await driver.selectOption(req.ref ?? "", req.value ?? "");
         break;
+      case "insertText":
+        result = driver.insertText
+          ? await driver.insertText(req.ref ?? "", req.text ?? "")
+          : { ok: false, detail: "Text insertion unavailable" };
+        break;
       case "pressKey":
         result = await driver.pressKey(req.key ?? "Enter", req.ref);
         break;
@@ -440,6 +446,11 @@ export async function dispatchBrowserBridgeAction(
         break;
       case "selectOption":
         result = await bridge.selectOption(req.ref ?? "", req.value ?? "");
+        break;
+      case "insertText":
+        result = bridge.insertText
+          ? await bridge.insertText(req.ref ?? "", req.text ?? "")
+          : { ok: false, detail: "Text insertion unavailable" };
         break;
       case "pressKey":
         result = await bridge.pressKey(req.key ?? "Enter", req.ref);

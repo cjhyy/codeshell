@@ -500,6 +500,29 @@ describe("slow-page actions", () => {
 });
 
 describe("browser_act", () => {
+  test("a stop between batch steps reports the completed prefix and sends no further input", async () => {
+    const stop = new AbortController();
+    const calls: string[] = [];
+    const ctx = ctxWith({
+      click: async (ref) => {
+        calls.push(ref);
+        stop.abort();
+        return { ok: true };
+      },
+    });
+    const result = await browserActTool(
+      {
+        action: "steps",
+        steps: [
+          { action: "click", ref: "a" },
+          { action: "click", ref: "b" },
+        ],
+      },
+      { ...ctx, signal: stop.signal },
+    );
+    expect(result).toContain("1/2");
+    expect(calls).toEqual(["a"]);
+  });
   test("click ok / stale", async () => {
     expect(
       await browserActTool(

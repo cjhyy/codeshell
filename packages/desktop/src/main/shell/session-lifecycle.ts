@@ -8,6 +8,7 @@ import type { RendererBrowserSessionAccess } from "../renderer-browser-session-a
 import { partitionForSession } from "../browser-driver/active-guest.js";
 import {
   builtInBrowserHandoffGrants,
+  forgetBrowserRun,
   chromeExtensionRuntimeService,
   panelAccessRequests,
 } from "../browser-runtime/index.js";
@@ -75,6 +76,7 @@ export function registerSessionLifecycle({
 
   async function deleteDesktopSessionResources(id: string): Promise<void> {
     mediaPreviewService.releaseSession(id);
+    forgetBrowserRun(id);
     builtInBrowserHandoffGrants.clearSession(id);
     panelAccessRequests.forgetSession(id);
     chromeExtensionRuntimeService.forgetSession(id);

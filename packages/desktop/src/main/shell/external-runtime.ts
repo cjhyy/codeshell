@@ -9,6 +9,7 @@ import { getProjectStore } from "../project-store.js";
 import { resolveNoRepoCwd } from "../no-repo-cwd.js";
 import {
   beginBrowserRunForSession,
+  cancelBrowserRunForSession,
   interactiveBrowserBridgeForSession,
 } from "../browser-runtime/index.js";
 import {
@@ -74,6 +75,7 @@ export function createNativeExternalRuntime(deps: {
             externalRuntimeWorkspaceForSession(sessionId),
           ),
         backgroundWork: createExternalRuntimeBackgroundWork(),
+        userTurnInterrupted: cancelBrowserRunForSession,
         userTurnStarted: (sessionId) => {
           beginBrowserRunForSession(sessionId);
           deps.continued(sessionId);

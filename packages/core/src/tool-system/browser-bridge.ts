@@ -250,6 +250,8 @@ export interface BrowserBridge {
   snapshot(): Promise<BrowserSnapshot>;
   click(ref: string): Promise<BrowserResult>;
   type(ref: string, text: string): Promise<BrowserResult>;
+  /** Insert literal text at the selection in the referenced editable field. */
+  insertText?(ref: string, text: string): Promise<BrowserResult>;
   /**
    * Load a URL in the session's current tab. `show: "panel"` asks the host to
    * put the page in the user-visible browser panel and drive it there;

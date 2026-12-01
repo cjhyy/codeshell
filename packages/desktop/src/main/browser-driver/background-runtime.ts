@@ -418,6 +418,17 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
             }),
           failResult,
         ),
+      insertText: (ref, text) =>
+        safely(
+          () =>
+            use(async (target) => {
+              if (!allowed(target)) return { ok: false, detail: deniedDetail(target) };
+              return target.driver.insertText
+                ? target.driver.insertText(ref, text)
+                : { ok: false, detail: "Text insertion unavailable" };
+            }),
+          failResult,
+        ),
       navigate: (url) =>
         safely(
           () =>

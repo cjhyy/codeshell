@@ -386,6 +386,8 @@ export const browserActToolDef: ToolDefinition = {
         enum: [
           "click",
           "set_value",
+          "type_text",
+          "steps",
           "type",
           "select",
           "press_key",
@@ -424,6 +426,28 @@ export const browserActToolDef: ToolDefinition = {
       },
       direction: { type: "string", enum: ["up", "down"], description: "Scroll direction — scroll" },
       amount: { type: "number", description: "Pixels to scroll (default one viewport) — scroll" },
+      steps: {
+        type: "array",
+        minItems: 1,
+        maxItems: 16,
+        description:
+          "Ordered actions on exact refs from the same observation. Stops at the first failure and reports the completed prefix.",
+        items: {
+          type: "object",
+          properties: {
+            action: {
+              type: "string",
+              enum: ["click", "set_value", "type_text", "select", "press_key", "hover"],
+            },
+            ref: { type: "string" },
+            text: { type: "string" },
+            key: { type: "string" },
+            value: { type: "string" },
+          },
+          required: ["action", "ref"],
+          additionalProperties: false,
+        },
+      },
       timeout_ms: { type: "number", description: "Max wait in ms (default 30000) — wait" },
       tabId: {
         type: "string",
@@ -451,6 +475,46 @@ export async function browserActTool(
   }
 
   switch (action) {
+    case "steps": {
+      if (!Array.isArray(args.steps) || args.steps.length < 1 || args.steps.length > 16)
+        return "Error: steps requires 1 to 16 actions";
+      const allowed = new Set(["click", "set_value", "type_text", "select", "press_key", "hover"]);
+      const steps = args.steps as Array<Record<string, unknown>>;
+      if (
+        steps.some(
+          (step) =>
+            !step ||
+            !allowed.has(String(step.action)) ||
+            typeof step.ref !== "string" ||
+            !step.ref ||
+            Object.keys(step).some((k) => !["action", "ref", "text", "key", "value"].includes(k)) ||
+            (["set_value", "type_text"].includes(String(step.action)) &&
+              typeof step.text !== "string") ||
+            (step.action === "select" && typeof step.value !== "string") ||
+            (step.action === "press_key" && typeof step.key !== "string"),
+        )
+      )
+        return "Error: each step requires an allowed action, its fields and an exact element ref";
+      let completed = 0;
+      for (const step of steps) {
+        if (ctx?.signal?.aborted) return `Stopped after ${completed}/${steps.length} steps`;
+        try {
+          const reply = await browserActTool(step, ctx);
+          if (reply.startsWith("Error"))
+            return `Stopped after ${completed}/${steps.length} steps: ${reply}`;
+        } catch (error) {
+          return `Stopped after ${completed}/${steps.length} acknowledged steps: ${String(error)}. Observe before retrying.`;
+        }
+        completed++;
+      }
+      return `Completed ${completed}/${steps.length} steps`;
+    }
+    case "type_text": {
+      if (!b.insertText || !ref || typeof args.text !== "string")
+        return "Error: text insertion requires a supported browser, ref and text";
+      const r = await b.insertText(ref, args.text);
+      return r.ok ? `Inserted text into ${ref}` : browserFailure(r, "text insertion failed", true);
+    }
     case "resume_control": {
       if (!b.resumeControl) return "Error: this browser does not support resuming control";
       const r = await b.resumeControl();

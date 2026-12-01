@@ -1629,7 +1629,8 @@ contextBridge.exposeInMainWorld("codeshell", {
   probeLocalhostPorts: (ports?: number[]): Promise<number[]> =>
     ipcRenderer.invoke("browser:probePorts", ports),
   /** Open the standalone browser window, optionally at an initial URL. */
-  openBrowserPopout: (initialUrl?: string) => ipcRenderer.invoke("browser:popout", initialUrl),
+  openBrowserPopout: (initialUrl?: string, sourceGuestId?: number) =>
+    ipcRenderer.invoke("browser:popout", initialUrl, sourceGuestId),
   /** Open a separate view of a project-bound installed Panel App. */
   openPanelAppWindow: (target: PanelAppWindowTarget): Promise<void> =>
     ipcRenderer.invoke("panel-apps:open-window", target),

@@ -151,11 +151,7 @@ const TOOLS = `mcp__${EXTERNAL_COMPUTER_USE_SERVER_NAME}__*`;
 export const EXTERNAL_COMPUTER_USE_INSTRUCTIONS =
   `Computer use is available through the ${TOOLS} tools (CodeShell's own driver: ` +
   "list_apps, launch_app, get_window_state, click, set_value, type_text, press_key, …). " +
-  "Choose by where the target lives. A page in CodeShell's built-in browser, including a " +
-  "tab the user has open in its browser panel (browser_act list_tabs finds it): use " +
-  "browser_navigate, browser_observe and browser_act, never computer use. Any other " +
-  "desktop app, or a page the user already has open in their own browser (Chrome, " +
-  `Safari, …): use ${TOOLS}. Read the window with get_window_state before acting and ` +
+  "Read the window with get_window_state before acting and " +
   "again afterwards to confirm the result. Prefer element-based background input, which " +
   "neither brings the app forward nor moves the user's pointer; inside a web page in the " +
   "user's own browser only background set_value is accepted for text. Each call may need " +

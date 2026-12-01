@@ -20,6 +20,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  loadSection,
   sessionsRoot,
   SessionManager,
   SettingsManager,
@@ -3091,6 +3092,7 @@ describe("ExternalRuntimeService", () => {
     };
     expect(registry.getToolDefinitions().map((tool) => tool.name)).toContain("DriveAgent");
     expect(registry.getToolDefinitions().map((tool) => tool.name)).toContain("DriveAgentJobs");
+    expect(starts[0]!.developerInstructions).toContain(loadSection("control-surfaces"));
     expect(starts[0]!.developerInstructions).toContain('DriveAgent with cli="codex"');
     // A worker inherits this session's level; telling the model to pick
     // acceptEdits is what left its Bash calls denied in non-interactive runs.
@@ -3107,6 +3109,7 @@ describe("ExternalRuntimeService", () => {
     const svc = service({ external_agent_runtime: true, external_host_tools: true });
     await svc.start({ ...request, kind: "claude-code", developerInstructions: "renderer ctx" });
     const text = starts[0]!.developerInstructions as string;
+    expect(text).toContain(loadSection("control-surfaces"));
     expect(text).toContain('DriveAgent with cli="claude"');
     expect(text).toContain("this Claude Code runtime");
     expect(text).not.toContain("Codex runtime");

@@ -55,6 +55,8 @@ export {
   beginBrowserRunForSession,
   beginBrowserRunForStartedRun,
   cancelBrowserActionsForStoppedRun,
+  cancelBrowserRunForSession,
+  forgetBrowserRun,
   dispatchInteractiveBrowserRuntimeAction,
   activateChildBrowserRuntime,
   releaseChildBrowserRuntime,

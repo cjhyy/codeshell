@@ -23,6 +23,7 @@ import {
   builtInBrowserHandoffGrants,
   chromeExtensionRuntimeService,
   parseBuiltInBrowserGrantLifetime,
+  cancelBrowserRunForSession,
   registerPanelAccessResponses,
   type ChromeNativeRegistrationResult,
 } from "./browser-runtime/index.js";
@@ -219,7 +220,7 @@ export function registerBrowserSessionIpc(deps: BrowserSessionIpcDeps) {
   registerPanelAccessResponses(ipcMain, (sender) => BrowserWindow.fromWebContents(sender)?.id);
   ipcMain.handle("browser-runtime:revoke-built-in", async (event, rawSessionId: unknown) => {
     const { sessionId } = await prepareRendererBrowserSession(event, rawSessionId);
-    builtInBrowserHandoffGrants.revoke(sessionId);
+    cancelBrowserRunForSession(sessionId);
     return builtInBrowserHandoffGrants.status(sessionId);
   });
 

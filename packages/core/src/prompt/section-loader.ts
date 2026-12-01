@@ -12,11 +12,14 @@ function readSectionFile(name: string): string {
   return readFileSync(new URL(`./sections/${name}.md`, import.meta.url), "utf-8");
 }
 
+const controlSurfaces = readSectionFile("control-surfaces").trim();
+
 const BUILTIN_SECTIONS: Record<string, string> = {
   "harness-base": readSectionFile("harness-base"),
   base: readSectionFile("base"),
   orchestration: readSectionFile("orchestration"),
-  browser: readSectionFile("browser"),
+  "control-surfaces": controlSurfaces,
+  browser: [readSectionFile("browser").trim(), controlSurfaces].join("\n\n"),
   tone: readSectionFile("tone"),
   "context-notes": readSectionFile("context-notes"),
 };

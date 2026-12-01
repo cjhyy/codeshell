@@ -90,6 +90,31 @@ export function releaseChildBrowserRuntime(
   runtime.close(owner);
 }
 
+// The object captured by an in-flight call stays aborted when the next run starts.
+const browserRuns = new Map<string, AbortController>();
+
+function browserRun(sessionId: string): AbortController {
+  let run = browserRuns.get(sessionId);
+  if (!run) {
+    run = new AbortController();
+    browserRuns.set(sessionId, run);
+  }
+  return run;
+}
+
+export function forgetBrowserRun(sessionId: string): void {
+  browserRuns.get(sessionId)?.abort();
+  browserRuns.delete(sessionId);
+  agentOpenedPanelTabs.delete(sessionId);
+  ownTabOwners.delete(interactiveBrowserRuntimeOwner(sessionId));
+}
+
+function stopped(request: BrowserActionRequest): string {
+  return request.action === "listTabs"
+    ? "[]"
+    : result(false, "BLOCKED", "The browser run was stopped.");
+}
+
 /**
  * Stop (`agent/cancel`) ends a session's run in Core, which stops waiting for
  * its browser actions. Actions already dispatched here keep running unless
@@ -104,12 +129,21 @@ export function cancelBrowserActionsForStoppedRun(
   if (message.method !== "agent/cancel") return false;
   const sessionId = (message.params as { sessionId?: unknown } | undefined)?.sessionId;
   if (typeof sessionId !== "string" || !sessionId) return false;
+  cancelBrowserRunForSession(sessionId, runtime);
+  return true;
+}
+
+export function cancelBrowserRunForSession(
+  sessionId: string,
+  runtime: BrowserRuntimeLike = browserRuntime,
+): void {
+  browserRun(sessionId).abort();
+  builtInTabClaimBackend.revoke(sessionId);
   const ownerId = interactiveBrowserRuntimeOwner(sessionId);
   runtime.cancelPending?.(ownerId);
   for (const childOwnerId of activeChildOwners.keys()) {
     if (childOwnerId.startsWith(`${ownerId}:child:`)) runtime.cancelPending?.(childOwnerId);
   }
-  return true;
 }
 
 /**
@@ -139,6 +173,7 @@ export function beginBrowserRunForSession(
   runtime: Pick<BrowserRuntimeLike, "beginRun"> = browserRuntime,
   panelAccess: Pick<PanelAccessRequests, "beginRun"> = panelAccessRequests,
 ): void {
+  if (browserRuns.get(sessionId)?.signal.aborted) browserRuns.delete(sessionId);
   runtime.beginRun?.(interactiveBrowserRuntimeOwner(sessionId));
   panelAccess.beginRun(sessionId);
   // A panel tab the user stopped (or closed) blocks only the request that saw it.
@@ -212,6 +247,7 @@ async function navigateInPanel(
   sessionId: string,
   request: BrowserActionRequest,
   panel: SessionPanelTabs,
+  signal: AbortSignal,
 ): Promise<string> {
   const url = request.url ?? "";
   if (!/^https?:\/\//iu.test(url)) {
@@ -232,7 +268,9 @@ async function navigateInPanel(
   if (!isDomainAllowed(url, loadBrowserAutomationPolicy())) {
     return result(false, "FAILED", `domain not allowed by whitelist: ${new URL(url).host}`);
   }
+  if (signal.aborted) return stopped(request);
   const guestId = await panel.open(sessionId, url);
+  if (signal.aborted) return stopped(request);
   if (guestId === undefined) {
     return result(
       false,
@@ -257,6 +295,7 @@ async function routeAcrossSessionTabs(
   runtime: BrowserRuntimeLike,
   ownerId: string,
   panel: SessionPanelTabs,
+  signal: AbortSignal,
 ): Promise<TabRoute> {
   switch (request.action) {
     case "requestPanelAccess": {
@@ -285,7 +324,7 @@ async function routeAcrossSessionTabs(
     }
     case "navigate":
       if (request.show === "panel")
-        return { done: await navigateInPanel(sessionId, request, panel) };
+        return { done: await navigateInPanel(sessionId, request, panel, signal) };
       if (request.show === "hidden") {
         builtInTabClaimBackend.clearSession(sessionId);
         return { own: true };
@@ -297,6 +336,7 @@ async function routeAcrossSessionTabs(
   // The Session's current target: a selected panel tab, else its own tab.
   const handedOff = await builtInTabClaimBackend.dispatch(sessionId, request);
   if (handedOff !== undefined) return { done: handedOff };
+  if (signal.aborted) return { done: stopped(request) };
   const chrome = await chromeExtensionBackend.dispatch(sessionId, request);
   if (chrome !== undefined) return { done: chrome };
   return { own: true };
@@ -317,6 +357,8 @@ export async function dispatchInteractiveBrowserRuntimeAction(
   child?: ChildBrowserHost,
   panel: SessionPanelTabs = sessionPanelTabs,
 ): Promise<string> {
+  const { signal } = browserRun(sessionId);
+  if (signal.aborted) return stopped(request);
   const ownerId = child ? childOwner(sessionId, child) : interactiveBrowserRuntimeOwner(sessionId);
   const lifetime = child ? activeChildOwners.get(ownerId) : undefined;
   if (child && (!lifetime || lifetime.released)) {
@@ -336,8 +378,9 @@ export async function dispatchInteractiveBrowserRuntimeAction(
   } else {
     // Resolve the Session's selected tab, including an ended selection, before
     // every action. Takeover must preserve target continuity like any other.
-    const route = await routeAcrossSessionTabs(sessionId, request, runtime, ownerId, panel);
+    const route = await routeAcrossSessionTabs(sessionId, request, runtime, ownerId, panel, signal);
     if ("done" in route) return route.done;
+    if (signal.aborted) return stopped(request);
     leavePanel = route.leavePanel === true;
     rememberOwnTab(ownerId);
   }
@@ -350,6 +393,7 @@ export async function dispatchInteractiveBrowserRuntimeAction(
       title: "CodeShell Browser Runtime — 需要你接管",
     });
     try {
+      if (signal.aborted) return stopped(request);
       if (child && lifetime?.released) {
         runtime.close(ownerId);
         return JSON.stringify({
@@ -386,6 +430,7 @@ export async function dispatchInteractiveBrowserRuntimeAction(
     title: "CodeShell Browser Runtime — 需要你接管",
   });
   try {
+    if (signal.aborted) return stopped(request);
     if (child && lifetime?.released) {
       runtime.close(ownerId);
       return JSON.stringify({
@@ -422,6 +467,7 @@ export function interactiveBrowserBridgeForSession(sessionId: string): BrowserBr
     snapshot: () => call({ action: "snapshot" }),
     click: (ref) => call({ action: "click", ref }),
     type: (ref, text) => call({ action: "type", ref, text }),
+    insertText: (ref, text) => call({ action: "insertText", ref, text }),
     navigate: (url, options) => call({ action: "navigate", url, show: options?.show }),
     scroll: (dir, amount) => call({ action: "scroll", dir, amount }),
     readContent: (options) =>

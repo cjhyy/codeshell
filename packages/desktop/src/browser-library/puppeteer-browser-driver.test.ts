@@ -93,6 +93,21 @@ async function withPage(run: (page: Page, driver: PuppeteerBrowserDriver) => Pro
 
 describe("Puppeteer exact-node BrowserBridge", () => {
   beforeAll(startBrowser);
+  test.skipIf(!executablePath)(
+    "inserts at the current selection and preserves surrounding text",
+    async () => {
+      await withPage(async (page, driver) => {
+        await page.setContent('<input aria-label="Draft" value="AB">');
+        const ref = (await driver.snapshot()).elements[0]!.ref;
+        await page.$eval("input", (field) => {
+          field.focus();
+          field.setSelectionRange(1, 1);
+        });
+        expect(await driver.insertText(ref, "中")).toMatchObject({ ok: true });
+        expect(await page.$eval("input", (field) => field.value)).toBe("A中B");
+      });
+    },
+  );
   test.skipIf(!executablePath)("only structural signals redact form values", async () => {
     await withPage(async (page, driver) => {
       const tokens = ["current-password", "new-password", "one-time-code", "cc-number", "cc-csc"];

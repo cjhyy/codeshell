@@ -601,6 +601,39 @@ describe("the panel tabs of a Session's browser", () => {
     }
   });
 
+  test("Stop during panel opening prevents the old call from selecting a tab after a new turn", async () => {
+    const { runtime } = ownTabRuntime();
+    const grant = spyOn(builtInTabClaimBackend, "grantFromHost");
+    const opened = Promise.withResolvers<number>();
+    const entered = Promise.withResolvers<void>();
+    const panel = panelTabs({
+      open: async () => {
+        entered.resolve();
+        return opened.promise;
+      },
+    });
+    try {
+      const old = dispatchInteractiveBrowserRuntimeAction(
+        "late-panel",
+        { action: "navigate", show: "panel", url: "https://example.test" },
+        runtime,
+        undefined,
+        panel,
+      );
+      await entered.promise;
+      cancelBrowserActionsForStoppedRun(
+        { method: "agent/cancel", params: { sessionId: "late-panel" } },
+        runtime,
+      );
+      beginBrowserRunForSession("late-panel", runtime);
+      opened.resolve(42);
+      expect(JSON.parse(await old)).toMatchObject({ ok: false, code: "BLOCKED" });
+      expect(grant).not.toHaveBeenCalled();
+    } finally {
+      grant.mockRestore();
+    }
+  });
+
   test('navigate with show:"panel" opens the page for the user and drives it there', async () => {
     const status = spyOn(builtInTabClaimBackend, "status").mockImplementation((sessionId) => ({
       granted: false,

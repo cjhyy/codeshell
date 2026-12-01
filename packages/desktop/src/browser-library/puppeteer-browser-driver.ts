@@ -244,6 +244,14 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
   }
 
   type(ref: string, text: string): Promise<BrowserResult> {
+    return this.editText(ref, text, true);
+  }
+
+  insertText(ref: string, text: string): Promise<BrowserResult> {
+    return this.editText(ref, text, false);
+  }
+
+  private editText(ref: string, text: string, replace: boolean): Promise<BrowserResult> {
     return this.actOnRef(ref, async (handle) => {
       const editable = await handle.evaluate((element) => {
         if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
@@ -277,6 +285,7 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
           ["date", "datetime-local", "month", "time", "week"].includes(element.type),
       );
       if (nativeInput) {
+        if (!replace) throw new Error("This control requires a whole field value");
         this.checkActive();
         // Puppeteer 23's Locator.fill uses DOM input/change for controls which
         // cannot accept typed text. Apply that strategy to the retained node.
@@ -289,15 +298,16 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
         }, text);
         return;
       }
-      await handle.evaluate((element) => {
-        if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)
-          element.select();
-        else element.ownerDocument.getSelection()?.selectAllChildren(element);
-      });
+      if (replace)
+        await handle.evaluate((element) => {
+          if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)
+            element.select();
+          else element.ownerDocument.getSelection()?.selectAllChildren(element);
+        });
       this.checkActive();
       // Keyboard supplies trusted editing events, including for contenteditable.
       if (text) await this.page.keyboard.sendCharacter(text);
-      else await this.page.keyboard.press("Backspace");
+      else if (replace) await this.page.keyboard.press("Backspace");
     });
   }
 
