@@ -86,12 +86,16 @@ export class ExternalRunEnvelope {
   ) {}
 
   /**
-   * The open run started background work that will wake the Session and is
-   * ending before it finishes: it parks for it (core's `background_wait`).
-   * Work an earlier run started does not park this one, as in native core.
+   * The open run is ending while background work that will wake the Session
+   * still runs: it parks for it (core's `background_wait`). A user run parks
+   * only for work it started itself; a background wake parks for any of it,
+   * since that work will wake the Session again, as in native core.
    */
   yieldsToBackground(): boolean {
-    return !!this.run && !this.run.backgroundAtOpen && this.awaitsBackground();
+    const run = this.run;
+    if (!run) return false;
+    if (run.backgroundAtOpen && run.trigger !== "background_wake") return false;
+    return this.awaitsBackground();
   }
 
   /** A submission starts its run; a run left unclosed is dropped. */

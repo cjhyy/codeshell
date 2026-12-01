@@ -8,7 +8,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { StreamEvent } from "@cjhyy/code-shell-core/extension";
 import { splitAttachmentReferences } from "@cjhyy/code-shell-core/internal";
-import { ClaudeCodeRuntime, type ClaudeRuntimeOptions } from "./runtime.js";
+import {
+  CLAUDE_SESSION_STATE_ENV,
+  ClaudeCodeRuntime,
+  type ClaudeRuntimeOptions,
+} from "./runtime.js";
 
 const dirs: string[] = [];
 const pids: number[] = [];
@@ -418,6 +422,39 @@ describe("ClaudeCodeRuntime: a result is terminal only when the process ends", (
   const SEND = `const send = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
 const delta = (text) => send({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
 `;
+
+  test("the CLI is asked for its session state, and idle ends the turn before the process exits", async () => {
+    const fake = fakeClaude(`${SEND}
+import { existsSync } from "node:fs";
+send({ type: "system", subtype: "session_state_changed", state: "running" });
+send({ type: "system", subtype: "init", session_id: "state", env: process.env.${CLAUDE_SESSION_STATE_ENV} });
+delta("answer");
+send({ type: "result", subtype: "success", is_error: false });
+send({ type: "system", subtype: "session_state_changed", state: "idle" });
+// A stray terminal after idle must not close the turn twice.
+send({ type: "result", subtype: "success", is_error: false });
+writeFileSync(MARKER + ".env", String(process.env.${CLAUDE_SESSION_STATE_ENV}));
+const timer = setInterval(() => {
+  if (existsSync(MARKER)) { clearInterval(timer); process.exit(0); }
+}, 10);
+`);
+    const events: StreamEvent[] = [];
+    const turn = await runtime(fake.command).send({ text: "go" }, (event) => events.push(event));
+    const pid = await waitForPid(fake.pidFile);
+    const deadline = Date.now() + 5_000;
+    while (!events.some((event) => event.type === "turn_complete")) {
+      if (Date.now() > deadline) throw new Error("idle never ended the turn");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(alive(pid)).toBe(true);
+    expect(readFileSync(fake.marker + ".env", "utf8")).toBe("1");
+    writeFileSync(fake.marker, "exit");
+    await turn.done;
+    expect(events.filter((event) => event.type === "turn_complete")).toEqual([
+      { type: "turn_complete", reason: "completed" },
+    ]);
+    expect(events).toContainEqual({ type: "text_delta", text: "answer" });
+  });
 
   test("the reply to the submitted message survives an earlier result for a queued notification", async () => {
     const fake = fakeClaude(`${SEND}

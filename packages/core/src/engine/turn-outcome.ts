@@ -95,3 +95,17 @@ export function withOutcomeTrigger(
     },
   };
 }
+
+/**
+ * A background wake that ends while other work it is waiting on still runs is
+ * parked, not done: that work will wake the Session again. Only wakes — a user
+ * run is not held by work an earlier run started (its own answer is complete).
+ */
+export function parkWakeOnRunningWork<R extends { reason: string; completionKind?: string }>(
+  result: R,
+  isWake: boolean,
+  hasRunningWork: () => boolean,
+): R {
+  if (!isWake || result.reason !== "completed" || result.completionKind) return result;
+  return hasRunningWork() ? { ...result, completionKind: "background_wait" } : result;
+}

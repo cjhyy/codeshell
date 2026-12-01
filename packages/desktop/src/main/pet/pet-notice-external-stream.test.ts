@@ -317,6 +317,20 @@ describe("the external run envelope", () => {
     });
   });
 
+  test("a wake parks for work still running even though an earlier run started it", () => {
+    let running = true;
+    const envelope = new ExternalRunEnvelope(
+      () => false,
+      () => running,
+    );
+    envelope.open("user");
+    expect(envelope.yieldsToBackground()).toBe(false);
+    envelope.open("background_wake");
+    expect(envelope.yieldsToBackground()).toBe(true);
+    running = false;
+    expect(envelope.yieldsToBackground()).toBe(false);
+  });
+
   test("a run parks for background work it started, not for an earlier run's", async () => {
     const outcomes = deriveAll();
     providerTurn = async (_args, emit) => {
