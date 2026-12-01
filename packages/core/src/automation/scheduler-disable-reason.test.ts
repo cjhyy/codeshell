@@ -1,5 +1,9 @@
 import { describe, test, expect } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { CronScheduler } from "./scheduler.js";
+import { CronStore } from "./store.js";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -33,6 +37,29 @@ describe("CronScheduler.disableWithReason", () => {
     const sched = new CronScheduler();
     expect(sched.disableWithReason("nope", "x")).toBe(false);
     sched.stopAll();
+  });
+
+  test("checks a stop against the latest persisted binding before disabling a job", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cron-stop-binding-"));
+    const store = new CronStore(join(dir, "cron.json"));
+    const scheduler = new CronScheduler(store);
+    try {
+      const job = scheduler.create("resume-job", "1h", "check", { resumeSessionId: "old" });
+      store.save([{ ...job, resumeSessionId: "replacement" }]);
+
+      expect(
+        scheduler.disableWithReason(
+          job.id,
+          "archived",
+          (current) => current.resumeSessionId === "old",
+        ),
+      ).toBe(false);
+      expect(store.load()[0]).toMatchObject({ resumeSessionId: "replacement", enabled: true });
+      expect(store.load()[0]?.disabledReason).toBeUndefined();
+    } finally {
+      scheduler.stopAll();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("re-enabling via resume() clears the disabledReason", () => {

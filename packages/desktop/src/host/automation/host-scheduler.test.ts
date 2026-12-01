@@ -1,12 +1,15 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MessageChannel } from "node:worker_threads";
+import { sessionsRoot } from "@cjhyy/code-shell-core";
 import { CronStore } from "@cjhyy/code-shell-core/internal";
+import { AUTOMATION_ARCHIVED_SESSION_REASON } from "../../main/automation-authority.js";
 import { HostScheduler } from "./host-scheduler.js";
 import { CronPeer, nodeCronPort } from "./peer.js";
 import { attachCronStorage } from "./storage-owner.js";
+import type { CronNotice } from "./execution-receipts.js";
 
 const engines = {
   run: async () => {
@@ -150,5 +153,76 @@ test("a scheduler whose start keeps failing accepts a replacement native adapter
     firstNative.close();
     secondNative.close();
     storage.close();
+  }
+});
+
+test("an existing job bound to an archived session stops in storage before native execution", async () => {
+  const root = await mkdtemp(join(tmpdir(), "cron-archived-"));
+  const file = join(root, "cron.json");
+  const store = new CronStore(file);
+  const sessionId = "s-archived-automation-fixture";
+  const sessionDir = join(sessionsRoot(), sessionId);
+  const storageChannel = new MessageChannel();
+  const owner = attachCronStorage(storageChannel.port2, file);
+  const scheduler = new HostScheduler(storageChannel.port1, engines);
+  const nativeChannel = new MessageChannel();
+  const notification = Promise.withResolvers<CronNotice>();
+  let executions = 0;
+  const native = new CronPeer(nodeCronPort(nativeChannel.port2), (method, input) => {
+    if (method === "execute") executions++;
+    if (method === "deliver") notification.resolve(input as CronNotice);
+    return true;
+  });
+  try {
+    await mkdir(sessionDir, { recursive: true });
+    await writeFile(
+      join(sessionDir, "state.json"),
+      JSON.stringify({
+        sessionId,
+        cwd: root,
+        archivedAt: Date.now(),
+      }),
+    );
+    store.save([
+      {
+        id: "seed",
+        name: "seed",
+        enabled: true,
+        schedule: "1h",
+        prompt: "seed",
+        runCount: 0,
+        createdAt: 1,
+        cwd: root,
+        resumeSessionId: sessionId,
+      },
+    ]);
+    scheduler.bind(nodeCronPort(nativeChannel.port1), "");
+    expect(
+      await scheduler.command(
+        { method: "runNow", input: "seed" },
+        permit(),
+        new AbortController().signal,
+      ),
+    ).toBe(true);
+
+    expect(await notification.promise).toMatchObject({
+      type: "job_stopped",
+      reason: AUTOMATION_ARCHIVED_SESSION_REASON,
+    });
+    expect(executions).toBe(0);
+    expect(store.load()).toMatchObject([
+      {
+        id: "seed",
+        enabled: false,
+        resumeSessionId: sessionId,
+        disabledReason: AUTOMATION_ARCHIVED_SESSION_REASON,
+      },
+    ]);
+  } finally {
+    await scheduler.close();
+    native.close();
+    owner.close();
+    await rm(sessionDir, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });

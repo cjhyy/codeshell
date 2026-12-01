@@ -93,6 +93,13 @@ export function runInputError(params: RunParams): string | null {
     return "configuredModel requires a valid exclusive configured text intent";
   if (typeof params.task !== "string") return "task must be a string";
   if (
+    params.requireUnarchived !== undefined &&
+    (typeof params.requireUnarchived !== "boolean" ||
+      (params.requireUnarchived && params.requireExisting !== true))
+  ) {
+    return "requireUnarchived must be boolean and requires requireExisting";
+  }
+  if (
     params.sandboxMode !== undefined &&
     !["off", "auto", "seatbelt", "bwrap"].includes(params.sandboxMode)
   )

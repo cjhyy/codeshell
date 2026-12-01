@@ -79,9 +79,20 @@ export function attachCronStorage(
       const id = receipts.claim(job);
       active.set(job.id, id);
       void peer.call("started", job.id).catch(() => {});
+      const { createdAt, resumeSessionId, projectId, rootId, cwd } = job;
       const result = await peer.call<CronRunResult>("execute", job, signal);
-      if (result.stop) {
-        scheduler.disableWithReason(job.id, result.stop.reason);
+      if (result.stop && !signal.aborted) {
+        // A stop from an older occurrence may arrive after the task was rebound.
+        scheduler.disableWithReason(
+          job.id,
+          result.stop.reason,
+          (current) =>
+            current.createdAt === createdAt &&
+            current.resumeSessionId === resumeSessionId &&
+            current.projectId === projectId &&
+            current.rootId === rootId &&
+            current.cwd === cwd,
+        );
         return { stoppedReason: result.stop.reason };
       }
     });

@@ -79,7 +79,8 @@ export const automation = {
         inheritedPermission: "沿用绑定对话的权限和工具设置",
         inheritedProject: "跟随绑定的对话",
         unknownProject: "未命名项目",
-        boundArchived: "此对话已归档。可在侧栏恢复后打开，或在这里更换绑定。",
+        boundArchived:
+          "此对话已归档。若下次触发时仍是归档状态，任务会自动停用。可恢复对话或更换绑定。",
         refreshConversations: "刷新列表",
         moreConversations: "加载更早的对话",
         openConversation: "打开对话",
@@ -384,7 +385,7 @@ export const automation = {
         inheritedProject: "Follows the bound conversation",
         unknownProject: "Unnamed project",
         boundArchived:
-          "This conversation is archived. Restore it in the sidebar to open it, or choose another conversation here.",
+          "This task will be disabled at the next trigger if the conversation is still archived. Restore it or choose another conversation.",
         refreshConversations: "Refresh list",
         moreConversations: "Load older conversations",
         openConversation: "Open conversation",

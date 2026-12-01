@@ -98,6 +98,8 @@ export interface TurnOpts {
   kind?: SessionKind;
   /** Connection owner router for permission prompts in this turn. */
   approvalRouter?: ApprovalRouter;
+  /** May reject the turn when it reaches the head of the queue. */
+  assertCanStart?: () => void;
   /** Why this turn runs; stamped on its top-level `session_started`. */
   trigger?: SessionRunTrigger;
 }
@@ -512,17 +514,25 @@ export class ChatSession {
 
   private async pump(): Promise<void> {
     if (this.active || this.exclusiveOperation) return;
-    let next: QueuedTurn | undefined;
-    while ((next = this.queue.shift())) {
-      let allowed = true;
+    let next = this.queue.shift();
+    while (next) {
+      let allowed: boolean;
       try {
         allowed = next.guard?.() ?? true;
       } catch {
         allowed = false;
       }
-      if (allowed) break;
-      next.onSkipped?.();
-      next = undefined;
+      if (allowed) {
+        try {
+          next.opts.assertCanStart?.();
+          break;
+        } catch (error) {
+          next.reject(error);
+        }
+      } else {
+        next.onSkipped?.();
+      }
+      next = this.queue.shift();
     }
     if (!next) return;
     // Scoped cancellation can preserve a previously queued successor. Starting
@@ -598,7 +608,8 @@ export class ChatSession {
         petWorkspaces: next.opts.petWorkspaces,
         kind: next.opts.kind,
         approvalRouter: next.opts.approvalRouter,
-      } satisfies EngineRunOptions & Record<keyof Omit<TurnOpts, "onStream" | "trigger">, unknown>;
+      } satisfies EngineRunOptions &
+        Record<keyof Omit<TurnOpts, "onStream" | "trigger" | "assertCanStart">, unknown>;
       const ownerEngine = this.engine;
       const stopEpoch = this.cancellationEpoch;
       const result = await ownerEngine.run(next.task, runOptions);

@@ -250,6 +250,7 @@ export async function listAutomationsForResumeSession(
           resumeSessionId,
         },
         authorityDeps,
+        { allowArchived: true },
       ),
     ),
   );

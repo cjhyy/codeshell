@@ -60,6 +60,9 @@ function assertSafeIdentity(identity: string): void {
   }
 }
 
+type SessionMetadata = Pick<SessionManager, "exists" | "readSessionMainRoot"> &
+  Partial<Pick<SessionManager, "readSessionArchivedAt">>;
+
 export interface ChatSessionManagerOptions {
   /**
    * Shared runtime, supplied here so callers and engineFactory closures
@@ -70,7 +73,7 @@ export interface ChatSessionManagerOptions {
   /** Build an Engine. Tests inject a fake; production passes a runtime-backed Engine factory. */
   engineFactory: (slice: EngineConfigSlice) => Engine;
   /** Storage metadata must match the Engine factory, without constructing an Engine to probe. */
-  sessionMetadata?: Pick<SessionManager, "exists" | "readSessionMainRoot">;
+  sessionMetadata?: SessionMetadata;
   sessionStorageDir?: string;
   maxSessions?: number; // default 16
   idleTtlMs?: number; // default 30 min
@@ -182,7 +185,7 @@ export class ChatSessionManager {
   private readonly projectionGeneration: number;
   /** Construction options retained so forIdentity() can derive siblings. */
   private readonly baseOptions: ChatSessionManagerOptions;
-  private sessionMetadata?: Pick<SessionManager, "exists" | "readSessionMainRoot">;
+  private sessionMetadata?: SessionMetadata;
   private sweeper: ReturnType<typeof setInterval> | null = null;
   private shuttingDown = false;
   private shutdown?: Promise<void>;
@@ -486,6 +489,12 @@ export class ChatSessionManager {
 
   isUnavailable(sessionId: string): boolean {
     return this.isClosing(sessionId) || this.isClosed(sessionId);
+  }
+
+  readSessionArchivedAt(sessionId: string, slice: EngineConfigSlice): number | undefined {
+    const metadata = this.metadata(this.sessionSlices.get(sessionId) ?? slice);
+    if (!metadata.readSessionArchivedAt) throw new Error("Session archive metadata is unavailable");
+    return metadata.readSessionArchivedAt(sessionId);
   }
 
   sessionExistsOnDisk(sessionId: string, slice: EngineConfigSlice): boolean {
