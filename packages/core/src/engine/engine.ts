@@ -37,7 +37,7 @@ import { createRunBatchAuthority } from "../operations/run-batch-authority.js";
 import { createSessionOperationController } from "../operations/controller.js";
 import { CapabilityResolver } from "../operations/resolver.js";
 import { buildWrappedOnStream, createRunOutputJournalPolicy } from "./run-stream.js";
-import { createTurnOutcomeTracker } from "./turn-outcome.js";
+import { createTurnOutcomeTracker, parkWakeOnRunningWork } from "./turn-outcome.js";
 import { createRunTiming } from "../session/stream-timing.js";
 import { ToolRegistry } from "../tool-system/registry.js";
 import { readLastTodoSnapshot } from "../tool-system/builtin/task.js";
@@ -59,6 +59,7 @@ import { legacySingleRootWorkspace } from "../workspace/workspace-context.js";
 import { type BuiltinTool, type BuiltinToolFn } from "../tool-system/builtin/index.js";
 import { asyncAgentRegistry, type LiveChildState } from "../tool-system/builtin/agent-registry.js";
 import { skillToolDef } from "../tool-system/builtin/skill.js";
+import { hasWakeBearingWork } from "../tool-system/builtin/background-work.js";
 import { backgroundShellManager } from "../runtime/background-shell.js";
 import { notificationQueue } from "../tool-system/builtin/agent-notifications.js";
 import { HookRegistry } from "../hooks/registry.js";
@@ -2150,6 +2151,13 @@ export class Engine {
             persistRunGoalProgress(this.goalControl.meter, this.sessionManager, session.state);
             this.goalControl.meter = null;
           }
+          result = parkWakeOnRunningWork(
+            result,
+            options?.trigger === "background_wake" &&
+              !this.suppressesRunYield("background_notification") &&
+              !this.getGoal(session.state.sessionId),
+            () => hasWakeBearingWork(session.state.sessionId),
+          );
           const finalized = await this.finalizeRun({
             session,
             result,

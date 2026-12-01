@@ -1,4 +1,4 @@
-import type { SessionKind, StreamCallback, TokenUsage } from "../types.js";
+import type { SessionKind, SessionRunTrigger, StreamCallback, TokenUsage } from "../types.js";
 import type { InputAttachmentMeta } from "../types.js";
 import type { ApprovalRouter } from "../tool-system/permission.js";
 import type { GoalConfig } from "../goal/lifecycle.js";
@@ -148,6 +148,8 @@ export interface EngineRunOptions {
   /** Run this standalone turn without explicit, persisted, or configured Goal mode. */
   disableGoal?: boolean;
   injected?: boolean;
+  /** Why this run started; a background wake may end parked on remaining work. */
+  trigger?: SessionRunTrigger;
   clientMessageId?: string;
   /** Private Main-issued Run nonce; Desktop rejects this field on all ordinary inbound paths. */
   operationBatchToken?: string;

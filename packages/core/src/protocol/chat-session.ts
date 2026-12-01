@@ -608,8 +608,9 @@ export class ChatSession {
         petWorkspaces: next.opts.petWorkspaces,
         kind: next.opts.kind,
         approvalRouter: next.opts.approvalRouter,
+        trigger: next.opts.trigger,
       } satisfies EngineRunOptions &
-        Record<keyof Omit<TurnOpts, "onStream" | "trigger" | "assertCanStart">, unknown>;
+        Record<keyof Omit<TurnOpts, "onStream" | "assertCanStart">, unknown>;
       const ownerEngine = this.engine;
       const stopEpoch = this.cancellationEpoch;
       const result = await ownerEngine.run(next.task, runOptions);
