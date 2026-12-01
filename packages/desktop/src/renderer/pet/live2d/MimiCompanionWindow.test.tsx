@@ -396,3 +396,40 @@ describe("work state overlays", () => {
     expect(kinds(base, false)).toEqual([]);
   });
 });
+
+describe("motion loop in a half-browser environment", () => {
+  test("frames without cancelAnimationFrame never start the engine loop", async () => {
+    const { useCompanionMotion } = await import("./useCompanionMotion");
+    expect(typeof useCompanionMotion).toBe("function");
+    const g = globalThis as { requestAnimationFrame?: unknown; cancelAnimationFrame?: unknown };
+    const saved = g.requestAnimationFrame;
+    g.requestAnimationFrame = () => 1;
+    const hadCancel = "cancelAnimationFrame" in g;
+    const savedCancel = g.cancelAnimationFrame;
+    delete g.cancelAnimationFrame;
+    try {
+      // Mounting and unmounting must not throw when only one of the pair exists.
+      const host = document.createElement("div");
+      const root = createRoot(host);
+      function Probe() {
+        const ref = React.useRef<HTMLDivElement>(null);
+        useCompanionMotion({
+          state: null,
+          visible: false,
+          humanActive: false,
+          reducedMotion: false,
+          dragging: false,
+          root: ref,
+          pose: ref,
+          effects: ref,
+        });
+        return null;
+      }
+      await act(async () => root.render(<Probe />));
+      await act(async () => root.unmount());
+    } finally {
+      g.requestAnimationFrame = saved;
+      if (hadCancel) g.cancelAnimationFrame = savedCancel;
+    }
+  });
+});

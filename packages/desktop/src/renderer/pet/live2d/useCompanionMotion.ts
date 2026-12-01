@@ -270,7 +270,8 @@ export function useCompanionMotion(options: {
 
   useEffect(() => {
     // No frames, nothing to animate (non-browser test environments).
-    if (typeof requestAnimationFrame !== "function") return;
+    if (typeof requestAnimationFrame !== "function" || typeof cancelAnimationFrame !== "function")
+      return;
     const loop = new CompositorLoop((now) => {
       const { state, reducedMotion, humanActive, dragging, root, pose, effects } = live.current;
       const d = director.current;
