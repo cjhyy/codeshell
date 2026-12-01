@@ -40,7 +40,7 @@ const partitions = join(isolated.userDataDir, "Partitions");
 const orphan = "browser%3Ap%3Aexternal-runtime%3Aacceptance-orphan";
 const kept = ["browser%3Ap%3Aacceptance-kept-project", "acceptance-unrelated"];
 const modelKey = "claude-code/sonnet";
-let app, win, cli, page;
+let app, win, cli, page, identityProvider;
 
 async function screenshot(name) {
   if (!screenshotDir) return;
@@ -167,6 +167,16 @@ async function runScenarios() {
     await mkdir(join(partitions, name), { recursive: true });
     await writeFile(join(partitions, name, "marker"), name);
   }
+  identityProvider = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "text/html" });
+    response.end(`<script>if (window.opener) {
+      window.opener.postMessage("fixture-account-42", "http://127.0.0.1:${page.address().port}");
+      window.close();
+    }</script>`);
+  });
+  identityProvider.listen(0, "127.0.0.1");
+  await once(identityProvider, "listening");
+  const providerOrigin = "http://127.0.0.1:" + identityProvider.address().port;
   page = createServer((request, response) => {
     if (request.url === "/report.txt") {
       response.writeHead(200, {
@@ -179,6 +189,13 @@ async function runScenarios() {
     response.writeHead(200, { "content-type": "text/html" });
     response.end(
       `<!doctype html><title>Acceptance page</title><h1>Acceptance page</h1>
+      <button id="login">Sign in with fixture provider</button><p id="account"></p>
+      <script>let loginWindow;
+      document.getElementById('login').onclick=()=>{loginWindow=window.open('${providerOrigin}', 'fixtureLogin', 'popup,width=500,height=600')};
+      window.addEventListener('message',e=>{
+        if(e.origin==='${providerOrigin}' && e.source===loginWindow && e.data==='fixture-account-42')
+          document.getElementById('account').textContent='Signed in as '+e.data;
+      });</script>
       <button id="filter" onclick="this.hidden=true; document.querySelector('#record').hidden=false; document.querySelector('#state').textContent='Filter removed'">Remove filter</button>
       <button hidden id="record" onclick="document.querySelector('#details').hidden=false; document.querySelector('#state').textContent+='; record expanded'">Expand first record</button>
       <section hidden id="details"><h2>First record title</h2><label>Draft ID <input oninput="document.querySelector('output').textContent=this.value"></label></section>
@@ -439,6 +456,37 @@ async function runScenarios() {
     );
     await win.getByText(done).first().waitFor({ timeout: 15_000 });
     console.log("acceptance: " + show + " draft filled without confirmation or submission");
+    const loggedIn = "fixture: login callback in " + show;
+    await cli.script([
+      {
+        tools: [
+          observe,
+          actOn(0, "Sign in with fixture provider", "click"),
+          {
+            name: "browser_act",
+            arguments: {
+              action: "wait",
+              text: "Signed in as fixture-account-42",
+              timeout_ms: 8000,
+            },
+          },
+          readPage,
+        ],
+        text: loggedIn,
+      },
+    ]);
+    await send("Sign in to the fixture site and report the account on the original page.");
+    const login = await waitForTurns(++turns, {
+      approve: false,
+      until: () => approveOnce.first().isVisible(),
+    });
+    assert(
+      login?.tools.length === 4 &&
+        login.tools.at(-1).body.includes("Signed in as fixture-account-42"),
+      "Missing cross-origin popup callback on " + show + ": " + login?.tools.at(-1)?.body,
+    );
+    await win.getByText(loggedIn).first().waitFor({ timeout: 15000 });
+    console.log("acceptance: cross-origin popup returned to the " + show + " opener");
   }
 
   if (process.argv.includes("--browser-only")) {
@@ -801,5 +849,6 @@ try {
 } finally {
   await app?.close().catch(() => undefined);
   await new Promise((done) => (page ? page.close(done) : done()));
+  if (identityProvider) await new Promise((done) => identityProvider.close(done));
   await isolated.cleanup();
 }

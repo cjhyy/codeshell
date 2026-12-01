@@ -92,6 +92,7 @@ interface BackgroundTarget {
 
 interface RuntimeEntry {
   unattended: boolean;
+  popupNeedsHuman?: boolean;
   ownerId: string;
   partition: string;
   initialUrl: string;
@@ -398,6 +399,7 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
                 } satisfies BrowserSnapshot;
               }
               const snapshot = await driver.snapshot();
+              if (entry.popupNeedsHuman) snapshot.needsHuman = "Login popup requires human input";
               if (snapshot.needsHuman) this.pauseTarget(entry, full);
               return snapshot;
             }),
@@ -672,6 +674,11 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
         title: entry.title,
         show: false,
         backgroundThrottling: false,
+        onUnattendedPopup: entry.unattended
+          ? () => {
+              entry.popupNeedsHuman = true;
+            }
+          : undefined,
       })
       .then(async (host) => {
         if (entry.disposed || this.entries.get(entry.ownerId) !== entry) {

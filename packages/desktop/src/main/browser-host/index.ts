@@ -1,3 +1,4 @@
+import { registerLoginPopups } from "./login-popup.js";
 /**
  * BrowserHost — 浏览器载体底座(凭证登录窗口 / 后续全收编共用)。
  *
@@ -15,6 +16,7 @@
 import type { ElectronCookieLike } from "../credentials-service.js";
 
 export interface BrowserHostOpenOptions {
+  onUnattendedPopup?: () => void;
   /** 载体形态。第一步只支持 'window'(独立 BrowserWindow)。 */
   kind: "window";
   /** 初始加载的 URL(外部站点,如登录页)。 */
@@ -108,20 +110,11 @@ export async function openBrowserHost(opts: BrowserHostOpenOptions): Promise<Bro
     buildWindowOptions(opts) as Electron.BrowserWindowConstructorOptions,
   );
 
-  // 防外链:非 http(s)/about 的导航拦掉;任何 window.open / target=_blank 一律 deny
-  // (登录窗口不需要弹新窗)。
+  // Keep foreign protocols out of the task window.
   win.webContents.on("will-navigate", (ev, url) => {
     if (shouldBlockNavigation(url)) ev.preventDefault();
   });
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    // 登录流程里偶有跳第三方授权页用 window.open;允许导航在本窗发生,但不开新 OS 窗。
-    // loadURL 不触发 will-navigate,这里得自己走同一道防外链门(否则 window.open 能把顶层
-    // 导到任意站点,绕过 shouldBlockNavigation)。ERR_ABORTED(被后续导航打断)吞掉。
-    if (!shouldBlockNavigation(url) && !win.isDestroyed()) {
-      win.loadURL(url).catch(() => {});
-    }
-    return { action: "deny" };
-  });
+  registerLoginPopups(win.webContents, { unattended: opts.onUnattendedPopup });
 
   if (opts.onFailLoad) {
     win.webContents.on("did-fail-load", (_e, errorCode, errorDescription, validatedURL) => {

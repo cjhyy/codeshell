@@ -1,6 +1,10 @@
 import React, { useEffect, useImperativeHandle, useRef } from "react";
 import type { WebviewElement } from "./types";
 
+// Electron checks for the HTML attribute before Main receives will-attach-webview.
+// React's boolean JSX type does not represent this presence-only custom attribute.
+const popupAttribute: Record<string, string> = { allowpopups: "" };
+
 /**
  * The <webview> with a FROZEN `src` — set once at mount, never re-driven by
  * React afterward. Critical: `src` is a controlled prop, but the guest page
@@ -86,6 +90,7 @@ export const WebviewHost = React.forwardRef<
   return (
     <webview
       ref={viewRef as unknown as React.Ref<HTMLElement>}
+      {...popupAttribute}
       src={frozenSrc}
       partition={frozenPartition}
       style={{ width: "100%", height: "100%", display: "flex" }}
