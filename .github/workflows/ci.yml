@@ -191,7 +191,6 @@ jobs:
             # groups below; the general Desktop process is already at its ceiling.
             ignore: >-
               --path-ignore-patterns '**/desktop/src/host/**'
-              --path-ignore-patterns '**/browser-runtime/playwright-driver.test.ts'
               --path-ignore-patterns '**/browser-library/puppeteer-browser-driver.test.ts'
               --path-ignore-patterns '**/browser-library/browser-inspector.integration.test.ts'
               --path-ignore-patterns '**/src/main/mcp-oauth-issuer.test.ts'
@@ -537,9 +536,6 @@ jobs:
       # The large Desktop Bun process can stall real Chromium load callbacks.
       # Run each browser suite in its own process, keeping every assertion and
       # the same 30-second timeout as the rest of the shard.
-      - name: test Playwright driver integration
-        if: matrix.shard == 'desktop'
-        run: node scripts/run-bun-test-shard.mjs --timeout 30000 packages/desktop/src/main/browser-runtime/playwright-driver.test.ts
       - name: test Puppeteer driver integration
         if: matrix.shard == 'desktop'
         run: node scripts/run-bun-test-shard.mjs --timeout 30000 packages/desktop/src/browser-library/puppeteer-browser-driver.test.ts
