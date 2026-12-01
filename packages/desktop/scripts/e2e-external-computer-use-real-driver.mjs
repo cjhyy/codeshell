@@ -266,7 +266,7 @@ async function setValueInOwnEditor() {
   await cli.scriptCodex([{ computer: [{ ...list, delayMs: 2000 }], text: "real codex: editor" }]);
   await send(win, "codex, which windows does the editor have?");
   await answerCards(["list_windows"], "approve");
-  const listed = await codexTurn(5);
+  const listed = await codexTurn(6);
   const windows = (structured(listed.computer[0]).windows ?? []).filter(
     (entry) => entry.pid === editorPid,
   );
@@ -304,7 +304,7 @@ async function setValueInOwnEditor() {
   ]);
   await send(win, "codex, write the line into the document");
   await answerCards(["get_window_state", "set_value", "get_window_state"], "approve");
-  const written = await codexTurn(6);
+  const written = await codexTurn(7);
   await evidence("real-07-set-value.json", written);
   const [beforeValue, setValue, afterValue] = written.computer;
   assert(
@@ -370,13 +370,23 @@ try {
   });
   // This opted-in harness launches both fixture apps itself. Match their signed
   // identities and system locations exactly before answering the native dialog.
-  await app.evaluate(({ dialog }) => {
+  await app.evaluate(({ dialog }, browserFixtures) => {
     const original = dialog.showMessageBox.bind(dialog);
     dialog.showMessageBox = (owner, options) => {
       if (options?.title !== "电脑操控授权") return original(owner, options);
       const allowed = [
         ["com.apple.calculator", "/System/Applications/Calculator.app"],
         ["com.apple.TextEdit", "/System/Applications/TextEdit.app"],
+        ...(browserFixtures
+          ? [
+              ["com.google.Chrome", "/Applications/Google Chrome.app"],
+              ["com.apple.Safari", "/Applications/Safari.app"],
+              [
+                "com.apple.Safari",
+                "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app",
+              ],
+            ]
+          : []),
       ].some(
         ([id, path]) =>
           options.message === "允许这个会话操控 " + id + "？" &&
@@ -384,7 +394,7 @@ try {
       );
       return Promise.resolve({ response: allowed ? 2 : 0, checkboxChecked: false });
     };
-  });
+  }, process.argv.includes("--browser-fixtures"));
   win = await findCodeShellWindow(app);
   await win.setViewportSize({ width: 1360, height: 860 });
   const errors = captureRendererErrors(win);
@@ -630,10 +640,56 @@ try {
     "acceptance: a new turn verified that both stopped presses left the display unchanged",
   );
 
+  const batch = {
+    name: "run_steps",
+    arguments: {
+      pid: targetPid,
+      window_id: windowId,
+      steps: ["8", "9"].map((name) => ({ click: { role: "button", name } })),
+      observe: {},
+    },
+  };
+  await cli.scriptCodex([{ computer: [batch, read], text: "real codex: verified batch" }]);
+  await send(win, "press 8 and 9 together and verify the result");
+  const batched = await codexTurn(5);
+  await evidence("real-07-run-steps.json", batched.computer);
+  assert(
+    batched.computer[0]?.result &&
+      !batched.computer[0].result.isError &&
+      display(batched.computer[1]) === display(verified.computer[0]) + "89",
+    "The real driver did not apply both scoped batch steps",
+  );
+  await win.getByText("real codex: verified batch").first().waitFor({ timeout: 15000 });
+  console.log(
+    "acceptance: run_steps executed both scoped actions and the calculator confirmed the resulting digits",
+  );
+
   // === set_value into a native text view of a TextEdit instance started here.
   if (editorSkipped) console.log(`acceptance: set_value skipped — ${editorSkipped}`);
   else await setValueInOwnEditor();
 
+  if (process.argv.includes("--browser-fixtures")) {
+    const { verifyRealBrowserFixtures } = await import("./real-computer-browser-fixtures.mjs");
+    await permissionMode(/完全访问权限|Full access/);
+    let turnCount = (await cli.codexEvents()).filter((e) => e.event === "scripted-turn").length;
+    const invoke = async (computer, title) => {
+      const text = "fixture: " + title;
+      await cli.scriptCodex([{ computer, text }]);
+      await send(win, title);
+      const turn = await codexTurn(++turnCount);
+      await win.getByText(text, { exact: true }).first().waitFor({ timeout: 15_000 });
+      return turn.computer;
+    };
+    await verifyRealBrowserFixtures({
+      home: isolated.home,
+      invoke,
+      run,
+      pids,
+      waitFor,
+      assert,
+      evidence,
+    });
+  }
   assert(errors.length === 0, `Renderer errors: ${errors.map((e) => e.message).join("; ")}`);
   console.log("CodeShell external computer use real-driver acceptance: passed");
 } catch (error) {
