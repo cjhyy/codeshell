@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type { PetLongTask, PetLongTaskControlAction } from "../../preload/types";
 import { useT } from "../i18n";
+import { Button } from "@/components/ui/button";
 import { Markdown } from "../Markdown";
 import { useConfirm } from "../ui/DialogProvider";
 import { useOptionalPetState } from "./PetStateProvider";
@@ -79,7 +80,7 @@ export function PetLongTaskCard({
   onControl: (taskId: string, action: PetLongTaskControlAction) => void;
   onClear?: (taskId: string) => Promise<boolean>;
 }) {
-  const { t } = useT();
+  const { t, lang } = useT();
   const confirm = useConfirm();
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [detailExpanded, setDetailExpanded] = React.useState(false);
@@ -113,8 +114,11 @@ export function PetLongTaskCard({
     }
     onControl(task.id, action);
   };
-  const recentEvents = task.events.slice(-6).reverse();
-  const detail = task.waitingFor ?? task.lastError ?? task.summary;
+  const detail =
+    task.waitingFor ??
+    task.lastError ??
+    (task.status === "completed" ? task.resultSummary : undefined) ??
+    task.summary;
   const detailCollapsible = Boolean(
     detail && !task.waitingFor && isLongTaskDetailCollapsible(detail),
   );
@@ -231,7 +235,7 @@ export function PetLongTaskCard({
           <ExternalLink size={12} aria-hidden="true" />
           {t("pet.longTask.openSession")}
         </button>
-        {recentEvents.length > 0 && (
+        {task.events.length > 0 && (
           <button
             type="button"
             aria-expanded={historyOpen}
@@ -278,18 +282,24 @@ export function PetLongTaskCard({
       </div>
 
       {historyOpen && (
-        <ol className="mt-2 space-y-1.5 rounded-xl bg-muted/35 p-2.5">
-          {recentEvents.map((event) => (
-            <li key={event.id} className="flex items-start gap-2 text-[11px] leading-4">
-              <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-muted-foreground/55" />
-              <span className="min-w-0 text-muted-foreground">
-                <span className="font-medium text-foreground">
-                  {t(`pet.longTask.event.${event.kind}`)}
+        <ol className="mt-2 max-h-80 overflow-y-auto space-y-1.5 rounded-xl bg-muted/35 p-2.5">
+          {task.events
+            .slice()
+            .reverse()
+            .map((event) => (
+              <li key={event.id} className="flex items-start gap-2 text-[11px] leading-4">
+                <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-muted-foreground/55" />
+                <span className="min-w-0 text-muted-foreground">
+                  <span className="font-medium text-foreground">
+                    {t(`pet.longTask.event.${event.kind}`)}
+                    <span className="ml-2 font-normal text-muted-foreground">
+                      {new Date(event.at).toLocaleString(lang)}
+                    </span>
+                  </span>
+                  {event.message ? ` — ${event.message}` : ""}
                 </span>
-                {event.message ? ` — ${event.message}` : ""}
-              </span>
-            </li>
-          ))}
+              </li>
+            ))}
         </ol>
       )}
     </article>
@@ -313,6 +323,7 @@ export function PetLongTaskSection({
     clearTerminalLongTasks,
     clearLongTask,
   } = useOptionalPetState();
+  const [visibleCount, setVisibleCount] = React.useState(24);
   const activeCount = longTasks.tasks.filter(
     (task) =>
       task.status !== "completed" && task.status !== "failed" && task.status !== "cancelled",
@@ -391,7 +402,7 @@ export function PetLongTaskSection({
             ...longTasks.tasks.filter((task) => task.id === selectedTaskId),
             ...longTasks.tasks.filter((task) => task.id !== selectedTaskId),
           ]
-            .slice(0, 24)
+            .slice(0, visibleCount)
             .map((task) => (
               <PetLongTaskCard
                 key={task.id}
@@ -402,6 +413,16 @@ export function PetLongTaskSection({
                 onClear={clearLongTask}
               />
             ))}
+          {visibleCount < longTasks.tasks.length && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setVisibleCount((count) => count + 24)}
+            >
+              {t("pet.longTask.showMore")}
+            </Button>
+          )}
         </div>
       )}
     </section>

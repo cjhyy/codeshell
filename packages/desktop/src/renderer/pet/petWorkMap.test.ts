@@ -37,6 +37,24 @@ function pending(
 }
 
 describe("buildPetWorkMap", () => {
+  test("keeps each open request addressable when several share one session", () => {
+    const decisions = [
+      pending("shared", { requestId: "first", routeGeneration: 4 }),
+      pending("shared", { requestId: "second", routeGeneration: 8 }),
+    ];
+    const map = buildPetWorkMap([session("shared")], decisions);
+    expect(map.counts.pending).toBe(2);
+    expect(map.allItems?.map((row) => row.navigation)).toEqual([
+      { agentSessionId: "shared", requestId: "first", routeGeneration: 4 },
+      { agentSessionId: "shared", requestId: "second", routeGeneration: 8 },
+    ]);
+    expect(
+      buildPetWorkMap([session("shared")], decisions, {
+        dismissedIds: new Set(["pending:shared:first"]),
+      }).itemIds.pending,
+    ).toEqual(["pending:shared:second"]);
+  });
+
   test("groups by structured state and keeps ambiguous sessions visible under Other", () => {
     const pending: PetPendingDecision = {
       agentSessionId: "needs-user",

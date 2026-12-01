@@ -1,3 +1,7 @@
+import {
+  parsePetDelegatedTasksQuery,
+  type PetDelegatedTasksQuery,
+} from "@cjhyy/code-shell-pet/protocol";
 import { readBoundedJson, writeOwnerJsonAtomic } from "./bounded-json-store.js";
 import {
   PET_LONG_TASK_SCHEMA_VERSION,
@@ -80,6 +84,55 @@ export class PetLongTaskStore {
   get(taskId: string): PetLongTask | undefined {
     const task = this.tasks.get(taskId);
     return task ? structuredClone(task) : undefined;
+  }
+
+  query(input: PetDelegatedTasksQuery) {
+    const query = parsePetDelegatedTasksQuery(input);
+    if (!query) throw new Error("Invalid delegated task query");
+    const keyword = query.query?.toLowerCase();
+    const matches = [...this.tasks.values()]
+      .filter(
+        (task) =>
+          (!query.taskId || task.id === query.taskId) &&
+          (!query.sessionId || task.sessionId === query.sessionId) &&
+          (!query.status || task.status === query.status) &&
+          (query.since === undefined || task.updatedAt >= query.since) &&
+          (query.until === undefined || task.updatedAt <= query.until) &&
+          (!keyword || task.objective.toLowerCase().includes(keyword)),
+      )
+      .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+    return {
+      more: matches.length > query.limit,
+      tasks: matches.slice(0, query.limit).map((task) => ({
+        taskId: task.id,
+        sessionId: task.sessionId,
+        objective: task.objective.slice(0, 500),
+        status: task.status,
+        phase: task.phase,
+        attempt: task.attempt,
+        createdAt: task.createdAt,
+        updatedAt: task.updatedAt,
+        summary: (
+          task.waitingFor ??
+          task.lastError ??
+          (task.status === "completed" ? task.resultSummary : undefined) ??
+          task.summary
+        )?.slice(0, 800),
+        ...(query.taskId
+          ? {
+              resultSummary: task.resultSummary?.slice(0, 2000),
+              artifacts: task.artifacts
+                .filter((item) => item.kind === "file")
+                .slice(0, 8)
+                .map(({ label, reference }) => ({ label, reference })),
+              hasEarlierEvents: task.events.length > 12,
+              events: task.events
+                .slice(-12)
+                .map(({ kind, at, message }) => ({ kind, at, message: message?.slice(0, 300) })),
+            }
+          : {}),
+      })),
+    };
   }
 
   findByOriginClientMessageId(clientMessageId: string): PetLongTask | undefined {

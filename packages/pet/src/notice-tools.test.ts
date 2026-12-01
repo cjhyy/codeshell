@@ -3,6 +3,8 @@ import type { ToolContext, ToolVisibilityContext } from "@cjhyy/code-shell-core/
 import { createPetModule, PET_MANAGER_TOOL_CATALOG } from "./capability.js";
 import { isPetHostActionRequest } from "./host-actions.js";
 import {
+  delegatedTasksTool,
+  DELEGATED_TASKS_TOOL_NAME,
   MANAGE_TRIGGER_TOOL_NAME,
   manageTriggerTool,
   NOTICES_TOOL_NAME,
@@ -25,6 +27,7 @@ import {
 import { PET_ALLOWED_TOOL_NAMES, PET_BEHAVIOR_PROFILE, PET_SYSTEM_PROMPT } from "./profile.js";
 
 const NOTICE_TOOLS = [
+  DELEGATED_TASKS_TOOL_NAME,
   NOTICES_TOOL_NAME,
   TRIGGERS_TOOL_NAME,
   MANAGE_TRIGGER_TOOL_NAME,
@@ -65,6 +68,20 @@ function visibility(kinds: string[], behaviorProfile = "pet"): ToolVisibilityCon
     profileMeta: { petHostActionKinds: kinds },
   } as unknown as ToolVisibilityContext;
 }
+
+test("DelegatedTasks validates owner filters before requesting a bounded history read", async () => {
+  const { ctx } = hostContext();
+  const { calls, request } = requester({ tasks: [{ taskId: "old-build" }] });
+  expect(await delegatedTasksTool({ limit: 1000 }, ctx, request)).toStartWith("Error:");
+  expect(await delegatedTasksTool({ since: "yesterday" }, ctx, request)).toStartWith("Error:");
+  expect(calls).toHaveLength(0);
+  expect(await delegatedTasksTool({ task_id: "old-build" }, ctx, request)).toContain("old-build");
+  expect(calls[0]).toMatchObject({
+    sessionId: "pet-session",
+    action: "pet.tasks.query",
+    args: { taskId: "old-build", limit: 10 },
+  });
+});
 
 describe("Mimi notice tools: registration and visibility", () => {
   test("are on Mimi's allowlist and in her prompt guidance", () => {
@@ -111,6 +128,7 @@ describe("Mimi notice tools: registration and visibility", () => {
       native.map((tool) => [tool.definition.name, tool.definition.isReadOnly]),
     );
     expect(readOnly).toEqual({
+      DelegatedTasks: true,
       Notices: true,
       Triggers: true,
       ManageTrigger: false,

@@ -13,6 +13,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { PetLatestSessionResult } from "../../preload/types";
+import { SessionNoticeBell } from "../topbar/SessionNoticeBell";
 import { useT } from "../i18n";
 import type { PetSessionEmptyState } from "./SessionStatusSection";
 import { Button } from "@/components/ui/button";
@@ -88,7 +89,7 @@ type LatestResultState =
  * over IPC; external-CLI transcripts are deliberately not copied, so external
  * rows get no affordance.
  */
-function WorkTreeItem({
+export function WorkTreeItem({
   item,
   onOpen,
   onDismiss,
@@ -286,6 +287,9 @@ function WorkTreeItem({
               </>
             ) : (
               <p className="text-sm text-muted-foreground">{t("pet.work.latestResultEmpty")}</p>
+            )}
+            {item.group === "running" && (
+              <SessionNoticeBell showLabel sessionId={item.navigation.agentSessionId} />
             )}
           </div>
         )}

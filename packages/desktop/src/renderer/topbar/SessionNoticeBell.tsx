@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Bell, BellRing } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { IconButton } from "../ui/IconButton";
 import { useT, type TFunction } from "../i18n";
 import type { PetSessionBellState } from "../../shared/pet-notices";
@@ -84,7 +85,9 @@ export function SessionNoticeBellButton({
   pending = false,
   error,
   onToggle,
+  showLabel = false,
 }: {
+  showLabel?: boolean;
   state: PetSessionBellState;
   pending?: boolean;
   error?: string | null;
@@ -96,6 +99,25 @@ export function SessionNoticeBellButton({
     : sessionBellLabel(state, t);
   const notReady = state.on && !!state.imLabel && !!state.ready && state.ready !== "ready";
   const readOnly = isDelegatedOnly(state);
+  if (showLabel) {
+    const Icon = state.on ? BellRing : Bell;
+    return (
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="mt-2 gap-2"
+        data-session-bell={readOnly ? "delegated" : state.on ? "on" : "off"}
+        aria-pressed={state.on}
+        disabled={pending || readOnly}
+        title={label}
+        onClick={onToggle}
+      >
+        <Icon size={14} aria-hidden="true" />
+        {t(state.on ? "pet.work.watchingSession" : "pet.work.watchSession")}
+      </Button>
+    );
+  }
   return (
     <IconButton
       label={label}
@@ -138,10 +160,13 @@ interface SessionBell {
 export function SessionNoticeBell({
   sessionId,
   refreshKey,
+  showLabel,
 }: {
   sessionId: string | null | undefined;
   refreshKey?: unknown;
+  showLabel?: boolean;
 }) {
+  const { t } = useT();
   const [state, setState] = useState<SessionBell | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<{ sessionId: string; message: string } | null>(null);
@@ -204,11 +229,17 @@ export function SessionNoticeBell({
     // The title bar is a window drag region; the bell must opt back out.
     <span style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}>
       <SessionNoticeBellButton
+        showLabel={showLabel}
         state={bell}
         pending={busy}
         error={error?.sessionId === sessionId ? error.message : null}
         onToggle={toggle}
       />
+      {showLabel && error?.sessionId === sessionId && (
+        <span role="alert" className="block text-xs text-status-err">
+          {t("pet.notices.bellFailed", { error: error.message })}
+        </span>
+      )}
     </span>
   );
 }
