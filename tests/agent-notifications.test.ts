@@ -186,6 +186,7 @@ describe("buildNotificationMessage", () => {
     expect(msg).toContain(`<agent id="abc12345" name="Explore" status="completed">`);
     expect(msg).toContain("<description>调研 AI 公司新闻</description>");
     expect(msg).toContain("Found 3 stories.");
+    expect(msg).toContain('AgentSendInput(agent_id="abc12345"');
     expect(msg).toContain("</background-agents-completed>");
   });
 
@@ -202,6 +203,13 @@ describe("buildNotificationMessage", () => {
     expect(msg).toContain(`<agent id="def67890" status="failed">`);
     expect(msg).toContain("<error>Engine timed out after 60s</error>");
     expect(msg).not.toContain("<result>");
+  });
+
+  test.each(["shell", "video", "cc"] as const)("omits agent reuse for %s results", (workKind) => {
+    const msg = buildNotificationMessage([
+      { agentId: "job", workKind, description: "d", status: "completed", enqueuedAt: 0 },
+    ]);
+    expect(msg).not.toContain("AgentSendInput");
   });
 
   test("agent without name omits name attribute", () => {

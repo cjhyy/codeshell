@@ -206,6 +206,7 @@ export async function createComputerUseControl(options: ComputerUseControlOption
       monitor?.observe(event);
       return bus.publish(event);
     },
+    onNotice: (notice) => bus.publishNotice(notice),
     gate,
     onConnections: (count) => setLive(count > 0),
   });

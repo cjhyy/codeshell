@@ -93,6 +93,7 @@ describe("synchronous Agent auto-backgrounds past the threshold", () => {
     const notif = notificationQueue.getSnapshot("s-test")[0];
     expect(notif.status).toBe("completed");
     expect(notif.finalText).toBe("slow result");
+    expect(out).toContain(`AgentSendInput(agent_id="${notif.agentId}"`);
   });
 
   it("reports an auto-backgrounded child's usage once without emitting duplicate usage UI", async () => {
@@ -144,6 +145,7 @@ describe("synchronous Agent auto-backgrounds past the threshold", () => {
     try {
       const out = await agentTool({ prompt: "p", run_in_background: true }, ctx);
       expect(out).toContain("Async agent launched successfully");
+      expect(out).toContain("AgentSendInput");
       expect(ctx.runYield?.peek("background_notification")).toBe(true);
       expect(notificationQueue.getSnapshot("s-test")).toHaveLength(0);
     } finally {

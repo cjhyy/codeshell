@@ -4,7 +4,7 @@
     "kind": "self-contained",
     "status": "excluded",
     "reason": "Can spawn another agent, so an external runtime could recurse into itself, nest approvals, and escape concurrency/budget limits (§12.5). Unlike Bash or Browser, this is not a permission question: the recursion has no owner and no budget to charge, so exposing it would need a nesting model first.",
-    "contractFingerprint": "d5e6c545608af8cb2343c5b9c40a34d1e2e41d183cf87cc75353e030b7ea5ac8"
+    "contractFingerprint": "18b26b20ecb2cc8d79b97bb9067aebfb8498bcebf352238fdc1cb005f425a5ca"
   },
   {
     "tool": "Bash",

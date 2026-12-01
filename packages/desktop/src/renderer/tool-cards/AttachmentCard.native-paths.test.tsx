@@ -92,6 +92,45 @@ describe("native attachment paths", () => {
     },
   );
 
+  test("an HTML attachment opens in the Files panel; ⌘-click hands it to the OS", async () => {
+    const opened: unknown[] = [];
+    const osOpened: unknown[] = [];
+    window.codeshell = {
+      ...window.codeshell,
+      platform: "darwin",
+      openPath: async (...args: unknown[]) => {
+        osOpened.push(args);
+        return "";
+      },
+    } as typeof window.codeshell;
+    const onOpen = (event: Event) => opened.push((event as CustomEvent).detail);
+    window.addEventListener("codeshell:open-file", onOpen);
+    try {
+      await render(
+        <AttachmentCard attachment={{ path: "out/preview.html", kind: "html" }} cwd="/repo" />,
+      );
+      const findButton = (node: any): any =>
+        node.tagName === "BUTTON"
+          ? node
+          : Array.from(node.childNodes ?? [])
+              .map(findButton)
+              .find(Boolean);
+      const button = findButton(container) as Record<string, any>;
+      const propsKey = Object.keys(button).find((key) => key.startsWith("__reactProps$"))!;
+      const click = (metaKey: boolean) =>
+        button[propsKey].onClick({ metaKey, ctrlKey: false, preventDefault() {} });
+      await act(async () => {
+        click(false);
+        click(true);
+        await flushMicrotasks();
+      });
+    } finally {
+      window.removeEventListener("codeshell:open-file", onOpen);
+    }
+    expect(opened).toEqual([{ path: "out/preview.html", cwd: "/repo" }]);
+    expect(osOpened).toEqual([["out/preview.html", "/repo"]]);
+  });
+
   test("an unavailable POSIX media preview keeps its literal filename", async () => {
     window.codeshell = { ...window.codeshell, platform: "linux" };
     await render(<InlineMedia path={String.raw`/owned/a\b.wav`} kind="audio" sessionId="owned" />);

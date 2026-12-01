@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createModelTraceHttp } from "../model-trace-http.js";
 import type { ModelTraceListQuery } from "@cjhyy/code-shell-core/internal";
 import { createHubConfiguration, HubConfigurationError } from "../hub/configuration.js";
-import { createHubFiles } from "../hub/files.js";
+import { createHubFiles, HTML_PREVIEW_ASSETS } from "../hub/files.js";
 import { createHubMcpConfiguration } from "../hub/mcp-configuration.js";
 import { createHubSessions } from "../hub/session-management.js";
 import { createHubSkills } from "../hub/skills-management.js";
@@ -69,7 +69,8 @@ export interface DesktopWebApiOptions {
 
 export interface DesktopWebHttpApi {
   /**
-   * Optional independent authorization for GET/HEAD Panel assets. A handler may
+   * Optional independent authorization for GET/HEAD Panel assets and rendered
+   * .html file previews. A handler may
    * serve only an existing short-lived capability after revalidating its owner
    * and project grant. Return false without writing when no capability matches;
    * the caller must then apply its ordinary access gate. Never accepts API calls.
@@ -341,6 +342,7 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
     return {
       configuration,
       mcp,
+      files,
       active: 0,
       async handle(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
         for (const service of [configuration, skills, mcp, files, history, traces])
@@ -352,6 +354,22 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
         await Promise.allSettled([skills.close(), mcp.close(), files.close()]);
       },
     };
+  }
+
+  /** Serve only an existing preview capability; false when none matches. */
+  async function handleFilePreview(
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<boolean> {
+    if (closed || !["GET", "HEAD", "OPTIONS"].includes(request.method ?? "")) return false;
+    const entry = [...workspaces.values()].find((services) => services.files.ownsPreview(request));
+    if (!entry) return false;
+    entry.active++;
+    try {
+      return await entry.files.servePreview(request, response);
+    } finally {
+      entry.active--;
+    }
   }
 
   function servicesFor(cwd: string) {
@@ -406,9 +424,17 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
       workspaces.clear();
       await Promise.allSettled([...entries.map((entry) => entry.close()), options.onClose?.()]);
     },
+    handleCapabilityAsset: handleFilePreview,
     async handle(request, response, context) {
       const url = new URL(request.url ?? "/", "http://localhost");
       if (!url.pathname.startsWith("/api/v1/")) return false;
+      // A rendered .html preview runs as an opaque origin: no cookie, Origin:null.
+      // Its random capability is matched before the cookie and origin checks.
+      if (url.pathname.startsWith(HTML_PREVIEW_ASSETS)) {
+        if (!(await handleFilePreview(request, response)))
+          json(response, 404, { error: "页面预览已失效，请重新打开。" });
+        return true;
+      }
       try {
         if (closed) throw new HubConfigurationError(503, "桌面远程服务已停止。");
         if (context.isAccessAuthorized?.() === false)

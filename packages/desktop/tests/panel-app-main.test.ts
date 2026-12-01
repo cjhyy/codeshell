@@ -91,18 +91,24 @@ describeIsolated("Panel App protocol", () => {
     return prepared;
   }
 
-  test("registers Panel, theme, and media schemes together as secure before app readiness", () => {
+  test("registers Panel, theme, media, and HTML preview schemes together as secure before app readiness", () => {
     api.registerPanelAppSchemePrivileges();
 
     expect(panelAppElectronMock.privilegedSchemeRegistrations).toHaveLength(1);
     const schemes = panelAppElectronMock.privilegedSchemeRegistrations[0];
     // Electron accepts a single privileged-scheme registration for the app.
-    expect(schemes.map(({ scheme }) => scheme)).toEqual(["csmedia", "cspanel", "cstheme"]);
+    expect(schemes.map(({ scheme }) => scheme)).toEqual([
+      "cshtml",
+      "csmedia",
+      "cspanel",
+      "cstheme",
+    ]);
     expect(schemes.every(({ privileges }) => privileges?.standard && privileges.secure)).toBe(true);
-    expect(schemes.find(({ scheme }) => scheme === "cspanel")?.privileges).toMatchObject({
-      supportFetchAPI: true,
-      corsEnabled: true,
-    });
+    for (const scheme of ["cspanel", "cshtml"])
+      expect(schemes.find((value) => value.scheme === scheme)?.privileges).toMatchObject({
+        supportFetchAPI: true,
+        corsEnabled: true,
+      });
     for (const scheme of ["csmedia", "cstheme"])
       expect(schemes.find((value) => value.scheme === scheme)?.privileges.supportFetchAPI).toBe(
         false,

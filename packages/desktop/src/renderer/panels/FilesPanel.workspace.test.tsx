@@ -265,6 +265,74 @@ describe("FilesPanel workspace identity", () => {
     },
   );
 
+  test("renders an .html file as an isolated page by default, with source one click away", async () => {
+    const previewUrl = `cshtml://${"a".repeat(32)}/preview.html`;
+    const calls: Array<[string, unknown]> = [];
+    let emitOpenUrl: ((payload: { preview: string; url: string }) => void) | undefined;
+    window.codeshell.readLocalFilePreview = async (path, options) => {
+      calls.push([path, options]);
+      return options?.html
+        ? { path, text: null, reason: "binary", size: 0, htmlPreviewUrl: previewUrl }
+        : { path, text: "<h1>page</h1>", size: 14 };
+    };
+    window.codeshell.onHtmlPreviewOpenUrl = (cb) => {
+      emitOpenUrl = cb;
+      return () => (emitOpenUrl = undefined);
+    };
+    cwd = null;
+    project = undefined;
+    engineSessionId = undefined;
+    sessionMainRootId = undefined;
+    revealPath = "/outside/site/preview.html";
+    revealNonce += 1;
+    await render();
+
+    expect(calls).toEqual([
+      ["/outside/site/preview.html", undefined],
+      ["/outside/site/preview.html", { html: true }],
+    ]);
+    const view = findElement(container, "WEBVIEW");
+    expect(reactPropsOf(view)).toMatchObject({
+      src: previewUrl,
+      partition: "codeshell-html-preview",
+    });
+
+    const opened: unknown[] = [];
+    const onOpenUrl = (event: Event) => opened.push((event as CustomEvent).detail);
+    window.addEventListener("codeshell:open-url", onOpenUrl);
+    try {
+      emitOpenUrl?.({ preview: `cshtml://${"b".repeat(32)}/x.html`, url: "https://other.test" });
+      emitOpenUrl?.({ preview: previewUrl, url: "https://example.test/doc" });
+    } finally {
+      window.removeEventListener("codeshell:open-url", onOpenUrl);
+    }
+    expect(opened).toEqual([{ url: "https://example.test/doc" }]);
+
+    await act(async () => {
+      reactPropsOf(findByProps(container, (props) => "data-file-view-toggle" in props)).onClick();
+      await flushMicrotasks();
+    });
+    expect(findElement(container, "WEBVIEW")).toBeUndefined();
+    expect(textOf(container)).toContain("<h1>page</h1>");
+  });
+
+  test("falls back to source when this host cannot render HTML", async () => {
+    window.codeshell.readLocalFilePreview = async (path, options) =>
+      options?.html
+        ? { path, text: null, reason: "missing", size: 0 }
+        : { path, text: "<p>source only</p>", size: 18 };
+    cwd = null;
+    project = undefined;
+    engineSessionId = undefined;
+    sessionMainRootId = undefined;
+    revealPath = "/outside/remote.htm";
+    revealNonce += 1;
+    await render();
+    expect(findElement(container, "WEBVIEW")).toBeUndefined();
+    expect(textOf(container)).toContain("<p>source only</p>");
+    expect(findByProps(container, (props) => "data-file-view-toggle" in props)).toBeUndefined();
+  });
+
   test("keeps an external reveal when switching workspaces from a secondary root", async () => {
     project = {
       ...project!,

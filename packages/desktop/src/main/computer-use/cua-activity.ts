@@ -1,11 +1,12 @@
 import {
+  batchSteps,
   inputLane,
   parseSessionLineage,
   SESSION_META_KEY,
   type InputLane,
 } from "./input-gate-policy.js";
 
-/** Content-free, advisory projection of the pinned Cua Driver 0.34.1 MCP surface.
+/** Content-free, advisory projection of the pinned Cua Driver MCP surface.
  * Input authority and all coordinate validation remain in the driver. */
 export type CuaActivityAction =
   | "observe"
@@ -46,7 +47,14 @@ export interface CuaActivityEvent {
   sessionId?: string;
   /** Target process and its window frame (global points), when observed. */
   pid?: number;
+  /** Start only: the driver's id of the target window, when the call names one. */
+  windowId?: number;
   window?: CuaAvoidRect;
+  /** Start only: the target window is known to be covered, minimized, on another
+   * Space, or closed (CUA window tracker). Absent when visible or unknown. */
+  visibility?: "hidden" | "closed";
+  /** Start only: number of action steps in a `run_steps` batch. */
+  batch?: { total: number };
   /** Category of the control the action lands on. */
   element?: CuaElementKind;
   /** CodeShell app profile id of the target app, when one matches. */
@@ -56,9 +64,10 @@ export interface CuaActivityEvent {
   action: CuaActivityAction;
   phase: "start" | "update" | "end";
   target?: { x: number; y: number };
-  /** Where `target` came from. Only `set_value` uses its element's AX frame:
-   * it has no pointer, so no native cursor position will ever describe it. */
-  targetSource?: "native-cursor" | "element";
+  /** Where `target` came from: the element's AX frame, the pixel the call names
+   * in the window's latest screenshot (same capture, no mutation since), or the
+   * driver's agent cursor. */
+  targetSource?: "native-cursor" | "element" | "pixel";
   avoidRect?: CuaAvoidRect;
   capture: boolean;
   failed?: boolean;
@@ -89,6 +98,8 @@ interface Geometry {
   imageWidth?: number;
   imageHeight?: number;
   captureId?: string;
+  /** The driver snapshot the tokens belong to, when the read named one. */
+  snapshotId?: string;
   tokens: Map<string, ElementGeometry>;
 }
 
@@ -98,7 +109,12 @@ interface Pending {
   pid?: number;
   windowId?: number;
   displayOnly: boolean;
+  /** Moves content under unchanged rows (scroll, drag): their old frames lie. */
+  shifts: boolean;
 }
+
+/** Input that moves content without changing which rows exist. */
+const SHIFTING_TOOLS = new Set(["scroll", "drag"]);
 
 const MAX_WINDOWS = 16;
 const MAX_TOKENS_PER_WINDOW = 2_000;
@@ -177,18 +193,17 @@ function classify(name: string, args: RecordValue): Pick<CuaActivityEvent, "acti
       return { action: "key", capture: false };
     case "move_cursor":
       return { action: "working", capture: false };
+    // A window-scoped screenshot never contains the character or other
+    // windows (measured with 0.66: 0 overlay pixels), so nothing hides for it.
     case "get_window_state":
-      return {
-        action: "observe",
-        capture: args.include_screenshot !== false || typeof args.screenshot_out_file === "string",
-      };
-    case "get_accessibility_tree":
+      return { action: "observe", capture: false };
+    case "run_steps":
+      return { action: "working", capture: false };
     case "list_apps":
     case "list_windows":
     case "get_cursor_position":
     case "get_screen_size":
     case "check_permissions":
-    case "get_agent_cursor_state":
       return { action: "observe", capture: false };
     case "get_desktop_state":
     case "zoom":
@@ -204,6 +219,8 @@ function classify(name: string, args: RecordValue): Pick<CuaActivityEvent, "acti
 /** Stores only bounded geometry and request identities, never text or image data. */
 export class CuaActivityTracker {
   private readonly windows = new Map<string, Geometry>();
+  /** Windows retired by the last mutation, kept only to extend by a diff read. */
+  private readonly carried = new Map<string, Geometry>();
   private desktop?: Geometry;
   private readonly pending = new Map<string, Pending>();
   private sequence = 0;
@@ -223,8 +240,29 @@ export class CuaActivityTracker {
     const name = params.name;
     const identity = windowIdentity(args);
     const classified = classify(name, args);
-    const target = classified.capture ? undefined : this.target(args, name);
-    const element = classified.capture ? undefined : this.element(args);
+    const steps = name === "run_steps" ? batchSteps(args) : undefined;
+    // A batch is shown at its first step whose landing point is known (element
+    // or pixel); later steps follow the native cursor.
+    let subject = args;
+    let target: CuaActivityEvent["target"];
+    if (!classified.capture) {
+      for (const step of steps ?? [{ name, args }]) {
+        const candidate = steps
+          ? {
+              ...step.args,
+              pid: step.args.pid ?? args.pid,
+              window_id: step.args.window_id ?? args.window_id,
+            }
+          : step.args;
+        const found = this.target(candidate, step.name);
+        if (found || !steps) {
+          subject = candidate;
+          target = found;
+          break;
+        }
+      }
+    }
+    const element = classified.capture ? undefined : this.element(subject);
     const avoidRect = element?.avoidRect;
     const frame = classified.capture ? undefined : this.frame(identity);
     const lineage = parseSessionLineage(record(params._meta)?.[SESSION_META_KEY]);
@@ -235,12 +273,17 @@ export class CuaActivityTracker {
       ...(lineage.length ? { sessionId: lineage[lineage.length - 1] } : {}),
       phase: "start",
       ...(identity.pid !== undefined ? { pid: identity.pid } : {}),
+      ...(identity.windowId !== undefined ? { windowId: identity.windowId } : {}),
       ...(frame ? { window: { ...frame } } : {}),
       ...(element ? { element: element.kind } : {}),
       ...(target ? { target } : {}),
-      ...(target && name === "set_value" && typeof args.element_token === "string"
-        ? { targetSource: "element" as const }
-        : {}),
+      // A token names a row of the snapshot the driver still holds (a superseded
+      // token is refused), so its frame is where the action lands. A pixel is
+      // mapped through the latest read's screenshot geometry; every mutation
+      // drops that geometry, so it describes the window as the model saw it.
+      // Pointer input is later refined by the native cursor, when it reports.
+      ...(target ? { targetSource: element ? ("element" as const) : ("pixel" as const) } : {}),
+      ...(steps ? { batch: { total: steps.length } } : {}),
       ...(avoidRect ? { avoidRect: { ...avoidRect } } : {}),
     };
     this.pending.set(key, {
@@ -248,6 +291,10 @@ export class CuaActivityTracker {
       name,
       ...identity,
       displayOnly: args.display_only === true,
+      shifts:
+        SHIFTING_TOOLS.has(name) ||
+        (steps === undefined && name === "run_steps") ||
+        (steps?.some((step) => SHIFTING_TOOLS.has(step.name)) ?? false),
     });
     return event;
   }
@@ -261,16 +308,20 @@ export class CuaActivityTracker {
     this.pending.delete(key);
     const result = record(response.result);
     const failed = response.error !== undefined || result?.isError === true;
-    if (!failed) this.observe(pending, record(result?.structuredContent));
-    if (
-      failed ||
-      (pending.event.action !== "observe" && pending.name !== "get_agent_cursor_state")
-    ) {
+    if (failed || pending.event.action !== "observe") {
       // A mutation can move a window or invalidate an element's placement. Require
       // another observed snapshot rather than inventing a path from old geometry.
+      // The tokens are kept aside: a diff read of the same snapshot lists only
+      // changed rows and vouches for the rest (see observe).
+      this.carried.clear();
+      if (!failed && !pending.shifts)
+        for (const [key, geometry] of this.windows)
+          if (geometry.snapshotId) this.carried.set(key, geometry);
       this.windows.clear();
       this.desktop = undefined;
     }
+    // After the reset: a batch's end-of-batch read is newer than its steps.
+    if (!failed) this.observe(pending, record(result?.structuredContent));
     return {
       id: pending.event.id,
       action: pending.event.action,
@@ -290,6 +341,7 @@ export class CuaActivityTracker {
     }));
     this.pending.clear();
     this.windows.clear();
+    this.carried.clear();
     this.desktop = undefined;
     return events;
   }
@@ -352,6 +404,35 @@ export class CuaActivityTracker {
     }
   }
 
+  /** The previous snapshot's tokens, renamed into `snapshotId`, when `value` is
+   * a diff against exactly that snapshot. Rows the diff lists are replaced by
+   * the caller; a `reindexed:` line means row numbers moved, so nothing carries. */
+  private extended(
+    previous: Geometry | undefined,
+    value: RecordValue,
+    snapshotId: string | undefined,
+  ): Map<string, ElementGeometry> | undefined {
+    if (
+      !previous?.snapshotId ||
+      !snapshotId ||
+      value.since_status !== "diff" ||
+      value.since !== previous.snapshotId ||
+      !this.fresh(previous)
+    )
+      return;
+    const diff = typeof value.tree_diff === "string" ? value.tree_diff : "";
+    // A driver-generated marker line, not prose.
+    if (diff.split("\n").some((row) => row.startsWith("reindexed:"))) return;
+    const prefix = `${previous.snapshotId}:`;
+    const tokens = new Map<string, ElementGeometry>();
+    for (const [token, element] of previous.tokens) {
+      if (!token.startsWith(prefix)) continue;
+      tokens.set(`${snapshotId}:${token.slice(prefix.length)}`, element);
+      if (tokens.size >= MAX_TOKENS_PER_WINDOW) break;
+    }
+    return tokens;
+  }
+
   private observe(pending: Pending, value: RecordValue | undefined): void {
     if (!value || pending.displayOnly) return;
     if (pending.name === "get_desktop_state") {
@@ -370,13 +451,29 @@ export class CuaActivityTracker {
       };
       return;
     }
-    if (pending.name !== "get_window_state") return;
-    const { pid, windowId } = pending;
+    let pid = pending.pid;
+    let windowId = pending.windowId;
+    if (pending.name === "run_steps") {
+      // The end-of-batch read names its own window (steps may name an app).
+      value = record(record(value.observation)?.state);
+      if (!value) return;
+      pid = integer(value.pid);
+      windowId = integer(value.window_id);
+    } else if (pending.name !== "get_window_state") return;
     if (pid === undefined || windowId === undefined) return;
     const key = `${pid}:${windowId}`;
+    const previous = this.windows.get(key) ?? this.carried.get(key);
     this.windows.delete(key);
+    this.carried.delete(key);
     if (value.pid !== pid || value.window_id !== windowId) return;
-    const geometry: Geometry = { pid, windowId, at: this.now(), tokens: new Map() };
+    const snapshotId = typeof value.snapshot_id === "string" ? value.snapshot_id : undefined;
+    const geometry: Geometry = { pid, windowId, at: this.now(), snapshotId, tokens: new Map() };
+    const extended = this.extended(previous, value, snapshotId);
+    if (extended) {
+      geometry.tokens = extended;
+      // A diff read without pixels still describes the same window frame.
+      if (!record(value.window_bounds)) geometry.frame = previous?.frame;
+    }
     const bounds = record(value.window_bounds);
     geometry.frame = parseCuaAvoidRect(bounds);
     if (

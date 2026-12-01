@@ -26,6 +26,7 @@ async function activityServer(ack = true, gate: InputGateState | null = OPEN) {
   const folder = mkdtempSync(join(tmpdir(), "cua-act-"));
   const path = join(folder, "a.sock");
   const events: any[] = [];
+  const notices: any[] = [];
   const sockets = new Set<Socket>();
   let connections = 0;
   const server: Server = createServer((socket) => {
@@ -44,6 +45,10 @@ async function activityServer(ack = true, gate: InputGateState | null = OPEN) {
           if (gate) socket.write(`${JSON.stringify({ type: "gate", gate })}\n`);
           continue;
         }
+        if (event.type === "notice") {
+          notices.push(event.notice);
+          continue;
+        }
         events.push(event);
         if (ack)
           socket.write(`${JSON.stringify({ id: event.id, phase: event.phase, ok: true })}\n`);
@@ -56,7 +61,7 @@ async function activityServer(ack = true, gate: InputGateState | null = OPEN) {
     server.close();
     rmSync(folder, { recursive: true, force: true });
   });
-  return { folder, path, events, sockets, connections: () => connections };
+  return { folder, path, events, notices, sockets, connections: () => connections };
 }
 
 const ECHO_DRIVER = `#!/usr/bin/env node\nconst readline=require('node:readline');\nif(process.env.CODE_SHELL_CUA_ACTIVITY_TOKEN)process.exit(9);\nreadline.createInterface({input:process.stdin}).on('line',line=>{const r=JSON.parse(line);if(r.id===undefined)return;process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:r.id,result:{content:[{type:'text',text:JSON.stringify({args:process.argv.slice(2),request:r})}]}})+'\\n')});\n`;
@@ -204,11 +209,16 @@ describe("CUA activity proxy", () => {
           { name: "click", description: "Click." },
           { name: "page", description: "Legacy browser." },
           { name: "get_browser_state", description: "Browser state." },
+          { name: "run_script", description: "Script." },
+          { name: "set_agent_cursor_motion", description: "Cursor." },
+          { name: "start_recording", description: "Record." },
+          { name: "kill_app", description: "Kill." },
+          { name: "run_steps", description: "Batch." },
         ],
       },
     };
     const annotated = annotateToolList(listed) as any;
-    expect(annotated.result.tools.map((tool: any) => tool.name)).toEqual(["click"]);
+    expect(annotated.result.tools.map((tool: any) => tool.name)).toEqual(["click", "run_steps"]);
     expect(annotateToolList(annotated)).toBeUndefined();
   });
 
@@ -371,9 +381,14 @@ describe("CUA activity proxy", () => {
     );
     expect(responses).toHaveLength(2);
     expect(responses[0].id).toBe(1);
-    expect(responses[0].result.structuredContent.elements).toHaveLength(7);
+    // The full page was read (with frames for presentation), but the model asked
+    // for no elements, so it gets none.
+    expect(responses[0].result.structuredContent.elements).toBeUndefined();
     // The caller sees the private re-read's answer, which got the default budget.
-    expect(seen(responses[0])).toMatchObject({ read: 2, args: { timeout_ms: 3000 } });
+    expect(seen(responses[0])).toMatchObject({
+      read: 2,
+      args: { timeout_ms: 3000, tree_format: "both" },
+    });
     expect(seen(responses[0]).id).toMatch(/^codeshell-reread-/);
     // An explicit budget is the caller's; the page is no longer sparse.
     expect(seen(responses[1])).toMatchObject({ id: 2, read: 3, args: { timeout_ms: 800 } });
@@ -406,6 +421,8 @@ describe("CUA activity proxy", () => {
     expect(JSON.stringify(responses)).not.toContain("secret");
     // The refused input never reached the observer; only the read did.
     expect(server.events.every((event) => event.action === "observe")).toBe(true);
+    // The character is told why, without the input's content.
+    expect(server.notices).toEqual([{ kind: "refused", reason: "user-stop" }]);
   }, 10_000);
 
   test("foreground input is refused while the user is active; background input proceeds", async () => {

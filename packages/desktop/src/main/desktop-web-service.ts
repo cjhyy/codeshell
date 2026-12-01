@@ -236,8 +236,9 @@ export function createDesktopWebService(options: {
   return {
     ...api,
     async handleCapabilityAsset(request, response) {
-      if (!["GET", "HEAD"].includes(request.method ?? "")) return false;
-      return handlePanelAsset(request, response);
+      if (!["GET", "HEAD", "OPTIONS"].includes(request.method ?? "")) return false;
+      if (request.method !== "OPTIONS" && (await handlePanelAsset(request, response))) return true;
+      return (await api.handleCapabilityAsset?.(request, response)) ?? false;
     },
     async handle(request, response, context) {
       const pathname = new URL(request.url ?? "/", "http://localhost").pathname;

@@ -7,6 +7,7 @@ import type { ProjectRuntimeConnection } from "./types.js";
 import { ProjectRegistryError } from "./registry.js";
 import { createLinkBrowserHandoff } from "../links/browser-handoff.js";
 import type { LinkAuthorization } from "@cjhyy/code-shell-link";
+import { HTML_PREVIEW_ASSET_PATH, HTML_PREVIEW_ASSETS, HTML_PREVIEW_ROUTE } from "../hub/files.js";
 
 export type RuntimeTarget = ProjectRuntimeConnection;
 
@@ -24,6 +25,9 @@ const PROJECT_PATH = new RegExp(`^/p/(${UUID})(/.*)$`);
 const API_PATH =
   /^\/api\/v1\/(?:configuration|mcp|skills|links|panels|panel-assets|files|sessions|uploads)(?:\/|$)/;
 const ASSET_PATH = /^\/api\/v1\/panel-assets\/([A-Za-z0-9_-]{43})\//;
+/** Rendered .html previews reuse the Panel asset capability path through the proxy. */
+const capabilityToken = (pathname: string) =>
+  ASSET_PATH.exec(pathname)?.[1] ?? HTML_PREVIEW_ASSET_PATH.exec(pathname)?.[1];
 const PREPARE_PATH = "/api/v1/panels/runtime/prepare";
 const MAX_REQUEST_BYTES = 32 * 1024 * 1024;
 const MAX_PREPARE_BYTES = 1024 * 1024;
@@ -251,7 +255,7 @@ export function createProjectRuntimeProxy(options: ProjectRuntimeProxyOptions) {
   async function acquireAsset(req: IncomingMessage, route: Route): Promise<Lease> {
     if (!["GET", "HEAD", "OPTIONS"].includes(req.method ?? ""))
       throw new ProxyError(405, "Panel assets are read-only");
-    const token = ASSET_PATH.exec(route.pathname)?.[1];
+    const token = capabilityToken(route.pathname);
     const key = `${route.projectId}:${token}`;
     const grant = token && assets.get(key);
     if (!grant || grant.expiresAt <= Date.now()) {
@@ -294,6 +298,20 @@ export function createProjectRuntimeProxy(options: ProjectRuntimeProxyOptions) {
     const key = `${lease.projectId}:${match[1]}`;
     if (assets.has(key)) throw new ProxyError(502, "Runtime returned a duplicate panel grant");
     assets.set(key, { lease, instanceId: value.instanceId, expiresAt: value.expiresAt });
+    lease.assets.add(key);
+  }
+
+  /** The runtime minted a file preview for this lease; its frame will send no cookie. */
+  function rememberFilePreview(lease: Lease, bytes: Buffer) {
+    const value = JSON.parse(bytes.toString("utf8"));
+    const match = typeof value.url === "string" && HTML_PREVIEW_ASSET_PATH.exec(value.url);
+    if (!match || !Number.isFinite(value.expiresAt) || value.expiresAt <= Date.now())
+      throw new ProxyError(502, "Runtime returned an invalid file preview");
+    if (assets.size >= MAX_ASSETS || lease.assets.size >= MAX_ASSETS_PER_LEASE)
+      throw new ProxyError(503, "Too many panel resource grants");
+    const key = `${lease.projectId}:${match[1]}`;
+    if (assets.has(key)) throw new ProxyError(502, "Runtime returned a duplicate file preview");
+    assets.set(key, { lease, instanceId: "", expiresAt: value.expiresAt });
     lease.assets.add(key);
   }
 
@@ -429,8 +447,12 @@ export function createProjectRuntimeProxy(options: ProjectRuntimeProxyOptions) {
             req.method === "GET" &&
             route.pathname === "/api/v1/links" &&
             incoming.statusCode === 200;
+          const filePreview =
+            req.method === "GET" &&
+            route.pathname === HTML_PREVIEW_ROUTE &&
+            incoming.statusCode === 200;
           let bytes =
-            prepare || renew || linkCatalog
+            prepare || renew || linkCatalog || filePreview
               ? await readBounded(incoming, MAX_PREPARE_BYTES)
               : undefined;
           if (bytes) {
@@ -445,6 +467,7 @@ export function createProjectRuntimeProxy(options: ProjectRuntimeProxyOptions) {
                 snapshot.capabilities.browserHandoff = 1;
               bytes = Buffer.from(JSON.stringify(snapshot));
             } else if (prepare) rememberPrepare(lease, bytes);
+            else if (filePreview) rememberFilePreview(lease, bytes);
             else if (renew) {
               const { expiresAt } = JSON.parse(bytes.toString("utf8"));
               if (!Number.isFinite(expiresAt) || expiresAt <= Date.now())
@@ -492,9 +515,11 @@ export function createProjectRuntimeProxy(options: ProjectRuntimeProxyOptions) {
     try {
       const route = parseRoute(req.url!);
       if (route.pathname === "/ws") throw new ProxyError(426, "WebSocket upgrade required");
-      const lease = route.pathname.startsWith("/api/v1/panel-assets/")
-        ? await acquireAsset(req, route)
-        : await acquire(req, route.projectId);
+      const lease =
+        route.pathname.startsWith("/api/v1/panel-assets/") ||
+        route.pathname.startsWith(HTML_PREVIEW_ASSETS)
+          ? await acquireAsset(req, route)
+          : await acquire(req, route.projectId);
       if (req.aborted || res.destroyed) return true;
       const handoff = /^\/api\/v1\/links\/authorizations\/([a-f0-9-]{36})\/browser$/.exec(
         route.pathname,

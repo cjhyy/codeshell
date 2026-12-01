@@ -1,5 +1,9 @@
 import { remoteRunLedger } from "../operations/host-transport.js";
 import { rebaseToolSelection, isToolCacheCompaction } from "./tool-cache-cycle.js";
+import {
+  isUnpersistedHistoryCompaction,
+  persistCompactionCheckpoint,
+} from "./compaction-checkpoint.js";
 import { normalizeSessionToolSelection } from "../tool-system/run-tool-surface.js";
 /**
  * Engine — the main facade that wires all components together.
@@ -434,6 +438,8 @@ export class Engine {
   };
   private lastSessionId: string | undefined;
   private compactedMessagesBySession = new Map<string, Message[]>();
+  /** Strategy of the current run's compaction that only the cache above holds, by session. */
+  private readonly unpersistedCompactions = new Map<string, string>();
   private workspaceAuthorities = new SessionWorkspaceAuthorityTracker();
   /**
    * SIDs whose ctx-bar seed we've already emitted in this process. The seed
@@ -2236,7 +2242,14 @@ export class Engine {
       usageBaseline,
       userContextMsg,
       dynamicContextMsg,
-      setCompactedMessages: (s, msgs) => this.compactedMessagesBySession.set(s, msgs),
+      setCompactedMessages: (s, msgs) => {
+        this.compactedMessagesBySession.set(s, msgs);
+        // A finished sub-agent is continued by a new Engine: only disk carries this cache.
+        const compaction = this.unpersistedCompactions.get(s);
+        this.unpersistedCompactions.delete(s);
+        if (compaction && this.config.isSubAgent === true)
+          persistCompactionCheckpoint(session.transcript, msgs, compaction);
+      },
       setLastMessages: (msgs) => {
         this.lastMessages = msgs;
       },
@@ -3517,7 +3530,9 @@ export class Engine {
     // post_compact hook on the next turn (ContextManager itself doesn't
     // know about HookRegistry — the buffer is the seam).
     let pendingCompactInfo: { strategy: string; before: number; after: number } | null = null;
+    this.unpersistedCompactions.delete(sid);
     contextManager.setOnCompact((info) => {
+      if (isUnpersistedHistoryCompaction(info)) this.unpersistedCompactions.set(sid, info.strategy);
       if (isToolCacheCompaction(info)) {
         toolCtx.refreshRunToolEligibility?.();
         toolCtx.runToolSurface?.rebase();

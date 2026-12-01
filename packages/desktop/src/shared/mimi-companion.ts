@@ -31,6 +31,29 @@ export type MimiCompanionElement =
   | "scroll"
   | "other";
 
+/** Why the execution side refused input (see input-gate-policy). */
+export type MimiCompanionRefusal =
+  | "user-stop"
+  | "chat-open"
+  | "user-active"
+  | "session-cancelled"
+  | "host-unavailable"
+  | "tool-withheld"
+  | "tool-not-offered"
+  | "user-in-target";
+
+/** The work's situation as the character should show it. Content-free. */
+export interface MimiCompanionWork {
+  /** Input to the window the user is working in is held until they pause. */
+  held?: boolean;
+  /** Input was just refused, and why (cleared after a moment). */
+  refused?: MimiCompanionRefusal;
+  /** The current target window is covered/minimized/elsewhere, or closed. */
+  visibility?: "hidden" | "closed";
+  /** Input operations so far in this run. */
+  steps?: number;
+}
+
 /** Work Mimi is keeping track of, as counts only: a badge over the moving character. */
 export interface MimiCompanionAttention {
   running: number;
@@ -81,6 +104,17 @@ export interface MimiCompanionState {
   };
   preview: boolean;
   attention?: MimiCompanionAttention;
+  work?: MimiCompanionWork;
+  /** Where the work happens, in this surface's local DIP: the target window's
+   * frame and the control's frame. Only while that window is in sight. */
+  stage?: { window?: MimiCompanionRect; element?: MimiCompanionRect };
+  /** Settings → Computer Use: highlights on/off and animation intensity. */
+  preferences?: {
+    highlights: boolean;
+    motion: "light" | "standard" | "rich";
+    /** Edited motion rules (JSON of a MotionProfile diff), validated by the renderer. */
+    motionProfile?: string;
+  };
   /** Execution gate as the user should see it. The character cannot enforce it. */
   control?: {
     stopped: boolean;

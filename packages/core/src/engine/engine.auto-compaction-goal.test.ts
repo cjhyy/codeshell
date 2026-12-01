@@ -165,6 +165,9 @@ describe("Engine auto-compaction Goal accounting", () => {
 
     expect(result.reason).toBe("completed");
     expect(scenario.summaryCalls).toBeGreaterThan(0);
+    // Only sub-agents, continued by a new Engine, record automatic compaction.
+    const transcript = engine.getSessionManager().resume(result.sessionId!).transcript;
+    expect(transcript.getEvents("context_checkpoint")).toHaveLength(0);
     expect(scenario.judgeCalls).toBe(1);
     expect(engine.getSessionManager().resume(result.sessionId!).state).toMatchObject({
       cacheUsageVersion: 1,

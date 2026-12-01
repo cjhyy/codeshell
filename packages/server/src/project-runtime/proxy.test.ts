@@ -143,6 +143,19 @@ async function fixture() {
         });
       } else if (req.url === `/api/v1/panels/runtime/${instanceId}/renew`) {
         json(res, { expiresAt: Date.now() + 60_000 });
+      } else if (req.url?.startsWith("/api/v1/files/html-preview?")) {
+        json(res, {
+          path: "site/page.html",
+          url: `/api/v1/files/html-preview/${assetToken.replace(/^./, "F")}/page.html`,
+          expiresAt: Date.now() + 60_000,
+        });
+      } else if (req.url?.startsWith("/api/v1/files/html-preview/")) {
+        res.writeHead(200, {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy": "sandbox allow-scripts",
+          "Access-Control-Allow-Origin": "*",
+        });
+        res.end("<p>rendered page</p>");
       } else if (req.url?.startsWith("/api/v1/panel-assets/")) {
         res.writeHead(200, { "Content-Type": "text/html", "Access-Control-Allow-Origin": "*" });
         res.end("<p>isolated panel</p>");
@@ -473,6 +486,25 @@ test("only registered panel assets work without cookies, are bound to owner/proj
   expect((await asset()).status).toBe(200);
   await f.fetchProject(`/api/v1/panels/runtime/${f.instanceId}`, { method: "DELETE" });
   expect((await asset()).status).toBe(410);
+});
+
+test("a minted .html preview works without cookies only in its project and ends with its owner", async () => {
+  const f = await fixture();
+  const minted = (await (
+    await f.fetchProject("/api/v1/files/html-preview?path=site/page.html")
+  ).json()) as { url: string };
+  expect(minted.url).toMatch(/^\/api\/v1\/files\/html-preview\/F/);
+  const page = (project = PROJECT_A, path = minted.url) =>
+    fetch(`${f.origin}/p/${project}${path}`, { headers: { origin: "null" } });
+  const response = await page();
+  expect(await response.text()).toBe("<p>rendered page</p>");
+  expect(response.headers.get("content-security-policy")).toBe("sandbox allow-scripts");
+  expect((await page(PROJECT_B)).status).toBe(410);
+  expect(
+    (await page(PROJECT_A, minted.url.replace(/\/F[^/]+\//, `/${"G".repeat(43)}/`))).status,
+  ).toBe(410);
+  await f.proxy.revokeOwner("owner-a");
+  expect((await page()).status).toBe(410);
 });
 
 test("forwards actual text/binary socket frames and owner revocation closes HTTP streams, WS peers and internal sessions", async () => {

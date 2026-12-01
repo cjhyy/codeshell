@@ -17,7 +17,7 @@ import type { ChildWriterLease, LiveChildControl } from "./agent-registry.js";
 import { ensureAgentHeartbeat } from "./agent-heartbeat.js";
 import { writeAgentOutputFile } from "./agent-output-file.js";
 import { createTranscriptTranslator } from "./agent-transcript-translator.js";
-import { notificationQueue } from "./agent-notifications.js";
+import { agentFollowUpHint, notificationQueue } from "./agent-notifications.js";
 import { nanoid } from "nanoid";
 import { logger } from "../../logging/logger.js";
 import {
@@ -717,6 +717,7 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
       `agent_id: ${agentId} (internal — do not show to user)`,
       `description: ${description}`,
       ``,
+      agentFollowUpHint(agentId),
       `The agent is working in the background. You will be notified automatically when it completes.`,
       `Briefly tell the user what you launched and end your response. Do not generate any other text — agent results will arrive in a subsequent message.`,
       `If you need to stop it: AgentCancel(agent_id="${agentId}").`,
@@ -989,6 +990,7 @@ async function runSyncSubAgent(args: {
         `agent_id: ${agentId} (internal — do not show to user)`,
         `description: ${description}`,
         ``,
+        agentFollowUpHint(agentId),
         `It is still running and you will be notified automatically when it completes.`,
         `Briefly tell the user it's running in the background and either continue with other work or end your response. Do not sleep or poll.`,
         `If you need to stop it: AgentCancel(agent_id="${agentId}").`,
@@ -1013,7 +1015,7 @@ async function runSyncSubAgent(args: {
       });
       return [
         `agent_id: ${agentId} (internal — do not show to user)`,
-        `For related follow-up work, use AgentSendInput(agent_id="${agentId}", prompt="...") with only the incremental instruction.`,
+        agentFollowUpHint(agentId),
         "",
         winner.text,
       ].join("\n");

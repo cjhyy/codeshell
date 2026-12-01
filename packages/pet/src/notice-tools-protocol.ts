@@ -13,6 +13,9 @@
  * `notificationSettingsMutation`) the host runs after the turn.
  */
 
+import { isPetLongTaskStatus, type PetLongTaskStatus } from "./long-task.js";
+
+export const PET_DELEGATED_TASKS_QUERY_ACTION = "pet.tasks.query";
 export const PET_NOTICES_QUERY_ACTION = "pet.notices.query";
 export const PET_TRIGGERS_QUERY_ACTION = "pet.triggers.query";
 export const PET_NOTIFICATION_SETTINGS_QUERY_ACTION = "pet.notifications.read";
@@ -160,6 +163,46 @@ export function parsePetNoticesQuery(value: unknown): PetNoticesQuery | undefine
     ...(sessionId !== undefined ? { sessionId } : {}),
     ...(since !== undefined ? { since } : {}),
     ...(until !== undefined ? { until } : {}),
+    limit,
+  };
+}
+
+export interface PetDelegatedTasksQuery {
+  taskId?: string;
+  sessionId?: string;
+  status?: PetLongTaskStatus;
+  query?: string;
+  since?: number;
+  until?: number;
+  limit: number;
+}
+
+export function parsePetDelegatedTasksQuery(value: unknown): PetDelegatedTasksQuery | undefined {
+  if (
+    !isRecord(value) ||
+    !onlyKeys(value, ["taskId", "sessionId", "status", "query", "since", "until", "limit"])
+  )
+    return undefined;
+  const { taskId, sessionId, status, query, since, until, limit } = value;
+  if (taskId !== undefined && (typeof taskId !== "string" || !OPAQUE_ID.test(taskId)))
+    return undefined;
+  if (sessionId !== undefined && (typeof sessionId !== "string" || !OPAQUE_ID.test(sessionId)))
+    return undefined;
+  if (status !== undefined && !isPetLongTaskStatus(status))
+    return undefined;
+  if (query !== undefined && (typeof query !== "string" || !query.trim() || query.length > 128))
+    return undefined;
+  if (since !== undefined && !isEpoch(since)) return undefined;
+  if (until !== undefined && !isEpoch(until)) return undefined;
+  if (since !== undefined && until !== undefined && since > until) return undefined;
+  if (!inRange(limit, { min: 1, max: 20 })) return undefined;
+  return {
+    taskId,
+    sessionId,
+    status,
+    query: query?.trim(),
+    since,
+    until,
     limit,
   };
 }

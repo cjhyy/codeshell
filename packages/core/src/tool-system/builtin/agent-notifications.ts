@@ -1154,12 +1154,18 @@ function escapeXmlAttr(value: string): string {
   return escapeXmlText(value).replace(/"/g, "&quot;");
 }
 
+export function agentFollowUpHint(agentId: string): string {
+  return `For related follow-up work, use AgentSendInput(agent_id=${JSON.stringify(agentId)}, prompt="...") with only the incremental instruction.`;
+}
+
 export function buildNotificationMessage(
   values: readonly (NotificationItem | ResultEnvelope)[],
 ): string {
-  const items = asNotificationItems(values);
-  const agents = items
-    .map((item) => {
+  const agents = values
+    .map((value) => {
+      const item = "kind" in value ? resultEnvelopeToItem(value) : value;
+      // A cross-session reply also has workKind "agent", but its workId is a message ID.
+      const childId = "kind" in value ? value.from.agentId : item.agentId;
       const nameAttr = item.name ? ` name="${escapeXmlAttr(item.name)}"` : "";
       const ccAttr = item.ccSessionId ? ` ccSessionId="${escapeXmlAttr(item.ccSessionId)}"` : "";
       // A run that was refused operations did not do everything it was asked to;
@@ -1182,7 +1188,11 @@ export function buildNotificationMessage(
           : item.status === "cancelled"
             ? `    <cancelled>${escapeXmlText(item.error ?? "cancelled")}</cancelled>`
             : `    <error>${escapeXmlText(item.error ?? "")}</error>`;
-      return [opening, description, body, "  </agent>"].join("\n");
+      const lines = [opening, description, body];
+      if (childId && item.status === "completed" && (item.workKind ?? "agent") === "agent") {
+        lines.push(`    <follow-up>${escapeXmlText(agentFollowUpHint(childId))}</follow-up>`);
+      }
+      return [...lines, "  </agent>"].join("\n");
     })
     .join("\n");
   return [

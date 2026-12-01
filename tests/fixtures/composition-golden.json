@@ -1,5 +1,5 @@
 {
-  "baselineCommit": "5569752758693260f155e6ea589351d3cefa1bf5",
+  "baselineCommit": "906b28147b5b18de2075fb02ef8244f71ff06757",
   "snapshot": {
     "version": 1,
     "modules": [
@@ -188,7 +188,10 @@
         "name": "AgentStatus",
         "moduleId": "core",
         "exposure": "preset-tags",
-        "presetTags": []
+        "presetTags": [
+          "harness-min",
+          "general"
+        ]
       },
       {
         "name": "AgentCancel",
@@ -203,7 +206,10 @@
         "name": "AgentSendInput",
         "moduleId": "core",
         "exposure": "preset-tags",
-        "presetTags": []
+        "presetTags": [
+          "harness-min",
+          "general"
+        ]
       },
       {
         "name": "EnterPlanMode",
@@ -748,6 +754,15 @@
       },
       {
         "name": "SendMessage",
+        "moduleId": "pet",
+        "exposure": "preset-tags",
+        "presetTags": [
+          "harness-min",
+          "general"
+        ]
+      },
+      {
+        "name": "DelegatedTasks",
         "moduleId": "pet",
         "exposure": "preset-tags",
         "presetTags": [
