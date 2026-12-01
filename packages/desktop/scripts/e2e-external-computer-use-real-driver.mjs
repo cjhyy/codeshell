@@ -303,7 +303,6 @@ async function setValueInOwnEditor() {
     },
   ]);
   await send(win, "codex, write the line into the document");
-  await answerCards(["get_window_state", "set_value", "get_window_state"], "approve");
   const written = await codexTurn(7);
   await evidence("real-07-set-value.json", written);
   const [beforeValue, setValue, afterValue] = written.computer;
@@ -392,7 +391,10 @@ try {
           options.message === "允许这个会话操控 " + id + "？" &&
           options.detail.split("\n")[0] === path,
       );
-      return Promise.resolve({ response: allowed ? 2 : 0, checkboxChecked: false });
+      return Promise.resolve({
+        response: allowed && !globalThis.denyFixtureGrant ? 2 : 0,
+        checkboxChecked: false,
+      });
     };
   }, process.argv.includes("--browser-fixtures"));
   win = await findCodeShellWindow(app);
@@ -552,13 +554,10 @@ try {
     .click();
   await selectModel(win, CODEX_MODEL);
   await permissionMode(/默认权限|Default/);
-  const codexCard = win.getByText(/Codex (想操控你的电脑|wants to control your computer)/);
 
-  // Default permission: every call asks, the card names the real tool.
+  // Default mode obtains an application grant at the proxy.
   await cli.scriptCodex([{ computer: [read, press("4"), read], text: "real codex: pressed 4" }]);
   await send(win, "codex, press 4");
-  await codexCard.first().waitFor({ timeout: 30_000 });
-  await answerCards(["get_window_state", "click", "get_window_state"], "approve");
   const codexPressed = await codexTurn(1);
   await evidence("real-04-codex-press-4.json", codexPressed);
   const [codexBefore, codexClick, codexAfter] = codexPressed.computer;
@@ -575,30 +574,33 @@ try {
   );
   await win.getByText("real codex: pressed 4").first().waitFor({ timeout: 15_000 });
   console.log(
-    `acceptance: Codex card named the tool; approved AX press landed: ${display(codexBefore)} -> ${display(codexAfter)}`,
+    `acceptance: Codex default mode used its application grant; AX press landed: ${display(codexBefore)} -> ${display(codexAfter)}`,
   );
 
-  // Deny: the decline reaches Codex and the driver is never called.
-  await cli.scriptCodex([{ computer: [read, press("5"), read], text: "real codex: denied" }]);
-  await send(win, "codex, press 5");
-  await codexCard.first().waitFor({ timeout: 30_000 });
-  await answerCards(
-    ["get_window_state", "click", "get_window_state"],
-    ["approve", "deny", "approve"],
+  const appGrant = await win.evaluate(async () =>
+    (await globalThis.codeshell.computerUse.status()).applicationGrants.find(
+      (g) => g.bundle === "com.apple.calculator",
+    ),
   );
+  assert(appGrant, "Calculator application grant is missing");
+  await win.evaluate((id) => globalThis.codeshell.computerUse.revokeApp(id), appGrant.id);
+  await app.evaluate(() => {
+    globalThis.denyFixtureGrant = true;
+  });
+  await cli.scriptCodex([
+    { computer: [observedPress(codexAfter, "5")], text: "real codex: denied" },
+  ]);
+  await send(win, "codex, press 5");
   const codexDenied = await codexTurn(2);
   await evidence("real-05-codex-deny.json", codexDenied);
-  const [deniedBefore, deniedClick, deniedAfter] = codexDenied.computer;
   assert(
-    deniedClick.asked &&
-      deniedClick.answer === "decline" &&
-      deniedClick.result === null &&
-      display(deniedAfter) === display(deniedBefore) &&
-      display(deniedBefore) === display(codexAfter),
-    `A denied Codex press changed something: ${display(deniedBefore)} -> ${display(deniedAfter)}; ${JSON.stringify(deniedClick).slice(0, 800)}`,
+    refusal(codexDenied.computer[0]) === "app-permission",
+    "The declined application grant did not block the press",
   );
   await win.getByText("real codex: denied").first().waitFor({ timeout: 15_000 });
-  console.log(`acceptance: Codex deny declined; the display stayed ${display(deniedAfter)}`);
+  await app.evaluate(() => {
+    globalThis.denyFixtureGrant = false;
+  });
 
   // Stop mid-turn (full access, so nothing asks): the next press is refused.
   await permissionMode(/完全访问权限|Full access/);
@@ -607,7 +609,7 @@ try {
     {
       computer: [read, press("6")],
       holdMs: 30_000,
-      afterSignal: [read, observedPress(deniedAfter, "7"), read],
+      afterSignal: [read, observedPress(codexAfter, "7"), read],
     },
   ]);
   await send(win, "codex, press 6 and keep going until I stop you");
@@ -632,7 +634,7 @@ try {
   await send(win, "read the calculator after stopping");
   const verified = await codexTurn(4);
   assert(
-    display(verified.computer[0]) === display(deniedAfter) + "6",
+    display(verified.computer[0]) === display(codexAfter) + "6",
     "A stopped press changed the calculator display",
   );
   await win.getByText("real codex: verified stop").first().waitFor({ timeout: 15_000 });

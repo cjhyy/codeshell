@@ -2,6 +2,7 @@
  * Tool executor — orchestrates permission checks, hooks, and execution.
  */
 
+import { toolsWithHostApproval } from "./host-mcp-servers.js";
 import { setMaxListeners } from "node:events";
 import { randomUUID } from "node:crypto";
 import { recordModelTraceEvent } from "../model-traces/context.js";
@@ -580,7 +581,9 @@ export class ToolExecutor {
     // requirement; user approval for that ask cannot bypass classifier deny
     // rules. Final merge order is deny > ask > allow, and at most one prompt
     // is shown for the merged ask decision.
-    const classifierDecision = this.permission.classify(call.toolName, call.args);
+    const registration = this.registry.registrationOf(call.toolName);
+    const hostApproval = !!registration && toolsWithHostApproval.has(registration);
+    const classifierDecision = this.permission.classify(call.toolName, call.args, hostApproval);
     this.log.info("permission.classify", {
       cat: "permission",
       tool: call.toolName,
@@ -716,6 +719,13 @@ export class ToolExecutor {
       // detached values accepted by this final Host policy check.
       call = { ...call, args: structuredClone(call.args) };
     }
+    if (hostApproval && this.registry.registrationOf(call.toolName) !== registration)
+      return {
+        id: call.id,
+        toolName: call.toolName,
+        error: "The host tool registration changed during approval.",
+        isError: true,
+      };
     const lateArgumentPolicyError = this.enforceArgumentPolicy(call);
     if (lateArgumentPolicyError) return lateArgumentPolicyError;
     if (surface && !surface.isEligible(call.toolName)) {

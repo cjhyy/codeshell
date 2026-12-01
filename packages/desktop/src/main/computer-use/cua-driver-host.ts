@@ -4,6 +4,7 @@
  * helper then supervises the embedded Cua daemon. Workers connect only through
  * the bundled driver's stdio MCP proxy and this host's private socket.
  */
+import { APPLICATION_GRANT_TOOLS, REQUIRE_APPLICATION_GRANTS } from "./input-gate-policy.js";
 import { CUA_DRIVER_ENV } from "./driver-env.js";
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -40,6 +41,7 @@ export interface CuaDriverHostStatus {
 }
 
 export interface CuaHostMcpDeclaration {
+  readonly hostApprovalTools?: readonly string[];
   readonly command: string;
   readonly args: string[];
   readonly env: Record<string, string>;
@@ -60,6 +62,7 @@ export interface CuaDriverHostOptions {
   readonly maxRestarts?: number;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly mcpProxy?: {
+    readonly appGrants?: boolean;
     readonly command: string;
     readonly entryPath: string;
     readonly socketPath: string;
@@ -225,11 +228,13 @@ export class CuaDriverHost {
     const proxy = this.options.mcpProxy;
     if (proxy) {
       return {
+        ...(proxy.appGrants ? { hostApprovalTools: APPLICATION_GRANT_TOOLS } : {}),
         command: proxy.command,
         args: [proxy.entryPath, "--driver", this.options.driverPath, "--socket", this.socketPath],
         env: {
           ...CUA_DRIVER_ENV,
           ELECTRON_RUN_AS_NODE: "1",
+          ...(proxy.appGrants ? { [REQUIRE_APPLICATION_GRANTS]: "1" } : {}),
           CODE_SHELL_CUA_ACTIVITY_SOCKET: proxy.socketPath,
           CODE_SHELL_CUA_ACTIVITY_TOKEN: proxy.token,
           ...(proxy.appProfilesDir ? { CODE_SHELL_CUA_APP_PROFILES: proxy.appProfilesDir } : {}),

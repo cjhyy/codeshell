@@ -386,7 +386,7 @@ describe("architecture growth budgets", () => {
         "packages/desktop/src/main/quota-ipc.ts": /handle\("quota:/g,
         "packages/desktop/src/main/cloud-account-ipc.ts": /handle\("cloudAccount:/g,
       }),
-    ).toBeLessThanOrEqual(437); // +1 developer-mode `debug:perf`: one multiplexed route, first-party windows only.
+    ).toBeLessThanOrEqual(438); // +1 owner-only computerUse:revokeApp for Settings.
     expect(matches("packages/desktop/src/main/quota-ipc.ts", /handle\("quota:/g)).toBe(3);
     expect(matches("packages/desktop/src/main/account-device-ipc.ts", /^ {4}[a-z]+: \(/gm)).toBe(8);
     expect(
@@ -396,7 +396,7 @@ describe("architecture growth budgets", () => {
       countIpc("packages/desktop/src/preload", /\b(?:ipcRenderer|ipc)\.invoke\(/g, {
         "packages/desktop/src/preload/account-device-api.ts": /\binvoke(?:Raw)?\("/g,
       }),
-    ).toBeLessThanOrEqual(445); // +1 matching `debug:perf` preload invoke.
+    ).toBeLessThanOrEqual(446); // +1 matching first-party computerUse:revokeApp preload invoke.
     expect(matches("packages/desktop/src/preload/quota-api.ts", /ipc\.invoke\(/g)).toBe(3);
     expect(
       matches("packages/desktop/src/preload/account-device-api.ts", /\binvoke(?:Raw)?\("/g),

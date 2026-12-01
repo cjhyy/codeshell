@@ -863,7 +863,7 @@ partition（= Cookie jar）
 普通会话按任务目标选路。
 
 1. 面板标签页由所属会话直接选择。标签列表区分用户正在看的页和任务选中的页。用户切换标签不改变任务目标，关闭目标、显式接手、停止会取消等待中的操作。已送达的输入保留在批量结果中。
-2. 用户自己的 Chrome、Safari 等应用走 macOS 电脑操控。首次访问向所属窗口请求应用授权，代理在送达驱动前核对签名身份、会话和停止状态。设置支持按应用撤销授权。扩展和本机消息宿主仍保留，设置隐藏配对入口。Windows 暂不支持操作用户自己的浏览器。
+2. 用户自己的 Chrome、Safari 等应用走 macOS 电脑操控。首次访问向所属窗口请求应用授权，可选本轮、会话或持久授权。原生、Codex 和 Claude Code 会话共用代理。每次应用操作送达驱动前均核对签名身份、会话和停止状态。默认模式下，已授权的应用操作直接执行，全局窗口枚举仍逐次审批。设置支持按应用撤销授权。扩展和本机消息宿主仍保留，设置隐藏配对入口。Windows 暂不支持操作用户自己的浏览器。
 3. 内置浏览器默认使用会话拥有的后台标签。需要人工登录时展示同一页面，待用户恢复后继续。模型根据用户任务决定是否提问，页面上按钮的名字不会触发宿主确认。外部 Claude Code、Codex 和原生会话共用选路说明。
 
 子 agent（`childHost`）有独立 owner `interactive:<sid>:child:<src>:<binding>`，必须先 `activateChildBrowserRuntime`，释放后所有调用返回 `TARGET_CLOSED`。
@@ -883,7 +883,7 @@ partition（= Cookie jar）
 | `in-app`               | `InAppBrowserBackend`（`in-app-browser-backend.ts:40`）    | `partitionForSession(profileId)` 找到会话 BrowserPanel 的 partition，`backgroundBrowserRuntime.acquire({ownerId, partition})`（`:60`）开**同 partition 的隐藏窗口**——共享 Cookie，但不控制用户 tab；`withIdentity` 打上来源标识 |
 | 定时任务 | `AutomationBrowsers` | 通过私有调度连接访问任务自己的内置浏览器。需要人工选择文件或完成验证时，任务报告阻塞。 |
 
-`BackgroundBrowserRuntime`（`browser-driver/background-runtime.ts:141`）：`acquire`（`:172`，懒）、`ensureTarget`（`:620`，`openBrowserHost({show:false, partition})` → `deps.createDriver(webContents)` 即 `getElectronBrowser`）、`bridgeFor`（`:260`，所有动作入串行队列、执行域名策略 `isDomainAllowed`、敏感输入 `isSensitiveAction` fail-closed、`requestHumanTakeover` 时 `revealTargetForHuman`）、`pauseTarget`、`scheduleIdleEviction`、`makeTargetCapacity`（上限 3）、`disposeEntry`、`pruneContinuity`（记住最近目标 1 小时以便恢复）。
+`BackgroundBrowserRuntime`（`browser-driver/background-runtime.ts:141`）：`acquire`（`:172`，懒）、`ensureTarget`（`:620`，`openBrowserHost({show:false, partition})` → `deps.createDriver(webContents)` 即 `getElectronBrowser`）、`bridgeFor`（`:260`，所有动作入串行队列、执行域名策略 `isDomainAllowed`、`requestHumanTakeover` 时 `revealTargetForHuman`）、`pauseTarget`、`scheduleIdleEviction`、`makeTargetCapacity`（上限 3）、`disposeEntry`、`pruneContinuity`（记住最近目标 1 小时以便恢复）。
 
 #### 3.8.4 Electron ↔ Puppeteer 适配（`browser-driver/electron-puppeteer.ts`）
 
@@ -913,9 +913,9 @@ partition（= Cookie jar）
 
 预算：观测总 15 s、主 frame 8 s、子 frame 2 s（`:69-71`）。
 
-#### 3.8.6 webview guest 路径（显式授权的可见 tab）
+#### 3.8.6 会话选中的面板标签页
 
-`browser-driver/automation-host.ts`：`handleBrowserAction(req, deps)`（`:188`）按 guest id 串行 → `performBrowserAction`（`:211`）：`isActive` 检查（授权代际）、`deps.policy()` 域名白名单、写动作敏感判定 + `requestApproval`（无审批器即拒）、`driverForGuest`（缓存 per-guest 驱动）。`dispatchBrowserBridgeAction(req, bridge)`（`:410`）是通用的 action→BrowserBridge 方法 switch。
+`browser-driver/automation-host.ts`：`handleBrowserAction(req, deps)`（`:188`）按 guest id 串行 → `performBrowserAction`（`:211`）：`isActive` 检查（目标代际）、`deps.policy()` 域名白名单、外部严格审批模式的写操作检查、`driverForGuest`（缓存 per-guest 驱动）。`dispatchBrowserBridgeAction(req, bridge)`（`:410`）是通用的 action→BrowserBridge 方法 switch。
 
 #### 3.8.7 用户 Chrome（扩展 + Native Messaging）
 
@@ -1103,8 +1103,8 @@ sequenceDiagram
   S-->>B: agent/approvalRequest {toolName:"__browser_action__", args:{action:"click", ref}}
   B->>B: :531 workerHost.intercept → capability "browser" → :1175 maybeHandleBrowserAction
   B->>D: :1208 dispatchInteractiveBrowserRuntimeAction(sid, req)
-  D->>D: :68 builtInTabClaimBackend.dispatch → 无授权 undefined
-  D->>D: :70 chromeExtensionBackend.dispatch → 无授权 undefined
+  D->>D: :68 builtInTabClaimBackend.dispatch → 未选定目标时继续
+  D->>D: :70 chromeExtensionBackend.dispatch → 未选定目标时继续
   D->>RT: :109 runtime.acquire({ownerId:"interactive:sid", profileId:sid, visibility:"milestones"})
   D->>D: :124 dispatchBrowserBridgeAction(req, lease.bridge)
   RT->>RT: lazyBridge → acquireBackend → InAppBrowserBackend
@@ -1113,7 +1113,7 @@ sequenceDiagram
   BG->>EP: createDriver(webContents) = getElectronBrowser(wc) (:145)
   EP->>EP: installFacade; ExtensionTransport.connectTab(token); puppeteer.connect
   EP-->>BG: PuppeteerBrowserDriver
-  BG->>BG: bridgeFor: 串行队列 + 域名策略 + 敏感输入检查
+  BG->>BG: bridgeFor: 串行队列 + 域名策略 + 取消状态检查
   BG->>PD: click(ref) → actOnRef → handle.click()
   PD-->>D: BrowserResult JSON
   D-->>B: resultJson
@@ -1121,7 +1121,7 @@ sequenceDiagram
   S-->>E: parseHostLoopbackDecision → 结果
 ```
 
-要点：用户可见 tab 只有在 `browser-runtime:grant-built-in`（`index.ts:4611`）之后才会被使用；授权时会 `chromeExtensionRuntimeService.forgetSession` + `browserRuntime.close(interactive:<sid>)`，保证同一会话只有一个目标。
+会话可按标签编号直接选择自己的面板页面。显式接手或停止会取消尚未送达的输入。
 
 ### 4.5 Panel App 方法调用 与 Agent→Panel 工具
 
@@ -1202,7 +1202,7 @@ sequenceDiagram
 2. **worker 懒启动且不自动重启**。只有 `agent/run`（以及 fork/compact 查询、宿主 `requestWorker("agent/run")`）会 `ensureWorker`。崩溃后只发 `agent:lifecycle`，preload 拒绝所有在途 RPC（`preload/index.ts:347`）；无 worker 时只有少数只读/读盘请求有兜底回复（`agent-bridge-fallback.ts`），其他请求会被丢弃——新增「无 worker 也要回复」的 RPC 时必须加兜底，否则 renderer 等 30 s 超时。
 3. **多窗口共享一个 worker**。preload 的 RPC id 必须带实例前缀（`rpc-identity.ts`），宿主请求用 `desktop-pet-host-N`、`desktop-host-approve-<uuid>` 等前缀，避免与 renderer id 撞车。流事件广播到所有窗口，但**会话 owner** 决定 Panel 调用、浏览器 IPC 授权、外部运行时流、通知跳转；第二个窗口不能改绑他人会话的浏览器 bucket（`index.ts:4493`）。
 4. **宿主回环行绝不能进 renderer**。`__browser_action__` 等借用审批协议，如果拦截链漏掉，renderer 会弹一个奇怪的审批框。新增 `__xxx__` 时必须在 `@cjhyy/code-shell-host` 的 `LOOPBACKS` 与 `createDesktopWorkerHost` 路由表里同时登记，否则 `interceptHostRequest` 会回 unsupported（不会挂死，但功能不可用）。`__ask_user__` 故意不在其中。
-5. **浏览器默认不碰用户的 tab**。旧实现「操作当前激活 webview」已经被替换：默认目标是 `InAppBrowserBackend` 在同 partition 中打开的隐藏窗口（共享登录但不共享页面），可见 tab 必须显式 `grant-built-in`，用户 Chrome 必须配对。授权过期返回 `NEEDS_HUMAN` 而不是静默换目标。文档/调试时不要再假设「agent 在用户眼前的 tab 上点」。
+5. **浏览器目标绑定到会话。** 默认打开会话后台页。模型可按标签编号选取本会话的面板页，用户切换焦点不会改变已选目标。用户自己的浏览器走 macOS 电脑操控。
 6. **partition = Cookie jar，且字节级一致**。`shared/browser-partition.ts` 与 `browser-profile.ts` 是唯一定义，main 与 renderer 都从这里派生；`sanitizeBrowserBucket` 不 trim。历史 bug：partition 曾按 sessionId 派生，每个新会话都丢登录；迁移旧数据时要按 URL 编码后的目录名查找。
 7. **Puppeteer facade 是自研适配**。`electron-puppeteer.ts` 冒充 `chrome.debugger`；token 是连接代际而非 webContents id；打开 DevTools 会使控制失效（会话会看到「控制已暂停」）；`Browser.*`/`Target.*` 被拦截。升级 `puppeteer-core`（当前 23.7.1，deep import `lib/esm/puppeteer/puppeteer-core-browser.js`）时要重点回归。
 8. **两处 main 内 Engine 是白名单例外**。`automation-host.ts` 与 `dream-service.ts` 在 `lint:engine-bypass` 白名单里；新增 `new Engine(` 会被 lint 拦下。自动化 Engine 关闭 MCP、剥离 cron/AskUser/后台 shell 工具、用任务独立的内置浏览器 profile（`automation:<jobId>`），而 resume 型任务则完全不建 Engine，直接把 prompt 注入现有会话。

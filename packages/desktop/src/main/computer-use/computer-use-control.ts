@@ -224,6 +224,7 @@ export async function createComputerUseControl(options: ComputerUseControlOption
     /** The gate as shown to the user, with whether the keyboard stop is missing. */
     inputStatus: () => ({ ...gate.status(), shortcutUnavailable }),
     mcpProxy: {
+      appGrants: !!options.grants,
       command: options.executablePath,
       entryPath: join(options.appPath, "out", "main", "cua-activity-proxy.mjs"),
       socketPath: server.socketPath,

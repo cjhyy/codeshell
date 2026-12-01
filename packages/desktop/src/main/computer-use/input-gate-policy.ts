@@ -80,6 +80,29 @@ const OFFERED_TOOLS = new Set([
   "set_window_frame",
 ]);
 
+/** The proxy requires a specific signed application for each of these tools. */
+export const APPLICATION_GRANT_TOOLS = [
+  "get_window_state",
+  "verify_state",
+  "zoom",
+  "click",
+  "double_click",
+  "right_click",
+  "type_text",
+  "set_value",
+  "press_key",
+  "hotkey",
+  "scroll",
+  "drag",
+  "move_cursor",
+  "run_steps",
+  "launch_app",
+  "bring_to_front",
+  "invoke_menu",
+  "set_window_frame",
+] as const;
+export const REQUIRE_APPLICATION_GRANTS = "CODE_SHELL_CUA_REQUIRE_APP_GRANTS";
+
 const READ_TOOLS = new Set([
   "get_window_state",
   "get_desktop_state",

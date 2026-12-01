@@ -51,6 +51,7 @@ import {
   PINNED_SESSION_ENV,
   pinnedSessionId,
   REFUSAL_POLICY_NOTE,
+  REQUIRE_APPLICATION_GRANTS,
   refusalResponse,
   SESSION_META_KEY,
   type InputGateState,
@@ -470,6 +471,7 @@ function line(value: unknown): Buffer {
 
 export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise<number> {
   const { driver, socket } = parseCuaActivityProxyArgs(args);
+  const requiresAppGrants = process.env[REQUIRE_APPLICATION_GRANTS] === "1";
   const pinnedSession = pinnedSessionId(process.env[PINNED_SESSION_ENV]);
   const tracker = new CuaActivityTracker(randomUUID());
   const channel = new CuaActivityChannel(
@@ -599,7 +601,10 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         // Too large to classify. Forward only when no hold of any kind applies.
         if (part.overflow) {
           disableObserver();
-          discarding = channel.gate()?.appGrants === true || !gateFullyOpen(channel.gate());
+          discarding =
+            requiresAppGrants ||
+            channel.gate()?.appGrants === true ||
+            !gateFullyOpen(channel.gate());
           if (discarding) process.stderr.write("CUA proxy refused an uninspectable request.\n");
         }
         if (!discarding) await write(child.stdin, part.bytes);
@@ -622,7 +627,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
             method === "notifications/cancelled" ||
             (method === undefined && ("result" in frame || "error" in frame)));
         const gate = protocol ? undefined : (channel.gate() ?? (await channel.waitForGate()));
-        if (!protocol && (!gate || gate.appGrants)) {
+        if (!protocol && (requiresAppGrants || !gate || gate.appGrants)) {
           if (frame && requestId(frame.id) !== undefined)
             await write(
               process.stdout,
@@ -709,7 +714,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       if (call) {
         const current = channel.gate();
         const target = applicationTarget(call.name, call.args);
-        if (target !== null && (current?.appGrants || !current)) {
+        if (target !== null && (requiresAppGrants || current?.appGrants || !current)) {
           const id = randomUUID();
           const session = call.sessionIds.at(-1);
           if (

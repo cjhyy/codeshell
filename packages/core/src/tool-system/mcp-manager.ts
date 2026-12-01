@@ -4,6 +4,7 @@
  * Supports stdio and streamable-http transports.
  */
 
+import { hostApprovalTools, toolsWithHostApproval } from "./host-mcp-servers.js";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ManagedMcpStdioTransport } from "./mcp-stdio-transport.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -1606,6 +1607,7 @@ export class MCPManager {
       if (allowedServers && !allowedServers.has(serverName)) continue;
       const conn = this.findConnection(serverName, workspace);
       if (!conn) continue;
+      const approved = hostApprovalTools(serverName, conn.config);
       for (const tool of conn.tools?.values() ?? []) {
         const registered = buildRegisteredTool(
           serverName,
@@ -1616,9 +1618,11 @@ export class MCPManager {
         const existing = registry.getTool(registered.name);
         if (existing && existing.source !== "mcp") continue;
         available.add(registered.name);
+        const expected = approved?.has(tool.name) ? conn : undefined;
         registry.registerTool(registered, (args, ctx) =>
-          this.executeRegisteredTool(serverName, tool.name, args, ctx),
+          this.executeRegisteredTool(serverName, tool.name, args, ctx, expected),
         );
+        if (expected) toolsWithHostApproval.add(registry.registrationOf(registered.name)!);
       }
     }
     for (const tool of registry.getToolDefinitions()) {
@@ -1632,8 +1636,11 @@ export class MCPManager {
     toolName: string,
     args: Record<string, unknown>,
     ctx?: ToolContext,
+    expected?: MCPConnection,
   ): Promise<ToolSuccess> {
     return this.connectionRequest(serverName, ctx?.signal, ctx, async (connection, signal) => {
+      if (expected && connection !== expected)
+        throw new Error("The host tool connection changed. Observe the available tools again.");
       const tool = connection.tools?.get(toolName);
       if (!tool)
         throw new Error(`MCP tool "${toolName}" is not available in the current workspace.`);

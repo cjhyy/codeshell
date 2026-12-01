@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   HOST_MCP_SERVERS_ENV,
   encodeHostMcpServers,
+  hostApprovalTools,
   readHostMcpServers,
   withHostMcpServers,
 } from "./host-mcp-servers.js";
@@ -25,6 +26,22 @@ describe("host-owned MCP servers", () => {
     expect(servers["host:cua-driver"]?.transport).toBe("stdio");
     expect(servers["host:cua-driver"]?.inlineImages).toBe(true);
     expect(servers["host:cua-driver"]?.env?.CUA_DRIVER_EMBEDDED).toBe("1");
+  });
+
+  test("delegates only the declared tools on the exact host transport", () => {
+    const name = "host:fixture";
+    const source = env(
+      encodeHostMcpServers({
+        [name]: { command: "/fixture/proxy", env: { REQUIRED: "1" }, hostApprovalTools: ["click"] },
+      }),
+    );
+    const config = readHostMcpServers(source)[name]!;
+    expect([...hostApprovalTools(name, config, source)!]).toEqual(["click"]);
+    expect(hostApprovalTools(name, { ...config, env: {} }, source)).toBeUndefined();
+    expect(
+      hostApprovalTools(name, { ...config, command: "/fixture/other" }, source),
+    ).toBeUndefined();
+    expect(hostApprovalTools(name, config, env(undefined))).toBeUndefined();
   });
 
   test("encode rejects names without the host: prefix", () => {

@@ -1,3 +1,4 @@
+import { performance } from "node:perf_hooks";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";

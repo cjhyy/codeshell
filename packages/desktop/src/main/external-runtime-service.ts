@@ -102,8 +102,10 @@ import type { ExternalRuntimeMemory } from "./external-runtime-memory.js";
 import { assertOutputHistoryWriteAvailable } from "./session-output-history-lease.js";
 import { ExternalRuntimeDeltaBuffer } from "./external-runtime-delta-buffer.js";
 import { notifyRunInterrupted, notifyRunStopRequested } from "./run-stop-signals.js";
+import { computerUseActionOf } from "../shared/computer-use-approval.js";
 import {
   claudeNativeApprovalRequest,
+  codexHostAppApproval,
   externalComputerUse,
   presentCodexHostMcpApproval,
 } from "./external-runtime-computer-use.js";
@@ -1387,6 +1389,17 @@ export class ExternalRuntimeService {
           onEvent: forwardEvent,
           ...(toolApprovalBackend
             ? {
+                ...(cua?.hostApprovalTools?.length
+                  ? {
+                      onHostMcpApproval: codexHostAppApproval(
+                        request.sessionId,
+                        cua.hostApprovalTools,
+                        () =>
+                          lifecycle.active && this.authorityStillCurrent(request.cwd, authority),
+                        (card) => toolApprovalBackend.requestApproval(card),
+                      ),
+                    }
+                  : {}),
                 onNativeApproval: async (nativeRequest) => {
                   if (
                     request.toolProfile?.readOnly ||
@@ -1422,6 +1435,8 @@ export class ExternalRuntimeService {
                   };
                   if (!lifecycle.active || !this.authorityStillCurrent(request.cwd, authority))
                     return revoked;
+                  const action = computerUseActionOf(prompt.toolName);
+                  if (action && cua?.hostApprovalTools?.includes(action)) return { approved: true };
                   const card = claudeNativeApprovalRequest(prompt);
                   const decision: Awaited<ReturnType<ToolApproval>> =
                     await toolApprovalBackend.requestApproval(card);

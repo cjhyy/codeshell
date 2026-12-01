@@ -134,6 +134,7 @@ export class ToolRegistry {
     const fork = new ToolRegistry({ builtinTools: [] });
     fork.tools = new Map(this.tools);
     fork.builtinExecutors = new Map(this.builtinExecutors);
+    fork.registrationIds = new Map(this.registrationIds);
     // Availability is part of the executable tool contract, not just prompt
     // decoration. Engine instances run against this fork, so dropping the
     // guards here lets a model invoke a tool that was correctly hidden from
@@ -160,6 +161,11 @@ export class ToolRegistry {
       inputSchema: t.inputSchema,
       sensitiveResult: t.sensitiveResult,
     }));
+  }
+
+  /** Identity of this installed implementation. Re-registering a definition replaces it. */
+  registrationOf(name: string): object | undefined {
+    return this.registrationIds.get(name);
   }
 
   getTool(name: string): RegisteredTool | undefined {
