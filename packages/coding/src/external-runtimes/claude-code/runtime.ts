@@ -94,6 +94,13 @@ export const DEFAULT_IDLE_GRACE_MS = 10_000;
 /** SIGTERM grace before escalating to SIGKILL. */
 export const DEFAULT_INTERRUPT_GRACE_MS = 3_000;
 /**
+ * Makes `claude -p` emit `system/session_state_changed` (idle / running /
+ * requires_action). `idle` comes after the last `result` and after background
+ * work the CLI waits on — the turn is over. Undocumented, so process exit stays
+ * the fallback terminal for a CLI that ignores it.
+ */
+export const CLAUDE_SESSION_STATE_ENV = "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS";
+/**
  * Bound on waiting for `exit` after SIGKILL. SIGKILL cannot be ignored, so this
  * only guards against a lost `exit` event; the turn is settled regardless.
  */
@@ -297,9 +304,12 @@ export class ClaudeCodeRuntime {
       child = spawn(this.options.command ?? "claude", args, {
         cwd: this.options.cwd,
         env: buildRuntimeSpawnEnv({
-          ...(this.options.searchPath && {
-            base: { ...process.env, PATH: this.options.searchPath },
-          }),
+          base: {
+            ...process.env,
+            ...(this.options.searchPath ? { PATH: this.options.searchPath } : {}),
+            // Ask the CLI for its own turn-over signal (see `onLine`'s idle).
+            [CLAUDE_SESSION_STATE_ENV]: "1",
+          },
           bridgeToken: {
             name: this.options.bridge.tokenEnvVar,
             value: this.options.bridge.token,
@@ -317,11 +327,24 @@ export class ClaudeCodeRuntime {
     child.stdout.setEncoding("utf8");
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
     const publish = (event: StreamEvent): void => {
-      if (event.type === "turn_complete") terminalSeen = true;
+      if (event.type === "turn_complete") {
+        // Idle already closed the turn; never report a second terminal.
+        if (terminalSeen) return this.log("claude.terminal_after_idle", {});
+        terminalSeen = true;
+      }
       this.emit(event.type === "stream_request_start" ? { ...event, turnNumber } : event, onEvent);
     };
     lines.on("line", (line) => {
-      const { type, events } = this.onLine(line, translator);
+      const { type, idle, events } = this.onLine(line, translator);
+      if (idle) {
+        // The CLI's authoritative turn-over signal: no further `result` and no
+        // background wake follow, so the held result is final. The process is
+        // still settled on `exit` (it flushes before quitting).
+        for (const event of active.held ?? []) publish(event);
+        active.held = undefined;
+        clearTimeout(active.idleTimer);
+        return;
+      }
       if (events.some((event) => event.type === "turn_complete")) {
         active.held = events;
         active.heldAt = this.now();
@@ -404,7 +427,7 @@ export class ClaudeCodeRuntime {
   private onLine(
     line: string,
     translator: ClaudeEventTranslator,
-  ): { type?: unknown; events: StreamEvent[] } {
+  ): { type?: unknown; idle?: boolean; events: StreamEvent[] } {
     if (!line.trim()) return { events: [] };
     let parsed: unknown;
     try {
@@ -433,6 +456,14 @@ export class ClaudeCodeRuntime {
           if (identity && identity !== "<synthetic>") this.reportedModel = identity;
         }
       }
+    }
+    const record = parsed as Record<string, unknown> | null;
+    if (
+      record?.type === "system" &&
+      record.subtype === "session_state_changed" &&
+      record.state === "idle"
+    ) {
+      return { type: "system", idle: true, events: [] };
     }
     const events = translator.translate(parsed);
     if (!this.claudeSessionId && translator.runtimeSessionId) {
