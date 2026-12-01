@@ -59,6 +59,7 @@ export interface PuppeteerScreenshotRequest {
 }
 
 export interface PuppeteerBrowserDriverOptions {
+  chooseUploadFile?: (origin: string, signal: AbortSignal) => Promise<string | undefined>;
   saveDownload?: (
     click: () => Promise<void>,
     signal: AbortSignal,
@@ -242,6 +243,37 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
 
   click(ref: string): Promise<BrowserResult> {
     return this.actOnRef(ref, (handle) => handle.click());
+  }
+
+  upload(ref: string): Promise<BrowserResult> {
+    const choose = this.options.chooseUploadFile;
+    if (!choose) return Promise.resolve({ ok: false, detail: "File selection unavailable" });
+    return this.actOnRef(ref, async (handle, signal) => {
+      const before = this.documentId();
+      const input = await handle.toElement("input");
+      const checkInput = () =>
+        input.evaluate(
+          (element) => element.type === "file" && !element.disabled && element.isConnected,
+        );
+      if (!(await checkInput())) throw new DriverError("BLOCKED", "Select an enabled file input");
+      const origin = new URL(handle.frame.url()).origin;
+      if (origin === "null") throw new DriverError("BLOCKED", "File input has an opaque origin");
+      signal.throwIfAborted();
+      let stop!: () => void;
+      const stopped = new Promise<never>((_resolve, reject) => {
+        stop = () => reject(new DriverError("BLOCKED", "File selection stopped"));
+        signal.addEventListener("abort", stop, { once: true });
+      });
+      const path = await Promise.race([choose(origin, signal), stopped]).finally(() =>
+        signal.removeEventListener("abort", stop),
+      );
+      if (!path) throw new DriverError("BLOCKED", "File selection cancelled");
+      this.checkDocument(before);
+      if (!(await checkInput())) throw new DriverError("STALE_SNAPSHOT", "File input changed");
+      this.checkDocument(before);
+      signal.throwIfAborted();
+      await input.uploadFile(path);
+    });
   }
 
   async download(ref: string): Promise<BrowserResult> {

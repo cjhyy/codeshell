@@ -350,6 +350,7 @@ export const browserActToolDef: ToolDefinition = {
     "opened in the browser panel are usable directly; no grant is needed. Use refs " +
     "(eN) from the latest browser_observe(snapshot). Actions:\n" +
     "- click {ref}: click an element.\n" +
+    "- upload {ref}: ask the user to choose a local file for this file input. Wait for their selection.\n" +
     "- download {ref}: click a download control and return the completed file path.\n" +
     "- set_value {ref, text}: replace the whole value of an input or editable field " +
     "(focuses first). `type` is the same action under its older name.\n" +
@@ -387,6 +388,7 @@ export const browserActToolDef: ToolDefinition = {
         enum: [
           "click",
           "download",
+          "upload",
           "set_value",
           "type_text",
           "steps",
@@ -510,6 +512,14 @@ export async function browserActTool(
         completed++;
       }
       return `Completed ${completed}/${steps.length} steps`;
+    }
+    case "upload": {
+      if (!ref || !b.upload)
+        return "Error: upload requires a file input ref and a supported browser";
+      const result = await b.upload(ref);
+      return result.ok
+        ? "File attached to the selected input"
+        : browserFailure(result, "file selection failed", true);
     }
     case "download": {
       if (!ref || !b.download)

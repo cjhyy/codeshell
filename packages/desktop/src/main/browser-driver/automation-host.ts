@@ -92,6 +92,7 @@ export interface BrowserActionRequest {
     | "waitForLoad"
     | "hover"
     | "selectOption"
+    | "upload"
     | "download"
     | "insertText"
     | "pressKey"
@@ -358,6 +359,12 @@ async function performBrowserAction(
       case "selectOption":
         result = await driver.selectOption(req.ref ?? "", req.value ?? "");
         break;
+      case "upload":
+        result = (await driver.upload?.(req.ref ?? "")) ?? {
+          ok: false,
+          detail: "File selection unavailable",
+        };
+        break;
       case "download":
         result = (await driver.download?.(req.ref ?? "")) ?? {
           ok: false,
@@ -453,6 +460,12 @@ export async function dispatchBrowserBridgeAction(
         break;
       case "selectOption":
         result = await bridge.selectOption(req.ref ?? "", req.value ?? "");
+        break;
+      case "upload":
+        result = (await bridge.upload?.(req.ref ?? "")) ?? {
+          ok: false,
+          detail: "File selection unavailable",
+        };
         break;
       case "download":
         result = (await bridge.download?.(req.ref ?? "")) ?? {

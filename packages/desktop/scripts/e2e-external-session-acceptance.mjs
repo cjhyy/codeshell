@@ -183,6 +183,7 @@ async function runScenarios() {
       <button hidden id="record" onclick="document.querySelector('#details').hidden=false; document.querySelector('#state').textContent+='; record expanded'">Expand first record</button>
       <section hidden id="details"><h2>First record title</h2><label>Draft ID <input oninput="document.querySelector('output').textContent=this.value"></label></section>
       <output></output><p id="state">Filtered</p><button onclick="document.querySelector('#submits').textContent='Submissions: 1'">Submit draft</button>
+      <label>Attach report<input type="file" onchange="this.files[0].text().then(value => document.querySelector('#received').textContent=this.files[0].name + ' contains ' + value)"></label><p id="received"></p>
       <a href="/report.txt" download>Download report</a><p id="submits">Submissions: 0</p>`,
     );
   });
@@ -367,7 +368,21 @@ async function runScenarios() {
     arguments: { action, ...extra },
     refFrom: { call, name },
   });
+  const upload = join(projectPath, "attachment.txt");
+  await writeFile(upload, "attachment payload");
   for (const show of ["panel", "hidden"]) {
+    await app.evaluate(({ dialog }, path) => {
+      const original = dialog.showOpenDialog;
+      let selected = false;
+      dialog.showOpenDialog = async () => {
+        if (selected) {
+          dialog.showOpenDialog = original;
+          return { canceled: true, filePaths: [] };
+        }
+        selected = true;
+        return { canceled: false, filePaths: [path] };
+      };
+    }, upload);
     const setup =
       show === "hidden" ? [{ name: "browser_navigate", arguments: { url: pageUrl, show } }] : [];
     const start = setup.length;
@@ -382,6 +397,9 @@ async function runScenarios() {
       actOn(start + 4, "Draft ID", "type", { text: "123456789012345" }),
       readPage,
       actOn(start + 4, "Download report", "download"),
+      actOn(start + 4, "Attach report", "upload"),
+      actOn(start + 4, "Attach report", "upload"),
+      readPage,
     ];
     await cli.script([{ tools, text: done }]);
     await send("Remove the filter, expand the first record and fill the ID. Leave it as a draft.");
@@ -392,14 +410,26 @@ async function runScenarios() {
     assert(turn, "The draft task requested an approval in the " + show + " tab");
     assert(
       turn.tools.length === tools.length &&
-        turn.tools.every((tool) => tool.status === 200 && !JSON.parse(tool.body).result.isError),
+        turn.tools.every(
+          (tool, index) =>
+            tool.status === 200 &&
+            (index === tools.length - 2 || !JSON.parse(tool.body).result.isError),
+        ),
       "A browser tool failed during the " + show + " draft task",
     );
-    const receipt = JSON.parse(turn.tools.at(-1).body).result.content[0].text;
+    assert(
+      /File selection cancelled/.test(turn.tools.at(-2).body),
+      "Cancellation was not delivered",
+    );
+    const receipt = JSON.parse(turn.tools.at(-4).body).result.content[0].text;
     const path = receipt.match(/^Downloaded to (.+)$/)?.[1];
     assert(path?.startsWith(downloads + "/CodeShell-"), "Unexpected download receipt: " + receipt);
     assert((await readFile(path, "utf8")) === "Recorded draft", "Wrong download contents");
-    const finalPage = turn.tools.at(-2).body;
+    const finalPage = turn.tools.at(-1).body;
+    assert(
+      /attachment.txt contains attachment payload/.test(finalPage),
+      "Wrong attachment after cancellation: " + finalPage,
+    );
     assert(
       /Filter removed; record expanded/.test(finalPage) &&
         /First record title/.test(finalPage) &&

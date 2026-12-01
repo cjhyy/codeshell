@@ -418,6 +418,17 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
             }),
           failResult,
         ),
+      upload: (ref) =>
+        safely(
+          () =>
+            use(async (target) => {
+              if (!allowed(target)) return { ok: false, detail: deniedDetail(target) };
+              return (
+                target.driver.upload?.(ref) ?? { ok: false, detail: "File selection unavailable" }
+              );
+            }),
+          failResult,
+        ),
       download: (ref) =>
         safely(
           () =>

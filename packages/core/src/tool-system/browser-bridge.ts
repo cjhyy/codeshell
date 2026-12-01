@@ -251,6 +251,7 @@ export interface BrowserBridge {
   click(ref: string): Promise<BrowserResult>;
   type(ref: string, text: string): Promise<BrowserResult>;
   /** Insert literal text at the selection in the referenced editable field. */
+  upload?(ref: string): Promise<BrowserResult>;
   download?(ref: string): Promise<BrowserResult>;
   insertText?(ref: string, text: string): Promise<BrowserResult>;
   /**

@@ -281,6 +281,10 @@ function lazyBrowserBridge(resolve: () => Promise<BrowserBridge>): BrowserBridge
     snapshot: async () => (await resolve()).snapshot(),
     click: async (ref) => (await resolve()).click(ref),
     type: async (ref, text) => (await resolve()).type(ref, text),
+    upload: async (ref) => {
+      const target = await resolve();
+      return target.upload?.(ref) ?? { ok: false, detail: "File selection unavailable" };
+    },
     download: async (ref) => {
       const target = await resolve();
       return target.download?.(ref) ?? { ok: false, detail: "Downloads unavailable" };

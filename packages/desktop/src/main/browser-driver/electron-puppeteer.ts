@@ -201,6 +201,15 @@ export function getElectronBrowser(wc: WebContents): Promise<PuppeteerBrowserDri
       throw new Error("Single-target browser connection returned an invalid page set");
     target.driver = new PuppeteerBrowserDriver(pages[0], {
       documentNamespace: `electron:${randomUUID()}`,
+      chooseUploadFile: async (origin, signal) => {
+        const { dialog } = await import("electron");
+        signal.throwIfAborted();
+        const result = await dialog.showOpenDialog({
+          title: `Choose a file to share with ${origin}`,
+          properties: ["openFile"],
+        });
+        return result.canceled ? undefined : result.filePaths[0];
+      },
       saveDownload: (click, signal, href) => saveBrowserDownload(wc, click, signal, href),
       captureScreenshot: (request) => captureElectronPage(wc, request),
       isActive: () => target.active,
