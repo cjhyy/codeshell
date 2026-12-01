@@ -91,7 +91,7 @@ describe("CodexRuntime", () => {
         `
 let threadParams;
 setOnLine((m) => {
-  if (m.method === "initialize") return send({ id: m.id, result: { userAgent: "codeshell/0.162.0 (test)" } });
+  if (m.method === "initialize") return send({ id: m.id, result: { userAgent: "Codex Desktop/0.172.0 (Mac OS 26.3.1; x86_64) dumb (codeshell; 0.12.0)" } });
   if (m.method === "config/read") {
     if (m.params.includeLayers !== false || typeof m.params.cwd !== "string")
       return send({ id: m.id, error: { code: -32602, message: "invalid config inspection" } });

@@ -426,7 +426,7 @@ export class CodexRuntime {
     // independently of the clientInfo version supplied by CodeShell.
     const version =
       typeof userAgent === "string"
-        ? /^[^/\s]+\/(\d+)\.(\d+)\.(\d+)(?:\s|$)/u.exec(userAgent)
+        ? /^[^/\r\n]+\/(\d+)\.(\d+)\.(\d+)(?:\s|$)/u.exec(userAgent)
         : undefined;
     if (!version || (Number(version[1]) === 0 && Number(version[2]) < 162)) {
       throw new Error(
