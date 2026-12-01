@@ -96,7 +96,7 @@ setOnLine((m) => {
     if (m.params.includeLayers !== false || typeof m.params.cwd !== "string")
       return send({ id: m.id, error: { code: -32602, message: "invalid config inspection" } });
     return send({ id: m.id, result: { config: { mcp_servers: {
-      codeshell_tools: { url: "http://127.0.0.1:1/mcp", bearer_token: "PRIVATE_CONFIG_CANARY" },
+      codeshell_tools: { url: "http://127.0.0.1:2/stale", bearer_token: "PRIVATE_CONFIG_CANARY" },
       unrelated: { command: "should-not-start", env: { TOKEN: "PRIVATE_CONFIG_CANARY" } },
       "server.with.dots": { url: "https://invalid.example", http_headers: { Token: "PRIVATE_CONFIG_CANARY" } },
     } } } });
@@ -142,7 +142,11 @@ setOnLine((m) => {
         web_search: "disabled",
       });
       expect(proof.threadParams.config.mcp_servers).toEqual({
-        codeshell_tools: { enabled: true },
+        codeshell_tools: {
+          enabled: true,
+          url: bridge.url,
+          bearer_token_env_var: bridge.tokenEnvVar,
+        },
         unrelated: { enabled: false },
         "server.with.dots": { enabled: false },
       });
@@ -198,7 +202,7 @@ setOnLine((m) => {
     },
   );
 
-  test.each(["rpc-error", "missing-bridge", "invalid-config"])(
+  test.each(["rpc-error", "missing-bridge", "missing-handle", "invalid-config"])(
     "fails manager startup closed when native MCP isolation cannot be verified (%s)",
     async (failure) => {
       const runtime = makeRuntime(
@@ -211,13 +215,18 @@ setOnLine((m) => {
     return send({ id: m.id, result: ${JSON.stringify(
       failure === "missing-bridge"
         ? { config: { mcp_servers: { unrelated: {} } } }
-        : { config: [] },
+        : failure === "missing-handle"
+          ? { config: { mcp_servers: { codeshell_tools: { url: bridge.url } } } }
+          : { config: [] },
     )} });
   }
   return send({ id: m.id, error: { code: -32602, message: "unexpected model-thread request" } });
 });`,
         undefined,
-        { disableNativeTools: true },
+        {
+          disableNativeTools: true,
+          ...(failure === "missing-handle" ? { bridge: undefined } : {}),
+        },
       );
       await expect(runtime.start()).rejects.toThrow("Could not verify");
       expect(runtime.runtimeSessionId).toBeUndefined();
