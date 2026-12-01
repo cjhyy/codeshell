@@ -27,6 +27,7 @@ export class MimiAttentionTracker {
   private burst: DesktopPendingDecision[] = [];
 
   private readonly observed = new Set<string>();
+  private readonly shown = new Set<string>();
   private readonly acknowledged = new Set<string>();
   private retry?: unknown;
   private epoch = 0;
@@ -47,6 +48,7 @@ export class MimiAttentionTracker {
   stop(): void {
     ++this.epoch;
     this.observed.clear();
+    this.shown.clear();
     this.acknowledged.clear();
     if (this.retry !== undefined) this.cancel(this.retry);
     this.retry = undefined;
@@ -80,6 +82,14 @@ export class MimiAttentionTracker {
     const snapshot = this.options.source.getSnapshot();
     const pending = snapshot.pending.filter((entry) => entry.status === "pending");
     const liveKeys = new Set(pending.map(receiptKey));
+    const retired: string[] = [];
+    for (const key of this.shown) {
+      if (liveKeys.has(key)) continue;
+      this.shown.delete(key);
+      retired.push(key);
+    }
+    if (retired.length) this.emit({ kind: "retire", receiptKeys: retired });
+
     for (const key of this.observed)
       if (!liveKeys.has(key)) {
         this.observed.delete(key);
@@ -175,6 +185,7 @@ export class MimiAttentionTracker {
     );
     if (decisions.length === 0) return;
     const receiptKeys = decisions.map(receiptKey);
+    for (const key of receiptKeys) this.shown.add(key);
     const peek: PetPeek =
       decisions.length === 1
         ? {

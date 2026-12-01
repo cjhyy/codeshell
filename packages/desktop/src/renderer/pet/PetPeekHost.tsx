@@ -28,7 +28,11 @@ export function PetPeekHost({
           <div className="flex items-start gap-2">
             <img src={dogIcon} alt="" className="h-8 w-8 rounded object-contain" />
             <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-medium">{peek.title}</p>
+              <p className="truncate text-sm font-medium">
+                {peek.action.type === "open_pet_pending"
+                  ? t("pet.peek.pendingCount", { count: peek.action.count })
+                  : peek.title}
+              </p>
               <p className="text-xs text-muted-foreground">{peek.detail}</p>
             </div>
             <button

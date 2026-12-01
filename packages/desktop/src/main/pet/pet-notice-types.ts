@@ -38,7 +38,8 @@ export interface PetPeek {
 
 export type PetAttentionEvent =
   | { kind: "count"; surfaceablePendingCount: number }
-  | { kind: "peek"; peek: PetPeek };
+  | { kind: "peek"; peek: PetPeek }
+  | { kind: "retire"; receiptKeys: string[] };
 
 export interface PetAttentionSnapshot {
   surfaceablePendingCount: number;

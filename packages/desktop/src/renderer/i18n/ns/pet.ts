@@ -352,6 +352,8 @@ export const pet = {
         stale: "状态已更新；已打开原会话",
         resolved: "该请求已结束；已打开原会话",
         notFound: "原会话已不存在或不可打开",
+        archived: "原会话已归档，可在已归档对话中查看。",
+        resolvedArchived: "该请求已结束，原会话已归档。",
         externalUnavailable: "外部会话定位信息不完整，无法打开",
       },
       chat: {
@@ -506,6 +508,7 @@ export const pet = {
       peek: {
         close: "关闭提醒",
         openPending: "查看全部待决策",
+        pendingCount: "{count} 个待处理请求",
       },
       widget: {
         open: "打开 Mimi",
@@ -900,6 +903,8 @@ export const pet = {
         stale: "The session state changed; opened the original session",
         resolved: "The request is no longer active; opened the original session",
         notFound: "The original session no longer exists or cannot be opened",
+        archived: "The original session is in Archived conversations.",
+        resolvedArchived: "The request has ended. The original session is archived.",
         externalUnavailable: "The external session locator is incomplete and cannot be opened",
       },
       chat: {
@@ -1059,6 +1064,7 @@ export const pet = {
       peek: {
         close: "Dismiss notification",
         openPending: "View all pending",
+        pendingCount: "Pending requests ({count})",
       },
       widget: {
         open: "Open Mimi",

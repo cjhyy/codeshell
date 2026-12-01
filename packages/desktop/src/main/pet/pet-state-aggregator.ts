@@ -5,7 +5,8 @@ import type {
   PetSessionProjection,
 } from "@cjhyy/code-shell-pet";
 import path from "node:path";
-import type { DiskSessionMeta, ListDiskSessionsResult } from "@cjhyy/code-shell-server/storage";
+import type { DiskSessionMeta } from "@cjhyy/code-shell-server/storage";
+import { isDesktopSessionId, type ListSessions } from "../../shared/disk-session-query.js";
 
 export type DesktopPetWorkerState =
   | "active"
@@ -82,6 +83,7 @@ export interface PetNavigationTarget {
 
 export type PetNavigationResult =
   | { status: "not-found" }
+  | { status: "archived"; pendingStatus?: "pending" | "resolved" }
   | {
       status: "ok" | "stale";
       target: PetNavigationTarget;
@@ -119,7 +121,7 @@ export interface PetStateBridge {
 
 export interface PetStateAggregatorOptions {
   bridge: PetStateBridge;
-  listDiskSessions: (opts: { limit: number; cursor?: string }) => Promise<ListDiskSessionsResult>;
+  listDiskSessions: ListSessions;
   pageSize?: number;
   /** Full durable-catalog reconciliation cadence. Set to 0 to disable. */
   catalogRefreshIntervalMs?: number;
@@ -233,7 +235,6 @@ function pendingKey(sessionId: string, requestId: string): string {
 
 export class PetStateAggregator {
   private readonly diskSessions = new Map<string, DesktopPetSession>();
-  private readonly diskBindings = new Map<string, PetNavigationTarget>();
   private readonly liveSessions = new Map<string, DesktopPetSession>();
   private readonly externalSessions = new Map<string, DesktopPetSession>();
   private readonly pending = new Map<string, DesktopPendingDecision>();
@@ -410,10 +411,21 @@ export class PetStateAggregator {
   }
 
   async resolveNavigation(request: PetNavigationRequest): Promise<PetNavigationResult> {
-    // Navigation must reflect deletions/soft-deletes, so rebuild from scratch.
-    await this.refreshCatalog(false, { full: true });
-    const target = this.diskBindings.get(request.agentSessionId);
-    if (!target) return { status: "not-found" };
+    const sessionId = request.agentSessionId;
+    if (!isDesktopSessionId(sessionId) || isQuickChatSessionId(sessionId)) {
+      return { status: "not-found" };
+    }
+    // Ask the durable catalog for this identity, including its archive state.
+    // The ordinary Mimi catalog deliberately excludes archived sessions.
+    const { sessions } = await this.options.listDiskSessions({
+      sessionId,
+      includeArchived: true,
+      limit: 1,
+    });
+    const session = sessions.find((row) => row.engineSessionId === sessionId);
+    if (!session || session.parentSessionId || session.origin === "subagent") {
+      return { status: "not-found" };
+    }
 
     let stale = request.snapshotVersion !== this.version || request.generation !== this.generation;
     let pendingStatus: "pending" | "resolved" | undefined;
@@ -436,7 +448,20 @@ export class PetStateAggregator {
         pendingStatus = "pending";
       }
     }
-    return { status: stale ? "stale" : "ok", target, pendingStatus };
+    if (session.archivedAt !== undefined) return { status: "archived", pendingStatus };
+    return {
+      status: stale ? "stale" : "ok",
+      pendingStatus,
+      target: {
+        uiSessionId: session.id,
+        engineSessionId: session.engineSessionId,
+        projectPath: session.cwd || null,
+        title: bounded(session.title, MAX_TITLE_LENGTH) ?? session.id,
+        updatedAt: session.updatedAt,
+        origin: session.origin,
+        status: session.status,
+      },
+    };
   }
 
   /**
@@ -468,7 +493,6 @@ export class PetStateAggregator {
     const observedAt = this.now();
     const full = opts.full ?? this.lastHighWaterMtime === undefined;
     const next = full ? new Map<string, DesktopPetSession>() : new Map(this.diskSessions);
-    const nextBindings = full ? new Map<string, PetNavigationTarget>() : new Map(this.diskBindings);
     let newHighWater = full ? 0 : this.lastHighWaterMtime!;
     let cursor: string | undefined;
     pager: do {
@@ -488,22 +512,11 @@ export class PetStateAggregator {
         )
           continue;
         next.set(session.engineSessionId, diskProjection(session, observedAt));
-        nextBindings.set(session.engineSessionId, {
-          uiSessionId: session.id,
-          engineSessionId: session.engineSessionId,
-          projectPath: session.cwd || null,
-          title: bounded(session.title, MAX_TITLE_LENGTH) ?? session.id,
-          updatedAt: session.updatedAt,
-          origin: session.origin,
-          status: session.status,
-        });
       }
       cursor = page.nextCursor ?? undefined;
     } while (cursor !== undefined);
     this.diskSessions.clear();
-    this.diskBindings.clear();
     for (const [sessionId, session] of next) this.diskSessions.set(sessionId, session);
-    for (const [sessionId, target] of nextBindings) this.diskBindings.set(sessionId, target);
     this.lastHighWaterMtime = newHighWater;
     this.observedAt = observedAt;
     if (emit) this.emit({ kind: "reset" });
