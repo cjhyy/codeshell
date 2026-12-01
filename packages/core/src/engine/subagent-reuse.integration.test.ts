@@ -67,7 +67,169 @@ class ReuseClient extends LLMClientBase {
 
 registerProvider(provider, ReuseClient);
 
+const compactionProvider = "fake-subagent-compaction-reuse";
+const EARLY_MARKER = "EARLY-PAYLOAD";
+let compactionRequests: ModelRequest[] = [];
+let summaryCalls = 0;
+
+/** Explores in long rounds until auto-compaction runs, then reports; never re-reads history. */
+class CompactionReuseClient extends LLMClientBase {
+  protected initClient(): void {}
+
+  async createMessage(options: CreateMessageOptions): Promise<LLMResponse> {
+    if (options.systemPrompt.includes("conversation summarizer")) {
+      summaryCalls++;
+      return {
+        // Summaries of 50 characters or fewer count as failed compactions.
+        text: `SUMMARY-${summaryCalls}: the remembered number is 73; the exploration found nothing else worth keeping.`,
+        toolCalls: [],
+        stopReason: "stop",
+      };
+    }
+    if (options.requestVisible === false) {
+      return { text: "Offline auxiliary summary.", toolCalls: [], stopReason: "stop" };
+    }
+    compactionRequests.push({
+      messages: structuredClone(options.messages),
+      tools: (options.tools ?? []).map((tool) => tool.name),
+    });
+    const call = compactionRequests.length;
+    if (call <= 10) {
+      return {
+        text: `${EARLY_MARKER}-${call} ${"long exploration detail ".repeat(120)}`,
+        toolCalls: [{ id: `allowed-${call}`, toolName: "AllowedTool", args: {} }],
+        stopReason: "tool_use",
+      };
+    }
+    return {
+      text: call === 11 ? firstReport : followUpReport,
+      toolCalls: [],
+      stopReason: "stop",
+    };
+  }
+}
+
+registerProvider(compactionProvider, CompactionReuseClient);
+
 describe("sub-agent reuse through the native Engine spawner", () => {
+  it("continues a compacted sub-agent from its compacted context instead of recompacting", async () => {
+    const fetchGuard = spyOn(globalThis, "fetch").mockImplementation(async () => {
+      throw new Error("Unexpected network request in offline sub-agent compaction test");
+    });
+    const previousAutoBackground = process.env.CODE_SHELL_AGENT_BG_MS;
+    process.env.CODE_SHELL_AGENT_BG_MS = "0";
+    const dir = mkdtempSync(join(tmpdir(), "subagent-compaction-reuse-"));
+    const sessions = join(dir, "sessions");
+    compactionRequests = [];
+    summaryCalls = 0;
+    asyncAgentRegistry.reset();
+    notificationQueue.reset();
+
+    try {
+      const { Engine } = await import("./engine.js");
+      const parent: EngineConfig = {
+        llm: { provider: compactionProvider, model: "offline-compaction-model" },
+        cwd: dir,
+        sessionStorageDir: sessions,
+        enabledBuiltinTools: [],
+        headless: true,
+        settingsScope: "isolated",
+        permissionMode: "bypassPermissions",
+        mcpServers: {},
+        // Children inherit this window, so the first run must compact.
+        maxContextTokens: 6_000,
+      };
+      const makeSpawner = (manager: SessionManager) =>
+        createSubAgentSpawner({
+          parentConfig: parent,
+          parentSessionId: "parent",
+          parentSandbox: defaultSandboxConfig("off"),
+          presetName: "general",
+          cwd: dir,
+          permissionMode: "bypassPermissions",
+          appendParentSubagent: () => {},
+          sessionExists: (id) => manager.exists(id),
+          getSessionParentId: (id) => manager.readParentSessionId(id),
+          getSessionContinuation: (id) => manager.readSubAgentContinuation(id),
+          childRunner: {
+            createChild(config) {
+              const engine = new Engine({
+                ...config,
+                enabledBuiltinTools: [],
+                preset: "initial-tools-fixture",
+                modules: [initialToolsFixtureModule(["AllowedTool"])],
+              });
+              engine.registerCustomTool(
+                {
+                  name: "AllowedTool",
+                  description: "Allowed role operation",
+                  inputSchema: { type: "object", properties: {} },
+                  source: "builtin",
+                  permissionDefault: "allow",
+                },
+                async () => "Allowed operation completed.",
+              );
+              return engine;
+            },
+            async runChild() {
+              throw new Error("Native live child runner was bypassed");
+            },
+          },
+        });
+      const role: AgentDefinition = {
+        name: "long-explorer",
+        description: "Explore in long rounds",
+        systemPrompt: "Use only AllowedTool.",
+        tools: ["AllowedTool"],
+        skills: [],
+        mcp: [],
+        maxTurns: 14,
+      };
+      const manager = new SessionManager(sessions);
+      const initial = await runWithSid("parent", () =>
+        agentTool({ description: "explore at length", prompt: firstTask, agent_type: role.name }, {
+          sessionId: "parent",
+          subAgentSpawner: makeSpawner(manager),
+          agentDefinitions: {
+            list: () => [role],
+            get: (name: string) => (name === role.name ? role : undefined),
+          } as AgentDefinitionRegistry,
+        } as ToolContext),
+      );
+      const agentId = initial.match(/^agent_id: ([A-Za-z0-9_-]+)/m)?.[1];
+      expect(agentId).toBeDefined();
+      expect(initial).toContain(firstReport);
+      const summariesAfterFirstRun = summaryCalls;
+      expect(summariesAfterFirstRun).toBeGreaterThan(0);
+      const firstRunRequests = compactionRequests.length;
+
+      // A continuation always gets a new child Engine: only disk can carry the compaction.
+      asyncAgentRegistry.reset();
+      const resumed = await runWithSid("parent", () =>
+        agentSendInputTool({ agent_id: agentId, prompt: followUpTask }, {
+          sessionId: "parent",
+          subAgentSpawner: makeSpawner(new SessionManager(sessions)),
+        } as ToolContext),
+      );
+
+      expect(resumed).toContain(followUpReport);
+      const continuation = JSON.stringify(compactionRequests[firstRunRequests]!.messages);
+      expect(continuation).toContain(`SUMMARY-${summariesAfterFirstRun}:`);
+      expect(continuation).toContain(followUpTask);
+      expect(continuation).not.toContain(`${EARLY_MARKER}-1 `);
+      // The compacted context fits: the continuation did not summarize the raw history again.
+      expect(summaryCalls).toBe(summariesAfterFirstRun);
+      expect(fetchGuard).not.toHaveBeenCalled();
+    } finally {
+      asyncAgentRegistry.reset();
+      notificationQueue.reset();
+      rmSync(dir, { recursive: true, force: true });
+      if (previousAutoBackground === undefined) delete process.env.CODE_SHELL_AGENT_BG_MS;
+      else process.env.CODE_SHELL_AGENT_BG_MS = previousAutoBackground;
+      fetchGuard.mockRestore();
+    }
+  });
+
   it("restores the conversation and enforces the original role scope after registry loss", async () => {
     // Install the network guard before importing Engine. The scripted provider
     // performs no fetch, and any unexpected auxiliary request must fail locally.
