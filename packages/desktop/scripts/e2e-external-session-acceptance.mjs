@@ -420,13 +420,20 @@ async function runScenarios() {
   const banner = win.locator("[data-goal-reply]");
   const bar = () => win.locator("[data-goal-state]");
   await win.locator("button[aria-pressed]").filter({ hasText: "Goal" }).click();
-  await cli.script([
-    ask(choice("layout", "Layout", "Which layout should the page use?", ["Compact", "Roomy"]), ""),
-    ask(choice("theme", "Theme", "Which theme should the page use?", ["Light", "Dark"]), ""),
-    ask({ level: "consent", question: "Publish the page to production now?" }, ""),
-  ]);
+  // A first request opens the question while the Goal continues. Its next
+  // turn has no independent work, so it asks the same question and parks.
+  const scriptedQuestions = [
+    choice("layout", "Layout", "Which layout should the page use?", ["Compact", "Roomy"]),
+    choice("theme", "Theme", "Which theme should the page use?", ["Light", "Dark"]),
+    { level: "consent", question: "Publish the page to production now?" },
+  ];
+  const waitForQuestion = async (count) => {
+    await waitForTurns(count);
+    await win.locator('[data-goal-state="waiting"]').waitFor({ timeout: 20_000 });
+  };
+  await cli.script(scriptedQuestions.flatMap((question) => [ask(question, ""), ask(question, "")]));
   await send("Polish the acceptance page until it is ready to publish");
-  await waitForTurns(turns + 1);
+  await waitForQuestion(turns + 2);
   await banner.waitFor({ timeout: 20_000 });
   assert((await banner.count()) === 1, "More than one Goal question banner is shown");
   assert(
@@ -435,17 +442,18 @@ async function runScenarios() {
       (await banner.locator("textarea, input").count()) === 0,
     "The Goal question banner is not two option cards without an input of its own",
   );
-  assert((await bar().getAttribute("data-goal-state")) === "waiting", "The Goal is not waiting");
   await screenshot("05-goal-question-banner.png");
   await banner.getByRole("radio", { name: /Roomy/ }).click();
-  const picked = await waitForTurns(turns + 2);
+  const picked = await waitForTurns(turns + 3);
   assert(picked.prompt.includes("Roomy"), "Clicking an option did not answer the question");
 
+  await waitForQuestion(turns + 4);
   await banner.getByRole("radio", { name: /Dark/ }).waitFor({ timeout: 20_000 });
   await send("Use the dark theme, typed in the composer");
-  const typed = await waitForTurns(turns + 3);
+  const typed = await waitForTurns(turns + 5);
   assert(typed.prompt.includes("typed in the composer"), "A typed message did not answer");
 
+  await waitForQuestion(turns + 6);
   await win.locator('[data-goal-reply-level="consent"]').waitFor({ timeout: 20_000 });
   const consent = await banner.locator('[data-goal-reply-choice="option"]').allTextContents();
   assert(
@@ -457,7 +465,7 @@ async function runScenarios() {
 
   // --- Goal state: three turns without progress stop it, with the reason shown.
   await banner.getByRole("button", { name: /^(同意|Agree)$/ }).click();
-  const agreed = await waitForTurns(turns + 4);
+  const agreed = await waitForTurns(turns + 7);
   assert(/同意|Agree/.test(agreed.prompt), "The consent answer did not reach the runtime");
   const blocked = () => win.locator('[data-goal-state="paused"][data-goal-pause="no_progress"]');
   await blocked().waitFor({ timeout: 60_000 });
