@@ -3,9 +3,12 @@ export const settingsNs = {
   zh: {
     settingsX: {
       computerUse: {
+        revokeApp: "撤销授权",
+        grant_turn: "本轮",
+        grant_session: "本次会话",
+        grant_always: "始终允许",
         title: "电脑操作（试用）",
-        description:
-          "允许模型查看屏幕并操作本机应用。试用版开放较广的操作能力，尚未限制到指定窗口；请仅在你自己的测试环境中启用。",
+        description: "首次操控应用时，选择授权期限。你可以在这里撤销应用授权，也可以随时停止操控。",
         permissionOwner:
           "请为 CodeShell Computer Use 开启辅助功能和屏幕录制权限。此前授予 code-shell 的权限不会自动转移。",
         enable: "启用电脑操作",
@@ -1243,9 +1246,13 @@ export const settingsNs = {
   en: {
     settingsX: {
       computerUse: {
+        revokeApp: "Revoke access",
+        grant_turn: "This turn",
+        grant_session: "This session",
+        grant_always: "Always",
         title: "Computer use (preview)",
         description:
-          "Let the model view your screen and control local apps. This preview exposes broad controls without restricting them to a selected window; enable it only in your own test environment.",
+          "Choose how long to allow control when an app is first used. You can revoke app access here or stop control at any time.",
         permissionOwner:
           "Grant Accessibility and Screen Recording to CodeShell Computer Use. Existing code-shell permissions do not transfer to this component.",
         enable: "Enable computer use",

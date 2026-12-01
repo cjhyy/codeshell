@@ -1,3 +1,4 @@
+import type { ApplicationGrants } from "./app-grants.js";
 import type { IpcMain, IpcMainInvokeEvent, WebContents } from "electron";
 import {
   MIMI_COMPANION_MAX_SIZE,
@@ -14,6 +15,7 @@ import type {
 import { parsePreferencesPatch } from "./computer-use-preferences.js";
 
 export interface ComputerUseSettingsDependencies {
+  grants?: ApplicationGrants;
   ipcMain: Pick<IpcMain, "handle">;
   isMainWindow(sender: WebContents): boolean;
   getEnabled(): boolean;
@@ -82,6 +84,7 @@ export function registerComputerUseSettingsIpc(deps: ComputerUseSettingsDependen
       permissions,
       ...(deps.companion ? { companion: deps.companion.status() } : {}),
       ...(deps.input ? { input: deps.input.status() } : {}),
+      ...(deps.grants ? { applicationGrants: deps.grants.list() } : {}),
       ...(deps.preferences ? { preferences: deps.preferences.get() } : {}),
     };
   };
@@ -95,6 +98,12 @@ export function registerComputerUseSettingsIpc(deps: ComputerUseSettingsDependen
     }
   };
 
+  deps.ipcMain.handle("computerUse:revokeApp", (event, id: unknown) => {
+    owner(event);
+    if (!deps.grants || typeof id !== "string") throw new Error("Application grant unavailable");
+    deps.grants.revoke(id);
+    return status();
+  });
   deps.ipcMain.handle("computerUse:status", (event) => {
     owner(event);
     return status();

@@ -5,6 +5,7 @@ export function createComputerUseSettingsApi(
   ipc: Pick<IpcRenderer, "invoke">,
 ): ComputerUseSettingsApi {
   return {
+    revokeApp: (id) => ipc.invoke("computerUse:revokeApp", id),
     status: () => ipc.invoke("computerUse:status"),
     setEnabled: (enabled) => ipc.invoke("computerUse:setEnabled", enabled),
     requestPermission: (kind) => ipc.invoke("computerUse:requestPermission", kind),

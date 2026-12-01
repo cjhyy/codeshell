@@ -40,6 +40,7 @@ export type MimiCompanionRefusal =
   | "host-unavailable"
   | "tool-withheld"
   | "tool-not-offered"
+  | "app-permission"
   | "user-in-target";
 
 /** The work's situation as the character should show it. Content-free. */

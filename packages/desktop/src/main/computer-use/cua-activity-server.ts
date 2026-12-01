@@ -1,3 +1,4 @@
+import type { ApplicationGrants, ApplicationTarget } from "./app-grants.js";
 import { randomBytes } from "node:crypto";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
@@ -61,6 +62,7 @@ const REASONS = new Set<InputRefusalReason>([
   "tool-withheld",
   "tool-not-offered",
   "user-in-target",
+  "app-permission",
 ]);
 const positiveId = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value < 2 ** 53;
@@ -183,6 +185,7 @@ export function parseCompanionOperation(value: unknown): CompanionOperation | nu
 }
 
 export interface CuaActivityServerOptions {
+  grants?: ApplicationGrants;
   onOperation(event: CompanionOperation): void | Promise<void>;
   /** Gate holds/refusals and watched-window changes. Presentation only. */
   onNotice?(notice: CompanionNotice): void;
@@ -206,7 +209,9 @@ export async function createCuaActivityServer(
     typeof config === "function" ? { onOperation: config } : config;
   const onOperation = options.onOperation;
   const authenticated = new Set<Socket>();
-  const gateLine = (state: InputGateState) => JSON.stringify({ type: "gate", gate: state }) + "\n";
+  const gateLine = (state: InputGateState) =>
+    JSON.stringify({ type: "gate", gate: options.grants ? { ...state, appGrants: true } : state }) +
+    "\n";
   const unsubscribeGate = options.gate?.subscribe((state) => {
     const line = gateLine(state);
     for (const socket of authenticated) if (!socket.destroyed) socket.write(line);
@@ -223,6 +228,8 @@ export async function createCuaActivityServer(
   const socketClosures = new Set<Promise<void>>();
   const server = createServer((socket) => {
     sockets.add(socket);
+    const lifetime = new AbortController();
+    const operations = new Map<string, string>();
     const active = new Map<string, CompanionOperation>();
     let buffer = "";
     let queue = Promise.resolve();
@@ -260,6 +267,52 @@ export async function createCuaActivityServer(
           } catch {
             /* Presentation only. */
           }
+          continue;
+        }
+        if (input.type === "application" || input.type === "releaseApp") {
+          if (
+            !authenticated.has(socket) ||
+            !options.grants ||
+            typeof input.id !== "string" ||
+            !/^[a-f0-9-]{36}$/.test(input.id)
+          )
+            return socket.destroy();
+          const id = input.id;
+          if (input.type === "releaseApp") {
+            const op = operations.get(id);
+            if (op) options.grants.release(op);
+            operations.delete(id);
+            continue;
+          }
+          const target = input.target as Partial<ApplicationTarget> | undefined;
+          if (
+            !target ||
+            (target.kind !== "pid" && target.kind !== "name" && target.kind !== "bundle") ||
+            typeof target.value !== "string" ||
+            !target.value ||
+            target.value.length > 256 ||
+            typeof input.session !== "string" ||
+            !input.session ||
+            input.session.length > 160 ||
+            operations.size ||
+            lifetime.signal.aborted
+          )
+            return socket.destroy();
+          const op = randomBytes(24).toString("hex");
+          operations.set(id, op);
+          const authority = options.grants;
+          void authority
+            .authorize(target as ApplicationTarget, input.session, op, lifetime.signal)
+            .catch(() => false)
+            .then((ok) => {
+              if (socket.destroyed || operations.get(id) !== op || !ok) {
+                authority.release(op);
+                operations.delete(id);
+                ok = false;
+              }
+              if (!socket.destroyed)
+                socket.write(JSON.stringify({ id, phase: "authorize", ok }) + "\n");
+            });
           continue;
         }
         const parsed = parseCompanionOperation(input);
@@ -306,6 +359,9 @@ export async function createCuaActivityServer(
       }
     });
     socket.on("close", () => {
+      lifetime.abort();
+      for (const op of operations.values()) options.grants?.release(op);
+      operations.clear();
       sockets.delete(socket);
       if (authenticated.delete(socket)) connectionsChanged();
       // Queue cleanup after a pending hide has completed, so a dying proxy cannot

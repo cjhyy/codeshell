@@ -49,6 +49,13 @@ export const DEFAULT_COMPUTER_USE_PREFERENCES: ComputerUsePreferences = {
 };
 
 export interface ComputerUseSettingsStatus {
+  applicationGrants?: {
+    id: string;
+    bundle: string;
+    path: string;
+    scope: "turn" | "session" | "always";
+    session?: string;
+  }[];
   enabled: boolean;
   active: boolean;
   driverAvailable: boolean;
@@ -61,6 +68,7 @@ export interface ComputerUseSettingsStatus {
 }
 
 export interface ComputerUseSettingsApi {
+  revokeApp(id: string): Promise<ComputerUseSettingsStatus>;
   status(): Promise<ComputerUseSettingsStatus>;
   setEnabled(enabled: boolean): Promise<ComputerUseSettingsStatus>;
   requestPermission(kind: ComputerUsePermissionKind): Promise<ComputerUseSettingsStatus>;

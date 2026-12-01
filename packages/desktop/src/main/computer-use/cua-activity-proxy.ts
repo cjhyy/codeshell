@@ -39,6 +39,7 @@ import {
 import type { CompanionNotice } from "./cua-activity-server.js";
 import { CuaNativeCursorBridge } from "./cua-native-cursor.js";
 import {
+  applicationTarget,
   gateDecision,
   gateFullyOpen,
   INPUT_POLICY_NOTES,
@@ -154,6 +155,38 @@ export class CuaActivityChannel {
     });
   }
 
+  async authorize(
+    id: string,
+    target: NonNullable<ReturnType<typeof applicationTarget>>,
+    session: string,
+  ): Promise<boolean> {
+    const socket = this.socket;
+    if (!socket || socket.destroyed || !this.gate()?.appGrants) return false;
+    return new Promise<boolean>((resolve) => {
+      const key = id + ":authorize";
+      const finish = (ok: boolean) => {
+        clearTimeout(timer);
+        this.acknowledgements.delete(key);
+        resolve(ok && this.socket === socket && !socket.destroyed);
+      };
+      const timer = setTimeout(() => {
+        socket.destroy();
+        finish(false);
+      }, 60_000);
+      this.acknowledgements.set(key, finish);
+      socket.write(
+        JSON.stringify({ token: this.token, type: "application", id, target, session }) + "\n",
+        (error) => {
+          if (error) finish(false);
+        },
+      );
+    });
+  }
+  releaseApp(id: string): void {
+    if (this.socket && !this.socket.destroyed)
+      this.socket.write(JSON.stringify({ token: this.token, type: "releaseApp", id }) + "\n");
+  }
+
   close(): void {
     this.closed = true;
     clearTimeout(this.reconnectTimer);
@@ -249,7 +282,10 @@ export class CuaActivityChannel {
               for (const wake of [...this.gateWaiters]) wake();
             } else if (
               typeof message?.id === "string" &&
-              (message.phase === "start" || message.phase === "update" || message.phase === "end")
+              (message.phase === "authorize" ||
+                message.phase === "start" ||
+                message.phase === "update" ||
+                message.phase === "end")
             ) {
               this.acknowledgements.get(`${message.id}:${message.phase}`)?.(message.ok === true);
             }
@@ -523,7 +559,10 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   let turnId: unknown;
   let turnDone = Promise.resolve();
   let completeTurn: (() => void) | undefined;
+  let appOperation: string | undefined;
   const releaseTurn = (): void => {
+    if (appOperation) channel.releaseApp(appOperation);
+    appOperation = undefined;
     completeTurn?.();
     completeTurn = undefined;
     turnId = undefined;
@@ -560,7 +599,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         // Too large to classify. Forward only when no hold of any kind applies.
         if (part.overflow) {
           disableObserver();
-          discarding = !gateFullyOpen(channel.gate());
+          discarding = channel.gate()?.appGrants === true || !gateFullyOpen(channel.gate());
           if (discarding) process.stderr.write("CUA proxy refused an uninspectable request.\n");
         }
         if (!discarding) await write(child.stdin, part.bytes);
@@ -570,10 +609,36 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       const message = pinSessionLineage(parsed(part.bytes), pinnedSession);
       const call = toolCall(message);
       let bytes = part.bytes;
+      // Only protocol traffic and classified calls may cross the app grant boundary.
+      if (!call) {
+        const frame = record(message);
+        const method = frame?.method;
+        const protocol =
+          frame?.jsonrpc === "2.0" &&
+          (method === "initialize" ||
+            method === "tools/list" ||
+            method === "ping" ||
+            method === "notifications/initialized" ||
+            method === "notifications/cancelled" ||
+            (method === undefined && ("result" in frame || "error" in frame)));
+        const gate = protocol ? undefined : (channel.gate() ?? (await channel.waitForGate()));
+        if (!protocol && (!gate || gate.appGrants)) {
+          if (frame && requestId(frame.id) !== undefined)
+            await write(
+              process.stdout,
+              line({
+                jsonrpc: "2.0",
+                id: frame.id,
+                error: { code: -32600, message: "Unsupported computer control request" },
+              }),
+            );
+          continue;
+        }
+      }
       if (call) {
         // The first host push also carries user activity. Read it before deciding
         // whether this input should wait, then check the latest gate after the wait.
-        if (!channel.gate()) await gateFor(call);
+        if (!channel.gate()) await channel.waitForGate();
         const aimed = inputTarget(call.name, call.args);
         if (aimed && call.name !== "run_steps")
           aimed.windowId ??= tracker.elementWindowId(call.args);
@@ -604,7 +669,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         const budgeted = withReadBudget(shaped?.request ?? base);
         const forwarded = budgeted ?? shaped?.request;
         if (forwarded) bytes = line(forwarded);
-        if (budgeted) {
+        if (budgeted && !channel.gate()?.appGrants) {
           rereads.set(call.id, budgeted);
           remember(rereads, 16);
         }
@@ -641,6 +706,41 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           delivered.add(event.id);
         }
       }
+      if (call) {
+        const current = channel.gate();
+        const target = applicationTarget(call.name, call.args);
+        if (target !== null && (current?.appGrants || !current)) {
+          const id = randomUUID();
+          const session = call.sessionIds.at(-1);
+          if (
+            !target ||
+            !session ||
+            !current?.appGrants ||
+            !(await channel.authorize(id, target, session)) ||
+            !channel.gate()?.appGrants ||
+            !gateDecision(channel.gate(), call).allow
+          ) {
+            channel.releaseApp(id);
+            const end = tracker.finish({ id: call.id, error: { code: -32000 } });
+            if (end && delivered.delete(end.id)) await channel.post(end);
+            geometryPaths.delete(call.id);
+            noteRequests.delete(call.id);
+            rereads.delete(call.id);
+            await write(
+              process.stdout,
+              line(
+                refusalResponse(call.id, {
+                  allow: false,
+                  lane: inputLane(call.name, call.args),
+                  reason: "app-permission",
+                }),
+              ),
+            );
+            continue;
+          }
+          appOperation = id;
+        }
+      }
       if (
         request?.jsonrpc === "2.0" &&
         typeof request.method === "string" &&
@@ -666,15 +766,6 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
     await Promise.race([turnDone, exited]);
     child.stdin.end();
   })();
-  async function gateFor(call: ToolCall): Promise<InputGateState | undefined> {
-    // Read-only and withheld calls never wait; input waits (bounded) for the first push.
-    const decision = gateDecision(undefined, call);
-    return decision.allow ||
-      decision.reason === "tool-withheld" ||
-      decision.reason === "tool-not-offered"
-      ? undefined
-      : channel.waitForGate();
-  }
   const outgoing = (async () => {
     for await (const part of cuaWireParts(child.stdout)) {
       if (part.overflow) disableObserver();

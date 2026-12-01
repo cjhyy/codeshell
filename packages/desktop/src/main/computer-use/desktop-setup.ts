@@ -1,4 +1,11 @@
-import { globalShortcut, powerMonitor, type App } from "electron";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import {
+  ApplicationGrants,
+  isControlHostApplication,
+  type ApplicationIdentity,
+} from "./app-grants.js";
+import { type BrowserWindow, dialog, globalShortcut, powerMonitor, type App } from "electron";
 import { showSystemNotification } from "../system-notification.js";
 import { join } from "node:path";
 import { SettingsManager } from "@cjhyy/code-shell-core/extension";
@@ -84,6 +91,8 @@ function inputControl(current: ComputerUseControl | undefined) {
 
 /** Compose the opt-in daemon and its desktop-only setup authority after app readiness. */
 export async function initializeDesktopComputerUse(options: {
+  ownerWindow(session: string): BrowserWindow | undefined;
+  pendingApproval(): Promise<boolean>;
   app: Pick<App, "isPackaged" | "getAppPath" | "getPath" | "relaunch" | "quit">;
   ipcMain: ComputerUseSettingsDependencies["ipcMain"];
   isMainWindow: ComputerUseSettingsDependencies["isMainWindow"];
@@ -111,7 +120,68 @@ export async function initializeDesktopComputerUse(options: {
     ? join(options.resourcesPath, "packages", "desktop", "resources", "computer-use", "apps")
     : join(options.app.getAppPath(), "resources", "computer-use", "apps");
   if (options.platform === "darwin") {
+    const helper = resolveComputerUseBundle({
+      env: options.env,
+      isPackaged: options.app.isPackaged,
+      resourcesPath: options.resourcesPath,
+      appPath: options.app.getAppPath(),
+    })?.helperPath;
+    let openDialogs = 0;
+    const grants = new ApplicationGrants(
+      join(codeShellHome(), "desktop", "application-grants"),
+      async (target) => {
+        if (!helper) throw new Error("Computer Use identity helper unavailable");
+        const { stdout } = await promisify(execFile)(
+          helper,
+          ["app-identity", target.kind, target.value],
+          {
+            timeout: 3000,
+            maxBuffer: 16384,
+            encoding: "utf8",
+          },
+        );
+        const identity: ApplicationIdentity = JSON.parse(stdout);
+        if (
+          typeof identity.bundle !== "string" ||
+          !identity.bundle ||
+          (target.kind === "bundle" && target.value !== identity.bundle) ||
+          (target.kind === "pid" && identity.launch <= 0) ||
+          typeof identity.requirement !== "string" ||
+          !identity.requirement ||
+          !identity.path?.startsWith("/") ||
+          !Number.isFinite(identity.launch)
+        )
+          throw new Error("Unknown application identity");
+        return identity;
+      },
+      async (identity, session, signal) => {
+        const owner = options.ownerWindow(session);
+        if (!owner || owner.isDestroyed() || signal.aborted) return;
+        openDialogs++;
+        try {
+          const { response } = await dialog.showMessageBox(owner, {
+            type: "question",
+            title: "电脑操控授权",
+            message: `允许这个会话操控 ${identity.bundle}？`,
+            detail: identity.path + "\n会话 " + session,
+            buttons: ["拒绝", "只这一轮", "本次会话", "始终允许"],
+            cancelId: 0,
+            defaultId: 0,
+            noLink: true,
+            signal,
+          });
+          return ([undefined, "turn", "session", "always"] as const)[response];
+        } finally {
+          openDialogs--;
+        }
+      },
+      async (app) => {
+        const self = isControlHostApplication(app.bundle);
+        return self && ((await options.pendingApproval()) || openDialogs > 0);
+      },
+    );
     control = await createComputerUseControl({
+      grants,
       appPath: options.app.getAppPath(),
       appProfilesDir,
       executablePath: process.execPath,
@@ -235,6 +305,7 @@ export async function initializeDesktopComputerUse(options: {
     companion: options.companionSettings,
     input: inputControl(control),
     preferences,
+    grants: control?.grants,
     stop: resetCuaComputerUse,
     restart: () => {
       options.app.relaunch();

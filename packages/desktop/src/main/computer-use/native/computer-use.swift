@@ -3,6 +3,7 @@ import ApplicationServices
 import CoreGraphics
 import Darwin
 import Foundation
+import Security
 
 private let helperBundleID = "com.cjhyy.codeshell.computer-use"
 private let helperVersion = "codeshell-computer-use 1"
@@ -440,6 +441,49 @@ private final class HelperApplication: NSObject, NSApplicationDelegate {
     }
 }
 
+/// Resolve the live process or LaunchServices target before any grant is consulted.
+private func describeApplication(_ kind: String, _ argument: String) throws {
+    let url: URL
+    var launch: TimeInterval = 0
+    var requirement: SecRequirement?
+    if kind == "pid" {
+        guard let pid = Int32(argument), pid > 0,
+              let app = NSRunningApplication(processIdentifier: pid), let location = app.bundleURL,
+              let date = app.launchDate else { throw HelperError.invalidArguments }
+        var code: SecCode?
+        var staticCode: SecStaticCode?
+        let attributes = [kSecGuestAttributePid as String: NSNumber(value: pid)] as CFDictionary
+        guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &code) == errSecSuccess,
+              let code = code, SecCodeCheckValidity(code, [], nil) == errSecSuccess,
+              SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode = staticCode,
+              SecCodeCopyDesignatedRequirement(staticCode, [], &requirement) == errSecSuccess
+        else { throw HelperError.invalidArguments }
+        url = location
+        launch = date.timeIntervalSince1970
+    } else {
+        let location: URL?
+        if kind == "bundle" {
+            location = NSWorkspace.shared.urlForApplication(withBundleIdentifier: argument)
+        } else if kind == "name", !argument.contains("/") {
+            location = NSWorkspace.shared.fullPath(forApplication: argument).map { URL(fileURLWithPath: $0) }
+        } else { throw HelperError.invalidArguments }
+        var code: SecStaticCode?
+        guard let location = location,
+              SecStaticCodeCreateWithPath(location as CFURL, [], &code) == errSecSuccess,
+              let code = code, SecStaticCodeCheckValidity(code, [], nil) == errSecSuccess,
+              SecCodeCopyDesignatedRequirement(code, [], &requirement) == errSecSuccess
+        else { throw HelperError.invalidArguments }
+        url = location
+    }
+    var rule: CFString?
+    guard let bundle = Bundle(url: url), let identifier = bundle.bundleIdentifier,
+          let requirement = requirement,
+          SecRequirementCopyString(requirement, [], &rule) == errSecSuccess, let rule = rule
+    else { throw HelperError.invalidArguments }
+    let identity: [String: Any] = ["bundle": identifier, "path": url.resolvingSymlinksInPath().path,
+        "requirement": rule as String, "launch": launch]
+    FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: identity))
+}
 #if !COMPUTER_USE_NATIVE_TESTS
 @main
 struct CodeShellComputerUse {
@@ -447,6 +491,10 @@ struct CodeShellComputerUse {
         let arguments = Array(CommandLine.arguments.dropFirst())
         if arguments == ["--version"] { print(helperVersion); return }
         do {
+            if arguments.count == 3 && arguments[0] == "app-identity" {
+                try describeApplication(arguments[1], arguments[2])
+                return
+            }
             _ = try helperBundle()
             if arguments.first == "launch" {
                 let bridge = try Bridge(operation: Operation(Array(arguments.dropFirst())))

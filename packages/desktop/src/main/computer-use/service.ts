@@ -19,6 +19,7 @@ import {
   type CuaDriverHostOptions,
 } from "./cua-driver-host.js";
 import type { ComputerActivityBus } from "./computer-activity-bus.js";
+import type { ApplicationGrants } from "./app-grants.js";
 import type { InputGate } from "./input-gate.js";
 import { onRunInterrupted } from "../run-stop-signals.js";
 
@@ -100,7 +101,7 @@ export function getCuaDriverHost(): CuaDriverHost | undefined {
   return host;
 }
 
-let control: { gate: InputGate; bus: ComputerActivityBus } | undefined;
+let control: { gate: InputGate; bus: ComputerActivityBus; grants?: ApplicationGrants } | undefined;
 
 // A Stop from any source (window, phone, task inbox, external runtime) refuses
 // that Session's further input. Native runs also arrive as `agent/cancel`
@@ -108,11 +109,18 @@ let control: { gate: InputGate; bus: ComputerActivityBus } | undefined;
 // An interrupt-and-send cuts the run short the same way: the interrupted run
 // must not keep driving the computer while the user's next message starts.
 // The Session's next run clears it (`session_started`).
-onRunInterrupted((sessionId) => control?.gate.cancelSession(sessionId));
+onRunInterrupted((sessionId) => {
+  control?.grants?.endTurn(sessionId);
+  control?.gate.cancelSession(sessionId);
+});
+
+export function forgetComputerUseSession(sessionId: string): void {
+  control?.grants?.forget(sessionId);
+}
 
 /** Registered by Desktop setup; undefined when the execution gate is absent. */
 export function setComputerUseControl(
-  value: { gate: InputGate; bus: ComputerActivityBus } | undefined,
+  value: { gate: InputGate; bus: ComputerActivityBus; grants?: ApplicationGrants } | undefined,
 ): void {
   control = value;
 }
@@ -134,8 +142,13 @@ export function observeComputerUseRunControl(
   if (!current) return;
   const sessionId = sessionIdOf(message.params);
   if (!sessionId) return;
-  if (message.method === "agent/cancel") current.gate.cancelSession(sessionId);
-  else if (message.method === "agent/run") current.gate.clearSession(sessionId);
+  if (message.method === "agent/cancel") {
+    current.gate.cancelSession(sessionId);
+    current.grants?.endTurn(sessionId);
+  } else if (message.method === "agent/run") {
+    current.gate.clearSession(sessionId);
+    current.grants?.begin(sessionId);
+  }
 }
 
 /** Worker stream: a top-level terminal event is the run's outcome. Only runs
@@ -150,9 +163,12 @@ export function observeComputerUseRunEvent(
   if (!current || !value || typeof value !== "object") return;
   const event = value as { type?: unknown; agentId?: unknown; reason?: unknown };
   if (event.agentId) return;
-  if (event.type === "session_started") current.gate.clearSession(sessionId);
-  else if (event.type === "error") current.bus.publishRun(sessionId, "failed");
+  if (event.type === "session_started") {
+    current.gate.clearSession(sessionId);
+    current.grants?.begin(sessionId);
+  } else if (event.type === "error") current.bus.publishRun(sessionId, "failed");
   else if (event.type === "turn_complete") {
+    current.grants?.endTurn(sessionId);
     const reason = typeof event.reason === "string" ? event.reason : "";
     current.bus.publishRun(
       sessionId,

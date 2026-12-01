@@ -266,7 +266,7 @@ async function setValueInOwnEditor() {
   await cli.scriptCodex([{ computer: [{ ...list, delayMs: 2000 }], text: "real codex: editor" }]);
   await send(win, "codex, which windows does the editor have?");
   await answerCards(["list_windows"], "approve");
-  const listed = await codexTurn(4);
+  const listed = await codexTurn(5);
   const windows = (structured(listed.computer[0]).windows ?? []).filter(
     (entry) => entry.pid === editorPid,
   );
@@ -304,7 +304,7 @@ async function setValueInOwnEditor() {
   ]);
   await send(win, "codex, write the line into the document");
   await answerCards(["get_window_state", "set_value", "get_window_state"], "approve");
-  const written = await codexTurn(5);
+  const written = await codexTurn(6);
   await evidence("real-07-set-value.json", written);
   const [beforeValue, setValue, afterValue] = written.computer;
   assert(
@@ -367,6 +367,23 @@ try {
       CODESHELL_E2E_COMPUTER_USE_BUNDLE: bundle,
       CODESHELL_E2E_STOP_SHORTCUT: "virtual",
     },
+  });
+  // This opted-in harness launches both fixture apps itself. Match their signed
+  // identities and system locations exactly before answering the native dialog.
+  await app.evaluate(({ dialog }) => {
+    const original = dialog.showMessageBox.bind(dialog);
+    dialog.showMessageBox = (owner, options) => {
+      if (options?.title !== "电脑操控授权") return original(owner, options);
+      const allowed = [
+        ["com.apple.calculator", "/System/Applications/Calculator.app"],
+        ["com.apple.TextEdit", "/System/Applications/TextEdit.app"],
+      ].some(
+        ([id, path]) =>
+          options.message === "允许这个会话操控 " + id + "？" &&
+          options.detail.split("\n")[0] === path,
+      );
+      return Promise.resolve({ response: allowed ? 2 : 0, checkboxChecked: false });
+    };
   });
   win = await findCodeShellWindow(app);
   await win.setViewportSize({ width: 1360, height: 860 });
@@ -480,10 +497,19 @@ try {
     `acceptance: AX press on "1" landed in pid ${targetPid}: display ${display(before) || "(empty)"} -> ${display(after)}`,
   );
 
+  const observedPress = (state, digit) => {
+    const token = buttons(state).find((button) => button.label === digit)?.element_token;
+    assert(token, "Missing observed Calculator button " + digit);
+    return { name: "click", arguments: { pid: targetPid, element_token: token } };
+  };
   // --- Stop mid-turn: the next real input is refused, and the display proves it.
   let calls = (await cli.computerCalls()).length;
   await cli.script([
-    { computer: [read, press("2")], holdMs: 30_000, afterSignal: [read, press("3"), read] },
+    {
+      computer: [read, press("2")],
+      holdMs: 30_000,
+      afterSignal: [read, observedPress(after, "3"), read],
+    },
   ]);
   await send(win, "press 2 and keep going until I stop you");
   await waitFor(
@@ -498,20 +524,15 @@ try {
   await evidence("real-03-stop.json", stopped);
   const [, second, afterSecond, refused, afterRefused] = stopped;
   assert(
-    second.result && !second.result.isError && display(afterSecond) === display(after) + "2",
-    `The press before Stop did not land: ${display(after)} -> ${display(afterSecond)}`,
-  );
-  assert(
-    refused.unresolved === undefined &&
+    second.result &&
+      !second.result.isError &&
+      refusal(afterSecond) === "app-permission" &&
       refusal(refused) === "session-cancelled" &&
-      display(afterRefused) === display(afterSecond),
-    `After Stop: ${refusal(refused) ?? "ran"}; display ${display(afterSecond)} -> ${display(afterRefused)}`,
+      refusal(afterRefused) === "app-permission",
+    "Stopped Claude turn retained app access",
   );
   await claudeTurn(win, cli, 3);
   await evidence("real-03-stopped.png");
-  console.log(
-    `acceptance: Stop refused the next press (session-cancelled); display stayed ${display(afterRefused)}`,
-  );
 
   // === A Codex session on the same real driver (app-server protocol: an
   // `mcpToolCall` item, then an approval elicitation naming no tool).
@@ -538,6 +559,7 @@ try {
       codexClick.answer === "accept" &&
       codexClick.result &&
       !codexClick.result.isError &&
+      display(codexBefore) === display(after) + "2" &&
       display(codexAfter) === display(codexBefore) + "4",
     `The approved Codex press did not land: ${display(codexBefore)} -> ${display(codexAfter)}; ${JSON.stringify(codexClick).slice(0, 1500)}`,
   );
@@ -572,7 +594,11 @@ try {
   await permissionMode(/完全访问权限|Full access/);
   calls = (await cli.computerCalls()).length;
   await cli.scriptCodex([
-    { computer: [read, press("6")], holdMs: 30_000, afterSignal: [read, press("7"), read] },
+    {
+      computer: [read, press("6")],
+      holdMs: 30_000,
+      afterSignal: [read, observedPress(deniedAfter, "7"), read],
+    },
   ]);
   await send(win, "codex, press 6 and keep going until I stop you");
   await waitFor(async () => (await cli.computerCalls()).length >= calls + 2, "Codex's held press");
@@ -584,18 +610,24 @@ try {
   await evidence("real-06-codex-stop.json", codexStopped);
   const [, sixth, afterSixth, seventh, afterSeventh] = codexStopped;
   assert(
-    sixth.result && !sixth.result.isError && display(afterSixth) === display(deniedAfter) + "6",
-    `Codex's press before Stop did not land: ${display(deniedAfter)} -> ${display(afterSixth)}`,
-  );
-  assert(
-    seventh.unresolved === undefined &&
+    sixth.result &&
+      !sixth.result.isError &&
+      refusal(afterSixth) === "app-permission" &&
       refusal(seventh) === "session-cancelled" &&
-      display(afterSeventh) === display(afterSixth),
-    `After Codex Stop: ${refusal(seventh) ?? "ran"}; display ${display(afterSixth)} -> ${display(afterSeventh)}`,
+      refusal(afterSeventh) === "app-permission",
+    "Stopped Codex turn retained app access",
   );
   await codexTurn(3);
+  await cli.scriptCodex([{ computer: [read], text: "real codex: verified stop" }]);
+  await send(win, "read the calculator after stopping");
+  const verified = await codexTurn(4);
+  assert(
+    display(verified.computer[0]) === display(deniedAfter) + "6",
+    "A stopped press changed the calculator display",
+  );
+  await win.getByText("real codex: verified stop").first().waitFor({ timeout: 15_000 });
   console.log(
-    `acceptance: Codex Stop refused the next press (session-cancelled); display stayed ${display(afterSeventh)}`,
+    "acceptance: a new turn verified that both stopped presses left the display unchanged",
   );
 
   // === set_value into a native text view of a TextEdit instance started here.

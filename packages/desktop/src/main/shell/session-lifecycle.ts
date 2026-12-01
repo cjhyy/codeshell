@@ -1,3 +1,4 @@
+import { forgetComputerUseSession } from "../computer-use/service.js";
 import { ipcMain, session } from "electron";
 import type { AgentBridge } from "../agent-bridge.js";
 import type { createDesktopHost } from "../desktop-host/main.js";
@@ -76,6 +77,7 @@ export function registerSessionLifecycle({
 
   async function deleteDesktopSessionResources(id: string): Promise<void> {
     mediaPreviewService.releaseSession(id);
+    forgetComputerUseSession(id);
     forgetBrowserRun(id);
     builtInBrowserHandoffGrants.clearSession(id);
     panelAccessRequests.forgetSession(id);

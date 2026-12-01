@@ -10,11 +10,13 @@ export type InputRefusalReason =
   | "host-unavailable"
   | "tool-withheld"
   | "tool-not-offered"
-  | "user-in-target";
+  | "user-in-target"
+  | "app-permission";
 
 export interface InputGateState {
   /** Monotonic; the proxy ignores an older push. */
   version: number;
+  appGrants?: true;
   /** Every input lane is held until the user explicitly resumes. */
   holdAll?: "user-stop";
   /** Only input that fronts an app or moves the real pointer is held. */
@@ -212,6 +214,79 @@ export function inputTarget(
   return found ?? (own.pid ? { pid: own.pid, windowId: own.windowId } : undefined);
 }
 
+/** null means OS inventory or cursor metadata. An unbound input or capture is refused. */
+export function applicationTarget(
+  name: string,
+  args: Record<string, unknown>,
+): import("./app-grants.js").ApplicationTarget | null | undefined {
+  if (name === "launch_app") {
+    if (args.additional_arguments !== undefined || args.webkit_inspector_port !== undefined) return;
+    if (typeof args.bundle_id === "string" && args.bundle_id)
+      return { kind: "bundle", value: args.bundle_id };
+    if (typeof args.name === "string" && args.name) return { kind: "name", value: args.name };
+    return;
+  }
+  if (
+    [
+      "list_apps",
+      "list_windows",
+      "get_screen_size",
+      "check_permissions",
+      "get_cursor_position",
+      "start_session",
+      "end_session",
+    ].includes(name)
+  )
+    return null;
+  const own = windowOf(args);
+  if (
+    args.scope === "desktop" ||
+    (args.target !== undefined && object(args.target)?.kind !== "window")
+  )
+    return;
+  if (args.pid !== undefined && args.pid !== own.pid) return;
+  if (name === "run_steps") {
+    const steps = batchSteps(args);
+    if (!steps || (!steps.length && !own.pid)) return;
+    // Actions and their observations inherit the batch target. If there is no
+    // batch default, every action must identify the same process explicitly.
+    const pid = own.pid ?? windowOf(steps[0]?.args ?? {}).pid;
+    if (!pid) return;
+    const matches = (value: unknown): boolean => {
+      const part = object(value);
+      if (!part) return true;
+      const target = object(part.target);
+      return (
+        part.scope !== "desktop" &&
+        (!target ||
+          (target.kind === "window" && (target.pid === undefined || target.pid === pid))) &&
+        (part.pid === undefined || part.pid === pid)
+      );
+    };
+    if (!matches(args) || !matches(args.observe)) return;
+    for (const raw of args.steps as Record<string, unknown>[]) {
+      if (!matches(raw.wait_for) || !matches(raw.expect) || !matches(raw.observe)) return;
+    }
+    for (const step of steps) {
+      if (
+        isWithheldTool(step.name) ||
+        [
+          "run_steps",
+          "launch_app",
+          "get_desktop_state",
+          "clipboard_write",
+          "clipboard_read",
+        ].includes(step.name)
+      )
+        return;
+      if (!matches(step.args) || (!own.pid && windowOf(step.args).pid !== pid)) return;
+    }
+    return { kind: "pid", value: String(pid) };
+  }
+  if (["clipboard_read", "clipboard_write", "get_desktop_state"].includes(name)) return;
+  return own.pid ? { kind: "pid", value: String(own.pid) } : undefined;
+}
+
 /** Unknown tools are treated as foreground input: fail closed, not open. */
 export function inputLane(name: string, args: Record<string, unknown>): InputLane {
   if (READ_TOOLS.has(name)) return "read";
@@ -293,6 +368,7 @@ export function parseInputGateState(value: unknown): InputGateState | undefined 
     .filter((id): id is string => typeof id === "string" && SESSION_ID.test(id));
   return {
     version: state.version,
+    ...(state.appGrants === true ? { appGrants: true as const } : {}),
     userActive: state.userActive,
     cancelledSessions,
     ...(state.holdAll ? { holdAll: "user-stop" as const } : {}),
@@ -309,6 +385,8 @@ const GUIDANCE: Record<InputRefusalReason, string> = {
   "user-active":
     'The user is using the keyboard or mouse right now. Input that brings an app forward or moves the real pointer is refused so you do not take over their screen. Do not retry immediately. Prefer background accessibility input (without delivery_mode:"foreground"), or ask the user to let you take over.',
   "session-cancelled": "The user cancelled this task. Do not send any further computer input.",
+  "app-permission":
+    "The application grant was denied, expired or unavailable. Stop and report this result. For a new request, select one specific application and window.",
   "host-unavailable":
     "CodeShell cannot confirm the user's control state, so computer input is refused. Do not retry; report the problem to the user.",
   "tool-withheld":

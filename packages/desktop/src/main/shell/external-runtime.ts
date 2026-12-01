@@ -1,3 +1,4 @@
+import { observeComputerUseRunControl } from "../computer-use/service.js";
 import { createExternalRuntimeModule } from "../external-runtime-module.js";
 import { externalRuntimeMimiHost } from "../external-runtime-mimi-tools.js";
 import { createExternalRuntimeBackgroundWork } from "../external-runtime-background-work.js";
@@ -77,6 +78,7 @@ export function createNativeExternalRuntime(deps: {
         backgroundWork: createExternalRuntimeBackgroundWork(),
         userTurnInterrupted: cancelBrowserRunForSession,
         userTurnStarted: (sessionId) => {
+          observeComputerUseRunControl({ method: "agent/run", params: { sessionId } });
           beginBrowserRunForSession(sessionId);
           deps.continued(sessionId);
         },

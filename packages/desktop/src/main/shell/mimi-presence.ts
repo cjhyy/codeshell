@@ -33,6 +33,8 @@ import type { MimiPresenceSnapshot } from "../../shared/mimi-presence.js";
 /** Owns all native Mimi surfaces and their window, input and presence lifecycle. */
 export function createMimiPresenceShell(deps: {
   mainDirectory: string;
+  ownerWindow(session: string): BrowserWindow | undefined;
+  pendingApproval(): Promise<boolean>;
   navigation: Pick<AppRendererNavigation, "bind">;
   mainWindows: Set<BrowserWindow>;
   petIpcReady: Promise<void>;
@@ -178,6 +180,8 @@ export function createMimiPresenceShell(deps: {
     // Register the opt-in host before the first worker receives its MCP environment.
     try {
       await initializeDesktopComputerUse({
+        ownerWindow: deps.ownerWindow,
+        pendingApproval: deps.pendingApproval,
         app,
         openCompanionChat: async (request, near) =>
           mimiBubble?.open("chat", near, request?.prompt, request?.send),
