@@ -1,6 +1,6 @@
-import type { MimiCompanionState } from "../../shared/mimi-companion.js";
+import type { MimiCompanionState, MimiCompanionWork } from "../../shared/mimi-companion.js";
 import type { RunOutcome } from "./computer-activity-bus.js";
-import type { CompanionOperation } from "./cua-activity-server.js";
+import type { CompanionNotice, CompanionOperation } from "./cua-activity-server.js";
 
 type Point = { x: number; y: number };
 type Rect = { x: number; y: number; width: number; height: number };
@@ -19,6 +19,8 @@ export const GESTURE_DWELL_MS = 700;
 /** Kept above the renderer's COMPLETE_CUE_MS / ERROR_CUE_MS so the cue finishes first. */
 export const COMPLETE_DWELL_MS = 1_800;
 export const ERROR_DWELL_MS = 2_000;
+/** A refusal stays on the character this long. */
+export const REFUSAL_SHOW_MS = 2_500;
 
 export interface ChoreographerHost {
   now(): number;
@@ -39,8 +41,13 @@ export interface ChoreographerHost {
 // Cached AX/screenshot geometry may already be stale when pointer input
 // starts, so follow the native cursor. A pointerless value write has no such
 // cursor; its element frame is the only position that describes it.
+// A target in a window known to be covered or closed is not drawn on: it
+// would land on whatever the user has in front.
 const trustedTarget = (event: CompanionOperation) =>
-  event.targetSource === "native-cursor" || event.targetSource === "element"
+  (event.targetSource === "native-cursor" ||
+    event.targetSource === "element" ||
+    event.targetSource === "pixel") &&
+  !event.visibility
     ? event.target
     : undefined;
 
@@ -53,6 +60,11 @@ export class CompanionChoreographer {
   private placed: { target?: Point; avoidRect?: Rect } = {};
   private current: CompanionActivity;
   private disposed = false;
+  private held = new Set<string>();
+  private refused?: { reason: NonNullable<MimiCompanionWork["refused"]>; timer: unknown };
+  private steps = 0;
+  /** Latest tracker verdict per window, `${pid}:${windowId}`. */
+  private readonly windows = new Map<string, "hidden" | "closed" | undefined>();
 
   constructor(private readonly host: ChoreographerHost) {
     this.current = { id: "idle", action: "idle", phase: "end", startedAt: host.now() };
@@ -65,6 +77,59 @@ export class CompanionChoreographer {
   /** A screen capture is in progress; the character must stay hidden. */
   get capturing(): boolean {
     return this.captures.size > 0;
+  }
+
+  /** What the character should show about the work's situation. */
+  get work(): MimiCompanionWork | undefined {
+    const operation = this.active.get(this.current.id);
+    const key =
+      operation?.pid && operation.windowId ? `${operation.pid}:${operation.windowId}` : "";
+    const visibility = key ? this.windows.get(key) : undefined;
+    const work: MimiCompanionWork = {
+      ...(this.held.size ? { held: true } : {}),
+      ...(this.refused ? { refused: this.refused.reason } : {}),
+      ...(visibility ? { visibility } : {}),
+      ...(this.steps ? { steps: this.steps } : {}),
+    };
+    return Object.keys(work).length ? work : undefined;
+  }
+
+  /** Gate and window facts from the execution side. */
+  notice(notice: CompanionNotice): void {
+    if (this.disposed) return;
+    const key = notice.pid && notice.windowId ? `${notice.pid}:${notice.windowId}` : "";
+    if (notice.kind === "held") this.held.add(key || "any");
+    else if (notice.kind === "released") this.held.delete(key || "any");
+    else if (notice.kind === "refused" && notice.reason) {
+      if (this.refused) this.host.clearTimer(this.refused.timer);
+      const timer = this.host.setTimer(() => {
+        if (this.refused?.timer !== timer) return;
+        this.refused = undefined;
+        this.host.publish();
+      }, REFUSAL_SHOW_MS);
+      this.refused = { reason: notice.reason, timer };
+    } else if (notice.kind === "window" && key) {
+      const hidden =
+        notice.visibility === "hidden" || notice.visibility === "closed"
+          ? notice.visibility
+          : undefined;
+      const was = this.windows.get(key);
+      this.windows.delete(key);
+      this.windows.set(key, hidden);
+      while (this.windows.size > 32) this.windows.delete(this.windows.keys().next().value!);
+      const operation = this.active.get(this.current.id);
+      // The window she is working in went out of sight: stay where she is
+      // instead of standing on the window now in front of it.
+      if (
+        hidden &&
+        !was &&
+        operation &&
+        `${operation.pid}:${operation.windowId}` === key &&
+        !this.host.suppressed()
+      )
+        this.place(undefined);
+    } else return;
+    this.host.publish();
   }
 
   /** Show an activity that did not come from execution (previews). */
@@ -83,6 +148,11 @@ export class CompanionChoreographer {
     if (this.disposed) return;
     if (event.phase === "update") return this.update(event);
     if (event.phase === "start") {
+      const known =
+        event.pid && event.windowId
+          ? this.windows.get(`${event.pid}:${event.windowId}`)
+          : undefined;
+      if (known && !event.visibility) event = { ...event, visibility: known };
       this.active.set(event.id, { ...event, target: trustedTarget(event) });
       if (event.capture) {
         this.captures.add(event.id);
@@ -92,6 +162,7 @@ export class CompanionChoreographer {
       // Read-only metadata probes must not erase the input target or cut off
       // the gesture that the input is still completing.
       if (event.action === "observe") return;
+      this.steps++;
       if (this.host.suppressed()) return;
       this.host.beginGesture();
       this.clearIdle();
@@ -123,8 +194,12 @@ export class CompanionChoreographer {
   }
 
   run(run: { sessionId: string; outcome: RunOutcome }): void {
-    if (this.disposed || this.host.suppressed() || run.outcome === "cancelled") return;
-    if (this.active.size > 0) return;
+    if (this.disposed) return;
+    if (this.active.size === 0) {
+      this.steps = 0;
+      this.held.clear();
+    }
+    if (this.host.suppressed() || run.outcome === "cancelled" || this.active.size > 0) return;
     this.clearIdle();
     const id = `run:${run.sessionId}:${this.host.now()}`;
     this.current = {
@@ -147,11 +222,15 @@ export class CompanionChoreographer {
   dispose(): void {
     this.disposed = true;
     this.clearIdle();
+    if (this.refused) this.host.clearTimer(this.refused.timer);
+    this.refused = undefined;
   }
 
   private update(event: CompanionOperation): void {
     const previous = this.active.get(event.id);
     if (!previous || previous.capture || !event.target) return;
+    const key = previous.pid && previous.windowId ? `${previous.pid}:${previous.windowId}` : "";
+    if (key && this.windows.get(key)) return;
     this.active.set(event.id, { ...previous, target: event.target, avoidRect: event.avoidRect });
     if (this.host.suppressed() || this.current.id !== event.id) return;
     // Native cursor snapshots refine the existing operation's target; they

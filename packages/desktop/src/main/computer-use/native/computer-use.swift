@@ -366,7 +366,9 @@ private final class HelperApplication: NSObject, NSApplicationDelegate {
         guard let resources = bundle.resourceURL else { throw HelperError.invalidBundle }
         let process = Process()
         process.executableURL = resources.appendingPathComponent("cua-driver")
-        process.arguments = ["serve", "--embedded", "--parent-liveness-stdio", "--socket", socket, "--pid-file", channel.directory.appendingPathComponent("driver.pid").path]
+        // --no-overlay: the character is the agent's cursor (design D1); the driver
+        // draws no arrow and skips its per-click cursor dwell.
+        process.arguments = ["serve", "--embedded", "--no-overlay", "--parent-liveness-stdio", "--socket", socket, "--pid-file", channel.directory.appendingPathComponent("driver.pid").path]
         process.environment = cleanEnvironment()
         let input = Pipe()
         driverInput = input

@@ -4,6 +4,7 @@ import {
   CompanionChoreographer,
   ERROR_DWELL_MS,
   GESTURE_DWELL_MS,
+  REFUSAL_SHOW_MS,
 } from "./companion-choreographer.js";
 import type { CompanionOperation } from "./cua-activity-server.js";
 
@@ -216,5 +217,42 @@ describe("CompanionChoreographer", () => {
       { window, element: "button" },
       { window, element: "button" },
     ]);
+  });
+
+  test("a pixel target is trusted at once, unless its window is out of sight", async () => {
+    const f = fixture();
+    await f.choreographer.receive(
+      op({ id: "p1", target: { x: 5, y: 6 }, targetSource: "pixel", pid: 3, windowId: 4 }),
+    );
+    expect(f.placed.at(-1)?.[0]).toEqual({ x: 5, y: 6 });
+    expect(f.choreographer.work).toEqual({ steps: 1 });
+    // The tracker says the window is covered: she stays where she is.
+    f.choreographer.notice({ kind: "window", pid: 3, windowId: 4, visibility: "hidden" });
+    expect(f.placed.at(-1)?.[0]).toBeUndefined();
+    expect(f.choreographer.work).toMatchObject({ visibility: "hidden" });
+    // Later actions in that window are not drawn on whatever is in front.
+    await f.choreographer.receive(
+      op({ id: "p2", target: { x: 7, y: 8 }, targetSource: "pixel", pid: 3, windowId: 4 }),
+    );
+    expect(f.placed.at(-1)?.[0]).toBeUndefined();
+    await f.choreographer.receive(
+      op({ id: "p2", phase: "update", target: { x: 9, y: 9 }, targetSource: "native-cursor" }),
+    );
+    expect(f.placed.at(-1)?.[0]).toBeUndefined();
+    f.choreographer.notice({ kind: "window", pid: 3, windowId: 4, visibility: "visible" });
+    expect(f.choreographer.work?.visibility).toBeUndefined();
+  });
+
+  test("held, released and refused notices reach the work state", () => {
+    const f = fixture();
+    f.choreographer.notice({ kind: "held", pid: 3, windowId: 4 });
+    expect(f.choreographer.work).toEqual({ held: true });
+    f.choreographer.notice({ kind: "released", pid: 3, windowId: 4 });
+    expect(f.choreographer.work).toBeUndefined();
+    f.choreographer.notice({ kind: "refused", reason: "user-active" });
+    expect(f.choreographer.work).toEqual({ refused: "user-active" });
+    f.advance(REFUSAL_SHOW_MS);
+    expect(f.choreographer.work).toBeUndefined();
+    expect(f.log.filter((entry) => entry === "publish")).toHaveLength(4);
   });
 });

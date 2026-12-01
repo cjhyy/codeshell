@@ -29,11 +29,21 @@ import {
   type GeometryPath,
 } from "./web-perception.js";
 import { CuaActivityTracker, type CuaActivityEvent } from "./cua-activity.js";
+import {
+  callDriverSide,
+  CompanionWindowTracker,
+  holdWhileUserInTarget,
+  parseDriverWindows,
+  type WindowTarget,
+} from "./companion-window-tracker.js";
+import type { CompanionNotice } from "./cua-activity-server.js";
 import { CuaNativeCursorBridge } from "./cua-native-cursor.js";
 import {
   gateDecision,
   gateFullyOpen,
   INPUT_POLICY_NOTES,
+  inputLane,
+  inputTarget,
   isWithheldTool,
   parseInputGateState,
   parseSessionLineage,
@@ -52,6 +62,10 @@ const MAX_ACTIVITY_BYTES = 2_048;
 const MAX_HOST_LINE_BYTES = 64 * 1024;
 const MAX_INSPECT_BYTES = 16 * 1024 * 1024;
 const MAX_ACKS = 256;
+/** Input to the window the user is working in waits at most this long. MCP
+ * clients outside CodeShell may time a call out sooner, so theirs is shorter. */
+export const HOLD_MAX_MS = 120_000;
+export const EXTERNAL_HOLD_MAX_MS = 45_000;
 
 /** Private, authenticated link to Desktop main: activity out, gate state in. */
 export class CuaActivityChannel {
@@ -100,6 +114,15 @@ export class CuaActivityChannel {
   async post(event: CuaActivityEvent): Promise<void> {
     const line = this.line(event);
     if (!line) return;
+    const socket = await this.connect();
+    if (socket && !socket.destroyed) socket.write(line);
+  }
+
+  /** Gate or window fact for the character. Fire-and-forget. */
+  async notice(notice: CompanionNotice): Promise<void> {
+    if (this.closed || !this.usable()) return;
+    const line = `${JSON.stringify({ token: this.token, type: "notice", notice })}\n`;
+    if (Buffer.byteLength(line) > MAX_ACTIVITY_BYTES) return;
     const socket = await this.connect();
     if (socket && !socket.destroyed) socket.write(line);
   }
@@ -467,6 +490,33 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
     emit: async (event) => enqueue(() => channel.post(event)),
     emitFinal: (event) => channel.post(event),
   });
+  // Where the windows being worked in are; read-only, over the side connection.
+  const windows = new CompanionWindowTracker({
+    // The cursor bootstrap may be unavailable without the overlay; the read
+    // then goes without a transport identity, and fails closed to "unknown".
+    query: async () =>
+      parseDriverWindows(await callDriverSide(socket, cursor.session, "list_windows", {})),
+    onChange: (change) =>
+      enqueue(() =>
+        channel.notice({
+          kind: "window",
+          pid: change.pid,
+          windowId: change.windowId,
+          visibility: change.visibility,
+          ...(change.frame ? { frame: change.frame } : {}),
+        }),
+      ),
+  });
+  const holdLimit = pinnedSession === undefined ? HOLD_MAX_MS : EXTERNAL_HOLD_MAX_MS;
+  const holdForUser = (call: { sessionIds: string[] }, target: WindowTarget) =>
+    holdWhileUserInTarget({
+      target,
+      sessionIds: call.sessionIds,
+      gate: () => channel.gate(),
+      windows: (maxAgeMs) => windows.windows(maxAgeMs),
+      limitMs: holdLimit,
+      notice: (notice) => enqueue(() => channel.notice(notice)),
+    });
   const delivered = new Set<string>();
   const toolLists = new Set<string | number>();
   let observing = true;
@@ -484,6 +534,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
     tracker.clear();
     delivered.clear();
     cursor.close();
+    windows.close();
   };
   const stop = (): void => {
     disableObserver();
@@ -520,8 +571,25 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       const call = toolCall(message);
       let bytes = part.bytes;
       if (call) {
+        const aimed = inputTarget(call.name, call.args);
+        if (aimed) windows.watch(aimed);
+        if (aimed && !(await holdForUser(call, aimed))) {
+          const refusal = {
+            allow: false as const,
+            lane: inputLane(call.name, call.args),
+            reason: "user-in-target" as const,
+          };
+          enqueue(() =>
+            channel.notice({ kind: "refused", reason: refusal.reason, pid: aimed.pid }),
+          );
+          await write(process.stdout, line(refusalResponse(call.id, refusal)));
+          continue;
+        }
         const decision = gateDecision(channel.gate() ?? (await gateFor(call)), call);
         if (!decision.allow) {
+          // The character shows refusals of real input, not of tools never offered.
+          if (decision.reason !== "tool-withheld" && decision.reason !== "tool-not-offered")
+            enqueue(() => channel.notice({ kind: "refused", reason: decision.reason }));
           await write(process.stdout, line(refusalResponse(call.id, decision)));
           continue;
         }
@@ -556,6 +624,11 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         event = tracker.begin(message);
         const appId = event?.pid !== undefined ? appByPid.get(event.pid) : undefined;
         if (event && appId) event.appId = appId;
+        const seen =
+          event?.pid !== undefined && event.windowId !== undefined
+            ? windows.visibility({ pid: event.pid, windowId: event.windowId })?.visibility
+            : undefined;
+        if (event && (seen === "hidden" || seen === "closed")) event.visibility = seen;
         // Screen capture is the only synchronous step: the character must be
         // hidden before the driver captures pixels for the model.
         if (event?.capture) {

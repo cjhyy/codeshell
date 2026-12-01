@@ -11,14 +11,14 @@ import {
   type CuaElementKind,
 } from "./cua-activity.js";
 import { APP_PROFILE_ID } from "./app-profiles.js";
-import type { InputGateState, InputLane } from "./input-gate-policy.js";
+import type { InputGateState, InputLane, InputRefusalReason } from "./input-gate-policy.js";
 
 export interface CompanionOperation {
   id: string;
   action: MimiCompanionAction;
   phase: "start" | "update" | "end";
   target?: { x: number; y: number };
-  targetSource?: "native-cursor" | "element";
+  targetSource?: "native-cursor" | "element" | "pixel";
   avoidRect?: CuaAvoidRect;
   capture: boolean;
   failed?: boolean;
@@ -27,10 +27,72 @@ export interface CompanionOperation {
   sessionId?: string;
   /** Start only: target process, its window frame and the control category. */
   pid?: number;
+  windowId?: number;
   window?: CuaAvoidRect;
   element?: CuaElementKind;
   /** Start only: CodeShell app profile id of the target app. */
   appId?: string;
+  /** Start only: the target window is covered/minimized/elsewhere, or closed. */
+  visibility?: "hidden" | "closed";
+  /** Start only: action steps in a batch. */
+  batch?: { total: number };
+}
+
+/** Execution-side facts that are not one operation: the gate held, released
+ * or refused input, or a watched window changed. Content-free. */
+export interface CompanionNotice {
+  kind: "held" | "released" | "refused" | "window";
+  pid?: number;
+  windowId?: number;
+  reason?: InputRefusalReason;
+  visibility?: "visible" | "moved" | "hidden" | "closed";
+  frame?: CuaAvoidRect;
+  sessionId?: string;
+}
+
+const NOTICE_KINDS = new Set(["held", "released", "refused", "window"]);
+const VISIBILITIES = new Set(["visible", "moved", "hidden", "closed"]);
+const REASONS = new Set<InputRefusalReason>([
+  "user-stop",
+  "chat-open",
+  "user-active",
+  "session-cancelled",
+  "host-unavailable",
+  "tool-withheld",
+  "tool-not-offered",
+  "user-in-target",
+]);
+const positiveId = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value < 2 ** 53;
+
+export function parseCompanionNotice(value: unknown): CompanionNotice | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const input = value as Record<string, unknown>;
+  if (typeof input.kind !== "string" || !NOTICE_KINDS.has(input.kind)) return null;
+  const frame = parseCuaAvoidRect(input.frame);
+  if (input.frame !== undefined && !frame) return null;
+  if (input.kind === "window" && (!positiveId(input.pid) || !positiveId(input.windowId)))
+    return null;
+  if (
+    input.kind === "window" &&
+    (typeof input.visibility !== "string" || !VISIBILITIES.has(input.visibility))
+  )
+    return null;
+  return {
+    kind: input.kind as CompanionNotice["kind"],
+    ...(positiveId(input.pid) ? { pid: input.pid } : {}),
+    ...(positiveId(input.windowId) ? { windowId: input.windowId } : {}),
+    ...(typeof input.reason === "string" && REASONS.has(input.reason as InputRefusalReason)
+      ? { reason: input.reason as InputRefusalReason }
+      : {}),
+    ...(input.kind === "window"
+      ? { visibility: input.visibility as CompanionNotice["visibility"] }
+      : {}),
+    ...(frame ? { frame } : {}),
+    ...(typeof input.sessionId === "string" && /^[A-Za-z0-9_.:-]{1,160}$/.test(input.sessionId)
+      ? { sessionId: input.sessionId }
+      : {}),
+  };
 }
 
 const ACTIONS = new Set(["observe", "click", "type", "scroll", "drag", "key", "working", "error"]);
@@ -71,6 +133,10 @@ export function parseCompanionOperation(value: unknown): CompanionOperation | nu
   const avoidRect = parseCuaAvoidRect(input.avoidRect);
   if (input.avoidRect !== undefined && !avoidRect) return null;
   const start = input.phase === "start";
+  const batchTotal =
+    input.batch && typeof input.batch === "object"
+      ? (input.batch as { total?: unknown }).total
+      : undefined;
   const frame = start ? parseCuaAvoidRect(input.window) : undefined;
   if (start && input.window !== undefined && !frame) return null;
   return {
@@ -81,7 +147,8 @@ export function parseCompanionOperation(value: unknown): CompanionOperation | nu
     ...(target ? { target } : {}),
     ...(avoidRect ? { avoidRect } : {}),
     ...(input.targetSource === "native-cursor" ||
-    (input.targetSource === "element" && input.phase === "start")
+    ((input.targetSource === "element" || input.targetSource === "pixel") &&
+      input.phase === "start")
       ? { targetSource: input.targetSource }
       : {}),
     ...(input.failed === true ? { failed: true } : {}),
@@ -98,7 +165,14 @@ export function parseCompanionOperation(value: unknown): CompanionOperation | nu
     input.pid < 2 ** 31
       ? { pid: input.pid }
       : {}),
+    ...(start && positiveId(input.windowId) ? { windowId: input.windowId } : {}),
     ...(frame ? { window: frame } : {}),
+    ...(start && (input.visibility === "hidden" || input.visibility === "closed")
+      ? { visibility: input.visibility }
+      : {}),
+    ...(start && positiveId(batchTotal) && batchTotal <= 64
+      ? { batch: { total: batchTotal } }
+      : {}),
     ...(start && typeof input.element === "string" && CUA_ELEMENT_KINDS.has(input.element)
       ? { element: input.element as CuaElementKind }
       : {}),
@@ -110,6 +184,8 @@ export function parseCompanionOperation(value: unknown): CompanionOperation | nu
 
 export interface CuaActivityServerOptions {
   onOperation(event: CompanionOperation): void | Promise<void>;
+  /** Gate holds/refusals and watched-window changes. Presentation only. */
+  onNotice?(notice: CompanionNotice): void;
   /** Execution gate pushed to every authenticated proxy. Without one the gate is open. */
   gate?: {
     snapshot(): InputGateState;
@@ -173,6 +249,17 @@ export async function createCuaActivityServer(
             connectionsChanged();
           }
           socket.write(gateLine(options.gate?.snapshot() ?? OPEN_GATE));
+          continue;
+        }
+        if (input.type === "notice") {
+          if (!authenticated.has(socket)) return socket.destroy();
+          const notice = parseCompanionNotice(input.notice);
+          if (!notice) return socket.destroy();
+          try {
+            options.onNotice?.(notice);
+          } catch {
+            /* Presentation only. */
+          }
           continue;
         }
         const parsed = parseCompanionOperation(input);

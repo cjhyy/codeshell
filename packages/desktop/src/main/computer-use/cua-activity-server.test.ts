@@ -2,7 +2,9 @@ import { expect, test } from "bun:test";
 import { createConnection } from "node:net";
 import {
   createCuaActivityServer,
+  parseCompanionNotice,
   parseCompanionOperation,
+  type CompanionNotice,
   type CompanionOperation,
 } from "./cua-activity-server";
 
@@ -281,4 +283,70 @@ test("window, process and control category are accepted only on a start", () => 
   expect(update).not.toHaveProperty("window");
   expect(update).not.toHaveProperty("element");
   expect(update).not.toHaveProperty("pid");
+});
+
+test("start events carry window id, pixel source, batch size and hidden visibility only", () => {
+  const start = {
+    id: "p:1",
+    action: "click",
+    phase: "start",
+    capture: false,
+    target: { x: 1, y: 2 },
+    targetSource: "pixel",
+    windowId: 7,
+    visibility: "hidden",
+    batch: { total: 3 },
+  };
+  expect(parseCompanionOperation(start)).toMatchObject({
+    targetSource: "pixel",
+    windowId: 7,
+    visibility: "hidden",
+    batch: { total: 3 },
+  });
+  const ignored = parseCompanionOperation({
+    ...start,
+    windowId: -1,
+    visibility: "visible",
+    batch: { total: 99 },
+  })!;
+  expect([ignored.windowId, ignored.visibility, ignored.batch]).toEqual([
+    undefined,
+    undefined,
+    undefined,
+  ]);
+  // A pixel never refines an update: only the native cursor does.
+  expect(parseCompanionOperation({ ...start, phase: "update" })).toBeNull();
+});
+
+test("notices are bounded, need authentication and reach onNotice", async () => {
+  expect(
+    parseCompanionNotice({ kind: "window", pid: 1, windowId: 2, visibility: "moved" }),
+  ).toEqual({ kind: "window", pid: 1, windowId: 2, visibility: "moved" });
+  expect(parseCompanionNotice({ kind: "window", pid: 1, visibility: "hidden" })).toBeNull();
+  expect(parseCompanionNotice({ kind: "execute" })).toBeNull();
+  expect(parseCompanionNotice({ kind: "refused", reason: "made-up", title: "x" })).toEqual({
+    kind: "refused",
+  });
+  const notices: CompanionNotice[] = [];
+  const server = await createCuaActivityServer({
+    onOperation: () => {},
+    onNotice: (notice) => notices.push(notice),
+  });
+  const send = async (lines: unknown[]) => {
+    const socket = createConnection(server.socketPath);
+    await new Promise((resolve) => socket.once("connect", resolve));
+    for (const line of lines) socket.write(JSON.stringify(line) + "\n");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    socket.destroy();
+  };
+  const held = { kind: "held", pid: 4, windowId: 5 };
+  // Not authenticated by hello yet: dropped with the connection.
+  await send([{ token: server.token, type: "notice", notice: held }]);
+  expect(notices).toEqual([]);
+  await send([
+    { token: server.token, type: "hello" },
+    { token: server.token, type: "notice", notice: held },
+  ]);
+  expect(notices).toEqual([held as CompanionNotice]);
+  await server.close();
 });

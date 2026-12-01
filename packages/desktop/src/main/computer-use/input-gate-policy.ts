@@ -9,7 +9,8 @@ export type InputRefusalReason =
   | "session-cancelled"
   | "host-unavailable"
   | "tool-withheld"
-  | "tool-not-offered";
+  | "tool-not-offered"
+  | "user-in-target";
 
 export interface InputGateState {
   /** Monotonic; the proxy ignores an older push. */
@@ -173,6 +174,42 @@ function batchLane(args: Record<string, unknown>): InputLane {
   return lane;
 }
 
+function windowOf(args: Record<string, unknown>): { pid?: number; windowId?: number } {
+  const target = object(args.target);
+  const source = target?.kind === "window" ? target : args;
+  const id = (value: unknown) =>
+    typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+  return { pid: id(source.pid), windowId: id(source.window_id) };
+}
+
+/** The app window an input call acts in: its pid, and its window when named.
+ * A batch acts where its steps do; steps in several apps have no one target.
+ * Undefined for reads, desktop scope and calls that name no pid. */
+export function inputTarget(
+  name: string,
+  args: Record<string, unknown>,
+): { pid: number; windowId?: number } | undefined {
+  if (inputLane(name, args) === "read") return undefined;
+  if (args.scope === "desktop" || object(args.target)?.kind === "desktop") return undefined;
+  const own = windowOf(args);
+  if (name !== "run_steps") return own.pid ? { pid: own.pid, windowId: own.windowId } : undefined;
+  let found: { pid: number; windowId?: number } | undefined;
+  for (const step of batchSteps(args) ?? []) {
+    if (inputLane(step.name, step.args) === "read") continue;
+    const at = windowOf(step.args);
+    const pid = at.pid ?? own.pid;
+    if (!pid) return undefined;
+    const windowId = at.windowId ?? (at.pid ? undefined : own.windowId);
+    if (
+      found &&
+      (found.pid !== pid || (found.windowId ?? windowId) !== (windowId ?? found.windowId))
+    )
+      return undefined;
+    found = { pid, windowId: found?.windowId ?? windowId };
+  }
+  return found ?? (own.pid ? { pid: own.pid, windowId: own.windowId } : undefined);
+}
+
 /** Unknown tools are treated as foreground input: fail closed, not open. */
 export function inputLane(name: string, args: Record<string, unknown>): InputLane {
   if (READ_TOOLS.has(name)) return "read";
@@ -275,6 +312,8 @@ const GUIDANCE: Record<InputRefusalReason, string> = {
     "The driver's DevTools browser tools are not offered. To work in the user's own browser (Chrome, Safari, Edge…), use the computer tools on its window: read it with get_window_state, write fields with set_value, press elements with click on their element_token. CodeShell's built-in browser tools are another option when the user does not need their own browser.",
   "tool-not-offered":
     "CodeShell does not offer this computer-use driver tool. Use only the listed computer tools; for several actions in a row use run_steps.",
+  "user-in-target":
+    "The user has been working in this very window for a long time, so CodeShell held your input and then gave up waiting. Do not retry immediately; ask the user whether you may continue in this window, or work in another window.",
 };
 
 /** A local MCP tool result; the request never reaches the driver. */

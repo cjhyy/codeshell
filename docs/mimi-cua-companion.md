@@ -48,6 +48,39 @@ follow normal input speed, never slow real work to extend a gesture.
   foreground input. See
   `docs/superpowers/specs/2026-10-28-mimi-cua-execution-boundary-design.md`.
 
+## Signals and yielding (P1, 2026-11-30)
+
+Design: `docs/superpowers/specs/2026-11-28-cua-smoothness-design.md` §4–5.
+
+- **Start targets.** An element token or a pixel of the latest read's
+  screenshot (same `capture_id`, no mutation since) gives the landing point when
+  the action starts (`targetSource` `element` / `pixel`). A `run_steps` batch
+  starts at its first step with a known point and reports its step count. The
+  native cursor still refines pointer input when the driver reports it.
+- **Captures.** Window-scoped reads (`get_window_state`, the batch's
+  `observe`) never hide the character: a window screenshot cannot contain it.
+  Desktop captures and opaque calls still do, by making the shown window
+  transparent (`setOpacity(0)`) instead of hiding it.
+- **Character only.** The helper starts the driver with `serve --no-overlay`:
+  no driver arrow, no per-click cursor dwell.
+- **Window tracker** (`companion-window-tracker.ts`, in the proxy). While
+  input flows it reads `list_windows` over the side connection every 200 ms and
+  reports each watched window as visible / moved / hidden (covered ≥ 60 %,
+  minimized, other Space) / closed. A target in a hidden or closed window is not
+  drawn on: the character stays where she is and says she works in the
+  background.
+- **Yield to the user (D4).** When the user has typed or clicked in the last
+  2 s and the frontmost window is the call's target, the proxy holds that input
+  (`held` notice) and forwards it once they pause or switch away (`released`).
+  Reads are never held; other windows are not affected; stop and cancel end the
+  wait at once. After 120 s (45 s for external CLIs, whose MCP clients may time
+  out sooner) the call is refused with `user-in-target`.
+- **Notices.** `held`, `released`, `refused` (with the gate reason) and
+  `window` travel as `type:"notice"` lines on the activity channel; the
+  character state carries them as `work`. Content-free.
+- **Tools offered.** 29 of the driver's 63 tools; see
+  `docs/desktop-computer-use.md`.
+
 ## Local trial
 
 Build the workspace packages first (`bun run build`), then from

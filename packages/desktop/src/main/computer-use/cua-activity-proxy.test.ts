@@ -26,6 +26,7 @@ async function activityServer(ack = true, gate: InputGateState | null = OPEN) {
   const folder = mkdtempSync(join(tmpdir(), "cua-act-"));
   const path = join(folder, "a.sock");
   const events: any[] = [];
+  const notices: any[] = [];
   const sockets = new Set<Socket>();
   let connections = 0;
   const server: Server = createServer((socket) => {
@@ -44,6 +45,10 @@ async function activityServer(ack = true, gate: InputGateState | null = OPEN) {
           if (gate) socket.write(`${JSON.stringify({ type: "gate", gate })}\n`);
           continue;
         }
+        if (event.type === "notice") {
+          notices.push(event.notice);
+          continue;
+        }
         events.push(event);
         if (ack)
           socket.write(`${JSON.stringify({ id: event.id, phase: event.phase, ok: true })}\n`);
@@ -56,7 +61,7 @@ async function activityServer(ack = true, gate: InputGateState | null = OPEN) {
     server.close();
     rmSync(folder, { recursive: true, force: true });
   });
-  return { folder, path, events, sockets, connections: () => connections };
+  return { folder, path, events, notices, sockets, connections: () => connections };
 }
 
 const ECHO_DRIVER = `#!/usr/bin/env node\nconst readline=require('node:readline');\nif(process.env.CODE_SHELL_CUA_ACTIVITY_TOKEN)process.exit(9);\nreadline.createInterface({input:process.stdin}).on('line',line=>{const r=JSON.parse(line);if(r.id===undefined)return;process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:r.id,result:{content:[{type:'text',text:JSON.stringify({args:process.argv.slice(2),request:r})}]}})+'\\n')});\n`;
@@ -416,6 +421,8 @@ describe("CUA activity proxy", () => {
     expect(JSON.stringify(responses)).not.toContain("secret");
     // The refused input never reached the observer; only the read did.
     expect(server.events.every((event) => event.action === "observe")).toBe(true);
+    // The character is told why, without the input's content.
+    expect(server.notices).toEqual([{ kind: "refused", reason: "user-stop" }]);
   }, 10_000);
 
   test("foreground input is refused while the user is active; background input proceeds", async () => {

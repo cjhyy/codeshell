@@ -1,10 +1,11 @@
-import type { CompanionOperation } from "./cua-activity-server.js";
+import type { CompanionNotice, CompanionOperation } from "./cua-activity-server.js";
 
 export type RunOutcome = "completed" | "failed" | "cancelled";
 
 export interface ComputerActivityListener {
   onOperation(event: CompanionOperation): void | Promise<void>;
   onRun?(run: { sessionId: string; outcome: RunOutcome }): void;
+  onNotice?(notice: CompanionNotice): void;
 }
 
 const MAX_QUEUED = 64;
@@ -62,6 +63,15 @@ export class ComputerActivityBus {
       : (this.queue.push({ event }), Promise.resolve());
     void this.drain();
     return settled;
+  }
+
+  /** Gate holds/refusals and window changes: unordered, latest wins, never queued. */
+  publishNotice(notice: CompanionNotice): void {
+    try {
+      this.listener?.onNotice?.(notice);
+    } catch {
+      /* Presentation failure never affects execution. */
+    }
   }
 
   /** Only runs that actually used the computer are presented. */

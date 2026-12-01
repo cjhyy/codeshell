@@ -1,0 +1,367 @@
+/** Where the windows Mimi works in are, from the driver's read-only
+ * `list_windows`: visible, moved, covered/minimized/elsewhere, or closed, and
+ * which window is in front. Geometry and identities only, never titles.
+ * Runs in the CUA proxy while input is flowing; idle otherwise. */
+import { createConnection } from "node:net";
+
+export interface TrackerRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface DriverWindow {
+  pid: number;
+  windowId: number;
+  bounds: TrackerRect;
+  /** Higher is nearer the front; undefined when the driver cannot tell. */
+  z?: number;
+  onScreen: boolean;
+  onCurrentSpace: boolean;
+}
+
+export type WindowVisibility = "visible" | "moved" | "hidden" | "closed";
+
+export interface WindowTarget {
+  pid: number;
+  windowId?: number;
+}
+
+/** A window this much covered by windows in front of it counts as hidden. */
+export const HIDDEN_COVERAGE = 0.6;
+const MAX_WINDOWS = 512;
+
+type JsonRecord = Record<string, unknown>;
+const record = (value: unknown): JsonRecord | undefined =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as JsonRecord)
+    : undefined;
+const finite = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 100_000;
+const id = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+
+/** Layer-0 windows from a `list_windows` result; malformed rows are skipped. */
+export function parseDriverWindows(structured: unknown): DriverWindow[] | undefined {
+  const value = record(structured);
+  const rows = Array.isArray(structured) ? structured : value?.windows;
+  if (!Array.isArray(rows)) return undefined;
+  const windows: DriverWindow[] = [];
+  for (const raw of rows.slice(0, MAX_WINDOWS)) {
+    const row = record(raw);
+    const bounds = record(row?.bounds);
+    const pid = id(row?.pid);
+    const windowId = id(row?.window_id);
+    if (!row || !bounds || !pid || !windowId) continue;
+    if (row.layer !== undefined && row.layer !== 0) continue;
+    const { x, y, width, height } = bounds;
+    if (!finite(x) || !finite(y) || !finite(width) || !finite(height)) continue;
+    if (width <= 0 || height <= 0) continue;
+    windows.push({
+      pid,
+      windowId,
+      bounds: { x, y, width, height },
+      ...(finite(row.z_index) ? { z: row.z_index } : {}),
+      onScreen: row.is_on_screen !== false,
+      onCurrentSpace: row.on_current_space !== false,
+    });
+  }
+  return windows;
+}
+
+const shown = (window: DriverWindow) => window.onScreen && window.onCurrentSpace;
+
+/** The frontmost window on the current Space, by the driver's stacking order. */
+export function frontWindow(windows: readonly DriverWindow[]): DriverWindow | undefined {
+  let front: DriverWindow | undefined;
+  for (const window of windows) {
+    if (!shown(window) || window.z === undefined) continue;
+    if (!front || window.z > front.z!) front = window;
+  }
+  return front;
+}
+
+/** True when the frontmost window belongs to `target` (its window, when named). */
+export function targetInFront(windows: readonly DriverWindow[], target: WindowTarget): boolean {
+  const front = frontWindow(windows);
+  return (
+    !!front &&
+    front.pid === target.pid &&
+    (target.windowId === undefined || front.windowId === target.windowId)
+  );
+}
+
+function overlap(a: TrackerRect, b: TrackerRect): TrackerRect | undefined {
+  const x = Math.max(a.x, b.x);
+  const y = Math.max(a.y, b.y);
+  const right = Math.min(a.x + a.width, b.x + b.width);
+  const bottom = Math.min(a.y + a.height, b.y + b.height);
+  return right > x && bottom > y ? { x, y, width: right - x, height: bottom - y } : undefined;
+}
+
+/** Share of `rect` covered by the union of `covers`, on a coarse grid (bounded work). */
+export function coveredShare(rect: TrackerRect, covers: readonly TrackerRect[]): number {
+  const parts = covers.map((cover) => overlap(rect, cover)).filter(Boolean) as TrackerRect[];
+  if (!parts.length) return 0;
+  const steps = 24;
+  let covered = 0;
+  for (let i = 0; i < steps; i++) {
+    for (let j = 0; j < steps; j++) {
+      const x = rect.x + ((i + 0.5) * rect.width) / steps;
+      const y = rect.y + ((j + 0.5) * rect.height) / steps;
+      if (parts.some((p) => x >= p.x && x < p.x + p.width && y >= p.y && y < p.y + p.height))
+        covered++;
+    }
+  }
+  return covered / (steps * steps);
+}
+
+const sameRect = (a?: TrackerRect, b?: TrackerRect) =>
+  !!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+
+/** Visibility of one window. `previous` is the frame last reported for it. */
+export function windowVisibility(
+  windows: readonly DriverWindow[],
+  target: { pid: number; windowId: number },
+  previous?: TrackerRect,
+): { visibility: WindowVisibility; frame?: TrackerRect } {
+  const window = windows.find((w) => w.pid === target.pid && w.windowId === target.windowId);
+  if (!window) return { visibility: "closed" };
+  const frame = { ...window.bounds };
+  if (!shown(window)) return { visibility: "hidden", frame };
+  // Without stacking order nothing is known to cover it.
+  const covers =
+    window.z === undefined
+      ? []
+      : windows
+          .filter((w) => w !== window && shown(w) && w.z !== undefined && w.z > window.z!)
+          .map((w) => w.bounds);
+  if (coveredShare(frame, covers) >= HIDDEN_COVERAGE) return { visibility: "hidden", frame };
+  return { visibility: previous && !sameRect(previous, frame) ? "moved" : "visible", frame };
+}
+
+export interface WindowChange {
+  pid: number;
+  windowId: number;
+  visibility: WindowVisibility;
+  frame?: TrackerRect;
+}
+
+export interface CompanionWindowTrackerOptions {
+  /** One read of every layer-0 window; undefined when the driver did not answer. */
+  query(): Promise<DriverWindow[] | undefined>;
+  onChange(change: WindowChange): void;
+  intervalMs?: number;
+  /** Polling stops this long after the last watched input. */
+  idleMs?: number;
+  now?: () => number;
+}
+
+/** Polls while input is flowing and reports only changes. */
+export class CompanionWindowTracker {
+  private readonly watched = new Map<string, { pid: number; windowId: number }>();
+  private readonly reported = new Map<string, WindowChange>();
+  private latest?: { at: number; windows: DriverWindow[] };
+  private timer?: ReturnType<typeof setTimeout>;
+  private inFlight?: Promise<DriverWindow[] | undefined>;
+  private lastWatch = Number.NEGATIVE_INFINITY;
+  private closed = false;
+  private readonly now: () => number;
+
+  constructor(private readonly options: CompanionWindowTrackerOptions) {
+    this.now = options.now ?? Date.now;
+  }
+
+  /** Follow this window from now on (an input call names it). */
+  watch(target: WindowTarget): void {
+    if (this.closed) return;
+    this.lastWatch = this.now();
+    if (target.windowId !== undefined) {
+      const key = `${target.pid}:${target.windowId}`;
+      this.watched.delete(key);
+      this.watched.set(key, { pid: target.pid, windowId: target.windowId });
+      while (this.watched.size > 8) {
+        const oldest = this.watched.keys().next().value!;
+        this.watched.delete(oldest);
+        this.reported.delete(oldest);
+      }
+    }
+    if (!this.timer) this.schedule();
+  }
+
+  /** The last known visibility of a window, if it has been read recently. */
+  visibility(target: WindowTarget): WindowChange | undefined {
+    if (target.windowId === undefined) return undefined;
+    return this.reported.get(`${target.pid}:${target.windowId}`);
+  }
+
+  /** Windows no older than `maxAgeMs`, reading again when needed. */
+  async windows(maxAgeMs = 250): Promise<DriverWindow[] | undefined> {
+    if (this.closed) return undefined;
+    if (this.latest && this.now() - this.latest.at < maxAgeMs) return this.latest.windows;
+    return this.read();
+  }
+
+  close(): void {
+    this.closed = true;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.watched.clear();
+    this.reported.clear();
+  }
+
+  private read(): Promise<DriverWindow[] | undefined> {
+    if (this.inFlight) return this.inFlight;
+    const pending = this.options
+      .query()
+      .catch(() => undefined)
+      .then((windows) => {
+        if (windows && !this.closed) {
+          this.latest = { at: this.now(), windows };
+          this.report(windows);
+        }
+        return windows;
+      })
+      .finally(() => {
+        if (this.inFlight === pending) this.inFlight = undefined;
+      });
+    this.inFlight = pending;
+    return pending;
+  }
+
+  private report(windows: DriverWindow[]): void {
+    for (const [key, target] of this.watched) {
+      const before = this.reported.get(key);
+      const next = windowVisibility(windows, target, before?.frame);
+      // "moved" is a transition; afterwards the window is visible at its new frame.
+      const settled = (v?: WindowVisibility) => (v === "moved" ? "visible" : v);
+      if (
+        before &&
+        settled(before.visibility) === settled(next.visibility) &&
+        (next.visibility === "closed" || sameRect(before.frame, next.frame))
+      )
+        continue;
+      const change: WindowChange = {
+        ...target,
+        visibility: next.visibility,
+        ...(next.frame ? { frame: next.frame } : {}),
+      };
+      this.reported.set(key, change);
+      try {
+        this.options.onChange(change);
+      } catch {
+        /* Presentation only. */
+      }
+    }
+  }
+
+  private schedule(): void {
+    if (this.closed) return;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      if (this.closed) return;
+      if (this.now() - this.lastWatch > (this.options.idleMs ?? 5_000)) return;
+      void this.read().finally(() => this.schedule());
+    }, this.options.intervalMs ?? 200);
+    this.timer.unref?.();
+  }
+}
+
+export interface HoldOptions {
+  target: WindowTarget;
+  sessionIds: readonly string[];
+  /** The host's input gate as last pushed; undefined while unreachable. */
+  gate(): { userActive: boolean; holdAll?: string; cancelledSessions: string[] } | undefined;
+  windows(maxAgeMs: number): Promise<DriverWindow[] | undefined>;
+  limitMs: number;
+  pollMs?: number;
+  notice(notice: { kind: "held" | "released"; pid: number; windowId?: number }): void;
+  sleep?(ms: number): Promise<void>;
+  now?(): number;
+}
+
+/** Input aimed at the window the user is working in waits until they pause
+ * (the gate's verdict: no keyboard/mouse input for 2 s) or bring another
+ * window to the front. Stop and cancel end the wait at once; the gate then
+ * refuses as usual. Resolves false only when `limitMs` ran out. */
+export async function holdWhileUserInTarget(options: HoldOptions): Promise<boolean> {
+  const now = options.now ?? Date.now;
+  const sleep =
+    options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const busy = async (maxAgeMs: number) => {
+    const gate = options.gate();
+    if (!gate?.userActive || gate.holdAll) return false;
+    if (options.sessionIds.some((id) => gate.cancelledSessions.includes(id))) return false;
+    const listed = await options.windows(maxAgeMs);
+    return !!listed && targetInFront(listed, options.target);
+  };
+  if (!(await busy(150))) return true;
+  const where = {
+    pid: options.target.pid,
+    ...(options.target.windowId ? { windowId: options.target.windowId } : {}),
+  };
+  options.notice({ kind: "held", ...where });
+  const deadline = now() + options.limitMs;
+  let released = false;
+  while (now() < deadline) {
+    await sleep(options.pollMs ?? 100);
+    if (!(await busy(300))) {
+      released = true;
+      break;
+    }
+  }
+  options.notice({ kind: "released", ...where });
+  return released;
+}
+
+/** One read-only driver call over a separate daemon connection, like the
+ * native cursor read: it never owns a session, so closing it reaps nothing. */
+export function callDriverSide(
+  socketPath: string,
+  sessionId: string | undefined,
+  name: string,
+  args: JsonRecord,
+  timeoutMs = 250,
+): Promise<unknown> {
+  return new Promise((resolve) => {
+    const socket = createConnection(socketPath);
+    let buffer = "";
+    let settled = false;
+    const finish = (value?: unknown): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(), timeoutMs);
+    socket.setEncoding("utf8");
+    socket.once("error", () => finish());
+    socket.once("close", () => finish());
+    socket.once("connect", () => {
+      socket.write(
+        JSON.stringify({
+          method: "call",
+          name,
+          ...(sessionId ? { session_id: sessionId } : {}),
+          args,
+        }) + "\n",
+      );
+    });
+    socket.on("data", (chunk: string) => {
+      buffer += chunk;
+      if (Buffer.byteLength(buffer) > 1_048_576) return finish();
+      const end = buffer.indexOf("\n");
+      if (end < 0) return;
+      try {
+        const response = record(JSON.parse(buffer.slice(0, end)));
+        const result = record(response?.result);
+        if (response?.ok !== true || result?.isError === true) return finish();
+        finish(result?.structuredContent);
+      } catch {
+        finish();
+      }
+    });
+  });
+}
