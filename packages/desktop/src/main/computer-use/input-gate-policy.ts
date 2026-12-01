@@ -23,6 +23,8 @@ export interface InputGateState {
   userActive: boolean;
   /** Sessions whose current run the user cancelled. */
   cancelledSessions: string[];
+  /** The user turned off "pause while I work in the target window". */
+  noYield?: true;
 }
 
 export type InputGateDecision =
@@ -295,6 +297,7 @@ export function parseInputGateState(value: unknown): InputGateState | undefined 
     cancelledSessions,
     ...(state.holdAll ? { holdAll: "user-stop" as const } : {}),
     ...(state.holdForeground ? { holdForeground: "chat-open" as const } : {}),
+    ...(state.noYield === true ? { noYield: true as const } : {}),
   };
 }
 

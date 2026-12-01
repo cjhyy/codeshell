@@ -138,6 +138,21 @@ describe("input gate policy", () => {
     });
   });
 
+  test("turning off yield-to-user travels in the gate state", () => {
+    const gate = new InputGate();
+    const pushed: unknown[] = [];
+    gate.subscribe((state) => pushed.push(state.noYield));
+    gate.setYieldToUser(true);
+    expect(pushed).toEqual([]);
+    gate.setYieldToUser(false);
+    gate.setYieldToUser(false);
+    expect(pushed).toEqual([true]);
+    expect(parseInputGateState(gate.snapshot())?.noYield).toBe(true);
+    gate.setYieldToUser(true);
+    expect(gate.snapshot().noYield).toBeUndefined();
+    expect(parseInputGateState({ ...gate.snapshot(), noYield: "yes" })?.noYield).toBeUndefined();
+  });
+
   test("inputTarget names the window an input call acts in", () => {
     expect(inputTarget("click", { pid: 3, window_id: 9, x: 1, y: 1 })).toEqual({
       pid: 3,

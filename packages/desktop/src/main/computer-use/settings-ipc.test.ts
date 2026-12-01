@@ -1,4 +1,11 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  createComputerUsePreferences,
+  parseComputerUsePreferences,
+} from "./computer-use-preferences";
 import {
   registerComputerUseSettingsIpc,
   type ComputerUseSettingsDependencies,
@@ -291,4 +298,68 @@ test("force stop holds input first, then ends the shared driver", async () => {
   await expect(
     h.invoke("input", "stop", { ...h.event, sender: { ...h.sender } as never }),
   ).rejects.toThrow("桌面主窗口");
+});
+
+test("work preferences ride the companion channel, are validated and persisted", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "cu-prefs-"));
+  try {
+    const file = join(folder, "desktop", "computer-use-preferences.json");
+    const store = createComputerUsePreferences(file);
+    expect(store.get()).toEqual({ highlights: true, motion: "standard", yieldToUser: true });
+    const seen: unknown[] = [];
+    store.subscribe((next) => seen.push(next));
+    const handlers = new Map<string, (event: any, value?: unknown) => any>();
+    const sender = { isDestroyed: () => false, mainFrame: {} };
+    const event = { sender, senderFrame: sender.mainFrame };
+    registerComputerUseSettingsIpc({
+      ipcMain: { handle: (channel, handler) => void handlers.set(channel, handler) },
+      isMainWindow: (value) => value === (sender as any),
+      getEnabled: () => true,
+      saveEnabled: () => {},
+      isActive: () => false,
+      driverAvailable: () => true,
+      packaged: true,
+      permissions: {
+        status: async () => ({
+          supported: true,
+          accessibility: "granted",
+          screenRecording: "granted",
+          screenRequestAvailable: false,
+          restartRequired: false,
+        }),
+        request: async () => {
+          throw new Error("never");
+        },
+        openSettings: async () => {},
+      },
+      stop: async () => {},
+      restart: () => {},
+      preferences: store,
+    });
+    const set = (value: unknown) => handlers.get("computerUse:setCompanion")!(event, value);
+    const status = await set({ motion: "rich", yieldToUser: false });
+    expect(status.preferences).toEqual({ highlights: true, motion: "rich", yieldToUser: false });
+    expect(seen).toHaveLength(1);
+    expect(JSON.parse(readFileSync(file, "utf8")).motion).toBe("rich");
+    // Unknown values or keys mixed with preferences are refused, nothing saved.
+    expect(() => set({ motion: "extreme" })).toThrow();
+    expect(() => set({ highlights: false, size: 999 })).toThrow();
+    expect(store.get().highlights).toBe(true);
+    // A reopened store reads the file field by field; one bad field falls back alone.
+    writeFileSync(file, JSON.stringify({ highlights: false, motion: "loud", yieldToUser: false }));
+    expect(createComputerUsePreferences(file).get()).toEqual({
+      highlights: false,
+      motion: "standard",
+      yieldToUser: false,
+    });
+    expect(parseComputerUsePreferences("nonsense").motion).toBe("standard");
+    // Edited motion rules: a bounded JSON object, saved as text; "" restores defaults.
+    const rules = JSON.stringify({ rules: [{ segment: "perform", use: ["stomp"] }] });
+    expect((await set({ motionProfile: rules })).preferences.motionProfile).toBe(rules);
+    expect(() => set({ motionProfile: "[1,2]" })).toThrow();
+    expect(() => set({ motionProfile: "x".repeat(40_000) })).toThrow();
+    expect((await set({ motionProfile: "" })).preferences.motionProfile).toBeUndefined();
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 });

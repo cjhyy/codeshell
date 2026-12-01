@@ -14,11 +14,10 @@ export interface CompanionPlacementScene {
 }
 export type CompanionActivity = MimiCompanionState["activity"];
 
-/** A finished gesture stays legible this long before the next one or idle. */
-export const GESTURE_DWELL_MS = 700;
-/** Kept above the renderer's COMPLETE_CUE_MS / ERROR_CUE_MS so the cue finishes first. */
-export const COMPLETE_DWELL_MS = 1_800;
-export const ERROR_DWELL_MS = 2_000;
+/** State hygiene only: a finished run returns to idle after this long. How
+ * long the finale plays, and when she rests between steps, is the renderer's
+ * director's decision (MotionProfile timing), never a timer here. */
+export const RUN_END_RESET_MS = 8_000;
 /** A refusal stays on the character this long. */
 export const REFUSAL_SHOW_MS = 2_500;
 
@@ -118,16 +117,37 @@ export class CompanionChoreographer {
       this.windows.set(key, hidden);
       while (this.windows.size > 32) this.windows.delete(this.windows.keys().next().value!);
       const operation = this.active.get(this.current.id);
+      const current = operation && `${operation.pid}:${operation.windowId}` === key;
+      // The window moved (or its frame is first known): everything anchored to
+      // it moves with it, so the character and highlights stay on the work.
+      if (current && !hidden && notice.frame && !this.host.suppressed()) {
+        const from = operation.window;
+        const dx = from ? notice.frame.x - from.x : 0;
+        const dy = from ? notice.frame.y - from.y : 0;
+        const shift = <T extends { x: number; y: number }>(value?: T) =>
+          value && { ...value, x: value.x + dx, y: value.y + dy };
+        const moved = {
+          ...operation,
+          window: { ...notice.frame },
+          target: shift(operation.target),
+          avoidRect: shift(operation.avoidRect),
+        };
+        this.active.set(operation.id, moved);
+        if (dx || dy || !from || was)
+          this.place(
+            moved.target,
+            moved.targetSource === "element" ? moved.avoidRect : this.placed.avoidRect,
+            {
+              window: moved.window,
+              element: moved.element,
+              elementFrame: moved.avoidRect,
+              appId: moved.appId,
+            },
+          );
+      }
       // The window she is working in went out of sight: stay where she is
       // instead of standing on the window now in front of it.
-      if (
-        hidden &&
-        !was &&
-        operation &&
-        `${operation.pid}:${operation.windowId}` === key &&
-        !this.host.suppressed()
-      )
-        this.place(undefined);
+      if (hidden && !was && current && !this.host.suppressed()) this.place(undefined);
     } else return;
     this.host.publish();
   }
@@ -188,7 +208,7 @@ export class CompanionChoreographer {
       this.active.delete(event.id);
       this.captures.delete(event.id);
       // A failed tool call is not a failed task; the run outcome decides that.
-      if (this.current.id === event.id) this.dwellThenNext(event.id);
+      if (this.current.id === event.id) this.endThenNext();
     }
     this.host.publish();
   }
@@ -209,14 +229,11 @@ export class CompanionChoreographer {
       startedAt: this.host.now(),
     };
     this.host.publish();
-    this.idleTimer = this.host.setTimer(
-      () => {
-        if (this.current.id !== id || this.disposed) return;
-        this.current = { id: "idle", action: "idle", phase: "end", startedAt: this.host.now() };
-        this.host.publish();
-      },
-      run.outcome === "completed" ? COMPLETE_DWELL_MS : ERROR_DWELL_MS,
-    );
+    this.idleTimer = this.host.setTimer(() => {
+      if (this.current.id !== id || this.disposed) return;
+      this.current = { id: "idle", action: "idle", phase: "end", startedAt: this.host.now() };
+      this.host.publish();
+    }, RUN_END_RESET_MS);
   }
 
   dispose(): void {
@@ -253,26 +270,25 @@ export class CompanionChoreographer {
     this.host.publish();
   }
 
-  private dwellThenNext(id: string): void {
+  /** The operation ended: the next one still running takes over at once;
+   * otherwise the ended one stays current (the renderer shows it settle). */
+  private endThenNext(): void {
     this.clearIdle();
-    this.current = { ...this.current, phase: "end" };
-    this.idleTimer = this.host.setTimer(() => {
-      if (this.current.id !== id || this.disposed) return;
-      const next = [...this.active.values()]
-        .reverse()
-        .find((candidate) => !candidate.capture && candidate.action !== "observe");
-      this.current = next
-        ? { id: next.id, action: next.action, phase: "start", startedAt: this.host.now() }
-        : { id: "idle", action: "idle", phase: "end", startedAt: this.host.now() };
-      if (next && !this.host.suppressed())
-        this.place(next.target, next.avoidRect, {
-          window: next.window,
-          element: next.element,
-          elementFrame: next.avoidRect,
-          appId: next.appId,
-        });
-      this.host.publish();
-    }, GESTURE_DWELL_MS);
+    const next = [...this.active.values()]
+      .reverse()
+      .find((candidate) => !candidate.capture && candidate.action !== "observe");
+    if (!next) {
+      this.current = { ...this.current, phase: "end" };
+      return;
+    }
+    this.current = { id: next.id, action: next.action, phase: "start", startedAt: this.host.now() };
+    if (!this.host.suppressed())
+      this.place(next.target, next.avoidRect, {
+        window: next.window,
+        element: next.element,
+        elementFrame: next.avoidRect,
+        appId: next.appId,
+      });
   }
 
   private place(point: Point | undefined, reserved?: Rect, scene?: CompanionPlacementScene): void {

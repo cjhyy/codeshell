@@ -81,6 +81,24 @@ Design: `docs/superpowers/specs/2026-11-28-cua-smoothness-design.md` §4–5.
 - **Tools offered.** 29 of the driver's 63 tools; see
   `docs/desktop-computer-use.md`.
 
+## Motion engine and work display (P2/P3, 2026-11-30)
+
+- **Pipeline** (renderer, `renderer/pet/live2d/`): `companion-director.ts`
+  (segments and beats) → `companion-composer.ts` (ordered rules, first match,
+  seeded choice among equivalent atoms) → `companion-compositor.ts` (one root
+  and one pose transform per frame, particles capped at 24). Atoms and rules
+  are data in `motion-profile.ts`; `useCompanionMotion.ts` wires them into
+  the window. The main process no longer times gestures.
+- **Work-state layer** (`WorkStateLayer.tsx`): window outline (amber while
+  held), step pill, lock-on, field focus, click ripple, completion check, and
+  a background card when the window is out of sight. Anchored to the target
+  window's frame from the host; nothing is drawn on other windows.
+- **Settings → Computer Use**: show highlights, animation intensity
+  (light/standard/rich), pause while you use the target window, and motion
+  rules (advanced, JSON diff with check / save and preview / restore).
+- **Bench**: `npx electron scripts/bench-companion-motion.mjs` after
+  `bun run build` (offscreen; `--shots <dir>` saves frames).
+
 ## Local trial
 
 Build the workspace packages first (`bun run build`), then from

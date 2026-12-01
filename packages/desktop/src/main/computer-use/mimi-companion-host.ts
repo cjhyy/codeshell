@@ -88,6 +88,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
   let dragged = false;
   let handoff: { app: string } | undefined;
   let attention: MimiCompanionAttention | undefined;
+  let preferences: MimiCompanionState["preferences"];
   let handoffTimer: ReturnType<typeof setTimeout> | undefined;
   let pickedUpOn: Promise<{ pid: number; app: string } | undefined> = Promise.resolve(undefined);
   const initialAnchor = hooks.initial?.anchor;
@@ -200,9 +201,29 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       preview,
       ...(attention ? { attention: { ...attention } } : {}),
       ...(choreographer.work ? { work: choreographer.work } : {}),
+      ...stageIn(bounds),
+      ...(preferences ? { preferences: { ...preferences } } : {}),
       control: options.gate.status(),
     };
   };
+
+  /** The work's window and control, local to this surface, while in sight. */
+  function stageIn(bounds: { x: number; y: number }): Pick<MimiCompanionState, "stage"> {
+    if (!target || choreographer.work?.visibility || (!scene.window && !scene.elementFrame))
+      return {};
+    const local = (rect: { x: number; y: number; width: number; height: number }) => ({
+      x: rect.x - bounds.x,
+      y: rect.y - bounds.y,
+      width: rect.width,
+      height: rect.height,
+    });
+    return {
+      stage: {
+        ...(scene.window ? { window: local(scene.window) } : {}),
+        ...(scene.elementFrame ? { element: local(scene.elementFrame) } : {}),
+      },
+    };
+  }
 
   /** The character box as drawn right now, in global DIP. */
   function characterRect(): MimiCompanionRect | undefined {
@@ -837,6 +858,21 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       publish();
     },
     characterRect,
+    /** Highlights and animation intensity from Settings → Computer Use. */
+    setPreferences(next: NonNullable<MimiCompanionState["preferences"]>) {
+      if (
+        preferences?.highlights === next.highlights &&
+        preferences.motion === next.motion &&
+        preferences.motionProfile === next.motionProfile
+      )
+        return;
+      preferences = {
+        highlights: next.highlights,
+        motion: next.motion,
+        ...(next.motionProfile ? { motionProfile: next.motionProfile } : {}),
+      };
+      publish();
+    },
     /** Visual feet in global DIP, using the size actually drawn (working scale included). */
     feet(): { x: number; y: number } | undefined {
       if (window && !window.isDestroyed() && presenting) {

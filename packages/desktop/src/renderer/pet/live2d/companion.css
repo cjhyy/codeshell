@@ -666,3 +666,293 @@ body,
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* Work state (design §8): window outline, status pill, lock-on, focus glow,
+ * click ripple, background card. transform/opacity only; never hit-testable. */
+.mimi-work {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  --mimi-work: #6c8cff;
+  --mimi-wait: #f2a93b;
+  --mimi-done: #3fbf7f;
+  --mimi-error: #ef5b5b;
+}
+.mimi-work > div {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  --tone: var(--mimi-work);
+}
+.mimi-work > [data-tone="wait"] {
+  --tone: var(--mimi-wait);
+}
+.mimi-work > [data-tone="done"] {
+  --tone: var(--mimi-done);
+}
+.mimi-work > [data-tone="error"] {
+  --tone: var(--mimi-error);
+}
+.mimi-work__outline {
+  border: 2px solid var(--tone);
+  border-radius: 10px;
+  opacity: 0.85;
+  animation: mimi-work-in 180ms ease-out;
+}
+.mimi-work__outline[data-tone="wait"] {
+  animation: mimi-work-breathe 1.6s ease-in-out infinite;
+}
+.mimi-work__pill {
+  border: 0;
+  height: auto !important;
+}
+.mimi-work__pill > span {
+  position: absolute;
+  top: -26px;
+  left: 10px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--tone);
+  color: #fff;
+  font:
+    600 11px/16px system-ui,
+    sans-serif;
+  white-space: nowrap;
+  transform-origin: 50% 0;
+  animation: mimi-work-flip 260ms cubic-bezier(0.2, 1.3, 0.5, 1);
+}
+@keyframes mimi-work-flip {
+  from {
+    opacity: 0;
+    transform: perspective(200px) rotateX(-90deg);
+  }
+}
+.mimi-work__lock-on {
+  animation: mimi-work-in 120ms ease-out;
+}
+.mimi-work__lock-on > i {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--tone);
+  animation: mimi-work-lock 220ms cubic-bezier(0.2, 1.4, 0.5, 1);
+}
+.mimi-work__lock-on > i[data-corner="tl"] {
+  transform-origin: top left;
+  top: -4px;
+  left: -4px;
+  border-right: 0;
+  border-bottom: 0;
+}
+.mimi-work__lock-on > i[data-corner="tr"] {
+  transform-origin: top right;
+  top: -4px;
+  right: -4px;
+  border-left: 0;
+  border-bottom: 0;
+}
+.mimi-work__lock-on > i[data-corner="bl"] {
+  transform-origin: bottom left;
+  bottom: -4px;
+  left: -4px;
+  border-right: 0;
+  border-top: 0;
+}
+.mimi-work__lock-on > i[data-corner="br"] {
+  transform-origin: bottom right;
+  bottom: -4px;
+  right: -4px;
+  border-left: 0;
+  border-top: 0;
+}
+.mimi-work__focus-glow {
+  border-radius: 6px;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--tone) 45%, transparent);
+  animation: mimi-work-breathe 1.2s ease-in-out infinite;
+}
+.mimi-work__ripple::before {
+  content: "";
+  position: absolute;
+  left: -18px;
+  top: -18px;
+  width: 36px;
+  height: 36px;
+  border: 2px solid var(--tone);
+  border-radius: 50%;
+  animation: mimi-work-ripple 520ms ease-out forwards;
+}
+.mimi-work__check {
+  border: 2px solid var(--tone);
+  border-radius: 10px;
+  animation: mimi-work-sweep 700ms ease-out forwards;
+}
+.mimi-work__card {
+  top: auto !important;
+  left: auto !important;
+  right: 24px;
+  bottom: 24px;
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: rgba(24, 26, 34, 0.88);
+  color: #fff;
+  font:
+    500 12px/18px system-ui,
+    sans-serif;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+  border-left: 3px solid var(--tone);
+  animation: mimi-work-in 220ms ease-out;
+}
+@keyframes mimi-work-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes mimi-work-breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+@keyframes mimi-work-lock {
+  from {
+    transform: scale(2.2);
+  }
+}
+@keyframes mimi-work-ripple {
+  from {
+    opacity: 1;
+    transform: scale(0.3);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.6);
+  }
+}
+@keyframes mimi-work-sweep {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+.mimi-scene--still .mimi-work * {
+  animation: none !important;
+}
+
+/* Composed character effects (companion-compositor): pooled nodes, one
+ * transform + opacity each, written per frame by useCompanionMotion. */
+.mimi-companion__pose {
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 90%;
+  will-change: transform;
+}
+.mimi-fx-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.mimi-fx {
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin: -6px 0 0 -6px;
+  font-style: normal;
+  line-height: 1;
+  will-change: transform, opacity;
+}
+.mimi-fx--particle[data-shape="dust"] {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: rgba(150, 140, 130, 0.55);
+}
+.mimi-fx--particle[data-shape="keycap"] {
+  width: 12px;
+  height: 11px;
+  border-radius: 3px;
+  background: #fff;
+  box-shadow:
+    0 1px 0 #b9bdc8,
+    0 0 0 1px #d6d9e0;
+}
+.mimi-fx--particle[data-shape="confetti"] {
+  width: 7px;
+  height: 10px;
+  background: var(--mimi-confetti, #ff7aa8);
+}
+.mimi-fx--particle[data-shape="confetti"]:nth-child(3n) {
+  --mimi-confetti: #6c8cff;
+}
+.mimi-fx--particle[data-shape="confetti"]:nth-child(3n + 1) {
+  --mimi-confetti: #ffd166;
+}
+.mimi-fx--particle[data-shape="ghost"] {
+  width: 40px;
+  height: 52px;
+  margin: -26px 0 0 -20px;
+  border-radius: 50% 50% 40% 40%;
+  background: rgba(140, 160, 255, 0.18);
+  filter: blur(3px);
+}
+.mimi-fx--particle[data-shape="note"],
+.mimi-fx--particle[data-shape="spark"],
+.mimi-fx--particle[data-shape="rain"] {
+  font-size: 14px;
+  color: #6c8cff;
+}
+.mimi-fx--particle[data-shape="spark"] {
+  color: #ffc23d;
+}
+.mimi-fx--fx {
+  font-size: 22px;
+  font-weight: 800;
+  color: #ffb02e;
+  text-shadow:
+    0 1px 0 #fff,
+    0 0 6px rgba(255, 176, 46, 0.6);
+}
+.mimi-fx--sfx {
+  margin: -10px 0 0 -18px;
+  padding: 2px 6px;
+  border-radius: 8px;
+  background: #fff;
+  color: #2b2d36;
+  font:
+    800 14px/1.2 system-ui,
+    sans-serif;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
+  white-space: nowrap;
+}
+.mimi-work__press {
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--tone) 22%, transparent);
+  animation: mimi-work-sweep 220ms ease-out forwards;
+}
+.mimi-work__shimmer {
+  border-radius: 6px;
+  background: linear-gradient(
+    100deg,
+    transparent 30%,
+    color-mix(in srgb, var(--tone) 25%, transparent) 50%,
+    transparent 70%
+  );
+  opacity: 0.8;
+}
+.mimi-work__scan {
+  border-top: 2px solid color-mix(in srgb, var(--tone) 60%, transparent);
+  opacity: 0.6;
+}
+.mimi-work__scroll-trail {
+  border-right: 3px solid color-mix(in srgb, var(--tone) 55%, transparent);
+  animation: mimi-work-sweep 700ms ease-out forwards;
+}
+.mimi-work__shake-red {
+  border: 2px solid var(--mimi-error);
+  border-radius: 10px;
+  animation: mimi-work-sweep 400ms ease-out forwards;
+}
+.mimi-scene--still .mimi-fx-layer {
+  display: none;
+}

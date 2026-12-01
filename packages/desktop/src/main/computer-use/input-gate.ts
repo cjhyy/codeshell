@@ -57,6 +57,12 @@ export class InputGate {
     this.update({ holdForeground: undefined });
   }
 
+  /** "Pause while I work in the target window" (on by default). */
+  setYieldToUser(yieldToUser: boolean): void {
+    if (!this.state.noYield === yieldToUser) return;
+    this.update({ noYield: yieldToUser ? undefined : true });
+  }
+
   setUserActive(active: boolean): void {
     if (this.state.userActive === active) return;
     this.update({ userActive: active });
@@ -82,6 +88,7 @@ export class InputGate {
     const next: InputGateState = { ...this.state, ...change, version: this.state.version + 1 };
     if (!next.holdAll) delete next.holdAll;
     if (!next.holdForeground) delete next.holdForeground;
+    if (!next.noYield) delete next.noYield;
     this.state = next;
     const snapshot = this.snapshot();
     for (const listener of [...this.listeners]) {

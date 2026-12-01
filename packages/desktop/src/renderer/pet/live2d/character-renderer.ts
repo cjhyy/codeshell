@@ -11,6 +11,8 @@ export interface CharacterActorProps {
   onError(message: string): void;
   /** A one-shot move reached its contact frame (the paw meets the target). */
   onContact?(): void;
+  /** The motion composer's pick among equivalent gestures (kick / stomp / point). */
+  pose?: string;
 }
 
 /** What an appearance can actually perform. CUA never depends on it: a
