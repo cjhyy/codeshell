@@ -5,6 +5,7 @@ import type {
   PetSessionProjection,
 } from "@cjhyy/code-shell-core";
 import type { DiskSessionMeta, ListDiskSessionsResult } from "@cjhyy/code-shell-server/storage";
+import type { ListSessionOptions } from "../../shared/disk-session-query";
 import {
   PetStateAggregator,
   type AgentBridgePetEvent,
@@ -97,16 +98,19 @@ function pagedCatalog(initial: DiskSessionMeta[]) {
   const list = async ({
     limit,
     cursor,
-  }: {
-    limit: number;
-    cursor?: string;
-  }): Promise<ListDiskSessionsResult> => {
+    sessionId,
+    includeArchived,
+  }: ListSessionOptions): Promise<ListDiskSessionsResult> => {
     callArgs.push({ limit, cursor });
+    const visible = sessions.filter(
+      (row) =>
+        (!sessionId || row.id === sessionId) && (includeArchived || row.archivedAt === undefined),
+    );
     const start = cursor ? Number(cursor) : 0;
-    const page = sessions.slice(start, start + limit);
+    const page = visible.slice(start, start + limit);
     for (const session of page) readSessionIds.push(session.engineSessionId);
     const next = start + page.length;
-    return { sessions: page, nextCursor: next < sessions.length ? String(next) : null };
+    return { sessions: page, nextCursor: next < visible.length ? String(next) : null };
   };
   return {
     list,
@@ -850,6 +854,12 @@ describe("PetStateAggregator", () => {
       }),
     ).toMatchObject({ status: "stale", pendingStatus: "resolved" });
 
+    catalog.replace([disk("one", { archivedAt: 2_900 }), disk("other")]);
+    expect(await aggregator.resolveNavigation(pendingRequest)).toEqual({
+      status: "archived",
+      pendingStatus: "pending",
+    });
+
     await bridge.emit({
       kind: "delta",
       delta: {
@@ -862,6 +872,11 @@ describe("PetStateAggregator", () => {
         status: "resolved",
       },
     });
+    expect(await aggregator.resolveNavigation(pendingRequest)).toEqual({
+      status: "archived",
+      pendingStatus: "resolved",
+    });
+    catalog.replace([disk("one")]);
     expect(await aggregator.resolveNavigation(pendingRequest)).toMatchObject({
       status: "stale",
       pendingStatus: "resolved",

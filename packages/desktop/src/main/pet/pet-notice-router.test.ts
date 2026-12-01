@@ -1,4 +1,4 @@
-import type { PetPeek } from "./pet-notice-types.js";
+import type { PetAttentionEvent, PetPeek } from "./pet-notice-types.js";
 import { MimiAttentionTracker } from "../../host/composition/mimi-attention-tracker.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
@@ -100,6 +100,43 @@ describe("PetNoticeRouter attention", () => {
     current = { ...current, pending: [] };
     sourceListener?.({ kind: "reset", version: 5, generation: 2, observedAt: 2 });
     expect(policy.getSnapshot().surfaceablePendingCount).toBe(0);
+  });
+
+  test("retires a Bash approval already on screen when the request ends", async () => {
+    const clock = new FakeClock();
+    let current = snapshot();
+    current.pending[0] = {
+      ...current.pending[0]!,
+      kind: "tool_approval",
+      title: "等待批准 Bash",
+    };
+    const events: PetAttentionEvent[] = [];
+    const policy = new MimiAttentionTracker({
+      source: { getSnapshot: () => current, subscribe: () => () => {} },
+      claim: async (rows) => rows.map((row) => row.key),
+      report: (error) => {
+        throw error;
+      },
+      now: () => clock.now,
+      setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimeout,
+    });
+    policy.subscribe((event) => events.push(event));
+    policy.start();
+    clock.advance(15_000);
+    await Promise.resolve();
+    clock.advance(2_000);
+
+    const shown = events.find((event) => event.kind === "peek");
+    expect(shown?.peek.title).toBe("等待批准 Bash");
+
+    // Another request is already old enough to keep the aggregate count at one.
+    current = { ...current, pending: [snapshot(2).pending[1]!] };
+    policy.reconcile();
+
+    expect(events.at(-1)).toEqual({ kind: "retire", receiptKeys: shown?.peek.receiptKeys });
+    expect(policy.getSnapshot().surfaceablePendingCount).toBe(1);
+    policy.stop();
   });
 
   test("dedupes receipts, suppresses the active target and aggregates a burst", async () => {

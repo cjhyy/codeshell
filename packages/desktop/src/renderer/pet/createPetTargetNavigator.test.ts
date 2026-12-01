@@ -26,6 +26,7 @@ describe("createPetTargetNavigator stale feedback", () => {
           updatePanelBucket: () => {},
           setView: () => {},
           isNarrowWindow: false,
+          openArchivedSessions: () => {},
           markViewedPetCompletions: (id) => viewed.push(id!),
           openDiskSession: async (session) => {
             opened.push(session.id);
@@ -62,4 +63,36 @@ describe("createPetTargetNavigator stale feedback", () => {
       });
     }
   }
+});
+
+test("routes an expired request in an archived conversation to archive settings", async () => {
+  const destinations: string[] = [];
+  const messages: string[] = [];
+  const navigate = createPetTargetNavigator({
+    api: {
+      openSession: async () => ({ status: "archived", pendingStatus: "resolved" }),
+    } as PetApi,
+    activeBucketRef: { current: "bucket" },
+    updatePanelBucket: () => {},
+    setView: () => {},
+    isNarrowWindow: false,
+    markViewedPetCompletions: () => destinations.push("completion"),
+    openDiskSession: async () => {
+      destinations.push("chat");
+    },
+    openArchivedSessions: () => destinations.push("archive"),
+    toast: ({ message }) => messages.push(message),
+    t: (key, params) => translate("zh", key, params),
+  });
+
+  expect(
+    await navigate({
+      agentSessionId: "scheduled-session",
+      requestId: "expired-bash",
+      snapshotVersion: 4,
+      generation: 2,
+    }),
+  ).toBe(true);
+  expect(destinations).toEqual(["archive"]);
+  expect(messages).toEqual(["该请求已结束，原会话已归档。"]);
 });

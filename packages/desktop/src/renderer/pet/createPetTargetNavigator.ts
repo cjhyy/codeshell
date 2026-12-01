@@ -16,6 +16,7 @@ interface Params {
   isNarrowWindow: boolean;
   markViewedPetCompletions(sessionId?: string): void;
   openDiskSession(session: DiskSessionMeta): Promise<void>;
+  openArchivedSessions(): void;
   toast: ReturnType<typeof useToast>;
   t: ReturnType<typeof useT>["t"];
 }
@@ -29,6 +30,7 @@ export function createPetTargetNavigator({
   isNarrowWindow,
   markViewedPetCompletions,
   openDiskSession,
+  openArchivedSessions,
   toast,
   t,
 }: Params) {
@@ -77,6 +79,17 @@ export function createPetTargetNavigator({
         toast({
           message: t(
             pendingStatus === "resolved" ? "pet.navigation.resolved" : "pet.navigation.stale",
+          ),
+          variant: "default",
+        });
+      },
+      onArchived: (pendingStatus) => {
+        openArchivedSessions();
+        toast({
+          message: t(
+            pendingStatus === "resolved"
+              ? "pet.navigation.resolvedArchived"
+              : "pet.navigation.archived",
           ),
           variant: "default",
         });

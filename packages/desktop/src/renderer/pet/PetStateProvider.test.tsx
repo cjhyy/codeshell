@@ -162,6 +162,83 @@ describe("PetStateProvider", () => {
     await act(async () => root.unmount());
   });
 
+  test("removes ended approval prompts and retains the live requests in a group", async () => {
+    ensureMiniDom();
+    let listener: Parameters<PetApi["onAttentionEvent"]>[0] | undefined;
+    const api: PetApi = {
+      getSnapshot: async () => snapshot(),
+      onProjectionEvent: () => () => {},
+      openSession: async () => ({ status: "not-found" }),
+      dispatch: async () => ({ ok: false, code: "invalid-command" }),
+      getAttentionSnapshot: async () => ({ surfaceablePendingCount: 3 }),
+      onAttentionEvent: (next) => {
+        listener = next;
+        return () => {
+          listener = undefined;
+        };
+      },
+      setActiveSession: async () => ({ ok: true }),
+      markAttentionReceipt: async () => ({ ok: true }),
+    };
+    let latest: ReturnType<typeof usePetState> | undefined;
+    function Consumer() {
+      latest = usePetState();
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    await act(async () => {
+      root.render(
+        <PetStateProvider api={api}>
+          <Consumer />
+        </PetStateProvider>,
+      );
+    });
+    await act(async () => {
+      listener?.({
+        kind: "peek",
+        peek: {
+          id: "bash",
+          title: "等待批准 Bash",
+          detail: "等待工具审批",
+          receiptKeys: ["bash-receipt"],
+          action: {
+            type: "open_session",
+            target: {
+              agentSessionId: "work",
+              requestId: "bash",
+              snapshotVersion: 4,
+              generation: 2,
+            },
+          },
+        },
+      });
+      listener?.({
+        kind: "peek",
+        peek: {
+          id: "group",
+          title: "Pending",
+          detail: "Needs attention",
+          receiptKeys: ["group-a", "group-b"],
+          action: { type: "open_pet_pending", count: 2 },
+        },
+      });
+    });
+    expect(latest?.peeks.map((peek) => peek.id)).toEqual(["bash", "group"]);
+
+    await act(async () => {
+      listener?.({ kind: "retire", receiptKeys: ["bash-receipt", "group-a"] });
+    });
+    expect(latest?.peeks).toMatchObject([
+      { id: "group", receiptKeys: ["group-b"], action: { count: 1 } },
+    ]);
+
+    await act(async () => {
+      listener?.({ kind: "retire", receiptKeys: ["group-b"] });
+    });
+    expect(latest?.peeks).toEqual([]);
+    await act(async () => root.unmount());
+  });
+
   test("keeps one effective listener in StrictMode and cleans it up", async () => {
     ensureMiniDom();
     const listeners = new Set<(event: PetProjectionEvent) => void>();

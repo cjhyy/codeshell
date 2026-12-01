@@ -907,10 +907,25 @@ export function PetStateProvider({
     const applyEvent = (event: PetAttentionEvent) => {
       if (event.kind === "count") {
         setSurfaceablePendingCount(event.surfaceablePendingCount);
+        if (event.surfaceablePendingCount === 0) setPeeks([]);
+      } else if (event.kind === "retire") {
+        const retired = new Set(event.receiptKeys);
+        setPeeks((current) =>
+          current.flatMap((peek) => {
+            const receiptKeys = peek.receiptKeys.filter((key) => !retired.has(key));
+            if (receiptKeys.length === peek.receiptKeys.length) return [peek];
+            if (!receiptKeys.length || peek.action.type === "open_session") return [];
+            return [
+              {
+                ...peek,
+                receiptKeys,
+                action: { ...peek.action, count: receiptKeys.length },
+              },
+            ];
+          }),
+        );
       } else {
-        // Cap the stack: peeks only leave on explicit dismiss, so an unattended
-        // stream of them would grow unbounded (each peek also renders a widget
-        // that subscribes to sprite state). Keep the most recent PET_PEEK_LIMIT.
+        // Bound the number of simultaneously visible prompts.
         setPeeks((current) =>
           current.some((peek) => peek.id === event.peek.id)
             ? current

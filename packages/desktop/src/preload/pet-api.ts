@@ -207,6 +207,7 @@ export interface PetNavigationTarget {
 
 export type PetOpenSessionResult =
   | { status: "not-found" }
+  | { status: "archived"; pendingStatus?: "pending" | "resolved" }
   | {
       status: "ok" | "stale";
       target: PetNavigationTarget;
@@ -283,7 +284,8 @@ export interface PetAttentionSnapshot {
 
 export type PetAttentionEvent =
   | { kind: "count"; surfaceablePendingCount: number }
-  | { kind: "peek"; peek: PetPeek };
+  | { kind: "peek"; peek: PetPeek }
+  | { kind: "retire"; receiptKeys: string[] };
 
 export interface PetWidgetPosition {
   x: number;
