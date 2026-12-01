@@ -13,7 +13,7 @@ export class WorkerRunOperations {
       method?: string;
       params?: {
         sessionId?: string;
-        event?: { type?: string; sessionId?: string; runId?: string };
+        event?: { type?: string; sessionId?: string; runId?: string; agentId?: string };
       };
     } | null;
     if (message?.method !== "agent/streamEvent") return;
@@ -21,6 +21,8 @@ export class WorkerRunOperations {
     if (
       typeof sessionId !== "string" ||
       !event ||
+      // A sub-agent's events ride its parent's stream; its completion never ends the parent's Run.
+      event.agentId !== undefined ||
       !(event.type === "turn_complete" || event.type === "session_started")
     )
       return;

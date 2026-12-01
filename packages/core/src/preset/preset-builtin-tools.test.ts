@@ -126,6 +126,16 @@ describe("preset builtin tool whitelist", () => {
     expect(general.builtinTools).toContain("InstallCapability");
   });
 
+  it("includes continuation and status in every preset offering Agent", () => {
+    for (const preset of Object.values(BUILTIN_AGENT_PRESETS)) {
+      if (preset.builtinTools.includes("Agent")) {
+        expect(preset.builtinTools).toEqual(
+          expect.arrayContaining(["AgentSendInput", "AgentStatus"]),
+        );
+      }
+    }
+  });
+
   it("any preset offering Bash also offers its background-shell companions", () => {
     // If Bash(run_in_background=true) is available, BashOutput/KillShell/ListShells
     // must be too — otherwise the model can launch a background shell it can never

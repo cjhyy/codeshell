@@ -152,7 +152,13 @@ describe("Engine quick-chat prompt guidance", () => {
     const calls: CapturedCall[] = [];
     callsByModel.set(model, calls);
     scriptedToolCallsByModel.set(model, [
-      [{ id: "load-shells", toolName: "ToolSearch", args: { query: "select:ListShells" } }],
+      [
+        {
+          id: "load-tools",
+          toolName: "ToolSearch",
+          args: { query: "select:ListShells,AgentSendInput,AgentStatus" },
+        },
+      ],
       [
         {
           id: "run-shells",
@@ -198,6 +204,11 @@ describe("Engine quick-chat prompt guidance", () => {
     expect(elevated?.systemPrompt).toBe(initial?.systemPrompt);
     expect(elevated?.messageText).toContain("schemaRef: select:ListShells");
     expect(elevated?.messageText).toContain("inputSchema");
+    for (const name of ["AgentSendInput", "AgentStatus"]) {
+      expect(elevated?.messageText).toContain(
+        String.raw`Tool \"${name}\" is not available in the current Session context`,
+      );
+    }
     expect(completed?.toolNames).toEqual(initial?.toolNames);
     expect(completed?.messageText).toContain("No background shells for this session.");
     expect(completed?.messageText).toContain(
