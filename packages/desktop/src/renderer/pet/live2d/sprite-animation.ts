@@ -43,8 +43,15 @@ export function spriteAnimation(
   }
 }
 
+/** How long a finished run is celebrated (or regretted) before rest. The host
+ * holds the same activity a little longer (COMPLETE_DWELL_MS / ERROR_DWELL_MS). */
+export const COMPLETE_CUE_MS = 1_600;
+export const ERROR_CUE_MS = 1_800;
+
 /** One-shot gesture budget. Typing instead follows the operation's start/end. */
 export function companionCueDuration(state: MimiCompanionState): number {
+  if (state.activity.action === "complete") return COMPLETE_CUE_MS;
+  if (state.activity.action === "error") return ERROR_CUE_MS;
   const performer = spriteCharacter(state.appearance).performer;
   const move = performer && packMove(performer.pack, state, true, null);
   const pack = move && packCueMs(performer.pack.moves[move]!);

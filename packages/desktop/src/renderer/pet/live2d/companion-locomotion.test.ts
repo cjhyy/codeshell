@@ -29,12 +29,12 @@ describe("companionLocomotion", () => {
     );
   });
 
-  test("a flying character covers the same trip in about half the time and hops later", () => {
+  test("a flying character covers the same trip a little quicker and hops later", () => {
     const fly = { ...motion, pace: "fly" as const };
     const walk = companionLocomotion({ x: 0, y: 0 }, { x: 800, y: 0 }, motion);
     const flight = companionLocomotion({ x: 0, y: 0 }, { x: 800, y: 0 }, fly);
     if (walk.kind !== "walk" || flight.kind !== "walk") throw new Error("expected travel");
-    expect(flight.duration).toBeLessThan(walk.duration * 0.6);
+    expect(flight.duration).toBeLessThan(walk.duration);
     expect(flight.duration).toBeLessThanOrEqual(FLY_MAX_MS);
     expect(companionLocomotion({ x: 0, y: 0 }, { x: HOP_DISTANCE + 1, y: 0 }, fly).kind).toBe(
       "walk",

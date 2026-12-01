@@ -66,11 +66,25 @@ function useBehaviorPose(props: CharacterActorProps, resting: boolean): string |
  * held, with a contact beat and a sound-effect word. A moment the library has
  * no pose for falls back to the character's base atlas.
  */
+/** Gestures that all mean "press this control". */
+const PRESS_POSES = new Set(["kick", "stomp", "point"]);
+
 export function PoseActor(props: CharacterActorProps) {
   const { state, reducedMotion, moving, cueActive, onReady, onError, onContact } = props;
   const character = spriteCharacter(state.appearance);
   const poses = character.poses;
-  const picked = poses && posePick(poses.library, state, cueActive, moving);
+  const rule = poses && posePick(poses.library, state, cueActive, moving);
+  // The composer may swap one "press" gesture for an equivalent one; it never
+  // changes what kind of gesture the situation calls for.
+  const picked =
+    cueActive &&
+    rule &&
+    props.pose &&
+    PRESS_POSES.has(rule) &&
+    PRESS_POSES.has(props.pose) &&
+    poses?.library.poses[props.pose]
+      ? props.pose
+      : rule;
   // Her own flourishes replace only the plain standing pose.
   const behavior = useBehaviorPose(props, !cueActive && !moving && picked === "stand");
   const name = behavior ?? picked;
@@ -131,6 +145,11 @@ export function PoseActor(props: CharacterActorProps) {
     poseFacesLeft(state, moving),
     cueActive && state.activity.action === "click",
   );
+  const typing =
+    !reducedMotion &&
+    !moving &&
+    cueActive &&
+    (state.activity.action === "type" || state.activity.action === "key");
   return (
     <div
       className="mimi-pose-stage"
@@ -141,6 +160,7 @@ export function PoseActor(props: CharacterActorProps) {
       <div
         className={`mimi-pose-body${reducedMotion ? "" : ` mimi-pose-motion--${name}`}`}
         data-working={cueActive || undefined}
+        data-typing={typing || undefined}
         // At rest the whole drawn pose is the character you hover, click and
         // drag (it sits inside the body button). While acting it stays
         // click-through: a pose drawn over a real control must not take its clicks.
@@ -165,6 +185,23 @@ export function PoseActor(props: CharacterActorProps) {
           style={{ transformOrigin: layout.origin }}
         />
       </div>
+      {typing && (
+        // Keycaps popping off the keyboard while text is going in.
+        <span
+          className="mimi-typing"
+          aria-hidden="true"
+          style={{
+            left: layout.left + layout.width * 0.5,
+            // About where the lap keyboard sits in the seated typing pose.
+            bottom: layout.bottom + layout.height * 0.4,
+          }}
+        >
+          <i />
+          <i />
+          <i />
+          <i />
+        </span>
+      )}
       {sfx?.id === beat && (
         <span
           className="mimi-sfx"

@@ -34,7 +34,10 @@ export function withReadBudget(request: unknown): JsonRecord | undefined {
 export function sparseWebArea(result: unknown): boolean {
   const value = record(result);
   if (!value || value.isError === true) return false;
-  const elements = record(value.structuredContent)?.elements;
+  const content = record(value.structuredContent);
+  // A diff read lists only changed rows: too few descendants proves nothing.
+  if (content?.since_status === "diff") return false;
+  const elements = content?.elements;
   if (!Array.isArray(elements)) return false;
   const parents = new Map<unknown, unknown>();
   const areas: unknown[] = [];
@@ -57,4 +60,102 @@ export function sparseWebArea(result: unknown): boolean {
     }
   }
   return [...descendants.values()].some((count) => count < SPARSE_WEB_AREA);
+}
+
+/** Where a geometry-shaped response keeps the structured elements the model
+ * did not ask for: a window read, or a `run_steps` end-of-batch read. */
+export type GeometryPath = "window" | "batch";
+
+/** The driver's default read is a Markdown tree without frames. CodeShell
+ * needs element frames for presentation, but must not read the window a second
+ * time (a new snapshot invalidates the model's element tokens). So the model's
+ * own read asks for both formats; the elements are removed again before the
+ * response reaches the model. Undefined when the request is left as it is:
+ * other tools, or the caller chose its own format. */
+export function withGeometry(
+  request: unknown,
+): { request: JsonRecord; path: GeometryPath } | undefined {
+  const message = record(request);
+  const params = record(message?.params);
+  if (message?.method !== "tools/call" || !params) return;
+  const args = record(params.arguments) ?? {};
+  if (params.name === "get_window_state") {
+    if (
+      args.tree_format !== undefined ||
+      args.full_output === true ||
+      args.include_accessibility_tree === false
+    )
+      return;
+    return {
+      request: { ...message, params: { ...params, arguments: { ...args, tree_format: "both" } } },
+      path: "window",
+    };
+  }
+  if (params.name === "run_steps") {
+    const observe = record(args.observe);
+    if (!observe || observe.tree_format !== undefined || observe.full_output === true) return;
+    return {
+      request: {
+        ...message,
+        params: {
+          ...params,
+          arguments: { ...args, observe: { ...observe, tree_format: "both" } },
+        },
+      },
+      path: "batch",
+    };
+  }
+}
+
+/** The window state inside a geometry-shaped response, if any. */
+export function geometryState(response: unknown, path: GeometryPath): JsonRecord | undefined {
+  const content = record(record(record(response)?.result)?.structuredContent);
+  return path === "window" ? content : record(record(content?.observation)?.state);
+}
+
+/** The response the model sees: without the elements its request did not ask
+ * for, and (when `dedupeTree`) without the structured copy of a Markdown tree
+ * that the text content already carries. Never mutates its input. */
+export function modelFacingResponse(
+  response: unknown,
+  path: GeometryPath | undefined,
+  dedupeTree: boolean,
+): JsonRecord | undefined {
+  const message = record(response);
+  const result = record(message?.result);
+  const content = record(result?.structuredContent);
+  if (!message || !result || !content) return;
+  const text = Array.isArray(result.content)
+    ? result.content
+        .map((part) => (record(part)?.type === "text" ? String(record(part)?.text ?? "") : ""))
+        .join("\n")
+    : "";
+  const shape = (state: JsonRecord, stripElements: boolean): JsonRecord | undefined => {
+    let next: JsonRecord | undefined;
+    if (stripElements && "elements" in state) {
+      const { elements: _elements, ...rest } = state;
+      next = rest;
+    }
+    if (!dedupeTree) return next;
+    for (const key of ["tree_markdown", "tree_diff"] as const) {
+      const tree = (next ?? state)[key];
+      if (typeof tree === "string" && tree.length > 0 && text.includes(tree)) {
+        const { [key]: _tree, ...rest } = next ?? state;
+        next = rest;
+      }
+    }
+    return next;
+  };
+  let structured: JsonRecord | undefined;
+  if (path === "batch") {
+    const observation = record(content.observation);
+    const state = record(observation?.state);
+    const shaped = state && shape(state, true);
+    if (shaped) structured = { ...content, observation: { ...observation, state: shaped } };
+  } else {
+    structured = shape(content, path === "window");
+  }
+  return structured
+    ? { ...message, result: { ...result, structuredContent: structured } }
+    : undefined;
 }

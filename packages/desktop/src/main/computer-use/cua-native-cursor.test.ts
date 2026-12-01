@@ -63,7 +63,7 @@ function initialized(bridge: CuaNativeCursorBridge): void {
   bridge.observeRequest({ id: 1, method: "initialize" });
   bridge.consumeResponse({
     id: 1,
-    result: { serverInfo: { name: "cua-driver", version: "0.34.1" } },
+    result: { serverInfo: { name: "cua-driver", version: "0.66.0" } },
   });
 }
 
@@ -468,7 +468,7 @@ let queue=Promise.resolve();
 readline.createInterface({input:process.stdin}).on('line',line=>{ queue=queue.then(async()=>{
  const input=JSON.parse(line);
  if(input.id===undefined)return;
- const result=input.method==='initialize' ? {serverInfo:{name:'cua-driver',version:'0.34.1'}} : await native(input.params.name,input.params.arguments);
+ const result=input.method==='initialize' ? {serverInfo:{name:'cua-driver',version:'0.66.0'}} : await native(input.params.name,input.params.arguments);
  process.stdout.write(' { "jsonrpc" : "2.0", "id" : '+JSON.stringify(input.id)+', "result" : '+JSON.stringify(result)+' } \\r\\n');
 }); });
 `,
@@ -509,7 +509,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{ queue=queue.th
     expect(await exited).toBe(0);
     expect(stderr).toBe("");
     expect(output).toBe(
-      ' { "jsonrpc" : "2.0", "id" : 1, "result" : {"serverInfo":{"name":"cua-driver","version":"0.34.1"}} } \r\n' +
+      ' { "jsonrpc" : "2.0", "id" : 1, "result" : {"serverInfo":{"name":"cua-driver","version":"0.66.0"}} } \r\n' +
         ' { "jsonrpc" : "2.0", "id" : 2, "result" : {"content":[{"type":"text","text":"typed"}]} } \r\n' +
         ' { "jsonrpc" : "2.0", "id" : 3, "result" : {"content":[{"type":"text","text":"typed"}]} } \r\n',
     );
