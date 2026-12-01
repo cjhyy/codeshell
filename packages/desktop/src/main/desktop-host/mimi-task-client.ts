@@ -127,6 +127,9 @@ export class NativeMimiTasks {
   getSnapshot() {
     return this.run("getSnapshot", []);
   }
+  query(input: MimiTaskArgs<"query">[0]) {
+    return this.run("query", [input]);
+  }
   get(id: string) {
     return this.run("get", [id]);
   }

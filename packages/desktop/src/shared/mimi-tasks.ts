@@ -12,7 +12,7 @@ export type DirectMimiTask = Pick<
   | "recordClosureDecision"
   | "recordContinuationStarted"
 > &
-  Pick<PetLongTaskStore, "getSnapshot" | "get" | "activeForSession"> & {
+  Pick<PetLongTaskStore, "getSnapshot" | "get" | "query" | "activeForSession"> & {
     observeSessionEvent: PetLongTaskCoordinator["observeTaskEvent"];
     start(): Promise<void>;
   };

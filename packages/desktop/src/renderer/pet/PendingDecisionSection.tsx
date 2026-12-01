@@ -1,13 +1,16 @@
 import type { PetPendingDecision } from "../../preload/types";
 import React from "react";
+import { Button } from "@/components/ui/button";
 import { RiskPill } from "../approvals/RiskPill";
 import { useT } from "../i18n";
 
 export function PendingDecisionSection({
   pending,
   onOpen,
+  canOpen,
 }: {
   pending: readonly PetPendingDecision[];
+  canOpen?: (decision: PetPendingDecision) => boolean;
   onOpen?: (decision: PetPendingDecision) => void;
 }) {
   const { t } = useT();
@@ -42,13 +45,16 @@ export function PendingDecisionSection({
                   {decision.toolName ? ` · ${decision.toolName}` : ""}
                 </span>
               </div>
-              <button
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={canOpen?.(decision) === false}
                 type="button"
                 className="shrink-0 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted"
                 onClick={() => onOpen?.(decision)}
               >
                 {t("pet.pending.open")}
-              </button>
+              </Button>
             </li>
           ))}
         </ul>

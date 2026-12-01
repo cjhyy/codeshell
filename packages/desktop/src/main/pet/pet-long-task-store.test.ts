@@ -59,6 +59,45 @@ describe("PetLongTaskStore", () => {
     ]);
   });
 
+  test("finds older results after reload and keeps delegations in a reused session distinct", async () => {
+    const { root, value } = await store();
+    for (let i = 0; i < 12; i++) {
+      const id = `build-${i}`;
+      await value.create({
+        id,
+        originClientMessageId: id,
+        objective: "Nightly build",
+        workspacePath: null,
+        sessionId: "shared",
+        at: 100 + i,
+      });
+      await value.transition(id, { kind: "completed", at: 200 + i, summary: `result ${i}` });
+    }
+    const restored = new PetLongTaskStore(join(root, "tasks.json"));
+    await restored.load();
+    const first = restored.query({ taskId: "build-0", limit: 1 });
+    expect(first.tasks).toHaveLength(1);
+    expect(first.tasks[0]).toMatchObject({
+      taskId: "build-0",
+      status: "completed",
+      summary: "result 0",
+      sessionId: "shared",
+    });
+    expect(first.tasks[0]?.events?.map((row) => row.kind)).toEqual(["created", "completed"]);
+    const found = restored.query({
+      sessionId: "shared",
+      query: "NIGHTLY",
+      since: 202,
+      until: 205,
+      status: "completed",
+      limit: 2,
+    });
+    expect(found.more).toBe(true);
+    expect(found.tasks.map((row) => row.taskId)).toEqual(["build-5", "build-4"]);
+    expect(found.tasks[0]).not.toHaveProperty("events");
+    expect(restored.query({ taskId: "build-0", sessionId: "other", limit: 1 }).tasks).toEqual([]);
+  });
+
   test("deduplicates launch intents by the originating message", async () => {
     const { value } = await store();
     const input = {

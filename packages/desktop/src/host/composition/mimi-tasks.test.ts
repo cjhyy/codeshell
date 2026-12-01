@@ -75,6 +75,9 @@ test("only the Host owns the committed task ledger and a withdrawn native contro
   });
   try {
     expect(await native.get("test-task")).toMatchObject({ status: "interrupted" });
+    expect(await native.query({ taskId: "test-task", limit: 1 })).toMatchObject({
+      tasks: [{ taskId: "test-task", status: "interrupted" }],
+    });
     await native.start();
     const grant = new AbortController();
     const control = native.control({ taskId: "test-task", action: "cancel" }, grant.signal);

@@ -16,7 +16,8 @@ import {
   newerPetWorkInboxSnapshot,
   updateDismissedPetWorkItemIds,
 } from "./petWorkInbox";
-import { buildPetWorkMap } from "./petWorkMap";
+import { PendingDecisionSection } from "./PendingDecisionSection";
+import { buildPetWorkMap, type PetWorkItem } from "./petWorkMap";
 import { selectPetOverview } from "./petSelectors";
 import type { PetProjectionStatus } from "./petStateReducer";
 import { useFollowUps } from "./useFollowUps";
@@ -105,6 +106,22 @@ export function PetWorldPane({
     dismissedIds,
     excludedSessionIds,
   });
+  const pendingItems = new Map(
+    workMap.allItems?.filter((item) => item.group === "pending").map((item) => [item.id, item]),
+  );
+  const decisionKey = (decision: (typeof selected.pending)[number]) =>
+    `pending:${decision.agentSessionId}:${decision.requestId}`;
+  const nextDecisions = selected.pending
+    .filter((row) => pendingItems.has(decisionKey(row)))
+    .slice(0, 5);
+  const openItem = (item: PetWorkItem | undefined) => {
+    if (!item || !projection || (item.external && !item.navigation.external)) return;
+    onNavigate?.({
+      ...item.navigation,
+      snapshotVersion: projection.version,
+      generation: projection.generation,
+    });
+  };
   const followUps = useFollowUps(projection ? projection.version : null);
   const visibleFollowUpCount = countVisibleFollowUps(followUps, dismissedIds);
   const pendingRef = React.useRef<HTMLDivElement>(null);
@@ -167,6 +184,16 @@ export function PetWorldPane({
         className="min-h-0 flex-1 overflow-visible px-3 py-4 @min-[1100px]/pet-page:overflow-y-auto"
       >
         <div ref={pendingRef} tabIndex={-1} className="space-y-3 outline-none">
+          {nextDecisions.length > 0 && (
+            <PendingDecisionSection
+              pending={nextDecisions}
+              canOpen={(row) => {
+                const item = pendingItems.get(decisionKey(row));
+                return Boolean(item && (!item.external || item.navigation.external));
+              }}
+              onOpen={(row) => openItem(pendingItems.get(decisionKey(row)))}
+            />
+          )}
           <PetFollowUpSection
             rows={followUps}
             dismissedIds={dismissedIds}
@@ -208,15 +235,7 @@ export function PetWorldPane({
               }}
               onClearCompleted={() => dismissItems(workMap.itemIds.completed)}
               onRestoreDismissed={restoreDismissed}
-              onOpen={(item) => {
-                if (!projection) return;
-                if (item.external && !item.navigation.external) return;
-                onNavigate?.({
-                  ...item.navigation,
-                  snapshotVersion: projection.version,
-                  generation: projection.generation,
-                });
-              }}
+              onOpen={openItem}
             />
           </div>
         </div>

@@ -13,15 +13,17 @@ export const PET_LONG_TASK_SCHEMA_VERSION = 1 as const;
 export const MAX_PET_LONG_TASK_EVENTS = 120;
 export const MAX_PET_LONG_TASK_SUMMARY_LENGTH = 8_000;
 
-export type PetLongTaskStatus =
-  | "queued"
-  | "running"
-  | "waiting"
-  | "paused"
-  | "interrupted"
-  | "completed"
-  | "failed"
-  | "cancelled";
+export const PET_LONG_TASK_STATUSES = [
+  "queued",
+  "running",
+  "waiting",
+  "paused",
+  "interrupted",
+  "completed",
+  "failed",
+  "cancelled",
+] as const;
+export type PetLongTaskStatus = (typeof PET_LONG_TASK_STATUSES)[number];
 
 export type PetLongTaskPhase =
   | "planning"
@@ -971,20 +973,8 @@ export function transitionPetLongTask(
   return next;
 }
 
-function isStatus(value: unknown): value is PetLongTaskStatus {
-  return (
-    typeof value === "string" &&
-    [
-      "queued",
-      "running",
-      "waiting",
-      "paused",
-      "interrupted",
-      "completed",
-      "failed",
-      "cancelled",
-    ].includes(value)
-  );
+export function isPetLongTaskStatus(value: unknown): value is PetLongTaskStatus {
+  return PET_LONG_TASK_STATUSES.some((status) => status === value);
 }
 
 function isPhase(value: unknown): value is PetLongTaskPhase {
@@ -1168,7 +1158,7 @@ export function parsePetLongTask(value: unknown): PetLongTask | null {
     !record.objective ||
     typeof record.sessionId !== "string" ||
     !record.sessionId ||
-    !isStatus(record.status) ||
+    !isPetLongTaskStatus(record.status) ||
     !isPhase(record.phase) ||
     typeof record.attempt !== "number" ||
     !Number.isSafeInteger(record.attempt) ||
@@ -1317,7 +1307,9 @@ export function buildPetLongTaskContext(tasks: readonly PetLongTask[]): PetLongT
       ...(task.workspacePath ? { workspace: task.workspacePath.slice(0, 500) } : {}),
       createdAt: task.createdAt,
       updatedAt: task.updatedAt,
-      ...(task.summary ? { summary: task.summary.slice(0, 800) } : {}),
+      summary: (
+        (task.status === "completed" ? task.resultSummary : undefined) ?? task.summary
+      )?.slice(0, 800),
       ...(task.artifacts.some((artifact) => artifact.kind === "file")
         ? {
             artifacts: task.artifacts
