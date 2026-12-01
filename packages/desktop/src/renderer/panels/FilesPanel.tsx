@@ -24,6 +24,7 @@ import type { TrackedProject } from "../projects";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { nativeBasename, nativeDirname } from "../nativePath";
+import { HTML_PREVIEW_PARTITION, isHtmlPreviewPath } from "../../shared/html-preview";
 
 /** localStorage key persisting whether the file tree is shown ("1") or hidden ("0"). */
 const TREE_OPEN_KEY = "codeshell.filesPanel.treeOpen";
@@ -921,16 +922,21 @@ const FileViewer = memo(function FileViewer({
   const name = nativeBasename(path, window.codeshell.platform);
   const isImage = IMAGE_EXT.has(ext) || ext === SVG_EXT;
   const isMarkdown = ext === "md" || ext === "markdown";
+  // Like Codex's workspace HTML preview: a page renders by default, source is a toggle.
+  const isHtml = isHtmlPreviewPath(path);
   // Markdown renders rich by default; switch to 源码 to get per-line comments.
   // (Rich preview has no addressable lines, so commenting needs source mode.)
   // A very large document opens as source until the user asks for preview.
   const [mdChoice, setMdChoice] = useState<"preview" | "source" | null>(null);
   const [mdLarge, setMdLarge] = useState(false);
   const mdSource = mdChoice ? mdChoice === "source" : mdLarge;
+  const [htmlUnavailable, setHtmlUnavailable] = useState(false);
+  const htmlSource = mdChoice === "source" || htmlUnavailable;
   // Reset to the automatic choice when switching to a different file.
   useEffect(() => {
     setMdChoice(null);
     setMdLarge(false);
+    setHtmlUnavailable(false);
   }, [path]);
 
   return (
@@ -939,19 +945,11 @@ const FileViewer = memo(function FileViewer({
         <FileIcon className="h-4 w-4 text-muted-foreground" />
         <span className="truncate text-sm font-medium text-foreground">{name}</span>
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{path}</span>
-        {isMarkdown && (
-          <button
-            type="button"
-            className="shrink-0 rounded border border-border px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent"
-            onClick={() => setMdChoice(mdSource ? "preview" : "source")}
-            title={
-              mdSource
-                ? t("panels.files.previewToggleToPreview")
-                : t("panels.files.previewToggleToSource")
-            }
-          >
-            {mdSource ? t("panels.files.preview") : t("panels.files.source")}
-          </button>
+        {(isMarkdown || (isHtml && !htmlUnavailable)) && (
+          <PreviewSourceToggle
+            source={isHtml ? htmlSource : mdSource}
+            onToggle={(source) => setMdChoice(source ? "source" : "preview")}
+          />
         )}
       </div>
       <FilePreviewContent
@@ -981,6 +979,15 @@ const FileViewer = memo(function FileViewer({
                 }
               />
             );
+          if (isHtml && !htmlSource)
+            return (
+              <HtmlPagePreview
+                root={root}
+                path={path}
+                reloadNonce={reloadNonce}
+                onUnavailable={() => setHtmlUnavailable(true)}
+              />
+            );
           if (content.text === null)
             return (
               <div className="p-4 text-sm text-muted-foreground">
@@ -997,6 +1004,14 @@ const FileViewer = memo(function FileViewer({
             );
           return (
             <>
+              {isHtml && htmlUnavailable && (
+                <div
+                  className="shrink-0 border-b border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"
+                  role="status"
+                >
+                  {t("panels.files.htmlPreviewUnavailable")}
+                </div>
+              )}
               {isMarkdown && mdChoice === null && mdLarge && (
                 <div
                   className="shrink-0 border-b border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"
@@ -1013,6 +1028,103 @@ const FileViewer = memo(function FileViewer({
     </div>
   );
 });
+
+function PreviewSourceToggle({
+  source,
+  onToggle,
+}: {
+  source: boolean;
+  onToggle(source: boolean): void;
+}) {
+  const { t } = useT();
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      className="h-6 shrink-0 px-1.5 text-xs text-muted-foreground"
+      data-file-view-toggle
+      onClick={() => onToggle(!source)}
+      title={
+        source ? t("panels.files.previewToggleToPreview") : t("panels.files.previewToggleToSource")
+      }
+    >
+      {source ? t("panels.files.preview") : t("panels.files.source")}
+    </Button>
+  );
+}
+
+/**
+ * Render a local .html page in an isolated <webview>. Main mints a per-page
+ * `cshtml://` origin that serves only the page's own directory; the guest has
+ * no preload, so page scripts never see `window.codeshell`. Web links the page
+ * follows open in the browser panel, like web links in chat.
+ */
+function HtmlPagePreview({
+  root,
+  path,
+  reloadNonce,
+  onUnavailable,
+}: {
+  root: string;
+  path: string;
+  reloadNonce: number;
+  onUnavailable(): void;
+}) {
+  const { t } = useT();
+  const [src, setSrc] = useState<string | null>(null);
+  const onUnavailableRef = useRef(onUnavailable);
+  onUnavailableRef.current = onUnavailable;
+  const absolute = isAbsolutePath(path) ? path : joinPath(root, path);
+  useEffect(() => {
+    let cancelled = false;
+    setSrc(null);
+    const read = window.codeshell.readLocalFilePreview;
+    if (typeof read !== "function") {
+      onUnavailableRef.current();
+      return;
+    }
+    // A new origin per load: refresh re-reads the page and its resources.
+    void read(absolute, { html: true })
+      .then((result) => {
+        if (cancelled) return;
+        if (result?.htmlPreviewUrl) setSrc(result.htmlPreviewUrl);
+        else onUnavailableRef.current();
+      })
+      .catch(() => {
+        if (!cancelled) onUnavailableRef.current();
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [absolute, reloadNonce]);
+  useEffect(() => {
+    if (!src) return;
+    return window.codeshell.onHtmlPreviewOpenUrl?.(({ preview, url }) => {
+      if (!sameHtmlPreviewOrigin(preview, src)) return;
+      window.dispatchEvent(new CustomEvent("codeshell:open-url", { detail: { url } }));
+    });
+  }, [src]);
+  if (!src)
+    return <div className="p-4 text-sm text-muted-foreground">{t("panels.common.loading")}</div>;
+  return (
+    <webview
+      key={src}
+      src={src}
+      partition={HTML_PREVIEW_PARTITION}
+      data-file-html-preview
+      className="flex min-h-0 w-full flex-1 bg-white"
+    />
+  );
+}
+
+function sameHtmlPreviewOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).host === new URL(b).host;
+  } catch {
+    return false;
+  }
+}
 
 /** Render an image file by reading it as a data URL through main. */
 function ImagePreview({

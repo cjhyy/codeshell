@@ -1657,6 +1657,12 @@ contextBridge.exposeInMainWorld("codeshell", {
     ipcRenderer.on("browser:open-tab", h);
     return () => ipcRenderer.removeListener("browser:open-tab", h);
   },
+  /** A rendered local .html preview followed a web link; open it like a chat web link. */
+  onHtmlPreviewOpenUrl: (cb: (payload: { preview: string; url: string }) => void): (() => void) => {
+    const h = (_e: IpcRendererEvent, payload: { preview: string; url: string }) => cb(payload);
+    ipcRenderer.on("html-preview:open-url", h);
+    return () => ipcRenderer.removeListener("html-preview:open-url", h);
+  },
   /** Cookie 账号切换后,main 广播此事件让浏览器面板重载当前 tab。Returns unsubscribe. */
   onBrowserReload: (cb: (payload: { bucket?: string }) => void): (() => void) => {
     const h = (_e: IpcRendererEvent, payload: { bucket?: string } = {}) => cb(payload);

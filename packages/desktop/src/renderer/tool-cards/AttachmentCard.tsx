@@ -4,6 +4,7 @@ import { truncate } from "./utils";
 import type { Attachment, AttachmentContext } from "./attachments";
 import { InlineMedia } from "../chat/InlineMedia";
 import { OpenWithMenu } from "../chat/OpenWithMenu";
+import { openFileTarget } from "../chat/openWith";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useT } from "../i18n/I18nProvider";
@@ -55,8 +56,11 @@ function AttachmentCardImpl({ attachment, cwd, sessionId, sessionMainRootId, roo
           "h-auto max-w-[240px] justify-start gap-2 rounded-md px-2 py-1.5 pr-7 text-left",
           kind === "image" && "min-h-12",
         )}
-        onClick={() => {
-          if (localActions) void window.codeshell.openPath(path, cwd ?? undefined);
+        onClick={(event) => {
+          if (!localActions) return;
+          // A page renders in the Files panel like a chat path link; ⌘/Ctrl opens the OS app.
+          if (kind === "html") openFileTarget(event, { path, cwd });
+          else void window.codeshell.openPath(path, cwd ?? undefined);
         }}
         disabled={!localActions}
         title={path}

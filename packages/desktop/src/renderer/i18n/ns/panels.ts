@@ -282,6 +282,7 @@ export const panels = {
         selectLineToComment: "先点击行号选中一行，再评论",
         plainTruncated: "仅显示前 {shown} 行（共 {total} 行）",
         largeMarkdownSource: "Markdown 文件较大，已按源码打开。可切换到预览查看渲染效果。",
+        htmlPreviewUnavailable: "这里无法渲染 HTML 页面，已按源码显示。",
       },
       review: {
         oneFile: "1 个文件",
@@ -738,6 +739,7 @@ export const panels = {
         plainTruncated: "Showing the first {shown} of {total} lines",
         largeMarkdownSource:
           "This Markdown file is large, so it opens as source. Switch to preview to render it.",
+        htmlPreviewUnavailable: "This HTML page cannot be rendered here, so it is shown as source.",
       },
       review: {
         oneFile: "1 file",

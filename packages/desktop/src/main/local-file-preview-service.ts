@@ -5,6 +5,8 @@ import type { FileContent } from "./fs-service.js";
 
 export interface LocalFilePreview extends FileContent {
   imageDataUrl?: string;
+  /** Only with `{ html: true }`: the rendered preview origin for an .html file. */
+  htmlPreviewUrl?: string;
 }
 
 const MAX_TEXT_BYTES = 2_000_000;
