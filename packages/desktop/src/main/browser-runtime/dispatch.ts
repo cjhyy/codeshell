@@ -467,6 +467,7 @@ export function interactiveBrowserBridgeForSession(sessionId: string): BrowserBr
     snapshot: () => call({ action: "snapshot" }),
     click: (ref) => call({ action: "click", ref }),
     type: (ref, text) => call({ action: "type", ref, text }),
+    download: (ref) => call({ action: "download", ref }),
     insertText: (ref, text) => call({ action: "insertText", ref, text }),
     navigate: (url, options) => call({ action: "navigate", url, show: options?.show }),
     scroll: (dir, amount) => call({ action: "scroll", dir, amount }),

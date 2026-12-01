@@ -59,6 +59,11 @@ export interface PuppeteerScreenshotRequest {
 }
 
 export interface PuppeteerBrowserDriverOptions {
+  saveDownload?: (
+    click: () => Promise<void>,
+    signal: AbortSignal,
+    href?: string,
+  ) => Promise<string>;
   captureScreenshot?: (request: PuppeteerScreenshotRequest) => Promise<BrowserImageData>;
   documentNamespace?: string;
   actionTimeoutMs?: number;
@@ -237,6 +242,23 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
 
   click(ref: string): Promise<BrowserResult> {
     return this.actOnRef(ref, (handle) => handle.click());
+  }
+
+  async download(ref: string): Promise<BrowserResult> {
+    const save = this.options.saveDownload;
+    if (!save) return { ok: false, detail: "Downloads unavailable" };
+    let path: string | undefined;
+    const result = await this.actOnRef(ref, async (handle, signal) => {
+      const href = await handle.evaluate((element) => {
+        const link = element.closest("a[href]");
+        return link instanceof HTMLAnchorElement && /^(https?:|blob:|data:)$/.test(link.protocol)
+          ? link.href
+          : undefined;
+      });
+      signal.throwIfAborted();
+      path = await save(() => handle.click(), signal, href);
+    });
+    return result.ok ? { ...result, detail: path } : result;
   }
 
   hover(ref: string): Promise<BrowserResult> {
@@ -704,7 +726,7 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
 
   private actOnRef(
     ref: string,
-    action: (handle: ElementHandle<Element>) => Promise<unknown>,
+    action: (handle: ElementHandle<Element>, signal: AbortSignal) => Promise<unknown>,
   ): Promise<BrowserResult> {
     return this.enqueue(async (scope) => {
       const before = this.documentId();
@@ -716,7 +738,7 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
         this.checkDocument(before);
         // Readiness can take seconds. Recheck right before submitting input.
         scope.check();
-        await action(record.handle);
+        await action(record.handle, scope.signal);
         this.checkActive();
         return this.success(before);
       } catch (error) {

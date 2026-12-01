@@ -350,6 +350,7 @@ export const browserActToolDef: ToolDefinition = {
     "opened in the browser panel are usable directly; no grant is needed. Use refs " +
     "(eN) from the latest browser_observe(snapshot). Actions:\n" +
     "- click {ref}: click an element.\n" +
+    "- download {ref}: click a download control and return the completed file path.\n" +
     "- set_value {ref, text}: replace the whole value of an input or editable field " +
     "(focuses first). `type` is the same action under its older name.\n" +
     "- select {ref, value}: choose an option in a NATIVE <select> (value = option " +
@@ -385,6 +386,7 @@ export const browserActToolDef: ToolDefinition = {
         type: "string",
         enum: [
           "click",
+          "download",
           "set_value",
           "type_text",
           "steps",
@@ -508,6 +510,14 @@ export async function browserActTool(
         completed++;
       }
       return `Completed ${completed}/${steps.length} steps`;
+    }
+    case "download": {
+      if (!ref || !b.download)
+        return "Error: download requires an element ref and a supported browser";
+      const receipt = await b.download(ref);
+      return receipt.ok
+        ? `Downloaded to ${receipt.detail}`
+        : browserFailure(receipt, "download failed", true);
     }
     case "type_text": {
       if (!b.insertText || !ref || typeof args.text !== "string")

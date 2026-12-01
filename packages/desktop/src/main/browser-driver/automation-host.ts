@@ -92,6 +92,7 @@ export interface BrowserActionRequest {
     | "waitForLoad"
     | "hover"
     | "selectOption"
+    | "download"
     | "insertText"
     | "pressKey"
     | "fetchImages"
@@ -357,6 +358,12 @@ async function performBrowserAction(
       case "selectOption":
         result = await driver.selectOption(req.ref ?? "", req.value ?? "");
         break;
+      case "download":
+        result = (await driver.download?.(req.ref ?? "")) ?? {
+          ok: false,
+          detail: "Downloads unavailable",
+        };
+        break;
       case "insertText":
         result = driver.insertText
           ? await driver.insertText(req.ref ?? "", req.text ?? "")
@@ -446,6 +453,12 @@ export async function dispatchBrowserBridgeAction(
         break;
       case "selectOption":
         result = await bridge.selectOption(req.ref ?? "", req.value ?? "");
+        break;
+      case "download":
+        result = (await bridge.download?.(req.ref ?? "")) ?? {
+          ok: false,
+          detail: "Downloads unavailable",
+        };
         break;
       case "insertText":
         result = bridge.insertText

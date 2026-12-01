@@ -5,6 +5,7 @@ import type {
   ConnectionTransport,
 } from "puppeteer-core/lib/esm/puppeteer/puppeteer-core-browser.js";
 import type { PuppeteerBrowserDriver } from "../../browser-library/puppeteer-browser-driver.js";
+import { saveBrowserDownload } from "./electron-download.js";
 import { captureElectronPage } from "./electron-screenshot.js";
 
 const CONNECT_TIMEOUT_MS = 10_000;
@@ -200,6 +201,7 @@ export function getElectronBrowser(wc: WebContents): Promise<PuppeteerBrowserDri
       throw new Error("Single-target browser connection returned an invalid page set");
     target.driver = new PuppeteerBrowserDriver(pages[0], {
       documentNamespace: `electron:${randomUUID()}`,
+      saveDownload: (click, signal, href) => saveBrowserDownload(wc, click, signal, href),
       captureScreenshot: (request) => captureElectronPage(wc, request),
       isActive: () => target.active,
     });

@@ -14,7 +14,7 @@
 import { createServer } from "node:http";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { once } from "node:events";
-import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -167,7 +167,15 @@ async function runScenarios() {
     await mkdir(join(partitions, name), { recursive: true });
     await writeFile(join(partitions, name, "marker"), name);
   }
-  page = createServer((_request, response) => {
+  page = createServer((request, response) => {
+    if (request.url === "/report.txt") {
+      response.writeHead(200, {
+        "content-type": "text/plain",
+        "content-disposition": 'attachment; filename="report.txt"',
+      });
+      response.end("Recorded draft");
+      return;
+    }
     response.writeHead(200, { "content-type": "text/html" });
     response.end(
       `<!doctype html><title>Acceptance page</title><h1>Acceptance page</h1>
@@ -175,13 +183,16 @@ async function runScenarios() {
       <button hidden id="record" onclick="document.querySelector('#details').hidden=false; document.querySelector('#state').textContent+='; record expanded'">Expand first record</button>
       <section hidden id="details"><h2>First record title</h2><label>Draft ID <input oninput="document.querySelector('output').textContent=this.value"></label></section>
       <output></output><p id="state">Filtered</p><button onclick="document.querySelector('#submits').textContent='Submissions: 1'">Submit draft</button>
-      <p id="submits">Submissions: 0</p>`,
+      <a href="/report.txt" download>Download report</a><p id="submits">Submissions: 0</p>`,
     );
   });
   page.listen(0, "127.0.0.1");
   await once(page, "listening");
 
   const errors = await launch();
+  const downloads = join(isolated.home, "Downloads");
+  await mkdir(downloads, { recursive: true });
+  await app.evaluate(({ app }, directory) => app.setPath("downloads", directory), downloads);
   await dismissTrust();
 
   // Orphaned partition cleanup runs once at startup, before any window opens.
@@ -370,6 +381,7 @@ async function runScenarios() {
       observe,
       actOn(start + 4, "Draft ID", "type", { text: "123456789012345" }),
       readPage,
+      actOn(start + 4, "Download report", "download"),
     ];
     await cli.script([{ tools, text: done }]);
     await send("Remove the filter, expand the first record and fill the ID. Leave it as a draft.");
@@ -383,7 +395,11 @@ async function runScenarios() {
         turn.tools.every((tool) => tool.status === 200 && !JSON.parse(tool.body).result.isError),
       "A browser tool failed during the " + show + " draft task",
     );
-    const finalPage = turn.tools.at(-1).body;
+    const receipt = JSON.parse(turn.tools.at(-1).body).result.content[0].text;
+    const path = receipt.match(/^Downloaded to (.+)$/)?.[1];
+    assert(path?.startsWith(downloads + "/CodeShell-"), "Unexpected download receipt: " + receipt);
+    assert((await readFile(path, "utf8")) === "Recorded draft", "Wrong download contents");
+    const finalPage = turn.tools.at(-2).body;
     assert(
       /Filter removed; record expanded/.test(finalPage) &&
         /First record title/.test(finalPage) &&
