@@ -32,11 +32,20 @@ function previewOf(item: string | QueuedInputPreview) {
     decoded.text.length > MAX_PREVIEW_CHARS
       ? `${decoded.text.slice(0, MAX_PREVIEW_CHARS)}...`
       : decoded.text;
-  return {
-    text,
-    inlineImages: decoded.images,
-    attachments: typeof item === "string" ? [] : (item.attachments ?? []),
-  };
+  // The composer sends each image twice: inline in the display text and as a
+  // saved attachment. Show the inline copy and drop its saved twin; one saved
+  // attachment per inline image of the same name, so the rest still show.
+  const inlineNames = decoded.images.map((image) => image.name);
+  const attachments = (typeof item === "string" ? [] : (item.attachments ?? [])).filter(
+    (attachment) => {
+      if (attachment.kind !== "image") return true;
+      const twin = inlineNames.indexOf(attachment.originalName ?? "");
+      if (twin === -1) return true;
+      inlineNames.splice(twin, 1);
+      return false;
+    },
+  );
+  return { text, inlineImages: decoded.images, attachments };
 }
 
 export function QueuedInputCard({ items, busy, onGuide, onClear, onRemove, onZoom }: Props) {

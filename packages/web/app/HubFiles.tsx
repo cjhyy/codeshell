@@ -1,6 +1,6 @@
 import React from "react";
 import { api, ApiError } from "./auth.js";
-import { apiUrl } from "./api-context.js";
+import { apiUrl, getApiProject } from "./api-context.js";
 import type { WorkbenchFileLocation } from "./useWorkbenchNavigation.js";
 import "./hub-library.css";
 
@@ -29,6 +29,60 @@ interface FileView {
 export function workspaceFileUrl(path: string, inline = false): string {
   return apiUrl(
     `/api/v1/files/content?path=${encodeURIComponent(path)}${inline ? "&inline=true" : ""}`,
+  );
+}
+
+const HTML_PREVIEW_ASSETS = "/api/v1/files/html-preview/";
+
+export function isHtmlPagePath(path: string): boolean {
+  return /\.html?$/i.test(path);
+}
+
+/**
+ * A rendered .html page. The host mints a short-lived capability URL scoped to
+ * the page's directory and answers it with a CSP sandbox, so the page runs as
+ * an opaque origin: no app cookies, storage or API access, even if opened
+ * directly. Like Codex's workspace HTML preview, source stays one click away.
+ */
+function HtmlPagePreview({ path, onUnavailable }: { path: string; onUnavailable(): void }) {
+  const [src, setSrc] = React.useState<string | null>(null);
+  const onUnavailableRef = React.useRef(onUnavailable);
+  onUnavailableRef.current = onUnavailable;
+  React.useEffect(() => {
+    const controller = new AbortController();
+    setSrc(null);
+    void api<{ url?: unknown }>(`/api/v1/files/html-preview?path=${encodeURIComponent(path)}`, {
+      signal: controller.signal,
+    })
+      .then((value) => {
+        if (controller.signal.aborted) return;
+        if (typeof value.url !== "string" || !value.url.startsWith(HTML_PREVIEW_ASSETS))
+          throw new Error("invalid preview");
+        // Capability URLs carry no workspace query; a project host needs only its prefix.
+        const project = getApiProject();
+        setSrc(`${project ? `/p/${project}` : ""}${value.url}`);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) onUnavailableRef.current();
+      });
+    return () => controller.abort();
+  }, [path]);
+  if (!src)
+    return (
+      <p className="library-empty" role="status">
+        正在打开页面…
+      </p>
+    );
+  return (
+    <iframe
+      key={src}
+      className="file-html-frame"
+      src={src}
+      title={path}
+      sandbox="allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads"
+      referrerPolicy="no-referrer"
+      data-file-html-preview=""
+    />
   );
 }
 
@@ -64,6 +118,9 @@ export function HubFiles({
   const [previewLoading, setPreviewLoading] = React.useState(false);
   const [directoryError, setDirectoryError] = React.useState("");
   const [previewError, setPreviewError] = React.useState("");
+  // .html opens as a rendered page; "source" or an unavailable host shows text.
+  const [htmlSource, setHtmlSource] = React.useState(false);
+  const [htmlUnavailable, setHtmlUnavailable] = React.useState(false);
   const [reload, setReload] = React.useState(0);
   const [query, setQuery] = React.useState("");
   const directoryRequest = React.useRef<AbortController | null>(null);
@@ -160,6 +217,8 @@ export function HubFiles({
       previewRequest.current = controller;
       setPreview(null);
       setPreviewPath(path);
+      setHtmlSource(false);
+      setHtmlUnavailable(false);
       setPreviewLoading(true);
       setPreviewError("");
       void api<FileView>(`${workspaceFileUrl(path)}&preview=true`, { signal: controller.signal })
@@ -368,6 +427,16 @@ export function HubFiles({
                 {preview ? <span>{fileSize(preview.size)}</span> : null}
               </div>
               <div className="library-actions">
+                {preview && isHtmlPagePath(preview.path) && !htmlUnavailable ? (
+                  <button
+                    className="library-button"
+                    aria-pressed={htmlSource}
+                    data-file-view-toggle=""
+                    onClick={() => setHtmlSource((value) => !value)}
+                  >
+                    {htmlSource ? "页面" : "源码"}
+                  </button>
+                ) : null}
                 {preview ? (
                   <a className="library-button" href={workspaceFileUrl(preview.path)} download>
                     下载
@@ -391,8 +460,15 @@ export function HubFiles({
                   重新读取文件
                 </button>
               </div>
+            ) : preview && isHtmlPagePath(preview.path) && !htmlSource && !htmlUnavailable ? (
+              <HtmlPagePreview path={preview.path} onUnavailable={() => setHtmlUnavailable(true)} />
             ) : preview?.kind === "text" ? (
               <>
+                {htmlUnavailable && isHtmlPagePath(preview.path) ? (
+                  <p className="library-hint" role="status">
+                    这里无法渲染这个页面，已按源码显示。
+                  </p>
+                ) : null}
                 <pre tabIndex={0}>{preview.content}</pre>
                 {preview.truncated ? (
                   <p className="library-hint">预览显示前 512 KB，下载可获取完整内容。</p>

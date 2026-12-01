@@ -135,6 +135,7 @@ export function createProjectAuthorityApi(
     readSessionFileVersion: (sessionId: string, rootId: string, ref: ExternalGitBlobRef) =>
       read("files/version", { owner: { sessionId }, rootId, ref }),
     localFileExists: (absPath: string) => ipcRenderer.invoke("fsLocal:exists", absPath),
-    readLocalFilePreview: (absPath: string) => ipcRenderer.invoke("fsLocal:readPreview", absPath),
+    readLocalFilePreview: (absPath: string, options?: { html?: boolean }) =>
+      ipcRenderer.invoke("fsLocal:readPreview", absPath, options),
   };
 }
