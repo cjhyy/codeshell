@@ -96,7 +96,7 @@ describe("PetWorldPane", () => {
         })),
         new Set(),
       ),
-    ).toBe(20);
+    ).toBe(25);
   });
 
   test("shows an empty work map without exposing a raw session list", () => {

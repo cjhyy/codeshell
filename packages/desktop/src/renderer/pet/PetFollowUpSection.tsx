@@ -35,7 +35,9 @@ export function PetFollowUpSection({
   onOpen,
   onDismiss,
   dismissedIds,
+  limit = 20,
 }: {
+  limit?: number;
   rows: readonly PetSessionSummaryRow[];
   onOpen?: (sessionId: string) => void;
   onDismiss?: (id: string) => void;
@@ -45,6 +47,7 @@ export function PetFollowUpSection({
   const { dispatch } = useOptionalPetState();
   return (
     <PetFollowUpSectionView
+      limit={limit}
       rows={rows}
       onOpen={onOpen}
       onDismiss={onDismiss}
@@ -71,8 +74,10 @@ export default function PetFollowUpSectionView({
   onDismiss,
   onAskMimi,
   onControl,
+  limit = 20,
   dismissedIds,
 }: {
+  limit?: number;
   rows: readonly PetSessionSummaryRow[];
   onOpen?: (sessionId: string) => void;
   onDismiss?: (id: string) => void;
@@ -111,7 +116,7 @@ export default function PetFollowUpSectionView({
       setBusyId(null);
     }
   };
-  const visible = rows.filter((row) => isVisiblePetFollowUp(row, dismissedIds)).slice(0, 20);
+  const visible = rows.filter((row) => isVisiblePetFollowUp(row, dismissedIds)).slice(0, limit);
   // The block only exists when there is something to follow up on — no rows,
   // no noise.
   if (visible.length === 0) return null;

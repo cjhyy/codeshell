@@ -1,8 +1,13 @@
 import React from "react";
 import { CircleDot, Clock3, ListTodo, Radio, Sparkles } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { useT } from "../i18n";
 
+export type PetActivityFilter = "running" | "pending" | "follow-up";
+
 export interface PetOverviewHeaderProps {
+  filter?: PetActivityFilter | null;
+  onFilter?: (filter: PetActivityFilter) => void;
   runningCount?: number;
   pendingCount?: number;
   followUpCount?: number;
@@ -17,6 +22,8 @@ export interface PetOverviewHeaderProps {
 
 /** The rail is a live overview: its most useful numbers never need a disclosure. */
 export function PetOverviewHeader({
+  filter = null,
+  onFilter,
   runningCount = 0,
   pendingCount = 0,
   followUpCount = 0,
@@ -77,7 +84,7 @@ export function PetOverviewHeader({
       tone: followUpCount > 0 ? "text-primary" : "text-muted-foreground",
       background: followUpCount > 0 ? "bg-primary/8" : "bg-muted/45",
     },
-  ];
+  ] as const;
   return (
     <header
       className="shrink-0 border-b border-border/50 px-4 pb-4 pt-5"
@@ -94,23 +101,32 @@ export function PetOverviewHeader({
           </p>
         </div>
       </div>
-      <dl className="mt-4 grid grid-cols-3 gap-2" aria-label={t("pet.overview.summaryLabel")}>
+      <div
+        role="group"
+        className="mt-4 grid grid-cols-3 gap-2"
+        aria-label={t("pet.overview.summaryLabel")}
+      >
         {stats.map(({ key, label, count, icon: Icon, tone, background }) => (
-          <div
+          <Button
             key={key}
+            type="button"
+            variant="ghost"
             data-pet-overview-stat={key}
-            className={`min-w-0 rounded-xl px-2.5 py-2.5 ${background}`}
+            aria-pressed={filter === key}
+            disabled={loading || !onFilter}
+            onClick={() => onFilter?.(key)}
+            className={`h-auto min-w-0 flex-col items-start gap-1.5 rounded-xl px-2.5 py-2 text-left ${background} ${filter === key ? "ring-2 ring-inset ring-primary/60" : ""}`}
           >
-            <dt className="flex items-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
-              <Icon size={12} className={`shrink-0 ${tone}`} aria-hidden="true" />
-              <span className="break-words">{label}</span>
-            </dt>
-            <dd className={`mt-1.5 text-xl font-semibold leading-6 tabular-nums ${tone}`}>
+            <span className="flex items-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
+              <Icon size={12} className={tone} aria-hidden="true" />
+              {label}
+            </span>
+            <span className={`text-xl font-semibold tabular-nums ${tone}`}>
               {loading ? "—" : count}
-            </dd>
-          </div>
+            </span>
+          </Button>
         ))}
-      </dl>
+      </div>
       <p
         className={`mt-3 flex items-center gap-1.5 text-[10px] leading-4 ${exceptionalStatus ? "text-status-warn" : "text-muted-foreground"}`}
       >
