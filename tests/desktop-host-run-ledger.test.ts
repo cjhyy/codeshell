@@ -237,3 +237,18 @@ test("finalizing an untouched Run fences subsequent prepares even when no global
   await expect(Promise.resolve(ledger.prepare(f.plan))).rejects.toThrow("finalized");
   expect(existsSync(f.file)).toBe(false);
 });
+
+test("a sub-agent finishing on its parent's stream does not end the parent's Run", async () => {
+  const f = fixture();
+  f.start();
+  const streamEvent = (event: Record<string, unknown>) =>
+    f.runs.observe({ method: "agent/streamEvent", params: { sessionId: f.sid, event } });
+  // A synchronous sub-agent's events are forwarded on its parent's stream, tagged with its id.
+  streamEvent({ type: "turn_complete", reason: "completed", agentId: "child" });
+  expect(await f.ledger().hasUnverifiedWrites(f.sid)).toBe(false);
+  // The parent's own completion still ends its Run.
+  streamEvent({ type: "turn_complete", reason: "completed", runId: "first" });
+  await expect(Promise.resolve(f.ledger().hasUnverifiedWrites(f.sid))).rejects.toThrow(
+    "Operation Run unavailable",
+  );
+});

@@ -281,6 +281,8 @@ function validNote(event: TranscriptEvent): boolean {
   return (
     event.type === "context_note" &&
     Boolean(event.data) &&
+    // An automatic compaction's note is the host's, never the model's working note.
+    event.data.compaction === undefined &&
     typeof event.data.text === "string" &&
     event.data.text.trim().length > 0 &&
     event.data.text.length <= MAX_CONTEXT_NOTE_CHARS &&

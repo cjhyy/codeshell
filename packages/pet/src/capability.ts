@@ -86,6 +86,8 @@ import {
 import {
   manageTriggerTool,
   manageTriggerToolDef,
+  delegatedTasksTool,
+  delegatedTasksToolDef,
   noticesTool,
   noticesToolDef,
   noticeToolsAvailability,
@@ -577,6 +579,9 @@ function buildPetParts(): PetParts {
       },
       // Mimi's own notice tools (design §4.7). Reads ask the host synchronously;
       // changes are deferred host actions. Not declared for external runtimes.
+      noticeTool(delegatedTasksToolDef, true, (args, ctx) =>
+        delegatedTasksTool(args, ctx, ruleRequesterFor(ctx?.sessionId)),
+      ),
       noticeTool(noticesToolDef, true, (args, ctx) =>
         noticesTool(args, ctx, ruleRequesterFor(ctx?.sessionId)),
       ),

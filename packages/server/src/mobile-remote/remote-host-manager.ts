@@ -16,6 +16,7 @@ import { parseMobileClientEvent } from "./mobile-client-event-validator.js";
 import type { DesktopWebHttpApi } from "../desktop-web/http-api.js";
 import type { RelayLocalTarget } from "../remote-relay/connector.js";
 import { isRelayOrigin } from "../remote-relay/protocol.js";
+import { HTML_PREVIEW_ASSETS } from "../hub/files.js";
 import {
   AccountRelayAccessGate,
   ACCOUNT_RELAY_COOKIE,
@@ -471,11 +472,14 @@ export class RemoteHostManager extends EventEmitter {
       const webApi = this.opts.webApi;
       if (
         publicAccess &&
-        ["GET", "HEAD"].includes(req.method ?? "") &&
-        pathname.startsWith("/api/v1/panel-assets/") &&
+        (["GET", "HEAD"].includes(req.method ?? "") ||
+          (req.method === "OPTIONS" && pathname.startsWith(HTML_PREVIEW_ASSETS))) &&
+        (pathname.startsWith("/api/v1/panel-assets/") ||
+          pathname.startsWith(HTML_PREVIEW_ASSETS)) &&
         webApi?.handleCapabilityAsset
       ) {
-        // Account relay has no fixed passcode. Its opaque-origin Panel iframe
+        // Account relay has no fixed passcode. Its opaque-origin Panel (or
+        // rendered .html file preview) iframe
         // also cannot send account cookies; the existing asset capability must
         // be checked before either public entrance gate, with the original
         // account/paired owner and project binding still revalidated per read.

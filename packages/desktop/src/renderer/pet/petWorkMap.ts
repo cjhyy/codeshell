@@ -205,22 +205,22 @@ export function buildPetWorkMap(
     workspaceFilter?: string;
   } = {},
 ): PetWorkMap {
-  const sessionIds = new Set(sessions.map((session) => session.agentSessionId));
-  const pendingBySession = new Map<string, PetPendingDecision>();
-  for (const decision of pending) {
-    if (!pendingBySession.has(decision.agentSessionId)) {
-      pendingBySession.set(decision.agentSessionId, decision);
-    }
-  }
-
+  const sessionsById = new Map(sessions.map((session) => [session.agentSessionId, session]));
+  const pendingSessions = new Set<string>();
   const items: PetWorkItem[] = [];
-  for (const session of sessions) {
-    if (options.excludedSessionIds?.has(session.agentSessionId)) continue;
-    items.push(itemFromSession(session, pendingBySession.get(session.agentSessionId)));
-  }
   for (const decision of pending) {
     if (options.excludedSessionIds?.has(decision.agentSessionId)) continue;
-    if (!sessionIds.has(decision.agentSessionId)) items.push(pendingWithoutSession(decision));
+    pendingSessions.add(decision.agentSessionId);
+    const session = sessionsById.get(decision.agentSessionId);
+    items.push(session ? itemFromSession(session, decision) : pendingWithoutSession(decision));
+  }
+  for (const session of sessions) {
+    if (
+      options.excludedSessionIds?.has(session.agentSessionId) ||
+      pendingSessions.has(session.agentSessionId)
+    )
+      continue;
+    items.push(itemFromSession(session, undefined));
   }
 
   const dismissedCount = items.filter((item) => options.dismissedIds?.has(item.id)).length;

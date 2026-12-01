@@ -34,6 +34,7 @@ import {applyTheme} from './theme';
 const stamp=1792513800000;
 let options={lang:'zh',mode:'light',scenario:'populated'},latest;
 const calls={sent:[],opened:[],archived:[],settings:0,memory:0};
+let onTasks=()=>{};
 let inbox={revision:0,dismissedIds:[]},inboxListener=()=>{},followupListener=()=>{};
 const labels=()=>options.lang==='zh'?{
  pending:'确认新版本的发布范围',running:'整理工作台的交互体验',completed:'完成项目调研与对比',other:'优化本地开发环境',
@@ -55,7 +56,10 @@ function projection(){
  row('fixture-other','idle',text.other,{terminal:{status:'failed',at:stamp-120000}})],
  pending:options.scenario==='empty'?[]:[{agentSessionId:'fixture-pending',requestId:'fixture-decision',routeGeneration:3,kind:'ask_user',status:'pending',title:text.pending,createdAt:stamp,riskLevel:'low'}]};
 }
+const bells=new Map();
 const api={
+ getSessionBell:async id=>({available:true,on:bells.get(id)??false,delegated:false}),
+ setSessionBell:async (id,on)=>{bells.set(id,on);return {available:true,on,delegated:false}},
  getSnapshot:async()=>projection(),onProjectionEvent:()=>()=>{},
  getAttentionSnapshot:async()=>({surfaceablePendingCount:options.scenario==='empty'?0:1}),onAttentionEvent:()=>()=>{},
  onChatEvent:()=>()=>{},setActiveSession:async()=>({ok:true}),markAttentionReceipt:async()=>({ok:true}),setWidgetSurface:async()=>({ok:true}),
@@ -68,8 +72,8 @@ const api={
  getSummaries:async()=>options.scenario==='empty'?[]:[{followUpId:'fixture-followup',sessionId:'fixture-completed',title:labels().completed,workspaceDisplayName:labels().workspace,terminalAt:stamp-60000,text:labels().followup}],
  onFollowUpsChanged:listener=>{followupListener=listener;return()=>{followupListener=()=>{}}},
  archiveSession:async id=>{calls.archived.push(id)},
- getLatestSessionResult:async()=>({text:labels().detail,truncated:false}),
- getLongTasks:async()=>({revision:1,observedAt:stamp,tasks:[]}),onLongTasksChanged:()=>()=>{},
+ getLatestResult:async()=>({text:labels().detail,truncated:false}),
+ getLongTasks:async()=>({revision:1,observedAt:stamp,tasks:[]}),onLongTasksChanged:listener=>{onTasks=listener;return()=>{onTasks=()=>{}}},
  dispatch:async command=>{
   if(command.type==='get_global_status')return {ok:true,type:'global_status',version:1,generation:7,observedAt:stamp,workerState:'active',petSessionId:'fixture-mimi-chat',runningCount:projection().sessions.filter(s=>s.runState==='running').length,queuedCount:0,pendingCount:projection().pending.length,sessions:projection().sessions};
   if(command.type==='chat'){calls.sent.push(structuredClone(command));return {ok:true,type:'chat',petSessionId:'fixture-mimi-chat',result:{reason:'completed'}}}
@@ -78,6 +82,10 @@ const api={
  },
 };
 window.codeshell={pet:api,log:()=>{},openExternal:async()=>{},revealInFinder:async()=>{}};
+function openFixtureSession(request){
+ calls.opened.push(request);
+ window.dispatchEvent(new CustomEvent('mimi-preview-session',{detail:request}));
+}
 function Surface(){
  latest=usePetState();
  const seeded=React.useRef(false);
@@ -92,12 +100,12 @@ function Surface(){
   ]}});
  },[latest.petSessionId]);
  return <PetPage overview={latest.state}>
-  <PetWorldPane projection={latest.state.projection} status={latest.state.status} focusPending={latest.state.overviewFocus==='pending'} now={stamp+30000} onNavigate={request=>calls.opened.push(request)}/>
-  <PetChatHost defaultProjectPath={null} defaultModelKey='fixture-balanced' modelOptions={[{key:'fixture-balanced',label:'Balanced',provider:'Demo'},{key:'fixture-deep',label:'Deep thinking',provider:'Demo'}]} onOpenSession={request=>calls.opened.push(request)} onOpenSettings={()=>calls.settings++} onOpenMemory={()=>calls.memory++}/>
+  <PetWorldPane projection={latest.state.projection} status={latest.state.status} focusPending={latest.state.overviewFocus==='pending'} now={stamp+30000} onNavigate={openFixtureSession}/>
+  <PetChatHost defaultProjectPath={null} defaultModelKey='fixture-balanced' modelOptions={[{key:'fixture-balanced',label:'Balanced',provider:'Demo'},{key:'fixture-deep',label:'Deep thinking',provider:'Demo'}]} onOpenSession={openFixtureSession} onOpenSettings={()=>calls.settings++} onOpenMemory={()=>calls.memory++}/>
  </PetPage>;
 }
 const root=createRoot(document.getElementById('root'));
-window.fixture={calls,get latest(){return latest},get options(){return options},setBusy:busy=>latest.setChatBusy(busy),setDraft:draft=>latest.dispatch({type:'set-chat-draft',draft}),resetCalls:()=>{for(const key of ['sent','opened','archived'])calls[key].length=0}};
+window.fixture={calls,setTasks:tasks=>onTasks({revision:2,observedAt:stamp,tasks}),get latest(){return latest},get options(){return options},setBusy:busy=>latest.setChatBusy(busy),setDraft:draft=>latest.dispatch({type:'set-chat-draft',draft}),resetCalls:()=>{for(const key of ['sent','opened','archived'])calls[key].length=0}};
 window.renderFixture=next=>{
  options={...options,...next};inbox={revision:0,dismissedIds:[]};
  saveUILanguage(options.lang);applyTheme(options.mode);
@@ -134,10 +142,38 @@ const chrome = `<style>html,body{margin:0;height:100%;overflow:hidden}#root{disp
 const pageHtml = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mimi workbench preview</title>${chrome}<style>${css}</style></head><body><div id="root"></div><script>${javascript.replaceAll("</script", "<\\/script")}</script></body></html>`;
 const previewControls = `<aside class="preview-controls"><span>交互预览 · 示例数据</span><select aria-label="Preview scenario" onchange="renderFixture({scenario:this.value})"><option value="populated">Demo work</option><option value="empty">Empty workspace</option></select><select aria-label="Preview language" onchange="renderFixture({lang:this.value})"><option value="zh">中文</option><option value="en">English</option></select><select aria-label="Preview theme" onchange="renderFixture({mode:this.value})"><option value="light">Light</option><option value="dark">Dark</option></select></aside>`;
 const previewStyle = `<style>body{display:flex;flex-direction:column}.preview-controls{display:flex;flex-wrap:wrap;align-items:center;gap:6px;flex-shrink:0;min-height:38px;padding:6px 12px;background:rgb(128 128 128 / .12);font:11px system-ui;color:inherit}.preview-controls span{margin-right:auto}.preview-controls select{background:transparent;color:inherit;border:1px solid rgb(128 128 128 / .35);border-radius:5px;padding:2px 4px}#root{flex:1;height:0}</style>`;
+// Only the standalone preview substitutes a sample source session for host navigation.
+const previewSession = `<dialog id="preview-session"><form method="dialog"><strong></strong><p></p><textarea rows="3" aria-label="示例回复"></textarea><div><button value="back">返回工作台</button><button value="reply">提交示例回复</button></div></form></dialog>
+<style>#preview-session{margin:auto;width:min(400px,92vw);padding:20px;border:1px solid #999;border-radius:12px;background:Canvas;color:CanvasText}#preview-session::backdrop{background:#0006}#preview-session textarea{width:100%;border:1px solid #999;padding:6px}#preview-session button{margin:8px 8px 0 0;padding:4px 8px;border:1px solid #999;border-radius:6px}</style>
+<script>
+const previewDialog=document.querySelector('#preview-session');
+let previewTarget;
+window.addEventListener('mimi-preview-session', ({detail})=>{
+  const snapshot=window.fixture.latest.state.projection;
+  const source=snapshot.sessions.find(s=>s.agentSessionId===detail.agentSessionId);
+  const request=snapshot.pending.find(r=>r.agentSessionId===detail.agentSessionId && r.requestId===detail.requestId);
+  previewTarget=request;
+  previewDialog.querySelector('strong').textContent=source?.title || detail.agentSessionId;
+  previewDialog.querySelector('p').textContent=request?'示例原会话 · '+request.title:'示例原会话 · '+(source?.summary || '');
+  const input=previewDialog.querySelector('textarea');
+  input.hidden=!request;input.value='';input.required=!!request;
+  previewDialog.querySelector('[value=back]').formNoValidate=true;
+  previewDialog.querySelector('[value=reply]').hidden=!request;
+  previewDialog.returnValue='back';previewDialog.showModal();
+});
+previewDialog.addEventListener('close',()=>{
+  if(previewDialog.returnValue!=='reply'||!previewTarget)return;
+  const pet=window.fixture.latest, snap=pet.state.projection;
+  const pending=snap.pending.filter(r=>r.agentSessionId!==previewTarget.agentSessionId||r.requestId!==previewTarget.requestId);
+  const sessions=snap.sessions.map(s=>s.agentSessionId!==previewTarget.agentSessionId?s:{...s,runState:'running',pendingDecisionCount:pending.filter(r=>r.agentSessionId===s.agentSessionId).length});
+  pet.dispatch({type:'snapshot-received',snapshot:{...snap,version:snap.version+1,pending,sessions}});
+});
+</script>`;
 await writeFile(
   path.join(output, "preview.html"),
   pageHtml
     .replace("</head>", `${previewStyle}</head>`)
+    .replace("</body>", `${previewSession}</body>`)
     .replace('<div id="root">', `${previewControls}<div id="root">`),
 );
 
@@ -304,6 +340,44 @@ try {
           assert.equal(await input.inputValue(), "", `${phase}: sent draft clears`);
         } else {
           await openWork(page, width);
+          const priority = page.locator('[aria-labelledby="pet-pending-heading"]');
+          const category = (name) => page.locator(`[data-pet-overview-stat="${name}"]`);
+          await category("running").click();
+          const running = page.locator('[data-pet-work-expand="running:fixture-running"]');
+          await running.click();
+          await page.locator('[data-session-bell="off"]').click();
+          await page.locator('[data-session-bell="on"]').waitFor();
+          await category("follow-up").click();
+          assert.equal(await running.count(), 0);
+          await page.locator("[data-pet-follow-up-row]").waitFor();
+          await category("pending").click();
+          await input.fill("My note");
+          await priority.getByRole("button", { name: lang === "zh" ? "问问 Mimi" : "Ask Mimi" }).click();
+          assert.match(await input.inputValue(), /My note[\s\S]+fixture-decision/);
+          assert.equal(await input.evaluate(el => el === document.activeElement), true);
+          assert.equal(await page.evaluate(() => window.fixture.calls.sent.length), 0);
+          // A newer host projection resolves the selected request while the queue is open.
+          await page.evaluate(() => {
+            const pet = window.fixture.latest;
+            const snap = pet.state.projection;
+            pet.dispatch({type:"snapshot-received", snapshot:{...snap, version:2, pending:[], sessions:snap.sessions.map(row=>({...row,pendingDecisionCount:0}))}});
+          });
+          await page.getByText(lang === "zh" ? "目前没有这类事项" : "No items in this category").waitFor();
+          await page.evaluate(async () => window.fixture.latest.dispatch({type:"snapshot-received", snapshot:await window.codeshell.pet.getSnapshot()}));
+          await category("pending").click();
+          await input.fill("");
+          await priority.getByRole("button", {name:lang === "zh" ? "打开并处理" : "Open and handle"}).click();
+          assert.deepEqual(
+            await page.evaluate(() => window.fixture.calls.opened.pop()),
+            {
+              agentSessionId: "fixture-pending",
+              requestId: "fixture-decision",
+              routeGeneration: 3,
+              snapshotVersion: 1,
+              generation: 7,
+            },
+            `${phase}: workbench priority request opens the exact live request`,
+          );
           const pending = page.locator(
             '[data-pet-work-open="pending:fixture-pending:fixture-decision"]',
           );
@@ -422,6 +496,49 @@ try {
               },
             });
           });
+          const original = await page.evaluate(
+            () => window.fixture.latest.state.projection.pending[0],
+          );
+          await page.evaluate(() => {
+            const snapshot = window.fixture.latest.state.projection;
+            window.fixture.latest.dispatch({
+              type: "snapshot-received",
+              snapshot: {
+                ...snapshot,
+                version: snapshot.version + 1,
+                pending: [
+                  ...snapshot.pending,
+                  {
+                    ...snapshot.pending[0],
+                    requestId: "second-decision",
+                    routeGeneration: 4,
+                    title: "Second request",
+                  },
+                ],
+              },
+            });
+          });
+          const priorityRows = page.locator('[aria-labelledby="pet-pending-heading"] li');
+          await priorityRows.filter({ hasText: "Second request" }).getByRole("button", {name:lang === "zh" ? "打开并处理" : "Open and handle"}).click();
+          assert.deepEqual(await page.evaluate(() => window.fixture.calls.opened.at(-1)), {
+            agentSessionId: original.agentSessionId,
+            requestId: "second-decision",
+            routeGeneration: 4,
+            snapshotVersion: 3,
+            generation: 7,
+          });
+          await page.evaluate(() => {
+            const snapshot = window.fixture.latest.state.projection;
+            window.fixture.latest.dispatch({
+              type: "snapshot-received",
+              snapshot: {
+                ...snapshot,
+                version: snapshot.version + 1,
+                pending: [snapshot.pending[0]],
+              },
+            });
+          });
+          await priorityRows.filter({ hasText: "Second request" }).waitFor({ state: "detached" });
           const older = page.locator('[data-pet-work-open="completed:fixture-older-11"]');
           assert.equal(await older.count(), 0, `${phase}: older item starts beyond preview limit`);
           await page.locator("[data-pet-work-search]").fill("Older bounded task 11");
@@ -431,6 +548,27 @@ try {
             1,
             `${phase}: search finds older items beyond preview limit`,
           );
+        }
+        if (scenario === "populated" && width === 1600 && lang === "zh") {
+          await page.evaluate(() => {
+            const now = Date.now();
+            window.fixture.setTasks(Array.from({ length: 25 }, (_, i) => ({
+              id: "history-" + i, sessionId: "reused-session", objective: "Build " + i,
+              status: "completed", phase: "finalizing", attempt: 1, resultSummary: "Result " + i,
+              artifacts: [], events: Array.from({ length: 8 }, (_, n) => ({
+                id: "step-" + n, kind: "progress", at: now + n, message: "Milestone " + n,
+              })),
+            })));
+          });
+          const tasks = page.locator("[data-pet-long-tasks]");
+          await tasks.locator("h3 button").click();
+          const last = tasks.locator('[data-pet-long-task="history-24"]');
+          assert.equal(await last.count(), 0);
+          await tasks.getByRole("button", {name: "显示更多任务" }).click();
+          await last.getByText("Result 24").waitFor();
+          await last.getByRole("button", {name: "事件记录" }).click();
+          assert.equal(await last.locator("ol li").count(), 8);
+          assert.match(await last.locator("ol li").last().innerText(), /Milestone 0/);
         }
         await page.close();
       }

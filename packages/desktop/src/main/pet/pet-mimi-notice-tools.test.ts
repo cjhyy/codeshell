@@ -5,6 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  PET_DELEGATED_TASKS_QUERY_ACTION,
   PET_NOTICES_QUERY_ACTION,
   PET_NOTIFICATION_SETTINGS_QUERY_ACTION,
   PET_TRIGGERS_QUERY_ACTION,
@@ -155,6 +156,7 @@ function fixture() {
     },
     isMimiSession: (id) => id === MIMI,
     ledger,
+    queryTasks: async () => ({ tasks: [] }),
     controls: () => controls,
     settingsView: () => created.settingsView(),
     writeNotificationSettings,
@@ -194,6 +196,18 @@ afterEach(async () => {
   wiring?.dispose();
   wiring = undefined;
   await rm(dir, { recursive: true, force: true });
+});
+
+test("task history resolves only during an owner turn and rejects extra arguments", async () => {
+  const f = fixture();
+  const query = f.handlers.get(PET_DELEGATED_TASKS_QUERY_ACTION)!;
+  await expect(query(MIMI, { limit: 1 })).rejects.toThrow("only in the owner's turn");
+  f.tools.turnGate.begin(MIMI, true);
+  await expect(query(SID, { limit: 1 })).rejects.toThrow("only Mimi");
+  await expect(query(MIMI, { limit: 1, target: "another" })).rejects.toThrow(
+    "Invalid delegated task query",
+  );
+  expect(await query(MIMI, { limit: 1 })).toEqual({ tasks: [] });
 });
 
 describe("Notices query", () => {

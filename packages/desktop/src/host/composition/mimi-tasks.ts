@@ -119,6 +119,8 @@ export class HostedMimiTasks {
           return this.store.getSnapshot();
         case "get":
           return this.store.get(...command.args);
+        case "query":
+          return this.store.query(...command.args);
         case "activeForSession":
           return this.store.activeForSession(...command.args);
       }

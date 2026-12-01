@@ -31,11 +31,19 @@ import {
   type ComputerUseControl,
 } from "./computer-use-control.js";
 import { createStopShortcutLock, stopShortcutLockFile } from "./stop-shortcut-lock.js";
+import {
+  COMPUTER_USE_PREFERENCES_FILE,
+  createComputerUsePreferences,
+  type ComputerUsePreferencesStore,
+} from "./computer-use-preferences.js";
+import { codeShellHome } from "@cjhyy/code-shell-core";
 import type { MimiCompanionRect } from "../../shared/mimi-companion.js";
 
 let companion: MimiCompanionHost | undefined;
 let control: ComputerUseControl | undefined;
 let movingUnavailableReason: string | undefined = "电脑操作尚未初始化";
+let preferences: ComputerUsePreferencesStore | undefined;
+let unsubscribePreferences: (() => void) | undefined;
 
 /** The moving Mimi surface, when this platform and its execution gate allow one. */
 export function getMimiCompanion(): MimiCompanionHost | undefined {
@@ -159,6 +167,21 @@ export async function initializeDesktopComputerUse(options: {
       return undefined;
     });
   }
+  preferences ??= createComputerUsePreferences(
+    join(codeShellHome(), "desktop", COMPUTER_USE_PREFERENCES_FILE),
+  );
+  const applyPreferences = () => {
+    const current = preferences!.get();
+    control?.gate.setYieldToUser(current.yieldToUser);
+    companion?.setPreferences({
+      highlights: current.highlights,
+      motion: current.motion,
+      ...(current.motionProfile ? { motionProfile: current.motionProfile } : {}),
+    });
+  };
+  applyPreferences();
+  unsubscribePreferences?.();
+  unsubscribePreferences = preferences.subscribe(applyPreferences);
   const decision = initCuaComputerUse({
     flags: readUserFeatureFlags(options.cwd()),
     platform: options.platform,
@@ -211,6 +234,7 @@ export async function initializeDesktopComputerUse(options: {
     permissions,
     companion: options.companionSettings,
     input: inputControl(control),
+    preferences,
     stop: resetCuaComputerUse,
     restart: () => {
       options.app.relaunch();

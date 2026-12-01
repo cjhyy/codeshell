@@ -186,7 +186,7 @@ function readCheckpoint(
   return snapshot;
 }
 
-function validCheckpointContent(content: unknown, depth = 0): boolean {
+export function validCheckpointContent(content: unknown, depth = 0): boolean {
   if (typeof content === "string") return true;
   if (!Array.isArray(content) || depth > 8) return false;
   return content.every((value) => {
@@ -445,9 +445,10 @@ export class Transcript {
     }
   }
 
-  /** Failed note/checkpoint writes must never change the active replay. */
-  appendContextNote(text: string, coveredThroughEventId: string): TranscriptEvent | undefined {
-    return this.appendDurableContextEvent("context_note", { text, coveredThroughEventId });
+  /** Failed note/checkpoint writes never change the replay; `compaction` marks a host note. */
+  appendContextNote(text: string, coveredThroughEventId: string, compaction?: string) {
+    const data = { text, coveredThroughEventId, ...(compaction ? { compaction } : {}) };
+    return this.appendDurableContextEvent("context_note", data);
   }
 
   appendContextCheckpoint(snapshot: ContextCheckpointSnapshot): TranscriptEvent | undefined {

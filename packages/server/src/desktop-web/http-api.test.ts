@@ -223,6 +223,31 @@ test("paired phones can preview and range-download large computer files only in 
   expect((await f.request(url, cookie, { headers: { Range: "bytes=-8" } })).status).toBe(401);
 });
 
+test("paired phones render .html pages through a cookie-free capability that dies with the device", async () => {
+  const f = await fixture();
+  mkdirSync(join(f.cwd, "report"), { recursive: true });
+  writeFileSync(join(f.cwd, "report", "preview.html"), '<script src="app.js"></script>');
+  writeFileSync(join(f.cwd, "report", "app.js"), "document.title = 'ran'");
+  const cookie = await f.authenticate();
+  const mintPath = `/api/v1/files/html-preview?path=report/preview.html&workspace=${encodeURIComponent(f.cwd)}`;
+  expect((await f.request(mintPath)).status).toBe(401);
+  const minted = await f.request(mintPath, cookie);
+  expect(minted.status).toBe(200);
+  const { url } = (await minted.json()) as { url: string };
+  // The sandboxed frame is an opaque origin: Origin:null, cross-site, no cookie.
+  const frame = { origin: "null", "sec-fetch-site": "cross-site" };
+  const page = await fetch(f.origin() + url, { headers: frame });
+  expect(page.status).toBe(200);
+  expect(page.headers.get("content-security-policy")).toStartWith("sandbox ");
+  const script = await fetch(f.origin() + url.replace(/[^/]+$/, "app.js"), { headers: frame });
+  expect(await script.text()).toBe("document.title = 'ran'");
+  // The capability does not open any other API to the frame.
+  expect((await fetch(f.origin() + "/api/v1/configuration", { headers: frame })).status).toBe(403);
+  f.api.revokeDevice(f.device.id);
+  expect((await fetch(f.origin() + url, { headers: frame })).status).toBe(410);
+  expect((await fetch(f.origin() + url, { headers: frame })).status).toBe(404);
+});
+
 test("rejects foreign, absent, null Origin and forged Host while permitting same-origin file navigation", async () => {
   const f = await fixture();
   const credentials = {
@@ -469,6 +494,26 @@ test("the tunnel passcode still gates auth exchange, including secure public-ori
   });
   expect(authorized.status).toBe(200);
   expect(authorized.headers.get("set-cookie")).toContain("; Secure");
+
+  // A rendered .html frame has neither the passcode nor the session cookie;
+  // only its minted capability crosses the public gate.
+  writeFileSync(join(f.cwd, "page.html"), "<h1>public</h1>");
+  const gate = `cs_access=${token}; ${authorized.headers.get("set-cookie")!.split(";", 1)[0]}`;
+  const minted = await fetch(
+    `${started.url}/api/v1/files/html-preview?path=page.html&workspace=${encodeURIComponent(f.cwd)}`,
+    { headers: { host: "desktop.example.test", cookie: gate } },
+  );
+  expect(minted.status).toBe(200);
+  const { url } = (await minted.json()) as { url: string };
+  const frame = { host: "desktop.example.test", origin: "null" };
+  expect(await (await fetch(started.url + url, { headers: frame })).text()).toBe("<h1>public</h1>");
+  expect(
+    (
+      await fetch(started.url + url.replace(/[A-Za-z0-9_-]{43}/, "B".repeat(43)), {
+        headers: frame,
+      })
+    ).status,
+  ).toBe(401);
 });
 
 test("passcode rotation revokes original request authority and admission across workspace awaits", async () => {

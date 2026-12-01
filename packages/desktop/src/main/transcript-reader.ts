@@ -342,6 +342,10 @@ function imageBlockCount(content: unknown): number {
     : 0;
 }
 
+/** Compactions whose checkpoint core records with a note (engine/compaction-checkpoint.ts). */
+const AUTO_COMPACTIONS = ["summary", "snip", "window", "emergency"] as const;
+type AutoCompaction = (typeof AUTO_COMPACTIONS)[number];
+
 export function transcriptToFoldItems(jsonl: string): FoldItem[] {
   const items: FoldItem[] = [];
   // Current turn boundaries follow the model response. Older transcripts could
@@ -350,6 +354,8 @@ export function transcriptToFoldItems(jsonl: string): FoldItem[] {
   let lastTs: number | undefined;
   let sawBoundary = false;
   let pendingContentAfterBoundary = false;
+  // Notes written by automatic compaction, by id → the compaction that ran.
+  const compactionNotes = new Map<string, AutoCompaction>();
   for (const raw of jsonl.split("\n")) {
     const line = raw.trim();
     if (!line) continue;
@@ -663,10 +669,20 @@ export function transcriptToFoldItems(jsonl: string): FoldItem[] {
         }
         items.push({
           kind: "stream",
-          event: { type: "context_compact", strategy: "notes", before: 0, after: 0 },
+          event: {
+            type: "context_compact",
+            strategy: compactionNotes.get(d.noteId) ?? "notes",
+            before: 0,
+            after: 0,
+          },
           timestamp: ts,
         });
         break;
+      case "context_note": {
+        const compaction = AUTO_COMPACTIONS.find((strategy) => strategy === d.compaction);
+        if (compaction) compactionNotes.set(ev.id, compaction);
+        break;
+      }
       case "summary":
         items.push({
           kind: "stream",

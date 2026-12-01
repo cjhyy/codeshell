@@ -88,6 +88,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
   let dragged = false;
   let handoff: { app: string } | undefined;
   let attention: MimiCompanionAttention | undefined;
+  let preferences: MimiCompanionState["preferences"];
   let handoffTimer: ReturnType<typeof setTimeout> | undefined;
   let pickedUpOn: Promise<{ pid: number; app: string } | undefined> = Promise.resolve(undefined);
   const initialAnchor = hooks.initial?.anchor;
@@ -199,9 +200,30 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       activity: choreographer.activity,
       preview,
       ...(attention ? { attention: { ...attention } } : {}),
+      ...(choreographer.work ? { work: choreographer.work } : {}),
+      ...stageIn(bounds),
+      ...(preferences ? { preferences: { ...preferences } } : {}),
       control: options.gate.status(),
     };
   };
+
+  /** The work's window and control, local to this surface, while in sight. */
+  function stageIn(bounds: { x: number; y: number }): Pick<MimiCompanionState, "stage"> {
+    if (!target || choreographer.work?.visibility || (!scene.window && !scene.elementFrame))
+      return {};
+    const local = (rect: { x: number; y: number; width: number; height: number }) => ({
+      x: rect.x - bounds.x,
+      y: rect.y - bounds.y,
+      width: rect.width,
+      height: rect.height,
+    });
+    return {
+      stage: {
+        ...(scene.window ? { window: local(scene.window) } : {}),
+        ...(scene.elementFrame ? { element: local(scene.elementFrame) } : {}),
+      },
+    };
+  }
 
   /** The character box as drawn right now, in global DIP. */
   function characterRect(): MimiCompanionRect | undefined {
@@ -239,8 +261,13 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     if (!window || window.isDestroyed() || disposed) return;
     const next = state();
     window.webContents.send("mimiCompanion:state", next);
-    // The only place this window becomes visible: only while presented.
-    if (presenting && next.visible && ready && !error) {
+    // The only place this window becomes visible: only while presented. A
+    // capture turns a shown window transparent rather than hiding it, so it
+    // keeps its place in the window order and on every Space.
+    if (presenting && ready && !error && choreographer.capturing && window.isVisible()) {
+      window.setOpacity(0);
+    } else if (presenting && next.visible && ready && !error) {
+      window.setOpacity(1);
       window.showInactive();
       elevate(window);
     } else window.hide();
@@ -405,6 +432,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
   const unsubscribeBus = options.bus.subscribe({
     onOperation: (event) => (disposed ? undefined : choreographer.receive(event)),
     onRun: (run) => choreographer.run(run),
+    onNotice: (notice) => choreographer.notice(notice),
   });
   const unsubscribeGate = options.gate.subscribe(() => publish());
   const ownOverlay = (sender: WebContents, frame: unknown) =>
@@ -799,7 +827,13 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       publish();
     },
     isVisible() {
-      return presenting && !!window && !window.isDestroyed() && window.isVisible();
+      return (
+        presenting &&
+        !!window &&
+        !window.isDestroyed() &&
+        window.isVisible() &&
+        !choreographer.capturing
+      );
     },
     /** Counts for the badge over her head; undefined or all zero hides it. */
     setAttention(next: MimiCompanionAttention | undefined) {
@@ -824,6 +858,21 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       publish();
     },
     characterRect,
+    /** Highlights and animation intensity from Settings → Computer Use. */
+    setPreferences(next: NonNullable<MimiCompanionState["preferences"]>) {
+      if (
+        preferences?.highlights === next.highlights &&
+        preferences.motion === next.motion &&
+        preferences.motionProfile === next.motionProfile
+      )
+        return;
+      preferences = {
+        highlights: next.highlights,
+        motion: next.motion,
+        ...(next.motionProfile ? { motionProfile: next.motionProfile } : {}),
+      };
+      publish();
+    },
     /** Visual feet in global DIP, using the size actually drawn (working scale included). */
     feet(): { x: number; y: number } | undefined {
       if (window && !window.isDestroyed() && presenting) {

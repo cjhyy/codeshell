@@ -55,6 +55,8 @@ export interface FileContent {
 
 export interface LocalFilePreview extends FileContent {
   imageDataUrl?: string;
+  /** Only with `{ html: true }`: the rendered preview origin for an .html file. */
+  htmlPreviewUrl?: string;
 }
 
 export interface LocalProjectRoot {
@@ -189,6 +191,10 @@ export interface ProjectAuthorityApi {
     ref: ExternalGitBlobRef,
   ): Promise<FileVersionResult>;
   localFileExists(absPath: string): Promise<boolean>;
-  /** Read one explicitly opened file without granting access to its directory. */
-  readLocalFilePreview(absPath: string): Promise<LocalFilePreview>;
+  /**
+   * Read one explicitly opened file without granting access to its directory.
+   * `{ html: true }` instead mints `htmlPreviewUrl`: a sandboxed origin that
+   * renders that .html page with the files in its own directory.
+   */
+  readLocalFilePreview(absPath: string, options?: { html?: boolean }): Promise<LocalFilePreview>;
 }

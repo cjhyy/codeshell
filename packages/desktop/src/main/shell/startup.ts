@@ -22,6 +22,7 @@ import { initUpdater } from "../updater.js";
 import { applyGitPathFromSettings } from "../git-path-settings.js";
 import { installWorkbenchTray } from "../workbench-tray.js";
 import { warmTrustCache } from "../trust-store.js";
+import { installHtmlPreviewProtocol } from "../html-preview-protocol.js";
 
 interface NativeStartup {
   ownsDesktopInstance: boolean;
@@ -74,6 +75,7 @@ export function registerNativeStartup(options: NativeStartup) {
     session.defaultSession.protocol.handle(MEDIA_PREVIEW_SCHEME, (request) =>
       options.mediaResponse(request),
     );
+    installHtmlPreviewProtocol(session);
 
     await chromeExtensionRuntimeService.start().catch((error) => {
       dlog("browser", "chrome_extension_bridge_start_failed", { error: String(error) });

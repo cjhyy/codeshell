@@ -213,6 +213,15 @@ describe("pose library", () => {
 
   test("picks by surface and action, falling back to what the library has", () => {
     expect(posePick(library, { ...poseState, perch: "title-bar" }, false, null)).toBe("lie-ledge");
+    // Between two operations of a run she waits on the ledge, ready (or keeps
+    // lying when the library has no sitting pose).
+    const between = act("click", { perch: "title-bar" });
+    expect(posePick(library, between, false, null)).toBe(
+      library.poses["sit-ledge"] ? "sit-ledge" : "lie-ledge",
+    );
+    expect(posePick(library, act("complete", { perch: "title-bar" }), false, null)).toBe(
+      "lie-ledge",
+    );
     expect(
       posePick(library, act("click", { perch: "on-baseline", element: "button" }), true, null),
     ).toBe("kick");

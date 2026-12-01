@@ -1,0 +1,390 @@
+import type { MimiCompanionElement } from "../../../shared/mimi-companion";
+import type { Beat, SegmentContext } from "./companion-composer";
+import type { Point } from "./companion-motion";
+import type {
+  Direction,
+  MotionAction,
+  MotionProfile,
+  RunOutcome,
+  SegmentKind,
+} from "./motion-profile";
+
+/**
+ * The single performance timeline (design §6.1). Pure: the clock is injected,
+ * nothing schedules itself. Feed inputs with `send`, call `tick` each frame
+ * (or whenever), read `segment`. A new `segment.id` means "compose again".
+ */
+export interface OperationStart {
+  type: "op-start";
+  id: string;
+  action: MotionAction;
+  /** Global/overlay point where the action lands, when known at the start. */
+  target?: Point;
+  element?: MimiCompanionElement;
+  windowId?: number;
+  batchTotal?: number;
+  targetSource?: "element" | "pixel" | "cursor";
+  /** Defaults: click/key one-shot, everything else sustained. */
+  sustained?: boolean;
+  /** Expected length of a sustained operation (typing: from its length). */
+  estimatedMs?: number;
+  /** Where the character actually is now (from the compositor); else estimated. */
+  from?: Point;
+  runId?: string;
+}
+export type DirectorInput =
+  | OperationStart
+  /** The same operation's landing point was refined (native cursor): replan
+   * the trip without counting a new step or a repeat. */
+  | { type: "op-move"; id: string; target: Point; from?: Point }
+  | { type: "op-end"; id: string; failed?: boolean }
+  | { type: "visibility"; visible: boolean }
+  | { type: "hold"; held: boolean }
+  | { type: "outcome"; outcome: RunOutcome }
+  | { type: "capture"; on: boolean };
+
+export interface Segment {
+  /** Changes whenever the segment does (including a resume from a freeze). */
+  id: number;
+  kind: SegmentKind;
+  startedAt: number;
+  /** null: open-ended until an input ends it. */
+  durationMs: number | null;
+  beats: Beat[];
+  context: SegmentContext;
+  /** Travel from/to; for still segments both are where she stands. */
+  from: Point;
+  to: Point;
+  /** This trip replaced one still under way: retarget from the live position and velocity. */
+  interrupted?: boolean;
+  opId?: string;
+}
+
+export interface DirectorOptions {
+  now: () => number;
+  position: Point;
+  /** Background parking spot (default: bottom-right of the overlay). */
+  dock?: Point;
+}
+
+const IDLE_TICK_MS = 4_000;
+const REPEAT_RADIUS = 48;
+const easeInOut = (s: number) => (s < 0.5 ? 4 * s * s * s : 1 - (-2 * s + 2) ** 3 / 2);
+
+export class CompanionDirector {
+  private seq = 0;
+  private runs = 0;
+  private main: Segment;
+  private holdSeg?: Segment;
+  private captureSeg?: Segment;
+  private frozeAt?: number;
+  private run?: { id: string; step: number };
+  private op?: {
+    start: OperationStart;
+    ended: boolean;
+    sustained: boolean;
+    repeat: number;
+    crossWindow: boolean;
+  };
+  private visible = true;
+  /** Where she stood when the target window was hidden. */
+  private home?: Point;
+  private resumed = false;
+
+  constructor(
+    private readonly profile: MotionProfile,
+    private readonly options: DirectorOptions,
+  ) {
+    this.main = this.make("rest", options.now(), null, options.position, options.position);
+  }
+
+  /** What is on stage now: a capture or hold overrides the frozen main timeline. */
+  get segment(): Segment {
+    return this.captureSeg ?? this.holdSeg ?? this.main;
+  }
+
+  /** Estimated position at `now` (eased along the current trip). */
+  positionAt(now = this.options.now()): Point {
+    const s = this.main;
+    const at = this.frozeAt ?? now;
+    if (!s.durationMs) return { ...s.to };
+    const e = easeInOut(Math.max(0, Math.min(1, (at - s.startedAt) / s.durationMs)));
+    return { x: s.from.x + (s.to.x - s.from.x) * e, y: s.from.y + (s.to.y - s.from.y) * e };
+  }
+
+  send(input: DirectorInput): Segment {
+    this.tick();
+    const now = this.options.now();
+    switch (input.type) {
+      case "op-start":
+        this.start(input, now);
+        break;
+      case "op-move":
+        if (this.op?.start.id !== input.id) break;
+        this.op.start = { ...this.op.start, target: input.target, from: input.from };
+        this.plan(this.op.start, now);
+        break;
+      case "op-end":
+        if (this.op?.start.id !== input.id) break;
+        this.op.ended = true;
+        // A sustained operation ends its perform; a one-shot plays out its gesture.
+        if (this.main.kind === "perform" && this.main.opId === input.id && this.op.sustained)
+          this.main = this.ready(this.frozeAt ?? now);
+        break;
+      case "visibility": {
+        if (input.visible === this.visible) break;
+        this.visible = input.visible;
+        const here = this.positionAt(now);
+        if (!input.visible) {
+          this.home = here;
+          const dock = this.options.dock ?? { x: here.x, y: here.y };
+          this.main = this.make("background", now, this.travelMs(here, dock), here, dock, {
+            stage: "enter",
+          });
+        } else {
+          const back =
+            this.op && !this.op.ended ? (this.op.start.target ?? this.anchor) : this.anchor;
+          this.main = this.make("background", now, this.travelMs(here, back), here, back, {
+            stage: "return",
+          });
+        }
+        break;
+      }
+      case "hold":
+        if (input.held === Boolean(this.holdSeg)) break;
+        if (input.held) {
+          this.freeze(now);
+          const at = this.positionAt(now);
+          this.holdSeg = this.make("hold", now, null, at, at, { stage: "early" });
+        } else {
+          this.holdSeg = undefined;
+          this.resumed = true;
+          this.thaw(now);
+        }
+        break;
+      case "capture":
+        if (input.on === Boolean(this.captureSeg)) break;
+        if (input.on) {
+          this.freeze(now);
+          const at = this.positionAt(now);
+          this.captureSeg = this.make("capture", now, null, at, at);
+        } else {
+          this.captureSeg = undefined;
+          this.thaw(now);
+        }
+        break;
+      case "outcome": {
+        const at = this.positionAt(now);
+        this.holdSeg = this.captureSeg = this.frozeAt = undefined;
+        this.op = undefined;
+        this.main = this.make("finale", now, this.profile.timing.finaleMs[input.outcome], at, at, {
+          outcome: input.outcome,
+        });
+        break;
+      }
+    }
+    return this.segment;
+  }
+
+  /** Advance time-driven transitions up to now. */
+  tick(): Segment {
+    const now = this.options.now();
+    const hold = this.holdSeg;
+    if (hold?.context.stage === "early" && now - hold.startedAt >= this.profile.timing.holdLongMs)
+      this.holdSeg = this.make(
+        "hold",
+        hold.startedAt + this.profile.timing.holdLongMs,
+        null,
+        hold.to,
+        hold.to,
+        { stage: "long" },
+      );
+    if (this.frozeAt !== undefined) return this.segment;
+    for (;;) {
+      const s = this.main;
+      if (s.durationMs === null || now < s.startedAt + s.durationMs) break;
+      const end = s.startedAt + s.durationMs;
+      if (s.kind === "travel")
+        this.main = this.perform(end); // one-shots start on arrival
+      else if (s.kind === "perform") this.main = this.ready(end);
+      else if (s.kind === "ready") this.main = this.make("rest", end, null, s.to, s.to);
+      else if (s.kind === "finale") {
+        this.run = undefined;
+        this.main = this.make("rest", end, null, s.to, s.to);
+      } else if (s.kind === "background" && s.context.stage === "enter")
+        this.main = this.make("background", end, null, s.to, s.to, { stage: "during" });
+      else if (s.kind === "background" && s.context.stage === "return")
+        this.main =
+          this.op && !this.op.ended && this.op.sustained ? this.perform(end) : this.ready(end);
+      else break;
+    }
+    return this.segment;
+  }
+
+  /** Where she belongs while visible: the current or last operation's target. */
+  private get anchor(): Point {
+    return this.op?.start.target ?? this.home ?? this.main.to;
+  }
+
+  private start(input: OperationStart, now: number) {
+    if (!this.run) this.run = { id: input.runId ?? `run-${++this.runs}`, step: 0 };
+    if (input.action !== "observe") this.run.step++; // reading does not count as a step
+    const previous = this.op?.start;
+    const near =
+      previous?.target &&
+      input.target &&
+      previous.element === input.element &&
+      Math.hypot(previous.target.x - input.target.x, previous.target.y - input.target.y) <=
+        REPEAT_RADIUS;
+    this.op = {
+      start: input,
+      ended: false,
+      sustained: input.sustained ?? !(input.action === "click" || input.action === "key"),
+      repeat: near ? this.op!.repeat + 1 : 1,
+      crossWindow:
+        previous?.windowId !== undefined &&
+        input.windowId !== undefined &&
+        previous.windowId !== input.windowId,
+    };
+    this.resumed = false;
+    this.plan(input, now);
+  }
+
+  /** Travel to the operation's point (or perform in place when already there). */
+  private plan(input: OperationStart, now: number) {
+    if (!this.visible) return; // stays parked; returning flies to this target
+    now = this.frozeAt ?? now; // while frozen, the new plan waits at the freeze point
+    const from = input.from ?? this.positionAt(now);
+    const to = input.target ?? from;
+    const interrupted =
+      this.main.kind === "travel" && now < this.main.startedAt + (this.main.durationMs ?? 0);
+    const distance = Math.hypot(to.x - from.x, to.y - from.y);
+    if (distance < 4) {
+      this.main = this.perform(now, to);
+      return;
+    }
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const direction: Direction =
+      Math.abs(dx) >= Math.abs(dy) ? (dx < 0 ? "left" : "right") : dy < 0 ? "up" : "down";
+    this.main = this.make("travel", now, this.travelMs(from, to), from, to, {
+      ...this.opFeatures(),
+      distance: Math.round(distance),
+      direction,
+    });
+    if (interrupted) this.main.interrupted = true;
+  }
+
+  private opFeatures(): Partial<SegmentContext> {
+    const op = this.op;
+    if (!op) return {};
+    return {
+      action: op.start.action,
+      ...(op.start.element ? { element: op.start.element } : {}),
+      ...(op.start.estimatedMs !== undefined ? { durationMs: op.start.estimatedMs } : {}),
+      repeat: op.repeat,
+      crossWindow: op.crossWindow,
+    };
+  }
+
+  private perform(at: number, where = this.main.to): Segment {
+    const op = this.op;
+    if (!op) return this.ready(at);
+    const t = this.profile.timing;
+    const duration = op.sustained && !op.ended ? null : t.performMs;
+    const seg = this.make("perform", at, duration, where, where, this.opFeatures());
+    seg.opId = op.start.id;
+    seg.beats = op.sustained
+      ? [
+          { name: "arrive", atMs: 0 },
+          { name: "during", atMs: 0 },
+          ...(duration ? [{ name: "end", atMs: duration }] : []),
+        ]
+      : [
+          { name: "arrive", atMs: 0 },
+          { name: "contact", atMs: Math.round(t.performMs * 0.35) },
+          { name: "release", atMs: t.performMs },
+        ];
+    return seg;
+  }
+
+  private ready(at: number): Segment {
+    const to = this.main.to;
+    return this.run
+      ? this.make("ready", at, this.profile.timing.readyTimeoutMs, to, to)
+      : this.make("rest", at, null, to, to);
+  }
+
+  private travelMs(from: Point, to: Point): number {
+    const t = this.profile.timing;
+    const d = Math.hypot(to.x - from.x, to.y - from.y);
+    return Math.round(Math.min(t.travelMaxMs, Math.max(t.travelMinMs, d * t.msPerPoint)));
+  }
+
+  private freeze(now: number) {
+    this.tick();
+    this.frozeAt ??= now;
+  }
+
+  /** Continue the main timeline from where it was frozen. */
+  private thaw(now: number) {
+    if (this.holdSeg || this.captureSeg || this.frozeAt === undefined) return;
+    const paused = now - this.frozeAt;
+    this.frozeAt = undefined;
+    const s = this.main;
+    this.main = {
+      ...s,
+      id: ++this.seq,
+      startedAt: s.startedAt + paused,
+      context: { ...s.context, ...(this.resumed ? { resumedFromHold: true } : {}) },
+    };
+  }
+
+  private make(
+    kind: SegmentKind,
+    at: number,
+    durationMs: number | null,
+    from: Point,
+    to: Point,
+    extra: Partial<SegmentContext> = {},
+  ): Segment {
+    const context: SegmentContext = {
+      segment: kind,
+      runId: this.run?.id ?? "idle",
+      step: this.run?.step ?? 0,
+      visibility: this.visible ? "visible" : "background",
+      ...(this.resumed ? { resumedFromHold: true } : {}),
+      ...extra,
+    };
+    if (kind === "rest" || kind === "finale") this.resumed = false;
+    const beats: Beat[] =
+      kind === "travel"
+        ? [
+            { name: "takeoff", atMs: 0 },
+            { name: "during", atMs: 0 },
+            { name: "apex", atMs: Math.round((durationMs ?? 0) / 2) },
+            { name: "land", atMs: durationMs ?? 0 },
+          ]
+        : kind === "finale"
+          ? [
+              { name: "enter", atMs: 0 },
+              { name: "peak", atMs: Math.round((durationMs ?? 0) * 0.4) },
+              { name: "exit", atMs: durationMs ?? 0 },
+            ]
+          : [
+              { name: "enter", atMs: 0 },
+              { name: "idle-tick", atMs: IDLE_TICK_MS, everyMs: IDLE_TICK_MS },
+              ...(durationMs ? [{ name: "exit", atMs: durationMs }] : []),
+            ];
+    return {
+      id: ++this.seq,
+      kind,
+      startedAt: at,
+      durationMs,
+      beats,
+      context,
+      from: { ...from },
+      to: { ...to },
+    };
+  }
+}

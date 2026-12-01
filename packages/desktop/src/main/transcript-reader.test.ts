@@ -579,6 +579,38 @@ describe("transcriptToFoldItems", () => {
     expect(JSON.stringify(items)).not.toContain("internal replay snapshot");
   });
 
+  it("labels an automatic compaction boundary with the strategy its note records", () => {
+    const event = (id: string, type: string, data: Record<string, unknown>) =>
+      JSON.stringify({ id, type, timestamp: 1, turnNumber: 0, data });
+    const checkpoint = (noteId: string) => ({
+      version: 1,
+      noteId,
+      coveredThroughEventId: "m1",
+      checksum: "checkpoint-checksum",
+      messages: [{ role: "user", content: "internal replay snapshot" }],
+      clientMessageIds: [],
+    });
+    const jsonl = [
+      event("m1", "message", { role: "user", content: "检查发布失败" }),
+      event("auto", "context_note", {
+        text: "Automatic context compaction.",
+        coveredThroughEventId: "m1",
+        compaction: "summary",
+      }),
+      event("cp-auto", "context_checkpoint", checkpoint("auto")),
+      event("working", "context_note", { text: "working note", coveredThroughEventId: "m1" }),
+      event("cp-working", "context_checkpoint", checkpoint("working")),
+    ].join("\n");
+
+    const boundaries = foldTranscript(transcriptToFoldItems(jsonl)).messages.filter(
+      (message) => message.kind === "context_boundary",
+    );
+    expect(boundaries.map((message) => (message as { strategy?: string }).strategy)).toEqual([
+      "summary",
+      "notes",
+    ]);
+  });
+
   it("ignores incomplete or unsupported checkpoint records", () => {
     expect(
       transcriptToFoldItems(

@@ -265,7 +265,7 @@ export interface BuiltinToolExposure {
 
 const GENERAL_TAGS = ["general"] as const;
 const HARNESS_TAGS = ["harness-min", "general"] as const;
-const EXPLICIT_ONLY = [] as const;
+const subAgentAvailable: BuiltinToolGuard = (ctx) => ctx.behaviorProfile !== "quickChatRestricted";
 
 function expose(
   presetTags: readonly string[],
@@ -618,7 +618,8 @@ const BUILTIN_CONTRIBUTIONS: Array<{
           "Can spawn another agent, so an external runtime could recurse into itself, nest approvals, and escape concurrency/budget limits (§12.5). Unlike Bash or Browser, this is not a permission question: the recursion has no owner and no budget to charge, so exposing it would need a nesting model first.",
       },
       defaultPermissionRules: allow(agentToolDef.name),
-      availability: (ctx) => ctx.behaviorProfile !== "quickChatRestricted",
+      requires: [agentSendInputToolDef.name, agentStatusToolDef.name],
+      availability: subAgentAvailable,
     }),
   },
   {
@@ -630,7 +631,11 @@ const BUILTIN_CONTRIBUTIONS: Array<{
       isConcurrencySafe: true,
     },
     execute: agentStatusTool,
-    exposure: expose(EXPLICIT_ONLY),
+    exposure: expose(HARNESS_TAGS, {
+      defaultPermissionRules: allow(agentStatusToolDef.name),
+      requires: [agentToolDef.name],
+      availability: subAgentAvailable,
+    }),
   },
   {
     definition: {
@@ -653,7 +658,11 @@ const BUILTIN_CONTRIBUTIONS: Array<{
       timeoutMs: 1_800_000, // 30min — a continuation may execute many tool calls, like Agent
     },
     execute: agentSendInputTool,
-    exposure: expose(EXPLICIT_ONLY),
+    exposure: expose(HARNESS_TAGS, {
+      defaultPermissionRules: allow(agentSendInputToolDef.name),
+      requires: [agentToolDef.name],
+      availability: subAgentAvailable,
+    }),
   },
   {
     definition: {

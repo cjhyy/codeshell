@@ -828,6 +828,8 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     if (hubAuth) {
       if ((await links?.handlePublic(req, res)) || closing || res.destroyed) return;
       if ((await panels?.handleAssets(req, res)) || closing || res.destroyed) return;
+      // Rendered .html previews: opaque-origin frames carry only their capability.
+      if (files?.ownsPreview(req) && ((await files.servePreview(req, res)) || closing)) return;
       if ((await hubAuth.handle(req, res)) || closing || res.destroyed) return;
       if (pathname.startsWith("/api/")) {
         const session = await hubAuth.authenticate(req);

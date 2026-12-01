@@ -154,7 +154,13 @@ export function posePick(
   if (moving) return has("dash");
   const ledge = state.perch === "title-bar" || state.perch === "on-field";
   if (!cueActive) {
-    if (state.perch === "title-bar") return has("lie-ledge") ?? has("stand");
+    // Between two operations of one run she stays ready on the ledge; lying
+    // down is for real rest, or a click would read as stomp, lie down, sit up.
+    const resting = ["idle", "complete", "error"].includes(state.activity.action);
+    if (state.perch === "title-bar")
+      return resting
+        ? (has("lie-ledge") ?? has("stand"))
+        : (has("sit-ledge") ?? has("lie-ledge") ?? has("stand"));
     if (state.perch === "on-field") return has("sit-ledge") ?? has("stand");
     return has("stand");
   }

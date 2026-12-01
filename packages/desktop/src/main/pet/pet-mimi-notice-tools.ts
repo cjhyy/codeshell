@@ -1,4 +1,7 @@
 import {
+  PET_DELEGATED_TASKS_QUERY_ACTION,
+  parsePetDelegatedTasksQuery,
+  type PetDelegatedTasksQuery,
   PET_NOTICES_QUERY_ACTION,
   PET_NOTIFICATION_SETTINGS_QUERY_ACTION,
   PET_TRIGGERS_QUERY_ACTION,
@@ -18,7 +21,7 @@ export { ownerTurnRefusal, type MimiNoticeRuleControls } from "./pet-mimi-notice
 export type { MimiTurnOrigin, PetRecentProactiveNotice } from "./pet-mimi-notice-reads.js";
 
 /**
- * Mimi's own notice tools, Desktop side (design §4.7): the three read
+ * Mimi's notice and task history tools, Desktop side: the owner-only read
  * loopbacks registered on the worker bridge (Mimi's Session only), the two
  * deferred change executors for the dispatcher, and her turns' recent
  * briefs. Everything is built from main's existing notice wiring.
@@ -28,6 +31,7 @@ export interface MimiNoticeToolsDeps
   bridge: { setHostActionHandler(action: string, handler: HostActionHandler): () => void };
   /** Mimi's own Session: the only caller the read loopbacks answer. */
   isMimiSession(sessionId: string): boolean;
+  queryTasks(input: PetDelegatedTasksQuery): Promise<unknown>;
   /**
    * The settings page's rule controls (`createPetNoticeControls`), late-bound:
    * main builds them after the dispatcher that runs these executors.
@@ -68,7 +72,7 @@ export function wireMimiNoticeTools(deps: MimiNoticeToolsDeps) {
     (read: (args: Record<string, unknown>) => Promise<unknown>): HostActionHandler =>
     async (sessionId, args) => {
       if (!deps.isMimiSession(sessionId)) throw new Error("only Mimi's Session may read notices");
-      // Defence in depth: the tools are hidden outside the owner's turns anyway.
+      // Tool availability is stable across turns; the host enforces current ownership here.
       const turn = ownerTurns.get(sessionId);
       const assertOwner = async () => {
         if (!turn || !(await turn()) || ownerTurns.get(sessionId) !== turn)
@@ -80,6 +84,14 @@ export function wireMimiNoticeTools(deps: MimiNoticeToolsDeps) {
       return value;
     };
   const removers = [
+    deps.bridge.setHostActionHandler(
+      PET_DELEGATED_TASKS_QUERY_ACTION,
+      onlyMimi(async (args) => {
+        const query = parsePetDelegatedTasksQuery(args);
+        if (!query) throw new Error("Invalid delegated task query");
+        return deps.queryTasks(query);
+      }),
+    ),
     deps.bridge.setHostActionHandler(PET_NOTICES_QUERY_ACTION, onlyMimi(reads.noticesQuery)),
     deps.bridge.setHostActionHandler(PET_TRIGGERS_QUERY_ACTION, onlyMimi(reads.triggersQuery)),
     deps.bridge.setHostActionHandler(

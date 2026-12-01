@@ -7,6 +7,7 @@ import type { MediaScope } from "./media/media-types.js";
 import type { PanelAppDescriptor, PreparedPanelApp } from "../shared/panel-apps.js";
 import { THEME_ASSET_SCHEME } from "./theme-asset-url.js";
 import { MEDIA_PREVIEW_SCHEME } from "../shared/media-preview.js";
+import { HTML_PREVIEW_SCHEME } from "../shared/html-preview.js";
 
 export const PANEL_APP_SCHEME = "cspanel";
 const CSP =
@@ -138,6 +139,18 @@ export function setPanelAppMediaReader(reader: ManagedMediaReader): void {
 
 export function registerPanelAppSchemePrivileges(): void {
   protocol.registerSchemesAsPrivileged([
+    {
+      // Local HTML previews: standard + secure so relative URLs, fetch() and
+      // ES modules resolve against the page directory like a real origin.
+      scheme: HTML_PREVIEW_SCHEME,
+      privileges: {
+        standard: true,
+        secure: true,
+        supportFetchAPI: true,
+        corsEnabled: true,
+        stream: true,
+      },
+    },
     {
       scheme: MEDIA_PREVIEW_SCHEME,
       privileges: {

@@ -1563,6 +1563,8 @@ export interface CodeshellApi
   onBrowserAnchorsState(cb: (anchors: unknown[]) => void): () => void;
   /** A page link wanted a new window; main routes it here to open as a new tab. */
   onBrowserOpenTab(cb: (payload: { url: string; bucket?: string }) => void): () => void;
+  /** A rendered local .html preview followed a web link (payload names the preview URL). */
+  onHtmlPreviewOpenUrl?(cb: (payload: { preview: string; url: string }) => void): () => void;
   /** Cookie 账号切换后,main 广播此事件让浏览器面板重载当前 tab。 */
   onBrowserReload(cb: (payload: { bucket?: string }) => void): () => void;
   registerBrowserSessionBucket(payload: {

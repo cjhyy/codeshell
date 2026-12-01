@@ -265,6 +265,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       bridge,
       isMimiSession: (sessionId) => sessionId === mimiSessionId,
       ledger: notices.ledger,
+      queryTasks: (query) => longTaskStore.query(query),
       controls: () => petNoticeControls,
       settingsView: notices.settingsView,
       writeNotificationSettings: writePetNotificationSettings,

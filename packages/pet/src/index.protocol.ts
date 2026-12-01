@@ -31,6 +31,9 @@ export {
   type RuleEffect,
 } from "./notice-rule.js";
 export {
+  PET_DELEGATED_TASKS_QUERY_ACTION,
+  parsePetDelegatedTasksQuery,
+  type PetDelegatedTasksQuery,
   PET_NOTICE_KINDS,
   PET_NOTICE_TEXT_MAX,
   PET_NOTICES_QUERY_ACTION,

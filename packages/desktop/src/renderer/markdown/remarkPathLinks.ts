@@ -284,6 +284,13 @@ function walk(node: MdastNode): void {
   // Normalize only explicit local media paths before sanitization; arbitrary
   // schemes and network URLs retain their existing treatment.
   if (["link", "image", "definition"].includes(node.type) && node.url) {
+    // A `file://` URL names a local file just like an absolute path. The
+    // standard sanitizers drop the scheme, so rewrite it to our path scheme.
+    const fromFileUrl = fileUrlToLocalPath(node.url);
+    if (fromFileUrl) {
+      node.url = `${CODESHELL_PATH_SCHEME}${encodeURIComponent(fromFileUrl)}`;
+      return;
+    }
     try {
       const path = decodeURIComponent(node.url);
       if (isWindowsMediaPath(path)) {
@@ -327,6 +334,31 @@ export function remarkPathLinks() {
 
 /** The custom URL scheme produced by the plugin. */
 export const CODESHELL_PATH_SCHEME = "codeshell-path:";
+
+/**
+ * Convert a local `file://` URL (`file:///abs/x.html`, `file://localhost/…`,
+ * `file:///C:/x.html`) to a native absolute path. Remote hosts, malformed
+ * percent-escapes and encoded separators are not local paths.
+ */
+export function fileUrlToLocalPath(href: string): string | null {
+  if (!/^file:/i.test(href)) return null;
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return null;
+  }
+  if (url.host !== "" && url.host.toLowerCase() !== "localhost") return null;
+  if (/%2f|%5c|%00/i.test(url.pathname)) return null;
+  let path: string;
+  try {
+    path = decodeURIComponent(url.pathname);
+  } catch {
+    return null;
+  }
+  if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1);
+  return path.length > 1 ? path : null;
+}
 
 /**
  * Decode an href produced by makePathLink() back into the

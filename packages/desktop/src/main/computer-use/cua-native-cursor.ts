@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createConnection } from "node:net";
 import { parseCuaAvoidRect, type CuaActivityEvent } from "./cua-activity.js";
+import { PINNED_CUA_DRIVER_VERSION } from "./driver-env.js";
 
 type JsonObject = Record<string, unknown>;
 interface CursorState {
@@ -163,6 +164,11 @@ export class CuaNativeCursorBridge {
     this.intervalMs = options.intervalMs ?? 80;
   }
 
+  /** This proxy's own driver transport identity, once verified. */
+  get session(): string | undefined {
+    return this.transportSession;
+  }
+
   observeRequest(message: unknown): void {
     const request = object(message);
     if (request?.method === "initialize" && request.id !== undefined)
@@ -186,7 +192,8 @@ export class CuaNativeCursorBridge {
       const result = object(response.result);
       const server = object(result?.serverInfo);
       // The identity derivation is verified against this pinned native contract.
-      this.initialized = server?.name === "cua-driver" && server.version === "0.34.1";
+      this.initialized =
+        server?.name === "cua-driver" && server.version === PINNED_CUA_DRIVER_VERSION;
       this.initializeId = undefined;
     }
     return false;
