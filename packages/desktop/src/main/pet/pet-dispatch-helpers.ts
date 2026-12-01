@@ -157,6 +157,15 @@ export function workspaceIdForPath(path: string): string {
  */
 export const reusableSessionId = sessionSelectorId;
 
+export function delegationLaunchIds(
+  requestId: string,
+  index: number,
+  count: number,
+): { clientMessageId: string; requestClientMessageId?: string } {
+  if (count === 1) return { clientMessageId: requestId };
+  return { clientMessageId: `${requestId}:${index}:work`, requestClientMessageId: requestId };
+}
+
 function parsePetWorkDelegation(value: unknown): PetWorkDelegation | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
