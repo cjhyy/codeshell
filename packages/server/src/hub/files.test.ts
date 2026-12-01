@@ -41,12 +41,16 @@ async function fixture(onAuthorize?: (cwd: string, call: number) => boolean) {
       (onAuthorize?.(cwd, ++authorizationCalls) ?? true),
   });
   const server = createServer((req, res) => {
-    void service.handle(req, res).then((handled) => {
-      if (!handled) {
-        res.writeHead(404);
-        res.end();
-      }
-    });
+    // Hosts route preview capabilities before their cookie gate, like this.
+    void (async () =>
+      (await service.servePreview(req, res)) || (await service.handle(req, res)))().then(
+      (handled) => {
+        if (!handled) {
+          res.writeHead(404);
+          res.end();
+        }
+      },
+    );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   fixtures.push({ root, server, close: service.close });
@@ -59,7 +63,8 @@ async function fixture(onAuthorize?: (cwd: string, call: number) => boolean) {
         headers: { ...(authorized ? { authorization: "Bearer fixture" } : {}), ...init.headers },
       },
     );
-  return { root, cwd, request };
+  const origin = `http://127.0.0.1:${port}`;
+  return { root, cwd, request, origin };
 }
 
 function sparseFile(path: string, bytes: number, tail = "") {
@@ -333,4 +338,60 @@ test("directory and HEAD metadata recheck workspace authorization after final pa
     expect(await response.text()).not.toContain("private-name");
     expect(response.headers.get("content-disposition")).toBeNull();
   }
+});
+
+test("an .html page renders from a sandboxed capability scoped to its own directory", async () => {
+  let allowed = true;
+  const f = await fixture(() => allowed);
+  mkdirSync(join(f.cwd, "site", "assets"), { recursive: true });
+  writeFileSync(join(f.cwd, "site", "页面.html"), '<link rel="stylesheet" href="assets/a.css">');
+  writeFileSync(join(f.cwd, "site", "assets", "a.css"), "h1{color:red}");
+  writeFileSync(join(f.cwd, "site", "index.html"), "<p>index</p>");
+  writeFileSync(join(f.cwd, "top.txt"), "outside the page directory");
+  writeFileSync(join(f.cwd, "site", ".env"), "SECRET=1");
+  symlinkSync(join(f.cwd, "top.txt"), join(f.cwd, "site", "link.txt"));
+  const mint = (path: string, authorized = true) =>
+    fetch(`${f.origin}/api/v1/files/html-preview?path=${encodeURIComponent(path)}`, {
+      headers: authorized ? { authorization: "Bearer fixture" } : {},
+    });
+
+  expect((await mint("site/页面.html", false)).status).toBe(401);
+  expect((await mint("top.txt")).status).toBe(400);
+  expect((await mint("site/missing.html")).status).toBe(404);
+  const minted = await mint("site/页面.html");
+  expect(minted.status).toBe(200);
+  const { url, path } = (await minted.json()) as { url: string; path: string };
+  expect(path).toBe("site/页面.html");
+  expect(url).toMatch(/^\/api\/v1\/files\/html-preview\/[A-Za-z0-9_-]{43}\/%E9%A1%B5/);
+
+  // No cookie, no authorization header: the frame carries only its capability.
+  const page = await fetch(f.origin + url);
+  expect(page.status).toBe(200);
+  expect(page.headers.get("content-type")).toContain("text/html");
+  expect(page.headers.get("content-security-policy")).toStartWith("sandbox allow-scripts");
+  expect(page.headers.get("content-security-policy")).not.toContain("allow-same-origin");
+  expect(page.headers.get("access-control-allow-origin")).toBe("*");
+  const base = new URL(url, f.origin);
+  const css = await fetch(new URL("assets/a.css", base));
+  expect(css.status).toBe(200);
+  expect(css.headers.get("content-type")).toContain("text/css");
+  expect(await css.text()).toBe("h1{color:red}");
+  expect(await (await fetch(new URL("./", base))).text()).toBe("<p>index</p>");
+  const capability = url.split("/").slice(0, 6).join("/");
+  // fetch normalizes %2e%2e before sending; either way nothing outside is served.
+  expect((await fetch(`${f.origin}${capability}/%2e%2e/top.txt`)).status).not.toBe(200);
+  for (const escape of ["/..%2Ftop.txt", "/a%5Cb.txt"])
+    expect((await fetch(`${f.origin}${capability}${escape}`)).status).toBe(400);
+  expect((await fetch(`${f.origin}${capability}/link.txt`)).status).toBe(403);
+  expect((await fetch(`${f.origin}${capability}/.env`)).status).toBe(403);
+  expect((await fetch(`${f.origin}${capability}/x.css`, { method: "POST" })).status).toBe(405);
+  expect(
+    (await fetch(`${f.origin}/api/v1/files/html-preview/${"A".repeat(43)}/a.html`)).status,
+  ).toBe(404);
+
+  // Signing out (or revoking the device) ends every page it opened.
+  allowed = false;
+  expect((await fetch(f.origin + url)).status).toBe(410);
+  allowed = true;
+  expect((await fetch(f.origin + url)).status).toBe(404);
 });

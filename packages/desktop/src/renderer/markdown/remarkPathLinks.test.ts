@@ -12,6 +12,7 @@ import {
   decodeLocalPathHref,
   isDomainShapedFirstSegment,
   CODESHELL_PATH_SCHEME,
+  fileUrlToLocalPath,
 } from "./remarkPathLinks";
 
 interface MdastNode {
@@ -248,7 +249,6 @@ describe("remarkPathLinks — Windows media paths", () => {
 
   it.each([
     "https://example.com/voice.wav",
-    "file:///C:/repo/voice.wav",
     "custom:voice.wav",
     "C:voice.wav",
     "C:/repo/app.ts",
@@ -433,5 +433,38 @@ describe("remarkPathLinks — leading-dot dir is local, not a host (#7 image-lin
 
   it("inlineCode: still does not link a host-shaped first segment", () => {
     expect(linkUrl("example.com/index.html")).toBeNull();
+  });
+});
+
+describe("remarkPathLinks — file:// URLs", () => {
+  it.each([
+    ["file:///Users/me/out/preview.html", "/Users/me/out/preview.html"],
+    ["file://localhost/tmp/a.html", "/tmp/a.html"],
+    [
+      "file:///Users/admin/Documents/%E4%B8%AA%E4%BA%BA/review%20page.html",
+      "/Users/admin/Documents/个人/review page.html",
+    ],
+    ["file:///C:/repo/voice.wav", "C:/repo/voice.wav"],
+    ["file:///tmp/a.html#section", "/tmp/a.html"],
+  ])("rewrites %s into a local path link", (url, path) => {
+    expect(fileUrlToLocalPath(url)).toBe(path);
+    for (const type of ["link", "image", "definition"]) {
+      const node: MdastNode = { type, url };
+      remarkPathLinks()({ type: "root", children: [node] });
+      expect(decodePathHref(node.url!)).toEqual({ path });
+    }
+  });
+
+  it.each([
+    "file://server/share/a.html",
+    "file:///tmp/a%2Fb.html",
+    "file:///tmp/bad%XX.html",
+    "file:///",
+    "https://example.com/a.html",
+  ])("leaves non-local or malformed URLs alone: %s", (url) => {
+    expect(fileUrlToLocalPath(url)).toBeNull();
+    const node: MdastNode = { type: "link", url };
+    remarkPathLinks()({ type: "root", children: [node] });
+    expect(node.url).toBe(url);
   });
 });

@@ -10,6 +10,7 @@ import type {
 import { ensureMiniDom, flushMicrotasks } from "../src/test-utils/renderHook.js";
 import { setApiWorkspace, setApiProject } from "./api-context.js";
 import { HubPanels } from "./HubPanels.js";
+import { HubFiles } from "./HubFiles.js";
 
 type Element = React.ReactElement<Record<string, any>>;
 function elements(node: React.ReactNode): Element[] {
@@ -780,4 +781,102 @@ test("an unavailable package has a repair entry without a runnable panel and rev
   expect(view.requests.find((request) => request.url.pathname.endsWith("/restore"))?.body).toEqual({
     reviewToken: restore.reviewToken,
   });
+});
+
+// HubFiles renders workspace .html pages in the same kind of opaque-origin frame.
+const FILE_PROJECT = "0b4c4c1e-6f1d-4f43-9d5e-3a8f2b8f7c11";
+const PREVIEW_TOKEN = "A".repeat(43);
+
+function nodeProps(node: any): Record<string, any> {
+  const key = Object.keys(node).find((name) => name.startsWith("__reactProps$"));
+  return key ? node[key] : {};
+}
+function findNode(node: any, match: (node: any) => boolean): any {
+  if (match(node)) return node;
+  for (const child of node.childNodes ?? []) {
+    const found = findNode(child, match);
+    if (found) return found;
+  }
+  return undefined;
+}
+function nodeText(node: any): string {
+  if (node.nodeType === 3) return node.nodeValue ?? "";
+  // React writes a lone text child straight to the element's textContent.
+  if (!node.childNodes?.length) return node.textContent ?? "";
+  return Array.from(node.childNodes).map(nodeText).join("");
+}
+
+async function mountFiles(path: string, mint: () => Response) {
+  ensureMiniDom();
+  // The preview scrolls and focuses itself; the minimal DOM has no layout.
+  const element = Object.getPrototypeOf(document.createElement("article"));
+  element.scrollIntoView ??= () => undefined;
+  element.focus ??= () => undefined;
+  const requests: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    requests.push(url);
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+    if (url.includes("/api/v1/files/html-preview?")) return mint();
+    if (url.includes("/api/v1/files/content?"))
+      return json({
+        path,
+        name: path.split("/").at(-1),
+        size: 20,
+        kind: "text",
+        content: "<h1>source</h1>",
+      });
+    return json({ path: "site", files: [], truncated: false });
+  }) as typeof fetch;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(<HubFiles initialPath={path} openVersion={1} onAuthLost={() => undefined} />);
+    await flushMicrotasks();
+  });
+  await act(async () => flushMicrotasks());
+  unmounts.push(async () => act(async () => root.unmount()));
+  return { container, requests };
+}
+
+test("an .html file renders as a sandboxed page with source one click away", async () => {
+  setApiProject(FILE_PROJECT);
+  const { container, requests } = await mountFiles("site/page.html", () =>
+    Response.json({ url: `/api/v1/files/html-preview/${PREVIEW_TOKEN}/page.html`, expiresAt: 1 }),
+  );
+  expect(requests.some((url) => url.includes("html-preview?path=site%2Fpage.html"))).toBe(true);
+  const frame = findNode(container, (node) => node.tagName === "IFRAME");
+  const props = nodeProps(frame);
+  expect(props.src).toBe(`/p/${FILE_PROJECT}/api/v1/files/html-preview/${PREVIEW_TOKEN}/page.html`);
+  // Never allow-same-origin: the page must not share the app's origin.
+  expect(props.sandbox).toContain("allow-scripts");
+  expect(props.sandbox).not.toContain("allow-same-origin");
+
+  const toggle = findNode(container, (node) => "data-file-view-toggle" in nodeProps(node));
+  expect(nodeText(toggle)).toBe("源码");
+  await act(async () => {
+    nodeProps(toggle).onClick();
+    await flushMicrotasks();
+  });
+  expect(findNode(container, (node) => node.tagName === "IFRAME")).toBeUndefined();
+  expect(nodeText(container)).toContain("<h1>source</h1>");
+});
+
+test("a host that cannot render the page falls back to source with a notice", async () => {
+  const { container } = await mountFiles("site/old.htm", () =>
+    Response.json({ error: "not found" }, { status: 404 }),
+  );
+  expect(findNode(container, (node) => node.tagName === "IFRAME")).toBeUndefined();
+  expect(nodeText(container)).toContain("<h1>source</h1>");
+  expect(nodeText(container)).toContain("已按源码显示");
+  expect(findNode(container, (node) => "data-file-view-toggle" in nodeProps(node))).toBeUndefined();
+});
+
+test("a malformed preview URL from the host is never framed", async () => {
+  const { container } = await mountFiles("site/page.html", () =>
+    Response.json({ url: "https://attacker.invalid/x.html" }),
+  );
+  expect(findNode(container, (node) => node.tagName === "IFRAME")).toBeUndefined();
+  expect(nodeText(container)).toContain("<h1>source</h1>");
 });

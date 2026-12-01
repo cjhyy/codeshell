@@ -1,4 +1,5 @@
 import { constants } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { lstat, open, opendir, realpath, type FileHandle } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -16,6 +17,60 @@ const IMAGE_TYPES: Record<string, string> = {
   ".gif": "image/gif",
   ".webp": "image/webp",
 };
+
+/** Authenticated route that mints a rendered-page capability for one .html file. */
+export const HTML_PREVIEW_ROUTE = "/api/v1/files/html-preview";
+/** Capability-only asset route; opaque-origin preview frames send no cookies. */
+export const HTML_PREVIEW_ASSETS = `${HTML_PREVIEW_ROUTE}/`;
+export const HTML_PREVIEW_ASSET_PATH = /^\/api\/v1\/files\/html-preview\/([A-Za-z0-9_-]{43})\//;
+const PREVIEW_TTL_MS = 30 * 60_000;
+const MAX_PREVIEW_GRANTS = 64;
+const MAX_PREVIEW_ASSET_BYTES = 16 * 1024 * 1024;
+const PREVIEW_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".map": "application/json; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".csv": "text/csv; charset=utf-8",
+  ".xml": "application/xml; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".avif": "image/avif",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".otf": "font/otf",
+  ".wasm": "application/wasm",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".vtt": "text/vtt; charset=utf-8",
+};
+/**
+ * The page runs as an opaque origin even when opened directly: it cannot read
+ * the app's cookies or storage, and its requests are cross-site to the API.
+ * No `'self'` source: WebKit does not resolve it inside an opaque sandbox.
+ */
+const PREVIEW_SANDBOX =
+  "sandbox allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads";
+
+interface HtmlPreviewGrant {
+  /** Workspace-relative parts of the page's directory; nothing above it is served. */
+  directory: string[];
+  expiresAt: number;
+  isAuthorized: () => Promise<boolean>;
+}
 
 class FileRequestError extends Error {
   constructor(
@@ -35,6 +90,7 @@ export function createHubFiles(options: {
   let canonicalRoot: string | undefined;
   let rootIdentity: { dev: number; ino: number } | undefined;
   const active = new Set<ServerResponse>();
+  const previews = new Map<string, HtmlPreviewGrant>();
   let closed = false;
 
   function allowedPath(parts: string[]): boolean {
@@ -137,8 +193,158 @@ export function createHubFiles(options: {
     }
   }
 
+  function failureOf(cause: unknown): FileRequestError {
+    const code = (cause as NodeJS.ErrnoException).code;
+    return cause instanceof FileRequestError
+      ? cause
+      : code === "ENOENT"
+        ? new FileRequestError(404, "文件不存在或已移动。")
+        : ["ELOOP", "ENOTDIR"].includes(code ?? "")
+          ? new FileRequestError(409, "文件或所在目录正在变化，请刷新后重试。")
+          : code === "EACCES" || code === "EPERM"
+            ? new FileRequestError(403, "服务器没有读取这个文件的权限。")
+            : new FileRequestError(500, "无法读取这个文件，请刷新后重试。");
+  }
+
+  /** Mint a capability that renders one workspace .html page with its directory. */
+  async function mintPreview(req: IncomingMessage, res: ServerResponse, url: URL) {
+    try {
+      if (closed) throw new FileRequestError(503, "服务正在关闭。");
+      if (req.method !== "GET") throw new FileRequestError(405, "文件页面只支持读取。");
+      if (!(await options.isAuthorized(req))) throw new FileRequestError(401, "请重新登录。");
+      const location = await locate(url.searchParams.get("path") ?? "");
+      if (!location.parts.length || !/\.html?$/i.test(location.path))
+        throw new FileRequestError(400, "只能渲染 .html 文件。");
+      const opened = await openLocation(location, false);
+      await opened.close();
+      if (!(await options.isAuthorized(req))) throw new FileRequestError(401, "请重新登录。");
+      const now = Date.now();
+      for (const [token, grant] of previews) if (grant.expiresAt <= now) previews.delete(token);
+      while (previews.size >= MAX_PREVIEW_GRANTS) previews.delete(previews.keys().next().value!);
+      const token = randomBytes(32).toString("base64url");
+      const expiresAt = now + PREVIEW_TTL_MS;
+      previews.set(token, {
+        directory: location.parts.slice(0, -1),
+        expiresAt,
+        // The minting request keeps its own session binding; a signed-out or
+        // revoked device loses every page it opened on the next read.
+        isAuthorized: () => options.isAuthorized(req),
+      });
+      hubJson(res, 200, {
+        path: location.relativePath,
+        url: `${HTML_PREVIEW_ASSETS}${token}/${encodeURIComponent(location.parts.at(-1)!)}`,
+        expiresAt,
+      });
+    } catch (cause) {
+      const failure = failureOf(cause);
+      if (res.headersSent) res.destroy();
+      else hubJson(res, failure.status, { error: failure.message });
+    }
+    return true;
+  }
+
+  function ownsPreview(req: IncomingMessage): boolean {
+    const token = HTML_PREVIEW_ASSET_PATH.exec(
+      new URL(req.url ?? "/", "http://localhost").pathname,
+    )?.[1];
+    return !!token && previews.has(token);
+  }
+
+  /**
+   * Serve a minted preview by capability alone. Callers route here before any
+   * cookie or origin gate; the grant rechecks its minting session on every read.
+   */
+  async function servePreview(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
+    if (!pathname.startsWith(HTML_PREVIEW_ASSETS)) return false;
+    const [token = "", ...segments] = pathname.slice(HTML_PREVIEW_ASSETS.length).split("/");
+    const grant = previews.get(token);
+    const headers = {
+      "access-control-allow-origin": "*",
+      "cross-origin-resource-policy": "cross-origin",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+    };
+    let release: (() => Promise<void>) | undefined;
+    try {
+      if (closed) throw new FileRequestError(503, "服务正在关闭。");
+      if (!grant) throw new FileRequestError(404, "页面预览已失效，请重新打开。");
+      if (!["GET", "HEAD", "OPTIONS"].includes(req.method ?? ""))
+        throw new FileRequestError(405, "页面预览只读。");
+      if (req.method === "OPTIONS") {
+        res.writeHead(204, { ...headers, "access-control-allow-methods": "GET, HEAD, OPTIONS" });
+        res.end();
+        return true;
+      }
+      if (grant.expiresAt <= Date.now() || !(await grant.isAuthorized())) {
+        previews.delete(token);
+        throw new FileRequestError(410, "页面预览已失效，请重新打开。");
+      }
+      const parts = segments.map((segment) => {
+        let part: string;
+        try {
+          part = decodeURIComponent(segment);
+        } catch {
+          throw new FileRequestError(400, "文件路径无效。");
+        }
+        if (part === "." || part === ".." || /[/\\\0]/.test(part))
+          throw new FileRequestError(400, "文件路径无效。");
+        return part;
+      });
+      if (!parts.length || parts.at(-1) === "") parts.splice(-1, 1, "index.html");
+      if (parts.some((part) => part === "")) throw new FileRequestError(400, "文件路径无效。");
+      if (active.size >= 16) throw new FileRequestError(429, "正在读取的文件过多，请稍后重试。");
+      active.add(res);
+      // `locate` re-applies the workspace boundary, hidden-path and symlink rules.
+      const location = await locate([...grant.directory, ...parts].join("/"));
+      if (
+        location.parts.length !== grant.directory.length + parts.length ||
+        grant.directory.some((part, index) => location.parts[index] !== part)
+      )
+        throw new FileRequestError(403, "只能读取页面所在目录里的文件。");
+      const opened = await openLocation(location, false);
+      release = opened.close;
+      const info = await opened.handle.stat();
+      if (info.size > MAX_PREVIEW_ASSET_BYTES)
+        throw new FileRequestError(413, "文件超过页面预览的大小上限。");
+      const bytes = req.method === "HEAD" ? undefined : await opened.handle.readFile();
+      await opened.verify();
+      if (!(await grant.isAuthorized())) {
+        previews.delete(token);
+        throw new FileRequestError(410, "页面预览已失效，请重新打开。");
+      }
+      grant.expiresAt = Date.now() + PREVIEW_TTL_MS;
+      const type = PREVIEW_TYPES[extname(location.path).toLowerCase()];
+      res.writeHead(200, {
+        ...headers,
+        "content-type": type ?? "application/octet-stream",
+        "content-length": bytes?.length ?? info.size,
+        ...(type?.startsWith("text/html") || type === "image/svg+xml"
+          ? { "content-security-policy": PREVIEW_SANDBOX }
+          : {}),
+      });
+      res.end(bytes);
+    } catch (cause) {
+      const failure = failureOf(cause);
+      if (res.headersSent) res.destroy();
+      else {
+        res.writeHead(failure.status, {
+          ...headers,
+          "content-type": "application/json; charset=utf-8",
+        });
+        res.end(JSON.stringify({ error: failure.message }));
+      }
+    } finally {
+      await release?.();
+      active.delete(res);
+    }
+    return true;
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const url = new URL(req.url ?? "/", "http://localhost");
+    if (url.pathname === HTML_PREVIEW_ROUTE) return mintPreview(req, res, url);
     if (!["/api/v1/files", "/api/v1/files/content"].includes(url.pathname)) return false;
     let handle: FileHandle | undefined;
     let release: (() => Promise<void>) | undefined;
@@ -338,8 +544,11 @@ export function createHubFiles(options: {
   }
   return {
     handle,
+    ownsPreview,
+    servePreview,
     close() {
       closed = true;
+      previews.clear();
       for (const response of active) response.destroy();
       active.clear();
     },

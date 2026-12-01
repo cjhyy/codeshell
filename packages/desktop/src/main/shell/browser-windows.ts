@@ -1,4 +1,6 @@
-import { BrowserWindow, ipcMain } from "electron";
+import { BrowserWindow, ipcMain, type WebContents } from "electron";
+import { HTML_PREVIEW_PARTITION, HTML_PREVIEW_SCHEME } from "../../shared/html-preview.js";
+import { htmlPreviewGrantOwner, isSameHtmlPreview } from "../html-preview-protocol.js";
 import { resolve } from "node:path";
 import { guestRecordForId, rememberAttachedGuest } from "../browser-driver/active-guest.js";
 import { BROWSER_PARTITION } from "../credentials-service.js";
@@ -32,9 +34,53 @@ export function createBrowserWindowShell({
    * own /_next/static/*.woff2 fonts aren't refused against our `font-src 'self'`.
    * Must run for EVERY window that hosts a BrowserPanel (main + browser popout).
    */
+  /**
+   * Preview pages may move between files of their own grant. A web link opens
+   * in the browser panel, like a web link clicked in chat; every
+   * other scheme (file:, app schemes, javascript:) is dropped.
+   */
+  function hardenHtmlPreviewGuest(guest: WebContents, win: BrowserWindow): void {
+    const openWebLink = (url: string) => {
+      if (/^https?:/i.test(url) && !win.isDestroyed())
+        win.webContents.send("html-preview:open-url", { preview: guest.getURL(), url });
+    };
+    // Electron skips setWindowOpenHandler for target=_blank clicks inside a
+    // <webview> (electron/electron#30886). From an isolated world, turn those
+    // clicks into ordinary navigations, which will-navigate below routes.
+    guest.on("dom-ready", () => {
+      void guest
+        .executeJavaScriptInIsolatedWorld(1001, [
+          {
+            code: `document.addEventListener("click", (event) => {
+  const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
+  if (!anchor || event.defaultPrevented) return;
+  const target = (anchor.getAttribute("target") || "").toLowerCase();
+  if (target === "" || target === "_self") return;
+  event.preventDefault();
+  window.location.href = anchor.href;
+}, true);`,
+          },
+        ])
+        .catch(() => undefined);
+    });
+    guest.setWindowOpenHandler(({ url }) => {
+      openWebLink(url);
+      return { action: "deny" };
+    });
+    guest.on("will-navigate", (event, url) => {
+      if (isSameHtmlPreview(guest.getURL(), url)) return;
+      event.preventDefault();
+      openWebLink(url);
+    });
+    guest.on("will-redirect", (event, url) => {
+      if (!isSameHtmlPreview(guest.getURL(), url)) event.preventDefault();
+    });
+  }
+
   function hardenWebviewGuests(win: BrowserWindow): void {
     const pendingWebviews: Array<
       | { kind: "browser"; partition: string }
+      | { kind: "html-preview"; src: string }
       | {
           kind: "panel-app";
           partition: string;
@@ -42,6 +88,28 @@ export function createBrowserWindowShell({
         }
     > = [];
     win.webContents.on("will-attach-webview", (event, webPreferences, params) => {
+      const requestedSrc = String(params.src ?? "");
+      if (requestedSrc.startsWith(`${HTML_PREVIEW_SCHEME}:`)) {
+        // A rendered local .html page: only a grant this window minted, only in
+        // the isolated preview partition, and with no preload at all.
+        if (
+          htmlPreviewGrantOwner(requestedSrc) !== win.webContents.id ||
+          params.partition !== HTML_PREVIEW_PARTITION
+        ) {
+          event.preventDefault();
+          return;
+        }
+        delete webPreferences.preload;
+        webPreferences.nodeIntegration = false;
+        webPreferences.nodeIntegrationInSubFrames = false;
+        webPreferences.contextIsolation = true;
+        webPreferences.sandbox = true;
+        webPreferences.webSecurity = true;
+        // Popups stay enabled only so setWindowOpenHandler sees (and denies) them.
+        (params as Record<string, unknown>).allowpopups = true;
+        pendingWebviews.push({ kind: "html-preview", src: requestedSrc });
+        return;
+      }
       const panelAppResource = validatePanelAppEntryUrl(String(params.src ?? ""));
       if (String(params.src ?? "").startsWith("cspanel:")) {
         if (
@@ -101,6 +169,10 @@ export function createBrowserWindowShell({
         kind: "browser" as const,
         partition: BROWSER_PARTITION,
       };
+      if (attached.kind === "html-preview") {
+        hardenHtmlPreviewGuest(guest, win);
+        return;
+      }
       if (attached.kind === "panel-app") {
         const projectPath = preparedPanelAppPartitionProjectPath(
           attached.resource.descriptor.hostId,
