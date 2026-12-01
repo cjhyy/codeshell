@@ -222,6 +222,27 @@ describe("ChatView queued follow-ups", () => {
     expect(html).toContain('aria-label="删除第 1 条后续变更"');
   });
 
+  test("shows an image once when it is both inline in the text and saved", () => {
+    const html = queued([
+      {
+        text: '想这样可以切换就好了\n\n<codeshell-image name="截屏.png" mime="image/png">\ndata:image/png;base64,AAAA\n</codeshell-image>',
+        attachments: [
+          {
+            kind: "image",
+            absPath: "/repo/.code-shell/attachments/s1/abc-截屏.png",
+            originalName: "截屏.png",
+          },
+          { kind: "image", absPath: "/repo/assets/other.png", originalName: "other.png" },
+          { kind: "file", absPath: "/repo/docs/report.pdf", size: 2048 },
+        ],
+      },
+    ]);
+    expect(html.split(">截屏.png</span>").length - 1).toBe(1);
+    expect(html).toContain("data:image/png;base64,AAAA");
+    expect(html).toContain("other.png");
+    expect(html).toContain("report.pdf");
+  });
+
   test("keeps text-only and legacy string items free of attachment rows", () => {
     const html = queued(["legacy text", { text: "plain follow-up" }]);
     expect(html).toContain("legacy text");
