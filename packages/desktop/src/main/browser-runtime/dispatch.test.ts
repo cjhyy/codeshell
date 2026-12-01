@@ -14,12 +14,6 @@ import { builtInTabClaimBackend } from "./built-in-handoff.js";
 import { chromeExtensionBackend } from "./chrome-extension-singleton.js";
 import { panelAccessRequests } from "./panel-access-request.js";
 import type { SessionPanelTabs } from "./session-tabs.js";
-import {
-  browserConfirmationRequest,
-  confirmBrowserAction,
-  installBrowserHostHooks,
-  sessionIdForRuntimeOwner,
-} from "./host-hooks.js";
 
 function runtimeDispatchTestBridge(overrides: Partial<BrowserBridge> = {}): BrowserBridge {
   return {
@@ -434,66 +428,6 @@ test("a child task cannot ask the user for their BrowserPanel tab", async () => 
   } finally {
     releaseChildBrowserRuntime("panel-parent", child, runtime);
   }
-});
-
-describe("browser host hooks", () => {
-  test("a runtime owner maps to the Session whose user answers for it", () => {
-    expect(sessionIdForRuntimeOwner("interactive:s-1")).toBe("s-1");
-    expect(sessionIdForRuntimeOwner("interactive:s-1:child:worker:run-2")).toBe("s-1");
-    // Unattended work has no one to ask.
-    expect(sessionIdForRuntimeOwner("automation:job-9")).toBeUndefined();
-    expect(sessionIdForRuntimeOwner("interactive:")).toBeUndefined();
-  });
-
-  test("a confirmation is refused without a host, and withdrawn when it is not answered in time", async () => {
-    installBrowserHostHooks(undefined);
-    const click = (element: string) => ({ action: "click", element, host: "shop.example.test" });
-    expect(await confirmBrowserAction("s-1", click("pay"))).toBe(false);
-
-    const seen: Array<[string, string | undefined]> = [];
-    let withdrawn = false;
-    installBrowserHostHooks({
-      confirm: (sessionId, confirmation, signal) => {
-        seen.push([sessionId, confirmation.element]);
-        if (confirmation.element === "slow") {
-          return new Promise<boolean>((resolve) =>
-            signal.addEventListener("abort", () => {
-              withdrawn = true;
-              resolve(false);
-            }),
-          );
-        }
-        return Promise.resolve(confirmation.element === "yes");
-      },
-    });
-    try {
-      expect(await confirmBrowserAction("s-1", click("yes"))).toBe(true);
-      expect(await confirmBrowserAction("s-1", click("no"))).toBe(false);
-      expect(await confirmBrowserAction("s-1", click("slow"), 5)).toBe(false);
-      expect(withdrawn).toBe(true);
-      expect(seen.map(([sessionId]) => sessionId)).toEqual(["s-1", "s-1", "s-1"]);
-    } finally {
-      installBrowserHostHooks(undefined);
-    }
-  });
-
-  test("the confirmation card is asked in every permission mode and never remembered", () => {
-    const pay = { action: "click", element: "Pay now", host: "shop.example.test" };
-    expect(browserConfirmationRequest(pay)).toEqual({
-      toolName: "Browser: confirm action",
-      description: "浏览器高后果操作：click「Pay now」（shop.example.test）",
-      args: pay,
-      riskLevel: "high",
-      onceOnly: true,
-      mustAsk: true,
-      browserConfirm: pay,
-    });
-    // Typed text is never carried, only that it looked like a card number.
-    expect(
-      browserConfirmationRequest({ action: "type", host: "pay.example.test", secretInput: true })
-        .description,
-    ).toBe("浏览器敏感输入：写入形似卡号的内容（pay.example.test）");
-  });
 });
 
 describe("the panel tabs of a Session's browser", () => {

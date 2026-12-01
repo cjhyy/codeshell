@@ -7,7 +7,8 @@
  * Opt-in (not part of `test:e2e`). Never needs OS key storage, so it always
  * runs in the harness's mock-keychain acceptance mode; `claude` and `codex`
  * are scripted stand-ins placed first on PATH. Screenshots are written when
- * CODESHELL_ACCEPTANCE_SCREENSHOT_DIR is set.
+ * CODESHELL_ACCEPTANCE_SCREENSHOT_DIR is set. Pass --browser-only to run the
+ * browser scenarios without starting the independent Goal and worker scenarios.
  */
 /* global document, window */
 import { createServer } from "node:http";
@@ -153,7 +154,7 @@ async function waitForTurns(count, { timeout = 40_000, until, approve = true } =
   return record;
 }
 
-try {
+async function runScenarios() {
   cli = await installExternalCliFixture(join(isolated.home, "external-cli"));
   await mkdir(projectPath, { recursive: true });
   await mkdir(isolated.codeShellHome, { recursive: true });
@@ -169,8 +170,12 @@ try {
   page = createServer((_request, response) => {
     response.writeHead(200, { "content-type": "text/html" });
     response.end(
-      "<!doctype html><title>Acceptance page</title><h1>Acceptance page</h1>" +
-        "<button onclick=\"document.querySelector('h1').textContent='Order paid'\">Pay now</button>",
+      `<!doctype html><title>Acceptance page</title><h1>Acceptance page</h1>
+      <button id="filter" onclick="this.hidden=true; document.querySelector('#record').hidden=false; document.querySelector('#state').textContent='Filter removed'">Remove filter</button>
+      <button hidden id="record" onclick="document.querySelector('#details').hidden=false; document.querySelector('#state').textContent+='; record expanded'">Expand first record</button>
+      <section hidden id="details"><h2>First record title</h2><label>Draft ID <input oninput="document.querySelector('output').textContent=this.value"></label></section>
+      <output></output><p id="state">Filtered</p><button onclick="document.querySelector('#submits').textContent='Submissions: 1'">Submit draft</button>
+      <p id="submits">Submissions: 0</p>`,
     );
   });
   page.listen(0, "127.0.0.1");
@@ -344,67 +349,57 @@ try {
   console.log("acceptance: allow-for-session kept for the same tool across turns");
   turns = (await cli.invocations()).length;
 
-  // --- A high-consequence click asks on its own once-only card. Declining
-  // leaves the page alone; confirming lets that one click through.
-  const confirmation = win.getByText(/^(确认浏览器操作|Confirm browser action)$/);
   const observe = { name: "browser_observe", arguments: {} };
   const readPage = { name: "browser_observe", arguments: { mode: "read" } };
-  const pay = {
+  const actOn = (call, name, action, extra = {}) => ({
     name: "browser_act",
-    arguments: { action: "click" },
-    refFrom: { call: 0, name: "Pay now" },
-  };
-  await cli.script([
-    { tools: [observe, pay, readPage], text: "fixture: payment declined" },
-    { tools: [observe, pay, readPage], text: "fixture: payment confirmed" },
-  ]);
-  await send("pay on that page, I will say no");
-  await confirmation.first().waitFor({ timeout: 20_000 });
-  assert(
-    (await forSession.count()) === 0,
-    "A browser confirmation offers an approval it would not remember",
-  );
-  // The card names the control and the site, not an internal request name.
-  assert(
-    (await win.getByText(/「Pay now」|“Pay now”/).count()) > 0 &&
-      (await win.getByText("Browser: confirm action").count()) === 0,
-    "The browser confirmation does not say what is about to be clicked",
-  );
-  await screenshot("04c-browser-confirmation.png");
-  await win
-    .getByRole("button", { name: /^(拒绝|Deny)$/ })
-    .first()
-    .click();
-  await confirmation.first().waitFor({ state: "hidden", timeout: 10_000 });
-  const declined = await waitForTurns(turns + 1, {
-    approve: false,
-    until: () => approveOnce.first().isVisible(),
+    arguments: { action, ...extra },
+    refFrom: { call, name },
   });
-  assert(
-    /Pay now/.test(declined?.tools[0].body ?? "") &&
-      /Error: The user did not confirm/.test(declined.tools[1].body),
-    `A declined click returned ${declined?.tools[1].body.slice(0, 300)}`,
-  );
-  assert(!/Order paid/.test(declined.tools[2].body), "A declined click still reached the page");
-  await win.getByText("fixture: payment declined").first().waitFor({ timeout: 15_000 });
-  await send("pay on that page");
-  await confirmation.first().waitFor({ timeout: 20_000 });
-  await approveOnce.first().click();
-  await confirmation.first().waitFor({ state: "hidden", timeout: 10_000 });
-  const confirmed = await waitForTurns(turns + 2, {
-    approve: false,
-    until: () => approveOnce.first().isVisible(),
-  });
-  assert(
-    confirmed && !/Error: /.test(confirmed.tools[1].body),
-    `A confirmed click failed: ${confirmed?.tools[1].body.slice(0, 300)}`,
-  );
-  assert(/Order paid/.test(confirmed.tools[2].body), "The confirmed click did not reach the page");
-  await win.getByText("fixture: payment confirmed").first().waitFor({ timeout: 15_000 });
-  console.log(
-    "acceptance: a high-consequence click asked once; declined left the page alone, confirmed went through",
-  );
-  turns = (await cli.invocations()).length;
+  for (const show of ["panel", "hidden"]) {
+    const setup =
+      show === "hidden" ? [{ name: "browser_navigate", arguments: { url: pageUrl, show } }] : [];
+    const start = setup.length;
+    const done = "fixture: draft saved in " + show;
+    const tools = [
+      ...setup,
+      observe,
+      actOn(start, "Remove filter", "click"),
+      observe,
+      actOn(start + 2, "Expand first record", "click"),
+      observe,
+      actOn(start + 4, "Draft ID", "type", { text: "123456789012345" }),
+      readPage,
+    ];
+    await cli.script([{ tools, text: done }]);
+    await send("Remove the filter, expand the first record and fill the ID. Leave it as a draft.");
+    const turn = await waitForTurns(++turns, {
+      approve: false,
+      until: () => approveOnce.first().isVisible(),
+    });
+    assert(turn, "The draft task requested an approval in the " + show + " tab");
+    assert(
+      turn.tools.length === tools.length &&
+        turn.tools.every((tool) => tool.status === 200 && !JSON.parse(tool.body).result.isError),
+      "A browser tool failed during the " + show + " draft task",
+    );
+    const finalPage = turn.tools.at(-1).body;
+    assert(
+      /Filter removed; record expanded/.test(finalPage) &&
+        /First record title/.test(finalPage) &&
+        /123456789012345/.test(finalPage) &&
+        /Submissions: 0/.test(finalPage),
+      "Draft state mismatch in " + show + ": " + finalPage,
+    );
+    await win.getByText(done).first().waitFor({ timeout: 15_000 });
+    console.log("acceptance: " + show + " draft filled without confirmation or submission");
+  }
+
+  if (process.argv.includes("--browser-only")) {
+    assert(errors.length === 0, `Renderer errors: ${errors.map((e) => e.message).join("; ")}`);
+    console.log("CodeShell external session browser acceptance: passed");
+    return;
+  }
 
   // --- Goal questions: one banner above the composer, answered three ways.
   const ask = (args, text) => ({
@@ -737,6 +732,10 @@ try {
   );
   assert(errors.length === 0, `Renderer errors: ${errors.map((e) => e.message).join("; ")}`);
   console.log("CodeShell external session acceptance: passed");
+}
+
+try {
+  await runScenarios();
 } catch (error) {
   await screenshot("failure.png").catch(() => undefined);
   // The failing turn is among the latest ones.

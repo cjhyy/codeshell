@@ -12,36 +12,23 @@
 
 import type {
   BrowserBridge,
-  BrowserSnapshot,
   BrowserInspectOptions,
   BrowserWaitCondition,
 } from "@cjhyy/code-shell-core";
 import type { WebContents } from "electron";
-import type { BrowserConfirmation } from "../../shared/browser-confirmation.js";
 import {
   acquireElectronBrowser,
   authorizeElectronBrowser,
   releaseElectronBrowser,
   driverFor,
 } from "./electron-cdp.js";
-import {
-  describeSensitiveAction,
-  isDomainAllowed,
-  isSensitiveAction,
-  isWriteAction,
-  SENSITIVE_WORDS,
-  UNASKABLE_ACTION_DETAIL,
-  UNCONFIRMED_ACTION_DETAIL,
-  withConfirmationNote,
-  type BrowserAutomationPolicy,
-} from "./policy.js";
+import { isDomainAllowed, isWriteAction, type BrowserAutomationPolicy } from "./policy.js";
 
-/** Product ref/sensitivity state survives tools while a target connection is live. */
+/** Driver state survives tools while a target connection is live. */
 const drivers = new Map<number, BrowserBridge>();
 const knownGuests = new Map<number, WebContents>();
 const guestDestroyListeners = new Map<number, () => void>();
-/** High-consequence refs of the latest snapshot, with the name the user is asked about. */
-const sensitiveRefsByGuest = new Map<number, Map<string, string>>();
+const protectedRefsByGuest = new Map<number, Set<string>>();
 const actionTails = new Map<number, Promise<void>>();
 
 async function driverForGuest(guest: WebContents, deps: AutomationDeps): Promise<BrowserBridge> {
@@ -70,13 +57,11 @@ function rememberGuest(guest: WebContents): void {
 /** Explicit grant/resume; ordinary actions cannot clear a paused connection. */
 export async function acquireGuest(guest: WebContents): Promise<void> {
   rememberGuest(guest);
-  sensitiveRefsByGuest.delete(guest.id);
   await acquireElectronBrowser(guest);
 }
 
 export function authorizeGuest(guest: WebContents): void {
   rememberGuest(guest);
-  sensitiveRefsByGuest.delete(guest.id);
   authorizeElectronBrowser(guest);
 }
 
@@ -91,7 +76,7 @@ export function releaseGuest(id: number): void {
   driver?.dispose?.();
   knownGuests.delete(id);
   drivers.delete(id);
-  sensitiveRefsByGuest.delete(id);
+  protectedRefsByGuest.delete(id);
 }
 
 /** The action shape the worker sends (args of the __browser_action__ request). */
@@ -136,11 +121,10 @@ export interface BrowserActionRequest {
   refs?: string[];
   /** switchTab: target tab id (webContents id string). */
   tabId?: string;
-  /** navigate: put the page in the user's panel, or back in the Session's own tab. */
   show?: "hidden" | "panel";
 }
 
-/** Resolve a target webContents and approve sensitive actions. Injected so
+/** Resolve a target webContents and authorize external writes. Injected so
  *  tests don't need Electron / the real settings store. */
 export interface AutomationDeps {
   /** Grant and control generations captured by the caller; checked after waits. */
@@ -157,12 +141,7 @@ export interface AutomationDeps {
    * human is needed. Policy enforcement remains the bridge owner's job.
    */
   backgroundBridge?: BrowserBridge;
-  /**
-   * Whether the active browser is external (the user's own Chrome, or a remote
-   * one), so every WRITE needs explicit approval rather than only the ones
-   * isSensitiveAction() flags. Optional: built-in sources omit it and keep the
-   * existing behavior. See shared/browser-source.ts §6.3.
-   */
+  /** Writes to an external browser require explicit approval. */
   strictApproval?: () => boolean;
   /**
    * Ask whether this Session may still WRITE the active tab (§3.2). Optional:
@@ -173,9 +152,8 @@ export interface AutomationDeps {
   validateTabControl?: () => Promise<{ ok: true } | { ok: false; reason: string }>;
   /** Domain whitelist / policy (read from settings). */
   policy: () => BrowserAutomationPolicy;
-  /** Ask the user to approve a sensitive/off-whitelist action. Resolves true to
-   *  proceed. Undefined → no approver wired → sensitive actions are refused. */
-  approve?: (confirmation: BrowserConfirmation) => Promise<boolean>;
+  /** Approve a write when strictApproval is enabled. */
+  approve?: (summary: string) => Promise<boolean>;
   /**
    * Open the browser panel (and optionally navigate to `url`) when no guest is
    * active yet, then resolve once a guest attaches (or reject/false on timeout).
@@ -294,29 +272,17 @@ async function performBrowserAction(
     });
   }
 
-  // Sensitive action approval (click/type on payment/delete/credential surfaces).
-  // An external browser escalates this: inside the sandbox an ordinary click is
-  // harmless, but the same click in the user's real Chrome can be a real
-  // purchase or post, so EVERY write is approved there. Reads stay unprompted —
-  // observing changes nothing, and prompting on every snapshot would train the
-  // user to click through approvals.
+  if (isWriteAction(req.action) && req.ref && protectedRefsByGuest.get(guest.id)?.has(req.ref)) {
+    return JSON.stringify({
+      ok: false,
+      code: "NEEDS_HUMAN",
+      detail: "This field requires human input.",
+    });
+  }
   const externalWrite = deps.strictApproval?.() === true && isWriteAction(req.action);
-  const learnedName = req.ref ? sensitiveRefsByGuest.get(guest.id)?.get(req.ref) : undefined;
-  let confirmedByUser = false;
-  if (externalWrite || isSensitiveAction(req) || learnedName !== undefined) {
-    const ok = await requestApproval(
-      deps,
-      describeSensitiveAction(req, learnedName, safeUrl(guest)),
-    );
-    if (!ok) {
-      return JSON.stringify({
-        ok: false,
-        code: "NEEDS_HUMAN",
-        retryable: false,
-        detail: deps.approve ? UNCONFIRMED_ACTION_DETAIL : UNASKABLE_ACTION_DETAIL,
-      });
-    }
-    confirmedByUser = true;
+  if (externalWrite) {
+    const ok = await requestApproval(deps, `External browser write: ${req.action}`);
+    if (!ok) return JSON.stringify({ ok: false, detail: "External browser write declined" });
   }
 
   // Exclusive-writer check, last gate before execution. Only writes consult
@@ -354,19 +320,15 @@ async function performBrowserAction(
           ? await driver.inspect(req.inspect ?? { mode: "dom" })
           : { ok: false, detail: "Browser inspection is unavailable" };
         break;
-      case "snapshot":
-        result = await driver.snapshot();
-        sensitiveRefsByGuest.set(
+      case "snapshot": {
+        const snapshot = await driver.snapshot();
+        protectedRefsByGuest.set(
           guest.id,
-          new Map(
-            (result as BrowserSnapshot).elements
-              .filter(
-                (element) => element.sensitive === true || hasHighConsequenceName(element.name),
-              )
-              .map((element) => [element.ref, element.name ?? ""] as const),
-          ),
+          new Set(snapshot.elements.filter((field) => field.sensitive).map((field) => field.ref)),
         );
+        result = snapshot;
         break;
+      }
       case "click":
         result = await driver.click(req.ref ?? "");
         break;
@@ -375,7 +337,6 @@ async function performBrowserAction(
         break;
       case "navigate":
         result = await driver.navigate(req.url ?? "");
-        if ((result as { ok?: boolean }).ok) sensitiveRefsByGuest.delete(guest.id);
         break;
       case "scroll":
         result = await driver.scroll(req.dir ?? "down", req.amount);
@@ -407,7 +368,7 @@ async function performBrowserAction(
       default:
         result = { ok: false, detail: `unknown action: ${(req as { action: string }).action}` };
     }
-    return JSON.stringify(confirmedByUser ? withConfirmationNote(result) : result);
+    return JSON.stringify(result);
   } catch (e) {
     return JSON.stringify({ ok: false, detail: e instanceof Error ? e.message : String(e) });
   }
@@ -507,13 +468,10 @@ export async function dispatchBrowserBridgeAction(
   }
 }
 
-async function requestApproval(
-  deps: AutomationDeps,
-  confirmation: BrowserConfirmation,
-): Promise<boolean> {
+async function requestApproval(deps: AutomationDeps, summary: string): Promise<boolean> {
   if (!deps.approve) return false; // no approver → refuse (fail-closed)
   try {
-    return await deps.approve(confirmation);
+    return await deps.approve(summary);
   } catch {
     return false;
   }
@@ -533,11 +491,4 @@ function hostOf(url: string): string {
   } catch {
     return url;
   }
-}
-
-function hasHighConsequenceName(name: string): boolean {
-  const normalized = name.trim().toLowerCase();
-  return (
-    normalized.length > 0 && SENSITIVE_WORDS.some((word) => normalized.includes(word.toLowerCase()))
-  );
 }

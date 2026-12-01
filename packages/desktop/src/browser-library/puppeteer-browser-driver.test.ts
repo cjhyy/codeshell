@@ -93,6 +93,31 @@ async function withPage(run: (page: Page, driver: PuppeteerBrowserDriver) => Pro
 
 describe("Puppeteer exact-node BrowserBridge", () => {
   beforeAll(startBrowser);
+  test.skipIf(!executablePath)("only structural signals redact form values", async () => {
+    await withPage(async (page, driver) => {
+      const tokens = ["current-password", "new-password", "one-time-code", "cc-number", "cc-csc"];
+      await page.setContent(
+        '<input type="password" value="fixture-secret-password">' +
+          tokens
+            .map(
+              (token) =>
+                `<input autocomplete="section-test ${token}" value="fixture-secret-${token}">`,
+            )
+            .join("") +
+          '<label>Code <textarea autocomplete="ONE-TIME-CODE">fixture-secret-original</textarea></label>' +
+          '<input aria-label="Password" value="plain-example">',
+      );
+      await page.$eval("textarea", (field) => {
+        field.value = "fixture-secret-current";
+      });
+      const snapshot = await driver.snapshot();
+      expect(snapshot.elements.filter((element) => element.sensitive)).toHaveLength(7);
+      expect(JSON.stringify(snapshot)).not.toContain("fixture-secret");
+      expect(snapshot.elements.at(-1)).toMatchObject({ name: "Password", value: "plain-example" });
+      expect((await driver.readContent()).text).not.toContain("fixture-secret");
+    });
+  });
+
   test.skipIf(!executablePath)(
     "waits for delayed visible text and a disappearing loading indicator",
     async () => {

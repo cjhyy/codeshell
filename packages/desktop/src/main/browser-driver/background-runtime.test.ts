@@ -24,10 +24,6 @@ function harness(options?: {
   beforeCreateDriver?: () => Promise<void>;
   beforeResumeDriver?: () => Promise<void>;
   onDetach?: () => void;
-  approve?: (
-    ownerId: string,
-    confirmation: { action: string; element?: string; host?: string },
-  ) => Promise<boolean> | undefined;
 }): Harness {
   const openOptions: BrowserHostOpenOptions[] = [];
   const calls: string[] = [];
@@ -120,7 +116,6 @@ function harness(options?: {
       },
       policy: () => ({ allowedDomains: options?.allowedDomains ?? [] }),
       now: options?.now ?? (() => 100),
-      ...(options?.approve ? { approve: options.approve } : {}),
     },
   });
   return { runtime, openOptions, calls, state, closeTarget };
@@ -569,7 +564,7 @@ describe("BackgroundBrowserRuntime", () => {
     h.runtime.closeAll();
   });
 
-  test("refuses secret-shaped input even when the outer automation tier is permissive", async () => {
+  test("types numeric identifiers without classifying the value", async () => {
     let typed = false;
     const h = harness({
       overrides: {
@@ -587,14 +582,13 @@ describe("BackgroundBrowserRuntime", () => {
 
     const result = await lease.bridge.type("e1", "4111 1111 1111 1111");
 
-    expect(result).toMatchObject({ ok: false });
-    expect(result.detail).toContain("interactive browser");
-    expect(typed).toBe(false);
+    expect(result).toMatchObject({ ok: true });
+    expect(typed).toBe(true);
     lease.release();
     h.runtime.closeAll();
   });
 
-  test("reveals login walls and gates sensitive refs learned from the snapshot", async () => {
+  test("reveals a login wall and waits for explicit resume", async () => {
     let clicked = false;
     let typed = false;
     const h = harness({
@@ -638,56 +632,6 @@ describe("BackgroundBrowserRuntime", () => {
     expect(h.state.visible).toBe(false);
     expect(clicked).toBe(false);
 
-    lease.release();
-    h.runtime.closeAll();
-  });
-
-  test("a high-consequence step asks the owner's user when someone can answer", async () => {
-    const asked: string[] = [];
-    let answer: Promise<boolean> | undefined = Promise.resolve(false);
-    let clicked = 0;
-    const h = harness({
-      approve: (ownerId, confirmation) => {
-        asked.push(`${ownerId}|${JSON.stringify(confirmation)}`);
-        return answer;
-      },
-      overrides: {
-        snapshot: async () => ({
-          url: "https://example.com/checkout",
-          elements: [{ ref: "e2", role: "button", name: "确认订单" }],
-        }),
-        click: async () => {
-          clicked += 1;
-          return { ok: true };
-        },
-      },
-    });
-    const lease = h.runtime.acquire({
-      ownerId: "interactive:s1",
-      partition: backgroundBrowserPartition("s1"),
-      initialUrl: "https://example.com/checkout",
-    });
-    await lease.bridge.snapshot();
-
-    const declined = await lease.bridge.click("e2");
-    expect(declined).toMatchObject({ ok: false, code: "NEEDS_HUMAN" });
-    expect(clicked).toBe(0);
-    // A refusal does not hand the page over: it stays hidden and usable.
-    expect(h.state.visible).toBe(false);
-    expect(asked).toEqual([
-      'interactive:s1|{"action":"click","element":"确认订单","host":"example.com"}',
-    ]);
-
-    answer = Promise.resolve(true);
-    expect(await lease.bridge.click("e2")).toMatchObject({ ok: true });
-    expect(clicked).toBe(1);
-
-    // Nobody to ask for this owner: the page is held for a human, as before.
-    answer = undefined;
-    const held = await lease.bridge.click("e2");
-    expect(held).toMatchObject({ ok: false });
-    expect(held.detail).toContain("interactive browser session");
-    expect(clicked).toBe(1);
     lease.release();
     h.runtime.closeAll();
   });

@@ -523,10 +523,8 @@ describe("browser_act", () => {
     );
   });
 
-  // The host says so when the user confirmed a high-consequence action; the
-  // model must see it, or it reports that nothing needed confirming.
-  test("a success carries the host's note to the model", async () => {
-    const note = "the host asked the user to confirm this high-consequence action";
+  test("includes a successful driver's detail in the tool result", async () => {
+    const note = "focus moved to the next field";
     const ctx = ctxWith({
       click: async () => ({ ok: true, detail: note }),
       type: async () => ({ ok: true, detail: note }),

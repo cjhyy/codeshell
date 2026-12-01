@@ -20,9 +20,6 @@
  * latest snapshot assigned. All tools degrade with a clear error when no browser
  * runtime is wired. isConcurrencySafe:false — one runtime tab is driven serially.
  *
- * Permission: browser_act is permissionDefault "allow" for every action. The
- * host confirms high-consequence actions (pay / order / delete, secret-shaped
- * input) with the user at the moment they happen; there is no per-click ask.
  */
 
 import type { ToolDefinition } from "../../types.js";
@@ -380,8 +377,7 @@ export const browserActToolDef: ToolDefinition = {
     "never follows the user's focus: it changes only when you switch. " +
     "Re-observe after navigation/page/tab changes (refs go stale per tab). " +
     "After an action timeout, verify the current state before retrying: it may already have succeeded. " +
-    "Do not blindly repeat clicks, submissions, messages, or reloads. The host asks the user " +
-    "to confirm high-consequence actions such as paying, ordering or deleting.",
+    "Do not repeat clicks, submissions, messages, or reloads without first checking the result.",
   inputSchema: {
     type: "object",
     properties: {
@@ -513,7 +509,6 @@ export async function browserActTool(
       if (!ref) return `Error: ref is required for ${action}`;
       if (typeof text !== "string") return `Error: text is required for ${action}`;
       const r = await b.type(ref, text);
-      // The host's note (the user confirmed it, say) is part of what happened.
       if (r.ok) return `Typed into ${ref}${r.detail ? ` — ${r.detail}` : ""}`;
       return r.staleRef ? STALE(ref) : browserFailure(r, `${action} failed`, true);
     }

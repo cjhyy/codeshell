@@ -30,7 +30,6 @@ import {
   COMPUTER_USE_RUNTIME_LABEL,
   readComputerUseApprovalPresentation,
 } from "../../shared/computer-use-approval";
-import { readBrowserConfirmation } from "../../shared/browser-confirmation";
 
 const DENY_PRESETS = [
   "looks unsafe",
@@ -95,12 +94,9 @@ function ApprovalCardBody({ envelope, onDecide, allowScopes = true }: Props) {
   const risk =
     (request.riskLevel as "low" | "medium" | "high" | undefined) ??
     riskFor(request.toolName, argsJson);
-  // A computer-use call of Claude Code / Codex says what it is about to control;
-  // a browser confirmation says what is about to be done in which page.
-  const browserConfirm = browserConfirmWording(request, t);
-  const worded = computerUseWording(request, t) ?? browserConfirm;
-  // A browser confirmation has no command of its own to show underneath.
-  const summary = browserConfirm ? "" : summarizeRequest(request, t);
+  const summary = summarizeRequest(request, t);
+  // A computer-use call of Claude Code / Codex says what it is about to control.
+  const computerUse = computerUseWording(request, t);
 
   // Path-scoped options for file tools (Write/Edit) — pulls file_path so the
   // menu can offer "this file / this dir / all paths".
@@ -157,21 +153,16 @@ function ApprovalCardBody({ envelope, onDecide, allowScopes = true }: Props) {
     <div className="min-w-0 rounded-lg border bg-card p-3 text-card-foreground shadow-sm">
       <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1">
         <span className="min-w-0 font-mono text-sm font-semibold [overflow-wrap:anywhere]">
-          {worded?.title ?? request.toolName}
+          {computerUse?.title ?? request.toolName}
         </span>
         <RiskPill level={risk} />
-        {(worded?.description ?? request.description) && (
+        {(computerUse?.description ?? request.description) && (
           <span className="col-span-2 min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">
-            {worded?.description ?? request.description}
-          </span>
-        )}
-        {browserConfirm && (
-          <span className="col-span-2 min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">
-            {browserConfirm.note}
+            {computerUse?.description ?? request.description}
           </span>
         )}
       </div>
-      {summary && <div className="mt-2 break-all font-mono text-sm">{summary}</div>}
+      <div className="mt-2 break-all font-mono text-sm">{summary}</div>
 
       <button
         type="button"
@@ -321,37 +312,6 @@ export function computerUseWording(
     description: target
       ? t("auto.approvalCard.computerUse.descriptionOn", { runtime, action, target })
       : t("auto.approvalCard.computerUse.description", { runtime, action }),
-  };
-}
-
-/**
- * Title and description of a browser confirmation, worded from the structured
- * presentation Main attaches (`request.browserConfirm`): what is about to be
- * done, to which control, on which site, and why this one is always asked.
- * Undefined for every other request.
- */
-export function browserConfirmWording(
-  req: ApprovalRequestEnvelope["request"],
-  t: TFunction,
-): { title: string; description: string; note: string } | undefined {
-  const confirmation = readBrowserConfirmation(
-    (req as { browserConfirm?: unknown }).browserConfirm,
-  );
-  if (!confirmation) return undefined;
-  const host = confirmation.host ?? t("auto.approvalCard.browserConfirm.thisPage");
-  const actionKey = `auto.approvalCard.browserConfirm.action.${confirmation.action}`;
-  // The action comes from the request, so its key is not statically known.
-  const known = t(actionKey as Parameters<TFunction>[0]);
-  const action = known === actionKey ? t("auto.approvalCard.browserConfirm.action.other") : known;
-  const what = confirmation.secretInput
-    ? t("auto.approvalCard.browserConfirm.secretInput", { host })
-    : confirmation.element
-      ? t("auto.approvalCard.browserConfirm.act", { host, action, element: confirmation.element })
-      : t("auto.approvalCard.browserConfirm.actUnnamed", { host, action });
-  return {
-    title: t("auto.approvalCard.browserConfirm.title"),
-    description: what,
-    note: t("auto.approvalCard.browserConfirm.reason"),
   };
 }
 

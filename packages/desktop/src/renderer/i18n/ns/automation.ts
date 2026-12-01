@@ -179,22 +179,6 @@ export const automation = {
         moreScope: "更多范围",
         deny: "拒绝",
         denyReasonPlaceholder: "拒绝理由(可选)…",
-        // A high-consequence action in a page of the built-in browser.
-        browserConfirm: {
-          title: "确认浏览器操作",
-          act: "要在 {host} {action}「{element}」。",
-          actUnnamed: "要在 {host} {action}一个标记为敏感的控件。",
-          secretInput: "要在 {host} 输入一串形似银行卡号的内容。",
-          reason: "这类操作可能付款、下单或删除内容，所以每一次都由你本人确认。",
-          thisPage: "当前页面",
-          action: {
-            click: "点击",
-            type: "填写",
-            select: "选择",
-            pressKey: "按键操作",
-            other: "操作",
-          },
-        },
         // Computer-use calls of an external Claude Code / Codex session.
         computerUse: {
           title: "电脑操控 · {action}",
@@ -494,22 +478,6 @@ export const automation = {
         moreScope: "More scopes",
         deny: "Deny",
         denyReasonPlaceholder: "Deny reason (optional)…",
-        browserConfirm: {
-          title: "Confirm browser action",
-          act: "About to {action} “{element}” on {host}.",
-          actUnnamed: "About to {action} a control marked sensitive on {host}.",
-          secretInput: "About to enter what looks like a card number on {host}.",
-          reason:
-            "Actions like this can pay, place an order or delete something, so you confirm each one yourself.",
-          thisPage: "this page",
-          action: {
-            click: "click",
-            type: "fill in",
-            select: "choose in",
-            pressKey: "press a key on",
-            other: "act on",
-          },
-        },
         computerUse: {
           title: "Computer use · {action}",
           description: "{runtime} wants to control your computer: {action}",

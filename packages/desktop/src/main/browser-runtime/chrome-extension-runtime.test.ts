@@ -207,6 +207,35 @@ async function runtimeFixture(request: ChromeExtensionTransport["request"], now 
 }
 
 describe("Chrome high-level grant isolation", () => {
+  test("forwards ordinary labels and numeric IDs while guarding a protected field", async () => {
+    const writes: string[] = [];
+    const { service } = await runtimeFixture(async (type, payload) => {
+      if (type === "tab.get") return { id: 23, url: "https://example.test" };
+      const request = payload?.request as { action: string; ref?: string };
+      if (request.action === "snapshot")
+        return {
+          url: "https://example.test",
+          elements: [
+            { ref: "e1", role: "button", name: "Remove filter" },
+            { ref: "e2", role: "textbox", name: "Draft ID" },
+            { ref: "e3", role: "textbox", name: "Code", sensitive: true },
+          ],
+        };
+      writes.push(request.action + "/" + request.ref);
+      return { ok: true };
+    });
+    await service.dispatch("session-1", { action: "snapshot" });
+    await service.dispatch("session-1", { action: "click", ref: "e1" });
+    await service.dispatch("session-1", { action: "type", ref: "e2", text: "123456789012345" });
+    const result = await service.dispatch("session-1", {
+      action: "type",
+      ref: "e3",
+      text: "fixture",
+    });
+    expect(JSON.parse(result!)).toMatchObject({ ok: false, code: "NEEDS_HUMAN" });
+    expect(writes).toEqual(["click/e1", "type/e2"]);
+  });
+
   test("takeover cancels queued resume and a click waiting for its tab check", async () => {
     const started = deferred<void>();
     const finish = deferred<unknown>();

@@ -396,9 +396,7 @@ export function flattenAxTree(nodes: AXNode[]): {
     // element isn't actionable, so don't surface it.
     if (node.backendDOMNodeId === undefined) continue;
 
-    const sensitive =
-      propValue(node, "protected") === true || // ARIA "protected" → password-like
-      (role === "textbox" && /password|密码/i.test(name));
+    const sensitive = propValue(node, "protected") === true;
 
     counter += 1;
     const ref = `e${counter}`;

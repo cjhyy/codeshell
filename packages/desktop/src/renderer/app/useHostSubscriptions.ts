@@ -48,7 +48,6 @@ import { browserPartitionForBucket, fromMobilePermissionMode, stablePromptHash }
 import { titleFromWire } from "../chat/attachments";
 import { normalizeExternalRuntimeModelKey } from "../../shared/external-runtime-models";
 import { readApprovalPermission } from "./approvalPermission";
-import { approvalNeedsUserAnswer } from "../approvals/approvalDecision";
 import { revealSidebarProject } from "../sidebarSessionVisibility";
 import { useToast } from "../ui/ToastProvider";
 import { useT, type TFunction } from "../i18n/I18nProvider";
@@ -983,7 +982,7 @@ export function useHostSubscriptions({
           mode,
           source,
         });
-        if (mode !== "bypass" || approvalNeedsUserAnswer(env.request)) {
+        if (mode !== "bypass") {
           showApproval();
           return;
         }

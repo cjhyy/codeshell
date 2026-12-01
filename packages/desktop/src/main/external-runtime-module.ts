@@ -10,7 +10,6 @@ import {
 import { dlog } from "./desktop-logger.js";
 import type { DesktopModule } from "./desktop-shutdown.js";
 import {
-  browserConfirmationRequest,
   installBrowserHostHooks,
 } from "./browser-runtime/host-hooks.js";
 
@@ -71,16 +70,7 @@ export function createExternalRuntimeModule(
         }
       });
       approvals = runtimeApprovals;
-      // The Browser Runtime predates any window. From here on it can ask the
-      // Session's user to confirm a high-consequence action, through the same
-      // approval card every other prompt uses, and find the Session's window.
       installBrowserHostHooks({
-        confirm: async (sessionId, confirmation, signal) =>
-          (
-            await runtimeApprovals.request(sessionId, browserConfirmationRequest(confirmation), {
-              signal,
-            })
-          ).approved,
         ownerWebContentsId: deps.approvals.ownerWebContentsId,
       });
       service = new ExternalRuntimeService({

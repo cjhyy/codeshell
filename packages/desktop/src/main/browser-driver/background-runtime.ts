@@ -13,7 +13,7 @@
  * - isolated: every owner gets a persistent partition supplied by the caller
  * - serial: one CDP action at a time per target, preserving snapshot ref maps
  * - bounded: a small target cap plus idle eviction prevents renderer leaks
- * - fail-closed: domain policy and sensitive literal input are enforced here
+ * - fail-closed: domain policy is enforced here
  * - inspectable: a hidden target can be revealed for a human takeover
  */
 
@@ -29,7 +29,6 @@ import type {
 } from "@cjhyy/code-shell-core";
 import type { WebContents } from "electron";
 import { randomUUID } from "node:crypto";
-import type { BrowserConfirmation } from "../../shared/browser-confirmation.js";
 import {
   openBrowserHost,
   type BrowserHostHandle,
@@ -37,20 +36,7 @@ import {
 } from "../browser-host/index.js";
 import { acquireElectronBrowser, releaseElectronBrowser, driverFor } from "./electron-cdp.js";
 import { loadBrowserAutomationPolicy } from "./load-policy.js";
-import {
-  browserHostHooks,
-  confirmBrowserAction,
-  sessionIdForRuntimeOwner,
-} from "../browser-runtime/host-hooks.js";
-import {
-  describeSensitiveAction,
-  isDomainAllowed,
-  isSensitiveAction,
-  SENSITIVE_WORDS,
-  UNCONFIRMED_ACTION_DETAIL,
-  withConfirmationNote,
-  type BrowserAutomationPolicy,
-} from "./policy.js";
+import { isDomainAllowed, type BrowserAutomationPolicy } from "./policy.js";
 
 const DEFAULT_IDLE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_MAX_TARGETS = 3;
@@ -127,11 +113,6 @@ interface RuntimeEntry {
   controlPaused?: boolean;
   /** Invalidates queued requests when the user takes control. */
   controlEpoch: number;
-  /**
-   * Rebuilt on snapshot: high-consequence refs, with the control's name. They
-   * are confirmed with the user, or need the target shown when no one can be asked.
-   */
-  interactiveOnlyRefs: Map<string, string>;
   /** Promise-chain mutex. Rejections are swallowed only in the stored tail. */
   tail: Promise<void>;
 }
@@ -143,12 +124,6 @@ interface BackgroundBrowserRuntimeDeps {
   detach: (webContents: WebContents) => void;
   policy: () => BrowserAutomationPolicy;
   now: () => number;
-  /**
-   * Ask the owner's user to confirm one high-consequence action. Absent, or
-   * for an owner with no one to ask (unattended work), the action is refused
-   * and the page held for a human, as before.
-   */
-  approve?: (ownerId: string, confirmation: BrowserConfirmation) => Promise<boolean> | undefined;
 }
 
 export interface BackgroundBrowserRuntimeOptions {
@@ -227,7 +202,6 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
         pendingOperations: 0,
         controlEpoch: 0,
         lastUsedAt: this.deps.now(),
-        interactiveOnlyRefs: new Map(),
         tail: Promise.resolve(),
       };
       this.entries.set(ownerId, entry);
@@ -334,7 +308,7 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
       });
     };
     const use = <T>(
-      operation: (target: BackgroundTarget, epoch: number) => Promise<T>,
+      operation: (target: BackgroundTarget) => Promise<T>,
       recover = false,
     ): Promise<T> =>
       queue(async (epoch) => {
@@ -347,7 +321,7 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
         checkControl(epoch);
         entry.lastUsedAt = this.deps.now();
         try {
-          return await operation(target, epoch);
+          return await operation(target);
         } finally {
           entry.lastUrl = safeCall(() => target.host.webContents.getURL()) ?? entry.lastUrl;
           entry.lastTitle = safeCall(() => target.host.webContents.getTitle()) ?? entry.lastTitle;
@@ -365,38 +339,6 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
     const deniedDetail = (target: BackgroundTarget) => {
       const { url } = currentPage(target);
       return `background browser domain not allowed by whitelist: ${hostOf(url)}`;
-    };
-    /**
-     * A high-consequence step on the hidden tab. With someone to ask, ask: a
-     * refusal leaves the page as it is. With no one to ask, hold the page for
-     * a human. Returns the failure to report, or undefined once confirmed.
-     */
-    const unconfirmed = async (
-      target: BackgroundTarget,
-      epoch: number,
-      request: { action: string; ref?: string },
-      elementName: string | undefined,
-      heldDetail: string,
-    ): Promise<BrowserResult | undefined> => {
-      const asking = this.deps.approve?.(
-        entry.ownerId,
-        describeSensitiveAction(request, elementName, currentPage(target).url),
-      );
-      if (!asking) {
-        this.pauseTarget(entry, target);
-        return { ok: false, detail: heldDetail };
-      }
-      const approved = await asking;
-      // The user may have taken the page over, or stopped the run, meanwhile.
-      checkControl(epoch);
-      return approved
-        ? undefined
-        : {
-            ok: false,
-            code: "NEEDS_HUMAN",
-            retryable: false,
-            detail: UNCONFIRMED_ACTION_DETAIL,
-          };
     };
 
     return {
@@ -419,7 +361,6 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
               target.driver = await this.deps.resumeDriver(target.host.webContents);
               checkEpoch(epoch);
               entry.controlPaused = false;
-              entry.interactiveOnlyRefs.clear();
               return {
                 ok: true,
                 code: "OK",
@@ -454,13 +395,6 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
                 } satisfies BrowserSnapshot;
               }
               const snapshot = await driver.snapshot();
-              entry.interactiveOnlyRefs = new Map(
-                snapshot.elements
-                  .filter(
-                    (element) => element.sensitive === true || hasHighConsequenceName(element.name),
-                  )
-                  .map((element) => [element.ref, element.name ?? ""] as const),
-              );
               if (snapshot.needsHuman) this.pauseTarget(entry, full);
               return snapshot;
             }),
@@ -469,37 +403,18 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
       click: (ref) =>
         safely(
           () =>
-            use(async (target, epoch) => {
+            use(async (target) => {
               if (!allowed(target)) return { ok: false, detail: deniedDetail(target) };
-              const name = entry.interactiveOnlyRefs.get(ref);
-              if (name === undefined) return target.driver.click(ref);
-              const refused = await unconfirmed(
-                target,
-                epoch,
-                { action: "click", ref },
-                name,
-                "high-consequence action requires an interactive browser session",
-              );
-              return refused ?? withConfirmationNote(await target.driver.click(ref));
+              return target.driver.click(ref);
             }),
           failResult,
         ),
       type: (ref, text) =>
         safely(
           () =>
-            use(async (target, epoch) => {
+            use(async (target) => {
               if (!allowed(target)) return { ok: false, detail: deniedDetail(target) };
-              const name = entry.interactiveOnlyRefs.get(ref);
-              if (name === undefined && !isSensitiveAction({ action: "type", ref, text }))
-                return target.driver.type(ref, text);
-              const refused = await unconfirmed(
-                target,
-                epoch,
-                { action: "type", ref },
-                name,
-                "sensitive input requires an interactive browser session",
-              );
-              return refused ?? withConfirmationNote(await target.driver.type(ref, text));
+              return target.driver.type(ref, text);
             }),
           failResult,
         ),
@@ -513,9 +428,7 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
                   detail: `background browser domain not allowed by whitelist: ${hostOf(url)}`,
                 };
               }
-              const result = await target.driver.navigate(url);
-              if (result.ok) entry.interactiveOnlyRefs.clear();
-              return result;
+              return target.driver.navigate(url);
             }, true),
           failResult,
         ),
@@ -601,18 +514,9 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
       pressKey: (key, ref) =>
         safely(
           () =>
-            use(async (target, epoch) => {
+            use(async (target) => {
               if (!allowed(target)) return { ok: false, detail: deniedDetail(target) };
-              const name = ref ? entry.interactiveOnlyRefs.get(ref) : undefined;
-              if (name === undefined) return target.driver.pressKey(key, ref);
-              const refused = await unconfirmed(
-                target,
-                epoch,
-                { action: "pressKey", ref },
-                name,
-                "sensitive input requires an interactive browser session",
-              );
-              return refused ?? withConfirmationNote(await target.driver.pressKey(key, ref));
+              return target.driver.pressKey(key, ref);
             }),
           failResult,
         ),
@@ -702,7 +606,6 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
     }
     entry.controlEpoch += 1;
     entry.controlPaused = true;
-    entry.interactiveOnlyRefs.clear();
     if (target) this.revealTargetForHuman(target);
   }
 
@@ -767,7 +670,6 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
             // still belong to the closed target and must not regain control.
             entry.controlEpoch += 1;
             entry.controlPaused = false;
-            entry.interactiveOnlyRefs.clear();
           }
         });
         return target;
@@ -919,18 +821,7 @@ function recoveryDetail(entry: RuntimeEntry): string {
   );
 }
 
-export const backgroundBrowserRuntime = new BackgroundBrowserRuntime({
-  deps: {
-    // Interactive Sessions have a user to ask once the Host can raise a prompt;
-    // unattended owners (automation) and an early start have no one, and hold.
-    approve: (ownerId, confirmation) => {
-      const sessionId = sessionIdForRuntimeOwner(ownerId);
-      return sessionId && browserHostHooks()
-        ? confirmBrowserAction(sessionId, confirmation)
-        : undefined;
-    },
-  },
-});
+export const backgroundBrowserRuntime = new BackgroundBrowserRuntime();
 
 function positiveFiniteOr(value: number | undefined, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
@@ -938,13 +829,6 @@ function positiveFiniteOr(value: number | undefined, fallback: number): number {
 
 function isInternalPage(url: string): boolean {
   return url === "" || url === "about:blank";
-}
-
-function hasHighConsequenceName(name: string): boolean {
-  const normalized = name.trim().toLowerCase();
-  return (
-    normalized.length > 0 && SENSITIVE_WORDS.some((word) => normalized.includes(word.toLowerCase()))
-  );
 }
 
 function hostOf(url: string): string {

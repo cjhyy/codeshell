@@ -67,17 +67,6 @@ export function offeredApproveOptions(
   return options.filter((o) => o.scope !== "project");
 }
 
-/**
- * A request that no permission mode answers on the user's behalf.
- *
- * "Full access" approves tool prompts without showing them. Main marks a
- * request `mustAsk` when the action itself is high-consequence (a payment, a
- * deletion in a page): that confirmation is always shown.
- */
-export function approvalNeedsUserAnswer(request: object): boolean {
-  return (request as { mustAsk?: unknown }).mustAsk === true;
-}
-
 /** One row in the approve menu. */
 export interface ApproveOption {
   scope: ApproveChoice;

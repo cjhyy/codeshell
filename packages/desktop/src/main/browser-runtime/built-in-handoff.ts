@@ -10,8 +10,6 @@ import {
   type BrowserActionRequest,
 } from "../browser-driver/automation-host.js";
 import { loadBrowserAutomationPolicy } from "../browser-driver/load-policy.js";
-import type { BrowserConfirmation } from "../../shared/browser-confirmation.js";
-import { confirmBrowserAction } from "./host-hooks.js";
 
 const DEFAULT_GRANT_TTL_MS = 30 * 60 * 1000;
 const MAX_GRANT_TTL_MS = 60 * 60 * 1000;
@@ -50,11 +48,6 @@ interface BuiltInHandoffDeps {
   authorizeGuest: typeof authorizeGuest;
   releaseGuest: typeof releaseGuest;
   dispatchAction: typeof handleBrowserAction;
-  /**
-   * Ask the Session's user to confirm one high-consequence action. Absent:
-   * such actions are refused, as they were before a prompt could be shown.
-   */
-  approve?: (sessionId: string, confirmation: BrowserConfirmation) => Promise<boolean>;
 }
 
 export interface GrantBuiltInBrowserInput {
@@ -279,11 +272,6 @@ export class BuiltInTabClaimBackend {
       policy: loadBrowserAutomationPolicy,
       listTabs: () => [tabFromRecord(record)],
       switchTab: (tabId) => tabId === String(record.guestId),
-      // Secret-shaped input and refs the snapshot marked high-consequence are
-      // confirmed with the user; with no approver wired they fail closed.
-      approve: this.deps.approve
-        ? (confirmation) => this.deps.approve!(sessionId, confirmation)
-        : undefined,
     });
   }
 
@@ -309,9 +297,7 @@ export class BuiltInTabClaimBackend {
   }
 }
 
-export const builtInTabClaimBackend = new BuiltInTabClaimBackend({
-  approve: (sessionId, confirmation) => confirmBrowserAction(sessionId, confirmation),
-});
+export const builtInTabClaimBackend = new BuiltInTabClaimBackend();
 
 /** @deprecated Use BuiltInTabClaimBackend. */
 export { BuiltInTabClaimBackend as BuiltInBrowserHandoffGrants };

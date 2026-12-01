@@ -1,12 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import {
-  ApprovalCard,
-  browserConfirmWording,
-  computerUseWording,
-  decidedLabel,
-} from "./ApprovalCard";
+import { ApprovalCard, computerUseWording, decidedLabel } from "./ApprovalCard";
 import { translate } from "../i18n/translate";
 import type { ApprovalRequestEnvelope } from "../../preload/types";
 
@@ -122,71 +117,5 @@ describe("computer-use approvals of an external runtime", () => {
     expect(
       computerUseWording(request({ runtime: "codex", action: "<b>click</b>" }), zh),
     ).toBeUndefined();
-  });
-});
-
-describe("confirmations of a high-consequence browser action", () => {
-  const request = (browserConfirm: unknown) =>
-    ({
-      toolName: "Browser: confirm action",
-      args: { action: "click", element: "Pay now", host: "shop.example.test" },
-      description: "浏览器高后果操作：click「Pay now」（shop.example.test）",
-      riskLevel: "high",
-      onceOnly: true,
-      mustAsk: true,
-      browserConfirm,
-    }) as unknown as ApprovalRequestEnvelope["request"];
-  const zh = (key: string, params?: Record<string, string | number>) =>
-    translate("zh", key, params);
-  const en = (key: string, params?: Record<string, string | number>) =>
-    translate("en", key, params);
-
-  test("the card says what is about to be done, where, and why it asks", () => {
-    const pay = request({ action: "click", element: "Pay now", host: "shop.example.test" });
-    expect(browserConfirmWording(pay, zh)).toEqual({
-      title: "确认浏览器操作",
-      description: "要在 shop.example.test 点击「Pay now」。",
-      note: "这类操作可能付款、下单或删除内容，所以每一次都由你本人确认。",
-    });
-    expect(browserConfirmWording(pay, en)).toEqual({
-      title: "Confirm browser action",
-      description: "About to click “Pay now” on shop.example.test.",
-      note: "Actions like this can pay, place an order or delete something, so you confirm each one yourself.",
-    });
-    const html = renderToStaticMarkup(
-      <ApprovalCard
-        envelope={
-          {
-            sessionId: "s1",
-            requestId: "external-approval-1",
-            request: pay,
-            source: "external-runtime",
-          } as ApprovalRequestEnvelope
-        }
-        onDecide={() => {}}
-      />,
-    );
-    expect(html).toContain("确认浏览器操作");
-    // Neither the internal request name nor a remembered approval is shown.
-    expect(html).not.toContain("Browser: confirm action");
-    expect(html).not.toContain("本会话一直允许");
-    expect(html).toContain("仅本次批准");
-  });
-
-  test("typed text that looks like a card number is never shown; unknown actions stay generic", () => {
-    expect(
-      browserConfirmWording(
-        request({ action: "type", host: "pay.example.test", secretInput: true }),
-        zh,
-      )?.description,
-    ).toContain("要在 pay.example.test 输入一串形似银行卡号的内容。");
-    expect(
-      browserConfirmWording(request({ action: "hover", element: "删除账号" }), zh)?.description,
-    ).toContain("要在 当前页面 操作「删除账号」。");
-    expect(
-      browserConfirmWording(request({ action: "click", host: "x.example.test" }), en)?.description,
-    ).toContain("About to click a control marked sensitive on x.example.test.");
-    expect(browserConfirmWording(request(undefined), zh)).toBeUndefined();
-    expect(browserConfirmWording(request({ action: "<b>click</b>" }), zh)).toBeUndefined();
   });
 });
