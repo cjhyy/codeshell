@@ -230,6 +230,7 @@ export function PetLongTaskCard({
         <button
           type="button"
           className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] text-muted-foreground transition hover:bg-muted hover:text-foreground"
+          disabled={!onOpenSession}
           onClick={() => onOpenSession?.(task.sessionId)}
         >
           <ExternalLink size={12} aria-hidden="true" />

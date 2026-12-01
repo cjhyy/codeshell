@@ -333,6 +333,7 @@ export class PetLongTaskCoordinator {
     const task = await this.options.store.create({
       id: taskIdFor(delegation.clientMessageId),
       originClientMessageId: delegation.clientMessageId,
+      requestClientMessageId: delegation.requestClientMessageId,
       objective: delegation.originalObjective ?? delegation.goalObjective ?? delegation.task,
       workspacePath: delegation.workspacePath,
       sessionId,

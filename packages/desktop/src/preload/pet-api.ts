@@ -113,7 +113,14 @@ export interface PetSessionProjection {
   lastActivityAt: number;
   pendingDecisionCount: number;
   completionKind?: "background_wait" | "goal_control_stop" | "limit_stop";
-  terminal?: { status: "completed" | "failed" | "cancelled"; at: number };
+  runId?: string;
+  clientMessageId?: string;
+  terminal?: {
+    status: "completed" | "failed" | "cancelled";
+    at: number;
+    runId?: string;
+    clientMessageId?: string;
+  };
   /** Present on sessions observed from an external CLI (Codex/Claude).
    * `agentSessionId` is the external session id; older/stale projections may
    * lack cwd, in which case renderers must keep the row read-only. */

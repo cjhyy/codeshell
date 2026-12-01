@@ -100,6 +100,8 @@ export interface PetLongTask {
   schemaVersion: typeof PET_LONG_TASK_SCHEMA_VERSION;
   id: string;
   originClientMessageId: string;
+  /** Common user turn when one request creates separate launch identities. */
+  requestClientMessageId?: string;
   objective: string;
   workspacePath: string | null;
   sessionId: string;
@@ -179,6 +181,8 @@ export type PetLongTaskControlResult =
 export interface CreatePetLongTaskInput {
   id: string;
   originClientMessageId: string;
+  /** Common user turn when one request creates separate launch identities. */
+  requestClientMessageId?: string;
   objective: string;
   workspacePath: string | null;
   sessionId: string;
@@ -431,6 +435,9 @@ export function createPetLongTask(input: CreatePetLongTaskInput): PetLongTask {
     schemaVersion: PET_LONG_TASK_SCHEMA_VERSION,
     id,
     originClientMessageId,
+    ...(input.requestClientMessageId
+      ? { requestClientMessageId: bounded(input.requestClientMessageId, 256) }
+      : {}),
     objective,
     workspacePath: workspacePath ?? null,
     sessionId,
@@ -1189,6 +1196,9 @@ export function parsePetLongTask(value: unknown): PetLongTask | null {
     schemaVersion: PET_LONG_TASK_SCHEMA_VERSION,
     id: record.id.slice(0, 128),
     originClientMessageId: record.originClientMessageId.slice(0, 256),
+    ...(typeof record.requestClientMessageId === "string" && record.requestClientMessageId
+      ? { requestClientMessageId: record.requestClientMessageId.slice(0, 256) }
+      : {}),
     objective: record.objective.slice(0, 8_000),
     workspacePath:
       typeof record.workspacePath === "string" ? record.workspacePath.slice(0, 4_096) : null,

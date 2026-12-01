@@ -40,11 +40,11 @@ const labels=()=>options.lang==='zh'?{
  pending:'确认新版本的发布范围',running:'整理工作台的交互体验',completed:'完成项目调研与对比',other:'优化本地开发环境',
  detail:'先完成核心体验，保留后续扩展空间。',workspace:'Mimi 工作空间',followup:'体验新版后，整理下一轮优先改进的三个问题。',
  user:'帮我把工作台整理得更清楚一些，先把需要我处理的事情列出来。',
- reply:'已经梳理好了。\n\n- **1 项待你决定**：确认新版本的发布范围。\n- **1 项正在进行**：整理工作台交互体验。\n- **1 项后续跟进**：体验后收集反馈。\n\n你可以在右侧直接查看进展，或在这里告诉我下一步。',
+ reply:'Fable 已交付方案。Codex 已经 review，正在等你确认窄屏布局。\n\n我把这两步放在「改造 Mimi 工作台」下面了。发布范围需要你另外确认。',
  }:{pending:'Confirm the scope of the next release',running:'Improve the workspace experience',completed:'Complete the project comparison',other:'Improve the local development setup',
  detail:'Start with the essential experience and leave room to extend it.',workspace:'Mimi workspace',followup:'After trying the new version, collect three priorities for the next iteration.',
  user:'Help me organize my workspace. First, show what needs my attention.',
- reply:'Everything is organized.\n\n- **1 decision for you**: confirm the release scope.\n- **1 task in progress**: improve the workspace experience.\n- **1 follow-up**: collect feedback after trying it.\n\nCheck progress in the work rail, or tell me the next step here.'};
+ reply:'Fable delivered the design and Codex reviewed it. The narrow layout needs your confirmation.\n\nBoth steps are under Improve the Mimi workbench. Confirming the release scope is a separate decision.'};
 function projection(){
  const text=labels();
  const row=(id,runState,title,extra={})=>({agentSessionId:id,runState,title,summary:text.detail,workspaceDisplayName:text.workspace,queueDepth:0,lastActivityAt:stamp,pendingDecisionCount:0,...extra});
@@ -73,7 +73,10 @@ const api={
  onFollowUpsChanged:listener=>{followupListener=listener;return()=>{followupListener=()=>{}}},
  archiveSession:async id=>{calls.archived.push(id)},
  getLatestResult:async()=>({text:labels().detail,truncated:false}),
- getLongTasks:async()=>({revision:1,observedAt:stamp,tasks:[]}),onLongTasksChanged:listener=>{onTasks=listener;return()=>{onTasks=()=>{}}},
+ getLongTasks:async()=>({revision:1,observedAt:stamp,tasks:options.scenario==='empty'?[]:[
+  {id:'step-a',requestClientMessageId:'fixture-user',originClientMessageId:'launch-a',sessionId:'delegated-research',objective:options.lang==='zh'?'改造 Mimi 工作台':'Improve the Mimi workbench',status:'completed',phase:'finalizing',resultSummary:options.lang==='zh'?'Fable 已交付技术方案':'Fable delivered the design',attempt:1,updatedAt:stamp-100,createdAt:stamp-200,events:[],artifacts:[]},
+  {id:'step-b',requestClientMessageId:'fixture-user',originClientMessageId:'launch-b',sessionId:'delegated-review',objective:options.lang==='zh'?'验证窄屏布局':'Verify the narrow layout',status:'waiting',phase:'waiting-user',waitingFor:options.lang==='zh'?'等待确认布局':'Waiting for layout confirmation',attempt:1,updatedAt:stamp,createdAt:stamp-100,events:[],artifacts:[]}
+ ]}),onLongTasksChanged:listener=>{onTasks=listener;return()=>{onTasks=()=>{}}},
  dispatch:async command=>{
   if(command.type==='get_global_status')return {ok:true,type:'global_status',version:1,generation:7,observedAt:stamp,workerState:'active',petSessionId:'fixture-mimi-chat',runningCount:projection().sessions.filter(s=>s.runState==='running').length,queuedCount:0,pendingCount:projection().pending.length,sessions:projection().sessions};
   if(command.type==='chat'){calls.sent.push(structuredClone(command));return {ok:true,type:'chat',petSessionId:'fixture-mimi-chat',result:{reason:'completed'}}}
@@ -206,7 +209,7 @@ async function mount(width, lang, mode, scenario) {
   await page.waitForFunction(() => window.fixture.latest?.petSessionId === "fixture-mimi-chat");
   await page.locator("[data-pet-manager-chat] textarea").waitFor();
   if (scenario === "populated")
-    await page.locator('[data-pet-follow-up="needs-follow-up"]').waitFor({ state: "attached" });
+    await page.locator('[data-pet-progress-item="follow-up:fixture-followup"]').waitFor({ state: "attached" });
   return page;
 }
 async function geometry(page, phase) {
@@ -340,6 +343,15 @@ try {
           assert.equal(await input.inputValue(), "", `${phase}: sent draft clears`);
         } else {
           await openWork(page, width);
+          const group = page.locator('[data-pet-progress-item="task:step-a"]');
+          await group.getByRole("button").first().click();
+          assert.equal(await group.locator("[data-pet-long-task]").count(), 2);
+          await input.fill("Keep this draft");
+          await group.getByRole("button", {name:lang === "zh" ? "回到 Mimi 原消息" : "Show in Mimi chat"}).click();
+          assert.equal(await input.inputValue(), "Keep this draft");
+          assert.equal(await page.evaluate(()=>document.activeElement?.id), "pet-chat-origin-fixture-user");
+          await input.fill("");
+          await page.locator('[data-pet-rail-view="activity"]').click();
           const priority = page.locator('[aria-labelledby="pet-pending-heading"]');
           const category = (name) => page.locator(`[data-pet-overview-stat="${name}"]`);
           await category("running").click();
@@ -561,7 +573,8 @@ try {
             })));
           });
           const tasks = page.locator("[data-pet-long-tasks]");
-          await tasks.locator("h3 button").click();
+          const taskDrawer = tasks.locator("h3 button");
+          if (await taskDrawer.getAttribute("aria-expanded") === "false") await taskDrawer.click();
           const last = tasks.locator('[data-pet-long-task="history-24"]');
           assert.equal(await last.count(), 0);
           await tasks.getByRole("button", {name: "显示更多任务" }).click();

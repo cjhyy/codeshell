@@ -46,6 +46,7 @@ import { petContextOriginForSource, type PetContextLinkStore } from "./pet-conte
 import { runLongTaskClosureTurn } from "./pet-closure-turn.js";
 import {
   contextAssociationFor,
+  delegationLaunchIds,
   NO_WORKSPACE_ID,
   normalizeWorkspacePath,
   readPetHostActionRequests,
@@ -65,6 +66,8 @@ export { formatPetLongTaskClosureMessage } from "./pet-closure-turn.js";
 export { stringifyBoundedPetWorld, type PetWorldContextInput } from "./pet-dispatch-helpers.js";
 
 export interface PetAutoDelegation {
+  /** Shared Mimi turn for distinct launches issued together. */
+  requestClientMessageId?: string;
   clientMessageId: string;
   task: string;
   workspacePath: string | null;
@@ -2086,10 +2089,7 @@ export class PetDispatchService {
                 );
               }
               return {
-                clientMessageId:
-                  resolvedDelegations.length === 1
-                    ? delegationClientMessageId
-                    : `${delegationClientMessageId}:${index}:work`,
+                ...delegationLaunchIds(delegationClientMessageId, index, resolvedDelegations.length),
                 task: entry.objective,
                 workspacePath: workspacePathById.get(entry.workspaceId) ?? null,
                 ...(selectedAttachments.length
