@@ -184,10 +184,11 @@ describe("BrowserPanel address actions", () => {
 
 test("a changed login partition remounts only the guest and retains the current tab URL", async () => {
   const registrations: Array<{ partition: string }> = [];
+  const guests: Array<{ guestId: number; partition: string }> = [];
   Object.assign(window, {
     codeshell: {
       registerBrowserSessionBucket: (input: { partition: string }) => registrations.push(input),
-      registerBrowserGuest: () => undefined,
+      registerBrowserGuest: (g: { guestId: number; partition: string }) => guests.push(g),
       getBuiltInBrowserRuntimeHandoff: async () => ({ granted: false, sessionId: "session" }),
       getChromeBrowserRuntimeStatus: async () => ({ connected: false, sessionId: "session" }),
     },
@@ -208,10 +209,6 @@ test("a changed login partition remounts only the guest and retains the current 
   };
   const oldPartition = "persist:browser:project::session";
   const projectPartition = "persist:browser:p:project";
-  const handoffButton = () =>
-    findElements(container, "BUTTON").find(
-      (button) => String(reactPropsOf(button)["aria-label"]) === "用于当前对话",
-    );
   await renderPanel(oldPartition);
   const original = findElements(container, "WEBVIEW")[0];
   expect(original).toBeDefined();
@@ -227,7 +224,7 @@ test("a changed login partition remounts only the guest and retains the current 
   });
   await renderPanel(oldPartition);
   expect(findElements(container, "WEBVIEW")[0]).toBe(original);
-  expect(reactPropsOf(handoffButton()).disabled).toBe(false);
+  expect(guests.at(-1)).toMatchObject({ guestId: 42, partition: oldPartition });
 
   await renderPanel(projectPartition);
   const views = findElements(container, "WEBVIEW");
@@ -236,7 +233,7 @@ test("a changed login partition remounts only the guest and retains the current 
   expect(views[0].getAttribute("partition")).toBe(projectPartition);
   expect(views[0].getAttribute("src")).toBe("https://example.test/current");
   expect(registrations.at(-1)?.partition).toBe(projectPartition);
-  expect(reactPropsOf(handoffButton()).disabled).toBe(true);
+  expect(guests.some((g) => g.partition === projectPartition)).toBe(false);
 
   views[0].canGoBack = () => false;
   views[0].canGoForward = () => false;
@@ -248,7 +245,7 @@ test("a changed login partition remounts only the guest and retains the current 
     );
     await flushMicrotasks();
   });
-  expect(reactPropsOf(handoffButton()).disabled).toBe(false);
+  expect(guests.at(-1)).toMatchObject({ guestId: 43, partition: projectPartition });
   const address = () => reactPropsOf(findElements(container, "INPUT")[0]).value;
   expect(address()).toBe("https://example.test/new-profile");
   await act(async () => {
@@ -262,27 +259,14 @@ test("a changed login partition remounts only the guest and retains the current 
   expect(findElements(container, "WEBVIEW")[0]).toBe(views[0]);
 });
 
-test("an agent's panel access request grants this tab only when the user allows it", async () => {
-  let deliver!: (prompt: Record<string, unknown>) => void;
-  const answers: Array<[string, boolean]> = [];
-  const grants: Array<{ sessionId: string; guestId: number }> = [];
+test("the panel registers its tab without prompting for a grant", async () => {
+  const guests: number[] = [];
   Object.assign(window, {
     codeshell: {
-      registerBrowserSessionBucket: () => undefined,
-      registerBrowserGuest: () => undefined,
+      registerBrowserSessionBucket() {},
+      registerBrowserGuest: ({ guestId }: { guestId: number }) => guests.push(guestId),
       getBuiltInBrowserRuntimeHandoff: async () => ({ granted: false, sessionId: "session" }),
       getChromeBrowserRuntimeStatus: async () => ({ connected: false, sessionId: "session" }),
-      grantBuiltInBrowserToRuntime: async (input: { sessionId: string; guestId: number }) => {
-        grants.push(input);
-        return { granted: true, sessionId: input.sessionId, guestId: input.guestId };
-      },
-      browserPanelAccess: {
-        onRequest: (cb: typeof deliver) => {
-          deliver = cb;
-          return () => undefined;
-        },
-        respond: (requestId: string, granted: boolean) => answers.push([requestId, granted]),
-      },
     },
   });
   await act(async () => {
@@ -298,56 +282,17 @@ test("an agent's panel access request grants this tab only when the user allows 
     await flushMicrotasks();
   });
   const view = findElements(container, "WEBVIEW")[0];
-  view.canGoBack = () => false;
-  view.canGoForward = () => false;
-  view.getWebContentsId = () => 42;
+  Object.assign(view, {
+    canGoBack: () => false,
+    canGoForward: () => false,
+    getWebContentsId: () => 42,
+  });
   await act(async () => {
     view.dispatchEvent(new Event("dom-ready"));
     await flushMicrotasks();
   });
-  const prompt = (requestId: string, sessionId = "session") => ({
-    requestId,
-    sessionId,
-    guestId: 42,
-    url: "https://example.test/start",
-    title: "Start",
-    expiresAt: Date.now() + 60_000,
-  });
-  const bar = () =>
-    findElements(container, "DIV").find((d) => d.getAttribute?.("role") === "status");
-  const button = (label: string) =>
-    findElements(bar(), "BUTTON").find((b) => b.textContent === label);
-
-  await act(async () => {
-    deliver(prompt("other", "another-session"));
-    await flushMicrotasks();
-  });
-  expect(bar()).toBeUndefined();
-
-  await act(async () => {
-    deliver(prompt("r1"));
-    await flushMicrotasks();
-  });
-  expect(bar()).toBeDefined();
-  await act(async () => {
-    reactPropsOf(button("拒绝") ?? button("Deny")).onClick();
-    await flushMicrotasks();
-  });
-  expect(answers).toEqual([["r1", false]]);
-  expect(grants).toEqual([]);
-  expect(bar()).toBeUndefined();
-
-  await act(async () => {
-    deliver(prompt("r2"));
-    await flushMicrotasks();
-  });
-  await act(async () => {
-    reactPropsOf(button("允许") ?? button("Allow")).onClick();
-    await flushMicrotasks();
-  });
-  expect(grants).toEqual([{ sessionId: "session", guestId: 42, lifetime: "session" }]);
-  expect(answers).toEqual([
-    ["r1", false],
-    ["r2", true],
-  ]);
+  expect(guests).toContain(42);
+  expect(findElements(container, "BUTTON").some((b) => b.textContent === "用于当前对话")).toBe(
+    false,
+  );
 });
