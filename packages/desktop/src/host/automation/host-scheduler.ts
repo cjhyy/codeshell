@@ -41,7 +41,7 @@ export class HostScheduler {
         }
         if (job.resumeSessionId || isPetRuleScheduleJob(job))
           return native.call<CronRunResult>("execute", job, signal);
-        return this.engines.run(job, this.searchPath, signal);
+        return this.engines.run(job, this.searchPath, signal, native);
       }
       if (method === "deliver" && this.rules) {
         const event = input as CronNotice;

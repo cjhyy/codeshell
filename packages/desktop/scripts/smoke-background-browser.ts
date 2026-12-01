@@ -7,8 +7,13 @@
  * a real CDP screenshot.
  */
 
+import { randomUUID } from "node:crypto";
+import {
+  AutomationBrowsers,
+  partitionForAutomation,
+} from "../src/main/browser-runtime/automation-browser.js";
 import { createServer } from "node:http";
-import { app, BrowserWindow, type WebContents } from "electron";
+import { app, BrowserWindow, session, type WebContents } from "electron";
 import { driverFor } from "../src/main/browser-driver/electron-cdp.js";
 import {
   BackgroundBrowserRuntime,
@@ -23,7 +28,16 @@ async function listen(): Promise<{
   url: string;
   close: () => Promise<void>;
 }> {
-  const server = createServer((_request, response) => {
+  const server = createServer((request, response) => {
+    if (request.url === "/account") {
+      response.writeHead(200, { "content-type": "text/html" });
+      response.end(
+        "<main>" +
+          (request.headers.cookie === "fixture=first" ? "first account" : "guest account") +
+          "</main>",
+      );
+      return;
+    }
     response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     response.end(`<!doctype html>
       <html>
@@ -65,6 +79,42 @@ async function main(): Promise<void> {
   app.on("window-all-closed", () => undefined);
   await app.whenReady();
   const page = await listen();
+  const scheduler = new AutomationBrowsers();
+  const firstJob = randomUUID();
+  const secondJob = randomUUID();
+  const testSignal = new AbortController().signal;
+  try {
+    await session.fromPartition(partitionForAutomation(firstJob)).cookies.set({
+      url: page.url,
+      name: "fixture",
+      value: "first",
+    });
+    for (const job of [firstJob, secondJob, firstJob]) {
+      const token = scheduler.open(job);
+      const action = (request: BrowserActionRequest) =>
+        scheduler.act({ token, request }, testSignal);
+      const loaded = await action({ action: "navigate", url: page.url + "account" });
+      const content = await action({ action: "readContent" });
+      if (
+        !loaded.ok ||
+        !content.text.includes(job === firstJob ? "first account" : "guest account")
+      )
+        throw new Error("Unattended browser used the wrong account");
+      if ((await action({ action: "requestTakeover" })).code !== "NEEDS_HUMAN")
+        throw new Error("Unattended browser failed to report required human input");
+      scheduler.close(token);
+      await action({ action: "snapshot" }).then(
+        () => {
+          throw new Error("Expired run still owns a browser");
+        },
+        () => undefined,
+      );
+    }
+  } finally {
+    scheduler.disconnect();
+    for (const job of [firstJob, secondJob])
+      await session.fromPartition(partitionForAutomation(job)).clearStorageData();
+  }
   let contents: WebContents | undefined;
   const runtime = new BackgroundBrowserRuntime({
     idleTtlMs: 1_000,
@@ -203,6 +253,7 @@ async function main(): Promise<void> {
         elements: snapshot.elements.length,
         screenshotBytes: Math.floor((screenshot.base64.length * 3) / 4),
         runtime: runtime.stats(),
+        automationAccountIsolation: true,
         keyboardShortcut: true,
         targetRecovery: true,
         userCloseStopsRun: true,

@@ -61,6 +61,7 @@ type BrowserDriver = BrowserBridge & {
 };
 
 export interface BackgroundBrowserAcquireOptions {
+  unattended?: boolean;
   /** Stable task/session identity. Re-acquiring the same owner reuses its target. */
   ownerId: string;
   /** Persistent Electron partition, e.g. persist:browser:automation:<job>. */
@@ -90,6 +91,7 @@ interface BackgroundTarget {
 }
 
 interface RuntimeEntry {
+  unattended: boolean;
   ownerId: string;
   partition: string;
   initialUrl: string;
@@ -190,6 +192,7 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
     if (!entry) {
       entry = {
         ownerId,
+        unattended: options.unattended === true,
         partition,
         initialUrl: options.initialUrl?.trim() || "about:blank",
         title: options.title?.trim() || "CodeShell 后台浏览器",
@@ -639,13 +642,13 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
     }
     entry.controlEpoch += 1;
     entry.controlPaused = true;
-    if (target) this.revealTargetForHuman(target);
+    if (target) this.revealTargetForHuman(target, !entry.unattended);
   }
 
-  private revealTargetForHuman(target: BackgroundTarget): void {
+  private revealTargetForHuman(target: BackgroundTarget, show = true): void {
     this.deps.detach(target.host.webContents);
     target.driver.dispose?.();
-    target.host.show();
+    if (show) target.host.show();
   }
 
   private async ensureTarget(entry: RuntimeEntry, recover = false): Promise<BackgroundTarget> {

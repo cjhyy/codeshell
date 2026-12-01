@@ -1,0 +1,33 @@
+import type { BrowserBridge } from "@cjhyy/code-shell-core";
+import type { BrowserActionRequest } from "../main/browser-driver/automation-host.js";
+
+/** Encode the BrowserBridge contract over a host-owned, target-scoped transport. */
+export function browserActionBridge(
+  call: <T>(request: BrowserActionRequest) => Promise<T>,
+): BrowserBridge {
+  return {
+    requestHumanTakeover: () => call({ action: "requestTakeover" }),
+    resumeControl: () => call({ action: "resumeControl" }),
+    requestPanelAccess: () => call({ action: "requestPanelAccess" }),
+    inspect: (inspect) => call({ action: "inspect", inspect }),
+    snapshot: () => call({ action: "snapshot" }),
+    click: (ref) => call({ action: "click", ref }),
+    type: (ref, text) => call({ action: "type", ref, text }),
+    upload: (ref) => call({ action: "upload", ref }),
+    download: (ref) => call({ action: "download", ref }),
+    insertText: (ref, text) => call({ action: "insertText", ref, text }),
+    navigate: (url, options) => call({ action: "navigate", url, show: options?.show }),
+    scroll: (dir, amount) => call({ action: "scroll", dir, amount }),
+    readContent: (options) =>
+      call({ action: "readContent", cursor: options?.cursor, maxChars: options?.maxChars }),
+    extractLinks: () => call({ action: "extractLinks" }),
+    waitForLoad: (timeoutMs, condition) => call({ action: "waitForLoad", timeoutMs, condition }),
+    hover: (ref) => call({ action: "hover", ref }),
+    selectOption: (ref, value) => call({ action: "selectOption", ref, value }),
+    pressKey: (key, ref) => call({ action: "pressKey", key, ref }),
+    fetchImages: (refs) => call({ action: "fetchImages", refs }),
+    screenshot: (ref) => call({ action: "screenshot", ref }),
+    listTabs: () => call({ action: "listTabs" }),
+    switchTab: (tabId) => call({ action: "switchTab", tabId }),
+  };
+}
