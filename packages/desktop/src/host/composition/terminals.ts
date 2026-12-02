@@ -11,8 +11,10 @@ import {
 import { resolveNoRepoCwd } from "../../main/no-repo-cwd.js";
 import { requireRendererProjectPath } from "../../main/renderer-project-path.js";
 import { requireRendererOrSessionPath } from "../../main/renderer-session-path.js";
+import { TerminalHistoryStore } from "../../main/terminal-history-store.js";
 import {
   assertValidPtySessionId,
+  configureTerminalHistory,
   ptyKill,
   ptyKillAll,
   ptyReapDestroyed,
@@ -30,7 +32,12 @@ function dimensions(input: unknown): number {
 
 /** A PTY survives a document reload but its shell belongs to the workbench
  * that created it. Only the current bound port receives output and scrollback. */
-export function hostedTerminals(host: () => DesktopHostServer, list: ListSessions) {
+export function hostedTerminals(
+  host: () => DesktopHostServer,
+  list: ListSessions,
+  historyDir?: string,
+) {
+  if (historyDir) configureTerminalHistory(new TerminalHistoryStore(historyDir));
   const owners = new Map<number, PtyOwner>();
   function owner(ctx: HostRequestContext) {
     const id = ctx.identity.webContentsId;
@@ -68,9 +75,12 @@ export function hostedTerminals(host: () => DesktopHostServer, list: ListSession
             "rows",
             "cwd",
             "engineSessionId",
+            "historyKey",
           ]);
           const id = p.sessionId;
           assertValidPtySessionId(id);
+          const historyKey = p.historyKey;
+          if (historyKey !== undefined) assertValidPtySessionId(historyKey);
           const path = p.cwd === undefined ? resolveNoRepoCwd() : textArgument(p.cwd);
           const cols = p.cols === undefined ? 80 : dimensions(p.cols);
           const rows = p.rows === undefined ? 24 : dimensions(p.rows);
@@ -97,7 +107,13 @@ export function hostedTerminals(host: () => DesktopHostServer, list: ListSession
               session.assertCurrent();
             }
             ctx.assertCurrent();
-            return ptyStart(owner(ctx), { sessionId: id, cwd, cols, rows });
+            return ptyStart(owner(ctx), {
+              sessionId: id,
+              cwd,
+              cols,
+              rows,
+              ...(typeof historyKey === "string" ? { historyKey } : {}),
+            });
           } finally {
             session?.release?.();
           }
@@ -140,9 +156,19 @@ export function hostedTerminals(host: () => DesktopHostServer, list: ListSession
       "pty/kill",
       {
         run(ctx, params) {
-          const { sessionId } = businessArguments(params, ["sessionId"]);
+          const { sessionId, historyKey, probe } = businessArguments(params, [
+            "sessionId",
+            "historyKey",
+            "probe",
+          ]);
           assertValidPtySessionId(sessionId);
-          ptyKill(owner(ctx), sessionId);
+          if (historyKey !== undefined) assertValidPtySessionId(historyKey);
+          if (probe !== undefined && typeof probe !== "boolean")
+            throw new InvalidParams("Invalid terminal probe flag");
+          return ptyKill(owner(ctx), sessionId, {
+            ...(typeof historyKey === "string" ? { historyKey } : {}),
+            ...(probe === true ? { probe: true } : {}),
+          });
         },
       },
     ],

@@ -91,7 +91,17 @@ export function registerWorkspaceFilesIpc(deps: WorkspaceFilesIpcDeps) {
   ipcMain.handle("pty:resize", (event, sessionId, cols, rows) =>
     deps.terminal(event, "pty/resize", { sessionId, cols, rows }),
   );
-  ipcMain.handle("pty:kill", (event, sessionId) => deps.terminal(event, "pty/kill", { sessionId }));
+  ipcMain.handle("pty:kill", (event, sessionId, opts) =>
+    deps.terminal(event, "pty/kill", {
+      sessionId,
+      ...(opts && typeof opts === "object" && !Array.isArray(opts)
+        ? {
+            ...(typeof opts.historyKey === "string" ? { historyKey: opts.historyKey } : {}),
+            ...(opts.probe === true ? { probe: true } : {}),
+          }
+        : {}),
+    }),
+  );
 
   // ── Filesystem reads — file-browser panel ──────────────────────────────────
   registerLocalFilePreviewIpc(ipcMain, (sender) =>
