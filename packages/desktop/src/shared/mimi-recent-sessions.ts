@@ -54,5 +54,14 @@ export type MimiRecentSummaryParams =
   | { generate: true; rows: MimiRecentSummaryRow[] };
 
 export const MIMI_RECENT_RANGES: readonly MimiRecentRange[] = [1, 3, 7];
+
+/** First instant of a range of `days` local days (1 = since local midnight today). */
+export function recentRangeStart(days: number, now: number): number {
+  const date = new Date(now);
+  date.setHours(0, 0, 0, 0);
+  date.setDate(date.getDate() - (days - 1));
+  return date.getTime();
+}
+
 export const MIMI_RECENT_SUMMARY_MAX_ROWS = 40;
 export const MIMI_RECENT_SUMMARY_FIELD_MAX = 400;

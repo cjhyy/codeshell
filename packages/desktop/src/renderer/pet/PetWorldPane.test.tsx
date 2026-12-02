@@ -235,6 +235,61 @@ describe("PetWorldPane", () => {
     else testWindow.codeshell = originalCodeshell;
   });
 
+  test("an active filter stays clearable after its group empties", async () => {
+    ensureMiniDom();
+    const session = (terminal: boolean) => ({
+      agentSessionId: "session-r",
+      runState: terminal ? ("terminal" as const) : ("running" as const),
+      queueDepth: 0,
+      lastActivityAt: 1_500,
+      pendingDecisionCount: 0,
+      ...(terminal ? { terminal: { status: "completed" as const, at: 1_600 } } : {}),
+      freshness: { source: "disk" as const, observedAt: 1_600, workerState: "reclaimed" as const },
+      title: "Filtered session",
+    });
+    const testWindow = window as unknown as Record<string, any>;
+    const originalCodeshell = testWindow.codeshell;
+    testWindow.codeshell = {
+      pet: {
+        getDismissedWorkItemIds: async () => ({ revision: 1, dismissedIds: [] }),
+        updateDismissedWorkItemIds: async () => ({ revision: 1, dismissedIds: [] }),
+        onDismissedWorkItemIdsChanged: () => () => undefined,
+      },
+    };
+    const container = document.createElement("div") as unknown as HTMLElement;
+    const root = createRoot(container);
+    const render = (terminal: boolean, version: number) =>
+      act(async () => {
+        root.render(
+          <DialogProvider>
+            <PetWorldPane
+              projection={{ ...reclaimed, version, sessions: [session(terminal)] }}
+              status="ready"
+              now={2_000}
+            />
+          </DialogProvider>,
+        );
+        await flushMicrotasks();
+      });
+    await render(false, 1);
+    await act(async () => {
+      reactPropsOf(findElementByProp(container, "data-pet-progress-filter", "running")).onClick();
+      await flushMicrotasks();
+    });
+    await render(true, 2);
+    const chip = findElementByProp(container, "data-pet-progress-filter", "running");
+    expect(reactPropsOf(chip)["aria-pressed"]).toBe(true);
+    expect(findElementByProp(container, "data-pet-progress-group", "completed")).toBeUndefined();
+    await act(async () => {
+      reactPropsOf(findElementByProp(container, "data-pet-progress-filter", "all")).onClick();
+      await flushMicrotasks();
+    });
+    expect(findElementByProp(container, "data-pet-progress-group", "completed")).toBeDefined();
+    await act(async () => root.unmount());
+    if (originalCodeshell === undefined) delete testWindow.codeshell;
+    else testWindow.codeshell = originalCodeshell;
+  });
+
   test("restore-dismissed keeps handled follow-ups hidden while restoring session rows", async () => {
     ensureMiniDom();
     const projection: PetProjectionSnapshot = {

@@ -211,6 +211,18 @@ describe("PetRecentSessions", () => {
     }
   });
 
+  test("an untitled CodeShell session is summarized under a readable title", async () => {
+    const view = await mount({ items: [item("u", NOW - HOUR, { title: "" })] });
+    try {
+      expect(textOf(view.container)).toContain("未命名会话");
+      await view.click("data-pet-recent-summarize");
+      const rows = view.calls.summaries[0] as Array<{ source: string; title: string }>;
+      expect(rows.find((row) => row.source === "codeshell")?.title).toBe("未命名会话");
+    } finally {
+      await view.done();
+    }
+  });
+
   test("summarizes the visible rows only when asked and opens rows in place", async () => {
     const view = await mount();
     try {

@@ -3,6 +3,7 @@ import { Archive, ExternalLink, Loader2, RefreshCw, Search, Sparkles, X } from "
 import { Button } from "@/components/ui/button";
 import { useT } from "../i18n";
 import { writeSettings } from "../settingsBus";
+import { useToast } from "../ui/ToastProvider";
 import type {
   MimiRecentExternalSession,
   MimiRecentRange,
@@ -216,7 +217,7 @@ export function PetRecentSessions({
       const latest = latestLine(row);
       return {
         source: row.source,
-        title: row.title,
+        title: row.title || t("pet.session.untitled"),
         lastActiveAt: row.lastActiveAt,
         ...(row.project ? { project: row.project } : {}),
         ...(status ? { status } : {}),
@@ -481,6 +482,7 @@ function RecentRowView({
   onArchive?: () => Promise<void>;
 }) {
   const { t } = useT();
+  const toast = useToast();
   const [archiving, setArchiving] = React.useState(false);
   const [archiveError, setArchiveError] = React.useState(false);
   const waiting = row.external?.status === "waiting" || row.item?.group === "pending";
@@ -498,7 +500,9 @@ function RecentRowView({
         className="min-w-0 flex-1 text-left"
         onClick={onOpen}
       >
-        <span className="line-clamp-1 break-all text-[13px] font-medium">{row.title}</span>
+        <span className="line-clamp-1 break-all text-[13px] font-medium">
+          {row.title || t("pet.session.untitled")}
+        </span>
         <span className="line-clamp-1 text-[11px] text-muted-foreground">
           {[row.project, formatPetRelativeTime(t, row.lastActiveAt, now)]
             .filter(Boolean)
@@ -527,7 +531,9 @@ function RecentRowView({
           title={t("pet.recent.openInCodex")}
           className="h-6 w-6 shrink-0 p-0 opacity-60 group-hover:opacity-100"
           onClick={() =>
-            void window.codeshell.openExternal(`codex://threads/${row.external!.sessionId}`)
+            void window.codeshell
+              .openExternal(`codex://threads/${row.external!.sessionId}`)
+              .catch(() => toast({ message: t("pet.recent.openInCodexFailed"), variant: "error" }))
           }
         >
           <ExternalLink size={12} aria-hidden="true" />

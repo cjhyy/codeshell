@@ -377,7 +377,8 @@ export function PetProgressOverview({
         )}
       </div>
     ) : undefined;
-  const chips = FILTER_STATES.filter((state) => (counts.get(state) ?? 0) > 0);
+  // The active filter keeps its chip even after its count reaches zero.
+  const chips = FILTER_STATES.filter((state) => state === only || (counts.get(state) ?? 0) > 0);
   return (
     <div ref={containerRef} data-pet-progress="overview" className="space-y-2 px-3 py-3">
       {chips.length > 0 && (
@@ -399,7 +400,7 @@ export function PetProgressOverview({
               onClick={() => setOnly((current) => (current === state ? null : state))}
             >
               {t(`pet.progress.${state}`)}
-              <span className="tabular-nums text-muted-foreground">{counts.get(state)}</span>
+              <span className="tabular-nums text-muted-foreground">{counts.get(state) ?? 0}</span>
             </Button>
           ))}
           {only && (
@@ -407,6 +408,7 @@ export function PetProgressOverview({
               type="button"
               size="sm"
               variant="ghost"
+              data-pet-progress-filter="all"
               className="h-7 rounded-full px-2.5 text-xs"
               onClick={() => setOnly(null)}
             >

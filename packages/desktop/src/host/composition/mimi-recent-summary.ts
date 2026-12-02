@@ -47,24 +47,33 @@ export function parseMimiRecentSummaryParams(params: unknown): MimiRecentSummary
     throw new TypeError("Invalid recent summary request");
   if (record.rows.length === 0 || record.rows.length > MIMI_RECENT_SUMMARY_MAX_ROWS)
     throw new TypeError("Recent summary needs 1-40 rows");
-  const rows = record.rows.map((value): MimiRecentSummaryRow => {
+  // A malformed row is skipped; only a request with no usable row is rejected.
+  const rows = record.rows.flatMap((value): MimiRecentSummaryRow[] => {
     const row = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
     const source = row.source as MimiRecentSummarySource;
-    const title = field(row.title, 200);
-    if (!SOURCES.includes(source) || !title || typeof row.lastActiveAt !== "number")
-      throw new TypeError("Invalid recent summary row");
+    const title = field(row.title, 200) ?? field(row.project, 200);
+    if (
+      !SOURCES.includes(source) ||
+      !title ||
+      typeof row.lastActiveAt !== "number" ||
+      !Number.isFinite(row.lastActiveAt)
+    )
+      return [];
     const project = field(row.project, 200);
     const status = field(row.status, 40);
     const latest = field(row.latest);
-    return {
-      source,
-      title,
-      lastActiveAt: row.lastActiveAt,
-      ...(project ? { project } : {}),
-      ...(status ? { status } : {}),
-      ...(latest ? { latest } : {}),
-    };
+    return [
+      {
+        source,
+        title,
+        lastActiveAt: row.lastActiveAt,
+        ...(project ? { project } : {}),
+        ...(status ? { status } : {}),
+        ...(latest ? { latest } : {}),
+      },
+    ];
   });
+  if (!rows.length) throw new TypeError("Recent summary has no usable rows");
   return { generate: true, rows };
 }
 

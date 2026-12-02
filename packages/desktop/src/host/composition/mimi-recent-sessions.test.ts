@@ -66,7 +66,7 @@ function codexSession(
   id: string,
   originator: string,
   mtime: number,
-  finished: boolean,
+  finished: boolean | "aborted",
 ): void {
   write(
     join(home, "sessions", "2026", "12", "02", `rollout-2026-12-02T10-00-00-${id}.jsonl`),
@@ -89,7 +89,11 @@ function codexSession(
           content: [{ type: "output_text", text: "Updated the catalog." }],
         },
       },
-      ...(finished ? [{ type: "event_msg", payload: { type: "task_complete" } }] : []),
+      ...(finished === "aborted"
+        ? [{ type: "event_msg", payload: { type: "turn_aborted", reason: "interrupted" } }]
+        : finished
+          ? [{ type: "event_msg", payload: { type: "task_complete" } }]
+          : []),
     ),
     mtime,
   );
@@ -244,6 +248,101 @@ describe("readMimiRecentSessions", () => {
     }
   });
 
+  test("CodeShell's own runs never crowd out the user's sessions", async () => {
+    const f = fixture();
+    try {
+      claudeSession(f.claudeHome, "55555555-5555-4555-8555-555555555555", "cli", NOW - 50 * 60_000);
+      for (let i = 0; i < 35; i += 1)
+        claudeSession(
+          f.claudeHome,
+          `66666666-6666-4666-8666-${String(i).padStart(12, "0")}`,
+          "sdk-cli",
+          NOW - i * 60_000,
+        );
+      for (let i = 0; i < 35; i += 1)
+        codexSession(
+          f.codexHome,
+          `77777777-7777-4777-8777-${String(i).padStart(12, "0")}`,
+          "codex_exec",
+          NOW - i * 60_000,
+          true,
+        );
+      codexSession(
+        f.codexHome,
+        "88888888-8888-4888-8888-888888888888",
+        "Codex Desktop",
+        NOW - 50 * 60_000,
+        true,
+      );
+      const snapshot = await readMimiRecentSessions({
+        sinceDays: 1,
+        scopes: { claude: everywhere, codex: everywhere },
+        now: NOW,
+        claudeHome: f.claudeHome,
+        codexHome: f.codexHome,
+        claudeAgents: async () => "[]",
+      });
+      expect(snapshot.sessions.map((row) => row.sessionId)).toEqual([
+        "55555555-5555-4555-8555-555555555555",
+        "88888888-8888-4888-8888-888888888888",
+      ]);
+    } finally {
+      f.done();
+    }
+  });
+
+  test("an interrupted Codex turn is not reported as running", async () => {
+    const f = fixture();
+    try {
+      codexSession(
+        f.codexHome,
+        "99999999-9999-4999-8999-999999999999",
+        "Codex Desktop",
+        NOW - 60_000,
+        "aborted",
+      );
+      const snapshot = await readMimiRecentSessions({
+        sinceDays: 1,
+        scopes: { claude: null, codex: everywhere },
+        now: NOW,
+        codexHome: f.codexHome,
+      });
+      expect(snapshot.sessions.map((row) => [row.sessionId, row.status])).toEqual([
+        ["99999999-9999-4999-8999-999999999999", undefined],
+      ]);
+    } finally {
+      f.done();
+    }
+  });
+
+  test("today starts at local midnight, the same window the workbench uses", async () => {
+    const f = fixture();
+    try {
+      const morning = new Date(2026, 11, 2, 9, 0).getTime();
+      const lastNight = new Date(2026, 11, 1, 22, 0).getTime();
+      codexSession(
+        f.codexHome,
+        "aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa",
+        "Codex Desktop",
+        lastNight,
+        true,
+      );
+      const read = (sinceDays: 1 | 3) =>
+        readMimiRecentSessions({
+          sinceDays,
+          scopes: { claude: null, codex: everywhere },
+          now: morning,
+          codexHome: f.codexHome,
+        });
+      expect((await read(1)).sessions).toEqual([]);
+      expect((await read(3)).sessions.map((row) => row.sessionId)).toEqual([
+        "aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa",
+      ]);
+    } finally {
+      f.done();
+    }
+  });
+
   test("a failing CLI status read keeps the listing", async () => {
     const f = fixture();
     try {
@@ -276,6 +375,13 @@ describe("recent session inputs", () => {
       codexTitleText('<codex_internal_context source="other">x</codex_internal_context> Fix it'),
     ).toBe("Fix it");
     expect(codexTitleText("Plain prompt")).toBe("Plain prompt");
+    // Discovery cuts titles at 200 characters, which can drop the closing tag or quote.
+    expect(codexTitleText('<codex_internal_context source="other">long context cut')).toBe("");
+    expect(
+      codexTitleText(
+        '<codex_internal_context source="user_goal">\nUser set the goal: "Ship the re',
+      ),
+    ).toBe("Ship the re");
     expect(claudeTitleText('<pasted_content id="1">notes</pasted_content> review')).toBe(
       "notes review",
     );
@@ -318,11 +424,16 @@ describe("recent summary", () => {
     });
     expect(parsed.generate && parsed.rows[0]!.latest!.length).toBe(400);
     expect(parsed.generate && "ignored" in parsed.rows[0]!).toBe(false);
+    const mixed = parseMimiRecentSummaryParams({
+      generate: true,
+      rows: [row, { ...row, title: "", project: "app" }, { ...row, source: "other" }],
+    });
+    expect(mixed.generate && mixed.rows.map((value) => value.title)).toEqual(["Fix login", "app"]);
     for (const bad of [
       { generate: true, rows: [] },
       { generate: true, rows: Array.from({ length: 41 }, () => row) },
       { generate: true, rows: [{ ...row, source: "other" }] },
-      { generate: true, rows: [{ ...row, title: " " }] },
+      { generate: true, rows: [{ source: "claude", title: " ", lastActiveAt: NOW }] },
       { generate: "yes" },
     ])
       expect(() => parseMimiRecentSummaryParams(bad)).toThrow();

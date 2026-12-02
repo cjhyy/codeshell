@@ -9,7 +9,6 @@ import {
   parseCodexTranscriptLine,
   pathWithCommonBins,
   type ExternalSessionDiscoveryScope,
-  type RecentExternalSession,
   type SessionTailEvent,
 } from "@cjhyy/code-shell-capability-coding/orchestration";
 import type {
@@ -19,14 +18,10 @@ import type {
   MimiRecentSource,
   MimiRecentStatus,
 } from "../../shared/mimi-recent-sessions.js";
-import { MIMI_RECENT_RANGES } from "../../shared/mimi-recent-sessions.js";
+import { MIMI_RECENT_RANGES, recentRangeStart } from "../../shared/mimi-recent-sessions.js";
 
-const DAY_MS = 24 * 60 * 60_000;
-/** Rows kept per source after filtering. */
+/** Rows kept per source. CodeShell's own runs are excluded before this limit applies. */
 export const MIMI_RECENT_SESSION_LIMIT = 30;
-/** Candidates read before filtering: CodeShell's own runs are dropped afterwards. */
-const DISCOVERY_LIMIT = 120;
-const HEAD_BYTES = 256 * 1024;
 const TAIL_BYTES = 256 * 1024;
 const NAME_INDEX_BYTES = 4 * 1024 * 1024;
 const TITLE_MAX = 160;
@@ -34,7 +29,7 @@ const LATEST_MAX = 400;
 const ERROR_MAX = 200;
 /** A Codex turn with no write for this long is reported without a status. */
 const CODEX_RUNNING_QUIET_MS = 10 * 60_000;
-const AGENTS_TIMEOUT_MS = 5_000;
+const AGENTS_TIMEOUT_MS = 3_000;
 const AGENTS_STDOUT_MAX = 512 * 1024;
 /** CodeShell's external runtime / model discovery, and `codex exec` (DriveAgent, CC Room). */
 const HIDDEN_CODEX_ORIGINATORS = new Set(["codeshell", "codex_exec"]);
@@ -57,8 +52,10 @@ export function parseMimiRecentSessionsParams(params: unknown): { sinceDays: Mim
 
 /** Codex injects goal and context updates as `<codex_internal_context …>` user records. */
 const CODEX_INTERNAL_CONTEXT = /<codex_internal_context\b[^>]*>[\s\S]*?<\/codex_internal_context>/g;
+/** Discovery titles are cut at 200 characters, which can drop the closing tag. */
+const CODEX_INTERNAL_CONTEXT_TAIL = /<codex_internal_context\b[\s\S]*$/;
 const CODEX_GOAL =
-  /^\s*<codex_internal_context source="user_goal">\s*User set the goal: "([^"\n]+)"/;
+  /^\s*<codex_internal_context source="user_goal">\s*User set the goal: "([^"\n]+)/;
 
 /**
  * A readable Codex title: a goal-started thread is titled by its goal; other
@@ -67,14 +64,21 @@ const CODEX_GOAL =
 export function codexTitleText(text: string): string {
   const goal = CODEX_GOAL.exec(text)?.[1]?.trim();
   if (goal) return goal;
-  return text.replace(CODEX_INTERNAL_CONTEXT, "").trim();
+  return text.replace(CODEX_INTERNAL_CONTEXT, "").replace(CODEX_INTERNAL_CONTEXT_TAIL, "").trim();
 }
 
 function codexTailEvents(lines: readonly string[]): SessionTailEvent[] {
-  return lines.flatMap(parseCodexTranscriptLine).flatMap((event): SessionTailEvent[] => {
-    if (event.type !== "user") return [event];
-    const text = event.text.replace(CODEX_INTERNAL_CONTEXT, "").trim();
-    return text ? [{ ...event, text }] : [];
+  return lines.flatMap((line): SessionTailEvent[] => {
+    const record = parseObject(line);
+    const payload = record?.payload as Record<string, unknown> | undefined;
+    // An interrupted turn writes turn_aborted instead of task_complete.
+    if (record?.type === "event_msg" && payload?.type === "turn_aborted")
+      return [{ type: "turn_end", reason: "aborted" }];
+    return parseCodexTranscriptLine(line).flatMap((event): SessionTailEvent[] => {
+      if (event.type !== "user") return [event];
+      const text = codexTitleText(event.text);
+      return text ? [{ ...event, text }] : [];
+    });
   });
 }
 
@@ -112,15 +116,6 @@ function readRange(fd: number, start: number, length: number): Buffer {
   return buffer.subarray(0, offset);
 }
 
-function readHead(file: string, maximum = HEAD_BYTES): string {
-  const fd = openSync(file, "r");
-  try {
-    return readRange(fd, 0, Math.min(maximum, fstatSync(fd).size)).toString("utf8");
-  } finally {
-    closeSync(fd);
-  }
-}
-
 /** Complete lines from the end of a file. A cut first line is dropped, never parsed. */
 export function readTailLines(file: string, maximum = TAIL_BYTES): string[] {
   const fd = openSync(file, "r");
@@ -146,29 +141,6 @@ function parseObject(line: string): Record<string, unknown> | undefined {
   } catch {
     return undefined;
   }
-}
-
-/**
- * `claude -p` and the Agent SDK record an `sdk-*` entrypoint; CodeShell's own
- * Claude runs all go through them. Interactive and IDE sessions do not.
- */
-export function claudeEntrypoint(lines: readonly string[]): string | undefined {
-  for (const line of lines.slice(0, 60)) {
-    const entrypoint = parseObject(line)?.entrypoint;
-    if (typeof entrypoint === "string" && entrypoint) return entrypoint;
-  }
-  return undefined;
-}
-
-/** The originator recorded in a rollout's first `session_meta` line. */
-export function codexOriginator(firstLine: string): string | undefined {
-  const record = parseObject(firstLine);
-  const payload = record?.type === "session_meta" ? record.payload : undefined;
-  const originator =
-    payload && typeof payload === "object"
-      ? (payload as Record<string, unknown>).originator
-      : undefined;
-  return typeof originator === "string" ? originator : undefined;
 }
 
 /** Thread names from Codex's append-only `session_index.jsonl`; the last entry wins. */
@@ -324,23 +296,18 @@ async function readClaude(
   now: number,
 ): Promise<MimiRecentExternalSession[]> {
   const home = options.claudeHome ?? join(homedir(), ".claude");
-  const candidates = discoverRecentClaudeSessions(
-    { sinceMs, limit: DISCOVERY_LIMIT, now },
+  // `claude -p` and the Agent SDK record an `sdk-*` entrypoint; CodeShell's own
+  // Claude runs all go through them. Interactive and IDE sessions do not.
+  const kept = discoverRecentClaudeSessions(
+    {
+      sinceMs,
+      limit: MIMI_RECENT_SESSION_LIMIT,
+      now,
+      include: (session) => !session.entrypoint?.startsWith("sdk-"),
+    },
     home,
     scope,
   );
-  const kept: RecentExternalSession[] = [];
-  for (const candidate of candidates) {
-    if (kept.length >= MIMI_RECENT_SESSION_LIMIT) break;
-    let entrypoint: string | undefined;
-    try {
-      entrypoint = claudeEntrypoint(readHead(candidate.file).split("\n"));
-    } catch {
-      continue;
-    }
-    if (entrypoint?.startsWith("sdk-")) continue;
-    kept.push(candidate);
-  }
   if (!kept.length) return [];
   const live = await (options.claudeAgents ?? (() => runClaudeAgents()))()
     .then(parseClaudeAgents)
@@ -374,21 +341,18 @@ function readCodex(
 ): MimiRecentExternalSession[] {
   const home = options.codexHome ?? join(homedir(), ".codex");
   const candidates = discoverRecentCodexSessions(
-    { sinceMs, limit: DISCOVERY_LIMIT, now },
+    {
+      sinceMs,
+      limit: MIMI_RECENT_SESSION_LIMIT,
+      now,
+      include: (session) => !HIDDEN_CODEX_ORIGINATORS.has(session.originator ?? ""),
+    },
     home,
     scope,
   );
   const names = candidates.length ? readNameIndex(home) : new Map<string, string>();
   const rows: MimiRecentExternalSession[] = [];
   for (const session of candidates) {
-    if (rows.length >= MIMI_RECENT_SESSION_LIMIT) break;
-    let originator: string | undefined;
-    try {
-      originator = codexOriginator(readHead(session.file).split("\n")[0] ?? "");
-    } catch {
-      continue;
-    }
-    if (originator && HIDDEN_CODEX_ORIGINATORS.has(originator)) continue;
     let tail: TailSummary = { turnOpen: false };
     try {
       tail = summarizeTail(codexTailEvents(readTailLines(session.file)));
@@ -417,7 +381,8 @@ export async function readMimiRecentSessions(
   options: MimiRecentSessionsOptions,
 ): Promise<MimiRecentSessionsSnapshot> {
   const now = options.now ?? Date.now();
-  const sinceMs = options.sinceDays * DAY_MS;
+  // The same local-midnight window the workbench applies to CodeShell rows.
+  const sinceMs = now - recentRangeStart(options.sinceDays, now);
   const snapshot: MimiRecentSessionsSnapshot = {
     refreshedAt: now,
     sinceDays: options.sinceDays,

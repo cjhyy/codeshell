@@ -306,6 +306,34 @@ describe("discoverRecentClaudeSessions", () => {
     expect(d?.firstMessage).toBe("refactor the parser");
   });
 
+  it("reports the entrypoint and filters before the limit and the title read", () => {
+    const home = mkdtempSync(join(tmpdir(), "claude-home-"));
+    const mine = writeClaudeSession(home, "/Users/me/proj-e", "sess-cli", [
+      { type: "mode", mode: "normal" },
+      { type: "user", cwd: "/Users/me/proj-e", entrypoint: "cli", message: { content: "typed" } },
+    ]);
+    const auto = writeClaudeSession(home, "/Users/me/proj-e", "sess-sdk", [
+      {
+        type: "user",
+        cwd: "/Users/me/proj-e",
+        entrypoint: "sdk-cli",
+        message: { content: "auto" },
+      },
+    ]);
+    const now = Date.now();
+    utimesSync(mine, new Date(now - 1_000), new Date(now - 1_000));
+    utimesSync(auto, new Date(now), new Date(now));
+    const titleReads: string[] = [];
+    const sessions = discoverRecentClaudeSessions(
+      { limit: 1, include: (session) => !session.entrypoint?.startsWith("sdk-") },
+      home,
+      undefined,
+      { onContentRead: (file) => titleReads.push(file) },
+    );
+    expect(sessions.map((s) => [s.sessionId, s.entrypoint])).toEqual([["sess-cli", "cli"]]);
+    expect(titleReads.some((file) => file.endsWith("sess-sdk.jsonl"))).toBe(false);
+  });
+
   it("reads cwd past leading metadata records such as the mode line", () => {
     const home = mkdtempSync(join(tmpdir(), "claude-home-"));
     writeClaudeSession(home, "/Users/me/proj-m", "sess-mode", [

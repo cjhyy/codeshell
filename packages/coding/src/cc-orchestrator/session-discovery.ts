@@ -40,6 +40,18 @@ export interface RecentExternalSession {
   file: string;
   lastModified: number;
   firstMessage: string;
+  /** Claude Code `entrypoint` ("cli", "sdk-cli", ...), when recorded before content. */
+  entrypoint?: string;
+  /** Codex `session_meta.originator`. */
+  originator?: string;
+}
+
+/** What a discovery `include` filter sees: only the cheap identity read. */
+export interface DiscoveredSessionIdentity {
+  sessionId: string;
+  cwd: string;
+  entrypoint?: string;
+  originator?: string;
 }
 
 /** One registered CodeShell project root and its effective visibility. */
@@ -139,6 +151,11 @@ export interface DiscoverOptions {
   sinceMs?: number;
   /** Injectable clock for tests. Defaults to Date.now(). */
   now?: number;
+  /**
+   * Applied after the identity read, before the title read and the limit, so
+   * excluded sessions never fill the result or cost a content read.
+   */
+  include?: (session: DiscoveredSessionIdentity) => boolean;
 }
 
 /** Default room-list window: last 2 weeks AND at most 20 — the intersection. */
@@ -355,6 +372,13 @@ const MAX_IDENTITY_METADATA_LINES = 8;
  * of reading transcript content merely to classify visibility.
  */
 function readSessionIdentityCwd(file: string, maxBytes = 16 * 1024): string | undefined {
+  return readSessionIdentity(file, maxBytes)?.cwd;
+}
+
+function readSessionIdentity(
+  file: string,
+  maxBytes = 16 * 1024,
+): { cwd: string; entrypoint?: string } | undefined {
   const fd = openRegularSessionFile(file);
   try {
     const buffer = Buffer.alloc(maxBytes);
@@ -378,12 +402,24 @@ function readSessionIdentityCwd(file: string, maxBytes = 16 * 1024): string | un
             if (newline >= 0) return undefined;
             break;
           }
+          let cwd: unknown;
           try {
-            const cwd = JSON.parse(match[1]!) as unknown;
-            return typeof cwd === "string" ? cwd : undefined;
+            cwd = JSON.parse(match[1]!) as unknown;
           } catch {
             return undefined;
           }
+          if (typeof cwd !== "string") return undefined;
+          // entrypoint is a top-level field written before message content.
+          const head = messageIndex >= 0 ? line.slice(0, messageIndex) : line;
+          const entry = head.match(/"entrypoint"\s*:\s*("(?:\\.|[^"\\])*")/);
+          if (!entry && messageIndex < 0 && newline < 0 && total < maxBytes) break;
+          let entrypoint: unknown;
+          try {
+            entrypoint = entry ? JSON.parse(entry[1]!) : undefined;
+          } catch {
+            entrypoint = undefined;
+          }
+          return typeof entrypoint === "string" ? { cwd, entrypoint } : { cwd };
         }
         if (newline < 0) break;
         // A complete metadata record: neither identity nor content.
@@ -439,13 +475,16 @@ export function discoverRecentClaudeSessions(
   const out: RecentExternalSession[] = [];
   for (const s of windowed) {
     if (out.length >= limit) break;
-    let cwd: string | undefined;
+    let identity: { cwd: string; entrypoint?: string } | undefined;
     try {
-      cwd = readSessionIdentityCwd(s.file);
+      identity = readSessionIdentity(s.file);
     } catch {
       continue;
     }
+    const cwd = identity?.cwd;
     if (!cwd || !externalSessionCwdEnabled(cwd, scope)) continue;
+    const entrypoint = identity?.entrypoint;
+    if (opts.include && !opts.include({ sessionId: s.sessionId, cwd, entrypoint })) continue;
     let firstMessage = "";
     try {
       firstMessage = cachedSessionTitle(s.file, s.ino, () => {
@@ -455,7 +494,14 @@ export function discoverRecentClaudeSessions(
     } catch {
       continue;
     }
-    out.push({ sessionId: s.sessionId, cwd, file: s.file, lastModified: s.mtimeMs, firstMessage });
+    out.push({
+      sessionId: s.sessionId,
+      cwd,
+      file: s.file,
+      lastModified: s.mtimeMs,
+      firstMessage,
+      ...(entrypoint ? { entrypoint } : {}),
+    });
   }
   return out;
 }

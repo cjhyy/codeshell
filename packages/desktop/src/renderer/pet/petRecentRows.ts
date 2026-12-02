@@ -3,6 +3,7 @@ import type {
   MimiRecentSessionsSnapshot,
   MimiRecentSummarySource,
 } from "../../shared/mimi-recent-sessions";
+import { recentRangeStart } from "../../shared/mimi-recent-sessions";
 import type { PetWorkItem } from "./petWorkMap";
 
 export type RecentSource = MimiRecentSummarySource;
@@ -38,15 +39,10 @@ function basename(path: string): string {
 }
 
 function startOfDay(at: number): number {
-  const date = new Date(at);
-  date.setHours(0, 0, 0, 0);
-  return date.getTime();
+  return recentRangeStart(1, at);
 }
 
-/** First instant included by a range of `days` (1 = since local midnight today). */
-export function recentRangeStart(days: number, now: number): number {
-  return startOfDay(now) - (days - 1) * 24 * 60 * 60_000;
-}
+export { recentRangeStart };
 
 /** CodeShell sessions from the work map. Decision rows duplicate their session and are skipped. */
 export function codeshellRecentRows(items: readonly PetWorkItem[], since: number): RecentRow[] {
