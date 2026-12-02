@@ -20,6 +20,7 @@ for family,match in [('iphone',lambda n:'iPhone' in n and 'Pro Max' in n),('ipad
  r,v=sorted(devices,key=lambda x:(tuple(map(int,x[0].split('.iOS-')[1].split('-'))),x[1]['name']))[-1]
  print(family+' '+v['udid'])
 PY
+xcodebuild -target ReviewUITests -configuration Release -sdk iphonesimulator -showBuildSettings | grep -E ' (PRODUCT_NAME|FULL_PRODUCT_NAME|PRODUCT_MODULE_NAME|TEST_TARGET_NAME|WRAPPER_EXTENSION) ='
 for platform in iphone ipad;do
  id=$(awk -v name="$platform" '$1==name{print $2}' "$RUNNER_TEMP/models")
  xcrun simctl boot "$id" || xcrun simctl bootstatus "$id" -b
@@ -27,7 +28,7 @@ for platform in iphone ipad;do
  xcrun simctl status_bar "$id" override --time 9:41 --batteryState charged --batteryLevel 100
  pair="$RUNNER_TEMP/pair-$platform"
  # Build the app and test runner before minting the ten-minute pairing grant.
- xcodebuild build-for-testing -workspace CodeShell.xcworkspace -scheme CodeShell -configuration Release -destination "platform=iOS Simulator,id=$id" -derivedDataPath "$RUNNER_TEMP/review-sim" > "$RUNNER_TEMP/xcode-build-$platform.log" 2>&1 || { grep -E -m 12 '(error:|BUILD FAILED)' "$RUNNER_TEMP/xcode-build-$platform.log" >&2;exit 1; }
+ xcodebuild build-for-testing -workspace CodeShell.xcworkspace -scheme CodeShell -configuration Release -destination "platform=iOS Simulator,id=$id" -derivedDataPath "$RUNNER_TEMP/review-sim" > "$RUNNER_TEMP/xcode-build-$platform.log" 2>&1 || { grep -A8 -B2 -E -m 12 '(error:|BUILD FAILED)' "$RUNNER_TEMP/xcode-build-$platform.log" >&2;exit 1; }
  bash "$qa/fixture.sh" "$root" "$pair"
  cp "$pair" ReviewUITests/pair.txt
  xcodebuild test -workspace CodeShell.xcworkspace -scheme CodeShell -configuration Release -destination "platform=iOS Simulator,id=$id" -derivedDataPath "$RUNNER_TEMP/review-sim" -parallel-testing-enabled NO -only-testing:ReviewUITests/ReviewScreens/testNativePairAndChat > "$RUNNER_TEMP/review-$platform.log" 2>&1 || { grep -E '(error:|failed|Failure|Testing failed)' "$RUNNER_TEMP/review-$platform.log" | sed -E 's/pairing=[A-Za-z0-9_-]+/pairing=[redacted]/g' | tail -14 >&2;exit 1; }

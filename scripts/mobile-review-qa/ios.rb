@@ -10,7 +10,7 @@ target.add_dependency(app)
 target.source_build_phase.add_file_reference(group.new_file("review.swift"))
 target.resources_build_phase.add_file_reference(group.new_file("pair.txt"))
 target.build_configurations.each do |cfg|
-  cfg.build_settings.merge!({"GENERATE_INFOPLIST_FILE"=>"YES", "PRODUCT_BUNDLE_IDENTIFIER"=>"com.cjhyy.codeshell.reviewtests","TEST_TARGET_NAME"=>"CodeShell","TARGETED_DEVICE_FAMILY"=>"1,2","SWIFT_VERSION"=>"5.0"})
+  cfg.build_settings.merge!({"PRODUCT_NAME"=>name,"PRODUCT_MODULE_NAME"=>name,"WRAPPER_EXTENSION"=>"xctest","GENERATE_INFOPLIST_FILE"=>"YES", "PRODUCT_BUNDLE_IDENTIFIER"=>"com.cjhyy.codeshell.reviewtests","TEST_TARGET_NAME"=>"CodeShell","TARGETED_DEVICE_FAMILY"=>"1,2","SWIFT_VERSION"=>"5.0"})
 end
 project.save
 scheme_path="#{project_path}/xcshareddata/xcschemes/CodeShell.xcscheme"
