@@ -247,7 +247,6 @@ export function PetWorldPane({
               onOpenItem={openItem}
               focusPending={focusPending}
               selectedLongTaskId={selectedLongTaskId}
-              onClearCompleted={() => dismissItems(workMap.itemIds.completed)}
               restorableCount={workMap.dismissedCount}
               onRestoreDismissed={restoreDismissed}
               onDismissMany={dismissItems}

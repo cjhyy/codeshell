@@ -96,7 +96,7 @@ const PET_PEEK_LIMIT = 12;
 const INITIAL_PET_HISTORY_BYTES = 512 * 1024;
 const MAX_PET_HISTORY_BYTES = 128 * 1024 * 1024;
 
-const PetStateContext = React.createContext<PetStateContextValue | null>(null);
+export const PetStateContext = React.createContext<PetStateContextValue | null>(null);
 
 function settingsBridge(): PetSettingsBridge | null {
   const codeshell = window.codeshell;
@@ -1043,7 +1043,7 @@ export function usePetState(): PetStateContextValue {
  * directly. Production main.tsx always supplies PetStateProvider; this inert
  * value creates no subscriptions and can never auto-open a Pet surface.
  */
-const INERT_PET_CONTEXT: PetStateContextValue = {
+export const INERT_PET_CONTEXT: PetStateContextValue = {
   state: initialPetState,
   dispatch: () => {},
   petSessionId: null,

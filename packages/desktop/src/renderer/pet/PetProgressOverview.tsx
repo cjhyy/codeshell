@@ -5,17 +5,15 @@ import { useT } from "../i18n";
 import { useConfirm } from "../ui/DialogProvider";
 import type { PetSessionSummaryRow, PetSessionProjection } from "../../preload/types";
 import { PetFollowUpSection } from "./PetFollowUpSection";
-import {
-  PetLongTaskBulkCleanupButton,
-  PetLongTaskCard,
-  isLongTaskClearable,
-} from "./PetLongTaskSection";
+import { PetMimiDelegation, PetMimiTag } from "./PetMimiDelegation";
 import { PetSessionLatestResult } from "./PetSessionLatestResult";
 import { useOptionalPetState } from "./PetStateProvider";
 import type { PetWorkItem } from "./petWorkMap";
 import {
+  cleanupAbandonsWork,
   groupProgressRowsByProject,
   isTerminalTask,
+  mergeProgressCleanups,
   progressRowCleanup,
   staleProgressCleanup,
   type ProgressCleanup,
@@ -23,7 +21,7 @@ import {
 import {
   buildPetProgress,
   progressOrder,
-  taskProgressState,
+  rowMimiStatus,
   type ProgressRow,
   type ProgressState,
 } from "./petProgress";
@@ -40,10 +38,8 @@ interface Props {
   onDismiss: (id: string) => void;
   /** A deep link to the decisions waiting for the user. */
   focusPending?: boolean;
-  /** A deep link to one delegated long task. */
+  /** A deep link to the session Mimi dispatched for one of its records. */
   selectedLongTaskId?: string | null;
-  /** Hide every completed session row (sessions themselves are kept). */
-  onClearCompleted?: () => void;
   /** Hidden session rows that can be brought back. */
   restorableCount?: number;
   onRestoreDismissed?: () => void;
@@ -142,7 +138,6 @@ export function PetProgressOverview({
   onDismiss,
   focusPending = false,
   selectedLongTaskId,
-  onClearCompleted,
   restorableCount = 0,
   onRestoreDismissed,
   onDismissMany,
@@ -156,15 +151,13 @@ export function PetProgressOverview({
     longTasks,
     delegationReceipts,
     longTaskBusyIds,
-    longTaskCleanupBusy,
     longTaskError,
     controlLongTask,
-    clearTerminalLongTasks,
     clearLongTask,
     chatState,
   } = useOptionalPetState();
   const [cleaning, setCleaning] = React.useState(false);
-  /** Hide rows (restorable), then abandon unfinished delegation steps and clear them. */
+  /** Hide rows (restorable), then close Mimi's records on them: cancel what is unfinished, clear all. */
   async function runCleanup(plan: ProgressCleanup) {
     if (plan.dismissIds.length) {
       if (onDismissMany) onDismissMany(plan.dismissIds);
@@ -178,12 +171,26 @@ export function PetProgressOverview({
           if (!isTerminalTask(task)) await controlLongTask(task.id, "cancel");
           await clearLongTask(task.id);
         } catch {
-          // One step that cannot be cleared leaves the others to finish; its error shows on its card.
+          // One record that cannot be cleared leaves the others to finish; the error shows above.
         }
       }
     } finally {
       setCleaning(false);
     }
+  }
+  /** Giving up work that has not ended asks first; hiding settled rows does not. */
+  async function cleanRow(row: ProgressRow, plan: ProgressCleanup): Promise<boolean> {
+    if (cleanupAbandonsWork(plan)) {
+      const approved = await confirm({
+        title: t("pet.progress.abandonTitle"),
+        message: t("pet.progress.abandonConfirm", { title: row.title }),
+        confirmLabel: t("pet.progress.abandon"),
+        destructive: true,
+      });
+      if (!approved) return false;
+    }
+    await runCleanup(plan);
+    return true;
   }
   const rows = React.useMemo(
     () => buildPetProgress(longTasks.tasks, delegationReceipts, items, sessions, followUps),
@@ -211,13 +218,17 @@ export function PetProgressOverview({
   const targetTaskRow = selectedLongTaskId
     ? rows.find(
         (row) =>
-          row.entry.kind === "delegation" &&
-          row.entry.tasks.some((task) => task.id === selectedLongTaskId),
+          row.entry.kind === "session" &&
+          row.entry.mimi?.tasks.some((task) => task.id === selectedLongTaskId),
       )?.id
     : undefined;
+  /** A row the user jumped to from another session of the same request. */
+  const [jump, setJump] = React.useState<string | null>(null);
+  const revealRow = jump ?? targetTaskRow;
   // A deep link always wins over the filter being browsed.
   React.useEffect(() => {
     if (!targetTaskRow) return;
+    setJump(null);
     setOnly(null);
     setSelected(targetTaskRow);
   }, [targetTaskRow]);
@@ -227,20 +238,38 @@ export function PetProgressOverview({
   React.useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
-    const target = targetTaskRow
+    const target = revealRow
       ? Array.from(container.querySelectorAll<HTMLElement>("[data-pet-progress-item]")).find(
-          (node) => node.dataset.petProgressItem === targetTaskRow,
+          (node) => node.dataset.petProgressItem === revealRow,
         )
       : focusPending
         ? container.querySelector<HTMLElement>('[data-pet-progress-group="pending"]')
         : null;
-    target?.scrollIntoView?.({ block: targetTaskRow ? "center" : "start" });
-  }, [targetTaskRow, focusPending, only]);
+    target?.scrollIntoView?.({ block: revealRow ? "center" : "start" });
+  }, [revealRow, focusPending, only]);
 
-  const terminalTaskCount = longTasks.tasks.filter(isLongTaskClearable).length;
-  const completedSessionCount = rows.filter(
+  const completedRows = rows.filter(
     (row) => row.state === "completed" && row.entry.kind === "session",
-  ).length;
+  );
+  /** Hide every completed session row and close Mimi's ended records, listed or not. */
+  function clearCompleted() {
+    const listed = new Set(
+      rows.flatMap((row) =>
+        row.entry.kind === "session" ? (row.entry.mimi?.tasks.map((task) => task.id) ?? []) : [],
+      ),
+    );
+    void runCleanup(
+      mergeProgressCleanups([
+        ...completedRows.flatMap((row) => progressRowCleanup(row) ?? []),
+        {
+          dismissIds: [],
+          tasks: longTasks.tasks.filter(
+            (task) => !listed.has(task.id) && task.status !== "failed" && isTerminalTask(task),
+          ),
+        },
+      ]),
+    );
+  }
 
   function openSource(item: PetWorkItem) {
     return (
@@ -280,35 +309,15 @@ export function PetProgressOverview({
   }
   function renderRow(row: ProgressRow) {
     const entry = row.entry;
-    const origin =
-      entry.kind === "delegation"
-        ? entry.origins.map((id) => origins.get(id)).find(Boolean)
-        : undefined;
+    const mimi = entry.kind === "session" ? entry.mimi : undefined;
     let detail: string | undefined;
-    if (entry.kind === "delegation") {
-      const current = entry.tasks.find((task) => taskProgressState(task) === row.state);
-      const stopped =
-        current &&
-        (current.status === "interrupted" ||
-          current.status === "failed" ||
-          current.status === "paused")
-          ? t(`pet.longTask.status.${current.status}`)
-          : undefined;
-      // The raw runtime error stays on the expanded step card.
-      const progress =
-        entry.requests[0]?.detail ??
-        current?.waitingFor ??
-        stopped ??
-        current?.nextAction ??
-        current?.resultSummary ??
-        current?.summary;
-      detail = [t("pet.progress.steps", { count: entry.tasks.length }), progress]
-        .filter(Boolean)
-        .join(" · ");
-    } else if (entry.kind === "session") {
+    if (entry.kind === "session") {
+      const status = rowMimiStatus(row);
       detail = [
-        t(`pet.work.state.${entry.item.state}`),
-        entry.item.detail === row.title ? entry.item.workspace : entry.item.detail,
+        status ? t(`pet.longTask.status.${status}`) : t(`pet.work.state.${entry.item.state}`),
+        // What Mimi is waiting on says more than the session's last summary.
+        (status && mimi?.current.waitingFor) ||
+          (entry.item.detail === row.title ? entry.item.workspace : entry.item.detail),
       ]
         .filter(Boolean)
         .join(" · ");
@@ -331,9 +340,14 @@ export function PetProgressOverview({
           className="h-auto w-full flex-col items-start gap-0.5 whitespace-normal px-2 py-2 text-left"
         >
           <span className="line-clamp-2 break-words text-[13px] font-medium">{row.title}</span>
-          {detail && (
-            <span className="line-clamp-1 break-all text-xs font-normal text-muted-foreground">
-              {detail}
+          {(detail || mimi) && (
+            <span className="flex w-full min-w-0 items-center gap-1.5">
+              {mimi && <PetMimiTag sessions={mimi.siblings.length + 1} />}
+              {detail && (
+                <span className="line-clamp-1 min-w-0 break-all text-xs font-normal text-muted-foreground">
+                  {detail}
+                </span>
+              )}
             </span>
           )}
         </Button>
@@ -349,6 +363,25 @@ export function PetProgressOverview({
                     running={entry.item.group === "running"}
                   />
                 )}
+                {mimi && (
+                  <PetMimiDelegation
+                    task={mimi.current}
+                    controllable={!mimi.stale}
+                    busy={longTaskBusyIds.has(mimi.current.id)}
+                    originId={mimi.origins.map((id) => origins.get(id)).find(Boolean)}
+                    siblings={mimi.siblings.flatMap((id) => {
+                      const sibling = rows.find((candidate) => candidate.id === id);
+                      return sibling ? [{ id, title: sibling.title }] : [];
+                    })}
+                    onSelectSibling={(id) => {
+                      setOnly(null);
+                      setJump(id);
+                      setSelected(id);
+                    }}
+                    onControl={(id, action) => void controlLongTask(id, action)}
+                    onOpenSession={onOpenSession}
+                  />
+                )}
                 <div className="flex flex-wrap gap-1.5">
                   {openSource(entry.item)}
                   {askMimi(entry.item)}
@@ -357,20 +390,27 @@ export function PetProgressOverview({
                       variant="ghost"
                       size="sm"
                       type="button"
+                      disabled={cleaning}
                       data-pet-progress-dismiss={row.id}
                       title={t("pet.progress.dismissHint")}
-                      onClick={() => void runCleanup(cleanup)}
+                      onClick={() => void cleanRow(row, cleanup)}
                     >
                       {t("pet.progress.dismiss")}
                     </Button>
                   )}
-                  {cleanup && onArchive && (
+                  {cleanup && onArchive && !mimi?.orphan && (
                     <Button
                       variant="ghost"
                       size="sm"
                       type="button"
+                      disabled={cleaning}
                       data-pet-progress-archive={row.id}
-                      onClick={() => void onArchive(entry.item).catch(() => {})}
+                      onClick={async () => {
+                        // Mimi's record is closed first, so a refused confirmation archives nothing.
+                        if (!(await cleanRow(row, { dismissIds: [], tasks: cleanup.tasks })))
+                          return;
+                        await onArchive(entry.item).catch(() => {});
+                      }}
                     >
                       {t("pet.progress.archive")}
                     </Button>
@@ -381,93 +421,24 @@ export function PetProgressOverview({
             {entry.kind === "follow-up" && (
               <PetFollowUpSection rows={[entry.row]} onOpen={onOpenSession} onDismiss={onDismiss} />
             )}
-            {entry.kind === "delegation" && (
-              <>
-                {origin && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    type="button"
-                    onClick={() => {
-                      const node = document.getElementById("pet-chat-origin-" + origin);
-                      node?.scrollIntoView({ block: "center" });
-                      node?.focus({ preventScroll: true });
-                    }}
-                  >
-                    {t("pet.progress.origin")}
-                  </Button>
-                )}
-                {entry.requests.map((item) => (
-                  <div key={item.id} className="space-y-1">
-                    <p className="text-xs">{item.detail ?? item.title}</p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {openSource(item)}
-                      {askMimi(item)}
-                    </div>
-                  </div>
-                ))}
-                {cleanup && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    type="button"
-                    disabled={cleaning}
-                    data-pet-progress-abandon={row.id}
-                    onClick={async () => {
-                      const ended = entry.tasks.every(isTerminalTask);
-                      const approved = await confirm({
-                        title: t(
-                          ended ? "pet.progress.clearRecordTitle" : "pet.progress.abandonTitle",
-                        ),
-                        message: t(
-                          ended ? "pet.progress.clearRecordConfirm" : "pet.progress.abandonConfirm",
-                          { title: row.title },
-                        ),
-                        confirmLabel: t(
-                          ended ? "pet.progress.clearRecord" : "pet.progress.abandon",
-                        ),
-                        destructive: true,
-                      });
-                      if (approved) await runCleanup(cleanup);
-                    }}
-                  >
-                    {t(
-                      entry.tasks.every(isTerminalTask)
-                        ? "pet.progress.clearRecord"
-                        : "pet.progress.abandon",
-                    )}
-                  </Button>
-                )}
-                {entry.tasks.map((task) => (
-                  <PetLongTaskCard
-                    key={task.id}
-                    task={task}
-                    busy={longTaskBusyIds.has(task.id)}
-                    onControl={(id, action) => void controlLongTask(id, action)}
-                    onOpenSession={onOpenSession}
-                  />
-                ))}
-              </>
-            )}
           </div>
         )}
       </div>
     );
   }
   const completedActions =
-    (onClearCompleted && completedSessionCount > 0) ||
-    (onRestoreDismissed && restorableCount > 0) ||
-    terminalTaskCount > 0 ? (
+    completedRows.length > 0 || (onRestoreDismissed && restorableCount > 0) ? (
       <div className="flex flex-wrap justify-end gap-1 px-1 pb-1">
-        {onClearCompleted && completedSessionCount > 0 && (
+        {completedRows.length > 0 && (
           <Button
             type="button"
             size="sm"
             variant="ghost"
+            disabled={cleaning}
             data-pet-progress-clear-completed="true"
             title={t("pet.work.clearCompletedHint")}
             className="h-7 px-2 text-[11px] text-muted-foreground"
-            onClick={onClearCompleted}
+            onClick={clearCompleted}
           >
             {t("pet.work.clearCompleted")}
           </Button>
@@ -483,13 +454,6 @@ export function PetProgressOverview({
           >
             {t("pet.work.restoreDismissed", { count: restorableCount })}
           </Button>
-        )}
-        {terminalTaskCount > 0 && (
-          <PetLongTaskBulkCleanupButton
-            count={terminalTaskCount}
-            busy={longTaskCleanupBusy}
-            onClear={clearTerminalLongTasks}
-          />
         )}
       </div>
     ) : undefined;
@@ -575,7 +539,7 @@ export function PetProgressOverview({
               key={state}
               state={state}
               rows={group}
-              reveal={targetTaskRow}
+              reveal={revealRow}
               actions={
                 state === "completed"
                   ? completedActions

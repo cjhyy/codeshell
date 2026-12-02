@@ -53,7 +53,9 @@ function projection(){
  row('fixture-pending','idle',text.pending,{pendingDecisionCount:1}),
  row('fixture-running','running',text.running),
  row('fixture-completed','idle',text.completed,{terminal:{status:'completed',at:stamp-60000}}),
- row('fixture-other','idle',text.other,{terminal:{status:'failed',at:stamp-120000}})],
+ row('fixture-other','idle',text.other,{terminal:{status:'failed',at:stamp-120000}}),
+ row('delegated-research','idle',options.lang==='zh'?'改造 Mimi 工作台':'Improve the Mimi workbench',{terminal:{status:'completed',at:stamp-100}}),
+ row('delegated-review','idle',options.lang==='zh'?'验证窄屏布局':'Verify the narrow layout')],
  pending:options.scenario==='empty'?[]:[{agentSessionId:'fixture-pending',requestId:'fixture-decision',routeGeneration:3,kind:'ask_user',status:'pending',title:text.pending,createdAt:stamp,riskLevel:'low'}]};
 }
 const bells=new Map();
@@ -349,9 +351,14 @@ try {
           assert.equal(await input.inputValue(), "", `${phase}: sent draft clears`);
         } else {
           await openWork(page, width);
-          const group = page.locator('[data-pet-progress-item="task:step-a"]');
+          // Work Mimi dispatched is its session's own row: tagged, linked to the
+          // other session of the same request, and never a separate task card.
+          const group = page.locator('[data-pet-progress-item="other:delegated-review"]');
+          assert.equal(await group.locator("[data-pet-mimi-tag]").count(), 1, `${phase}: Mimi tag`);
+          assert.equal(await page.locator('[data-pet-progress-item^="task:"]').count(), 0);
           await group.getByRole("button").first().click();
-          assert.equal(await group.locator("[data-pet-long-task]").count(), 2);
+          assert.equal(await page.locator("[data-pet-long-task]").count(), 0);
+          assert.equal(await group.locator("[data-pet-mimi-sibling]").count(), 1, `${phase}: same request`);
           await input.fill("Keep this draft");
           await group.getByRole("button", {name:lang === "zh" ? "回到 Mimi 原消息" : "Show in Mimi chat"}).click();
           assert.equal(await input.inputValue(), "Keep this draft");
@@ -532,17 +539,11 @@ try {
               })),
             })));
           });
-          const completed = page.locator('[data-pet-progress-group="completed"]');
-          const header = completed.getByRole("button").first();
-          if ((await header.getAttribute("aria-expanded")) === "false") await header.click();
-          const last = page.locator('[data-pet-progress-item="task:history-24"]');
-          assert.equal(await last.count(), 0);
-          while (!(await last.count())) await completed.getByRole("button", { name: /显示更多/ }).click();
-          await last.getByRole("button").first().click();
-          await last.getByText("Result 24").first().waitFor();
-          await last.getByRole("button", {name: "事件记录" }).click();
-          assert.equal(await last.locator("ol li").count(), 8);
-          assert.match(await last.locator("ol li").last().innerText(), /Milestone 0/);
+          // Ended records whose session is not listed are not rows of their own.
+          await page.waitForFunction(
+            () => !document.querySelector('[data-pet-progress-item="other:delegated-review"] [data-pet-mimi-tag]'),
+          );
+          assert.equal(await page.locator('[data-pet-progress-item^="task:"]').count(), 0);
         }
         await page.close();
       }

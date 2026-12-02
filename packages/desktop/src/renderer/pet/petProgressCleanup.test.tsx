@@ -7,6 +7,7 @@ import { PetPage } from "./PetPage";
 import type { ProgressRow } from "./petProgress";
 import {
   PROGRESS_STALE_AFTER_MS,
+  cleanupAbandonsWork,
   groupProgressRowsByProject,
   progressRowCleanup,
   staleProgressCleanup,
@@ -66,27 +67,34 @@ function sessionRow(
   };
 }
 
-function taskRow(id: string, statuses: PetLongTask["status"][], updatedAt = NOW): ProgressRow {
-  return {
-    id: `task:${id}`,
-    state: "next",
-    title: id,
-    updatedAt,
-    entry: {
-      kind: "delegation",
-      requests: [],
+/** A quiet session Mimi dispatched, carrying Mimi's records of it. */
+function mimiRow(
+  id: string,
+  statuses: PetLongTask["status"][],
+  updatedAt = NOW,
+  extra: { stale?: boolean; orphan?: boolean } = {},
+): ProgressRow {
+  const row = sessionRow(id, "next", "idle", "relay", updatedAt);
+  const tasks = statuses.map(
+    (status, index) =>
+      ({
+        id: `${id}-${index}`,
+        status,
+        workspacePath: "/work/relay",
+        objective: id,
+      }) as PetLongTask,
+  );
+  if (row.entry.kind === "session") {
+    row.entry.mimi = {
+      tasks,
+      current: tasks[tasks.length - 1]!,
+      stale: extra.stale ?? false,
       origins: [],
-      tasks: statuses.map(
-        (status, index) =>
-          ({
-            id: `${id}-${index}`,
-            status,
-            workspacePath: "/work/relay",
-            objective: id,
-          }) as PetLongTask,
-      ),
-    },
-  };
+      siblings: [],
+      orphan: extra.orphan ?? false,
+    };
+  }
+  return row;
 }
 
 describe("progress cleanup", () => {
@@ -97,10 +105,21 @@ describe("progress cleanup", () => {
     });
     expect(progressRowCleanup(sessionRow("running", "running", "running", "app"))).toBeNull();
     expect(progressRowCleanup(sessionRow("decision", "pending", "needs-action", "app"))).toBeNull();
-    expect(progressRowCleanup(taskRow("live", ["interrupted", "running"]))).toBeNull();
+    // Work Mimi is still running keeps its row; a quiet one is cleaned together with Mimi's records.
+    expect(progressRowCleanup(mimiRow("live", ["interrupted", "running"]))).toBeNull();
+    const stopped = progressRowCleanup(mimiRow("stopped", ["completed", "interrupted"]))!;
+    expect(stopped.dismissIds).toEqual(["stopped"]);
+    expect(stopped.tasks.map((t) => t.id)).toEqual(["stopped-0", "stopped-1"]);
+    expect(cleanupAbandonsWork(stopped)).toBe(true);
+    expect(cleanupAbandonsWork(progressRowCleanup(mimiRow("ended", ["failed"]))!)).toBe(false);
+    // The session ran again since: a record that looks live no longer protects the row.
     expect(
-      progressRowCleanup(taskRow("stopped", ["interrupted", "failed"]))?.tasks.map((t) => t.id),
-    ).toEqual(["stopped-0", "stopped-1"]);
+      progressRowCleanup(mimiRow("moved-on", ["running"], NOW, { stale: true }))?.dismissIds,
+    ).toEqual(["moved-on"]);
+    // A stand-in row has no session row to hide; only Mimi's record is closed.
+    expect(
+      progressRowCleanup(mimiRow("unlisted", ["paused"], NOW, { orphan: true }))?.dismissIds,
+    ).toEqual([]);
     const registered: ProgressRow = {
       id: "follow-up:r",
       state: "next",
@@ -120,24 +139,24 @@ describe("progress cleanup", () => {
       sessionRow("old-failed", "next", "failed", "app", old),
       sessionRow("new-failed", "next", "failed", "app", NOW - 1),
       sessionRow("old-done", "completed", "completed", "app", old),
-      taskRow("old-task", ["interrupted"], old),
+      mimiRow("old-task", ["interrupted"], old),
     ];
     const stale = staleProgressCleanup(rows, NOW);
     expect(stale.count).toBe(2);
-    expect(stale.cleanup.dismissIds).toEqual(["old-failed"]);
+    expect(stale.cleanup.dismissIds).toEqual(["old-failed", "old-task"]);
     expect(stale.cleanup.tasks.map((task) => task.id)).toEqual(["old-task-0"]);
   });
 
   test("rows group by project, newest project first", () => {
     const groups = groupProgressRowsByProject([
       sessionRow("a1", "next", "failed", "app"),
-      taskRow("r1", ["failed"]),
+      mimiRow("r1", ["failed"]),
       sessionRow("a2", "next", "failed", "app"),
       sessionRow("none", "next", "failed", ""),
     ]);
     expect(groups.map((group) => [group.project, group.rows.map((row) => row.id)])).toEqual([
       ["app", ["a1", "a2"]],
-      ["relay", ["task:r1"]],
+      ["relay", ["r1"]],
       ["", ["none"]],
     ]);
   });

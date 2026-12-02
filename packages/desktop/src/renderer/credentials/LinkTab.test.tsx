@@ -12,8 +12,8 @@ import type { MaskedCredentialView } from "./types";
 import type { LinkSnapshot } from "../../../../link/src/management-types";
 import type { CloudAccountApi, CloudAccountStatus } from "../../shared/cloud-account";
 
-// The mini-DOM cannot host Radix portals, so dialogs render inline (mirrors
-// PetLongTaskSection.test.tsx). Must run before LinkTab/DialogProvider load.
+// The mini-DOM cannot host Radix portals, so dialogs render inline. Must run
+// before LinkTab/DialogProvider load.
 const MockDialogContext = React.createContext(false);
 mock.module("@/components/ui/dialog", () => ({
   Dialog: ({
