@@ -1,4 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import {
+  addTerminal,
+  closeTerminal,
+  cycleTerminal,
+  mergeLegacyTerminalTabs,
+  parseTerminalTabsState,
+  renameTerminal,
+  terminalHistoryKey,
+  terminalPtyBase,
+  type TerminalTabsState,
+} from "./terminalTabsState";
 
 // Each query-suffixed import is a fresh module instance: what a renderer
 // reload gives PanelArea, while terminal shells keyed by tab id survive it.
@@ -82,5 +93,81 @@ describe("CC Room task tabs", () => {
     expect(
       cliSessionForTab({ id: "b", kind: "ccRoom", cliTask: "parent:job-1" }, linked),
     ).toBeUndefined();
+  });
+});
+
+describe("terminal tabs state", () => {
+  const two: TerminalTabsState = {
+    v: 1,
+    terminals: [{ id: "terminal-1" }, { id: "terminal-2", name: "server" }],
+    activeId: "terminal-2",
+  };
+
+  test("parse accepts the v1 shape and rejects junk", () => {
+    expect(parseTerminalTabsState(two)).toEqual(two);
+    expect(parseTerminalTabsState(null)).toBeNull();
+    expect(parseTerminalTabsState({ v: 2, terminals: [] })).toBeNull();
+    // Bad entries are dropped, not fatal.
+    expect(
+      parseTerminalTabsState({ v: 1, terminals: [{ id: 3 }, { id: "terminal-5" }], activeId: "x" }),
+    ).toEqual({ v: 1, terminals: [{ id: "terminal-5" }], activeId: "terminal-5" });
+    expect(parseTerminalTabsState({ v: 1, terminals: [], activeId: null })).toBeNull();
+  });
+
+  test("add activates the new terminal; close activates the left neighbour", () => {
+    const three = addTerminal(two, "terminal-3");
+    expect(three.activeId).toBe("terminal-3");
+    expect(closeTerminal(three, "terminal-3").activeId).toBe("terminal-2");
+    expect(closeTerminal(two, "terminal-1").activeId).toBe("terminal-2");
+    expect(closeTerminal({ ...two, activeId: "terminal-1" }, "terminal-1").activeId).toBe(
+      "terminal-2",
+    );
+    expect(closeTerminal(closeTerminal(two, "terminal-1"), "terminal-2").terminals).toEqual([]);
+  });
+
+  test("rename trims, caps at 64 chars and clears on empty", () => {
+    expect(renameTerminal(two, "terminal-1", "  api  ").terminals[0]).toEqual({
+      id: "terminal-1",
+      name: "api",
+    });
+    expect(renameTerminal(two, "terminal-2", "").terminals[1]).toEqual({ id: "terminal-2" });
+    expect(renameTerminal(two, "terminal-1", "x".repeat(80)).terminals[0]!.name).toHaveLength(64);
+  });
+
+  test("cycle wraps both ways", () => {
+    expect(cycleTerminal(two, 1).activeId).toBe("terminal-1");
+    expect(cycleTerminal(two, -1).activeId).toBe("terminal-1");
+  });
+
+  test("keys: history key is bucket-free, pty base keeps the legacy shape", () => {
+    expect(terminalHistoryKey("terminal-1")).toBe("term:terminal-1");
+    expect(terminalPtyBase("p::s", "terminal-1")).toBe("term:p::s:terminal-1");
+  });
+
+  test("legacy terminal tabs merge into the first one, keeping ids and names", () => {
+    const tabs = [
+      { id: "files-1", kind: "files" },
+      { id: "terminal-1", kind: "terminal" },
+      { id: "terminal-2", kind: "terminal", terminalName: "server" },
+    ];
+    const merged = mergeLegacyTerminalTabs(tabs, "terminal-2");
+    expect(merged.tabs).toEqual([
+      { id: "files-1", kind: "files" },
+      {
+        id: "terminal-1",
+        kind: "terminal",
+        restore: {
+          v: 1,
+          terminals: [{ id: "terminal-1" }, { id: "terminal-2", name: "server" }],
+          activeId: "terminal-2",
+        },
+      },
+    ]);
+    expect(merged.activeId).toBe("terminal-1");
+  });
+
+  test("an already-migrated tab passes through unchanged", () => {
+    const tabs = [{ id: "terminal-1", kind: "terminal", restore: two }];
+    expect(mergeLegacyTerminalTabs(tabs, "terminal-1")).toEqual({ tabs, activeId: "terminal-1" });
   });
 });
