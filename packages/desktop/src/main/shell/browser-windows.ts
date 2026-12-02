@@ -1,6 +1,10 @@
 import { registerLoginPopups } from "../browser-host/login-popup.js";
 import { BrowserWindow, ipcMain, type WebContents } from "electron";
-import { HTML_PREVIEW_PARTITION, HTML_PREVIEW_SCHEME } from "../../shared/html-preview.js";
+import {
+  HTML_PREVIEW_PARTITION,
+  HTML_PREVIEW_SCHEME,
+  isHtmlPreviewPath,
+} from "../../shared/html-preview.js";
 import { htmlPreviewGrantOwner, isSameHtmlPreview } from "../html-preview-protocol.js";
 import { resolve } from "node:path";
 import {
@@ -178,6 +182,20 @@ export function createBrowserWindowShell({
       };
       if (attached.kind === "html-preview") {
         hardenHtmlPreviewGuest(guest, win);
+        // A browser-panel tab showing a local page is one of the conversation's
+        // tabs (the renderer registers it like any other); a Files-panel
+        // preview never registers and simply expires with its guest.
+        rememberAttachedGuest({ guest, windowId: win.id, partition: HTML_PREVIEW_PARTITION });
+        if (popoutSource) {
+          registerAttachedGuestMetadata({
+            guestId: guest.id,
+            windowId: win.id,
+            partition: HTML_PREVIEW_PARTITION,
+            bucket: popoutSource.bucket,
+            source: "popout",
+            active: true,
+          });
+        }
         return;
       }
       if (attached.kind === "panel-app") {
@@ -303,7 +321,9 @@ export function createBrowserWindowShell({
         throw new Error("invalid browser popout URL");
       }
       const parsed = new URL(initialUrl);
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      // A local page pops out by its file address; the popout mints its own preview.
+      const localPage = parsed.protocol === "file:" && isHtmlPreviewPath(parsed.pathname);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:" && !localPage) {
         throw new Error("browser popout URL must use HTTP or HTTPS");
       }
       normalizedUrl = parsed.toString();
@@ -315,5 +335,10 @@ export function createBrowserWindowShell({
   });
 
   registerBrowserPopoutIpc({ mainWindows, popoutParents, browserAnchorsByParent });
-  return { hardenWebviewGuests, releaseParent: (id: number) => browserAnchorsByParent.delete(id) };
+  return {
+    hardenWebviewGuests,
+    releaseParent: (id: number) => browserAnchorsByParent.delete(id),
+    /** A browser popout window may open local pages like the main window. */
+    isBrowserPopout: (contents: WebContents) => popoutParents.has(contents.id),
+  };
 }

@@ -24,6 +24,12 @@ export const WebviewHost = React.forwardRef<
   {
     initialUrl: string;
     partition?: string;
+    /**
+     * The guest's own partition when it differs from the session's profile
+     * partition (a local page runs in the isolated preview partition). The
+     * session bucket keeps its profile partition either way.
+     */
+    guestPartition?: string;
     bucket?: string;
     engineSessionId?: string | null;
     onDomReady?: () => void;
@@ -31,7 +37,15 @@ export const WebviewHost = React.forwardRef<
     active?: boolean;
   }
 >(function WebviewHost(
-  { initialUrl, partition = "persist:browser", bucket, engineSessionId, onDomReady, active = true },
+  {
+    initialUrl,
+    partition = "persist:browser",
+    guestPartition,
+    bucket,
+    engineSessionId,
+    onDomReady,
+    active = true,
+  },
   ref,
 ) {
   const viewRef = useRef<WebviewElement | null>(null);
@@ -42,6 +56,7 @@ export const WebviewHost = React.forwardRef<
   // in. Partitions isolate browser login profiles; project sessions may share
   // a profile while keeping separate tabs. The caller remounts on profile changes.
   const frozenPartition = useRef(partition).current;
+  const frozenGuestPartition = useRef(guestPartition ?? partition).current;
   const ready = useRef(false);
 
   useEffect(() => {
@@ -62,7 +77,7 @@ export const WebviewHost = React.forwardRef<
         window.codeshell.registerBrowserGuest({
           guestId,
           bucket,
-          partition: frozenPartition,
+          partition: frozenGuestPartition,
           engineSessionId,
           // A tab the user is not viewing is still one of the conversation's
           // tabs, so the agent can list it; it is never registered as the
@@ -85,14 +100,14 @@ export const WebviewHost = React.forwardRef<
     return () => {
       view.removeEventListener("dom-ready", handleDomReady);
     };
-  }, [active, bucket, engineSessionId, frozenPartition, onDomReady]);
+  }, [active, bucket, engineSessionId, frozenPartition, frozenGuestPartition, onDomReady]);
 
   return (
     <webview
       ref={viewRef as unknown as React.Ref<HTMLElement>}
       {...popupAttribute}
       src={frozenSrc}
-      partition={frozenPartition}
+      partition={frozenGuestPartition}
       style={{ width: "100%", height: "100%", display: "flex" }}
     />
   );

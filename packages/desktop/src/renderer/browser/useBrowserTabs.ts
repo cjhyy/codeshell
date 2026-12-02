@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { parseBrowserGuestLinkIpcMessage, type GuestLinkRequest } from "../../browser-guest-link";
 import { NEW_TAB, freshTab, normalizeUrl, type Tab, type WebviewElement } from "./types";
+import { fileUrlForPath, localHtmlPathFromInput, localPageForPath, pageAddress } from "./localPage";
 
 export const OPEN_TAB_RATE_WINDOW_MS = 1000;
 export const OPEN_TAB_MAX_PER_RATE_WINDOW = 6;
@@ -51,6 +52,7 @@ export function useBrowserTabs(
   initialUrl: string | undefined,
   openUrl: { url: string; nonce: number } | undefined,
   bucket?: string,
+  onLocalPageUnavailable?: (path: string) => void,
 ): {
   tabs: Tab[];
   activeId: string;
@@ -62,9 +64,15 @@ export function useBrowserTabs(
   patchTab: (id: string, patch: Partial<Tab>) => void;
   closeTab: (id: string) => void;
   openInNewTab: (url: string) => void;
+  openLocalPage: (absolutePath: string) => Promise<void>;
   navigate: (raw: string) => void;
 } {
-  const [tabs, setTabs] = useState<Tab[]>(() => [freshTab(initialUrl)]);
+  // A popped-out local page reopens through openLocalPage (below), which mints
+  // this window's own preview origin; it never loads a file: URL directly.
+  const initialLocalPath = useRef(initialUrl ? localHtmlPathFromInput(initialUrl) : null).current;
+  const [tabs, setTabs] = useState<Tab[]>(() => [
+    freshTab(initialLocalPath ? undefined : initialUrl),
+  ]);
   const currentTabs = useRef(tabs);
   currentTabs.current = tabs;
   const [activeId, setActiveId] = useState<string>(() => tabs[0].id);
@@ -134,6 +142,58 @@ export function useBrowserTabs(
     setActiveId(tab.id);
   }, []);
 
+  const localPageUnavailable = useRef(onLocalPageUnavailable);
+  localPageUnavailable.current = onLocalPageUnavailable;
+  // A local .html page is an ordinary tab whose guest loads the page's own
+  // preview origin. Reopening a page that already has a tab selects and
+  // reloads it, so an edited page shows its latest version.
+  const openLocalPage = useCallback(async (absolutePath: string): Promise<void> => {
+    const address = fileUrlForPath(absolutePath);
+    const open = currentTabs.current.find(
+      (tab) => tab.local && pageAddress(tab).split("#")[0] === address,
+    );
+    if (open) {
+      setActiveId(open.id);
+      setTabs((prev) =>
+        prev.map((tab) => (tab.id === open.id ? { ...tab, error: undefined } : tab)),
+      );
+      try {
+        tabViews.current.get(open.id)?.reload();
+      } catch {
+        /* not attached yet: selecting it mounts the guest */
+      }
+      return;
+    }
+    let url: string | undefined;
+    try {
+      url = (await window.codeshell.readLocalFilePreview?.(absolutePath, { html: true }))
+        ?.htmlPreviewUrl;
+    } catch {
+      url = undefined;
+    }
+    if (!url) {
+      localPageUnavailable.current?.(absolutePath);
+      return;
+    }
+    const name = absolutePath.split(/[\\/]/).pop() || absolutePath;
+    const tab: Tab = {
+      ...freshTab(),
+      url,
+      draft: address,
+      title: name,
+      local: localPageForPath(absolutePath),
+    };
+    // Like a chat link: a lone blank landing tab becomes the page.
+    const landing = currentTabs.current;
+    if (landing.length === 1 && landing[0].url === NEW_TAB) tab.id = landing[0].id;
+    setTabs((prev) =>
+      prev.some((existing) => existing.id === tab.id)
+        ? prev.map((existing) => (existing.id === tab.id ? tab : existing))
+        : [...prev, tab],
+    );
+    setActiveId(tab.id);
+  }, []);
+
   // A tab keeps its guest while another tab is selected. Background redirects
   // and failures must update that tab, never the current address bar/history.
   useEffect(() => {
@@ -165,7 +225,10 @@ export function useBrowserTabs(
       const onNavigate = (e: Event) => {
         const url = (e as unknown as { url: string }).url;
         // A real navigation committed → the page loaded; clear any prior error.
-        if (url && url !== NEW_TAB) patchTab(tabId, { url, draft: url, error: undefined });
+        if (url && url !== NEW_TAB) {
+          const tab = currentTabs.current.find((candidate) => candidate.id === tabId);
+          patchTab(tabId, { url, draft: pageAddress({ ...tab, url }), error: undefined });
+        }
         refreshNav();
       };
       const onFail = (e: Event) => {
@@ -219,7 +282,8 @@ export function useBrowserTabs(
           liveUrl !== NEW_TAB &&
           liveUrl !== currentTabs.current.find((tab) => tab.id === tabId)?.url
         ) {
-          patchTab(tabId, { url: liveUrl, draft: liveUrl });
+          const tab = currentTabs.current.find((candidate) => candidate.id === tabId);
+          patchTab(tabId, { url: liveUrl, draft: pageAddress({ ...tab, url: liveUrl }) });
         }
         const liveTitle = view.getTitle?.();
         if (liveTitle) patchTab(tabId, { title: liveTitle });
@@ -242,8 +306,19 @@ export function useBrowserTabs(
 
   const navigate = useCallback(
     (raw: string) => {
+      const localPath = localHtmlPathFromInput(raw);
+      if (localPath) {
+        void openLocalPage(localPath);
+        return;
+      }
       const url = normalizeUrl(raw);
       if (!url) return;
+      // A local page's guest lives in the isolated preview partition; a web
+      // address belongs in an ordinary tab with the profile's login state.
+      if (active.local) {
+        openInNewTab(url);
+        return;
+      }
       // `src` is frozen at the tab's initial url (see WebviewHost), so it never
       // re-drives navigation. In-tab navigations are imperative via loadURL.
       // EXCEPT leaving the NEW_TAB landing: there's no <webview> mounted yet, so
@@ -260,8 +335,26 @@ export function useBrowserTabs(
         patchTab(activeId, { url, draft: url });
       }
     },
-    [activeId, active.url, patchTab],
+    [activeId, active.url, active.local, openInNewTab, openLocalPage, patchTab],
   );
+
+  const initialLocalOpened = useRef(false);
+  useEffect(() => {
+    if (!initialLocalPath || initialLocalOpened.current) return;
+    initialLocalOpened.current = true;
+    void openLocalPage(initialLocalPath);
+  }, [initialLocalPath, openLocalPage]);
+
+  // A web link followed inside a local page opens in an ordinary tab.
+  useEffect(() => {
+    const off = window.codeshell.onHtmlPreviewOpenUrl?.(({ preview, url }) => {
+      const host = hostOf(preview);
+      if (!host || !currentTabs.current.some((tab) => tab.local && hostOf(tab.url) === host))
+        return;
+      openInNewTab(url);
+    });
+    return () => off?.();
+  }, [openInNewTab]);
 
   // A link inside a guest page wanted a new window (target=_blank / window.open).
   // Main denies the native popup and routes the URL here; open it as a new tab so
@@ -297,6 +390,11 @@ export function useBrowserTabs(
     if (!openUrl) return;
     if (lastOpenUrlNonce.current === openUrl.nonce) return;
     lastOpenUrlNonce.current = openUrl.nonce;
+    const localPath = localHtmlPathFromInput(openUrl.url);
+    if (localPath) {
+      void openLocalPage(localPath);
+      return;
+    }
     const norm = normalizeUrl(openUrl.url);
     if (!norm) return;
     setTabs((prev) => {
@@ -308,7 +406,7 @@ export function useBrowserTabs(
       setActiveId(tab.id);
       return [...prev, tab];
     });
-  }, [openUrl]);
+  }, [openUrl, openLocalPage]);
 
   const closeTab = useCallback(
     (id: string) => {
@@ -337,6 +435,15 @@ export function useBrowserTabs(
     patchTab,
     closeTab,
     openInNewTab,
+    openLocalPage,
     navigate,
   };
+}
+
+function hostOf(url: string): string | null {
+  try {
+    return new URL(url).host || null;
+  } catch {
+    return null;
+  }
 }

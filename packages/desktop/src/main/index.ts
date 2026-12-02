@@ -1055,6 +1055,7 @@ const { sweepStaleWorktrees } = registerGitReviewIpc({
 registerWorkspaceFilesIpc({
   appRendererNavigation,
   mainWindows,
+  isBrowserPopout: browserWindows.isBrowserPopout,
   assertRendererSessionAccess,
   business: desktopHost.callBusiness,
   documentSignal: desktopHost.documentSignal,

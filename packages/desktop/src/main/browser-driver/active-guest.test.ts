@@ -18,6 +18,7 @@ import {
   sessionIdsForBucket,
 } from "./active-guest.js";
 import { createSessionPanelTabs } from "../browser-runtime/session-tabs.js";
+import { HTML_PREVIEW_PARTITION } from "../../shared/html-preview.js";
 
 class FakeGuest extends EventEmitter {
   destroyed = false;
@@ -225,6 +226,35 @@ describe("bucket-aware browser guest registry", () => {
     expect(activeGuestForBucket(bucket)?.guest).toBe(hidden);
     registerAttachedGuestMetadata({ guestId: 55, windowId: 7, bucket, partition });
     expect(activeGuestForBucket(bucket)?.guest).toBe(viewed);
+  });
+
+  // A local .html page is an ordinary tab of the panel, in the isolated preview
+  // partition; it never becomes the bucket's login jar.
+  test("a local page tab is one of the bucket's tabs without redefining its partition", () => {
+    const bucket = "bucket-a";
+    const partition = browserPartitionForBucket(bucket);
+    registerSessionBucket("session-a", bucket, partition);
+    const web = guest(56, "https://web.example/", "Web");
+    const page = guest(57, `cshtml://${"c".repeat(32)}/index.html`, "Page");
+    rememberAttachedGuest({ guest: web, windowId: 7, partition });
+    rememberAttachedGuest({ guest: page, windowId: 7, partition: HTML_PREVIEW_PARTITION });
+    registerAttachedGuestMetadata({ guestId: 56, windowId: 7, bucket, partition, active: false });
+    registerAttachedGuestMetadata({
+      guestId: 57,
+      windowId: 7,
+      bucket,
+      partition: HTML_PREVIEW_PARTITION,
+    });
+
+    expect(activeGuestForSession("session-a")?.guest).toBe(page);
+    expect(activeGuestForSession("session-a")?.partition).toBe(HTML_PREVIEW_PARTITION);
+    expect(listGuestsForBucket(bucket).map((tab) => tab.tabId)).toEqual(["56", "57"]);
+    expect(registeredPartitionForBucket(bucket)).toBe(partition);
+    expect(partitionForSession("session-a")).toBe(partition);
+    // The preview partition is not a login jar a session can be bound to.
+    expect(() => registerSessionBucket("session-b", bucket, HTML_PREVIEW_PARTITION)).toThrow(
+      /partition/i,
+    );
   });
 
   test("rejects renderer-forged guest ids, owner windows, partitions, and session rebinds", () => {
