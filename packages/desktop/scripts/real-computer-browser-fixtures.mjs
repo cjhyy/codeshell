@@ -295,9 +295,33 @@ export async function verifyRealBrowserFixtures({
                   error: choose[1]?.result?.content?.[0]?.text?.slice(0, 300),
                 }),
             );
+            const pickerList = await invoke(
+              [{ name: "list_windows", arguments: { pid } }],
+              "identify the owned Chrome chooser window",
+            );
+            const pickerWindows = (pickerList[0]?.result?.structuredContent?.windows ?? []).filter(
+              (w) => w.pid === pid && w.layer === 0,
+            );
+            const newWindows = pickerWindows.filter(
+              (w) => !windows.some((before) => before.window_id === w.window_id),
+            );
+            await evidence("own-browser-picker-windows.json", {
+              original: target.window_id,
+              windows: pickerWindows.map((w) => ({
+                id: w.window_id,
+                layer: w.layer,
+                frontmost: w.frontmost,
+              })),
+            });
+            assert(
+              newWindows.length === 1,
+              "Chrome did not expose a unique new chooser window for background input",
+            );
+            const pickerId = newWindows[0].window_id;
+            const readPicker = { ...read, arguments: { ...read.arguments, window_id: pickerId } };
             const sheet =
-              (await invoke([read], "inspect the owned file chooser"))[0]?.result?.structuredContent
-                ?.elements ?? [];
+              (await invoke([readPicker], "inspect the newly opened native chooser"))[0]?.result
+                ?.structuredContent?.elements ?? [];
             // Only select the exact randomized file we just downloaded and verified.
             const filename = sheet.find(
               (e) => e.element_token && (e.label === downloadName || e.value === downloadName),
@@ -325,12 +349,12 @@ export async function verifyRealBrowserFixtures({
             }
             const clickObserved = (tokenFrom) => ({
               name: "click",
-              arguments: { pid, window_id: target.window_id },
+              arguments: { pid, window_id: pickerId },
               tokenFrom,
             });
             const selected = await invoke(
               [
-                read,
+                readPicker,
                 clickObserved({
                   call: 0,
                   role: filename.role,
@@ -339,7 +363,7 @@ export async function verifyRealBrowserFixtures({
                     ? { label: downloadName }
                     : { value: downloadName }),
                 }),
-                read,
+                readPicker,
               ],
               "select the downloaded receipt in the native file chooser",
             );
@@ -366,7 +390,11 @@ export async function verifyRealBrowserFixtures({
             );
             assert(open && open.enabled !== false, "The selected file cannot be opened");
             const confirmed = await invoke(
-              [read, clickObserved({ call: 0, role: "AXButton", label: open.label }), read],
+              [
+                readPicker,
+                clickObserved({ call: 0, role: "AXButton", label: open.label }),
+                readPicker,
+              ],
               "attach the selected fixture receipt",
             );
             const activation = confirmed[1];
