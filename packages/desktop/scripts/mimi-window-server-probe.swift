@@ -223,13 +223,13 @@ case "observe-editor-typing":
     if age < 0.3 && event > start && event > last + 0.015 {
       if first == 0 || (!signaled && event - last > 1) { first = event }
       last = event
-      if !signaled && last - first > 0.5 {
+      // Brief setup keystrokes leave the check armed for the next typing burst.
+      if !signaled && last - first >= 3 {
         try Data().write(to: URL(fileURLWithPath: args[4]), options: .atomic)
         signaled = true
       }
     }
     if signaled && now - last > 1.2 {
-      guard last - first >= 3 else { fputs("Type continuously for at least four seconds.\n", stderr); exit(4) }
       emit(["firstKey": first * 1000, "lastKey": last * 1000])
       exit(0)
     }
