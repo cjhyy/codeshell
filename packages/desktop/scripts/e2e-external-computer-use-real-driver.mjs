@@ -15,6 +15,7 @@
  * Pass --calculator-only to exercise Calculator without opening TextEdit or
  * inspecting its saved-state directories. --verify-typing-yield waits for an operator
  * to type x repeatedly in the owned TextEdit document for six seconds.
+ * --exercise-input-yield replays the keyboard activity clock for PID-scoped native test keystrokes.
  *
  * The bundle must be one macOS already trusts for Accessibility (for example
  * the helper inside an installed CodeShell). A freshly built helper is ad-hoc
@@ -32,7 +33,8 @@
  *   screen-recording confirmation).
  * - A click's or set_value's target is resolved from the tree read in the same
  *   turn and is sent only when exactly one element matches.
- * - The user-activity clock is the machine's real one; nothing fakes idleness.
+ * - The operator run uses the real idle clock. The opt-in replay also counts
+ *   each native test keystroke delivered to the owned document as activity.
  * - The ⌘⇧Esc stop shortcut stays virtual, so an installed CodeShell keeps it.
  */
 import { performance } from "node:perf_hooks";
@@ -65,6 +67,8 @@ import {
   waitFor,
 } from "./external-computer-use-acceptance-kit.mjs";
 
+const operatorTyping = process.argv.includes("--verify-typing-yield");
+const exerciseInput = process.argv.includes("--exercise-input-yield");
 const execFile = promisify(execFileCallback);
 const OPT_IN = "act-on-my-desktop";
 const bundle = process.env.CODESHELL_E2E_REAL_COMPUTER_USE_BUNDLE;
@@ -326,7 +330,7 @@ async function setValueInOwnEditor() {
     `acceptance: approved set_value landed and read back: ${JSON.stringify(setValue.result.structuredContent ?? setValue.result.content?.[0]?.text ?? "").slice(0, 300)}`,
   );
 
-  if (process.argv.includes("--verify-typing-yield")) {
+  if (operatorTyping || exerciseInput) {
     await permissionMode(/完全访问权限|Full access/);
     const probe = join(isolated.home, "typing-probe");
     await run("/usr/bin/swiftc", [
@@ -336,44 +340,84 @@ async function setValueInOwnEditor() {
     ]);
     const marker = "CodeShell resumed after typing";
     const typingSignal = join(isolated.home, "operator-is-typing");
-    const initialCalls = (await cli.computerCalls()).length;
+    if (exerciseInput) {
+      await app.evaluate(({ powerMonitor }, activity) => {
+        const fs = process.getBuiltinModule("node:fs");
+        const realIdle = powerMonitor.getSystemIdleTime.bind(powerMonitor);
+        powerMonitor.getSystemIdleTime = () => {
+          const sample = fs.statSync(activity, { throwIfNoEntry: false });
+          return sample
+            ? Math.min(realIdle(), Math.floor((Date.now() - sample.mtimeMs) / 1000))
+            : realIdle();
+        };
+      }, typingSignal + ".activity");
+    }
     await cli.scriptCodex([
       {
         computer: [
           readEditor,
-          { ...readEditor, waitForFile: typingSignal },
           {
             name: "set_value",
             arguments: { pid: editorPid, window_id: editorWindow, value: marker },
-            tokenFrom: { call: 1, role: "AXTextArea" },
+            tokenFrom: { call: 0, role: "AXTextArea" },
           },
           readEditor,
         ],
         text: "real codex: verified typing yield",
       },
     ]);
-    await send(win, "codex, update the test document when its user pauses");
-    await waitFor(
-      async () => (await cli.computerCalls()).length > initialCalls,
-      "TextEdit setup read",
-    );
-    await evidence("operator-typing-ready.json", {
-      pid: editorPid,
-      windowId: editorWindow,
-      documentText: VALUE,
-    });
-    console.log(
-      "acceptance: in the owned TextEdit document showing " +
-        VALUE +
-        ", type x repeatedly for six seconds, then pause",
-    );
-    const keys = await run(probe, [
-      "observe-editor-typing",
-      String(editorPid),
-      String(editorWindow),
-      typingSignal,
+    // Prepare the composer before the target becomes active. Dispatch Enter
+    // inside this renderer only after input starts, keeping TextEdit in front.
+    const composer = win.locator("textarea:visible").last();
+    await composer.fill("codex, update the test document when its user pauses");
+    if (operatorTyping) {
+      await evidence("operator-typing-ready.json", {
+        pid: editorPid,
+        windowId: editorWindow,
+        documentText: VALUE,
+      });
+      console.log(
+        "acceptance: type x repeatedly for six seconds in the owned TextEdit document: " + VALUE,
+      );
+    }
+    const probeOperation = operatorTyping ? "observe-editor-typing" : "exercise-editor-input";
+    let probeFinished = false;
+    const [times] = await Promise.all([
+      run(probe, [probeOperation, String(editorPid), String(editorWindow), typingSignal])
+        .then(async (stdout) => {
+          const times = JSON.parse(
+            stdout
+              .trim()
+              .split("\n")
+              .find((line) => line.startsWith("{")),
+          );
+          await evidence("textedit-input-timing.json", { source: probeOperation, ...times });
+          return times;
+        })
+        .finally(() => {
+          probeFinished = true;
+        }),
+      (async () => {
+        await waitFor(
+          () =>
+            readFile(typingSignal).then(
+              () => true,
+              () => {
+                assert(!probeFinished, "Input probe ended before the first burst");
+                return false;
+              },
+            ),
+          "input in the fixture window",
+          30 * 60_000,
+        );
+        await composer.dispatchEvent("keydown", {
+          key: "Enter",
+          code: "Enter",
+          bubbles: true,
+          cancelable: true,
+        });
+      })(),
     ]);
-    const times = JSON.parse(keys.trim());
     const turn = await codexTurn(8);
     const notices = await app.evaluate(() => globalThis.fixturePresentation);
     const matches = notices.filter((e) => e.pid === editorPid && e.windowId === editorWindow);
@@ -383,9 +427,15 @@ async function setValueInOwnEditor() {
     const released = matches.find((e) => e.kind === "released" && e.at > times.lastKey);
     const readText = (entry) =>
       structured(entry).elements?.find((e) => e.role === "AXTextArea")?.value;
-    const typed = readText(turn.computer[1])?.includes("xx") === true;
-    const landed = readText(turn.computer[3]) === marker;
-    await evidence("real-typing-yield.json", { ...times, notices: matches, typed, landed });
+    const typed = readText(turn.computer[0])?.includes("xx") === true;
+    const landed = readText(turn.computer[2]) === marker;
+    await evidence("real-typing-yield.json", {
+      source: probeOperation,
+      ...times,
+      notices: matches,
+      typed,
+      landed,
+    });
     assert(
       typed && held && released && landed,
       "TextEdit did not show native typing, hold, release, and the subsequent write",
@@ -427,7 +477,7 @@ try {
 
   app = await launchCodeShellElectron({
     appDir,
-    runtimeTimeoutMs: process.argv.includes("--verify-typing-yield") ? 35 * 60_000 : undefined,
+    runtimeTimeoutMs: operatorTyping ? 35 * 60_000 : undefined,
     home: isolated.home,
     userDataDir: isolated.userDataDir,
     env: {
@@ -841,8 +891,7 @@ try {
       "The window tracker reported a hidden target but the companion showed no background card",
     );
   }
-  if (editorSkipped && process.argv.includes("--verify-typing-yield"))
-    throw new Error(editorSkipped);
+  if (editorSkipped && (operatorTyping || exerciseInput)) throw new Error(editorSkipped);
   if (editorSkipped) console.log(`acceptance: set_value skipped — ${editorSkipped}`);
   else await setValueInOwnEditor();
 

@@ -199,6 +199,34 @@ case "front":
   app.run()
 case "frontmost":
   emit(["pid": Int(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1)])
+case "exercise-editor-input":
+  guard args.count == 5, let pid = Int32(args[2]), let id = Int(args[3]),
+    let editor = NSRunningApplication(processIdentifier: pid), editor.bundleIdentifier == "com.apple.TextEdit",
+    windows(pid: pid).filter({ $0.layer == 0 }).map({ $0.id }) == [id] else { exit(2) }
+  editor.activate(options: [])
+  for _ in 0..<50 {
+    if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { break }
+    RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+  }
+  var first = 0.0, last = 0.0
+  for i in 0..<40 {
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+      windows(pid: pid).first(where: { $0.layer == 0 })?.id == id else {
+      fputs("TextEdit lost focus during the input replay.\n", stderr); exit(3)
+    }
+    for down in [true, false] {
+      let event = CGEvent(keyboardEventSource: nil, virtualKey: 7, keyDown: down)!
+      var x: UniChar = 120
+      event.keyboardSetUnicodeString(stringLength: 1, unicodeString: &x)
+      event.postToPid(pid)
+    }
+    last = Date().timeIntervalSince1970 * 1000
+    if i == 0 { first = last }
+    try Data().write(to: URL(fileURLWithPath: args[4] + ".activity"), options: .atomic)
+    if i == 7 { try Data().write(to: URL(fileURLWithPath: args[4]), options: .atomic) }
+    RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+  }
+  emit(["firstKey": first, "lastKey": last])
 case "observe-editor-typing":
   guard args.count == 5, let pid = Int32(args[2]), let id = Int(args[3]),
     let editor = NSRunningApplication(processIdentifier: pid),
