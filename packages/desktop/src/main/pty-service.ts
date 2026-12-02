@@ -253,7 +253,8 @@ const MAX_BUFFER = 256 * 1024; // 256 KB
 
 function appendBuffer(s: Session, data: string): void {
   s.buffer += data;
-  if (s.buffer.length > MAX_BUFFER) s.buffer = s.buffer.slice(s.buffer.length - MAX_BUFFER);
+  // Cut at a line start so replayed/saved text never begins mid-escape sequence.
+  if (s.buffer.length > MAX_BUFFER) s.buffer = trimHistory(s.buffer, MAX_BUFFER);
 }
 
 function webContentsId(wc: PtyOwner): number | undefined {

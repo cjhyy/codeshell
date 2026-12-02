@@ -19,14 +19,17 @@ export const MAX_TERMINALS = 20;
 const TERMINAL_ID_RE = /^[A-Za-z0-9_.:@-]{1,128}$/;
 const NAME_MAX = 64;
 
-/** Saved text is keyed without the bucket so a draft→session move keeps it. */
-export function terminalHistoryKey(terminalId: string): string {
-  return `term:${terminalId}`;
-}
-
 /** Same shape the single-terminal tab used, so a reload reattaches legacy shells. */
 export function terminalPtyBase(bucket: string, terminalId: string): string {
   return `term:${bucket}:${terminalId}`;
+}
+
+/**
+ * Saved text is keyed per session: old layouts reuse ids like `terminal-1` in
+ * many sessions, so an id alone would share (and leak) text between them.
+ */
+export function terminalHistoryKey(bucket: string, terminalId: string): string {
+  return terminalPtyBase(bucket, terminalId);
 }
 
 function cleanName(name: unknown): string | undefined {

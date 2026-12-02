@@ -173,7 +173,7 @@ export function TerminalPanel({
           key={e.id}
           cwd={cwd}
           ptyBase={terminalPtyBase(bucket, e.id)}
-          historyKey={terminalHistoryKey(e.id)}
+          historyKey={terminalHistoryKey(bucket, e.id)}
           engineSessionId={engineSessionId}
           active={e.id === state.activeId}
           focusRequest={focusTarget?.id === e.id ? focusTarget.n : 0}

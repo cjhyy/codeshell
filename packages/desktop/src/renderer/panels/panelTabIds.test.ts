@@ -147,9 +147,22 @@ describe("terminal tabs state", () => {
     expect(cycleTerminal(two, -1).activeId).toBe("terminal-1");
   });
 
-  test("keys: history key is bucket-free, pty base keeps the legacy shape", () => {
-    expect(terminalHistoryKey("terminal-1")).toBe("term:terminal-1");
+  test("keys: pty base keeps the legacy shape; history key is per session", () => {
     expect(terminalPtyBase("p::s", "terminal-1")).toBe("term:p::s:terminal-1");
+    expect(terminalHistoryKey("p::s", "terminal-1")).toBe("term:p::s:terminal-1");
+  });
+
+  test("the same terminal id in two sessions never shares saved text", () => {
+    const a = terminalHistoryKey("proj::s-a", "terminal-1");
+    const b = terminalHistoryKey("proj::s-b", "terminal-1");
+    expect(a).not.toBe(b);
+    // Realistic buckets (UUID project, s-<base36>-<hex> session) pass the Host's id check.
+    const real = terminalHistoryKey(
+      "3f1c2b9e-8d47-4a5e-9b1a-2c3d4e5f6a7b::s-mabc123-1a2b3c4d",
+      "terminal-1764633600000",
+    );
+    expect(/^[A-Za-z0-9_.:@-]+$/.test(real) && !real.includes("..")).toBe(true);
+    expect(terminalHistoryKey("__no_repo__::_none_", "terminal-1")).toMatch(/^term:/);
   });
 
   test("legacy terminal tabs merge into the first one, keeping ids and names", () => {

@@ -33,7 +33,7 @@ export async function closeTerminals(
   await Promise.all(
     terminalIds.map((id) =>
       window.codeshell
-        .ptyKill(ptyId(bucket, id), { historyKey: terminalHistoryKey(id) })
+        .ptyKill(ptyId(bucket, id), { historyKey: terminalHistoryKey(bucket, id) })
         .catch(() => undefined),
     ),
   );
@@ -53,7 +53,7 @@ export async function forgetSessionTerminals(bucket: string): Promise<void> {
   await Promise.all(
     ids.map((id) =>
       window.codeshell
-        .ptyKill(ptyId(bucket, id), { historyKey: terminalHistoryKey(id) })
+        .ptyKill(ptyId(bucket, id), { historyKey: terminalHistoryKey(bucket, id) })
         .catch(() => undefined),
     ),
   );

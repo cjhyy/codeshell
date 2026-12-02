@@ -130,7 +130,7 @@ describe("TerminalPanel workspace root", () => {
     expect(starts).toEqual([
       {
         sessionId: "term:bucket:1@window-7",
-        historyKey: "term:1",
+        historyKey: "term:bucket:1",
         cwd: "/repo/.worktrees/feature",
         cols: 80,
         rows: 24,
@@ -159,7 +159,7 @@ describe("TerminalPanel workspace root", () => {
     expect(starts).toEqual([
       {
         sessionId: "term:bucket:2@window-7",
-        historyKey: "term:2",
+        historyKey: "term:bucket:2",
         cwd: "/repo/.worktrees/feature",
         engineSessionId: "engine-1",
         cols: 80,
@@ -187,8 +187,8 @@ describe("TerminalPanel sub-tabs", () => {
       await flushMicrotasks();
     });
     expect(starts.map((s) => [s.sessionId, s.historyKey])).toEqual([
-      ["term:p::s:terminal-1@window-7", "term:terminal-1"],
-      ["term:p::s:terminal-9@window-7", "term:terminal-9"],
+      ["term:p::s:terminal-1@window-7", "term:p::s:terminal-1"],
+      ["term:p::s:terminal-9@window-7", "term:p::s:terminal-9"],
     ]);
   });
 
@@ -235,7 +235,7 @@ describe("TerminalPanel sub-tabs", () => {
     expect(ids[1]).toMatch(/^terminal-\d+$/);
     expect(ids[1]).not.toBe("terminal-1");
     expect(seen.at(-1)!.activeId).toBe(ids[1]!);
-    expect(starts.at(-1)!.historyKey).toBe(`term:${ids[1]}`);
+    expect(starts.at(-1)!.historyKey).toBe(`term:p::s:${ids[1]}`);
   });
 
   test("closing the last idle shell removes the dock tab", async () => {
@@ -255,7 +255,7 @@ describe("TerminalPanel sub-tabs", () => {
       await flushMicrotasks();
     });
     expect(removed).toBe(1);
-    expect(kills.map((k) => k.historyKey ?? "probe")).toEqual(["probe", "term:terminal-1"]);
+    expect(kills.map((k) => k.historyKey ?? "probe")).toEqual(["probe", "term:p::s:terminal-1"]);
   });
 
   const twoShells = {
@@ -372,7 +372,7 @@ describe("terminal lifecycle", () => {
     expect(asked).toBe(false);
     expect(kills).toEqual([
       { sessionId: "term:p::s:terminal-1@window-7", probe: true },
-      { sessionId: "term:p::s:terminal-1@window-7", historyKey: "term:terminal-1" },
+      { sessionId: "term:p::s:terminal-1@window-7", historyKey: "term:p::s:terminal-1" },
     ]);
   });
 
@@ -425,7 +425,10 @@ describe("terminal lifecycle", () => {
         activeId: "terminal-1",
       });
     await forgetSessionTerminals("p::s");
-    expect(kills.map((k) => k.historyKey)).toEqual(["term:terminal-1", "term:terminal-4"]);
+    expect(kills.map((k) => k.historyKey)).toEqual([
+      "term:p::s:terminal-1",
+      "term:p::s:terminal-4",
+    ]);
     expect(kills.some((k) => k.probe)).toBe(false);
   });
 
@@ -438,7 +441,7 @@ describe("terminal lifecycle", () => {
       });
     await forgetSessionTerminals("p::s");
     expect(kills).toEqual([
-      { sessionId: "term:p::s:terminal-7@window-7", historyKey: "term:terminal-7" },
+      { sessionId: "term:p::s:terminal-7@window-7", historyKey: "term:p::s:terminal-7" },
     ]);
   });
 });

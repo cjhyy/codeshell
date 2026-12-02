@@ -27,6 +27,7 @@ import {
   ptyRevokeRemoteAccess,
   ptyStart,
   ptyWrite,
+  isValidPtySessionId,
   resolveShell,
 } from "./pty-service.js";
 import {
@@ -569,6 +570,36 @@ describe("pty history", () => {
       busy: null,
     });
     expect(store.load("term:t5")).toBeNull();
+  });
+});
+
+describe("pty live buffer", () => {
+  test("a full buffer drops whole lines, never starting mid-escape", () => {
+    const pty = makePty();
+    _setPtyForTest({ spawn: () => pty });
+    const sent: Array<[string, unknown]> = [];
+    const wc = makeWebContents(1, sent);
+    ptyStart(wc, { sessionId: "term:b::s:cap@w" });
+    const max = 256 * 1024;
+    pty.emit("\x1b[38;5;196m" + "A".repeat(100) + "\r\n");
+    pty.emit("B".repeat(max - 50) + "\r\n" + "tail");
+    sent.length = 0;
+    ptyStart(wc, { sessionId: "term:b::s:cap@w" });
+    const replay = sent.find(([channel]) => channel === "pty:data")![1] as { data: string };
+    expect(replay.data.startsWith("B")).toBe(true);
+    expect(replay.data).not.toContain("A");
+    expect(replay.data.endsWith("tail")).toBe(true);
+    expect(replay.data.length).toBeLessThanOrEqual(max);
+  });
+
+  test("per-session history keys for real buckets pass the Host id check", () => {
+    expect(
+      isValidPtySessionId(
+        "term:3f1c2b9e-8d47-4a5e-9b1a-2c3d4e5f6a7b::s-mabc123-1a2b3c4d:terminal-1764633600000",
+      ),
+    ).toBe(true);
+    expect(isValidPtySessionId("term:__no_repo__::_none_:terminal-1")).toBe(true);
+    expect(isValidPtySessionId("term:r-lx2k9a-abc123::s-lx2k9b-1a2b3c4d:terminal-1")).toBe(true);
   });
 });
 
