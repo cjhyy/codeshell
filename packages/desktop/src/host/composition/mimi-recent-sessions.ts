@@ -381,7 +381,7 @@ export async function readMimiRecentSessions(
   options: MimiRecentSessionsOptions,
 ): Promise<MimiRecentSessionsSnapshot> {
   const now = options.now ?? Date.now();
-  // The same local-midnight window the workbench applies to CodeShell rows.
+  // The same rolling window the workbench applies to CodeShell rows.
   const sinceMs = now - recentRangeStart(options.sinceDays, now);
   const snapshot: MimiRecentSessionsSnapshot = {
     refreshedAt: now,

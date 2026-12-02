@@ -31,7 +31,7 @@
 
 - Claude Code 只保留 `entrypoint` 不以 `sdk-` 开头的会话（命令行、IDE）。CodeShell 外部运行时、DriveAgent、CC Room 都通过 `claude -p` 运行，`entrypoint` 是 `sdk-cli`，不会重复出现。
 - Codex 去掉 `session_meta.originator` 为 `codeshell`（CodeShell 外部运行时与模型发现）和 `codex_exec`（`codex exec`，包括 DriveAgent / CC Room）的会话。
-- 时间范围：今天 / 3 天 / 7 天，默认今天；每个来源最多 30 条。
+- 时间范围：24 小时 / 3 天 / 7 天，都是滚动窗口，默认 24 小时，三种来源用同一个窗口；每个来源最多 30 条，CodeShell 自己的运行先过滤再计数。按日历日切（从零点算）会让凌晨还在干活时几乎看不到会话，所以不用。
 - 原有可见性规则不变：全局开关决定未登记目录，项目级覆盖决定该项目下的会话。
 
 Codex 桌面端的「未读」只存在 Codex 的内部数据库里，本版不读。

@@ -55,12 +55,12 @@ export type MimiRecentSummaryParams =
 
 export const MIMI_RECENT_RANGES: readonly MimiRecentRange[] = [1, 3, 7];
 
-/** First instant of a range of `days` local days (1 = since local midnight today). */
+/**
+ * First instant of a rolling range of `days` × 24 hours. Every source uses the
+ * same window; a calendar-day cut would hide late-night work just after midnight.
+ */
 export function recentRangeStart(days: number, now: number): number {
-  const date = new Date(now);
-  date.setHours(0, 0, 0, 0);
-  date.setDate(date.getDate() - (days - 1));
-  return date.getTime();
+  return now - days * 24 * 60 * 60_000;
 }
 
 export const MIMI_RECENT_SUMMARY_MAX_ROWS = 40;

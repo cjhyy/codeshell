@@ -38,8 +38,11 @@ function basename(path: string): string {
   return parts[parts.length - 1] ?? path;
 }
 
+/** Local midnight: only the 今天 / 昨天 / 更早 group headings use calendar days. */
 function startOfDay(at: number): number {
-  return recentRangeStart(1, at);
+  const date = new Date(at);
+  date.setHours(0, 0, 0, 0);
+  return date.getTime();
 }
 
 export { recentRangeStart };

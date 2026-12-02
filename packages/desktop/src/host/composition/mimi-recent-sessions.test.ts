@@ -315,28 +315,39 @@ describe("readMimiRecentSessions", () => {
     }
   });
 
-  test("today starts at local midnight, the same window the workbench uses", async () => {
+  test("the shortest range is a rolling 24 hours, so late-night work stays visible", async () => {
     const f = fixture();
     try {
-      const morning = new Date(2026, 11, 2, 9, 0).getTime();
-      const lastNight = new Date(2026, 11, 1, 22, 0).getTime();
+      const earlyMorning = new Date(2026, 11, 2, 1, 0).getTime();
+      const lateNight = new Date(2026, 11, 1, 23, 30).getTime();
+      const dayBefore = new Date(2026, 11, 0, 23, 30).getTime();
       codexSession(
         f.codexHome,
         "aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa",
         "Codex Desktop",
-        lastNight,
+        lateNight,
+        true,
+      );
+      codexSession(
+        f.codexHome,
+        "bbbbbbbb-1111-4bbb-8bbb-bbbbbbbbbbbb",
+        "Codex Desktop",
+        dayBefore,
         true,
       );
       const read = (sinceDays: 1 | 3) =>
         readMimiRecentSessions({
           sinceDays,
           scopes: { claude: null, codex: everywhere },
-          now: morning,
+          now: earlyMorning,
           codexHome: f.codexHome,
         });
-      expect((await read(1)).sessions).toEqual([]);
+      expect((await read(1)).sessions.map((row) => row.sessionId)).toEqual([
+        "aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa",
+      ]);
       expect((await read(3)).sessions.map((row) => row.sessionId)).toEqual([
         "aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa",
+        "bbbbbbbb-1111-4bbb-8bbb-bbbbbbbbbbbb",
       ]);
     } finally {
       f.done();
