@@ -2,6 +2,11 @@ name: Mobile native release builds
 
 on:
   workflow_dispatch:
+    inputs:
+      recipient_cert_der:
+        description: "Optional base64 DER RSA public certificate for encrypted unsigned builds"
+        required: false
+        type: string
   pull_request:
     paths:
       - "apps/mobile/**"
@@ -50,8 +55,12 @@ jobs:
         name: Compile Android release bundle and inspect merged permissions
         working-directory: apps/mobile/android
         run: |
+          # Expo's generated template assigns the debug key to Release.
+          printf '\nandroid.buildTypes.release.signingConfig = null\n' >> app/build.gradle
           ./gradlew :app:bundleRelease --no-daemon --max-workers=2
-          test -s app/build/outputs/bundle/release/app-release.aab
+          bundle=app/build/outputs/bundle/release/app-release.aab
+          test -s "$bundle"
+          jarsigner -J-Duser.language=en -verify "$bundle" | grep -F 'jar is unsigned.'
           python3 - <<'PY'
           from pathlib import Path
           from xml.etree import ElementTree
@@ -74,4 +83,37 @@ jobs:
             CODE_SIGNING_ALLOWED=NO archive
           app="$RUNNER_TEMP/CodeShell.xcarchive/Products/Applications/CodeShell.app"
           test -s "$app/main.jsbundle"
+          if codesign -dv "$app" 2>/dev/null; then
+            echo "The release archive unexpectedly contains a signed app." >&2
+            exit 1
+          fi
           test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.cjhyy.codeshell.mobile
+
+      - if: github.event_name == 'workflow_dispatch' && inputs.recipient_cert_der != ''
+        name: Encrypt the unsigned build for the dispatch recipient
+        env:
+          RECIPIENT_CERT_DER: ${{ inputs.recipient_cert_der }}
+          BUILD_PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cert="$RUNNER_TEMP/mobile-build-recipient.pem"
+          printf '%s' "$RECIPIENT_CERT_DER" | openssl base64 -d -A | openssl x509 -inform DER -out "$cert"
+          openssl x509 -in "$cert" -noout -fingerprint -sha256
+          if [[ "$BUILD_PLATFORM" == ios ]]; then
+            build="$RUNNER_TEMP/CodeShell.xcarchive.tar.gz"
+            COPYFILE_DISABLE=1 tar -czf "$build" -C "$RUNNER_TEMP" CodeShell.xcarchive
+          else
+            build=android/app/build/outputs/bundle/release/app-release.aab
+          fi
+          echo "Unsigned build SHA-256: $(shasum -a 256 "$build" | cut -d' ' -f1)"
+          openssl smime -encrypt -binary -aes256 -outform DER -in "$build" \
+            -out "$RUNNER_TEMP/mobile-$BUILD_PLATFORM.der" "$cert"
+      - if: github.event_name == 'workflow_dispatch' && inputs.recipient_cert_der != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-mobile-${{ matrix.platform }}-${{ github.sha }}
+          path: ${{ runner.temp }}/mobile-${{ matrix.platform }}.der
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
