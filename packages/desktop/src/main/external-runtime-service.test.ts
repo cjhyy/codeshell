@@ -3140,7 +3140,7 @@ describe("ExternalRuntimeService", () => {
     const flags = {
       external_agent_runtime: true,
       external_host_tools: true,
-      computer_use_cua: true,
+      computer_use_cua_global: true,
     };
     const approve = async () => ({ approved: true });
     const hostServers = (index: number) =>
@@ -3186,7 +3186,7 @@ describe("ExternalRuntimeService", () => {
       // Restricted sessions keep the bridge as their only channel.
       await svc.start({ ...request, sessionId: "s-cua-plan", planMode: true });
       await svc.start({ ...request, sessionId: "s-cua-dontask", permissionMode: "dontAsk" });
-      await service({ ...flags, computer_use_cua: false }, approve).start({
+      await service({ ...flags, computer_use_cua_global: false }, approve).start({
         ...request,
         sessionId: "s-cua-setting-off",
       });

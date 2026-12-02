@@ -264,7 +264,7 @@ try {
   await put(join(isolated.codeShellHome, "settings.json"), {
     pet: { showExternalCodexSessions: true },
     autoUpdates: false,
-    featureFlags: { computer_use_cua: options.has("--cua-driver") },
+    featureFlags: { computer_use_cua_global: options.has("--cua-driver") },
     credentials: [
       { id: "local-mock", catalogId: "deepseek", apiKey: "synthetic", baseUrl: model.baseUrl },
     ],

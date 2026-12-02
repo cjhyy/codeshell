@@ -51,7 +51,7 @@ const { pause, waitFor } = kit;
 async function settings(computerUse) {
   await writeFile(
     join(isolated.codeShellHome, "settings.json"),
-    JSON.stringify({ autoUpdates: false, featureFlags: { computer_use_cua: computerUse } }),
+    JSON.stringify({ autoUpdates: false, featureFlags: { computer_use_cua_global: computerUse } }),
   );
 }
 

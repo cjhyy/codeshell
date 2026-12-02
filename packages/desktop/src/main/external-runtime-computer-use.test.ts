@@ -47,7 +47,7 @@ function host(state: string, proxy: typeof PROXY | null = PROXY) {
   };
 }
 
-const ON = { computer_use_cua: true, external_host_tools: true };
+const ON = { computer_use_cua_global: true, external_host_tools: true };
 
 function inputs(overrides: Partial<ExternalComputerUseInputs> = {}): ExternalComputerUseInputs {
   return {
@@ -146,6 +146,8 @@ describe("Computer Use for external runtime sessions", () => {
     expect(externalComputerUse(request, ON, true, running)?.servers[0]?.name).toBe(
       "codeshell_computer",
     );
+    const oldFlags = { computer_use_cua: true, external_host_tools: true };
+    expect(externalComputerUse(request, oldFlags, true, running)).toBeUndefined();
     // Mimi-hosted, read-only and manager sessions all carry a toolProfile.
     expect(externalComputerUse({ ...request, toolProfile: {} }, ON, true, running)).toBeUndefined();
     expect(externalComputerUse({ ...request, planMode: true }, ON, true, running)).toBeUndefined();
@@ -153,7 +155,7 @@ describe("Computer Use for external runtime sessions", () => {
       externalComputerUse(request, { ...ON, external_host_tools: false }, true, running),
     ).toBeUndefined();
     expect(
-      externalComputerUse(request, { ...ON, computer_use_cua: false }, true, running),
+      externalComputerUse(request, { ...ON, computer_use_cua_global: false }, true, running),
     ).toBeUndefined();
     expect(externalComputerUse(request, ON, false, running)).toBeUndefined();
     // No process-wide host registered (tests, non-macOS, flag off at startup).

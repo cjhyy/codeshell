@@ -92,7 +92,7 @@ export function externalComputerUseFor(
   if (inputs.restricted) return off("restricted_profile");
   if (inputs.planMode || inputs.permissionMode === "plan") return off("plan_mode");
   if (!inputs.hostToolsEnabled) return off("host_tools_off");
-  if (!isFeatureEnabled(inputs.flags, "computer_use_cua")) return off("setting_off");
+  if (!isFeatureEnabled(inputs.flags, "computer_use_cua_global")) return off("setting_off");
   // Natively every call is an `ask` unless the user chose full access; `dontAsk`
   // denies. A session that can neither prompt nor has full access gets nothing.
   const fullAccess = inputs.permissionMode === "bypassPermissions";
@@ -158,7 +158,7 @@ export const EXTERNAL_COMPUTER_USE_INSTRUCTIONS =
   "Read the window with get_window_state before acting and " +
   "again afterwards to confirm the result. Prefer element-based background input, which " +
   "neither brings the app forward nor moves the user's pointer; inside a web page in the " +
-  "user's own browser only background set_value is accepted for text. The host asks for access to each application and enforces the selected scope. A tool result may carry notes for the app you are driving and " +
+  "user's own browser only background set_value is accepted for text. The user enables computer control in Settings. The host enforces application restrictions and the user can stop input at any time. A tool result may carry notes for the app you are driving and " +
   "tool descriptions carry CodeShell's input policy: follow both. If a call returns " +
   "computer_input_refused, follow its guidance and do not retry the same action; when " +
   "the user stopped computer control, stop and report what is left.";

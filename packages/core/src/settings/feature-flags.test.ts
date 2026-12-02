@@ -35,7 +35,7 @@ describe("feature flags", () => {
 
   test("featureFlagNames lists every known flag", () => {
     expect([...featureFlagNames()].sort()).toEqual([
-      "computer_use_cua",
+      "computer_use_cua_global",
       "external_agent_runtime",
       "external_host_tools",
       "fast_mode",
@@ -69,9 +69,9 @@ describe("feature flags", () => {
     expect(isFeatureEnabled({ native_plugins: false }, "native_plugins")).toBe(false);
   });
 
-  test("computer_use_cua defaults OFF and can be switched on", () => {
-    expect(isFeatureEnabled(undefined, "computer_use_cua")).toBe(false);
-    expect(isFeatureEnabled({ computer_use_cua: true }, "computer_use_cua")).toBe(true);
+  test("computer_use_cua_global defaults OFF and can be switched on", () => {
+    expect(isFeatureEnabled(undefined, "computer_use_cua_global")).toBe(false);
+    expect(isFeatureEnabled({ computer_use_cua_global: true }, "computer_use_cua_global")).toBe(true);
   });
 
   test("both external-runtime flags default ON, and stay switchable off", () => {

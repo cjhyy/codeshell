@@ -94,10 +94,13 @@ export const FEATURE_FLAGS = {
    * Desktop main spawns an embedded Cua Driver daemon on macOS and exposes it
    * to sessions as the host-owned `host:cua-driver` MCP server. Default OFF;
    * read from user settings at app start, so toggling needs a restart.
+   * The retired computer_use_cua key covered per-app grants only. The wider
+   * scope requires explicit opt-in, even in an existing user profile.
    */
-  computer_use_cua: {
+  computer_use_cua_global: {
     default: false,
-    description: "Experimental: drive native macOS apps through an embedded Cua Driver (restart required)",
+    description:
+      "Allow computer control across supported macOS apps without per-app prompts (restart required)",
   },
   /**
    * Native plugins: an installed plugin with a `.codeshell-plugin/plugin.json`
@@ -108,7 +111,8 @@ export const FEATURE_FLAGS = {
    */
   native_plugins: {
     default: true,
-    description: "Load approved native plugins in their own processes; off runs none (restart required)",
+    description:
+      "Load approved native plugins in their own processes; off runs none (restart required)",
   },
 } as const;
 
