@@ -111,6 +111,7 @@ const storage = openStateStorage(sessionsRoot(), {
   workerConfig: { taskInboxDirectory: process.argv[2], schedulerPort: schedulerPorts.port2 },
   workerPorts: [schedulerPorts.port2],
   workerUrl: new URL("./session-index-worker.mjs", import.meta.url),
+  readerUrl: new URL("./storage-reader.mjs", import.meta.url),
 });
 const catalogFiles = catalogOperations(storage, (snapshot) =>
   parent.postMessage({ type: "session-catalog-changed", snapshot }),
@@ -379,7 +380,10 @@ const business = new HostBusinessCalls({
     parent.postMessage({ type: "settings-committed", requestId, effects }),
   ),
 } satisfies BusinessMethods);
-const index = createSessionIndex(sessionsRoot(), { storage });
+const index = createSessionIndex(sessionsRoot(), {
+  storage,
+  maintenanceUrl: new URL("./session-index-maintenance.mjs", import.meta.url),
+});
 const catalog = new DesktopSessionListVisibility(index);
 const terminals = hostedTerminals(
   () => server!,

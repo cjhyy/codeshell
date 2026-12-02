@@ -86,3 +86,17 @@ export function sqliteDriver(): OpenDatabase | undefined {
     return undefined;
   }
 }
+
+/** SQLite primary result codes 5 (BUSY) and 6 (LOCKED). */
+export function isBusy(error: unknown): boolean {
+  const sql = error as { code?: unknown; errcode?: unknown };
+  const primary = Number(sql?.errcode) & 255;
+  return (
+    primary === 5 ||
+    primary === 6 ||
+    sql?.code === "SQLITE_BUSY" ||
+    sql?.code === "SQLITE_LOCKED" ||
+    (typeof sql?.code === "string" &&
+      (sql.code.startsWith("SQLITE_BUSY_") || sql.code.startsWith("SQLITE_LOCKED_")))
+  );
+}

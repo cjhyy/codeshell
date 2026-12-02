@@ -1,7 +1,7 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { mutateJsonFile } from "../utils/file-mutex.js";
 import { openWriter, releaseLease } from "./database.js";
-import type { StorageDatabase, StorageStatement } from "./driver.js";
+import { isBusy, type StorageDatabase, type StorageStatement } from "./driver.js";
 
 export interface StorageWorkerContext {
   sessionsRoot: string;
@@ -104,9 +104,12 @@ export async function serveStorageWorker(handlers: StorageWorkerHandlers = {}): 
         // SQLite uses primary result codes in the low byte. An ordinary
         // constraint failure rolls back cleanly. A failed device, full disk
         // or unavailable writer must stop serving stale projections.
+        // Busy is transient: the index lane and the business lane share one
+        // database, so a lock wait that outlasts busy_timeout fails only this call.
         const sql = error as { code?: string; errcode?: number };
         const unavailable =
           Boolean(ctx.db) &&
+          !isBusy(error) &&
           (message.type === "write"
             ? !(sql?.code?.startsWith("SQLITE_CONSTRAINT") || (Number(sql?.errcode) & 255) === 19)
             : [5, 6, 8, 10, 11, 13, 14, 26].includes(Number(sql?.errcode) & 255) ||
