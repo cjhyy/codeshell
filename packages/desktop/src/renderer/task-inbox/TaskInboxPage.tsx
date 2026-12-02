@@ -1,4 +1,4 @@
-import { useTaskInboxSnapshot } from "./useTaskInboxSnapshot";
+import { TASK_INBOX_GROUP_HEAD, useTaskInboxSnapshot } from "./useTaskInboxSnapshot";
 import { TaskRecordCleanup } from "./TaskRecordCleanup";
 import { OperationBatchForm } from "./OperationBatchForm";
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -53,7 +53,7 @@ const STATUSES: TaskStatus[] = [
   "interrupted",
 ];
 const EMPTY_FILTERS: TaskInboxFilters = { source: "", status: "", project: "", search: "" };
-const PAGE_SIZE = 50;
+const PAGE_SIZE = TASK_INBOX_GROUP_HEAD;
 function formatTaskTime(timestamp: number, lang: string): { iso?: string; label: string } {
   const date = new Date(timestamp);
   if (!Number.isFinite(date.getTime())) return { label: "—" };
@@ -77,7 +77,7 @@ export function TaskInboxPage({ onOpenTaskInboxRecord, onOpenTrace }: TaskInboxP
   const id = useId();
   const [selectedSubagent, setSelectedSubagent] = useState<TaskInboxRecordV1 | null>(null);
   const [visibility, setVisibility] = useState<TaskInboxVisibility>("visible");
-  const { snapshot, loading, error, refresh } = useTaskInboxSnapshot(visibility);
+  const { snapshot, complete, loading, error, refresh, loadAll } = useTaskInboxSnapshot(visibility);
   const [actionError, setActionError] = useState<string | null>(null);
   const [filters, setFilters] = useState(EMPTY_FILTERS);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -116,13 +116,20 @@ export function TaskInboxPage({ onOpenTaskInboxRecord, onOpenTrace }: TaskInboxP
     [backgroundRecords, filters],
   );
   const projects = useMemo(
-    () => [...new Set(backgroundRecords.map(taskInboxProject).filter(Boolean))].sort(),
-    [backgroundRecords],
+    () =>
+      !complete && snapshot?.projects
+        ? snapshot.projects
+        : [...new Set(backgroundRecords.map(taskInboxProject).filter(Boolean))].sort(),
+    [backgroundRecords, complete, snapshot],
   );
-  const filteredCount = TASK_INBOX_GROUPS.reduce(
-    (count, group) => count + grouped[group].length,
-    0,
-  );
+  // Filters and search apply to every record, so they need the complete list.
+  const filtering = !!(filters.source || filters.project || filters.status || filters.search);
+  // Until the complete list is read, unfiltered counts come from Main.
+  const groupCount = (group: TaskInboxGroup) =>
+    !complete && !filtering && snapshot?.groupCounts
+      ? snapshot.groupCounts[group]
+      : grouped[group].length;
+  const filteredCount = TASK_INBOX_GROUPS.reduce((count, group) => count + groupCount(group), 0);
   const filter = (key: keyof TaskInboxFilters, value: string) => {
     setFilters((current) => ({ ...current, [key]: value }));
     setVisibleCounts(initialCounts());
@@ -130,6 +137,9 @@ export function TaskInboxPage({ onOpenTaskInboxRecord, onOpenTrace }: TaskInboxP
   const activeFilterCount =
     [filters.source, filters.project, filters.status].filter(Boolean).length +
     Number(visibility !== "visible");
+  useEffect(() => {
+    if (filtering) loadAll();
+  }, [filtering, loadAll]);
   const clearFilters = () => {
     setVisibility("visible");
     setFilters(EMPTY_FILTERS);
@@ -484,12 +494,12 @@ export function TaskInboxPage({ onOpenTaskInboxRecord, onOpenTrace }: TaskInboxP
           <div className="space-y-5">
             {TASK_INBOX_GROUPS.map(
               (group) =>
-                grouped[group].length > 0 && (
+                groupCount(group) > 0 && (
                   <section key={group} aria-labelledby={`${id}-${group}`}>
                     <h2 id={`${id}-${group}`} className="mb-2.5 flex gap-2 text-sm font-semibold">
                       {t(`taskInbox.groups.${group}`)}
                       <span className="font-normal tabular-nums text-muted-foreground">
-                        {grouped[group].length}
+                        {groupCount(group)}
                       </span>
                     </h2>
                     <ul className="grid gap-3 @min-[1000px]/tasks:grid-cols-2">
@@ -676,18 +686,19 @@ export function TaskInboxPage({ onOpenTaskInboxRecord, onOpenTrace }: TaskInboxP
                         </li>
                       ))}
                     </ul>
-                    {grouped[group].length > visibleCounts[group] && (
+                    {groupCount(group) > visibleCounts[group] && (
                       <Button
                         type="button"
                         size="sm"
                         variant="outline"
                         className="mt-3"
-                        onClick={() =>
+                        onClick={() => {
+                          loadAll();
                           setVisibleCounts((counts) => ({
                             ...counts,
                             [group]: counts[group] + PAGE_SIZE,
-                          }))
-                        }
+                          }));
+                        }}
                         aria-label={`${t("taskInbox.loadMore")}：${t(`taskInbox.groups.${group}`)}`}
                       >
                         {t("taskInbox.loadMore")}

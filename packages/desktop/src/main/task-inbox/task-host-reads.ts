@@ -38,9 +38,26 @@ export function taskHostReads(
         throw error;
       }));
   }
+  // Committed snapshots per opened database and visibility; an unchanged
+  // header skips the row read. A reopened database starts a new cache.
+  const committed = new WeakMap<
+    object,
+    Map<string, { key: string; snapshot: TaskInboxSnapshot }>
+  >();
   const pages = createTaskInboxPages(async (visibility) => {
     const db = await ready();
-    const indexed = db.readSnapshot((view) => taskSnapshot(new SqlTaskReadRows(view), visibility));
+    let cache = committed.get(db);
+    if (!cache) committed.set(db, (cache = new Map()));
+    const indexed = db.readSnapshot((view) => {
+      const rows = new SqlTaskReadRows(view);
+      const header = rows.header();
+      const key = `${header.version}:${header.intentVersion}`;
+      const cached = cache.get(visibility);
+      if (cached?.key === key) return cached.snapshot;
+      const snapshot = taskSnapshot(rows, visibility);
+      cache.set(visibility, { key, snapshot });
+      return snapshot;
+    });
     if (indexed) return indexed;
     const result = await db.request<TaskInboxSnapshot>("tasks/snapshot", { visibility });
     if (!result) throw new Error("Task storage is unavailable");
