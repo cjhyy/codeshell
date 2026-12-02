@@ -1,0 +1,50 @@
+:root {
+  --website-brand-paper: #f6f6ef;
+  --website-brand-ink: #242622;
+  --website-brand-muted: #64685f;
+  --website-brand-line: #d8dacf;
+  --website-brand-accent: #ad4d28;
+}
+.site-wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  color: inherit;
+  font:
+    650 21px/1.2 -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
+  letter-spacing: -0.7px;
+  white-space: nowrap;
+}
+.site-terminal-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 31px;
+  height: 31px;
+  border: 1px solid currentColor;
+  border-radius: 9px;
+  color: var(--accent, var(--website-brand-accent));
+  font: 650 21px/1 monospace;
+}
+.public-site .site-terminal-mark {
+  color: var(--website-brand-accent);
+}
+@supports (color: light-dark(black, white)) {
+  .website-login,
+  .website-settings-shell,
+  .website-destinations {
+    --bg: light-dark(var(--website-brand-paper), #191b18);
+    --surface: light-dark(#fffefa, #252723);
+    --panel: light-dark(#eeefe6, #20221e);
+    --text: light-dark(var(--website-brand-ink), #eeefe7);
+    --muted: light-dark(var(--website-brand-muted), #b4b8ac);
+    --border: light-dark(var(--website-brand-line), #464940);
+    --subtle: light-dark(#e0e2d7, #363932);
+    --accent: light-dark(var(--website-brand-accent), #efa67e);
+    --accent-text: light-dark(#fff, #29190e);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+}

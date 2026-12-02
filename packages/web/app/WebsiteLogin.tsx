@@ -1,3 +1,4 @@
+import { WebsiteWordmark } from "./WebsiteWordmark.js";
 import React from "react";
 import { useAccountSession } from "./AccountSessionProvider.js";
 import { WebsiteSetupSteps } from "./WebsiteSetupSteps.js";
@@ -69,12 +70,11 @@ export function WebsiteLogin({
       <header className="website-brand">
         {officialWebsite ? (
           <a href="/" aria-label="CodeShell 官网">
-            CodeShell
+            <WebsiteWordmark />
           </a>
         ) : (
-          "CodeShell"
-        )}{" "}
-        <span>工作台</span>
+          <WebsiteWordmark />
+        )}
         {officialWebsite ? (
           <a className="website-home-link" href="/">
             返回官网
@@ -84,34 +84,11 @@ export function WebsiteLogin({
       </header>
       <div className="website-welcome">
         <section className="website-introduction">
-          <p className="website-eyebrow">你的想法，你的工作空间</p>
-          <h1>
-            给想法一个
-            <br />
-            开始的地方。
-          </h1>
-          <p>
-            与 CodeShell 对话，把问题、计划和想法变成行动。
-            <br />
-            对话、文件与工具，都在你的工作区。
-          </p>
+          <h1>连接你的工作区</h1>
+          <p>一个账号可以创建云端工作区，也可以从手机或浏览器连接自己的电脑。</p>
           {!desktopLogin && !remoteAccess && !registration ? (
             <WebsiteSetupSteps current={1} />
           ) : null}
-          <div className="website-features">
-            <p>
-              <strong>一个工作区，装下一个想法</strong>
-              <span>文件、对话和配置随项目保留，随时回来继续。</span>
-            </p>
-            <p>
-              <strong>连接你选择的模型</strong>
-              <span>创建工作区后，添加模型服务和 API Key，再开始对话。</span>
-            </p>
-            <p>
-              <strong>需要时，再添加能力</strong>
-              <span>用 Skills、工具和面板，让工作区适合你的任务。</span>
-            </p>
-          </div>
         </section>
         <section className="auth-card website-auth" aria-labelledby="website-login-title">
           <p className="website-eyebrow">{register ? "从这里开始" : "欢迎回来"}</p>
@@ -146,20 +123,6 @@ export function WebsiteLogin({
               当前服务未开放注册，可使用已有账号登录。
             </p>
           ) : null}
-          {account.githubEnabled ? (
-            <>
-              <button
-                className="website-button website-wide"
-                disabled={
-                  account.busy || account.loginCapabilitiesLoading || !account.githubEnabled
-                }
-                onClick={() => void account.github("login")}
-              >
-                使用 GitHub 继续
-              </button>
-              <p className="website-hint">首次登录会按服务设置创建账号，工具访问另行授权。</p>
-            </>
-          ) : null}
           {account.loginCapabilitiesLoading ? <p role="status">正在读取登录方式…</p> : null}
           {account.loginCapabilitiesError ? (
             <div>
@@ -175,9 +138,6 @@ export function WebsiteLogin({
               </button>
             </div>
           ) : null}
-          <div className="website-divider">
-            {account.githubEnabled ? "或使用用户名和密码" : "使用用户名和密码"}
-          </div>
           <form onSubmit={(event) => void submit(event)}>
             <label>
               用户名
@@ -239,6 +199,21 @@ export function WebsiteLogin({
               {account.busy ? "正在连接…" : register ? "创建账号" : "登录"}
             </button>
           </form>
+          {account.githubEnabled ? (
+            <div className="website-provider-login">
+              <div className="website-divider">其他登录方式</div>
+              <button
+                className="website-button website-wide"
+                disabled={
+                  account.busy || account.loginCapabilitiesLoading || !account.githubEnabled
+                }
+                onClick={() => void account.github("login")}
+              >
+                使用 GitHub 继续
+              </button>
+              <p className="website-hint">首次登录会按服务设置创建账号，工具访问另行授权。</p>
+            </div>
+          ) : null}
           {account.registrationAllowed && websiteAuth ? (
             <a
               className="website-button website-wide"
@@ -282,7 +257,6 @@ export function WebsiteLogin({
           ) : null}
         </section>
       </div>
-      <footer className="website-login-footer">CodeShell · 让工作继续</footer>
     </main>
   );
 }
@@ -292,7 +266,12 @@ export function WebsiteRegistration() {
   const account = useAccountSession();
   if (!account.session?.authenticated) return <WebsiteLogin registration />;
   return (
-    <main className="website-login">
+    <main className="website-login website-desktop-login">
+      <header className="website-brand">
+        <a href="/" aria-label="CodeShell 官网">
+          <WebsiteWordmark />
+        </a>
+      </header>
       <section className="auth-card website-auth">
         <h1>账号已就绪</h1>
         <p>{account.session.account?.displayName}</p>

@@ -1,3 +1,4 @@
+import { WebsiteWordmark } from "./WebsiteWordmark.js";
 import React from "react";
 import { parseAccountSession } from "./account-api.js";
 import "./website-home.css";
@@ -65,7 +66,7 @@ export function WebsiteHome() {
       </a>
       <header className="public-header">
         <a className="public-brand" href="/" aria-label="CodeShell 官网">
-          <span aria-hidden="true">›_</span>CodeShell
+          <WebsiteWordmark />
         </a>
         <nav aria-label="官网导航">
           <a href="#workspace">工作区</a>
@@ -424,7 +425,7 @@ export function WebsiteHome() {
       <footer className="public-footer">
         <div>
           <a className="public-brand" href="/">
-            <span aria-hidden="true">›_</span>CodeShell
+            <WebsiteWordmark />
           </a>
           <p>让想法有上下文，让工作继续。</p>
         </div>

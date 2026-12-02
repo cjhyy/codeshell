@@ -1,7 +1,7 @@
 .website-login {
   min-height: 100dvh;
-  padding: 30px max(24px, calc((100vw - 1200px) / 2));
-  background: radial-gradient(ellipse at 12% 8%, var(--panel) 0%, transparent 60%);
+  padding: 0 max(24px, calc((100vw - 1136px) / 2)) 32px;
+  background: var(--bg);
 }
 .website-brand {
   display: flex;
@@ -9,14 +9,6 @@
   gap: 10px;
   font-size: 18px;
   font-weight: 650;
-}
-.website-brand > span {
-  color: var(--muted);
-  font-size: 11px;
-  border: 1px solid var(--border);
-  padding: 4px 7px;
-  border-radius: 5px;
-  font-weight: 450;
 }
 .website-brand > a {
   color: inherit;
@@ -344,6 +336,7 @@
   flex-direction: column;
 }
 .website-back {
+  align-self: flex-start;
   border: 0;
   background: transparent;
   color: var(--text);
@@ -596,4 +589,29 @@
   display: flex;
   flex-wrap: wrap;
   gap: 12px 24px;
+}
+
+.website-login > .website-brand {
+  min-height: 82px;
+  border-bottom: 1px solid var(--border);
+}
+.website-provider-login {
+  margin-top: 20px;
+}
+.website-settings-nav > a.website-brand {
+  align-self: flex-start;
+  color: var(--text);
+  text-decoration: none;
+  margin: 0 0 16px;
+}
+.website-settings-shell main {
+  background: var(--bg);
+}
+@media (max-width: 740px) {
+  .website-login > .website-brand {
+    min-height: 64px;
+  }
+  .website-settings-nav > a.website-brand {
+    margin: 0;
+  }
 }

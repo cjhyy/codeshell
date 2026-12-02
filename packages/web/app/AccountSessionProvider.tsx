@@ -286,6 +286,22 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
     return () => clearTimeout(timer);
   }, [api, session]);
 
+  const establishWebsiteSession = async (grant: unknown, live: () => boolean) => {
+    if (!live()) {
+      void api.revokeTransient(grant);
+      return false;
+    }
+    try {
+      const next = await api.exchangeGrant(grant, live);
+      if (!live()) return false;
+      accept(next);
+      void refreshLoginCapabilities();
+      return true;
+    } catch (cause) {
+      void api.revokeTransient(grant);
+      throw cause;
+    }
+  };
   const signIn: AccountSessionContext["signIn"] = async (mode, values) => {
     if (busyRef.current || !ready) return false;
     if (mode === "register" && (!capabilities.registrationAllowed || loginCapabilitiesLoading)) {
@@ -303,20 +319,7 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
         ...values,
         deviceName: "CodeShell 网站",
       });
-      if (!active(epoch)) {
-        void api.revokeTransient(grant);
-        return false;
-      }
-      try {
-        const value = await api.exchangeGrant(grant, () => active(epoch));
-        if (!active(epoch)) return false;
-        accept(value);
-        void refreshLoginCapabilities();
-      } catch (cause) {
-        void api.revokeTransient(grant);
-        throw cause;
-      }
-      return true;
+      return await establishWebsiteSession(grant, () => active(epoch));
     } catch (cause) {
       if (active(epoch)) report(cause);
       return false;
@@ -487,17 +490,7 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
               throw new AccountWebError("GitHub 关联结果无效，请刷新后重试。");
             setStatus("GitHub 登录身份已关联，数据授权保持独立。");
           } else {
-            try {
-              const next = await api.exchangeGrant(result, live);
-              if (live()) {
-                accept(next);
-                void refreshLoginCapabilities();
-                setStatus("");
-              }
-            } catch (cause) {
-              void api.revokeTransient(result);
-              throw cause;
-            }
+            if (await establishWebsiteSession(result, live)) setStatus("");
           }
           return;
         }
