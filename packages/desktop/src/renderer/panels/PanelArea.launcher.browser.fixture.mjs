@@ -251,34 +251,46 @@ async function checkTerminalTabs() {
     light,
     "selection follows theme without replacing the terminal",
   );
-  const tab = page.getByRole("tab", { name: "Terminal", exact: true });
+  // Shells are sub-tabs inside the one terminal dock tab (also named "Terminal").
+  const tab = panel.getByRole("tab", { name: "Terminal", exact: true });
   await tab.dblclick();
   const rename = page.getByRole("textbox", { name: "Rename terminal" });
   await rename.fill("build");
   await rename.press("Enter");
-  await page.getByRole("tab", { name: "build", exact: true }).press("F2");
+  await panel.getByRole("tab", { name: "build", exact: true }).press("F2");
   await rename.fill("cancelled");
   await rename.press("Escape");
-  await page.getByRole("tab", { name: "build", exact: true }).waitFor();
+  await panel.getByRole("tab", { name: "build", exact: true }).waitFor();
   await page.getByRole("button", { name: "New terminal", exact: true }).click();
+  // The new shell is appended after the (now hidden) first one.
   await panel
     .locator(".xterm-rows")
+    .last()
     .getByText("selected output", { exact: false })
     .first()
     .waitFor();
+  // Each shell has its own xterm; only the shown one takes focus.
   assert.ok(
-    await input.evaluate((node) => node === document.activeElement),
+    await page.evaluate(
+      () =>
+        document.activeElement?.classList.contains("xterm-helper-textarea") === true &&
+        document.activeElement.closest("[hidden]") === null,
+    ),
     "new shell is ready for typing",
   );
   await page.keyboard.press("Control+Tab");
   await page.waitForFunction(
     () =>
-      document.querySelector("[role=tab][aria-selected=true]")?.textContent === "build" &&
-      document.activeElement?.closest("[data-panel-active=true]") !== null,
+      document.querySelector("[data-panel-active=true] [role=tab][aria-selected=true]")
+        ?.textContent === "build" &&
+      document.activeElement?.classList.contains("xterm-helper-textarea") === true &&
+      document.activeElement.closest("[hidden]") === null,
   );
   await page.keyboard.press("Control+Shift+Tab");
   await page.waitForFunction(
-    () => document.querySelector("[role=tab][aria-selected=true]")?.textContent === "Terminal 2",
+    () =>
+      document.querySelector("[data-panel-active=true] [role=tab][aria-selected=true]")
+        ?.textContent === "Terminal 2",
   );
   await page.keyboard.press("ControlOrMeta+v");
   await page.waitForFunction(() => window.ptyWrites.some(([, data]) => data === "selected output"));
