@@ -67,8 +67,8 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^0.39.0",
     "@cjhyy/code-shell-link": "workspace:*",
-    "@modelcontextprotocol/sdk": "^1.31.0",
-    "cross-spawn": "^7.0.6",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "cross-spawn": "^7.1.2",
     "glob": "^11.0.0",
     "gpt-tokenizer": "^3.4.0",
     "nanoid": "^5.1.2",

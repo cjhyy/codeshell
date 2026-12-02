@@ -161,7 +161,7 @@ try {
   let fixture = await mount({ signedIn: false });
   await fixture.page.goto(origin + "/register?next=https://untrusted.invalid#token=ignored");
   await fixture.page.getByRole("heading", { name: "创建你的账号" }).waitFor();
-  await fixture.page.getByLabel("昵称", { exact: true }).waitFor();
+  await fixture.page.locator('input[autocomplete="new-password"]').waitFor();
   assert.equal(
     fixture.calls.some((call) => call.path === "/api/v1/cloud-browser/capabilities"),
     false,
@@ -174,7 +174,7 @@ try {
   await fixture.page
     .getByText("当前服务未开放注册，可使用已有账号登录。", { exact: true })
     .waitFor();
-  assert.equal(await fixture.page.getByLabel("昵称", { exact: true }).count(), 0);
+  assert.equal(await fixture.page.locator('input[autocomplete="new-password"]').count(), 0);
   await fixture.page.getByRole("button", { name: "登录", exact: true }).waitFor();
   results.push("closed registration leaves an explicit explanation and existing-account login");
 

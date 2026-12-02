@@ -148,6 +148,15 @@ function Summary({ go }: { go: (route: WebsiteRoute) => void }) {
           <div className="admin-statistics">
             {[
               ["账号总数", data.value.users.total, "所有已注册账号"],
+              ...(data.value.users.registeredLast7Days === undefined
+                ? []
+                : [
+                    [
+                      "近七天新注册",
+                      data.value.users.registeredLast7Days,
+                      "过去 7 × 24 小时创建的账号",
+                    ],
+                  ]),
               ["正常账号", data.value.users.active, "可登录并使用服务"],
               ["已停用账号", data.value.users.disabled, "已限制账号访问"],
               ["管理员", data.value.users.administrators, "具有后台管理权限"],

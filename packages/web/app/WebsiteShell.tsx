@@ -695,7 +695,11 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
             <div className="website-settings-avatar">{menu}</div>
           </aside>
           <main>
-            <AccountSettings key={`${identity}:${route.kind}:${route.section}`} route={route} />
+            <AccountSettings
+              go={go}
+              key={`${identity}:${route.kind}:${route.section}`}
+              route={route}
+            />
           </main>
         </div>
       ) : null}

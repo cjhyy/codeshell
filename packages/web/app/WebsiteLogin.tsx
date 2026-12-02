@@ -21,9 +21,8 @@ export function WebsiteLogin({
   const officialWebsite = isPublicWebsiteOrigin(new URL(window.location.href));
   const [register, setRegister] = React.useState(registration || websiteAuth === "signup");
   const [username, setUsername] = React.useState("");
-  const [displayName, setDisplayName] = React.useState("");
   const [password, setPassword] = React.useState("");
-  const [confirmation, setConfirmation] = React.useState("");
+  const [showPassword, setShowPassword] = React.useState(false);
   const [validation, setValidation] = React.useState("");
   React.useEffect(() => {
     if (
@@ -35,7 +34,7 @@ export function WebsiteLogin({
     ) {
       setRegister(false);
       setValidation("");
-      setConfirmation("");
+      setShowPassword(false);
     }
   }, [
     register,
@@ -55,24 +54,14 @@ export function WebsiteLogin({
       setValidation("密码须为 12–1024 个字符。");
       return;
     }
-    if (register && password !== confirmation) {
-      setValidation("两次输入的密码不一致。");
-      return;
-    }
-    const nickname = displayName.trim().normalize("NFC");
-    if (register && (!nickname || [...nickname].length > 64 || /[\p{Cc}\p{Cs}]/u.test(nickname))) {
-      setValidation("昵称须为 1–64 个字符，且不能包含控制字符。");
-      return;
-    }
     if (
       await account.signIn(register ? "register" : "login", {
         username: username.trim().toLowerCase(),
         password,
-        ...(register ? { displayName: nickname } : {}),
       })
     ) {
       setPassword("");
-      setConfirmation("");
+      setShowPassword(false);
     }
   };
   return (
@@ -136,15 +125,17 @@ export function WebsiteLogin({
                   : "继续你的工作"}
           </h2>
           <p className="website-muted">
-            {desktopLogin
-              ? register
-                ? "创建账号后继续确认电脑登录，无需返回重新填写。"
-                : "先登录网页账号，再确认要登录的电脑。此页面会保留你的电脑登录请求。"
-              : registration
-                ? "创建账号后，返回 CodeShell 客户端登录。"
-                : register
-                  ? "先创建账号，接下来为你的第一个想法建一个工作区。"
-                  : "登录后继续上次的工作。首次使用？创建账号即可开始。"}
+            {remoteAccess
+              ? "登录后继续确认本次远程访问。请核对目标电脑，再使用 Passkey 验证。"
+              : desktopLogin
+                ? register
+                  ? "创建账号后继续确认电脑登录，无需返回重新填写。"
+                  : "先登录网页账号，再确认要登录的电脑。此页面会保留你的电脑登录请求。"
+                : registration
+                  ? "创建账号后，返回 CodeShell 客户端登录。"
+                  : register
+                    ? "用用户名和密码创建账号，然后选择云端工作区或自己的电脑。昵称可在个人设置中修改。"
+                    : "登录后继续上次的工作。首次使用？创建账号即可开始。"}
           </p>
           {(registration || websiteAuth === "signup") &&
           account.ready &&
@@ -188,26 +179,14 @@ export function WebsiteLogin({
             {account.githubEnabled ? "或使用用户名和密码" : "使用用户名和密码"}
           </div>
           <form onSubmit={(event) => void submit(event)}>
-            {register ? (
-              <label>
-                昵称
-                <input
-                  maxLength={128}
-                  autoComplete="nickname"
-                  value={displayName}
-                  disabled={account.busy}
-                  onChange={(event) => setDisplayName(event.target.value)}
-                  placeholder="显示给你的名字"
-                  required
-                />
-              </label>
-            ) : null}
             <label>
               用户名
               <input
                 maxLength={64}
                 aria-label="用户名"
                 aria-describedby={register ? "website-username-help" : undefined}
+                autoCapitalize="none"
+                spellCheck={false}
                 autoComplete="username"
                 value={username}
                 disabled={account.busy}
@@ -223,7 +202,7 @@ export function WebsiteLogin({
             <label>
               密码
               <input
-                type="password"
+                type={showPassword ? "text" : "password"}
                 aria-label="密码"
                 aria-describedby={register ? "website-password-help" : undefined}
                 maxLength={1024}
@@ -239,20 +218,15 @@ export function WebsiteLogin({
                 </small>
               ) : null}
             </label>
-            {register ? (
-              <label>
-                确认密码
-                <input
-                  type="password"
-                  maxLength={1024}
-                  autoComplete="new-password"
-                  value={confirmation}
-                  disabled={account.busy}
-                  onChange={(event) => setConfirmation(event.target.value)}
-                  required
-                />
-              </label>
-            ) : null}
+            <button
+              type="button"
+              className="ghost website-password-toggle"
+              aria-pressed={showPassword}
+              aria-label="显示密码"
+              onClick={() => setShowPassword(!showPassword)}
+            >
+              {showPassword ? "隐藏密码" : "显示密码"}
+            </button>
             <button
               className="send website-wide"
               disabled={
@@ -278,7 +252,7 @@ export function WebsiteLogin({
               disabled={account.busy || account.loginCapabilitiesLoading}
               onClick={() => {
                 setRegister(!register);
-                setConfirmation("");
+                setShowPassword(false);
                 setValidation("");
                 account.clearError();
               }}

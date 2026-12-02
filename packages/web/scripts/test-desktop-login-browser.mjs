@@ -215,10 +215,8 @@ try {
   fixture = await mount({ signedIn: false });
   await fixture.page.goto(`${origin}/desktop-login?request=${ticket}`);
   await fixture.page.getByRole("button", { name: "没有账号？创建账号" }).click();
-  await fixture.page.getByLabel("昵称", { exact: true }).fill("桌面测试账号");
   await fixture.page.getByLabel("用户名", { exact: true }).fill("desktop-user");
   await fixture.page.getByLabel("密码", { exact: true }).fill("test-only-password");
-  await fixture.page.getByLabel("确认密码", { exact: true }).fill("test-only-password");
   await fixture.page.getByRole("button", { name: "创建账号", exact: true }).click();
   await fixture.page.getByRole("heading", { name: "确认登录这台电脑" }).waitFor();
   assert.equal(new URL(fixture.page.url()).searchParams.get("request"), ticket);

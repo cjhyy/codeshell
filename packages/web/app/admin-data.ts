@@ -10,7 +10,13 @@ export interface AdminUsers {
   nextCursor: string | null;
 }
 export interface AdminSummary {
-  users: { total: number; active: number; disabled: number; administrators: number };
+  users: {
+    total: number;
+    active: number;
+    disabled: number;
+    administrators: number;
+    registeredLast7Days?: number;
+  };
   sessions: { active: number };
   auditEvents: number;
 }
@@ -106,6 +112,8 @@ export function parseAdminSummary(value: unknown): AdminSummary {
     invalid();
   if (
     Number(users.active) + Number(users.disabled) !== users.total ||
+    (users.registeredLast7Days !== undefined &&
+      (!count(users.registeredLast7Days) || users.registeredLast7Days > Number(users.total))) ||
     Number(users.administrators) > Number(users.active)
   )
     invalid();

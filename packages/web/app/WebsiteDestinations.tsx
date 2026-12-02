@@ -357,7 +357,18 @@ export function WebsiteDestinations({
           <div className="website-computers-empty">
             <DestinationIcon kind="computer" size={25} />
             <h3>还没有登录的电脑</h3>
-            <p>在这台电脑的 CodeShell 桌面端登录同一账号，即可在这里看到它。</p>
+            <p>
+              先在电脑上安装 CodeShell
+              并登录同一账号，再到「手机遥控」开启账号中继。完成后刷新列表。
+            </p>
+            <a
+              className="website-button"
+              href="https://github.com/cjhyy/codeshell/releases"
+              target="_blank"
+              rel="noreferrer"
+            >
+              下载桌面端
+            </a>
           </div>
         ) : (
           <ul className="website-computers-list">

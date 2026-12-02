@@ -257,6 +257,7 @@ async function fixture({
         />
       ) : (
         <AccountSettings
+          go={() => {}}
           key={`${context.session.account!.id}:${context.session.session!.id}`}
           route={route}
         />
@@ -687,7 +688,7 @@ test("closing registration returns to login without obsolete registration errors
   );
   await action(() => {
     control(view.container, "INPUT", (node) => props(node).autoComplete === "username").onChange({
-      target: { value: "fixture-user" },
+      target: { value: "x" },
     });
     control(
       view.container,
@@ -698,18 +699,23 @@ test("closing registration returns to login without obsolete registration errors
     });
   });
   await action(() => control(view.container, "FORM", () => true).onSubmit({ preventDefault() {} }));
-  expect(text(view.container)).toContain("两次输入的密码不一致。");
+  expect(text(view.container)).toContain("用户名须为 3–64 位");
   view.overrides.set("GET /api/v1/account/status", () =>
     Response.json({ registrationAllowed: false, githubEnabled: false, features: {} }),
   );
   await action(() => window.dispatchEvent({ type: "focus" } as Event));
   await until(() => !view.context.busy && !view.context.loginCapabilitiesLoading);
-  expect(text(view.container)).not.toContain("两次输入的密码不一致。");
+  expect(text(view.container)).not.toContain("用户名须为 3–64 位");
   expect(text(view.container)).not.toContain("确认密码");
   expect(
     control(view.container, "INPUT", (node) => props(node).autoComplete === "current-password")
       .value,
   ).toBe("fixture-password-12345");
+  await action(() =>
+    control(view.container, "INPUT", (node) => props(node).autoComplete === "username").onChange({
+      target: { value: "fixture-user" },
+    }),
+  );
   await action(() => control(view.container, "FORM", () => true).onSubmit({ preventDefault() {} }));
   await until(() => !view.context.busy);
   expect(view.context.session?.authenticated).toBe(true);

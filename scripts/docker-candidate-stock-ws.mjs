@@ -8,7 +8,7 @@ const refuse = () => {
   throw new Error("Docker candidate stock WebSocket source refused");
 };
 // Full published JavaScript closure, including both CJS and ESM entrypoints.
-// The two reviewed patch releases retain the same private stock TCP connector.
+// These releases retain the stock TCP connector and the same JS entrypoints.
 const source8210 = {
   "package.json": "584ce6e7516587ba249dc910b0c04e2753f6b3f451fc3a5bc324f7735bdacc71",
   "index.js": "924564d5be26d59b9682c4263f68320e48dde7240bd2d1ad17ec305537429dd2",
@@ -29,6 +29,16 @@ const source8210 = {
   "lib/websocket.js": "48fdb0f54c1f8ce580d3cfa2908fe7d96fe18f06f9d82306950441cb09b5db26",
 };
 const sources = {
+  "8.23.1": {
+    ...source8210,
+    "package.json": "7e86832df7a87ed86b4359211597b5fc517eba99ea5a4105f87e6fac4b2ac335",
+    "lib/buffer-util.js": "b5e59e83798d6668423ca20844ab9bc1c834896aaf660131351f95d664b358c0",
+    "lib/permessage-deflate.js": "e9fa0aeadec0ea20d42d041126c6d37f0bd1f8bcb724ec126d7b10dbf97ac6eb",
+    "lib/receiver.js": "1e78866feb22c538077a30873fe0f527b84cc7a575fb0e1bcf16cdc3ab37709e",
+    "lib/sender.js": "b343e24310aeb924e713767fb7cd445bccf4f3cc3504ceb2c56ce76b89c1cf45",
+    "lib/websocket-server.js": "b2beb104dd570adbf6b93c5d927b6e7c0dd4726008ec4015280b2e0f407a0c1b",
+    "lib/websocket.js": "cf4c7fffcbd2d1301d02422deb4afcbdcfeeaa9d92b1c54aa5d8da19fffd8f16",
+  },
   "8.21.0": source8210,
   "8.21.3": {
     ...source8210,

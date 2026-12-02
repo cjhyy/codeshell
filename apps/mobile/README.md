@@ -6,10 +6,10 @@ browser client's protocol and sync logic directly from `packages/web/src`
 `RemotePlatform` seam in `packages/web/src/lib/platform.ts`; only the UI and
 the platform glue (`src/platform.ts`) live here.
 
-Status: first working version. LAN pairing, session list, history, new chat,
+Version 1.0.1. LAN pairing, session list, history, new chat,
 streamed replies, tool cards, approvals / AskUser options, stop, reconnect and
 resume after restart. Not yet: attachments, Markdown rendering, multi-question
-forms, account relay (public HTTPS), push notifications, Panels.
+forms, in-app account relay, push notifications, Panels. The connection screen can open the account workbench in the system browser for Passkey-based relay.
 
 ## Layout
 
@@ -40,7 +40,10 @@ npx expo start --web             # or try it in a desktop browser
 ```
 
 In the app, scan the pairing QR shown by Desktop, or paste the pairing link the
-dev Host prints. The phone and computer must be on the same network.
+dev Host prints. For LAN HTTP pairing the phone and computer must be on the same network.
+Public direct Hosts require HTTPS. Existing users should scan once after upgrading to
+1.0.1 because older pairing keys did not uniquely identify the Host. The app only
+requests camera access after the user chooses to scan; pasting also works.
 
 The first version only uses native modules bundled in Expo Go, so no Xcode or
 Android SDK is needed. A development build (`npx expo run:ios`) is the next step
@@ -55,3 +58,7 @@ npx expo export --platform ios --output-dir /tmp/cs-mobile-ios   # bundles with 
 
 `packages/core` must be built once (`bun run --filter '@cjhyy/code-shell-core' build`)
 for the protocol types used by the typecheck.
+
+## Release checks
+
+Use `npm ci`, run the typecheck, then `npx expo export --platform ios --platform android` for the release bundles. Inspect the generated native permissions with `npx expo config --type introspect`. For an installable build use the existing bundle identifiers in app.json and the publisher's signing account. On a phone, check local-network permission, QR scanning, manual entry after denying camera, relaunch after pairing, switching an offline Host, and opening the account workbench in the system browser. Signing and store submission are separate from the bundle export.

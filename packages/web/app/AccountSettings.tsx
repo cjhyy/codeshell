@@ -59,7 +59,13 @@ const date = (value: number) =>
 const uuid = (value: unknown): value is string =>
   typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
 
-export function AccountSettings({ route }: { route: Extract<WebsiteRoute, { kind: "account" }> }) {
+export function AccountSettings({
+  route,
+  go,
+}: {
+  route: Extract<WebsiteRoute, { kind: "account" }>;
+  go: (route: WebsiteRoute) => void;
+}) {
   const account = useAccountSession();
   const data = useAccountData<unknown>("/overview");
   let overview: AccountOverview | undefined,
@@ -83,7 +89,37 @@ export function AccountSettings({ route }: { route: Extract<WebsiteRoute, { kind
       {overview && route.kind === "account" ? (
         <>
           {route.section === "profile" ? (
-            <ProfileSettings key={overview.account.id} profile={overview.account} />
+            <>
+              <ProfileSettings key={overview.account.id} profile={overview.account} />
+              <div className="website-settings-card">
+                <h2>登录与设备</h2>
+                <p>
+                  登录方式 ·{" "}
+                  {[
+                    overview.security.hasPassword && "密码",
+                    overview.security.githubLinked && "GitHub",
+                  ]
+                    .filter(Boolean)
+                    .join("、") || "暂无"}
+                </p>
+                <div className="website-account-links">
+                  <button
+                    className="website-button"
+                    onClick={() => go({ kind: "account", section: "security" })}
+                  >
+                    管理密码与 Passkey
+                  </button>
+                  {overview.capabilities.sessions && (
+                    <button
+                      className="website-button"
+                      onClick={() => go({ kind: "account", section: "sessions" })}
+                    >
+                      查看有效会话（{overview.stats.activeSessions}）
+                    </button>
+                  )}
+                </div>
+              </div>
+            </>
           ) : null}
           {route.section === "security" ? <SecuritySettings overview={overview} /> : null}
           {route.section === "sessions" ? (

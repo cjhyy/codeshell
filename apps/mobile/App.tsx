@@ -4,7 +4,8 @@ import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { ConnectScreen } from "./src/ConnectScreen";
 import { RemoteScreen } from "./src/RemoteScreen";
-import { forgetLastHost, installHostPlatform, loadLastHost, type HostTarget } from "./src/platform";
+import { forgetLastHost, installHostPlatform, loadLastHost } from "./src/platform";
+import type { HostTarget } from "./src/host-target";
 import { colors, ui } from "./src/theme";
 
 type Phase =
@@ -46,9 +47,13 @@ export default function App() {
           // A new Host or a fresh pairing grant remounts the whole client state.
           key={`${phase.origin}#${phase.mount}`}
           origin={phase.origin}
-          onDisconnect={(error) => {
-            void forgetLastHost();
-            setPhase({ kind: "connect", error });
+          onDisconnect={() => {
+            setPhase({ kind: "booting" });
+            void forgetLastHost().then(
+              () => setPhase({ kind: "connect" }),
+              () =>
+                setPhase({ kind: "connect", error: "暂时无法清除上次连接，可以重新选择电脑。" }),
+            );
           }}
         />
       )}
