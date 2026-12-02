@@ -107,9 +107,8 @@ export function nativeExternalGoals(deps: {
               initialContext: initial.initialContext,
               permissionMode: "default",
               hasGoal: true,
-              ownerWindow: window,
-              assertStartAuthority: check,
-              async refreshStartAuthority() {
+              ownerWebContentsId: ownerId,
+              async authorize() {
                 const current = await deps.call(
                   "goals/resume",
                   { sessionId: id, includeContext: false },
@@ -121,6 +120,7 @@ export function nativeExternalGoals(deps: {
                 )
                   throw Error("External goal Session changed before startup");
                 projectBound = current.projectBound;
+                check();
               },
             });
           },

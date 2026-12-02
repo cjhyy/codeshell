@@ -114,7 +114,7 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
         ...(developerInstructions ? { developerInstructions } : {}),
         ...(parsed.model ? { model: parsed.model } : {}),
         workspaceProfile: assertWorkspaceProfileName(payload?.workspaceProfile),
-        ownerWindow,
+        ownerWebContentsId: ownerWindow.webContents.id,
       });
       return {
         kind: started.kind,

@@ -58,7 +58,11 @@ import { setProjectTrustWithRevocation } from "./project-trust-lifecycle.js";
 import { createExternalRuntimeSourceContext } from "./external-runtime-source-context.js";
 import { startMobileExternalRuntime } from "./mobile-remote/start-external-runtime.js";
 import { MobileExternalRuntimeCommands } from "./mobile-remote/external-runtime-commands.js";
-import { ExternalRuntimeMirror, inProcessControl } from "./external-runtime-control.js";
+import {
+  ExternalRuntimeMirror,
+  ExternalRuntimeStartAuthorities,
+  inProcessControl,
+} from "./external-runtime-control.js";
 
 type StartArgs = Record<string, unknown>;
 const starts: StartArgs[] = [];
@@ -171,6 +175,9 @@ const stateChanges: Array<{
   ownerWebContentsId?: number;
 }> = [];
 
+/** Main's start-authority table, shared by direct service calls and the control. */
+const authorities = new ExternalRuntimeStartAuthorities();
+
 function service(
   flags: Record<string, boolean>,
   requestApproval?: ExternalRuntimeServiceDeps["requestApproval"],
@@ -178,6 +185,7 @@ function service(
 ) {
   return new ExternalRuntimeService({
     featureFlags: () => flags as never,
+    authorizeStart: (startAuthority) => authorities.authorize(startAuthority),
     registerSession: (sessionId, _cwd, webContentsId) => claims.push({ sessionId, webContentsId }),
     releaseSession: (sessionId) => released.push(sessionId),
     resolveProjectBinding: () => undefined,
@@ -209,7 +217,7 @@ function mirrorOf(svc: Service): ExternalRuntimeMirror {
 
 function controlOf(svc: Service, epoch = 1) {
   const mirror = mirrorOf(svc);
-  return { mirror, control: inProcessControl(svc, epoch, mirror) };
+  return { mirror, control: inProcessControl(svc, epoch, mirror, authorities) };
 }
 
 /** The live session object; Main no longer reads it, tests still compare identity. */
@@ -223,7 +231,7 @@ const request = {
   kind: "codex" as const,
   sessionId: "sess-1",
   cwd: "/tmp/project",
-  ownerWindow: { webContents: { id: 77 } } as never,
+  ownerWebContentsId: 77,
 };
 
 function claimBackgroundMessage(
@@ -1480,7 +1488,7 @@ describe("ExternalRuntimeService", () => {
     const svc = service({ external_agent_runtime: true, external_host_tools: true });
     const desktopRequest = {
       ...request,
-      ownerWindow: owner,
+      ownerWebContentsId: 77,
       model: "plan-fixture",
       modelKey: "codex/plan-fixture",
       planMode: true,
@@ -2952,12 +2960,12 @@ describe("ExternalRuntimeService", () => {
         return { command: "/test/bin/codex", env: {} };
       },
     });
-    const starting = svc.ensure({
-      ...request,
-      assertStartAuthority: () => {
+    const starting = authorities.around(
+      () => {
         if (!allowed) throw new Error("paired startup selection revoked");
       },
-    });
+      (startAuthority) => svc.ensure({ ...request, startAuthority }),
+    );
     await waiting;
     allowed = false;
     release();
@@ -2983,12 +2991,12 @@ describe("ExternalRuntimeService", () => {
       await gate;
     };
     const svc = service({ external_agent_runtime: true, external_host_tools: true });
-    const starting = svc.ensure({
-      ...request,
-      assertStartAuthority: () => {
+    const starting = authorities.around(
+      () => {
         if (!allowed) throw new Error("paired startup selection revoked");
       },
-    });
+      (startAuthority) => svc.ensure({ ...request, startAuthority }),
+    );
     await waiting;
     allowed = false;
     release();
@@ -3003,15 +3011,16 @@ describe("ExternalRuntimeService", () => {
   test("startup authority fences reuse without becoming the live runtime's turn lease", async () => {
     let allowed = true;
     const svc = service({ external_agent_runtime: true });
-    const startRequest = {
-      ...request,
-      assertStartAuthority: () => {
-        if (!allowed) throw new Error("paired startup selection revoked");
-      },
-    };
-    const running = await svc.ensure(startRequest);
+    const ensure = () =>
+      authorities.around(
+        () => {
+          if (!allowed) throw new Error("paired startup selection revoked");
+        },
+        (startAuthority) => svc.ensure({ ...request, startAuthority }),
+      );
+    const running = await ensure();
     allowed = false;
-    await expect(svc.ensure(startRequest)).rejects.toThrow("paired startup selection revoked");
+    await expect(ensure()).rejects.toThrow("paired startup selection revoked");
     expect(liveSession(svc, request.sessionId)).toBe(running);
     // Desktop may continue the already-created runtime after the phone disconnects.
     await expect(svc.send(request.sessionId, "desktop continuation", 77)).resolves.toMatchObject({
@@ -3044,10 +3053,6 @@ describe("ExternalRuntimeService", () => {
     async (change) => {
       const flags = { external_agent_runtime: true };
       let ownerClosed = false;
-      const ownerWindow = {
-        webContents: { id: 77 },
-        isDestroyed: () => ownerClosed,
-      } as never;
       let blockPreflight = false;
       let release!: () => void;
       const gate = new Promise<void>((resolve) => {
@@ -3058,6 +3063,7 @@ describe("ExternalRuntimeService", () => {
         entered = resolve;
       });
       const svc = service(flags, undefined, {
+        ownerAlive: () => !ownerClosed,
         prepareCodexLaunch: async () => {
           if (blockPreflight) {
             entered();
@@ -3066,9 +3072,9 @@ describe("ExternalRuntimeService", () => {
           return { command: "/test/bin/codex", env: {} };
         },
       });
-      const original = await svc.start({ ...request, ownerWindow });
+      const original = await svc.start(request);
       blockPreflight = true;
-      const replacement = svc.start({ ...request, ownerWindow, model: "replacement" });
+      const replacement = svc.start({ ...request, model: "replacement" });
       await preflightEntered;
       if (change === "owner closes") ownerClosed = true;
       else flags.external_agent_runtime = false;
@@ -3613,13 +3619,11 @@ describe("ExternalRuntimeService", () => {
   });
 
   test("closes a runtime whose owner window disappeared during startup", async () => {
-    const svc = service({ external_agent_runtime: true, external_host_tools: true });
-    const ownerWindow = {
-      webContents: { id: 77 },
-      isDestroyed: () => starts.length > 0,
-    } as never;
+    const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
+      ownerAlive: () => starts.length === 0,
+    });
 
-    await expect(svc.start({ ...request, ownerWindow })).rejects.toThrow(/owner window closed/i);
+    await expect(svc.start(request)).rejects.toThrow(/owner window closed/i);
     expect(closed).toEqual(["sess-1"]);
     expect(released).toEqual(["sess-1"]);
     expect(liveSession(svc, "sess-1")).toBeUndefined();
@@ -3629,7 +3633,7 @@ describe("ExternalRuntimeService", () => {
     // Headless/mobile sessions have no renderer. That must not block the runtime —
     // only Panel.invoke is unavailable, which the bridge reports on its own.
     const svc = service({ external_agent_runtime: true, external_host_tools: true });
-    await svc.start({ ...request, ownerWindow: undefined });
+    await svc.start({ ...request, ownerWebContentsId: undefined });
     // Still registered (the session and its bucket must exist), just with no
     // owner — that is what makes Panel.invoke fail closed rather than broadcast.
     expect(claims).toEqual([{ sessionId: "sess-1", webContentsId: undefined }]);
@@ -3734,9 +3738,7 @@ describe("ExternalRuntimeService", () => {
   test("another renderer window cannot replace or control an owned session", async () => {
     const svc = service({ external_agent_runtime: true, external_host_tools: true });
     await svc.start(request);
-    const otherWindow = { webContents: { id: 88 } } as never;
-
-    await expect(svc.start({ ...request, ownerWindow: otherWindow })).rejects.toThrow(
+    await expect(svc.start({ ...request, ownerWebContentsId: 88 })).rejects.toThrow(
       /owned by another window/i,
     );
     await expect(svc.send("sess-1", "hijack", 88)).rejects.toThrow(/owned by another window/i);
@@ -3776,7 +3778,7 @@ describe("ExternalRuntimeService", () => {
 
   test("a renderer cannot claim an existing ownerless main-process session", async () => {
     const svc = service({ external_agent_runtime: true, external_host_tools: true });
-    await svc.start({ ...request, ownerWindow: undefined });
+    await svc.start({ ...request, ownerWebContentsId: undefined });
 
     await expect(svc.send("sess-1", "hijack", 77)).rejects.toThrow(/owned by another window/i);
     await expect(svc.stop("sess-1", 77)).rejects.toThrow(/owned by another window/i);
@@ -4052,7 +4054,7 @@ describe("ExternalRuntimeService", () => {
     await svc.start({
       ...request,
       sessionId: "sess-b",
-      ownerWindow: { webContents: { id: 88 } } as never,
+      ownerWebContentsId: 88,
     });
 
     await svc.stopOwnedBy(77);
@@ -5372,6 +5374,78 @@ describe("Main's mirror and control", () => {
       expect(mirror.view(request.sessionId)).toBeUndefined();
       expect(mirror.ownedSessionIds(77)).toEqual([]);
       expect(ownedBy(mirror, 78)).toBe(true);
+    } finally {
+      await svc.stopAll();
+    }
+  });
+
+  test("start authority is checked in Main first and answers callbacks only while the start runs", async () => {
+    const svc = service(flags);
+    const { control } = controlOf(svc);
+    try {
+      let allowed = false;
+      let checks = 0;
+      const authorize = () => {
+        checks++;
+        if (!allowed) throw new Error("caller authority withdrawn");
+      };
+      const refused = await control.ensure({ ...request, authorize }).then(
+        () => "resolved",
+        (error: Error) => error.message,
+      );
+      expect(refused).toBe("caller authority withdrawn");
+      expect(checks).toBe(1);
+      expect(starts).toHaveLength(0);
+
+      allowed = true;
+      let token: string | undefined;
+      const traced = service(flags, undefined, {
+        authorizeStart: (startAuthority: string) => {
+          token = startAuthority;
+          return authorities.authorize(startAuthority);
+        },
+      });
+      const wired = controlOf(traced);
+      try {
+        await wired.control.ensure({ ...request, authorize });
+        expect(checks).toBeGreaterThan(2);
+        expect(token).toBeString();
+        const late = await authorities.authorize(token!).then(
+          () => "resolved",
+          (error: Error) => error.message,
+        );
+        expect(late).toBe("external runtime start authority expired");
+      } finally {
+        await traced.stopAll();
+      }
+    } finally {
+      await svc.stopAll();
+    }
+  });
+
+  test("start requests are plain data: owner by id and tool presets by name", async () => {
+    let ownerAlive = true;
+    const svc = service(flags, undefined, { ownerAlive: () => ownerAlive });
+    const { control } = controlOf(svc);
+    try {
+      const preset = {
+        ...request,
+        sessionId: "preset-session",
+        ownerWebContentsId: undefined,
+        toolProfile: { preset: "pet-notice-reply" as const, instructions: "Only JSON." },
+      };
+      expect(structuredClone(preset)).toEqual(preset);
+      await control.ensure(preset);
+      await control.ensure(preset);
+      expect(starts).toHaveLength(1);
+      // A different preset is a different configuration: only a restart changes it.
+      await control.ensure({ ...preset, toolProfile: { preset: "pet-manager", tools: [] } });
+      expect(starts).toHaveLength(2);
+
+      await control.ensure(request);
+      expect(await control.isCompatible(request)).toBe(true);
+      ownerAlive = false;
+      expect(await control.isCompatible(request)).toBe(false);
     } finally {
       await svc.stopAll();
     }

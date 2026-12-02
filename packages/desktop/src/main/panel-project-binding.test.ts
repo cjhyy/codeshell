@@ -126,6 +126,7 @@ function scope(rootId = "root") {
 function fixture(permissions = ["context.workspace", "context.session"]) {
   const owner = {
     id: 1,
+    webContents: { id: 1 },
     closed: false,
     isDestroyed() {
       return this.closed;

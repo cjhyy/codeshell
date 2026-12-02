@@ -60,8 +60,8 @@ export async function startMobileExternalRuntime(
     ...(parsed.model ? { model: parsed.model } : {}),
     permissionMode: request.permissionMode,
     initialContext,
-    ownerWindow,
-    assertStartAuthority: assertCurrent,
+    ownerWebContentsId: ownerId,
+    authorize: assertCurrent,
   });
   assertCurrent();
 }

@@ -2611,7 +2611,7 @@ export class PanelAppBridge {
             planMode: execution.planMode,
             hasGoal: execution.hasGoal,
             ...(parsedRuntime.model ? { model: parsedRuntime.model } : {}),
-            ownerWindow: owner,
+            ownerWebContentsId: owner.webContents.id,
           };
           if (!(await service.isCompatible(startRequest))) {
             const initialContext = await this.options.externalRuntimeInitialContext?.(sessionId);

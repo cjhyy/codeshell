@@ -12,6 +12,7 @@ import { RemoteHostManager, TrustedDeviceStore } from "@cjhyy/code-shell-server/
 import { ExternalRuntimeService } from "../../packages/desktop/src/main/external-runtime-service.js";
 import {
   ExternalRuntimeMirror,
+  ExternalRuntimeStartAuthorities,
   inProcessControl,
 } from "../../packages/desktop/src/main/external-runtime-control.js";
 import { SessionSnapshotStore } from "../../packages/desktop/src/main/SessionSnapshotStore.js";
@@ -134,8 +135,10 @@ export async function run(root: string, port: number) {
   });
   // Main reads runtime state through the mirror and acts through the control, as in the app.
   const mirror = new ExternalRuntimeMirror();
+  const authorities = new ExternalRuntimeStartAuthorities();
   const service = new ExternalRuntimeService({
     featureFlags: () => ({ external_agent_runtime: true, external_host_tools: true }),
+    authorizeStart: (token) => authorities.authorize(token),
     projectTrust: () => "trusted",
     registerSession: (id, _cwd, ownerId) => {
       if (ownerId !== undefined) owners.set(id, ownerId);
@@ -151,7 +154,7 @@ export async function run(root: string, port: number) {
     },
   });
   service.subscribeViews((id, view) => mirror.apply(id, view));
-  const control = inProcessControl(service, 1, mirror);
+  const control = inProcessControl(service, 1, mirror, authorities);
   const commands = new MobileExternalRuntimeCommands({
     authenticated: (viewer, id) => remote.hasAuthenticatedViewer(viewer, id),
     authority: mobileSessionCommandAuthority,
@@ -240,7 +243,7 @@ export async function run(root: string, port: number) {
       kind: "codex",
       cwd,
       model: "synthetic",
-      ownerWindow: owner as never,
+      ownerWebContentsId: owner.webContents.id,
     });
     const first = await service.send(
       "external-mobile",
@@ -561,7 +564,7 @@ export async function run(root: string, port: number) {
       kind: "codex",
       cwd,
       model: "synthetic",
-      ownerWindow: owner as never,
+      ownerWebContentsId: owner.webContents.id,
     });
     const beforeFirstInput = turns();
     phase = "first input into live journal-less Runtime";
@@ -607,7 +610,7 @@ export async function run(root: string, port: number) {
       kind: "codex",
       cwd,
       model: "synthetic",
-      ownerWindow: owner as never,
+      ownerWebContentsId: owner.webContents.id,
     });
     const held = service.send(
       "external-held",

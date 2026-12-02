@@ -98,7 +98,6 @@ const requests = () => {
 };
 const turns = () => requests().filter((event) => event.event === "physical-turn").length;
 const part = (index) => `${index.toString().padStart(4, "0")}-汉🙂${"x".repeat(48 * 1024)}\n`;
-const owner = { isDestroyed: () => false, webContents: { id: 77 } };
 function createService(onEvent = () => {}) {
   const snapshots = new SessionSnapshotStore({
     coverage: new SessionOutputCoverageStore(core.sessionsRoot),
@@ -133,7 +132,7 @@ function createService(onEvent = () => {}) {
   return { service, mirror, snapshots, live, wrongOwner };
 }
 const start = (service, sessionId, kind = "codex") =>
-  service.start({ sessionId, kind, cwd: workspace, model: "synthetic", ownerWindow: owner });
+  service.start({ sessionId, kind, cwd: workspace, model: "synthetic", ownerWebContentsId: 77 });
 const output = { ...identity(), compiledCore: true, syntheticCliOnly: true, cases: [] };
 const waitUntil = async (predicate) => {
   const deadline = Date.now() + 10000;

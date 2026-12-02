@@ -11,6 +11,7 @@ import type { ExternalRuntimeSessionOptions } from "@cjhyy/code-shell-capability
 import { ExternalRuntimeService } from "../external-runtime-service.js";
 import {
   ExternalRuntimeMirror,
+  ExternalRuntimeStartAuthorities,
   inProcessControl,
   type ExternalRuntimeControl,
 } from "../external-runtime-control.js";
@@ -38,8 +39,10 @@ beforeEach(() => {
   inputs = [];
   memoryCalls = 0;
   body = async () => {};
+  const authorities = new ExternalRuntimeStartAuthorities();
   service = new ExternalRuntimeService({
     featureFlags: () => flags,
+    authorizeStart: (token) => authorities.authorize(token),
     registerSession: () => {},
     releaseSession: () => {},
     resolveProjectBinding: () => undefined,
@@ -80,7 +83,7 @@ beforeEach(() => {
   });
   const mirror = new ExternalRuntimeMirror();
   service.subscribeViews((id, view) => mirror.apply(id, view));
-  control = inProcessControl(service, 1, mirror);
+  control = inProcessControl(service, 1, mirror, authorities);
   adapter = createPetExternalRuntime({ service: () => control, cwd });
 });
 afterEach(async () => {
