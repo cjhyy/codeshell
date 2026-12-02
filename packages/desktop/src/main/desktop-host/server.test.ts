@@ -9,7 +9,12 @@ import {
 import { hostSessionVisible } from "../../shared/disk-session-query.js";
 import * as desktopLogger from "../desktop-logger.js";
 import { outputMethods } from "./output-methods.js";
-import { DesktopHostServer, desktopHostMethods, type DesktopHostMethod } from "./server.js";
+import {
+  DesktopHostServer,
+  desktopHostMethods,
+  MAX_UNACKED_STREAM_FRAMES,
+  type DesktopHostMethod,
+} from "./server.js";
 
 class TestPort extends EventEmitter {
   messages: Array<RpcResponse | RpcNotification> = [];
@@ -370,9 +375,13 @@ test("approval snapshots are scoped to the document's current sessions and worke
   request("mine");
   const { HostBusinessCalls } = await import("../../host/composition/business-calls.js");
   const native = new HostBusinessCalls(state.native);
-  expect(await native.run("read", "approvals/replay", {scope:"window", owner:2})).toEqual([]);
-  await expect(native.run("deny", "approvals/resolve", {owner:2, sessionId:"mine", requestId:"r"})).rejects.toThrow();
-  expect(await native.run("phone", "approvals/find", {sessionId:"mine", requestId:"r"})).toMatchObject({sessionId:"mine", requestId:"r"});
+  expect(await native.run("read", "approvals/replay", { scope: "window", owner: 2 })).toEqual([]);
+  await expect(
+    native.run("deny", "approvals/resolve", { owner: 2, sessionId: "mine", requestId: "r" }),
+  ).rejects.toThrow();
+  expect(
+    await native.run("phone", "approvals/find", { sessionId: "mine", requestId: "r" }),
+  ).toMatchObject({ sessionId: "mine", requestId: "r" });
   const initial = await read(first, 1);
   expect(initial.pending?.map((p) => p.sessionId)).toEqual(["mine"]);
   const cursor = { epoch: initial.epoch, stateVersion: initial.stateVersion };
@@ -552,4 +561,47 @@ test("host visibility counts archived sessions but not deleted or foreign rows",
   // A catalog row for another id never stands in for the requested session.
   const wrong = async () => ({ sessions: [{ id: "other", mtime: 1 }], nextCursor: null });
   expect(await hostSessionVisible(wrong as never, "live")).toBe(false);
+});
+
+test("a lagging window stops receiving output, keeps control messages and resyncs once caught up", () => {
+  const server = new DesktopHostServer("test", new Map());
+  const port = new TestPort();
+  server.bind(frame(1), port);
+  port.request(0, "initialize", { protocolVersions: ["2.0"], streamAck: true });
+  server.setOwner(sessionId, 1);
+  server.setOwner("other", 1);
+  const ack = (received: number) =>
+    port.emit("message", {
+      data: { jsonrpc: "2.0", method: "host/streamAck", params: { received } },
+      ports: [],
+    });
+  const streamed = () =>
+    port.messages.filter((m) => "method" in m && m.method === "agent/streamEvent").length;
+  for (let i = 0; i < MAX_UNACKED_STREAM_FRAMES + 1; i++)
+    server.notifySession(sessionId, "agent/streamEvent", { sessionId, i });
+  expect(streamed()).toBe(MAX_UNACKED_STREAM_FRAMES + 1);
+  // Past the bound: output is withheld, control still arrives.
+  server.notifySession(sessionId, "agent/streamEvent", { sessionId, i: "late" });
+  server.notifySession("other", "agent/streamEvent", { sessionId: "other" });
+  server.notifySession(sessionId, "session/changed", { snapshot: 9 });
+  expect(streamed()).toBe(MAX_UNACKED_STREAM_FRAMES + 1);
+  expect(port.messages.at(-1)).toHaveProperty("method", "session/changed");
+  // A partial catch-up keeps withholding; draining everything resyncs.
+  ack(MAX_UNACKED_STREAM_FRAMES);
+  expect(port.messages.some((m) => "method" in m && m.method === "host/streamResync")).toBe(false);
+  ack(1);
+  expect(port.messages.at(-1)).toEqual({
+    jsonrpc: "2.0",
+    method: "host/streamResync",
+    params: { sessionIds: [sessionId, "other"] },
+  });
+  server.notifySession(sessionId, "agent/streamEvent", { sessionId, i: "after" });
+  expect(port.messages.at(-1)).toHaveProperty("params.i", "after");
+});
+
+test("a window that does not acknowledge output is never throttled", () => {
+  const { server, a } = fixture();
+  for (let i = 0; i < MAX_UNACKED_STREAM_FRAMES + 10; i++)
+    server.notifySession(sessionId, "agent/streamEvent", { sessionId, i });
+  expect(a.messages.at(-1)).toHaveProperty("params.i", MAX_UNACKED_STREAM_FRAMES + 9);
 });

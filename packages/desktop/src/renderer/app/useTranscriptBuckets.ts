@@ -223,6 +223,26 @@ export function useTranscriptBuckets({
       previous = status;
     });
   }, []);
+  useEffect(
+    () =>
+      // The Host withheld output while this window lagged. Only the buckets of
+      // those sessions rejoin their journal; background ones when selected.
+      window.codeshell.onStreamResync?.((sessionIds) => {
+        const affected = new Set(sessionIds);
+        let changed = false;
+        for (const [bucket, sessionId] of hydratedBucketsRef.current) {
+          if (!sessionId || !affected.has(sessionId)) continue;
+          hydrationGenerationsRef.current.set(
+            bucket,
+            (hydrationGenerationsRef.current.get(bucket) ?? 0) + 1,
+          );
+          hydratedBucketsRef.current.delete(bucket);
+          changed = true;
+        }
+        if (changed) setRetryEpoch((epoch) => epoch + 1);
+      }),
+    [],
+  );
   const freshJournalBucketsRef = useRef(new Set<string>());
   const [outputRecoveries, setOutputRecoveries] = useState<
     Record<string, "held" | "loading" | "joining" | "failed">

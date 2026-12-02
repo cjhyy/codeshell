@@ -42,7 +42,7 @@ async function attach(client: DesktopHostClient, result: unknown = capabilities)
     id: expect.any(Number),
     jsonrpc: "2.0",
     method: "initialize",
-    params: { protocolVersions: ["2.0"] },
+    params: { protocolVersions: ["2.0"], streamAck: true },
   });
   port2.postMessage({ jsonrpc: "2.0", id: hello.id, result });
   await attached;
@@ -515,3 +515,33 @@ test.each(["drain", "disconnect"])(
     );
   },
 );
+
+test("output frames are acknowledged in batches and a Host resync reaches its listeners", async () => {
+  const { client } = clientWithStatus();
+  const host = await attach(client, {
+    ...capabilities,
+    methods: [...capabilities.methods, "agent/subscribe"],
+  });
+  const acks: unknown[] = [];
+  host.addEventListener("message", ({ data }: MessageEvent) => {
+    if (data?.method === "host/streamAck") acks.push(data.params);
+  });
+  const resyncs: string[][] = [];
+  const off = client.onStreamResync((ids) => resyncs.push(ids));
+  const frame = (seq: number) => ({
+    jsonrpc: "2.0",
+    method: "agent/streamEvent",
+    params: { sessionId: "s", epoch: "e", seq, event: { type: "text_delta", text: "x" } },
+  });
+  for (let seq = 1; seq <= 259; seq++) host.postMessage(frame(seq));
+  host.postMessage({
+    jsonrpc: "2.0",
+    method: "host/streamResync",
+    params: { sessionIds: ["s", 7, ""] },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  // A full batch goes at once; the remainder after a short quiet period.
+  expect(acks).toEqual([{ received: 256 }, { received: 3 }]);
+  expect(resyncs).toEqual([["s"]]);
+  off();
+});

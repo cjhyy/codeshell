@@ -431,6 +431,11 @@ describe("transcript history hydration after a background resume", () => {
         cb("ready");
         return () => {};
       };
+      let resync!: (sessionIds: string[]) => void;
+      window.codeshell.onStreamResync = (cb) => {
+        resync = cb;
+        return () => {};
+      };
       initial = {};
       readDisk = async () => [];
       const persisted = deferred<{ value: string | null; hasEarlier: boolean }>();
@@ -543,6 +548,28 @@ describe("transcript history hydration after a background resume", () => {
       ]);
       expect(hook.result.current.state.outputCursor).toBe(snapshots.get("saved").outputCursor);
       expect(hook.result.current.state.turnEpoch).toBe(1);
+      // Output the Host withheld from a lagging window comes back by resync;
+      // a resync naming other sessions leaves this one alone.
+      const readsBefore = journalReads;
+      await act(async () => {
+        resync(["other"]);
+        await flushMicrotasks();
+      });
+      expect(journalReads).toBe(readsBefore);
+      await act(async () => {
+        publish({ type: "session_user_message", text: "again", clientMessageId: "client-2" });
+        publish({ type: "stream_request_start", turnNumber: 2, messageId: "missed-reply" });
+        publish({ type: "text_delta", text: "withheld" });
+        resync(["saved"]);
+        await flushMicrotasks();
+      });
+      expect(journalReads).toBeGreaterThan(readsBefore);
+      expect(hook.result.current.state.messages).toContainEqual(
+        expect.objectContaining({ id: "missed-reply", text: "withheld" }),
+      );
+      expect(
+        hook.result.current.state.messages.filter((message) => message.id === "durable-reply"),
+      ).toHaveLength(1);
     } finally {
       await hook?.unmount();
       hook = undefined;
