@@ -299,8 +299,21 @@ function transcriptKey(projectId: string | null, sessionId: string): string {
  */
 export interface PanelStateSnapshot<K extends string = string> {
   open: boolean;
-  tabs: { id: string; kind: K; terminalName?: string }[];
+  tabs: { id: string; kind: K; terminalName?: string; restore?: unknown }[];
   activeId: string | null;
+}
+
+/** A tab's rebuild recipe; anything bigger is not a recipe, so drop it. */
+const RESTORE_MAX_CHARS = 16 * 1024;
+
+function readRestore(value: unknown): unknown {
+  if (value === undefined) return undefined;
+  try {
+    const text = JSON.stringify(value);
+    return text && text.length <= RESTORE_MAX_CHARS ? (JSON.parse(text) as unknown) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 const EMPTY_PANEL_STATE: PanelStateSnapshot = { open: false, tabs: [], activeId: null };
@@ -322,14 +335,18 @@ export function loadPanelState<K extends string = string>(bucket: string): Panel
     const tabs = Array.isArray(parsed.tabs)
       ? parsed.tabs
           .filter(
-            (t): t is { id: string; kind: K; terminalName?: string } =>
+            (t): t is { id: string; kind: K; terminalName?: string; restore?: unknown } =>
               !!t && typeof t.id === "string" && typeof (t as { kind?: unknown }).kind === "string",
           )
-          .map(({ id, kind, terminalName }) =>
-            kind === "terminal" && typeof terminalName === "string" && terminalName.trim()
-              ? { id, kind, terminalName: terminalName.trim().slice(0, 64) }
-              : { id, kind },
-          )
+          .map((t) => {
+            const { id, kind, terminalName } = t;
+            const restore = readRestore(t.restore);
+            const base =
+              kind === "terminal" && typeof terminalName === "string" && terminalName.trim()
+                ? { id, kind, terminalName: terminalName.trim().slice(0, 64) }
+                : { id, kind };
+            return restore === undefined ? base : { ...base, restore };
+          })
       : [];
     return {
       open: parsed.open === true,
