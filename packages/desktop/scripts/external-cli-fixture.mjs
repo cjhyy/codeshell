@@ -228,7 +228,7 @@ process.stdin.on("end", async () => {
 // \`afterSignal\` calls are made when \`turn/interrupt\` arrives.
 const codexSource = ({ logFile, queueFile, computerLogFile }) => `#!${process.execPath}
 import { spawn } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 ${resolveTokenSource}
 const args = process.argv.slice(2);
@@ -358,6 +358,13 @@ const scriptedTurn = async (step, message) => {
     computerServer ??= await connectComputer();
     record.computerTools = (await computerServer.request("tools/list", {})).result.tools.map((tool) => tool.name);
     for (const call of step.computer) {
+      if (call.waitForFile) {
+        const deadline = Date.now() + 30 * 60_000;
+        while (!existsSync(call.waitForFile)) {
+          if (interrupted || Date.now() > deadline) throw new Error("Operator input fixture did not start");
+          await new Promise((done) => setTimeout(done, 100));
+        }
+      }
       if (call.delayMs) await new Promise((done) => setTimeout(done, call.delayMs));
       await run(call, "turn");
     }

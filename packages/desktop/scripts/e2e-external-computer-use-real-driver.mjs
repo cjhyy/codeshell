@@ -13,7 +13,8 @@
  *   CODESHELL_E2E_REAL_COMPUTER_USE_BUNDLE=/abs/path/CodeShell Computer Use.app
  *
  * Pass --calculator-only to exercise Calculator without opening TextEdit or
- * inspecting its saved-state directories.
+ * inspecting its saved-state directories. --verify-typing-yield waits for an operator
+ * to type x repeatedly in the owned TextEdit document for six seconds.
  *
  * The bundle must be one macOS already trusts for Accessibility (for example
  * the helper inside an installed CodeShell). A freshly built helper is ad-hoc
@@ -23,9 +24,10 @@
  * - Before anything starts: the bundle's signature is checked, the driver
  *   version must be the pinned one, and the helper's own passive status read
  *   (AXIsProcessTrusted, never the prompting variant) must say "granted".
- * - Only element-addressed accessibility actions are sent, always to a pid
- *   started here. No pixel click, no typing, no hotkey, no
- *   foreground delivery, no launch through the driver, and no screenshot
+ * - Inputs address test-owned processes. Browser upload uses window-scoped
+ *   input in its native picker. --browser-fixtures briefly fronts the
+ *   identified fixture sheet to switch it into list view.
+ *   No pixel click, global hotkey, launch through the driver, or screenshot
  *   (`include_screenshot:false`: a capture can raise macOS's own periodic
  *   screen-recording confirmation).
  * - A click's or set_value's target is resolved from the tree read in the same
@@ -324,6 +326,72 @@ async function setValueInOwnEditor() {
     `acceptance: approved set_value landed and read back: ${JSON.stringify(setValue.result.structuredContent ?? setValue.result.content?.[0]?.text ?? "").slice(0, 300)}`,
   );
 
+  if (process.argv.includes("--verify-typing-yield")) {
+    await permissionMode(/完全访问权限|Full access/);
+    const probe = join(isolated.home, "typing-probe");
+    await run("/usr/bin/swiftc", [
+      join(appDir, "scripts/mimi-window-server-probe.swift"),
+      "-o",
+      probe,
+    ]);
+    const marker = "CodeShell resumed after typing";
+    const typingSignal = join(isolated.home, "operator-is-typing");
+    const initialCalls = (await cli.computerCalls()).length;
+    await cli.scriptCodex([
+      {
+        computer: [
+          readEditor,
+          { ...readEditor, waitForFile: typingSignal },
+          {
+            name: "set_value",
+            arguments: { pid: editorPid, window_id: editorWindow, value: marker },
+            tokenFrom: { call: 1, role: "AXTextArea" },
+          },
+          readEditor,
+        ],
+        text: "real codex: verified typing yield",
+      },
+    ]);
+    await send(win, "codex, update the test document when its user pauses");
+    await waitFor(
+      async () => (await cli.computerCalls()).length > initialCalls,
+      "TextEdit setup read",
+    );
+    await evidence("operator-typing-ready.json", {
+      pid: editorPid,
+      windowId: editorWindow,
+      documentText: VALUE,
+    });
+    console.log(
+      "acceptance: in the owned TextEdit document showing " +
+        VALUE +
+        ", type x repeatedly for six seconds, then pause",
+    );
+    const keys = await run(probe, [
+      "observe-editor-typing",
+      String(editorPid),
+      String(editorWindow),
+      typingSignal,
+    ]);
+    const times = JSON.parse(keys.trim());
+    const turn = await codexTurn(8);
+    const notices = await app.evaluate(() => globalThis.fixturePresentation);
+    const matches = notices.filter((e) => e.pid === editorPid && e.windowId === editorWindow);
+    const held = matches.find(
+      (e) => e.kind === "held" && e.at >= times.firstKey && e.at <= times.lastKey,
+    );
+    const released = matches.find((e) => e.kind === "released" && e.at > times.lastKey);
+    const readText = (entry) =>
+      structured(entry).elements?.find((e) => e.role === "AXTextArea")?.value;
+    const typed = readText(turn.computer[1])?.includes("xx") === true;
+    const landed = readText(turn.computer[3]) === marker;
+    await evidence("real-typing-yield.json", { ...times, notices: matches, typed, landed });
+    assert(
+      typed && held && released && landed,
+      "TextEdit did not show native typing, hold, release, and the subsequent write",
+    );
+  }
+
   // This driver exposes the window's title-bar buttons without a title or
   // subrole, so no element can be told to be "close" for certain. The document
   // is discarded by ending our own TextEdit pid instead, and TextEdit's
@@ -427,6 +495,9 @@ try {
           if (event.type === "notice" && event.notice?.kind === "window") {
             const { pid, windowId, visibility } = event.notice;
             globalThis.fixturePresentation.push({ pid, windowId, visibility });
+          } else if (event.type === "notice" && ["held", "released"].includes(event.notice?.kind)) {
+            const { kind, pid, windowId } = event.notice;
+            globalThis.fixturePresentation.push({ kind, pid, windowId, at: Date.now() });
           } else if (
             event.phase &&
             event.target &&
@@ -474,6 +545,29 @@ try {
 
   await registerProject(app, win, projectPath);
   await dismissTrust(win);
+  let companion;
+  if (process.argv.includes("--browser-fixtures")) {
+    await win.evaluate(() =>
+      globalThis.codeshell.pet.setPresence({ visible: true, mode: "moving" }),
+    );
+    companion = await waitFor(
+      () => app.windows().find((page) => page.url().endsWith("/mimi-companion.html")),
+      "the isolated companion renderer",
+    );
+    await companion.evaluate(() => {
+      const document = globalThis.document;
+      const sample = () => {
+        const card = document.querySelector(".mimi-work__card");
+        if (card?.checkVisibility()) globalThis.fixtureSawBackgroundCard = true;
+      };
+      new globalThis.MutationObserver(sample).observe(document.documentElement, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+      });
+      sample();
+    });
+  }
   await selectModel(win, "claude-code/sonnet");
   targetPid = await startApp(TARGET);
   console.log(`acceptance: started ${TARGET.name} in the background (pid ${targetPid})`);
@@ -732,6 +826,22 @@ try {
   );
 
   // === set_value into a native text view of a TextEdit instance started here.
+  if (companion) {
+    const hidden = observations.some(
+      (event) =>
+        event.pid === targetPid && event.windowId === windowId && event.visibility === "hidden",
+    );
+    const visibleCard = await companion.evaluate(
+      () => globalThis.fixtureSawBackgroundCard === true,
+    );
+    await evidence("real-calculator-background-card.json", { hidden, visibleCard });
+    assert(
+      !hidden || visibleCard,
+      "The window tracker reported a hidden target but the companion showed no background card",
+    );
+  }
+  if (editorSkipped && process.argv.includes("--verify-typing-yield"))
+    throw new Error(editorSkipped);
   if (editorSkipped) console.log(`acceptance: set_value skipped — ${editorSkipped}`);
   else await setValueInOwnEditor();
 

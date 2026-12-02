@@ -18,6 +18,7 @@
 //   front <seconds>                     an owned foreground helper app (one small window) that
 //                                       holds activation, so stray keys reach it, not another app
 //   frontmost                           pid of the active application
+//   observe-editor-typing <pid> <windowId> <signal>   time operator keystrokes in the fixture window
 //   type <text>                         native key events carrying <text> (callers check the key window)
 import AppKit
 import ApplicationServices
@@ -198,6 +199,42 @@ case "front":
   app.run()
 case "frontmost":
   emit(["pid": Int(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1)])
+case "observe-editor-typing":
+  guard args.count == 5, let pid = Int32(args[2]), let id = Int(args[3]),
+    let editor = NSRunningApplication(processIdentifier: pid),
+    editor.bundleIdentifier == "com.apple.TextEdit",
+    windows(pid: pid).filter({ $0.layer == 0 }).map({ $0.id }) == [id] else { exit(2) }
+  // Only event timing is observed. No event tap, key contents or global input.
+  let deadline = Date().addingTimeInterval(30 * 60)
+  let start = Date().timeIntervalSince1970
+  var first = 0.0, last = 0.0, signaled = false
+  while Date() < deadline {
+    RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+    let now = Date().timeIntervalSince1970
+    let front = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid &&
+      windows(pid: pid).first(where: { $0.layer == 0 })?.id == id
+    if !front {
+      if signaled { fputs("The operator switched away during the typing check.\n", stderr); exit(3) }
+      first = 0; last = 0
+      continue
+    }
+    let age = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown)
+    let event = now - age
+    if age < 0.3 && event > start && event > last + 0.015 {
+      if first == 0 || (!signaled && event - last > 1) { first = event }
+      last = event
+      if !signaled && last - first > 0.5 {
+        try Data().write(to: URL(fileURLWithPath: args[4]), options: .atomic)
+        signaled = true
+      }
+    }
+    if signaled && now - last > 1.2 {
+      guard last - first >= 3 else { fputs("Type continuously for at least four seconds.\n", stderr); exit(4) }
+      emit(["firstKey": first * 1000, "lastKey": last * 1000])
+      exit(0)
+    }
+  }
+  exit(5)
 case "type":
   for scalar in args[2].utf16 {
     var unit = scalar
