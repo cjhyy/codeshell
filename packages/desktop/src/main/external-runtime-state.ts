@@ -159,9 +159,44 @@ function parseBinding(value: unknown): ExternalRuntimeBinding | undefined {
   };
 }
 
+const MAX_CACHED_BINDINGS = 1024;
+/** Parsed bindings keyed by sessions root and id, valid while the file keeps its stamp. */
+const bindingCache = new Map<
+  string,
+  { stamp: string; value: ExternalRuntimeBinding | undefined }
+>();
+function bindingStamp(path: string): string | undefined {
+  try {
+    const at = lstatSync(path, { bigint: true });
+    if (at.isSymbolicLink() || !at.isFile()) return undefined;
+    return `${at.dev}:${at.ino}:${at.size}:${at.mtimeNs}:${at.ctimeNs}`;
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return "absent";
+    return undefined;
+  }
+}
+
 export function readExternalRuntimeBinding(sessionId: string): ExternalRuntimeBinding | undefined {
   try {
-    return parseBinding(JSON.parse(readBindingFile(bindingPath(sessionId))) as unknown);
+    const root = sessionsRoot();
+    const key = `${root}\0${sessionId}`;
+    const cached = bindingCache.get(key);
+    // Task projections ask for every external Session's kind on each refresh;
+    // an unchanged file needs one lstat, not a full path proof and parse.
+    if (cached && bindingStamp(join(root, sessionId, BINDING_FILE)) === cached.stamp)
+      return cached.value && { ...cached.value };
+    const path = bindingPath(sessionId);
+    // Captured before the read: a racing write can only cause another read.
+    const stamp = bindingStamp(path);
+    const value =
+      stamp === "absent" ? undefined : parseBinding(JSON.parse(readBindingFile(path)) as unknown);
+    if (stamp !== undefined) {
+      bindingCache.delete(key);
+      bindingCache.set(key, { stamp, value });
+      if (bindingCache.size > MAX_CACHED_BINDINGS)
+        bindingCache.delete(bindingCache.keys().next().value!);
+    }
+    return value && { ...value };
   } catch {
     return undefined;
   }

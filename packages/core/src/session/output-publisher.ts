@@ -55,6 +55,11 @@ const visible = new Set([
 // One committed source notification can fan out through several AgentServers.
 // Scope the memo to that actual source object's lifetime and Session identity;
 // it is neither a transport sequence nor a durable source-id deduplication log.
+/** A publisher bound to an older incarnation of this Session id. */
+export const OUTPUT_SESSION_REPLACED = "CODESHELL_OUTPUT_SESSION_REPLACED";
+function replaced(message: string): never {
+  throw Object.assign(new Error(message), { code: OUTPUT_SESSION_REPLACED });
+}
 const publications = new WeakMap<
   object,
   Map<string, { incarnation: string; event: StreamEvent }>
@@ -87,12 +92,19 @@ export class SessionOutputPublisher {
     this.producer = { kind, id: randomUUID() };
   }
 
+  /** Drop this producer's binding to a Session id, so a new incarnation may bind. */
+  forget(sessionId: string): void {
+    this.bindings.delete(sessionId);
+    this.writers.delete(sessionId);
+    this.domains.delete(sessionId);
+  }
+
   /** Bind before an asynchronous operation can outlive or replace its Session. */
   capture(sessionId: string): void {
     const at = outputJournalCutover(this.root(sessionId), sessionId);
     const bound = this.bindings.get(sessionId);
     if (bound !== undefined && bound !== at.incarnation)
-      throw new Error("Output publisher Session was replaced");
+      replaced("Output publisher Session was replaced");
     if (!bound && this.bindings.size >= 8192) throw new Error("Output publisher binding capacity");
     this.bindings.set(sessionId, at.incarnation);
     if (!this.writers.has(sessionId)) {
@@ -130,7 +142,7 @@ export class SessionOutputPublisher {
     const incarnation = at.incarnation;
     const bound = this.bindings.get(sessionId);
     if (bound !== undefined && bound !== incarnation)
-      throw new Error("Output publisher Session was replaced");
+      replaced("Output publisher Session was replaced");
     // Refuse admission rather than dropping identity evidence at capacity.
     if (!bound && this.bindings.size >= 8192) throw new Error("Output publisher binding capacity");
     const sourceKey = `${at.root}:${sessionId}`;

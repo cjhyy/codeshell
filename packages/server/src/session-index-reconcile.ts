@@ -162,11 +162,16 @@ export function reconcileSessionIndex(
   root: string,
   ids?: readonly string[],
 ): void {
+  // A missing root (unmounted volume, moved data directory) is not evidence
+  // that its Sessions were deleted. Keep the last index; list callers check
+  // the root themselves, and the next reconcile with the root present
+  // observes real deletions by ID membership.
+  const rootInfo = directory(root);
+  if (!rootInfo) return;
   const previous = ids
     ? undefined
     : new Map(db.all<Fingerprint>(`SELECT ${fields} FROM sessions`).map((row) => [row.id, row]));
-  const rootInfo = directory(root);
-  const candidates = ids ?? (rootInfo ? scanSessionDirectoriesSync(root).map(({ id }) => id) : []);
+  const candidates = ids ?? scanSessionDirectoriesSync(root).map(({ id }) => id);
   const pending: Array<{ id: string; values?: SqlValue[] }> = [];
   const flush = () => {
     if (!pending.length) return;
@@ -185,7 +190,7 @@ export function reconcileSessionIndex(
       ? previous.get(id)
       : db.get<Fingerprint>(`SELECT ${fields} FROM sessions WHERE id=?`, [id]);
     previous?.delete(id);
-    const dir = rootInfo && directory(root, id);
+    const dir = directory(root, id);
     if (!dir) {
       if (old) pending.push({ id });
     } else {
@@ -208,7 +213,7 @@ export function reconcileSessionIndex(
     if (pending.length >= 128) flush();
   }
   for (const id of previous?.keys() ?? []) {
-    if (!rootInfo || !directory(root, id)) pending.push({ id });
+    if (!directory(root, id)) pending.push({ id });
     if (pending.length >= 128) flush();
   }
   flush();

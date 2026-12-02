@@ -5,6 +5,15 @@ import { assertSessionFileId } from "@cjhyy/code-shell-host/session-files";
 import { listDiskSessions, listSessions, type DesktopSessionSummary } from "./sessions-service.js";
 import { listIndexedDiskSessions } from "./indexed-disk-sessions.js";
 
+function rootIsDirectory(root: string): boolean {
+  try {
+    const info = lstatSync(root);
+    return info.isDirectory() && !info.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 type ListOptions = Parameters<typeof listDiskSessions>[0];
 
 export interface SessionIndex {
@@ -149,7 +158,10 @@ export function createSessionIndex(
         !closed &&
         usable &&
         db.mode === "sqlite" &&
-        !(options.sessionId && dirty.has(options.sessionId))
+        !(options.sessionId && dirty.has(options.sessionId)) &&
+        // The index deliberately outlives a missing root; never list its rows
+        // as if the Sessions were still on disk.
+        rootIsDirectory(sessionsRoot)
       ) {
         const page = await listIndexedDiskSessions(db, options);
         if (page) {

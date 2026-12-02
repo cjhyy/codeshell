@@ -146,6 +146,7 @@ const expectedRuntimeExportsByPartition = {
     "OutputHistoryRecovery",
     "SessionOutputJournal",
     "SessionOutputPublisher",
+    "OUTPUT_SESSION_REPLACED",
     "needsIndependentOutput",
     "backupOutputJournal",
     "restoreOutputJournalBackup",

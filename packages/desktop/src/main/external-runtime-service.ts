@@ -56,6 +56,7 @@ import {
 import {
   canonicalKey,
   needsIndependentOutput,
+  OUTPUT_SESSION_REPLACED,
   SessionOutputPublisher,
   withModelTraceContext,
   BackgroundContinuationController,
@@ -590,6 +591,27 @@ export class ExternalRuntimeService {
     return this.enqueueLifecycle(sessionId, operation);
   }
 
+  private coldOutput?: SessionOutputPublisher;
+  /**
+   * One long-lived producer for cold Session output. A fresh publisher per
+   * event re-admitted the journal (full owner and prefix proof) every time.
+   */
+  private coldOutputPublisher(): SessionOutputPublisher {
+    return (this.coldOutput ??= new SessionOutputPublisher(() => sessionsRoot(), "host"));
+  }
+  private publishColdOutput(sessionId: string, event: StreamEvent): StreamEvent {
+    const publisher = this.coldOutputPublisher();
+    try {
+      return publisher.project(sessionId, event) as StreamEvent;
+    } catch (error) {
+      // Cold output has no run to fence: a recreated Session id is a new
+      // Session, exactly as a fresh per-event publisher used to treat it.
+      if ((error as { code?: unknown }).code !== OUTPUT_SESSION_REPLACED) throw error;
+      publisher.forget(sessionId);
+      return publisher.project(sessionId, event) as StreamEvent;
+    }
+  }
+
   private emitSafely(sessionId: string, event: StreamEvent): void {
     if (needsIndependentOutput(event)) {
       const entry = this.sessions.get(sessionId);
@@ -599,10 +621,7 @@ export class ExternalRuntimeService {
         // not allocate a CLI or borrow a prior runtime's asynchronous identity.
         event = entry
           ? entry.recorder.recordIndependentOutput(event)
-          : (new SessionOutputPublisher(() => sessionsRoot(), "host").project(
-              sessionId,
-              event,
-            ) as StreamEvent);
+          : this.publishColdOutput(sessionId, event);
       } catch (error) {
         // Never publish an unjournaled visible event or attach a late source
         // to a replacement Session. The existing failure path retains its fence.
