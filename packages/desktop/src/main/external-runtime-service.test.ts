@@ -3737,15 +3737,18 @@ describe("ExternalRuntimeService", () => {
 
   test("rechecks stop ownership after an in-flight start becomes visible", async () => {
     let queuedStop: Promise<void> | undefined;
-    let svc!: ExternalRuntimeService;
-    svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
-      registerSession: () => {
-        // Registration happens before the awaited provider start and before the
-        // live entry is published. This is the exact gap where the old call-time
-        // check saw no owner and allowed another window's stop into the queue.
-        queuedStop = svc.stop("sess-1", 88);
+    const svc: ExternalRuntimeService = service(
+      { external_agent_runtime: true, external_host_tools: true },
+      undefined,
+      {
+        registerSession: () => {
+          // Registration happens before the awaited provider start and before the
+          // live entry is published. This is the exact gap where the old call-time
+          // check saw no owner and allowed another window's stop into the queue.
+          queuedStop = svc.stop("sess-1", 88);
+        },
       },
-    });
+    );
 
     await svc.start(request);
     expect(queuedStop).toBeDefined();
