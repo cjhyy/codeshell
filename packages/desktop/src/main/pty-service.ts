@@ -278,13 +278,13 @@ function sessionForOwner(wc: PtyOwner, sessionId: string, action: string): Sessi
   return s;
 }
 
-function scheduleFlush(s: Session): void {
-  if (!historyStore || !s.historyKey || s.closed) return;
-  s.dirty = true;
-  if (s.flushTimer) return;
+function armFlushTimer(s: Session): void {
+  if (s.flushTimer || s.closed) return;
   s.flushTimer = setTimeout(() => {
     s.flushTimer = undefined;
     if (s.closed || !s.dirty || !historyStore || !s.historyKey) return;
+    // One async save per key at a time, so two writes cannot finish out of order.
+    if (s.saveInFlight) return armFlushTimer(s);
     s.dirty = false;
     s.saveInFlight = true;
     historyStore
@@ -295,9 +295,16 @@ function scheduleFlush(s: Session): void {
       })
       .finally(() => {
         s.saveInFlight = false;
+        if (s.dirty) armFlushTimer(s);
       });
   }, flushDelayMs);
   (s.flushTimer as { unref?: () => void }).unref?.();
+}
+
+function scheduleFlush(s: Session): void {
+  if (!historyStore || !s.historyKey || s.closed) return;
+  s.dirty = true;
+  armFlushTimer(s);
 }
 
 function flushSync(s: Session): void {

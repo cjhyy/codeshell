@@ -582,7 +582,10 @@ describe("pty history hardening", () => {
     configureTerminalHistory(null);
     rmSync(dir, { recursive: true, force: true });
   });
-  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  async function waitFor(cond: () => boolean, ms = 1000): Promise<void> {
+    const deadline = Date.now() + ms;
+    while (!cond() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+  }
 
   test("the throttled timer flush writes the buffer", async () => {
     const store = new TerminalHistoryStore(dir);
@@ -591,13 +594,15 @@ describe("pty history hardening", () => {
     _setPtyForTest({ spawn: () => pty });
     ptyStart(makeWebContents(1), { sessionId: "term:b::s:h1@w", historyKey: "term:h1" });
     pty.emit("timer text\r\n");
-    await wait(80);
+    await waitFor(() => store.load("term:h1") !== null);
     expect(store.load("term:h1")?.text).toContain("timer text");
   });
 
   test("a failed async save is retried by the synchronous flush on kill", async () => {
     class Failing extends TerminalHistoryStore {
+      saves = 0;
       override async save(): Promise<void> {
+        this.saves++;
         throw new Error("disk full");
       }
     }
@@ -607,7 +612,8 @@ describe("pty history hardening", () => {
     _setPtyForTest({ spawn: () => pty });
     ptyStart(makeWebContents(1), { sessionId: "term:b::s:h2@w", historyKey: "term:h2" });
     pty.emit("must survive\r\n");
-    await wait(60);
+    await waitFor(() => store.saves >= 2); // failed once, then retried
+    expect(store.saves).toBeGreaterThanOrEqual(2);
     expect(store.load("term:h2")).toBeNull();
     ptyKillAll();
     expect(store.load("term:h2")?.text).toContain("must survive");
