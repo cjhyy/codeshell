@@ -9,6 +9,11 @@ import {
   normalizePetWorkDelegation,
   type PetSessionContinuationEvidence,
 } from "./delegation.js";
+import {
+  GATEWAY_REPLY_TOOL_NAME,
+  gatewayReplyTextProblem,
+  gatewayReplyTool,
+} from "./host-actions.js";
 import type { PetRunScopedServices } from "./profile.js";
 import { hasOnlyDeclaredToolArguments } from "./tool-arguments.js";
 
@@ -74,6 +79,16 @@ export const delegateWorkToolDef: ToolDefinition = {
         description:
           "Mimi's explicit evidence for reusing session_id. For new or uncertain work omit session_id and session_continuation together. Reusing session_id without grounded evidence is rejected; the host never silently creates a replacement Session.",
       },
+      reply: {
+        type: "string",
+        minLength: 1,
+        maxLength: 2_000,
+        description:
+          "IM Gateway turns only. The short user-facing acknowledgement for this delegation, in your own voice, e.g. that the work is handed off and you will report back. " +
+          "You write it before the host answers, so it must match this call's own arguments: say an existing Session continues only when you pass session_id, otherwise say new work was handed off. " +
+          "It must not claim the work has started or finished. When accepted it becomes this turn's only Gateway reply and the turn ends: do not call GatewayReply afterwards. " +
+          "Omit it when the reply needs a button or attachments, or on desktop turns (where it is ignored).",
+      },
     },
     required: ["workspace_id", "objective"],
   },
@@ -102,10 +117,17 @@ export async function delegateWorkTool(
       "executor",
       "session_id",
       "session_continuation",
+      "reply",
     ])
   ) {
-    return "Error: DelegateWork accepts only workspace_id, objective, executor, session_id, and session_continuation.";
+    return "Error: DelegateWork accepts only workspace_id, objective, executor, session_id, session_continuation, and reply.";
   }
+  const reply = typeof args.reply === "string" ? args.reply.trim() : undefined;
+  if (args.reply !== undefined && reply === undefined) return "Error: reply must be a string.";
+  // Validate before recording the delegation: only one is allowed per turn, so
+  // a rejected reply must not leave an accepted delegation behind it.
+  const replyRoute = reply === undefined ? undefined : gatewayReplyTextProblem(reply, ctx);
+  if (replyRoute?.routed && replyRoute.error) return `Error: ${replyRoute.error}`;
   const workspaceId = typeof args.workspace_id === "string" ? args.workspace_id.trim() : "";
   const objective = typeof args.objective === "string" ? args.objective.trim() : "";
   const executor = args.executor === undefined ? "codeshell" : args.executor;
@@ -195,9 +217,38 @@ export async function delegateWorkTool(
     decision.sessionDecision && decision.sessionDecision.mode !== normalized.sessionDecision.mode
       ? decision.sessionDecision
       : normalized.sessionDecision;
+  const sessionOverridden = sessionDecision !== normalized.sessionDecision;
+  let replyOutcome: Record<string, unknown> = {};
+  if (reply !== undefined && replyRoute?.routed) {
+    if (sessionOverridden) {
+      // The acknowledgement was written against Mimi's own session choice;
+      // the host changed it, so that text may now be untrue.
+      replyOutcome = {
+        reply: "not_recorded",
+        replyNote: `The host changed the session decision to ${sessionDecision.mode}; call ${GATEWAY_REPLY_TOOL_NAME} with a reply that matches it.`,
+      };
+    } else {
+      const committed = await gatewayReplyTool({ text: reply }, ctx);
+      replyOutcome = committed.startsWith("Error:")
+        ? {
+            reply: "not_recorded",
+            replyNote: `${committed} Call ${GATEWAY_REPLY_TOOL_NAME} for this turn.`,
+          }
+        : {
+            reply: "accepted_not_sent",
+            replyNote: `The reply was recorded exactly once and the host delivers it after this turn. End the turn now: do not call ${GATEWAY_REPLY_TOOL_NAME} or produce assistant text.`,
+          };
+    }
+  } else if (reply !== undefined) {
+    replyOutcome = {
+      reply: "ignored",
+      replyNote: "This turn has no Gateway route; answer with normal assistant text.",
+    };
+  }
   return JSON.stringify({
     status: "accepted",
     launchStatus: "pending",
+    ...replyOutcome,
     workspace: { id: workspace.id, name: workspace.name },
     objective,
     session: {
