@@ -290,6 +290,67 @@ describe("PetWorldPane", () => {
     else testWindow.codeshell = originalCodeshell;
   });
 
+  test("next steps group by project and a settled row can be dismissed", async () => {
+    ensureMiniDom();
+    const failed = (id: string, workspace: string) => ({
+      agentSessionId: id,
+      runState: "terminal" as const,
+      queueDepth: 0,
+      lastActivityAt: 1_500,
+      pendingDecisionCount: 0,
+      terminal: { status: "failed" as const, at: 1_500 },
+      freshness: { source: "disk" as const, observedAt: 1_600, workerState: "reclaimed" as const },
+      title: `Failed ${id}`,
+      workspaceDisplayName: workspace,
+    });
+    const updates: unknown[] = [];
+    const testWindow = window as unknown as Record<string, any>;
+    const originalCodeshell = testWindow.codeshell;
+    testWindow.codeshell = {
+      pet: {
+        getDismissedWorkItemIds: async () => ({ revision: 1, dismissedIds: [] }),
+        updateDismissedWorkItemIds: async (update: { ids?: string[] }) => {
+          updates.push(update);
+          return { revision: 2, dismissedIds: update.ids ?? [] };
+        },
+        onDismissedWorkItemIdsChanged: () => () => undefined,
+      },
+    };
+    const container = document.createElement("div") as unknown as HTMLElement;
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <DialogProvider>
+          <PetWorldPane
+            projection={{ ...reclaimed, sessions: [failed("s-a", "app"), failed("s-b", "relay")] }}
+            status="ready"
+            now={2_000}
+          />
+        </DialogProvider>,
+      );
+      await flushMicrotasks();
+    });
+    expect(findElementByProp(container, "data-pet-progress-project", "app")).toBeDefined();
+    expect(findElementByProp(container, "data-pet-progress-project", "relay")).toBeDefined();
+    const row = findElementByProp(container, "data-pet-progress-item", "other:s-a");
+    await act(async () => {
+      reactPropsOf(findElementByProp(row, "aria-expanded")).onClick();
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      reactPropsOf(
+        findElementByProp(container, "data-pet-progress-dismiss", "other:s-a"),
+      ).onClick();
+      await flushMicrotasks();
+    });
+    expect(updates).toEqual([{ action: "add", ids: ["other:s-a"] }]);
+    expect(textOf(container)).not.toContain("Failed s-a");
+    expect(textOf(container)).toContain("Failed s-b");
+    await act(async () => root.unmount());
+    if (originalCodeshell === undefined) delete testWindow.codeshell;
+    else testWindow.codeshell = originalCodeshell;
+  });
+
   test("restore-dismissed keeps handled follow-ups hidden while restoring session rows", async () => {
     ensureMiniDom();
     const projection: PetProjectionSnapshot = {

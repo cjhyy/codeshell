@@ -2,6 +2,7 @@ import React from "react";
 import { ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useT } from "../i18n";
+import { useConfirm } from "../ui/DialogProvider";
 import type { PetSessionSummaryRow, PetSessionProjection } from "../../preload/types";
 import { PetFollowUpSection } from "./PetFollowUpSection";
 import {
@@ -12,6 +13,13 @@ import {
 import { PetSessionLatestResult } from "./PetSessionLatestResult";
 import { useOptionalPetState } from "./PetStateProvider";
 import type { PetWorkItem } from "./petWorkMap";
+import {
+  groupProgressRowsByProject,
+  isTerminalTask,
+  progressRowCleanup,
+  staleProgressCleanup,
+  type ProgressCleanup,
+} from "./petProgressCleanup";
 import {
   buildPetProgress,
   progressOrder,
@@ -39,6 +47,11 @@ interface Props {
   /** Hidden session rows that can be brought back. */
   restorableCount?: number;
   onRestoreDismissed?: () => void;
+  /** Hide several rows at once (one inbox revision). */
+  onDismissMany?: (ids: string[]) => void;
+  /** Archive a settled CodeShell session. */
+  onArchive?: (item: PetWorkItem) => Promise<void>;
+  now?: number;
 }
 
 function ProgressGroup({
@@ -96,7 +109,19 @@ function ProgressGroup({
           {rows.length === 0 && (
             <p className="px-2 pb-2 text-xs text-muted-foreground">{t("pet.progress.none")}</p>
           )}
-          {rows.slice(0, limit).map(children)}
+          {(() => {
+            const visible = rows.slice(0, limit);
+            const projects = groupProgressRowsByProject(visible);
+            if (projects.length < 2) return visible.map(children);
+            return projects.map((group) => (
+              <div key={`project:${group.project}`} data-pet-progress-project={group.project}>
+                <p className="px-2 pb-0.5 pt-2 text-[11px] font-medium text-muted-foreground">
+                  {group.project || t("pet.work.unassignedWorkspace")}
+                </p>
+                {group.rows.map(children)}
+              </div>
+            ));
+          })()}
           {rows.length > limit && (
             <Button size="sm" variant="ghost" onClick={() => setLimit((v) => v + 12)}>
               {t("pet.progress.more", { count: rows.length - limit })}
@@ -120,8 +145,12 @@ export function PetProgressOverview({
   onClearCompleted,
   restorableCount = 0,
   onRestoreDismissed,
+  onDismissMany,
+  onArchive,
+  now: fixedNow,
 }: Props) {
   const { t } = useT();
+  const confirm = useConfirm();
   const {
     dispatch,
     longTasks,
@@ -131,8 +160,31 @@ export function PetProgressOverview({
     longTaskError,
     controlLongTask,
     clearTerminalLongTasks,
+    clearLongTask,
     chatState,
   } = useOptionalPetState();
+  const [cleaning, setCleaning] = React.useState(false);
+  /** Hide rows (restorable), then abandon unfinished delegation steps and clear them. */
+  async function runCleanup(plan: ProgressCleanup) {
+    if (plan.dismissIds.length) {
+      if (onDismissMany) onDismissMany(plan.dismissIds);
+      else for (const id of plan.dismissIds) onDismiss(id);
+    }
+    if (!plan.tasks.length) return;
+    setCleaning(true);
+    try {
+      for (const task of plan.tasks) {
+        try {
+          if (!isTerminalTask(task)) await controlLongTask(task.id, "cancel");
+          await clearLongTask(task.id);
+        } catch {
+          // One step that cannot be cleared leaves the others to finish; its error shows on its card.
+        }
+      }
+    } finally {
+      setCleaning(false);
+    }
+  }
   const rows = React.useMemo(
     () => buildPetProgress(longTasks.tasks, delegationReceipts, items, sessions, followUps),
     [longTasks.tasks, delegationReceipts, items, sessions, followUps],
@@ -235,10 +287,18 @@ export function PetProgressOverview({
     let detail: string | undefined;
     if (entry.kind === "delegation") {
       const current = entry.tasks.find((task) => taskProgressState(task) === row.state);
+      const stopped =
+        current &&
+        (current.status === "interrupted" ||
+          current.status === "failed" ||
+          current.status === "paused")
+          ? t(`pet.longTask.status.${current.status}`)
+          : undefined;
+      // The raw runtime error stays on the expanded step card.
       const progress =
         entry.requests[0]?.detail ??
         current?.waitingFor ??
-        current?.lastError ??
+        stopped ??
         current?.nextAction ??
         current?.resultSummary ??
         current?.summary;
@@ -256,6 +316,7 @@ export function PetProgressOverview({
       detail = entry.row.text;
     }
     const expanded = selected === row.id;
+    const cleanup = expanded ? progressRowCleanup(row) : null;
     return (
       <div
         key={row.id}
@@ -291,6 +352,29 @@ export function PetProgressOverview({
                 <div className="flex flex-wrap gap-1.5">
                   {openSource(entry.item)}
                   {askMimi(entry.item)}
+                  {cleanup && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      type="button"
+                      data-pet-progress-dismiss={row.id}
+                      title={t("pet.progress.dismissHint")}
+                      onClick={() => void runCleanup(cleanup)}
+                    >
+                      {t("pet.progress.dismiss")}
+                    </Button>
+                  )}
+                  {cleanup && onArchive && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      type="button"
+                      data-pet-progress-archive={row.id}
+                      onClick={() => void onArchive(entry.item).catch(() => {})}
+                    >
+                      {t("pet.progress.archive")}
+                    </Button>
+                  )}
                 </div>
               </>
             )}
@@ -322,6 +406,38 @@ export function PetProgressOverview({
                     </div>
                   </div>
                 ))}
+                {cleanup && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    type="button"
+                    disabled={cleaning}
+                    data-pet-progress-abandon={row.id}
+                    onClick={async () => {
+                      const ended = entry.tasks.every(isTerminalTask);
+                      const approved = await confirm({
+                        title: t(
+                          ended ? "pet.progress.clearRecordTitle" : "pet.progress.abandonTitle",
+                        ),
+                        message: t(
+                          ended ? "pet.progress.clearRecordConfirm" : "pet.progress.abandonConfirm",
+                          { title: row.title },
+                        ),
+                        confirmLabel: t(
+                          ended ? "pet.progress.clearRecord" : "pet.progress.abandon",
+                        ),
+                        destructive: true,
+                      });
+                      if (approved) await runCleanup(cleanup);
+                    }}
+                  >
+                    {t(
+                      entry.tasks.every(isTerminalTask)
+                        ? "pet.progress.clearRecord"
+                        : "pet.progress.abandon",
+                    )}
+                  </Button>
+                )}
                 {entry.tasks.map((task) => (
                   <PetLongTaskCard
                     key={task.id}
@@ -378,6 +494,31 @@ export function PetProgressOverview({
       </div>
     ) : undefined;
   // The active filter keeps its chip even after its count reaches zero.
+  const stale = staleProgressCleanup(rows, fixedNow ?? Date.now());
+  const nextActions =
+    stale.count > 0 ? (
+      <div className="flex justify-end px-1 pb-1">
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={cleaning}
+          data-pet-progress-clean-stale="true"
+          className="h-7 px-2 text-[11px] text-muted-foreground"
+          onClick={async () => {
+            const approved = await confirm({
+              title: t("pet.progress.cleanStaleTitle"),
+              message: t("pet.progress.cleanStaleConfirm", { count: stale.count }),
+              confirmLabel: t("pet.progress.cleanStaleAction"),
+              destructive: true,
+            });
+            if (approved) await runCleanup(stale.cleanup);
+          }}
+        >
+          {t("pet.progress.cleanStale", { count: stale.count })}
+        </Button>
+      </div>
+    ) : undefined;
   const chips = FILTER_STATES.filter((state) => state === only || (counts.get(state) ?? 0) > 0);
   return (
     <div ref={containerRef} data-pet-progress="overview" className="space-y-2 px-3 py-3">
@@ -435,7 +576,13 @@ export function PetProgressOverview({
               state={state}
               rows={group}
               reveal={targetTaskRow}
-              actions={state === "completed" ? completedActions : undefined}
+              actions={
+                state === "completed"
+                  ? completedActions
+                  : state === "next"
+                    ? nextActions
+                    : undefined
+              }
             >
               {renderRow}
             </ProgressGroup>

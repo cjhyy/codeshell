@@ -1,4 +1,5 @@
 import React from "react";
+import { PetProgressCountsContext, type PetProgressCounts } from "./petProgressCounts";
 import { useT } from "../i18n";
 import { ChevronDown, PanelRightClose, PanelRightOpen, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -53,6 +54,23 @@ export function PetPage({
   }
   const [work, ...chat] = React.Children.toArray(children);
   const workId = React.useId();
+  // The work pane reports the overview's own group sizes; until it does, the
+  // projection keeps the summary filled.
+  const [progress, setProgress] = React.useState<PetProgressCounts | null>(null);
+  const reportProgress = React.useCallback(
+    (next: PetProgressCounts) =>
+      setProgress((current) =>
+        current &&
+        current.pending === next.pending &&
+        current.running === next.running &&
+        current.next === next.next
+          ? current
+          : next,
+      ),
+    [],
+  );
+  const summaryPending = progress?.pending ?? pendingCount;
+  const summaryRunning = progress?.running ?? runningCount;
   return (
     <section
       data-pet-page="standalone"
@@ -105,9 +123,9 @@ export function PetPage({
             onClick={() => setWorkExpanded((value) => !value)}
           >
             <span
-              className={`min-w-0 flex-1 ${pendingCount > 0 ? "font-medium text-status-warn" : "text-muted-foreground"}`}
+              className={`min-w-0 flex-1 ${summaryPending > 0 ? "font-medium text-status-warn" : "text-muted-foreground"}`}
             >
-              {t("pet.chat.workSummary", { running: runningCount, pending: pendingCount })}
+              {t("pet.chat.workSummary", { running: summaryRunning, pending: summaryPending })}
             </span>
             <span>{t(workExpanded ? "pet.chat.hideWork" : "pet.chat.showWork")}</span>
             <ChevronDown
@@ -120,7 +138,9 @@ export function PetPage({
             id={workId}
             className={`${workExpanded ? "mt-2 max-h-[min(30svh,max(80px,calc(100svh_-_450px)))] overflow-y-auto" : "hidden"} @min-[1100px]/pet-page:mt-0 @min-[1100px]/pet-page:block @min-[1100px]/pet-page:h-full @min-[1100px]/pet-page:max-h-full @min-[1100px]/pet-page:overflow-y-auto`}
           >
-            {work}
+            <PetProgressCountsContext.Provider value={reportProgress}>
+              {work}
+            </PetProgressCountsContext.Provider>
           </div>
         </div>
         {chat}

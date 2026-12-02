@@ -19,6 +19,8 @@ import {
 } from "./petWorkInbox";
 import { petExternalSessionLocator } from "./petExternalSession";
 import { PetProgressOverview } from "./PetProgressOverview";
+import { buildPetProgress } from "./petProgress";
+import { PetProgressCountsContext, countProgressRows } from "./petProgressCounts";
 import { PetRecentSessions } from "./PetRecentSessions";
 import { buildPetWorkMap, type PetWorkItem } from "./petWorkMap";
 import { selectPetOverview } from "./petSelectors";
@@ -50,7 +52,7 @@ export function PetWorldPane({
   excludedSessionIds?: ReadonlySet<string>;
 }) {
   const { t } = useT();
-  const { longTasks, longTaskError } = useOptionalPetState();
+  const { longTasks, longTaskError, delegationReceipts } = useOptionalPetState();
   const [view, setView] = React.useState<"progress" | "recent">("progress");
   const selected = selectPetOverview(projection, status, fixedNow);
   const [dismissedIds, setDismissedIds] = React.useState<Set<string>>(() => new Set());
@@ -158,6 +160,24 @@ export function PetWorldPane({
       unsubscribe();
     };
   }, [receiveDismissedSnapshot]);
+  // Every summary on the Mimi page counts the overview's own rows.
+  const reportProgress = React.useContext(PetProgressCountsContext);
+  const progressCounts = React.useMemo(
+    () =>
+      countProgressRows(
+        buildPetProgress(
+          longTasks.tasks,
+          delegationReceipts,
+          workMap.allItems ?? [],
+          selected.sessions,
+          visibleFollowUps,
+        ),
+      ),
+    [longTasks.tasks, delegationReceipts, workMap.allItems, selected.sessions, visibleFollowUps],
+  );
+  React.useEffect(() => {
+    reportProgress?.(progressCounts);
+  }, [reportProgress, progressCounts]);
   // An incoming deep link opens the overview, which focuses its target.
   const [lastTarget, setLastTarget] = React.useState({ focusPending, selectedLongTaskId });
   if (
@@ -230,6 +250,9 @@ export function PetWorldPane({
               onClearCompleted={() => dismissItems(workMap.itemIds.completed)}
               restorableCount={workMap.dismissedCount}
               onRestoreDismissed={restoreDismissed}
+              onDismissMany={dismissItems}
+              onArchive={archive}
+              now={fixedNow}
               onOpenSession={
                 projection
                   ? (sessionId) => {
