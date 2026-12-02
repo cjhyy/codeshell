@@ -334,19 +334,17 @@ describe("CUA activity proxy", () => {
   });
   const echoed = (response: any) => JSON.parse(response.result.content[0].text).request;
 
-  test("native worker lineage uses the main process app grant and expires on turn completion", async () => {
+  test("native worker lineage is checked by the main process and ends on turn completion", async () => {
     const folder = mkdtempSync(join(tmpdir(), "cs-native-grant-"));
     const gate = new InputGate();
     const bus = new ComputerActivityBus();
     const grants = new ApplicationGrants(
-      folder,
       async () => ({
         bundle: "com.example.fixture",
         path: "/Applications/Fixture.app",
         requirement: "fixture",
         launch: 1,
       }),
-      async () => "turn",
       async () => false,
     );
     const server = await createCuaActivityServer({ grants, gate, onOperation: () => {} });
@@ -364,11 +362,9 @@ describe("CUA activity proxy", () => {
         context,
       );
       expect(echoed((await makeCall("native"))[0]).params.name).toBe("click");
-      expect(grants.list()[0]?.scope).toBe("turn");
       expect((await makeCall("foreign"))[0].result.structuredContent.reason).toBe("app-permission");
       observeComputerUseRunEvent("native", { type: "turn_complete", reason: "completed" }, context);
       expect((await makeCall("native"))[0].result.structuredContent.reason).toBe("app-permission");
-      expect(grants.list()).toEqual([]);
     } finally {
       await server.close();
       rmSync(folder, { recursive: true, force: true });

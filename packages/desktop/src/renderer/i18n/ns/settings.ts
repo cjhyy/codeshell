@@ -3,12 +3,9 @@ export const settingsNs = {
   zh: {
     settingsX: {
       computerUse: {
-        revokeApp: "撤销授权",
-        grant_turn: "本轮",
-        grant_session: "本次会话",
-        grant_always: "始终允许",
         title: "电脑操作（试用）",
-        description: "首次操控应用时，选择授权期限。你可以在这里撤销应用授权，也可以随时停止操控。",
+        description:
+          "启用后，模型可以直接读取和操控你的应用，不再逐个应用询问。终端、密码管理器和 CodeShell 自己的审批界面始终不可操控；你可以随时停止操控。",
         permissionOwner:
           "请为 CodeShell Computer Use 开启辅助功能和屏幕录制权限。此前授予 code-shell 的权限不会自动转移。",
         enable: "启用电脑操作",
@@ -1246,13 +1243,9 @@ export const settingsNs = {
   en: {
     settingsX: {
       computerUse: {
-        revokeApp: "Revoke access",
-        grant_turn: "This turn",
-        grant_session: "This session",
-        grant_always: "Always",
         title: "Computer use (preview)",
         description:
-          "Choose how long to allow control when an app is first used. You can revoke app access here or stop control at any time.",
+          "Once enabled, the model reads and controls your apps directly, with no per-app prompt. Terminals, password managers and CodeShell's own approval screens can never be controlled; you can stop control at any time.",
         permissionOwner:
           "Grant Accessibility and Screen Recording to CodeShell Computer Use. Existing code-shell permissions do not transfer to this component.",
         enable: "Enable computer use",

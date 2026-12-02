@@ -3,18 +3,16 @@ import { registerPerfDebugIpc } from "./perf-debug/index.js";
 import { createMimiRuntimeShell } from "./shell/mimi-runtime.js";
 import { dispatchGatewayPetChat } from "./shell/mimi-gateway.js";
 import { trustedMimiWindows } from "./shell/mimi-windows.js";
-import { assertQuickChatClaim,registerSessionLifecycle } from "./shell/session-lifecycle.js";
+import { assertQuickChatClaim, registerSessionLifecycle } from "./shell/session-lifecycle.js";
 import { createDesktopTaskInbox } from "./shell/task-inbox.js";
 import { createMimiPresenceShell } from "./shell/mimi-presence.js";
-import { createPanelCookieAdapter,registerPanelWindowShell } from "./shell/panel-app.js";
+import { createPanelCookieAdapter, registerPanelWindowShell } from "./shell/panel-app.js";
 import { registerPluginLibraryIpc } from "./plugin-library-ipc.js";
 import { registerNativePluginIpc } from "./native-plugins-ipc.js";
 import { registerHostedWechatLogin } from "./desktop-host/wechat-login-client.js";
 import { registerConfigurationSettingsIpc } from "./configuration-settings-ipc.js";
 import type { SettingsChange } from "../shared/settings-change.js";
-import {
-	setDesktopCredentialFiles,
-} from "./credential-file-client.js";
+import { setDesktopCredentialFiles } from "./credential-file-client.js";
 import { taskInboxEnabled } from "./task-inbox/task-host-reads.js";
 import { registerLinkedFileSourceIpc } from "./linked-file-sources-ipc.js";
 import { openLinkedFileSourceOperation } from "./linked-file-sources-host.js";
@@ -23,7 +21,7 @@ import { createMobileGatewayShell } from "./shell/mobile-gateway.js";
 import { createDesktopHost } from "./desktop-host/main.js";
 import { createDesktopModuleRegistry } from "./desktop-shutdown.js";
 import { registerProjectPanelIpc } from "./project-panel-ipc.js";
-import { registerProfileSwitchIpc,hostedProfileSwitch } from "./profile-switch-ipc.js";
+import { registerProfileSwitchIpc, hostedProfileSwitch } from "./profile-switch-ipc.js";
 import { registerSourceCollectionIpc } from "./source-collections-ipc.js";
 import { openSourceCollectionOperation } from "./source-collections-host.js";
 import { registerRemoteLinkIpc } from "./remote-link-ipc.js";
@@ -33,121 +31,103 @@ import { registerOperationResolutionHost } from "./operation-resolution-host.js"
  * Electron Main owns windows, native authority and the Desktop Host lifecycle.
  */
 
-import {
-	app,
-	BrowserWindow,
-	dialog,
-	ipcMain,
-	shell,
-	safeStorage,
-	powerMonitor,
-} from "electron";
+import { app, BrowserWindow, dialog, ipcMain, shell, safeStorage, powerMonitor } from "electron";
 import { registerWindowTitleBarIpc } from "./window-titlebar.js";
 import { registerCloudEnvironmentIpc } from "./cloud-environment-ipc.js";
 import { registerNativeShutdown } from "./shell/shutdown.js";
 import { registerNativeStartup } from "./shell/startup.js";
 import { createDesktopManagedRuntimeWiring } from "./managed-runtime-wiring.js";
-import { fileURLToPath,pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { AppRendererNavigation } from "./app-renderer-navigation.js";
-import { dirname,resolve,isAbsolute,join } from "node:path";
+import { dirname, resolve, isAbsolute, join } from "node:path";
 import {
-	userHome,
-	codeShellHome,
-	setDefaultCredentialAccess,
-	localCredentialAccess,
-	sessionsRoot,
-	previewLocalTheme,
-	installReviewedLocalTheme,
-	listInstalledThemes,
-	uninstallTheme,
-	type ThemePreview
+  userHome,
+  codeShellHome,
+  setDefaultCredentialAccess,
+  localCredentialAccess,
+  sessionsRoot,
+  previewLocalTheme,
+  installReviewedLocalTheme,
+  listInstalledThemes,
+  uninstallTheme,
+  type ThemePreview,
 } from "@cjhyy/code-shell-core";
 import {
-	agentNotificationBus,
-	isGitAvailable,
-	resolveGitPath,
-	describeTranscribe,
+  agentNotificationBus,
+  isGitAvailable,
+  resolveGitPath,
+  describeTranscribe,
 } from "@cjhyy/code-shell-core/internal";
-import { AgentBridge,resolveNoRepoCwd } from "./agent-bridge.js";
+import { AgentBridge, resolveNoRepoCwd } from "./agent-bridge.js";
 import { createNativeExternalRuntime } from "./shell/external-runtime.js";
 import { nativeExternalGoals } from "./shell/external-goals.js";
-import {
-	requireRendererProjectPath,
-} from "./renderer-project-path.js";
+import { requireRendererProjectPath } from "./renderer-project-path.js";
 import { NativeMimiScheduler } from "./desktop-host/mimi-scheduler-client.js";
 import { isPetRuleScheduleJob } from "./pet/pet-rule-schedule.js";
-import {
-	sessionRouteHandler
-} from "./pet/session-bridge-wiring.js";
+import { sessionRouteHandler } from "./pet/session-bridge-wiring.js";
 import { installedThemeToPack } from "./theme-pack-conversion.js";
 import { themeImportDialogOptions } from "./theme-import-dialog.js";
 import { SafeStorageCipher } from "./credential-cipher.js";
 import { createDesktopModelRequestSigner } from "./model-request-signing-service.js";
-import { McpOAuthService,type McpOAuthLoginInput } from "./mcp-oauth-service.js";
+import { McpOAuthService, type McpOAuthLoginInput } from "./mcp-oauth-service.js";
 import { LinkDeviceOAuthBroker } from "./link-device-oauth.js";
 import { type ManagedCliInstallResult } from "./link-cli-installer.js";
 import { inspectReadableReplyAttachment } from "./image-read-service.js";
 import { NativeMediaProtocol } from "./hosted-media-protocol.js";
-import {
-	browserRuntime
-} from "./browser-runtime/index.js";
+import { browserRuntime } from "./browser-runtime/index.js";
 import type { AutomationSessionMeta } from "./automation-host.js";
 import { createAutomationResumeTurn } from "./automation-resume-turn.js";
 import { automationLifecycleNotification } from "./automation-notification.js";
 import { DesktopNotifier } from "./desktop-notifier.js";
 import { findNotificationWindow } from "./native-desktop-notification.js";
-import { registerNotificationFallback,showSystemNotification } from "./system-notification.js";
+import { registerNotificationFallback, showSystemNotification } from "./system-notification.js";
 import * as desktopNotifications from "./desktop-notification-routes.js";
 import type { CreateAutomationInput } from "./automation-service.js";
 import { dlog } from "./desktop-logger.js";
 import {
-	type GatewayControlEventAttachment,
-	type GatewayControlEventInput
+  type GatewayControlEventAttachment,
+  type GatewayControlEventInput,
 } from "./im-gateway-control-server.js";
 import { registerImGatewayIpc } from "./im-gateway-ipc.js";
 import { QuickChatOwnershipRegistry } from "./quick-chat-ownership.js";
-import { revealInFinder,openPath } from "./desktop-services.js";
+import { revealInFinder, openPath } from "./desktop-services.js";
 import { registerDesktopOutputHistoryHost } from "./session-output-history-host.js";
 import { registerSessionCatalogIpc } from "./session-catalog-ipc.js";
 import { hostCatalogClient } from "./desktop-host/catalog-client.js";
 import * as backgroundWork from "./cc-room/background-work-ipc.js";
 import { registerOptimizationLabHost } from "./optimization-lab-host.js";
 import { assertDesktopSessionId } from "./session-validation.js";
-import { invalidatePanelAppBindingGuard,isPanelAppBoundToProject } from "./panel-apps-service.js";
+import { invalidatePanelAppBindingGuard, isPanelAppBoundToProject } from "./panel-apps-service.js";
 import { PanelAppBridge } from "./panel-app-bridge.js";
-import {
-	gitDownloadUrl,
-	gitInstallGuidance,
-} from "./marketplace-service.js";
+import { gitDownloadUrl, gitInstallGuidance } from "./marketplace-service.js";
 import { registerSourceCatalogIpc } from "./source-catalog-ipc.js";
-import {
-	checkForUpdate,
-	downloadUpdate,
-	quitAndInstall,
-	getLastStatus,
-} from "./updater.js";
+import { checkForUpdate, downloadUpdate, quitAndInstall, getLastStatus } from "./updater.js";
 import { getProjectStore } from "./project-store.js";
 import {
-	createDesktopPanelProjectScopeResolver,
-	isRegisteredPanelProjectRoot,
+  createDesktopPanelProjectScopeResolver,
+  isRegisteredPanelProjectRoot,
 } from "./panel-project-scope.js";
 import { registerProjectAuthorityIpc } from "./project-authority-ipc.js";
-import { bindWorkbenchInstance,createWorkbenchSurface,prepareNativeInstance } from "./shell/workbench-window.js";
-import { getTrust,getTrustCachedSync } from "./trust-store.js";
+import {
+  bindWorkbenchInstance,
+  createWorkbenchSurface,
+  prepareNativeInstance,
+} from "./shell/workbench-window.js";
+import { getTrust, getTrustCachedSync } from "./trust-store.js";
 import { installAppMenu } from "./menu.js";
 import { applyGitPathFromSettings } from "./git-path-settings.js";
 import { invalidateMcpProbeCache } from "./mcp-probe-service.js";
 import {
-	resolveRendererConfigurationTarget,
-	type RendererConfigurationTarget,
+  resolveRendererConfigurationTarget,
+  type RendererConfigurationTarget,
 } from "./renderer-configuration-authority.js";
 import { registerProfileCatalogIpc } from "./profile-catalog-ipc.js";
 import { registerLinkCredentialIpc } from "./link-credentials-ipc.js";
 import { registerBrowserSessionIpc } from "./browser-session-ipc.js";
 import {
-	registerSpeechIpc,
-	transcribeConfiguredAudio,
-	ensureDesktopMicrophoneAccess,
+  registerSpeechIpc,
+  transcribeConfiguredAudio,
+  ensureDesktopMicrophoneAccess,
 } from "./speech-ipc.js";
 import { registerAttachmentsIpc } from "./attachments-ipc.js";
 import { registerAgentsMediaIpc } from "./agents-media-ipc.js";
@@ -180,13 +160,16 @@ const desktopHost = createDesktopHost(
       const resourcesDir = app.isPackaged
         ? join(process.resourcesPath, "packages", "desktop", "resources")
         : join(app.getAppPath(), "resources");
-      void desktopHost.callBusiness("marketplace/bootstrap", { resourcesDir })
-        .then(() => { seededDefaults = true; })
+      void desktopHost
+        .callBusiness("marketplace/bootstrap", { resourcesDir })
+        .then(() => {
+          seededDefaults = true;
+        })
         .catch((error) => dlog("main", "plugins.bootstrap.failed", { error: String(error) }));
     }
-    void mimiRuntime.reconcileSources().catch((error) =>
-      dlog("main", "pet.external.restart.failed", { error: String(error) }),
-    );
+    void mimiRuntime
+      .reconcileSources()
+      .catch((error) => dlog("main", "pet.external.restart.failed", { error: String(error) }));
   },
   applyRendererSettingsSideEffects,
 );
@@ -232,11 +215,6 @@ const petIpcReady = new Promise<void>((resolveReady) => {
   markPetIpcReady = resolveReady;
 });
 const mimiShell = createMimiPresenceShell({
-  ownerWindow: (session) =>
-    [...mainWindows].find(
-      (window) =>
-        !window.isDestroyed() && window.webContents.id === bridge?.panelOwnerWebContentsId(session),
-    ),
   pendingApproval: async () =>
     [...mainWindows].some(
       (window) =>
@@ -252,7 +230,10 @@ const mimiShell = createMimiPresenceShell({
   cwd: resolveNoRepoCwd,
 });
 const { ownsDesktopInstance, restoreMainWindow } = bindWorkbenchInstance(
-  chromeNativeMessaging, mainWindows, preferredMainWindow, createWindow,
+  chromeNativeMessaging,
+  mainWindows,
+  preferredMainWindow,
+  createWindow,
 );
 
 dlog("main", "boot", { argv: process.argv, execPath: process.execPath, cwd: process.cwd() });
@@ -332,7 +313,10 @@ const panelAppBridge = new PanelAppBridge({
 });
 panelAppBridge.registerIpc();
 const browserWindows = createBrowserWindowShell({
-  mainWindows, panelAppBridge, appRendererNavigation, mainDirectory: __dirname,
+  mainWindows,
+  panelAppBridge,
+  appRendererNavigation,
+  mainDirectory: __dirname,
 });
 registerPanelWindowShell(panelAppBridge, mainWindows, __dirname);
 const imGatewayService = desktopHost.im;
@@ -352,7 +336,6 @@ const taskInboxAutomationSessions = new Map<string, string>();
 let mcpOAuthService: McpOAuthService | null = null;
 const linkDeviceOAuthBroker = new LinkDeviceOAuthBroker();
 const managedCliInstallJobs = new Map<string, Promise<ManagedCliInstallResult>>();
-
 
 const quickChatOwnership = new QuickChatOwnershipRegistry();
 
@@ -448,7 +431,8 @@ const mobileShell = createMobileGatewayShell({
     return prepareAccountGitHubLink(signal, authorized);
   },
 });
-const { mobileRemote, mobileOrchestrator, pendingMobileApprovals, captureLinkAccount } = mobileShell;
+const { mobileRemote, mobileOrchestrator, pendingMobileApprovals, captureLinkAccount } =
+  mobileShell;
 // Main-owned external runtimes use the same account gate as the stdio worker.
 setDefaultCredentialAccess({
   ...localCredentialAccess,
@@ -472,7 +456,8 @@ const cloudEnvironment = registerCloudEnvironmentIpc({
 });
 async function createWindow(): Promise<BrowserWindow> {
   const { win, loadRenderer } = await createWorkbenchSurface(__dirname, {
-    mainWindows, hardenGuests: browserWindows.hardenWebviewGuests,
+    mainWindows,
+    hardenGuests: browserWindows.hardenWebviewGuests,
     bind(contents) {
       appRendererNavigation.bind(contents);
       desktopHost.trackWorkbench(contents);
@@ -546,7 +531,10 @@ async function createWindow(): Promise<BrowserWindow> {
       nativeExternalGoals({
         window: (id) => [...mainWindows].find((w) => !w.isDestroyed() && w.webContents.id === id),
         documentSignal: (w) =>
-          desktopHost.documentSignal({ sender: w.webContents, senderFrame: w.webContents.mainFrame }),
+          desktopHost.documentSignal({
+            sender: w.webContents,
+            senderFrame: w.webContents.mainFrame,
+          }),
         ownsMimiDocument: (id, sessionId) => externalBridge.ownsMimiDocument(id, sessionId),
         watchOwner: desktopHost.watchGoalOwner,
         call: desktopHost.callBusiness,
@@ -663,8 +651,6 @@ async function inspectKnownReplyAttachments(
   return attachments;
 }
 
-
-
 /** Bring a CodeShell window forward with this Session open (notification click, notice item). */
 function revealSessionWindow(sessionId: string): void {
   void (async () => {
@@ -690,35 +676,47 @@ const nativeStartup = registerNativeStartup({
   mainDirectory: __dirname,
   desktopHost,
   revealSessionWindow,
-  notifierReady(value) { desktopNotifier = value; },
+  notifierReady(value) {
+    desktopNotifier = value;
+  },
   mediaResponse: (request) => mediaPreviewService.respond(request),
   startMimi: () => mimiShell.start(),
-  startGateway: () => imGatewayService.boot({
-    event: (event) => {
-      for (const window of BrowserWindow.getAllWindows())
-        if (!window.isDestroyed()) window.webContents.send("im-gateway:event", event);
-    },
-    outcome: (result) => { void mimiRuntime.notices?.outboxResult(result); },
-    ready: () => { void mimiRuntime.notices?.outboxReady(); },
-    open: () => startMobileRemote({ mode: "tunnel" }),
-    close: () => stopMobileRemote(),
-    status: () => getMobileRemoteGatewayStatus(),
-    pairingUrl: () => createMobileRemotePairingUrl(),
-    petChat: (request) => dispatchGatewayPetChat({
-      host: desktopHost.mimiDispatch,
-      dispatcher: () => mimiRuntime.dispatcher,
-      decisions: () => mimiRuntime.decisions,
-      notices: () => mimiRuntime.notices,
-      windows: mimiEventWindows,
-    }, request),
-    isPetChatReady: () => mimiRuntime.ready,
-    isSessionRouteReady: () =>
-      mimiRuntime.ready && mimiRuntime.sessions !== undefined,
-    routeSession: sessionRouteHandler({
-      bridge: () => mimiRuntime.sessions,
-      replyToSession: async (request) => mimiRuntime.decisions?.replyToSession(request),
-    }),
-  }).catch((error) => dlog("main", "im_gateway.start_failed", { error: String(error) })),
+  startGateway: () =>
+    imGatewayService
+      .boot({
+        event: (event) => {
+          for (const window of BrowserWindow.getAllWindows())
+            if (!window.isDestroyed()) window.webContents.send("im-gateway:event", event);
+        },
+        outcome: (result) => {
+          void mimiRuntime.notices?.outboxResult(result);
+        },
+        ready: () => {
+          void mimiRuntime.notices?.outboxReady();
+        },
+        open: () => startMobileRemote({ mode: "tunnel" }),
+        close: () => stopMobileRemote(),
+        status: () => getMobileRemoteGatewayStatus(),
+        pairingUrl: () => createMobileRemotePairingUrl(),
+        petChat: (request) =>
+          dispatchGatewayPetChat(
+            {
+              host: desktopHost.mimiDispatch,
+              dispatcher: () => mimiRuntime.dispatcher,
+              decisions: () => mimiRuntime.decisions,
+              notices: () => mimiRuntime.notices,
+              windows: mimiEventWindows,
+            },
+            request,
+          ),
+        isPetChatReady: () => mimiRuntime.ready,
+        isSessionRouteReady: () => mimiRuntime.ready && mimiRuntime.sessions !== undefined,
+        routeSession: sessionRouteHandler({
+          bridge: () => mimiRuntime.sessions,
+          replyToSession: async (request) => mimiRuntime.decisions?.replyToSession(request),
+        }),
+      })
+      .catch((error) => dlog("main", "im_gateway.start_failed", { error: String(error) })),
   startPanelMedia: () => panelAppBridge.initializeMedia(),
   restoreMainWindow,
   startAutomations: startDesktopAutomations,
@@ -731,9 +729,11 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
   try {
     const announceAutomationSession = (meta: AutomationSessionMeta) => {
       taskInboxAutomationSessions.set(meta.sessionId, meta.cronJobId);
-      void initialWindowReady.then(() => bridge?.broadcastAutomationSession(meta)).catch((error) =>
-        dlog("main", "automation.session.broadcast.failed", { error: String(error) }),
-      );
+      void initialWindowReady
+        .then(() => bridge?.broadcastAutomationSession(meta))
+        .catch((error) =>
+          dlog("main", "automation.session.broadcast.failed", { error: String(error) }),
+        );
       markSessionTaskDirty(meta.sessionId);
       taskInboxService.markDirty("automation", meta.cronJobId);
     };
@@ -798,7 +798,6 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
     agentNotificationBus.subscribe(() => taskInboxService.scheduleRefresh("legacy-run")),
   );
   taskInboxService?.start();
-
 }
 ipcMain.handle(
   "capabilities:setEnabled",
@@ -820,19 +819,33 @@ ipcMain.handle(
       throw new Error("project capability changes require stable authority");
     }
     if (typeof id !== "string") throw new Error("capabilities:setEnabled requires id");
-    const input = target === null
-      ? { scope: "user" as const, target, id, on: Boolean(on) }
-      : { scope: "project" as const, target, id, on: Boolean(on) };
-    return desktopHost.callBusiness("capabilities/setEnabled", input, desktopHost.documentSignal(event));
+    const input =
+      target === null
+        ? { scope: "user" as const, target, id, on: Boolean(on) }
+        : { scope: "project" as const, target, id, on: Boolean(on) };
+    return desktopHost.callBusiness(
+      "capabilities/setEnabled",
+      input,
+      desktopHost.documentSignal(event),
+    );
   },
 );
 ipcMain.handle(
   "capabilities:setOverride",
-  async (event, target: RendererConfigurationTarget, id: string, state: "inherit" | "on" | "off") => {
+  async (
+    event,
+    target: RendererConfigurationTarget,
+    id: string,
+    state: "inherit" | "on" | "off",
+  ) => {
     if (typeof id !== "string") throw new Error("capabilities:setOverride requires id");
     if (state !== "inherit" && state !== "on" && state !== "off")
       throw new Error("capabilities:setOverride requires state inherit|on|off");
-    return desktopHost.callBusiness("capabilities/setOverride", { target, id, state }, desktopHost.documentSignal(event));
+    return desktopHost.callBusiness(
+      "capabilities/setOverride",
+      { target, id, state },
+      desktopHost.documentSignal(event),
+    );
   },
 );
 registerSourceCollectionIpc({
@@ -897,10 +910,15 @@ const { assertRendererSessionAccess, deletingBrowserSessions, rendererBrowserSes
     chromeNativeRegistration: nativeStartup.chromeRegistration,
   });
 const deleteDesktopSession = registerSessionLifecycle({
-  desktopHost, deletingBrowserSessions, rendererBrowserSessionAccess, mediaPreviewService,
-  bridge: () => bridge, external: () => externalRuntime.service,
-  deleted: id => taskInboxService.sessionIntent({ type: "sessionDeleted", sessionId: id }),
-  quickChatOwnership, quickChatsReady: nativeStartup.quickChatsReady,
+  desktopHost,
+  deletingBrowserSessions,
+  rendererBrowserSessionAccess,
+  mediaPreviewService,
+  bridge: () => bridge,
+  external: () => externalRuntime.service,
+  deleted: (id) => taskInboxService.sessionIntent({ type: "sessionDeleted", sessionId: id }),
+  quickChatOwnership,
+  quickChatsReady: nativeStartup.quickChatsReady,
 });
 
 // Is a usable git binary available (PATH, or the configured git.path)? The
@@ -961,8 +979,6 @@ ipcMain.handle("themes:uninstall", async (_e, id: string) => {
   }
   return { ok: true };
 });
-
-
 
 registerAttachmentsIpc({
   host: desktopHost,
@@ -1031,7 +1047,11 @@ const { externalRuntimeModelService } = registerExternalRuntimeIpc({
   externalRuntimeService: () => externalRuntime.service,
   externalRuntimeApprovals: () => externalRuntime.approvals,
 });
-const { sweepStaleWorktrees } = registerGitReviewIpc({ knownGitRoots, business: desktopHost.callBusiness, documentSignal: desktopHost.documentSignal });
+const { sweepStaleWorktrees } = registerGitReviewIpc({
+  knownGitRoots,
+  business: desktopHost.callBusiness,
+  documentSignal: desktopHost.documentSignal,
+});
 registerWorkspaceFilesIpc({
   appRendererNavigation,
   mainWindows,
@@ -1064,8 +1084,9 @@ ipcMain.handle("agent:pendingApprovals", async (event) => {
   const lines = await pendingMobileApprovals.replayForWindow(event.sender.id, signal);
   signal.throwIfAborted();
   return [
-    ...lines.map((line) => JSON.parse(line).params).filter((item) =>
-      bridge?.panelOwnerWebContentsId(item.sessionId) === event.sender.id),
+    ...lines
+      .map((line) => JSON.parse(line).params)
+      .filter((item) => bridge?.panelOwnerWebContentsId(item.sessionId) === event.sender.id),
     ...(externalRuntime.approvals?.pendingForWindow(event.sender.id) ?? []),
   ];
 });
@@ -1096,12 +1117,24 @@ const sessionCatalogStore = hostCatalogClient(
   desktopHost.callBusiness,
   desktopHost.catalogListeners,
 );
-const { taskInboxService, listAllDiskSessions, archiveDiskSession, markSessionTaskDirty, userContinuedTask, observeWorkerTasks } =
-  createDesktopTaskInbox({
-    desktopHost, mainWindows, externalRuntime, worker: () => bridge,
-    sessionProjection: () => mimiRuntime.projection?.getSnapshot(), sessionCatalogStore,
-    taskInboxAutomationSessions, taskInboxDisposers, appRendererNavigation,
-  });
+const {
+  taskInboxService,
+  listAllDiskSessions,
+  archiveDiskSession,
+  markSessionTaskDirty,
+  userContinuedTask,
+  observeWorkerTasks,
+} = createDesktopTaskInbox({
+  desktopHost,
+  mainWindows,
+  externalRuntime,
+  worker: () => bridge,
+  sessionProjection: () => mimiRuntime.projection?.getSnapshot(),
+  sessionCatalogStore,
+  taskInboxAutomationSessions,
+  taskInboxDisposers,
+  appRendererNavigation,
+});
 let closeActivityHistory: (() => Promise<void>) | undefined;
 registerDesktopOutputHistoryHost({
   activityHost: desktopHost,
