@@ -20,3 +20,19 @@ export function releasePushError(cwd: string): string | null {
   }
   return null;
 }
+
+/** Validate before modifying manifests, including tags missing from a shallow checkout. */
+export function releaseTargetError(cwd: string, current: string, target: string): string | null {
+  if (Bun.semver.order(target, current) <= 0)
+    return `release version ${target} must be newer than ${current}`;
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  const tag = `v${target}`;
+  if (git("tag", "--list", tag)) return `release tag ${tag} already exists locally`;
+  if (
+    git("remote").split("\n").includes("origin") &&
+    git("ls-remote", "--refs", "origin", `refs/tags/${tag}`)
+  ) {
+    return `release tag ${tag} already exists on origin`;
+  }
+  return null;
+}

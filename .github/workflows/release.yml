@@ -38,6 +38,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -48,7 +49,10 @@ jobs:
       - name: assert ci.yml passed on the tagged commit
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: node scripts/require-green-ci.mjs "$GITHUB_SHA"
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main || { echo "::error::Release commit must be on main"; exit 1; }
+          node scripts/require-green-ci.mjs "$(git rev-parse HEAD)"
 
       - name: assert version == tag
         shell: bash
@@ -60,7 +64,7 @@ jobs:
   package-release-smoke:
     name: package release smoke (ten tarballs)
     needs: verify-version
-    if: ${{ always() && needs.verify-version.result != 'failure' }}
+    if: ${{ !cancelled() && (needs.verify-version.result == 'success' || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/') && needs.verify-version.result == 'skipped')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -137,10 +141,9 @@ jobs:
   package:
     name: package (${{ matrix.os }})
     # Gate on the version check so a mismatch never produces mislabeled artifacts.
-    # verify-version is skipped on workflow_dispatch (no tag); allow that path so
-    # manual smoke-test builds still run, but block only a real FAILURE.
+    # A manual branch smoke build can skip tag verification. Tagged builds require it to pass.
     needs: verify-version
-    if: ${{ always() && needs.verify-version.result != 'failure' }}
+    if: ${{ !cancelled() && (needs.verify-version.result == 'success' || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/') && needs.verify-version.result == 'skipped')) }}
     permissions:
       contents: read
     strategy:

@@ -47,14 +47,14 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { RELEASE_PACKAGES, packageManifestPath } from "./package-release-audit-config";
-import { releasePushError } from "./release-push-guard";
+import { releasePushError, releaseTargetError } from "./release-push-guard";
 import { collectReleaseChangelogErrors, verifyReleaseVersions } from "./verify-release-versions";
 
 const ROOT = resolve(import.meta.dir, "..");
 const PKG_FILES = RELEASE_PACKAGES.map(packageManifestPath);
 const LOCKFILE = "bun.lock";
 const CORE_VERSION_FILE = "packages/core/src/version.ts";
-const VERSION_RE = /^(\d+)\.(\d+)\.(\d+)(?:-(rc|beta)\.(\d+))?$/;
+const VERSION_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(rc|beta)\.(0|[1-9]\d*))?$/;
 const CORE_VERSION_RE = /^export const VERSION = "([^"]+)";$/m;
 const VERSION_FORMAT = "X.Y.Z, X.Y.Z-rc.N, or X.Y.Z-beta.N";
 
@@ -90,7 +90,10 @@ function computeBump(current: string, part: string): string {
     if (prereleaseKind === part && prereleaseNumber) {
       return `${base}-${part}.${Number(prereleaseNumber) + 1}`;
     }
-    return `${base}-${part}.1`;
+    // A prerelease following a stable release starts the next patch line.
+    return prereleaseKind
+      ? `${base}-${part}.1`
+      : `${major}.${minor}.${Number(patch) + 1}-${part}.1`;
   }
 
   let a = Number(major);
@@ -127,12 +130,14 @@ if (bumpIdx !== -1) {
 if (!VERSION_RE.test(target)) {
   die(`version "${target}" is not ${VERSION_FORMAT}`);
 }
-if (target === current) die(`version is already ${target} — nothing to bump`);
 if (dryRun && push) die("--dry-run cannot be combined with --push");
 if (push) {
   const pushError = releasePushError(ROOT);
   if (pushError) die(pushError);
 }
+
+const targetError = releaseTargetError(ROOT, current, target);
+if (targetError) die(targetError);
 
 console.log(`\x1b[36m→ ${current}  →  ${target}\x1b[0m`);
 
@@ -197,9 +202,8 @@ console.log(`\x1b[32m✓ committed "chore: release ${target}"\x1b[0m`);
 
 if (!push) {
   console.log(
-    `\nLocal release commit created (no --push). Review, then:\n` +
-      `  git push origin main\n` +
-      `  git tag -a v${target} -m "release ${target}" && git push origin v${target}\n`,
+    `Local release commit created. Integrate it through the protected main branch.\n` +
+      `After CI passes on main, tag the verified release commit v${target}.`,
   );
   process.exit(0);
 }
