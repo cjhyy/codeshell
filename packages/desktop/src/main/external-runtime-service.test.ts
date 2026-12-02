@@ -28,6 +28,7 @@ import {
   type StreamEvent,
   type ToolRegistry,
 } from "@cjhyy/code-shell-core";
+import { goalReplyKey } from "../shared/goal-questions.js";
 import { onRunInterrupted, onRunStopRequested } from "./run-stop-signals.js";
 import {
   backgroundJobRegistry,
@@ -2654,7 +2655,22 @@ describe("ExternalRuntimeService", () => {
             revision: goal.revision,
           });
         };
-        await svc.send(request.sessionId, { text: "允许，安装吧" });
+        const target = svc.getGoal(request.sessionId);
+        const answer = {
+          text: "允许，安装吧",
+          goalReplyKey: goalReplyKey(target, target.waitingForUser),
+        };
+        expect(answer.goalReplyKey).toBeTruthy();
+        await expect(
+          svc.send(request.sessionId, {
+            ...answer,
+            goalReplyKey: goalReplyKey(target, "另一个问题？"),
+          }),
+        ).rejects.toThrow("no longer open");
+        expect(providerInputs).toHaveLength(2);
+        expect(svc.getGoal(request.sessionId).waitingForUser).toBe(target.waitingForUser);
+        await svc.send(request.sessionId, answer);
+        await expect(svc.send(request.sessionId, answer)).rejects.toThrow("no longer open");
         expect(providerInputs).toHaveLength(3);
         expect(svc.getGoal(request.sessionId).goal).toBeNull();
       } finally {

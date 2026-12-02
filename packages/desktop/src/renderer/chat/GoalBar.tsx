@@ -44,6 +44,8 @@ interface Props {
   /** Send a one-click answer (an option chip); typed answers use the main composer. */
   onReply?: (answer: string) => void | Promise<void>;
   replyDisabled?: boolean;
+  pendingAnswer?: string;
+  onCancelAnswer?: () => void;
   /** An answer typed in the main composer failed to send. */
   replyFailed?: boolean;
   /** Another question is shown first; this one waits its turn instead of stacking. */
@@ -72,6 +74,8 @@ export function GoalBar({
   replyDisabled = false,
   replyFailed = false,
   replyQueued = false,
+  pendingAnswer,
+  onCancelAnswer,
   sessionId,
   cwd,
   rootId,
@@ -173,11 +177,13 @@ export function GoalBar({
         : busy
           ? t("chat.goal.barPausedBusy")
           : t("chat.goal.barPaused")
-    : waiting
-      ? t("chat.goal.barWaiting")
-      : asking
-        ? t("chat.goal.barAsking")
-        : t("chat.goal.barActive");
+    : pendingAnswer !== undefined
+      ? t("chat.goal.barReplyPending")
+      : waiting
+        ? t("chat.goal.barWaiting")
+        : asking
+          ? t("chat.goal.barAsking")
+          : t("chat.goal.barActive");
   const saveEdit = (): void => {
     const objective = draft.trim();
     if (!objective) return;
@@ -211,11 +217,7 @@ export function GoalBar({
             aria-label={t("misc.status.paused")}
           />
         ) : waiting || asking ? (
-          <MessageCircleQuestion
-            size={15}
-            className="shrink-0 text-primary"
-            aria-label={t(waiting ? "chat.goal.barWaiting" : "chat.goal.barAsking")}
-          />
+          <MessageCircleQuestion size={15} className="shrink-0 text-primary" aria-hidden="true" />
         ) : (
           <Target
             size={15}
@@ -235,11 +237,13 @@ export function GoalBar({
           title={
             goal.paused
               ? pausedHint
-              : waiting
-                ? `${t("chat.goal.barWaitingHint")} ${question!.text}`
-                : asking
-                  ? `${t("chat.goal.barAskingHint")} ${question!.text}`
-                  : undefined
+              : pendingAnswer !== undefined
+                ? question?.text
+                : waiting
+                  ? `${t("chat.goal.barWaitingHint")} ${question!.text}`
+                  : asking
+                    ? `${t("chat.goal.barAskingHint")} ${question!.text}`
+                    : undefined
           }
         >
           {label}
@@ -374,7 +378,22 @@ export function GoalBar({
           {goal.paused && <p className="mt-1.5 text-xs text-status-warn">{pausedHint}</p>}
         </div>
       )}
-      {(waiting || asking) && replyQueued && (
+      {(waiting || asking) && pendingAnswer !== undefined && (
+        <div
+          className="flex min-w-0 items-center gap-2 border-t border-primary/20 py-2 text-xs"
+          data-goal-answer-pending
+        >
+          <span role="status" className="line-clamp-2 min-w-0 flex-1 break-words">
+            {t("chat.goal.replyPending", { answer: pendingAnswer })}
+          </span>
+          {onCancelAnswer && (
+            <Button type="button" variant="outline" size="sm" onClick={onCancelAnswer}>
+              {t("chat.goal.withdrawAnswer")}
+            </Button>
+          )}
+        </div>
+      )}
+      {(waiting || asking) && pendingAnswer === undefined && replyQueued && (
         <p
           className="border-t border-primary/20 py-1.5 text-xs text-muted-foreground"
           data-goal-reply-queued
@@ -382,7 +401,7 @@ export function GoalBar({
           {t("chat.goal.replyQueued")}
         </p>
       )}
-      {(waiting || asking) && !replyQueued && (
+      {(waiting || asking) && pendingAnswer === undefined && !replyQueued && (
         <GoalReplyCard
           key={replyKey}
           question={question!.text}

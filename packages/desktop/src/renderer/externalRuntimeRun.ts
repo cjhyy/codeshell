@@ -32,6 +32,7 @@ export interface ExternalRuntimeBridge {
     text: string;
     goal?: string;
     disableGoal?: boolean;
+    goalReplyKey?: string;
     clientMessageId?: string;
     attachments?: InputAttachmentMeta[];
   }): Promise<{ ok: boolean; reason?: string; text?: string; streamed?: boolean } | void>;
@@ -46,6 +47,7 @@ export interface ExternalRuntimeTurnArgs {
   goal?: string;
   /** Exclude the session's persistent goal from this turn. */
   disableGoal?: boolean;
+  goalReplyKey?: string;
   clientMessageId?: string;
   attachments?: InputAttachmentMeta[];
   permissionMode?: string;
@@ -212,6 +214,7 @@ async function runExternalRuntimeTurnExclusive(
     text,
     goal,
     disableGoal,
+    goalReplyKey,
     clientMessageId,
     attachments,
     permissionMode,
@@ -270,6 +273,7 @@ async function runExternalRuntimeTurnExclusive(
       text,
       ...(goal !== undefined ? { goal } : {}),
       ...(disableGoal !== undefined ? { disableGoal } : {}),
+      ...(goalReplyKey ? { goalReplyKey } : {}),
       ...(clientMessageId ? { clientMessageId } : {}),
       ...(attachments && attachments.length > 0 ? { attachments } : {}),
     });

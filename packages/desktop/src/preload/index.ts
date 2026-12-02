@@ -1609,6 +1609,7 @@ contextBridge.exposeInMainWorld("codeshell", {
       text: string;
       goal?: string | GoalConfig;
       disableGoal?: boolean;
+      goalReplyKey?: string;
       clientMessageId?: string;
       attachments?: InputAttachmentMeta[];
     }): Promise<{ ok: boolean; reason?: string; text?: string; streamed?: boolean }> =>

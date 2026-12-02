@@ -27,7 +27,6 @@ import {
 import {
   canSteerQueuedItem,
   clearQueuedInput,
-  dequeueQueuedInput,
   drainQueuedInput,
   enqueueQueuedInput,
   enqueueSerialTask,
@@ -36,6 +35,8 @@ import {
   type QueuedItem,
   type SerialTaskQueue,
 } from "../queuedInput";
+import { goalReplyKey } from "../../shared/goal-questions";
+import { goalQuestionOf } from "../goalClock";
 import { resolveStopBucket } from "../stopRouting";
 import { runAfterModelSwitch } from "../modelSwitchRun";
 import { quickChatSessionIdFromBucket, type QuickChatSessionRef } from "../quickChatSession";
@@ -341,6 +342,7 @@ export function useRunController({
 
   // Queued ids that already asked a running external Goal to yield.
   const goalYieldIdsRef = useRef(new Set<string>());
+  const dispatchedGoalAnswers = useRef(new WeakSet<QueuedItem>());
   const send = (
     text: string,
     sendOpts: {
@@ -351,6 +353,7 @@ export function useRunController({
       displayText?: string;
       suppressGoal?: boolean;
       continueGoal?: boolean;
+      goalReplyKey?: string;
     } = {},
   ): Promise<void> => {
     // createSession updates the local projection immediately; Main must
@@ -368,6 +371,7 @@ export function useRunController({
           text,
           clientMessageId: sendOpts.clientMessageId ?? newQueuedId(),
           attachments: sendOpts.attachments,
+          goalReplyKey: sendOpts.goalReplyKey,
           displayText: sendOpts.displayText,
         },
       ]);
@@ -454,6 +458,7 @@ export function useRunController({
         clientMessageId,
         text,
         displayText,
+        goalReplyKey: sendOpts.goalReplyKey,
         attachments: sendOpts.attachments,
       },
     });
@@ -691,9 +696,13 @@ export function useRunController({
             attachments: opts.attachments,
             ...toExternalRuntimePermission(opts.permissionMode),
             hasGoal: hasActiveGoal,
+            goalReplyKey: sendOpts.goalReplyKey,
             ...(opts.goal !== undefined ? { goal: opts.goal } : {}),
             ...(opts.disableGoal !== undefined ? { disableGoal: opts.disableGoal } : {}),
-            initialContext: buildExternalRuntimeHandoff(state.messages),
+            initialContext: buildExternalRuntimeHandoff(
+              transcriptsRef.current[bucket]?.messages ??
+                (bucket === activeBucket ? state.messages : []),
+            ),
             ...(externalDeveloperInstructions
               ? { developerInstructions: externalDeveloperInstructions }
               : {}),
@@ -926,40 +935,62 @@ export function useRunController({
       });
   };
 
-  // Idle bucket: send its next serialized queued turn. Either a 引导打断
-  // relay handoff (drain the WHOLE queue as one merged re-send) or a leftover
-  // queue (take the next item). Clear the relay marker once we fire.
+  // Answer the open question first. A requested relay merges the remaining
+  // follow-ups; otherwise those messages each get their own turn.
   const sendNextQueued = (bucket: string): void => {
     if (recoveryBlocksRef.current.has(bucket)) return;
     const isRelay = relayingBuckets.has(bucket);
-    if (isRelay) {
-      const {
-        text,
-        displayText,
-        attachments,
-        ids,
-        state: next,
-      } = drainQueuedInput(queuedInputs, bucket);
-      ids.forEach((id) => {
-        steeredIdsRef.current.delete(id);
-        injectedSteerIdsRef.current.delete(id);
-      });
-      dispatch({ type: "remove_pending_steers", bucket, steerIds: ids });
-      setQueuedInputs(next);
+    const entries = queuedInputs[bucket] ?? [];
+    const item = entries[0];
+    // A yield belongs to the turn that is ending. Remaining messages also need
+    // to be able to yield the next turn (including one started by a Goal reply).
+    for (const entry of entries) goalYieldIdsRef.current.delete(entry.id);
+    if (isRelay && (!item?.goalReplyKey || entries.length === 1)) {
       setRelayingBuckets((prev) => {
         if (!prev.has(bucket)) return prev;
         const n = new Set(prev);
         n.delete(bucket);
         return n;
       });
+    }
+    if (item?.goalReplyKey) {
+      if (dispatchedGoalAnswers.current.has(item)) return;
+      dispatchedGoalAnswers.current.add(item);
+      setQueuedInputs((previous) => removeQueuedInputById(previous, bucket, item.id));
+      const snapshot = transcriptsRef.current[bucket];
+      const goal = snapshot
+        ? snapshot.activeGoal
+        : bucket === activeBucket
+          ? state.activeGoal
+          : null;
+      if (goalReplyKey(goal, goalQuestionOf(goal)?.text) === item.goalReplyKey) {
+        // Never merge consent with other queued text, even on an interrupt-and-send.
+        void send(item.text, {
+          bucket,
+          goalReplyKey: item.goalReplyKey,
+          clientMessageId: item.clientMessageId,
+          attachments: item.attachments,
+          displayText: item.displayText,
+          continueGoal: true,
+        }).catch(() => {
+          // send restores the question and reports a launch failure.
+        });
+      }
+      return;
+    }
+    if (isRelay) {
+      const { text, displayText, attachments, ids } = drainQueuedInput(queuedInputs, bucket);
+      ids.forEach((id) => {
+        steeredIdsRef.current.delete(id);
+        injectedSteerIdsRef.current.delete(id);
+      });
+      dispatch({ type: "remove_pending_steers", bucket, steerIds: ids });
+      const sentIds = new Set(ids);
+      setQueuedInputs((prev) => removeQueuedInputById(prev, bucket, sentIds));
       if (text !== null) send(text, { bucket, attachments, displayText });
       return;
     }
-    const { item, state: next } = dequeueQueuedInput(queuedInputs, bucket);
-    if (!item) {
-      setQueuedInputs(next);
-      return;
-    }
+    if (!item) return;
     // The turn ended (busy→false). If this entry was already auto-steered into
     // the engine but the turn finished BEFORE consuming it (no steer_injected),
     // the entry is stranded in steerQueueBySid and would be eaten by the next
@@ -976,7 +1007,7 @@ export function useRunController({
     }
     injectedSteerIdsRef.current.delete(item.id);
     dispatch({ type: "remove_pending_steers", bucket, steerIds: [item.id] });
-    setQueuedInputs(next);
+    setQueuedInputs((prev) => removeQueuedInputById(prev, bucket, item.id));
     if (item.text || (item.attachments?.length ?? 0) > 0) {
       send(item.text, {
         bucket,
@@ -996,29 +1027,9 @@ export function useRunController({
       // A relay (打断重发) was requested for this bucket: don't steer — the abort
       // is in flight and the !busy branch will drain+re-send once it lands.
       if (relayingBuckets.has(activeBucket)) return;
-      // External runtimes do not implement the native Engine's step-boundary
-      // steer RPC. Leave the draft in the queue; the !busy branch sends it as
-      // the next serialized turn after the current provider turn completes.
-      // A Goal keeps every continuation round in one submission, so ask it to
-      // yield at the next round boundary instead of waiting out the whole run.
-      const queuedModelKey = modelOverrides[activeBucket] ?? defaultActiveModelKey;
-      if (parseExternalRuntimeModelKey(queuedModelKey)) {
-        const engineSessionId = resolveEngineSessionIdForBucket(activeBucket);
-        const fresh = queued.filter((item) => !goalYieldIdsRef.current.has(item.id));
-        // Not only for a live Goal: a provider that replied and merely lingers
-        // for its own background shell is asked to let the queued message in.
-        if (engineSessionId && fresh.length > 0) {
-          fresh.forEach((item) => goalYieldIdsRef.current.add(item.id));
-          void window.codeshell.externalRuntime?.yieldGoal?.(engineSessionId).catch((err) => {
-            window.codeshell.log("goal.yield_failed", {
-              bucket: activeBucket,
-              engineSessionId,
-              error: String((err as Error)?.message ?? err),
-            });
-          });
-        }
+      // External runtimes yield at a provider-turn boundary (handled for all buckets below).
+      if (parseExternalRuntimeModelKey(modelOverrides[activeBucket] ?? defaultActiveModelKey))
         return;
-      }
       // Step-gap steering (默认, 不打断): hand each not-yet-sent queued draft to
       // the engine, which splices it into the running turn at its NEXT step
       // boundary. The item STAYS in the panel (visible + revocable) — it's only
@@ -1111,6 +1122,7 @@ export function useRunController({
       clientMessageId?: string;
       attachments?: InputAttachmentMeta[];
       displayText?: string;
+      goalReplyKey?: string;
     } = {},
   ): void => {
     const id = newQueuedId();
@@ -1121,7 +1133,16 @@ export function useRunController({
     if (!trimmed && !displayText && attachments.length === 0) return;
     const bucket = queueOpts.bucket ?? activeBucket;
     if (recoveryBlocksRef.current.has(bucket)) {
-      holdInputs(bucket, [{ id, text: trimmed, clientMessageId, attachments, displayText }]);
+      holdInputs(bucket, [
+        {
+          id,
+          text: trimmed,
+          clientMessageId,
+          attachments,
+          displayText,
+          goalReplyKey: queueOpts.goalReplyKey,
+        },
+      ]);
       return;
     }
     // No optimistic right-side bubble here. A queued draft lives ONLY in the
@@ -1136,6 +1157,7 @@ export function useRunController({
     }
     setQueuedInputs((prev) =>
       enqueueQueuedInput(prev, bucket, id, trimmed, clientMessageId, {
+        goalReplyKey: queueOpts.goalReplyKey,
         attachments,
         displayText,
       }),
@@ -1183,8 +1205,11 @@ export function useRunController({
   };
 
   const clearActiveQueuedInput = (): void => {
-    const ids = (queuedInputs[activeBucket] ?? []).map((i) => i.id);
-    setQueuedInputs((prev) => clearQueuedInput(prev, activeBucket));
+    const ids = (queuedInputs[activeBucket] ?? [])
+      .filter((item) => !item.goalReplyKey)
+      .map((item) => item.id);
+    const clearedIds = new Set(ids);
+    setQueuedInputs((prev) => removeQueuedInputById(prev, activeBucket, clearedIds));
     const engineSessionId = resolveEngineSessionIdForBucket(activeBucket);
     ids.forEach((id) => {
       steeredIdsRef.current.delete(id);
@@ -1196,8 +1221,8 @@ export function useRunController({
     dispatch({ type: "remove_pending_steers", bucket: activeBucket, steerIds: ids });
   };
 
-  const removeActiveQueuedInputAt = (index: number): void => {
-    const item = (queuedInputs[activeBucket] ?? [])[index];
+  const removeActiveQueuedInput = (id: string): void => {
+    const item = queuedInputs[activeBucket]?.find((entry) => entry.id === id);
     if (!item) return;
     const bucket = activeBucket;
     // Drop BY ID, not index — the queue may shift between click and the async
@@ -1329,6 +1354,29 @@ export function useRunController({
     },
     [defaultActiveModelKey, modelOverrides, sessionIndices],
   );
+
+  // A queued answer still asks its original provider to yield when the user
+  // switches Sessions before this effect runs. An external provider cannot
+  // splice input into its active turn; releaseIdle also wakes a lingering CLI.
+  useEffect(() => {
+    for (const bucket of busyKeys) {
+      if (recoveryBlocksRef.current.has(bucket) || !queuedInputs[bucket]?.length) continue;
+      if (!parseExternalRuntimeModelKey(modelOverrides[bucket] ?? defaultActiveModelKey)) continue;
+      const fresh = queuedInputs[bucket]!.filter((item) => !goalYieldIdsRef.current.has(item.id));
+      const engineSessionId = resolveEngineSessionIdForBucket(bucket);
+      if (!engineSessionId || !fresh.length) continue;
+      for (const item of fresh) goalYieldIdsRef.current.add(item.id);
+      void window.codeshell.externalRuntime?.yieldGoal?.(engineSessionId).catch((err) => {
+        window.codeshell.log("goal.yield_failed", { bucket, engineSessionId, error: String(err) });
+      });
+    }
+  }, [
+    busyKeys,
+    queuedInputs,
+    modelOverrides,
+    defaultActiveModelKey,
+    resolveEngineSessionIdForBucket,
+  ]);
 
   // Resolve the engine sessionId for the currently-running bucket (same logic
   // stop() uses). Returns undefined when nothing maps.
@@ -1548,7 +1596,7 @@ export function useRunController({
     queueInput,
     forceSend,
     clearActiveQueuedInput,
-    removeActiveQueuedInputAt,
+    removeActiveQueuedInput,
     guideActiveQueuedInput,
     stop,
     resolveEngineSessionIdForBucket,

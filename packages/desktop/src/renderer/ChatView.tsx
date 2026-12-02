@@ -26,6 +26,7 @@ import { loadHistory, pushHistory } from "./promptHistory";
 import { PermissionPill, type PermissionMode } from "./chat/PermissionPill";
 import { GoalToggle } from "./chat/GoalToggle";
 import { GoalBar } from "./chat/GoalBar";
+import { goalReplyKey } from "../shared/goal-questions";
 import { goalQuestionOf } from "./goalClock";
 import { ModelPill, type ModelOption } from "./chat/ModelPill";
 import { Lightbox, type LightboxItem } from "./chat/Lightbox";
@@ -164,11 +165,13 @@ interface Props {
       displayText?: string;
       suppressGoal?: boolean;
       continueGoal?: boolean;
+      goalReplyKey?: string;
     },
   ) => void | Promise<void>;
   onQueueInput?: (
     text: string,
     opts?: {
+      goalReplyKey?: string;
       bucket?: string;
       clientMessageId?: string;
       attachments?: InputAttachmentMeta[];
@@ -190,6 +193,8 @@ interface Props {
   onStop: () => void;
   busy: boolean;
   compacting?: boolean;
+  pendingGoalAnswer?: { goalReplyKey?: string; text: string };
+  onCancelGoalAnswer?: () => void;
   queuedInputCount?: number;
   queuedInputItems?: readonly (string | QueuedInputPreview)[];
   onClearQueuedInput?: () => void;
@@ -452,6 +457,8 @@ export function ChatView({
   busy,
   compacting = false,
   queuedInputCount = 0,
+  pendingGoalAnswer,
+  onCancelGoalAnswer,
   queuedInputItems = [],
   onClearQueuedInput,
   onRemoveQueuedInput,
@@ -1054,10 +1061,17 @@ export function ChatView({
   const inputDisabled = composerDisabled || compacting || expandingPluginCommand;
   // The goal's open question is answered here, in the one composer. A blocking
   // ask_user card goes first; the goal question then waits its turn.
+  const goalQuestion = goalQuestionOf(activeGoal);
+  const questionKey = goalReplyKey(activeGoal, goalQuestion?.text);
+  const pendingAnswer =
+    pendingGoalAnswer && questionKey && pendingGoalAnswer.goalReplyKey === questionKey
+      ? pendingGoalAnswer
+      : undefined;
   const goalQuestionOpen =
     variant === "main" &&
-    !!(activeGoal?.waitingForUser || activeGoal?.openQuestion) &&
-    !activeGoal.paused &&
+    !!goalQuestion &&
+    !activeGoal?.paused &&
+    !pendingAnswer &&
     !messages.some((m) => m.kind === "ask_user" && m.answer === undefined && !m.asynchronous);
   const [failedGoalReply, setFailedGoalReply] = useState<string | null>(null);
   const latestDraft = useRef(draft);
@@ -1066,10 +1080,10 @@ export function ChatView({
     ? t("chat.composer.placeholderExpandingCommand")
     : compacting
       ? t("chat.composer.placeholderCompacting")
-      : busy
-        ? t("chat.composer.placeholderBusy")
-        : goalQuestionOpen
-          ? t("chat.goal.replyPlaceholder")
+      : goalQuestionOpen && (!busy || !goalQuestion?.parked)
+        ? t("chat.goal.replyPlaceholder")
+        : busy
+          ? t("chat.composer.placeholderBusy")
           : t(
               variant === "quickChat"
                 ? "panels.quickChat.placeholder"
@@ -1337,25 +1351,27 @@ export function ChatView({
     const runAttachments = [...toRunAttachments(attachments), ...referencesForDraft()];
     // Only the text actually submitted by this composer contributes authorization candidates.
     // Attachment paths, injected prompts, tool results and replayed messages cannot register one.
-    const linkSubmission = rememberLinkSubmission(text);
+    const answering = goalQuestionOpen && !loopInvocation && (!busy || !goalQuestion?.parked);
+    const answerKey = answering ? questionKey : undefined;
+    const linkSubmission = rememberLinkSubmission(text, answering ? sendBucket : undefined);
     const routeOpts = { ...(sendBucket ? { bucket: sendBucket } : {}), ...linkSubmission };
     if (busy)
       onQueueInput?.(withAnchors, {
         ...routeOpts,
+        goalReplyKey: answerKey,
         attachments: runAttachments,
         displayText: displayPayload,
       });
     else {
       // A message typed while the goal waits on its question is the answer:
       // it continues that goal instead of starting a new one.
-      const question =
-        goalQuestionOpen && !loopInvocation ? goalQuestionOf(activeGoal)?.text : undefined;
+      const question = answering ? goalQuestion?.text : undefined;
       const sent = onSend(withAnchors, {
         ...routeOpts,
         attachments: runAttachments,
         displayText: displayPayload,
         suppressGoal: loopInvocation !== null,
-        ...(question ? { continueGoal: true } : {}),
+        ...(question ? { continueGoal: true, goalReplyKey: answerKey } : {}),
       });
       if (question) {
         setFailedGoalReply(null);
@@ -2193,19 +2209,22 @@ export function ChatView({
               cwd={conversationRoot}
               rootId={conversationRootId}
               rootStatus={conversationRootStatus}
-              replyDisabled={inputDisabled}
+              replyDisabled={inputDisabled || (busy && (!onQueueInput || !questionKey))}
               replyQueued={!!openAsk}
+              pendingAnswer={pendingAnswer?.text}
+              onCancelAnswer={onCancelGoalAnswer}
               replyFailed={
                 failedGoalReply !== null && failedGoalReply === goalQuestionOf(activeGoal)?.text
               }
               onReply={(answer) => {
                 const question = goalQuestionOf(activeGoal);
-                if (inputDisabled || goalPending || !question) return;
+                if (inputDisabled || goalPending || pendingAnswer || !question) return;
                 if (busy) {
                   // The Goal is running beside its question: the answer queues and
                   // the Goal yields to it at its next turn boundary.
-                  if (question.parked || !onQueueInput) return;
+                  if (question.parked || !onQueueInput || !questionKey) return;
                   onQueueInput(answer, {
+                    goalReplyKey: questionKey,
                     ...(sendBucket ? { bucket: sendBucket } : {}),
                     ...rememberLinkSubmission(answer, sendBucket),
                   });
@@ -2217,6 +2236,7 @@ export function ChatView({
                   ...(sendBucket ? { bucket: sendBucket } : {}),
                   ...rememberLinkSubmission(answer, sendBucket),
                   continueGoal: true,
+                  goalReplyKey: questionKey,
                 });
                 setSendEpoch((epoch) => epoch + 1);
                 return sent;
@@ -2716,6 +2736,7 @@ export function ChatView({
                     </Button>
                   )}
                   {busy &&
+                    !goalQuestionOpen &&
                     (draft.trim() ||
                       localFilePaths.length > 0 ||
                       attachments.length > 0 ||

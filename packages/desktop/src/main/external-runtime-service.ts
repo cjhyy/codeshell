@@ -1,3 +1,4 @@
+import { goalReplyKey } from "../shared/goal-questions.js";
 import { askUserApprovalRequest } from "./external-runtime-approvals.js";
 /**
  * Desktop wiring for external Agent Runtimes (Codex / Claude Code).
@@ -132,6 +133,7 @@ export const EXTERNAL_RUNTIME_CONFIGURATION_LOCKED = "EXTERNAL_RUNTIME_CONFIGURA
 export type DesktopExternalRuntimeTurnInput = ExternalRuntimeTurnInput & {
   goal?: string | GoalConfig;
   disableGoal?: boolean;
+  goalReplyKey?: string;
   /** Trusted host projection of materialized attachments; never vendor input. */
   transcriptContent?: string;
   /** Host observation label; never forwarded into vendor CLI input. */
@@ -1655,6 +1657,15 @@ export class ExternalRuntimeService {
       ) {
         throw new Error("External goals require host tools and execution mode, not plan mode");
       }
+      // Check the actual question inside the serialized submission slot. Another
+      // window may have answered or replaced it since the click.
+      if (
+        turnInput.goalReplyKey !== undefined &&
+        turnInput.goalReplyKey !==
+          goalReplyKey(inheritedGoal, this.goals.pendingQuestion(sessionId))
+      ) {
+        throw new Error("This Goal question is no longer open.");
+      }
       // Application conflicts are rejected before mutating any run buffers or Goal.
       entry.recorder.assertNewSubmission(turnInput);
       // Only a message somebody sent answers a wait_for_user question or resumes
@@ -1712,6 +1723,7 @@ export class ExternalRuntimeService {
       const {
         goal: _goal,
         disableGoal: _disableGoal,
+        goalReplyKey: _goalReplyKey,
         modelTraceSource: _modelTraceSource,
         trigger: _trigger,
         ...providerInput

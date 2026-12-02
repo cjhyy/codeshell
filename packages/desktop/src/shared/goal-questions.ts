@@ -4,6 +4,15 @@ import type { StreamEvent } from "@cjhyy/code-shell-core";
 export type GoalQuestionDetail = NonNullable<
   Extract<StreamEvent, { type: "goal_progress" }>["waitingForUserDetail"]
 >;
+/** The same question can span several rounds and move from open to parked. */
+export function goalReplyKey(
+  goal: { goalId?: string; revision?: number; paused?: boolean } | null | undefined,
+  question: string | undefined,
+): string | undefined {
+  if (!goal?.goalId || goal.paused || !question) return undefined;
+  return JSON.stringify([goal.goalId, goal.revision, question]);
+}
+
 /** One wait_for_user question with mutually exclusive options. */
 export type GoalUserQuestion = NonNullable<GoalQuestionDetail["questions"]>[number];
 /** L1 "preference": has a sensible default. L2 "consent": needs explicit agreement. */
