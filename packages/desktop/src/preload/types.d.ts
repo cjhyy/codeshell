@@ -1579,13 +1579,6 @@ export interface CodeshellApi
     engineSessionId?: string | null;
     active?: boolean;
   }): void;
-  /** Grant an exact tab; "session" lifetime lasts until revoke, close, or authority loss. */
-  grantBuiltInBrowserToRuntime(payload: {
-    sessionId: string;
-    guestId: number;
-    lifetime?: "session";
-    ttlMs?: number;
-  }): Promise<BrowserRuntimeHandoffStatus>;
   revokeBuiltInBrowserFromRuntime(sessionId: string): Promise<BrowserRuntimeHandoffStatus>;
   getBuiltInBrowserRuntimeHandoff(sessionId: string): Promise<BrowserRuntimeHandoffStatus>;
   beginChromeBrowserRuntimePairing(payload: {

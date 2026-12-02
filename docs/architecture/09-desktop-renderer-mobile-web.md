@@ -247,7 +247,7 @@
 | `browser/useLocalhostPorts.ts`、`NewTabLanding.tsx`                                         | 24/39               | 新 tab 页展示 main 探测到的本地 dev server 端口。                                                                                                                                                                          |
 | `browser/useIdleEvict.ts`、`externalUrl.ts`、`types.ts`                                     | 34/11/79            | 不可见时空闲回收 webview；外链判定；`WebviewElement` 类型、`normalizeUrl`。                                                                                                                                                |
 
-`BrowserPanel` 还承担"把内置浏览器授权给会话 runtime"的 UI：`getBuiltInBrowserRuntimeHandoff`、`grantBuiltInBrowserToRuntime`、`revokeBuiltInBrowserFromRuntime`、Chrome 扩展配对 `getChromeBrowserRuntimeStatus/Installation`、`beginChromeBrowserRuntimePairing`、`revokeChromeBrowserRuntime`、`openBrowserPopout`。分区由 `browserPartitionForBucket(bucket)` 决定（profile/workspace 级 cookie jar）。
+会话可直接选用其面板标签页。面板通过 `getBuiltInBrowserRuntimeHandoff` 显示正在使用的标签，通过 `revokeBuiltInBrowserFromRuntime` 停止操作。标签可在独立窗口打开。登录数据按浏览器 profile 分区。
 
 ### 2.8 宠物 Mimi / 工作台（`pet/`，~7.8k 行）
 

@@ -13,7 +13,6 @@ import {
 } from "./renderer-browser-session-ipc-authority.js";
 import {
   bucketForSession,
-  guestRecordForId,
   listGuestSessions,
   registerAttachedGuestMetadata,
   registerSessionBucket,
@@ -22,7 +21,6 @@ import {
 import {
   builtInBrowserHandoffGrants,
   chromeExtensionRuntimeService,
-  parseBuiltInBrowserGrantLifetime,
   cancelBrowserRunForSession,
   type ChromeNativeRegistrationResult,
 } from "./browser-runtime/index.js";
@@ -182,39 +180,6 @@ export function registerBrowserSessionIpc(deps: BrowserSessionIpcDeps) {
       }
     },
   );
-
-  ipcMain.handle("browser-runtime:grant-built-in", async (e, payload: Record<string, unknown>) => {
-    const guestId =
-      typeof payload?.guestId === "number" ? payload.guestId : Number(payload?.guestId);
-    if (!Number.isSafeInteger(guestId) || guestId <= 0) {
-      throw new Error("browser handoff requires an existing conversation and browser tab");
-    }
-    const { sessionId, assertCurrent } = await prepareRendererBrowserSession(
-      e,
-      payload?.sessionId,
-      guestRecordForId(guestId)?.bucket,
-    );
-    const ownerWindow = BrowserWindow.fromWebContents(e.sender);
-    if (!ownerWindow) throw new Error("browser handoff requires an owning window");
-    const status = builtInBrowserHandoffGrants.grant({
-      sessionId,
-      guestId,
-      sourceWindowId: ownerWindow.id,
-      assertCurrent,
-      lifetime: parseBuiltInBrowserGrantLifetime(payload.lifetime, payload.ttlMs),
-      ttlMs:
-        typeof payload.ttlMs === "number" &&
-        Number.isSafeInteger(payload.ttlMs) &&
-        payload.ttlMs > 0
-          ? payload.ttlMs
-          : undefined,
-    });
-    // Selecting a panel tab retires an external-browser source. The agent's
-    // own background tab stays: it is another tab of the same browser, and the
-    // model returns to it with switch_tab.
-    chromeExtensionRuntimeService.forgetSession(sessionId);
-    return status;
-  });
 
   ipcMain.handle("browser-runtime:revoke-built-in", async (event, rawSessionId: unknown) => {
     const { sessionId } = await prepareRendererBrowserSession(event, rawSessionId);

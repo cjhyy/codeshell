@@ -1680,20 +1680,6 @@ contextBridge.exposeInMainWorld("codeshell", {
     engineSessionId?: string | null;
     active?: boolean;
   }) => ipcRenderer.send("browser:guest-attached", payload),
-  grantBuiltInBrowserToRuntime: (payload: {
-    sessionId: string;
-    guestId: number;
-    lifetime?: "session";
-    ttlMs?: number;
-  }): Promise<{
-    granted: boolean;
-    sessionId: string;
-    guestId?: number;
-    url?: string;
-    title?: string;
-    grantedAt?: number;
-    expiresAt?: number;
-  }> => ipcRenderer.invoke("browser-runtime:grant-built-in", payload),
   revokeBuiltInBrowserFromRuntime: (sessionId: string) =>
     ipcRenderer.invoke("browser-runtime:revoke-built-in", sessionId),
   getBuiltInBrowserRuntimeHandoff: (sessionId: string) =>

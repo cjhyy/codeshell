@@ -39,12 +39,10 @@ let partition: string;
 let bucketPrefix: string;
 let visible: boolean;
 let statuses: Map<string, BrowserRuntimeHandoffStatus>;
-let grants: Array<{ sessionId: string; guestId: number; lifetime?: string }>;
 let revokes: string[];
 let popupCount: number;
 let toastCount: number;
 let openTab: (payload: { url: string; bucket?: string }) => void;
-let grantResult: ReturnType<typeof deferred<BrowserRuntimeHandoffStatus>> | null;
 let statusResult: ReturnType<typeof deferred<BrowserRuntimeHandoffStatus>> | null;
 const originalSetInterval = globalThis.setInterval;
 const originalClearInterval = globalThis.clearInterval;
@@ -119,10 +117,9 @@ beforeEach(async () => {
   bucketPrefix = "project";
   visible = true;
   statuses = new Map();
-  grants = [];
   revokes = [];
   popupCount = toastCount = 0;
-  grantResult = statusResult = null;
+  statusResult = null;
   intervals.clear();
   evictionTimers.clear();
   globalThis.setInterval = ((callback: () => void, delay?: number) => {
@@ -163,19 +160,6 @@ beforeEach(async () => {
         statusResult?.promise ?? statuses.get(id) ?? { sessionId: id, granted: false },
       getChromeBrowserRuntimeStatus: async () => {
         throw new Error("unavailable Chrome");
-      },
-      grantBuiltInBrowserToRuntime: async (input: (typeof grants)[number]) => {
-        grants.push(input);
-        if (grantResult) return grantResult.promise;
-        const status = {
-          sessionId: input.sessionId,
-          guestId: input.guestId,
-          granted: true,
-          title: `Page ${input.guestId}`,
-          url: `https://example.test/${input.guestId}`,
-        };
-        statuses.set(input.sessionId, status);
-        return status;
       },
       revokeBuiltInBrowserFromRuntime: async (id: string) => {
         revokes.push(id);
@@ -228,7 +212,6 @@ test("the host-selected tab stays identified when the user switches, and Stop re
   await click(button("停止使用"));
   expect(revokes).toEqual(["session-a"]);
   expect(button("停止使用")).toBeUndefined();
-  expect(grants).toEqual([]);
   expect(popupCount).toBe(0);
   expect(toastCount).toBe(0);
 });
