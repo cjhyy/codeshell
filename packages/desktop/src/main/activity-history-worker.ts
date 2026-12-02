@@ -38,13 +38,26 @@ if (!port) throw new Error("activity history requires a worker thread");
 const options = workerData as ActivityHistoryWorkerOptions;
 const store = new ModelTraceStore({ storageDir: join(options.sessionsDir, ".model-traces") });
 const history = createTraceHistoryService({ storageDir: store.storageDir, store });
-const externalActivity = createMimiExternalActivity(() =>
-  port.postMessage({ type: "mimi-external-changed" }),
-);
+const externalActivity = createMimiExternalActivity();
 let receipts: PetHostActionReceiptService | undefined;
 let rooms: RoomHistoryReader | undefined;
 let tail = Promise.resolve();
 port.on("message", ({ id, method, input, permit }: ActivityHistoryWorkerRequest) => {
+  if (method === "mimiRecentSessions") {
+    // A read-only scan of other tools' files: it needs no ordering with this
+    // worker's writes, and its CLI status wait must not hold the queue.
+    void externalActivity
+      .recent(input as Parameters<typeof externalActivity.recent>[0])
+      .then(
+        (value) => port.postMessage({ id, value } satisfies ActivityHistoryWorkerReply),
+        (error: unknown) =>
+          port.postMessage({
+            id,
+            error: error instanceof Error ? error.message : String(error),
+          } satisfies ActivityHistoryWorkerReply),
+      );
+    return;
+  }
   // FIFO includes configuration writes and the shutdown maintenance barrier.
   tail = tail.then(async () => {
     try {
@@ -110,6 +123,7 @@ port.on("message", ({ id, method, input, permit }: ActivityHistoryWorkerRequest)
         value = await externalActivity.snapshot(
           input as Parameters<typeof externalActivity.snapshot>[0],
         );
+
       else if (method === "rooms/messages" || method === "rooms/historyPage") {
         if (!options.roomsDir) throw new Error("Room history is unavailable");
         rooms ??= new RoomHistoryReader(options.roomsDir);

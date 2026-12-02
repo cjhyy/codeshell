@@ -337,6 +337,26 @@ describe("listCodexSessionsForCwds", () => {
 });
 
 describe("discoverRecentCodexSessions", () => {
+  it("drops excluded originators before the limit and before reading titles", () => {
+    const home = mkdtempSync(join(tmpdir(), "codex-home-"));
+    const write = (id: string, originator: string, mtime: number) => {
+      writeRollout(home, "2026/07/20", `rollout-${id}.jsonl`, [
+        { type: "session_meta", payload: { id, cwd: "/tmp/proj", originator } },
+        userItem(`prompt ${id}`),
+      ]);
+      const file = join(home, "sessions", "2026", "07", "20", `rollout-${id}.jsonl`);
+      utimesSync(file, new Date(mtime), new Date(mtime));
+    };
+    write("mine", "Codex Desktop", 1_000);
+    write("auto-1", "codex_exec", 2_000);
+    write("auto-2", "codeshell", 3_000);
+    const sessions = discoverRecentCodexSessions(
+      { limit: 1, include: (session) => session.originator === "Codex Desktop" },
+      home,
+    );
+    expect(sessions.map((s) => [s.sessionId, s.originator])).toEqual([["mine", "Codex Desktop"]]);
+  });
+
   it("returns recent sessions across all cwds with file path, newest first", () => {
     const home = mkdtempSync(join(tmpdir(), "codex-home-"));
     writeRollout(home, "2026/07/19", "rollout-a.jsonl", [

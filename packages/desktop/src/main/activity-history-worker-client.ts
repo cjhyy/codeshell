@@ -31,6 +31,7 @@ export interface ActivityHistoryWorkerRequest {
     | "mimiSegmentWindow"
     | "mimiSegmentMessages"
     | "mimiExternalActivity"
+    | "mimiRecentSessions"
     | "flush"
     | keyof WorkerViews
     | "files/turnHistory"
@@ -107,6 +108,12 @@ export class ActivityHistoryWorker {
   }): Promise<import("./pet/pet-state-aggregator.js").DesktopPetSession[]> {
     return this.request("mimiExternalActivity", input);
   }
+  /** On-demand Claude Code / Codex session read for the Mimi workbench. */
+  mimiRecentSessions(input: {
+    sinceDays: import("../shared/mimi-recent-sessions.js").MimiRecentRange;
+  }): Promise<import("../shared/mimi-recent-sessions.js").MimiRecentSessionsSnapshot> {
+    return this.request("mimiRecentSessions", input);
+  }
 
   roomHistory<K extends keyof import("../shared/room-history.js").RoomHistoryOperations>(
     method: K,
@@ -157,7 +164,10 @@ export class ActivityHistoryWorker {
   close(): Promise<void> {
     if (this.closing) return this.closing;
     const unstartedReads = this.startupQueue?.every(({ method }) =>
-      method === "mimiExternalActivity" || method === "activity/runs" || method === "profiles/list",
+      method === "mimiExternalActivity" ||
+      method === "mimiRecentSessions" ||
+      method === "activity/runs" ||
+      method === "profiles/list",
     );
     if (unstartedReads) {
       this.startupQueue = undefined;

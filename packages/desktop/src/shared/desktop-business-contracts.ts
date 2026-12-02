@@ -13,6 +13,15 @@ export interface DesktopBusinessReads
   "mimi/projection": {params:Record<string,never>;result:import("../preload/pet-api.js").PetProjectionSnapshot};
   "mimi/longTasks": {params:Record<string,never>;result:import("@cjhyy/code-shell-pet").PetLongTaskSnapshot};
   "mimi/workInbox": {params: Record<string, never>;result: ReturnType<import("./mimi-records.js").MimiRecords["inboxSnapshot"]>};
+  "mimi/recentSessions": {
+    params: { sinceDays: import("./mimi-recent-sessions.js").MimiRecentRange };
+    result: import("./mimi-recent-sessions.js").MimiRecentSessionsSnapshot;
+  };
+  /** `generate: true` makes one background-model call; only the workbench button sends it. */
+  "mimi/recentSummary": {
+    params: import("./mimi-recent-sessions.js").MimiRecentSummaryParams;
+    result: import("./mimi-recent-sessions.js").MimiRecentSummary | null;
+  };
   "mimi/segmentMessages": { params:{start:number;end:number};result: import("../preload/pet-api.js").PetSegmentMessage[] };
   "mimi/workMemory": {
     params: Record<string, never>;

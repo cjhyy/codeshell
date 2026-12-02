@@ -282,7 +282,7 @@ export function discoverRecentCodexSessions(
   const out = new Map<string, RecentCodexSession>();
   for (const s of windowed) {
     if (out.size >= limit) break;
-    let meta: { id?: string; cwd?: string } | undefined;
+    let meta: { id?: string; cwd?: string; originator?: string } | undefined;
     try {
       // Codex stores every cwd in one date-partitioned tree, so the bounded
       // first-line session_meta is the earliest possible project boundary.
@@ -295,9 +295,12 @@ export function discoverRecentCodexSessions(
     if (!meta?.id || !meta.cwd || out.has(meta.id) || !externalSessionCwdEnabled(meta.cwd, scope)) {
       continue;
     }
+    const originator = meta.originator;
+    if (opts.include && !opts.include({ sessionId: meta.id, cwd: meta.cwd, originator })) continue;
     out.set(meta.id, {
       sessionId: meta.id,
       cwd: meta.cwd,
+      ...(originator ? { originator } : {}),
       file: s.file,
       lastModified: s.mtimeMs,
       firstMessage: cachedSessionTitle(s.file, s.ino, () => readFirstUserMessage(s.file)),
@@ -364,16 +367,24 @@ function readFirstLine(file: string, maxBytes = 1 << 16): string {
 }
 
 /** Parse the first-line `session_meta` event → `{ id, cwd }`. */
-function readSessionMeta(file: string): { id?: string; cwd?: string } | undefined {
+function readSessionMeta(
+  file: string,
+): { id?: string; cwd?: string; originator?: string } | undefined {
   return parseSessionMeta(readFirstLine(file));
 }
 
-function parseSessionMeta(line: string): { id?: string; cwd?: string } | undefined {
+function parseSessionMeta(
+  line: string,
+): { id?: string; cwd?: string; originator?: string } | undefined {
   const first = line.trim();
   if (!first) return undefined;
-  const d = JSON.parse(first) as { type?: string; payload?: { id?: string; cwd?: string } };
+  const d = JSON.parse(first) as {
+    type?: string;
+    payload?: { id?: string; cwd?: string; originator?: unknown };
+  };
   if (d.type !== "session_meta" || !d.payload) return undefined;
-  return { id: d.payload.id, cwd: d.payload.cwd };
+  const originator = typeof d.payload.originator === "string" ? d.payload.originator : undefined;
+  return { id: d.payload.id, cwd: d.payload.cwd, ...(originator ? { originator } : {}) };
 }
 
 /**

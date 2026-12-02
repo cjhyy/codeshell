@@ -306,6 +306,73 @@ describe("discoverRecentClaudeSessions", () => {
     expect(d?.firstMessage).toBe("refactor the parser");
   });
 
+  it("reports the entrypoint and filters before the limit and the title read", () => {
+    const home = mkdtempSync(join(tmpdir(), "claude-home-"));
+    const mine = writeClaudeSession(home, "/Users/me/proj-e", "sess-cli", [
+      { type: "mode", mode: "normal" },
+      { type: "user", cwd: "/Users/me/proj-e", entrypoint: "cli", message: { content: "typed" } },
+    ]);
+    const auto = writeClaudeSession(home, "/Users/me/proj-e", "sess-sdk", [
+      {
+        type: "user",
+        cwd: "/Users/me/proj-e",
+        entrypoint: "sdk-cli",
+        message: { content: "auto" },
+      },
+    ]);
+    const now = Date.now();
+    utimesSync(mine, new Date(now - 1_000), new Date(now - 1_000));
+    utimesSync(auto, new Date(now), new Date(now));
+    const titleReads: string[] = [];
+    const sessions = discoverRecentClaudeSessions(
+      { limit: 1, include: (session) => !session.entrypoint?.startsWith("sdk-") },
+      home,
+      undefined,
+      { onContentRead: (file) => titleReads.push(file) },
+    );
+    expect(sessions.map((s) => [s.sessionId, s.entrypoint])).toEqual([["sess-cli", "cli"]]);
+    expect(titleReads.some((file) => file.endsWith("sess-sdk.jsonl"))).toBe(false);
+  });
+
+  it("reads cwd past leading metadata records such as the mode line", () => {
+    const home = mkdtempSync(join(tmpdir(), "claude-home-"));
+    writeClaudeSession(home, "/Users/me/proj-m", "sess-mode", [
+      { type: "mode", mode: "normal", sessionId: "sess-mode" },
+      { type: "user", cwd: "/Users/me/proj-m", message: { role: "user", content: "after mode" } },
+    ]);
+    writeClaudeSession(home, "/Users/me/proj-x", "sess-content-first", [
+      { type: "mode", mode: "normal" },
+      { type: "user", message: { role: "user", content: "no identity" }, cwd: "/Users/me/proj-x" },
+    ]);
+
+    const sessions = discoverRecentClaudeSessions({}, home);
+    const found = sessions.find((s) => s.sessionId === "sess-mode");
+    expect(found?.cwd).toBe("/Users/me/proj-m");
+    expect(found?.firstMessage).toBe("after mode");
+    // cwd after message content stays fail-closed, even behind a metadata line.
+    expect(sessions.some((s) => s.sessionId === "sess-content-first")).toBe(false);
+  });
+
+  it("titles a session by its first typed prompt, not CLI echoes or compaction notes", () => {
+    const home = mkdtempSync(join(tmpdir(), "claude-home-"));
+    writeClaudeSession(home, "/Users/me/proj-t", "sess-title", [
+      {
+        type: "user",
+        cwd: "/Users/me/proj-t",
+        message: { content: "<local-command-stdout>Set model</local-command-stdout>" },
+      },
+      {
+        type: "user",
+        cwd: "/Users/me/proj-t",
+        isCompactSummary: true,
+        message: { content: "This session is being continued" },
+      },
+      { type: "user", cwd: "/Users/me/proj-t", message: { content: "fix the relay" } },
+    ]);
+    const found = discoverRecentClaudeSessions({}, home).find((s) => s.sessionId === "sess-title");
+    expect(found?.firstMessage).toBe("fix the relay");
+  });
+
   it("honors sinceMs and skips files whose first line lacks cwd", () => {
     const home = mkdtempSync(join(tmpdir(), "claude-home-"));
     const old = writeClaudeSession(home, "/Users/me/proj-a", "sess-old", [

@@ -34,6 +34,8 @@ const serviceDeadlines: ReadonlySet<keyof DesktopBusinessReads> = new Set([
   "models/provider",
   "models/meta",
   "skills/checkUpdate",
+  // A background-model call; only the workbench's 整理 button sends it.
+  "mimi/recentSummary",
 ]);
 
 // Each migrated domain keeps its original IPC handler available for rollback.
