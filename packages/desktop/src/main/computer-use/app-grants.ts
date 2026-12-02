@@ -38,6 +38,7 @@ export class ApplicationGrants {
   private readonly owners = new Map<string, string>();
   private readonly selfOperations = new Set<string>();
   private readonly live = new Set<string>();
+  private readonly awaitingStreamStart = new Set<string>();
 
   constructor(
     private readonly directory: string,
@@ -53,8 +54,26 @@ export class ApplicationGrants {
   begin(session: string) {
     this.endTurn(session);
     this.live.add(session);
+    this.awaitingStreamStart.add(session);
+  }
+  /** The CLI can request an application grant between ingress and session_started. */
+  streamStarted(session: string): boolean {
+    if (this.awaitingStreamStart.delete(session)) return this.live.has(session);
+    // A queued run can start directly on the stream, without another ingress.
+    this.endTurn(session);
+    this.live.add(session);
+    return true;
+  }
+  cancel(session: string) {
+    // Keep an outstanding start paired with its cancelled ingress. Its late
+    // acknowledgement must not reactivate input or a pending approval.
+    this.closeTurn(session);
   }
   endTurn(session: string) {
+    this.awaitingStreamStart.delete(session);
+    this.closeTurn(session);
+  }
+  private closeTurn(session: string) {
     this.live.delete(session);
     this.pending.get(session)?.abort();
     for (const [key, grant] of this.temporary)

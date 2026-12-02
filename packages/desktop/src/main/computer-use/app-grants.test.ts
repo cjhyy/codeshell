@@ -36,6 +36,38 @@ function fixture(scope: GrantScope) {
   return { app, grants, dispatch, create, calls: () => calls };
 }
 
+test("the stream acknowledges ingress without cancelling its in-flight application grant", async () => {
+  const f = fixture("turn");
+  const entered = Promise.withResolvers<void>();
+  const choice = Promise.withResolvers<GrantScope>();
+  const grants = f.create(async () => {
+    entered.resolve();
+    return choice.promise;
+  });
+  grants.begin("a");
+  const pending = grants.authorize(target, "a", "first", new AbortController().signal);
+  await entered.promise;
+  expect(grants.streamStarted("a")).toBe(true);
+  choice.resolve("turn");
+  expect(await pending).toBe(true);
+  grants.release("first");
+  expect(grants.list()).toHaveLength(1);
+  grants.endTurn("a");
+  expect(grants.list()).toHaveLength(0);
+});
+
+test("Stop before a streamed acknowledgement keeps input closed until a new run", async () => {
+  const f = fixture("turn");
+  f.grants.begin("a");
+  f.grants.cancel("a");
+  expect(f.grants.streamStarted("a")).toBe(false);
+  expect(await f.dispatch("a", "late")).toBe(false);
+  expect(f.calls()).toBe(0);
+  f.grants.endTurn("a");
+  expect(f.grants.streamStarted("a")).toBe(true);
+  expect(await f.dispatch("a", "queued")).toBe(true);
+});
+
 for (const scope of ["turn", "session", "always"] as const) {
   test(scope + " grant has the selected lifetime and settings revocation applies", async () => {
     const f = fixture(scope);

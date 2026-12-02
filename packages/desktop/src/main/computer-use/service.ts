@@ -110,7 +110,7 @@ let control: { gate: InputGate; bus: ComputerActivityBus; grants?: ApplicationGr
 // must not keep driving the computer while the user's next message starts.
 // The Session's next run clears it (`session_started`).
 onRunInterrupted((sessionId) => {
-  control?.grants?.endTurn(sessionId);
+  control?.grants?.cancel(sessionId);
   control?.gate.cancelSession(sessionId);
 });
 
@@ -144,7 +144,7 @@ export function observeComputerUseRunControl(
   if (!sessionId) return;
   if (message.method === "agent/cancel") {
     current.gate.cancelSession(sessionId);
-    current.grants?.endTurn(sessionId);
+    current.grants?.cancel(sessionId);
   } else if (message.method === "agent/run") {
     current.gate.clearSession(sessionId);
     current.grants?.begin(sessionId);
@@ -164,8 +164,8 @@ export function observeComputerUseRunEvent(
   const event = value as { type?: unknown; agentId?: unknown; reason?: unknown };
   if (event.agentId) return;
   if (event.type === "session_started") {
+    if (current.grants && !current.grants.streamStarted(sessionId)) return;
     current.gate.clearSession(sessionId);
-    current.grants?.begin(sessionId);
   } else if (event.type === "error") current.bus.publishRun(sessionId, "failed");
   else if (event.type === "turn_complete") {
     current.grants?.endTurn(sessionId);
