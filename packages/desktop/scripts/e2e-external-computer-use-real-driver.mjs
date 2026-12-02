@@ -391,12 +391,58 @@ try {
           options.message === "允许这个会话操控 " + id + "？" &&
           options.detail.split("\n")[0] === path,
       );
+      (globalThis.fixtureGrantChoices ??= []).push({
+        allowed,
+        denied: !!globalThis.denyFixtureGrant,
+      });
       return Promise.resolve({
         response: allowed && !globalThis.denyFixtureGrant ? 2 : 0,
         checkboxChecked: false,
       });
     };
   }, process.argv.includes("--browser-fixtures"));
+  // Observe the presentation messages of this isolated Electron process. Keep only
+  // coordinates, source and visibility; the transport credential never leaves Main.
+  await app.evaluate(() => {
+    const channel = process
+      .getBuiltinModule("node:diagnostics_channel")
+      .channel("net.server.socket");
+    globalThis.fixturePresentation = [];
+    channel.subscribe(({ socket }) => {
+      const address = socket.server?.address();
+      if (typeof address !== "string" || !/\/cs-actor-[^/]+\/activity\.sock$/.test(address)) return;
+      let partial = "";
+      socket.on("data", (chunk) => {
+        partial += chunk;
+        const lines = partial.split("\n");
+        partial = lines.pop();
+        for (const line of lines) {
+          let event;
+          try {
+            event = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          if (event.type === "notice" && event.notice?.kind === "window") {
+            const { pid, windowId, visibility } = event.notice;
+            globalThis.fixturePresentation.push({ pid, windowId, visibility });
+          } else if (
+            event.phase &&
+            event.target &&
+            Number.isFinite(event.target.x) &&
+            Number.isFinite(event.target.y)
+          ) {
+            globalThis.fixturePresentation.push({
+              action: event.action,
+              source: event.targetSource,
+              x: event.target.x,
+              y: event.target.y,
+            });
+          }
+        }
+      });
+    });
+  });
   win = await findCodeShellWindow(app);
   await win.setViewportSize({ width: 1360, height: 860 });
   const errors = captureRendererErrors(win);
@@ -666,6 +712,24 @@ try {
     "acceptance: run_steps executed both scoped actions and the calculator confirmed the resulting digits",
   );
 
+  const observations = await app.evaluate(() => globalThis.fixturePresentation);
+  await evidence("real-calculator-presentation.json", observations);
+  assert(
+    observations.some(
+      (event) => event.pid === targetPid && event.windowId === windowId && event.visibility,
+    ),
+    "The window tracker did not report the owned calculator window",
+  );
+  const nativeAims = observations.filter((event) => event.source === "native-cursor");
+  const elementAims = observations.filter((event) => event.source === "element");
+  console.log(
+    `acceptance: --no-overlay reported ${nativeAims.length} native destinations and ${elementAims.length} observed element destinations`,
+  );
+  assert(
+    nativeAims.length || elementAims.length,
+    "No cursor destination reached the presentation channel",
+  );
+
   // === set_value into a native text view of a TextEdit instance started here.
   if (editorSkipped) console.log(`acceptance: set_value skipped — ${editorSkipped}`);
   else await setValueInOwnEditor();
@@ -684,6 +748,35 @@ try {
     };
     await verifyRealBrowserFixtures({
       home: isolated.home,
+      async saveInBuiltIn(url, value) {
+        await selectModel(win, "claude-code/sonnet");
+        const text = "fixture: saved through the built-in browser";
+        const count = (await cli.invocations()).length;
+        const tools = [
+          { name: "browser_navigate", arguments: { url, show: "hidden" } },
+          { name: "browser_observe", arguments: {} },
+          {
+            name: "browser_act",
+            arguments: { action: "type", text: value },
+            refFrom: { call: 1, name: "Fixture draft" },
+          },
+          { name: "browser_observe", arguments: {} },
+          {
+            name: "browser_act",
+            arguments: { action: "click" },
+            refFrom: { call: 3, name: "Save fixture" },
+          },
+        ];
+        await cli.script([{ tools, text }]);
+        const start = performance.now();
+        await send(win, text);
+        const turn = await claudeTurn(win, cli, count + 1, { noCard: true });
+        assert(turn.tools.length === tools.length, "The built-in form sequence did not finish");
+        return {
+          tools: turn.tools.map((t) => t.name),
+          elapsedMs: Math.round(performance.now() - start),
+        };
+      },
       invoke,
       run,
       pids,
@@ -695,6 +788,15 @@ try {
   assert(errors.length === 0, `Renderer errors: ${errors.map((e) => e.message).join("; ")}`);
   console.log("CodeShell external computer use real-driver acceptance: passed");
 } catch (error) {
+  if (app) {
+    const facts = await app
+      .evaluate(() => ({
+        choices: globalThis.fixtureGrantChoices,
+        events: globalThis.fixturePresentation,
+      }))
+      .catch(() => undefined);
+    if (facts) await evidence("real-failure-presentation.json", facts);
+  }
   await evidence("real-failure.png").catch(() => undefined);
   throw error;
 } finally {

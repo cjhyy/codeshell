@@ -1,12 +1,14 @@
 import { performance } from "node:perf_hooks";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 /** Check the installed browser's own accessibility path against a signed-in loopback fixture. */
 export async function verifyRealBrowserFixtures({
   home,
   invoke,
+  saveInBuiltIn,
   run,
   pids,
   waitFor,
@@ -18,6 +20,9 @@ export async function verifyRealBrowserFixtures({
   const value = "fixture draft " + account;
   let submitted;
   let servedForm = 0;
+  let servedSecond = false;
+  let receivedUpload = false;
+  const downloadName = "receipt-" + account + ".txt";
   const server = createServer((req, res) => {
     res.setHeader("Cache-Control", "no-store");
     if (req.url === "/" + account) {
@@ -38,9 +43,37 @@ export async function verifyRealBrowserFixtures({
       });
       req.on("end", () => {
         submitted = new URLSearchParams(data).get("draft");
-        res.end("Saved");
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.end(
+          `<title>Saved ${title}</title><a href="/second" target="_blank">View second fixture</a> <a href="/download" download>Download fixture receipt</a>
+            <input type="file" aria-label="Attach fixture" onchange="const file=this.files[0]; if(file?.name==='${downloadName}') fetch('/upload',{method:'POST',body:file})">`,
+        );
       });
       return;
+    }
+    if (req.method === "POST" && req.url === "/upload") {
+      let content = "";
+      req.on("data", (chunk) => {
+        if (content.length < 1000) content += chunk;
+      });
+      req.on("end", () => {
+        receivedUpload = content === value;
+        res.writeHead(receivedUpload ? 204 : 400);
+        res.end();
+      });
+      return;
+    }
+    if (req.url === "/download") {
+      res.writeHead(200, {
+        "Content-Type": "text/plain",
+        "Content-Disposition": `attachment; filename="${downloadName}"`,
+      });
+      return res.end(value);
+    }
+    if (req.url === "/second") {
+      servedSecond = true;
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      return res.end(`<title>Second ${title}</title><h1>Second fixture record</h1>`);
     }
     if (req.url === "/form") servedForm++;
     res.setHeader("Content-Type", "text/html; charset=utf-8");
@@ -66,6 +99,18 @@ export async function verifyRealBrowserFixtures({
           "Safari is in use. A fresh Safari fixture window is required for this run.",
         );
       const profile = join(home, "fixture-chromium-" + randomUUID());
+      const downloads = join(profile, "fixture-downloads");
+      if (name === "Google Chrome") {
+        await mkdir(downloads, { recursive: true });
+        await mkdir(join(profile, "Default"));
+        await writeFile(
+          join(profile, "Default", "Preferences"),
+          JSON.stringify({
+            download: { default_directory: downloads, prompt_for_download: false },
+            selectfile: { last_directory: downloads },
+          }),
+        );
+      }
       const flags =
         name === "Safari"
           ? [url]
@@ -157,6 +202,115 @@ export async function verifyRealBrowserFixtures({
           name + " did not submit the fixture through background accessibility input",
         );
         console.log("acceptance: " + name + " submitted its signed-in fixture via its own window");
+        if (name === "Google Chrome") {
+          const click = (label) => ({
+            name: "click",
+            arguments: { pid, window_id: target.window_id },
+            tokenFrom: { call: 0, role: "AXLink", label },
+          });
+          const downloaded = await invoke(
+            [read, click("Download fixture receipt")],
+            "download the owned receipt",
+          );
+          assert(
+            downloaded[1]?.result && !downloaded[1].result.isError,
+            "The owned download link was not activated",
+          );
+          const destination = join(downloads, downloadName);
+          await waitFor(
+            async () => (await readFile(destination, "utf8").catch(() => "")) === value,
+            "the completed file at the Chrome profile's download location",
+          );
+          const opened = await invoke(
+            [read, click("View second fixture")],
+            "open the second owned tab",
+          );
+          assert(
+            opened[1]?.result && !opened[1].result.isError,
+            "The second owned tab was not opened",
+          );
+          await waitFor(() => servedSecond, "the second tab to load the signed-in page");
+          const state = (await invoke([read], "inspect the two fixture tabs"))[0]?.result
+            ?.structuredContent;
+          const tabs = (state?.elements ?? []).filter(
+            (e) => typeof e.label === "string" && e.label.includes(title),
+          );
+          const original = tabs.find(
+            (e) =>
+              e.label.includes("Saved ") &&
+              e.element_token &&
+              ["AXRadioButton", "AXTab", "AXButton"].includes(e.role),
+          );
+          assert(
+            original,
+            "Could not identify the first fixture tab by title: " +
+              JSON.stringify(tabs.map((e) => [e.role, e.label])),
+          );
+          const restored = await invoke(
+            [
+              {
+                name: "click",
+                arguments: {
+                  pid,
+                  window_id: target.window_id,
+                  element_token: original.element_token,
+                },
+              },
+              read,
+            ],
+            "return to the original fixture tab",
+          );
+          assert(
+            restored[1]?.result?.structuredContent?.elements?.some(
+              (e) => e.role === "AXLink" && e.label === "Download fixture receipt",
+            ),
+            "Original tab content did not return",
+          );
+          await evidence("own-browser-download-and-tabs.json", {
+            name,
+            file: downloadName,
+            contentsVerified: true,
+            secondRequested: servedSecond,
+            originalRestored: true,
+          });
+          const choose = await invoke(
+            [
+              read,
+              {
+                name: "click",
+                arguments: { pid, window_id: target.window_id },
+                tokenFrom: { call: 0, role: "AXButton", label: "Attach fixture" },
+              },
+            ],
+            "open the signed-in fixture's file chooser",
+          );
+          assert(choose[1]?.result && !choose[1].result.isError, "The file chooser did not open");
+          const sheet =
+            (await invoke([read], "inspect the owned file chooser"))[0]?.result?.structuredContent
+              ?.elements ?? [];
+          // Only select the exact randomized file we just downloaded and verified.
+          const file = sheet.find(
+            (e) => e.element_token && (e.label === downloadName || e.value === downloadName),
+          );
+          assert(
+            file,
+            "The downloaded fixture is not exposed in the owned file chooser (" +
+              [...new Set(sheet.map((e) => e.role))].join(", ") +
+              ")",
+          );
+          const select = (element) => ({
+            name: "click",
+            arguments: { pid, window_id: target.window_id, element_token: element.element_token },
+          });
+          const selected = await invoke([select(file), read], "select the fixture receipt");
+          const open = selected[1]?.result?.structuredContent?.elements?.find(
+            (e) => e.role === "AXButton" && /^(Open|打开|開啟)$/.test(e.label) && e.element_token,
+          );
+          assert(open, "The owned file chooser has no Open button");
+          await invoke([select(open)], "attach the selected fixture receipt");
+          await waitFor(() => receivedUpload, "the signed-in page to receive the verified file");
+          await evidence("own-browser-upload.json", { name, file: downloadName, receivedUpload });
+        }
       } finally {
         if (pid && !before.includes(pid)) {
           const cmd = await run("/bin/ps", ["-p", String(pid), "-o", "command="]).catch(() => "");
@@ -169,6 +323,10 @@ export async function verifyRealBrowserFixtures({
         }
       }
     }
+    submitted = undefined;
+    const benchmark = await saveInBuiltIn(url, value);
+    assert(submitted === value, "The built-in browser did not submit the same fixture value");
+    await evidence("built-in-browser-form.json", { ...benchmark, landed: true });
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
