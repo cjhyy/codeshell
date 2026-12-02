@@ -205,15 +205,23 @@ interface Session {
   historyKey?: string;
   shellName: string;
   dirty: boolean;
+  saveInFlight: boolean;
+  /** Set once the session is killed or exited; later saves are dropped. */
+  closed: boolean;
   flushTimer?: ReturnType<typeof setTimeout>;
 }
 
 let historyStore: TerminalHistoryStore | null = null;
 /** Host composition injects the store; tests pass null to disable. */
-export function configureTerminalHistory(store: TerminalHistoryStore | null): void {
+export function configureTerminalHistory(
+  store: TerminalHistoryStore | null,
+  opts: { flushDelayMs?: number } = {},
+): void {
   historyStore = store;
+  flushDelayMs = opts.flushDelayMs ?? DEFAULT_FLUSH_DELAY_MS;
 }
-const FLUSH_DELAY_MS = 5_000;
+const DEFAULT_FLUSH_DELAY_MS = 5_000;
+let flushDelayMs = DEFAULT_FLUSH_DELAY_MS;
 
 const OWNER_SIZE_KEY = "\0owner";
 
@@ -271,30 +279,45 @@ function sessionForOwner(wc: PtyOwner, sessionId: string, action: string): Sessi
 }
 
 function scheduleFlush(s: Session): void {
-  if (!historyStore || !s.historyKey) return;
+  if (!historyStore || !s.historyKey || s.closed) return;
   s.dirty = true;
   if (s.flushTimer) return;
   s.flushTimer = setTimeout(() => {
     s.flushTimer = undefined;
-    if (!s.dirty || !historyStore || !s.historyKey) return;
+    if (s.closed || !s.dirty || !historyStore || !s.historyKey) return;
     s.dirty = false;
-    historyStore.save(s.historyKey, s.buffer).catch((e) => {
-      dlog("main", "pty.history.save.error", { error: String(e) });
-    });
-  }, FLUSH_DELAY_MS);
+    s.saveInFlight = true;
+    historyStore
+      .save(s.historyKey, s.buffer)
+      .catch((e) => {
+        s.dirty = true; // retry on the next flush
+        dlog("main", "pty.history.save.error", { error: String(e) });
+      })
+      .finally(() => {
+        s.saveInFlight = false;
+      });
+  }, flushDelayMs);
   (s.flushTimer as { unref?: () => void }).unref?.();
 }
 
 function flushSync(s: Session): void {
   if (s.flushTimer) clearTimeout(s.flushTimer);
   s.flushTimer = undefined;
-  if (!s.dirty || !historyStore || !s.historyKey) return;
+  if ((!s.dirty && !s.saveInFlight) || !historyStore || !s.historyKey) return;
   s.dirty = false;
   try {
     historyStore.saveSync(s.historyKey, s.buffer);
   } catch (e) {
     dlog("main", "pty.history.flush.error", { error: String(e) });
   }
+}
+
+/** True when another live session (any window) still shows this saved terminal. */
+function historyKeyInUse(key: string, exceptSessionId: string): boolean {
+  for (const [id, other] of sessions) {
+    if (id !== exceptSessionId && !other.closed && other.historyKey === key) return true;
+  }
+  return false;
 }
 
 function killSession(sessionId: string, history: "keep" | "forget" = "keep"): void {
@@ -304,8 +327,10 @@ function killSession(sessionId: string, history: "keep" | "forget" = "keep"): vo
   else {
     if (s.flushTimer) clearTimeout(s.flushTimer);
     s.flushTimer = undefined;
-    if (s.historyKey) historyStore?.forget(s.historyKey);
+    if (s.historyKey && !historyKeyInUse(s.historyKey, sessionId))
+      historyStore?.forget(s.historyKey);
   }
+  s.closed = true;
   try {
     s.pty.kill();
   } catch {
@@ -427,15 +452,23 @@ function spawnSession(
     remotes: new Map(),
     shellName: basename(shell).replace(/^-/, ""),
     dirty: false,
+    saveInFlight: false,
+    closed: false,
   };
   sessions.set(sessionId, session);
   if (opts.historyKey && historyStore) {
     session.historyKey = opts.historyKey;
-    const saved = historyStore.load(opts.historyKey);
-    if (saved?.text) {
-      session.buffer = trimHistory(saved.text + restoreBanner(saved.savedAt));
-      if (owner && !owner.isDestroyed())
-        owner.send("pty:data", { sessionId, data: session.buffer, replay: true });
+    // Restoring is best effort: it must never leave a started shell without its handlers.
+    try {
+      const saved = historyStore.load(opts.historyKey);
+      if (saved?.text) {
+        session.buffer = trimHistory(saved.text + restoreBanner(saved.savedAt));
+        if (owner && !owner.isDestroyed())
+          owner.send("pty:data", { sessionId, data: session.buffer, replay: true });
+      }
+    } catch (e) {
+      session.buffer = "";
+      dlog("main", "pty.history.restore.error", { sessionId, error: String(e) });
     }
   }
   dlog("main", "pty.start", { sessionId, shell, cwd, pid: pty.pid, remote: owner === null });
@@ -456,6 +489,7 @@ function spawnSession(
     }
     for (const viewer of s.remotes.values()) viewer.onExit(exitCode, signal);
     flushSync(s);
+    s.closed = true;
     sessions.delete(sessionId);
     dlog("main", "pty.exit", { sessionId, exitCode, signal });
   });
@@ -504,6 +538,7 @@ export function ptyResize(wc: PtyOwner, sessionId: string, cols: number, rows: n
   applyClientSize(sessionId, s, OWNER_SIZE_KEY);
 }
 
+// node-pty reports the shell itself as `process` on Windows, so this returns null there.
 function foregroundProgram(s: Session): string | null {
   let name: string | undefined;
   try {
@@ -532,7 +567,8 @@ export function ptyKill(
   if (s && !sessionForOwner(wc, sessionId, "kill")) return { busy: null };
   if (opts.probe) return { busy: s ? foregroundProgram(s) : null };
   if (s) killSession(sessionId, "forget");
-  if (opts.historyKey) historyStore?.forget(opts.historyKey);
+  if (opts.historyKey && !historyKeyInUse(opts.historyKey, sessionId))
+    historyStore?.forget(opts.historyKey);
   return { busy: null };
 }
 

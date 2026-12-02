@@ -13,7 +13,13 @@ import {
 } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { gunzipSync, gzipSync } from "node:zlib";
+import { promisify } from "node:util";
+import { gunzipSync, gzip, gzipSync } from "node:zlib";
+
+const gzipAsync = promisify(gzip);
+/** Another app instance on the same HOME may be mid-write; only reap old temps. */
+const TMP_MIN_AGE_MS = 60_000;
+let tmpSeq = 0;
 
 /** Same cap as the live replay buffer in pty-service. */
 export const HISTORY_MAX_CHARS = 256 * 1024;
@@ -54,7 +60,8 @@ export class TerminalHistoryStore {
   private readonly now: () => number;
   private readonly ttlMs: number;
   private readonly totalMaxBytes: number;
-  private readonly forgotten = new Set<string>();
+  /** Bumped by saveSync/forget so an older in-flight async save drops its result. */
+  private readonly generation = new Map<string, number>();
   private swept = false;
 
   constructor(
@@ -88,31 +95,44 @@ export class TerminalHistoryStore {
     }
   }
 
+  private gen(key: string): number {
+    return this.generation.get(key) ?? 0;
+  }
+
+  private bump(key: string): void {
+    this.generation.set(key, this.gen(key) + 1);
+  }
+
   saveSync(key: string, text: string): void {
-    if (this.forgotten.has(key)) return;
+    this.bump(key);
     if (!text) return this.removeFile(key);
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const p = this.path(key);
-    const tmp = `${p}.${process.pid}.tmp`;
+    const tmp = `${p}.${process.pid}.${tmpSeq++}.tmp`;
     writeFileSync(tmp, gzipSync(trimHistory(text)), { mode: 0o600 });
     renameSync(tmp, p);
   }
 
   async save(key: string, text: string): Promise<void> {
-    if (this.forgotten.has(key)) return;
+    const gen = this.gen(key);
     if (!text) return this.removeFile(key);
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
     const p = this.path(key);
-    const tmp = `${p}.${process.pid}.tmp`;
-    await writeFile(tmp, gzipSync(trimHistory(text)), { mode: 0o600 });
-    await rename(tmp, p);
-    // forget() may have run while this write was in flight.
-    if (this.forgotten.has(key)) await rm(p, { force: true });
+    const tmp = `${p}.${process.pid}.${tmpSeq++}.tmp`;
+    const data = await gzipAsync(trimHistory(text));
+    await writeFile(tmp, data, { mode: 0o600 });
+    // A newer saveSync or a forget() ran while this write was in flight: drop it.
+    // The check and the rename are synchronous together, so nothing can slip between.
+    if (this.gen(key) !== gen) {
+      await rm(tmp, { force: true });
+      return;
+    }
+    renameSync(tmp, p);
   }
 
-  /** The user closed this terminal: delete its text and refuse later writes. */
+  /** The user closed this terminal: delete its text and cancel in-flight saves. */
   forget(key: string): void {
-    this.forgotten.add(key);
+    this.bump(key);
     this.removeFile(key);
   }
 
@@ -134,17 +154,23 @@ export class TerminalHistoryStore {
     }
     const now = this.now();
     const kept: Array<{ name: string; size: number; mtime: number }> = [];
+    const rm1 = (name: string) => {
+      try {
+        rmSync(join(this.dir, name), { force: true });
+      } catch {
+        /* best effort */
+      }
+    };
     for (const name of names) {
-      const p = join(this.dir, name);
       try {
         if (name.endsWith(".tmp")) {
-          rmSync(p, { force: true });
+          if (now - statSync(join(this.dir, name)).mtimeMs > TMP_MIN_AGE_MS) rm1(name);
           continue;
         }
         if (!name.endsWith(".gz")) continue;
-        const st = statSync(p);
+        const st = statSync(join(this.dir, name));
         if (now - st.mtimeMs > this.ttlMs) {
-          rmSync(p, { force: true });
+          rm1(name);
           continue;
         }
         kept.push({ name, size: st.size, mtime: st.mtimeMs });
@@ -156,7 +182,7 @@ export class TerminalHistoryStore {
     let total = 0;
     for (const f of kept) {
       total += f.size;
-      if (total > this.totalMaxBytes) rmSync(join(this.dir, f.name), { force: true });
+      if (total > this.totalMaxBytes) rm1(f.name);
     }
   }
 }

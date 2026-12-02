@@ -1437,8 +1437,14 @@ contextBridge.exposeInMainWorld("codeshell", {
       ipcRenderer.invoke("pty:resize", sessionId, cols, rows),
     ),
   ptyKill: (sessionId, opts) =>
-    routeTerminal("pty/kill", { sessionId, ...(opts ?? {}) }, () =>
-      ipcRenderer.invoke("pty:kill", sessionId, opts),
+    routeTerminal(
+      "pty/kill",
+      {
+        sessionId,
+        ...(opts?.historyKey ? { historyKey: opts.historyKey } : {}),
+        ...(opts?.probe === true ? { probe: true } : {}),
+      },
+      () => ipcRenderer.invoke("pty:kill", sessionId, opts),
     ),
   onPtyData: (
     cb: (msg: { sessionId: string; data: string; replay?: boolean }) => void,
