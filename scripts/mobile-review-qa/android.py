@@ -5,17 +5,21 @@ out=Path(os.environ['SHOT_DIR'])
 def adb(*args,quiet=False):
     return subprocess.check_output(['adb',*args],stderr=subprocess.DEVNULL if quiet else None)
 def find(text, exact=False):
+    packages=[]
     for i in range(55):
         try:
             adb('shell','uiautomator','dump','/sdcard/window.xml',quiet=True)
             root=ET.fromstring(adb('exec-out','cat','/sdcard/window.xml'))
-            for e in root.iter('node'):
+            nodes=list(root.iter('node'))
+            packages=sorted({e.get('package','') for e in nodes})
+            for e in nodes:
+                if e.get('package') != 'com.cjhyy.codeshell.mobile':continue
                 if any((s==text if exact else text in s) for s in (e.get('text',''),e.get('content-desc',''))):
                     points=[int(n) for n in re.findall(r'\d+',e.attrib['bounds'])]
                     if len(points)==4:return (str((points[0]+points[2])//2),str((points[1]+points[3])//2))
         except (subprocess.CalledProcessError,ET.ParseError):pass
         time.sleep(1)
-    sys.exit('Missing expected Android control: '+text)
+    sys.exit('Missing expected Android control: '+text+'; visible packages: '+', '.join(packages))
 def tap(text,exact=True):adb('shell','input','tap',*find(text,exact))
 def capture(name):
     time.sleep(1)
