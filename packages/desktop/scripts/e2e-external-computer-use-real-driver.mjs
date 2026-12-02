@@ -427,6 +427,7 @@ try {
 
   app = await launchCodeShellElectron({
     appDir,
+    runtimeTimeoutMs: process.argv.includes("--verify-typing-yield") ? 35 * 60_000 : undefined,
     home: isolated.home,
     userDataDir: isolated.userDataDir,
     env: {
