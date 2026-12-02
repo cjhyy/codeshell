@@ -3769,7 +3769,8 @@ describe("ExternalRuntimeService", () => {
     expect(emitted.filter((event) => event.type === "text_delta")).toEqual([
       { sessionId: "sess-1", type: "text_delta" },
     ]);
-    expect(streamEvents.find((event) => event.type === "text_delta")?.outputCursor).toBeString();
+    // Streamed deltas are live-only; their merged run is journaled later.
+    expect(streamEvents.find((event) => event.type === "text_delta")?.outputCursor).toBeUndefined();
     await svc.stopAll();
   });
 

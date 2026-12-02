@@ -23,13 +23,18 @@ export {
   type OutputJournalProducer,
 } from "./output-journal.js";
 
+export {
+  OutputDeltaJournal,
+  OUTPUT_DELTA_FLUSH_MS,
+  isStreamDelta,
+} from "./output-delta-journal.js";
+
+// Streamed deltas are live-only: their producer journals them as merged runs
+// (or not at all), so an uncursored delta never needs an independent append.
 const visible = new Set([
   "session_started",
   "stream_request_start",
-  "text_delta",
-  "thinking_delta",
   "tool_use_start",
-  "tool_use_args_delta",
   "tool_result",
   "room_tool_result",
   "tool_summary",

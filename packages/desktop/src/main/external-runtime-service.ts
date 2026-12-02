@@ -56,8 +56,6 @@ import {
 import {
   canonicalKey,
   needsIndependentOutput,
-  OUTPUT_SESSION_REPLACED,
-  SessionOutputPublisher,
   withModelTraceContext,
   BackgroundContinuationController,
   type BackgroundResultDelivery,
@@ -67,6 +65,7 @@ import { getTrustCachedSync } from "./trust-store.js";
 import { dlog } from "./desktop-logger.js";
 import { createCodexLaunchResolver, type CodexLaunch } from "./external-runtime-launch.js";
 import {
+  ColdSessionOutput,
   ExternalRuntimeSessionRecorder,
   readExternalRuntimeBinding,
   writeExternalRuntimeBinding,
@@ -101,7 +100,6 @@ import {
 import { startExternalRuntimeTrace } from "./external-runtime-tracing.js";
 import type { ExternalRuntimeMemory } from "./external-runtime-memory.js";
 import { assertOutputHistoryWriteAvailable } from "./session-output-history-lease.js";
-import { ExternalRuntimeDeltaBuffer } from "./external-runtime-delta-buffer.js";
 import { notifyRunInterrupted, notifyRunStopRequested } from "./run-stop-signals.js";
 import { computerUseActionOf } from "../shared/computer-use-approval.js";
 import {
@@ -591,26 +589,8 @@ export class ExternalRuntimeService {
     return this.enqueueLifecycle(sessionId, operation);
   }
 
-  private coldOutput?: SessionOutputPublisher;
-  /**
-   * One long-lived producer for cold Session output. A fresh publisher per
-   * event re-admitted the journal (full owner and prefix proof) every time.
-   */
-  private coldOutputPublisher(): SessionOutputPublisher {
-    return (this.coldOutput ??= new SessionOutputPublisher(() => sessionsRoot(), "host"));
-  }
-  private publishColdOutput(sessionId: string, event: StreamEvent): StreamEvent {
-    const publisher = this.coldOutputPublisher();
-    try {
-      return publisher.project(sessionId, event) as StreamEvent;
-    } catch (error) {
-      // Cold output has no run to fence: a recreated Session id is a new
-      // Session, exactly as a fresh per-event publisher used to treat it.
-      if ((error as { code?: unknown }).code !== OUTPUT_SESSION_REPLACED) throw error;
-      publisher.forget(sessionId);
-      return publisher.project(sessionId, event) as StreamEvent;
-    }
-  }
+  /** One long-lived producer for cold Session output (see ColdSessionOutput). */
+  private readonly coldOutput = new ColdSessionOutput();
 
   private emitSafely(sessionId: string, event: StreamEvent): void {
     if (needsIndependentOutput(event)) {
@@ -621,7 +601,7 @@ export class ExternalRuntimeService {
         // not allocate a CLI or borrow a prior runtime's asynchronous identity.
         event = entry
           ? entry.recorder.recordIndependentOutput(event)
-          : this.publishColdOutput(sessionId, event);
+          : this.coldOutput.publish(sessionId, event);
       } catch (error) {
         // Never publish an unjournaled visible event or attach a late source
         // to a replacement Session. The existing failure path retains its fence.
@@ -1228,16 +1208,10 @@ export class ExternalRuntimeService {
         outputFailure();
       }
     };
-    const output = new ExternalRuntimeDeltaBuffer({
-      single: processEvent,
-      batch: (events) => {
-        if (!lifecycle.active || !lifecycle.turnActive) return;
-        try {
-          for (const event of recorder.onDeltaBatch(events))
-            this.emitSafely(request.sessionId, event);
-        } catch {
-          outputFailure();
-        }
+    // Live deltas reach windows at once; the recorder journals merged runs.
+    recorder.setLiveOutput({
+      publish: (event) => {
+        if (lifecycle.active) this.emitSafely(request.sessionId, event);
       },
       failed: outputFailure,
     });
@@ -1248,11 +1222,7 @@ export class ExternalRuntimeService {
         (event.type === "text_delta" || event.type === "assistant_message")
       )
         return;
-      try {
-        output.push(event);
-      } catch {
-        outputFailure();
-      }
+      processEvent(event);
     };
     const contextOverrides = {
       ...(this.deps.toolContextOverrides?.(request.sessionId) ?? {}),
@@ -1545,7 +1515,7 @@ export class ExternalRuntimeService {
       lifecycle,
       goalToolsAvailable,
       forwardEvent,
-      flushOutput: () => output.flush(),
+      flushOutput: () => recorder.flushDeltas(),
       outputFailure,
       operations,
       finalizeOperations,

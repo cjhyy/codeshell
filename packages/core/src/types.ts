@@ -831,6 +831,12 @@ type StreamEventPayload =
   // completes: an LLM-generated one-line title for the sidebar. Best-effort
   // — absent on failure / when aux model unavailable.
   | { type: "session_title"; sessionId: string; title: string }
+  /**
+   * Live-only marker: the streamed deltas before it are now durable under
+   * `outputCursor`. Streamed deltas themselves carry no cursor; the journal
+   * keeps one merged record per run of deltas. Never displayed.
+   */
+  | { type: "output_checkpoint"; agentId?: string }
   | { type: "stream_request_start"; turnNumber: number; messageId?: string; agentId?: string }
   // A host-queued user message was spliced into the running turn at the
   // turn-loop step boundary (Engine.enqueueSteer / 引导不打断注入). The client

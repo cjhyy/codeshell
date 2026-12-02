@@ -389,7 +389,7 @@ for (const mutation of [
     if (mutation === "auth") f.state.auth = false;
     if (mutation === "epoch") f.state.epoch = "new-snapshot-epoch";
     if (mutation === "unpaired")
-      f.snapshots.append("history", { type: "text_delta", text: "unpaired" });
+      f.snapshots.append("history", { type: "error", error: "unpaired" });
     if (mutation === "journal" || mutation === "legacy") {
       const path = join(
         f.root,
@@ -412,7 +412,7 @@ for (const mutation of [
 test("unpaired coverage cannot become unsupported fallback", async () => {
   const f = fixture(simple());
   await f.select();
-  f.snapshots.append("history", { type: "text_delta", text: "unpaired" });
+  f.snapshots.append("history", { type: "error", error: "unpaired" });
   expect((await f.view()).status).toBe("incomplete");
 });
 
@@ -828,7 +828,7 @@ for (const change of ["unpaired", "ownerABA", "epoch", "legacy"] as const) {
     f.state.beforeAuthority = async () => {
       if (++checks !== 2) return;
       if (change === "unpaired")
-        f.snapshots.append("history", { type: "text_delta", text: "unpaired" });
+        f.snapshots.append("history", { type: "error", error: "unpaired" });
       if (change === "ownerABA") f.state.revision += 2;
       if (change === "epoch") f.state.epoch = "new-epoch";
       if (change === "legacy") {

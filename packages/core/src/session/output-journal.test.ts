@@ -100,7 +100,7 @@ describe("Session output journal", () => {
         expect(page.uncommittedTail).toBe(true);
       } else expect(page.complete).toBe(false);
     });
-  test("incremental batches flush before control/terminal events and at Run lifetime teardown", () => {
+  test("deltas publish live without cursors; the journal commits them with the next durable event and at teardown", () => {
     const f = fixture(),
       events: StreamEvent[] = [];
     const wrapped = buildWrappedOnStream({
@@ -114,22 +114,51 @@ describe("Session output journal", () => {
         },
       },
       userOnStream: (event) => {
-        const proof = readOutputJournal(f.root, f.id, {
-          after: event.outputCursor,
-          through: event.outputCursor,
-        });
-        expect(proof.status).toBe("ok");
+        if (event.outputCursor) {
+          const proof = readOutputJournal(f.root, f.id, {
+            after: event.outputCursor,
+            through: event.outputCursor,
+          });
+          expect(proof.status).toBe("ok");
+        }
         events.push(event);
       },
     });
-    wrapped({ type: "text_delta", text: "A" });
-    wrapped({ type: "thinking_delta", text: "B" });
-    expect(events).toHaveLength(0);
-    wrapped({ type: "error", error: "control" });
-    expect(events.map((event) => event.type)).toEqual(["text_delta", "thinking_delta", "error"]);
-    wrapped({ type: "text_delta", text: "C" });
-    wrapped.finish();
-    expect(events.at(-1)).toMatchObject({ text: "C" });
+    const appends = spyOn(SessionOutputJournal.prototype, "appendBatch");
+    try {
+      wrapped({ type: "text_delta", text: "A" });
+      wrapped({ type: "text_delta", text: "B" });
+      wrapped({ type: "thinking_delta", text: "C" });
+      // Live at once, uncursored, and nothing written yet.
+      expect(events.map((event) => [event.type, event.outputCursor])).toEqual([
+        ["text_delta", undefined],
+        ["text_delta", undefined],
+        ["thinking_delta", undefined],
+      ]);
+      // Only the run's synthetic user anchor has been written.
+      expect(appends).toHaveBeenCalledTimes(1);
+      wrapped({ type: "error", error: "control" });
+      // Both merged runs and the control event share one append.
+      expect(appends).toHaveBeenCalledTimes(2);
+      expect(events.at(-1)).toMatchObject({ type: "error", outputCursor: expect.any(String) });
+      wrapped({ type: "text_delta", text: "D" });
+      wrapped.finish();
+    } finally {
+      appends.mockRestore();
+    }
+    expect(events.at(-1)).toMatchObject({
+      type: "output_checkpoint",
+      outputCursor: expect.any(String),
+    });
+    const replay = readOutputJournal(f.root, f.id)
+      .frames.map((frame) => frame.event!)
+      .filter((event) => event.type !== "session_user_message");
+    expect(replay.map((event) => [event.type, "text" in event ? event.text : undefined])).toEqual([
+      ["text_delta", "AB"],
+      ["thinking_delta", "C"],
+      ["error", undefined],
+      ["text_delta", "D"],
+    ]);
     expect(() => wrapped({ type: "text_delta", text: "too late" })).toThrow("closed");
   });
   test("buffered deltas retain source timestamps and replay uses the original user anchor time", () => {
@@ -161,7 +190,7 @@ describe("Session output journal", () => {
     );
     expect(replay.slice(1).map((event) => event?.timestamp)).toEqual([1_000, 2_000, 3_000]);
   });
-  test("timer flush failure latches without unhandled errors and never publishes pending deltas or success", async () => {
+  test("timer flush failure latches without unhandled errors and never publishes a checkpoint or success", async () => {
     const f = fixture(),
       events: StreamEvent[] = [];
     let failed = 0;
@@ -174,6 +203,7 @@ describe("Session output journal", () => {
         onFailure() {
           failed++;
         },
+        deltaFlushMs: 5,
       },
       userOnStream: (event) => {
         events.push(event);
@@ -181,15 +211,20 @@ describe("Session output journal", () => {
     });
     wrapped({ type: "text_delta", text: "not yet durable" });
     chmodSync(f.file, 0o400);
-    await new Promise((done) => setTimeout(done, 30));
+    await new Promise((done) => setTimeout(done, 40));
     expect(failed).toBeGreaterThan(0);
-    expect(events).toHaveLength(0);
+    // The live delta was shown; nothing claims it became durable.
+    expect(events.map((event) => [event.type, event.outputCursor])).toEqual([
+      ["text_delta", undefined],
+    ]);
     expect(() => wrapped({ type: "turn_complete", reason: "completed" })).toThrow("incomplete");
     wrapped({ type: "error", error: "failed" });
     wrapped({ type: "turn_complete", reason: "model_error" });
-    expect(events).toHaveLength(2);
+    expect(events).toHaveLength(3);
     expect(
-      events.every((event) => event.outputRecovery === "incomplete" && !event.outputCursor),
+      events
+        .slice(1)
+        .every((event) => event.outputRecovery === "incomplete" && !event.outputCursor),
     ).toBe(true);
     wrapped.finish();
   });
@@ -447,22 +482,27 @@ describe("Session output journal", () => {
     wrapped({ type: "text_delta", text: "child output", agentId: "child", outputCursor: origin });
     wrapped.finish();
     expect(output[0].outputOriginCursor).toBe(origin);
-    expect(output[0].outputCursor).not.toBe(origin);
-    expect(readOutputJournal(parent.root, parent.id).through).toBe(output[0].outputCursor);
+    expect(output[0].outputCursor).toBeUndefined();
+    const checkpoint = output.at(-1)!;
+    expect(checkpoint).toMatchObject({ type: "output_checkpoint", agentId: "child" });
+    expect(checkpoint.outputCursor).not.toBe(origin);
+    expect(readOutputJournal(parent.root, parent.id).through).toBe(checkpoint.outputCursor);
     expect(readOutputJournal(child.root, child.id).through).toBe(origin);
   });
-  test("streamed child deltas commit in bounded batches and keep order with parent output", () => {
+  test("streamed child deltas merge into one record per run and keep order with parent output", () => {
     const f = fixture();
     const output: StreamEvent[] = [];
     const wrapped = buildWrappedOnStream({
       getSession: () => f.session,
       setLatestTodos: () => {},
       userOnStream: (event) => {
-        const proof = readOutputJournal(f.root, f.id, {
-          after: event.outputCursor,
-          through: event.outputCursor,
-        });
-        expect(proof.status).toBe("ok");
+        if (event.outputCursor) {
+          const proof = readOutputJournal(f.root, f.id, {
+            after: event.outputCursor,
+            through: event.outputCursor,
+          });
+          expect(proof.status).toBe("ok");
+        }
         output.push(event);
       },
       outputJournal: { root: f.root, getRunId: () => f.runId, onFailure: () => {} },
@@ -471,10 +511,13 @@ describe("Session output journal", () => {
     try {
       for (let index = 0; index < 130; index++)
         wrapped({ type: "text_delta", text: `c${index}`, agentId: "child" });
-      // 64 + 64 committed, 2 still pending: one append per batch, not per delta.
-      expect(appends).toHaveBeenCalledTimes(2);
-      expect(output).toHaveLength(128);
+      // Every delta is live; none has been written yet.
+      expect(appends).toHaveBeenCalledTimes(0);
+      expect(output).toHaveLength(130);
+      // Switching to parent output commits the child run first (one append),
+      // then the parent run writes its synthetic user anchor (another).
       wrapped({ type: "text_delta", text: "parent" });
+      expect(appends).toHaveBeenCalledTimes(2);
       wrapped({
         type: "tool_use_start",
         toolCall: { id: "t", toolName: "Read", args: {} },
@@ -484,7 +527,8 @@ describe("Session output journal", () => {
     } finally {
       appends.mockRestore();
     }
-    expect(output.map((event) => ("text" in event ? event.text : event.type))).toEqual([
+    const visible = output.filter((event) => event.type !== "output_checkpoint");
+    expect(visible.map((event) => ("text" in event ? event.text : event.type))).toEqual([
       ...Array.from({ length: 130 }, (_, index) => `c${index}`),
       "parent",
       "tool_use_start",
@@ -492,9 +536,11 @@ describe("Session output journal", () => {
     const replay = readOutputJournal(f.root, f.id)
       .frames.map((frame) => frame.event!)
       .filter((event) => event.type !== "session_user_message");
-    expect(replay.map((event) => ("text" in event ? event.text : event.type))).toEqual(
-      output.map((event) => ("text" in event ? event.text : event.type)),
-    );
+    expect(replay.map((event) => ("text" in event ? event.text : event.type))).toEqual([
+      Array.from({ length: 130 }, (_, index) => `c${index}`).join(""),
+      "parent",
+      "tool_use_start",
+    ]);
   });
   test("a truncated frozen upper bound is invalid and malformed complete records are incomplete", () => {
     const f = fixture();
@@ -862,9 +908,12 @@ describe("Session output journal", () => {
         },
       },
     });
-    expect(() => wrapped({ type: "text_delta", text: "x".repeat(16 * 1024 * 1024 + 1) })).toThrow(
-      "16 MiB",
-    );
+    expect(() =>
+      wrapped({
+        type: "tool_result",
+        result: { id: "big", result: "x".repeat(16 * 1024 * 1024 + 1) },
+      } as StreamEvent),
+    ).toThrow("16 MiB");
     expect(published).toEqual([]);
     expect(() => wrapped({ type: "turn_complete", reason: "completed" })).toThrow("incomplete");
     wrapped({ type: "error", error: "storage unavailable" });

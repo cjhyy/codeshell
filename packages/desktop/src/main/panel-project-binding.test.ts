@@ -597,7 +597,7 @@ test("actual Panel asynchronous dispatch failure persists against its captured S
       errors: unknown[] = [];
     const main = new MainOutputPublisher({
       root: () => root,
-      latest: () => applied.at(-1)?.outputCursor,
+      snapshots: { latestOutputCursor: () => applied.at(-1)?.outputCursor, liveTail: () => [] },
       worker: () => {
         throw new Error("unexpected worker output");
       },

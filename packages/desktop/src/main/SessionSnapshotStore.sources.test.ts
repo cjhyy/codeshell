@@ -28,7 +28,7 @@ test.each(["turn_complete", "error"] as const)(
     const snapshots = new SessionSnapshotStore({ maxPerSession: 2 });
     const main = new MainOutputPublisher({
       root: () => root,
-      latest: () => snapshots.get(sessionId).outputCursor,
+      snapshots,
       worker: (id, event) => {
         snapshots.append(id, event);
         return true;

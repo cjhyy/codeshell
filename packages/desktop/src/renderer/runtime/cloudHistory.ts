@@ -108,6 +108,14 @@ export function newerCloudEvent(payload: CloudStreamPayload, cursor?: CloudStrea
   );
 }
 
+function isLiveDelta(event: { type?: unknown }): boolean {
+  return (
+    event.type === "text_delta" ||
+    event.type === "thinking_delta" ||
+    event.type === "tool_use_args_delta"
+  );
+}
+
 /** Recover the exact durable prefix before exposing a session as sendable. */
 export async function hydrateCloudHistory(args: {
   detail: CloudSessionDetail;
@@ -166,8 +174,10 @@ export async function hydrateCloudHistory(args: {
   await fold();
   const hasUser = (id: string) =>
     state.messages.some((m) => m.kind === "user" && m.clientMessageId === id);
+  let proofCursor: string | undefined;
   for (let round = 0; round < 8; round++) {
     const proof = await args.coverage();
+    proofCursor = proof.outputCursor;
     if (!canContinue()) throw new Error("Cloud history selection changed");
     assertOutputCoverage({ ...proof, inputIds: undefined }, page, () => true);
     let latest = recovery.cursor!;
@@ -194,12 +204,31 @@ export async function hydrateCloudHistory(args: {
     hasUser,
     { requireIdentity: false },
   );
+  // Streamed deltas carry no cursor: the journal holds them as one merged run
+  // committed with the next cursored event of their agent. Hold them until that
+  // event shows whether the fold already contains them.
+  const heldDeltas = new Map<string, RendererStreamEvent[]>();
+  const agentOf = (event: { agentId?: unknown }) =>
+    typeof event.agentId === "string" ? event.agentId : "";
+  let bufferedThrough: string | undefined;
   for (const payload of buffered) {
     const value = payload.event.outputCursor;
+    if (typeof value !== "string" && isLiveDelta(payload.event)) {
+      const agent = agentOf(payload.event);
+      const held = heldDeltas.get(agent) ?? [];
+      held.push(payload.event as RendererStreamEvent);
+      heldDeltas.set(agent, held);
+      continue;
+    }
     if (typeof value === "string") {
       const order = compareOutputCursors(value, recovery.cursor!);
       if (order === undefined) throw new Error("Cloud history journal changed");
+      bufferedThrough = value;
+      const held = heldDeltas.get(agentOf(payload.event)) ?? [];
+      heldDeltas.delete(agentOf(payload.event));
       if (order <= 0) continue;
+      // Committed with this newer event, beyond the fold: apply the live copy.
+      for (const delta of held) state = applyTranscriptStreamEvent(state, delta);
       recovery.cursor = value;
     } else if (payload.event.type === "session_title") {
       /* non-output metadata */
@@ -212,5 +241,10 @@ export async function hydrateCloudHistory(args: {
     else throw new Error("Cloud history received unpaired output");
     state = applyTranscriptStreamEvent(state, payload.event as RendererStreamEvent);
   }
+  // Trailing deltas are uncommitted only when the live stream or the published
+  // coverage saw the journal's end; otherwise the fold may already include them.
+  if (bufferedThrough === recovery.cursor || proofCursor === recovery.cursor)
+    for (const held of heldDeltas.values())
+      for (const delta of held) state = applyTranscriptStreamEvent(state, delta);
   return { state: { ...state, outputCursor: recovery.cursor }, cursor: detail.streamCursor };
 }
