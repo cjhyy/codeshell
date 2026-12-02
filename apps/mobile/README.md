@@ -62,3 +62,5 @@ for the protocol types used by the typecheck.
 ## Release checks
 
 Use `npm ci`, run the typecheck, then `npx expo export --platform ios --platform android` for the release bundles. Inspect the generated native permissions with `npx expo config --type introspect`. For an installable build use the existing bundle identifiers in app.json and the publisher's signing account. On a phone, check local-network permission, QR scanning, manual entry after denying camera, relaunch after pairing, switching an offline Host, and opening the account workbench in the system browser. Signing and store submission are separate from the bundle export.
+
+The 1.0.1 candidate uses build 2 on both platforms. Generate the Android and iOS projects with `npx expo prebuild --no-install` in a clean checkout. The production Android manifest removes microphone, shared storage, system overlay and vibration permissions. iOS declares camera and local network usage. For review, pair with a Desktop Host on the same Wi-Fi using its one-time QR code or pairing link. Account-based remote access opens the official workbench in the system browser and requires a registered computer and a Passkey.

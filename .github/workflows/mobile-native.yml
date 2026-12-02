@@ -1,0 +1,77 @@
+name: Mobile native release builds
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "apps/mobile/**"
+      - "packages/web/src/**"
+      - ".github/workflows/mobile-native.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Mobile release (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: android
+            runner: ubuntu-24.04
+          - platform: ios
+            runner: xcode-27
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    defaults:
+      run:
+        working-directory: apps/mobile
+    env:
+      EXPO_NO_TELEMETRY: "1"
+      NODE_ENV: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
+      - run: npm ci --include=dev --no-fund
+      - run: npx --no-install expo prebuild --platform ${{ matrix.platform }} --no-install
+      - if: matrix.platform == 'android'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - if: matrix.platform == 'android'
+        name: Compile Android release bundle and inspect merged permissions
+        working-directory: apps/mobile/android
+        run: |
+          ./gradlew :app:bundleRelease --no-daemon --max-workers=2
+          test -s app/build/outputs/bundle/release/app-release.aab
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree
+          manifests = list(Path("app/build/intermediates/merged_manifests/release").rglob("AndroidManifest.xml"))
+          assert manifests, "Merged release manifest missing"
+          key = "{http://schemas.android.com/apk/res/android}name"
+          blocked = {"RECORD_AUDIO", "SYSTEM_ALERT_WINDOW", "READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "VIBRATE"}
+          for manifest in manifests:
+              permissions = {n.get(key) for n in ElementTree.parse(manifest).findall("uses-permission")}
+              assert "android.permission.CAMERA" in permissions
+              assert not permissions.intersection("android.permission." + p for p in blocked)
+          PY
+      - if: matrix.platform == 'ios'
+        name: Archive iOS release and verify the embedded bundle
+        working-directory: apps/mobile/ios
+        run: |
+          pod install
+          xcodebuild -workspace CodeShell.xcworkspace -scheme CodeShell -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/CodeShell.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO archive
+          app="$RUNNER_TEMP/CodeShell.xcarchive/Products/Applications/CodeShell.app"
+          test -s "$app/main.jsbundle"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.cjhyy.codeshell.mobile
