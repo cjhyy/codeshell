@@ -5,6 +5,8 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { DialogProvider } from "../ui/DialogProvider";
+import type { PetLongTask } from "../../preload/types";
+import { INERT_PET_CONTEXT, PetStateContext } from "./PetStateProvider";
 import { selectVisibleFollowUps, PetWorldPane } from "./PetWorldPane";
 
 const reclaimed: PetProjectionSnapshot = {
@@ -511,6 +513,109 @@ describe("PetWorldPane", () => {
       await flushMicrotasks();
     });
     expect(textOf(container)).not.toContain("Completed session");
+
+    await act(async () => root.unmount());
+    if (originalCodeshell === undefined) delete testWindow.codeshell;
+    else testWindow.codeshell = originalCodeshell;
+  });
+
+  test("work Mimi dispatched is its session's row, and dismissing it closes Mimi's record", async () => {
+    ensureMiniDom();
+    const updates: Array<{ ids?: string[] }> = [];
+    const calls: string[] = [];
+    const testWindow = window as unknown as Record<string, any>;
+    const originalCodeshell = testWindow.codeshell;
+    testWindow.codeshell = {
+      pet: {
+        getDismissedWorkItemIds: async () => ({ revision: 1, dismissedIds: [] }),
+        updateDismissedWorkItemIds: async (update: { ids?: string[] }) => {
+          updates.push(update);
+          return { revision: 2, dismissedIds: update.ids ?? [] };
+        },
+        onDismissedWorkItemIdsChanged: () => () => undefined,
+      },
+    };
+    const record = {
+      schemaVersion: 1,
+      id: "record-1",
+      originClientMessageId: "asked",
+      objective: "Dispatched objective",
+      workspacePath: "/work/app",
+      sessionId: "s-mimi",
+      verificationMode: "turn",
+      status: "failed",
+      phase: "executing",
+      attempt: 1,
+      revision: 1,
+      createdAt: 1_000,
+      updatedAt: 1_500,
+      events: [],
+      artifacts: [],
+    } as unknown as PetLongTask;
+    const container = document.createElement("div") as unknown as HTMLElement;
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <DialogProvider>
+          <PetStateContext.Provider
+            value={{
+              ...INERT_PET_CONTEXT,
+              longTasks: { revision: 1, observedAt: 1_600, tasks: [record] },
+              controlLongTask: async (id, action) => {
+                calls.push(`${action}:${id}`);
+                return { ok: true, task: record };
+              },
+              clearLongTask: async (id) => {
+                calls.push(`clear:${id}`);
+                return true;
+              },
+            }}
+          >
+            <PetWorldPane
+              projection={{
+                ...reclaimed,
+                sessions: [
+                  {
+                    agentSessionId: "s-mimi",
+                    runState: "terminal",
+                    queueDepth: 0,
+                    lastActivityAt: 1_500,
+                    pendingDecisionCount: 0,
+                    terminal: { status: "failed", at: 1_500 },
+                    freshness: { source: "disk", observedAt: 1_600, workerState: "reclaimed" },
+                    title: "Session title",
+                    workspaceDisplayName: "app",
+                  },
+                ],
+              }}
+              status="ready"
+              now={2_000}
+            />
+          </PetStateContext.Provider>
+        </DialogProvider>,
+      );
+      await flushMicrotasks();
+    });
+    // One row, the session's, tagged; no separate card for Mimi's record.
+    const row = findElementByProp(container, "data-pet-progress-item", "other:s-mimi");
+    expect(findElementByProp(row, "data-pet-mimi-tag")).toBeDefined();
+    expect(findElementByProp(container, "data-pet-progress-item", "task:record-1")).toBeUndefined();
+    expect(textOf(container)).toContain("Session title");
+    expect(textOf(container)).not.toContain("Dispatched objective");
+    await act(async () => {
+      reactPropsOf(findElementByProp(row, "aria-expanded")).onClick();
+      await flushMicrotasks();
+    });
+    expect(findElementByProp(container, "data-pet-long-task-control", "retry")).toBeDefined();
+    await act(async () => {
+      reactPropsOf(
+        findElementByProp(container, "data-pet-progress-dismiss", "other:s-mimi"),
+      ).onClick();
+      await flushMicrotasks();
+    });
+    expect(updates).toEqual([{ action: "add", ids: ["other:s-mimi"] }]);
+    // The record had already ended, so it is cleared without a cancel.
+    expect(calls).toEqual(["clear:record-1"]);
 
     await act(async () => root.unmount());
     if (originalCodeshell === undefined) delete testWindow.codeshell;

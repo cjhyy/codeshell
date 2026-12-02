@@ -17,6 +17,8 @@ import {
 } from "../../shared/mimi-recent-sessions";
 import { formatPetRelativeTime } from "./SessionStatusSection";
 import type { PetWorkItem } from "./petWorkMap";
+import { PetMimiTag } from "./PetMimiDelegation";
+import { useOptionalPetState } from "./PetStateProvider";
 import {
   RECENT_SOURCES,
   codeshellRecentRows,
@@ -75,6 +77,11 @@ export function PetRecentSessions({
 }) {
   const { t } = useT();
   const api = window.codeshell.pet;
+  const { longTasks } = useOptionalPetState();
+  const mimiSessionIds = React.useMemo(
+    () => new Set(longTasks.tasks.map((task) => task.sessionId)),
+    [longTasks.tasks],
+  );
   const [range, setRange] = React.useState<MimiRecentRange>(1);
   const [grouping, setGrouping] = React.useState<RecentGrouping>("time");
   const [query, setQuery] = React.useState("");
@@ -168,12 +175,12 @@ export function PetRecentSessions({
     () =>
       filterRecentRows(
         [
-          ...codeshellRecentRows(items, recentRangeStart(range, now)),
+          ...codeshellRecentRows(items, recentRangeStart(range, now), mimiSessionIds),
           ...externalRecentRows(snapshot),
         ],
         { sources, query },
       ),
-    [items, range, now, snapshot, sources, query],
+    [items, range, now, snapshot, sources, query, mimiSessionIds],
   );
   const groups = groupRecentRows(rows, grouping, now);
 
@@ -500,8 +507,11 @@ function RecentRowView({
         className="min-w-0 flex-1 text-left"
         onClick={onOpen}
       >
-        <span className="line-clamp-1 break-all text-[13px] font-medium">
-          {row.title || t("pet.session.untitled")}
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className="line-clamp-1 min-w-0 break-all text-[13px] font-medium">
+            {row.title || t("pet.session.untitled")}
+          </span>
+          {row.mimi && <PetMimiTag />}
         </span>
         <span className="line-clamp-1 text-[11px] text-muted-foreground">
           {[row.project, formatPetRelativeTime(t, row.lastActiveAt, now)]

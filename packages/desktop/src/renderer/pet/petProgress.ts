@@ -8,9 +8,24 @@ import type { PetWorkItem } from "./petWorkMap";
 
 export const progressOrder = ["pending", "next", "running", "completed", "cancelled"] as const;
 export type ProgressState = (typeof progressOrder)[number];
+
+/** What Mimi keeps about a session it dispatched. The session row carries it; it is never a row of its own. */
+export interface ProgressDelegation {
+  /** Mimi's records on this session, oldest first. */
+  tasks: PetLongTask[];
+  /** The record the row's state follows, unless the session has since moved on (see `stale`). */
+  current: PetLongTask;
+  /** The session ran again after `current`, so only the session's own state counts. */
+  stale: boolean;
+  /** Mimi chat messages that asked for this work. */
+  origins: string[];
+  /** Rows for the other sessions the same request opened. */
+  siblings: string[];
+  /** The session is not in the list (not started yet, or hidden); the row stands in for it. */
+  orphan: boolean;
+}
 export type ProgressEntry =
-  | { kind: "delegation"; tasks: PetLongTask[]; requests: PetWorkItem[]; origins: string[] }
-  | { kind: "session"; item: PetWorkItem }
+  | { kind: "session"; item: PetWorkItem; mimi?: ProgressDelegation }
   | { kind: "follow-up"; row: PetSessionSummaryRow };
 export interface ProgressRow {
   id: string;
@@ -49,7 +64,42 @@ function sessionState(
   if (item.group === "completed") return "completed";
 }
 
-/** Only explicit origin/receipt and continuation edges join tasks. A reused Session is not an edge. */
+const ENDED_QUIETLY = new Set<PetLongTask["status"]>(["completed", "cancelled"]);
+
+function basename(path: string): string {
+  const parts = path.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 1] ?? path;
+}
+
+/** A stand-in session row for dispatched work whose session is not in the list. */
+function itemFromTask(task: PetLongTask): PetWorkItem {
+  const state = taskProgressState(task);
+  return {
+    id: "task:" + task.id,
+    group: state === "pending" ? "pending" : state === "running" ? "running" : "other",
+    state:
+      state === "pending"
+        ? "needs-action"
+        : task.status === "queued"
+          ? "queued"
+          : state === "running"
+            ? "running"
+            : task.status === "failed"
+              ? "failed"
+              : "idle",
+    ...(task.workspacePath ? { workspace: basename(task.workspacePath) } : {}),
+    title: task.objective,
+    detail: task.waitingFor ?? task.nextAction ?? task.summary,
+    lastActivityAt: task.updatedAt,
+    navigation: { agentSessionId: task.sessionId },
+  };
+}
+
+/**
+ * One row per session. Work Mimi dispatched is the session's own row, tagged
+ * with Mimi's record of it. Only explicit origin/receipt and continuation
+ * edges mark rows as the same request; a reused Session is not an edge.
+ */
 export function buildPetProgress(
   tasks: readonly PetLongTask[],
   receipts: readonly PetDelegationReceiptGroup[],
@@ -75,93 +125,113 @@ export function buildPetProgress(
       if (delegation.taskId) receiptOrigins.set(delegation.taskId, receipt.originClientMessageId);
     }
   }
+  const originOf = (task: PetLongTask) =>
+    task.requestClientMessageId ?? receiptOrigins.get(task.id) ?? task.originClientMessageId;
+  const taskIds = new Set(tasks.map((task) => task.id));
+  const bySession = new Map<string, PetLongTask[]>();
   for (const task of tasks) {
-    const origin =
-      task.requestClientMessageId ?? receiptOrigins.get(task.id) ?? task.originClientMessageId;
+    const origin = originOf(task);
     if (origin) join("origin:" + origin, task.id);
     if (task.closureDecision?.launch?.taskId) join(task.id, task.closureDecision.launch.taskId);
+    const list = bySession.get(task.sessionId) ?? [];
+    list.push(task);
+    bySession.set(task.sessionId, list);
   }
-  const groups = new Map<string, PetLongTask[]>();
-  const runOwners = new Map<string, Set<string>>();
-  for (const task of tasks) {
-    const id = root(task.id);
-    const group = groups.get(id) ?? [];
-    group.push(task);
-    groups.set(id, group);
-    for (const ref of [
-      task.runId && ["run", task.runId],
-      task.clientMessageId && ["message", task.clientMessageId],
-    ]) {
-      if (!ref) continue;
-      const key = JSON.stringify([task.sessionId, ...ref]);
-      const owners = runOwners.get(key) ?? new Set<string>();
-      owners.add(id);
-      runOwners.set(key, owners);
-    }
+  for (const list of bySession.values()) {
+    list.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   }
-  const rows: ProgressRow[] = [];
-  const requests = new Map<string, PetWorkItem[]>();
+
   const sessionById = new Map(sessions.map((s) => [s.agentSessionId, s]));
-  for (const item of items) {
-    const sid = item.navigation.agentSessionId;
-    const session = sessionById.get(sid);
-    const state = sessionState(item, session);
-    if (!state) continue;
+  const rows: ProgressRow[] = [];
+  /** Request (root) → session id → that session's row ids. */
+  const requests = new Map<string, Map<string, string[]>>();
+  const shown = new Set<string>();
+  const delegationFor = (
+    sessionId: string,
+    item: PetWorkItem | undefined,
+  ): { mimi: ProgressDelegation; roots: Set<string> } | undefined => {
+    const own = bySession.get(sessionId);
+    if (!own?.length) return undefined;
+    const session = sessionById.get(sessionId);
     const identity =
-      item.group === "completed" || item.group === "other" ? session?.terminal : session;
-    const owners = identity?.runId
-      ? runOwners.get(JSON.stringify([sid, "run", identity.runId]))
-      : identity?.clientMessageId
-        ? runOwners.get(JSON.stringify([sid, "message", identity.clientMessageId]))
-        : undefined;
-    if (owners?.size === 1) {
-      if (state === "pending") {
-        const [owner] = owners;
-        const list = requests.get(owner) ?? [];
-        list.push(item);
-        requests.set(owner, list);
-      }
-      continue;
-    }
+      item && (item.group === "completed" || item.group === "other") ? session?.terminal : session;
+    const matches = (task: PetLongTask) =>
+      identity?.runId
+        ? task.runId === identity.runId
+        : identity?.clientMessageId
+          ? task.clientMessageId === identity.clientMessageId
+          : undefined;
+    // A replaced attempt keeps its history; its successor owns the current outcome.
+    const latest = own.filter((task) => {
+      const next = task.closureDecision?.launch?.taskId;
+      return !next || next === task.id || !taskIds.has(next);
+    });
+    const candidates = latest.length ? latest : own;
+    const current = candidates.find((task) => matches(task)) ?? candidates[candidates.length - 1]!;
+    return {
+      mimi: {
+        tasks: own,
+        current,
+        // A record handed over to a later one no longer speaks for this session either.
+        stale: matches(current) === false || !latest.length,
+        origins: [...new Set(own.map(originOf).filter(Boolean))],
+        siblings: [],
+        orphan: !item,
+      },
+      roots: new Set(own.map((task) => root(task.id))),
+    };
+  };
+  const add = (
+    item: PetWorkItem,
+    state: ProgressState | undefined,
+    found: ReturnType<typeof delegationFor>,
+  ) => {
+    const mimi = found?.mimi;
+    const live = state === "pending" || state === "running";
+    // The session's own live state wins; otherwise Mimi's unfinished record says what is next.
+    const resolved =
+      mimi && !mimi.stale && !live && !ENDED_QUIETLY.has(mimi.current.status)
+        ? taskProgressState(mimi.current)
+        : (state ?? (mimi ? taskProgressState(mimi.current) : undefined));
+    if (!resolved) return;
     rows.push({
       id: item.id,
       title: item.title,
-      state,
-      updatedAt: item.lastActivityAt,
-      entry: { kind: "session", item },
+      state: resolved,
+      updatedAt:
+        mimi && !mimi.stale
+          ? Math.max(item.lastActivityAt, mimi.current.updatedAt)
+          : item.lastActivityAt,
+      entry: { kind: "session", item, ...(mimi ? { mimi } : {}) },
     });
+    for (const id of found?.roots ?? []) {
+      const members = requests.get(id) ?? new Map<string, string[]>();
+      const sid = item.navigation.agentSessionId;
+      members.set(sid, [...(members.get(sid) ?? []), item.id]);
+      requests.set(id, members);
+    }
+  };
+  for (const item of items) {
+    const sid = item.navigation.agentSessionId;
+    shown.add(sid);
+    add(item, sessionState(item, sessionById.get(sid)), delegationFor(sid, item));
   }
-  for (const [id, steps] of groups) {
-    steps.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
-    const pending = requests.get(id) ?? [];
-    const memberIds = new Set(steps.map((task) => task.id));
-    // A replaced attempt keeps its history; its successor owns the current outcome.
-    const latest = steps.filter((task) => {
-      const next = task.closureDecision?.launch?.taskId;
-      return !next || next === task.id || !memberIds.has(next);
-    });
-    const states = (latest.length ? latest : steps).map(taskProgressState);
-    // A cancellation is terminal but should never turn a partially cancelled job green.
-    const state = pending.length
-      ? "pending"
-      : (progressOrder.slice(0, 3).find((s) => states.includes(s)) ??
-        (states.includes("cancelled") ? "cancelled" : "completed"));
-    const origins = [
-      ...new Set(
-        steps
-          .map(
-            (t) => t.requestClientMessageId ?? receiptOrigins.get(t.id) ?? t.originClientMessageId,
-          )
-          .filter(Boolean),
-      ),
-    ];
-    rows.push({
-      id: "task:" + steps[0].id,
-      title: steps[0].objective,
-      state,
-      updatedAt: Math.max(...steps.map((t) => t.updatedAt)),
-      entry: { kind: "delegation", tasks: steps, requests: pending, origins },
-    });
+  for (const sid of bySession.keys()) {
+    if (shown.has(sid)) continue;
+    const found = delegationFor(sid, undefined)!;
+    // Ended work whose session is not listed is treated like any other unlisted session.
+    if (found.mimi.stale || ENDED_QUIETLY.has(found.mimi.current.status)) continue;
+    add(itemFromTask(found.mimi.current), undefined, found);
+  }
+  for (const members of requests.values()) {
+    if (members.size < 2) continue;
+    for (const [sid, ids] of members) {
+      const others = [...members].filter(([other]) => other !== sid).map(([, list]) => list[0]!);
+      for (const row of rows) {
+        if (!ids.includes(row.id) || row.entry.kind !== "session" || !row.entry.mimi) continue;
+        row.entry.mimi.siblings = [...new Set([...row.entry.mimi.siblings, ...others])];
+      }
+    }
   }
   for (const row of followUps) {
     rows.push({
@@ -173,4 +243,15 @@ export function buildPetProgress(
     });
   }
   return rows.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+}
+
+/** Mimi's status for the row when its record, not the session, says where the work stands. */
+export function rowMimiStatus(row: ProgressRow): PetLongTask["status"] | undefined {
+  const entry = row.entry;
+  if (entry.kind !== "session" || !entry.mimi || entry.mimi.stale) return undefined;
+  const { item, mimi } = entry;
+  if (item.group === "pending" || item.group === "running") return undefined;
+  return !ENDED_QUIETLY.has(mimi.current.status) || item.state === "idle"
+    ? mimi.current.status
+    : undefined;
 }

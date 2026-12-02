@@ -18,6 +18,8 @@ export interface RecentRow {
   lastActiveAt: number;
   /** CodeShell rows: the work item; drives navigation, state label and archive. */
   item?: PetWorkItem;
+  /** Mimi dispatched this session. */
+  mimi?: boolean;
   /** Claude Code / Codex rows. */
   external?: MimiRecentExternalSession;
 }
@@ -48,7 +50,11 @@ function startOfDay(at: number): number {
 export { recentRangeStart };
 
 /** CodeShell sessions from the work map. Decision rows duplicate their session and are skipped. */
-export function codeshellRecentRows(items: readonly PetWorkItem[], since: number): RecentRow[] {
+export function codeshellRecentRows(
+  items: readonly PetWorkItem[],
+  since: number,
+  mimiSessionIds?: ReadonlySet<string>,
+): RecentRow[] {
   const rows: RecentRow[] = [];
   const seen = new Set<string>();
   for (const item of items) {
@@ -63,6 +69,7 @@ export function codeshellRecentRows(items: readonly PetWorkItem[], since: number
       ...(item.workspace ? { project: item.workspace } : {}),
       lastActiveAt: item.lastActivityAt,
       item,
+      ...(mimiSessionIds?.has(id) ? { mimi: true } : {}),
     });
   }
   return rows;
