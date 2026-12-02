@@ -25,7 +25,6 @@ jobs:
     env:
       EXPO_NO_TELEMETRY: 1
       NODE_ENV: production
-      SHOT_DIR: ${{ runner.temp }}/review-images
     steps:
       - uses: actions/checkout@v4
         with:
@@ -56,7 +55,8 @@ jobs:
         run: |
           set -eu
           [[ "$SOURCE" =~ ^[a-f0-9]{40}$ && "$(git rev-parse HEAD)" == "$SOURCE" ]]
-          mkdir -p "$SHOT_DIR"
+          mkdir -p "$RUNNER_TEMP/review-images"
+          echo "SHOT_DIR=$RUNNER_TEMP/review-images" >> "$GITHUB_ENV"
           NODE_ENV=development bun install --frozen-lockfile --ignore-scripts
           bun run --filter '@cjhyy/code-shell-link' build
           bun run --filter '@cjhyy/code-shell-core' build

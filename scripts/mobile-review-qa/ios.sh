@@ -6,6 +6,10 @@ pod install > "$RUNNER_TEMP/screen-pods.log" 2>&1
 mkdir -p ReviewUITests
 cp "$qa/review.swift" ReviewUITests/
 touch ReviewUITests/pair.txt
+if ! ruby -e 'require "xcodeproj"' >/dev/null 2>&1; then
+  gem install --no-document --install-dir "$RUNNER_TEMP/review-gems" xcodeproj -v 1.27.0
+  export GEM_PATH="$RUNNER_TEMP/review-gems:$(gem env gempath)"
+fi
 ruby "$qa/ios.rb"
 python3 - <<'PY' > "$RUNNER_TEMP/models"
 import subprocess,json
