@@ -343,7 +343,33 @@ export function useRunController({
   // Queued ids that already asked a running external Goal to yield.
   const goalYieldIdsRef = useRef(new Set<string>());
   const dispatchedGoalAnswers = useRef(new WeakSet<QueuedItem>());
-  const send = (
+  // A choice answers the Host's open question while the provider is still working.
+  // Do not run the new-turn bookkeeping or touch the follow-up queue on this path.
+  const send = async (
+    text: string,
+    options: Parameters<typeof sendTurn>[1] = {},
+  ): Promise<void> => {
+    const bucket = options.bucket ?? activeBucket;
+    const key = options.goalReplyKey;
+    if (key && recoveryBlocksRef.current.has(bucket))
+      throw new Error("Recover the conversation before answering this Goal question.");
+    const sessionId = parsePanelBucket(bucket).sessionId;
+    const answerRunningGoal = window.codeshell.externalRuntime?.answerRunningGoal;
+    if (
+      key &&
+      options.continueGoal &&
+      sessionId &&
+      !options.attachments?.length &&
+      answerRunningGoal
+    ) {
+      if (await answerRunningGoal(sessionId, key, text, options.clientMessageId)) return;
+      // The provider finished before the click arrived. The ordinary resume path
+      // validates the same question again before starting the parked Goal.
+    }
+    return sendTurn(text, options);
+  };
+
+  const sendTurn = (
     text: string,
     sendOpts: {
       bucket?: string;

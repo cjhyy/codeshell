@@ -8,6 +8,7 @@ breaking.
 
 ## [Unreleased]
 
+- Desktop sends Goal choices directly to the running Codex turn. Repeated clicks submit one answer and leave the follow-up queue empty.
 - Desktop computer control now requires a fresh opt-in after upgrading from per-application grants. To allow control across supported apps, enable Computer Use in Settings and restart. The host continues to block restricted applications and protected approval surfaces.
 - The self-hosted Docker image includes the Host workspace and locked dependency patches.
 - On iOS and Android, reconnecting preserves the selected conversation. Retrying an unconfirmed send reuses its message ID, and late acknowledgements preserve later edits. Pairing help is available before granting camera access.

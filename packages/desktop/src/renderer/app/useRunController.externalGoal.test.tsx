@@ -168,6 +168,27 @@ test("interrupt-and-send keeps the Goal while Stop does not", async () => {
   ]);
 });
 
+test("an active choice is sent straight to the question before the turn finishes", async () => {
+  const goal = { ...runningGoal, openQuestion: "apply?" };
+  const { hook, params, yields } = await mountBusyExternal(goal, false);
+  const key = goalReplyKey(goal, goal.openQuestion)!;
+  const answers: string[][] = [];
+  // A stale renderer model or busy indicator must not decide if a question is live.
+  params.preferences.modelOverrides = {};
+  params.runtime.busyKeys = new Set();
+  await hook.rerender();
+  window.codeshell.externalRuntime!.answerRunningGoal = async (sessionId, replyKey, answer) => {
+    answers.push([sessionId, replyKey, answer]);
+    return true;
+  };
+  await act(async () =>
+    hook.result.current.send("不同意", { bucket: A, continueGoal: true, goalReplyKey: key }),
+  );
+  expect(answers).toEqual([["A", key, "不同意"]]);
+  expect(params.runtime.queuedInputs[A] ?? []).toEqual([]);
+  expect(yields).toEqual([]);
+});
+
 test.each(["parked", "background", "changed", "paused"] as const)(
   "a queued Goal answer is bound to its question (%s)",
   async (next) => {

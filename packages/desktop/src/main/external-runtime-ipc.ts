@@ -235,6 +235,33 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
   );
 
   ipcMain.handle(
+    "externalRuntime:answerRunningGoal",
+    (event, sessionId: unknown, key: unknown, answer: unknown, clientMessageId?: unknown) => {
+      assertDesktopSessionId(sessionId);
+      if (
+        typeof key !== "string" ||
+        !key ||
+        key.length > MAX_EXTERNAL_RUNTIME_TEXT_CHARS ||
+        typeof answer !== "string" ||
+        !answer.trim() ||
+        answer.length > 64 * 1024
+      )
+        throw new Error("Invalid Goal answer.");
+      if (
+        clientMessageId !== undefined &&
+        (typeof clientMessageId !== "string" ||
+          !clientMessageId ||
+          clientMessageId.length > MAX_EXTERNAL_RUNTIME_ID_CHARS ||
+          clientMessageId.includes("\0"))
+      )
+        throw new Error("Invalid external runtime clientMessageId");
+      const service = deps.externalRuntimeService();
+      if (!service) throw new Error("External runtime service unavailable.");
+      return service.answerRunningGoal(sessionId, key, answer, event.sender.id, clientMessageId);
+    },
+  );
+
+  ipcMain.handle(
     "externalRuntime:interrupt",
     async (event, sessionId: unknown, options?: { keepGoal?: unknown; ifOwned?: unknown }) => {
       assertDesktopSessionId(sessionId);

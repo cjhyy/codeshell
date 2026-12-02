@@ -1559,7 +1559,12 @@ export class SessionManager {
    * answered yet, on the expected concrete Goal version while it is active or
    * waiting. Does not change the phase: a question alone never parks a Goal.
    */
-  setGoalQuestion(state: SessionState, goal: GoalConfig, detail: GoalWaitDetail): boolean {
+  setGoalQuestion(
+    state: SessionState,
+    goal: GoalConfig,
+    detail: GoalWaitDetail,
+    expectedOpenText?: string,
+  ): boolean {
     const expectedGoalId = goal.goalId ?? deriveLegacyGoalId(state.sessionId, goal);
     const expectedRevision = Math.max(1, Math.floor(goal.revision ?? 1));
     for (let attempt = 0; attempt <= SESSION_STATE_LOCK_RETRY_DELAYS_MS.length; attempt++) {
@@ -1569,7 +1574,9 @@ export class SessionManager {
         !lifecycle ||
         lifecycle.goalId !== expectedGoalId ||
         lifecycle.revision !== expectedRevision ||
-        (lifecycle.phase !== "active" && lifecycle.phase !== "waiting")
+        (lifecycle.phase !== "active" && lifecycle.phase !== "waiting") ||
+        (expectedOpenText !== undefined &&
+          (lifecycle.question?.text !== expectedOpenText || !!lifecycle.question.answer))
       ) {
         rebaseLiveState(state, latest);
         return false;

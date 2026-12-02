@@ -91,9 +91,21 @@ export function runExternalGoalTool(
   backgroundRunning: () => boolean,
 ): string {
   const result = (): unknown => {
+    const run = goals.running(sessionId);
+    if (run?.unreadUserReply && goals.isCurrent(run)) {
+      const userReply = run.unreadUserReply;
+      run.unreadUserReply = undefined;
+      if (name === "get_goal") return { ...goals.get(sessionId), userReply };
+      return {
+        ok: false,
+        userReply,
+        message:
+          "The user answered your Goal question. Consider the answer before proceeding with this request.",
+      };
+    }
     switch (name as GoalToolName) {
       case "get_goal":
-        return goals.get(sessionId);
+        return { ...goals.get(sessionId), userReply: goals.lastUserReply(sessionId) };
       case "wait_for_user":
         return goals.waitForUser(sessionId, args);
       case "wait_for_background":

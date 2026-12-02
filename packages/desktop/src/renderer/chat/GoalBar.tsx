@@ -414,8 +414,7 @@ export function GoalBar({
           }}
           onReply={reply}
           failed={replyFailed || failedReplyKey === replyKey}
-          // A running Goal takes the answer at its next turn boundary.
-          disabled={pending || (busy && !asking) || replyDisabled}
+          disabled={pending || replyDisabled}
           sessionId={sessionId}
           cwd={cwd}
           rootId={rootId}

@@ -1355,7 +1355,7 @@ export function ChatView({
     const answerKey = answering ? questionKey : undefined;
     const linkSubmission = rememberLinkSubmission(text, answering ? sendBucket : undefined);
     const routeOpts = { ...(sendBucket ? { bucket: sendBucket } : {}), ...linkSubmission };
-    if (busy)
+    if (busy && (!answerKey || runAttachments.length > 0))
       onQueueInput?.(withAnchors, {
         ...routeOpts,
         goalReplyKey: answerKey,
@@ -2209,8 +2209,12 @@ export function ChatView({
               cwd={conversationRoot}
               rootId={conversationRootId}
               rootStatus={conversationRootStatus}
-              replyDisabled={inputDisabled || (busy && (!onQueueInput || !questionKey))}
-              replyQueued={!!openAsk}
+              replyDisabled={inputDisabled || (busy && !questionKey)}
+              replyQueued={
+                !!openAsk &&
+                goalQuestion?.detail?.level !== "consent" &&
+                !goalQuestion?.detail?.questions?.length
+              }
               pendingAnswer={pendingAnswer?.text}
               onCancelAnswer={onCancelGoalAnswer}
               replyFailed={
@@ -2219,18 +2223,6 @@ export function ChatView({
               onReply={(answer) => {
                 const question = goalQuestionOf(activeGoal);
                 if (inputDisabled || goalPending || pendingAnswer || !question) return;
-                if (busy) {
-                  // The Goal is running beside its question: the answer queues and
-                  // the Goal yields to it at its next turn boundary.
-                  if (question.parked || !onQueueInput || !questionKey) return;
-                  onQueueInput(answer, {
-                    goalReplyKey: questionKey,
-                    ...(sendBucket ? { bucket: sendBucket } : {}),
-                    ...rememberLinkSubmission(answer, sendBucket),
-                  });
-                  setSendEpoch((epoch) => epoch + 1);
-                  return;
-                }
                 setFailedGoalReply(null);
                 const sent = onSend(answer, {
                   ...(sendBucket ? { bucket: sendBucket } : {}),

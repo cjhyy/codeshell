@@ -71,7 +71,8 @@ const RUNTIME_ACCEPTS_TOOL_IMAGES: Readonly<Record<ExternalRuntimeKind, boolean>
  * shape one layer up.
  */
 type ProviderKeys = "runtimeSessionId" | "resolvedModel" | "send" | "interrupt" | "close";
-export type CodexProvider = Pick<CodexRuntime, ProviderKeys | "start">;
+export type CodexProvider = Pick<CodexRuntime, ProviderKeys | "start"> &
+  Partial<Pick<CodexRuntime, "steer">>;
 export type ClaudeProvider = Pick<ClaudeCodeRuntime, ProviderKeys | "releaseIdle">;
 /** A desktop Host may own provider processes while the same scoped MCP bridge authorizes tools. */
 export interface ExternalProviderFactories {
@@ -187,6 +188,7 @@ export interface ExternalRuntimeSession {
     /** Explicit provider start acknowledgement; spawning a process does not qualify. */
     accepted?: true;
   }>;
+  steer?(text: string): Promise<void>;
   interrupt(): Promise<void>;
   /**
    * End a provider process that finished its reply and only lingers for its own
@@ -455,6 +457,9 @@ export async function startExternalRuntimeSession(
         throw error;
       }
     },
+    ...(options.kind === "codex" && "steer" in activeRuntime && activeRuntime.steer
+      ? { steer: activeRuntime.steer.bind(activeRuntime) }
+      : {}),
     interrupt: () => activeRuntime.interrupt(),
     ...("releaseIdle" in activeRuntime
       ? { releaseIdle: (sticky?: boolean) => activeRuntime.releaseIdle(sticky) }

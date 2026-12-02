@@ -2118,6 +2118,58 @@ export class ExternalRuntimeService {
     return Boolean(entry?.lifecycle.active && entry.recorder.hasOpenRun);
   }
 
+  answerRunningGoal(
+    sessionId: string,
+    key: string,
+    answer: string,
+    ownerId: number,
+    clientMessageId?: string,
+  ): boolean {
+    this.assertOwner(sessionId, ownerId);
+    this.workspaceMutations.assertAvailable(sessionId);
+    assertOutputHistoryWriteAvailable(sessionId);
+    const entry = this.sessions.get(sessionId);
+    const run = this.goals.running(sessionId);
+    if (!entry || !run || !entry.recorder.hasOpenRun || this.goals.isWaitingForUser(sessionId))
+      return false;
+    if (
+      !entry.lifecycle.active ||
+      entry.lifecycle.faulted ||
+      !entry.goalToolsAvailable ||
+      entry.recorder.outputFailed ||
+      !this.authorityStillCurrent(entry.cwd, entry.authority)
+    )
+      throw new Error("The runtime no longer owns this Goal.");
+    if (!this.goals.pendingQuestion(sessionId)) {
+      const previous = this.goals.lastUserReply(sessionId);
+      if (previous?.answer === answer && goalReplyKey(run.goal, previous.question) === key)
+        return true;
+    }
+    entry.recorder.assertNewSubmission({ text: answer, clientMessageId });
+    this.withGoalOutput(
+      sessionId,
+      (event) => this.emitSafely(sessionId, entry.recorder.recordControlOutput(event)),
+      () => this.goals.answerOpenQuestion(run, key, answer),
+    );
+    this.emitSafely(sessionId, entry.recorder.recordGoalReply(answer, clientMessageId));
+    // Codex can accept the reply in its running turn. Other providers can
+    // read it through the Goal tools or receive it in the next continuation.
+    const reply = run.unreadUserReply;
+    if (entry.session.steer && reply) {
+      void entry.session
+        .steer("The user answered your Goal question: " + JSON.stringify(reply))
+        .then(
+          () => {
+            if (run.unreadUserReply === reply) run.unreadUserReply = undefined;
+          },
+          () => {
+            /* The committed answer remains available through the Goal. */
+          },
+        );
+    }
+    return true;
+  }
+
   /** Let queued user input in after the current provider turn; see `yieldAfterTurn`. */
   yieldGoal(sessionId: string, callerWebContentsId?: number): boolean {
     this.assertOwner(sessionId, callerWebContentsId);

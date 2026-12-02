@@ -1544,6 +1544,12 @@ export interface CodeshellApi
     /** End the running Goal run after its current provider turn, without
      *  pausing it, so queued chat input is sent next. False when none runs. */
     yieldGoal(sessionId: string): Promise<boolean>;
+    answerRunningGoal(
+      sessionId: string,
+      key: string,
+      answer: string,
+      clientMessageId?: string,
+    ): Promise<boolean>;
     stop(sessionId: string): Promise<void>;
     /** Main started or stopped a runtime for a session. Returns unsubscribe. */
     onSessionState(cb: (payload: { sessionId: string; active: boolean }) => void): () => void;

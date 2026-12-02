@@ -3,6 +3,7 @@ import { SessionManager, type GoalConfig, type StreamEvent } from "@cjhyy/code-s
 import { goalGetPayload } from "@cjhyy/code-shell-core/internal";
 import {
   goalQuestionFullText,
+  goalReplyKey,
   normalizeGoalQuestion,
   type GoalQuestion,
 } from "../shared/goal-questions.js";
@@ -112,6 +113,7 @@ export interface ExternalGoalRun {
   stopped: boolean;
   /** End after the current provider turn without pausing (the user has input queued). */
   yieldRequested?: boolean;
+  unreadUserReply?: { question: string; answer: string };
   /** The model called wait_for_user this turn (at most one question per turn). */
   askedThisTurn?: boolean;
   /**
@@ -211,6 +213,56 @@ export class ExternalRuntimeGoals {
     };
   }
 
+  /** A reply is scoped to the concrete version the owner saw, including after reload. */
+  lastUserReply(sessionId: string) {
+    const lifecycle = this.manager.readSessionState(sessionId)?.goalLifecycle;
+    if (lifecycle?.phase !== "active" && lifecycle?.phase !== "waiting") return undefined;
+    const question = lifecycle.question;
+    const answer = question?.answer;
+    return question && answer?.revision === lifecycle.revision
+      ? { question: question.text, answer: answer.text }
+      : undefined;
+  }
+
+  /** Commit the choice without ending the active run or creating a second user turn. */
+  answerOpenQuestion(run: ExternalGoalRun, key: string, text: string) {
+    const id = run.sessionId;
+    const question = this.pending(id);
+    if (!this.isCurrent(run) || !question || key !== goalReplyKey(run.goal, question.text))
+      throw new Error("This Goal question is no longer open.");
+    if (!text.trim() || text.length > 64 * 1024) throw new Error("Invalid Goal answer.");
+    const state = this.manager.readSessionState(id);
+    const stored = state?.goalLifecycle;
+    if (
+      !state ||
+      stored?.phase !== "active" ||
+      stored.question?.answer ||
+      stored.question?.text !== question.text ||
+      !this.manager.setGoalQuestion(
+        state,
+        run.goal,
+        {
+          runId: stored.runId,
+          question: { ...stored.question, answer: { revision: stored.revision, text } },
+        },
+        question.text,
+      )
+    )
+      throw new Error("This Goal question is no longer open.");
+    this.forgetOpenQuestion(id, question);
+    run.parkForUser = false;
+    run.awaitingBackground = false;
+    run.idleTurnsWithQuestion = 0;
+    run.unreadUserReply = { question: question.text, answer: text };
+    this.emit(id, {
+      type: "goal_progress",
+      goalId: run.goal.goalId,
+      revision: run.goal.revision,
+      status: "not_met",
+      ...this.progress(run, run.turns + 1),
+    });
+  }
+
   /** The open question of a Session: this process's, else the one its waiting Goal persisted. */
   private pending(sessionId: string): GoalQuestion | undefined {
     const known = this.pendingQuestions.get(sessionId);
@@ -219,6 +271,10 @@ export class ExternalRuntimeGoals {
     this.questionsRestored.add(sessionId);
     const restored = persistedGoalQuestion(this.manager.readSessionState(sessionId));
     if (restored) this.pendingQuestions.set(sessionId, restored);
+    else {
+      const reply = this.lastUserReply(sessionId);
+      if (reply) this.closedQuestions.set(sessionId, [sameQuestion(reply.question)]);
+    }
     return restored;
   }
 
@@ -481,6 +537,11 @@ export class ExternalRuntimeGoals {
   ): "background" | "user" | undefined {
     // Read the question first: the background check resets the turn's tool count.
     const user = this.userQuestionTurnEnd(run) === "park";
+    if (run?.unreadUserReply) {
+      run.turnToolCalls = 0;
+      run.lastTurnIdle = false;
+      return undefined;
+    }
     if (this.backgroundTurnEnd(run, backgroundRunning) === "park") return "background";
     return user ? "user" : undefined;
   }
@@ -585,6 +646,12 @@ export class ExternalRuntimeGoals {
   /** The automatic continuation prompt, naming still-running background work. */
   continuation(run: ExternalGoalRun, running?: ExternalGoalWaitingTask[]): string {
     const lines = ["继续处理尚未完成的目标。"];
+    if (run.unreadUserReply) {
+      lines.push(
+        "The user answered the open Goal question: " + JSON.stringify(run.unreadUserReply),
+      );
+      run.unreadUserReply = undefined;
+    }
     // Only the turn that was found beside running work carries the reminder.
     if (run.backgroundReminded) {
       const names = (running ?? []).map((task) => `"${task.label}"`).join(", ");
@@ -640,13 +707,17 @@ export class ExternalRuntimeGoals {
   userReplied(sessionId: string): void {
     const answered = this.pending(sessionId);
     if (!answered) return;
-    this.pendingQuestions.delete(sessionId);
     // The persisted copy goes with it: a wait that outlives this message
     // (the Goal is not driven by it) must not show the question again later.
     const state = this.manager.readSessionState(sessionId);
     const goal = this.read(sessionId);
     if (state && goal && persistedGoalQuestion(state))
       this.manager.setGoalQuestion(state, goal, {});
+    this.forgetOpenQuestion(sessionId, answered);
+  }
+
+  private forgetOpenQuestion(sessionId: string, answered: GoalQuestion): void {
+    this.pendingQuestions.delete(sessionId);
     // Whatever the user wrote, they saw this question: it is not asked twice.
     this.closedQuestions.set(
       sessionId,
@@ -962,6 +1033,11 @@ export class ExternalRuntimeGoals {
       "When background work you started is still running, CodeShell tells you when it completes; do not poll or sleep. Keep doing work that does not depend on it. Only when nothing is left to do until it finishes, call mcp__codeshell_tools__wait_for_background with this goalId and revision and end your turn; the goal then parks and resumes on completion.",
       "Never present the current state of a live, remote or production system (what is deployed, what a server or database contains, what is published) as fact unless you checked it in this session. Otherwise label the claim explicitly as inferred from documentation and unverified, and verify before planning irreversible steps on it.",
       "When the objective is a matter of judgment (looks good enough, no obvious differences, acceptable quality), the user's verdict decides it. If the user says the current result is acceptable or good enough (for example 可以接受, 还好, 行, 就这样), take that as acceptance of the result as a whole, not only of the part you showed, unless they explicitly limit it. Then finish wrap-up work such as committing and recording known limitations, and call mcp__codeshell_tools__complete_goal; do not ask the user to accept the remaining items one by one.",
+      ...(run.turns === 0 && this.lastUserReply(run.sessionId)
+        ? [
+            "This Goal has a prior user reply. When resuming work that depends on it, read get_goal for the exact question and answer.",
+          ]
+        : []),
       ...(this.pending(run.sessionId)
         ? [
             `The user has not yet answered your question: ${this.pendingQuestionForModel(run.sessionId)} It is still shown to them. Continue with work that does not depend on that answer, and do not perform anything that does (for consent, the asked action). If nothing else is left, call wait_for_user again with the same question and end your turn; the goal then waits for the reply.`,

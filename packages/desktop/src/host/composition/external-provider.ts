@@ -215,6 +215,13 @@ export function bindExternalProvider(port: PrivatePort, retired: () => void) {
               : {}),
           };
         }
+        case "steer": {
+          const { id, text } = payload as { id: number; text: string };
+          if (!(active instanceof CodexRuntime) || id !== generation || typeof text !== "string")
+            throw Error("Stale or unsupported external provider turn");
+          await active.steer(text);
+          return;
+        }
         case "interrupt":
           await active.interrupt();
           return;

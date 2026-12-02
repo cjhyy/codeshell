@@ -181,7 +181,7 @@ describe("GoalBar", () => {
     expect(html).toContain("有问题等你回答");
     expect(html).not.toContain("等待你的回复");
     expect(html).toContain('data-goal-reply-level="consent"');
-    // A running turn does not lock the answer: it is taken at the next turn boundary.
+    // The choice stays actionable while this turn is running.
     expect(html).not.toMatch(/disabled=""[^>]*data-goal-reply-choice/);
     expect(html).toContain("这一步要你明确同意才会执行");
     // The clock keeps running beside an open question.
@@ -298,7 +298,7 @@ describe("GoalBar", () => {
     expect(html).not.toContain("发 rc 还是正式版？</p>");
   });
 
-  test("a failed answer is reported on the question, and chips lock while a turn runs", () => {
+  test("a failed answer keeps both choices available to retry while the UI is busy", () => {
     const html = renderToStaticMarkup(
       <GoalBar
         goal={{
@@ -323,7 +323,9 @@ describe("GoalBar", () => {
     );
     expect(html).toContain('role="alert"');
     expect(html).toContain("回复未发送，请重试。");
-    expect(html).toMatch(/disabled=""[^>]*data-goal-reply-choice/);
+    const choices = html.match(/<button[^>]*data-goal-reply-choice[^>]*>/g) ?? [];
+    expect(choices).toHaveLength(2);
+    for (const choice of choices) expect(choice).not.toContain('disabled=""');
   });
 
   const deploy = {
