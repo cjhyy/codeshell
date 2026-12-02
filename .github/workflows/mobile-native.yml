@@ -5,6 +5,11 @@ on:
       source_sha:
         description: Exact application source for capture
         required: true
+      platform:
+        description: Capture platform
+        type: choice
+        options: [all, ios, android]
+        default: all
       recipient_cert_der:
         description: RSA public certificate for screenshots
         required: true
@@ -15,11 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: ios
-            runner: xcode-27
-          - platform: android
-            runner: ubuntu-24.04
+        include: ${{ fromJSON(inputs.platform == 'ios' && '[{"platform":"ios","runner":"xcode-27"}]' || inputs.platform == 'android' && '[{"platform":"android","runner":"ubuntu-24.04"}]' || '[{"platform":"ios","runner":"xcode-27"},{"platform":"android","runner":"ubuntu-24.04"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 85
     env:
@@ -41,7 +42,7 @@ jobs:
           node-version: 22
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.3.11
+          bun-version: 1.4.5
       - if: matrix.platform == 'android'
         uses: actions/setup-java@v4
         with:
