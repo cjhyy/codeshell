@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
+import { closeTerminals, forgetSessionTerminals } from "./terminalLifecycle";
 
 class FakeTerminal {
   cols = 80;
@@ -43,6 +44,9 @@ const starts: Array<{
   engineSessionId?: string;
 }> = [];
 
+const kills: Array<{ sessionId: string; historyKey?: string; probe?: boolean }> = [];
+const busyMap = new Map<string, string>();
+
 beforeEach(() => {
   ensureMiniDom();
   Object.defineProperty(globalThis, "localStorage", {
@@ -63,12 +67,18 @@ beforeEach(() => {
     classList: { contains: () => false },
   });
   starts.length = 0;
+  kills.length = 0;
+  busyMap.clear();
   Object.assign(window, {
     codeshell: {
       windowToken: "window-7",
       ptyStart: async (request: (typeof starts)[number]) => {
         starts.push(request);
         return { ok: true };
+      },
+      ptyKill: async (sessionId: string, opts?: { historyKey?: string; probe?: boolean }) => {
+        kills.push({ sessionId, ...(opts ?? {}) });
+        return { busy: opts?.probe ? (busyMap.get(sessionId) ?? null) : null };
       },
       ptyResize: async () => undefined,
       ptyWrite: async () => undefined,
@@ -132,5 +142,55 @@ describe("TerminalPanel workspace root", () => {
         rows: 24,
       },
     ]);
+  });
+});
+
+describe("terminal lifecycle", () => {
+  test("idle terminals close without asking and their text is forgotten", async () => {
+    let asked = false;
+    const ok = await closeTerminals("p::s", ["terminal-1"], async () => {
+      asked = true;
+      return true;
+    });
+    expect(ok).toBe(true);
+    expect(asked).toBe(false);
+    expect(kills).toEqual([
+      { sessionId: "term:p::s:terminal-1@window-7", probe: true },
+      { sessionId: "term:p::s:terminal-1@window-7", historyKey: "term:terminal-1" },
+    ]);
+  });
+
+  test("a busy terminal asks first; cancelling kills nothing", async () => {
+    busyMap.set("term:p::s:terminal-2@window-7", "vim");
+    let shown: string[] = [];
+    const ok = await closeTerminals("p::s", ["terminal-1", "terminal-2"], async (busy) => {
+      shown = busy;
+      return false;
+    });
+    expect(ok).toBe(false);
+    expect(shown).toEqual(["vim"]);
+    expect(kills.every((k) => k.probe)).toBe(true);
+  });
+
+  test("deleting a session forgets every terminal saved in its panel state", async () => {
+    localStorage.getItem = () =>
+      JSON.stringify({
+        open: true,
+        tabs: [
+          {
+            id: "terminal-1",
+            kind: "terminal",
+            restore: {
+              v: 1,
+              terminals: [{ id: "terminal-1" }, { id: "terminal-4" }],
+              activeId: "terminal-1",
+            },
+          },
+        ],
+        activeId: "terminal-1",
+      });
+    await forgetSessionTerminals("p::s");
+    expect(kills.map((k) => k.historyKey)).toEqual(["term:terminal-1", "term:terminal-4"]);
+    expect(kills.some((k) => k.probe)).toBe(false);
   });
 });
