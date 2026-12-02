@@ -145,30 +145,43 @@ function Summary({ go }: { go: (route: WebsiteRoute) => void }) {
       {data.loading ? <p role="status">正在读取系统概览…</p> : null}
       {data.value ? (
         <>
-          <div className="admin-statistics">
-            {[
-              ["账号总数", data.value.users.total, "所有已注册账号"],
-              ...(data.value.users.registeredLast7Days === undefined
-                ? []
-                : [
-                    [
-                      "近七天新注册",
-                      data.value.users.registeredLast7Days,
-                      "过去 7 × 24 小时创建的账号",
-                    ],
-                  ]),
-              ["正常账号", data.value.users.active, "可登录并使用服务"],
-              ["已停用账号", data.value.users.disabled, "已限制账号访问"],
-              ["管理员", data.value.users.administrators, "具有后台管理权限"],
-              ["有效登录会话", data.value.sessions.active, "尚未过期或被撤销"],
-              ["操作记录", data.value.auditEvents, "累计管理操作"],
-            ].map(([label, value, hint]) => (
-              <article key={label}>
-                <span>{label}</span>
-                <strong>{Number(value).toLocaleString("zh-CN")}</strong>
-                <small>{hint}</small>
+          <div className="admin-overview">
+            <div className="admin-registration-metrics">
+              <article>
+                <span>账号总数</span>
+                <strong>{data.value.users.total.toLocaleString("zh-CN")}</strong>
               </article>
-            ))}
+              {data.value.users.registeredLast7Days !== undefined ? (
+                <article>
+                  <span>近七天新注册</span>
+                  <strong>{data.value.users.registeredLast7Days.toLocaleString("zh-CN")}</strong>
+                </article>
+              ) : null}
+            </div>
+            <section className="admin-account-health" aria-label="账号状态">
+              <h2>账号状态</h2>
+              <div className="admin-status-bar" aria-hidden="true">
+                <span
+                  style={{
+                    width: `${data.value.users.total ? (data.value.users.active / data.value.users.total) * 100 : 0}%`,
+                  }}
+                />
+              </div>
+              <dl>
+                {[
+                  ["正常账号", data.value.users.active],
+                  ["已停用账号", data.value.users.disabled],
+                  ["管理员", data.value.users.administrators],
+                  ["有效登录会话", data.value.sessions.active],
+                  ["操作记录", data.value.auditEvents],
+                ].map(([label, value]) => (
+                  <div key={label}>
+                    <dt>{label}</dt>
+                    <dd>{Number(value).toLocaleString("zh-CN")}</dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
           </div>
           <div className="admin-shortcuts">
             <article>

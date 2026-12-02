@@ -487,3 +487,98 @@
     margin-left: 44px;
   }
 }
+
+.website-admin-shell .admin-console {
+  max-width: 1180px;
+  padding: clamp(28px, 5vw, 68px) 24px;
+}
+.admin-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(260px, 0.9fr);
+  gap: 20px;
+}
+.admin-registration-metrics {
+  padding: clamp(24px, 3.5vw, 45px);
+  background: #26302a;
+  color: #f6f7ec;
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 20px;
+}
+.admin-registration-metrics article {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+.admin-registration-metrics article + article {
+  border-top: 1px solid #627064;
+  padding-top: 18px;
+}
+.admin-registration-metrics span {
+  font-size: 14px;
+}
+.admin-registration-metrics strong {
+  font-size: clamp(36px, 4.5vw, 64px);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  letter-spacing: -0.035em;
+}
+.admin-registration-metrics article + article strong {
+  color: #f4b38a;
+}
+.admin-account-health {
+  padding: 24px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.admin-account-health h2 {
+  margin: 0;
+  font-size: 19px;
+}
+.admin-status-bar {
+  height: 7px;
+  margin: 16px 0;
+  background: var(--panel);
+  border-radius: 5px;
+  overflow: hidden;
+}
+.admin-status-bar span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.admin-account-health dl {
+  margin: 0;
+  display: grid;
+  gap: 8px;
+}
+.admin-account-health dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+}
+.admin-account-health dt {
+  color: var(--muted);
+}
+.admin-account-health dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+@media (max-width: 760px) {
+  .website-admin-shell .admin-console {
+    padding: 26px 16px;
+  }
+  .admin-overview {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .admin-registration-metrics {
+    padding: 22px;
+  }
+}

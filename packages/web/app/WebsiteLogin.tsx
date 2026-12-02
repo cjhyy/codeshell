@@ -1,7 +1,6 @@
 import { WebsiteWordmark } from "./WebsiteWordmark.js";
 import React from "react";
 import { useAccountSession } from "./AccountSessionProvider.js";
-import { WebsiteSetupSteps } from "./WebsiteSetupSteps.js";
 import { ThemeToggle } from "./ThemeToggle.js";
 import { isPublicWebsiteOrigin, websiteAuthUrl } from "./website-routes.js";
 
@@ -83,16 +82,9 @@ export function WebsiteLogin({
         <ThemeToggle className={officialWebsite ? undefined : "website-header-theme"} />
       </header>
       <div className="website-welcome">
-        <section className="website-introduction">
-          <h1>连接你的工作区</h1>
-          <p>一个账号可以创建云端工作区，也可以从手机或浏览器连接自己的电脑。</p>
-          {!desktopLogin && !remoteAccess && !registration ? (
-            <WebsiteSetupSteps current={1} />
-          ) : null}
-        </section>
         <section className="auth-card website-auth" aria-labelledby="website-login-title">
           <p className="website-eyebrow">{register ? "从这里开始" : "欢迎回来"}</p>
-          <h2 id="website-login-title">
+          <h1 id="website-login-title">
             {register
               ? "创建你的账号"
               : remoteAccess
@@ -100,7 +92,7 @@ export function WebsiteLogin({
                 : desktopLogin
                   ? "登录 CodeShell 电脑端"
                   : "继续你的工作"}
-          </h2>
+          </h1>
           <p className="website-muted">
             {remoteAccess
               ? "登录后继续确认本次远程访问。请核对目标电脑，再使用 Passkey 验证。"
@@ -256,6 +248,23 @@ export function WebsiteLogin({
             </button>
           ) : null}
         </section>
+        <aside className="website-introduction" aria-label="账号使用指南">
+          <h2>连接你的工作区</h2>
+          <dl className="website-access-guide">
+            <div>
+              <dt>云端工作区</dt>
+              <dd>登录后创建项目，连接自己的模型，再开始第一段对话。</dd>
+            </div>
+            <div>
+              <dt>自己的电脑</dt>
+              <dd>在桌面端登录同一账号，开启中继后可用 Passkey 远程访问。</dd>
+            </div>
+            <div>
+              <dt>手机连接</dt>
+              <dd>在同一 Wi-Fi 下扫码配对，外出时用浏览器打开已登记的电脑。</dd>
+            </div>
+          </dl>
+        </aside>
       </div>
     </main>
   );

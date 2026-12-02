@@ -246,7 +246,7 @@ try {
       await page.evaluate(() => {
         const probe = globalThis.document.createElement("span");
         probe.style.background = "var(--accent)";
-        globalThis.document.body.append(probe);
+        globalThis.document.querySelector(".website-admin-shell").append(probe);
         const accent = globalThis.getComputedStyle(probe).backgroundColor;
         probe.remove();
         const button = globalThis.document.querySelector(".website-button.primary");
