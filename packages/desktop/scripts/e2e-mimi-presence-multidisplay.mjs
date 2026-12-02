@@ -43,6 +43,7 @@ import {
 import { watchElectronTestProcess } from "./electron-test-watchdog.mjs";
 import { startMockProviderServer } from "./mock-provider-server.mjs";
 import {
+  DOCKED_EXPANDED,
   clampDockedAnchor,
   clampMovingAnchor,
   classifyOwnedWindow,
@@ -1098,7 +1099,8 @@ try {
     const expanded = await waitShown(
       "docked",
       "focus chat expanded",
-      (item) => item.rect.width === 400 && item.rect.height === 380,
+      (item) =>
+        item.rect.width === DOCKED_EXPANDED.width && item.rect.height === DOCKED_EXPANDED.height,
     );
     const widget = await widgetPage();
     const inputState = await until(async () => {

@@ -5,7 +5,10 @@ import {
   movingAnchorForFeet as productMovingAnchorForFeet,
   movingFeet as productMovingFeet,
 } from "../src/main/pet/mimi-presence-state.ts";
-import { clampPetWidgetWindowPosition } from "../src/main/pet/pet-widget-geometry.ts";
+import {
+  clampPetWidgetWindowPosition,
+  petWidgetSurface,
+} from "../src/main/pet/pet-widget-geometry.ts";
 import {
   classifyOwnedWindow,
   clampDockedAnchor,
@@ -69,7 +72,10 @@ describe("window classification across every display", () => {
       classifyOwnedWindow({ x: 3, y: 4, width: 112, height: 112, layer: 1000, alpha: 0 }, displays),
     ).toBeNull();
     expect(
-      classifyOwnedWindow({ x: 3, y: 4, width: 400, height: 380, layer: 1000, alpha: 1 }, displays),
+      classifyOwnedWindow(
+        { x: 3, y: 4, ...petWidgetSurface("expanded"), layer: 1000, alpha: 1 },
+        displays,
+      ),
     ).toBe("docked");
   });
 });

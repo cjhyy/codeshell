@@ -48,14 +48,14 @@ func parseRects(_ text: String) -> [Rect] {
   }
 }
 
-// Docked: 112×112 or 400×380. Moving: one display's full width and height above
+// Docked: 112×112 or 440×512. Moving: one display's full width and height above
 // the normal layer, at that display's x and at or up to 64 pt below its top (in an
 // ordinary Space macOS keeps the panel below that display's menu bar). Every display
 // is checked (same-size screens and negative origins included); a size-only match
 // against one display would miss a moving window left on another screen.
 func kind(_ w: Win, displays: [Rect]) -> String? {
   if w.alpha <= 0 { return nil }
-  if (w.width == 112 && w.height == 112) || (w.width == 400 && w.height == 380) { return "docked" }
+  if (w.width == 112 && w.height == 112) || (w.width == 440 && w.height == 512) { return "docked" }
   if w.layer > 0 && displays.contains(where: {
     $0.x == w.x && $0.width == w.width && $0.height == w.height && w.y >= $0.y && w.y - $0.y <= 64
   }) {
