@@ -364,7 +364,10 @@ async function captureMovingSize(win, name) {
   });
   try {
     await page.evaluate(
-      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+      () =>
+        new Promise((resolve) =>
+          window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)),
+        ),
     );
     return await capture(win, name);
   } finally {

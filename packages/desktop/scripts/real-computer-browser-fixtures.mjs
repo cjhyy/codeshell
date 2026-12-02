@@ -22,6 +22,7 @@ export async function verifyRealBrowserFixtures({
   let servedForm = 0;
   let servedSecond = false;
   let receivedUpload = false;
+  let uploadFailure;
   const downloadName = "receipt-" + account + ".txt";
   const server = createServer((req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -46,7 +47,8 @@ export async function verifyRealBrowserFixtures({
         res.setHeader("Content-Type", "text/html; charset=utf-8");
         res.end(
           `<title>Saved ${title}</title><a href="/second" target="_blank">View second fixture</a> <a href="/download" download>Download fixture receipt</a>
-            <input type="file" aria-label="Attach fixture" onchange="const file=this.files[0]; if(file?.name==='${downloadName}') fetch('/upload',{method:'POST',body:file})">`,
+            <button onclick="document.querySelector('input[type=file]').click()">Attach fixture</button>
+            <input type="file" hidden onchange="const file=this.files[0]; if(file?.name==='${downloadName}') fetch('/upload',{method:'POST',body:file})">`,
         );
       });
       return;
@@ -273,43 +275,97 @@ export async function verifyRealBrowserFixtures({
             secondRequested: servedSecond,
             originalRestored: true,
           });
-          const choose = await invoke(
-            [
-              read,
-              {
-                name: "click",
-                arguments: { pid, window_id: target.window_id },
-                tokenFrom: { call: 0, role: "AXButton", label: "Attach fixture" },
-              },
-            ],
-            "open the signed-in fixture's file chooser",
-          );
-          assert(choose[1]?.result && !choose[1].result.isError, "The file chooser did not open");
-          const sheet =
-            (await invoke([read], "inspect the owned file chooser"))[0]?.result?.structuredContent
-              ?.elements ?? [];
-          // Only select the exact randomized file we just downloaded and verified.
-          const file = sheet.find(
-            (e) => e.element_token && (e.label === downloadName || e.value === downloadName),
-          );
-          assert(
-            file,
-            "The downloaded fixture is not exposed in the owned file chooser (" +
-              [...new Set(sheet.map((e) => e.role))].join(", ") +
-              ")",
-          );
-          const select = (element) => ({
-            name: "click",
-            arguments: { pid, window_id: target.window_id, element_token: element.element_token },
-          });
-          const selected = await invoke([select(file), read], "select the fixture receipt");
-          const open = selected[1]?.result?.structuredContent?.elements?.find(
-            (e) => e.role === "AXButton" && /^(Open|打开|開啟)$/.test(e.label) && e.element_token,
-          );
-          assert(open, "The owned file chooser has no Open button");
-          await invoke([select(open)], "attach the selected fixture receipt");
-          await waitFor(() => receivedUpload, "the signed-in page to receive the verified file");
-          await evidence("own-browser-upload.json", { name, file: downloadName, receivedUpload });
+          try {
+            const choose = await invoke(
+              [
+                read,
+                {
+                  name: "click",
+                  arguments: { pid, window_id: target.window_id },
+                  tokenFrom: { call: 0, role: "AXButton", label: "Attach fixture" },
+                },
+              ],
+              "open the signed-in fixture's file chooser",
+            );
+            assert(
+              choose[1]?.result && !choose[1].result.isError,
+              "The file chooser action failed: " +
+                JSON.stringify({
+                  unresolved: choose[1]?.unresolved,
+                  error: choose[1]?.result?.content?.[0]?.text?.slice(0, 300),
+                }),
+            );
+            const sheet =
+              (await invoke([read], "inspect the owned file chooser"))[0]?.result?.structuredContent
+                ?.elements ?? [];
+            // Only select the exact randomized file we just downloaded and verified.
+            const filename = sheet.find(
+              (e) => e.element_token && (e.label === downloadName || e.value === downloadName),
+            );
+            assert(
+              filename,
+              "The downloaded fixture is not exposed in the owned file chooser (" +
+                [...new Set(sheet.map((e) => e.role))].join(", ") +
+                ")",
+            );
+            // macOS may expose the name as a text child. Select its enclosing
+            // file row, so pressing Open acts on the selected fixture.
+            let file = filename;
+            let depth = filename.depth;
+            for (let index = sheet.indexOf(filename) - 1; index >= 0 && depth > 0; index--) {
+              const parent = sheet[index];
+              if (parent.depth >= depth) continue;
+              depth = parent.depth;
+              if (["AXRow", "AXCell"].includes(parent.role) && parent.element_token) {
+                file = parent;
+                if (parent.role === "AXRow") break;
+              }
+              if (["AXBrowser", "AXOutline", "AXTable", "AXList", "AXSheet"].includes(parent.role))
+                break;
+            }
+            const select = (element) => ({
+              name: "click",
+              arguments: { pid, window_id: target.window_id, element_token: element.element_token },
+            });
+            const selected = await invoke([select(file), read], "select the fixture receipt");
+            const selection = selected[0]?.result;
+            assert(
+              selection && !selection.isError,
+              "Selecting the fixture failed: " +
+                JSON.stringify(selection?.structuredContent?.error),
+            );
+            const open = selected[1]?.result?.structuredContent?.elements?.find(
+              (e) => e.role === "AXButton" && /^(Open|打开|開啟)$/.test(e.label) && e.element_token,
+            );
+            assert(open, "The owned file chooser has no Open button");
+            const confirmed = await invoke(
+              [select(open), read],
+              "attach the selected fixture receipt",
+            );
+            const activation = confirmed[0]?.result;
+            await evidence("own-browser-picker.json", {
+              fileRole: file.role,
+              nameRole: filename.role,
+              fileActions: file.actions,
+              selectEffect: selection.structuredContent?.effect,
+              openEnabled: open.enabled,
+              openEffect: activation?.structuredContent?.effect,
+              openError: activation?.structuredContent?.error,
+              sheetStillOpen: confirmed[1]?.result?.structuredContent?.elements?.some(
+                (e) => e.role === "AXSheet",
+              ),
+            });
+            assert(activation && !activation.isError, "Open did not accept the selected file");
+            await waitFor(() => receivedUpload, "the signed-in page to receive the verified file");
+            await evidence("own-browser-upload.json", { name, file: downloadName, receivedUpload });
+          } catch (error) {
+            uploadFailure = error;
+            await evidence("own-browser-upload.json", {
+              name,
+              receivedUpload,
+              error: error.message,
+            });
+          }
         }
       } finally {
         if (pid && !before.includes(pid)) {
@@ -325,8 +381,12 @@ export async function verifyRealBrowserFixtures({
     }
     submitted = undefined;
     const benchmark = await saveInBuiltIn(url, value);
-    assert(submitted === value, "The built-in browser did not submit the same fixture value");
+    await waitFor(
+      () => submitted === value,
+      "the built-in browser to submit the same fixture value",
+    );
     await evidence("built-in-browser-form.json", { ...benchmark, landed: true });
+    if (uploadFailure) throw uploadFailure;
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

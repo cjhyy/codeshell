@@ -33,6 +33,7 @@
  * - The user-activity clock is the machine's real one; nothing fakes idleness.
  * - The ⌘⇧Esc stop shortcut stays virtual, so an installed CodeShell keeps it.
  */
+import { performance } from "node:perf_hooks";
 import { execFile as execFileCallback } from "node:child_process";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -771,6 +772,18 @@ try {
         const start = performance.now();
         await send(win, text);
         const turn = await claudeTurn(win, cli, count + 1, { noCard: true });
+        await evidence(
+          "built-in-browser-steps.json",
+          turn.tools.map(({ name, status, body }) => {
+            let result;
+            try {
+              result = JSON.parse(body).result?.content?.[0]?.text;
+            } catch {
+              /* The fixture can return a plain-text missing-ref diagnostic. */
+            }
+            return { name, status, output: (result ?? body ?? "").slice(0, 1400) };
+          }),
+        );
         assert(turn.tools.length === tools.length, "The built-in form sequence did not finish");
         return {
           tools: turn.tools.map((t) => t.name),
