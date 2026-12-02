@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import {
   buildWindowOptions,
@@ -60,11 +61,10 @@ const electronSessionMock = {
 
 class MockBrowserWindow {
   closed = false;
-  readonly webContents = {
-    on: () => undefined,
+  readonly webContents = Object.assign(new EventEmitter(), {
     setWindowOpenHandler: () => undefined,
     setUserAgent: () => undefined,
-  };
+  });
   constructor(_options: unknown) {
     (electronMockState().browserWindows ??= []).push(this);
   }
@@ -75,10 +75,12 @@ class MockBrowserWindow {
     return this.closed;
   }
   close() {
-    this.closed = true;
+    this.destroy();
   }
   destroy() {
+    if (this.closed) return;
     this.closed = true;
+    this.webContents.emit("destroyed");
   }
 }
 
