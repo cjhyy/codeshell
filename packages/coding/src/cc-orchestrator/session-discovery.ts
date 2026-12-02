@@ -149,6 +149,14 @@ function claudeProjectsDir(claudeHome: string): string {
   return join(claudeHome, "projects");
 }
 
+/** Records the CLI writes into the user role: local command echoes and their output. */
+const CLI_ECHO_PREFIXES = [
+  "<local-command-caveat>",
+  "<command-name>",
+  "<local-command-stdout>",
+  "<local-command-stderr>",
+];
+
 /** Extract first *real* user message text, skipping caveat/command noise. */
 function firstUserMessage(lines: string[]): string {
   for (const line of lines) {
@@ -160,6 +168,9 @@ function firstUserMessage(lines: string[]): string {
       continue;
     }
     if (d?.type !== "user") continue;
+    // Compaction summaries and meta records are written by Claude Code, not typed.
+    if (d.isCompactSummary === true || d.isMeta === true || d.isVisibleInTranscriptOnly === true)
+      continue;
     const c = d.message?.content;
     const text =
       typeof c === "string"
@@ -169,7 +180,7 @@ function firstUserMessage(lines: string[]): string {
           : "";
     const t = text.trim();
     if (!t) continue;
-    if (t.startsWith("<local-command-caveat>") || t.startsWith("<command-name>")) continue;
+    if (CLI_ECHO_PREFIXES.some((prefix) => t.startsWith(prefix))) continue;
     return t.slice(0, 200);
   }
   return "";
@@ -332,38 +343,52 @@ function completeSnapshotMessageCount(raw: string) {
   return parseRecentHistory(raw, 1).totalCount;
 }
 
+/** Leading records without cwd or message content (e.g. `mode`) that may precede identity. */
+const MAX_IDENTITY_METADATA_LINES = 8;
+
 /**
- * Read only enough of the first line to recover Claude's top-level cwd
- * identity. The field precedes message content in Claude's records; if a
- * nonstandard record puts it after a large payload, fail closed instead of
- * reading transcript content merely to classify visibility.
+ * Read only enough of the transcript head to recover Claude's top-level cwd
+ * identity. Current Claude Code transcripts may open with short metadata
+ * records (`{"type":"mode",...}`) that carry neither cwd nor message content;
+ * those are skipped. The field precedes message content in Claude's records;
+ * if a nonstandard record puts it after a large payload, fail closed instead
+ * of reading transcript content merely to classify visibility.
  */
-function readSessionIdentityCwd(file: string, maxBytes = 4 * 1024): string | undefined {
+function readSessionIdentityCwd(file: string, maxBytes = 16 * 1024): string | undefined {
   const fd = openRegularSessionFile(file);
   try {
     const buffer = Buffer.alloc(maxBytes);
     let total = 0;
+    let lineStart = 0;
+    let skipped = 0;
     while (total < maxBytes) {
       const read = readSync(fd, buffer, total, Math.min(256, maxBytes - total), total);
       if (read === 0) return undefined;
       total += read;
       const text = buffer.subarray(0, total).toString("utf-8");
-      const newline = text.indexOf("\n");
-      const firstLine = newline >= 0 ? text.slice(0, newline) : text;
-      const cwdIndex = firstLine.indexOf('"cwd"');
-      const messageIndex = firstLine.indexOf('"message"');
-      if (messageIndex >= 0 && (cwdIndex < 0 || cwdIndex > messageIndex)) return undefined;
-      if (cwdIndex < 0) {
-        if (newline >= 0) return undefined;
-        continue;
-      }
-      const match = firstLine.slice(cwdIndex).match(/^"cwd"\s*:\s*("(?:\\.|[^"\\])*")/);
-      if (!match) continue;
-      try {
-        const cwd = JSON.parse(match[1]!) as unknown;
-        return typeof cwd === "string" ? cwd : undefined;
-      } catch {
-        return undefined;
+      for (;;) {
+        const newline = text.indexOf("\n", lineStart);
+        const line = newline >= 0 ? text.slice(lineStart, newline) : text.slice(lineStart);
+        const cwdIndex = line.indexOf('"cwd"');
+        const messageIndex = line.indexOf('"message"');
+        if (messageIndex >= 0 && (cwdIndex < 0 || cwdIndex > messageIndex)) return undefined;
+        if (cwdIndex >= 0) {
+          const match = line.slice(cwdIndex).match(/^"cwd"\s*:\s*("(?:\\.|[^"\\])*")/);
+          if (!match) {
+            if (newline >= 0) return undefined;
+            break;
+          }
+          try {
+            const cwd = JSON.parse(match[1]!) as unknown;
+            return typeof cwd === "string" ? cwd : undefined;
+          } catch {
+            return undefined;
+          }
+        }
+        if (newline < 0) break;
+        // A complete metadata record: neither identity nor content.
+        if (++skipped > MAX_IDENTITY_METADATA_LINES) return undefined;
+        lineStart = newline + 1;
       }
     }
     return undefined;
