@@ -153,6 +153,12 @@ export class ExternalRuntimeMirror {
   }
 }
 
+import type {
+  ExternalRuntimeMainCallbacks,
+  ExternalRuntimeSubmissionHooks,
+} from "./external-runtime-main-callbacks.js";
+import { ExternalRuntimeWorkspaceLeases } from "./external-runtime-workspace-leases.js";
+
 type Service = import("./external-runtime-service.js").ExternalRuntimeService;
 type StartRequest = import("./external-runtime-service.js").ExternalRuntimeStartRequest;
 type Started = Awaited<ReturnType<Service["ensure"]>>;
@@ -165,33 +171,6 @@ export type ExternalRuntimeControlStartRequest = Omit<StartRequest, "startAuthor
    */
   authorize?: () => void | Promise<void>;
 };
-
-/** Main-side table the runtime calls back into by token while a start is in flight. */
-export class ExternalRuntimeStartAuthorities {
-  private readonly checks = new Map<string, () => void | Promise<void>>();
-  private next = 0;
-
-  async around<T>(
-    authorize: (() => void | Promise<void>) | undefined,
-    start: (startAuthority: string | undefined) => Promise<T>,
-  ): Promise<T> {
-    if (!authorize) return start(undefined);
-    await authorize();
-    const token = `start-${++this.next}`;
-    this.checks.set(token, authorize);
-    try {
-      return await start(token);
-    } finally {
-      this.checks.delete(token);
-    }
-  }
-
-  async authorize(startAuthority: string): Promise<void> {
-    const check = this.checks.get(startAuthority);
-    if (!check) throw new Error("external runtime start authority expired");
-    await check();
-  }
-}
 
 /** What Main learns from a start; serializable stand-in for the session object. */
 export interface ExternalRuntimeStarted {
@@ -208,15 +187,22 @@ type Async<F> = F extends (...args: infer A) => infer R ? (...args: A) => Promis
  * become an RPC to the Desktop Host. `epoch` replaces service object identity
  * as the "the runtime domain restarted" fence.
  *
- * Start requests are serializable apart from Main's `authorize`; 1c does the
- * same for the send hooks and workspace mutations.
+ * What crosses to the runtime is plain data: Main's `authorize` and send
+ * hooks stay in `ExternalRuntimeMainCallbacks` and are named by token, and a
+ * workspace mutation runs in Main between `begin` and `end` of a lease.
  */
 export interface ExternalRuntimeControl {
   readonly epoch: number;
   isEnabled(): boolean;
   ensure(request: ExternalRuntimeControlStartRequest): Promise<ExternalRuntimeStarted>;
   ensureContinuation(request: ExternalRuntimeControlStartRequest): Promise<ExternalRuntimeStarted>;
-  send: Async<Service["send"]>;
+  send(
+    sessionId: string,
+    input: Parameters<Service["send"]>[1],
+    callerWebContentsId?: number,
+    expectedGoal?: Parameters<Service["send"]>[3],
+    hooks?: ExternalRuntimeSubmissionHooks,
+  ): ReturnType<Service["send"]>;
   stop: Async<Service["stop"]>;
   interrupt: Async<Service["interrupt"]>;
   releaseIdle: Async<Service["releaseIdle"]>;
@@ -230,7 +216,12 @@ export interface ExternalRuntimeControl {
   assertOutputRecoveryIdle: Async<Service["assertOutputRecoveryIdle"]>;
   quiesceForOutputRecovery: Async<Service["quiesceForOutputRecovery"]>;
   revokeProjectTrust: Async<Service["revokeProjectTrust"]>;
-  withWorkspaceMutation: Service["withWorkspaceMutation"];
+  /** Runs `mutate` in Main while the runtime holds the Session; see `ExternalRuntimeWorkspaceLeases`. */
+  withWorkspaceMutation<T>(
+    sessionId: string,
+    mutate: (beforePersist?: () => Promise<void>) => Promise<T>,
+    callerWebContentsId?: number,
+  ): Promise<T>;
   stopOwnedBy: Async<Service["stopOwnedBy"]>;
   stopAll: Async<Service["stopAll"]>;
 }
@@ -248,13 +239,14 @@ export function inProcessControl(
   service: Service,
   epoch: number,
   mirror: ExternalRuntimeMirror,
-  authorities: ExternalRuntimeStartAuthorities,
+  callbacks: ExternalRuntimeMainCallbacks,
 ): ExternalRuntimeControl {
+  const leases = new ExternalRuntimeWorkspaceLeases(service.withWorkspaceMutation.bind(service));
   const start = async (
     method: "ensure" | "ensureContinuation",
     { authorize, ...request }: ExternalRuntimeControlStartRequest,
   ): Promise<ExternalRuntimeStarted> => {
-    const session = await authorities.around(authorize, (startAuthority) =>
+    const session = await callbacks.aroundStart(authorize, (startAuthority) =>
       service[method]({ ...request, ...(startAuthority ? { startAuthority } : {}) }),
     );
     return { ...started(session), runtimeEpoch: mirror.runtimeEpoch(request.sessionId) };
@@ -268,7 +260,10 @@ export function inProcessControl(
     isEnabled: () => service.isEnabled(),
     ensure: (request) => start("ensure", request),
     ensureContinuation: (request) => start("ensureContinuation", request),
-    send: call("send") as ExternalRuntimeControl["send"],
+    send: (sessionId, input, callerWebContentsId, expectedGoal, hooks) =>
+      callbacks.aroundSubmission(hooks, (submission) =>
+        service.send(sessionId, input, callerWebContentsId, expectedGoal, submission),
+      ),
     stop: call("stop") as ExternalRuntimeControl["stop"],
     interrupt: call("interrupt") as ExternalRuntimeControl["interrupt"],
     releaseIdle: call("releaseIdle") as ExternalRuntimeControl["releaseIdle"],
@@ -286,7 +281,14 @@ export function inProcessControl(
       "quiesceForOutputRecovery",
     ) as ExternalRuntimeControl["quiesceForOutputRecovery"],
     revokeProjectTrust: call("revokeProjectTrust") as ExternalRuntimeControl["revokeProjectTrust"],
-    withWorkspaceMutation: service.withWorkspaceMutation.bind(service),
+    withWorkspaceMutation: async (sessionId, mutate, callerWebContentsId) => {
+      const { lease, runtime } = await leases.begin(sessionId, callerWebContentsId);
+      try {
+        return await mutate(runtime ? () => leases.beforePersist(lease) : undefined);
+      } finally {
+        await leases.end(lease);
+      }
+    },
     stopOwnedBy: call("stopOwnedBy") as ExternalRuntimeControl["stopOwnedBy"],
     stopAll: call("stopAll") as ExternalRuntimeControl["stopAll"],
   };

@@ -9,10 +9,10 @@ import {
 } from "./external-runtime-service.js";
 import {
   ExternalRuntimeMirror,
-  ExternalRuntimeStartAuthorities,
   inProcessControl,
   type ExternalRuntimeControl,
 } from "./external-runtime-control.js";
+import { ExternalRuntimeMainCallbacks } from "./external-runtime-main-callbacks.js";
 import { dlog } from "./desktop-logger.js";
 import type { DesktopModule } from "./desktop-shutdown.js";
 import {
@@ -24,7 +24,7 @@ interface ExternalRuntimeModuleOptions {
   approvals: ConstructorParameters<typeof ExternalRuntimeApprovals>[0];
   service: Omit<
     ExternalRuntimeServiceDeps,
-    "memory" | "requestApproval" | "cancelApprovals" | "authorizeStart"
+    "memory" | "requestApproval" | "cancelApprovals" | "mainCallbacks"
   >;
 }
 
@@ -94,10 +94,10 @@ export function createExternalRuntimeModule(
       installBrowserHostHooks({
         ownerWebContentsId: deps.approvals.ownerWebContentsId,
       });
-      const authorities = new ExternalRuntimeStartAuthorities();
+      const callbacks = new ExternalRuntimeMainCallbacks();
       service = new ExternalRuntimeService({
         ...deps.service,
-        authorizeStart: (startAuthority) => authorities.authorize(startAuthority),
+        mainCallbacks: callbacks,
         memory: new ExternalRuntimeMemory({
           infer: deps.memoryInference,
           featureFlags: deps.service.featureFlags,
@@ -107,7 +107,7 @@ export function createExternalRuntimeModule(
         cancelApprovals: (sessionId) => runtimeApprovals.cancelSession(sessionId),
       });
       unsubscribeViews = service.subscribeViews((sessionId, view) => mirror.apply(sessionId, view));
-      control = inProcessControl(service, ++epoch, mirror, authorities);
+      control = inProcessControl(service, ++epoch, mirror, callbacks);
     },
     dispose() {
       // Stop captured children before clearing the publicly reachable service, as Main did.

@@ -28,6 +28,10 @@ import {
   ExternalRuntimeToolPresets,
   type ExternalRuntimeToolPreset,
 } from "./external-runtime-tool-presets.js";
+import {
+  submissionHooks,
+  type ExternalRuntimeMainCallbackPort,
+} from "./external-runtime-main-callbacks.js";
 import { startExternalRuntimeSession } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import {
   answerCodexUserInput,
@@ -145,15 +149,6 @@ export type DesktopExternalRuntimeTurnInput = ExternalRuntimeTurnInput & {
   trigger?: SessionRunTrigger;
 };
 
-export interface ExternalRuntimeSubmissionHooks {
-  /** Revalidate host authority inside the actual queue, before any input/Goal mutation. */
-  beforeInput: () => Promise<void>;
-  /** Synchronous final socket/selection fence after the asynchronous checks. */
-  assertInputOwner?: () => void;
-  /** Observational ack only after the canonical user and journal have committed. */
-  accepted: () => void;
-}
-
 export interface ExternalRuntimeStartRequest {
   kind: ExternalRuntimeKind;
   sessionId: string;
@@ -177,7 +172,7 @@ export interface ExternalRuntimeStartRequest {
   /** The renderer that owns this session's host-loopback surface. */
   ownerWebContentsId?: number;
   /**
-   * Caller authority, checked through `deps.authorizeStart` only until startup
+   * Caller authority, checked through `mainCallbacks.authorizeStart` only until startup
    * completes; never a turn lease.
    */
   startAuthority?: string;
@@ -204,8 +199,8 @@ export interface ExternalRuntimeBackgroundWorkDelivery {
 export interface ExternalRuntimeServiceDeps {
   /** Resolved feature flags for this workspace. */
   featureFlags: () => FeatureFlagOverrides;
-  /** Rechecks the caller authority a start request names; throws when it is gone. */
-  authorizeStart?: (startAuthority: string) => Promise<void>;
+  /** Main callbacks that start requests and submissions name by token. */
+  mainCallbacks?: ExternalRuntimeMainCallbackPort;
   /** Whether the owner renderer still exists; omitted means it does. */
   ownerAlive?: (webContentsId: number) => boolean;
   /**
@@ -564,7 +559,7 @@ export class ExternalRuntimeService {
   }
 
   private async authorizeStart(startAuthority: string | undefined): Promise<void> {
-    if (startAuthority !== undefined) await this.deps.authorizeStart!(startAuthority);
+    if (startAuthority !== undefined) await this.deps.mainCallbacks!.authorizeStart(startAuthority);
   }
 
   private ownerClosed(request: ExternalRuntimeStartRequest): boolean {
@@ -1582,10 +1577,11 @@ export class ExternalRuntimeService {
     input: DesktopExternalRuntimeTurnInput | string,
     callerWebContentsId?: number,
     expectedGoal?: { goalId: string; revision: number },
-    hooks?: ExternalRuntimeSubmissionHooks,
+    submission?: string,
   ): Promise<ExternalRuntimeTurnOutcome> {
     const turnInput = typeof input === "string" ? { text: input } : input;
     assertExternalSubmission(turnInput);
+    const hooks = submissionHooks(this.deps.mainCallbacks, submission);
     let profileResult: Record<string, unknown> | undefined;
     const outcome = await this.submit(
       sessionId,
@@ -1607,7 +1603,7 @@ export class ExternalRuntimeService {
     resolveInput: () => DesktopExternalRuntimeTurnInput | undefined,
     callerWebContentsId?: number,
     expectedGoal?: { goalId: string; revision: number },
-    hooks?: ExternalRuntimeSubmissionHooks,
+    hooks?: { beforeInput(): Promise<void>; accepted(): void },
     initialBackground?: () => BackgroundResultDelivery | undefined,
   ): Promise<ExternalRuntimeTurnOutcome> {
     this.workspaceMutations.assertAvailable(sessionId);
@@ -1659,7 +1655,6 @@ export class ExternalRuntimeService {
         };
       if (hooks) {
         await hooks.beforeInput();
-        hooks.assertInputOwner?.();
         this.assertOwner(sessionId, callerWebContentsId);
         if (
           this.sessions.get(sessionId) !== entry ||
