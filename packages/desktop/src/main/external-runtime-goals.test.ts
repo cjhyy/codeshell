@@ -74,7 +74,9 @@ describe("external Goal lifecycle", () => {
     ]);
     expect(goals.get(sessionId).setAtMs).toBe(10_000);
     const restored = new ExternalRuntimeGoals(() => {});
-    expect(restored.get(sessionId)).toEqual(goals.get(sessionId));
+    // Another process knows the Goal, not the run this one is still driving.
+    const { progress: _live, ...persistedView } = goals.get(sessionId);
+    expect(restored.get(sessionId)).toEqual(persistedView);
     goals.end(run);
     expect(goals.start(sessionId)?.goal.goalId).toBe(run.goal.goalId);
     expect(events).toHaveLength(1);
@@ -226,6 +228,37 @@ describe("external Goal lifecycle", () => {
     goals.afterTurn(resumed, 10, "继续处理");
     goals.end(resumed);
     expect(manager.readGoalProgress(sessionId)).toMatchObject({ rounds: 3, activeMs: 8_000 });
+  });
+
+  test("get reports the turns and time of a run that is still going", () => {
+    const minute = 60_000;
+    const first = goals.start(sessionId, "持续迭代五小时")!;
+    now += 10 * minute;
+    goals.afterTurn(first, 10, "第一轮");
+    goals.end(first);
+    expect(goals.get(sessionId).progress).toEqual({ rounds: 1, activeMs: 10 * minute });
+
+    // One host run then spans several automatic continuations without ending.
+    const run = goals.start(sessionId)!;
+    now += 30 * minute;
+    goals.afterTurn(run, 10, "第二轮");
+    now += 20 * minute;
+    expect(manager.readGoalProgress(sessionId)).toMatchObject({ rounds: 1, activeMs: 10 * minute });
+    expect(goals.get(sessionId).progress).toEqual({ rounds: 2, activeMs: 60 * minute });
+    goals.end(run);
+    expect(goals.get(sessionId).progress).toEqual({ rounds: 2, activeMs: 60 * minute });
+  });
+
+  test("the instruction states the time spent and the current time", () => {
+    const run = goals.start(sessionId, "持续迭代五小时")!;
+    const setAt = now;
+    now += 3 * 3_600_000 + 5 * 60_000;
+    goals.afterTurn(run, 10, "还在做");
+    const text = goals.instruction(run);
+    expect(text).toContain("for 3h 5m over 1 turn");
+    expect(text).toContain(`set at ${new Date(setAt).toISOString()}; it is now`);
+    expect(text).toContain(`is now ${new Date(now).toISOString()}.`);
+    expect(text).toContain("names a duration or a deadline");
   });
 
   test("pausing freezes time before an in-flight provider call has completed", () => {
