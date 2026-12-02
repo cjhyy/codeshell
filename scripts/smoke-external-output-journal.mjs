@@ -182,17 +182,27 @@ for (const kind of ["codex", "claude-code"]) {
     assert(Buffer.byteLength(expected) > 8 * 1024 * 1024);
     assert.equal(hash(outcome.text), hash(expected));
     assert.equal(wrongOwner.length, 0);
+    // Deltas go out live without a cursor; every other frame carries one.
+    const liveDelta = (event) =>
+      event.type === "text_delta" ||
+      event.type === "thinking_delta" ||
+      event.type === "tool_use_args_delta";
     assert(
       live.every(
         (frame) =>
           frame.channel === "agent:streamEvent" &&
-          frame.event.outputCursor &&
+          (liveDelta(frame.event) ? !frame.event.outputCursor : frame.event.outputCursor) &&
           frame.epoch === snapshots.epoch,
       ),
     );
-    for (let index = 1; index < live.length; index++)
+    const cursored = live.filter((frame) => frame.event.outputCursor);
+    assert(cursored.length > 0);
+    for (let index = 1; index < cursored.length; index++)
       assert.equal(
-        compareOutputCursors(live[index].event.outputCursor, live[index - 1].event.outputCursor),
+        compareOutputCursors(
+          cursored[index].event.outputCursor,
+          cursored[index - 1].event.outputCursor,
+        ),
         1,
       );
     assert.notEqual(snapshots.get(id).outputUnpaired, true);
@@ -682,7 +692,15 @@ for (const mode of ["stop", "replace"]) {
     assert.equal(state.turnSeq, 1);
     assert.equal(state.turnCount, 2);
     assert.equal(live.filter(({ event }) => event.type === "turn_complete").length, 1);
-    assert(live.every(({ event }) => typeof event.outputCursor === "string"));
+    assert(
+      live.every(
+        ({ event }) =>
+          event.type === "text_delta" ||
+          event.type === "thinking_delta" ||
+          event.type === "tool_use_args_delta" ||
+          typeof event.outputCursor === "string",
+      ),
+    );
     const recovered = await recover(id, snapshots);
     assert.equal(hash(assistantText(recovered)), hash(part(0) + part(0)));
     assert.equal(recovered.state.messages.filter((item) => item.kind === "user").length, 1);

@@ -169,13 +169,34 @@ try {
       ),
     textSession,
   );
-  const firstCursor = first.env.event.outputCursor;
-  assert.ok(firstCursor, "Paired live text has its durable cursor");
+  assert.equal(first.env.event.outputCursor, undefined, "Live text goes out before its journal");
   assert.ok(
     Number.isSafeInteger(first.env.seq) && first.env.epoch,
     "Live text belongs to a Host snapshot sequence",
   );
-  assert(expectedText.startsWith(first.env.event.text) && first.env.event.text !== expectedText);
+  // The quiet-run timer journals the shown prefix and announces where it ends.
+  await win.waitForFunction(
+    (id) =>
+      window.__agentProbe.events.some(
+        ({ env }) => env.sessionId === id && env.event.type === "output_checkpoint",
+      ),
+    textSession,
+  );
+  const shown = await win.evaluate((id) => {
+    const rows = window.__agentProbe.events.filter(({ env }) => env.sessionId === id);
+    const at = rows.findIndex(({ env }) => env.event.type === "output_checkpoint");
+    return {
+      text: rows
+        .slice(0, at)
+        .filter(({ env }) => env.event.type === "text_delta")
+        .map(({ env }) => env.event.text)
+        .join(""),
+      checkpoint: rows[at].env,
+    };
+  }, textSession);
+  const firstCursor = shown.checkpoint.event.outputCursor;
+  assert.ok(firstCursor, "The checkpoint carries the durable cursor of the shown text");
+  assert(expectedText.startsWith(shown.text) && shown.text !== expectedText);
   const direct = first.at >= pause.begin && first.at < pause.end;
   // Drop the document with its outstanding agent/run and release the retained
   // provider suffix before installing this test's next live listener.
@@ -199,13 +220,13 @@ try {
       const page = await window.codeshell.getSessionOutputJournal(id, { after: cursor });
       return { snapshot, page };
     },
-    { id: textSession, cursor: firstCursor, seq: first.env.seq },
+    { id: textSession, cursor: firstCursor, seq: shown.checkpoint.seq },
   );
   const suffix = missed.page.frames
     .filter((frame) => frame.event?.type === "text_delta")
     .map((frame) => frame.event.text)
     .join("");
-  assert.equal(first.env.event.text + suffix, expectedText);
+  assert.equal(shown.text + suffix, expectedText);
   assert(
     !missed.page.frames.some((frame) => frame.cursor === firstCursor),
     "The replay cursor is exclusive",
