@@ -9,7 +9,7 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 export interface PtyOwner {
   readonly id: number;
   isDestroyed(): boolean;
@@ -27,6 +27,7 @@ export interface PtyOwner {
 }
 import { dlog } from "./desktop-logger.js";
 import { ptyEntryPath } from "./pty-entry.mjs";
+import { restoreBanner, trimHistory, type TerminalHistoryStore } from "./terminal-history-store.js";
 
 const require = createRequire(import.meta.url);
 
@@ -37,6 +38,8 @@ interface IPty {
   resize(cols: number, rows: number): void;
   kill(signal?: string): void;
   readonly pid: number;
+  /** Foreground process name (node-pty on macOS/Linux). */
+  readonly process?: string;
 }
 
 interface NodePty {
@@ -198,7 +201,19 @@ interface Session {
   /** The client that typed, resized or attached last; only it answers terminal queries. */
   activeKey: string | undefined;
   remotes: Map<string, PtyRemoteViewer>;
+  /** Bucket-free key of the saved text; absent when history is not kept. */
+  historyKey?: string;
+  shellName: string;
+  dirty: boolean;
+  flushTimer?: ReturnType<typeof setTimeout>;
 }
+
+let historyStore: TerminalHistoryStore | null = null;
+/** Host composition injects the store; tests pass null to disable. */
+export function configureTerminalHistory(store: TerminalHistoryStore | null): void {
+  historyStore = store;
+}
+const FLUSH_DELAY_MS = 5_000;
 
 const OWNER_SIZE_KEY = "\0owner";
 
@@ -255,9 +270,42 @@ function sessionForOwner(wc: PtyOwner, sessionId: string, action: string): Sessi
   return s;
 }
 
-function killSession(sessionId: string): void {
+function scheduleFlush(s: Session): void {
+  if (!historyStore || !s.historyKey) return;
+  s.dirty = true;
+  if (s.flushTimer) return;
+  s.flushTimer = setTimeout(() => {
+    s.flushTimer = undefined;
+    if (!s.dirty || !historyStore || !s.historyKey) return;
+    s.dirty = false;
+    historyStore.save(s.historyKey, s.buffer).catch((e) => {
+      dlog("main", "pty.history.save.error", { error: String(e) });
+    });
+  }, FLUSH_DELAY_MS);
+  (s.flushTimer as { unref?: () => void }).unref?.();
+}
+
+function flushSync(s: Session): void {
+  if (s.flushTimer) clearTimeout(s.flushTimer);
+  s.flushTimer = undefined;
+  if (!s.dirty || !historyStore || !s.historyKey) return;
+  s.dirty = false;
+  try {
+    historyStore.saveSync(s.historyKey, s.buffer);
+  } catch (e) {
+    dlog("main", "pty.history.flush.error", { error: String(e) });
+  }
+}
+
+function killSession(sessionId: string, history: "keep" | "forget" = "keep"): void {
   const s = sessions.get(sessionId);
   if (!s) return;
+  if (history === "keep") flushSync(s);
+  else {
+    if (s.flushTimer) clearTimeout(s.flushTimer);
+    s.flushTimer = undefined;
+    if (s.historyKey) historyStore?.forget(s.historyKey);
+  }
   try {
     s.pty.kill();
   } catch {
@@ -296,6 +344,7 @@ export interface PtyStartOpts {
   cwd?: string;
   cols?: number;
   rows?: number;
+  historyKey?: string;
 }
 
 export type PtyStartResult = { ok: true; pid: number } | { ok: false; detail: string };
@@ -340,7 +389,7 @@ export function ptyStart(wc: PtyOwner, opts: PtyStartOpts): PtyStartResult {
 function spawnSession(
   sessionId: string,
   owner: PtyOwner | null,
-  opts: { cwd?: string; cols?: number; rows?: number },
+  opts: { cwd?: string; cols?: number; rows?: number; historyKey?: string },
 ): PtyStartResult {
   const shell = resolveShell();
   // Login + interactive so the user gets their normal prompt/aliases.
@@ -376,14 +425,26 @@ function spawnSession(
     sizes: new Map(owner ? [[OWNER_SIZE_KEY, { cols, rows }]] : []),
     activeKey: owner ? OWNER_SIZE_KEY : undefined,
     remotes: new Map(),
+    shellName: basename(shell).replace(/^-/, ""),
+    dirty: false,
   };
   sessions.set(sessionId, session);
+  if (opts.historyKey && historyStore) {
+    session.historyKey = opts.historyKey;
+    const saved = historyStore.load(opts.historyKey);
+    if (saved?.text) {
+      session.buffer = trimHistory(saved.text + restoreBanner(saved.savedAt));
+      if (owner && !owner.isDestroyed())
+        owner.send("pty:data", { sessionId, data: session.buffer, replay: true });
+    }
+  }
   dlog("main", "pty.start", { sessionId, shell, cwd, pid: pty.pid, remote: owner === null });
 
   pty.onData((data) => {
     const s = sessions.get(sessionId);
     if (s !== session) return;
     appendBuffer(s, data);
+    scheduleFlush(s);
     if (ownerAlive(s)) s.webContents.send("pty:data", { sessionId, data });
     for (const viewer of s.remotes.values()) viewer.onData(data);
   });
@@ -394,6 +455,7 @@ function spawnSession(
       s.webContents.send("pty:exit", { sessionId, exitCode, signal });
     }
     for (const viewer of s.remotes.values()) viewer.onExit(exitCode, signal);
+    flushSync(s);
     sessions.delete(sessionId);
     dlog("main", "pty.exit", { sessionId, exitCode, signal });
   });
@@ -442,9 +504,36 @@ export function ptyResize(wc: PtyOwner, sessionId: string, cols: number, rows: n
   applyClientSize(sessionId, s, OWNER_SIZE_KEY);
 }
 
-export function ptyKill(wc: PtyOwner, sessionId: string): void {
-  if (!sessionForOwner(wc, sessionId, "kill")) return;
-  killSession(sessionId);
+function foregroundProgram(s: Session): string | null {
+  let name: string | undefined;
+  try {
+    name = s.pty.process;
+  } catch {
+    return null;
+  }
+  if (!name) return null;
+  const base = basename(name).replace(/^-/, "");
+  return base && base !== s.shellName ? base : null;
+}
+
+export interface PtyKillOptions {
+  /** Delete this terminal's saved text (the user closed it). */
+  historyKey?: string;
+  /** Only report whether a program is running; do not kill. */
+  probe?: boolean;
+}
+
+export function ptyKill(
+  wc: PtyOwner,
+  sessionId: string,
+  opts: PtyKillOptions = {},
+): { busy: string | null } {
+  const s = sessions.get(sessionId);
+  if (s && !sessionForOwner(wc, sessionId, "kill")) return { busy: null };
+  if (opts.probe) return { busy: s ? foregroundProgram(s) : null };
+  if (s) killSession(sessionId, "forget");
+  if (opts.historyKey) historyStore?.forget(opts.historyKey);
+  return { busy: null };
 }
 
 /** Kill every pty (called on app quit). */

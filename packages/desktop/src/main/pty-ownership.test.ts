@@ -9,9 +9,10 @@ import {
   writeFileSync as writeRaw,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   _setPtyForTest,
+  configureTerminalHistory,
   ptyAttachRemote,
   ptyDetachRemote,
   ptyKill,
@@ -26,6 +27,7 @@ import {
   ptyRevokeRemoteAccess,
   ptyStart,
   ptyWrite,
+  resolveShell,
 } from "./pty-service.js";
 import {
   HISTORY_MAX_CHARS,
@@ -470,5 +472,79 @@ describe("terminal history store", () => {
     expect(banner).toContain("\x1b[?1049l"); // leave alternate screen
     expect(banner).toContain("\x1b[0m");
     expect(banner).toMatch(/2026-12-0\d \d\d:\d\d/);
+  });
+});
+
+describe("pty history", () => {
+  let dir: string;
+  let store: TerminalHistoryStore;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "pty-hist-"));
+    store = new TerminalHistoryStore(dir);
+    configureTerminalHistory(store);
+  });
+  afterEach(() => {
+    ptyKillAll();
+    configureTerminalHistory(null);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("a new shell replays saved text first, followed by the reset banner", () => {
+    store.saveSync("term:terminal-9", "old output\r\n");
+    const pty = makePty();
+    _setPtyForTest({ spawn: () => pty });
+    const sent: Array<[string, unknown]> = [];
+    const wc = makeWebContents(1, sent);
+    ptyStart(wc, { sessionId: "term:b::s:terminal-9@w", historyKey: "term:terminal-9" });
+    const first = sent[0]![1] as { data: string; replay?: boolean };
+    expect(first.replay).toBe(true);
+    expect(first.data.startsWith("old output\r\n")).toBe(true);
+    expect(first.data).toContain("\x1b[?1049l");
+  });
+
+  test("quitting flushes the live buffer synchronously", () => {
+    const pty = makePty();
+    _setPtyForTest({ spawn: () => pty });
+    ptyStart(makeWebContents(1), { sessionId: "term:b::s:t1@w", historyKey: "term:t1" });
+    pty.emit("$ ls\r\nfile\r\n");
+    ptyKillAll();
+    expect(store.load("term:t1")?.text).toContain("file");
+  });
+
+  test("closing a terminal deletes its saved text", () => {
+    const pty = makePty();
+    _setPtyForTest({ spawn: () => pty });
+    const wc = makeWebContents(1);
+    ptyStart(wc, { sessionId: "term:b::s:t2@w", historyKey: "term:t2" });
+    pty.emit("secret\r\n");
+    expect(ptyKill(wc, "term:b::s:t2@w", { historyKey: "term:t2" })).toEqual({ busy: null });
+    ptyKillAll();
+    expect(store.load("term:t2")).toBeNull();
+    expect(pty.kills).toBe(1);
+  });
+
+  test("probe reports a foreground program and leaves the shell running", () => {
+    const pty = Object.assign(makePty(), { process: "vim" });
+    _setPtyForTest({ spawn: () => pty });
+    const wc = makeWebContents(1);
+    ptyStart(wc, { sessionId: "term:b::s:t3@w", historyKey: "term:t3" });
+    expect(ptyKill(wc, "term:b::s:t3@w", { probe: true })).toEqual({ busy: "vim" });
+    expect(pty.kills).toBe(0);
+  });
+
+  test("probe treats the login shell itself as idle", () => {
+    const pty = Object.assign(makePty(), { process: `-${basename(resolveShell())}` });
+    _setPtyForTest({ spawn: () => pty });
+    const wc = makeWebContents(1);
+    ptyStart(wc, { sessionId: "term:b::s:t4@w" });
+    expect(ptyKill(wc, "term:b::s:t4@w", { probe: true })).toEqual({ busy: null });
+  });
+
+  test("forgetting history works even when the shell is already gone", () => {
+    store.saveSync("term:t5", "x");
+    expect(ptyKill(makeWebContents(1), "term:b::s:t5@w", { historyKey: "term:t5" })).toEqual({
+      busy: null,
+    });
+    expect(store.load("term:t5")).toBeNull();
   });
 });
