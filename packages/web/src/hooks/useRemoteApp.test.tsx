@@ -2515,6 +2515,43 @@ describe("useRemoteApp session unread", () => {
 });
 
 describe("useRemoteApp mobile image sends", () => {
+  test("offline navigation stays put and a composer cannot send to another session", async () => {
+    setupBrowser();
+    const hook = await renderHook(() => useRemoteApp());
+    const ws = FakeWebSocket.instances[0]!;
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({ type: "auth.ok", capabilities: {} });
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        expect(hook.result.current.selectSession("A")).toBe(true);
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        expect(
+          await hook.result.current.sendChat({
+            text: "for B",
+            expectedSessionId: "B",
+            attachments: [],
+          }),
+        ).toBe(false);
+        ws.close();
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        expect(hook.result.current.selectSession("B")).toBe(false);
+        expect(hook.result.current.newSession()).toBe(false);
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.activeSessionId).toBe("A");
+      expect(ws.sent.map((line) => JSON.parse(line).type)).not.toContain("chat.send");
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("an unacknowledged intent cannot reuse its prepared payload in a different session", async () => {
     setupBrowser();
     let uploads = 0;

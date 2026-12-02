@@ -40,6 +40,24 @@ export function ConnectScreen({
     setScanning(true);
   };
 
+  const helpLink = (
+    <Pressable
+      style={[ui.ghostButton, { marginTop: 16 }]}
+      accessibilityRole="link"
+      onPress={() =>
+        void Linking.openURL(
+          "https://github.com/cjhyy/codeshell/blob/main/apps/mobile/guide.zh-CN.md",
+        ).catch(() => {
+          scanningActive.current = false;
+          setScanning(false);
+          setError("使用说明暂时无法打开，请稍后重试。");
+        })
+      }
+    >
+      <Text style={ui.ghostText}>使用说明、隐私与支持</Text>
+    </Pressable>
+  );
+
   if (scanning) {
     return (
       <View style={ui.screen}>
@@ -59,18 +77,8 @@ export function ConnectScreen({
           <Pressable style={ui.ghostButton} onPress={() => setScanning(false)}>
             <Text style={ui.ghostText}>取消</Text>
           </Pressable>
+          {helpLink}
         </View>
-        <Pressable
-          style={[ui.ghostButton, { marginTop: 16 }]}
-          accessibilityRole="link"
-          onPress={() =>
-            void Linking.openURL(
-              "https://github.com/cjhyy/codeshell/blob/main/apps/mobile/guide.zh-CN.md",
-            ).catch(() => setError("使用说明暂时无法打开，请稍后重试。"))
-          }
-        >
-          <Text style={ui.ghostText}>使用说明、隐私与支持</Text>
-        </Pressable>
       </View>
     );
   }
@@ -118,6 +126,7 @@ export function ConnectScreen({
           <Text style={ui.ghostText}>连接</Text>
         </Pressable>
 
+        {helpLink}
         {error ? (
           <Text accessibilityRole="alert" style={styles.error}>
             {error}

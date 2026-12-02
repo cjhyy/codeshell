@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -18,6 +18,7 @@ import { useRemoteApp, type RemoteApp } from "@codeshell/web/hooks/useRemoteApp"
 import type { MobileSessionMeta } from "@cjhyy/code-shell-core";
 import { ChatItemView } from "./ChatItemView";
 import { ApprovalCard } from "./ApprovalCard";
+import { MobileMessageDraft } from "./message-draft";
 import { colors, ui } from "./theme";
 
 const STATUS_LABEL: Record<RemoteApp["status"], string> = {
@@ -50,7 +51,28 @@ export function RemoteScreen({
 }) {
   const app = useRemoteApp();
   const insets = useSafeAreaInsets();
-  const [view, setView] = useState<"sessions" | "chat">("sessions");
+  const [selection, setSelection] = useState<{ id?: string; creationFailures: number }>();
+  const drafts = useRef(new Map<string, MobileMessageDraft>());
+  const [, refreshDraft] = useReducer((revision: number) => revision + 1, 0);
+  const view = selection ? "chat" : "sessions";
+  const sessionId = selection?.id ?? app.activeSessionId;
+  const draft = sessionId ? drafts.current.get(sessionId) : undefined;
+
+  useEffect(() => {
+    if (!selection) return;
+    if (
+      (selection.id && app.activeSessionId !== selection.id) ||
+      (!selection.id && (app.sessionCreationFailures ?? 0) !== selection.creationFailures)
+    ) {
+      setSelection(undefined);
+    } else if (!selection.id && app.activeSessionId) {
+      setSelection({ ...selection, id: app.activeSessionId });
+    }
+    if (sessionId && !drafts.current.has(sessionId)) {
+      drafts.current.set(sessionId, new MobileMessageDraft());
+      refreshDraft();
+    }
+  }, [selection, sessionId, app.activeSessionId, app.sessionCreationFailures]);
 
   useEffect(() => {
     if (app.status === "online") app.refreshSessions();
@@ -68,7 +90,8 @@ export function RemoteScreen({
       <View style={[ui.screen, styles.center, { paddingTop: insets.top }]}>
         <Text style={ui.title}>这台手机还没有和电脑配对</Text>
         <Text style={[ui.muted, styles.centerText]}>
-          配对码只能用一次，10 分钟内有效。请在电脑上打开「手机遥控」，重新生成二维码后再扫。
+          配对码只能用一次，10
+          分钟内有效。如果这台手机曾被撤销，请先在电脑「手机遥控」的设备列表中删除对应的已撤销设备，再生成新的二维码扫码配对。
         </Text>
         <Pressable style={ui.button} onPress={() => onDisconnect()}>
           <Text style={ui.buttonText}>重新扫码</Text>
@@ -83,7 +106,7 @@ export function RemoteScreen({
         app={app}
         origin={origin}
         view={view}
-        onBack={() => setView("sessions")}
+        onBack={() => setSelection(undefined)}
         onLogout={logout}
         onSwitchHost={() => onDisconnect()}
       />
@@ -92,13 +115,23 @@ export function RemoteScreen({
         <SessionList
           app={app}
           onOpen={(id) => {
-            if (id) app.selectSession(id);
-            else app.newSession();
-            setView("chat");
+            if (app.status !== "online") return;
+            if (id ? app.selectSession(id) : app.newSession()) {
+              setSelection({ id, creationFailures: app.sessionCreationFailures ?? 0 });
+            }
           }}
         />
+      ) : sessionId && sessionId === app.activeSessionId && draft ? (
+        <ChatView
+          key={sessionId}
+          app={app}
+          sessionId={sessionId}
+          composer={draft}
+          refreshDraft={refreshDraft}
+          bottomInset={insets.bottom}
+        />
       ) : (
-        <ChatView app={app} bottomInset={insets.bottom} />
+        <ActivityIndicator accessibilityLabel="正在打开会话" color={colors.muted} />
       )}
     </View>
   );
@@ -167,6 +200,7 @@ function SessionList({ app, onOpen }: { app: RemoteApp; onOpen: (id?: string) =>
       return (
         <Pressable
           style={[styles.sessionRow, active && { backgroundColor: colors.panelAlt }]}
+          disabled={app.status !== "online"}
           onPress={() => onOpen(item.id)}
         >
           <View style={ui.row}>
@@ -183,7 +217,7 @@ function SessionList({ app, onOpen }: { app: RemoteApp; onOpen: (id?: string) =>
         </Pressable>
       );
     },
-    [app.unreadSessionIds, app.activeSessionId, onOpen],
+    [app.unreadSessionIds, app.activeSessionId, app.status, onOpen],
   );
 
   return (
@@ -221,11 +255,22 @@ function SessionList({ app, onOpen }: { app: RemoteApp; onOpen: (id?: string) =>
   );
 }
 
-function ChatView({ app, bottomInset }: { app: RemoteApp; bottomInset: number }) {
+function ChatView({
+  app,
+  sessionId,
+  composer,
+  refreshDraft,
+  bottomInset,
+}: {
+  app: RemoteApp;
+  sessionId: string;
+  composer: MobileMessageDraft;
+  refreshDraft: () => void;
+  bottomInset: number;
+}) {
   const list = useRef<FlatList>(null);
   const atBottom = useRef(true);
-  const [draft, setDraft] = useState("");
-  const [sending, setSending] = useState(false);
+  const { text: draft, sending } = composer;
   const running = app.chat.run === "running" || app.chat.run === "waiting";
   const approvals = app.approvals.filter(
     (a) => !a.sessionId || !app.activeSessionId || a.sessionId === app.activeSessionId,
@@ -236,21 +281,9 @@ function ChatView({ app, bottomInset }: { app: RemoteApp; bottomInset: number })
     atBottom.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 80;
   };
 
-  const send = async () => {
-    const text = draft.trim();
-    if (!text || sending) return;
-    setSending(true);
+  const send = () => {
     atBottom.current = true;
-    try {
-      const ok = await app.sendChat({
-        text,
-        attachments: [],
-        onRejected: () => setDraft((current) => current || text),
-      });
-      if (ok) setDraft("");
-    } finally {
-      setSending(false);
-    }
+    return composer.send(app.sendChat, sessionId, refreshDraft);
   };
 
   return (
@@ -308,7 +341,10 @@ function ChatView({ app, bottomInset }: { app: RemoteApp; bottomInset: number })
         <TextInput
           style={[ui.input, styles.composerInput]}
           value={draft}
-          onChangeText={setDraft}
+          onChangeText={(text) => {
+            composer.edit(text);
+            refreshDraft();
+          }}
           placeholder={app.status === "online" ? "给 CodeShell 发消息" : "连接恢复后可发送"}
           placeholderTextColor={colors.muted}
           multiline

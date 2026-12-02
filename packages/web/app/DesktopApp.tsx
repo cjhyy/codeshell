@@ -579,7 +579,7 @@ export function useDesktopController(
     selectSession: (id) => {
       if (app.status !== "online") {
         setError("连接已断开，重新连接后才能切换会话。");
-        return;
+        return false;
       }
       navigationRevision.current += 1;
       pendingCreate.current = null;
@@ -594,13 +594,13 @@ export function useDesktopController(
         const project = projectForCwd(cwd, app.projects);
         app.selectProject(project?.id ?? cwd);
       }
-      app.selectSession(id);
       setError("");
+      return app.selectSession(id);
     },
     newSession: (target, name) => {
       if (app.status !== "online") {
         setError("连接已断开，重新连接后才能新建任务。");
-        return;
+        return false;
       }
       navigationRevision.current += 1;
       setWorkspaceSessionId(undefined);
@@ -616,8 +616,8 @@ export function useDesktopController(
       };
       setCreationNeedsRetry(false);
       setNewDraftId(draftId);
-      app.newSession(selected, name);
       setError("");
+      return app.newSession(selected, name);
     },
     openCcSession: (id, cwd, mode) => {
       if (app.status !== "online") {

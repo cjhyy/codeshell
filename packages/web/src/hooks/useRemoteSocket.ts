@@ -332,8 +332,8 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
             return;
           }
           if (obj.type === "auth.failed" && pairingFallback) {
-            // A fresh QR can intentionally replace credentials revoked on the
-            // desktop. Use that grant once; a failed grant still stops below.
+            // Try the QR once after stale authentication. A revoked device must
+            // first be removed from the desktop device list to pair again.
             deviceStore.clearId();
             const grant = pairingFallback;
             pairingFallback = undefined;
