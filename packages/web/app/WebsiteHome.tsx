@@ -88,18 +88,18 @@ export function WebsiteHome() {
               <span /> 开源 AI Agent 工作空间
             </p>
             <h1 id="public-title">
-              从一个想法开始。
+              在电脑上做，
               <br />
-              <em>把它做下去。</em>
+              <em>用手机继续。</em>
             </h1>
             <p className="public-lead">
-              让对话、文件、模型与工具在同一个工作区协作。
+              用浏览器创建云端项目，或从手机连回自己的电脑。
               <br className="public-desktop-break" />
-              从一个问题开始，逐步推进你的研究、创作与开发。
+              在同一个项目里接着聊、查文件，用你选择的模型继续工作。
             </p>
             <div className="public-actions">
               <a className="public-button primary" href={signedIn ? "/app" : "/signup"}>
-                {signedIn ? "进入工作台" : "开始使用网页版"}
+                {signedIn ? "进入工作台" : "使用邀请码注册"}
                 <span aria-hidden="true">→</span>
               </a>
               <a
@@ -128,20 +128,79 @@ export function WebsiteHome() {
           </figure>
         </section>
 
+        <section className="public-surfaces" aria-labelledby="surfaces-title">
+          <div className="public-section-heading">
+            <div>
+              <p className="public-eyebrow">使用方式</p>
+              <h2 id="surfaces-title">
+                你的项目，
+                <br />
+                在哪里运行？
+              </h2>
+            </div>
+            <p>
+              云端项目在浏览器中打开，本地项目留在自己的电脑上。
+              <br />
+              在手机上可以连接已经配对或开启中继的电脑。
+            </p>
+          </div>
+          <div className="public-surface-list">
+            <article>
+              <span>Web</span>
+              <h3>随时打开的云端工作区</h3>
+              <p>
+                登录网站后创建项目，在云端独立运行环境中管理对话、文件和配置。适合从浏览器开始。
+              </p>
+              <a href={signedIn ? "/app" : "/signup"}>
+                {signedIn ? "进入工作台" : "持邀请码注册"} <span aria-hidden="true">→</span>
+              </a>
+            </article>
+            <article>
+              <span>Desktop</span>
+              <h3>把工作带回桌面</h3>
+              <p>
+                围绕本地项目展开工作，使用模型管理、扩展、面板与自动化。按设备系统选择发布版本。
+              </p>
+              <a href={`${repository}/releases`} target="_blank" rel="noreferrer">
+                查看桌面端下载 <span aria-hidden="true">↗</span>
+              </a>
+            </article>
+            <article id="mobile">
+              <span>Mobile</span>
+              <h3>从手机连接自己的电脑</h3>
+              <p>
+                同一 Wi-Fi 下，用 App
+                扫描桌面端「手机遥控」配对码。外出时，用手机浏览器登录同一账号，选择已开启中继的电脑并完成
+                Passkey 验证。
+              </p>
+              <a href="/app?target=choose">打开电脑列表</a>
+            </article>
+            <article>
+              <span>CLI & SDK</span>
+              <h3>融入现有开发流程</h3>
+              <p>在终端交互运行或执行单次任务，也可以通过 SDK 将 Agent 引擎接入自己的产品。</p>
+              <code>npx @cjhyy/code-shell</code>
+              <a href={`${repository}#quick-start`} target="_blank" rel="noreferrer">
+                阅读快速开始 <span aria-hidden="true">↗</span>
+              </a>
+            </article>
+          </div>
+        </section>
+
         <section id="workspace" className="public-workspace" aria-labelledby="workspace-title">
           <div className="public-section-heading">
             <div>
-              <p className="public-eyebrow">01 / 在工作区里，让事情接着发生</p>
+              <p className="public-eyebrow">工作区示例</p>
               <h2 id="workspace-title">
-                想法有了上下文，
+                打开项目，
                 <br />
-                工作就有了连续性。
+                接着上次的对话。
               </h2>
             </div>
             <p>
               一个项目保存自己的对话、文件和模型配置。
               <br />
-              从第一次提问，到下一次继续，都有迹可循。
+              选择一个示例，看看对话怎样变成项目文件。
             </p>
           </div>
           <div className="public-demo-tabs" role="group" aria-label="选择工作区示例">
@@ -243,11 +302,11 @@ export function WebsiteHome() {
           aria-labelledby="capabilities-title"
         >
           <div className="public-capabilities-intro">
-            <p className="public-eyebrow">02 / 按你的工作方式组合</p>
+            <p className="public-eyebrow">模型与工具</p>
             <h2 id="capabilities-title">
-              模型是起点。
+              接入你的模型，
               <br />
-              工作区，让能力连接起来。
+              选用项目需要的工具。
             </h2>
             <p>用你需要的模型和工具，构建适合当前任务的工作环境。从简单对话开始，按需扩展。</p>
             <a
@@ -297,87 +356,28 @@ export function WebsiteHome() {
           </dl>
         </section>
 
-        <section className="public-surfaces" aria-labelledby="surfaces-title">
-          <div className="public-section-heading">
-            <div>
-              <p className="public-eyebrow">03 / 选择适合你的入口</p>
-              <h2 id="surfaces-title">
-                在浏览器开始，
-                <br />
-                也可以留在自己的电脑。
-              </h2>
-            </div>
-            <p>
-              网页版、桌面端、手机与终端，
-              <br />
-              面向不同的运行环境，使用同一个 Agent 引擎。
-            </p>
-          </div>
-          <div className="public-surface-list">
-            <article>
-              <span>Web</span>
-              <h3>随时打开的云端工作区</h3>
-              <p>
-                登录网站后创建项目，在云端独立运行环境中管理对话、文件和配置。适合从浏览器开始。
-              </p>
-              <a href={signedIn ? "/app" : "/signup"}>
-                {signedIn ? "进入工作台" : "创建网页账号"} <span aria-hidden="true">→</span>
-              </a>
-            </article>
-            <article>
-              <span>Desktop</span>
-              <h3>把工作带回桌面</h3>
-              <p>
-                围绕本地项目展开工作，使用模型管理、扩展、面板与自动化。按设备系统选择发布版本。
-              </p>
-              <a href={`${repository}/releases`} target="_blank" rel="noreferrer">
-                查看桌面端下载 <span aria-hidden="true">↗</span>
-              </a>
-            </article>
-            <article id="mobile">
-              <span>Mobile</span>
-              <h3>从手机连接自己的电脑</h3>
-              <p>
-                同一 Wi-Fi 下，用 App
-                扫描桌面端「手机遥控」配对码。外出时，用手机浏览器登录同一账号，选择已开启中继的电脑并完成
-                Passkey 验证。
-              </p>
-              <a href="/app?target=choose">打开电脑列表</a>
-            </article>
-            <article>
-              <span>CLI & SDK</span>
-              <h3>融入现有开发流程</h3>
-              <p>在终端交互运行或执行单次任务，也可以通过 SDK 将 Agent 引擎接入自己的产品。</p>
-              <code>npx @cjhyy/code-shell</code>
-              <a href={`${repository}#quick-start`} target="_blank" rel="noreferrer">
-                阅读快速开始 <span aria-hidden="true">↗</span>
-              </a>
-            </article>
-          </div>
-        </section>
-
         <section id="start" className="public-start" aria-labelledby="start-title">
           <div>
             <p className="public-eyebrow">从这里开始</p>
             <h2 id="start-title">
-              把第一个想法，
+              第一次使用
               <br />
-              交给一个工作区。
+              CodeShell
             </h2>
             <p>
-              网页版的开始方式很简单。模型服务与 API Key
+              请向管理员领取邀请码。模型服务与 API Key
               由你自行提供，使用费用按所选服务商规则计算。
             </p>
             <a className="public-button primary" href={signedIn ? "/app" : "/signup"}>
-              {signedIn ? "进入工作台" : "创建账号，开始使用"} <span aria-hidden="true">→</span>
+              {signedIn ? "进入工作台" : "使用邀请码注册"} <span aria-hidden="true">→</span>
             </a>
           </div>
           <ol>
             <li>
               <span>1</span>
               <div>
-                <h3>创建账号</h3>
-                <p>使用用户名和密码注册；已开放的其他登录方式会显示在登录页。</p>
+                <h3>用邀请码创建账号</h3>
+                <p>输入邀请码，设置用户名和密码，也可选择 GitHub。已有账号可以直接登录。</p>
               </div>
             </li>
             <li>
@@ -400,6 +400,13 @@ export function WebsiteHome() {
         <section className="public-faq" aria-labelledby="faq-title">
           <h2 id="faq-title">开始之前，你可能想知道</h2>
           <div>
+            <details>
+              <summary>谁需要邀请码？</summary>
+              <p>
+                官网目前采用邀请注册。首次用密码或 GitHub 创建账号都需要管理员发放的邀请码。
+                每个码可创建一个账号，有效期七天。已经注册的用户按原方式登录。
+              </p>
+            </details>
             <details>
               <summary>需要自己准备模型吗？</summary>
               <p>
@@ -428,7 +435,7 @@ export function WebsiteHome() {
           <a className="public-brand" href="/">
             <WebsiteWordmark />
           </a>
-          <p>让想法有上下文，让工作继续。</p>
+          <p>云端工作区与个人电脑远程连接。</p>
         </div>
         <nav aria-label="页脚导航">
           <a href={signedIn ? "/app" : "/login"}>{signedIn ? "进入工作台" : "登录"}</a>
