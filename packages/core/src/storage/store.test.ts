@@ -52,7 +52,7 @@ test("WAL shares committed batches between hosts, isolates sibling roots, and ro
   expect((await readdir(join(dir, ".codeshell-state"))).length).toBe(2);
 });
 
-test("quarantines corruption and unknown schemas together with their sidecars, without changing JSON facts", async () => {
+test("quarantines corruption and unknown schemas with their sidecars, keeps a newer schema, and never changes JSON facts", async () => {
   const dir = await fixture();
   const root = join(dir, "sessions");
   const first = await open(root);
@@ -83,6 +83,25 @@ test("quarantines corruption and unknown schemas together with their sidecars, w
   ]);
   expect(await quarantines()).toHaveLength(2);
   expect(await readFile(facts, "utf8")).toBe('{"title":"preserved"}');
+  await afterUnknown.close();
+  // A later release's next migration is valid data this version cannot read:
+  // fall back to scanning sources and leave the index where it is.
+  const newer = sqliteDriver()!(file);
+  newer.run("INSERT INTO schema_migrations VALUES (?,?)", [5, 0]);
+  newer.close();
+  const older = await open(root);
+  expect(older.mode).toBe("json");
+  await older.close();
+  expect(await quarantines()).toHaveLength(2);
+  const kept = sqliteDriver()!(file);
+  expect(kept.all("SELECT version FROM schema_migrations ORDER BY version")).toEqual([
+    { version: 1 },
+    { version: 2 },
+    { version: 3 },
+    { version: 4 },
+    { version: 5 },
+  ]);
+  kept.close();
 });
 
 test("an incompatible live peer falls back without renaming another process's open WAL", async () => {

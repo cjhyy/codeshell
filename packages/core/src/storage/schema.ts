@@ -55,6 +55,13 @@ const migrations = [
 
 export class UnrecognizedStorageSchema extends Error {}
 
+/**
+ * A later release migrated this index. It is valid data this version cannot
+ * read, never corruption: callers fall back to scanning sources and must not
+ * move or rebuild it.
+ */
+export class NewerStorageSchema extends Error {}
+
 export function migrate(db: StorageDatabase): void {
   const tables = db.all<{ name: string }>(
     "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'",
@@ -74,8 +81,10 @@ export function migrate(db: StorageDatabase): void {
     const applied = db.all<{ version: number }>(
       "SELECT version FROM schema_migrations ORDER BY version",
     );
-    if (applied.length > migrations.length || applied.some(({ version }, i) => version !== i + 1))
+    if (applied.some(({ version }, i) => version !== i + 1))
       throw new UnrecognizedStorageSchema("Unknown storage schema version");
+    if (applied.length > migrations.length)
+      throw new NewerStorageSchema("Storage index was migrated by a newer version");
     for (let i = applied.length; i < migrations.length; i++) {
       db.exec(migrations[i]);
       db.run("INSERT INTO schema_migrations VALUES (?,?)", [i + 1, Date.now()]);
