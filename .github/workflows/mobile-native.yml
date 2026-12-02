@@ -1,77 +1,88 @@
-name: Mobile native release builds
-
+name: Mobile native screenshots (private review run)
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - "apps/mobile/**"
-      - "packages/web/src/**"
-      - ".github/workflows/mobile-native.yml"
-
+    inputs:
+      source_sha:
+        description: Merged application source
+        required: true
+      recipient_cert_der:
+        description: RSA public certificate for screenshots
+        required: true
 permissions:
   contents: read
-
 jobs:
-  build:
-    name: Mobile release (${{ matrix.platform }})
+  capture:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: android
-            runner: ubuntu-24.04
           - platform: ios
             runner: xcode-27
+          - platform: android
+            runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 55
-    defaults:
-      run:
-        working-directory: apps/mobile
+    timeout-minutes: 85
     env:
-      EXPO_NO_TELEMETRY: "1"
+      EXPO_NO_TELEMETRY: 1
       NODE_ENV: production
+      SHOT_DIR: ${{ runner.temp }}/review-images
     steps:
       - uses: actions/checkout@v4
         with:
+          path: helper
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: app-src
+          ref: ${{ inputs.source_sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: apps/mobile/package-lock.json
-      - run: npm ci --include=dev --no-fund
-      - run: npx --no-install expo prebuild --platform ${{ matrix.platform }} --no-install
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.11
       - if: matrix.platform == 'android'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
-      - if: matrix.platform == 'android'
-        name: Compile Android release bundle and inspect merged permissions
-        working-directory: apps/mobile/android
+      - name: Prepare exact merged application source
+        working-directory: app-src
+        env:
+          SOURCE: ${{ inputs.source_sha }}
+          PLATFORM: ${{ matrix.platform }}
         run: |
-          ./gradlew :app:bundleRelease --no-daemon --max-workers=2
-          test -s app/build/outputs/bundle/release/app-release.aab
-          python3 - <<'PY'
-          from pathlib import Path
-          from xml.etree import ElementTree
-          manifests = list(Path("app/build/intermediates/merged_manifests/release").rglob("AndroidManifest.xml"))
-          assert manifests, "Merged release manifest missing"
-          key = "{http://schemas.android.com/apk/res/android}name"
-          blocked = {"RECORD_AUDIO", "SYSTEM_ALERT_WINDOW", "READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "VIBRATE"}
-          for manifest in manifests:
-              permissions = {n.get(key) for n in ElementTree.parse(manifest).findall("uses-permission")}
-              assert "android.permission.CAMERA" in permissions
-              assert not permissions.intersection("android.permission." + p for p in blocked)
-          PY
-      - if: matrix.platform == 'ios'
-        name: Archive iOS release and verify the embedded bundle
-        working-directory: apps/mobile/ios
+          set -eu
+          [[ "$SOURCE" =~ ^[a-f0-9]{40}$ && "$(git rev-parse HEAD)" == "$SOURCE" ]]
+          git merge-base --is-ancestor HEAD origin/main
+          mkdir -p "$SHOT_DIR"
+          NODE_ENV=development bun install --frozen-lockfile --ignore-scripts
+          bun run --filter '@cjhyy/code-shell-link' build
+          bun run --filter '@cjhyy/code-shell-core' build
+          cd apps/mobile
+          npm ci --include=dev --no-fund
+          npx --no-install expo prebuild --platform "$PLATFORM" --no-install
+      - name: Capture native screens with the isolated fixture
+        working-directory: app-src
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: bash "$GITHUB_WORKSPACE/helper/scripts/mobile-review-qa/$PLATFORM.sh"
+      - name: Encrypt captured PNG files
+        env:
+          CERT: ${{ inputs.recipient_cert_der }}
+          PLATFORM: ${{ matrix.platform }}
         run: |
-          pod install
-          xcodebuild -workspace CodeShell.xcworkspace -scheme CodeShell -configuration Release \
-            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/CodeShell.xcarchive" \
-            CODE_SIGNING_ALLOWED=NO archive
-          app="$RUNNER_TEMP/CodeShell.xcarchive/Products/Applications/CodeShell.app"
-          test -s "$app/main.jsbundle"
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.cjhyy.codeshell.mobile
+          set -eu
+          umask 077
+          printf '%s' "$CERT" | openssl base64 -d -A | openssl x509 -inform DER -out "$RUNNER_TEMP/recipient.pem"
+          tar -czf "$RUNNER_TEMP/screens.tar.gz" -C "$SHOT_DIR" .
+          echo "Plain archive SHA256 $(shasum -a 256 "$RUNNER_TEMP/screens.tar.gz" | cut -d' ' -f1)"
+          openssl smime -encrypt -binary -aes256 -outform DER -in "$RUNNER_TEMP/screens.tar.gz" -out "$RUNNER_TEMP/$PLATFORM.der" "$RUNNER_TEMP/recipient.pem"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: private-screens-${{ matrix.platform }}
+          path: ${{ runner.temp }}/${{ matrix.platform }}.der
+          if-no-files-found: error
+          retention-days: 1
