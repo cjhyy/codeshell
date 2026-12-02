@@ -2,7 +2,7 @@
   "expo": {
     "name": "CodeShell",
     "slug": "codeshell-mobile",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -12,7 +12,6 @@
       "infoPlist": {
         "NSCameraUsageDescription": "扫描电脑上的配对二维码",
         "NSAppTransportSecurity": {
-          "NSAllowsArbitraryLoads": true,
           "NSAllowsLocalNetworking": true
         },
         "NSLocalNetworkUsageDescription": "连接同一局域网内电脑上的 CodeShell"
@@ -27,7 +26,7 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.cjhyy.codeshell.mobile",
-      "usesCleartextTraffic": true
+      "blockedPermissions": ["android.permission.RECORD_AUDIO"]
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -36,10 +35,13 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "扫描电脑上的配对二维码"
+          "cameraPermission": "扫描电脑上的配对二维码",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      "./plugins/with-lan-transport.cjs"
     ],
     "scheme": "codeshell"
   }

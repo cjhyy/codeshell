@@ -10,6 +10,7 @@
  * Credentials are namespaced by Host origin, so pairing a second computer never
  * presents the first computer's device secret.
  */
+import { hostStorageKey, parseHostInput, type HostTarget } from "./host-target";
 import { AppState, Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import NetInfo from "@react-native-community/netinfo";
@@ -28,30 +29,6 @@ const SECRET_KEYS = new Set(["cs.deviceSecret"]);
 /** Keys the shared client stores per Host. */
 const HOST_KEYS = ["cs.deviceId", "cs.deviceSecret", "cs.deviceName"] as const;
 const LAST_HOST_KEY = "app.lastHost";
-
-export interface HostTarget {
-  /** `http(s)://host[:port]` */
-  origin: string;
-  /** One-use pairing token from the scanned QR, if any. */
-  pairingToken?: string;
-}
-
-/** Parse a Desktop pairing link (`http://192.168.1.5:7788/mobile?pairing=…`) or a bare origin. */
-export function parseHostInput(input: string): HostTarget | null {
-  const text = input.trim();
-  const origin = /^(https?:\/\/[^/?#\s]+)/i.exec(text)?.[1];
-  if (!origin) return null;
-  const token = /[?&]pairing=([^&#\s]+)/.exec(text)?.[1];
-  return {
-    origin: origin.replace(/\/+$/, ""),
-    ...(token ? { pairingToken: decodeURIComponent(token) } : {}),
-  };
-}
-
-/** Stable SecureStore-safe key (only [A-Za-z0-9._-] are allowed). */
-function hostKey(origin: string, key: string): string {
-  return `h_${origin.replace(/[^A-Za-z0-9]/g, "_")}.${key}`;
-}
 
 const secureStoreUsable = Platform.OS !== "web";
 
@@ -72,7 +49,7 @@ function writePersisted(key: string, value: string | null): void {
       : secret
         ? SecureStore.setItemAsync(key, value)
         : AsyncStorage.setItem(key, value);
-  op.catch((error: unknown) => console.warn("[codeshell] persist failed", key, error));
+  op.catch(() => console.warn("[codeshell] device settings could not be saved"));
 }
 
 class HydratedStore implements RemoteKeyValueStore {
@@ -82,7 +59,7 @@ class HydratedStore implements RemoteKeyValueStore {
   async hydrate(): Promise<void> {
     await Promise.all(
       HOST_KEYS.map(async (key) => {
-        const value = await readPersisted(hostKey(this.origin, key));
+        const value = await readPersisted(hostStorageKey(this.origin, key));
         if (value !== null) this.values.set(key, value);
       }),
     );
@@ -93,16 +70,17 @@ class HydratedStore implements RemoteKeyValueStore {
   }
   setItem(key: string, value: string): void {
     this.values.set(key, value);
-    writePersisted(hostKey(this.origin, key), value);
+    writePersisted(hostStorageKey(this.origin, key), value);
   }
   removeItem(key: string): void {
     this.values.delete(key);
-    writePersisted(hostKey(this.origin, key), null);
+    writePersisted(hostStorageKey(this.origin, key), null);
   }
 }
 
 export async function loadLastHost(): Promise<string | null> {
-  return AsyncStorage.getItem(LAST_HOST_KEY);
+  const saved = await AsyncStorage.getItem(LAST_HOST_KEY);
+  return saved ? (parseHostInput(saved)?.origin ?? null) : null;
 }
 
 export async function forgetLastHost(): Promise<void> {

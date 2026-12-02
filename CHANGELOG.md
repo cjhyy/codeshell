@@ -8,6 +8,9 @@ breaking.
 
 ## [Unreleased]
 
+- Web registration now needs only a username and password. Profile settings show active sessions and login methods. Administrators can see registrations in the past seven days on compatible Account services.
+- Mobile 1.0.1 adds a browser entry for account relay, limits HTTP pairing to local addresses, and namespaces saved pairing credentials by the exact Host origin. Scan a new pairing code once when upgrading.
+
 ## [0.12.0-rc.5] - 2026-12-01
 
 ### Changed

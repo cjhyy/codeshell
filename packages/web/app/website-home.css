@@ -183,15 +183,15 @@
   padding: 26px;
   border: 1px solid #d8cfb5;
   background: #ece7d7;
-  transform: rotate(3deg);
+  transform: rotate(1deg);
   align-self: center;
   margin-top: 10px;
   box-shadow: 4px 7px 0 #e5e3d8;
 }
 .public-hero-note-card > span {
   color: #77705e;
-  font-size: 9px;
-  letter-spacing: 1px;
+  font-size: 14px;
+  letter-spacing: 0.04em;
 }
 .public-note-line {
   border-top: 1px solid #cec5af;
@@ -207,10 +207,6 @@
   align-items: end;
   justify-content: space-between;
   margin-top: 30px;
-}
-.public-note-bottom b {
-  font-size: 33px;
-  font-weight: 400;
 }
 .public-workspace {
   padding: 35px 32px 80px;
@@ -508,7 +504,7 @@
 }
 .public-surface-list {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr));
   gap: 40px;
   margin-top: 45px;
 }
@@ -862,4 +858,13 @@
     margin-top: 28px;
     font-size: 9px;
   }
+}
+
+.public-hero-note-card .public-note-bottom {
+  display: inline-block;
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+#mobile {
+  scroll-margin-top: 2rem;
 }

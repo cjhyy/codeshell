@@ -85,6 +85,7 @@ export function RemoteScreen({
         view={view}
         onBack={() => setView("sessions")}
         onLogout={logout}
+        onSwitchHost={() => onDisconnect()}
       />
       {app.notice ? <Text style={styles.notice}>{app.notice}</Text> : null}
       {view === "sessions" ? (
@@ -109,12 +110,14 @@ function Header({
   view,
   onBack,
   onLogout,
+  onSwitchHost,
 }: {
   app: RemoteApp;
   origin: string;
   view: "sessions" | "chat";
   onBack: () => void;
   onLogout: () => void;
+  onSwitchHost: () => void;
 }) {
   const online = app.status === "online";
   const active = app.sessions.find((s) => s.id === app.activeSessionId);
@@ -139,9 +142,14 @@ function Header({
         </View>
       </View>
       {!online ? (
-        <Pressable onPress={app.reconnectNow} hitSlop={12}>
-          <Text style={styles.headerAction}>重连</Text>
-        </Pressable>
+        <View style={ui.row}>
+          <Pressable onPress={onSwitchHost} hitSlop={6} accessibilityRole="button">
+            <Text style={[styles.headerAction, { marginRight: 12 }]}>换电脑</Text>
+          </Pressable>
+          <Pressable onPress={app.reconnectNow} hitSlop={12}>
+            <Text style={styles.headerAction}>重连</Text>
+          </Pressable>
+        </View>
       ) : view === "sessions" ? (
         <Pressable onPress={onLogout} hitSlop={12} accessibilityLabel="断开并忘记这台电脑">
           <Text style={[styles.headerAction, { color: colors.muted }]}>断开</Text>

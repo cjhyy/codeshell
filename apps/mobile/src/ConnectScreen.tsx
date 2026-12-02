@@ -1,7 +1,8 @@
-import { useState } from "react";
-import { Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { useRef, useState } from "react";
+import { Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
-import { parseHostInput, type HostTarget } from "./platform";
+import { parseHostInput, type HostTarget } from "./host-target";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { colors, ui } from "./theme";
 
 export function ConnectScreen({
@@ -13,13 +14,14 @@ export function ConnectScreen({
 }) {
   const [text, setText] = useState("");
   const [error, setError] = useState(initialError);
+  const scanningActive = useRef(false);
   const [scanning, setScanning] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
 
   const submit = (value: string) => {
     const target = parseHostInput(value);
     if (!target) {
-      setError("没有识别出电脑地址。请扫描桌面端「手机遥控」里的二维码，或粘贴配对链接。");
+      setError("请使用桌面端「手机遥控」生成的配对链接。公网地址需要 HTTPS。");
       return;
     }
     setError(undefined);
@@ -34,6 +36,7 @@ export function ConnectScreen({
         return;
       }
     }
+    scanningActive.current = true;
     setScanning(true);
   };
 
@@ -45,6 +48,8 @@ export function ConnectScreen({
           facing="back"
           barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
           onBarcodeScanned={({ data }) => {
+            if (!scanningActive.current) return;
+            scanningActive.current = false;
             setScanning(false);
             submit(data);
           }}
@@ -60,44 +65,82 @@ export function ConnectScreen({
   }
 
   return (
-    <View style={[ui.screen, styles.container]}>
-      <Text style={styles.brand}>CodeShell</Text>
-      <Text style={[ui.muted, { marginBottom: 28 }]}>连接你电脑上的 CodeShell</Text>
+    <SafeAreaView style={ui.screen}>
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.container}>
+        <Text style={styles.brand}>CodeShell</Text>
+        <Text style={[ui.title, { marginBottom: 8 }]}>连接自己的电脑</Text>
+        <Text style={[ui.muted, { marginBottom: 24 }]}>
+          手机与电脑连接同一 Wi-Fi，在桌面端打开「手机遥控」，选择局域网并生成配对码。
+        </Text>
 
-      <Pressable style={ui.button} onPress={startScan} accessibilityRole="button">
-        <Text style={ui.buttonText}>扫码配对</Text>
-      </Pressable>
+        <Pressable
+          style={ui.button}
+          onPress={() =>
+            void startScan().catch(() => setError("相机暂时不可用，可以粘贴配对链接。"))
+          }
+          accessibilityRole="button"
+        >
+          <Text style={ui.buttonText}>扫码配对</Text>
+        </Pressable>
 
-      <Text style={[ui.muted, { marginTop: 28, marginBottom: 8 }]}>
-        {Platform.OS === "web" ? "粘贴配对链接" : "或者粘贴配对链接 / 电脑地址"}
-      </Text>
-      <TextInput
-        style={ui.input}
-        value={text}
-        onChangeText={setText}
-        placeholder="http://192.168.1.5:7788/mobile?pairing=…"
-        placeholderTextColor={colors.muted}
-        autoCapitalize="none"
-        autoCorrect={false}
-        keyboardType="url"
-        onSubmitEditing={() => submit(text)}
-        accessibilityLabel="配对链接"
-      />
-      <Pressable
-        style={[ui.ghostButton, { marginTop: 12 }]}
-        onPress={() => submit(text)}
-        accessibilityRole="button"
-      >
-        <Text style={ui.ghostText}>连接</Text>
-      </Pressable>
+        <Text style={[ui.muted, { marginTop: 28, marginBottom: 8 }]}>
+          或粘贴配对链接 / 电脑地址
+        </Text>
+        <TextInput
+          style={ui.input}
+          value={text}
+          onChangeText={setText}
+          maxLength={2048}
+          placeholder="http://192.168.1.5:7788/mobile?pairing=…"
+          placeholderTextColor={colors.muted}
+          autoCapitalize="none"
+          autoCorrect={false}
+          keyboardType="url"
+          onSubmitEditing={() => submit(text)}
+          accessibilityLabel="配对链接"
+        />
+        <Pressable
+          style={[ui.ghostButton, { marginTop: 12 }]}
+          onPress={() => submit(text)}
+          accessibilityRole="button"
+        >
+          <Text style={ui.ghostText}>连接</Text>
+        </Pressable>
 
-      {error ? <Text style={styles.error}>{error}</Text> : null}
-    </View>
+        {error ? (
+          <Text accessibilityRole="alert" style={styles.error}>
+            {error}
+          </Text>
+        ) : null}
+        <View style={styles.remote}>
+          <Text style={ui.title}>电脑在其他网络？</Text>
+          <Text style={ui.muted}>在浏览器登录同一账号，用 Passkey 连接已开启中继的电脑。</Text>
+          <Pressable
+            style={ui.ghostButton}
+            accessibilityRole="link"
+            onPress={() =>
+              void Linking.openURL("https://codeshell.site/app?target=choose").catch(() =>
+                setError("无法打开浏览器，请访问 codeshell.site/app。"),
+              )
+            }
+          >
+            <Text style={ui.ghostText}>在浏览器打开电脑列表</Text>
+          </Pressable>
+        </View>
+      </ScrollView>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { paddingHorizontal: 24, justifyContent: "center" },
+  container: { flexGrow: 1, padding: 24, justifyContent: "center" },
+  remote: {
+    marginTop: 26,
+    paddingTop: 18,
+    gap: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+  },
   brand: { color: colors.text, fontSize: 30, fontWeight: "700", marginBottom: 6 },
   error: { color: colors.err, marginTop: 16, fontSize: 14, lineHeight: 20 },
   scanFooter: {

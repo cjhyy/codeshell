@@ -69,7 +69,7 @@ export function WebsiteHome() {
         </a>
         <nav aria-label="官网导航">
           <a href="#workspace">工作区</a>
-          <a href="#capabilities">能力</a>
+          <a href="#mobile">手机连接</a>
           <a href="#start">开始使用</a>
           <a href={`${repository}#readme`} target="_blank" rel="noreferrer">
             文档 <span aria-hidden="true">↗</span>
@@ -112,20 +112,18 @@ export function WebsiteHome() {
             </div>
             <p className="public-hero-note">选择自己的模型服务 · 按项目保存工作 · MIT 开源</p>
           </div>
-          <div className="public-hero-note-card" aria-hidden="true">
-            <span>FROM AN IDEA</span>
+          <aside className="public-hero-note-card" aria-label="手机连接指南">
+            <span>CodeShell Mobile</span>
             <div className="public-note-line" />
             <strong>
-              一个问题。
+              在手机上，
               <br />
-              一份计划。
-              <br />
-              下一步行动。
+              继续电脑里的工作。
             </strong>
-            <span className="public-note-bottom">
-              TO YOUR NEXT STEP <b>↘</b>
-            </span>
-          </div>
+            <a className="public-note-bottom" href="#mobile">
+              查看连接方式
+            </a>
+          </aside>
         </section>
 
         <section id="workspace" className="public-workspace" aria-labelledby="workspace-title">
@@ -308,14 +306,14 @@ export function WebsiteHome() {
               </h2>
             </div>
             <p>
-              网页版、桌面端与终端，
+              网页版、桌面端、手机与终端，
               <br />
               面向不同的运行环境，使用同一个 Agent 引擎。
             </p>
           </div>
           <div className="public-surface-list">
             <article>
-              <span>01 / WEB</span>
+              <span>Web</span>
               <h3>随时打开的云端工作区</h3>
               <p>
                 登录网站后创建项目，在云端独立运行环境中管理对话、文件和配置。适合从浏览器开始。
@@ -325,7 +323,7 @@ export function WebsiteHome() {
               </a>
             </article>
             <article>
-              <span>02 / DESKTOP</span>
+              <span>Desktop</span>
               <h3>把工作带回桌面</h3>
               <p>
                 围绕本地项目展开工作，使用模型管理、扩展、面板与自动化。按设备系统选择发布版本。
@@ -334,8 +332,18 @@ export function WebsiteHome() {
                 查看桌面端下载 <span aria-hidden="true">↗</span>
               </a>
             </article>
+            <article id="mobile">
+              <span>Mobile</span>
+              <h3>从手机连接自己的电脑</h3>
+              <p>
+                同一 Wi-Fi 下，用 App
+                扫描桌面端「手机遥控」配对码。外出时，用手机浏览器登录同一账号，选择已开启中继的电脑并完成
+                Passkey 验证。
+              </p>
+              <a href="/app?target=choose">打开电脑列表</a>
+            </article>
             <article>
-              <span>03 / CLI & SDK</span>
+              <span>CLI & SDK</span>
               <h3>融入现有开发流程</h3>
               <p>在终端交互运行或执行单次任务，也可以通过 SDK 将 Agent 引擎接入自己的产品。</p>
               <code>npx @cjhyy/code-shell</code>

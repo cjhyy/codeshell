@@ -170,7 +170,7 @@ test("reviewed complete source pin rejects unknown patches, extra fields and cha
   const ws = createTestStockWebSocketPackage(sourceAnchor);
   const pin = ws.pin;
   try {
-    expect(pin.packageVersion).toBe("8.21.0");
+    expect(pin.packageVersion).toBe("8.23.1");
     for (const changed of [
       { ...pin, packageVersion: "8.21.99" },
       { ...pin, sourceHash: "a".repeat(64) },

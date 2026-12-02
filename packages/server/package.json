@@ -69,9 +69,9 @@
     "@cjhyy/code-shell-capability-coding": "workspace:*",
     "@cjhyy/code-shell-core": "workspace:*",
     "@cjhyy/code-shell-web": "workspace:*",
-    "@modelcontextprotocol/sdk": "^1.31.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/ws": "^8.18.1",
-    "ws": "^8.21.0",
+    "ws": "^8.23.1",
     "@cjhyy/code-shell-link": "workspace:*",
     "@cjhyy/code-shell-host": "workspace:*"
   },

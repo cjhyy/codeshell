@@ -588,3 +588,12 @@
     padding: 22px;
   }
 }
+
+.website-password-toggle {
+  justify-self: start;
+}
+.website-account-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+}

@@ -310,10 +310,12 @@ try {
     );
     await shot(page, `${prefix}-01-login`);
     await page.getByRole("link", { name: "没有账号？创建账号" }).click();
-    await page.getByLabel("昵称", { exact: true }).fill("测试账号");
     await page.getByLabel("用户名", { exact: true }).fill("fixture-user");
     await page.getByLabel("密码", { exact: true }).fill("test-only-password");
-    await page.getByLabel("确认密码", { exact: true }).fill("test-only-password");
+    const visibility = page.getByRole("button", { name: "显示密码" });
+    await visibility.click();
+    assert.equal(await page.getByLabel("密码", { exact: true }).getAttribute("type"), "text");
+    await visibility.click();
     await shot(page, `${prefix}-02-register`);
     await page.getByRole("button", { name: "创建账号", exact: true }).click();
     await page.getByRole("heading", { name: "选择云端或电脑" }).waitFor();
