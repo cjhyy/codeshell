@@ -142,6 +142,7 @@ async function mount({ width = 1440, theme = "light", role = "admin" } = {}) {
             active: state.users.filter((user) => !user.disabled).length,
             disabled: state.users.filter((user) => user.disabled).length,
             administrators: 1,
+            registeredLast7Days: 4,
           },
           sessions: { active: state.users.reduce((sum, user) => sum + user.sessionCount, 0) },
           auditEvents: state.events.length,
@@ -246,7 +247,7 @@ try {
       await page.evaluate(() => {
         const probe = globalThis.document.createElement("span");
         probe.style.background = "var(--accent)";
-        globalThis.document.body.append(probe);
+        globalThis.document.querySelector(".website-admin-shell").append(probe);
         const accent = globalThis.getComputedStyle(probe).backgroundColor;
         probe.remove();
         const button = globalThis.document.querySelector(".website-button.primary");

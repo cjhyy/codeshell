@@ -1,3 +1,4 @@
+import { WebsiteWordmark } from "./WebsiteWordmark.js";
 import React from "react";
 import { useAccountSession } from "./AccountSessionProvider.js";
 import { useAccountFeature } from "./useAccountFeature.js";
@@ -288,7 +289,7 @@ export function WebsiteDestinations({
     <main className="website-destinations">
       <header className="website-destinations-header">
         <a className="website-brand" href="/">
-          CodeShell
+          <WebsiteWordmark />
         </a>
         {accountControl}
       </header>

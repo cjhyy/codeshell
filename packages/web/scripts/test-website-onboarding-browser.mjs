@@ -3,7 +3,7 @@
  */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -135,6 +135,14 @@ async function mount(width, theme) {
       return route.abort();
     }
     const pathname = url.pathname;
+    if (pathname === "/assets/codeshell-studio-1.webp")
+      return route.fulfill({
+        contentType: "image/webp",
+        body: await readFile(
+          path.join(repo, "packages/web/app/public/assets/codeshell-studio-1.webp"),
+        ),
+      });
+
     calls.push({ path: pathname, method: request.method() });
     const json = (body, status = 200) =>
       route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });

@@ -1,3 +1,4 @@
+import { WebsiteWordmark } from "./WebsiteWordmark.js";
 import React from "react";
 import { AuthGate } from "./AuthGate.js";
 import { App } from "./App.js";
@@ -626,7 +627,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
                 leaveWorkspace(() => window.location.assign("/"));
               }}
             >
-              CodeShell
+              <WebsiteWordmark />
             </a>
             <p className="website-eyebrow">管理后台</p>
             <nav aria-label="管理后台">
@@ -634,6 +635,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
                 [
                   ["summary", "概览"],
                   ["users", "账号管理"],
+                  ...(account.invitationRequired ? [["invitations", "邀请码"] as const] : []),
                   ["audit", "操作记录"],
                 ] as const
               ).map(([section, label]) => (
@@ -658,6 +660,9 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
       ) : route.kind === "account" ? (
         <div className="website-settings-shell">
           <aside className="website-settings-nav">
+            <a className="website-brand" href="/" aria-label="CodeShell 官网">
+              <WebsiteWordmark />
+            </a>
             <button className="website-back" onClick={() => go({ kind: "workbench" })}>
               ← 返回工作台
             </button>
