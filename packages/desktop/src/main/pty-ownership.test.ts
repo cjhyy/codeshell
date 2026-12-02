@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync as writeRaw,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -19,6 +27,12 @@ import {
   ptyStart,
   ptyWrite,
 } from "./pty-service.js";
+import {
+  HISTORY_MAX_CHARS,
+  TerminalHistoryStore,
+  restoreBanner,
+  trimHistory,
+} from "./terminal-history-store.js";
 import { RemoteTerminalPolicy, RemoteTerminals } from "./mobile-remote/remote-terminals.js";
 
 interface FakePty {
@@ -382,5 +396,79 @@ describe("RemoteTerminals (phone protocol)", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("terminal history store", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "term-hist-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("trimHistory keeps the tail and starts on a line boundary", () => {
+    const text = "a".repeat(10) + "\n" + "b".repeat(HISTORY_MAX_CHARS);
+    const out = trimHistory(text);
+    expect(out.length).toBeLessThanOrEqual(HISTORY_MAX_CHARS);
+    expect(out.startsWith("b") || out === "").toBe(true);
+    expect(trimHistory("short")).toBe("short");
+    const cut = trimHistory("x".repeat(20) + "\nkeep", 10);
+    expect(cut).toBe("keep");
+  });
+
+  test("saves, loads and forgets by key", async () => {
+    const store = new TerminalHistoryStore(dir);
+    store.saveSync("term:terminal-1", "hello\r\n");
+    expect(store.load("term:terminal-1")?.text).toBe("hello\r\n");
+    await store.save("term:terminal-2", "world");
+    expect(store.load("term:terminal-2")?.text).toBe("world");
+    store.forget("term:terminal-1");
+    expect(store.load("term:terminal-1")).toBeNull();
+    // A forgotten key never comes back, even from a late async save.
+    await store.save("term:terminal-1", "late");
+    expect(store.load("term:terminal-1")).toBeNull();
+  });
+
+  test("empty text removes the file instead of writing an empty one", () => {
+    const store = new TerminalHistoryStore(dir);
+    store.saveSync("term:a", "x");
+    store.saveSync("term:a", "");
+    expect(store.load("term:a")).toBeNull();
+  });
+
+  test("sweep drops files past the TTL and the oldest files past the total cap", () => {
+    const now = 100 * 24 * 3600 * 1000;
+    // Size of one saved file, so the cap fits exactly the newest one.
+    const probe = new TerminalHistoryStore(dir);
+    probe.saveSync("term:probe", "n".repeat(200));
+    const oneFile = statSync(join(dir, probe.fileName("term:probe"))).size;
+    probe.forget("term:probe");
+    const store = new TerminalHistoryStore(dir, {
+      now: () => now,
+      ttlMs: 1000,
+      totalMaxBytes: oneFile,
+    });
+    store.saveSync("term:old", "o");
+    store.saveSync("term:mid", "m".repeat(200));
+    store.saveSync("term:new", "n".repeat(200));
+    const at = (ms: number) => new Date(ms);
+    utimesSync(join(dir, store.fileName("term:old")), at(0), at(0)); // past TTL
+    utimesSync(join(dir, store.fileName("term:mid")), at(now - 500), at(now - 500));
+    utimesSync(join(dir, store.fileName("term:new")), at(now - 100), at(now - 100));
+    writeRaw(join(dir, "stale.gz.123.tmp"), "junk");
+    store.sweep();
+    expect(store.load("term:old")).toBeNull(); // past TTL
+    expect(store.load("term:mid")).toBeNull(); // over the total cap
+    expect(store.load("term:new")).not.toBeNull(); // newest survives the cap
+    expect(readdirSync(dir).some((f) => f.endsWith(".tmp"))).toBe(false);
+  });
+
+  test("restoreBanner resets terminal modes before the separator", () => {
+    const banner = restoreBanner(Date.UTC(2026, 11, 2, 7, 5));
+    expect(banner).toContain("\x1b[?1049l"); // leave alternate screen
+    expect(banner).toContain("\x1b[0m");
+    expect(banner).toMatch(/2026-12-0\d \d\d:\d\d/);
   });
 });
