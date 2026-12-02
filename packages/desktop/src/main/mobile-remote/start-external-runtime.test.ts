@@ -1,9 +1,7 @@
 import { expect, test } from "bun:test";
 import type { BrowserWindow } from "electron";
-import type {
-  ExternalRuntimeService,
-  ExternalRuntimeStartRequest,
-} from "../external-runtime-service.js";
+import type { ExternalRuntimeStartRequest } from "../external-runtime-service.js";
+import type { ExternalRuntimeControl } from "../external-runtime-control.js";
 import { startMobileExternalRuntime } from "./start-external-runtime.js";
 
 function harness() {
@@ -17,15 +15,16 @@ function harness() {
   );
   let duringHistory = () => {};
   const bridge = { panelOwnerWebContentsId: () => owner, isSessionRunning: () => running };
+  const mirror = { hasSession: () => false };
   const service = {
-    get: () => undefined,
+    epoch: 1,
     ensureContinuation: async (request: ExternalRuntimeStartRequest) => {
       request.assertStartAuthority?.();
       starts.push(request);
       owner = request.ownerWindow?.webContents.id;
       return {};
     },
-  } as unknown as ExternalRuntimeService;
+  } as unknown as ExternalRuntimeControl;
   const request = {
     sessionId: "mobile-new",
     cwd: "/project",
@@ -37,7 +36,8 @@ function harness() {
   const start = (ownerId?: number) =>
     startMobileExternalRuntime(
       {
-        service: () => service,
+        control: () => service,
+        mirror,
         bridge: () => bridge,
         windows: () => windows,
         history: async () => {

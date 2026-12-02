@@ -1,5 +1,5 @@
 import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
-import type { ExternalRuntimeService } from "../external-runtime-service.js";
+import type { ExternalRuntimeControl, ExternalRuntimeMirror } from "../external-runtime-control.js";
 
 export interface PetRuntimeControlWorker {
   hasLiveWorker(sessionId?: string): boolean;
@@ -12,8 +12,8 @@ export interface PetRuntimeControlWorker {
 }
 
 type ControlService = Pick<
-  ExternalRuntimeService,
-  "hasSession" | "getGoal" | "updateGoal" | "deleteGoal" | "stop"
+  ExternalRuntimeControl,
+  "getGoal" | "updateGoal" | "deleteGoal" | "stop"
 >;
 
 function expectedGoalVersion(params: Record<string, unknown>) {
@@ -39,6 +39,7 @@ export function createPetRuntimeControlWorker(options: {
   worker: PetRuntimeControlWorker;
   isExternal(sessionId: string): boolean;
   service(): ControlService | null;
+  mirror: Pick<ExternalRuntimeMirror, "hasSession">;
 }): PetRuntimeControlWorker {
   return {
     hasLiveWorker(sessionId) {
@@ -87,7 +88,7 @@ export function createPetRuntimeControlWorker(options: {
             if (
               current.goalId !== expected.expectedGoalId ||
               current.revision !== expected.expectedRevision ||
-              (params.paused === false && !service.hasSession(sessionId))
+              (params.paused === false && !options.mirror.hasSession(sessionId))
             ) {
               // A cold runtime must be relaunched by the coordinator. Merely
               // unpausing persistence would leave the ledger running without work.

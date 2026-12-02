@@ -58,6 +58,7 @@ import { setProjectTrustWithRevocation } from "./project-trust-lifecycle.js";
 import { createExternalRuntimeSourceContext } from "./external-runtime-source-context.js";
 import { startMobileExternalRuntime } from "./mobile-remote/start-external-runtime.js";
 import { MobileExternalRuntimeCommands } from "./mobile-remote/external-runtime-commands.js";
+import { ExternalRuntimeMirror, inProcessControl } from "./external-runtime-control.js";
 
 type StartArgs = Record<string, unknown>;
 const starts: StartArgs[] = [];
@@ -195,6 +196,27 @@ function service(
     ...(requestApproval ? { requestApproval } : {}),
     ...overrides,
   });
+}
+
+type Service = InstanceType<typeof ExternalRuntimeService>;
+
+/** Main's mirror of a service, wired the way the module wires it. */
+function mirrorOf(svc: Service): ExternalRuntimeMirror {
+  const mirror = new ExternalRuntimeMirror();
+  svc.subscribeViews((sessionId, view) => mirror.apply(sessionId, view));
+  return mirror;
+}
+
+function controlOf(svc: Service, epoch = 1) {
+  const mirror = mirrorOf(svc);
+  return { mirror, control: inProcessControl(svc, epoch, mirror) };
+}
+
+/** The live session object; Main no longer reads it, tests still compare identity. */
+function liveSession(svc: Service, sessionId: string) {
+  return (
+    svc as unknown as { sessions: Map<string, { session: { close(): Promise<void> } }> }
+  ).sessions.get(sessionId)?.session;
 }
 
 const request = {
@@ -383,7 +405,7 @@ describe("ExternalRuntimeService workspace mutations", () => {
         async (beforePersist) => {
           expect(beforePersist).toBeDefined();
           await beforePersist!();
-          expect(svc.hasSession(request.sessionId)).toBe(false);
+          expect(mirrorOf(svc).hasSession(request.sessionId)).toBe(false);
           expect(closed).toEqual([request.sessionId]);
           expect(released).toEqual([request.sessionId]);
           manager.setSessionWorkspace(request.sessionId, {
@@ -406,7 +428,7 @@ describe("ExternalRuntimeService workspace mutations", () => {
       await svc.ensure({ ...request, kind, cwd: nextRoot, mainRoot: request.cwd });
       expect(starts.at(-1)).toMatchObject({ cwd: nextRoot });
       expect(starts.at(-1)!.resumeRuntimeSessionId).toBeUndefined();
-      expect(svc.getCwd(request.sessionId, 77)).toBe(nextRoot);
+      expect(mirrorOf(svc).getCwd(request.sessionId, 77)).toBe(nextRoot);
       await svc.stopAll();
     },
   );
@@ -426,7 +448,7 @@ describe("ExternalRuntimeService workspace mutations", () => {
     ).rejects.toThrow("owned by another window");
     expect(entered).toBe(false);
     expect(closed).toEqual([]);
-    expect(svc.hasSession(request.sessionId)).toBe(true);
+    expect(mirrorOf(svc).hasSession(request.sessionId)).toBe(true);
     await svc.stopAll();
   });
 
@@ -477,7 +499,7 @@ describe("ExternalRuntimeService workspace mutations", () => {
     const queued = svc.send(request.sessionId, "queued input", 77);
     let mutated = false;
     try {
-      expect(svc.isSessionRunning(request.sessionId)).toBe(true);
+      expect(mirrorOf(svc).isSessionRunning(request.sessionId)).toBe(true);
       await expect(
         svc.withWorkspaceMutation(
           request.sessionId,
@@ -514,7 +536,7 @@ describe("ExternalRuntimeService workspace mutations", () => {
       },
     });
     await entered;
-    expect(svc.isRunActive(request.sessionId)).toBe(false);
+    expect(mirrorOf(svc).isRunActive(request.sessionId)).toBe(false);
     let persisted = false;
     try {
       await expect(
@@ -607,7 +629,7 @@ describe("ExternalRuntimeService workspace mutations", () => {
         await mutation;
       }
       await svc.ensure(request);
-      expect(svc.hasSession(request.sessionId)).toBe(true);
+      expect(mirrorOf(svc).hasSession(request.sessionId)).toBe(true);
       await svc.stopAll();
     },
   );
@@ -658,7 +680,7 @@ describe("ExternalRuntimeService workspace mutations", () => {
       await second;
     }
     await svc.ensure(request);
-    expect(svc.hasSession(request.sessionId)).toBe(true);
+    expect(mirrorOf(svc).hasSession(request.sessionId)).toBe(true);
     await svc.stopAll();
   });
 
@@ -828,7 +850,7 @@ describe("ExternalRuntimeService", () => {
       backgroundWork: background.delivery,
       emit: (_sessionId: string, event: StreamEvent) => {
         if (event.type === "turn_complete")
-          queuedAtTerminal.push(svc.noticeProbe(request.sessionId)?.queuedAtTerminal);
+          queuedAtTerminal.push(mirrorOf(svc).noticeProbe(request.sessionId)?.queuedAtTerminal);
       },
     });
     let release!: () => void;
@@ -854,7 +876,7 @@ describe("ExternalRuntimeService", () => {
       // The user turn's terminal counts the follow-up only, not the wake ahead of it.
       expect(queuedAtTerminal[0]).toBe(1);
       expect(queuedAtTerminal.at(-1)).toBe(0);
-      expect(svc.noticeProbe(request.sessionId)).toEqual({ queuedAtTerminal: 0 });
+      expect(mirrorOf(svc).noticeProbe(request.sessionId)).toEqual({ queuedAtTerminal: 0 });
     } finally {
       release?.();
       await svc.stopAll();
@@ -1331,11 +1353,13 @@ describe("ExternalRuntimeService", () => {
         },
       });
       const bridge = { panelOwnerWebContentsId: () => owner, isSessionRunning: () => false };
+      const wired = controlOf(svc);
       const commands = new MobileExternalRuntimeCommands({
         authenticated: () => true,
         authority: mobileSessionCommandAuthority,
         owner: () => owner,
-        service: () => svc,
+        control: () => wired.control,
+        mirror: wired.mirror,
         isExternal: () => true,
         exists: (id) => manager.exists(id),
         modelKey: () => modelKey,
@@ -1343,7 +1367,8 @@ describe("ExternalRuntimeService", () => {
         startRuntime: (start) =>
           startMobileExternalRuntime(
             {
-              service: () => svc,
+              control: () => wired.control,
+              mirror: wired.mirror,
               bridge: () => bridge,
               windows: () => [ownerWindow],
               history: async () => [],
@@ -1360,9 +1385,9 @@ describe("ExternalRuntimeService", () => {
         });
         const prepare = () => commands.prepare("tab", "phone", sessionId, { modelKey });
         await prepare();
-        const live = svc.get(sessionId);
+        const live = liveSession(svc, sessionId);
         await prepare();
-        expect(svc.get(sessionId)).toBe(live);
+        expect(liveSession(svc, sessionId)).toBe(live);
         expect(starts).toHaveLength(1);
         expect(starts[0]!.cwd).toBe(cwd);
         expect(starts[0]!.projectTrusted).toBe(true);
@@ -1405,7 +1430,7 @@ describe("ExternalRuntimeService", () => {
         expect(starts[1]!.resumeRuntimeSessionId).toBe("runtime-1");
         expect(registeredCwds).toEqual([cwd, cwd]);
         await svc.revokeProjectTrust(mainRoot);
-        expect(svc.get(sessionId)).toBeUndefined();
+        expect(liveSession(svc, sessionId)).toBeUndefined();
         expect(manager.readSessionState(sessionId)).toMatchObject({
           cwd: mainRoot,
           project: projectBinding,
@@ -1465,10 +1490,12 @@ describe("ExternalRuntimeService", () => {
     };
     const live = await svc.start(desktopRequest);
     const bridge = { panelOwnerWebContentsId: () => 77, isSessionRunning: () => false };
+    const wired = controlOf(svc);
     const continueFromPhone = () =>
       startMobileExternalRuntime(
         {
-          service: () => svc,
+          control: () => wired.control,
+          mirror: wired.mirror,
           bridge: () => bridge,
           windows: () => [owner],
           history: async () => [],
@@ -1482,7 +1509,7 @@ describe("ExternalRuntimeService", () => {
         },
       );
     await continueFromPhone();
-    expect(svc.get(request.sessionId)).toBe(live);
+    expect(liveSession(svc, request.sessionId)).toBe(live);
     expect(starts).toHaveLength(1);
     expect(starts[0]!.planMode).toBe(true);
     expect(starts[0]!.sandbox).toBe("read-only");
@@ -1490,7 +1517,7 @@ describe("ExternalRuntimeService", () => {
     failNextSend = true;
     await svc.send(request.sessionId, "continue review", 77);
     await continueFromPhone();
-    expect(svc.get(request.sessionId)).not.toBe(live);
+    expect(liveSession(svc, request.sessionId)).not.toBe(live);
     expect(starts).toHaveLength(2);
     expect(starts[1]!.planMode).toBe(true);
     expect(starts[1]!.sandbox).toBe("read-only");
@@ -1653,8 +1680,8 @@ describe("ExternalRuntimeService", () => {
   test("task projections distinguish an allocated runtime from an executing turn", async () => {
     const svc = service({ external_agent_runtime: true, external_host_tools: true });
     await svc.start(request);
-    expect(svc.hasSession(request.sessionId)).toBe(true);
-    expect(svc.isSessionRunning(request.sessionId)).toBe(false);
+    expect(mirrorOf(svc).hasSession(request.sessionId)).toBe(true);
+    expect(mirrorOf(svc).isSessionRunning(request.sessionId)).toBe(false);
     let started!: () => void;
     let release!: () => void;
     const entered = new Promise<void>((resolve) => {
@@ -1669,12 +1696,12 @@ describe("ExternalRuntimeService", () => {
     };
     const running = svc.send(request.sessionId, { text: "执行", disableGoal: true });
     await entered;
-    expect(svc.isSessionRunning(request.sessionId)).toBe(true);
+    expect(mirrorOf(svc).isSessionRunning(request.sessionId)).toBe(true);
     release();
     await running;
-    expect(svc.isSessionRunning(request.sessionId)).toBe(false);
+    expect(mirrorOf(svc).isSessionRunning(request.sessionId)).toBe(false);
     await svc.stopAll();
-    expect(svc.isSessionRunning(request.sessionId)).toBe(false);
+    expect(mirrorOf(svc).isSessionRunning(request.sessionId)).toBe(false);
   });
   test("persists and continues a Goal on the same provider until an explicit host completion", async () => {
     const svc = service({ external_agent_runtime: true, external_host_tools: true });
@@ -2067,7 +2094,7 @@ describe("ExternalRuntimeService", () => {
         await svc.interrupt(request.sessionId, 77);
         expect(await foreground).toMatchObject({ ok: false, reason: "aborted_streaming" });
         expect(interrupts).toBe(1);
-        expect(svc.hasSession(request.sessionId)).toBe(true);
+        expect(mirrorOf(svc).hasSession(request.sessionId)).toBe(true);
         expect(svc.getGoal(request.sessionId).goal).toBeNull();
         expect(providerInputs).toHaveLength(1);
         expect(background.running.has(request.sessionId)).toBe(true);
@@ -2085,7 +2112,7 @@ describe("ExternalRuntimeService", () => {
         expect(background.dropped).toEqual([]);
         expect(starts).toHaveLength(1);
         expect(closed).toEqual([]);
-        expect(svc.hasSession(request.sessionId)).toBe(true);
+        expect(mirrorOf(svc).hasSession(request.sessionId)).toBe(true);
         expect(svc.getGoal(request.sessionId).goal).toBeNull();
 
         await svc.send(request.sessionId, "Review the completed check", 77);
@@ -2444,7 +2471,7 @@ describe("ExternalRuntimeService", () => {
         });
         expect(outcome).toMatchObject({ reason: "completed", completionKind: "background_wait" });
         expect(providerInputs).toHaveLength(1);
-        expect(svc.isSessionRunning(request.sessionId)).toBe(false);
+        expect(mirrorOf(svc).isSessionRunning(request.sessionId)).toBe(false);
         const identity = svc.getGoal(request.sessionId);
         expect(identity).toMatchObject({ goal: "处理方案", paused: false });
         expect(manager.readSessionState(request.sessionId)).toMatchObject({
@@ -2938,7 +2965,7 @@ describe("ExternalRuntimeService", () => {
     expect(starts).toEqual([]);
     expect(claims).toEqual([]);
     expect(released).toEqual([]);
-    expect(svc.get(request.sessionId)).toBeUndefined();
+    expect(liveSession(svc, request.sessionId)).toBeUndefined();
   });
 
   test("revoked paired startup authority closes a provider still starting and releases its host", async () => {
@@ -2969,7 +2996,7 @@ describe("ExternalRuntimeService", () => {
     expect(starts).toHaveLength(1);
     expect(closed).toEqual([request.sessionId]);
     expect(released).toEqual([request.sessionId]);
-    expect(svc.get(request.sessionId)).toBeUndefined();
+    expect(liveSession(svc, request.sessionId)).toBeUndefined();
     expect(stateChanges.some((event) => event.active)).toBe(false);
   });
 
@@ -2985,7 +3012,7 @@ describe("ExternalRuntimeService", () => {
     const running = await svc.ensure(startRequest);
     allowed = false;
     await expect(svc.ensure(startRequest)).rejects.toThrow("paired startup selection revoked");
-    expect(svc.get(request.sessionId)).toBe(running);
+    expect(liveSession(svc, request.sessionId)).toBe(running);
     // Desktop may continue the already-created runtime after the phone disconnects.
     await expect(svc.send(request.sessionId, "desktop continuation", 77)).resolves.toMatchObject({
       ok: true,
@@ -3006,7 +3033,7 @@ describe("ExternalRuntimeService", () => {
     const original = await svc.start(request);
     fail = true;
     await expect(svc.start({ ...request, model: "replacement" })).rejects.toThrow(/not found/);
-    expect(svc.get(request.sessionId)).toBe(original);
+    expect(liveSession(svc, request.sessionId)).toBe(original);
     expect(closed).toEqual([]);
     expect(released).toEqual([]);
     expect(starts).toHaveLength(1);
@@ -3050,7 +3077,7 @@ describe("ExternalRuntimeService", () => {
       await expect(replacement).rejects.toThrow(
         change === "owner closes" ? /owner window closed/ : /disabled/,
       );
-      expect(svc.get(request.sessionId)).toBe(original);
+      expect(liveSession(svc, request.sessionId)).toBe(original);
       expect(closed).toEqual([]);
       expect(released).toEqual([]);
       expect(starts).toHaveLength(1);
@@ -3581,7 +3608,7 @@ describe("ExternalRuntimeService", () => {
 
     await expect(svc.start(request)).resolves.toBeDefined();
     await expect(svc.send("sess-1", "still runs")).resolves.toMatchObject({ ok: true });
-    expect(svc.get("sess-1")).toBeDefined();
+    expect(liveSession(svc, "sess-1")).toBeDefined();
     await svc.stop("sess-1");
   });
 
@@ -3595,7 +3622,7 @@ describe("ExternalRuntimeService", () => {
     await expect(svc.start({ ...request, ownerWindow })).rejects.toThrow(/owner window closed/i);
     expect(closed).toEqual(["sess-1"]);
     expect(released).toEqual(["sess-1"]);
-    expect(svc.get("sess-1")).toBeUndefined();
+    expect(liveSession(svc, "sess-1")).toBeUndefined();
   });
 
   test("starts without an owner window, leaving invoke to fail closed", async () => {
@@ -3715,7 +3742,7 @@ describe("ExternalRuntimeService", () => {
     await expect(svc.send("sess-1", "hijack", 88)).rejects.toThrow(/owned by another window/i);
     await expect(svc.interrupt("sess-1", 88)).rejects.toThrow(/owned by another window/i);
     await expect(svc.stop("sess-1", 88)).rejects.toThrow(/owned by another window/i);
-    expect(svc.get("sess-1")).toBeDefined();
+    expect(liveSession(svc, "sess-1")).toBeDefined();
     expect(closed).toEqual([]);
   });
 
@@ -3734,7 +3761,7 @@ describe("ExternalRuntimeService", () => {
     await svc.start(request);
     expect(queuedStop).toBeDefined();
     await expect(queuedStop!).rejects.toThrow(/owned by another window/i);
-    expect(svc.get("sess-1")).toBeDefined();
+    expect(liveSession(svc, "sess-1")).toBeDefined();
     expect(closed).toEqual([]);
   });
 
@@ -3753,7 +3780,7 @@ describe("ExternalRuntimeService", () => {
 
     await expect(svc.send("sess-1", "hijack", 77)).rejects.toThrow(/owned by another window/i);
     await expect(svc.stop("sess-1", 77)).rejects.toThrow(/owned by another window/i);
-    expect(svc.get("sess-1")).toBeDefined();
+    expect(liveSession(svc, "sess-1")).toBeDefined();
   });
 
   test("forwards translated events tagged with the session id", async () => {
@@ -3822,7 +3849,7 @@ describe("ExternalRuntimeService", () => {
     const svc = service({ external_agent_runtime: true, external_host_tools: true });
     await svc.start(request);
     const hooks = starts[0]!.hooks as { onEvent: (event: { type: string }) => void };
-    const runtime = svc.get("sess-1") as unknown as { close: () => Promise<void> };
+    const runtime = liveSession(svc, "sess-1") as unknown as { close: () => Promise<void> };
     runtime.close = async () => hooks.onEvent({ type: "text_delta" });
 
     emitted.length = 0;
@@ -3834,7 +3861,7 @@ describe("ExternalRuntimeService", () => {
   test("records an aborted terminal event when an active turn is stopped", async () => {
     const svc = service({ external_agent_runtime: true, external_host_tools: true });
     await svc.start(request);
-    const runtime = svc.get("sess-1") as unknown as {
+    const runtime = liveSession(svc, "sess-1") as unknown as {
       send: () => Promise<{ done: Promise<void> }>;
     };
     let finishTurn!: () => void;
@@ -3862,7 +3889,7 @@ describe("ExternalRuntimeService", () => {
   test("serializes overlapping sends before resetting the shared turn recorder", async () => {
     const svc = service({ external_agent_runtime: true, external_host_tools: true });
     await svc.start(request);
-    const runtime = svc.get("sess-1") as unknown as {
+    const runtime = liveSession(svc, "sess-1") as unknown as {
       send: (input: { text: string }) => Promise<{ done: Promise<void> }>;
     };
     const sent: string[] = [];
@@ -3928,7 +3955,7 @@ describe("ExternalRuntimeService", () => {
         .externalRuntimeBackgroundDelivery,
     ).toBe(true);
 
-    const runtime = svc.get("sess-1") as unknown as {
+    const runtime = liveSession(svc, "sess-1") as unknown as {
       send: (input: { text: string; injected?: boolean }) => Promise<{ done: Promise<void> }>;
     };
     const sent: Array<{ text: string; injected?: boolean }> = [];
@@ -4016,7 +4043,7 @@ describe("ExternalRuntimeService", () => {
     await svc.start({ ...request, sessionId: "sess-b" });
     await svc.stopAll();
     expect(closed.sort()).toEqual(["sess-b", "sess-1"].sort());
-    expect(svc.get("sess-1")).toBeUndefined();
+    expect(liveSession(svc, "sess-1")).toBeUndefined();
   });
 
   test("closing one owner window reaps only that window's runtimes", async () => {
@@ -4030,8 +4057,8 @@ describe("ExternalRuntimeService", () => {
 
     await svc.stopOwnedBy(77);
 
-    expect(svc.get("sess-1")).toBeUndefined();
-    expect(svc.get("sess-b")).toBeDefined();
+    expect(liveSession(svc, "sess-1")).toBeUndefined();
+    expect(liveSession(svc, "sess-b")).toBeDefined();
     expect(closed).toEqual(["sess-1"]);
   });
 
@@ -4054,12 +4081,12 @@ describe("ExternalRuntimeService", () => {
   test("a close() that throws still releases", async () => {
     const svc = service({ external_agent_runtime: true, external_host_tools: true });
     await svc.start(request);
-    const session = svc.get("sess-1") as unknown as { close: () => Promise<void> };
+    const session = liveSession(svc, "sess-1") as unknown as { close: () => Promise<void> };
     session.close = () => Promise.reject(new Error("runtime died badly"));
     await expect(svc.stop("sess-1")).rejects.toThrow(/died badly/);
     // The throw propagates (callers should see it), but the leak does not.
     expect(released).toEqual(["sess-1"]);
-    expect(svc.get("sess-1")).toBeUndefined();
+    expect(liveSession(svc, "sess-1")).toBeUndefined();
   });
 
   test("a release failure still cancels approvals and removes the live session", async () => {
@@ -4077,7 +4104,7 @@ describe("ExternalRuntimeService", () => {
     await expect(svc.stop("sess-1")).rejects.toThrow(/release failed/);
     expect(cancelled).toBe(1);
     expect(closed).toEqual(["sess-1"]);
-    expect(svc.get("sess-1")).toBeUndefined();
+    expect(liveSession(svc, "sess-1")).toBeUndefined();
   });
 
   test("restarting the same session releases before re-registering", async () => {
@@ -4152,7 +4179,7 @@ describe("ExternalRuntimeService", () => {
       backgroundWork: background.delivery,
     });
     await svc.start(request);
-    const old = svc.get(request.sessionId)!;
+    const old = liveSession(svc, request.sessionId)!;
     old.close = async () => background.complete(request.sessionId, "completed during replacement");
 
     await svc.start(request);
@@ -4173,7 +4200,7 @@ describe("ExternalRuntimeService", () => {
       await svc.start(request);
       background.running.add(request.sessionId);
       if (failure === "close") {
-        svc.get(request.sessionId)!.close = async () => {
+        liveSession(svc, request.sessionId)!.close = async () => {
           throw new Error("provider close failed");
         };
       } else {
@@ -4181,7 +4208,7 @@ describe("ExternalRuntimeService", () => {
       }
 
       await expect(svc.start(request)).rejects.toThrow(/failed/);
-      expect(svc.get(request.sessionId)).toBeUndefined();
+      expect(liveSession(svc, request.sessionId)).toBeUndefined();
       expect(background.running.has(request.sessionId)).toBe(true);
       expect(background.dropped).toEqual([]);
       await expect(svc.stop(request.sessionId, 99)).rejects.toThrow(/owned by another/);
@@ -4239,7 +4266,7 @@ describe("ExternalRuntimeService", () => {
       /unavailable/,
     );
     expect(starts).toHaveLength(0);
-    expect(svc.get(request.sessionId)).toBeUndefined();
+    expect(liveSession(svc, request.sessionId)).toBeUndefined();
   });
 
   test.each(["codex", "claude-code"] as const)(
@@ -4281,10 +4308,10 @@ describe("ExternalRuntimeService", () => {
   test("lists the live runtimes a window owns so a reloaded renderer can recover Stop", async () => {
     const svc = service({ external_agent_runtime: true, external_host_tools: true });
     await svc.start(request);
-    expect(svc.ownedSessionIds(77)).toEqual([request.sessionId]);
-    expect(svc.ownedSessionIds(78)).toEqual([]);
+    expect(mirrorOf(svc).ownedSessionIds(77)).toEqual([request.sessionId]);
+    expect(mirrorOf(svc).ownedSessionIds(78)).toEqual([]);
     await svc.stop(request.sessionId, 77);
-    expect(svc.ownedSessionIds(77)).toEqual([]);
+    expect(mirrorOf(svc).ownedSessionIds(77)).toEqual([]);
   });
 
   test("a background wake keeps its queue position ahead of later user input", async () => {
@@ -4535,7 +4562,7 @@ describe("ExternalRuntimeService", () => {
     release();
     await expect(replacing).rejects.toThrow(/trust was revoked/);
     await revoking;
-    expect(svc.get(request.sessionId)).toBeUndefined();
+    expect(liveSession(svc, request.sessionId)).toBeUndefined();
     expect(starts).toHaveLength(1);
     expect(aborted).toBe(1);
     await svc.stopAll();
@@ -4555,7 +4582,7 @@ describe("ExternalRuntimeService", () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    svc.get(request.sessionId)!.close = async () => {
+    liveSession(svc, request.sessionId)!.close = async () => {
       closing();
       await gate;
     };
@@ -4568,7 +4595,7 @@ describe("ExternalRuntimeService", () => {
     await expect(replacing).rejects.toThrow(/authority changed while replacing/);
     await revoking;
     expect(starts).toHaveLength(1);
-    expect(svc.get(request.sessionId)).toBeUndefined();
+    expect(liveSession(svc, request.sessionId)).toBeUndefined();
     await svc.stopAll();
   });
 
@@ -4689,7 +4716,7 @@ describe("ExternalRuntimeService", () => {
     release();
     await expect(replacing).rejects.toThrow(/authority changed while starting/);
     await revoking;
-    expect(svc.get(request.sessionId)).toBeUndefined();
+    expect(liveSession(svc, request.sessionId)).toBeUndefined();
     await svc.stopAll();
   });
 
@@ -4712,7 +4739,7 @@ describe("ExternalRuntimeService", () => {
     ).rejects.toThrow(/authority changed/);
     expect(providerInputs).toHaveLength(0);
     expect(background.running.has(request.sessionId)).toBe(false);
-    expect(svc.get(request.sessionId)).toBeUndefined();
+    expect(liveSession(svc, request.sessionId)).toBeUndefined();
   });
 
   test("the trust-setting seam persists revocation and stops only the matching canonical workspace", async () => {
@@ -4742,8 +4769,8 @@ describe("ExternalRuntimeService", () => {
       },
     });
     expect(order).toEqual(["persist", "revoke"]);
-    expect(svc.get(request.sessionId)).toBeUndefined();
-    expect(svc.get("sess-other")).toBeDefined();
+    expect(liveSession(svc, request.sessionId)).toBeUndefined();
+    expect(liveSession(svc, "sess-other")).toBeDefined();
     expect(background.running.has(request.sessionId)).toBe(false);
     expect(background.running.has("sess-other")).toBe(true);
     await svc.stopAll();
@@ -5030,7 +5057,7 @@ test("expected external run cancellation cannot borrow the same runtime's later 
     });
   const first = s.send("sess-1", { text: "first", clientMessageId: "first-cancel" }, 77);
   while (!release) await Promise.resolve();
-  const captured = s.captureActiveRun("sess-1", 77)!;
+  const captured = mirrorOf(s).captureActiveRun("sess-1", 77)!;
   release();
   await first;
   release = undefined as never;
@@ -5281,5 +5308,116 @@ describe("a paused Goal, a working session, and replaced runtimes", () => {
     expect(await svc.releaseIdle(request.sessionId)).toBe(false);
     expect(idleReleases).toEqual([true, false]);
     await svc.stopAll();
+  });
+});
+
+describe("Main's mirror and control", () => {
+  const flags = { external_agent_runtime: true, external_host_tools: true };
+  const ownedBy = (mirror: ExternalRuntimeMirror, id: number) => {
+    try {
+      mirror.assertOwner(request.sessionId, id);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  test("the mirror follows start, a running turn and stop synchronously", async () => {
+    const svc = service(flags);
+    const { mirror, control } = controlOf(svc);
+    try {
+      expect(mirror.view(request.sessionId)).toBeUndefined();
+      const started = await control.ensure(request);
+      expect(started.runtimeEpoch).toBe(mirror.runtimeEpoch(request.sessionId));
+      expect(mirror.hasSession(request.sessionId)).toBe(true);
+      expect(mirror.isSessionRunning(request.sessionId)).toBe(false);
+      expect(mirror.ownedSessionIds(77)).toEqual([request.sessionId]);
+      expect(mirror.getCwd(request.sessionId, 77)).toBe(request.cwd);
+      expect(ownedBy(mirror, 77)).toBe(true);
+      expect(ownedBy(mirror, 78)).toBe(false);
+
+      let release!: () => void;
+      let entered!: () => void;
+      const running = new Promise<void>((resolve) => (entered = resolve));
+      providerSend = async () => {
+        entered();
+        await new Promise<void>((resolve) => (release = resolve));
+      };
+      const turn = control.send(request.sessionId, { text: "held" }, 77);
+      await running;
+      expect(mirror.isSessionRunning(request.sessionId)).toBe(true);
+      expect(mirror.isRunActive(request.sessionId)).toBe(true);
+      expect(mirror.captureActiveRun(request.sessionId, 77)).toEqual({
+        runtimeEpoch: started.runtimeEpoch!,
+        runId: expect.any(String),
+      });
+      release();
+      await turn;
+      expect(mirror.isSessionRunning(request.sessionId)).toBe(false);
+      expect(mirror.captureActiveRun(request.sessionId, 77)).toBeUndefined();
+
+      // A same-root restart keeps the window's claim while no runtime is live.
+      const seen: Array<{ live?: boolean; retained?: boolean; fenced: boolean }> = [];
+      const unsubscribe = mirror.subscribe(() => {
+        const view = mirror.view(request.sessionId);
+        seen.push({ live: view?.live, retained: view?.retained, fenced: !ownedBy(mirror, 78) });
+      });
+      await svc.start(request);
+      unsubscribe();
+      expect(seen).toContainEqual({ live: false, retained: true, fenced: true });
+      expect(mirror.runtimeEpoch(request.sessionId)).toBeGreaterThan(started.runtimeEpoch!);
+
+      await control.stop(request.sessionId, 77);
+      expect(mirror.hasSession(request.sessionId)).toBe(false);
+      expect(mirror.view(request.sessionId)).toBeUndefined();
+      expect(mirror.ownedSessionIds(77)).toEqual([]);
+      expect(ownedBy(mirror, 78)).toBe(true);
+    } finally {
+      await svc.stopAll();
+    }
+  });
+
+  test("an interrupt captured against an earlier runtime epoch is rejected", async () => {
+    const svc = service(flags);
+    const { mirror, control } = controlOf(svc);
+    let release!: () => void;
+    let entered!: () => void;
+    providerSend = async () => {
+      entered();
+      await new Promise<void>((resolve) => (release = resolve));
+    };
+    try {
+      await control.ensure(request);
+      let running = new Promise<void>((resolve) => (entered = resolve));
+      const first = control.send(request.sessionId, { text: "first" }, 77);
+      await running;
+      const captured = mirror.captureActiveRun(request.sessionId, 77)!;
+      release();
+      await first;
+      // A fresh runtime for the same Session: same kind of run, new epoch.
+      await control.stop(request.sessionId, 77);
+      await control.ensure(request);
+      running = new Promise<void>((resolve) => (entered = resolve));
+      const second = control.send(request.sessionId, { text: "second" }, 77);
+      await running;
+      let cancelled = 0;
+      providerInterrupt = async () => {
+        cancelled++;
+      };
+      const stale = {
+        runtimeEpoch: captured.runtimeEpoch,
+        runId: mirror.view(request.sessionId)!.runId!,
+      };
+      expect(stale.runtimeEpoch).not.toBe(mirror.runtimeEpoch(request.sessionId));
+      await expect(control.interrupt(request.sessionId, 77, stale)).rejects.toThrow(
+        "changed before cancellation",
+      );
+      expect(cancelled).toBe(0);
+      release();
+      await second;
+    } finally {
+      providerInterrupt = undefined;
+      await svc.stopAll();
+    }
   });
 });

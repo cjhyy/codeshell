@@ -47,7 +47,7 @@ export interface ExternalNoticeSessionCatalog {
   isLive(sessionId: string): boolean;
 }
 
-/** `ExternalRuntimeService.noticeProbe`: only live runtimes answer. */
+/** `ExternalRuntimeMirror.noticeProbe`: only live runtimes answer. */
 export interface ExternalRuntimeNoticeProbe {
   noticeProbe(sessionId: string): { queuedAtTerminal: number } | undefined;
 }
@@ -66,7 +66,7 @@ export interface PersistedExternalSessionState {
 }
 
 export function createExternalSessionCatalog(deps: {
-  /** The service, once main started it (`externalRuntime.service`). */
+  /** Main's mirror of the external runtimes (`externalRuntime.mirror`). */
   runtime: () => ExternalRuntimeNoticeProbe | null | undefined;
   /** The Session store's state (`SessionManager.readSessionState`, one shared instance). */
   readState: (sessionId: string) => PersistedExternalSessionState | undefined;

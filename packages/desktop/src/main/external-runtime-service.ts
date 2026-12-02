@@ -1,4 +1,6 @@
 import { askUserApprovalRequest } from "./external-runtime-approvals.js";
+import type { ExternalRuntimeSessionView } from "./external-runtime-control.js";
+import { ExternalRuntimeViews, observedLifecycle } from "./external-runtime-views.js";
 /**
  * Desktop wiring for external Agent Runtimes (Codex / Claude Code).
  *
@@ -341,6 +343,8 @@ export class ExternalRuntimeService {
         carryOver?: number;
       };
       goalToolsAvailable: boolean;
+      /** Increments per start; Main compares it instead of session object identity. */
+      runtimeEpoch: number;
     }
   >();
   /** Serializes start/stop for one business id, including concurrent IPC calls. */
@@ -377,9 +381,15 @@ export class ExternalRuntimeService {
   private readonly prepareCodexLaunch: (cwd: string) => Promise<CodexLaunch>;
   private readonly goals: ExternalRuntimeGoals;
   private readonly goalEventScopes = new Map<string, (event: StreamEvent) => void>();
+  private readonly views = new ExternalRuntimeViews((sessionId) => ({
+    entry: this.sessions.get(sessionId),
+    retained: this.retainedBackgroundOwners.get(sessionId),
+  }));
+  private runtimeEpochs = 0;
 
   constructor(private readonly deps: ExternalRuntimeServiceDeps) {
     this.goals = new ExternalRuntimeGoals((sessionId, event) => {
+      this.views.refreshGoal(sessionId, () => this.goals.get(sessionId));
       const owned = this.goalEventScopes.get(sessionId);
       if (owned) owned(event);
       else this.emitSafely(sessionId, event);
@@ -412,6 +422,13 @@ export class ExternalRuntimeService {
     }
   }
 
+  /** Serializable per-session state for Main's mirror; see `external-runtime-control.ts`. */
+  subscribeViews(
+    listener: (sessionId: string, view: ExternalRuntimeSessionView | undefined) => void,
+  ): () => void {
+    return this.views.subscribe(listener);
+  }
+
   /** Whether the product currently permits an external runtime at all. */
   isEnabled(): boolean {
     return isFeatureEnabled(this.deps.featureFlags(), "external_agent_runtime");
@@ -422,25 +439,13 @@ export class ExternalRuntimeService {
     return isFeatureEnabled(this.deps.featureFlags(), "external_host_tools");
   }
 
-  get(sessionId: string): ExternalRuntimeSession | undefined {
-    return this.sessions.get(sessionId)?.session;
-  }
-
-  hasSession(sessionId: string): boolean {
-    return this.sessions.has(sessionId);
-  }
-
-  /** Live runtimes a renderer owns, replayed to it after a reload. */
-  ownedSessionIds(ownerWebContentsId: number): string[] {
-    return [...this.sessions]
-      .filter(
-        ([, entry]) => entry.lifecycle.active && entry.ownerWebContentsId === ownerWebContentsId,
-      )
-      .map(([sessionId]) => sessionId);
+  /** The current view of one Session, as published to subscribers. */
+  view(sessionId: string): ExternalRuntimeSessionView | undefined {
+    return this.views.view(sessionId);
   }
 
   /** Allocation alone is not live work; task projections need the authoritative turn state. */
-  isSessionRunning(sessionId: string): boolean {
+  private isSessionRunning(sessionId: string): boolean {
     const entry = this.sessions.get(sessionId);
     return (
       !!entry?.lifecycle.active && (entry.lifecycle.turnActive || entry.lifecycle.goalRunActive)
@@ -552,12 +557,6 @@ export class ExternalRuntimeService {
     );
   }
 
-  /** Canonical project root for validating renderer-supplied turn attachments. */
-  getCwd(sessionId: string, callerWebContentsId?: number): string | undefined {
-    this.assertOwner(sessionId, callerWebContentsId);
-    return this.sessions.get(sessionId)?.cwd;
-  }
-
   private assertOwner(sessionId: string, callerWebContentsId?: number): void {
     if (callerWebContentsId === undefined) return; // trusted main-process caller
     const entry = this.sessions.get(sessionId) ?? this.retainedBackgroundOwners.get(sessionId);
@@ -615,6 +614,8 @@ export class ExternalRuntimeService {
       const entry = this.sessions.get(sessionId);
       if (entry) entry.queuedAtTerminal = this.queuedTurns(entry);
     }
+    // Main's mirror sees run/queue changes before any listener reacts to the event.
+    this.views.publish(sessionId);
     try {
       this.deps.emit(sessionId, event);
     } catch (error) {
@@ -637,6 +638,7 @@ export class ExternalRuntimeService {
     active: boolean,
     ownerWebContentsId?: number,
   ): void {
+    this.views.publish(sessionId);
     try {
       this.deps.sessionStateChanged?.(sessionId, active, ownerWebContentsId);
     } catch (error) {
@@ -715,6 +717,7 @@ export class ExternalRuntimeService {
     }
     if (!preserveBackgroundWork) {
       this.retainedBackgroundOwners.delete(sessionId);
+      this.views.publish(sessionId);
       this.backgroundWakePaused.delete(sessionId);
       this.recoveryContinuations.delete(sessionId);
       try {
@@ -1074,13 +1077,16 @@ export class ExternalRuntimeService {
     ]
       .filter(Boolean)
       .join("\n\n");
-    const lifecycle = {
-      active: true,
-      turnActive: false,
-      faulted: false,
-      goalRunActive: false,
-      interruptGeneration: 0,
-    };
+    const lifecycle = observedLifecycle(
+      {
+        active: true,
+        turnActive: false,
+        faulted: false,
+        goalRunActive: false,
+        interruptGeneration: 0,
+      },
+      () => this.views.publish(request.sessionId),
+    );
     const operations: { current?: ExternalRuntimeOperationRun } = {};
     let operationNoticeRunId: string | undefined;
     const finalizeOperations = (reason: TerminalReason): TerminalReason => {
@@ -1525,6 +1531,7 @@ export class ExternalRuntimeService {
       queuedAtTerminal: 0,
       lifecycle,
       goalToolsAvailable,
+      runtimeEpoch: ++this.runtimeEpochs,
       forwardEvent,
       flushOutput: () => output.flush(),
       outputFailure,
@@ -1535,6 +1542,7 @@ export class ExternalRuntimeService {
     });
     this.retainedBackgroundOwners.delete(request.sessionId);
     this.recoveryContinuations.delete(request.sessionId);
+    this.views.refreshGoal(request.sessionId, () => this.goals.get(request.sessionId));
     this.notifySessionStateSafely(request.sessionId, true, ownerId);
     if (session.runtimeSessionId) {
       this.persistBindingSafely(request.sessionId, {
@@ -2075,20 +2083,6 @@ export class ExternalRuntimeService {
     return outcome;
   }
 
-  captureActiveRun(sessionId: string, callerWebContentsId: number) {
-    this.assertOwner(sessionId, callerWebContentsId);
-    const entry = this.sessions.get(sessionId);
-    return entry?.lifecycle.active && entry.recorder.hasOpenRun && entry.recorder.outputRunId
-      ? { session: entry.session, runId: entry.recorder.outputRunId }
-      : undefined;
-  }
-
-  /** Trusted Main probe for Mimi notices (`pet/pet-notice-external-sessions.ts`). */
-  noticeProbe(sessionId: string): { queuedAtTerminal: number } | undefined {
-    const entry = this.sessions.get(sessionId);
-    return entry?.lifecycle.active ? { queuedAtTerminal: entry.queuedAtTerminal } : undefined;
-  }
-
   /** Queued turns an interrupt has not already cancelled. */
   private queuedTurns(entry: {
     queuedTurns: Set<{ generation: number }>;
@@ -2100,8 +2094,8 @@ export class ExternalRuntimeService {
     return count;
   }
 
-  /** Trusted Main probe: the Session has an open provider run (including Goal turns). */
-  isRunActive(sessionId: string): boolean {
+  /** The Session has an open provider run (including Goal turns). */
+  private isRunActive(sessionId: string): boolean {
     const entry = this.sessions.get(sessionId);
     return Boolean(entry?.lifecycle.active && entry.recorder.hasOpenRun);
   }
@@ -2126,14 +2120,14 @@ export class ExternalRuntimeService {
   async interrupt(
     sessionId: string,
     callerWebContentsId?: number,
-    expected?: { session: ExternalRuntimeSession; runId: string },
+    expected?: { runtimeEpoch: number; runId: string },
     options: { keepGoal?: boolean } = {},
   ): Promise<void> {
     this.assertOwner(sessionId, callerWebContentsId);
     const entry = this.sessions.get(sessionId);
     if (
       expected &&
-      (entry?.session !== expected.session ||
+      (entry?.runtimeEpoch !== expected.runtimeEpoch ||
         entry.recorder.outputRunId !== expected.runId ||
         !entry.recorder.hasOpenRun)
     )
@@ -2260,6 +2254,7 @@ export class ExternalRuntimeService {
         cwd: entry.cwd,
         authority: entry.authority,
       });
+      this.views.publish(sessionId);
       this.deps.memory?.cancel(sessionId);
       this.goals.stop(sessionId);
       await entry.session.close();

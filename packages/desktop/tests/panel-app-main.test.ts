@@ -2873,7 +2873,7 @@ describeIsolated("PanelAppBridge", () => {
           captureExternalOutputSource: captureMockOutputSource,
           ingestExternalEvent: () => undefined,
         }) as any,
-      getExternalRuntimeService: () =>
+      getExternalRuntimeControl: () =>
         ({
           isCompatible: () => false,
           ensure: async (input: Record<string, unknown>) => {
@@ -2953,7 +2953,7 @@ describeIsolated("PanelAppBridge", () => {
           ingestExternalEvent: (sessionId: string, event: unknown) =>
             ingested.push({ sessionId, event }),
         }) as any,
-      getExternalRuntimeService: () =>
+      getExternalRuntimeControl: () =>
         ({
           isCompatible: () => false,
           ensure: async () => {
@@ -3004,7 +3004,7 @@ describeIsolated("PanelAppBridge", () => {
           captureExternalOutputSource: captureMockOutputSource,
           ingestExternalEvent: (_sessionId: string, event: unknown) => ingested.push(event),
         }) as any,
-      getExternalRuntimeService: () =>
+      getExternalRuntimeControl: () =>
         ({
           isCompatible: () => true,
           send: async (_sessionId: string, input: Record<string, unknown>) => {
@@ -3057,7 +3057,7 @@ describeIsolated("PanelAppBridge", () => {
           captureExternalOutputSource: captureMockOutputSource,
           ingestExternalEvent: () => undefined,
         }) as any,
-      getExternalRuntimeService: () =>
+      getExternalRuntimeControl: () =>
         ({
           isCompatible: () => true,
           ensure: async () => {

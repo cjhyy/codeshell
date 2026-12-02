@@ -564,7 +564,7 @@ test("external runtime context await rechecks the session before ensure or send"
     new Promise((resolve) => {
       finish = resolve;
     });
-  f.bridge.options.getExternalRuntimeService = () => ({
+  f.bridge.options.getExternalRuntimeControl = () => ({
     isCompatible: () => false,
     ensure: async () => {
       dispatched++;

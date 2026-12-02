@@ -9,11 +9,11 @@ import { readTranscriptContext } from "../host/composition/transcript-context.js
 import { createExternalRuntimeHostSubmission } from "./external-runtime-host-submission.js";
 import type {
   DesktopExternalRuntimeTurnInput,
-  ExternalRuntimeService,
   ExternalRuntimeStartRequest,
   ExternalRuntimeSubmissionHooks,
 } from "./external-runtime-service.js";
 import type { ExternalRuntimeTurnOutcome } from "./external-runtime-state.js";
+import type { ExternalRuntimeControl } from "./external-runtime-control.js";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -75,9 +75,12 @@ function harness(
     webContents: { id: 57 },
     isDestroyed: () => ownerClosed,
   } as BrowserWindow;
-  const fake = {
-    get: () => (runtimeExists ? {} : undefined),
+  const mirror = {
+    hasSession: () => runtimeExists,
     isSessionRunning: () => busy,
+  };
+  const fake = {
+    epoch: 1,
     releaseIdle: async () => {
       releases++;
       return options.idle === true;
@@ -102,12 +105,13 @@ function harness(
     },
     stop: async () => undefined,
   };
-  let currentService: ExternalRuntimeService | null = fake as unknown as ExternalRuntimeService;
+  let currentService: ExternalRuntimeControl | null = fake as unknown as ExternalRuntimeControl;
   const submit = createExternalRuntimeHostSubmission({
     initialContext: (sessionId) =>
       readTranscriptContext(sessions.getStorageDir(), { sessionId, kind: "handoff" }),
     sessions,
-    service: () => currentService,
+    control: () => currentService,
+    mirror,
     resolveStartWorkspace: async (sessionId, requestedCwd) => {
       workspaceRequests.push({ sessionId, requestedCwd });
       if (options.workspaceFailure) throw options.workspaceFailure;

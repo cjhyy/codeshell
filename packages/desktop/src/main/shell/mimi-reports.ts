@@ -38,7 +38,8 @@ export function connectMimiTasks({
     worker: createPetRuntimeControlWorker({
       worker: bridge,
       isExternal: imExternalSubmissions.isExternal,
-      service: () => options.externalRuntime.service,
+      service: () => options.externalRuntime.control,
+      mirror: options.externalRuntime.mirror,
     }),
     launcher: petWorkDelegationHost,
     onDelegationStarted: (task) => notices.armDelegationRule(task),

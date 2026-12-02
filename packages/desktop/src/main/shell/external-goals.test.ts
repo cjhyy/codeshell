@@ -1,9 +1,7 @@
 import { expect, test } from "bun:test";
 import type { BrowserWindow } from "electron";
-import type {
-  ExternalRuntimeService,
-  ExternalRuntimeStartRequest,
-} from "../external-runtime-service.js";
+import type { ExternalRuntimeStartRequest } from "../external-runtime-service.js";
+import type { ExternalRuntimeControl } from "../external-runtime-control.js";
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
 import { nativeExternalGoals } from "./external-goals.js";
 
@@ -15,7 +13,7 @@ test("a reloaded workbench never receives the stored goal or starts a cold exter
   const entered = Promise.withResolvers<void>();
   const calls: string[] = [];
   const runtime = {
-    get: () => undefined,
+    epoch: 1,
     ensure: () => {
       calls.push("ensure");
     },
@@ -36,7 +34,8 @@ test("a reloaded workbench never receives the stored goal or starts a cold exter
       entered.resolve();
       return stored.promise;
     }) as CallShellBusiness,
-    runtime: () => runtime as unknown as ExternalRuntimeService,
+    runtime: () => runtime as unknown as ExternalRuntimeControl,
+    mirror: { hasSession: () => false },
     hasWorker: () => false,
     onGoalRead: () => calls.push("notice"),
   });
@@ -56,8 +55,8 @@ test("a changed project or Session during persisted Goal resume prevents the pro
   ]) {
     const signal = new AbortController().signal;
     const runtime = {
-      get: () => undefined,
-      canResumeGoal: () => false,
+      epoch: 1,
+      canResumeGoal: async () => false,
       async ensure(request: ExternalRuntimeStartRequest) {
         await request.refreshStartAuthority!();
         throw Error("Unexpected provider launch");
@@ -74,7 +73,8 @@ test("a changed project or Session during persisted Goal resume prevents the pro
       ownsMimiDocument: () => false,
       documentSignal: () => signal,
       watchOwner: () => ({ signal, release: () => {} }),
-      runtime: () => runtime as unknown as ExternalRuntimeService,
+      runtime: () => runtime as unknown as ExternalRuntimeControl,
+      mirror: { hasSession: () => false },
       call: (async (method) => {
         if (method === "goals/read")
           return { external: true, goal: { goalId: "goal", revision: 1 } };

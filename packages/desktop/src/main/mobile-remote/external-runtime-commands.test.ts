@@ -27,11 +27,28 @@ import {
   type ExternalApprovalEvent,
 } from "../external-runtime-approvals.js";
 import type { BrowserWindow } from "electron";
-import type {
-  ExternalRuntimeService,
-  ExternalRuntimeStartRequest,
-} from "../external-runtime-service.js";
+import type { ExternalRuntimeStartRequest } from "../external-runtime-service.js";
 import { startMobileExternalRuntime } from "./start-external-runtime.js";
+
+/** Fake runtime objects stand in for sessions; Main sees only their start epoch. */
+const runtimeEpochs = new WeakMap<object, number>();
+let nextRuntimeEpoch = 0;
+function epochOf(runtime: object | undefined): number | undefined {
+  if (!runtime) return undefined;
+  let epoch = runtimeEpochs.get(runtime);
+  if (epoch === undefined) runtimeEpochs.set(runtime, (epoch = ++nextRuntimeEpoch));
+  return epoch;
+}
+
+/** Main's mirror over a fake service whose `get` returns its current runtime object. */
+function mirrorOf(service: any) {
+  return {
+    runtimeEpoch: (id: string) => epochOf(service?.get(id)),
+    hasSession: (id: string) => !!service?.get(id),
+    getCwd: (id: string, owner?: number) => service.getCwd(id, owner),
+    captureActiveRun: (id: string, owner: number) => service.captureActiveRun(id, owner),
+  };
+}
 
 function nativeAuthority() {
   let valid = true;
@@ -238,13 +255,14 @@ function harness(
   const service = {
     get: () => runtime,
     getCwd: () => "/workspace",
-    captureActiveRun: () => ({ session: runtime, runId: run }),
+    captureActiveRun: () => ({ runtimeEpoch: epochOf(runtime)!, runId: run }),
     interrupt: async (
       _id: string,
       _owner: number,
-      expected: { session: object; runId: string },
+      expected: { runtimeEpoch: number; runId: string },
     ) => {
-      if (runtime !== expected.session || run !== expected.runId) throw new Error("stale run");
+      if (epochOf(runtime) !== expected.runtimeEpoch || run !== expected.runId)
+        throw new Error("stale run");
       cancelled++;
     },
     send: async (_id: string, _input: unknown, actualOwner: number, _goal: unknown, hooks: any) => {
@@ -260,7 +278,7 @@ function harness(
       if (!queued) await beforeInput();
       return { ok: true, reason: "completed", streamed: true };
     },
-  } as unknown as ExternalRuntimeService;
+  } as any;
   let afterBeforeInput: (() => void) | undefined;
   let afterAuthority: (() => void) | undefined;
   const commands = new MobileExternalRuntimeCommands({
@@ -282,7 +300,8 @@ function harness(
     },
     owner: () => owner,
     ownerRevision: () => revision,
-    service: () => service,
+    control: () => service,
+    mirror: mirrorOf(service),
     isExternal: () => external,
     exists: () => exists,
     attachmentPath: async (path) => path,
@@ -601,11 +620,11 @@ test("actual worktree replacement after final async cancel authority cannot inte
   const service = {
     get: () => runtime,
     getCwd: () => cwd,
-    captureActiveRun: () => ({ session: runtime, runId: "actual-run" }),
+    captureActiveRun: () => ({ runtimeEpoch: epochOf(runtime)!, runId: "actual-run" }),
     interrupt: async () => {
       cancelled++;
     },
-  } as unknown as ExternalRuntimeService;
+  } as any;
   const commands = new MobileExternalRuntimeCommands({
     authenticated: () => true,
     authority: async () => {
@@ -617,7 +636,8 @@ test("actual worktree replacement after final async cancel authority cannot inte
       return authority;
     },
     owner: () => 77,
-    service: () => service,
+    control: () => service,
+    mirror: mirrorOf(service),
     isExternal: () => true,
     exists: () => true,
     attachmentPath: async (path) => path,
@@ -685,7 +705,8 @@ test("command capacity rejects a new viewer without forgetting an old external p
     authenticated: () => true,
     authority: async () => ({ stamp: "same-incarnation", cwd: "/workspace", assertCurrent() {} }),
     owner: () => 77,
-    service: () => null,
+    control: () => null,
+    mirror: mirrorOf(null),
     isExternal: () => external,
     exists: () => true,
     attachmentPath: async (path) => path,
@@ -710,7 +731,8 @@ test("an explicit existing native Session needs the current viewer selection, wh
     authenticated: () => true,
     authority: async () => ({ stamp: "native-incarnation", cwd: "/workspace", assertCurrent() {} }),
     owner: () => undefined,
-    service: () => null,
+    control: () => null,
+    mirror: mirrorOf(null),
     isExternal: () => false,
     exists: (id) => id !== "fresh-device-native",
     attachmentPath: async (path) => path,
@@ -752,7 +774,8 @@ test("Session retirement revokes every old native route while leaving other Sess
     authenticated: (_viewer, device) => device === "phone",
     authority: async (id) => ({ stamp: id, cwd: "/fixture", assertCurrent() {} }),
     owner: () => undefined,
-    service: () => null,
+    control: () => null,
+    mirror: mirrorOf(null),
     isExternal: () => false,
     exists: () => true,
     attachmentPath: async (path) => path,
@@ -813,13 +836,14 @@ function startupHarness() {
       hooks.accepted();
       return { ok: true, reason: "completed" };
     },
-  } as unknown as ExternalRuntimeService;
+  } as any;
   const commands = new MobileExternalRuntimeCommands({
     authenticated: (viewer, device) => authenticated && viewer === "tab" && device === "phone",
     authority: async () => authority(),
     owner: () => owner,
     ownerRevision: () => revision,
-    service: () => service,
+    control: () => service,
+    mirror: mirrorOf(service),
     isExternal: () => Boolean(modelKey),
     exists: () => exists,
     attachmentPath: async (path) => path,
@@ -1107,7 +1131,8 @@ test("an active external run: a same-mode send queues on the live runtime, a mod
     isEnabled: () => true,
     get: () => (liveMode ? runtime : undefined),
     getCwd: () => "/workspace",
-    captureActiveRun: () => (activeRun ? { session: runtime, runId: "run-1" } : undefined),
+    captureActiveRun: () =>
+      activeRun ? { runtimeEpoch: epochOf(runtime)!, runId: "run-1" } : undefined,
     ensureContinuation: async (request: ExternalRuntimeStartRequest) => {
       request.assertStartAuthority?.();
       ensured.push(request.permissionMode);
@@ -1119,14 +1144,15 @@ test("an active external run: a same-mode send queues on the live runtime, a mod
       liveMode = request.permissionMode;
       return runtime;
     },
-  } as unknown as ExternalRuntimeService;
+  } as any;
   const owner = { isDestroyed: () => false, webContents: { id: 77 } } as unknown as BrowserWindow;
   const bridge = { panelOwnerWebContentsId: () => 77, isSessionRunning: () => activeRun };
   const commands = new MobileExternalRuntimeCommands({
     authenticated: (viewer, device) => viewer === "tab" && device === "phone",
     authority: async () => ({ stamp: "stable", cwd: "/workspace", assertCurrent() {} }),
     owner: () => 77,
-    service: () => service,
+    control: () => service,
+    mirror: mirrorOf(service),
     isExternal: () => true,
     exists: () => true,
     attachmentPath: async (path) => path,
@@ -1134,7 +1160,8 @@ test("an active external run: a same-mode send queues on the live runtime, a mod
     startRuntime: (request) =>
       startMobileExternalRuntime(
         {
-          service: () => service,
+          control: () => service,
+          mirror: mirrorOf(service),
           bridge: () => bridge,
           windows: () => [owner],
           history: async () => [],

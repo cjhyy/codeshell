@@ -27,9 +27,8 @@ function controls(
         return { ok: true, result: { updated: true, deleted: true } };
       },
     },
+    externalState: { hasSession: () => true, isSessionRunning: () => false },
     external: () => ({
-      get: () => ({}),
-      isSessionRunning: () => false,
       getGoal: () => ({ goal: "x", goalId: "g", revision: 2, paused: true }),
       updateGoal: async (...args: unknown[]) => {
         external.push({ method: "updateGoal", args });

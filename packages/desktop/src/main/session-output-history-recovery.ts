@@ -13,7 +13,7 @@ import {
 } from "@cjhyy/code-shell-core/internal";
 import { outputHistoryCacheEvidence } from "./session-output-history-evidence.js";
 import type { AgentBridge } from "./agent-bridge.js";
-import type { ExternalRuntimeService } from "./external-runtime-service.js";
+import type { ExternalRuntimeControl } from "./external-runtime-control.js";
 import {
   acquireOutputHistoryRecovery,
   assertOutputHistoryWriteAvailable,
@@ -34,7 +34,7 @@ type RecoveryBridge = Pick<
   "isSessionRunning" | "readSnapshot" | "quiesceForOutputRecovery" | "resetOutputHistoryRecovery"
 >;
 type RecoveryExternal = Pick<
-  ExternalRuntimeService,
+  ExternalRuntimeControl,
   "assertOutputRecoveryIdle" | "quiesceForOutputRecovery"
 >;
 
@@ -68,7 +68,7 @@ export class SessionOutputHistoryRecovery {
       bridge?.isSessionRunning(sessionId)
     )
       throw new Error("busy");
-    this.deps.external()?.assertOutputRecoveryIdle(sessionId, owner);
+    await this.deps.external()?.assertOutputRecoveryIdle(sessionId, owner);
     if (this.deps.assertBackgroundIdle) this.deps.assertBackgroundIdle(sessionId);
     else {
       const active = listBackgroundWorkForUI(sessionId).some((entry) =>

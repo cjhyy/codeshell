@@ -31,7 +31,7 @@ import {
   persistedExternalRuntimeModelKey,
   type MobileRuntimeStart,
 } from "./mobile-remote/external-runtime-commands.js";
-import type { ExternalRuntimeService } from "./external-runtime-service.js";
+import { ExternalRuntimeMirror, type ExternalRuntimeControl } from "./external-runtime-control.js";
 import type {
   ExternalApprovalEvent,
   ExternalRuntimeApprovals,
@@ -111,7 +111,9 @@ export interface MobileRemoteOrchestratorDeps {
   transcriptSubscriptions?: TranscriptSubscriptionManager;
   /** The agent worker bridge; null until the first window creates it. */
   getBridge: () => AgentBridge | null;
-  getExternalRuntimeService?: () => ExternalRuntimeService | null;
+  getExternalRuntimeControl?: () => ExternalRuntimeControl | null;
+  /** Synchronous external runtime state; an empty mirror when absent. */
+  externalRuntimeMirror?: ExternalRuntimeMirror;
   getExternalRuntimeModels?: () => Promise<ExternalRuntimeModelEntry[]>;
   startMobileRuntime?: (request: MobileRuntimeStart) => Promise<void>;
   getExternalRuntimeApprovals?: () => ExternalRuntimeApprovals | null;
@@ -136,14 +138,16 @@ export class MobileRemoteOrchestrator {
   private outputHistoryRecoveryService?: MobileOutputHistoryService;
   private readonly turnQueue: MobileTurnQueueHost;
   constructor(private readonly deps: MobileRemoteOrchestratorDeps) {
+    const externalMirror = deps.externalRuntimeMirror ?? new ExternalRuntimeMirror();
     this.externalCommands = new MobileExternalRuntimeCommands({
       authenticated: (viewer, device) => deps.remote.hasAuthenticatedViewer(viewer, device),
       authority: mobileSessionCommandAuthority,
       owner: (id) => deps.getBridge()?.panelOwnerWebContentsId(id),
       ownerRevision: (id) => deps.getBridge()?.sessionPanelOwnerRevision(id),
-      service: () => deps.getExternalRuntimeService?.() ?? null,
+      control: () => deps.getExternalRuntimeControl?.() ?? null,
+      mirror: externalMirror,
       isExternal: (id) =>
-        !!deps.getExternalRuntimeService?.()?.hasSession(id) ||
+        externalMirror.hasSession(id) ||
         isPersistedExternalRuntime(new SessionManager().readSessionState(id)),
       exists: (id) => !!new SessionManager().readSessionState(id),
       attachmentPath: requireRendererProjectEntryPath,
@@ -177,9 +181,9 @@ export class MobileRemoteOrchestrator {
     this.nativeSubmissions = new MobileNativeSubmissions(this.externalCommands);
     this.outputRecovery = new MobileOutputRecovery({
       root: sessionsRoot,
-      hasLiveExternalProducer: (id) => !!deps.getExternalRuntimeService?.()?.hasSession(id),
+      hasLiveExternalProducer: (id) => externalMirror.hasSession(id),
       journalRequired: (id) =>
-        !!deps.getExternalRuntimeService?.()?.hasSession(id) ||
+        externalMirror.hasSession(id) ||
         isPersistedExternalRuntime(new SessionManager().readSessionState(id)),
       authority: mobileOutputRecoveryAuthority,
       snapshot: (id, sinceSeq = 0) => {
@@ -195,8 +199,7 @@ export class MobileRemoteOrchestrator {
       remote: deps.remote,
       uploads: deps.uploads,
       isSessionBusy: (id) =>
-        !!deps.getBridge()?.isSessionRunning(id) ||
-        !!deps.getExternalRuntimeService?.()?.isRunActive(id),
+        !!deps.getBridge()?.isSessionRunning(id) || externalMirror.isRunActive(id),
       isSessionAuthorized: (viewer, device, sessionId) =>
         this.selectedSessionAuthorized(viewer, device, sessionId),
       captureSession: (viewer, device, event) => this.captureQueuedSession(viewer, device, event),
