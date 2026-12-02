@@ -108,6 +108,18 @@ describe("Puppeteer exact-node BrowserBridge", () => {
       });
     },
   );
+  test.skipIf(!executablePath)(
+    "page text keeps a record title separate from the next form label",
+    async () => {
+      await withPage(async (page, driver) => {
+        await page.setContent(
+          "<h4>记录</h4><p>海图-<em>abc</em></p><label>备注<input></label><p hidden>已折叠</p>",
+        );
+        expect((await driver.readContent()).text).toMatch(/海图-abc\n+备注/);
+        expect((await driver.readContent()).text).not.toContain("已折叠");
+      });
+    },
+  );
   test.skipIf(!executablePath)("only structural signals redact form values", async () => {
     await withPage(async (page, driver) => {
       const tokens = ["current-password", "new-password", "one-time-code", "cc-number", "cc-csc"];

@@ -203,11 +203,12 @@ export function readFrameText(): string {
       // A detached clone avoids modifying the actual page or copying input values.
       const clone = document.createElement("div");
       for (const child of content.childNodes) clone.appendChild(child.cloneNode(true));
+      clone.querySelectorAll("p,div,li,br,h1,h2,h3,h4,h5,h6,tr,section").forEach((node) => {
+        node.before("\n");
+        node.after("\n");
+      });
       clone
-        .querySelectorAll("p,div,li,br,h1,h2,h3,tr,section")
-        .forEach((node) => node.prepend("\n"));
-      clone
-        .querySelectorAll("script,style,noscript,nav,header,footer,aside,svg,textarea")
+        .querySelectorAll("script,style,noscript,nav,header,footer,aside,svg,textarea,[hidden]")
         .forEach((node) => node.remove());
       text.push(clone.textContent ?? "");
     }
