@@ -307,7 +307,7 @@ export interface PanelStateSnapshot<K extends string = string> {
 const RESTORE_MAX_CHARS = 16 * 1024;
 
 function readRestore(value: unknown): unknown {
-  if (value === undefined) return undefined;
+  if (value === undefined || value === null) return undefined;
   try {
     const text = JSON.stringify(value);
     return text && text.length <= RESTORE_MAX_CHARS ? (JSON.parse(text) as unknown) : undefined;

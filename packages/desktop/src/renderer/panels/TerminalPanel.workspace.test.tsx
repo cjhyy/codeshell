@@ -169,7 +169,26 @@ describe("terminal lifecycle", () => {
     });
     expect(ok).toBe(false);
     expect(shown).toEqual(["vim"]);
+    expect(kills).toHaveLength(2);
     expect(kills.every((k) => k.probe)).toBe(true);
+  });
+
+  test("a failed probe counts as idle and does not ask", async () => {
+    const original = window.codeshell.ptyKill;
+    Object.assign(window.codeshell, {
+      ptyKill: async (_id: string, opts?: { probe?: boolean }) => {
+        if (opts?.probe) throw new Error("host unreachable");
+        return { busy: null };
+      },
+    });
+    let asked = false;
+    const ok = await closeTerminals("p::s", ["terminal-1"], async () => {
+      asked = true;
+      return false;
+    });
+    Object.assign(window.codeshell, { ptyKill: original });
+    expect(ok).toBe(true);
+    expect(asked).toBe(false);
   });
 
   test("deleting a session forgets every terminal saved in its panel state", async () => {

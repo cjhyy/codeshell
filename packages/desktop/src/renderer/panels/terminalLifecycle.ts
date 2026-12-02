@@ -1,4 +1,3 @@
-// packages/desktop/src/renderer/panels/terminalLifecycle.ts
 import { loadPanelState } from "../transcripts";
 import {
   mergeLegacyTerminalTabs,
@@ -20,6 +19,8 @@ export async function closeTerminals(
   terminalIds: readonly string[],
   confirmBusy: (programs: string[]) => Promise<boolean>,
 ): Promise<boolean> {
+  // A failed probe counts as idle, and kill errors are swallowed: the tab goes
+  // away even if the Host was briefly unreachable (acceptable for v1).
   const probes = await Promise.all(
     terminalIds.map((id) =>
       window.codeshell

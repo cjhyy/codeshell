@@ -1,4 +1,3 @@
-// packages/desktop/src/renderer/panels/terminalTabsState.ts
 /**
  * The terminal dock tab holds several shells, like the browser holds pages.
  * This is the tab's `restore` payload: how to rebuild it after a restart.
@@ -16,6 +15,8 @@ export interface TerminalTabsState {
 }
 
 export const MAX_TERMINALS = 20;
+/** Same shape the Host accepts for a terminal id (it becomes part of a history key). */
+const TERMINAL_ID_RE = /^[A-Za-z0-9_.:@-]{1,128}$/;
 const NAME_MAX = 64;
 
 /** Saved text is keyed without the bucket so a draft→session move keeps it. */
@@ -47,7 +48,8 @@ export function parseTerminalTabsState(raw: unknown): TerminalTabsState | null {
   for (const t of r.terminals) {
     if (!t || typeof t !== "object") continue;
     const id = (t as { id?: unknown }).id;
-    if (typeof id !== "string" || !id || seen.has(id)) continue;
+    if (typeof id !== "string" || !TERMINAL_ID_RE.test(id) || id.includes("..") || seen.has(id))
+      continue;
     seen.add(id);
     terminals.push(entry(id, cleanName((t as { name?: unknown }).name)));
     if (terminals.length >= MAX_TERMINALS) break;
@@ -110,23 +112,28 @@ export function mergeLegacyTerminalTabs<T extends LegacyTab>(
     return { tabs, activeId };
   const first = terms[0]!;
   const terminals: TerminalEntry[] = [];
+  let subActive: string | null = null;
+  const activeTab = terms.find((t) => t.id === activeId);
   for (const t of terms) {
     const nested = parseTerminalTabsState(t.restore);
-    if (nested) terminals.push(...nested.terminals);
-    else terminals.push(entry(t.id, cleanName(t.terminalName)));
+    if (nested) {
+      terminals.push(...nested.terminals);
+      if (t === activeTab || (!activeTab && subActive === null)) subActive = nested.activeId;
+    } else {
+      terminals.push(entry(t.id, cleanName(t.terminalName)));
+      if (t === activeTab) subActive = t.id;
+    }
   }
-  const wasActive = terms.some((t) => t.id === activeId);
-  const state = parseTerminalTabsState({
-    v: 1,
-    terminals,
-    activeId: wasActive ? activeId : null,
-  })!;
-  const { terminalName: _drop, ...rest } = first;
-  const merged = { ...rest, restore: state } as T;
+  // Truncation at MAX_TERMINALS inside the parse is intentional.
+  const state = parseTerminalTabsState({ v: 1, terminals, activeId: subActive });
+  const rest = tabs.filter((t) => t.kind !== "terminal");
+  if (!state) return { tabs: rest, activeId: activeTab ? null : activeId };
+  const { terminalName: _drop, ...firstRest } = first;
+  const merged = { ...firstRest, restore: state } as T;
   return {
     tabs: tabs
       .filter((t) => t.kind !== "terminal" || t === first)
       .map((t) => (t === first ? merged : t)),
-    activeId: wasActive ? first.id : activeId,
+    activeId: activeTab ? first.id : activeId,
   };
 }

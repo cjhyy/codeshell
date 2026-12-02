@@ -112,6 +112,14 @@ describe("terminal tabs state", () => {
       parseTerminalTabsState({ v: 1, terminals: [{ id: 3 }, { id: "terminal-5" }], activeId: "x" }),
     ).toEqual({ v: 1, terminals: [{ id: "terminal-5" }], activeId: "terminal-5" });
     expect(parseTerminalTabsState({ v: 1, terminals: [], activeId: null })).toBeNull();
+    // Ids the Host would reject (history key charset) are dropped too.
+    expect(
+      parseTerminalTabsState({
+        v: 1,
+        terminals: [{ id: "a b" }, { id: "a/b" }, { id: "a..b" }, { id: "ok-1" }],
+        activeId: "a b",
+      }),
+    ).toEqual({ v: 1, terminals: [{ id: "ok-1" }], activeId: "ok-1" });
   });
 
   test("add activates the new terminal; close activates the left neighbour", () => {
@@ -164,6 +172,32 @@ describe("terminal tabs state", () => {
       },
     ]);
     expect(merged.activeId).toBe("terminal-1");
+  });
+
+  test("a migrated tab that is active keeps its own sub-terminal focus when merging", () => {
+    const tabs = [
+      { id: "terminal-1", kind: "terminal", restore: two },
+      { id: "terminal-3", kind: "terminal" },
+    ];
+    const merged = mergeLegacyTerminalTabs(tabs, "terminal-1");
+    expect(merged.activeId).toBe("terminal-1");
+    expect(merged.tabs).toHaveLength(1);
+    expect((merged.tabs[0] as { restore: TerminalTabsState }).restore).toEqual({
+      v: 1,
+      terminals: [{ id: "terminal-1" }, { id: "terminal-2", name: "server" }, { id: "terminal-3" }],
+      activeId: "terminal-2",
+    });
+  });
+
+  test("a non-terminal active tab stays active; focus falls to the first migrated tab", () => {
+    const tabs = [
+      { id: "files-1", kind: "files" },
+      { id: "terminal-1", kind: "terminal", restore: two },
+      { id: "terminal-3", kind: "terminal" },
+    ];
+    const merged = mergeLegacyTerminalTabs(tabs, "files-1");
+    expect(merged.activeId).toBe("files-1");
+    expect((merged.tabs[1] as { restore: TerminalTabsState }).restore.activeId).toBe("terminal-2");
   });
 
   test("an already-migrated tab passes through unchanged", () => {
