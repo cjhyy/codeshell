@@ -36,12 +36,24 @@ const resolveToken = (call, results) => {
     (element) =>
       (want.role === undefined || element.role === want.role) &&
       (want.subrole === undefined || element.subrole === want.subrole) &&
-      (labels === undefined || labels.includes(element.label)),
+      (labels === undefined || labels.includes(element.label)) &&
+      (want.value === undefined || element.value === want.value),
   );
   if (matches.length !== 1) return { unresolved: matches.length };
+  let target = matches[0];
+  if (want.ancestorRole && target.role !== want.ancestorRole) {
+    let depth = target.depth;
+    for (let index = elements.indexOf(target) - 1; index >= 0 && depth > 0; index--) {
+      const parent = elements[index];
+      if (parent.depth >= depth) continue;
+      depth = parent.depth;
+      if (parent.role === want.ancestorRole) { target = parent; break; }
+    }
+    if (target.role !== want.ancestorRole) return { unresolved: 0 };
+  }
   return {
-    call: { ...call, arguments: { ...call.arguments, element_token: matches[0].element_token } },
-    target: { role: matches[0].role, label: matches[0].label },
+    call: { ...call, arguments: { ...call.arguments, element_token: target.element_token } },
+    target: { role: target.role, label: target.label },
   };
 };
 `;

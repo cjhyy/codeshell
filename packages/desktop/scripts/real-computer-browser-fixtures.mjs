@@ -323,39 +323,65 @@ export async function verifyRealBrowserFixtures({
               if (["AXBrowser", "AXOutline", "AXTable", "AXList", "AXSheet"].includes(parent.role))
                 break;
             }
-            const select = (element) => ({
+            const clickObserved = (tokenFrom) => ({
               name: "click",
-              arguments: { pid, window_id: target.window_id, element_token: element.element_token },
+              arguments: { pid, window_id: target.window_id },
+              tokenFrom,
             });
-            const selected = await invoke([select(file), read], "select the fixture receipt");
-            const selection = selected[0]?.result;
-            assert(
-              selection && !selection.isError,
-              "Selecting the fixture failed: " +
-                JSON.stringify(selection?.structuredContent?.error),
+            const selected = await invoke(
+              [
+                read,
+                clickObserved({
+                  call: 0,
+                  role: filename.role,
+                  ancestorRole: file.role,
+                  ...(filename.label === downloadName
+                    ? { label: downloadName }
+                    : { value: downloadName }),
+                }),
+                read,
+              ],
+              "select the downloaded receipt in the native file chooser",
             );
-            const open = selected[1]?.result?.structuredContent?.elements?.find(
+            const selection = selected[1];
+            const describe = (call) => ({
+              unresolved: call?.unresolved,
+              role: call?.target?.role,
+              failed: call?.result?.isError,
+              effect: call?.result?.structuredContent?.effect,
+              detail: call?.result?.content?.[0]?.text?.slice(0, 480),
+            });
+            await evidence("own-browser-picker-selection.json", {
+              nameRole: filename.role,
+              fileRole: file.role,
+              actions: file.actions,
+              selection: describe(selection),
+            });
+            assert(
+              selection?.result && !selection.result.isError,
+              "Selecting the fixture failed: " + JSON.stringify(describe(selection)),
+            );
+            const open = selected[2]?.result?.structuredContent?.elements?.find(
               (e) => e.role === "AXButton" && /^(Open|打开|開啟)$/.test(e.label) && e.element_token,
             );
-            assert(open, "The owned file chooser has no Open button");
+            assert(open && open.enabled !== false, "The selected file cannot be opened");
             const confirmed = await invoke(
-              [select(open), read],
+              [read, clickObserved({ call: 0, role: "AXButton", label: open.label }), read],
               "attach the selected fixture receipt",
             );
-            const activation = confirmed[0]?.result;
+            const activation = confirmed[1];
             await evidence("own-browser-picker.json", {
-              fileRole: file.role,
               nameRole: filename.role,
-              fileActions: file.actions,
-              selectEffect: selection.structuredContent?.effect,
-              openEnabled: open.enabled,
-              openEffect: activation?.structuredContent?.effect,
-              openError: activation?.structuredContent?.error,
-              sheetStillOpen: confirmed[1]?.result?.structuredContent?.elements?.some(
+              fileRole: file.role,
+              activation: describe(activation),
+              sheetStillOpen: confirmed[2]?.result?.structuredContent?.elements?.some(
                 (e) => e.role === "AXSheet",
               ),
             });
-            assert(activation && !activation.isError, "Open did not accept the selected file");
+            assert(
+              activation?.result && !activation.result.isError,
+              "Open did not accept the selected file",
+            );
             await waitFor(() => receivedUpload, "the signed-in page to receive the verified file");
             await evidence("own-browser-upload.json", { name, file: downloadName, receivedUpload });
           } catch (error) {
