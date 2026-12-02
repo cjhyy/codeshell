@@ -4,7 +4,12 @@ import { Button } from "@/components/ui/button";
 import { useT } from "../i18n";
 import type { PetSessionSummaryRow, PetSessionProjection } from "../../preload/types";
 import { PetFollowUpSection } from "./PetFollowUpSection";
-import { PetLongTaskCard } from "./PetLongTaskSection";
+import {
+  PetLongTaskBulkCleanupButton,
+  PetLongTaskCard,
+  isLongTaskClearable,
+} from "./PetLongTaskSection";
+import { PetSessionLatestResult } from "./PetSessionLatestResult";
 import { useOptionalPetState } from "./PetStateProvider";
 import type { PetWorkItem } from "./petWorkMap";
 import {
@@ -15,6 +20,9 @@ import {
   type ProgressState,
 } from "./petProgress";
 
+/** States offered as quick filters at the top of the overview. */
+const FILTER_STATES = ["pending", "next", "running"] as const satisfies readonly ProgressState[];
+
 interface Props {
   sessions: readonly PetSessionProjection[];
   items: readonly PetWorkItem[];
@@ -22,21 +30,41 @@ interface Props {
   onOpenItem: (item: PetWorkItem) => void;
   onOpenSession?: (id: string) => void;
   onDismiss: (id: string) => void;
+  /** A deep link to the decisions waiting for the user. */
+  focusPending?: boolean;
+  /** A deep link to one delegated long task. */
+  selectedLongTaskId?: string | null;
+  /** Hide every completed session row (sessions themselves are kept). */
+  onClearCompleted?: () => void;
+  /** Hidden session rows that can be brought back. */
+  restorableCount?: number;
+  onRestoreDismissed?: () => void;
 }
 
 function ProgressGroup({
   state,
   rows,
+  reveal,
+  actions,
   children,
 }: {
   state: ProgressState;
   rows: readonly ProgressRow[];
+  /** A row that must be open and within the displayed limit. */
+  reveal?: string | null;
+  actions?: React.ReactNode;
   children: (row: ProgressRow) => React.ReactNode;
 }) {
   const { t } = useT();
   const [open, setOpen] = React.useState(state !== "completed" && state !== "cancelled");
   const [limit, setLimit] = React.useState(4);
   const id = React.useId();
+  const revealIndex = reveal ? rows.findIndex((row) => row.id === reveal) : -1;
+  React.useEffect(() => {
+    if (revealIndex < 0) return;
+    setOpen(true);
+    setLimit((value) => Math.max(value, revealIndex + 1));
+  }, [revealIndex]);
   return (
     <section
       data-pet-progress-group={state}
@@ -64,6 +92,7 @@ function ProgressGroup({
       </Button>
       {open && (
         <div id={id} className="pl-2">
+          {actions}
           {rows.length === 0 && (
             <p className="px-2 pb-2 text-xs text-muted-foreground">{t("pet.progress.none")}</p>
           )}
@@ -86,14 +115,22 @@ export function PetProgressOverview({
   onOpenItem,
   onOpenSession,
   onDismiss,
+  focusPending = false,
+  selectedLongTaskId,
+  onClearCompleted,
+  restorableCount = 0,
+  onRestoreDismissed,
 }: Props) {
   const { t } = useT();
   const {
+    dispatch,
     longTasks,
     delegationReceipts,
     longTaskBusyIds,
+    longTaskCleanupBusy,
     longTaskError,
     controlLongTask,
+    clearTerminalLongTasks,
     chatState,
   } = useOptionalPetState();
   const rows = React.useMemo(
@@ -112,6 +149,47 @@ export function PetProgressOverview({
     [chatState.messages],
   );
   const [selected, setSelected] = React.useState<string | null>(null);
+  const [only, setOnly] = React.useState<ProgressState | null>(null);
+  const containerRef = React.useRef<HTMLDivElement>(null);
+  const counts = React.useMemo(() => {
+    const result = new Map<ProgressState, number>();
+    for (const row of rows) result.set(row.state, (result.get(row.state) ?? 0) + 1);
+    return result;
+  }, [rows]);
+  const targetTaskRow = selectedLongTaskId
+    ? rows.find(
+        (row) =>
+          row.entry.kind === "delegation" &&
+          row.entry.tasks.some((task) => task.id === selectedLongTaskId),
+      )?.id
+    : undefined;
+  // A deep link always wins over the filter being browsed.
+  React.useEffect(() => {
+    if (!targetTaskRow) return;
+    setOnly(null);
+    setSelected(targetTaskRow);
+  }, [targetTaskRow]);
+  React.useEffect(() => {
+    if (focusPending) setOnly(null);
+  }, [focusPending]);
+  React.useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const target = targetTaskRow
+      ? Array.from(container.querySelectorAll<HTMLElement>("[data-pet-progress-item]")).find(
+          (node) => node.dataset.petProgressItem === targetTaskRow,
+        )
+      : focusPending
+        ? container.querySelector<HTMLElement>('[data-pet-progress-group="pending"]')
+        : null;
+    target?.scrollIntoView?.({ block: targetTaskRow ? "center" : "start" });
+  }, [targetTaskRow, focusPending, only]);
+
+  const terminalTaskCount = longTasks.tasks.filter(isLongTaskClearable).length;
+  const completedSessionCount = rows.filter(
+    (row) => row.state === "completed" && row.entry.kind === "session",
+  ).length;
+
   function openSource(item: PetWorkItem) {
     return (
       <Button
@@ -122,6 +200,29 @@ export function PetProgressOverview({
         onClick={() => onOpenItem(item)}
       >
         {t(item.navigation.requestId ? "pet.pending.open" : "pet.progress.source")}
+      </Button>
+    );
+  }
+  function askMimi(item: PetWorkItem) {
+    if (!item.navigation.requestId) return null;
+    return (
+      <Button
+        variant="ghost"
+        size="sm"
+        type="button"
+        onClick={() => {
+          dispatch({
+            type: "insert-chat-prompt",
+            draft: t("pet.pending.explainPrompt", {
+              title: item.title,
+              sessionId: item.navigation.agentSessionId,
+              requestId: item.navigation.requestId ?? "",
+            }),
+          });
+          window.dispatchEvent(new Event("codeshell:pet-compose"));
+        }}
+      >
+        {t("pet.pending.explain")}
       </Button>
     );
   }
@@ -179,8 +280,18 @@ export function PetProgressOverview({
           <div className="space-y-2 border-l-2 border-primary/25 py-1 pl-2">
             {entry.kind === "session" && (
               <>
-                {entry.item.detail && <p className="break-words text-xs">{entry.item.detail}</p>}
-                {openSource(entry.item)}
+                {entry.item.external ? (
+                  entry.item.detail && <p className="break-words text-xs">{entry.item.detail}</p>
+                ) : (
+                  <PetSessionLatestResult
+                    sessionId={entry.item.navigation.agentSessionId}
+                    running={entry.item.group === "running"}
+                  />
+                )}
+                <div className="flex flex-wrap gap-1.5">
+                  {openSource(entry.item)}
+                  {askMimi(entry.item)}
+                </div>
               </>
             )}
             {entry.kind === "follow-up" && (
@@ -205,7 +316,10 @@ export function PetProgressOverview({
                 {entry.requests.map((item) => (
                   <div key={item.id} className="space-y-1">
                     <p className="text-xs">{item.detail ?? item.title}</p>
-                    {openSource(item)}
+                    <div className="flex flex-wrap gap-1.5">
+                      {openSource(item)}
+                      {askMimi(item)}
+                    </div>
                   </div>
                 ))}
                 {entry.tasks.map((task) => (
@@ -224,21 +338,103 @@ export function PetProgressOverview({
       </div>
     );
   }
+  const completedActions =
+    (onClearCompleted && completedSessionCount > 0) ||
+    (onRestoreDismissed && restorableCount > 0) ||
+    terminalTaskCount > 0 ? (
+      <div className="flex flex-wrap justify-end gap-1 px-1 pb-1">
+        {onClearCompleted && completedSessionCount > 0 && (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            data-pet-progress-clear-completed="true"
+            title={t("pet.work.clearCompletedHint")}
+            className="h-7 px-2 text-[11px] text-muted-foreground"
+            onClick={onClearCompleted}
+          >
+            {t("pet.work.clearCompleted")}
+          </Button>
+        )}
+        {onRestoreDismissed && restorableCount > 0 && (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            data-pet-progress-restore="true"
+            className="h-7 px-2 text-[11px] text-muted-foreground"
+            onClick={onRestoreDismissed}
+          >
+            {t("pet.work.restoreDismissed", { count: restorableCount })}
+          </Button>
+        )}
+        {terminalTaskCount > 0 && (
+          <PetLongTaskBulkCleanupButton
+            count={terminalTaskCount}
+            busy={longTaskCleanupBusy}
+            onClear={clearTerminalLongTasks}
+          />
+        )}
+      </div>
+    ) : undefined;
+  const chips = FILTER_STATES.filter((state) => (counts.get(state) ?? 0) > 0);
   return (
-    <div data-pet-progress="overview" className="space-y-2 px-3 py-3">
+    <div ref={containerRef} data-pet-progress="overview" className="space-y-2 px-3 py-3">
+      {chips.length > 0 && (
+        <div
+          role="group"
+          aria-label={t("pet.work.filterLabel")}
+          className="flex flex-wrap gap-1.5 px-1"
+        >
+          {chips.map((state) => (
+            <Button
+              key={state}
+              type="button"
+              size="sm"
+              variant={only === state ? "secondary" : "ghost"}
+              aria-pressed={only === state}
+              aria-label={t("pet.progress.filterOnly", { label: t(`pet.progress.${state}`) })}
+              data-pet-progress-filter={state}
+              className="h-7 gap-1.5 rounded-full px-2.5 text-xs"
+              onClick={() => setOnly((current) => (current === state ? null : state))}
+            >
+              {t(`pet.progress.${state}`)}
+              <span className="tabular-nums text-muted-foreground">{counts.get(state)}</span>
+            </Button>
+          ))}
+          {only && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 rounded-full px-2.5 text-xs"
+              onClick={() => setOnly(null)}
+            >
+              {t("pet.progress.filterAll")}
+            </Button>
+          )}
+        </div>
+      )}
       {longTaskError && (
         <p role="alert" className="text-xs text-status-err">
           {longTaskError}
         </p>
       )}
-      {rows.length === 0 ? (
+      {rows.length === 0 && !completedActions ? (
         <p className="px-2 py-3 text-sm text-muted-foreground">{t("pet.progress.empty")}</p>
       ) : (
         progressOrder.map((state) => {
+          if (only && state !== only) return null;
           const group = rows.filter((row) => row.state === state);
           if (state === "cancelled" && !group.length) return null;
           return (
-            <ProgressGroup key={state} state={state} rows={group}>
+            <ProgressGroup
+              key={state}
+              state={state}
+              rows={group}
+              reveal={targetTaskRow}
+              actions={state === "completed" ? completedActions : undefined}
+            >
               {renderRow}
             </ProgressGroup>
           );

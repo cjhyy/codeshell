@@ -1,0 +1,247 @@
+import { describe, expect, test } from "bun:test";
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
+import type { MimiRecentSessionsSnapshot } from "../../shared/mimi-recent-sessions";
+import { PetRecentSessions } from "./PetRecentSessions";
+import {
+  codeshellRecentRows,
+  externalRecentRows,
+  filterRecentRows,
+  groupRecentRows,
+  recentRangeStart,
+} from "./petRecentRows";
+import type { PetWorkItem } from "./petWorkMap";
+
+const NOW = new Date(2026, 11, 2, 15, 0, 0).getTime();
+const HOUR = 60 * 60_000;
+
+function reactPropsOf(node: unknown): Record<string, any> {
+  const current = node as Record<string, any>;
+  const key = Object.keys(current).find((name) => name.startsWith("__reactProps$"));
+  return key ? current[key] : {};
+}
+
+function findElementByProp(node: unknown, prop: string, value?: string): any {
+  const current = node as { childNodes?: unknown[] };
+  const foundValue = reactPropsOf(current)[prop];
+  if (foundValue !== undefined && (value === undefined || String(foundValue) === value))
+    return current;
+  for (const child of current.childNodes ?? []) {
+    const found = findElementByProp(child, prop, value);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+function textOf(node: unknown): string {
+  const current = node as { data?: string; textContent?: string; childNodes?: unknown[] };
+  if (current.data !== undefined) return current.data;
+  const children = (current.childNodes ?? []).map(textOf).join("");
+  return children || current.textContent || "";
+}
+
+function item(id: string, lastActivityAt: number, extra: Partial<PetWorkItem> = {}): PetWorkItem {
+  return {
+    id: `running:${id}`,
+    group: "running",
+    state: "running",
+    title: `Session ${id}`,
+    workspace: "codeshell",
+    detail: `Working on ${id}`,
+    lastActivityAt,
+    navigation: { agentSessionId: id },
+    ...extra,
+  };
+}
+
+const snapshot: MimiRecentSessionsSnapshot = {
+  refreshedAt: NOW,
+  sinceDays: 1,
+  sources: { claude: { enabled: true }, codex: { enabled: false } },
+  sessions: [
+    {
+      source: "claude",
+      sessionId: "cc-1",
+      cwd: "/work/app",
+      title: "Fix the login bug",
+      lastActiveAt: NOW - HOUR,
+      status: "waiting",
+      waitingFor: "permission prompt",
+      latest: { role: "assistant", text: "Run the tests?" },
+    },
+  ],
+};
+
+describe("recent rows", () => {
+  test("CodeShell rows skip decision duplicates, observed CLIs and old sessions", () => {
+    const rows = codeshellRecentRows(
+      [
+        item("a", NOW - HOUR),
+        item("a", NOW - HOUR, {
+          id: "pending:a:r1",
+          navigation: { agentSessionId: "a", requestId: "r1" },
+        }),
+        item("b", NOW - 3 * 24 * HOUR),
+        item("c", NOW - HOUR, { external: { cli: "codex", cwd: "/x" } }),
+      ],
+      recentRangeStart(1, NOW),
+    );
+    expect(rows.map((row) => row.id)).toEqual(["codeshell:a"]);
+  });
+
+  test("filters by source and text, then groups by day or project", () => {
+    const rows = [
+      ...codeshellRecentRows([item("a", NOW - HOUR), item("b", NOW - 26 * HOUR)], 0),
+      ...externalRecentRows(snapshot),
+    ];
+    const all = filterRecentRows(rows, {
+      sources: new Set(["codeshell", "claude", "codex"]),
+      query: "",
+    });
+    expect(all.map((row) => row.id)).toEqual(["claude:cc-1", "codeshell:a", "codeshell:b"]);
+    expect(
+      filterRecentRows(rows, { sources: new Set(["codeshell"]), query: "" }).map((row) => row.id),
+    ).toEqual(["codeshell:a", "codeshell:b"]);
+    expect(
+      filterRecentRows(rows, { sources: new Set(["claude", "codeshell"]), query: "RUN THE" }).map(
+        (row) => row.id,
+      ),
+    ).toEqual(["claude:cc-1"]);
+    expect(
+      groupRecentRows(all, "time", NOW).map((group) => [group.day, group.rows.length]),
+    ).toEqual([
+      ["today", 2],
+      ["yesterday", 1],
+    ]);
+    expect(groupRecentRows(all, "project", NOW).map((group) => group.label)).toEqual([
+      "app",
+      "codeshell",
+    ]);
+  });
+});
+
+describe("PetRecentSessions", () => {
+  async function mount(props: Partial<React.ComponentProps<typeof PetRecentSessions>> = {}) {
+    ensureMiniDom();
+    const calls = {
+      reads: [] as unknown[],
+      settings: [] as unknown[],
+      summaries: [] as unknown[],
+      opened: [] as unknown[],
+    };
+    const testWindow = window as unknown as Record<string, any>;
+    const original = testWindow.codeshell;
+    testWindow.codeshell = {
+      getSettings: async () => ({ pet: { showExternalClaudeSessions: true, other: 1 } }),
+      updateSettings: async (scope: string, patch: unknown) => {
+        calls.settings.push([scope, patch]);
+      },
+      pet: {
+        getRecentSummary: async () => null,
+        getRecentSessions: async (params: unknown) => {
+          calls.reads.push(params);
+          return snapshot;
+        },
+        generateRecentSummary: async (rows: unknown) => {
+          calls.summaries.push(rows);
+          return { text: "app：登录修复在等你批准", generatedAt: NOW, rowCount: 2 };
+        },
+      },
+    };
+    const container = document.createElement("div") as unknown as HTMLElement;
+    const root = createRoot(container);
+    const render = async (next: Partial<React.ComponentProps<typeof PetRecentSessions>>) =>
+      act(async () => {
+        root.render(
+          <PetRecentSessions
+            items={[item("a", NOW - 2 * HOUR)]}
+            active
+            now={NOW}
+            onOpenItem={(value) => calls.opened.push(value.id)}
+            onOpenExternal={(value) => calls.opened.push(value.sessionId)}
+            {...props}
+            {...next}
+          />,
+        );
+        await flushMicrotasks();
+      });
+    await render({});
+    const click = async (prop: string, value?: string) =>
+      act(async () => {
+        reactPropsOf(findElementByProp(container, prop, value)).onClick();
+        await flushMicrotasks();
+      });
+    const done = async () => {
+      await act(async () => root.unmount());
+      if (original === undefined) delete testWindow.codeshell;
+      else testWindow.codeshell = original;
+    };
+    return { container, calls, render, click, done };
+  }
+
+  test("reads only while visible and again when the range changes", async () => {
+    const view = await mount({ active: false });
+    try {
+      expect(view.calls.reads).toEqual([]);
+      await view.render({ active: true });
+      expect(view.calls.reads).toEqual([{ sinceDays: 1 }]);
+      expect(textOf(view.container)).toContain("Fix the login bug");
+      expect(textOf(view.container)).toContain("等你批准");
+      expect(textOf(view.container)).toContain("Claude Code：Run the tests?");
+      await view.click("data-pet-recent-range", "3");
+      expect(view.calls.reads).toEqual([{ sinceDays: 1 }, { sinceDays: 3 }]);
+    } finally {
+      await view.done();
+    }
+  });
+
+  test("source chips write the existing Pet settings and keep other values", async () => {
+    const view = await mount();
+    try {
+      await view.click("data-pet-recent-source", "codex");
+      expect(view.calls.settings).toEqual([
+        [
+          "user",
+          { pet: { showExternalClaudeSessions: true, other: 1, showExternalCodexSessions: true } },
+        ],
+      ]);
+    } finally {
+      await view.done();
+    }
+  });
+
+  test("summarizes the visible rows only when asked and opens rows in place", async () => {
+    const view = await mount();
+    try {
+      expect(view.calls.summaries).toEqual([]);
+      await view.click("data-pet-recent-summarize");
+      expect(view.calls.summaries).toEqual([
+        [
+          {
+            source: "claude",
+            title: "Fix the login bug",
+            lastActiveAt: NOW - HOUR,
+            project: "app",
+            status: "等你批准",
+            latest: "Claude Code：Run the tests?",
+          },
+          {
+            source: "codeshell",
+            title: "Session a",
+            lastActiveAt: NOW - 2 * HOUR,
+            project: "codeshell",
+            status: "进行中",
+            latest: "Working on a",
+          },
+        ],
+      ]);
+      expect(textOf(view.container)).toContain("app：登录修复在等你批准");
+      await view.click("data-pet-recent-open", "claude:cc-1");
+      await view.click("data-pet-recent-open", "codeshell:a");
+      expect(view.calls.opened).toEqual(["cc-1", "running:a"]);
+    } finally {
+      await view.done();
+    }
+  });
+});

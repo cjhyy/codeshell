@@ -39,6 +39,13 @@ import { bindRemoteServices } from "../../host/remote/service.js";
 import { bindRemoteTerminals } from "../../host/composition/remote-terminals.js";
 import { hostedTerminals } from "../../host/composition/terminals.js";
 import { mimiRecordsOperations, readMimiList } from "../../host/composition/mimi-records.js";
+import { parseMimiRecentSessionsParams } from "../../host/composition/mimi-recent-sessions.js";
+import {
+  createMimiRecentSummary,
+  parseMimiRecentSummaryParams,
+} from "../../host/composition/mimi-recent-summary.js";
+import { withDesktopSessionModelTrace } from "../auxiliary-model-tracing.js";
+import { resolveNoRepoCwd } from "../no-repo-cwd.js";
 import { HostScheduler } from "../../host/automation/host-scheduler.js";
 import { installDefaultLinkProviders } from "@cjhyy/code-shell-server/links";
 import { workspaceReads } from "./workspace-reads.js";
@@ -189,6 +196,19 @@ const runtimeCatalog = externalRuntimeCatalogOperations();
 const mediaProtocol = hostedMediaProtocol();
 const mimiTasks = new HostedMimiTasks(join(dirname(process.argv[2]), "pet"), {
   getSnapshot: () => projection.snapshot(), subscribe: (listener) => projection.state.subscribe(listener),
+});
+// Generated only when the workbench asks; charged to Mimi's own session.
+const recentSummary = createMimiRecentSummary({
+  cwd: resolveNoRepoCwd,
+  around: async (operation) => {
+    const petSessionId = await readMimiList(storage, "metadata").then(
+      (metadata) => metadata.petSessionId,
+      () => undefined,
+    );
+    return petSessionId
+      ? withDesktopSessionModelTrace(sessionsRoot(), petSessionId, "aux_summary", operation)
+      : operation();
+  },
 });
 const segments = hostedMimiSegments(storage, historyWorker, (domain) =>
   parent.postMessage({ type: "mimi-records-changed", domain }),
@@ -536,6 +556,12 @@ parent.on("message", ({ data, ports }) => {
         businessRead("mimi/longTasks", noBusinessArguments, () => mimiTasks.snapshot()),
         businessRead("sessions/history", noBusinessArguments, () => catalog.history(() => index.history())),
         businessRead("mimi/workInbox", noBusinessArguments, () => readMimiList(storage,"inboxSnapshot")),
+        businessRead("mimi/recentSessions", parseMimiRecentSessionsParams, (params) =>
+          historyWorker.mimiRecentSessions(params),
+        ),
+        businessRead("mimi/recentSummary", parseMimiRecentSummaryParams, (params) =>
+          recentSummary.read(params),
+        ),
         businessRead("mimi/segmentMessages", parseMimiSegmentRange, (range) =>
           segments["mimi/segmentMessages"](range),
         ),

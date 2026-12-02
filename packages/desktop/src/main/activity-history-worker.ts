@@ -38,9 +38,7 @@ if (!port) throw new Error("activity history requires a worker thread");
 const options = workerData as ActivityHistoryWorkerOptions;
 const store = new ModelTraceStore({ storageDir: join(options.sessionsDir, ".model-traces") });
 const history = createTraceHistoryService({ storageDir: store.storageDir, store });
-const externalActivity = createMimiExternalActivity(() =>
-  port.postMessage({ type: "mimi-external-changed" }),
-);
+const externalActivity = createMimiExternalActivity();
 let receipts: PetHostActionReceiptService | undefined;
 let rooms: RoomHistoryReader | undefined;
 let tail = Promise.resolve();
@@ -109,6 +107,10 @@ port.on("message", ({ id, method, input, permit }: ActivityHistoryWorkerRequest)
       } else if (method === "mimiExternalActivity")
         value = await externalActivity.snapshot(
           input as Parameters<typeof externalActivity.snapshot>[0],
+        );
+      else if (method === "mimiRecentSessions")
+        value = await externalActivity.recent(
+          input as Parameters<typeof externalActivity.recent>[0],
         );
       else if (method === "rooms/messages" || method === "rooms/historyPage") {
         if (!options.roomsDir) throw new Error("Room history is unavailable");

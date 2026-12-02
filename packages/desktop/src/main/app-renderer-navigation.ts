@@ -1,8 +1,12 @@
 import type { IpcMainInvokeEvent, WebContents } from "electron";
 
+/** The one Codex desktop deep link the Mimi workbench opens: a thread, by id. */
+const CODEX_THREAD_URL = /^codex:\/\/threads\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 export function checkedExternalUrl(value: unknown): string {
   if (typeof value !== "string" || value.length > 8_192)
     throw new Error("openExternal requires a bounded url");
+  if (CODEX_THREAD_URL.test(value)) return value;
   const url = new URL(value);
   if (!["http:", "https:"].includes(url.protocol))
     throw new Error("unsupported external URL scheme");
