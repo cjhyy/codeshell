@@ -14,7 +14,7 @@ import {
   bashOutputToolDef,
 } from "../tool-system/builtin/background-shell-tools.js";
 import { notificationQueue } from "../tool-system/builtin/agent-notifications.js";
-import { BackgroundShellManager } from "../runtime/background-shell.js";
+import { BackgroundShellManager, backgroundShellManager } from "../runtime/background-shell.js";
 import { Engine } from "./engine.js";
 
 let providerSequence = 0;
@@ -175,4 +175,106 @@ describe("Bash background turn continuation", () => {
       }
     });
   }
+});
+
+describe("background wake with work still running", () => {
+  async function wakeHarness() {
+    const directory = mkdtempSync(join(tmpdir(), "bash-background-wake-"));
+    const previousHome = process.env.CODE_SHELL_HOME;
+    process.env.CODE_SHELL_HOME = directory;
+    notificationQueue.reset();
+    const provider = `bash-background-wake-${++providerSequence}`;
+    class Provider extends LLMClientBase {
+      protected initClient(): void {}
+      async createMessage(request: CreateMessageOptions): Promise<LLMResponse> {
+        const usage = { promptTokens: 10, completionTokens: 1, totalTokens: 11 };
+        this.recordUsage(usage, request);
+        return { text: "Noted.", toolCalls: [], stopReason: "stop", usage };
+      }
+    }
+    registerProvider(provider, Provider);
+    const engine = new Engine({
+      llm: { provider, model: "test", apiKey: "test" } as never,
+      cwd: directory,
+      sessionStorageDir: join(directory, "sessions"),
+      modules: [initialToolsFixtureModule(["Bash"])],
+      enabledBuiltinTools: [],
+      headless: false,
+      maxTurns: 2,
+      permissionMode: "bypassPermissions",
+    });
+    (engine as any).hooks.clear();
+    const { sessionId } = await engine.run("Start");
+    const shells: string[] = [];
+    const spawn = (waitForExit: boolean) => {
+      const spawned = backgroundShellManager.spawnBackground({
+        command: "sleep 100",
+        cwd: directory,
+        sessionId,
+        waitForExit,
+      });
+      if (!spawned.ok) throw new Error(spawned.error);
+      shells.push(spawned.shellId);
+      return spawned.shellId;
+    };
+    const completionKind = async (trigger: "user" | "background_wake") => {
+      const events: StreamEvent[] = [];
+      await engine.run("<system-reminder>A background task finished.</system-reminder>", {
+        sessionId,
+        trigger,
+        onStream: (event) => events.push(event),
+      });
+      const terminal = events.find((event) => event.type === "turn_complete");
+      if (terminal?.type !== "turn_complete") throw new Error("no turn_complete");
+      expect(terminal.outcome?.backgroundPending).toBe(
+        terminal.completionKind === "background_wait",
+      );
+      return terminal.completionKind;
+    };
+    return {
+      spawn,
+      completionKind,
+      kill: (shellId: string) => backgroundShellManager.kill(shellId),
+      async close() {
+        try {
+          for (const shellId of shells) await backgroundShellManager.kill(shellId);
+          await engine.dispose();
+        } finally {
+          notificationQueue.reset();
+          if (previousHome === undefined) delete process.env.CODE_SHELL_HOME;
+          else process.env.CODE_SHELL_HOME = previousHome;
+          rmSync(directory, { recursive: true, force: true });
+        }
+      },
+    };
+  }
+
+  test("a wake stays parked while work that will wake it again runs, then completes", async () => {
+    const h = await wakeHarness();
+    try {
+      const shellId = h.spawn(true);
+      expect(await h.completionKind("background_wake")).toBe("background_wait");
+      await h.kill(shellId);
+      expect(await h.completionKind("background_wake")).toBeUndefined();
+    } finally {
+      await h.close();
+    }
+  });
+
+  test("a user run and a running service do not park", async () => {
+    const h = await wakeHarness();
+    try {
+      h.spawn(true);
+      expect(await h.completionKind("user")).toBeUndefined();
+    } finally {
+      await h.close();
+    }
+    const service = await wakeHarness();
+    try {
+      service.spawn(false);
+      expect(await service.completionKind("background_wake")).toBeUndefined();
+    } finally {
+      await service.close();
+    }
+  });
 });

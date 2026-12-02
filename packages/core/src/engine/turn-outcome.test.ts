@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { StreamEvent, TurnOutcome } from "../types.js";
-import { createTurnOutcomeTracker, withOutcomeTrigger } from "./turn-outcome.js";
+import {
+  createTurnOutcomeTracker,
+  parkWakeOnRunningWork,
+  withOutcomeTrigger,
+} from "./turn-outcome.js";
 
 const BOOKKEEPING = new Set(["AskUserQuestionAsync", "ToolSearch", "NotifyMe"]);
 
@@ -182,5 +186,25 @@ describe("withOutcomeTrigger", () => {
     expect(withOutcomeTrigger(child, "background_wake")).toBe(child);
     const other: StreamEvent = { type: "goal_cleared" };
     expect(withOutcomeTrigger(other, "user")).toBe(other);
+  });
+});
+
+describe("parkWakeOnRunningWork", () => {
+  const done = { reason: "completed" } as { reason: string; completionKind?: string };
+
+  test("a wake with running work parks", () => {
+    expect(parkWakeOnRunningWork(done, true, () => true).completionKind).toBe("background_wait");
+  });
+
+  test("no wake, no running work, a failure or an existing kind is left alone", () => {
+    let probed = 0;
+    const probe = () => (probed++, true);
+    expect(parkWakeOnRunningWork(done, false, probe)).toBe(done);
+    expect(parkWakeOnRunningWork(done, true, () => false)).toBe(done);
+    const failed = { reason: "model_error" };
+    expect(parkWakeOnRunningWork(failed, true, probe)).toBe(failed);
+    const limited = { reason: "completed", completionKind: "limit_stop" };
+    expect(parkWakeOnRunningWork(limited, true, probe)).toBe(limited);
+    expect(probed).toBe(0);
   });
 });

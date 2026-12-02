@@ -70,6 +70,19 @@ export function listRunningBackgroundWork(sessionId: string): BackgroundWorkItem
   return items;
 }
 
+/**
+ * Running work whose completion will wake `sessionId` again: background
+ * sub-agents, registry jobs and shells declared `wait_for_exit`. Services
+ * (`continue` shells) are excluded — they never report back.
+ */
+export function hasWakeBearingWork(sessionId: string): boolean {
+  return (
+    asyncAgentRegistry.listForSession(sessionId).some((agent) => agent.status === "running") ||
+    backgroundJobRegistry.hasRunningForSession(sessionId) ||
+    backgroundShellManager.hasExitWaitForSession(sessionId)
+  );
+}
+
 // ─── UI-oriented listing ──────────────────────────────────────────────────
 //
 // `listRunningBackgroundWork` above is intentionally lossy — it exists to give
