@@ -426,7 +426,7 @@ export class CodexRuntime {
     // independently of the clientInfo version supplied by CodeShell.
     const version =
       typeof userAgent === "string"
-        ? /^[^/\s]+\/(\d+)\.(\d+)\.(\d+)(?:\s|$)/u.exec(userAgent)
+        ? /^[^/\r\n]+\/(\d+)\.(\d+)\.(\d+)(?:\s|$)/u.exec(userAgent)
         : undefined;
     if (!version || (Number(version[1]) === 0 && Number(version[2]) < 162)) {
       throw new Error(
@@ -453,7 +453,8 @@ export class CodexRuntime {
     }
     const servers = objectOf(config?.mcp_servers);
     const bridgeName = this.options.bridgeServerName ?? "codeshell_tools";
-    if (!servers || !Object.prototype.hasOwnProperty.call(servers, bridgeName)) {
+    const bridge = this.options.bridge;
+    if (!bridge || !servers || !Object.prototype.hasOwnProperty.call(servers, bridgeName)) {
       throw new Error(
         "Could not verify the CodeShell MCP bridge in Codex configuration; " +
           "no model request was started.",
@@ -462,7 +463,14 @@ export class CodexRuntime {
     return {
       ...NATIVE_TOOLS_DISABLED_CONFIG,
       mcp_servers: Object.fromEntries(
-        Object.keys(servers).map((name) => [name, { enabled: name === bridgeName }]),
+        // The thread-level table replaces the bridge's CLI transport overrides.
+        // Reapply the host-owned endpoint and reference its token by environment name.
+        Object.keys(servers).map((name) => [
+          name,
+          name === bridgeName
+            ? { enabled: true, url: bridge.url, bearer_token_env_var: bridge.tokenEnvVar }
+            : { enabled: false },
+        ]),
       ),
     };
   }
