@@ -111,10 +111,17 @@ export const EXTERNAL_RUNTIME_MODELS: Readonly<
   >
 > = Object.freeze({
   codex: Object.freeze([
-    { model: "gpt-6-astra", label: "Codex · GPT-6 Astra" },
-    { model: "gpt-5.6-sol", label: "Codex · GPT-5.6 Sol" },
-    { model: "gpt-5.6-terra", label: "Codex · GPT-5.6 Terra" },
-    { model: "gpt-5.6-luna", label: "Codex · GPT-5.6 Luna" },
+    { model: "gpt-6.2-sol", label: "Codex · GPT-6.2 Sol", maxContextTokens: 500_000 },
+    { model: "gpt-6.2-astra", label: "Codex · GPT-6.2 Astra", maxContextTokens: 272_000 },
+    { model: "gpt-6.1-terra", label: "Codex · GPT-6.1 Terra", maxContextTokens: 500_000 },
+    { model: "gpt-6.1-sol", label: "Codex · GPT-6.1 Sol", maxContextTokens: 500_000 },
+    { model: "gpt-6-astra", label: "Codex · GPT-6 Astra", maxContextTokens: 272_000 },
+    { model: "gpt-6-sol", label: "Codex · GPT-6 Sol", maxContextTokens: 272_000 },
+    { model: "gpt-6-luna", label: "Codex · GPT-6 Luna", maxContextTokens: 272_000 },
+    // Legacy saved Codex models migrate to gpt-5.6-sol, so the 5.6 family stays pickable.
+    { model: "gpt-5.6-sol", label: "Codex · GPT-5.6 Sol", maxContextTokens: 272_000 },
+    { model: "gpt-5.6-terra", label: "Codex · GPT-5.6 Terra", maxContextTokens: 272_000 },
+    { model: "gpt-5.6-luna", label: "Codex · GPT-5.6 Luna", maxContextTokens: 272_000 },
   ]),
   "claude-code": Object.freeze([
     { model: "opus", label: "Claude Code · Opus" },

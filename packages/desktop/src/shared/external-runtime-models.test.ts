@@ -99,10 +99,20 @@ describe("external runtime model keys", () => {
     }
   });
 
-  test("falls back to a 1000k context window when runtime metadata is unavailable", () => {
+  test("falls back to a 1000k context window when the catalog has no size", () => {
     const entries = externalRuntimeModelEntries(["codex", "claude-code"]);
     expect(EXTERNAL_RUNTIME_FALLBACK_CONTEXT_TOKENS).toBe(1_000_000);
-    expect(entries.every((entry) => entry.maxContextTokens === 1_000_000)).toBe(true);
+    expect(
+      entries
+        .filter((entry) => entry.kind === "claude-code")
+        .map((entry) => entry.maxContextTokens),
+    ).toEqual([1_000_000, 1_000_000, 1_000_000]);
+    expect(entries.find((entry) => entry.key === "codex/gpt-6.2-sol")?.maxContextTokens).toBe(
+      500_000,
+    );
+    expect(entries.find((entry) => entry.key === "codex/gpt-6-astra")?.maxContextTokens).toBe(
+      272_000,
+    );
   });
 
   test("both runtimes accept image attachments", () => {
@@ -110,9 +120,15 @@ describe("external runtime model keys", () => {
     expect(entries.every((entry) => entry.supportsVision === true)).toBe(true);
   });
 
-  test("offers GPT-6 Astra first and keeps the GPT-5.6 choices", () => {
+  test("offers GPT-6.2 Sol first and keeps the GPT-5.6 choices", () => {
     expect(EXTERNAL_RUNTIME_MODELS.codex.map(({ model }) => model)).toEqual([
+      "gpt-6.2-sol",
+      "gpt-6.2-astra",
+      "gpt-6.1-terra",
+      "gpt-6.1-sol",
       "gpt-6-astra",
+      "gpt-6-sol",
+      "gpt-6-luna",
       "gpt-5.6-sol",
       "gpt-5.6-terra",
       "gpt-5.6-luna",
