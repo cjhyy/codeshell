@@ -1,4 +1,4 @@
-/** Workbench → native worker → host-owned MCP → app grant → recording fixture driver. */
+/** Workbench → native worker → host-owned MCP → app check (no prompt) → recording fixture driver. */
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -83,22 +83,13 @@ try {
       CODESHELL_E2E_STOP_SHORTCUT: "virtual",
     },
   });
+  // No application prompt exists any more; any message box in this run is a failure.
   await app.evaluate(({ dialog }) => {
-    const original = dialog.showMessageBox.bind(dialog);
-    globalThis.fixtureGrantRequests = 0;
-    dialog.showMessageBox = (win, options) => {
-      if (options?.title !== "电脑操控授权") return original(win, options);
-      assertFixture(options);
-      globalThis.fixtureGrantRequests++;
-      return Promise.resolve({ response: globalThis.fixtureDeny ? 0 : 2, checkboxChecked: false });
+    globalThis.fixtureDialogs = 0;
+    dialog.showMessageBox = () => {
+      globalThis.fixtureDialogs++;
+      return Promise.resolve({ response: 0, checkboxChecked: false });
     };
-    function assertFixture(options) {
-      if (
-        !options.message.includes("com.example.acceptance") ||
-        !options.detail.startsWith("/Applications/Fixture.app")
-      )
-        throw new Error("Unexpected fixture target");
-    }
   });
   win = await findCodeShellWindow(app);
   await waitFor(
@@ -129,26 +120,10 @@ try {
   await run("grant-reuse");
   await waitFor(
     async () => (await standIn.driverCalls()).length === 2,
-    "a second native turn using its grant",
+    "a second native turn on the same app",
   );
-  assert.equal(await app.evaluate(() => globalThis.fixtureGrantRequests), 1);
-  const grants = await win.evaluate(
-    async () => (await globalThis.codeshell.computerUse.status()).applicationGrants,
-  );
-  assert.equal(grants.length, 1);
-  await win.evaluate((id) => globalThis.codeshell.computerUse.revokeApp(id), grants[0].id);
-  await app.evaluate(() => {
-    globalThis.fixtureDeny = true;
-  });
-  await run("grant-deny");
-  await waitFor(
-    async () => await app.evaluate(() => globalThis.fixtureGrantRequests === 2),
-    "the native worker's revoked grant",
-  );
-  assert.equal((await standIn.driverCalls()).length, 2);
-  console.log(
-    "Native workbench app grant: two allowed calls, one permission choice, zero driver calls after revocation.",
-  );
+  assert.equal(await app.evaluate(() => globalThis.fixtureDialogs), 0);
+  console.log("Native workbench app access: two turns, two driver calls, no prompt.");
 } finally {
   await app?.close();
   await provider?.close();

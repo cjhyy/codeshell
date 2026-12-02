@@ -487,40 +487,6 @@ try {
       CODESHELL_E2E_STOP_SHORTCUT: "virtual",
     },
   });
-  // This opted-in harness launches both fixture apps itself. Match their signed
-  // identities and system locations exactly before answering the native dialog.
-  await app.evaluate(({ dialog }, browserFixtures) => {
-    const original = dialog.showMessageBox.bind(dialog);
-    dialog.showMessageBox = (owner, options) => {
-      if (options?.title !== "电脑操控授权") return original(owner, options);
-      const allowed = [
-        ["com.apple.calculator", "/System/Applications/Calculator.app"],
-        ["com.apple.TextEdit", "/System/Applications/TextEdit.app"],
-        ...(browserFixtures
-          ? [
-              ["com.google.Chrome", "/Applications/Google Chrome.app"],
-              ["com.apple.Safari", "/Applications/Safari.app"],
-              [
-                "com.apple.Safari",
-                "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app",
-              ],
-            ]
-          : []),
-      ].some(
-        ([id, path]) =>
-          options.message === "允许这个会话操控 " + id + "？" &&
-          options.detail.split("\n")[0] === path,
-      );
-      (globalThis.fixtureGrantChoices ??= []).push({
-        allowed,
-        denied: !!globalThis.denyFixtureGrant,
-      });
-      return Promise.resolve({
-        response: allowed && !globalThis.denyFixtureGrant ? 2 : 0,
-        checkboxChecked: false,
-      });
-    };
-  }, process.argv.includes("--browser-fixtures"));
   // Observe the presentation messages of this isolated Electron process. Keep only
   // coordinates, source and visibility; the transport credential never leaves Main.
   await app.evaluate(() => {
@@ -747,7 +713,7 @@ try {
   await selectModel(win, CODEX_MODEL);
   await permissionMode(/默认权限|Default/);
 
-  // Default mode obtains an application grant at the proxy.
+  // Default mode needs no per-application permission at the proxy.
   await cli.scriptCodex([{ computer: [read, press("4"), read], text: "real codex: pressed 4" }]);
   await send(win, "codex, press 4");
   const codexPressed = await codexTurn(1);
@@ -766,33 +732,20 @@ try {
   );
   await win.getByText("real codex: pressed 4").first().waitFor({ timeout: 15_000 });
   console.log(
-    `acceptance: Codex default mode used its application grant; AX press landed: ${display(codexBefore)} -> ${display(codexAfter)}`,
+    `acceptance: Codex default mode was not asked per application; AX press landed: ${display(codexBefore)} -> ${display(codexAfter)}`,
   );
 
-  const appGrant = await win.evaluate(async () =>
-    (await globalThis.codeshell.computerUse.status()).applicationGrants.find(
-      (g) => g.bundle === "com.apple.calculator",
-    ),
-  );
-  assert(appGrant, "Calculator application grant is missing");
-  await win.evaluate((id) => globalThis.codeshell.computerUse.revokeApp(id), appGrant.id);
-  await app.evaluate(() => {
-    globalThis.denyFixtureGrant = true;
-  });
-  await cli.scriptCodex([
-    { computer: [observedPress(codexAfter, "5")], text: "real codex: denied" },
-  ]);
-  await send(win, "codex, press 5");
-  const codexDenied = await codexTurn(2);
-  await evidence("real-05-codex-deny.json", codexDenied);
+  // Nothing is asked per application: a second turn reads the same app directly.
+  await cli.scriptCodex([{ computer: [read], text: "real codex: read again" }]);
+  await send(win, "codex, read the calculator");
+  const codexReread = await codexTurn(2);
+  await evidence("real-05-codex-reread.json", codexReread);
   assert(
-    refusal(codexDenied.computer[0]) === "app-permission",
-    "The declined application grant did not block the press",
+    refusal(codexReread.computer[0]) === undefined &&
+      display(codexReread.computer[0]) === display(codexAfter),
+    "A later Codex turn could not read the application it had just used",
   );
-  await win.getByText("real codex: denied").first().waitFor({ timeout: 15_000 });
-  await app.evaluate(() => {
-    globalThis.denyFixtureGrant = false;
-  });
+  await win.getByText("real codex: read again").first().waitFor({ timeout: 15_000 });
 
   // Stop mid-turn (full access, so nothing asks): the next press is refused.
   await permissionMode(/完全访问权限|Full access/);
@@ -964,7 +917,6 @@ try {
   if (app) {
     const facts = await app
       .evaluate(() => ({
-        choices: globalThis.fixtureGrantChoices,
         events: globalThis.fixturePresentation,
       }))
       .catch(() => undefined);

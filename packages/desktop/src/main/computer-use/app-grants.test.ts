@@ -1,127 +1,84 @@
-import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { ApplicationGrants, type GrantScope } from "./app-grants.js";
+import { expect, test } from "bun:test";
+import { ApplicationGrants } from "./app-grants.js";
 import { applicationTarget } from "./input-gate-policy.js";
 
-const dirs: string[] = [];
-afterEach(() => {
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
-});
 const target = { kind: "pid", value: "51" } as const;
-function fixture(scope: GrantScope) {
-  const dir = mkdtempSync(join(tmpdir(), "cs-app-grants-"));
-  dirs.push(dir);
+function fixture(identify?: () => Promise<void>) {
   const app = {
     bundle: "com.apple.calculator",
     path: "/System/Applications/Calculator.app",
     requirement: "identifier Calculator and anchor apple",
     launch: 1,
   };
-  let calls = 0;
-  const create = (choose = async () => scope as GrantScope | undefined) =>
-    new ApplicationGrants(
-      dir,
-      async () => ({ ...app }),
-      async () => {
-        calls++;
-        return choose();
-      },
-      async () => false,
-    );
-  const grants = create();
+  let selfBlocked = false;
+  const grants = new ApplicationGrants(
+    async () => {
+      await identify?.();
+      return { ...app };
+    },
+    async () => selfBlocked,
+  );
   const dispatch = (session: string, operation: string, socket = new AbortController().signal) =>
     grants.authorize(target, session, operation, socket);
-  return { app, grants, dispatch, create, calls: () => calls };
+  return { app, grants, dispatch, block: (value: boolean) => void (selfBlocked = value) };
 }
 
-test("the stream acknowledges ingress without cancelling its in-flight application grant", async () => {
-  const f = fixture("turn");
-  const entered = Promise.withResolvers<void>();
-  const choice = Promise.withResolvers<GrantScope>();
-  const grants = f.create(async () => {
-    entered.resolve();
-    return choice.promise;
-  });
-  grants.begin("a");
-  const pending = grants.authorize(target, "a", "first", new AbortController().signal);
-  await entered.promise;
-  expect(grants.streamStarted("a")).toBe(true);
-  choice.resolve("turn");
-  expect(await pending).toBe(true);
-  grants.release("first");
-  expect(grants.list()).toHaveLength(1);
-  grants.endTurn("a");
-  expect(grants.list()).toHaveLength(0);
+test("a live turn controls any application without a prompt, one operation per app at a time", async () => {
+  const f = fixture();
+  expect(await f.dispatch("a", "idle")).toBe(false);
+  f.grants.begin("a");
+  expect(await f.dispatch("a", "first")).toBe(true);
+  expect(await f.dispatch("a", "overlap")).toBe(false);
+  f.grants.release("first");
+  expect(await f.dispatch("a", "second")).toBe(true);
+  f.grants.release("second");
+  f.grants.endTurn("a");
+  expect(await f.dispatch("a", "ended")).toBe(false);
+  f.grants.begin("a");
+  expect(await f.dispatch("a", "next")).toBe(true);
+});
+
+test("the stream acknowledges ingress without closing the turn", async () => {
+  const f = fixture();
+  f.grants.begin("a");
+  expect(f.grants.streamStarted("a")).toBe(true);
+  expect(await f.dispatch("a", "first")).toBe(true);
 });
 
 test("Stop before a streamed acknowledgement keeps input closed until a new run", async () => {
-  const f = fixture("turn");
+  const f = fixture();
   f.grants.begin("a");
   f.grants.cancel("a");
   expect(f.grants.streamStarted("a")).toBe(false);
   expect(await f.dispatch("a", "late")).toBe(false);
-  expect(f.calls()).toBe(0);
   f.grants.endTurn("a");
   expect(f.grants.streamStarted("a")).toBe(true);
   expect(await f.dispatch("a", "queued")).toBe(true);
 });
 
-for (const scope of ["turn", "session", "always"] as const) {
-  test(scope + " grant has the selected lifetime and settings revocation applies", async () => {
-    const f = fixture(scope);
-    f.grants.begin("a");
-    expect(await f.dispatch("a", "first")).toBe(true);
-    expect(f.calls()).toBe(1);
-    f.grants.release("first");
-    expect(await f.dispatch("a", "second")).toBe(true);
-    expect(f.calls()).toBe(1);
-    f.grants.release("second");
-    f.grants.endTurn("a");
-    expect(await f.dispatch("a", "ended")).toBe(false);
-    f.grants.begin("a");
-    expect(await f.dispatch("a", "next")).toBe(true);
-    expect(f.calls()).toBe(scope === "turn" ? 2 : 1);
-    f.grants.release("next");
-    const reopened = f.create(async () => undefined);
-    reopened.begin("b");
-    expect(await reopened.authorize(target, "b", "restart", new AbortController().signal)).toBe(
-      scope === "always",
-    );
-    const [grant] = f.grants.list();
-    f.grants.revoke(grant!.id);
-    expect(f.grants.list()).toEqual([]);
-    expect(reopened.list()).toEqual([]);
-  });
-}
-
-test("a stopped grant prompt, disconnected proxy, or replaced process cannot submit input", async () => {
-  for (const change of ["stop", "disconnect", "relaunch"]) {
-    const f = fixture("always");
+test("a stopped turn or disconnected proxy cannot submit input resolved in flight", async () => {
+  for (const change of ["stop", "disconnect"]) {
     const entered = Promise.withResolvers<void>();
-    const answer = Promise.withResolvers<GrantScope>();
-    const grants = f.create(async () => {
+    const resolved = Promise.withResolvers<void>();
+    const f = fixture(async () => {
       entered.resolve();
-      return answer.promise;
+      await resolved.promise;
     });
-    grants.begin("a");
-    grants.begin("b");
+    f.grants.begin("a");
     const socket = new AbortController();
-    const first = grants.authorize(target, "a", "first", socket.signal);
+    const first = f.dispatch("a", "first", socket.signal);
     await entered.promise;
-    expect(await grants.authorize(target, "b", "second", socket.signal)).toBe(false);
-    if (change === "stop") grants.endTurn("a");
-    else if (change === "disconnect") socket.abort();
-    else f.app.launch++;
-    answer.resolve("always");
+    // One request per session at a time.
+    expect(await f.dispatch("a", "second", socket.signal)).toBe(false);
+    if (change === "stop") f.grants.endTurn("a");
+    else socket.abort();
+    resolved.resolve();
     expect(await first).toBe(false);
-    expect(grants.list()).toEqual([]);
   }
 });
 
-test("protected applications never prompt or retain a grant", async () => {
-  const f = fixture("always");
+test("protected applications and CodeShell's own pending approval are always refused", async () => {
+  const f = fixture();
   f.grants.begin("a");
   for (const bundle of [
     "com.apple.Terminal",
@@ -131,7 +88,11 @@ test("protected applications never prompt or retain a grant", async () => {
     f.app.bundle = bundle;
     expect(await f.dispatch("a", "denied")).toBe(false);
   }
-  expect(f.calls()).toBe(0);
+  f.app.bundle = "com.cjhyy.codeshell";
+  f.block(true);
+  expect(await f.dispatch("a", "approval")).toBe(false);
+  f.block(false);
+  expect(await f.dispatch("a", "self")).toBe(true);
 });
 
 test("batch authorization requires one app for all reads and writes", () => {

@@ -453,8 +453,11 @@ private func describeApplication(_ kind: String, _ argument: String) throws {
         var code: SecCode?
         var staticCode: SecStaticCode?
         let attributes = [kSecGuestAttributePid as String: NSNumber(value: pid)] as CFDictionary
+        // An application that updated itself on disk while running fails a
+        // dynamic validity check until it restarts; its identity is still the
+        // bundle and requirement of the code it was launched from.
         guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &code) == errSecSuccess,
-              let code = code, SecCodeCheckValidity(code, [], nil) == errSecSuccess,
+              let code = code,
               SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode = staticCode,
               SecCodeCopyDesignatedRequirement(staticCode, [], &requirement) == errSecSuccess
         else { throw HelperError.invalidArguments }

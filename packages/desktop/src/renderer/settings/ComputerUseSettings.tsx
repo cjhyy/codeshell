@@ -186,28 +186,6 @@ export function ComputerUseSettings({
       )}
       {status?.permissions.supported && (
         <>
-          {status.applicationGrants?.map((grant) => (
-            <div
-              key={grant.id + (grant.session ?? "")}
-              className="flex items-center justify-between gap-3"
-            >
-              <div>
-                <strong className="text-sm">{grant.bundle}</strong>
-                <p className="m-0 text-xs text-muted-foreground">
-                  {grant.path} · {t(`settingsX.computerUse.grant_${grant.scope}`)} {grant.session}
-                </p>
-              </div>
-              <Button
-                size="sm"
-                disabled={!!busy}
-                onClick={() =>
-                  void perform("revokeApp", () => window.codeshell.computerUse.revokeApp(grant.id))
-                }
-              >
-                {t("settingsX.computerUse.revokeApp")}
-              </Button>
-            </div>
-          ))}
           <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
             {t("settingsX.computerUse.enable")}
             <Switch
