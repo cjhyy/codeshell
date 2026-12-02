@@ -167,7 +167,7 @@ async function mount(
     root.render(<WebsiteEntry setupToken="" />);
     await flushMicrotasks();
   });
-  for (let i = 0; i < 30 && !/登录|把它做下去/.test(text(container)); i++)
+  for (let i = 0; i < 30 && !/登录|使用邀请码注册/.test(text(container)); i++)
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 2));
     });
@@ -183,7 +183,7 @@ test("a local Host root still discovers and renders its passcode gate", async ()
   const view = await mount("http://localhost", "passcode");
   expect(view.calls).toContain("/api/v1/auth/status");
   expect(text(view.container)).toContain("登录");
-  expect(text(view.container)).not.toContain("把它做下去");
+  expect(text(view.container)).not.toContain("使用邀请码注册");
   expect(view.calls.some((path) => path.startsWith("/api/v1/account/"))).toBe(false);
 });
 
@@ -197,7 +197,7 @@ test("a private multi-account Cloud root keeps its inline account login", async 
 
 test("the official homepage renders independently of unavailable Account and Cloud services", async () => {
   const view = await mount("https://codeshell.site", "offline");
-  expect(text(view.container)).toContain("把它做下去");
+  expect(text(view.container)).toContain("使用邀请码注册");
   expect(text(view.container)).toContain("沪ICP备2026060456号-1");
   expect(text(view.container)).not.toContain("正在连接工作台");
   expect(view.calls).toEqual(["/api/v1/account/web/session"]);

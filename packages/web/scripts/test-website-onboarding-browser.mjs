@@ -286,12 +286,13 @@ try {
     const prefix = `${width}-${theme}`;
     state.accountOffline = true;
     await page.goto(origin);
-    await page.getByRole("heading", { name: /从一个想法开始/ }).waitFor();
+    await page.getByRole("heading", { name: /在电脑上做/ }).waitFor();
     assert.equal(await page.getByLabel("用户名", { exact: true }).count(), 0);
     assert.ok(
       !calls.some((call) => call.path.includes("cloud") || call.path.endsWith("/status")),
       "Homepage never probes Cloud or waits for Account",
     );
+    await page.getByRole("link", { name: "使用邀请码注册" }).first().waitFor();
     await shot(page, `${prefix}-00-home`);
     await page.getByRole("button", { name: "产品与内容", exact: true }).click();
     await page
@@ -384,7 +385,7 @@ try {
     if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
     await page.getByLabel("打开账号菜单", { exact: true }).click();
     await page.getByRole("button", { name: "返回官网", exact: true }).click();
-    await page.getByRole("heading", { name: /从一个想法开始/ }).waitFor();
+    await page.getByRole("heading", { name: /在电脑上做/ }).waitFor();
     assert.equal(new URL(page.url()).pathname, "/");
     const homepageCalls = calls.length;
     await page
