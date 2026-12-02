@@ -276,6 +276,14 @@ export async function verifyRealBrowserFixtures({
             originalRestored: true,
           });
           try {
+            const listChrome = { name: "list_windows", arguments: { pid } };
+            const beforeChooser = (
+              await invoke([listChrome], "identify the browser window before upload")
+            )[0]?.result?.structuredContent?.windows;
+            assert(
+              Array.isArray(beforeChooser),
+              "No Chrome window inventory before the chooser opened",
+            );
             const choose = await invoke(
               [
                 read,
@@ -303,115 +311,134 @@ export async function verifyRealBrowserFixtures({
               (w) => w.pid === pid && w.layer === 0,
             );
             const newWindows = pickerWindows.filter(
-              (w) => !windows.some((before) => before.window_id === w.window_id),
+              (w) => !beforeChooser.some((before) => before.window_id === w.window_id),
             );
+            const candidates = [];
+            const observations = [];
+            for (const item of newWindows) {
+              const id = item.window_id;
+              const probe = { ...read, arguments: { ...read.arguments, window_id: id } };
+              const state = (await invoke([probe], "identify a newly opened Chrome window"))[0]
+                ?.result?.structuredContent;
+              const elements = state?.elements ?? [];
+              const hasName = elements.some(
+                (e) => e.label === downloadName || e.value === downloadName,
+              );
+              const hasOpen = elements.some(
+                (e) => e.role === "AXButton" && /^(Open|打开|開啟)$/.test(e.label),
+              );
+              observations.push({
+                id,
+                bounds: item.bounds,
+                readWindow: state?.window_id,
+                rootRole: elements[0]?.role,
+                rootSubrole: elements[0]?.subrole,
+                hasName,
+                hasOpen,
+              });
+              if (
+                state?.window_id === id &&
+                ["AXSheet", "AXWindow"].includes(elements[0]?.role) &&
+                hasName &&
+                hasOpen
+              )
+                candidates.push({ id, probe });
+            }
             await evidence("own-browser-picker-windows.json", {
               original: target.window_id,
-              windows: pickerWindows.map((w) => ({
-                id: w.window_id,
-                layer: w.layer,
-                frontmost: w.frontmost,
-              })),
+              observations,
             });
             assert(
-              newWindows.length === 1,
-              "Chrome did not expose a unique new chooser window for background input",
+              candidates.length === 1,
+              "Could not identify one newly opened Chrome window containing both the fixture file and Open",
             );
-            const pickerId = newWindows[0].window_id;
-            const readPicker = { ...read, arguments: { ...read.arguments, window_id: pickerId } };
-            const sheet =
-              (await invoke([readPicker], "inspect the newly opened native chooser"))[0]?.result
-                ?.structuredContent?.elements ?? [];
-            // Only select the exact randomized file we just downloaded and verified.
-            const filename = sheet.find(
-              (e) => e.element_token && (e.label === downloadName || e.value === downloadName),
-            );
-            assert(
-              filename,
-              "The downloaded fixture is not exposed in the owned file chooser (" +
-                [...new Set(sheet.map((e) => e.role))].join(", ") +
-                ")",
-            );
-            // macOS may expose the name as a text child. Select its enclosing
-            // file row, so pressing Open acts on the selected fixture.
-            let file = filename;
-            let depth = filename.depth;
-            for (let index = sheet.indexOf(filename) - 1; index >= 0 && depth > 0; index--) {
-              const parent = sheet[index];
-              if (parent.depth >= depth) continue;
-              depth = parent.depth;
-              if (["AXRow", "AXCell"].includes(parent.role) && parent.element_token) {
-                file = parent;
-                if (parent.role === "AXRow") break;
-              }
-              if (["AXBrowser", "AXOutline", "AXTable", "AXList", "AXSheet"].includes(parent.role))
-                break;
-            }
-            const clickObserved = (tokenFrom) => ({
-              name: "click",
-              arguments: { pid, window_id: pickerId },
-              tokenFrom,
-            });
-            const selected = await invoke(
+            const [{ id: pickerId, probe: readPicker }] = candidates;
+            // macOS column view exposes the filename as editable text. List
+            // view exposes the containing row as a selectable accessibility item.
+            const listed = await invoke(
               [
                 readPicker,
-                clickObserved({
-                  call: 0,
-                  role: filename.role,
-                  ancestorRole: file.role,
-                  ...(filename.label === downloadName
-                    ? { label: downloadName }
-                    : { value: downloadName }),
-                }),
+                {
+                  name: "press_key",
+                  arguments: {
+                    pid,
+                    window_id: pickerId,
+                    key: "2",
+                    modifiers: ["cmd"],
+                    delivery_mode: "foreground",
+                  },
+                },
                 readPicker,
               ],
-              "select the downloaded receipt in the native file chooser",
+              "show the native chooser in list view",
             );
-            const selection = selected[1];
-            const describe = (call) => ({
-              unresolved: call?.unresolved,
-              role: call?.target?.role,
-              failed: call?.result?.isError,
-              effect: call?.result?.structuredContent?.effect,
-              detail: call?.result?.content?.[0]?.text?.slice(0, 480),
-            });
-            await evidence("own-browser-picker-selection.json", {
-              nameRole: filename.role,
-              fileRole: file.role,
-              actions: file.actions,
-              selection: describe(selection),
+            const nodes = listed[2]?.result?.structuredContent?.elements ?? [];
+            const index = nodes.findIndex(
+              (e) => e.label === downloadName || e.value === downloadName,
+            );
+            const named = nodes[index];
+            let row = named?.role === "AXRow" ? named : undefined;
+            let depth = named?.depth;
+            for (let i = index - 1; i >= 0 && !row; i--) {
+              if (nodes[i].depth >= depth) continue;
+              depth = nodes[i].depth;
+              if (nodes[i].role === "AXRow") row = nodes[i];
+            }
+            await evidence("own-browser-picker-list.json", {
+              root: nodes[0]?.role,
+              filenameRole: named?.role,
+              rowRole: row?.role,
+              roles: [...new Set(nodes.map((e) => e.role))],
+              key: listed[1]?.result?.content?.[0]?.text?.slice(0, 260),
             });
             assert(
-              selection?.result && !selection.result.isError,
-              "Selecting the fixture failed: " + JSON.stringify(describe(selection)),
+              row?.element_token,
+              "The native chooser has no selectable file row in list view",
             );
-            const open = selected[2]?.result?.structuredContent?.elements?.find(
-              (e) => e.role === "AXButton" && /^(Open|打开|開啟)$/.test(e.label) && e.element_token,
+            const selection = await invoke(
+              [
+                {
+                  name: "click",
+                  arguments: { pid, window_id: pickerId, element_token: row.element_token },
+                },
+                readPicker,
+              ],
+              "select the unique fixture row",
             );
-            assert(open && open.enabled !== false, "The selected file cannot be opened");
+            assert(
+              selection[0]?.result && !selection[0].result.isError,
+              "Could not select the native fixture row: " +
+                selection[0]?.result?.content?.[0]?.text?.slice(0, 300),
+            );
+            const open = selection[1]?.result?.structuredContent?.elements?.find(
+              (e) => e.role === "AXButton" && /^(Open|打开|開啟)$/.test(e.label),
+            );
+            assert(
+              open?.enabled !== false && open?.element_token,
+              "Open was not enabled after selecting the file row",
+            );
             const confirmed = await invoke(
               [
                 readPicker,
-                clickObserved({ call: 0, role: "AXButton", label: open.label }),
-                readPicker,
+                {
+                  name: "click",
+                  arguments: { pid, window_id: pickerId },
+                  tokenFrom: { call: 0, role: "AXButton", label: open.label },
+                },
               ],
-              "attach the selected fixture receipt",
+              "attach the verified file",
             );
-            const activation = confirmed[1];
-            await evidence("own-browser-picker.json", {
-              nameRole: filename.role,
-              fileRole: file.role,
-              activation: describe(activation),
-              sheetStillOpen: confirmed[2]?.result?.structuredContent?.elements?.some(
-                (e) => e.role === "AXSheet",
-              ),
-            });
             assert(
-              activation?.result && !activation.result.isError,
-              "Open did not accept the selected file",
+              confirmed[1]?.result && !confirmed[1].result.isError,
+              "The chooser did not accept the selected fixture",
             );
             await waitFor(() => receivedUpload, "the signed-in page to receive the verified file");
-            await evidence("own-browser-upload.json", { name, file: downloadName, receivedUpload });
+            await evidence("own-browser-upload.json", {
+              name,
+              file: downloadName,
+              receivedUpload,
+              selectedBy: "driver",
+            });
           } catch (error) {
             uploadFailure = error;
             await evidence("own-browser-upload.json", {
