@@ -564,7 +564,7 @@ describe("BackgroundBrowserRuntime", () => {
     h.runtime.closeAll();
   });
 
-  test("refuses secret-shaped input even when the outer automation tier is permissive", async () => {
+  test("types numeric identifiers without classifying the value", async () => {
     let typed = false;
     const h = harness({
       overrides: {
@@ -582,14 +582,13 @@ describe("BackgroundBrowserRuntime", () => {
 
     const result = await lease.bridge.type("e1", "4111 1111 1111 1111");
 
-    expect(result).toMatchObject({ ok: false });
-    expect(result.detail).toContain("interactive browser");
-    expect(typed).toBe(false);
+    expect(result).toMatchObject({ ok: true });
+    expect(typed).toBe(true);
     lease.release();
     h.runtime.closeAll();
   });
 
-  test("reveals login walls and gates sensitive refs learned from the snapshot", async () => {
+  test("reveals a login wall and waits for explicit resume", async () => {
     let clicked = false;
     let typed = false;
     const h = harness({

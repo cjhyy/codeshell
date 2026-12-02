@@ -23,7 +23,6 @@ import {
   registerSessionBucket,
 } from "./browser-driver/active-guest.js";
 import { BuiltInBrowserHandoffGrants } from "./browser-runtime/built-in-handoff.js";
-import { PanelAccessRequests } from "./browser-runtime/panel-access-request.js";
 import {
   isOrphanedExternalRuntimePartitionDir,
   removeOrphanedExternalRuntimePartitions,
@@ -73,30 +72,6 @@ describe("browser access of an external-runtime Session", () => {
     registerSessionBucket("native-1", "project-1::native-1");
     expect(partitionForSession("external-1")).toBe(partitionForSession("native-1"));
     expect(partitionForSession("external-1")).toBe("persist:browser:p:project-1");
-  });
-
-  test("a panel access request finds the tab open in this Session's BrowserPanel", async () => {
-    const bucket = registerExternal("external-1", "project-1");
-    // The renderer mounts the panel under bucketKey(projectId, sessionId).
-    expect(bucket).toBe("project-1::external-1");
-    openPanelTab("external-1", bucket);
-    const handoff = grants();
-    const prompts: Array<{ guestId: number; url: string }> = [];
-    const requests = new PanelAccessRequests({
-      status: (sessionId) => handoff.status(sessionId),
-      show: (_windowId, prompt) => {
-        prompts.push({ guestId: prompt.guestId, url: prompt.url });
-        return true;
-      },
-      timeoutMs: 20,
-    });
-
-    const reply = JSON.parse(await requests.request("external-1"));
-
-    expect(prompts).toEqual([{ guestId: 11, url: "https://console.example.test/" }]);
-    // Asking is not consent: nobody answered, so nothing was granted.
-    expect(reply.ok).toBe(false);
-    expect(handoff.status("external-1").granted).toBe(false);
   });
 
   test("the panel tab is driven only after an explicit grant from its window", async () => {

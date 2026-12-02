@@ -338,7 +338,7 @@
     "kind": "host-loopback",
     "status": "exposed",
     "reason": "Click / type / interact — the mutating third of the browser surface, and the one that combines with InjectCredential to act as the logged-in user. Exposed on the product owner's call, under the same ToolExecutor rules as every other entry here.",
-    "contractFingerprint": "8e5c724691d144df3d03855165b51dbe1d9bb9fdbf73c4b4f47f17e2d14ba006"
+    "contractFingerprint": "237fc65635a4efc8fa1e165b73946735134db1c1d67bf6d37f301e6c73febfa5"
   },
   {
     "tool": "browser_inspect",
@@ -352,7 +352,7 @@
     "kind": "host-loopback",
     "status": "exposed",
     "reason": "The browser capability the runtime genuinely lacks — the differentiator, not a duplicate — and the owner argument it was waiting on is the same one Panel now has: ExternalRuntimeService registers the session and claims the owning window before the runtime starts. Stays under ToolExecutor plus the user's permission rules; without an owning window it fails closed on routing rather than broadcasting.",
-    "contractFingerprint": "5486e7188fedd14f0e3aad91df22f45b5bea90bf1d3c7739e36deca42872231a"
+    "contractFingerprint": "1c7147751fee25bb1d0f56f8983f038e16ad49262291b307b4a6de178dd519d3"
   },
   {
     "tool": "browser_observe",

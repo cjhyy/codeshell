@@ -17,6 +17,7 @@
 
 import {
   Engine,
+  type EngineConfig,
   SettingsManager,
   createRunManager,
   HeadlessApprovalBackend,
@@ -251,6 +252,7 @@ export function buildDesktopAutomationRunner(
   runtime: Pick<BrowserRuntimeLike, "acquire">,
   sessionFinished?: (id: string) => Promise<void>,
   operations?: Pick<HostRunOperations, "open">,
+  credentialForWorkspace?: (cwd: string) => EngineConfig["injectCredentialToBrowser"],
 ): CronRunner {
   return async (req): Promise<CronRunResult> => {
     const workspace = await resolveDesktopAutomationWorkspace(req.job);
@@ -285,16 +287,11 @@ export function buildDesktopAutomationRunner(
       ? `${AUTOMATION_PROMPT_NOTE}\n\n<previous_runs_memory>\n${memory.trim()}\n</previous_runs_memory>`
       : AUTOMATION_PROMPT_NOTE;
 
-    // A headless Engine has no renderer-owned <webview>. Give it an explicit,
-    // lazy Dedicated Playwright lease instead. The stable per-job user-data
-    // directory preserves an intentionally established login across fires
-    // without sharing cookies between unrelated automations. No Chromium process
-    // is created unless the model actually calls a browser tool.
+    // The scheduler supplies the isolated browser for this job and execution.
     const browserLease = await runtime.acquire({
       ownerId: `automation:${req.job.id}`,
       profileId: `automation:${req.job.id}`,
       visibility: "hidden",
-      backendPreference: "dedicated-playwright",
       title: `CodeShell 自动化 · ${req.job.name?.trim() || req.job.id}`,
     });
     let engine: Engine | undefined;
@@ -333,6 +330,7 @@ export function buildDesktopAutomationRunner(
         // depth on top of the approval backend (§5.6 #9).
         sandbox: defaultSandboxConfig(req.sandboxMode),
         browserBridge: browserLease.bridge,
+        injectCredentialToBrowser: credentialForWorkspace?.(jobCwd),
         ...(operations && {
           operationLedger: async (request) => {
             if (!cap || request.sessionId !== sid || request.runId !== runId)

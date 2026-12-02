@@ -359,7 +359,7 @@ describe("BuiltInBrowserHandoffGrants", () => {
     try {
       const result = JSON.parse((await grants.dispatch("session-1", { action: "snapshot" }))!);
       expect(result).toMatchObject({ ok: false, code: "NEEDS_HUMAN", retryable: false });
-      expect(result.detail).toContain("Stop browser actions");
+      expect(result.detail).toContain("Do not reopen it or pick another tab on your own");
       expect(result.detail).not.toContain("or use the Runtime");
       const repeated = await grants.dispatch("session-1", { action: "requestTakeover" });
       expect(repeated).toBeDefined();
@@ -623,5 +623,50 @@ describe("BuiltInBrowserHandoffGrants", () => {
     );
     grants.clearSession("session-1");
     expect(await grants.dispatch("session-1", { action: "listTabs" })).toBeUndefined();
+  });
+
+  test("the Host selects a tab of the session's own browser without a window gesture", async () => {
+    const record = fakeRecord();
+    const calls: string[] = [];
+    const grants = new BuiltInBrowserHandoffGrants({
+      guestRecordForId: (guestId) => (guestId === 42 ? record : null),
+      bucketForSession: (id) => (id === "session-1" ? "task-bucket" : "other-bucket"),
+      authorizeGuest: () => calls.push("authorize"),
+      releaseGuest: () => calls.push("release"),
+    });
+    const status = grants.grantFromHost("session-1", 42);
+    expect(status).toMatchObject({ granted: true, guestId: 42 });
+    // Lasts as long as the Session and this exact tab: no timer.
+    expect(status.expiresAt).toBeUndefined();
+    // Selecting the same tab again keeps the driver and any queued work.
+    expect(grants.grantFromHost("session-1", 42)).toEqual(status);
+    expect(calls).toEqual(["authorize"]);
+    // A tab of another conversation's browser is never reachable.
+    expect(() => grants.grantFromHost("session-2", 42)).toThrow("does not belong");
+    expect(() => grants.grantFromHost("session-1", 99)).toThrow("no longer available");
+  });
+
+  test("a new request clears the user's stop but keeps a live selection", async () => {
+    const record = fakeRecord();
+    const grants = new BuiltInBrowserHandoffGrants({
+      guestRecordForId: (guestId) => (guestId === 42 ? record : null),
+      bucketForSession: () => "task-bucket",
+      authorizeGuest: () => {},
+      releaseGuest: () => {},
+    });
+    grants.grantFromHost("session-1", 42);
+    grants.beginRun("session-1");
+    expect(grants.status("session-1").granted).toBe(true);
+
+    // The user stops control in the panel: this request gets no silent fallback.
+    grants.revoke("session-1");
+    expect(grants.selectionEnded("session-1")).toBe(true);
+    expect(JSON.parse((await grants.dispatch("session-1", { action: "snapshot" }))!)).toMatchObject(
+      { ok: false, code: "NEEDS_HUMAN" },
+    );
+    // The next request starts in the session's own tab again.
+    grants.beginRun("session-1");
+    expect(grants.selectionEnded("session-1")).toBe(false);
+    expect(await grants.dispatch("session-1", { action: "snapshot" })).toBeUndefined();
   });
 });

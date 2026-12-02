@@ -8,7 +8,7 @@
 /** pet-widget-geometry.ts */
 export const DOCKED_SIZE = 112;
 export const DOCKED_MARGIN = 12;
-export const DOCKED_EXPANDED = { width: 400, height: 380 };
+export const DOCKED_EXPANDED = { width: 440, height: 512 };
 /** mimi-presence-state.ts: the 96×96 pet image is centred in the 112 anchor. */
 const DOCKED_FEET = { x: DOCKED_SIZE / 2, y: DOCKED_SIZE - (DOCKED_SIZE - 96) / 2 };
 /** shared/mimi-companion.ts */
@@ -39,7 +39,7 @@ export function displayIndexOf(rect, displays) {
 }
 
 /**
- * Classify one owned on-screen window. Docked is 112×112 or 400×380. Moving is
+ * Classify one owned on-screen window. Docked is 112×112 or 440×512. Moving is
  * one display's full width and height above the normal layer, at that display's
  * x and at or just below its top. Every display is tried, so a stale moving
  * window on another screen, same-size screens and negative origins all count.

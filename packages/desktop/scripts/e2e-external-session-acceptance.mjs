@@ -1,19 +1,20 @@
 /*
  * Real Electron acceptance for external-runtime (Claude Code) sessions: the
- * project browser partition, panel access prompt (unanswered, denied, granted),
- * Goal question banner, Goal pause truthfulness across a restart, and orphaned
- * partition cleanup. The unanswered request waits out its real 60 s timeout.
+ * project browser partition, the panel tab listed and driven by id without a
+ * grant, Goal question banner, Goal pause truthfulness across a restart, and
+ * orphaned partition cleanup.
  *
  * Opt-in (not part of `test:e2e`). Never needs OS key storage, so it always
  * runs in the harness's mock-keychain acceptance mode; `claude` and `codex`
  * are scripted stand-ins placed first on PATH. Screenshots are written when
- * CODESHELL_ACCEPTANCE_SCREENSHOT_DIR is set.
+ * CODESHELL_ACCEPTANCE_SCREENSHOT_DIR is set. Pass --browser-only to run the
+ * browser scenarios without starting the independent Goal and worker scenarios.
  */
 /* global document, window */
 import { createServer } from "node:http";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { once } from "node:events";
-import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -39,7 +40,7 @@ const partitions = join(isolated.userDataDir, "Partitions");
 const orphan = "browser%3Ap%3Aexternal-runtime%3Aacceptance-orphan";
 const kept = ["browser%3Ap%3Aacceptance-kept-project", "acceptance-unrelated"];
 const modelKey = "claude-code/sonnet";
-let app, win, cli, page;
+let app, win, cli, page, identityProvider;
 
 async function screenshot(name) {
   if (!screenshotDir) return;
@@ -153,7 +154,7 @@ async function waitForTurns(count, { timeout = 40_000, until, approve = true } =
   return record;
 }
 
-try {
+async function runScenarios() {
   cli = await installExternalCliFixture(join(isolated.home, "external-cli"));
   await mkdir(projectPath, { recursive: true });
   await mkdir(isolated.codeShellHome, { recursive: true });
@@ -166,14 +167,50 @@ try {
     await mkdir(join(partitions, name), { recursive: true });
     await writeFile(join(partitions, name, "marker"), name);
   }
-  page = createServer((_request, response) => {
+  identityProvider = createServer((_request, response) => {
     response.writeHead(200, { "content-type": "text/html" });
-    response.end("<!doctype html><title>Acceptance page</title><h1>Acceptance page</h1>");
+    response.end(`<script>if (window.opener) {
+      window.opener.postMessage("fixture-account-42", "http://127.0.0.1:${page.address().port}");
+      window.close();
+    }</script>`);
+  });
+  identityProvider.listen(0, "127.0.0.1");
+  await once(identityProvider, "listening");
+  const providerOrigin = "http://127.0.0.1:" + identityProvider.address().port;
+  page = createServer((request, response) => {
+    if (request.url === "/report.txt") {
+      response.writeHead(200, {
+        "content-type": "text/plain",
+        "content-disposition": 'attachment; filename="report.txt"',
+      });
+      response.end("Recorded draft");
+      return;
+    }
+    response.writeHead(200, { "content-type": "text/html" });
+    response.end(
+      `<!doctype html><title>Acceptance page</title><h1>Acceptance page</h1>
+      <button id="login">Sign in with fixture provider</button><p id="account"></p>
+      <script>let loginWindow;
+      document.getElementById('login').onclick=()=>{loginWindow=window.open('${providerOrigin}', 'fixtureLogin', 'popup,width=500,height=600')};
+      window.addEventListener('message',e=>{
+        if(e.origin==='${providerOrigin}' && e.source===loginWindow && e.data==='fixture-account-42')
+          document.getElementById('account').textContent='Signed in as '+e.data;
+      });</script>
+      <button id="filter" onclick="this.hidden=true; document.querySelector('#record').hidden=false; document.querySelector('#state').textContent='Filter removed'">Remove filter</button>
+      <button hidden id="record" onclick="document.querySelector('#details').hidden=false; document.querySelector('#state').textContent+='; record expanded'">Expand first record</button>
+      <section hidden id="details"><h2>First record title</h2><label>Draft ID <input oninput="document.querySelector('output').textContent=this.value"></label></section>
+      <output></output><p id="state">Filtered</p><button onclick="document.querySelector('#submits').textContent='Submissions: 1'">Submit draft</button>
+      <label>Attach report<input type="file" onchange="this.files[0].text().then(value => document.querySelector('#received').textContent=this.files[0].name + ' contains ' + value)"></label><p id="received"></p>
+      <a href="/report.txt" download>Download report</a><p id="submits">Submissions: 0</p>`,
+    );
   });
   page.listen(0, "127.0.0.1");
   await once(page, "listening");
 
   const errors = await launch();
+  const downloads = join(isolated.home, "Downloads");
+  await mkdir(downloads, { recursive: true });
+  await app.evaluate(({ app }, directory) => app.setPath("downloads", directory), downloads);
   await dismissTrust();
 
   // Orphaned partition cleanup runs once at startup, before any window opens.
@@ -192,13 +229,9 @@ try {
   await dismissTrust();
   await screenshot("01-project-registered.png");
   await selectModel();
-  await cli.script([{ text: "fixture: first reply" }]);
-  await send("hello fixture");
-  await waitForTurns(1);
-  await win.getByText("fixture: first reply").first().waitFor({ timeout: 15_000 });
-  await screenshot("02-first-external-turn.png");
 
-  // --- Browser: the session's panel tab lives in the project's partition.
+  // --- Browser: the user opens a page in the panel of a brand-new conversation,
+  // before its first message. The tab lives in the project's partition.
   const pageUrl = `http://127.0.0.1:${page.address().port}/`;
   const toggle = win.locator('[data-panel-action="toggle"]');
   if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
@@ -234,109 +267,86 @@ try {
   );
   console.log(`acceptance: external session panel tab uses ${partition}`);
 
-  const prompt = win.getByRole("status", { name: /请求操作此标签页|asks to use this tab/ });
-  const panelTools = [
-    { name: "browser_act", arguments: { action: "request_panel_access" } },
-    { name: "browser_act", arguments: { action: "list_tabs" } },
-  ];
-  // Nobody answers: the request times out by itself (60 s), the bar goes away,
-  // and a second request in the same turn is refused without prompting again.
-  const requestPanel = panelTools[0];
-  await cli.script([
-    {
-      tools: [requestPanel, requestPanel, panelTools[1]],
-      text: "fixture: panel request unanswered",
-    },
-  ]);
-  await send("use the page in my browser panel, I will not answer");
-  // Default permission mode: the tool call itself is approved first.
-  await waitForTurns(2, { until: () => prompt.isVisible() });
-  const promptShownAt = Date.now();
-  await screenshot("03a-panel-access-prompt-unanswered.png");
-  let promptsAfterTimeout = 0;
-  const unanswered = await waitForTurns(2, {
-    timeout: 100_000,
-    until: async () => {
-      // Once the first prompt has expired, any bar is a second prompt.
-      if (Date.now() - promptShownAt > 65_000 && (await prompt.isVisible())) promptsAfterTimeout++;
-      return false;
-    },
-  });
-  const waitedMs = Date.now() - promptShownAt;
-  assert(waitedMs >= 50_000, `An unanswered panel request returned after only ${waitedMs} ms`);
+  // The tab was attached before the Session existed. The first turn already
+  // finds it: a tab is registered with its conversation, not with a Session.
+  const listTabs = { name: "browser_act", arguments: { action: "list_tabs" } };
+  await cli.script([{ tools: [listTabs], text: "fixture: first reply" }]);
+  await send("hello fixture");
+  const first = await waitForTurns(1);
   assert(
-    /Error: The user did not grant the BrowserPanel tab/.test(unanswered.tools[0].body),
-    `An unanswered panel request returned ${unanswered.tools[0].body.slice(0, 300)}`,
+    first.tools[0].body.includes(pageUrl) && /\(panel/.test(first.tools[0].body),
+    `A tab opened before the first message is not listed: ${first.tools[0].body.slice(0, 300)}`,
   );
-  assert(
-    /already declined or did not answer/.test(unanswered.tools[1].body),
-    "A second panel request in the same turn was not refused outright",
-  );
-  assert(
-    !unanswered.tools[2].body.includes(pageUrl),
-    "An unanswered panel tab was still listed as drivable",
-  );
-  assert(
-    promptsAfterTimeout === 0 && !(await prompt.isVisible()),
-    "The panel access bar is still shown after its request timed out",
-  );
-  await win.getByText("fixture: panel request unanswered").first().waitFor({ timeout: 15_000 });
-  await screenshot("03b-panel-access-prompt-expired.png");
+  await win.getByText("fixture: first reply").first().waitFor({ timeout: 15_000 });
+  await screenshot("02-first-external-turn.png");
   console.log(
-    `acceptance: unanswered panel request declined itself after ${Math.round(waitedMs / 1000)} s; no second prompt in that turn`,
+    "acceptance: a panel tab opened before the first message is listed in the first turn",
   );
 
-  // The next user message may ask once more.
-  await cli.script([{ tools: panelTools, text: "fixture: panel request denied" }]);
-  await send("please use the page in my browser panel");
-  // Default permission mode: the tool call itself is approved first.
-  await waitForTurns(3, { until: () => prompt.isVisible() });
-  await screenshot("03-panel-access-prompt.png");
-  await prompt.getByRole("button", { name: /^(拒绝|Deny)$/ }).click();
-  const denied = await waitForTurns(3);
-  assert(/Error: /.test(denied.tools[0].body), "A denied panel request reported a grant");
-  assert(
-    !denied.tools[1].body.includes(pageUrl),
-    "A denied panel tab was still listed as drivable",
+  // --- The panel tab is one of this conversation's tabs: it is listed next to
+  // the agent's own background tab and driven by id, with no grant and no
+  // prompt in the panel.
+  const prompt = win.getByRole("status", { name: /请求操作此标签页|asks to use this tab/ });
+  const [panelTabId] = await app.evaluate(({ webContents }) =>
+    webContents
+      .getAllWebContents()
+      .filter((contents) => contents.getType() === "webview")
+      .map((contents) => String(contents.id)),
   );
-  await win.getByText("fixture: panel request denied").first().waitFor({ timeout: 15_000 });
-
   await cli.script([
     {
-      tools: [...panelTools, { name: "browser_observe", arguments: {} }],
-      text: "fixture: panel request granted",
+      tools: [
+        listTabs,
+        { name: "browser_act", arguments: { action: "switch_tab", tabId: panelTabId } },
+        { name: "browser_observe", arguments: {} },
+        listTabs,
+      ],
+      text: "fixture: panel tab used directly",
     },
   ]);
-  await send("ask again, I will allow it");
-  await waitForTurns(4, { until: () => prompt.isVisible() });
-  await prompt.getByRole("button", { name: /^(允许|Allow)$/ }).click();
-  const granted = await waitForTurns(4);
+  await send("read the page I have open in the browser panel");
+  // Even in the default permission mode, ordinary browser actions do not ask.
+  let approveOnce = win.getByRole("button", { name: /^(仅本次批准|Approve once)$/ });
+  const direct = await waitForTurns(2, {
+    approve: false,
+    until: () => approveOnce.first().isVisible(),
+  });
+  assert(direct, "An ordinary browser action asked for approval");
   assert(
-    /BrowserPanel tab granted/.test(granted.tools[0].body),
-    "The grant did not reach the tool",
+    direct.tools[0].body.includes(pageUrl) && /\(panel/.test(direct.tools[0].body),
+    `The panel tab is not listed among this conversation's tabs: ${direct.tools[0].body.slice(0, 300)}`,
   );
-  assert(granted.tools[1].body.includes(pageUrl), "The granted panel tab is not the driven tab");
-  assert(/Acceptance page/.test(granted.tools[2].body), "Observation did not read the panel tab");
-  await win.getByText("fixture: panel request granted").first().waitFor({ timeout: 15_000 });
-  await screenshot("04-panel-access-granted.png");
+  assert(/hidden, yours/.test(direct.tools[0].body), "The agent's own tab is not listed");
+  assert(
+    !/Error: /.test(direct.tools[1].body),
+    `Switching to the panel tab failed: ${direct.tools[1].body.slice(0, 300)}`,
+  );
+  assert(/Acceptance page/.test(direct.tools[2].body), "Observation did not read the panel tab");
+  assert(
+    direct.tools[3].body.includes(`[${panelTabId}] (active)`),
+    "The panel tab is not the driven tab after switching to it",
+  );
+  assert(!(await prompt.isVisible()), "Using a panel tab still showed an access prompt");
+  await win.getByText("fixture: panel tab used directly").first().waitFor({ timeout: 15_000 });
+  await screenshot("04-panel-tab-used-directly.png");
   assert(
     !(await readdir(partitions)).some((name) => name.includes("external-runtime")),
     "An external-runtime partition was created",
   );
-  console.log("acceptance: panel access denied then granted; granted tab is drivable");
+  console.log("acceptance: panel tab listed and driven by id, without a grant or a prompt");
 
   // --- "Allow for this session" on a Host tool is remembered for the session.
-  let approveOnce = win.getByRole("button", { name: /^(仅本次批准|Approve once)$/ });
+  // Developer inspection is a Host tool that still asks.
   const forSession = win.getByRole("button", {
     name: /^(本会话一直允许|Always allow this session)$/,
   });
-  const listTabs = { name: "browser_act", arguments: { action: "list_tabs" } };
+  const inspectDom = { name: "browser_inspect", arguments: { mode: "dom" } };
   let turns = (await cli.invocations()).length;
   await cli.script([
-    { tools: [listTabs, listTabs], text: "fixture: allowed for the session" },
-    { tools: [listTabs], text: "fixture: still allowed" },
+    { tools: [inspectDom, inspectDom], text: "fixture: allowed for the session" },
+    { tools: [inspectDom], text: "fixture: still allowed" },
   ]);
-  await send("list the tabs twice");
+  await send("inspect the page twice");
   await forSession.first().waitFor({ timeout: 20_000 });
   assert(
     (await win.getByRole("button", { name: /^(选择批准范围|Select approval scope)$/ }).count()) ===
@@ -354,7 +364,7 @@ try {
     sameTurn?.tools.length === 2 && sameTurn.tools.every((tool) => !/Error: /.test(tool.body)),
     "The same tool asked again after it was allowed for the session",
   );
-  await send("list them once more");
+  await send("inspect it once more");
   const nextTurn = await waitForTurns(turns + 2, {
     approve: false,
     until: () => approveOnce.first().isVisible(),
@@ -367,6 +377,123 @@ try {
   // Another tool still asks: the DriveAgent launch below waits for its own card.
   console.log("acceptance: allow-for-session kept for the same tool across turns");
   turns = (await cli.invocations()).length;
+
+  const observe = { name: "browser_observe", arguments: {} };
+  const readPage = { name: "browser_observe", arguments: { mode: "read" } };
+  const actOn = (call, name, action, extra = {}) => ({
+    name: "browser_act",
+    arguments: { action, ...extra },
+    refFrom: { call, name },
+  });
+  const upload = join(projectPath, "attachment.txt");
+  await writeFile(upload, "attachment payload");
+  for (const show of ["panel", "hidden"]) {
+    await app.evaluate(({ dialog }, path) => {
+      const original = dialog.showOpenDialog;
+      let selected = false;
+      dialog.showOpenDialog = async () => {
+        if (selected) {
+          dialog.showOpenDialog = original;
+          return { canceled: true, filePaths: [] };
+        }
+        selected = true;
+        return { canceled: false, filePaths: [path] };
+      };
+    }, upload);
+    const setup =
+      show === "hidden" ? [{ name: "browser_navigate", arguments: { url: pageUrl, show } }] : [];
+    const start = setup.length;
+    const done = "fixture: draft saved in " + show;
+    const tools = [
+      ...setup,
+      observe,
+      actOn(start, "Remove filter", "click"),
+      observe,
+      actOn(start + 2, "Expand first record", "click"),
+      observe,
+      actOn(start + 4, "Draft ID", "type", { text: "123456789012345" }),
+      readPage,
+      actOn(start + 4, "Download report", "download"),
+      actOn(start + 4, "Attach report", "upload"),
+      actOn(start + 4, "Attach report", "upload"),
+      readPage,
+    ];
+    await cli.script([{ tools, text: done }]);
+    await send("Remove the filter, expand the first record and fill the ID. Leave it as a draft.");
+    const turn = await waitForTurns(++turns, {
+      approve: false,
+      until: () => approveOnce.first().isVisible(),
+    });
+    assert(turn, "The draft task requested an approval in the " + show + " tab");
+    assert(
+      turn.tools.length === tools.length &&
+        turn.tools.every(
+          (tool, index) =>
+            tool.status === 200 &&
+            (index === tools.length - 2 || !JSON.parse(tool.body).result.isError),
+        ),
+      "A browser tool failed during the " + show + " draft task",
+    );
+    assert(
+      /File selection cancelled/.test(turn.tools.at(-2).body),
+      "Cancellation was not delivered",
+    );
+    const receipt = JSON.parse(turn.tools.at(-4).body).result.content[0].text;
+    const path = receipt.match(/^Downloaded to (.+)$/)?.[1];
+    assert(path?.startsWith(downloads + "/CodeShell-"), "Unexpected download receipt: " + receipt);
+    assert((await readFile(path, "utf8")) === "Recorded draft", "Wrong download contents");
+    const finalPage = turn.tools.at(-1).body;
+    assert(
+      /attachment.txt contains attachment payload/.test(finalPage),
+      "Wrong attachment after cancellation: " + finalPage,
+    );
+    assert(
+      /Filter removed; record expanded/.test(finalPage) &&
+        /First record title/.test(finalPage) &&
+        /123456789012345/.test(finalPage) &&
+        /Submissions: 0/.test(finalPage),
+      "Draft state mismatch in " + show + ": " + finalPage,
+    );
+    await win.getByText(done).first().waitFor({ timeout: 15_000 });
+    console.log("acceptance: " + show + " draft filled without confirmation or submission");
+    const loggedIn = "fixture: login callback in " + show;
+    await cli.script([
+      {
+        tools: [
+          observe,
+          actOn(0, "Sign in with fixture provider", "click"),
+          {
+            name: "browser_act",
+            arguments: {
+              action: "wait",
+              text: "Signed in as fixture-account-42",
+              timeout_ms: 8000,
+            },
+          },
+          readPage,
+        ],
+        text: loggedIn,
+      },
+    ]);
+    await send("Sign in to the fixture site and report the account on the original page.");
+    const login = await waitForTurns(++turns, {
+      approve: false,
+      until: () => approveOnce.first().isVisible(),
+    });
+    assert(
+      login?.tools.length === 4 &&
+        login.tools.at(-1).body.includes("Signed in as fixture-account-42"),
+      "Missing cross-origin popup callback on " + show + ": " + login?.tools.at(-1)?.body,
+    );
+    await win.getByText(loggedIn).first().waitFor({ timeout: 15000 });
+    console.log("acceptance: cross-origin popup returned to the " + show + " opener");
+  }
+
+  if (process.argv.includes("--browser-only")) {
+    assert(errors.length === 0, `Renderer errors: ${errors.map((e) => e.message).join("; ")}`);
+    console.log("CodeShell external session browser acceptance: passed");
+    return;
+  }
 
   // --- Goal questions: one banner above the composer, answered three ways.
   const ask = (args, text) => ({
@@ -387,13 +514,20 @@ try {
   const banner = win.locator("[data-goal-reply]");
   const bar = () => win.locator("[data-goal-state]");
   await win.locator("button[aria-pressed]").filter({ hasText: "Goal" }).click();
-  await cli.script([
-    ask(choice("layout", "Layout", "Which layout should the page use?", ["Compact", "Roomy"]), ""),
-    ask(choice("theme", "Theme", "Which theme should the page use?", ["Light", "Dark"]), ""),
-    ask({ level: "consent", question: "Publish the page to production now?" }, ""),
-  ]);
+  // A first request opens the question while the Goal continues. Its next
+  // turn has no independent work, so it asks the same question and parks.
+  const scriptedQuestions = [
+    choice("layout", "Layout", "Which layout should the page use?", ["Compact", "Roomy"]),
+    choice("theme", "Theme", "Which theme should the page use?", ["Light", "Dark"]),
+    { level: "consent", question: "Publish the page to production now?" },
+  ];
+  const waitForQuestion = async (count) => {
+    await waitForTurns(count);
+    await win.locator('[data-goal-state="waiting"]').waitFor({ timeout: 20_000 });
+  };
+  await cli.script(scriptedQuestions.flatMap((question) => [ask(question, ""), ask(question, "")]));
   await send("Polish the acceptance page until it is ready to publish");
-  await waitForTurns(turns + 1);
+  await waitForQuestion(turns + 2);
   await banner.waitFor({ timeout: 20_000 });
   assert((await banner.count()) === 1, "More than one Goal question banner is shown");
   assert(
@@ -402,17 +536,18 @@ try {
       (await banner.locator("textarea, input").count()) === 0,
     "The Goal question banner is not two option cards without an input of its own",
   );
-  assert((await bar().getAttribute("data-goal-state")) === "waiting", "The Goal is not waiting");
   await screenshot("05-goal-question-banner.png");
   await banner.getByRole("radio", { name: /Roomy/ }).click();
-  const picked = await waitForTurns(turns + 2);
+  const picked = await waitForTurns(turns + 3);
   assert(picked.prompt.includes("Roomy"), "Clicking an option did not answer the question");
 
+  await waitForQuestion(turns + 4);
   await banner.getByRole("radio", { name: /Dark/ }).waitFor({ timeout: 20_000 });
   await send("Use the dark theme, typed in the composer");
-  const typed = await waitForTurns(turns + 3);
+  const typed = await waitForTurns(turns + 5);
   assert(typed.prompt.includes("typed in the composer"), "A typed message did not answer");
 
+  await waitForQuestion(turns + 6);
   await win.locator('[data-goal-reply-level="consent"]').waitFor({ timeout: 20_000 });
   const consent = await banner.locator('[data-goal-reply-choice="option"]').allTextContents();
   assert(
@@ -424,7 +559,7 @@ try {
 
   // --- Goal state: three turns without progress stop it, with the reason shown.
   await banner.getByRole("button", { name: /^(同意|Agree)$/ }).click();
-  const agreed = await waitForTurns(turns + 4);
+  const agreed = await waitForTurns(turns + 7);
   assert(/同意|Agree/.test(agreed.prompt), "The consent answer did not reach the runtime");
   const blocked = () => win.locator('[data-goal-state="paused"][data-goal-pause="no_progress"]');
   await blocked().waitFor({ timeout: 60_000 });
@@ -699,12 +834,21 @@ try {
   );
   assert(errors.length === 0, `Renderer errors: ${errors.map((e) => e.message).join("; ")}`);
   console.log("CodeShell external session acceptance: passed");
+}
+
+try {
+  await runScenarios();
 } catch (error) {
   await screenshot("failure.png").catch(() => undefined);
-  if (cli) console.error(JSON.stringify(await cli.invocations().catch(() => [])).slice(0, 6000));
+  // The failing turn is among the latest ones.
+  if (cli) {
+    const recent = (await cli.invocations().catch(() => [])).slice(-3);
+    console.error(JSON.stringify(recent).slice(0, 8000));
+  }
   throw error;
 } finally {
   await app?.close().catch(() => undefined);
   await new Promise((done) => (page ? page.close(done) : done()));
+  if (identityProvider) await new Promise((done) => identityProvider.close(done));
   await isolated.cleanup();
 }

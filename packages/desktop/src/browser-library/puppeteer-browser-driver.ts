@@ -59,6 +59,12 @@ export interface PuppeteerScreenshotRequest {
 }
 
 export interface PuppeteerBrowserDriverOptions {
+  chooseUploadFile?: (origin: string, signal: AbortSignal) => Promise<string | undefined>;
+  saveDownload?: (
+    click: () => Promise<void>,
+    signal: AbortSignal,
+    href?: string,
+  ) => Promise<string>;
   captureScreenshot?: (request: PuppeteerScreenshotRequest) => Promise<BrowserImageData>;
   documentNamespace?: string;
   actionTimeoutMs?: number;
@@ -239,11 +245,67 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
     return this.actOnRef(ref, (handle) => handle.click());
   }
 
+  upload(ref: string): Promise<BrowserResult> {
+    const choose = this.options.chooseUploadFile;
+    if (!choose) return Promise.resolve({ ok: false, detail: "File selection unavailable" });
+    return this.actOnRef(ref, async (handle, signal) => {
+      const before = this.documentId();
+      const input = await handle.toElement("input");
+      const checkInput = () =>
+        input.evaluate(
+          (element) => element.type === "file" && !element.disabled && element.isConnected,
+        );
+      if (!(await checkInput())) throw new DriverError("BLOCKED", "Select an enabled file input");
+      const origin = new URL(handle.frame.url()).origin;
+      if (origin === "null") throw new DriverError("BLOCKED", "File input has an opaque origin");
+      signal.throwIfAborted();
+      let stop!: () => void;
+      const stopped = new Promise<never>((_resolve, reject) => {
+        stop = () => reject(new DriverError("BLOCKED", "File selection stopped"));
+        signal.addEventListener("abort", stop, { once: true });
+      });
+      const path = await Promise.race([choose(origin, signal), stopped]).finally(() =>
+        signal.removeEventListener("abort", stop),
+      );
+      if (!path) throw new DriverError("BLOCKED", "File selection cancelled");
+      this.checkDocument(before);
+      if (!(await checkInput())) throw new DriverError("STALE_SNAPSHOT", "File input changed");
+      this.checkDocument(before);
+      signal.throwIfAborted();
+      await input.uploadFile(path);
+    });
+  }
+
+  async download(ref: string): Promise<BrowserResult> {
+    const save = this.options.saveDownload;
+    if (!save) return { ok: false, detail: "Downloads unavailable" };
+    let path: string | undefined;
+    const result = await this.actOnRef(ref, async (handle, signal) => {
+      const href = await handle.evaluate((element) => {
+        const link = element.closest("a[href]");
+        return link instanceof HTMLAnchorElement && /^(https?:|blob:|data:)$/.test(link.protocol)
+          ? link.href
+          : undefined;
+      });
+      signal.throwIfAborted();
+      path = await save(() => handle.click(), signal, href);
+    });
+    return result.ok ? { ...result, detail: path } : result;
+  }
+
   hover(ref: string): Promise<BrowserResult> {
     return this.actOnRef(ref, (handle) => handle.hover());
   }
 
   type(ref: string, text: string): Promise<BrowserResult> {
+    return this.editText(ref, text, true);
+  }
+
+  insertText(ref: string, text: string): Promise<BrowserResult> {
+    return this.editText(ref, text, false);
+  }
+
+  private editText(ref: string, text: string, replace: boolean): Promise<BrowserResult> {
     return this.actOnRef(ref, async (handle) => {
       const editable = await handle.evaluate((element) => {
         if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
@@ -277,6 +339,7 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
           ["date", "datetime-local", "month", "time", "week"].includes(element.type),
       );
       if (nativeInput) {
+        if (!replace) throw new Error("This control requires a whole field value");
         this.checkActive();
         // Puppeteer 23's Locator.fill uses DOM input/change for controls which
         // cannot accept typed text. Apply that strategy to the retained node.
@@ -289,15 +352,16 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
         }, text);
         return;
       }
-      await handle.evaluate((element) => {
-        if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)
-          element.select();
-        else element.ownerDocument.getSelection()?.selectAllChildren(element);
-      });
+      if (replace)
+        await handle.evaluate((element) => {
+          if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)
+            element.select();
+          else element.ownerDocument.getSelection()?.selectAllChildren(element);
+        });
       this.checkActive();
       // Keyboard supplies trusted editing events, including for contenteditable.
       if (text) await this.page.keyboard.sendCharacter(text);
-      else await this.page.keyboard.press("Backspace");
+      else if (replace) await this.page.keyboard.press("Backspace");
     });
   }
 
@@ -694,7 +758,7 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
 
   private actOnRef(
     ref: string,
-    action: (handle: ElementHandle<Element>) => Promise<unknown>,
+    action: (handle: ElementHandle<Element>, signal: AbortSignal) => Promise<unknown>,
   ): Promise<BrowserResult> {
     return this.enqueue(async (scope) => {
       const before = this.documentId();
@@ -706,7 +770,7 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
         this.checkDocument(before);
         // Readiness can take seconds. Recheck right before submitting input.
         scope.check();
-        await action(record.handle);
+        await action(record.handle, scope.signal);
         this.checkActive();
         return this.success(before);
       } catch (error) {

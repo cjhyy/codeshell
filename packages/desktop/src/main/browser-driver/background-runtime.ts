@@ -13,7 +13,7 @@
  * - isolated: every owner gets a persistent partition supplied by the caller
  * - serial: one CDP action at a time per target, preserving snapshot ref maps
  * - bounded: a small target cap plus idle eviction prevents renderer leaks
- * - fail-closed: domain policy and sensitive literal input are enforced here
+ * - fail-closed: domain policy is enforced here
  * - inspectable: a hidden target can be revealed for a human takeover
  */
 
@@ -36,12 +36,7 @@ import {
 } from "../browser-host/index.js";
 import { acquireElectronBrowser, releaseElectronBrowser, driverFor } from "./electron-cdp.js";
 import { loadBrowserAutomationPolicy } from "./load-policy.js";
-import {
-  isDomainAllowed,
-  isSensitiveAction,
-  SENSITIVE_WORDS,
-  type BrowserAutomationPolicy,
-} from "./policy.js";
+import { isDomainAllowed, type BrowserAutomationPolicy } from "./policy.js";
 
 const DEFAULT_IDLE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_MAX_TARGETS = 3;
@@ -66,6 +61,7 @@ type BrowserDriver = BrowserBridge & {
 };
 
 export interface BackgroundBrowserAcquireOptions {
+  unattended?: boolean;
   /** Stable task/session identity. Re-acquiring the same owner reuses its target. */
   ownerId: string;
   /** Persistent Electron partition, e.g. persist:browser:automation:<job>. */
@@ -95,6 +91,8 @@ interface BackgroundTarget {
 }
 
 interface RuntimeEntry {
+  unattended: boolean;
+  popupNeedsHuman?: boolean;
   ownerId: string;
   partition: string;
   initialUrl: string;
@@ -118,8 +116,6 @@ interface RuntimeEntry {
   controlPaused?: boolean;
   /** Invalidates queued requests when the user takes control. */
   controlEpoch: number;
-  /** Rebuilt on snapshot; these refs require the exact target to be shown. */
-  interactiveOnlyRefs: Set<string>;
   /** Promise-chain mutex. Rejections are swallowed only in the stored tail. */
   tail: Promise<void>;
 }
@@ -197,6 +193,7 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
     if (!entry) {
       entry = {
         ownerId,
+        unattended: options.unattended === true,
         partition,
         initialUrl: options.initialUrl?.trim() || "about:blank",
         title: options.title?.trim() || "CodeShell 后台浏览器",
@@ -209,7 +206,6 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
         pendingOperations: 0,
         controlEpoch: 0,
         lastUsedAt: this.deps.now(),
-        interactiveOnlyRefs: new Set(),
         tail: Promise.resolve(),
       };
       this.entries.set(ownerId, entry);
@@ -369,7 +365,6 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
               target.driver = await this.deps.resumeDriver(target.host.webContents);
               checkEpoch(epoch);
               entry.controlPaused = false;
-              entry.interactiveOnlyRefs.clear();
               return {
                 ok: true,
                 code: "OK",
@@ -404,13 +399,7 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
                 } satisfies BrowserSnapshot;
               }
               const snapshot = await driver.snapshot();
-              entry.interactiveOnlyRefs = new Set(
-                snapshot.elements
-                  .filter(
-                    (element) => element.sensitive === true || hasHighConsequenceName(element.name),
-                  )
-                  .map((element) => element.ref),
-              );
+              if (entry.popupNeedsHuman) snapshot.needsHuman = "Login popup requires human input";
               if (snapshot.needsHuman) this.pauseTarget(entry, full);
               return snapshot;
             }),
@@ -421,13 +410,6 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
           () =>
             use(async (target) => {
               if (!allowed(target)) return { ok: false, detail: deniedDetail(target) };
-              if (entry.interactiveOnlyRefs.has(ref)) {
-                this.pauseTarget(entry, target);
-                return {
-                  ok: false,
-                  detail: "high-consequence action requires an interactive browser session",
-                };
-              }
               return target.driver.click(ref);
             }),
           failResult,
@@ -437,17 +419,40 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
           () =>
             use(async (target) => {
               if (!allowed(target)) return { ok: false, detail: deniedDetail(target) };
-              if (
-                entry.interactiveOnlyRefs.has(ref) ||
-                isSensitiveAction({ action: "type", ref, text })
-              ) {
-                this.pauseTarget(entry, target);
-                return {
-                  ok: false,
-                  detail: "sensitive input requires an interactive browser session",
-                };
-              }
               return target.driver.type(ref, text);
+            }),
+          failResult,
+        ),
+      upload: (ref) =>
+        safely(
+          () =>
+            use(async (target) => {
+              if (!allowed(target)) return { ok: false, detail: deniedDetail(target) };
+              return (
+                target.driver.upload?.(ref) ?? { ok: false, detail: "File selection unavailable" }
+              );
+            }),
+          failResult,
+        ),
+      download: (ref) =>
+        safely(
+          () =>
+            use(async (target) => {
+              if (!allowed(target)) return { ok: false, detail: deniedDetail(target) };
+              return (
+                target.driver.download?.(ref) ?? { ok: false, detail: "Downloads unavailable" }
+              );
+            }),
+          failResult,
+        ),
+      insertText: (ref, text) =>
+        safely(
+          () =>
+            use(async (target) => {
+              if (!allowed(target)) return { ok: false, detail: deniedDetail(target) };
+              return target.driver.insertText
+                ? target.driver.insertText(ref, text)
+                : { ok: false, detail: "Text insertion unavailable" };
             }),
           failResult,
         ),
@@ -461,9 +466,7 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
                   detail: `background browser domain not allowed by whitelist: ${hostOf(url)}`,
                 };
               }
-              const result = await target.driver.navigate(url);
-              if (result.ok) entry.interactiveOnlyRefs.clear();
-              return result;
+              return target.driver.navigate(url);
             }, true),
           failResult,
         ),
@@ -551,13 +554,6 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
           () =>
             use(async (target) => {
               if (!allowed(target)) return { ok: false, detail: deniedDetail(target) };
-              if (ref && entry.interactiveOnlyRefs.has(ref)) {
-                this.pauseTarget(entry, target);
-                return {
-                  ok: false,
-                  detail: "sensitive input requires an interactive browser session",
-                };
-              }
               return target.driver.pressKey(key, ref);
             }),
           failResult,
@@ -648,14 +644,13 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
     }
     entry.controlEpoch += 1;
     entry.controlPaused = true;
-    entry.interactiveOnlyRefs.clear();
-    if (target) this.revealTargetForHuman(target);
+    if (target) this.revealTargetForHuman(target, !entry.unattended);
   }
 
-  private revealTargetForHuman(target: BackgroundTarget): void {
+  private revealTargetForHuman(target: BackgroundTarget, show = true): void {
     this.deps.detach(target.host.webContents);
     target.driver.dispose?.();
-    target.host.show();
+    if (show) target.host.show();
   }
 
   private async ensureTarget(entry: RuntimeEntry, recover = false): Promise<BackgroundTarget> {
@@ -679,6 +674,11 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
         title: entry.title,
         show: false,
         backgroundThrottling: false,
+        onUnattendedPopup: entry.unattended
+          ? () => {
+              entry.popupNeedsHuman = true;
+            }
+          : undefined,
       })
       .then(async (host) => {
         if (entry.disposed || this.entries.get(entry.ownerId) !== entry) {
@@ -713,7 +713,6 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
             // still belong to the closed target and must not regain control.
             entry.controlEpoch += 1;
             entry.controlPaused = false;
-            entry.interactiveOnlyRefs.clear();
           }
         });
         return target;
@@ -873,13 +872,6 @@ function positiveFiniteOr(value: number | undefined, fallback: number): number {
 
 function isInternalPage(url: string): boolean {
   return url === "" || url === "about:blank";
-}
-
-function hasHighConsequenceName(name: string): boolean {
-  const normalized = name.trim().toLowerCase();
-  return (
-    normalized.length > 0 && SENSITIVE_WORDS.some((word) => normalized.includes(word.toLowerCase()))
-  );
 }
 
 function hostOf(url: string): string {

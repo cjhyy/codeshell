@@ -9,6 +9,9 @@ import {
 } from "./external-runtime-service.js";
 import { dlog } from "./desktop-logger.js";
 import type { DesktopModule } from "./desktop-shutdown.js";
+import {
+  installBrowserHostHooks,
+} from "./browser-runtime/host-hooks.js";
 
 interface ExternalRuntimeModuleOptions {
   memoryInference?: NonNullable<ConstructorParameters<typeof ExternalRuntimeMemory>[0]>["infer"];
@@ -67,6 +70,9 @@ export function createExternalRuntimeModule(
         }
       });
       approvals = runtimeApprovals;
+      installBrowserHostHooks({
+        ownerWebContentsId: deps.approvals.ownerWebContentsId,
+      });
       service = new ExternalRuntimeService({
         ...deps.service,
         memory: new ExternalRuntimeMemory({
@@ -83,6 +89,7 @@ export function createExternalRuntimeModule(
       // The service retains its approval callbacks until its sessions finish closing.
       const shutdown = service?.stopAll();
       service = null;
+      installBrowserHostHooks(undefined);
       return shutdown;
     },
   };

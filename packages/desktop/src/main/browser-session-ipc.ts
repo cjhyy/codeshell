@@ -8,23 +8,20 @@ import {
   createRendererBrowserSessionEventAccess,
   resolvePersistedBrowserSession,
   browserPartitionForBucket,
+  sessionForAttachedGuest,
   sessionNotCreatedYet,
 } from "./renderer-browser-session-ipc-authority.js";
 import {
   bucketForSession,
-  guestRecordForId,
   listGuestSessions,
   registerAttachedGuestMetadata,
   registerSessionBucket,
   sessionIdsForBucket,
 } from "./browser-driver/active-guest.js";
 import {
-  browserRuntime,
   builtInBrowserHandoffGrants,
   chromeExtensionRuntimeService,
-  interactiveBrowserRuntimeOwner,
-  parseBuiltInBrowserGrantLifetime,
-  registerPanelAccessResponses,
+  cancelBrowserRunForSession,
   type ChromeNativeRegistrationResult,
 } from "./browser-runtime/index.js";
 import { dlog } from "./desktop-logger.js";
@@ -142,6 +139,7 @@ export function registerBrowserSessionIpc(deps: BrowserSessionIpcDeps) {
         bucket?: unknown;
         partition?: unknown;
         engineSessionId?: unknown;
+        active?: unknown;
       },
     ) => {
       try {
@@ -163,17 +161,19 @@ export function registerBrowserSessionIpc(deps: BrowserSessionIpcDeps) {
         }
         const ownerWindow = BrowserWindow.fromWebContents(e.sender);
         if (!ownerWindow) return;
-        if (payload?.engineSessionId !== undefined) {
-          await prepareRendererBrowserSession(e, payload.engineSessionId, bucket);
-        }
+        const engineSessionId = await sessionForAttachedGuest(
+          payload?.engineSessionId,
+          (sessionId) => prepareRendererBrowserSession(e, sessionId, bucket),
+        );
         registerAttachedGuestMetadata({
           guestId,
           bucket,
           partition,
-          engineSessionId:
-            typeof payload?.engineSessionId === "string" ? payload.engineSessionId : undefined,
+          engineSessionId,
           windowId: ownerWindow.id,
           source: "panel",
+          // A tab the user is not viewing is listed, but is not the viewed one.
+          active: payload?.active !== false,
         });
       } catch (err) {
         dlog("browser", "guest_attached_failed", { error: String(err) });
@@ -181,43 +181,9 @@ export function registerBrowserSessionIpc(deps: BrowserSessionIpcDeps) {
     },
   );
 
-  ipcMain.handle("browser-runtime:grant-built-in", async (e, payload: Record<string, unknown>) => {
-    const guestId =
-      typeof payload?.guestId === "number" ? payload.guestId : Number(payload?.guestId);
-    if (!Number.isSafeInteger(guestId) || guestId <= 0) {
-      throw new Error("browser handoff requires an existing conversation and browser tab");
-    }
-    const { sessionId, assertCurrent } = await prepareRendererBrowserSession(
-      e,
-      payload?.sessionId,
-      guestRecordForId(guestId)?.bucket,
-    );
-    const ownerWindow = BrowserWindow.fromWebContents(e.sender);
-    if (!ownerWindow) throw new Error("browser handoff requires an owning window");
-    const status = builtInBrowserHandoffGrants.grant({
-      sessionId,
-      guestId,
-      sourceWindowId: ownerWindow.id,
-      assertCurrent,
-      lifetime: parseBuiltInBrowserGrantLifetime(payload.lifetime, payload.ttlMs),
-      ttlMs:
-        typeof payload.ttlMs === "number" &&
-        Number.isSafeInteger(payload.ttlMs) &&
-        payload.ttlMs > 0
-          ? payload.ttlMs
-          : undefined,
-    });
-    // Switching targets is explicit. Dispose the independent runtime target so
-    // there is never a second browser silently continuing in the background.
-    chromeExtensionRuntimeService.forgetSession(sessionId);
-    browserRuntime.close(interactiveBrowserRuntimeOwner(sessionId));
-    return status;
-  });
-
-  registerPanelAccessResponses(ipcMain, (sender) => BrowserWindow.fromWebContents(sender)?.id);
   ipcMain.handle("browser-runtime:revoke-built-in", async (event, rawSessionId: unknown) => {
     const { sessionId } = await prepareRendererBrowserSession(event, rawSessionId);
-    builtInBrowserHandoffGrants.revoke(sessionId);
+    cancelBrowserRunForSession(sessionId);
     return builtInBrowserHandoffGrants.status(sessionId);
   });
 

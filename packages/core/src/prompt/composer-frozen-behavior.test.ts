@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { ToolDefinition } from "../types.js";
 import { BUILTIN_AGENT_PRESETS } from "../preset/index.js";
 import { RunToolSurface } from "../tool-system/run-tool-surface.js";
+import { loadSection } from "./section-loader.js";
 import { PromptComposer } from "./composer.js";
 
 const discovery: ToolDefinition = {
@@ -31,6 +32,7 @@ describe("frozen behavior instructions follow the tool-cache cycle", () => {
       const eagerBefore = JSON.stringify(surface.snapshot());
       const initial = await composer.buildSystemPrompt(surface.snapshot());
       expect(initial).toContain("## Browser automation");
+      expect(initial).toContain(loadSection("control-surfaces"));
       expect(initial).toContain("\nToolSearch\n");
       surface.select([browser.name]);
       surface.updateCatalog([discovery]);

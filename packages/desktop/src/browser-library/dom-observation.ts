@@ -141,10 +141,23 @@ export function collectPageNodes({
                       : tag === "canvas"
                         ? "canvas"
                         : "button");
+            const sensitive =
+              input?.type === "password" ||
+              /(?:^|\s)(?:current-password|new-password|one-time-code|cc-number|cc-csc)(?:\s|$)/i.test(
+                element.getAttribute("autocomplete") ?? "",
+              );
+            // A wrapping label can contain a textarea's original value as text,
+            // even after its live value changes. Omit controls from label text.
+            const labelText = (label: Element | null) => {
+              if (!label || !sensitive) return label?.textContent ?? "";
+              const copy = label.cloneNode(true) as Element;
+              copy.querySelectorAll("input,textarea,select").forEach((control) => control.remove());
+              return copy.matches("input,textarea,select") ? "" : (copy.textContent ?? "");
+            };
             const labelled = element
               .getAttribute("aria-labelledby")
               ?.split(/\s+/)
-              .map((id) => root.getElementById(id)?.textContent ?? "")
+              .map((id) => labelText(root.getElementById(id)))
               .join(" ");
             const form =
               element instanceof HTMLInputElement ||
@@ -155,22 +168,11 @@ export function collectPageNodes({
             const name = clean(
               element.getAttribute("aria-label") ||
                 labelled ||
-                (form?.labels
-                  ? Array.from(form.labels)
-                      .map((label) => label.textContent)
-                      .join(" ")
-                  : "") ||
+                (form?.labels ? Array.from(form.labels).map(labelText).join(" ") : "") ||
                 element.getAttribute("placeholder") ||
                 element.getAttribute("title") ||
-                (element as HTMLElement).innerText ||
-                element.textContent,
+                (sensitive ? "" : (element as HTMLElement).innerText || element.textContent),
             );
-            const sensitive =
-              input?.type === "password" ||
-              /password|密码/i.test(name) ||
-              /^(current-password|new-password|one-time-code|cc-number|cc-csc)$/.test(
-                element.getAttribute("autocomplete") ?? "",
-              );
             nodes.push(element);
             metadata.push({
               role,
@@ -201,11 +203,12 @@ export function readFrameText(): string {
       // A detached clone avoids modifying the actual page or copying input values.
       const clone = document.createElement("div");
       for (const child of content.childNodes) clone.appendChild(child.cloneNode(true));
+      clone.querySelectorAll("p,div,li,br,h1,h2,h3,h4,h5,h6,tr,section").forEach((node) => {
+        node.before("\n");
+        node.after("\n");
+      });
       clone
-        .querySelectorAll("p,div,li,br,h1,h2,h3,tr,section")
-        .forEach((node) => node.prepend("\n"));
-      clone
-        .querySelectorAll("script,style,noscript,nav,header,footer,aside,svg")
+        .querySelectorAll("script,style,noscript,nav,header,footer,aside,svg,textarea,[hidden]")
         .forEach((node) => node.remove());
       text.push(clone.textContent ?? "");
     }

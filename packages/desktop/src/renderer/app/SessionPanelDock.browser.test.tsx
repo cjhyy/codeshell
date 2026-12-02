@@ -146,17 +146,6 @@ beforeEach(() => {
       getChromeBrowserRuntimeStatus: async () => {
         throw Error("unavailable");
       },
-      grantBuiltInBrowserToRuntime: async (input: any) => {
-        const result = {
-          sessionId: input.sessionId,
-          guestId: input.guestId,
-          granted: true,
-          title: "Selected A",
-          url: "https://example.test/a",
-        };
-        grants.set(input.sessionId, result);
-        return result;
-      },
     },
   });
   container = document.createElement("div") as unknown as HTMLElement;
@@ -169,6 +158,13 @@ afterEach(async () => {
   });
 });
 test("retains actual browser tabs and selected target through another session and workspace refresh", async () => {
+  grants.set("session-a", {
+    sessionId: "session-a",
+    guestId: 42,
+    granted: true,
+    title: "Selected A",
+    url: "https://example.test/a",
+  });
   await render();
   const view = elements(container, "WEBVIEW")[0];
   expect(view).toBeDefined();
@@ -179,11 +175,6 @@ test("retains actual browser tabs and selected target through another session an
   });
   await act(async () => {
     view.dispatchEvent(new Event("dom-ready"));
-    await flushMicrotasks();
-  });
-  const select = elements(container, "BUTTON").find((node) => textOf(node) === "用于当前对话");
-  await act(async () => {
-    props(select).onClick();
     await flushMicrotasks();
   });
   await act(async () => {

@@ -40,6 +40,11 @@ export interface RegisterGuestInput {
   engineSessionId?: string;
   windowId?: number;
   source?: "panel" | "popout";
+  /**
+   * False for a tab the user is not viewing. It is registered, so the agent can
+   * list it and address it by id, without becoming the tab the user is viewing.
+   */
+  active?: boolean;
 }
 
 export interface PendingAttachedGuestInput {
@@ -55,6 +60,8 @@ export interface RegisterAttachedGuestMetadataInput {
   partition: BrowserPartition;
   engineSessionId?: string;
   source?: "panel" | "popout";
+  /** False for a tab the user is not viewing; see {@link RegisterGuestInput.active}. */
+  active?: boolean;
 }
 
 export interface GuestTarget {
@@ -148,6 +155,11 @@ export function registerAttachedGuestMetadata(input: RegisterAttachedGuestMetada
       existing.partition === input.partition
     ) {
       assertSessionMetadata(input.engineSessionId, input.bucket);
+      // The user selected an already registered tab: it is the one they view now.
+      if (input.active !== false) {
+        existing.lastFocusedAt = Date.now();
+        activeGuestIdByBucket.set(existing.bucket, existing.guestId);
+      }
       return;
     }
     throw new Error(`browser guest ${input.guestId} was not attached by this window`);
@@ -178,6 +190,7 @@ export function registerAttachedGuestMetadata(input: RegisterAttachedGuestMetada
     engineSessionId,
     windowId: input.windowId,
     source: input.source ?? "panel",
+    active: input.active,
   });
   pendingAttachedGuests.delete(input.guestId);
 }
@@ -204,6 +217,7 @@ export function registerGuest(input: RegisterGuestInput | WebContents): void {
   const guestId = guest.id;
   removeGuestId(guestId);
   const now = Date.now();
+  const viewed = normalized.active !== false;
   const record: GuestRecord = {
     guest,
     guestId,
@@ -212,7 +226,8 @@ export function registerGuest(input: RegisterGuestInput | WebContents): void {
     engineSessionId: normalized.engineSessionId,
     windowId: normalized.windowId,
     attachedAt: now,
-    lastFocusedAt: now,
+    // A tab nobody is viewing must not outrank the viewed one as a fallback.
+    lastFocusedAt: viewed ? now : 0,
     source: normalized.source ?? "panel",
   };
 
@@ -223,7 +238,10 @@ export function registerGuest(input: RegisterGuestInput | WebContents): void {
     guestIdsByBucket.set(bucket, ids);
   }
   ids.add(guestId);
-  activeGuestIdByBucket.set(bucket, guestId);
+  const current = activeGuestIdByBucket.get(bucket);
+  if (viewed || current === undefined || !liveRecord(current)) {
+    activeGuestIdByBucket.set(bucket, guestId);
+  }
   partitionByBucket.set(bucket, partition);
   if (record.engineSessionId) {
     workspaces.bindTo(record.engineSessionId, bucket, partitionByBucket.get(bucket) ?? bucket);

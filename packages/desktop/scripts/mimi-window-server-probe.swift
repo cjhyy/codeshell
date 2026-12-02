@@ -18,6 +18,7 @@
 //   front <seconds>                     an owned foreground helper app (one small window) that
 //                                       holds activation, so stray keys reach it, not another app
 //   frontmost                           pid of the active application
+//   observe-editor-typing <pid> <windowId> <signal>   time operator keystrokes in the fixture window
 //   type <text>                         native key events carrying <text> (callers check the key window)
 import AppKit
 import ApplicationServices
@@ -48,14 +49,14 @@ func parseRects(_ text: String) -> [Rect] {
   }
 }
 
-// Docked: 112×112 or 400×380. Moving: one display's full width and height above
+// Docked: 112×112 or 440×512. Moving: one display's full width and height above
 // the normal layer, at that display's x and at or up to 64 pt below its top (in an
 // ordinary Space macOS keeps the panel below that display's menu bar). Every display
 // is checked (same-size screens and negative origins included); a size-only match
 // against one display would miss a moving window left on another screen.
 func kind(_ w: Win, displays: [Rect]) -> String? {
   if w.alpha <= 0 { return nil }
-  if (w.width == 112 && w.height == 112) || (w.width == 400 && w.height == 380) { return "docked" }
+  if (w.width == 112 && w.height == 112) || (w.width == 440 && w.height == 512) { return "docked" }
   if w.layer > 0 && displays.contains(where: {
     $0.x == w.x && $0.width == w.width && $0.height == w.height && w.y >= $0.y && w.y - $0.y <= 64
   }) {
@@ -198,6 +199,70 @@ case "front":
   app.run()
 case "frontmost":
   emit(["pid": Int(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1)])
+case "exercise-editor-input":
+  guard args.count == 5, let pid = Int32(args[2]), let id = Int(args[3]),
+    let editor = NSRunningApplication(processIdentifier: pid), editor.bundleIdentifier == "com.apple.TextEdit",
+    windows(pid: pid).filter({ $0.layer == 0 }).map({ $0.id }) == [id] else { exit(2) }
+  editor.activate(options: [])
+  for _ in 0..<50 {
+    if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { break }
+    RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+  }
+  var first = 0.0, last = 0.0
+  for i in 0..<40 {
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+      windows(pid: pid).first(where: { $0.layer == 0 })?.id == id else {
+      fputs("TextEdit lost focus during the input replay.\n", stderr); exit(3)
+    }
+    for down in [true, false] {
+      let event = CGEvent(keyboardEventSource: nil, virtualKey: 7, keyDown: down)!
+      var x: UniChar = 120
+      event.keyboardSetUnicodeString(stringLength: 1, unicodeString: &x)
+      event.postToPid(pid)
+    }
+    last = Date().timeIntervalSince1970 * 1000
+    if i == 0 { first = last }
+    try Data().write(to: URL(fileURLWithPath: args[4] + ".activity"), options: .atomic)
+    if i == 7 { try Data().write(to: URL(fileURLWithPath: args[4]), options: .atomic) }
+    RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+  }
+  emit(["firstKey": first, "lastKey": last])
+case "observe-editor-typing":
+  guard args.count == 5, let pid = Int32(args[2]), let id = Int(args[3]),
+    let editor = NSRunningApplication(processIdentifier: pid),
+    editor.bundleIdentifier == "com.apple.TextEdit",
+    windows(pid: pid).filter({ $0.layer == 0 }).map({ $0.id }) == [id] else { exit(2) }
+  // Only event timing is observed. No event tap, key contents or global input.
+  let deadline = Date().addingTimeInterval(30 * 60)
+  let start = Date().timeIntervalSince1970
+  var first = 0.0, last = 0.0, signaled = false
+  while Date() < deadline {
+    RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+    let now = Date().timeIntervalSince1970
+    let front = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid &&
+      windows(pid: pid).first(where: { $0.layer == 0 })?.id == id
+    if !front {
+      if signaled { fputs("The operator switched away during the typing check.\n", stderr); exit(3) }
+      first = 0; last = 0
+      continue
+    }
+    let age = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown)
+    let event = now - age
+    if age < 0.3 && event > start && event > last + 0.015 {
+      if first == 0 || (!signaled && event - last > 1) { first = event }
+      last = event
+      // Brief setup keystrokes leave the check armed for the next typing burst.
+      if !signaled && last - first >= 3 {
+        try Data().write(to: URL(fileURLWithPath: args[4]), options: .atomic)
+        signaled = true
+      }
+    }
+    if signaled && now - last > 1.2 {
+      emit(["firstKey": first * 1000, "lastKey": last * 1000])
+      exit(0)
+    }
+  }
+  exit(5)
 case "type":
   for scalar in args[2].utf16 {
     var unit = scalar

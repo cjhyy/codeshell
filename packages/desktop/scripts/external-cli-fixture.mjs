@@ -17,6 +17,10 @@
  * A computer call may take its `element_token` from an earlier result of the
  * same phase (`tokenFrom: { call, role, label }`, matched on the structured
  * `elements`). Unless exactly one element matches, the call is not made.
+ *
+ * A Host browser call may likewise take its `ref` from an earlier
+ * `browser_observe` of the same step (`refFrom: { call, name }`): refs carry a
+ * per-snapshot prefix, so a script cannot know them in advance.
  */
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -93,6 +97,19 @@ process.stdin.on("end", async () => {
       });
       return { name, status: response.status, body: (await response.text()).slice(0, 4000) };
     };
+    // The ref browser_observe printed for the one element with this name.
+    const observedRef = (want) => {
+      let text = "";
+      try {
+        text = JSON.parse(record.tools[want.call]?.body ?? "").result.content[0].text;
+      } catch {}
+      const refs = text
+        .split("\\n")
+        .map((line) => /^\\[ref=([^\\]]+)\\] \\S+ "([^"]*)"/.exec(line))
+        .filter((match) => match && match[2] === want.name)
+        .map((match) => match[1]);
+      return refs.length === 1 ? refs[0] : undefined;
+    };
     // The session's computer-use server, spoken to as the CLI's MCP client would.
     let computerServer;
     const connectComputer = async () => {
@@ -157,10 +174,18 @@ process.stdin.on("end", async () => {
     };
     send({ type: "system", subtype: "init", session_id: "acceptance-fixture-session", model: "fixture" });
     if (step.delayMs) await new Promise((done) => setTimeout(done, step.delayMs));
-    for (const tool of step.tools ?? [])
-      record.tools.push(
-        await callBridge(tool.name, { ...tool.arguments, ...(tool.goal && record.goal ? record.goal : {}) }),
-      );
+    for (const tool of step.tools ?? []) {
+      const toolArgs = { ...tool.arguments, ...(tool.goal && record.goal ? record.goal : {}) };
+      if (tool.refFrom) {
+        const ref = observedRef(tool.refFrom);
+        if (ref === undefined) {
+          record.tools.push({ name: tool.name, status: 0, body: "fixture: no single element named " + tool.refFrom.name });
+          continue;
+        }
+        toolArgs.ref = ref;
+      }
+      record.tools.push(await callBridge(tool.name, toolArgs));
+    }
     if (step.computer && computer) {
       computerServer = await connectComputer();
       const listed = (await computerServer.request("tools/list", {})).result.tools;

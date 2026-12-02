@@ -42,3 +42,14 @@ describe("auto mode does not blind-approve MCP / unknown tools", () => {
     }
   });
 });
+
+it("keeps explicit rules and restricted modes for host-authorized tools", () => {
+  const tool = "mcp__host:fixture__click";
+  for (const decision of ["ask", "deny"] as const) {
+    expect(new PermissionClassifier([{ tool, decision }]).classify(tool, {}, true)).toBe(decision);
+  }
+  expect(new PermissionClassifier([], "dontAsk").classify(tool, {}, true)).toBe("deny");
+  expect(new PermissionClassifier([], "plan").classify(tool, {}, true)).toBe("ask");
+  expect(new PermissionClassifier([]).classify(tool, {})).toBe("ask");
+  expect(new PermissionClassifier([]).classify(tool, {}, true)).toBe("allow");
+});

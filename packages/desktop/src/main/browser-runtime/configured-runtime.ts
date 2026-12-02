@@ -14,7 +14,7 @@ export interface BrowserRuntimeAcquireOptions {
   profileId: string;
   /** Controls UI projection only; the complete trace remains available. */
   visibility: BrowserRuntimeVisibility;
-  /** Omit for the in-app default; dedicated Playwright must be explicit. */
+  /** Omit to use the in-app backend. */
   backendPreference?: BrowserRuntimeBackendPreference;
   initialUrl?: string;
   title?: string;
@@ -281,6 +281,20 @@ function lazyBrowserBridge(resolve: () => Promise<BrowserBridge>): BrowserBridge
     snapshot: async () => (await resolve()).snapshot(),
     click: async (ref) => (await resolve()).click(ref),
     type: async (ref, text) => (await resolve()).type(ref, text),
+    upload: async (ref) => {
+      const target = await resolve();
+      return target.upload?.(ref) ?? { ok: false, detail: "File selection unavailable" };
+    },
+    download: async (ref) => {
+      const target = await resolve();
+      return target.download?.(ref) ?? { ok: false, detail: "Downloads unavailable" };
+    },
+    insertText: async (ref, text) => {
+      const target = await resolve();
+      return target.insertText
+        ? target.insertText(ref, text)
+        : { ok: false, detail: "Text insertion unavailable" };
+    },
     navigate: async (url) => (await resolve()).navigate(url),
     scroll: async (dir, amount) => (await resolve()).scroll(dir, amount),
     readContent: async (options) => (await resolve()).readContent(options),

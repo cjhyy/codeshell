@@ -9,6 +9,7 @@ test("computer use preload offers only bounded desktop setup channels", async ()
     },
   });
   await api.status();
+  await api.revokeApp("fixture");
   await api.setEnabled(true);
   await api.requestPermission("screenRecording");
   await api.openSettings("accessibility");
@@ -21,6 +22,7 @@ test("computer use preload offers only bounded desktop setup channels", async ()
   await api.controlInput?.("forceStop");
   expect(calls).toEqual([
     ["computerUse:status"],
+    ["computerUse:revokeApp", "fixture"],
     ["computerUse:setEnabled", true],
     ["computerUse:requestPermission", "screenRecording"],
     ["computerUse:openSettings", "accessibility"],
@@ -38,6 +40,7 @@ test("computer use preload offers only bounded desktop setup channels", async ()
     "previewCompanion",
     "requestPermission",
     "restart",
+    "revokeApp",
     "setCompanion",
     "setCompanionChatActive",
     "setEnabled",

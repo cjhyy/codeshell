@@ -12,7 +12,6 @@
 
 import type {
   BrowserBridge,
-  BrowserSnapshot,
   BrowserInspectOptions,
   BrowserWaitCondition,
 } from "@cjhyy/code-shell-core";
@@ -23,19 +22,13 @@ import {
   releaseElectronBrowser,
   driverFor,
 } from "./electron-cdp.js";
-import {
-  isDomainAllowed,
-  isSensitiveAction,
-  isWriteAction,
-  SENSITIVE_WORDS,
-  type BrowserAutomationPolicy,
-} from "./policy.js";
+import { isDomainAllowed, isWriteAction, type BrowserAutomationPolicy } from "./policy.js";
 
-/** Product ref/sensitivity state survives tools while a target connection is live. */
+/** Driver state survives tools while a target connection is live. */
 const drivers = new Map<number, BrowserBridge>();
 const knownGuests = new Map<number, WebContents>();
 const guestDestroyListeners = new Map<number, () => void>();
-const sensitiveRefsByGuest = new Map<number, Set<string>>();
+const protectedRefsByGuest = new Map<number, Set<string>>();
 const actionTails = new Map<number, Promise<void>>();
 
 async function driverForGuest(guest: WebContents, deps: AutomationDeps): Promise<BrowserBridge> {
@@ -64,13 +57,11 @@ function rememberGuest(guest: WebContents): void {
 /** Explicit grant/resume; ordinary actions cannot clear a paused connection. */
 export async function acquireGuest(guest: WebContents): Promise<void> {
   rememberGuest(guest);
-  sensitiveRefsByGuest.delete(guest.id);
   await acquireElectronBrowser(guest);
 }
 
 export function authorizeGuest(guest: WebContents): void {
   rememberGuest(guest);
-  sensitiveRefsByGuest.delete(guest.id);
   authorizeElectronBrowser(guest);
 }
 
@@ -85,7 +76,7 @@ export function releaseGuest(id: number): void {
   driver?.dispose?.();
   knownGuests.delete(id);
   drivers.delete(id);
-  sensitiveRefsByGuest.delete(id);
+  protectedRefsByGuest.delete(id);
 }
 
 /** The action shape the worker sends (args of the __browser_action__ request). */
@@ -101,6 +92,9 @@ export interface BrowserActionRequest {
     | "waitForLoad"
     | "hover"
     | "selectOption"
+    | "upload"
+    | "download"
+    | "insertText"
     | "pressKey"
     | "fetchImages"
     | "screenshot"
@@ -130,9 +124,10 @@ export interface BrowserActionRequest {
   refs?: string[];
   /** switchTab: target tab id (webContents id string). */
   tabId?: string;
+  show?: "hidden" | "panel";
 }
 
-/** Resolve a target webContents and approve sensitive actions. Injected so
+/** Resolve a target webContents and authorize external writes. Injected so
  *  tests don't need Electron / the real settings store. */
 export interface AutomationDeps {
   /** Grant and control generations captured by the caller; checked after waits. */
@@ -149,12 +144,7 @@ export interface AutomationDeps {
    * human is needed. Policy enforcement remains the bridge owner's job.
    */
   backgroundBridge?: BrowserBridge;
-  /**
-   * Whether the active browser is external (the user's own Chrome, or a remote
-   * one), so every WRITE needs explicit approval rather than only the ones
-   * isSensitiveAction() flags. Optional: built-in sources omit it and keep the
-   * existing behavior. See shared/browser-source.ts §6.3.
-   */
+  /** Writes to an external browser require explicit approval. */
   strictApproval?: () => boolean;
   /**
    * Ask whether this Session may still WRITE the active tab (§3.2). Optional:
@@ -165,8 +155,7 @@ export interface AutomationDeps {
   validateTabControl?: () => Promise<{ ok: true } | { ok: false; reason: string }>;
   /** Domain whitelist / policy (read from settings). */
   policy: () => BrowserAutomationPolicy;
-  /** Ask the user to approve a sensitive/off-whitelist action. Resolves true to
-   *  proceed. Undefined → no approver wired → sensitive actions are refused. */
+  /** Approve a write when strictApproval is enabled. */
   approve?: (summary: string) => Promise<boolean>;
   /**
    * Open the browser panel (and optionally navigate to `url`) when no guest is
@@ -286,17 +275,17 @@ async function performBrowserAction(
     });
   }
 
-  // Sensitive action approval (click/type on payment/delete/credential surfaces).
-  // An external browser escalates this: inside the sandbox an ordinary click is
-  // harmless, but the same click in the user's real Chrome can be a real
-  // purchase or post, so EVERY write is approved there. Reads stay unprompted —
-  // observing changes nothing, and prompting on every snapshot would train the
-  // user to click through approvals.
+  if (isWriteAction(req.action) && req.ref && protectedRefsByGuest.get(guest.id)?.has(req.ref)) {
+    return JSON.stringify({
+      ok: false,
+      code: "NEEDS_HUMAN",
+      detail: "This field requires human input.",
+    });
+  }
   const externalWrite = deps.strictApproval?.() === true && isWriteAction(req.action);
-  const learnedSensitiveRef = Boolean(req.ref && sensitiveRefsByGuest.get(guest.id)?.has(req.ref));
-  if (externalWrite || isSensitiveAction(req) || learnedSensitiveRef) {
-    const ok = await requestApproval(deps, `敏感浏览器操作:${req.action} ${req.ref ?? ""}`);
-    if (!ok) return JSON.stringify({ ok: false, detail: "sensitive action declined" });
+  if (externalWrite) {
+    const ok = await requestApproval(deps, `External browser write: ${req.action}`);
+    if (!ok) return JSON.stringify({ ok: false, detail: "External browser write declined" });
   }
 
   // Exclusive-writer check, last gate before execution. Only writes consult
@@ -334,19 +323,15 @@ async function performBrowserAction(
           ? await driver.inspect(req.inspect ?? { mode: "dom" })
           : { ok: false, detail: "Browser inspection is unavailable" };
         break;
-      case "snapshot":
-        result = await driver.snapshot();
-        sensitiveRefsByGuest.set(
+      case "snapshot": {
+        const snapshot = await driver.snapshot();
+        protectedRefsByGuest.set(
           guest.id,
-          new Set(
-            (result as BrowserSnapshot).elements
-              .filter(
-                (element) => element.sensitive === true || hasHighConsequenceName(element.name),
-              )
-              .map((element) => element.ref),
-          ),
+          new Set(snapshot.elements.filter((field) => field.sensitive).map((field) => field.ref)),
         );
+        result = snapshot;
         break;
+      }
       case "click":
         result = await driver.click(req.ref ?? "");
         break;
@@ -355,7 +340,6 @@ async function performBrowserAction(
         break;
       case "navigate":
         result = await driver.navigate(req.url ?? "");
-        if ((result as { ok?: boolean }).ok) sensitiveRefsByGuest.delete(guest.id);
         break;
       case "scroll":
         result = await driver.scroll(req.dir ?? "down", req.amount);
@@ -374,6 +358,23 @@ async function performBrowserAction(
         break;
       case "selectOption":
         result = await driver.selectOption(req.ref ?? "", req.value ?? "");
+        break;
+      case "upload":
+        result = (await driver.upload?.(req.ref ?? "")) ?? {
+          ok: false,
+          detail: "File selection unavailable",
+        };
+        break;
+      case "download":
+        result = (await driver.download?.(req.ref ?? "")) ?? {
+          ok: false,
+          detail: "Downloads unavailable",
+        };
+        break;
+      case "insertText":
+        result = driver.insertText
+          ? await driver.insertText(req.ref ?? "", req.text ?? "")
+          : { ok: false, detail: "Text insertion unavailable" };
         break;
       case "pressKey":
         result = await driver.pressKey(req.key ?? "Enter", req.ref);
@@ -460,6 +461,23 @@ export async function dispatchBrowserBridgeAction(
       case "selectOption":
         result = await bridge.selectOption(req.ref ?? "", req.value ?? "");
         break;
+      case "upload":
+        result = (await bridge.upload?.(req.ref ?? "")) ?? {
+          ok: false,
+          detail: "File selection unavailable",
+        };
+        break;
+      case "download":
+        result = (await bridge.download?.(req.ref ?? "")) ?? {
+          ok: false,
+          detail: "Downloads unavailable",
+        };
+        break;
+      case "insertText":
+        result = bridge.insertText
+          ? await bridge.insertText(req.ref ?? "", req.text ?? "")
+          : { ok: false, detail: "Text insertion unavailable" };
+        break;
       case "pressKey":
         result = await bridge.pressKey(req.key ?? "Enter", req.ref);
         break;
@@ -510,11 +528,4 @@ function hostOf(url: string): string {
   } catch {
     return url;
   }
-}
-
-function hasHighConsequenceName(name: string): boolean {
-  const normalized = name.trim().toLowerCase();
-  return (
-    normalized.length > 0 && SENSITIVE_WORDS.some((word) => normalized.includes(word.toLowerCase()))
-  );
 }

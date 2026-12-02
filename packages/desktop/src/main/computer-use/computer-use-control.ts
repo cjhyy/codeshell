@@ -1,3 +1,4 @@
+import type { ApplicationGrants } from "./app-grants.js";
 import { join } from "node:path";
 import { ComputerActivityBus } from "./computer-activity-bus.js";
 import { createCuaActivityServer } from "./cua-activity-server.js";
@@ -116,6 +117,7 @@ function coordinated(
 }
 
 export interface ComputerUseControlOptions {
+  grants?: ApplicationGrants;
   appPath: string;
   /** Bundled app profiles (resources/computer-use/apps), read by every proxy. */
   appProfilesDir?: string;
@@ -153,6 +155,7 @@ export async function createComputerUseControl(options: ComputerUseControlOption
   const stopInput = (source: string) => {
     const wasStopped = gate.status().stopped;
     gate.stopAll();
+    options.grants?.cancelPending();
     options.log("computer_input_stopped", { source });
     if (!wasStopped) options.notifyStopped?.();
   };
@@ -202,6 +205,7 @@ export async function createComputerUseControl(options: ComputerUseControlOption
   };
 
   const server = await createCuaActivityServer({
+    grants: options.grants,
     onOperation: (event) => {
       monitor?.observe(event);
       return bus.publish(event);
@@ -214,11 +218,13 @@ export async function createComputerUseControl(options: ComputerUseControlOption
   return {
     gate,
     bus,
+    grants: options.grants,
     stopInput,
     resumeInput,
     /** The gate as shown to the user, with whether the keyboard stop is missing. */
     inputStatus: () => ({ ...gate.status(), shortcutUnavailable }),
     mcpProxy: {
+      appGrants: !!options.grants,
       command: options.executablePath,
       entryPath: join(options.appPath, "out", "main", "cua-activity-proxy.mjs"),
       socketPath: server.socketPath,

@@ -1903,7 +1903,11 @@ export class PermissionClassifier {
     return this.defaultMode;
   }
 
-  classify(toolName: string, args: Record<string, unknown>): PermissionDecision {
+  classify(
+    toolName: string,
+    args: Record<string, unknown>,
+    hostApproval = false,
+  ): PermissionDecision {
     // bypassPermissions mode overrides everything
     if (this.defaultMode === "bypassPermissions") return "allow";
 
@@ -1913,6 +1917,9 @@ export class PermissionClassifier {
         return rule.decision;
       }
     }
+
+    if (hostApproval && ["default", "auto", "acceptEdits"].includes(this.defaultMode))
+      return "allow";
 
     // YOLO classifier for Bash commands
     if (toolName === "Bash") {

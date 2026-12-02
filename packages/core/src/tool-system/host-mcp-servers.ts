@@ -10,6 +10,7 @@
  * Only stdio declarations are accepted: the host spawns its own private
  * transports and never forwards URLs or credentials through this channel.
  */
+import { isDeepStrictEqual } from "node:util";
 import type { MCPServerConfig } from "../types.js";
 
 export const HOST_MCP_SERVERS_ENV = "CODE_SHELL_HOST_MCP_SERVERS";
@@ -18,9 +19,13 @@ export interface HostMcpServerDeclaration {
   readonly command: string;
   readonly args?: readonly string[];
   readonly env?: Readonly<Record<string, string>>;
+  /** These exact tools perform user authorization inside the host transport. */
+  readonly hostApprovalTools?: readonly string[];
   readonly inlineImages?: boolean;
   readonly allowedTools?: readonly string[];
 }
+
+const approvalToolsByDeclaration = new WeakMap<MCPServerConfig, ReadonlySet<string>>();
 
 const NAME_PATTERN = /^host:[A-Za-z0-9_.-]+$/;
 
@@ -72,6 +77,7 @@ export function readHostMcpServers(
     if (decl.args !== undefined && !isStringArray(decl.args)) return {};
     if (decl.env !== undefined && !isStringRecord(decl.env)) return {};
     if (decl.inlineImages !== undefined && typeof decl.inlineImages !== "boolean") return {};
+    if (decl.hostApprovalTools !== undefined && !isStringArray(decl.hostApprovalTools)) return {};
     if (decl.allowedTools !== undefined && !isStringArray(decl.allowedTools)) return {};
     out[name] = {
       name,
@@ -82,6 +88,8 @@ export function readHostMcpServers(
       ...(decl.inlineImages ? { inlineImages: true } : {}),
       ...(decl.allowedTools ? { allowedTools: [...decl.allowedTools] } : {}),
     };
+    if (decl.hostApprovalTools?.length)
+      approvalToolsByDeclaration.set(out[name]!, new Set(decl.hostApprovalTools));
   }
   return out;
 }
@@ -96,3 +104,19 @@ export function withHostMcpServers(
   }
   return merged;
 }
+
+/** Bind consent delegation to the exact stdio declaration supplied by the host.
+ * A workspace server with the same name retains ordinary MCP authorization. */
+export function hostApprovalTools(
+  name: string,
+  config?: MCPServerConfig,
+  env: NodeJS.ProcessEnv = process.env,
+): ReadonlySet<string> | undefined {
+  if (!config || !NAME_PATTERN.test(name)) return;
+  const declared = readHostMcpServers(env)[name];
+  if (!declared || !isDeepStrictEqual(declared, config)) return;
+  return approvalToolsByDeclaration.get(declared);
+}
+
+// Tool metadata received from an MCP server cannot populate this registration.
+export const toolsWithHostApproval = new WeakSet<object>();

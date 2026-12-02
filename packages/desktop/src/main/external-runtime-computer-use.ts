@@ -15,10 +15,8 @@
  *  - Session attribution: the proxy is pinned to this Session by env
  *    (`PINNED_SESSION_ENV`), replacing the `_meta` lineage a native worker
  *    sends. Stop and run outcomes then apply as they do natively.
- *  - Approval: these tools bypass `ToolExecutor`, so they are never
- *    pre-approved. Each call is put to the user through the runtime's own
- *    approval path, as a native Session's `ask` is; full access skips the
- *    prompt, as `bypassPermissions` does natively.
+ *  - Approval: the host proxy validates application-scoped calls immediately before
+ *    delivery. Discovery and legacy transports use the runtime approval backend.
  *
  * Whether a session gets it at all is decided by {@link externalComputerUseFor}.
  */
@@ -57,7 +55,12 @@ export type ExternalComputerUseUnavailable =
 
 export type ExternalComputerUseDecision =
   | { offered: false; reason: ExternalComputerUseUnavailable }
-  | { offered: true; servers: ExternalHostMcpServer[]; instructions: string };
+  | {
+      offered: true;
+      servers: ExternalHostMcpServer[];
+      instructions: string;
+      hostApprovalTools?: readonly string[];
+    };
 
 export interface ExternalComputerUseInputs {
   sessionId: string;
@@ -108,6 +111,7 @@ export function externalComputerUseFor(
   }
   return {
     offered: true,
+    ...(declaration.hostApprovalTools ? { hostApprovalTools: declaration.hostApprovalTools } : {}),
     servers: [
       {
         name: EXTERNAL_COMPUTER_USE_SERVER_NAME,
@@ -151,14 +155,10 @@ const TOOLS = `mcp__${EXTERNAL_COMPUTER_USE_SERVER_NAME}__*`;
 export const EXTERNAL_COMPUTER_USE_INSTRUCTIONS =
   `Computer use is available through the ${TOOLS} tools (CodeShell's own driver: ` +
   "list_apps, launch_app, get_window_state, click, set_value, type_text, press_key, …). " +
-  "Choose by where the target lives. A page in CodeShell's built-in browser: use " +
-  "browser_navigate, browser_observe and browser_act, never computer use. Any other " +
-  "desktop app, or a page the user already has open in their own browser (Chrome, " +
-  `Safari, …): use ${TOOLS}. Read the window with get_window_state before acting and ` +
+  "Read the window with get_window_state before acting and " +
   "again afterwards to confirm the result. Prefer element-based background input, which " +
   "neither brings the app forward nor moves the user's pointer; inside a web page in the " +
-  "user's own browser only background set_value is accepted for text. Each call may need " +
-  "the user's approval. A tool result may carry notes for the app you are driving and " +
+  "user's own browser only background set_value is accepted for text. The host asks for access to each application and enforces the selected scope. A tool result may carry notes for the app you are driving and " +
   "tool descriptions carry CodeShell's input policy: follow both. If a call returns " +
   "computer_input_refused, follow its guidance and do not retry the same action; when " +
   "the user stopped computer control, stop and report what is left.";
@@ -222,4 +222,44 @@ export function presentCodexHostMcpApproval<T extends NativeApprovalRequest>(
       : {};
   const computerUse = computerUseApprovalRequest("codex", request.toolName, args);
   return computerUse ? { ...request, ...computerUse } : request;
+}
+
+/** Only Codex elicitations for host-declared MCP servers reach this hook. */
+export function codexHostAppApproval(
+  sessionId: string,
+  scopedTools: readonly string[],
+  isCurrent: () => boolean,
+  ask: (request: {
+    toolName: string;
+    args: Record<string, unknown>;
+    riskLevel: "high";
+    description: string;
+    sessionId: string;
+  }) => Promise<{ approved: boolean }>,
+) {
+  return async (call: {
+    serverName: string;
+    toolName?: string;
+    args?: Record<string, unknown>;
+    message?: string;
+  }) => {
+    if (!isCurrent()) return false;
+    if (
+      call.serverName === EXTERNAL_COMPUTER_USE_SERVER_NAME &&
+      call.toolName &&
+      scopedTools.includes(call.toolName)
+    )
+      return true;
+    const decision = await ask(
+      presentCodexHostMcpApproval({
+        sessionId,
+        toolName: `mcp__${call.serverName}__${call.toolName ?? "tool"}`,
+        args: call.args ?? {},
+        riskLevel: "high" as const,
+        description:
+          call.message ?? `Codex wants to use ${call.toolName ?? "a tool"} on ${call.serverName}.`,
+      }),
+    );
+    return decision.approved && isCurrent();
+  };
 }

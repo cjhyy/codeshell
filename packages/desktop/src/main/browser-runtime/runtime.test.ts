@@ -226,17 +226,6 @@ describe("DesktopBrowserRuntime", () => {
           attempts.push("in-app");
           throw new Error("in-app target unavailable");
         }),
-        backend("dedicated-playwright", async () => {
-          attempts.push("dedicated-playwright");
-          return {
-            kind: "dedicated-playwright",
-            bridge: fakeBridge(),
-            canReveal: false,
-            show: async () => undefined,
-            hide: () => undefined,
-            release: () => undefined,
-          };
-        }),
       ],
     });
 
@@ -248,90 +237,5 @@ describe("DesktopBrowserRuntime", () => {
 
     await expect(lease.bridge.snapshot()).rejects.toThrow("no Browser Runtime backend");
     expect(attempts).toEqual(["in-app", "close:in-app:interactive:closed"]);
-  });
-
-  test("selects Dedicated Playwright only when the caller requests it", async () => {
-    const attempts: string[] = [];
-    const backend = (kind: BrowserRuntimeBackend["kind"]): BrowserRuntimeBackend => ({
-      kind,
-      isAvailable: () => true,
-      acquire: async () => {
-        attempts.push(kind);
-        return {
-          kind,
-          bridge: fakeBridge(),
-          canReveal: kind === "in-app",
-          show: async () => undefined,
-          hide: () => undefined,
-          release: () => undefined,
-        };
-      },
-      close: () => undefined,
-      closeAll: () => undefined,
-    });
-    const runtime = new DesktopBrowserRuntime({
-      backends: [backend("in-app"), backend("dedicated-playwright")],
-    });
-
-    const lease = await runtime.acquire({
-      ownerId: "automation:job-1",
-      profileId: "automation:job-1",
-      visibility: "hidden",
-      backendPreference: "dedicated-playwright",
-    });
-    await lease.bridge.snapshot();
-
-    expect(lease.backendKind).toBe("dedicated-playwright");
-    expect(attempts).toEqual(["dedicated-playwright"]);
-  });
-
-  test("explicit auto mode falls back in declared backend order", async () => {
-    const attempts: string[] = [];
-    const backend = (
-      kind: BrowserRuntimeBackend["kind"],
-      acquire: BrowserRuntimeBackend["acquire"],
-    ): BrowserRuntimeBackend => ({
-      kind,
-      isAvailable: () => true,
-      acquire,
-      close: (ownerId) => attempts.push(`close:${kind}:${ownerId}`),
-      closeAll: () => undefined,
-    });
-    const runtime = new DesktopBrowserRuntime({
-      backendPreference: "auto",
-      backends: [
-        backend("in-app", async () => {
-          attempts.push("in-app");
-          throw new Error("in-app target unavailable");
-        }),
-        backend("dedicated-playwright", async () => {
-          attempts.push("dedicated-playwright");
-          return {
-            kind: "dedicated-playwright",
-            bridge: fakeBridge(),
-            canReveal: false,
-            show: async () => undefined,
-            hide: () => undefined,
-            release: () => undefined,
-          };
-        }),
-      ],
-    });
-
-    const lease = await runtime.acquire({
-      ownerId: "interactive:fallback",
-      profileId: "interactive:fallback",
-      visibility: "hidden",
-    });
-
-    expect(lease.backendKind).toBe("pending");
-    await lease.bridge.snapshot();
-    expect(lease.backendKind).toBe("dedicated-playwright");
-    expect(lease.canReveal).toBe(false);
-    expect(attempts).toEqual([
-      "in-app",
-      "close:in-app:interactive:fallback",
-      "dedicated-playwright",
-    ]);
   });
 });

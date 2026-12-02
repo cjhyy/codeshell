@@ -1,3 +1,4 @@
+import { AutomationBrowsers } from "../browser-runtime/automation-browser.js";
 import type { PetRuleSchedulerDeps } from "../pet/pet-rule-schedule.js";
 import { randomUUID } from "node:crypto";
 import type { CronJob, CronRunResult } from "@cjhyy/code-shell-core/internal";
@@ -51,29 +52,45 @@ export class NativeAutomationClient {
       port.close();
       return;
     }
-    this.peer = new CronPeer(electronCronPort(port), (method, input, signal) => {
-      switch (method) {
-        case "execute":
-          return services.execute(input as CronJob, signal);
-        case "fireRule":
-          if (!services.fireRule || !Array.isArray(input) || input.length !== 2)
-            throw Error("Mimi schedule adapter unavailable");
-          return services.fireRule(...(input as Parameters<PetRuleSchedulerDeps["fire"]>), signal);
-        case "deliver":
-          return services.deliver(input as CronNotice);
-        case "authorize":
-          return this.grants.get(String(input))?.() ?? false;
-        case "started":
-        case "definition":
-          return services.dirty(String(input));
-        case "online":
-          this.online?.resolve();
-          services.online?.();
-          return;
-        default:
-          throw Error("Unknown native automation adapter");
-      }
-    });
+    const browsers = new AutomationBrowsers();
+    this.peer = new CronPeer(
+      electronCronPort(port),
+      (method, input, signal) => {
+        switch (method) {
+          case "browser/open":
+            return browsers.open(input, signal);
+          case "browser/credential":
+            return browsers.inject(input, signal);
+          case "browser/action":
+            return browsers.act(input, signal);
+          case "browser/close":
+            return browsers.close(input);
+          case "execute":
+            return services.execute(input as CronJob, signal);
+          case "fireRule":
+            if (!services.fireRule || !Array.isArray(input) || input.length !== 2)
+              throw Error("Mimi schedule adapter unavailable");
+            return services.fireRule(
+              ...(input as Parameters<PetRuleSchedulerDeps["fire"]>),
+              signal,
+            );
+          case "deliver":
+            return services.deliver(input as CronNotice);
+          case "authorize":
+            return this.grants.get(String(input))?.() ?? false;
+          case "started":
+          case "definition":
+            return services.dirty(String(input));
+          case "online":
+            this.online?.resolve();
+            services.online?.();
+            return;
+          default:
+            throw Error("Unknown native automation adapter");
+        }
+      },
+      () => browsers.disconnect(),
+    );
   }
   disconnect() {
     this.peer?.close();

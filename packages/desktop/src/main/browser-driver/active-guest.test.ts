@@ -17,6 +17,7 @@ import {
   registerAttachedGuestMetadata,
   sessionIdsForBucket,
 } from "./active-guest.js";
+import { createSessionPanelTabs } from "../browser-runtime/session-tabs.js";
 
 class FakeGuest extends EventEmitter {
   destroyed = false;
@@ -184,6 +185,48 @@ describe("bucket-aware browser guest registry", () => {
     expect(activeGuestForBucket("bucket-a")?.guest).toBe(a);
   });
 
+  // Every tab of the panel is listed for the agent; only the selected one is
+  // the tab the user is viewing.
+  test("a tab the user is not viewing is listed without becoming the viewed one", () => {
+    const bucket = "bucket-a";
+    const partition = browserPartitionForBucket(bucket);
+    const viewed = guest(52, "https://viewed.example/", "Viewed");
+    const hidden = guest(53, "https://hidden.example/", "Hidden");
+    for (const tab of [viewed, hidden])
+      rememberAttachedGuest({ guest: tab, windowId: 7, partition });
+    registerAttachedGuestMetadata({ guestId: 52, windowId: 7, bucket, partition });
+    registerAttachedGuestMetadata({ guestId: 53, windowId: 7, bucket, partition, active: false });
+
+    expect(listGuestsForBucket(bucket)).toEqual([
+      { tabId: "52", url: "https://viewed.example/", title: "Viewed", active: true },
+      { tabId: "53", url: "https://hidden.example/", title: "Hidden", active: false },
+    ]);
+
+    // The user selects the hidden tab: the renderer registers it again as viewed.
+    registerAttachedGuestMetadata({ guestId: 53, windowId: 7, bucket, partition });
+    expect(activeGuestForBucket(bucket)?.guest).toBe(hidden);
+    // A later page load in the tab they left never takes it back.
+    registerAttachedGuestMetadata({ guestId: 52, windowId: 7, bucket, partition, active: false });
+    expect(activeGuestForBucket(bucket)?.guest).toBe(hidden);
+
+    // With the viewed tab closed, the remaining one is the only candidate.
+    (hidden as unknown as FakeGuest).destroy();
+    expect(activeGuestForBucket(bucket)?.guest).toBe(viewed);
+  });
+
+  test("a hidden tab that registers first is replaced by the viewed one", () => {
+    const bucket = "bucket-a";
+    const partition = browserPartitionForBucket(bucket);
+    const hidden = guest(54, "https://hidden.example/", "Hidden");
+    const viewed = guest(55, "https://viewed.example/", "Viewed");
+    for (const tab of [hidden, viewed])
+      rememberAttachedGuest({ guest: tab, windowId: 7, partition });
+    registerAttachedGuestMetadata({ guestId: 54, windowId: 7, bucket, partition, active: false });
+    expect(activeGuestForBucket(bucket)?.guest).toBe(hidden);
+    registerAttachedGuestMetadata({ guestId: 55, windowId: 7, bucket, partition });
+    expect(activeGuestForBucket(bucket)?.guest).toBe(viewed);
+  });
+
   test("rejects renderer-forged guest ids, owner windows, partitions, and session rebinds", () => {
     const a = guest(61, "https://a.example/", "A");
     expect(() =>
@@ -283,5 +326,97 @@ describe("session ↔ bucket mapping (renderer authorization seam)", () => {
 
   test("forgetting an unknown session is a no-op", () => {
     expect(() => forgetSession("never-registered")).not.toThrow();
+  });
+});
+
+describe("the panel tabs of a Session's browser", () => {
+  beforeEach(() => _resetGuests());
+
+  function register(sessionId: string, bucket: string, page: WebContents, source?: "popout") {
+    const partition = browserPartitionForBucket(bucket);
+    registerSessionBucket(sessionId, bucket, partition);
+    registerGuest({ guest: page, bucket, partition, engineSessionId: sessionId, source });
+  }
+
+  test("lists only the Session's own tabs, with where they live and which one is in view", () => {
+    register("s-mine", "repo::mine", guest(11, "https://mail.example/", "Mail"));
+    register("s-mine", "repo::mine", guest(12, "https://docs.example/", "Docs"), "popout");
+    register("s-other", "repo::other", guest(21, "https://bank.example/", "Bank"));
+    const tabs = createSessionPanelTabs();
+
+    expect(tabs.list("s-mine")).toEqual([
+      {
+        tabId: "11",
+        url: "https://mail.example/",
+        title: "Mail",
+        active: false,
+        status: "open",
+        placement: "panel",
+      },
+      {
+        tabId: "12",
+        url: "https://docs.example/",
+        title: "Docs",
+        active: false,
+        status: "open",
+        placement: "window",
+        focused: true,
+      },
+    ]);
+    expect(tabs.focusedGuestId("s-mine")).toBe(12);
+    expect(tabs.guestIdFor("s-mine", "11")).toBe(11);
+    // Another conversation's tab, and ids that are not tab ids, do not resolve.
+    expect(tabs.guestIdFor("s-mine", "21")).toBeUndefined();
+    expect(tabs.guestIdFor("s-mine", "background")).toBeUndefined();
+    expect(tabs.guestIdFor("s-unknown", "11")).toBeUndefined();
+    expect(tabs.list("s-unknown")).toEqual([]);
+  });
+
+  test("opening a page resolves with the tab the panel put it in", async () => {
+    register("s-open", "repo::open", guest(31, "https://old.example/", "Old"));
+    const sent: Array<[string, string, string]> = [];
+    let afterSend: () => void = () => {};
+    let accept = true;
+    let clock = 0;
+    const tabs = createSessionPanelTabs({
+      send: (sessionId, bucket, url) => {
+        sent.push([sessionId, bucket, url]);
+        if (accept) afterSend();
+        return accept;
+      },
+      sleep: async () => {
+        clock += 100;
+      },
+      now: () => clock,
+      timeoutMs: 300,
+    });
+
+    // The usual case: the panel opens a new tab.
+    afterSend = () => register("s-open", "repo::open", guest(32, "https://new.example/", "New"));
+    expect(await tabs.open("s-open", "https://new.example/")).toBe(32);
+    expect(sent).toEqual([["s-open", "repo::open", "https://new.example/"]]);
+
+    // No window can show the panel, or it never opens: no tab, and no guess.
+    accept = false;
+    expect(await tabs.open("s-open", "https://x.example/")).toBeUndefined();
+    accept = true;
+    afterSend = () => {};
+    expect(await tabs.open("s-open", "https://x.example/")).toBeUndefined();
+    expect(await tabs.open("s-unknown", "https://x.example/")).toBeUndefined();
+  });
+
+  test("a lone blank panel tab that is reused for the page counts as the opened tab", async () => {
+    const blank = guest(41, "about:blank", "");
+    register("s-blank", "repo::blank", blank);
+    const tabs = createSessionPanelTabs({
+      send: () => {
+        (blank as unknown as { url: string }).url = "https://shop.example/cart";
+        return true;
+      },
+      sleep: async () => {},
+      now: () => 0,
+      timeoutMs: 300,
+    });
+    expect(await tabs.open("s-blank", "https://shop.example/cart")).toBe(41);
   });
 });

@@ -1,14 +1,4 @@
-/**
- * Browser-automation security policy (pure, testable). Enforced by the
- * execution layer (main), NOT the LLM — per the research conclusion that web
- * prompt-injection can't be defended at the model layer. Two gates:
- *   1. Domain whitelist — navigate/act only on allowed hosts; misses fail closed.
- *   2. Sensitive-action detection — payment/delete/credential surfaces require
- *      explicit user approval.
- *
- * Spec: docs/superpowers/specs/2026-06-16-browser-automation-mvp.md §7.
- */
-
+/** Domain allowlist and page write ownership for the built-in browser. */
 export interface BrowserAutomationPolicy {
   /**
    * Allowed host patterns. Empty array → allow all (whitelist disabled, the
@@ -45,51 +35,6 @@ export function isDomainAllowed(url: string, policy: BrowserAutomationPolicy): b
     return host === pat;
   });
 }
-
-/** Words on a button/field that signal a high-consequence action. */
-const SENSITIVE_WORDS = [
-  "支付",
-  "付款",
-  "下单",
-  "确认订单",
-  "删除",
-  "注销",
-  "转账",
-  "汇款",
-  "pay",
-  "payment",
-  "checkout",
-  "place order",
-  "delete",
-  "remove",
-  "transfer",
-  "purchase",
-  "buy now",
-  "confirm",
-];
-
-/**
- * True when an action should require approval purely from its request shape
- * (without the page context). The richer signal (a sensitive *element*) is
- * decided at snapshot time and carried via the element's `sensitive` flag; this
- * is the cheap text-based gate on the action's own fields (e.g. typing into a
- * field whose ref text we don't have here is handled upstream — this catches
- * navigate/click whose payload text itself screams sensitive).
- */
-export function isSensitiveAction(req: { action: string; text?: string; ref?: string }): boolean {
-  // Typing literal card/password-looking values is sensitive regardless of page.
-  if (req.action === "type" && req.text && looksLikeSecret(req.text)) return true;
-  return false;
-}
-
-/** Heuristic: a value that looks like a card number or long secret. */
-function looksLikeSecret(text: string): boolean {
-  const digits = text.replace(/[\s-]/g, "");
-  if (/^\d{13,19}$/.test(digits)) return true; // card-number-shaped
-  return false;
-}
-
-export { SENSITIVE_WORDS };
 
 /**
  * Whether an action can change the page or submit something, and therefore

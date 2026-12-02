@@ -1,3 +1,4 @@
+import { forgetComputerUseSession } from "../computer-use/service.js";
 import { ipcMain, session } from "electron";
 import type { AgentBridge } from "../agent-bridge.js";
 import type { createDesktopHost } from "../desktop-host/main.js";
@@ -8,8 +9,8 @@ import type { RendererBrowserSessionAccess } from "../renderer-browser-session-a
 import { partitionForSession } from "../browser-driver/active-guest.js";
 import {
   builtInBrowserHandoffGrants,
+  forgetBrowserRun,
   chromeExtensionRuntimeService,
-  panelAccessRequests,
 } from "../browser-runtime/index.js";
 import { cookieCredentialAutoRefresh } from "../cookie-credential-auto-refresh.js";
 import { isBrowserPartition } from "../../shared/browser-partition.js";
@@ -75,8 +76,9 @@ export function registerSessionLifecycle({
 
   async function deleteDesktopSessionResources(id: string): Promise<void> {
     mediaPreviewService.releaseSession(id);
+    forgetComputerUseSession(id);
+    forgetBrowserRun(id);
     builtInBrowserHandoffGrants.clearSession(id);
-    panelAccessRequests.forgetSession(id);
     chromeExtensionRuntimeService.forgetSession(id);
     const browserPartition = partitionForSession(id);
     const ephemeralBrowserPartition = id.startsWith("qchat-") ? browserPartition : null;

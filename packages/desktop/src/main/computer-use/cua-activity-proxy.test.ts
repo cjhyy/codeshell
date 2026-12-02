@@ -3,6 +3,11 @@ import { mkdtempSync, chmodSync, writeFileSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ApplicationGrants } from "./app-grants.js";
+import { createCuaActivityServer } from "./cua-activity-server.js";
+import { InputGate } from "./input-gate.js";
+import { ComputerActivityBus } from "./computer-activity-bus.js";
+import { observeComputerUseRunControl, observeComputerUseRunEvent } from "./service.js";
 import { PassThrough } from "node:stream";
 import { spawn } from "node:child_process";
 import {
@@ -328,6 +333,47 @@ describe("CUA activity proxy", () => {
     params: { name, arguments: args, ...(meta ? { _meta: meta } : {}) },
   });
   const echoed = (response: any) => JSON.parse(response.result.content[0].text).request;
+
+  test("native worker lineage uses the main process app grant and expires on turn completion", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "cs-native-grant-"));
+    const gate = new InputGate();
+    const bus = new ComputerActivityBus();
+    const grants = new ApplicationGrants(
+      folder,
+      async () => ({
+        bundle: "com.example.fixture",
+        path: "/Applications/Fixture.app",
+        requirement: "fixture",
+        launch: 1,
+      }),
+      async () => "turn",
+      async () => false,
+    );
+    const server = await createCuaActivityServer({ grants, gate, onOperation: () => {} });
+    const context = { gate, bus, grants };
+    const makeCall = (session: string) =>
+      runProxy(
+        { folder, path: server.socketPath },
+        [call(1, "click", { pid: 73 }, { "codeshell/sessionIds": ["child", session] })],
+        ECHO_DRIVER,
+        { CODE_SHELL_CUA_ACTIVITY_TOKEN: server.token },
+      );
+    try {
+      observeComputerUseRunControl(
+        { method: "agent/run", params: { sessionId: "native" } },
+        context,
+      );
+      expect(echoed((await makeCall("native"))[0]).params.name).toBe("click");
+      expect(grants.list()[0]?.scope).toBe("turn");
+      expect((await makeCall("foreign"))[0].result.structuredContent.reason).toBe("app-permission");
+      observeComputerUseRunEvent("native", { type: "turn_complete", reason: "completed" }, context);
+      expect((await makeCall("native"))[0].result.structuredContent.reason).toBe("app-permission");
+      expect(grants.list()).toEqual([]);
+    } finally {
+      await server.close();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }, 10_000);
 
   test("app notes reach the model once per Session root and app; actions name the app", async () => {
     const server = await activityServer(true, OPEN);

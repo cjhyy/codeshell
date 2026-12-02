@@ -4,7 +4,6 @@ import type { AccountDeviceApi } from "../shared/account-device.js";
 import type { DiskSessionListOptions, SessionOutputRecoveryApi } from "./session-transcript-api.js";
 import type { ModelTraceApi } from "./model-trace-api.js";
 import type { GoalControlApi } from "./goal-control-api";
-import type { BrowserPanelAccessApi } from "./browser-panel-access-api.js";
 import type { CcRoomModeApi } from "./cc-room-mode-types";
 import type { MobileSessionAnnouncement } from "./mobile-session-announcement.js";
 import type { CloudEnvironmentApi } from "../shared/cloud-environment.js";
@@ -1549,7 +1548,7 @@ export interface CodeshellApi
   }>;
   probeLocalhostPorts(ports?: number[]): Promise<number[]>;
   /** Open the standalone browser window, optionally at an initial URL. */
-  openBrowserPopout(initialUrl?: string): Promise<void>;
+  openBrowserPopout(initialUrl?: string, sourceGuestId?: number): Promise<void>;
   /** Open or focus a separate view of an already-bound installed Panel tab. */
   openPanelAppWindow(target: PanelAppWindowTarget): Promise<void>;
   /** From a popout: send an element-pick anchor back to the parent window. */
@@ -1572,19 +1571,14 @@ export interface CodeshellApi
     bucket: string;
     partition?: string;
   }): void;
+  /** Register a panel tab. `active: false` is a tab the user is not viewing. */
   registerBrowserGuest(payload: {
     guestId: number;
     bucket: string;
     partition: string;
     engineSessionId?: string | null;
+    active?: boolean;
   }): void;
-  /** Grant an exact tab; "session" lifetime lasts until revoke, close, or authority loss. */
-  grantBuiltInBrowserToRuntime(payload: {
-    sessionId: string;
-    guestId: number;
-    lifetime?: "session";
-    ttlMs?: number;
-  }): Promise<BrowserRuntimeHandoffStatus>;
   revokeBuiltInBrowserFromRuntime(sessionId: string): Promise<BrowserRuntimeHandoffStatus>;
   getBuiltInBrowserRuntimeHandoff(sessionId: string): Promise<BrowserRuntimeHandoffStatus>;
   beginChromeBrowserRuntimePairing(payload: {
@@ -1754,7 +1748,6 @@ export interface CodeshellApi
   ): Promise<void>;
   listSessions(): Promise<DesktopSessionSummary[]>;
   modelTraces: ModelTraceApi;
-  browserPanelAccess: BrowserPanelAccessApi;
   setSessionArchived(id: string, archived: boolean): Promise<void>;
   deleteSession(id: string): Promise<void>;
   claimQuickChatSession(id: string, claimId: string): Promise<void>;

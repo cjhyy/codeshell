@@ -1,6 +1,10 @@
 import React, { useEffect, useImperativeHandle, useRef } from "react";
 import type { WebviewElement } from "./types";
 
+// Electron checks for the HTML attribute before Main receives will-attach-webview.
+// React's boolean JSX type does not represent this presence-only custom attribute.
+const popupAttribute: Record<string, string> = { allowpopups: "" };
+
 /**
  * The <webview> with a FROZEN `src` — set once at mount, never re-driven by
  * React afterward. Critical: `src` is a controlled prop, but the guest page
@@ -23,7 +27,7 @@ export const WebviewHost = React.forwardRef<
     bucket?: string;
     engineSessionId?: string | null;
     onDomReady?: () => void;
-    /** Only the selected tab may become the bucket's automation target. */
+    /** Only the selected tab may become the tab the user is viewing. */
     active?: boolean;
   }
 >(function WebviewHost(
@@ -51,7 +55,7 @@ export const WebviewHost = React.forwardRef<
     const view = viewRef.current;
     if (!view) return;
     const registerGuest = () => {
-      if (!active || !bucket) return;
+      if (!bucket) return;
       try {
         const guestId = view.getWebContentsId?.();
         if (typeof guestId !== "number" || !Number.isFinite(guestId)) return;
@@ -60,6 +64,10 @@ export const WebviewHost = React.forwardRef<
           bucket,
           partition: frozenPartition,
           engineSessionId,
+          // A tab the user is not viewing is still one of the conversation's
+          // tabs, so the agent can list it; it is never registered as the
+          // viewed one.
+          ...(active ? {} : { active: false }),
         });
       } catch {
         // Not attached/dom-ready yet. The event listener retries safely.
@@ -67,15 +75,13 @@ export const WebviewHost = React.forwardRef<
     };
     const handleDomReady = () => {
       ready.current = true;
-      if (active) {
-        onDomReady?.();
-        registerGuest();
-      }
+      if (active) onDomReady?.();
+      registerGuest();
     };
     view.addEventListener("dom-ready", handleDomReady);
     // Switching back selects an already loaded guest. It emits no new
     // dom-ready event, so promote it explicitly after the real initial event.
-    if (active && ready.current) handleDomReady();
+    if (ready.current) handleDomReady();
     return () => {
       view.removeEventListener("dom-ready", handleDomReady);
     };
@@ -84,6 +90,7 @@ export const WebviewHost = React.forwardRef<
   return (
     <webview
       ref={viewRef as unknown as React.Ref<HTMLElement>}
+      {...popupAttribute}
       src={frozenSrc}
       partition={frozenPartition}
       style={{ width: "100%", height: "100%", display: "flex" }}

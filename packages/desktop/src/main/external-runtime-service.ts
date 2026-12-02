@@ -102,12 +102,18 @@ import type { ExternalRuntimeMemory } from "./external-runtime-memory.js";
 import { assertOutputHistoryWriteAvailable } from "./session-output-history-lease.js";
 import { ExternalRuntimeDeltaBuffer } from "./external-runtime-delta-buffer.js";
 import { notifyRunInterrupted, notifyRunStopRequested } from "./run-stop-signals.js";
+import { computerUseActionOf } from "../shared/computer-use-approval.js";
 import {
   claudeNativeApprovalRequest,
+  codexHostAppApproval,
   externalComputerUse,
   presentCodexHostMcpApproval,
 } from "./external-runtime-computer-use.js";
-import { EXTERNAL_MEDIA_INSTRUCTIONS } from "./external-runtime-instructions.js";
+import {
+  CONTROL_SURFACE_GUIDANCE,
+  EXTERNAL_MEDIA_INSTRUCTIONS,
+  externalSessionInstructions,
+} from "./external-runtime-instructions.js";
 import { ExternalRuntimeWorkspaceGate } from "./external-runtime-workspace-gate.js";
 import {
   announcesUserMessage,
@@ -238,6 +244,7 @@ export interface ExternalRuntimeServiceDeps {
     scope?: "once" | "session" | "project";
   }>;
   /** A message somebody sent was accepted: per-request host state starts over. */
+  userTurnInterrupted?: (sessionId: string) => void;
   userTurnStarted?: (sessionId: string) => void;
   /** Drop any prompt still on screen for a session that is going away. */
   cancelApprovals?: (sessionId: string) => void;
@@ -1052,36 +1059,8 @@ export class ExternalRuntimeService {
     const sameCli = request.kind === "codex" ? "codex" : "claude";
     const otherRuntime = request.kind === "codex" ? "Claude" : "Codex";
     const developerInstructions = [
-      "You are running as an Agent Runtime inside CodeShell. Prefer the " +
-        "mcp__codeshell_tools__* host tools for CodeShell panels, browser state, " +
-        "credentials, memory, skills, and DriveAgent delegation. It is supported " +
-        `and often useful for this ${runtimeLabel} runtime to delegate a bounded independent ` +
-        `coding task through DriveAgent with cli="${sameCli}"; that launches a fresh ` +
-        `${runtimeLabel} worker rather than asking CodeShell's native Agent to redo the work. ` +
-        `From a ${runtimeLabel} runtime, use cli="${sameCli}" by default and choose ` +
-        `${otherRuntime} only ` +
-        "when the user explicitly asks for it. Give every DriveAgent call a short title, " +
-        "and omit permissionMode so the worker inherits this session's permission level " +
-        "(its approval requests then appear here); never request bypassPermissions unless " +
-        "the user explicitly granted that level. " +
-        "Give that worker a self-contained prompt because it does not inherit this " +
-        "runtime's conversation or host bridge. Default to one worker and use more " +
-        "only for truly independent workstreams. Do not use the " +
-        (request.kind === "codex"
-          ? "Codex desktop in-app-browser plugin"
-          : "a browser of your own (extension or MCP server)") +
-        ": this host provides browser_navigate, " +
-        "browser_observe, and browser_act with the owning CodeShell session. Never " +
-        "claim that a sub-agent was dispatched unless DriveAgent returned success. " +
-        "When DriveAgent returns a background jobId, do not poll it or duplicate its work " +
-        "locally. Unless the user explicitly requested concurrent work, finish the current " +
-        "turn; CodeShell will inject the completion and continue this same task automatically. " +
-        "The same holds for host Bash with run_in_background=true and " +
-        "background_behavior=wait_for_exit: end the turn instead of polling BashOutput. " +
-        "Start other agent CLIs only through DriveAgent: never launch codex exec, claude -p or " +
-        "a similar agent from a shell, because CodeShell cannot track, stop, notify on or " +
-        "account for such a process. Use background=true for anything that may take more " +
-        "than a few minutes; a foreground tool call is cut off by this runtime's tool timeout.",
+      externalSessionInstructions(request.kind, runtimeLabel, sameCli, otherRuntime),
+      this.areHostToolsEnabled() && CONTROL_SURFACE_GUIDANCE,
       EXTERNAL_MEDIA_INSTRUCTIONS,
       this.areHostToolsEnabled() &&
         "Use LinkAction discovery for connected services and ListSources/ReadSource for " +
@@ -1410,6 +1389,17 @@ export class ExternalRuntimeService {
           onEvent: forwardEvent,
           ...(toolApprovalBackend
             ? {
+                ...(cua?.hostApprovalTools?.length
+                  ? {
+                      onHostMcpApproval: codexHostAppApproval(
+                        request.sessionId,
+                        cua.hostApprovalTools,
+                        () =>
+                          lifecycle.active && this.authorityStillCurrent(request.cwd, authority),
+                        (card) => toolApprovalBackend.requestApproval(card),
+                      ),
+                    }
+                  : {}),
                 onNativeApproval: async (nativeRequest) => {
                   if (
                     request.toolProfile?.readOnly ||
@@ -1445,6 +1435,8 @@ export class ExternalRuntimeService {
                   };
                   if (!lifecycle.active || !this.authorityStillCurrent(request.cwd, authority))
                     return revoked;
+                  const action = computerUseActionOf(prompt.toolName);
+                  if (action && cua?.hostApprovalTools?.includes(action)) return { approved: true };
                   const card = claudeNativeApprovalRequest(prompt);
                   const decision: Awaited<ReturnType<ToolApproval>> =
                     await toolApprovalBackend.requestApproval(card);
@@ -2149,6 +2141,7 @@ export class ExternalRuntimeService {
     // A plain Stop pauses Host-held follow-ups before the provider is interrupted;
     // interrupt-and-send is the user's own next turn, not a stop, but the run it
     // cuts short must still stop driving the computer.
+    this.deps.userTurnInterrupted?.(sessionId);
     (options.keepGoal ? notifyRunInterrupted : notifyRunStopRequested)(sessionId);
     this.deps.memory?.cancel(sessionId);
     if (entry) {

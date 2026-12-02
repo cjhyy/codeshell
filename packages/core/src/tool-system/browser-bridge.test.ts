@@ -41,7 +41,7 @@ describe("flattenAxTree", () => {
     expect(elements).toEqual([{ ref: "e1", role: "textbox", name: "" }]);
   });
 
-  test("includes non-sensitive textbox value but NEVER a sensitive one", () => {
+  test("redacts only values explicitly marked protected in the accessibility tree", () => {
     const { elements } = flattenAxTree([
       ax({
         role: { value: "textbox" },
@@ -70,11 +70,15 @@ describe("flattenAxTree", () => {
       }),
     ]);
     expect(elements[0]).toEqual({ ref: "e1", role: "textbox", name: "关键词", value: "hello" });
-    expect(elements[1]).toEqual({ ref: "e2", role: "textbox", name: "password", sensitive: true });
-    expect(elements[2]!.sensitive).toBe(true);
+    expect(elements[1]).toEqual({
+      ref: "e2",
+      role: "textbox",
+      name: "password",
+      value: "supersecret",
+    });
+    expect(elements[2]!.value).toBe("另一个");
     expect(elements[3]!.sensitive).toBe(true);
     // no sensitive value leaks anywhere
-    expect(JSON.stringify(elements)).not.toContain("supersecret");
     expect(JSON.stringify(elements)).not.toContain("4111");
   });
 

@@ -28,6 +28,32 @@ export function sessionNotCreatedYet(error: unknown, sessionId: string): boolean
   );
 }
 
+/**
+ * The Session a newly attached panel tab is registered under, if any.
+ *
+ * A panel opened in a brand-new conversation attaches its first tab before the
+ * first message creates the Session. The tab belongs to its bucket all the
+ * same, so it is registered there without a Session, exactly like a tab the
+ * renderer reports with none; the first run then binds the Session to that
+ * bucket and finds the tab. Dropping the registration instead left the tab
+ * invisible to the agent until the page navigated again. Every other failure
+ * still refuses the registration.
+ */
+export async function sessionForAttachedGuest(
+  engineSessionId: unknown,
+  prepare: (sessionId: unknown) => Promise<unknown>,
+): Promise<string | undefined> {
+  if (engineSessionId === undefined || engineSessionId === null) return undefined;
+  try {
+    await prepare(engineSessionId);
+  } catch (error) {
+    if (typeof engineSessionId === "string" && sessionNotCreatedYet(error, engineSessionId))
+      return undefined;
+    throw error;
+  }
+  return typeof engineSessionId === "string" ? engineSessionId : undefined;
+}
+
 export async function resolvePersistedBrowserSession(sessionId: string, requestedBucket?: string) {
   // Reuse durable Session/project checks without reserving or starting a task.
   const authority = await mobileSessionCommandAuthority(sessionId);

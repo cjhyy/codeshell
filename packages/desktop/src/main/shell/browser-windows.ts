@@ -1,8 +1,14 @@
+import { registerLoginPopups } from "../browser-host/login-popup.js";
 import { BrowserWindow, ipcMain, type WebContents } from "electron";
 import { HTML_PREVIEW_PARTITION, HTML_PREVIEW_SCHEME } from "../../shared/html-preview.js";
 import { htmlPreviewGrantOwner, isSameHtmlPreview } from "../html-preview-protocol.js";
 import { resolve } from "node:path";
-import { guestRecordForId, rememberAttachedGuest } from "../browser-driver/active-guest.js";
+import {
+  guestRecordForId,
+  rememberAttachedGuest,
+  registerAttachedGuestMetadata,
+  type GuestRecord,
+} from "../browser-driver/active-guest.js";
 import { BROWSER_PARTITION } from "../credentials-service.js";
 import { isProfileBrowserPartition } from "../../shared/browser-profile.js";
 import {
@@ -77,7 +83,10 @@ export function createBrowserWindowShell({
     });
   }
 
-  function hardenWebviewGuests(win: BrowserWindow): void {
+  function hardenWebviewGuests(
+    win: BrowserWindow,
+    popoutSource?: Pick<GuestRecord, "bucket" | "partition">,
+  ): void {
     const pendingWebviews: Array<
       | { kind: "browser"; partition: string }
       | { kind: "html-preview"; src: string }
@@ -145,17 +154,15 @@ export function createBrowserWindowShell({
       webPreferences.contextIsolation = true;
       webPreferences.sandbox = true;
       webPreferences.webSecurity = true;
-      // Counterintuitive but required: `setWindowOpenHandler` (below) is ONLY
-      // consulted when the guest has `allowpopups` — without it, Electron drops
-      // target=_blank / window.open BEFORE the handler runs, so our "open as a new
-      // tab" routing never fires (the "点了没反应" bug). We keep popups ENABLED here
-      // and instead return {action:"deny"} from the handler to suppress the actual
-      // OS popup window while still intercepting the URL. Not a security loosening:
-      // every popup is denied; we only read its URL to open an in-app tab.
+      // Electron only dispatches window.open to our handler when allowpopups is enabled.
       (params as Record<string, unknown>).allowpopups = true;
       // Partition = the profile's cookie jar, shared by panel, task window and Cookie restore.
       // Refuse session-derived jars (nothing else writes them); absent → legacy shared partition.
       const wantPartition = typeof params.partition === "string" ? params.partition : "";
+      if (popoutSource && wantPartition !== popoutSource.partition) {
+        event.preventDefault();
+        return;
+      }
       if (wantPartition && !isProfileBrowserPartition(wantPartition)) {
         dlog("browser", "webview_partition_rejected", { partition: wantPartition.slice(0, 200) });
         event.preventDefault();
@@ -187,22 +194,22 @@ export function createBrowserWindowShell({
       }
       const partition = attached.partition;
       rememberAttachedGuest({ guest, windowId: win.id, partition });
-      // A page link wanting a new window (target=_blank, window.open) used to be
-      // DENIED outright (→ kicked to the OS browser, or silently nothing — the
-      // "点了没反应"). Instead, route http(s) popups back to the renderer to open as
-      // a NEW TAB in the same browser panel, like a real browser. We still deny the
-      // native popup window itself (no second OS window); non-http(s) is dropped.
-      // Note: due to electron/electron#30886, this handler does NOT fire for
-      // target=_blank link clicks in a <webview>. The reliable path is the
-      // in-guest click interception injected by BrowserPanel (console sentinel →
-      // open-in-app-tab). We keep this handler for window.open() calls that DO
-      // reach it, and still deny the native popup either way.
-      guest.setWindowOpenHandler(({ url }) => {
-        if (/^https?:/i.test(url) && !win.isDestroyed()) {
+      if (popoutSource) {
+        registerAttachedGuestMetadata({
+          guestId: guest.id,
+          windowId: win.id,
+          partition,
+          bucket: popoutSource.bucket,
+          source: "popout",
+          active: true,
+        });
+      }
+      registerLoginPopups(guest, {
+        openLink: (url) => {
+          if (win.isDestroyed()) return;
           const bucket = guestRecordForId(guest.id)?.bucket;
           win.webContents.send("browser:open-tab", { url, bucket: bucket ?? undefined });
-        }
-        return { action: "deny" };
+        },
       });
       guest.on("will-navigate", (ev, url) => {
         if (!/^(https?|about):/i.test(url)) ev.preventDefault();
@@ -220,7 +227,11 @@ export function createBrowserWindowShell({
    * Element-pick anchors made in here are forwarded to `parent` so they land in
    * the main window's composer.
    */
-  async function createBrowserPopout(parent: BrowserWindow, initialUrl?: string): Promise<void> {
+  async function createBrowserPopout(
+    parent: BrowserWindow,
+    initialUrl?: string,
+    source?: Pick<GuestRecord, "bucket" | "partition">,
+  ): Promise<void> {
     const win = new BrowserWindow({
       width: 1100,
       height: 800,
@@ -240,7 +251,7 @@ export function createBrowserWindowShell({
     // Same guest hardening as the main window — the popout hosts a BrowserPanel
     // too, so without this its <webview> guest landed in defaultSession and got
     // our renderer CSP (refusing the site's own fonts). Pins it to persist:browser.
-    hardenWebviewGuests(win);
+    hardenWebviewGuests(win, source);
 
     // Diagnose a blank popout: surface load failures + the popout renderer's own
     // console errors into the main log (the popout has no DevTools by default).
@@ -253,6 +264,7 @@ export function createBrowserWindowShell({
     });
 
     const query: Record<string, string> = { popout: "browser" };
+    if (source) Object.assign(query, { bucket: source.bucket, partition: source.partition });
     if (initialUrl) query.url = initialUrl;
     const devUrl = process.env.VITE_DEV_URL;
     try {
@@ -277,7 +289,7 @@ export function createBrowserWindowShell({
 
   // Open the standalone browser popout, parented to the requesting window so its
   // element-pick anchors route back to that window's composer.
-  ipcMain.handle("browser:popout", async (e, initialUrl?: string) => {
+  ipcMain.handle("browser:popout", async (e, initialUrl?: string, sourceGuestId?: unknown) => {
     appRendererNavigation.assertSender(e);
     const parent = BrowserWindow.fromWebContents(e.sender);
     if (!parent || !mainWindows.has(parent)) return;
@@ -296,7 +308,10 @@ export function createBrowserWindowShell({
       }
       normalizedUrl = parsed.toString();
     }
-    await createBrowserPopout(parent, normalizedUrl);
+    const source = typeof sourceGuestId === "number" ? guestRecordForId(sourceGuestId) : undefined;
+    if (sourceGuestId !== undefined && (!source || source.windowId !== parent.id))
+      throw new Error("The browser tab is no longer attached to the requesting window");
+    await createBrowserPopout(parent, normalizedUrl, source ?? undefined);
   });
 
   registerBrowserPopoutIpc({ mainWindows, popoutParents, browserAnchorsByParent });

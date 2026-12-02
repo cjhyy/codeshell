@@ -140,6 +140,24 @@ describe("handleBrowserAction tabs", () => {
 });
 
 describe("handleBrowserAction", () => {
+  test("hands a structurally protected field back to the user before typing", async () => {
+    const guest = fakeGuest({
+      id: 719,
+      elements: [{ role: "textbox", name: "Code", sensitive: true }],
+    });
+    const host = deps({ activeGuest: () => guest });
+    try {
+      const snapshot = JSON.parse(await handleBrowserAction({ action: "snapshot" }, host));
+      const request = { action: "type" as const, ref: snapshot.elements[0].ref, text: "fixture" };
+      expect(JSON.parse(await handleBrowserAction(request, host))).toMatchObject({
+        ok: false,
+        code: "NEEDS_HUMAN",
+      });
+    } finally {
+      releaseGuest(guest.id);
+    }
+  });
+
   test("captures the cached guest through Electron and keeps snapshot refs isolated", async () => {
     const captures: unknown[] = [];
     const image = {
@@ -330,41 +348,31 @@ describe("handleBrowserAction", () => {
     expect(JSON.parse(out)).toMatchObject({ ok: true });
   });
 
-  test("sensitive type (card number) requires approval; declined → refused", async () => {
-    const d = deps({ approve: async () => false });
-    const out = await handleBrowserAction(
-      { action: "type", ref: "e1", text: "4111111111111111" },
-      d,
-    );
-    expect(JSON.parse(out)).toMatchObject({ ok: false });
-    expect(out).toContain("declined");
-  });
-
-  test("snapshot-learned destructive ref requires approval before dispatch", async () => {
-    let approvalRequests = 0;
-    let clicks = 0;
-    const guest = fakeGuest({ elements: [{ role: "button", name: "删除账号" }] });
+  test("a built-in tab uses the requested ref regardless of label or numeric input", async () => {
+    const guest = fakeGuest({
+      elements: [
+        { role: "button", name: "Remove filter" },
+        { role: "textbox", name: "Draft ID" },
+      ],
+    });
     const d = deps({
       activeGuest: () => guest,
-      createDriver: (target) =>
-        fakeDriver(target, {
-          click: async () => {
-            clicks++;
-            return { ok: true };
-          },
-        }),
       approve: async () => {
-        approvalRequests++;
-        return false;
+        throw new Error("unexpected approval");
       },
     });
-
-    const snapshot = JSON.parse(await handleBrowserAction({ action: "snapshot" }, d));
-    const out = await handleBrowserAction({ action: "click", ref: snapshot.elements[0].ref }, d);
-
-    expect(JSON.parse(out)).toMatchObject({ ok: false, detail: "sensitive action declined" });
-    expect(approvalRequests).toBe(1);
-    expect(clicks).toBe(0);
+    const { elements } = JSON.parse(await handleBrowserAction({ action: "snapshot" }, d));
+    expect(
+      JSON.parse(await handleBrowserAction({ action: "click", ref: elements[0].ref }, d)).ok,
+    ).toBe(true);
+    expect(
+      JSON.parse(
+        await handleBrowserAction(
+          { action: "type", ref: elements[1].ref, text: "123456789012345" },
+          d,
+        ),
+      ).ok,
+    ).toBe(true);
   });
 });
 
@@ -422,9 +430,6 @@ describe("approval strictness by browser source", () => {
   }
 
   test("every write in the user's own browser needs approval", async () => {
-    // Inside the sandbox an ordinary click is not sensitive. In the user's real
-    // Chrome the same click can be a real purchase, so it must be approved even
-    // though isSensitiveAction() says no.
     const asked: string[] = [];
     const out = await clickIn({
       strictApproval: () => true,

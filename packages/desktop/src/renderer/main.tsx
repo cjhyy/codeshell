@@ -38,6 +38,8 @@ function PopoutBrowser({ initialUrl }: { initialUrl?: string }) {
       <BrowserPanel
         cwd={null}
         initialUrl={initialUrl}
+        bucket={params.get("bucket") ?? undefined}
+        partition={params.get("partition") ?? undefined}
         showPopout={false}
         anchors={anchors}
         onAnchor={(a) => window.codeshell.sendBrowserAnchor(a)}

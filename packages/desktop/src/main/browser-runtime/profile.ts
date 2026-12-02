@@ -11,8 +11,8 @@ export function browserRuntimePartition(profileId: string): string {
 }
 
 /** Playwright profiles are separate filesystem profiles, never BrowserPanel data. */
-export function defaultBrowserRuntimeProfilesRoot(): string {
-  return path.join(os.homedir(), ".code-shell", "browser-runtime", "profiles");
+export function defaultBrowserRuntimeProfilesRoot(home = os.homedir()): string {
+  return path.join(home, ".code-shell", "browser-runtime", "profiles");
 }
 
 export function browserRuntimeProfilePath(root: string, profileId: string): string {

@@ -53,7 +53,6 @@ import { createSessionTranscriptApi } from "./session-transcript-api";
 import { createBackgroundWorkApi, type BackgroundJobProgress } from "./background-work-api";
 import { createModelTraceApi } from "./model-trace-api";
 import { createQuotaApi } from "./quota-api";
-import { createBrowserPanelAccessApi } from "./browser-panel-access-api";
 import { createProfilePluginExportApi } from "./profile-plugin-export-api";
 import { createProfileMemoryPromotionApi } from "./profile-memory-promotion-api";
 import { createPetApi } from "./pet-api";
@@ -1013,7 +1012,6 @@ contextBridge.exposeInMainWorld("codeshell", {
   renameSession: (id: string, title: string) => ipcRenderer.invoke("sessions:rename", id, title),
   ...createSessionTranscriptApi(ipcRenderer, desktopHost),
   modelTraces: createModelTraceApi(ipcRenderer),
-  browserPanelAccess: createBrowserPanelAccessApi(ipcRenderer),
   /**
    * Re-subscribe to a session's main-held event snapshot after a remount.
    * Returns events past `sinceSeq` plus the next cursor, so the renderer can
@@ -1629,7 +1627,8 @@ contextBridge.exposeInMainWorld("codeshell", {
   probeLocalhostPorts: (ports?: number[]): Promise<number[]> =>
     ipcRenderer.invoke("browser:probePorts", ports),
   /** Open the standalone browser window, optionally at an initial URL. */
-  openBrowserPopout: (initialUrl?: string) => ipcRenderer.invoke("browser:popout", initialUrl),
+  openBrowserPopout: (initialUrl?: string, sourceGuestId?: number) =>
+    ipcRenderer.invoke("browser:popout", initialUrl, sourceGuestId),
   /** Open a separate view of a project-bound installed Panel App. */
   openPanelAppWindow: (target: PanelAppWindowTarget): Promise<void> =>
     ipcRenderer.invoke("panel-apps:open-window", target),
@@ -1679,21 +1678,8 @@ contextBridge.exposeInMainWorld("codeshell", {
     bucket: string;
     partition: string;
     engineSessionId?: string | null;
+    active?: boolean;
   }) => ipcRenderer.send("browser:guest-attached", payload),
-  grantBuiltInBrowserToRuntime: (payload: {
-    sessionId: string;
-    guestId: number;
-    lifetime?: "session";
-    ttlMs?: number;
-  }): Promise<{
-    granted: boolean;
-    sessionId: string;
-    guestId?: number;
-    url?: string;
-    title?: string;
-    grantedAt?: number;
-    expiresAt?: number;
-  }> => ipcRenderer.invoke("browser-runtime:grant-built-in", payload),
   revokeBuiltInBrowserFromRuntime: (sessionId: string) =>
     ipcRenderer.invoke("browser-runtime:revoke-built-in", sessionId),
   getBuiltInBrowserRuntimeHandoff: (sessionId: string) =>

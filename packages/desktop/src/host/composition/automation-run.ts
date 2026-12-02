@@ -8,9 +8,11 @@ import {
   buildDesktopAutomationRunner,
   type AutomationSessionMeta,
 } from "../../main/automation-host.js";
-import { ConfiguredBrowserRuntime } from "../../main/browser-runtime/configured-runtime.js";
-import { DedicatedPlaywrightBackend } from "../../main/browser-runtime/playwright-backend.js";
-
+import type { EngineConfig } from "@cjhyy/code-shell-core";
+import type { BrowserActionRequest } from "../../main/browser-driver/automation-host.js";
+import type { CronPeer } from "../automation/peer.js";
+import type { BrowserRuntimeLike } from "../../main/browser-runtime/configured-runtime.js";
+import { browserActionBridge } from "../../shared/browser-action-bridge.js";
 import type { HostRunOperations } from "./run-operations.js";
 
 export type AutomationRunNotice =
@@ -28,15 +30,15 @@ interface AutomationRunServices {
 /** Only the native scheduler can submit a persisted job. The utility derives its
  * execution policy from the job and publishes output directly to the durable stream. */
 export class HostAutomationRuns {
-  private readonly runtime = new ConfiguredBrowserRuntime(
-    [new DedicatedPlaywrightBackend()],
-    "dedicated-playwright",
-  );
   private readonly running = new Map<string, Promise<CronRunResult>>();
-  private readonly execute: CronRunner;
+  constructor(private readonly services: AutomationRunServices) {}
 
-  constructor(services: AutomationRunServices) {
-    this.execute = buildDesktopAutomationRunner(
+  private runner(
+    runtime: Pick<BrowserRuntimeLike, "acquire">,
+    credentialForWorkspace?: (cwd: string) => EngineConfig["injectCredentialToBrowser"],
+  ): CronRunner {
+    const services = this.services;
+    return buildDesktopAutomationRunner(
       (sessionId, event) => {
         services.publish(sessionId, event);
         if ((event as { type?: string })?.type === "run_result")
@@ -46,7 +48,7 @@ export class HostAutomationRuns {
         services.share(meta.sessionId, true);
         services.notice({ type: "session", meta });
       },
-      this.runtime,
+      runtime,
       async (id) => {
         try {
           await services.drain();
@@ -55,16 +57,66 @@ export class HostAutomationRuns {
         }
       },
       services.operations,
+      credentialForWorkspace,
     );
   }
 
-  async run(job: CronJob, searchPath: string, signal: AbortSignal): Promise<CronRunResult> {
+  async run(
+    job: CronJob,
+    searchPath: string,
+    signal: AbortSignal,
+    native: Pick<CronPeer, "call">,
+  ): Promise<CronRunResult> {
     signal.throwIfAborted();
     if (job.resumeSessionId) throw new Error("A continuation requires the active session");
     if (this.running.has(job.id)) throw new Error("The automation is already running");
     // Includes the login-shell and managed helper paths installed after utility startup.
     process.env.PATH = searchPath;
-    const result = this.execute({
+    let token: Promise<string> | undefined;
+    const runToken = () => {
+      signal.throwIfAborted();
+      return (token ??= native.call<string>("browser/open", job.id, signal));
+    };
+    let needsHuman = false;
+    const isolated: Pick<BrowserRuntimeLike, "acquire"> = {
+      acquire: async ({ ownerId, profileId, visibility }) => ({
+        ownerId,
+        profileId,
+        visibility,
+        backendKind: "in-app",
+        canReveal: false,
+        bridge: browserActionBridge(async <T>(request: BrowserActionRequest): Promise<T> => {
+          signal.throwIfAborted();
+          if (needsHuman) throw new Error("Automation blocked awaiting human input");
+          const response = await native.call<T>(
+            "browser/action",
+            { token: await runToken(), request },
+            signal,
+          );
+          if (response && typeof response === "object") {
+            const state = response as { code?: string; needsHuman?: string };
+            needsHuman = !!state.needsHuman || state.code === "NEEDS_HUMAN";
+          }
+          return response;
+        }),
+        show: async () => {
+          throw new Error("Automation requires human input");
+        },
+        hide: () => {},
+        release: () => {},
+      }),
+    };
+    const execute = this.runner(
+      isolated,
+      (cwd) =>
+        async (id, scope = "full", approval) =>
+          native.call(
+            "browser/credential",
+            { token: await runToken(), cwd, id, scope, approval },
+            signal,
+          ),
+    );
+    const result = execute({
       job,
       prompt: job.prompt,
       ...resolveWritePolicy(job.permissionLevel),
@@ -72,14 +124,20 @@ export class HostAutomationRuns {
     });
     this.running.set(job.id, result);
     try {
-      return await result;
+      const outcome = await result;
+      return needsHuman
+        ? { text: "Automation blocked awaiting human input", reason: "needs-human" }
+        : outcome;
     } finally {
-      this.running.delete(job.id);
+      try {
+        if (token) await native.call("browser/close", await token);
+      } finally {
+        this.running.delete(job.id);
+      }
     }
   }
 
   async close(): Promise<void> {
     await Promise.allSettled(this.running.values());
-    this.runtime.closeAll();
   }
 }

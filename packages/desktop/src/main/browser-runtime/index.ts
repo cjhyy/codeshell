@@ -13,14 +13,7 @@ export type {
   BrowserRuntimeBackendPreference,
   BrowserRuntimeBackendLease,
 } from "./backend.js";
-export {
-  DedicatedPlaywrightBackend,
-  PlaywrightRuntimeBackend,
-  dedicatedPlaywrightBackend,
-  defaultLaunchCandidates,
-} from "./playwright-backend.js";
 export { InAppBrowserBackend, inAppBrowserBackend } from "./in-app-browser-backend.js";
-export { PlaywrightBrowserDriver } from "./playwright-driver.js";
 export {
   BuiltInTabClaimBackend,
   builtInTabClaimBackend,
@@ -50,11 +43,12 @@ export {
   runChromeNativeMessagingHost,
 } from "./chrome-native-protocol.js";
 export type { BuiltInBrowserHandoffStatus, GrantBuiltInBrowserInput } from "./built-in-handoff.js";
-export { panelAccessRequests, registerPanelAccessResponses } from "./panel-access-request.js";
 export {
   beginBrowserRunForSession,
   beginBrowserRunForStartedRun,
   cancelBrowserActionsForStoppedRun,
+  cancelBrowserRunForSession,
+  forgetBrowserRun,
   dispatchInteractiveBrowserRuntimeAction,
   activateChildBrowserRuntime,
   releaseChildBrowserRuntime,

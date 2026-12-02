@@ -1,7 +1,8 @@
 /**
  * Browser automation tools — drive a host-owned Browser Runtime through the
- * BrowserBridge compatibility port. The default runtime owns a background tab
- * in the in-app profile; user-opened tabs require an explicit claim. Collapsed
+ * BrowserBridge compatibility port. The default target is the session's own
+ * background tab in the in-app profile; every other tab of the same session's
+ * browser (the user's panel tabs included) is addressed by tabId. Collapsed
  * into THREE semantic tools
  * (was 9 flat tools)
  * to keep the LLM's tool list lean:
@@ -19,9 +20,6 @@
  * latest snapshot assigned. All tools degrade with a clear error when no browser
  * runtime is wired. isConcurrencySafe:false — one runtime tab is driven serially.
  *
- * Permission: browser_act is permissionDefault "allow"; the sensitive actions
- * (click/type/select) are escalated to "ask" by a preset PermissionRule keyed on
- * argsPattern { action }, so one tool can carry per-action gating (§4.6).
  */
 
 import type { ToolDefinition } from "../../types.js";
@@ -31,6 +29,7 @@ import type {
   BrowserImageData,
   BrowserSnapshot,
   BrowserResultCode,
+  BrowserTab,
   BrowserWaitCondition,
 } from "../browser-bridge.js";
 import { renderElementList } from "../browser-bridge.js";
@@ -70,9 +69,10 @@ function renderIdentity(identity: BrowserSnapshot["identity"]): string {
 export const browserObserveToolDef: ToolDefinition = {
   name: "browser_observe",
   description:
-    "Observe the task-owned page in the CodeShell Browser Runtime. It shares the " +
-    "in-app browser profile but never controls a user-opened tab without an " +
-    "explicit claim. Modes:\n" +
+    "Observe a page in CodeShell's built-in browser: your own background tab by " +
+    "default, or whichever tab of this conversation's browser you selected with " +
+    "browser_act(switch_tab) or a tabId, including a tab the user has open in the " +
+    "browser panel. Modes:\n" +
     "- snapshot (default): URL/title + a compact list of interactive elements, each " +
     "tagged [ref=eN] for browser_act. ALWAYS snapshot before acting, and re-snapshot " +
     "after navigation/page changes (refs are only valid for the latest snapshot). " +
@@ -324,6 +324,20 @@ export async function browserObserveTool(
   }
 }
 
+/** Where a listed tab lives, in the words the model reads. Empty when the host does not say. */
+function tabPlacementLabel(tab: BrowserTab): string {
+  switch (tab.placement) {
+    case "hidden":
+      return " (hidden, yours)";
+    case "panel":
+      return tab.focused ? " (panel, user is viewing)" : " (panel)";
+    case "window":
+      return tab.focused ? " (separate window, user is viewing)" : " (separate window)";
+    default:
+      return "";
+  }
+}
+
 // ════════════════════════════════════════════════════════════════════════════
 // browser_act — interact with the page (action-dispatched)
 // ════════════════════════════════════════════════════════════════════════════
@@ -331,12 +345,15 @@ export async function browserObserveTool(
 export const browserActToolDef: ToolDefinition = {
   name: "browser_act",
   description:
-    "Act on the task-owned tab in the CodeShell Browser Runtime. By default it " +
-    "shares the in-app browser profile but never controls a user-opened tab " +
-    "without an explicit claim. Use refs (eN) from the latest " +
-    "browser_observe(snapshot). Actions:\n" +
+    "Act on a page in CodeShell's built-in browser: your own background tab by " +
+    "default, or any tab of this conversation's browser you selected. Tabs the user " +
+    "opened in the browser panel are usable directly; no grant is needed. Use refs " +
+    "(eN) from the latest browser_observe(snapshot). Actions:\n" +
     "- click {ref}: click an element.\n" +
-    "- type {ref, text}: type text into an input (focuses first).\n" +
+    "- upload {ref}: ask the user to choose a local file for this file input. Wait for their selection.\n" +
+    "- download {ref}: click a download control and return the completed file path.\n" +
+    "- set_value {ref, text}: replace the whole value of an input or editable field " +
+    "(focuses first). `type` is the same action under its older name.\n" +
     "- select {ref, value}: choose an option in a NATIVE <select> (value = option " +
     "value or visible text). Custom dropdowns: click to expand, then click the option.\n" +
     "- press_key {key, ref?}: press a key/combo (Enter, Tab, Escape, ArrowDown, " +
@@ -346,22 +363,23 @@ export const browserActToolDef: ToolDefinition = {
     "- wait {timeout_ms?, selector?, text?, state?}: wait for DOM readiness, or a visible/hidden " +
     "main-document target. text is a visible substring; selector scopes it to observed CSS elements. " +
     "Prefer a specific target for slow/dynamic pages. This does not inspect iframe/canvas text.\n" +
-    "- request_takeover: reveal the exact task-owned Browser Runtime page so the " +
-    "user can see it and complete login, 2FA, CAPTCHA, or another required manual step. " +
-    "Use only when the user asks to see the page or human interaction is required. " +
-    "For an already granted panel tab, this only releases control; follow the host's visibility result.\n" +
-    "- request_panel_access: when the user asks you to use a page open in their BrowserPanel, " +
-    "ask them to grant that tab. They confirm in the panel; once granted, browser actions drive " +
-    "that tab instead of the task window. A declined or unanswered request is not asked again " +
-    "until the user's next message. Cookie injection never needs this.\n" +
+    "- request_takeover: reveal your background tab in a window so the user can " +
+    "complete login, 2FA, CAPTCHA, or another required manual step. Use only when the " +
+    "user asks to see the page or human interaction is required. A panel tab is already " +
+    "visible: this only releases control of it; follow the host's visibility result.\n" +
     "- resume_control: resume after the user confirms their manual step is finished. " +
     "Then take a new snapshot; all previous element refs have expired.\n" +
-    "- list_tabs: list tabs in the current task target or explicit grant (tabId, url, title, which is active); it does not discover ungranted panel tabs.\n" +
-    "- switch_tab {tabId}: make another tab the active one that actions drive.\n" +
-    "Pass tabId on any action to target a specific tab (switches to it first). " +
+    "- list_tabs: list every tab of this conversation's browser — your background tab " +
+    "and the tabs in the user's browser panel — with tabId, where each lives, which one " +
+    "you are driving, and which one the user is viewing.\n" +
+    "- switch_tab {tabId}: make that tab the one browser actions drive. A panel tab is the " +
+    "page exactly as the user sees it; switch back to your background tab for work the " +
+    "user does not need to watch.\n" +
+    "Pass tabId on any action to target a specific tab (switches to it first). The target " +
+    "never follows the user's focus: it changes only when you switch. " +
     "Re-observe after navigation/page/tab changes (refs go stale per tab). " +
     "After an action timeout, verify the current state before retrying: it may already have succeeded. " +
-    "Do not blindly repeat clicks, submissions, messages, or reloads.",
+    "Do not repeat clicks, submissions, messages, or reloads without first checking the result.",
   inputSchema: {
     type: "object",
     properties: {
@@ -369,6 +387,11 @@ export const browserActToolDef: ToolDefinition = {
         type: "string",
         enum: [
           "click",
+          "download",
+          "upload",
+          "set_value",
+          "type_text",
+          "steps",
           "type",
           "select",
           "press_key",
@@ -376,17 +399,19 @@ export const browserActToolDef: ToolDefinition = {
           "scroll",
           "wait",
           "request_takeover",
-          "request_panel_access",
           "resume_control",
           "list_tabs",
           "switch_tab",
         ],
         description: "The interaction to perform",
       },
-      ref: { type: "string", description: "Element ref (eN) — click/type/select/hover/press_key" },
+      ref: {
+        type: "string",
+        description: "Element ref (eN) — click/set_value/select/hover/press_key",
+      },
       text: {
         type: "string",
-        description: "Text to type — type; visible text substring to await — wait",
+        description: "The field's new value — set_value; visible text substring to await — wait",
       },
       selector: {
         type: "string",
@@ -405,6 +430,28 @@ export const browserActToolDef: ToolDefinition = {
       },
       direction: { type: "string", enum: ["up", "down"], description: "Scroll direction — scroll" },
       amount: { type: "number", description: "Pixels to scroll (default one viewport) — scroll" },
+      steps: {
+        type: "array",
+        minItems: 1,
+        maxItems: 16,
+        description:
+          "Ordered actions on exact refs from the same observation. Stops at the first failure and reports the completed prefix.",
+        items: {
+          type: "object",
+          properties: {
+            action: {
+              type: "string",
+              enum: ["click", "set_value", "type_text", "select", "press_key", "hover"],
+            },
+            ref: { type: "string" },
+            text: { type: "string" },
+            key: { type: "string" },
+            value: { type: "string" },
+          },
+          required: ["action", "ref"],
+          additionalProperties: false,
+        },
+      },
       timeout_ms: { type: "number", description: "Max wait in ms (default 30000) — wait" },
       tabId: {
         type: "string",
@@ -432,6 +479,62 @@ export async function browserActTool(
   }
 
   switch (action) {
+    case "steps": {
+      if (!Array.isArray(args.steps) || args.steps.length < 1 || args.steps.length > 16)
+        return "Error: steps requires 1 to 16 actions";
+      const allowed = new Set(["click", "set_value", "type_text", "select", "press_key", "hover"]);
+      const steps = args.steps as Array<Record<string, unknown>>;
+      if (
+        steps.some(
+          (step) =>
+            !step ||
+            !allowed.has(String(step.action)) ||
+            typeof step.ref !== "string" ||
+            !step.ref ||
+            Object.keys(step).some((k) => !["action", "ref", "text", "key", "value"].includes(k)) ||
+            (["set_value", "type_text"].includes(String(step.action)) &&
+              typeof step.text !== "string") ||
+            (step.action === "select" && typeof step.value !== "string") ||
+            (step.action === "press_key" && typeof step.key !== "string"),
+        )
+      )
+        return "Error: each step requires an allowed action, its fields and an exact element ref";
+      let completed = 0;
+      for (const step of steps) {
+        if (ctx?.signal?.aborted) return `Stopped after ${completed}/${steps.length} steps`;
+        try {
+          const reply = await browserActTool(step, ctx);
+          if (reply.startsWith("Error"))
+            return `Stopped after ${completed}/${steps.length} steps: ${reply}`;
+        } catch (error) {
+          return `Stopped after ${completed}/${steps.length} acknowledged steps: ${String(error)}. Observe before retrying.`;
+        }
+        completed++;
+      }
+      return `Completed ${completed}/${steps.length} steps`;
+    }
+    case "upload": {
+      if (!ref || !b.upload)
+        return "Error: upload requires a file input ref and a supported browser";
+      const result = await b.upload(ref);
+      return result.ok
+        ? "File attached to the selected input"
+        : browserFailure(result, "file selection failed", true);
+    }
+    case "download": {
+      if (!ref || !b.download)
+        return "Error: download requires an element ref and a supported browser";
+      const receipt = await b.download(ref);
+      return receipt.ok
+        ? `Downloaded to ${receipt.detail}`
+        : browserFailure(receipt, "download failed", true);
+    }
+    case "type_text": {
+      if (!b.insertText || !ref || typeof args.text !== "string")
+        return "Error: text insertion requires a supported browser, ref and text";
+      const r = await b.insertText(ref, args.text);
+      return r.ok ? `Inserted text into ${ref}` : browserFailure(r, "text insertion failed", true);
+    }
     case "resume_control": {
       if (!b.resumeControl) return "Error: this browser does not support resuming control";
       const r = await b.resumeControl();
@@ -465,7 +568,7 @@ export async function browserActTool(
         tabs
           .map(
             (t) =>
-              `- [${t.tabId}]${t.status === "closed" ? " (closed; old refs expired)" : t.active ? " (active)" : ""} ${t.title || "(untitled)"} — ${t.url || "(blank)"}`,
+              `- [${t.tabId}]${t.status === "closed" ? " (closed; old refs expired)" : t.active ? " (active)" : ""}${tabPlacementLabel(t)} ${t.title || "(untitled)"} — ${t.url || "(blank)"}`,
           )
           .join("\n")
       );
@@ -483,13 +586,15 @@ export async function browserActTool(
       if (r.ok) return `Clicked ${ref}${r.detail ? ` — ${r.detail}` : ""}`;
       return r.staleRef ? STALE(ref) : browserFailure(r, "click failed", true);
     }
+    case "set_value":
     case "type": {
+      // One action, two names: the driver replaces the field's whole value.
       const text = args.text;
-      if (!ref) return "Error: ref is required for type";
-      if (typeof text !== "string") return "Error: text is required for type";
+      if (!ref) return `Error: ref is required for ${action}`;
+      if (typeof text !== "string") return `Error: text is required for ${action}`;
       const r = await b.type(ref, text);
-      if (r.ok) return `Typed into ${ref}`;
-      return r.staleRef ? STALE(ref) : browserFailure(r, "type failed", true);
+      if (r.ok) return `Typed into ${ref}${r.detail ? ` — ${r.detail}` : ""}`;
+      return r.staleRef ? STALE(ref) : browserFailure(r, `${action} failed`, true);
     }
     case "select": {
       const value = args.value;
@@ -502,7 +607,7 @@ export async function browserActTool(
     case "press_key": {
       const key = (args.key as string) || "Enter";
       const r = await b.pressKey(key, ref);
-      if (r.ok) return `Pressed ${key}`;
+      if (r.ok) return `Pressed ${key}${r.detail ? ` — ${r.detail}` : ""}`;
       return r.staleRef && ref ? STALE(ref) : browserFailure(r, "press_key failed", true);
     }
     case "hover": {
@@ -569,17 +674,28 @@ export async function browserActTool(
 export const browserNavigateToolDef: ToolDefinition = {
   name: "browser_navigate",
   description:
-    "Open a URL in a task-owned tab of CodeShell's built-in browser. Default for web page " +
-    "tasks unless the user specifies another browser or a required capability is unavailable. " +
-    "Shares the in-app browser profile; existing user-opened tabs require an explicit grant. " +
-    "Starts in the background; browser_act(request_takeover) reveals this same tab when the user " +
-    "wants to see it or needs to sign in. After the user finishes, call " +
+    "Open a URL in CodeShell's built-in browser. Default for web page tasks unless the " +
+    "user asks for their own browser or a required capability is unavailable. It loads in " +
+    "the current tab, which starts as your own background tab sharing the project's " +
+    'sign-ins. show:"panel" opens the page in a new tab of the user\'s browser panel and ' +
+    "drives it there, for when the user wants to watch or asked you to open something for " +
+    "them (a tab you opened this way is reused; a page the user has open is never replaced); " +
+    'show:"hidden" returns to your background tab. browser_act(request_takeover) reveals ' +
+    "the background tab when the user needs to sign in. After the user finishes, call " +
     "browser_act(resume_control), then browser_observe to inspect the page. " +
     "Waits a bounded time for the page to load and reports whether it finished; when it is " +
     "still loading, wait for a specific target before reading it.",
   inputSchema: {
     type: "object",
-    properties: { url: { type: "string", description: "Absolute URL to open" } },
+    properties: {
+      url: { type: "string", description: "Absolute URL to open" },
+      show: {
+        type: "string",
+        enum: ["hidden", "panel"],
+        description:
+          "Where to open it: hidden = your background tab, panel = the user's browser panel (default: the current tab)",
+      },
+    },
     required: ["url"],
   },
 };
@@ -592,19 +708,28 @@ export async function browserNavigateTool(
   if (!b) return NO_BROWSER;
   const url = args.url as string;
   if (!url) return "Error: url is required";
-  const r = await b.navigate(url);
+  const show = args.show;
+  if (show !== undefined && show !== "hidden" && show !== "panel")
+    return 'Error: show must be "hidden" or "panel"';
+  const r = show === undefined ? await b.navigate(url) : await b.navigate(url, { show });
   if (!r.ok) return `Error: ${r.detail ?? "navigation failed"}`;
+  const where =
+    show === "panel"
+      ? " in the browser panel (the user can see it; browser actions now drive that tab)"
+      : show === "hidden"
+        ? " in your own background tab"
+        : "";
   switch (r.loadState) {
     case "complete":
-      return `Navigated to ${url} — page loaded. Content rendered by scripts may still be arriving.`;
+      return `Navigated to ${url}${where} — page loaded. Content rendered by scripts may still be arriving.`;
     case "loading":
       return (
-        `Navigated to ${url} — the page is still loading; the bounded load wait ran out. ` +
+        `Navigated to ${url}${where} — the page is still loading; the bounded load wait ran out. ` +
         "Use browser_act(wait), with a selector or text you expect, before reading the page; " +
         "a blank observation now does not mean the page is empty."
       );
     default:
-      return `Navigated to ${url}`;
+      return `Navigated to ${url}${where}`;
   }
 }
 

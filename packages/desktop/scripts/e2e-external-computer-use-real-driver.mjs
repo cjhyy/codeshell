@@ -13,7 +13,9 @@
  *   CODESHELL_E2E_REAL_COMPUTER_USE_BUNDLE=/abs/path/CodeShell Computer Use.app
  *
  * Pass --calculator-only to exercise Calculator without opening TextEdit or
- * inspecting its saved-state directories.
+ * inspecting its saved-state directories. --verify-typing-yield waits for an operator
+ * to type x repeatedly in the owned TextEdit document for six seconds.
+ * --exercise-input-yield replays the keyboard activity clock for PID-scoped native test keystrokes.
  *
  * The bundle must be one macOS already trusts for Accessibility (for example
  * the helper inside an installed CodeShell). A freshly built helper is ad-hoc
@@ -23,16 +25,19 @@
  * - Before anything starts: the bundle's signature is checked, the driver
  *   version must be the pinned one, and the helper's own passive status read
  *   (AXIsProcessTrusted, never the prompting variant) must say "granted".
- * - Only element-addressed accessibility actions are sent, always to a pid
- *   started here. No pixel click, no typing, no hotkey, no
- *   foreground delivery, no launch through the driver, and no screenshot
+ * - Inputs address test-owned processes. Browser upload uses window-scoped
+ *   input in its native picker. --browser-fixtures briefly fronts the
+ *   identified fixture sheet to switch it into list view.
+ *   No pixel click, global hotkey, launch through the driver, or screenshot
  *   (`include_screenshot:false`: a capture can raise macOS's own periodic
  *   screen-recording confirmation).
  * - A click's or set_value's target is resolved from the tree read in the same
  *   turn and is sent only when exactly one element matches.
- * - The user-activity clock is the machine's real one; nothing fakes idleness.
+ * - The operator run uses the real idle clock. The opt-in replay also counts
+ *   each native test keystroke delivered to the owned document as activity.
  * - The ⌘⇧Esc stop shortcut stays virtual, so an installed CodeShell keeps it.
  */
+import { performance } from "node:perf_hooks";
 import { execFile as execFileCallback } from "node:child_process";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -62,6 +67,8 @@ import {
   waitFor,
 } from "./external-computer-use-acceptance-kit.mjs";
 
+const operatorTyping = process.argv.includes("--verify-typing-yield");
+const exerciseInput = process.argv.includes("--exercise-input-yield");
 const execFile = promisify(execFileCallback);
 const OPT_IN = "act-on-my-desktop";
 const bundle = process.env.CODESHELL_E2E_REAL_COMPUTER_USE_BUNDLE;
@@ -266,7 +273,7 @@ async function setValueInOwnEditor() {
   await cli.scriptCodex([{ computer: [{ ...list, delayMs: 2000 }], text: "real codex: editor" }]);
   await send(win, "codex, which windows does the editor have?");
   await answerCards(["list_windows"], "approve");
-  const listed = await codexTurn(4);
+  const listed = await codexTurn(6);
   const windows = (structured(listed.computer[0]).windows ?? []).filter(
     (entry) => entry.pid === editorPid,
   );
@@ -303,8 +310,7 @@ async function setValueInOwnEditor() {
     },
   ]);
   await send(win, "codex, write the line into the document");
-  await answerCards(["get_window_state", "set_value", "get_window_state"], "approve");
-  const written = await codexTurn(5);
+  const written = await codexTurn(7);
   await evidence("real-07-set-value.json", written);
   const [beforeValue, setValue, afterValue] = written.computer;
   assert(
@@ -323,6 +329,118 @@ async function setValueInOwnEditor() {
   console.log(
     `acceptance: approved set_value landed and read back: ${JSON.stringify(setValue.result.structuredContent ?? setValue.result.content?.[0]?.text ?? "").slice(0, 300)}`,
   );
+
+  if (operatorTyping || exerciseInput) {
+    await permissionMode(/完全访问权限|Full access/);
+    const probe = join(isolated.home, "typing-probe");
+    await run("/usr/bin/swiftc", [
+      join(appDir, "scripts/mimi-window-server-probe.swift"),
+      "-o",
+      probe,
+    ]);
+    const marker = "CodeShell resumed after typing";
+    const typingSignal = join(isolated.home, "operator-is-typing");
+    if (exerciseInput) {
+      await app.evaluate(({ powerMonitor }, activity) => {
+        const fs = process.getBuiltinModule("node:fs");
+        const realIdle = powerMonitor.getSystemIdleTime.bind(powerMonitor);
+        powerMonitor.getSystemIdleTime = () => {
+          const sample = fs.statSync(activity, { throwIfNoEntry: false });
+          return sample
+            ? Math.min(realIdle(), Math.floor((Date.now() - sample.mtimeMs) / 1000))
+            : realIdle();
+        };
+      }, typingSignal + ".activity");
+    }
+    await cli.scriptCodex([
+      {
+        computer: [
+          readEditor,
+          {
+            name: "set_value",
+            arguments: { pid: editorPid, window_id: editorWindow, value: marker },
+            tokenFrom: { call: 0, role: "AXTextArea" },
+          },
+          readEditor,
+        ],
+        text: "real codex: verified typing yield",
+      },
+    ]);
+    // Prepare the composer before the target becomes active. Dispatch Enter
+    // inside this renderer only after input starts, keeping TextEdit in front.
+    const composer = win.locator("textarea:visible").last();
+    await composer.fill("codex, update the test document when its user pauses");
+    if (operatorTyping) {
+      await evidence("operator-typing-ready.json", {
+        pid: editorPid,
+        windowId: editorWindow,
+        documentText: VALUE,
+      });
+      console.log(
+        "acceptance: type x repeatedly for six seconds in the owned TextEdit document: " + VALUE,
+      );
+    }
+    const probeOperation = operatorTyping ? "observe-editor-typing" : "exercise-editor-input";
+    let probeFinished = false;
+    const [times] = await Promise.all([
+      run(probe, [probeOperation, String(editorPid), String(editorWindow), typingSignal])
+        .then(async (stdout) => {
+          const times = JSON.parse(
+            stdout
+              .trim()
+              .split("\n")
+              .find((line) => line.startsWith("{")),
+          );
+          await evidence("textedit-input-timing.json", { source: probeOperation, ...times });
+          return times;
+        })
+        .finally(() => {
+          probeFinished = true;
+        }),
+      (async () => {
+        await waitFor(
+          () =>
+            readFile(typingSignal).then(
+              () => true,
+              () => {
+                assert(!probeFinished, "Input probe ended before the first burst");
+                return false;
+              },
+            ),
+          "input in the fixture window",
+          30 * 60_000,
+        );
+        await composer.dispatchEvent("keydown", {
+          key: "Enter",
+          code: "Enter",
+          bubbles: true,
+          cancelable: true,
+        });
+      })(),
+    ]);
+    const turn = await codexTurn(8);
+    const notices = await app.evaluate(() => globalThis.fixturePresentation);
+    const matches = notices.filter((e) => e.pid === editorPid && e.windowId === editorWindow);
+    const held = matches.find(
+      (e) => e.kind === "held" && e.at >= times.firstKey && e.at <= times.lastKey,
+    );
+    const released = matches.find((e) => e.kind === "released" && e.at > times.lastKey);
+    const readText = (entry) =>
+      structured(entry).elements?.find((e) => e.role === "AXTextArea")?.value;
+    const typed = readText(turn.computer[0])?.includes("xx") === true;
+    const landed = readText(turn.computer[2]) === marker;
+    await evidence("real-typing-yield.json", {
+      source: probeOperation,
+      ...times,
+      notices: matches,
+      typed,
+      landed,
+    });
+    assert(
+      typed && held && released && landed,
+      "TextEdit did not show native typing, hold, release, and the subsequent write",
+    );
+  }
 
   // This driver exposes the window's title-bar buttons without a title or
   // subrole, so no element can be told to be "close" for certain. The document
@@ -359,6 +477,7 @@ try {
 
   app = await launchCodeShellElectron({
     appDir,
+    runtimeTimeoutMs: operatorTyping ? 35 * 60_000 : undefined,
     home: isolated.home,
     userDataDir: isolated.userDataDir,
     env: {
@@ -367,6 +486,85 @@ try {
       CODESHELL_E2E_COMPUTER_USE_BUNDLE: bundle,
       CODESHELL_E2E_STOP_SHORTCUT: "virtual",
     },
+  });
+  // This opted-in harness launches both fixture apps itself. Match their signed
+  // identities and system locations exactly before answering the native dialog.
+  await app.evaluate(({ dialog }, browserFixtures) => {
+    const original = dialog.showMessageBox.bind(dialog);
+    dialog.showMessageBox = (owner, options) => {
+      if (options?.title !== "电脑操控授权") return original(owner, options);
+      const allowed = [
+        ["com.apple.calculator", "/System/Applications/Calculator.app"],
+        ["com.apple.TextEdit", "/System/Applications/TextEdit.app"],
+        ...(browserFixtures
+          ? [
+              ["com.google.Chrome", "/Applications/Google Chrome.app"],
+              ["com.apple.Safari", "/Applications/Safari.app"],
+              [
+                "com.apple.Safari",
+                "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app",
+              ],
+            ]
+          : []),
+      ].some(
+        ([id, path]) =>
+          options.message === "允许这个会话操控 " + id + "？" &&
+          options.detail.split("\n")[0] === path,
+      );
+      (globalThis.fixtureGrantChoices ??= []).push({
+        allowed,
+        denied: !!globalThis.denyFixtureGrant,
+      });
+      return Promise.resolve({
+        response: allowed && !globalThis.denyFixtureGrant ? 2 : 0,
+        checkboxChecked: false,
+      });
+    };
+  }, process.argv.includes("--browser-fixtures"));
+  // Observe the presentation messages of this isolated Electron process. Keep only
+  // coordinates, source and visibility; the transport credential never leaves Main.
+  await app.evaluate(() => {
+    const channel = process
+      .getBuiltinModule("node:diagnostics_channel")
+      .channel("net.server.socket");
+    globalThis.fixturePresentation = [];
+    channel.subscribe(({ socket }) => {
+      const address = socket.server?.address();
+      if (typeof address !== "string" || !/\/cs-actor-[^/]+\/activity\.sock$/.test(address)) return;
+      let partial = "";
+      socket.on("data", (chunk) => {
+        partial += chunk;
+        const lines = partial.split("\n");
+        partial = lines.pop();
+        for (const line of lines) {
+          let event;
+          try {
+            event = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          if (event.type === "notice" && event.notice?.kind === "window") {
+            const { pid, windowId, visibility } = event.notice;
+            globalThis.fixturePresentation.push({ pid, windowId, visibility });
+          } else if (event.type === "notice" && ["held", "released"].includes(event.notice?.kind)) {
+            const { kind, pid, windowId } = event.notice;
+            globalThis.fixturePresentation.push({ kind, pid, windowId, at: Date.now() });
+          } else if (
+            event.phase &&
+            event.target &&
+            Number.isFinite(event.target.x) &&
+            Number.isFinite(event.target.y)
+          ) {
+            globalThis.fixturePresentation.push({
+              action: event.action,
+              source: event.targetSource,
+              x: event.target.x,
+              y: event.target.y,
+            });
+          }
+        }
+      });
+    });
   });
   win = await findCodeShellWindow(app);
   await win.setViewportSize({ width: 1360, height: 860 });
@@ -398,6 +596,29 @@ try {
 
   await registerProject(app, win, projectPath);
   await dismissTrust(win);
+  let companion;
+  if (process.argv.includes("--browser-fixtures")) {
+    await win.evaluate(() =>
+      globalThis.codeshell.pet.setPresence({ visible: true, mode: "moving" }),
+    );
+    companion = await waitFor(
+      () => app.windows().find((page) => page.url().endsWith("/mimi-companion.html")),
+      "the isolated companion renderer",
+    );
+    await companion.evaluate(() => {
+      const document = globalThis.document;
+      const sample = () => {
+        const card = document.querySelector(".mimi-work__card");
+        if (card?.checkVisibility()) globalThis.fixtureSawBackgroundCard = true;
+      };
+      new globalThis.MutationObserver(sample).observe(document.documentElement, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+      });
+      sample();
+    });
+  }
   await selectModel(win, "claude-code/sonnet");
   targetPid = await startApp(TARGET);
   console.log(`acceptance: started ${TARGET.name} in the background (pid ${targetPid})`);
@@ -480,10 +701,19 @@ try {
     `acceptance: AX press on "1" landed in pid ${targetPid}: display ${display(before) || "(empty)"} -> ${display(after)}`,
   );
 
+  const observedPress = (state, digit) => {
+    const token = buttons(state).find((button) => button.label === digit)?.element_token;
+    assert(token, "Missing observed Calculator button " + digit);
+    return { name: "click", arguments: { pid: targetPid, element_token: token } };
+  };
   // --- Stop mid-turn: the next real input is refused, and the display proves it.
   let calls = (await cli.computerCalls()).length;
   await cli.script([
-    { computer: [read, press("2")], holdMs: 30_000, afterSignal: [read, press("3"), read] },
+    {
+      computer: [read, press("2")],
+      holdMs: 30_000,
+      afterSignal: [read, observedPress(after, "3"), read],
+    },
   ]);
   await send(win, "press 2 and keep going until I stop you");
   await waitFor(
@@ -498,20 +728,15 @@ try {
   await evidence("real-03-stop.json", stopped);
   const [, second, afterSecond, refused, afterRefused] = stopped;
   assert(
-    second.result && !second.result.isError && display(afterSecond) === display(after) + "2",
-    `The press before Stop did not land: ${display(after)} -> ${display(afterSecond)}`,
-  );
-  assert(
-    refused.unresolved === undefined &&
+    second.result &&
+      !second.result.isError &&
+      refusal(afterSecond) === "app-permission" &&
       refusal(refused) === "session-cancelled" &&
-      display(afterRefused) === display(afterSecond),
-    `After Stop: ${refusal(refused) ?? "ran"}; display ${display(afterSecond)} -> ${display(afterRefused)}`,
+      refusal(afterRefused) === "app-permission",
+    "Stopped Claude turn retained app access",
   );
   await claudeTurn(win, cli, 3);
   await evidence("real-03-stopped.png");
-  console.log(
-    `acceptance: Stop refused the next press (session-cancelled); display stayed ${display(afterRefused)}`,
-  );
 
   // === A Codex session on the same real driver (app-server protocol: an
   // `mcpToolCall` item, then an approval elicitation naming no tool).
@@ -521,13 +746,10 @@ try {
     .click();
   await selectModel(win, CODEX_MODEL);
   await permissionMode(/默认权限|Default/);
-  const codexCard = win.getByText(/Codex (想操控你的电脑|wants to control your computer)/);
 
-  // Default permission: every call asks, the card names the real tool.
+  // Default mode obtains an application grant at the proxy.
   await cli.scriptCodex([{ computer: [read, press("4"), read], text: "real codex: pressed 4" }]);
   await send(win, "codex, press 4");
-  await codexCard.first().waitFor({ timeout: 30_000 });
-  await answerCards(["get_window_state", "click", "get_window_state"], "approve");
   const codexPressed = await codexTurn(1);
   await evidence("real-04-codex-press-4.json", codexPressed);
   const [codexBefore, codexClick, codexAfter] = codexPressed.computer;
@@ -538,41 +760,49 @@ try {
       codexClick.answer === "accept" &&
       codexClick.result &&
       !codexClick.result.isError &&
+      display(codexBefore) === display(after) + "2" &&
       display(codexAfter) === display(codexBefore) + "4",
     `The approved Codex press did not land: ${display(codexBefore)} -> ${display(codexAfter)}; ${JSON.stringify(codexClick).slice(0, 1500)}`,
   );
   await win.getByText("real codex: pressed 4").first().waitFor({ timeout: 15_000 });
   console.log(
-    `acceptance: Codex card named the tool; approved AX press landed: ${display(codexBefore)} -> ${display(codexAfter)}`,
+    `acceptance: Codex default mode used its application grant; AX press landed: ${display(codexBefore)} -> ${display(codexAfter)}`,
   );
 
-  // Deny: the decline reaches Codex and the driver is never called.
-  await cli.scriptCodex([{ computer: [read, press("5"), read], text: "real codex: denied" }]);
-  await send(win, "codex, press 5");
-  await codexCard.first().waitFor({ timeout: 30_000 });
-  await answerCards(
-    ["get_window_state", "click", "get_window_state"],
-    ["approve", "deny", "approve"],
+  const appGrant = await win.evaluate(async () =>
+    (await globalThis.codeshell.computerUse.status()).applicationGrants.find(
+      (g) => g.bundle === "com.apple.calculator",
+    ),
   );
+  assert(appGrant, "Calculator application grant is missing");
+  await win.evaluate((id) => globalThis.codeshell.computerUse.revokeApp(id), appGrant.id);
+  await app.evaluate(() => {
+    globalThis.denyFixtureGrant = true;
+  });
+  await cli.scriptCodex([
+    { computer: [observedPress(codexAfter, "5")], text: "real codex: denied" },
+  ]);
+  await send(win, "codex, press 5");
   const codexDenied = await codexTurn(2);
   await evidence("real-05-codex-deny.json", codexDenied);
-  const [deniedBefore, deniedClick, deniedAfter] = codexDenied.computer;
   assert(
-    deniedClick.asked &&
-      deniedClick.answer === "decline" &&
-      deniedClick.result === null &&
-      display(deniedAfter) === display(deniedBefore) &&
-      display(deniedBefore) === display(codexAfter),
-    `A denied Codex press changed something: ${display(deniedBefore)} -> ${display(deniedAfter)}; ${JSON.stringify(deniedClick).slice(0, 800)}`,
+    refusal(codexDenied.computer[0]) === "app-permission",
+    "The declined application grant did not block the press",
   );
   await win.getByText("real codex: denied").first().waitFor({ timeout: 15_000 });
-  console.log(`acceptance: Codex deny declined; the display stayed ${display(deniedAfter)}`);
+  await app.evaluate(() => {
+    globalThis.denyFixtureGrant = false;
+  });
 
   // Stop mid-turn (full access, so nothing asks): the next press is refused.
   await permissionMode(/完全访问权限|Full access/);
   calls = (await cli.computerCalls()).length;
   await cli.scriptCodex([
-    { computer: [read, press("6")], holdMs: 30_000, afterSignal: [read, press("7"), read] },
+    {
+      computer: [read, press("6")],
+      holdMs: 30_000,
+      afterSignal: [read, observedPress(codexAfter, "7"), read],
+    },
   ]);
   await send(win, "codex, press 6 and keep going until I stop you");
   await waitFor(async () => (await cli.computerCalls()).length >= calls + 2, "Codex's held press");
@@ -584,27 +814,162 @@ try {
   await evidence("real-06-codex-stop.json", codexStopped);
   const [, sixth, afterSixth, seventh, afterSeventh] = codexStopped;
   assert(
-    sixth.result && !sixth.result.isError && display(afterSixth) === display(deniedAfter) + "6",
-    `Codex's press before Stop did not land: ${display(deniedAfter)} -> ${display(afterSixth)}`,
-  );
-  assert(
-    seventh.unresolved === undefined &&
+    sixth.result &&
+      !sixth.result.isError &&
+      refusal(afterSixth) === "app-permission" &&
       refusal(seventh) === "session-cancelled" &&
-      display(afterSeventh) === display(afterSixth),
-    `After Codex Stop: ${refusal(seventh) ?? "ran"}; display ${display(afterSixth)} -> ${display(afterSeventh)}`,
+      refusal(afterSeventh) === "app-permission",
+    "Stopped Codex turn retained app access",
   );
   await codexTurn(3);
+  await cli.scriptCodex([{ computer: [read], text: "real codex: verified stop" }]);
+  await send(win, "read the calculator after stopping");
+  const verified = await codexTurn(4);
+  assert(
+    display(verified.computer[0]) === display(codexAfter) + "6",
+    "A stopped press changed the calculator display",
+  );
+  await win.getByText("real codex: verified stop").first().waitFor({ timeout: 15_000 });
   console.log(
-    `acceptance: Codex Stop refused the next press (session-cancelled); display stayed ${display(afterSeventh)}`,
+    "acceptance: a new turn verified that both stopped presses left the display unchanged",
+  );
+
+  const batch = {
+    name: "run_steps",
+    arguments: {
+      pid: targetPid,
+      window_id: windowId,
+      steps: ["8", "9"].map((name) => ({ click: { role: "button", name } })),
+      observe: {},
+    },
+  };
+  await cli.scriptCodex([{ computer: [batch, read], text: "real codex: verified batch" }]);
+  await send(win, "press 8 and 9 together and verify the result");
+  const batched = await codexTurn(5);
+  await evidence("real-07-run-steps.json", batched.computer);
+  assert(
+    batched.computer[0]?.result &&
+      !batched.computer[0].result.isError &&
+      display(batched.computer[1]) === display(verified.computer[0]) + "89",
+    "The real driver did not apply both scoped batch steps",
+  );
+  await win.getByText("real codex: verified batch").first().waitFor({ timeout: 15000 });
+  console.log(
+    "acceptance: run_steps executed both scoped actions and the calculator confirmed the resulting digits",
+  );
+
+  const observations = await app.evaluate(() => globalThis.fixturePresentation);
+  await evidence("real-calculator-presentation.json", observations);
+  assert(
+    observations.some(
+      (event) => event.pid === targetPid && event.windowId === windowId && event.visibility,
+    ),
+    "The window tracker did not report the owned calculator window",
+  );
+  const nativeAims = observations.filter((event) => event.source === "native-cursor");
+  const elementAims = observations.filter((event) => event.source === "element");
+  console.log(
+    `acceptance: --no-overlay reported ${nativeAims.length} native destinations and ${elementAims.length} observed element destinations`,
+  );
+  assert(
+    nativeAims.length || elementAims.length,
+    "No cursor destination reached the presentation channel",
   );
 
   // === set_value into a native text view of a TextEdit instance started here.
+  if (companion) {
+    const hidden = observations.some(
+      (event) =>
+        event.pid === targetPid && event.windowId === windowId && event.visibility === "hidden",
+    );
+    const visibleCard = await companion.evaluate(
+      () => globalThis.fixtureSawBackgroundCard === true,
+    );
+    await evidence("real-calculator-background-card.json", { hidden, visibleCard });
+    assert(
+      !hidden || visibleCard,
+      "The window tracker reported a hidden target but the companion showed no background card",
+    );
+  }
+  if (editorSkipped && (operatorTyping || exerciseInput)) throw new Error(editorSkipped);
   if (editorSkipped) console.log(`acceptance: set_value skipped — ${editorSkipped}`);
   else await setValueInOwnEditor();
 
+  if (process.argv.includes("--browser-fixtures")) {
+    const { verifyRealBrowserFixtures } = await import("./real-computer-browser-fixtures.mjs");
+    await permissionMode(/完全访问权限|Full access/);
+    let turnCount = (await cli.codexEvents()).filter((e) => e.event === "scripted-turn").length;
+    const invoke = async (computer, title) => {
+      const text = "fixture: " + title;
+      await cli.scriptCodex([{ computer, text }]);
+      await send(win, title);
+      const turn = await codexTurn(++turnCount);
+      await win.getByText(text, { exact: true }).first().waitFor({ timeout: 15_000 });
+      return turn.computer;
+    };
+    await verifyRealBrowserFixtures({
+      home: isolated.home,
+      async saveInBuiltIn(url, value) {
+        await selectModel(win, "claude-code/sonnet");
+        const text = "fixture: saved through the built-in browser";
+        const count = (await cli.invocations()).length;
+        const tools = [
+          { name: "browser_navigate", arguments: { url, show: "hidden" } },
+          { name: "browser_observe", arguments: {} },
+          {
+            name: "browser_act",
+            arguments: { action: "type", text: value },
+            refFrom: { call: 1, name: "Fixture draft" },
+          },
+          { name: "browser_observe", arguments: {} },
+          {
+            name: "browser_act",
+            arguments: { action: "click" },
+            refFrom: { call: 3, name: "Save fixture" },
+          },
+        ];
+        await cli.script([{ tools, text }]);
+        const start = performance.now();
+        await send(win, text);
+        const turn = await claudeTurn(win, cli, count + 1, { noCard: true });
+        await evidence(
+          "built-in-browser-steps.json",
+          turn.tools.map(({ name, status, body }) => {
+            let result;
+            try {
+              result = JSON.parse(body).result?.content?.[0]?.text;
+            } catch {
+              /* The fixture can return a plain-text missing-ref diagnostic. */
+            }
+            return { name, status, output: (result ?? body ?? "").slice(0, 1400) };
+          }),
+        );
+        assert(turn.tools.length === tools.length, "The built-in form sequence did not finish");
+        return {
+          tools: turn.tools.map((t) => t.name),
+          elapsedMs: Math.round(performance.now() - start),
+        };
+      },
+      invoke,
+      run,
+      pids,
+      waitFor,
+      assert,
+      evidence,
+    });
+  }
   assert(errors.length === 0, `Renderer errors: ${errors.map((e) => e.message).join("; ")}`);
   console.log("CodeShell external computer use real-driver acceptance: passed");
 } catch (error) {
+  if (app) {
+    const facts = await app
+      .evaluate(() => ({
+        choices: globalThis.fixtureGrantChoices,
+        events: globalThis.fixturePresentation,
+      }))
+      .catch(() => undefined);
+    if (facts) await evidence("real-failure-presentation.json", facts);
+  }
   await evidence("real-failure.png").catch(() => undefined);
   throw error;
 } finally {

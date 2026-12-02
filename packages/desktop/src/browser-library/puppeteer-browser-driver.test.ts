@@ -94,6 +94,58 @@ async function withPage(run: (page: Page, driver: PuppeteerBrowserDriver) => Pro
 describe("Puppeteer exact-node BrowserBridge", () => {
   beforeAll(startBrowser);
   test.skipIf(!executablePath)(
+    "inserts at the current selection and preserves surrounding text",
+    async () => {
+      await withPage(async (page, driver) => {
+        await page.setContent('<input aria-label="Draft" value="AB">');
+        const ref = (await driver.snapshot()).elements[0]!.ref;
+        await page.$eval("input", (field) => {
+          field.focus();
+          field.setSelectionRange(1, 1);
+        });
+        expect(await driver.insertText(ref, "中")).toMatchObject({ ok: true });
+        expect(await page.$eval("input", (field) => field.value)).toBe("A中B");
+      });
+    },
+  );
+  test.skipIf(!executablePath)(
+    "page text keeps a record title separate from the next form label",
+    async () => {
+      await withPage(async (page, driver) => {
+        await page.setContent(
+          "<h4>记录</h4><p>海图-<em>abc</em></p><label>备注<input></label><p hidden>已折叠</p>",
+        );
+        expect((await driver.readContent()).text).toMatch(/海图-abc\n+备注/);
+        expect((await driver.readContent()).text).not.toContain("已折叠");
+      });
+    },
+  );
+  test.skipIf(!executablePath)("only structural signals redact form values", async () => {
+    await withPage(async (page, driver) => {
+      const tokens = ["current-password", "new-password", "one-time-code", "cc-number", "cc-csc"];
+      await page.setContent(
+        '<input type="password" value="fixture-secret-password">' +
+          tokens
+            .map(
+              (token) =>
+                `<input autocomplete="section-test ${token}" value="fixture-secret-${token}">`,
+            )
+            .join("") +
+          '<label>Code <textarea autocomplete="ONE-TIME-CODE">fixture-secret-original</textarea></label>' +
+          '<input aria-label="Password" value="plain-example">',
+      );
+      await page.$eval("textarea", (field) => {
+        field.value = "fixture-secret-current";
+      });
+      const snapshot = await driver.snapshot();
+      expect(snapshot.elements.filter((element) => element.sensitive)).toHaveLength(7);
+      expect(JSON.stringify(snapshot)).not.toContain("fixture-secret");
+      expect(snapshot.elements.at(-1)).toMatchObject({ name: "Password", value: "plain-example" });
+      expect((await driver.readContent()).text).not.toContain("fixture-secret");
+    });
+  });
+
+  test.skipIf(!executablePath)(
     "waits for delayed visible text and a disappearing loading indicator",
     async () => {
       await withPage(async (page, driver) => {

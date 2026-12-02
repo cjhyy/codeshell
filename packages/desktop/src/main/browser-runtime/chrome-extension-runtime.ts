@@ -12,12 +12,7 @@ import {
   type BrowserActionRequest,
 } from "../browser-driver/automation-host.js";
 import { loadBrowserAutomationPolicy } from "../browser-driver/load-policy.js";
-import {
-  isDomainAllowed,
-  isSensitiveAction,
-  SENSITIVE_WORDS,
-  type BrowserAutomationPolicy,
-} from "../browser-driver/policy.js";
+import { isDomainAllowed, type BrowserAutomationPolicy } from "../browser-driver/policy.js";
 import {
   ChromeNativeBridgeServer,
   type ChromeExtensionMessage,
@@ -346,7 +341,7 @@ export class ChromeExtensionBackend {
         const snapshot = await driver.snapshot();
         grant.sensitiveRefs = new Set(
           snapshot.elements
-            .filter((element) => element.sensitive === true || hasHighConsequenceName(element.name))
+            .filter((element) => element.sensitive === true)
             .map((element) => element.ref),
         );
         return snapshot;
@@ -360,7 +355,7 @@ export class ChromeExtensionBackend {
       type: async (ref, text) => {
         const tab = await currentTab();
         if (!allowed(tab)) return blocked(tab.url);
-        if (grant.sensitiveRefs.has(ref) || isSensitiveAction({ action: "type", ref, text })) {
+        if (grant.sensitiveRefs.has(ref)) {
           return human("sensitive Chrome input requires the user");
         }
         return driver.type(ref, text);
@@ -615,13 +610,6 @@ function sanitizeChromeTab(value: unknown): ChromeTabInfo {
     title: typeof tab.title === "string" ? tab.title : "",
     active: tab.active === true,
   };
-}
-
-function hasHighConsequenceName(name: string): boolean {
-  const normalized = name.trim().toLowerCase();
-  return (
-    normalized.length > 0 && SENSITIVE_WORDS.some((word) => normalized.includes(word.toLowerCase()))
-  );
 }
 
 function hostOf(url: string): string {

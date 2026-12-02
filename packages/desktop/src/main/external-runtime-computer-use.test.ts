@@ -160,15 +160,9 @@ describe("Computer Use for external runtime sessions", () => {
     expect(externalComputerUse(request, ON, true)).toBeUndefined();
   });
 
-  test("the guidance separates the built-in browser from the rest of the desktop", () => {
+  test("the driver guidance explains observation, input and refusal", () => {
     const text = EXTERNAL_COMPUTER_USE_INSTRUCTIONS;
-    for (const phrase of [
-      "browser_navigate",
-      "built-in browser",
-      "their own browser",
-      "computer_input_refused",
-      "set_value",
-    ])
+    for (const phrase of ["get_window_state", "computer_input_refused", "set_value"])
       expect(text).toContain(phrase);
   });
 });

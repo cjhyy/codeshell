@@ -232,6 +232,17 @@ const petIpcReady = new Promise<void>((resolveReady) => {
   markPetIpcReady = resolveReady;
 });
 const mimiShell = createMimiPresenceShell({
+  ownerWindow: (session) =>
+    [...mainWindows].find(
+      (window) =>
+        !window.isDestroyed() && window.webContents.id === bridge?.panelOwnerWebContentsId(session),
+    ),
+  pendingApproval: async () =>
+    [...mainWindows].some(
+      (window) =>
+        !window.isDestroyed() &&
+        externalRuntime.approvals?.pendingForWindow(window.webContents.id).length,
+    ) || (await pendingMobileApprovals.replayForMimi()).length > 0,
   mainDirectory: __dirname,
   navigation: appRendererNavigation,
   mainWindows,
