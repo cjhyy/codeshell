@@ -312,11 +312,13 @@ export function useTranscriptBuckets({
   });
   useEffect(
     () =>
-      subscribeSessionPersistenceFlush(() => {
+      subscribeSessionPersistenceFlush((scope) => {
         for (const [projectKey, index] of Object.entries(sessionIndicesRef.current)) {
           const projectId = projectKey === NO_REPO_KEY ? null : projectKey;
           for (const session of index.sessions) {
             const bucket = bucketKey(projectId, session.id);
+            // A send persists only its own conversation.
+            if (scope && bucket !== scope.bucket) continue;
             const state = transcriptsRef.current[bucket];
             // Never flush a partial hydration over the durable snapshot. The
             // live-run case covers background buckets created by host events.

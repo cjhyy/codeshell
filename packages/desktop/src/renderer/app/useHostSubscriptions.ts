@@ -184,9 +184,10 @@ export function useHostSubscriptions({
   const [, refreshExternalApprovals] = useState(0);
   useEffect(
     () =>
-      subscribeSessionPersistenceFlush(() => {
+      subscribeSessionPersistenceFlush((scope) => {
         flushSync(() => {
-          for (const coalescer of coalescersRef.current.values()) coalescer.flush();
+          for (const [bucket, coalescer] of coalescersRef.current)
+            if (!scope || bucket === scope.bucket) coalescer.flush();
         });
       }, "events"),
     [coalescersRef],

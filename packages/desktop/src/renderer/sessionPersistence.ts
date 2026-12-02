@@ -141,6 +141,18 @@ type TranscriptOperation = {
 };
 
 type FlushPhase = "events" | "snapshots";
+/** One conversation, as `<project bucket segment>::<sessionId>`. */
+export type FlushScope = { bucket: string };
+type FlushListener = (scope?: FlushScope) => void;
+
+function operationBuckets(operation: TranscriptOperation): string[] {
+  return [
+    `${operation.projectKey}::${operation.sessionId}`,
+    ...(operation.moveToProjectKey
+      ? [`${operation.moveToProjectKey}::${operation.sessionId}`]
+      : []),
+  ];
+}
 
 /** Main owns persistence; this class owns one window's immediate projection and unacknowledged edits. */
 export class SessionPersistence {
@@ -173,7 +185,7 @@ export class SessionPersistence {
   private transcriptQueue: TranscriptOperation[] = [];
   private readonly listeners = new Set<() => void>();
   private readonly errorListeners = new Set<(error: unknown) => void>();
-  private readonly flushListeners: Record<FlushPhase, Set<() => void>> = {
+  private readonly flushListeners: Record<FlushPhase, Set<FlushListener>> = {
     events: new Set(),
     snapshots: new Set(),
   };
@@ -182,6 +194,12 @@ export class SessionPersistence {
   private unsubscribe?: () => void;
   private catalogWrite?: Promise<void>;
   private transcriptWrite?: Promise<void>;
+  /** Scoped flushes waiting for one conversation's queued writes. */
+  private transcriptWaiters: Array<{
+    bucket: string;
+    resolve: () => void;
+    reject: (error: unknown) => void;
+  }> = [];
 
   constructor(
     private readonly bridge: SessionPersistenceBridge,
@@ -337,7 +355,7 @@ export class SessionPersistence {
   }
 
   /** Stage renderer state that is still waiting for its debounced save. */
-  subscribeBeforeFlush(listener: () => void, phase: FlushPhase = "snapshots"): () => void {
+  subscribeBeforeFlush(listener: FlushListener, phase: FlushPhase = "snapshots"): () => void {
     this.flushListeners[phase].add(listener);
     return () => this.flushListeners[phase].delete(listener);
   }
@@ -475,11 +493,18 @@ export class SessionPersistence {
         }
         this.transcriptQueue.shift();
         this.trimTranscriptMemory(memoryTranscriptKey(operation.projectKey, operation.sessionId));
+        this.settleTranscriptWaiters();
       }
     };
-    this.transcriptWrite = write().finally(() => {
-      this.transcriptWrite = undefined;
-    });
+    this.transcriptWrite = write()
+      .catch((error) => {
+        // The failed head stays queued for a later flush; scoped callers see it now.
+        for (const waiter of this.transcriptWaiters.splice(0)) waiter.reject(error);
+        throw error;
+      })
+      .finally(() => {
+        this.transcriptWrite = undefined;
+      });
     void this.transcriptWrite.catch(this.reportError);
   }
 
@@ -576,18 +601,56 @@ export class SessionPersistence {
     }
   }
 
-  async flush(): Promise<void> {
+  private settleTranscriptWaiters(): void {
+    const queued = new Set(this.transcriptQueue.flatMap(operationBuckets));
+    this.transcriptWaiters = this.transcriptWaiters.filter((waiter) => {
+      if (queued.has(waiter.bucket)) return true;
+      waiter.resolve();
+      return false;
+    });
+  }
+
+  /**
+   * Without a scope, drain every pending write (quit, explicit migration).
+   * With one, stage and persist only that conversation: its queued snapshot
+   * writes move ahead of other conversations', so it waits at most for the
+   * one write already crossing IPC. The directory catalog is always drained.
+   */
+  async flush(scope?: FlushScope): Promise<void> {
     await this.initialize();
     // Event coalescers must commit to React before snapshot readers serialize,
     // irrespective of the order in which the owning hooks mounted.
     for (const phase of ["events", "snapshots"] as const) {
-      for (const listener of this.flushListeners[phase]) listener();
+      for (const listener of this.flushListeners[phase]) listener(scope);
     }
     this.scheduleCatalogWrite();
+    if (!scope) {
+      this.scheduleTranscriptWrite();
+      // The caller sees any failure; pending operations survive and a later
+      // flush retries the failed head before sending subsequent mutations.
+      await Promise.all([this.catalogWrite, this.transcriptWrite]);
+      return;
+    }
+    // Never reorder the operation already crossing IPC.
+    const fixed = this.transcriptWrite ? 1 : 0;
+    const rest = this.transcriptQueue.slice(fixed);
+    const mine = rest.filter((operation) => operationBuckets(operation).includes(scope.bucket));
+    if (mine.length) {
+      this.transcriptQueue = [
+        ...this.transcriptQueue.slice(0, fixed),
+        ...mine,
+        ...rest.filter((operation) => !mine.includes(operation)),
+      ];
+    }
+    const written = this.transcriptQueue.some((operation) =>
+      operationBuckets(operation).includes(scope.bucket),
+    )
+      ? new Promise<void>((resolve, reject) =>
+          this.transcriptWaiters.push({ bucket: scope.bucket, resolve, reject }),
+        )
+      : undefined;
     this.scheduleTranscriptWrite();
-    // The caller sees any failure; pending operations survive and a later
-    // flush retries the failed head before sending subsequent mutations.
-    await Promise.all([this.catalogWrite, this.transcriptWrite]);
+    await Promise.all([this.catalogWrite, written]);
   }
 
   dispose(): void {
@@ -628,12 +691,12 @@ export async function initializeSessionPersistence(): Promise<void> {
   await getSessionPersistence()?.initialize();
 }
 
-export async function flushSessionPersistence(): Promise<void> {
-  await getSessionPersistence()?.flush();
+export async function flushSessionPersistence(scope?: FlushScope): Promise<void> {
+  await getSessionPersistence()?.flush(scope);
 }
 
 export function subscribeSessionPersistenceFlush(
-  listener: () => void,
+  listener: FlushListener,
   phase: FlushPhase = "snapshots",
 ): () => void {
   return getSessionPersistence()?.subscribeBeforeFlush(listener, phase) ?? (() => undefined);
