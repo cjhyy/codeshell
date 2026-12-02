@@ -142,6 +142,7 @@ async function mount({ width = 1440, theme = "light", role = "admin" } = {}) {
             active: state.users.filter((user) => !user.disabled).length,
             disabled: state.users.filter((user) => user.disabled).length,
             administrators: 1,
+            registeredLast7Days: 4,
           },
           sessions: { active: state.users.reduce((sum, user) => sum + user.sessionCount, 0) },
           auditEvents: state.events.length,

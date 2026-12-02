@@ -582,3 +582,22 @@
     padding: 22px;
   }
 }
+
+.admin-invite-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.admin-invite-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 0;
+  border-top: 1px solid var(--border);
+}
+.admin-invite-list small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+}

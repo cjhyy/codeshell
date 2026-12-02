@@ -847,7 +847,7 @@
   background: #ffad79;
 }
 .public-hero h1 {
-  font-size: clamp(40px, 4.3vw, 64px);
+  font-size: clamp(33px, 3.3vw, 48px);
 }
 .public-hero h1 em {
   color: #ffb587;

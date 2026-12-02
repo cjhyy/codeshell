@@ -27,6 +27,7 @@ interface AccountSessionContext {
   error: string;
   status: string;
   registrationAllowed: boolean;
+  invitationRequired: boolean;
   githubEnabled: boolean;
   loginCapabilitiesLoading: boolean;
   loginCapabilitiesError: string;
@@ -35,10 +36,10 @@ interface AccountSessionContext {
   restore: () => Promise<void>;
   signIn: (
     mode: "login" | "register",
-    values: { username: string; password: string; displayName?: string },
+    values: { username: string; password: string; displayName?: string; inviteCode?: string },
   ) => Promise<boolean>;
   logout: () => Promise<boolean>;
-  github: (mode: "login" | "link") => Promise<void>;
+  github: (mode: "login" | "link", inviteCode?: string) => Promise<void>;
   cancelGithub: () => void;
   clearError: () => void;
   workspaceActive: (identity: string) => boolean;
@@ -70,6 +71,7 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
   const [accountReachable, setAccountReachable] = React.useState(true);
   const [capabilities, setCapabilities] = React.useState({
     registrationAllowed: false,
+    invitationRequired: false,
     githubEnabled: false,
   });
   const [loginCapabilitiesLoading, setLoginCapabilitiesLoading] = React.useState(false);
@@ -109,13 +111,18 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
         setDeploymentReachable(true);
         setCapabilities({
           registrationAllowed: value.registrationAllowed,
+          invitationRequired: value.invitationRequired === true,
           githubEnabled: value.githubEnabled,
         });
       }
     } catch (cause) {
       if (live()) {
         setDeploymentReachable(false);
-        setCapabilities({ registrationAllowed: false, githubEnabled: false });
+        setCapabilities({
+          registrationAllowed: false,
+          invitationRequired: false,
+          githubEnabled: false,
+        });
         setLoginCapabilitiesError(
           cause instanceof Error && cause.name !== "TimeoutError"
             ? cause.message
@@ -360,7 +367,7 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
       if (active(epoch)) setWorking(false);
     }
   };
-  const github: AccountSessionContext["github"] = async (mode) => {
+  const github: AccountSessionContext["github"] = async (mode, inviteCode) => {
     if (
       busyRef.current ||
       !ready ||
@@ -444,7 +451,11 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
       };
       const start =
         mode === "login"
-          ? await api.nativeRequest<Start>("/github/start", { codeChallenge }, beforeFence)
+          ? await api.nativeRequest<Start>(
+              "/github/start",
+              { codeChallenge, ...(inviteCode ? { inviteCode } : {}) },
+              beforeFence,
+            )
           : await api.request<Start>(
               "/github/start",
               "POST",

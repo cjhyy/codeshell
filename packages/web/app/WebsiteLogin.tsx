@@ -22,6 +22,9 @@ export function WebsiteLogin({
   const [register, setRegister] = React.useState(registration || websiteAuth === "signup");
   const [username, setUsername] = React.useState("");
   const [password, setPassword] = React.useState("");
+  const [inviteCode, setInviteCode] = React.useState("");
+  const inviteNeeded = register && account.invitationRequired;
+  const validInvite = /^CS-[A-Za-z0-9_-]{22}$/.test(inviteCode.trim());
   const [showPassword, setShowPassword] = React.useState(false);
   const [validation, setValidation] = React.useState("");
   React.useEffect(() => {
@@ -46,6 +49,10 @@ export function WebsiteLogin({
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     setValidation("");
+    if (inviteNeeded && !validInvite) {
+      setValidation("请输入管理员发给你的完整邀请码。");
+      return;
+    }
     if (!/^[a-z0-9][a-z0-9._-]{2,63}$/i.test(username.trim())) {
       setValidation("用户名须为 3–64 位字母、数字、点、下划线或连字符。");
       return;
@@ -58,9 +65,11 @@ export function WebsiteLogin({
       await account.signIn(register ? "register" : "login", {
         username: username.trim().toLowerCase(),
         password,
+        ...(inviteNeeded ? { inviteCode: inviteCode.trim() } : {}),
       })
     ) {
       setPassword("");
+      setInviteCode("");
       setShowPassword(false);
     }
   };
@@ -131,6 +140,26 @@ export function WebsiteLogin({
             </div>
           ) : null}
           <form onSubmit={(event) => void submit(event)}>
+            {inviteNeeded ? (
+              <label>
+                邀请码
+                <input
+                  aria-label="邀请码"
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  maxLength={25}
+                  required
+                  value={inviteCode}
+                  onChange={(event) => setInviteCode(event.target.value)}
+                  disabled={account.busy}
+                  aria-describedby="account-invite-help"
+                />
+                <small id="account-invite-help">
+                  当前仅限邀请注册。请向管理员领取，每个码可创建一个账号。
+                </small>
+              </label>
+            ) : null}
             <label>
               用户名
               <input
@@ -199,11 +228,22 @@ export function WebsiteLogin({
                 disabled={
                   account.busy || account.loginCapabilitiesLoading || !account.githubEnabled
                 }
-                onClick={() => void account.github("login")}
+                onClick={() => {
+                  if (inviteNeeded && !validInvite) {
+                    setValidation("请输入管理员发给你的完整邀请码。");
+                    return;
+                  }
+                  setValidation("");
+                  void account.github("login", inviteNeeded ? inviteCode.trim() : undefined);
+                }}
               >
                 使用 GitHub 继续
               </button>
-              <p className="website-hint">首次登录会按服务设置创建账号，工具访问另行授权。</p>
+              <p className="website-hint">
+                {account.invitationRequired
+                  ? "已绑定的 GitHub 账号可直接登录，首次注册需要邀请码。"
+                  : "首次登录会按服务设置创建账号，工具访问另行授权。"}
+              </p>
             </div>
           ) : null}
           {account.registrationAllowed && websiteAuth ? (

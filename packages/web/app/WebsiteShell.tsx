@@ -635,6 +635,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
                 [
                   ["summary", "概览"],
                   ["users", "账号管理"],
+                  ...(account.invitationRequired ? [["invitations", "邀请码"] as const] : []),
                   ["audit", "操作记录"],
                 ] as const
               ).map(([section, label]) => (
