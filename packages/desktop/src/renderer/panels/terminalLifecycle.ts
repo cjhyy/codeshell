@@ -46,7 +46,8 @@ export async function forgetSessionTerminals(bucket: string): Promise<void> {
   const { tabs } = mergeLegacyTerminalTabs(snap.tabs, snap.activeId);
   const ids = tabs.flatMap((t) =>
     t.kind === "terminal"
-      ? (parseTerminalTabsState(t.restore)?.terminals.map((e) => e.id) ?? [])
+      ? // A tab that never reported its shells still owns the one keyed by its id.
+        (parseTerminalTabsState(t.restore)?.terminals.map((e) => e.id) ?? [t.id])
       : [],
   );
   await Promise.all(

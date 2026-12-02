@@ -5,13 +5,17 @@ import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { closeTerminals, forgetSessionTerminals } from "./terminalLifecycle";
 import { translate } from "../i18n/translate";
 
+let focusCalls = 0;
+
 class FakeTerminal {
   cols = 80;
   rows = 24;
   buffer = { active: { getLine: () => undefined } };
   loadAddon() {}
   open() {}
-  focus() {}
+  focus() {
+    focusCalls++;
+  }
   write() {}
   dispose() {}
   attachCustomKeyEventHandler() {}
@@ -84,6 +88,7 @@ beforeEach(() => {
   });
   starts.length = 0;
   kills.length = 0;
+  focusCalls = 0;
   busyMap.clear();
   Object.assign(window, {
     codeshell: {
@@ -253,6 +258,87 @@ describe("TerminalPanel sub-tabs", () => {
     expect(kills.map((k) => k.historyKey ?? "probe")).toEqual(["probe", "term:terminal-1"]);
   });
 
+  const twoShells = {
+    v: 1,
+    terminals: [{ id: "terminal-1" }, { id: "terminal-2" }],
+    activeId: "terminal-1",
+  };
+  const allNodes = () => {
+    const all: Element[] = [];
+    const walk = (node: Element) => {
+      all.push(node);
+      for (const child of Array.from(node.children)) walk(child);
+    };
+    walk(container);
+    return all;
+  };
+  const selectedTab = () =>
+    allNodes().find(
+      (node) =>
+        node.getAttribute("role") === "tab" && node.getAttribute("aria-selected") === "true",
+    )!;
+
+  test("arrow keys in the sub-tab strip switch shells without pulling focus into xterm", async () => {
+    const seen: Array<{ activeId: string | null }> = [];
+    await act(async () => {
+      root?.render(
+        <TerminalPanel
+          cwd="/repo"
+          bucket="p::s"
+          tabId="terminal-1"
+          restore={twoShells}
+          onRestoreChange={(v) => seen.push(v)}
+        />,
+      );
+      await flushMicrotasks();
+    });
+    const tab = selectedTab();
+    await act(async () => {
+      reactProps(tab).onKeyDown({ key: "ArrowRight", currentTarget: tab, preventDefault() {} });
+      await flushMicrotasks();
+    });
+    expect(seen.at(-1)?.activeId).toBe("terminal-2");
+    expect(selectedTab().getAttribute("id")).toBe("terminal-sub-terminal-1-tab-terminal-2");
+    expect(focusCalls).toBe(0);
+  });
+
+  test("clicking a sub-tab moves focus into that shell", async () => {
+    await act(async () => {
+      root?.render(
+        <TerminalPanel cwd="/repo" bucket="p::s" tabId="terminal-1" restore={twoShells} />,
+      );
+      await flushMicrotasks();
+    });
+    const nodes = allNodes();
+    const strip = nodes.find((node) => typeof reactProps(node).onClickCapture === "function")!;
+    const second = nodes.find(
+      (node) => node.getAttribute("id") === "terminal-sub-terminal-1-tab-terminal-2",
+    )!;
+    await act(async () => {
+      reactProps(strip).onClickCapture();
+      reactProps(second).onClick();
+      reactProps(strip).onClick();
+      await flushMicrotasks();
+    });
+    expect(selectedTab()).toBe(second);
+    expect(focusCalls).toBe(1);
+  });
+
+  test("each shell body is the tabpanel its sub-tab controls", async () => {
+    await act(async () => {
+      root?.render(
+        <TerminalPanel cwd="/repo" bucket="p::s" tabId="terminal-1" restore={twoShells} />,
+      );
+      await flushMicrotasks();
+    });
+    const tab = selectedTab();
+    const body = allNodes().find(
+      (node) => node.getAttribute("id") === tab.getAttribute("aria-controls"),
+    )!;
+    expect(body.getAttribute("role")).toBe("tabpanel");
+    expect(body.getAttribute("aria-labelledby")).toBe(tab.getAttribute("id"));
+  });
+
   test("a busy shell stays open when there is no dialog to confirm", async () => {
     busyMap.set("term:p::s:terminal-1@window-7", "vim");
     let removed = 0;
@@ -341,5 +427,18 @@ describe("terminal lifecycle", () => {
     await forgetSessionTerminals("p::s");
     expect(kills.map((k) => k.historyKey)).toEqual(["term:terminal-1", "term:terminal-4"]);
     expect(kills.some((k) => k.probe)).toBe(false);
+  });
+
+  test("a terminal tab that never saved its shells still forgets the one keyed by its id", async () => {
+    localStorage.getItem = () =>
+      JSON.stringify({
+        open: true,
+        tabs: [{ id: "terminal-7", kind: "terminal" }],
+        activeId: "terminal-7",
+      });
+    await forgetSessionTerminals("p::s");
+    expect(kills).toEqual([
+      { sessionId: "term:p::s:terminal-7@window-7", historyKey: "term:terminal-7" },
+    ]);
   });
 });

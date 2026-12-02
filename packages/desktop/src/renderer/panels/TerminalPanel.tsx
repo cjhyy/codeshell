@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Copy, Plus, SquareTerminal, TerminalSquare } from "lucide-react";
+import { Check, Copy, Plus, SquareTerminal } from "lucide-react";
 import { copyText } from "../lib/clipboard";
 import {
   Terminal,
@@ -20,6 +20,7 @@ import {
   addTerminal,
   closeTerminal,
   cycleTerminal,
+  MAX_TERMINALS,
   parseTerminalTabsState,
   renameTerminal,
   terminalHistoryKey,
@@ -93,16 +94,23 @@ export function TerminalPanel({
     }
     setState((s) => closeTerminal(s, id));
   };
-  const add = () =>
-    setState((s) =>
-      addTerminal(
-        s,
-        nextPanelTabId(
-          "terminal",
-          s.terminals.map((e) => ({ id: e.id, kind: "terminal" })),
-        ),
-      ),
+  // Move keyboard focus into a shell only when the user picked it by pointer,
+  // Ctrl+Tab or "+". Arrow keys in the strip keep focus on the strip.
+  const [focusTarget, setFocusTarget] = useState<{ id: string; n: number } | null>(null);
+  const focusShell = (id: string | null) => {
+    if (id) setFocusTarget((prev) => ({ id, n: (prev?.n ?? 0) + 1 }));
+  };
+  const pointerActivate = useRef(false);
+  const add = () => {
+    const current = stateRef.current;
+    if (current.terminals.length >= MAX_TERMINALS) return;
+    const id = nextPanelTabId(
+      "terminal",
+      current.terminals.map((e) => ({ id: e.id, kind: "terminal" })),
     );
+    setState((s) => addTerminal(s, id));
+    focusShell(id);
+  };
 
   const title = t("panels.terminal.title");
   const many = state.terminals.length > 1;
@@ -114,10 +122,22 @@ export function TerminalPanel({
         if (!(event.target instanceof HTMLElement) || !event.target.closest(".xterm")) return;
         event.preventDefault();
         event.stopPropagation();
-        setState((s) => cycleTerminal(s, event.shiftKey ? -1 : 1));
+        const next = cycleTerminal(stateRef.current, event.shiftKey ? -1 : 1);
+        setState(next);
+        focusShell(next.activeId);
       }}
     >
-      <div className="flex shrink-0 items-center gap-1 border-b border-border/70 px-1.5">
+      <div
+        className="flex shrink-0 items-center gap-1 border-b border-border/70 px-1.5"
+        // A click (pointer, or Enter/Space on a tab) activates through onActivate
+        // between these two handlers; arrow-key navigation never sets the flag.
+        onClickCapture={() => {
+          pointerActivate.current = true;
+        }}
+        onClick={() => {
+          pointerActivate.current = false;
+        }}
+      >
         <PanelTabStrip
           tabs={state.terminals.map((e, i) => ({
             id: e.id,
@@ -130,7 +150,10 @@ export function TerminalPanel({
           hidden={false}
           label={title}
           closeLabel={t("panels.common.closeTab")}
-          onActivate={(id) => setState((s) => ({ ...s, activeId: id }))}
+          onActivate={(id) => {
+            setState((s) => ({ ...s, activeId: id }));
+            if (pointerActivate.current) focusShell(id);
+          }}
           onRename={(id, name) => setState((s) => renameTerminal(s, id, name))}
           onClose={(id) => void close(id)}
         />
@@ -139,7 +162,8 @@ export function TerminalPanel({
           aria-label={t("panels.terminal.newTab")}
           title={t("panels.terminal.newTab")}
           onClick={add}
-          className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent"
+          disabled={state.terminals.length >= MAX_TERMINALS}
+          className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent disabled:opacity-40"
         >
           <Plus size={14} />
         </button>
@@ -152,6 +176,9 @@ export function TerminalPanel({
           historyKey={terminalHistoryKey(e.id)}
           engineSessionId={engineSessionId}
           active={e.id === state.activeId}
+          focusRequest={focusTarget?.id === e.id ? focusTarget.n : 0}
+          domId={`terminal-sub-${tabId}-body-${e.id}`}
+          labelledBy={`terminal-sub-${tabId}-tab-${e.id}`}
         />
       ))}
     </div>
@@ -167,6 +194,11 @@ interface ViewProps {
   historyKey: string;
   engineSessionId?: string | null;
   active: boolean;
+  /** Bumped when this shell should take keyboard focus; 0 = never asked. */
+  focusRequest: number;
+  /** Matches the sub-tab strip's aria-controls / tab button id. */
+  domId: string;
+  labelledBy: string;
 }
 
 /**
@@ -174,7 +206,16 @@ interface ViewProps {
  * node-pty in main over IPC. term.onData → pty:write; pty:data → term.write;
  * a ResizeObserver keeps the pty's cols/rows in sync via FitAddon.
  */
-function TerminalView({ cwd, ptyBase, historyKey, engineSessionId, active }: ViewProps) {
+function TerminalView({
+  cwd,
+  ptyBase,
+  historyKey,
+  engineSessionId,
+  active,
+  focusRequest,
+  domId,
+  labelledBy,
+}: ViewProps) {
   const { t } = useT();
   // Capture in a ref so the xterm-building effect (keyed on sessionId only) can
   // read the latest translator without re-running on a language switch (which
@@ -366,17 +407,18 @@ function TerminalView({ cwd, ptyBase, historyKey, engineSessionId, active }: Vie
 
   // Declared after the xterm effect so termRef is set on the first run.
   useEffect(() => {
-    if (active) termRef.current?.focus();
-  }, [active]);
+    if (focusRequest > 0) termRef.current?.focus();
+  }, [focusRequest]);
 
   return (
     <div
+      id={domId}
+      role="tabpanel"
+      aria-labelledby={labelledBy}
       hidden={!active}
       className={active ? "flex min-h-0 flex-1 flex-col bg-background" : "hidden"}
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
-        <TerminalSquare size={15} aria-hidden="true" className="shrink-0 text-muted-foreground" />
-        <span className="text-xs font-medium text-foreground">{t("panels.terminal.title")}</span>
         <span
           className="min-w-0 truncate font-mono text-xs text-muted-foreground"
           title={spawnCwd ?? "~"}

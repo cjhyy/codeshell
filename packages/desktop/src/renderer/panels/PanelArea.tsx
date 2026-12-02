@@ -509,6 +509,8 @@ function ResolvedPanelArea({
     }
   };
   // Terminal closes finish after an await; use the latest tabs, not a stale render's.
+  const activeTabsRef = useRef(activeTabs);
+  activeTabsRef.current = activeTabs;
   const removeTabRef = useRef(removeTab);
   removeTabRef.current = removeTab;
   const onRemoveTab = useCallback((id: string) => removeTabRef.current(id), []);
@@ -530,8 +532,15 @@ function ResolvedPanelArea({
         confirmLabel: t("panels.terminal.closeBusyConfirm"),
         destructive: true,
       }),
-    ).then((closed) => {
-      if (closed) removeTabRef.current(id);
+    ).then(async (closed) => {
+      if (!closed) return;
+      // A shell opened while the confirmation was up is closed with the tab.
+      const latest = activeTabsRef.current.find((candidate) => candidate.id === id);
+      const added = (parseTerminalTabsState(latest?.restore)?.terminals ?? [])
+        .map((e) => e.id)
+        .filter((terminalId) => !ids.includes(terminalId));
+      if (added.length > 0) await closeTerminals(bucket, added, async () => true);
+      removeTabRef.current(id);
     });
   };
 
