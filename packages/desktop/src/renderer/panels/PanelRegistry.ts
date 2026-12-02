@@ -28,8 +28,12 @@ const TerminalPanel = lazy(async () => ({
 
 interface TerminalPanelProps {
   cwd: string | null;
-  sessionId: string;
+  bucket: string;
+  tabId: string;
   engineSessionId?: string | null;
+  restore?: unknown;
+  onRestoreChange?: (value: unknown) => void;
+  onCloseTab?: () => void;
 }
 import { BackgroundShellPanel } from "./BackgroundShellPanel";
 import { CCRoomView } from "../cc-room/CCRoomView";
@@ -76,6 +80,11 @@ export interface PanelRenderContext extends PanelAvailabilityContext {
   builtinPanelAppHost?: DesktopBuiltinPanelAppHost;
   /** Renderer readiness only; Main still derives and validates all window authority. */
   onPanelAppStateChange?: PanelAppStateChange;
+  /** This tab's saved rebuild recipe (see transcripts PanelStateSnapshot). */
+  restore?: unknown;
+  onRestoreChange?: (value: unknown) => void;
+  /** Remove this tab without running the dock's close flow again. */
+  onCloseTab?: () => void;
 }
 
 export type PanelOwner =
@@ -180,25 +189,33 @@ const BUILTIN_PANEL_ENTRIES: PanelEntry[] = [
         gitAvailable: gitReviewAvailable === true,
       }),
   }),
-  builtin({
-    key: "terminal",
-    title: { kind: "i18n", key: "panels.kinds.terminal" },
-    icon: SquareTerminal,
-    order: 30,
-    enabled: alwaysEnabled,
-    render: ({ cwd, bucket, tabId, engineSessionId }) =>
-      createElement(
-        Suspense,
-        // No spinner: the chunk is local and resolves in a frame or two, so a
-        // flash of loading UI would be more distracting than an empty panel.
-        { fallback: null },
-        createElement(TerminalPanel, {
-          cwd,
-          sessionId: `term:${bucket}:${tabId}`,
-          engineSessionId,
-        }),
-      ),
-  }),
+  {
+    // One terminal tab per dock; its shells are sub-tabs inside TerminalPanel.
+    ...builtin({
+      key: "terminal",
+      title: { kind: "i18n", key: "panels.kinds.terminal" },
+      icon: SquareTerminal,
+      order: 30,
+      enabled: alwaysEnabled,
+      render: ({ cwd, bucket, tabId, engineSessionId, restore, onRestoreChange, onCloseTab }) =>
+        createElement(
+          Suspense,
+          // No spinner: the chunk is local and resolves in a frame or two, so a
+          // flash of loading UI would be more distracting than an empty panel.
+          { fallback: null },
+          createElement(TerminalPanel, {
+            cwd,
+            bucket,
+            tabId,
+            engineSessionId,
+            restore,
+            onRestoreChange,
+            onCloseTab,
+          }),
+        ),
+    }),
+    singleton: true,
+  },
   builtin({
     key: "shells",
     title: { kind: "i18n", key: "panels.kinds.shells" },

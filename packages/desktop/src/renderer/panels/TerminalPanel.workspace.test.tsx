@@ -3,6 +3,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { closeTerminals, forgetSessionTerminals } from "./terminalLifecycle";
+import { translate } from "../i18n/translate";
 
 class FakeTerminal {
   cols = 80;
@@ -34,6 +35,20 @@ mock.module("@xterm/addon-fit", () => ({ FitAddon: FakeFitAddon }));
 
 const { TerminalPanel } = await import("./TerminalPanel");
 
+function reactProps(node: Element): Record<string, any> {
+  const key = Object.keys(node).find((candidate) => candidate.startsWith("__reactProps$"));
+  return key ? (node as unknown as Record<string, any>)[key] : {};
+}
+
+function buttonLabelled(node: Element, label: string): Element | undefined {
+  if (node.getAttribute?.("aria-label") === label) return node;
+  for (const child of Array.from(node.children)) {
+    const found = buttonLabelled(child, label);
+    if (found) return found;
+  }
+  return undefined;
+}
+
 let root: Root | null = null;
 let container: HTMLElement;
 const starts: Array<{
@@ -42,6 +57,7 @@ const starts: Array<{
   cols: number;
   rows: number;
   engineSessionId?: string;
+  historyKey?: string;
 }> = [];
 
 const kills: Array<{ sessionId: string; historyKey?: string; probe?: boolean }> = [];
@@ -103,12 +119,13 @@ afterEach(async () => {
 describe("TerminalPanel workspace root", () => {
   test("uses the resolved root for its first PTY and never respawns that tab in another cwd", async () => {
     await act(async () => {
-      root?.render(<TerminalPanel cwd="/repo/.worktrees/feature" sessionId="term:bucket:1" />);
+      root?.render(<TerminalPanel cwd="/repo/.worktrees/feature" bucket="bucket" tabId="1" />);
       await flushMicrotasks();
     });
     expect(starts).toEqual([
       {
         sessionId: "term:bucket:1@window-7",
+        historyKey: "term:1",
         cwd: "/repo/.worktrees/feature",
         cols: 80,
         rows: 24,
@@ -116,7 +133,7 @@ describe("TerminalPanel workspace root", () => {
     ]);
 
     await act(async () => {
-      root?.render(<TerminalPanel cwd="/repo" sessionId="term:bucket:1" />);
+      root?.render(<TerminalPanel cwd="/repo" bucket="bucket" tabId="1" />);
       await flushMicrotasks();
     });
     expect(starts).toHaveLength(1);
@@ -126,7 +143,8 @@ describe("TerminalPanel workspace root", () => {
       root?.render(
         <TerminalPanel
           cwd="/repo/.worktrees/feature"
-          sessionId="term:bucket:2"
+          bucket="bucket"
+          tabId="2"
           engineSessionId="engine-1"
         />,
       );
@@ -136,12 +154,124 @@ describe("TerminalPanel workspace root", () => {
     expect(starts).toEqual([
       {
         sessionId: "term:bucket:2@window-7",
+        historyKey: "term:2",
         cwd: "/repo/.worktrees/feature",
         engineSessionId: "engine-1",
         cols: 80,
         rows: 24,
       },
     ]);
+  });
+});
+
+describe("TerminalPanel sub-tabs", () => {
+  test("restores every saved terminal and starts each with its history key", async () => {
+    await act(async () => {
+      root?.render(
+        <TerminalPanel
+          cwd="/repo"
+          bucket="p::s"
+          tabId="terminal-1"
+          restore={{
+            v: 1,
+            terminals: [{ id: "terminal-1" }, { id: "terminal-9", name: "srv" }],
+            activeId: "terminal-9",
+          }}
+        />,
+      );
+      await flushMicrotasks();
+    });
+    expect(starts.map((s) => [s.sessionId, s.historyKey])).toEqual([
+      ["term:p::s:terminal-1@window-7", "term:terminal-1"],
+      ["term:p::s:terminal-9@window-7", "term:terminal-9"],
+    ]);
+  });
+
+  test("reports its state so the dock can persist it", async () => {
+    const seen: unknown[] = [];
+    await act(async () => {
+      root?.render(
+        <TerminalPanel
+          cwd="/repo"
+          bucket="p::s"
+          tabId="terminal-1"
+          onRestoreChange={(v) => seen.push(v)}
+        />,
+      );
+      await flushMicrotasks();
+    });
+    expect(seen.at(-1)).toEqual({
+      v: 1,
+      terminals: [{ id: "terminal-1" }],
+      activeId: "terminal-1",
+    });
+  });
+
+  test("a new shell gets a fresh id and its own history key", async () => {
+    const seen: Array<{ terminals: Array<{ id: string }>; activeId: string | null }> = [];
+    await act(async () => {
+      root?.render(
+        <TerminalPanel
+          cwd="/repo"
+          bucket="p::s"
+          tabId="terminal-1"
+          onRestoreChange={(v) => seen.push(v)}
+        />,
+      );
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      reactProps(buttonLabelled(container, translate("zh", "panels.terminal.newTab"))!).onClick();
+      await flushMicrotasks();
+    });
+    const ids = seen.at(-1)!.terminals.map((e) => e.id);
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).toBe("terminal-1");
+    expect(ids[1]).toMatch(/^terminal-\d+$/);
+    expect(ids[1]).not.toBe("terminal-1");
+    expect(seen.at(-1)!.activeId).toBe(ids[1]!);
+    expect(starts.at(-1)!.historyKey).toBe(`term:${ids[1]}`);
+  });
+
+  test("closing the last idle shell removes the dock tab", async () => {
+    let removed = 0;
+    await act(async () => {
+      root?.render(
+        <TerminalPanel cwd="/repo" bucket="p::s" tabId="terminal-1" onCloseTab={() => removed++} />,
+      );
+      await flushMicrotasks();
+    });
+    const close = buttonLabelled(
+      container,
+      `${translate("zh", "panels.common.closeTab")}: ${translate("zh", "panels.terminal.title")}`,
+    )!;
+    await act(async () => {
+      reactProps(close).onClick({ currentTarget: close });
+      await flushMicrotasks();
+    });
+    expect(removed).toBe(1);
+    expect(kills.map((k) => k.historyKey ?? "probe")).toEqual(["probe", "term:terminal-1"]);
+  });
+
+  test("a busy shell stays open when there is no dialog to confirm", async () => {
+    busyMap.set("term:p::s:terminal-1@window-7", "vim");
+    let removed = 0;
+    await act(async () => {
+      root?.render(
+        <TerminalPanel cwd="/repo" bucket="p::s" tabId="terminal-1" onCloseTab={() => removed++} />,
+      );
+      await flushMicrotasks();
+    });
+    const close = buttonLabelled(
+      container,
+      `${translate("zh", "panels.common.closeTab")}: ${translate("zh", "panels.terminal.title")}`,
+    )!;
+    await act(async () => {
+      reactProps(close).onClick({ currentTarget: close });
+      await flushMicrotasks();
+    });
+    expect(removed).toBe(0);
+    expect(kills.every((k) => k.probe)).toBe(true);
   });
 });
 

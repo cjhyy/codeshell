@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Copy, TerminalSquare } from "lucide-react";
+import { Check, Copy, Plus, SquareTerminal, TerminalSquare } from "lucide-react";
 import { copyText } from "../lib/clipboard";
 import {
   Terminal,
@@ -12,14 +12,161 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { findTerminalLinks, splitPathAndLine } from "./terminalLinks";
 import { useT } from "../i18n/I18nProvider";
+import { useOptionalConfirm } from "../ui/DialogProvider";
+import { PanelTabStrip } from "./PanelTabStrip";
+import { nextPanelTabId } from "./panelTabIds";
+import { closeTerminals } from "./terminalLifecycle";
+import {
+  addTerminal,
+  closeTerminal,
+  cycleTerminal,
+  parseTerminalTabsState,
+  renameTerminal,
+  terminalHistoryKey,
+  terminalPtyBase,
+  type TerminalTabsState,
+} from "./terminalTabsState";
 
 interface Props {
-  /** Working directory for the shell. */
+  /** Working directory for new shells. */
   cwd: string | null;
-  /** Stable id so the pty survives panel re-mounts within a session. */
-  sessionId: string;
+  bucket: string;
+  /** The dock tab id; a fresh panel's first shell reuses it (legacy pty id). */
+  tabId: string;
   /** The conversation's Session, which authorizes a managed-worktree cwd. */
   engineSessionId?: string | null;
+  /** Saved sub-terminal list; read once on mount, this panel owns it after. */
+  restore?: unknown;
+  onRestoreChange?: (state: TerminalTabsState) => void;
+  /** The last shell was closed: remove the dock tab (shells are already gone). */
+  onCloseTab?: () => void;
+}
+
+/**
+ * One terminal dock tab holding several shells, like the browser holds pages.
+ * Every shell stays mounted (hidden when inactive) so switching keeps xterm.
+ */
+export function TerminalPanel({
+  cwd,
+  bucket,
+  tabId,
+  engineSessionId,
+  restore,
+  onRestoreChange,
+  onCloseTab,
+}: Props) {
+  const { t } = useT();
+  const confirm = useOptionalConfirm();
+  const [state, setState] = useState<TerminalTabsState>(
+    () => parseTerminalTabsState(restore) ?? { v: 1, terminals: [{ id: tabId }], activeId: tabId },
+  );
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const reportRef = useRef(onRestoreChange);
+  reportRef.current = onRestoreChange;
+  const closeTabRef = useRef(onCloseTab);
+  closeTabRef.current = onCloseTab;
+  // Skip echoing back exactly what the dock already saved.
+  const reportedRef = useRef(JSON.stringify(restore ?? null));
+  useEffect(() => {
+    if (state.terminals.length === 0) return;
+    const serialized = JSON.stringify(state);
+    if (serialized === reportedRef.current) return;
+    reportedRef.current = serialized;
+    reportRef.current?.(state);
+  }, [state]);
+
+  const confirmBusy = (programs: string[]) =>
+    confirm({
+      title: t("panels.terminal.closeBusyTitle"),
+      message: t("panels.terminal.closeBusyMessage", { programs: programs.join(", ") }),
+      confirmLabel: t("panels.terminal.closeBusyConfirm"),
+      destructive: true,
+    });
+
+  const close = async (id: string) => {
+    if (!(await closeTerminals(bucket, [id], confirmBusy))) return;
+    const next = closeTerminal(stateRef.current, id);
+    if (next.terminals.length === 0 && closeTabRef.current) {
+      closeTabRef.current();
+      return;
+    }
+    setState((s) => closeTerminal(s, id));
+  };
+  const add = () =>
+    setState((s) =>
+      addTerminal(
+        s,
+        nextPanelTabId(
+          "terminal",
+          s.terminals.map((e) => ({ id: e.id, kind: "terminal" })),
+        ),
+      ),
+    );
+
+  const title = t("panels.terminal.title");
+  const many = state.terminals.length > 1;
+  return (
+    <div
+      className="flex min-h-0 flex-1 flex-col"
+      onKeyDownCapture={(event) => {
+        if (!event.ctrlKey || event.altKey || event.metaKey || event.key !== "Tab" || !many) return;
+        if (!(event.target instanceof HTMLElement) || !event.target.closest(".xterm")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setState((s) => cycleTerminal(s, event.shiftKey ? -1 : 1));
+      }}
+    >
+      <div className="flex shrink-0 items-center gap-1 border-b border-border/70 px-1.5">
+        <PanelTabStrip
+          tabs={state.terminals.map((e, i) => ({
+            id: e.id,
+            label: e.name || (many ? `${title} ${i + 1}` : title),
+            renameLabel: t("panels.terminal.rename"),
+            icon: SquareTerminal,
+          }))}
+          activeId={state.activeId}
+          idPrefix={`terminal-sub-${tabId}`}
+          hidden={false}
+          label={title}
+          closeLabel={t("panels.common.closeTab")}
+          onActivate={(id) => setState((s) => ({ ...s, activeId: id }))}
+          onRename={(id, name) => setState((s) => renameTerminal(s, id, name))}
+          onClose={(id) => void close(id)}
+        />
+        <button
+          type="button"
+          aria-label={t("panels.terminal.newTab")}
+          title={t("panels.terminal.newTab")}
+          onClick={add}
+          className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent"
+        >
+          <Plus size={14} />
+        </button>
+      </div>
+      {state.terminals.map((e) => (
+        <TerminalView
+          key={e.id}
+          cwd={cwd}
+          ptyBase={terminalPtyBase(bucket, e.id)}
+          historyKey={terminalHistoryKey(e.id)}
+          engineSessionId={engineSessionId}
+          active={e.id === state.activeId}
+        />
+      ))}
+    </div>
+  );
+}
+
+interface ViewProps {
+  /** Working directory for the shell. */
+  cwd: string | null;
+  /** Pty base without the window suffix: `term:<bucket>:<terminalId>`. */
+  ptyBase: string;
+  /** Where the Host saves this shell's text across restarts. */
+  historyKey: string;
+  engineSessionId?: string | null;
+  active: boolean;
 }
 
 /**
@@ -27,7 +174,7 @@ interface Props {
  * node-pty in main over IPC. term.onData → pty:write; pty:data → term.write;
  * a ResizeObserver keeps the pty's cols/rows in sync via FitAddon.
  */
-export function TerminalPanel({ cwd, sessionId: baseId, engineSessionId }: Props) {
+function TerminalView({ cwd, ptyBase, historyKey, engineSessionId, active }: ViewProps) {
   const { t } = useT();
   // Capture in a ref so the xterm-building effect (keyed on sessionId only) can
   // read the latest translator without re-running on a language switch (which
@@ -37,12 +184,13 @@ export function TerminalPanel({ cwd, sessionId: baseId, engineSessionId }: Props
   const hostRef = useRef<HTMLDivElement | null>(null);
   // Window-unique session id: two windows on the same repo must not share (and
   // thereby hijack) one pty. windowToken is this renderer process's pid.
-  const sessionId = `${baseId}@${window.codeshell.windowToken}`;
+  const sessionId = `${ptyBase}@${window.codeshell.windowToken}`;
   // Capture cwd once for the initial spawn; later cwd changes must NOT rebuild
   // the terminal (that would destroy xterm while the pty keeps running, losing
   // all scrollback). The session id already changes when the repo changes.
   const spawnCwdRef = useRef(cwd);
   const spawnSessionRef = useRef(engineSessionId);
+  const historyKeyRef = useRef(historyKey);
   const spawnCwd = spawnCwdRef.current;
   const termRef = useRef<Terminal | null>(null);
   const [hasSelection, setHasSelection] = useState(false);
@@ -158,6 +306,7 @@ export function TerminalPanel({ cwd, sessionId: baseId, engineSessionId }: Props
     void window.codeshell
       .ptyStart({
         sessionId,
+        historyKey: historyKeyRef.current,
         cwd: spawnCwdRef.current ?? undefined,
         ...(spawnSessionRef.current ? { engineSessionId: spawnSessionRef.current } : {}),
         cols: term.cols,
@@ -183,6 +332,8 @@ export function TerminalPanel({ cwd, sessionId: baseId, engineSessionId }: Props
       });
 
     const ro = new ResizeObserver(() => {
+      // A hidden sub-terminal has no size; fitting it would shrink the pty to one column.
+      if (host.clientWidth === 0 || host.clientHeight === 0) return;
       try {
         fit.fit();
         // Resize is best-effort: the process may exit between the observer
@@ -194,8 +345,6 @@ export function TerminalPanel({ cwd, sessionId: baseId, engineSessionId }: Props
       }
     });
     ro.observe(host);
-
-    term.focus();
 
     return () => {
       disposed = true;
@@ -215,8 +364,16 @@ export function TerminalPanel({ cwd, sessionId: baseId, engineSessionId }: Props
     };
   }, [sessionId]);
 
+  // Declared after the xterm effect so termRef is set on the first run.
+  useEffect(() => {
+    if (active) termRef.current?.focus();
+  }, [active]);
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-background">
+    <div
+      hidden={!active}
+      className={active ? "flex min-h-0 flex-1 flex-col bg-background" : "hidden"}
+    >
       <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
         <TerminalSquare size={15} aria-hidden="true" className="shrink-0 text-muted-foreground" />
         <span className="text-xs font-medium text-foreground">{t("panels.terminal.title")}</span>
