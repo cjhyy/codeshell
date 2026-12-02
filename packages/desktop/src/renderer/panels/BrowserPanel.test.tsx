@@ -296,3 +296,76 @@ test("the panel registers its tab without prompting for a grant", async () => {
     false,
   );
 });
+
+test("a local .html page opens as a browser tab in the preview partition, named by its file path", async () => {
+  const registrations: Array<{ partition: string }> = [];
+  const guests: Array<{ guestId: number; partition: string }> = [];
+  const minted: string[] = [];
+  let token = 0;
+  Object.assign(window, {
+    codeshell: {
+      registerBrowserSessionBucket: (input: { partition: string }) => registrations.push(input),
+      registerBrowserGuest: (g: { guestId: number; partition: string }) => guests.push(g),
+      getBuiltInBrowserRuntimeHandoff: async () => ({ granted: false, sessionId: "session" }),
+      getChromeBrowserRuntimeStatus: async () => ({ connected: false, sessionId: "session" }),
+      probeLocalhostPorts: async () => [],
+      readLocalFilePreview: async (path: string, options?: { html?: boolean }) => {
+        minted.push(path);
+        token += 1;
+        return options?.html
+          ? { htmlPreviewUrl: `cshtml://${String(token).repeat(32)}/index.html` }
+          : null;
+      },
+    },
+  });
+  const partition = "persist:browser:p:project";
+  const renderPanel = async (openUrl?: { url: string; nonce: number }) => {
+    await act(async () => {
+      root?.render(
+        <BrowserPanel
+          cwd="/repo"
+          bucket="project::session"
+          engineSessionId="session"
+          partition={partition}
+          openUrl={openUrl}
+        />,
+      );
+      await flushMicrotasks();
+    });
+  };
+  await renderPanel({ url: "file:///repo/my%20site/index.html", nonce: 1 });
+  expect(minted).toEqual(["/repo/my site/index.html"]);
+  const views = findElements(container, "WEBVIEW");
+  expect(views).toHaveLength(1);
+  expect(views[0].getAttribute("partition")).toBe("codeshell-html-preview");
+  expect(views[0].getAttribute("src")).toBe(`cshtml://${"1".repeat(32)}/index.html`);
+  const address = () => reactPropsOf(findElements(container, "INPUT")[0]).value;
+  expect(address()).toBe("file:///repo/my%20site/index.html");
+
+  // The agent sees it as one of the session's tabs; the session keeps its jar.
+  views[0].canGoBack = () => false;
+  views[0].canGoForward = () => false;
+  views[0].getWebContentsId = () => 77;
+  await act(async () => {
+    views[0].dispatchEvent(new Event("dom-ready"));
+    views[0].dispatchEvent(
+      Object.assign(new Event("did-navigate"), {
+        url: `cshtml://${"1".repeat(32)}/index.html#intro`,
+      }),
+    );
+    await flushMicrotasks();
+  });
+  expect(guests.at(-1)).toMatchObject({ guestId: 77, partition: "codeshell-html-preview" });
+  expect(registrations.every((input) => input.partition === partition)).toBe(true);
+  expect(address()).toBe("file:///repo/my%20site/index.html#intro");
+
+  // Opening the same page again reuses its tab and reloads it.
+  let reloads = 0;
+  views[0].reload = () => {
+    reloads += 1;
+  };
+  await renderPanel({ url: "file:///repo/my%20site/index.html", nonce: 2 });
+  expect(findElements(container, "WEBVIEW")).toHaveLength(1);
+  expect(reloads).toBe(1);
+  expect(minted).toHaveLength(1);
+});

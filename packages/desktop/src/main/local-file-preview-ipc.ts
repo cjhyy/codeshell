@@ -5,6 +5,8 @@ import { createHtmlPreview, releaseHtmlPreviewOwner } from "./html-preview-proto
 export function registerLocalFilePreviewIpc(
   ipcMain: Pick<IpcMain, "handle">,
   isMainWindow: (sender: WebContents) => boolean,
+  /** Browser popouts open local pages too, but read nothing else. */
+  isBrowserPopout: (sender: WebContents) => boolean = () => false,
 ): void {
   const isAllowed = (event: IpcMainInvokeEvent): boolean =>
     event.senderFrame === event.sender.mainFrame && isMainWindow(event.sender);
@@ -17,12 +19,15 @@ export function registerLocalFilePreviewIpc(
   // `{ html: true }` mints a rendered-preview origin for an explicitly opened
   // .html file instead of reading it (one route keeps the IPC budget flat).
   ipcMain.handle("fsLocal:readPreview", async (event, path: unknown, options: unknown) => {
-    if (!isAllowed(event)) throw new Error("Local file previews require the Desktop main window");
-    if (
+    const html =
       options !== null &&
       typeof options === "object" &&
-      (options as { html?: unknown }).html === true
-    ) {
+      (options as { html?: unknown }).html === true;
+    const popout =
+      html && event.senderFrame === event.sender.mainFrame && isBrowserPopout(event.sender);
+    if (!isAllowed(event) && !popout)
+      throw new Error("Local file previews require the Desktop main window");
+    if (html) {
       const sender = event.sender;
       if (!trackedOwners.has(sender)) {
         trackedOwners.add(sender);

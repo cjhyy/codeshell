@@ -1,3 +1,5 @@
+import type { LocalPage } from "./localPage";
+
 export interface Rect {
   x: number;
   y: number;
@@ -36,6 +38,11 @@ export interface Tab {
    * ERR_CONNECTION_REFUSED, -105 ERR_NAME_NOT_RESOLVED).
    */
   error?: { code: number; desc: string; url: string };
+  /**
+   * Set for a local .html page: the guest runs in the isolated preview
+   * partition and the tab is addressed by its `file://` path (see localPage.ts).
+   */
+  local?: LocalPage;
 }
 
 export const NEW_TAB = "about:blank";

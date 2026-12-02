@@ -6,6 +6,13 @@ import {
   createGuestLinkGuardState,
   shouldAcceptGuestLinkRequest,
 } from "./useBrowserTabs";
+import {
+  fileUrlForPath,
+  localHtmlPathFromInput,
+  localPageForPath,
+  pageAddress,
+  resolveLocalPath,
+} from "./localPage";
 
 describe("shouldAcceptGuestLinkRequest", () => {
   test("dedupes disposition + URL while allowing a different disposition", () => {
@@ -49,5 +56,40 @@ describe("shouldAcceptGuestLinkRequest", () => {
         2000 + OPEN_TAB_RATE_WINDOW_MS,
       ),
     ).toBe(true);
+  });
+});
+
+describe("local page addresses", () => {
+  test("a local page is named by its file path, across fresh preview origins", () => {
+    const local = localPageForPath("/Users/me/my site/index.html");
+    const first = pageAddress({ url: `cshtml://${"a".repeat(32)}/index.html#top`, local });
+    const reopened = pageAddress({ url: `cshtml://${"b".repeat(32)}/index.html#top`, local });
+    expect(first).toBe("file:///Users/me/my%20site/index.html#top");
+    expect(reopened).toBe(first);
+    expect(pageAddress({ url: `cshtml://${"a".repeat(32)}/docs/a%20b.html`, local })).toBe(
+      "file:///Users/me/my%20site/docs/a%20b.html",
+    );
+  });
+
+  test("anything that is not the page's preview origin keeps its own URL", () => {
+    const local = localPageForPath("/tmp/page.html");
+    expect(pageAddress({ url: "https://example.com/", local })).toBe("https://example.com/");
+    expect(pageAddress({ url: "https://example.com/" })).toBe("https://example.com/");
+  });
+
+  test("file addresses and absolute .html paths round-trip; other input is not a local page", () => {
+    expect(localHtmlPathFromInput(fileUrlForPath("/tmp/a b/页面.html"))).toBe("/tmp/a b/页面.html");
+    expect(localHtmlPathFromInput("/tmp/report.htm")).toBe("/tmp/report.htm");
+    expect(localHtmlPathFromInput(fileUrlForPath("C:\\work\\a.html"))).toBe("C:\\work\\a.html");
+    expect(localHtmlPathFromInput("file:///etc/passwd")).toBeNull();
+    expect(localHtmlPathFromInput("file://evil.example/x.html")).toBeNull();
+    expect(localHtmlPathFromInput("report.html")).toBeNull();
+    expect(localHtmlPathFromInput("https://example.com/a.html")).toBeNull();
+  });
+
+  test("relative references resolve against the conversation's directory only", () => {
+    expect(resolveLocalPath("./out/index.html", "/repo/")).toBe("/repo/out/index.html");
+    expect(resolveLocalPath("/abs/index.html", "/repo")).toBe("/abs/index.html");
+    expect(resolveLocalPath("index.html", null)).toBeNull();
   });
 });

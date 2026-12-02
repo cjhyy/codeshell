@@ -8,7 +8,12 @@ import {
 
 const restored = { count: 44, expired: 2, failed: 0, failures: [], verified: 44 };
 
-function harness(options: { guest?: boolean; partition?: string | null; panels?: string[] }) {
+function harness(options: {
+  guest?: boolean;
+  guestPartition?: string;
+  partition?: string | null;
+  panels?: string[];
+}) {
   const guestSession = { id: "guest-session" } as unknown as Electron.Session;
   const restoreCalls: RestoreCookieCredentialInput[] = [];
   const reloaded: string[] = [];
@@ -18,7 +23,7 @@ function harness(options: { guest?: boolean; partition?: string | null; panels?:
         ? {
             guest: { session: guestSession } as unknown as WebContents,
             bucket: "project::s-1",
-            partition: "persist:browser:p:project",
+            partition: options.guestPartition ?? "persist:browser:p:project",
             guestId: 12,
           }
         : null,
@@ -61,6 +66,16 @@ describe("injectCredentialIntoSessionBrowser", () => {
     expect(report).toMatchObject({ target: "partition-only", reloadedPanels: 0 });
     expect(h.restoreCalls[0]!.targetSession).toBe("persist:browser:p:project");
     expect(h.reloaded).toEqual(["project::s-1"]);
+  });
+
+  test("a local page tab in view is never the jar a login is written into", async () => {
+    const h = harness({ guest: true, guestPartition: "codeshell-html-preview" });
+    const report = await injectCredentialIntoSessionBrowser(h.input, h.deps);
+    expect(report).toMatchObject({
+      partition: "persist:browser:p:project",
+      target: "partition-only",
+    });
+    expect(h.restoreCalls[0]!.targetSession).toBe("persist:browser:p:project");
   });
 
   test("reloads every panel sharing the project jar, not only the caller's", async () => {
