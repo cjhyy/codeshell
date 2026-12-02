@@ -40,6 +40,7 @@ import type { RunSummary } from "../../preload/types";
 import type { ViewState } from "../view";
 import { revealSidebarProject } from "../sidebarSessionVisibility";
 import { forgetExternalRuntimeSession } from "../externalRuntimeRun";
+import { forgetSessionTerminals } from "../panels/terminalLifecycle";
 import { openActivitySession } from "../activity/openActivitySession";
 import { useT } from "../i18n/I18nProvider";
 import { useToast } from "../ui/ToastProvider";
@@ -290,6 +291,7 @@ export function useSessionNavigation({
       setGoalOverrides((prev) => clearBucketOverride(prev, draftBucket));
       setModelOverrides((prev) => clearBucketOverride(prev, draftBucket));
     }
+    void forgetSessionTerminals(draftBucket);
     clearPanelState(draftBucket);
     setPanelByBucket((prev) => ({ ...prev, [draftBucket]: emptyPanelBucketState() }));
     setView((view) => ({ ...view, viewMode: "chat" }));
@@ -399,6 +401,7 @@ export function useSessionNavigation({
       [projectBucketSegment(projectId)]: next,
     }));
     const deletedBucket = bucketKey(projectId, sessionId);
+    void forgetSessionTerminals(deletedBucket);
     clearPanelState(deletedBucket);
     setPanelByBucket((prev) => {
       if (!(deletedBucket in prev)) return prev;

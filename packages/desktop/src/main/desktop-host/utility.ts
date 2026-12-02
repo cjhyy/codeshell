@@ -364,6 +364,7 @@ const catalog = new DesktopSessionListVisibility(index);
 const terminals = hostedTerminals(
   () => server!,
   (options) => catalog.list(options),
+  join(codeShellHome(), "desktop", "terminal-history"),
 );
 let im: ReturnType<typeof bindImGateway> | undefined;
 let remote: ReturnType<typeof bindRemoteServices> | undefined;

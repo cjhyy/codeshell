@@ -157,6 +157,9 @@ export const panels = {
         startFailed: "[终端启动失败: {detail}]",
         workspaceChanged: "工作区已切换；此终端仍在旧目录。新建终端以使用新工作区。",
         remoteViewers: "手机/网页正在查看（{count}）",
+        closeBusyTitle: "关闭终端？",
+        closeBusyMessage: "还有命令在运行：{programs}。关闭会结束这些命令。",
+        closeBusyConfirm: "关闭",
       },
       room: {
         cliUnavailable: "未检测到对应的 Claude Code / Codex CLI",
@@ -607,6 +610,9 @@ export const panels = {
         workspaceChanged:
           "The workspace changed; this terminal remains in its original directory. Open a new terminal to use the new workspace.",
         remoteViewers: "Viewed remotely ({count})",
+        closeBusyTitle: "Close terminal?",
+        closeBusyMessage: "Still running: {programs}. Closing will end them.",
+        closeBusyConfirm: "Close",
       },
       room: {
         cliUnavailable: "The corresponding Claude Code / Codex CLI is unavailable",

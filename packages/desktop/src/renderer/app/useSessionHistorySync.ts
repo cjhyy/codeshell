@@ -14,6 +14,7 @@ import {
   type SessionIndex,
 } from "../transcripts";
 import { forgetExternalRuntimeSession } from "../externalRuntimeRun";
+import { forgetSessionTerminals } from "../panels/terminalLifecycle";
 import type { TranscriptsAction, TranscriptsMap } from "../transcriptsReducer";
 import type { QueuedInputState } from "../queuedInput";
 import type { ComposerDraftsMap, PanelBucketState } from "./appUtils";
@@ -74,6 +75,7 @@ export function useSessionHistorySync(params: Params) {
         changed[key] = deleteSessionLocal(projectId, session.id);
         const bucket = bucketKey(projectId, session.id);
         deletedBuckets.add(bucket);
+        void forgetSessionTerminals(bucket);
         clearPanelState(bucket);
         if (current.activeBucketRef.current === bucket)
           current.activeBucketRef.current = bucketKey(projectId, null);

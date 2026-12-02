@@ -343,7 +343,7 @@ export class DesktopHostClient {
         ? await legacy()
         : ((await this.request(port, method, { ...params })) as TerminalCommands[K]["result"]);
       if (this.port !== port) throw rpcError(DesktopHostErrors.revoked, "Terminal Host changed");
-      if (slot && result?.ok && this.terminals.get(sessionId) === slot) slot.live = true;
+      if (slot && (result as { ok?: boolean } | undefined)?.ok && this.terminals.get(sessionId) === slot) slot.live = true;
       return result;
     } finally {
       if (slot) {

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { hydratePanelBucketState } from "./app/appUtils";
 import { INITIAL_STATE } from "./types";
 import {
   applyTranscriptStreamEvent,
@@ -9,10 +10,12 @@ import {
   createSession,
   deleteSessionLocal,
   loadSessionIndex,
+  loadPanelState,
   loadTranscript,
   NO_REPO_KEY,
   projectBucketSegment,
   repoKeyOf,
+  savePanelState,
   saveSessionIndex,
   saveTranscript,
   setActiveSession,
@@ -402,5 +405,62 @@ describe("unbindWorkspaceProfileEverywhere", () => {
     });
     unbindWorkspaceProfileEverywhere("other", ["proj-d"]);
     expect(loadSessionIndex("proj-d").sessions[0]?.workspaceProfile).toBe("keeper-profile");
+  });
+});
+
+describe("panel state restore payload", () => {
+  const originalLocalStorage = globalThis.localStorage;
+
+  beforeEach(() => {
+    Object.defineProperty(globalThis, "localStorage", {
+      value: createStorage(),
+      configurable: true,
+    });
+  });
+
+  afterEach(() => {
+    Object.defineProperty(globalThis, "localStorage", {
+      value: originalLocalStorage,
+      configurable: true,
+    });
+  });
+
+  it("round-trips a JSON restore payload per tab", () => {
+    const restore = { v: 1, terminals: [{ id: "terminal-1" }], activeId: "terminal-1" };
+    savePanelState("p::s", {
+      open: true,
+      tabs: [{ id: "terminal-1", kind: "terminal", restore }],
+      activeId: "terminal-1",
+    });
+    expect(loadPanelState("p::s").tabs[0]).toEqual({ id: "terminal-1", kind: "terminal", restore });
+  });
+
+  it("drops an oversized restore payload but keeps the tab", () => {
+    const restore = { blob: "x".repeat(20_000) };
+    savePanelState("p::s2", {
+      open: true,
+      tabs: [{ id: "browser-1", kind: "browser", restore }],
+      activeId: null,
+    });
+    expect(loadPanelState("p::s2").tabs[0]).toEqual({ id: "browser-1", kind: "browser" });
+  });
+
+  it("hydration merges legacy terminal tabs", () => {
+    savePanelState("p::s3", {
+      open: true,
+      tabs: [
+        { id: "terminal-1", kind: "terminal" },
+        { id: "terminal-2", kind: "terminal", terminalName: "srv" },
+      ],
+      activeId: "terminal-2",
+    });
+    const state = hydratePanelBucketState("p::s3");
+    expect(state.tabs).toHaveLength(1);
+    expect(state.activeId).toBe("terminal-1");
+    expect((state.tabs[0] as { restore?: unknown }).restore).toEqual({
+      v: 1,
+      terminals: [{ id: "terminal-1" }, { id: "terminal-2", name: "srv" }],
+      activeId: "terminal-2",
+    });
   });
 });

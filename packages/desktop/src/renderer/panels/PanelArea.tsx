@@ -10,7 +10,6 @@ import React, {
 } from "react";
 import {
   CircleOff,
-  SquareTerminal,
   Plus,
   Maximize2,
   Minimize2,
@@ -51,13 +50,19 @@ import { PanelLauncher } from "./PanelLauncher";
 import { PANEL_LAUNCHER_KIND } from "./panelLauncherKind";
 import { cliSessionForTab, cliTaskKey, placeCliTaskTab } from "./cliTaskTabs";
 import { nextPanelTabId } from "./panelTabIds";
+import { useOptionalConfirm } from "../ui/DialogProvider";
+import { closeTerminals } from "./terminalLifecycle";
+import { parseTerminalTabsState } from "./terminalTabsState";
 
 export interface OpenTab {
   id: string;
   kind: PanelTab;
   /** Set on the one CC Room tab that shows a DriveAgent task page (see cliTaskTabs). */
   cliTask?: string;
+  /** Legacy only: read once by mergeLegacyTerminalTabs, never written. */
   terminalName?: string;
+  /** This tab's rebuild recipe; persisted with the bucket's panel state. */
+  restore?: unknown;
 }
 
 interface Props {
@@ -147,9 +152,9 @@ interface Props {
 
 /**
  * The right-side panel dock with Codex-style dynamic tabs: a strip of open
- * tabs (each closable) plus a `+` menu to open a new one. The same kind can be
- * opened multiple times (e.g. two terminals) — each tab is its own instance
- * with its own state.
+ * tabs (each closable) plus a `+` menu to open a new one. Non-singleton kinds
+ * can be opened multiple times — each tab is its own instance with its own
+ * state. The terminal is a singleton whose shells are sub-tabs inside it.
  *
  * All tabs stay MOUNTED (shown/hidden via CSS) so switching never tears down a
  * terminal's xterm or reloads a browser's <webview>.
@@ -268,7 +273,6 @@ function ResolvedPanelArea({
       ? candidateActiveId
       : (activeTabs[0]?.id ?? null);
   const activeTab = activeTabs.find((tab) => tab.id === visibleActiveId);
-  const terminalTabs = activeTabs.filter((tab) => tab.kind === "terminal");
   const pendingShellFocus = useRef<string | null>(null);
   const pendingTabFocus = useRef<string | null>(null);
   useEffect(() => {
@@ -486,7 +490,7 @@ function ResolvedPanelArea({
     setActiveId(tab.id);
   };
 
-  const closeTab = (id: string): void => {
+  const removeTab = (id: string): void => {
     const idx = activeTabs.findIndex((t) => t.id === id);
     if (idx === -1) return;
     if (pendingWindows.current.has(id)) finishWindowRequest(id);
@@ -503,6 +507,41 @@ function ResolvedPanelArea({
       // Activate the neighbour (prefer the one to the left).
       setActiveId(next[Math.max(0, idx - 1)].id);
     }
+  };
+  // Terminal closes finish after an await; use the latest tabs, not a stale render's.
+  const activeTabsRef = useRef(activeTabs);
+  activeTabsRef.current = activeTabs;
+  const removeTabRef = useRef(removeTab);
+  removeTabRef.current = removeTab;
+  const onRemoveTab = useCallback((id: string) => removeTabRef.current(id), []);
+  const onTabRestoreChange = useCallback(
+    (tabId: string, value: unknown) =>
+      setTabs((prev) => prev.map((tab) => (tab.id === tabId ? { ...tab, restore: value } : tab))),
+    [setTabs],
+  );
+  const confirmDialog = useOptionalConfirm();
+  const closeTab = (id: string): void => {
+    const tab = activeTabs.find((candidate) => candidate.id === id);
+    if (tab?.kind !== "terminal") return removeTab(id);
+    // Closing the terminal tab closes every shell in it; busy ones ask first.
+    const ids = parseTerminalTabsState(tab.restore)?.terminals.map((e) => e.id) ?? [tab.id];
+    void closeTerminals(bucket, ids, (programs) =>
+      confirmDialog({
+        title: t("panels.terminal.closeBusyTitle"),
+        message: t("panels.terminal.closeBusyMessage", { programs: programs.join(", ") }),
+        confirmLabel: t("panels.terminal.closeBusyConfirm"),
+        destructive: true,
+      }),
+    ).then(async (closed) => {
+      if (!closed) return;
+      // A shell opened while the confirmation was up is closed with the tab.
+      const latest = activeTabsRef.current.find((candidate) => candidate.id === id);
+      const added = (parseTerminalTabsState(latest?.restore)?.terminals ?? [])
+        .map((e) => e.id)
+        .filter((terminalId) => !ids.includes(terminalId));
+      if (added.length > 0) await closeTerminals(bucket, added, async () => true);
+      removeTabRef.current(id);
+    });
   };
 
   // Single source for opening tabs: react to each new request nonce. Focus an
@@ -591,29 +630,6 @@ function ResolvedPanelArea({
       // full-page views keep the dock invisible but laid out enough for webview
       // guests to stay alive instead of returning blank after display:none.
       style={panelStyle}
-      onKeyDownCapture={(event) => {
-        if (
-          hidden ||
-          activeTab?.kind !== "terminal" ||
-          !event.ctrlKey ||
-          event.altKey ||
-          event.metaKey ||
-          event.key !== "Tab" ||
-          terminalTabs.length < 2 ||
-          !(event.target instanceof HTMLElement) ||
-          !event.target.closest(".xterm")
-        )
-          return;
-        event.preventDefault();
-        event.stopPropagation();
-        const index = terminalTabs.findIndex((tab) => tab.id === activeTab.id);
-        const next =
-          terminalTabs[
-            (index + (event.shiftKey ? -1 : 1) + terminalTabs.length) % terminalTabs.length
-          ]!;
-        pendingShellFocus.current = next.id;
-        setActiveId(next.id);
-      }}
       data-theme-surface="panel"
       aria-hidden={hidden || undefined}
       inert={hidden || undefined}
@@ -643,17 +659,6 @@ function ResolvedPanelArea({
                 cwd,
                 engineSessionId: engineSessionId ?? null,
               });
-              if (tab.kind === "terminal") {
-                const title = t("panels.terminal.title");
-                return {
-                  id: tab.id,
-                  label:
-                    tab.terminalName ||
-                    (terminalTabs.length > 1 ? `${title} ${terminalTabs.indexOf(tab) + 1}` : title),
-                  renameLabel: t("panels.terminal.rename"),
-                  icon: SquareTerminal,
-                };
-              }
               return {
                 id: tab.id,
                 label:
@@ -676,15 +681,6 @@ function ResolvedPanelArea({
             label={t("panels.area.tabsLabel")}
             closeLabel={t("panels.common.closeTab")}
             onActivate={setActiveId}
-            onRename={(id, name) =>
-              setTabs((prev) =>
-                prev.map((tab) =>
-                  tab.kind === "terminal" && tab.id === id
-                    ? { ...tab, terminalName: name || undefined }
-                    : tab,
-                ),
-              )
-            }
             onClose={closeTab}
             onRestoreFocus={hidden ? undefined : onRestoreFocus}
           />
@@ -696,19 +692,6 @@ function ResolvedPanelArea({
         )}
 
         <div className="flex shrink-0 items-center gap-0.5 border-l border-border/70 pl-1.5">
-          {activeTab?.kind === "terminal" && (
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              className="size-7"
-              aria-label={t("panels.terminal.newTab")}
-              title={t("panels.terminal.newTab")}
-              onClick={() => addTab("terminal")}
-            >
-              <SquareTerminal className="size-4" />
-            </Button>
-          )}
           {/* Dock actions stay visible when the tab list overflows. */}
           <Button
             type="button"
@@ -857,6 +840,8 @@ function ResolvedPanelArea({
                     onUpdateBrowserAnchor={onUpdateBrowserAnchor}
                     builtinPanelAppHost={builtinPanelAppHost}
                     onPanelAppStateChange={onPanelAppStateChange}
+                    onTabRestoreChange={onTabRestoreChange}
+                    onRemoveTab={onRemoveTab}
                   />
                 )}
               </DesktopPanelLifecycleBoundary>
@@ -908,6 +893,8 @@ function PanelBody({
   onUpdateBrowserAnchor,
   builtinPanelAppHost,
   onPanelAppStateChange,
+  onTabRestoreChange,
+  onRemoveTab,
 }: {
   tab: OpenTab;
   bucket: string;
@@ -939,7 +926,15 @@ function PanelBody({
   onUpdateBrowserAnchor?: (anchorId: string, comment: string) => void;
   builtinPanelAppHost?: DesktopBuiltinPanelAppHost;
   onPanelAppStateChange?: PanelAppStateChange;
+  onTabRestoreChange: (tabId: string, value: unknown) => void;
+  onRemoveTab: (tabId: string) => void;
 }) {
+  const tabId = tab.id;
+  const onRestoreChange = useCallback(
+    (value: unknown) => onTabRestoreChange(tabId, value),
+    [onTabRestoreChange, tabId],
+  );
+  const onCloseTab = useCallback(() => onRemoveTab(tabId), [onRemoveTab, tabId]);
   const entry = getPanelEntry(tab.kind, {
     projectPath,
     cwd,
@@ -983,6 +978,9 @@ function PanelBody({
     onUpdateBrowserAnchor,
     builtinPanelAppHost,
     onPanelAppStateChange,
+    restore: tab.restore,
+    onRestoreChange,
+    onCloseTab,
   });
 }
 
