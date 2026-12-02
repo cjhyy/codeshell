@@ -1,5 +1,6 @@
 import { SqlTaskReadRows } from "./task-projection-rows.js";
 import { displayTask, taskSnapshot } from "./task-projection.js";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { SettingsManager, userHome } from "@cjhyy/code-shell-core";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
@@ -13,12 +14,30 @@ import {
   type TaskInboxRecordV1,
 } from "./task-inbox-types.js";
 
+let enabledCache: { stamp: string; value: boolean } | undefined;
+
+/**
+ * Read on every task list, action and Mimi dispatch. The user settings file
+ * stamp keys a cached answer instead of building a SettingsManager each time.
+ */
 export function taskInboxEnabled(): boolean {
-  const settings = new SettingsManager(
-    join(userHome(), ".code-shell", "no-repo"),
-    "full",
-  ).getForScope("user");
-  return settings.featureFlags?.taskInboxV1 !== false;
+  const dir = join(userHome(), ".code-shell");
+  const stamp = [
+    dir,
+    ...["settings.json", "settings.yaml", "settings.yml"].map((name) => {
+      try {
+        const info = lstatSync(join(dir, name), { bigint: true });
+        return `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+      } catch {
+        return "-";
+      }
+    }),
+  ].join("|");
+  if (enabledCache?.stamp === stamp) return enabledCache.value;
+  const settings = new SettingsManager(join(dir, "no-repo"), "full").getForScope("user");
+  const value = settings.featureFlags?.taskInboxV1 !== false;
+  enabledCache = { stamp, value };
+  return value;
 }
 
 /** The public port exposes only task reads. Lifecycle and executor commands use the private parent pipe. */

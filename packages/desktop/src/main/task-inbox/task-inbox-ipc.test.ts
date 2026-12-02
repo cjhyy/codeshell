@@ -7,6 +7,10 @@ import {
   type TaskInboxIpcService,
 } from "./task-inbox-ipc.js";
 import type { TaskInboxSnapshot } from "./task-inbox-types.js";
+import { taskInboxEnabled } from "./task-host-reads.js";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 function setup() {
   const handlers = new Map<string, (...args: any[]) => any>();
@@ -167,5 +171,25 @@ test("query and action validation bound input and reject undeclared fields", () 
     { taskKey: "s", action: "cancel", expectedRevision: "" },
   ]) {
     expect(() => parseTaskInboxAction(input)).toThrow();
+  }
+});
+
+test("the task switch follows user settings edits through its cached answer", () => {
+  const home = mkdtempSync(join(tmpdir(), "task-switch-"));
+  const previous = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    expect(taskInboxEnabled()).toBe(true);
+    mkdirSync(join(home, ".code-shell"));
+    const settings = join(home, ".code-shell", "settings.json");
+    writeFileSync(settings, JSON.stringify({ featureFlags: { taskInboxV1: false } }));
+    expect(taskInboxEnabled()).toBe(false);
+    expect(taskInboxEnabled()).toBe(false);
+    writeFileSync(settings, JSON.stringify({ featureFlags: { taskInboxV1: true } }));
+    expect(taskInboxEnabled()).toBe(true);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    if (previous === undefined) delete process.env.HOME;
+    else process.env.HOME = previous;
   }
 });

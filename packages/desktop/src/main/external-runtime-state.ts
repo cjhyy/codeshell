@@ -159,9 +159,22 @@ function parseBinding(value: unknown): ExternalRuntimeBinding | undefined {
   };
 }
 
+// Parsed bindings keyed by path; a rename-replaced or edited file changes its stamp.
+const bindingCache = new Map<string, { stamp: string; binding?: ExternalRuntimeBinding }>();
+
 export function readExternalRuntimeBinding(sessionId: string): ExternalRuntimeBinding | undefined {
   try {
-    return parseBinding(JSON.parse(readBindingFile(bindingPath(sessionId))) as unknown);
+    const path = bindingPath(sessionId);
+    const info = lstatSync(path, { bigint: true });
+    const stamp = `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+    let entry = bindingCache.get(path);
+    if (entry?.stamp !== stamp) {
+      entry = { stamp, binding: parseBinding(JSON.parse(readBindingFile(path)) as unknown) };
+      bindingCache.delete(path);
+      bindingCache.set(path, entry);
+      if (bindingCache.size > 256) bindingCache.delete(bindingCache.keys().next().value!);
+    }
+    return entry.binding && structuredClone(entry.binding);
   } catch {
     return undefined;
   }
