@@ -80,6 +80,7 @@ import {
 import { taskHostReads } from "../task-inbox/task-host-reads.js";
 import { isPrivateTaskCommand } from "../task-inbox/private-task-command.js";
 import { HostOutput } from "./host-output.js";
+import { startOutputLane } from "./output-lane.js";
 import { outputMethods } from "./output-methods.js";
 import { bindHostWorker } from "./host-worker.js";
 import { codeShellHome, registerOpenRouterCatalogCache, sessionsRoot } from "@cjhyy/code-shell-core";
@@ -371,7 +372,11 @@ const business = new HostBusinessCalls({
   ...memoryOperations(storage),
   ...projectTrustOperations(storage),
   "transcripts/context": transcriptContextOperation(storage),
-  ...sessionFileOperations(storage, (id) => index.changed(id)),
+  ...sessionFileOperations(
+    storage,
+    (id) => index.changed(id),
+    () => output.drain(),
+  ),
   ...projectRegistryOperations(storage, (requestId, projects) =>
     parent.postMessage({ type: "project-registry-committed", requestId, projects }),
   ),
@@ -392,8 +397,14 @@ let stopping = false;
 const providers = new Set<() => Promise<void>>();
 let closeRemoteTerminals: (() => void) | undefined;
 let worker: ReturnType<typeof bindHostWorker> | undefined;
+// Output appends get their own thread instead of the shared storage queue.
+const outputLane = startOutputLane(
+  sessionsRoot(),
+  (workerData) =>
+    new Worker(new URL("./output-lane-worker.mjs", import.meta.url), { workerData }),
+);
 const output = new HostOutput(
-  storage,
+  Promise.resolve(outputLane),
   (frames) => {
     for (const { envelope } of frames) {
       server?.notifySession(envelope.sessionId, "agent/streamEvent", { ...envelope });
@@ -536,7 +547,10 @@ parent.on("message", ({ data, ports }) => {
         for (const result of closures) if (result.status === "rejected") throw result.reason;
         return output.drain();
       })
-      .finally(async () => (await storage).close())
+      .finally(async () => {
+        await outputLane.close();
+        await (await storage).close();
+      })
       .then(
         () => process.exit(0),
         () => process.exit(1),
