@@ -354,6 +354,24 @@ async function capture(win, name) {
     footCenter: { x: round2(global.footCenter.x), y: round2(global.footCenter.y) },
   };
 }
+// The compositor animates the pose independently of the window and its hitbox.
+// Compare neutral poses when measuring scale, leaving native input, the outer
+// transform, the artwork, and the window geometry under production control.
+async function captureMovingSize(win, name) {
+  const page = await overlayPage();
+  const style = await page.addStyleTag({
+    content: ".mimi-companion__pose { transform: none !important; }",
+  });
+  try {
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
+    return await capture(win, name);
+  } finally {
+    await style.evaluate((node) => node.remove());
+  }
+}
+
 /** Drawn size per form per display, to compare 1× and 2× in DIP. */
 const drawn = { docked: [], moving: [] };
 
@@ -553,7 +571,16 @@ async function launch(label) {
       env: fixture.env,
       runtimeTimeoutMs: 420_000,
     },
-    { watch: (child, settings) => (monitor = watchElectronTestProcess(child, settings)) },
+    {
+      // Establish reduced motion before the first renderer frame. Animated
+      // poses have different painted heights inside the same-sized surface.
+      launch: async (options) =>
+        (await import("playwright"))._electron.launch({
+          ...options,
+          args: ["--force-prefers-reduced-motion", ...options.args],
+        }),
+      watch: (child, settings) => (monitor = watchElectronTestProcess(child, settings)),
+    },
   );
   L = { label, app, monitor, main: null };
   // From the first moment: WindowServer across every display during startup.
@@ -902,7 +929,7 @@ try {
     const movingWin = toMoving.shown.win;
     assert.equal(movingWin.bounds.width, display.bounds.width, `${tag}: moving not display-wide`);
     assert.equal(movingWin.bounds.height, display.bounds.height, `${tag}: moving not display-high`);
-    const movingCapture = await capture(movingWin, `${tag}-moving`);
+    const movingCapture = await captureMovingSize(movingWin, `${tag}-moving`);
     drawn.moving.push(movingCapture.drawnDip);
     const box = movingCapture.drawnDip;
     assert.ok(
@@ -1224,12 +1251,27 @@ try {
           const body = overlay.getByRole("button", { name: "打开 Mimi 聊天，拖动可移动" });
           await body.waitFor({ state: "visible" });
           const bodyBox = await body.boundingBox();
+          await body.evaluate((node) => {
+            node.addEventListener(
+              "pointerdown",
+              () => {
+                const box = node.getBoundingClientRect();
+                globalThis.fixtureGrabOrigin = {
+                  x: globalThis.screenX + box.left,
+                  y: globalThis.screenY + box.top,
+                };
+              },
+              { once: true },
+            );
+          });
           start = { anchor: placed.state.anchor, shown: placed.shown, bodyBox };
           grab = {
             x: placed.shown.rect.x + bodyBox.x + bodyBox.width / 2,
             y: placed.shown.rect.y + bodyBox.y + bodyBox.height * 0.45,
           };
         }
+        const measure = form === "moving" ? captureMovingSize : capture;
+        const beforeDrag = await measure(start.shown.win, tag + "-before");
         await probe("move", Math.round(grab.x), Math.round(grab.y));
         await sleep(450); // hover reaches the moving host; it stops ignoring the mouse
         const fromPoint = await ownedPoint(grab, start.shown.win.cgId);
@@ -1257,7 +1299,7 @@ try {
             expected,
             actual: anchor,
             error: round2(distance(anchor, expected)),
-            capture: await capture(shown.win, tag),
+            capture: await measure(shown.win, tag),
             composited: await compositedEdge(shown.win, tag),
             windowServer: shown.rect,
             browserWindow: shown.win.bounds,
@@ -1273,8 +1315,14 @@ try {
           if (to.scaleFactor === 1)
             assert.ok(!result.composited.skipped, `${tag}: no composited check on the 1× display`);
         } else {
+          // A pinned anchor can still be animating at pointer-down. The human
+          // grabs the visible character, whose position the renderer preserves.
+          const grabOrigin = await (
+            await overlayPage()
+          ).evaluate(() => globalThis.fixtureGrabOrigin);
+          assert.ok(grabOrigin, `${tag}: the owned body did not receive pointer-down`);
           const expected = clampMovingAnchor(
-            { x: start.anchor.x + delta.x, y: start.anchor.y + delta.y },
+            { x: grabOrigin.x + delta.x, y: grabOrigin.y + delta.y },
             to.workArea,
             200,
           );
@@ -1296,11 +1344,12 @@ try {
           result = {
             expected,
             actual: state.anchor,
+            grabOrigin,
             handoffOffered,
             size: state.size,
             pinned: state.pinned,
             error: round2(distance(state.anchor, expected)),
-            capture: await capture(shown.win, tag),
+            capture: await measure(shown.win, tag),
             windowServer: shown.rect,
             browserWindow: shown.win.bounds,
             displayBounds: to.bounds,
@@ -1317,7 +1366,10 @@ try {
           );
         }
         const gateAfter = await gateSnapshot(`${tag} after`);
-        assert.ok(result.error <= 2, `${tag}: landed ${result.error} DIP from the pointer path`);
+        assert.ok(
+          result.error <= 2,
+          `${tag}: landed ${result.error} DIP from the pointer path; from ${JSON.stringify(result.grabOrigin ?? start.anchor)}, expected ${JSON.stringify(result.expected)}, actual ${JSON.stringify(result.actual)}`,
+        );
         assert.equal(sampled.both, 0, `${tag}: two Mimi windows on screen during the drag`);
         assert.equal(sampled.unclassified, 0, `${tag}: unclassified owned overlay during the drag`);
         assert.equal(sampled[form === "docked" ? "multipleDocked" : "multipleMoving"], 0);
@@ -1329,7 +1381,7 @@ try {
           gateKey(gateAfter),
           `${tag}: drag changed the input gate`,
         );
-        const ratio = form === "docked" ? drawn.docked[0] : drawn.moving[0];
+        const ratio = beforeDrag.drawnDip;
         assert.ok(
           Math.abs(result.capture.drawnDip.height - ratio.height) <= 3,
           `${tag}: drawn height ${result.capture.drawnDip.height} DIP vs ${ratio.height} DIP before the drag`,
@@ -1342,6 +1394,7 @@ try {
           scale: `${from.scaleFactor}×→${to.scaleFactor}×`,
           pointer: { from: fromPoint, to: toPoint, attemptsToOwnPoint: fromPoint.attempts },
           start: start.anchor,
+          beforeDrag,
           ...result,
           windowServer: { ...result.windowServer, sampler: sampled },
         });
