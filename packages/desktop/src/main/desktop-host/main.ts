@@ -280,6 +280,7 @@ export function createDesktopHost(
         lease.release();
       }
     },
+    confirmRecoveryHold: supervisor.confirmRecoveryHold.bind(supervisor),
     generationSignal: supervisor.generationSignal.bind(supervisor),
     async workbenchTerminal(
       event: Pick<IpcMainEvent, "sender" | "senderFrame">,
@@ -315,7 +316,7 @@ export function createDesktopHost(
       let server: ReturnType<typeof runtimePorts.open> | undefined;
       try {
         server = runtimePorts.open(binding, electronPrivatePort(port1));
-        if (!supervisor.post({ type: "external-runtime-port", id }, [port2])) {
+        if (!supervisor.post({ type: "external-runtime-port", id, sessionId: binding.sessionId, mainRoot: binding.mainRoot }, [port2])) {
           throw Error("Desktop Host external runtime authority unavailable");
         }
         return { id, ...server };

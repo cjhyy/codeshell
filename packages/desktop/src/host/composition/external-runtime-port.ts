@@ -1,3 +1,6 @@
+import { isAbsolute } from "node:path";
+import type { OutputHistoryFence } from "../../shared/output-history-fence.js";
+import type { ExternalProjectTrust } from "./external-project-trust.js";
 import { PrivateHostPeer, type PrivatePort } from "../native-peer.js";
 import type { ExternalRuntimeMainAuthority } from "../../main/external-runtime-authority.js";
 import type { ExternalMainToolDispatch } from "../../main/external-runtime-interactive-tools.js";
@@ -18,10 +21,13 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
   private readonly peer: PrivateHostPeer;
   private readonly tools = new Map<number, { call: Call; waits: Map<number, Wait> }>();
   private next = 0;
+  private authorityTrust?: ReturnType<ReturnType<ExternalProjectTrust["watch"]>["capture"]>;
   constructor(
     port: PrivatePort,
     private readonly drain: () => Promise<void>,
-    onClose?: () => void,
+    private readonly captureWrite: () => () => void,
+    private readonly trust: ReturnType<ExternalProjectTrust["watch"]>,
+    onClose: () => void,
   ) {
     this.peer = new PrivateHostPeer(
       port,
@@ -32,7 +38,10 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
         }
         throw Error("Unknown Host external runtime callback");
       },
-      onClose,
+      () => {
+        trust.release();
+        onClose();
+      },
       (method, input) => {
         if (method !== "tool/notice" || !record(input) || !Number.isSafeInteger(input.id)) return;
         const notice = input as unknown as ExternalToolNotice;
@@ -51,14 +60,29 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
       },
     );
   }
-  readAuthority() {
-    return this.peer.call<ExternalRuntimeMainAuthority>("authority/read", null);
+  async readAuthority() {
+    const checkWrite = this.captureWrite();
+    const trust = this.trust.capture();
+    const authority = await this.peer.call<ExternalRuntimeMainAuthority>("authority/read", null);
+    const projectTrusted = authority.projectTrusted && (await trust.trusted());
+    checkWrite();
+    trust.assertCurrent();
+    this.authorityTrust = trust;
+    return { ...authority, projectTrusted };
+  }
+  private async authorize(method: "start/authorize" | "input/authorize", token: string) {
+    const checkWrite = this.captureWrite();
+    const trust = this.authorityTrust ?? this.trust.capture();
+    trust.assertCurrent();
+    await this.peer.call<void>(method, token, trust.signal);
+    trust.assertCurrent();
+    checkWrite();
   }
   authorizeStart(token: string) {
-    return this.peer.call<void>("start/authorize", token);
+    return this.authorize("start/authorize", token);
   }
   authorizeInput(token: string) {
-    return this.peer.call<void>("input/authorize", token);
+    return this.authorize("input/authorize", token);
   }
   inputAccepted(token: string) {
     this.peer.notify("input/accepted", token);
@@ -70,23 +94,27 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
     return this.peer.call<void>("session/release", null);
   }
   forTurn(turn: string) {
+    const trust = this.authorityTrust ?? this.trust.capture();
+    const signalForTurn = (signal?: AbortSignal) =>
+      signal ? AbortSignal.any([trust.signal, signal]) : trust.signal;
     return {
       requestApproval: async (request: ExternalApprovalRequest, signal?: AbortSignal) => {
         await this.drain();
-        signal?.throwIfAborted();
+        const active = signalForTurn(signal);
+        active.throwIfAborted();
         return this.peer.call<ExternalApprovalResult>(
           "approval/request",
           { turn, data: request },
-          signal,
+          active,
         );
       },
       cancelApprovals: () => this.peer.call<void>("approval/cancel", { turn }),
       upsertRule: (args: Record<string, unknown>) =>
-        this.peer.call<unknown>("mimi/rule", { turn, data: args }),
+        this.peer.call<unknown>("mimi/rule", { turn, data: args }, trust.signal),
       report: (event: Omit<PetReportToMimiEvent, "sessionId">) =>
-        this.peer.call<void>("mimi/report", { turn, data: event }),
+        this.peer.call<void>("mimi/report", { turn, data: event }, trust.signal),
       executeTool: (request: Parameters<ExternalMainToolDispatch>[0], call: Call) =>
-        this.executeTool(turn, request, call),
+        this.executeTool(turn, request, { ...call, signal: signalForTurn(call.signal) }),
     };
   }
   private async executeTool(
@@ -117,15 +145,25 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
 
 export class HostedExternalRuntimePorts {
   private readonly ports = new Map<string, HostedExternalRuntimePort>();
-  constructor(private readonly drain: () => Promise<void>) {}
-  bind(id: string, port: PrivatePort) {
-    if (this.ports.has(id) || this.ports.size >= 128) {
+  constructor(
+    private readonly drain: () => Promise<void>,
+    private readonly fence: OutputHistoryFence,
+    private readonly trust: ExternalProjectTrust,
+  ) {}
+  bind(id: string, sessionId: string, mainRoot: string, port: PrivatePort) {
+    if (!isAbsolute(mainRoot) || this.ports.has(id) || this.ports.size >= 128) {
       port.close();
       return;
     }
     this.ports.set(
       id,
-      new HostedExternalRuntimePort(port, this.drain, () => this.ports.delete(id)),
+      new HostedExternalRuntimePort(
+        port,
+        this.drain,
+        () => this.fence.capture(sessionId),
+        this.trust.watch(mainRoot),
+        () => this.ports.delete(id),
+      ),
     );
   }
   get(id: string) {
