@@ -341,8 +341,8 @@ asynchronous load/ready boundary, so the two forms are never visible together.
   told apart from an explicit choice, so it becomes the new 200 default; other
   valid sizes are kept and clamped to 160–480.
 - Moving box default 200 DIP tall (0.7× wide), options 160/200/240/320/400/480.
-  Working on a control draws it at ×0.55, never below 96 DIP. The docked pet keeps
-  its size (112 DIP window, 96 DIP image); on macOS it is a panel window, like the
+  Input and idle use the selected height. Mimi chooses another position when
+  a control leaves too little room. The docked pet keeps its size (112 DIP window, 96 DIP image); on macOS it is a panel window, like the
   moving form, so it stays visible over another app's fullscreen Space.
 - Switching keeps the visual feet in place using the drawn height and
   `companionFeetOffset`, in Electron DIP without multiplying by `scaleFactor`;

@@ -1,12 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { companionFeetOffset } from "../../shared/mimi-companion";
-import {
-  PERCH_REACH,
-  WORK_SCALE,
-  clearsFieldAtOnce,
-  stagePlacement,
-  workingSize,
-} from "./stage-model";
+import { PERCH_REACH, clearsFieldAtOnce, stagePlacement } from "./stage-model";
 
 const display = { x: 0, y: 0, width: 1920, height: 1080 };
 const window = { x: 400, y: 420, width: 1000, height: 600 };
@@ -93,29 +87,6 @@ describe("stagePlacement", () => {
   });
 });
 
-describe("workingSize", () => {
-  test("scales by WORK_SCALE but never draws the working character below 96 DIP", () => {
-    expect(workingSize(320)).toBe(Math.round(320 * WORK_SCALE));
-    expect(workingSize(480)).toBe(264);
-    // The new 200 default scales to 110; the 160 minimum would be 88 → floored.
-    expect(workingSize(200)).toBe(110);
-    expect(workingSize(160)).toBe(96);
-    // Invalid input falls back to the default size before scaling.
-    expect(workingSize(Number.NaN)).toBe(110);
-  });
-
-  test("a small character standing on a control uses the floored working height", () => {
-    const page = { x: 160, y: 70, width: 1280, height: 820 };
-    const screen = { x: 0, y: 38, width: 1512, height: 982 };
-    const result = stagePlacement(screen, 160, {
-      target: { x: 800, y: 471 },
-      window: page,
-      surface: { kind: "button", frame: { x: 700, y: 454, width: 120, height: 32 } },
-    });
-    expect(result.size).toBe(96);
-  });
-});
-
 describe("clearsFieldAtOnce", () => {
   const frame = { x: 300, y: 300, width: 200, height: 40 };
   test("only a field receiving text makes the character leave at once", () => {
@@ -132,21 +103,20 @@ describe("clearsFieldAtOnce", () => {
 describe("stagePlacement on element surfaces", () => {
   const page = { x: 160, y: 70, width: 1280, height: 820 };
   const screen = { x: 0, y: 38, width: 1512, height: 982 };
-  const working = Math.round(320 * WORK_SCALE);
+  const height = 320;
   const feet = (result: ReturnType<typeof stagePlacement>) => {
-    const size = result.size ?? 320;
+    const size = height;
     return result.position.y + screen.y + size - companionFeetOffset(size);
   };
 
   test("sits just beyond the right edge, clear of right-aligned and long text", () => {
-    const field = { x: 420, y: 454, width: 760, height: 35 };
+    const field = { x: 335, y: 454, width: 760, height: 35 };
     const result = stagePlacement(screen, 320, {
       target: { x: 800, y: 471 },
       window: page,
       surface: { kind: "text", frame: field },
     });
     expect(result.perch).toBe("on-field");
-    expect(result.size).toBe(working);
     // Feet on the field's top edge; the body above the field, never inside it.
     expect(Math.abs(feet(result) - field.y)).toBeLessThanOrEqual(1);
     expect(result.position.x + screen.x).toBeGreaterThan(field.x + field.width);
@@ -161,8 +131,20 @@ describe("stagePlacement on element surfaces", () => {
       surface: { kind: "text", frame: field },
     });
     expect(result.perch).toBe("on-field");
-    expect(result.position.x + screen.x + working * 0.7).toBeLessThan(field.x);
+    expect(result.position.x + screen.x + height * 0.7).toBeLessThan(field.x);
     expect(Math.abs(feet(result) - field.y)).toBeLessThanOrEqual(1);
+  });
+
+  test.each([160, 200, 320, 480])("keeps the selected %i point height on a control", (size) => {
+    const field = { x: 400, y: 640, width: 220, height: 35 };
+    const result = stagePlacement(screen, size, {
+      target: { x: 510, y: 658 },
+      window: page,
+      surface: { kind: "text", frame: field },
+      avoidRect: field,
+    });
+    expect(result.perch).toBe("on-field");
+    expect(result.position.y + screen.y + size - companionFeetOffset(size)).toBeCloseTo(field.y);
   });
 
   test("stands beside a button with its feet on the button's baseline", () => {
@@ -174,7 +156,7 @@ describe("stagePlacement on element surfaces", () => {
     });
     expect(result.perch).toBe("on-baseline");
     expect(Math.abs(feet(result) - (button.y + button.height))).toBeLessThanOrEqual(1);
-    const right = result.position.x + working * 0.7;
+    const right = result.position.x + height * 0.7;
     // Beside the button, not over it.
     expect(right <= button.x || result.position.x >= button.x + button.width).toBe(true);
   });
@@ -188,7 +170,6 @@ describe("stagePlacement on element surfaces", () => {
       surface: { kind: "text", frame: field },
     });
     expect(result.perch).not.toBe("on-field");
-    expect(result.size).toBeUndefined();
   });
 
   test("uses the display as the bounds when the window frame is unknown", () => {

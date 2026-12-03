@@ -2,7 +2,6 @@ import {
   companionFeetOffset,
   companionSize,
   companionWidth,
-  MIMI_COMPANION_MIN_WORKING_SIZE,
   type MimiCompanionPerch,
 } from "../../shared/mimi-companion.js";
 import { companionPlacement, type CompanionDisplayBounds } from "./companion-layout.js";
@@ -36,14 +35,6 @@ const PERCH_SINK = 6;
 /** Perch only while the target is this close below the window's top edge;
  * farther down, standing beside the target reads better than a distant seat. */
 export const PERCH_REACH = 520;
-/** Working on a control, the character is drawn at this fraction of its size
- * so it can stand on the control's edges without covering the page. */
-export const WORK_SCALE = 0.55;
-
-/** Drawn height while working on a control: scaled down, never below the floor. */
-export function workingSize(size: number): number {
-  return Math.max(MIMI_COMPANION_MIN_WORKING_SIZE, Math.round(companionSize(size) * WORK_SCALE));
-}
 /** Larger controls (rows, panes, canvases) are regions, not something to stand on. */
 const SURFACE_MAX = { width: 420, height: 120 };
 /** The seated artwork extends past its interaction box (legs and hands).
@@ -66,7 +57,7 @@ export function stagePlacement(
   display: CompanionDisplayBounds,
   size: number,
   scene: CompanionScene,
-): ReturnType<typeof companionPlacement> & { perch: MimiCompanionPerch; size?: number } {
+): ReturnType<typeof companionPlacement> & { perch: MimiCompanionPerch } {
   const beside = () => ({
     ...companionPlacement(display, size, scene.target, scene.avoidRect),
     perch: "beside-target" as const,
@@ -130,9 +121,7 @@ function surfacePlacement(
   target: Point,
   window: CompanionDisplayBounds,
   surface: CompanionScene["surface"],
-):
-  | (ReturnType<typeof companionPlacement> & { perch: MimiCompanionPerch; size: number })
-  | undefined {
+): (ReturnType<typeof companionPlacement> & { perch: MimiCompanionPerch }) | undefined {
   if (!surface) return;
   const { frame, kind } = surface;
   if (frame.width > SURFACE_MAX.width + (kind === "text" ? 400 : 0)) return;
@@ -140,7 +129,7 @@ function surfacePlacement(
   if (frame.x < window.x || frame.y < window.y) return;
   if (frame.x + frame.width > window.x + window.width) return;
   if (frame.y + frame.height > window.y + window.height) return;
-  const height = workingSize(size);
+  const height = companionSize(size);
   const width = companionWidth(height);
   const pad = companionFeetOffset(height);
   const minX = window.x + MARGIN;
@@ -171,6 +160,5 @@ function surfacePlacement(
     position: { x: x - display.x, y: y - display.y },
     target: { x: target.x - display.x, y: target.y - display.y },
     perch,
-    size: height,
   };
 }

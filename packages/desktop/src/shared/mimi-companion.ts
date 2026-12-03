@@ -88,7 +88,7 @@ export interface MimiCompanionState {
   enabled: boolean;
   visible: boolean;
   size: number;
-  /** The size the user chose; `size` can be smaller while she works on a control. */
+  /** The size selected in the companion menu. */
   chosenSize?: number;
   appearance: MimiAppearance;
   position: { x: number; y: number };
@@ -193,8 +193,6 @@ export const MIMI_COMPANION_QUICK_SIZES = [
   { name: "default", size: MIMI_COMPANION_DEFAULT_SIZE },
   { name: "large", size: 320 },
 ] as const satisfies ReadonlyArray<{ name: MimiCompanionSizeName; size: number }>;
-/** Drawn height of the working (scaled-down) character never goes below this. */
-export const MIMI_COMPANION_MIN_WORKING_SIZE = 96;
 
 /** The sprite is drawn this far above the bottom of the character box, which
  * leaves room for the action label underneath. */

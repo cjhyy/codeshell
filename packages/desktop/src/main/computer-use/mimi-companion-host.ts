@@ -193,9 +193,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       visible: presenting && !choreographer.capturing && !placement.obstructed && !disposed,
       appearance,
       ...placement,
-      // Working on a control draws the character smaller; where the human put
-      // it, it keeps the size they chose.
-      size: (!anchor && placement.size) || size,
+      size,
       chosenSize: size,
       windowOrigin: { x: bounds.x, y: bounds.y },
       humanActive,
@@ -930,7 +928,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       };
       publish();
     },
-    /** Visual feet in global DIP, using the size actually drawn (working scale included). */
+    /** Visual feet in global DIP, using the selected size. */
     feet(): { x: number; y: number } | undefined {
       if (window && !window.isDestroyed() && presenting) {
         const current = state();
