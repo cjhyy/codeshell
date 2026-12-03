@@ -32,9 +32,11 @@ test("receipt decisions require the live exact receipt; a changed user input inv
   const key = "pet-task-1:1:completed";
   const reported: Record<string, unknown> = {};
   const params = { closureReceiptKey: key, closureCanContinue: false };
-  const meta = PET_BEHAVIOR_PROFILE.buildVisibilityMeta!(params);
-  expect(taskReceiptChoiceAvailable({ ...visibility([]), profileMeta: meta })).toBe(true);
-  expect(taskReceiptChoiceAvailable(visibility([]))).toBe(false);
+  expect(taskReceiptChoiceAvailable(visibility([]))).toBe(true);
+  expect(taskReceiptChoiceAvailable({ ...visibility([]), behaviorProfile: undefined })).toBe(false);
+  expect(await taskReceiptChoiceTool({ key, action: "report" }, {} as ToolContext)).toStartWith(
+    "Error",
+  );
   const services = PET_BEHAVIOR_PROFILE.createRunServices!({
     profileParams: params,
     reportResult: (name, value) => {

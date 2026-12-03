@@ -211,7 +211,6 @@ export const PET_BEHAVIOR_PROFILE: RunBehaviorProfile = {
   buildVisibilityMeta: (profileParams) => {
     const options = petRunOptionsFrom(profileParams);
     return {
-      ...(receiptKey(profileParams.closureReceiptKey) && { petTaskReceipt: true }),
       petWorkspaces: options.workspaces,
       petReusableSessions: options.reusableSessions,
       petHostActionKinds: options.hostActionKinds,

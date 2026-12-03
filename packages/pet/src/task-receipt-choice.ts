@@ -41,8 +41,10 @@ export const taskReceiptChoiceDef: ToolDefinition = {
   },
 };
 
+// A long-lived Mimi Session freezes its tool definitions. Only the current run's
+// claimed key can create a decision, even if an old key remains in the transcript.
 export const taskReceiptChoiceAvailable = (ctx: ToolVisibilityContext): boolean =>
-  ctx.behaviorProfile === "pet" && ctx.profileMeta?.petTaskReceipt === true;
+  ctx.behaviorProfile === "pet";
 
 export async function taskReceiptChoiceTool(
   args: Record<string, unknown>,
