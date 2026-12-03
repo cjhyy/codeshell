@@ -1,3 +1,4 @@
+import { setTimeout as waitForRunStateLock } from "node:timers/promises";
 import { claimRootMigration } from "../storage/root-migration-permit.js";
 import type { Dirent } from "node:fs";
 /**
@@ -192,6 +193,8 @@ export interface SelectionForkOptions {
   targetSessionId?: string;
   /** Inclusive source ranges, in source order and non-overlapping. */
   ranges: ReadonlyArray<{ fromEventId: string; toEventId: string }>;
+  /** Keep tool calls and results unless explicitly disabled. */
+  includeToolHistory?: boolean;
 }
 
 export type SessionWorkspaceResumeResolution =
@@ -210,6 +213,7 @@ export type SessionWorkspaceResumeResolution =
       reason: "worktree_missing_branch_exists" | "workspace_capability_unavailable";
     };
 
+class SessionRunStateBusy extends SessionError {}
 export class SessionManager {
   private readonly sessionsDir: string;
   private readonly registeredCloseEpochs = new Map<string, number>();
@@ -1284,6 +1288,7 @@ export class SessionManager {
     runId: string,
     clientMessageId?: string,
     actualModel?: { model: string; provider: string; modelConnectionId?: string },
+    generation?: number,
   ): string | undefined {
     assertSafeSessionId(state.sessionId);
     for (let attempt = 0; attempt <= SESSION_STATE_LOCK_RETRY_DELAYS_MS.length; attempt++) {
@@ -1298,10 +1303,15 @@ export class SessionManager {
         turnSeq: (latest.turnSeq ?? 0) + 1,
       } satisfies SessionStateFieldPatch;
       Object.assign(latest, runFields);
-      const result = this.saveStateAttempt(latest);
+      const result = this.saveStateAttempt(latest, generation);
       if (result.ok) {
         Object.assign(state, runFields, { stateRevision: latest.stateRevision });
         return previousRunId;
+      }
+      if (result.reason === "lock_conflict") {
+        throw new SessionRunStateBusy(
+          `Could not start session run for ${state.sessionId}: lock_conflict`,
+        );
       }
       if (result.reason !== "revision_conflict") {
         throw new SessionError(
@@ -1312,6 +1322,39 @@ export class SessionManager {
       // recompute both that identity and the turn sequence on the next attempt.
     }
     throw new SessionError(`Session state revision conflict for ${state.sessionId}`);
+  }
+
+  /** Wait only for the final state claim. The transcript input has already been recorded once. */
+  async startSessionRunWhenAvailable(
+    state: SessionState,
+    runId: string,
+    clientMessageId: string | undefined,
+    actualModel: { model: string; provider: string; modelConnectionId?: string },
+    options: { signal?: AbortSignal; assertCurrent?: () => void },
+  ): Promise<string | undefined> {
+    const generation =
+      this.registeredCloseEpochs.get(state.sessionId) ??
+      currentSessionCloseEpochs.get(this.generationKey(state.sessionId)) ??
+      0;
+    for (let attempt = 0; ; attempt++) {
+      // The uncontended first claim establishes the run whose initialization
+      // publishes a durable cancellation terminal even for a pre-aborted call.
+      // Later attempts must never claim on behalf of a cancelled waiter.
+      if (attempt > 0) options.signal?.throwIfAborted();
+      options.assertCurrent?.();
+      try {
+        return this.startSessionRun(state, runId, clientMessageId, actualModel, generation);
+      } catch (error) {
+        const delay = SESSION_STATE_LOCK_RETRY_DELAYS_MS[attempt];
+        if (!(error instanceof SessionRunStateBusy) || delay === undefined) throw error;
+        try {
+          await waitForRunStateLock(delay, undefined, { signal: options.signal });
+        } catch (waitError) {
+          options.signal?.throwIfAborted();
+          throw waitError;
+        }
+      }
+    }
   }
 
   /**
@@ -1850,7 +1893,7 @@ export class SessionManager {
     };
     const state = buildForkState(snapshot.sourceState, targetSessionId, lineage, createdAt);
     if (options.ephemeral === true) state.ephemeral = true;
-    const events = buildForkTranscript(snapshot.copiedEvents, state);
+    const events = buildForkTranscript(snapshot.replayEvents ?? snapshot.copiedEvents, state);
     const bundle = this.publishSessionAtomically(targetSessionId, state, events);
     return { bundle, lineage, copiedEventCount: snapshot.copiedEvents.length };
   }
@@ -1914,7 +1957,7 @@ export class SessionManager {
     return { bundle, lineage, copiedEventCount: 0 };
   }
 
-  /** Publish a top-level fork holding only hand-picked source ranges, copied verbatim. */
+  /** Publish a top-level fork holding only hand-picked source ranges. */
   createSelectionFork(sourceSessionId: string, options: SelectionForkOptions): ForkSessionResult {
     assertSafeSessionId(sourceSessionId);
     if (options.targetSessionId !== undefined) assertSafeSessionId(options.targetSessionId);
@@ -1922,7 +1965,12 @@ export class SessionManager {
       throw new SessionError("Selection fork requires at least one source event range");
     }
     const source = this.resume(sourceSessionId);
-    const selected = selectForkRanges(this.readSourceEvents(sourceSessionId), options.ranges);
+    const selected = selectForkRanges(
+      this.readSourceEvents(sourceSessionId),
+      options.ranges,
+      source.state.provider,
+      options.includeToolHistory,
+    );
     const targetSessionId = options.targetSessionId ?? nanoid(16);
     const createdAt = Date.now();
     const lineage: SessionForkLineage = {

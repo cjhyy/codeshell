@@ -23,6 +23,8 @@ export type RunBehaviorMode = string;
  * ExtensionModule.behaviorProfiles.
  */
 export interface RunBehaviorProfile {
+  /** Profile-owned diagnostic event emitted for foreground provider dispatches when locally enabled. */
+  contextSizeEvent?: string;
   id: string;
   /** Default context policy; explicit Engine/settings choices take precedence. */
   contextStrategy?: "summary" | "notes";

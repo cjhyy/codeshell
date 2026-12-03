@@ -1,7 +1,7 @@
 # 16 · 平台层收敛技术方案
 
-> 状态：v1.6（2026-11-22），同步 0.12 工作台握手、worker 归属与两类续传。各批次进度见文末和首版实施计划。
-> 基线：codeshell `main @ 08eaa4369`（0.9.41 源码已合入、尚未正式发布；v0.9.40 之后 97 个提交）；codeshell-services `main @ a5958f0`（锁定 `@cjhyy/code-shell-server` 0.9.38）
+> 2026-12-03 复核。桌面 Host 与工作台握手已在 0.12 主线，下一轮平台层对表见路线图 FE-4。原方案及各批次进度保留在下文。
+> 当前核对基线为 CodeShell `25c2044e2`（源码 0.12.0-rc.5）和 services `2c981b6`（公开依赖的 Server 为 0.10.1）。部署端三仓组合仍需 PA-3 验证。
 > 对照：Codex（本机 ChatGPT.app 26.1002.52244 安装包、本仓库第 15 章）、Claude Code（公开设计）
 > 上游文档：[15 · Codex 对比与路线](15-codex-harness-comparison-and-roadmap.md)（Protocol v2 契约与术语以该章为准）
 > 并行文档：[统一工作台规划](../todo/unified-desktop-web-mobile-workbench-plan.md)（产品模型）、[项目本地与云端运行 V2](../todo/project-cloud-runtime-v2-plan.md)（运行位置）、Browser Panel Runtime 设计（该文档从未入库）
@@ -25,7 +25,7 @@
 | W3   | 统一策略与执行    | 一个 PolicyEngine 加一个 ApprovalStore；所有子进程走同一个 ExecutionService                                   |
 | W4   | 扩展收敛          | 一份包清单，组成部分按需声明，一次审核                                                                        |
 | W5   | 契约与发布        | 契约版本集中管理、兼容矩阵、发版节奏、验收自动化                                                              |
-| W6   | 远程、手机与沙箱  | 薄云端（中继、推送、配对、Link OAuth）加一任务一容器的沙箱 runner；都建立在 W1 和 W2 之上，不做常驻云端工作台 |
+| W6   | 远程、手机与沙箱  | 薄云端、账号级对话与一次性任务；S3 为项目任务提供一任务一容器的 runner |
 
 W1 和 W2 是交织的，不是先后关系。步骤级依赖见第 9.1 节。阶段划分见第 9 节；阶段编号用 S0–S3，避免和 `TODO.md` 里的产品交付 P0/P1 混淆。
 
@@ -73,7 +73,7 @@ Desktop 已将会话输出、worker 生命周期、索引和任务投影接入�
 | `__workspace_action__`                                                                                                                                                                                                                                       | 切换会话工作区               | **未处理**                                                                                          |
 | `__panel_action__`                                                                                                                                                                                                                                           | 渲染进程的面板注册表         | 已处理（`headless-server.ts` 的 approval 拦截分支）                                                 |
 | `__ask_user__`                                                                                                                                                                                                                                               | 渲染进程                     | 租给 Web 标签页处理                                                                                 |
-| `desktop/*` 请求共 10 个：`credentialResolve`、`credentialSnapshot`、`credentialMaterializeCookie`、`oauthAccessResolve`、`localOAuthLinkAction`、`localOAuthLinkActionCancel`、`remoteLinkAction`、`modelRequestSign`、`automationCreate`、`operationBatch` | `agent-bridge.ts` 处理       | 凭据类靠 `CODE_SHELL_CREDENTIAL_ACCESS=local` 绕开；`automationCreate` 和 `operationBatch` 无人应答 |
+| `desktop/*` 请求共 11 个：`credentialResolve`、`credentialSnapshot`、`credentialMaterializeCookie`、`oauthAccessResolve`、`localOAuthLinkAction`、`localOAuthLinkActionCancel`、`remoteLinkAction`、`mcpLinkAction`、`modelRequestSign`、`automationCreate`、`operationBatch` | `agent-bridge.ts` 处理       | 凭据类靠 `CODE_SHELL_CREDENTIAL_ACCESS=local` 绕开；`automationCreate` 和 `operationBatch` 无人应答 |
 
 - S0 已处理（serve）：`desktop/*` 请求立即返回 JSON-RPC `-32601`（`failure: "unsupported"`），不再广播给 Web 标签页；`__browser_action__`、`__credential_action__`、`__workspace_action__`（passcode 模式下还有 `__panel_action__`）立即应答 `{ ok: false, failure: "unsupported", capability }`。逐项清单见 [S0 协议清点](../todo/platform-s0-protocol-inventory.md)，遗留见 9.2。
 
@@ -137,13 +137,14 @@ Desktop 已将会话输出、worker 生命周期、索引和任务投影接入�
    部署形态：Desktop = Electron main 内嵌 HostRuntime + ElectronAdapter（常驻）
              serve   = 独立进程 HostRuntime + HeadlessAdapter（常驻）
              沙箱    = 容器内 serve + ContainerAdapter（一任务一容器，跑完销毁）
-   薄云端：配对 / Account · Link OAuth 回调 · 设备中继 · 推送网关（独立进程）· 对象存储（journal 与附件）
+   薄云端：配对 / Account · Link OAuth 回调 · 设备中继 · 推送网关 · 对象存储
+   账号云端：账号级对话 · 按需启动的一次性任务
 ```
 
 原则：
 
 - **沙箱只是另一台电脑。** 手机或 Web 看沙箱里的 Session 和 Panel，与看电脑上的走同一条路：连到那台宿主的 HostRuntime。不单独做"云端 Panel 运行时"或"云端工作台"。
-- **云端不跑常驻状态。** 薄云端只做转发、推送、配对和 OAuth 回调；任务状态在宿主里，产出进 git 和对象存储。
+- **账号云端与项目执行边界。** 薄云端提供中继、推送、配对和 OAuth 回调。启用相应服务后，用户可在账号下直接对话或发起一次性任务，无需启动项目工作区。项目执行和 Panel 所需的本机资源仍由对应宿主管理。
 
 - **HostRuntime 是唯一的宿主实现。** Electron main 只负责窗口、webContents、系统集成，再加上一个 HostAdapter。
 - **所有客户端都是平等的 Protocol v2 客户端。** Desktop 渲染进程也不例外：它通过 IPC 承载 v2 消息，不再走 276 个零散的 IPC handler。
@@ -531,7 +532,7 @@ export const CONTRACTS = {
 
 | 组件       | 方案                                                                                                                                                                                         |
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 配对与身份 | 手机首次连某台电脑时扫码配对并本机确认（保留现在的配对机制）。Account 先只做设备表和一次性票据，多用户后置；设备中继去掉内嵌账号库                                                           |
+| 配对与身份 | 手机首次连某台电脑时扫码配对并本机确认（保留现在的配对机制）。遥控链路使用账号的设备表和一次性票据；设备中继去掉内嵌账号库                                                           |
 | 连接       | 手机 → 中继 → 电脑的 HostRuntime，直接走 Protocol v2；中继是无状态转发。手机端那套私有 WS 协议先补版本号，再逐步下线                                                                         |
 | 推送网关   | services 里**独立进程**，权限隔离，可单独扩容。iOS 用 APNs；Android 用 FCM，大陆走厂商通道或聚合推送。触发事件：待审批、Turn 完成、需要人工接管、电脑离线                                    |
 | Link OAuth | 第三方授权的公网回调和密钥托管留在云端，和现在一样                                                                                                                                           |
@@ -543,7 +544,7 @@ export const CONTRACTS = {
 
 ### 8.2 沙箱任务（无人值守，S3）
 
-云端执行只做一种形态：**一任务一容器**，对标 Codex Cloud 和 Claude Code 云端会话。
+账号级对话和一次性任务已分别随 #499、#501 接入 Web 工作台，服务端接口见 services#82。下表是 S3 的项目任务沙箱设计，目标为**一任务一容器**。
 
 | 环节           | 方案                                                                                                                                                         |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -625,7 +626,7 @@ flowchart LR
 | 4   | Bash 是否默认关闭网络                       | **按项目信任级别**：受信任 allow，未信任 deny                                                 | 编码场景要装依赖                                                                                          |
 | 5   | 自动审查的模型和位置                        | **本机、默认关闭、只处理 low 风险的 ask→allow**                                               | 隐私和安全边界                                                                                            |
 | 6   | 推送网关和 Account 是否同进程               | **独立进程**                                                                                  | 权限隔离，可单独扩容                                                                                      |
-| 7   | 云端做成常驻工作台还是沙箱                  | **薄云端 + 一任务一容器的沙箱**，不做常驻云端工作台和云端 Panel 运行时                        | 电脑在线是常态；Codex 与 Claude Code 的云端也是这个形态；云端 Panel 没有外部参照且多数 Panel 依赖本机资源 |
+| 7   | 云端工作范围 | **薄云端，加账号级对话和一次性任务；持续运行的项目工作区留在用户宿主上。** | #499、#501 与 services#82 已建立账号入口。项目任务的沙箱执行见 §8.2。 |
 | 8   | Mimi 与底座的关系                           | **Mimi 是底座之上的一层**：pet 改为 HostService，host-action 信封升级为公共 capabilities 机制 | 产品迭代留在 pet 包，不再新增零散 IPC                                                                     |
 
 ## 11. 不做

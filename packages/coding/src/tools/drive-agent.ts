@@ -1317,14 +1317,14 @@ export function makeDriveAgentTool(
       return `Error: ${resolvedAdditionalReadDirs.error}`;
     }
     const additionalReadDirs = resolvedAdditionalReadDirs.directories;
-    const promptWithAttachments = appendAdditionalReadDirsPrompt(
-      appendAttachmentPrompt(prompt, attachmentPaths),
-      additionalReadDirs,
-    );
     const imagePaths =
       cli === "codex"
         ? attachmentPaths.filter((path) => DRIVE_IMAGE_EXTS.has(extname(path).toLowerCase()))
         : [];
+    const promptWithAttachments = appendAdditionalReadDirsPrompt(
+      appendAttachmentPrompt(prompt, attachmentPaths.filter((path) => !imagePaths.includes(path))),
+      additionalReadDirs,
+    );
     // The model-given title names the task everywhere a person looks; without
     // one the historical prompt-prefix label is kept.
     const title =

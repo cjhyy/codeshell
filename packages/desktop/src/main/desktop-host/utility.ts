@@ -1,3 +1,4 @@
+import { HostedExternalRuntimePorts } from "../../host/composition/external-runtime-port.js";
 import { readPanelTaskModels } from "../panel-app-agent-task-models.js";
 import { transcriptContextOperation } from "../../host/composition/transcript-context.js";
 import { sessionFileOperations } from "../../host/composition/session-files.js";
@@ -79,6 +80,8 @@ import {
 } from "@cjhyy/code-shell-core/internal/storage";
 import { taskHostReads } from "../task-inbox/task-host-reads.js";
 import { isPrivateTaskCommand } from "../task-inbox/private-task-command.js";
+import { ExternalProjectTrust } from "../../host/composition/external-project-trust.js";
+import { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import { HostOutput } from "./host-output.js";
 import { startOutputLane } from "./output-lane.js";
 import { outputMethods } from "./output-methods.js";
@@ -290,6 +293,9 @@ function reportGitRoot(root: string) {
   parent.postMessage({ type: "git-root-observed", root });
   reportedGitRoots.add(root);
 }
+const externalTrust = new ExternalProjectTrust(async (root) =>
+  (await (await storage).request<"trusted" | "untrusted" | "unknown">("trust/readProjection", root)) ?? "unknown",
+);
 const business = new HostBusinessCalls({
   ...startupOperations,
   ...cookieFileOperations(storage),
@@ -371,7 +377,7 @@ const business = new HostBusinessCalls({
   ...goalRecoveryOperations(storage),
   ...catalogEdits(storage),
   ...memoryOperations(storage),
-  ...projectTrustOperations(storage),
+  ...projectTrustOperations(storage, externalTrust),
   "transcripts/context": transcriptContextOperation(storage),
   ...sessionFileOperations(
     storage,
@@ -426,9 +432,23 @@ const output = new HostOutput(
   },
 );
 
+const historyFence = new OutputHistoryFence();
+const runtimePorts = new HostedExternalRuntimePorts(() => output.drain(), historyFence, externalTrust);
+
 parent.on("message", ({ data, ports }) => {
   if (stopping) {
     for (const port of ports) port.close();
+    return;
+  }
+  if (!ports.length && isDesktopHostControl(data) && data.type === "output-recovery-fence") {
+    if (data.held) historyFence.hold(data.sessionId, data.token);
+    else historyFence.release(data.sessionId, data.token);
+    return;
+  }
+  if (!ports.length && isRpcRequest(data) && data.method === "host/checkOutputRecoveryFence") {
+    const { sessionId, token } = data.params ?? {};
+    parent.postMessage({ jsonrpc: "2.0", id: data.id, result: typeof sessionId === "string" &&
+      typeof token === "string" && historyFence.owns(sessionId, token) });
     return;
   }
   if (!ports.length && isDesktopHostControl(data) && data.type === "runtime-path") {
@@ -445,6 +465,10 @@ parent.on("message", ({ data, ports }) => {
   }
   if (isDesktopHostControl(data) && data.type === "mimi-tasks-port" && server && ports.length === 1) {
     mimiTasks.bind(electronPrivatePort(ports[0]));
+    return;
+  }
+  if (isDesktopHostControl(data) && data.type === "external-runtime-port" && server && ports.length === 1) {
+    runtimePorts.bind(data.id, data.sessionId, data.mainRoot, electronPrivatePort(ports[0]));
     return;
   }
   if (isDesktopHostControl(data) && data.type === "external-provider-port" && server && ports.length === 1) {
@@ -501,6 +525,7 @@ parent.on("message", ({ data, ports }) => {
     !worker
   ) {
     worker = bindHostWorker(ports[0], data, {
+      historyFence,
       runOperations,
       output,
       observeWorkerLine: (line) => approvals.observe(line),
@@ -518,6 +543,7 @@ parent.on("message", ({ data, ports }) => {
 
   if (isDesktopHostControl(data) && data.type === "shutdown") {
     stopping = true;
+    runtimePorts.close();
     ruleScheduler.coordinator.stop();
     closeRemoteTerminals?.();
     terminals.close();
@@ -608,9 +634,9 @@ parent.on("message", ({ data, ports }) => {
         ...workspaceReads((options) => catalog.list(options), reportGitRoot),
         businessRead("catalog/load", noBusinessArguments, catalogFiles["catalog/load"]),
         ...ingressMethods(
-          (req, current) => {
+          (req, current, beforeDispatch) => {
             if (!worker) throw new Error("Desktop worker is unavailable");
-            return worker.rendererCommand(req, current);
+            return worker.rendererCommand(req, current, beforeDispatch);
           },
           async (id) => {
             if (await hostSessionVisible((options) => catalog.list(options), id))
@@ -623,6 +649,7 @@ parent.on("message", ({ data, ports }) => {
               throw error;
             }
           },
+          historyFence,
         ),
         ["agent/pendingApprovals", approvals.method] as const,
         ...outputMethods(

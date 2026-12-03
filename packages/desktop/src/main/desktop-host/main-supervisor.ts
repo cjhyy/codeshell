@@ -42,6 +42,7 @@ export class DesktopHostSupervisor {
   private disposePromise?: Promise<void>;
   private cancelTimer?: () => void;
   private readonly restartTimes: number[] = [];
+  private readonly recoveryHolds = new Map<string, string>();
   private readonly readyWaiters = new Set<() => void>();
   mimiRulesChanged?: () => void;
   mimiAttentionEvent?: (event: import('../../shared/mimi-attention.js').PetAttentionEvent) => void;
@@ -208,6 +209,9 @@ export class DesktopHostSupervisor {
         this.clearTimer();
         this.ready = true;
         // The ordered control pipe delivers authority state to a fresh host before any ports.
+        for (const [sessionId, token] of this.recoveryHolds) {
+          if (!this.post({ type: "output-recovery-fence", sessionId, token, held: true })) return;
+        }
         for (const [sessionId, webContentsId] of this.owners) {
           if (!this.post({ type: "owner", sessionId, webContentsId })) return;
         }
@@ -278,6 +282,28 @@ export class DesktopHostSupervisor {
     if (result === null || result === undefined)
       throw new Error("Credential storage is unavailable");
     return result as T;
+  }
+
+  async confirmRecoveryHold(sessionId: string, token: string): Promise<() => void> {
+    if (this.recoveryHolds.has(sessionId)) throw Error("Output recovery already in progress");
+    this.recoveryHolds.set(sessionId, token);
+    const release = () => {
+      if (this.recoveryHolds.get(sessionId) !== token) return;
+      this.recoveryHolds.delete(sessionId);
+      // send() retires a live utility that missed an authority change. Reconnect
+      // replays only outstanding holds before exposing any ports.
+      this.post({ type: "output-recovery-fence", sessionId, token, held: false });
+    };
+    try {
+      await this.waitUntilReady();
+      if (!this.post({ type: "output-recovery-fence", sessionId, token, held: true }) ||
+          await this.request("host/checkOutputRecoveryFence", { sessionId, token }) !== true)
+        throw Error("Host could not confirm the output recovery fence");
+      return release;
+    } catch (error) {
+      release();
+      throw error;
+    }
   }
 
   async waitUntilReady(signal?: AbortSignal): Promise<void> {

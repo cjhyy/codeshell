@@ -3,8 +3,23 @@ import { Archive, ChevronDown, Forward, Link2 } from "lucide-react";
 import type { ContextBoundaryMessage } from "../types";
 import { compactBoundaryDetail } from "../chat/compactFeedback";
 import { useT } from "../i18n/I18nProvider";
+import { Markdown, type MarkdownRootStatus } from "../Markdown";
 
-function ContextBoundaryViewImpl({ message }: { message: ContextBoundaryMessage }) {
+interface Props {
+  message: ContextBoundaryMessage;
+  cwd?: string | null;
+  sessionId?: string | null;
+  sessionMainRootId?: string | null;
+  rootStatus?: MarkdownRootStatus;
+}
+
+function ContextBoundaryViewImpl({
+  message,
+  cwd,
+  sessionId,
+  sessionMainRootId,
+  rootStatus,
+}: Props) {
   const { t, lang } = useT();
   if (message.contextTransfer) {
     const transfer = message.contextTransfer;
@@ -37,9 +52,13 @@ function ContextBoundaryViewImpl({ message }: { message: ContextBoundaryMessage 
           <div className="mb-2 text-[11px] font-medium text-muted-foreground">
             {t("chat.contextPackage.summaryLabel")}
           </div>
-          <div className="whitespace-pre-wrap break-words text-sm leading-6 text-foreground">
-            {transfer.summary}
-          </div>
+          <Markdown
+            text={transfer.summary}
+            cwd={cwd}
+            sessionId={sessionId}
+            sessionMainRootId={sessionMainRootId}
+            rootStatus={rootStatus}
+          />
           <details className="group/context-source mt-4 rounded-xl border border-border/60 bg-muted/20">
             <summary className="flex cursor-pointer list-none items-center gap-2 rounded-xl px-3 py-2.5 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
               <Link2 size={13} aria-hidden="true" className="shrink-0" />

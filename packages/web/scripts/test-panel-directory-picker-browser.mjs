@@ -201,7 +201,10 @@ await context.route("**/*", async (route) => {
         return reply({ error: "Owned transient error" }, 503);
       }
       if (scenario === "expired") return reply({ error: "Owned expired" }, 409);
-      if (scenario === "revoked") return reply({ error: "Owned revoked" }, 410);
+      if (scenario === "revoked") {
+        await revokedResponse;
+        return reply({ error: "Owned revoked" }, 410);
+      }
       if (scenario === "held")
         await new Promise((resolve) => {
           heldLists.push(resolve);
@@ -262,14 +265,19 @@ await context.route("**/*", async (route) => {
 const page = await context.newPage();
 page.setDefaultTimeout(7000);
 page.on("pageerror", (e) => errors.push(e.message));
+let releaseRevokedList;
+const revokedResponse = new Promise((resolve) => {
+  releaseRevokedList = resolve;
+});
 const picker = () => page.getByRole("region", { name: "选择电脑上的目录" });
 async function open(mode = "normal") {
   scenario = mode;
   await page.goto(origin + "/mobile/?view=panels");
   await page.getByRole("button", { name: "打开面板", exact: true }).click();
+  const trigger = page.frameLocator("iframe").locator("#pick");
+  await trigger.waitFor({ state: "visible" });
   await page.locator(".panel-host-loading").waitFor({ state: "hidden" });
-  await page.frameLocator("iframe").locator("#pick").tap();
-  if (mode === "revoked") return;
+  await trigger.tap();
   await picker().waitFor();
   assert.equal(
     await page
@@ -428,7 +436,16 @@ try {
   assert.equal(previous.selected, "original-directory");
   await page.waitForFunction(() => !document.querySelector("iframe"));
   reports.push({ scopeChangeRetiresLateList: true });
-  await open("revoked");
+  await Promise.all([
+    page.waitForRequest(
+      (request) =>
+        request.method() === "POST" &&
+        new URL(request.url()).pathname.endsWith("/directory-picker"),
+    ),
+    open("revoked"),
+  ]);
+  releaseRevokedList();
+
   await picker().waitFor({ state: "hidden" });
   await page.getByRole("alert").filter({ hasText: "Owned revoked" }).waitFor();
   assert.equal([...instances.values()].at(-1).selected, "original-directory");

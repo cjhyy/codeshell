@@ -1,0 +1,354 @@
+import { rejects } from "node:assert/strict";
+import { expect, test } from "bun:test";
+import { MessageChannel } from "node:worker_threads";
+import { nodePrivatePort } from "../native-peer.js";
+import { OutputHistoryFence } from "../../shared/output-history-fence.js";
+import { ExternalProjectTrust } from "./external-project-trust.js";
+import { HostedExternalRuntimePorts } from "./external-runtime-port.js";
+import {
+  NativeExternalRuntimePorts,
+  type ExternalRuntimePortBinding,
+} from "../../main/desktop-host/external-runtime-authority-port.js";
+import { isDesktopHostControl } from "../../shared/desktop-host-protocol.js";
+
+function fixture(
+  id: string,
+  changes: Partial<ExternalRuntimePortBinding> = {},
+  drain: () => Promise<void> = async () => {},
+) {
+  const history: unknown[] = [];
+  const main = new NativeExternalRuntimePorts();
+  const fence = new OutputHistoryFence();
+  const trust = new ExternalProjectTrust(async () => "trusted");
+  const host = new HostedExternalRuntimePorts(drain, fence, trust);
+  const binding: ExternalRuntimePortBinding = {
+    sessionId: id,
+    cwd: "/fixture/worktree",
+    mainRoot: "/fixture/project",
+    ownerWebContentsId: 17,
+    assertCurrent() {},
+    executeTool: async () => ({ ok: true }),
+    services: {
+      readMainAuthority: (mainRoot) => {
+        history.push(["read", mainRoot]);
+        return { projectTrusted: false };
+      },
+      registerSession: (...args) => history.push(["claim", ...args]),
+      releaseSession: (session) => history.push(["release", session]),
+      cancelApprovals: (session) => {
+        history.push(["cancel", session]);
+      },
+      requestApproval: async (session, request) => {
+        history.push(["ask", session, request]);
+        return { approved: true, scope: "once" };
+      },
+      mimiTools: () => ({ report: (event) => history.push(["report", event]) }),
+    },
+    ...changes,
+  };
+  const { port1, port2 } = new MessageChannel();
+  const server = main.open(binding, nodePrivatePort(port1));
+  host.bind(id, binding.sessionId, binding.mainRoot, nodePrivatePort(port2));
+  return {
+    host,
+    fence,
+    trust,
+    client: host.get(id),
+    server,
+    beginTurn: () => host.get(id).forTurn(server.beginTurn().id),
+    history,
+    close: () => {
+      host.close();
+      main.disconnect();
+    },
+  };
+}
+
+test("private control accepts exactly one Main-issued authority id", () => {
+  const msg = {
+    type: "external-runtime-port",
+    id: crypto.randomUUID(),
+    sessionId: "owned",
+    mainRoot: "/owned",
+  };
+  expect(isDesktopHostControl(msg)).toBe(true);
+  for (const other of [
+    { ...msg, sessionId: "../other" },
+    { ...msg, mainRoot: "" },
+    { ...msg, id: 7 },
+    { ...msg, id: "" },
+    { type: msg.type },
+  ])
+    expect(isDesktopHostControl(other)).toBe(false);
+});
+
+test("private session authority keeps owner, approval UI and acknowledgements scoped and releases once", async () => {
+  const a = fixture("a"),
+    b = fixture("b");
+  try {
+    expect(await a.client.readAuthority()).toEqual({ projectTrusted: false });
+    await rejects(
+      a.client.forTurn("missing").requestApproval({ toolName: "Read" }),
+      /not registered/,
+    );
+    await Promise.all([a.client.register(), a.client.register(), b.client.register()]);
+    const turn = a.beginTurn();
+    let checks = 0,
+      accepted = 0;
+    await a.server.callbacks.aroundStart(
+      () => {
+        checks++;
+      },
+      async (token) => {
+        await a.client.authorizeStart(token!);
+        await rejects(b.client.authorizeStart(token!), /expired/);
+      },
+    );
+    expect(checks).toBe(2);
+    let previous = "";
+    await a.server.callbacks.aroundSubmission(
+      {
+        beforeInput: async () => {},
+        accepted: () => {
+          accepted++;
+        },
+      },
+      async (token) => {
+        previous = token!;
+        a.client.inputAccepted(previous);
+        await a.client.readAuthority();
+        expect(accepted).toBe(0);
+        await a.client.authorizeInput(previous);
+        await rejects(b.client.authorizeInput(previous), /expired/);
+        a.client.inputAccepted(previous);
+        a.client.inputAccepted(previous);
+        await a.client.readAuthority();
+      },
+    );
+    expect(accepted).toBe(1);
+    await rejects(a.client.authorizeInput(previous), /expired/);
+    await turn.requestApproval({
+      toolName: "Panel",
+      args: { action: "list" },
+      sessionId: "other",
+    });
+    await turn.report({
+      reportId: "r",
+      message: "finished",
+      createdAt: 1,
+      ...{ sessionId: "other" },
+    });
+    expect(a.history).toContainEqual([
+      "report",
+      { reportId: "r", message: "finished", createdAt: 1, sessionId: "a" },
+    ]);
+    const prompt = a.history.find((row) => Array.isArray(row) && row[0] === "ask") as unknown[];
+    expect(prompt[1]).toBe("a");
+    expect(prompt[2]).not.toHaveProperty("sessionId");
+    await a.client.release();
+    await a.client.release();
+    await rejects(a.client.register(), /retired/);
+    expect(a.history.filter((row) => Array.isArray(row) && row[0] === "claim")).toEqual([
+      ["claim", "a", "/fixture/worktree", 17],
+    ]);
+    expect(a.history.slice(-2)).toEqual([
+      ["cancel", "a"],
+      ["release", "a"],
+    ]);
+    expect(b.history).toEqual([["claim", "b", "/fixture/worktree", 17]]);
+  } finally {
+    a.close();
+    b.close();
+  }
+});
+
+test("progress, approval waits, output drain and results use the owning concurrent call", async () => {
+  const order: string[] = [];
+  let start!: () => void, resume!: () => void;
+  const started = new Promise<void>((r) => {
+    start = r;
+  });
+  const block = new Promise<void>((r) => {
+    resume = r;
+  });
+  const f = fixture(
+    "tools",
+    {
+      executeTool: async (req, call) => {
+        const name = String(req.args.label);
+        call.streamCallback?.({ type: "text_delta", text: name });
+        if (name === "first") {
+          const wait = call.beginUserDecisionWait?.();
+          await call.beforeUserDecision?.(wait?.signal);
+          order.push("ask");
+          start();
+          await block;
+          wait?.finish();
+        }
+        return { ok: true, result: name };
+      },
+    },
+    async () => {
+      order.push("drained");
+    },
+  );
+  const request = (label: string) => ({
+    name: "Panel",
+    args: { label },
+    modelSupportsVision: false,
+  });
+  const events: string[] = [];
+  try {
+    await f.client.register();
+    const turn = f.beginTurn();
+    const first = turn.executeTool(request("first"), {
+      streamCallback: (e) => {
+        if (e.type === "text_delta") events.push("1:" + e.text);
+      },
+      beginUserDecisionWait: () => {
+        order.push("wait");
+        return {
+          signal: new AbortController().signal,
+          finish: () => {
+            order.push("resumed");
+          },
+        };
+      },
+    });
+    await started;
+    expect(
+      await turn.executeTool(request("second"), {
+        streamCallback: (e) => {
+          if (e.type === "text_delta") events.push("2:" + e.text);
+        },
+      }),
+    ).toMatchObject({ ok: true, result: "second" });
+    resume();
+    expect(await first).toMatchObject({ ok: true, result: "first" });
+    expect(events).toEqual(["1:first", "2:second"]);
+    expect(order).toEqual(["wait", "drained", "ask", "resumed"]);
+    await turn.requestApproval({ toolName: "Read" });
+    expect(order.at(-1)).toBe("drained");
+  } finally {
+    resume();
+    f.close();
+  }
+});
+
+test("disconnect aborts the actual operation and retires a registered Main reservation", async () => {
+  let start!: () => void, aborted!: () => void;
+  const started = new Promise<void>((r) => {
+    start = r;
+  });
+  const observed = new Promise<void>((r) => {
+    aborted = r;
+  });
+  const f = fixture("lost", {
+    executeTool: async (_, call) => {
+      start();
+      await new Promise<void>((r) =>
+        call.signal!.addEventListener(
+          "abort",
+          () => {
+            aborted();
+            r();
+          },
+          { once: true },
+        ),
+      );
+      return { ok: true, result: "late" };
+    },
+  });
+  try {
+    await f.client.register();
+    const turn = f.beginTurn();
+    const pending = turn.executeTool({ name: "Panel", args: {}, modelSupportsVision: false }, {});
+    await started;
+    f.server.close();
+    await rejects(pending, /disconnect/);
+    await observed;
+    expect(f.history.slice(-2)).toEqual([
+      ["cancel", "lost"],
+      ["release", "lost"],
+    ]);
+    expect(() => f.host.get("lost")).toThrow(/disconnected/);
+  } finally {
+    f.close();
+  }
+});
+
+test("replacing a physical turn withdraws its active effects and queued requests cannot borrow the new owner", async () => {
+  let calls = 0;
+  let enter!: () => void;
+  const entered = new Promise<void>((r) => {
+    enter = r;
+  });
+  const f = fixture("epoch", {
+    executeTool: async (_, control) => {
+      calls++;
+      enter();
+      await new Promise<void>((r) =>
+        control.signal!.addEventListener("abort", () => r(), { once: true }),
+      );
+      return { ok: true, result: "old result" };
+    },
+  });
+  try {
+    await f.client.register();
+    const old = f.server.beginTurn();
+    const stale = f.client.forTurn(old.id);
+    const request = { name: "Panel", args: {}, modelSupportsVision: false };
+    const pending = stale.executeTool(request, {});
+    await entered;
+    const fresh = f.beginTurn();
+    await rejects(pending);
+    old.finish();
+    await rejects(stale.executeTool(request, {}), /turn expired/);
+    await rejects(stale.requestApproval({ toolName: "Panel" }), /turn expired/);
+    await rejects(stale.cancelApprovals(), /turn expired/);
+    expect(await fresh.requestApproval({ toolName: "Panel" })).toMatchObject({ approved: true });
+    expect(calls).toBe(1);
+  } finally {
+    f.close();
+  }
+});
+
+test("the Host rejects external input during recovery and an old approval after trust changes", async () => {
+  const f = fixture("external-guarded");
+  try {
+    await f.client.register();
+    const turn = f.beginTurn();
+    f.fence.hold("external-guarded", "owned-recovery");
+    await rejects(f.client.authorizeInput("unused"), /recovery/);
+    f.fence.release("external-guarded", "old-release");
+    await rejects(f.client.readAuthority(), /recovery/);
+    f.fence.release("external-guarded", "owned-recovery");
+    await f.client.readAuthority();
+    const settle = f.trust.changing("/fixture/project");
+    settle();
+    await rejects(turn.requestApproval({ toolName: "Panel" }), /trust changed/);
+    expect(f.history.some((row) => Array.isArray(row) && row[0] === "ask")).toBe(false);
+  } finally {
+    f.close();
+  }
+});
+
+test("trust revocation rejects an in-flight durable read and overlapping writes remain closed", async () => {
+  const old = Promise.withResolvers<"trusted">();
+  let reads = 0;
+  const cache = new ExternalProjectTrust(async () => (++reads === 1 ? old.promise : "untrusted"));
+  const session = cache.watch("/fixture/project");
+  const initial = session.capture().trusted();
+  const settleFirst = cache.changing("/fixture/project");
+  const settleSecond = cache.changing("/fixture/project");
+  old.resolve("trusted");
+  await rejects(initial, /trust changed/);
+  settleFirst();
+  expect(await session.capture().trusted()).toBe(false);
+  expect(reads).toBe(1);
+  settleSecond();
+  expect(await session.capture().trusted()).toBe(false);
+  expect(await session.capture().trusted()).toBe(false);
+  expect(reads).toBe(2);
+  session.release();
+});

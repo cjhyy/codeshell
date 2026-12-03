@@ -1,3 +1,4 @@
+import { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import { expect, test } from "bun:test";
 import { prepareAgentRunMetadata } from "../agent-run-metadata.js";
 import { HostSessionAuthority } from "./authority.js";
@@ -98,4 +99,33 @@ test("unowned live controls require an owner while new runs pass only after chec
     methods.get("agent/query")!.sessionId!({ type: "config_set", sessionId: id }),
   ).toThrow();
   expect(() => methods.get("agent/configure")!.sessionId!({ credentials: [] })).toThrow();
+});
+
+test("a fork cannot cross recovery of its target while native admission is awaiting a response", async () => {
+  const fence = new OutputHistoryFence();
+  let sent = 0;
+  const methods = ingressMethods(
+    async (_req, _current, beforeDispatch) => {
+      fence.hold("target", "checkpoint");
+      fence.release("target", "checkpoint");
+      beforeDispatch();
+      sent++;
+    },
+    async () => "visible",
+    fence,
+  );
+  const identity: DesktopHostIdentity = {
+    webContentsId: 1,
+    frameToken: "document",
+    frameGeneration: 1,
+    windowKind: "workbench",
+  };
+  const context = { identity, historical: false, assertCurrent() {} };
+  await expect(
+    methods
+      .get("agent/forkSession")!
+      .run(context, { sourceSessionId: "source", targetSessionId: "target" }),
+  ).rejects.toThrow("recovery");
+  expect(sent).toBe(0);
+  expect(() => fence.assertAvailable("source", 0)).not.toThrow();
 });

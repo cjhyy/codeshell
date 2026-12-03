@@ -18,7 +18,13 @@ import {
 import { dirname } from "node:path";
 import { createHash } from "node:crypto";
 import { nanoid } from "nanoid";
-import type { TranscriptEvent, TranscriptEventType, Message, ContentBlock } from "../types.js";
+import type {
+  ArchiveAnchors,
+  TranscriptEvent,
+  TranscriptEventType,
+  Message,
+  ContentBlock,
+} from "../types.js";
 import type { EngineResult } from "../engine/types.js";
 import { logger } from "../logging/logger.js";
 import {
@@ -40,6 +46,8 @@ import {
   promptRewritesOf,
   type PromptRewriteEventData,
 } from "./prompt-rewrites.js";
+
+import { prepareSelectedToolHistory } from "./transcript-tool-history.js";
 
 import {
   defaultTranscriptWriter,
@@ -509,7 +517,7 @@ export class Transcript {
   }
 
   private appendDurableContextEvent(
-    type: "context_note" | "context_checkpoint",
+    type: "context_note" | "context_checkpoint" | "range_archive",
     data: Record<string, unknown>,
   ): TranscriptEvent | undefined {
     // A missing earlier event makes a durable cursor unreliable, even when
@@ -692,19 +700,14 @@ export class Transcript {
    * beginning". Idempotent on segmentId so a crash-replayed closure cannot
    * double-archive.
    */
-  appendRangeArchive(data: {
-    summary: string;
-    toClientMessageId: string;
-    fromClientMessageId?: string;
-    segmentId?: string;
-  }): TranscriptEvent | undefined {
+  appendRangeArchive(data: ArchiveAnchors & { summary: string }): TranscriptEvent | undefined {
     if (
       data.segmentId &&
       this.events.some((e) => e.type === "range_archive" && e.data.segmentId === data.segmentId)
     ) {
       return undefined;
     }
-    return this.append("range_archive", { ...data });
+    return this.appendDurableContextEvent("range_archive", { ...data });
   }
 
   appendError(error: string, details?: Record<string, unknown>): TranscriptEvent {
@@ -1139,7 +1142,8 @@ export class Transcript {
         case "message": {
           if (isDisplayOnlyMessageEvent(event)) break;
           const role = event.data.role as string;
-          messages.push({ role, content: modelContentOf(event, rewrites) });
+          const content = modelContentOf(event, rewrites);
+          messages.push({ role, content: Array.isArray(content) ? [...content] : content });
           break;
         }
         case "tool_use":
@@ -1211,6 +1215,11 @@ export class Transcript {
   static selectContextRange(
     events: readonly TranscriptEvent[],
     range: ContextEventRange,
+    options: {
+      includeTurnBoundaries?: boolean;
+      includeToolHistory?: boolean;
+      normalizeExternalToolOrder?: boolean;
+    } = {},
   ): SelectedContextRange {
     const fromMatches = events
       .map((event, index) => (event.id === range.fromEventId ? index : -1))
@@ -1225,21 +1234,22 @@ export class Transcript {
     const toIndex = toMatches[0]!;
     if (fromIndex > toIndex) throw new Error("Context range endpoints are out of order");
 
-    const frozen = structuredClone(events.slice(fromIndex, toIndex + 1));
+    const frozen = events.slice(fromIndex, toIndex + 1);
     if (frozen[0]?.type === "session_meta" || frozen.at(-1)?.type === "session_meta") {
       throw new Error("Context range cannot use session metadata as a boundary");
     }
     // A hand-picked range carries the conversation, not the engine's context.
     const selected = frozen.filter(
       (event) =>
-        CONTEXT_EVENT_TYPES.has(event.type) &&
-        !isContextMessageEvent(event) &&
-        !isDisplayOnlyMessageEvent(event),
+        (options.includeTurnBoundaries && event.type === "turn_boundary") ||
+        (CONTEXT_EVENT_TYPES.has(event.type) &&
+          !isContextMessageEvent(event) &&
+          !isDisplayOnlyMessageEvent(event)),
     );
-    validateSelectedToolPairs(selected);
+    const detached = structuredClone(prepareSelectedToolHistory(selected, options));
     return {
-      events: selected,
-      messages: Transcript.eventsToMessages(selected) as Message[],
+      events: detached,
+      messages: Transcript.eventsToMessages(detached) as Message[],
       sourceEventCount: frozen.length,
     };
   }
@@ -1443,54 +1453,4 @@ function isEngineResultReceipt(value: unknown): value is EngineResult {
     typeof usage?.completionTokens === "number" &&
     typeof usage?.totalTokens === "number"
   );
-}
-
-function validateSelectedToolPairs(events: readonly TranscriptEvent[]): void {
-  const providerUses: string[] = [];
-  const metadataUses: string[] = [];
-  const results: string[] = [];
-
-  for (const event of events) {
-    if (event.type === "message") {
-      const content = event.data.content;
-      if (!Array.isArray(content)) continue;
-      for (const block of content as ContentBlock[]) {
-        if (block.type === "tool_use" && typeof block.id === "string") providerUses.push(block.id);
-      }
-    } else if (event.type === "tool_use") {
-      if (typeof event.data.toolCallId === "string") metadataUses.push(event.data.toolCallId);
-    } else if (event.type === "tool_result") {
-      if (typeof event.data.toolCallId === "string") results.push(event.data.toolCallId);
-    }
-  }
-
-  if (new Set(providerUses).size !== providerUses.length) {
-    throw new Error("Context range contains duplicate provider tool metadata");
-  }
-  if (new Set(metadataUses).size !== metadataUses.length) {
-    throw new Error("Context range contains duplicate tool metadata");
-  }
-  if (new Set(results).size !== results.length) {
-    throw new Error("Context range contains duplicate tool results");
-  }
-  if (
-    providerUses.length !== metadataUses.length ||
-    providerUses.some((id, index) => metadataUses[index] !== id)
-  ) {
-    throw new Error("Context range has orphaned or mismatched tool metadata");
-  }
-
-  const pending = new Set<string>();
-  for (const event of events) {
-    if (event.type === "tool_use") {
-      const id = event.data.toolCallId;
-      if (typeof id === "string") pending.add(id);
-    } else if (event.type === "tool_result") {
-      const id = event.data.toolCallId;
-      if (typeof id !== "string" || !pending.delete(id)) {
-        throw new Error("Context range contains an orphaned or out-of-order tool result");
-      }
-    }
-  }
-  if (pending.size > 0) throw new Error("Context range ends with an unfinished tool round");
 }

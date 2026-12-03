@@ -230,7 +230,6 @@ import {
   resolveArchiveWindow,
   tryNotesRollover,
   unchangedArchiveStats,
-  type ArchiveAnchors,
 } from "./session-archive.js";
 import {
   assertSummarizableContextPackage,
@@ -243,7 +242,7 @@ import {
   createRunFailureHandler,
 } from "./run-finalize.js";
 import { join } from "node:path";
-import type { InputAttachmentMeta } from "../types.js";
+import type { ArchiveAnchors, ArchiveRangeResult, InputAttachmentMeta } from "../types.js";
 
 /**
  * Build ScanOptions.compatFileNames from the user's instruction compat toggles.
@@ -1725,33 +1724,36 @@ export class Engine {
     // Resume persisted state or create the Host-minted/new ID, then atomically claim
     // the accepted input and its actual model identity. Duplicate inputs return early.
     configured.assertCurrent?.();
-    const openedResult = openRunSession({
-      sessionManager: this.sessionManager,
-      options,
-      parsedTask,
-      taskText,
-      userMessageContent,
-      cwd,
-      sessionKind,
-      sessionWorkspaceProfile,
-      projectBinding: authoritativeWorkspaceContext
-        ? {
-            projectId: workspaceContext.projectId,
-            mainRootId: workspaceContext.sessionMainRootId,
-          }
-        : undefined,
-      ...(options?.sessionBrief ? { sessionBrief: options.sessionBrief } : {}),
-      llmModel: this.config.llm.model,
-      llmProvider: this.config.llm.provider,
-      modelConnectionId: this.configuredModels.id,
-      isSubAgent: this.config.isSubAgent === true,
-      origin: this.config.origin,
-      costStore: this.config.costStore,
-      onAgentDirectionsDelivered: (ids) => this.agentDirectionsDeliveredListener?.(ids),
-      cachedCompactedMessages: options?.sessionId
-        ? this.compactedMessagesBySession.get(options.sessionId)
-        : undefined,
-    });
+    const openedResult = await openRunSession(
+      {
+        sessionManager: this.sessionManager,
+        options,
+        parsedTask,
+        taskText,
+        userMessageContent,
+        cwd,
+        sessionKind,
+        sessionWorkspaceProfile,
+        projectBinding: authoritativeWorkspaceContext
+          ? {
+              projectId: workspaceContext.projectId,
+              mainRootId: workspaceContext.sessionMainRootId,
+            }
+          : undefined,
+        ...(options?.sessionBrief ? { sessionBrief: options.sessionBrief } : {}),
+        llmModel: this.config.llm.model,
+        llmProvider: this.config.llm.provider,
+        modelConnectionId: this.configuredModels.id,
+        isSubAgent: this.config.isSubAgent === true,
+        origin: this.config.origin,
+        costStore: this.config.costStore,
+        onAgentDirectionsDelivered: (ids) => this.agentDirectionsDeliveredListener?.(ids),
+        cachedCompactedMessages: options?.sessionId
+          ? this.compactedMessagesBySession.get(options.sessionId)
+          : undefined,
+      },
+      { assertCurrent: configured.assertCurrent },
+    );
     if (!openedResult.ok) return openedResult.result;
     this.configuredModelRunAccepted = true;
     if (options.configuredModel && this.configuredModels.supersedesPending(this.pendingLlm))
@@ -3559,8 +3561,16 @@ export class Engine {
     });
 
     // Run turn loop
+    const profileId = toolCtx.toolVisibility?.behaviorProfile;
+    const contextSizeEvent =
+      process.env.CODE_SHELL_CONTEXT_SIZES === "1" && profileId
+        ? this.behaviorProfiles.get(profileId)?.contextSizeEvent
+        : undefined;
     const turnLoop = new TurnLoop(
       {
+        ...(contextSizeEvent && {
+          contextSizeDiagnostic: { event: contextSizeEvent, runId: session.state.runId },
+        }),
         model: modelFacade,
         toolExecutor,
         contextManager,
@@ -4544,9 +4554,9 @@ export class Engine {
     sessionId: string,
     range: { start: number; end: number },
     anchors?: ArchiveAnchors,
-  ): Promise<{ before: number; after: number }> {
+  ): Promise<ArchiveRangeResult> {
     const effectiveSessionId = sessionId || this.lastSessionId;
-    if (!effectiveSessionId) return { before: 0, after: 0 };
+    if (!effectiveSessionId) return { before: 0, after: 0, persisted: false };
     notePromptPrefixRewrite(effectiveSessionId, "archive");
 
     const session = this.sessionManager.resume(effectiveSessionId);
@@ -4572,7 +4582,7 @@ export class Engine {
 
     const archived = await contextManager.summarizeRange(sourceMessages, window);
     const after = estimateTokens(archived);
-    persistArchivedRange(session, anchors, window, sourceMessages, archived);
+    const persisted = persistArchivedRange(session, anchors, window, sourceMessages, archived);
     if (archived !== sourceMessages) this.rebaseSessionToolCache(session);
     // In the anchored path this replaces any in-process-only cache state with
     // the fresh-replay-based result — safe, because the transcript is the
@@ -4580,7 +4590,7 @@ export class Engine {
     this.compactedMessagesBySession.set(effectiveSessionId, archived);
     this.lastSessionId = effectiveSessionId;
     this.lastMessages = archived;
-    return { before, after };
+    return { before, after, persisted };
   }
 
   /**

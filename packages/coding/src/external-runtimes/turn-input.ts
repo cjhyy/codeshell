@@ -16,6 +16,10 @@ export interface ExternalRuntimeTurnInput {
   injected?: boolean;
 }
 
+export function isImageAttachment(attachment: ExternalRuntimeAttachment): boolean {
+  return attachment.kind === "image" || !!attachment.mime?.toLowerCase().startsWith("image/");
+}
+
 export function textWithAttachmentReferences(input: ExternalRuntimeTurnInput): string {
   const references = (input.attachments ?? [])
     .filter((attachment) => attachment.path.trim())

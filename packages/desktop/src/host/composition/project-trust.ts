@@ -3,13 +3,22 @@ import type { BusinessMethods } from "./business-calls.js";
 import type { ShellBusinessOperations } from "../../shared/shell-business-contracts.js";
 import type { TrustLevel } from "../../main/trust-store.js";
 
-export function projectTrustOperations(storage: Promise<StateStorage>) {
+export function projectTrustOperations(
+  storage: Promise<StateStorage>,
+  cache: import("./external-project-trust.js").ExternalProjectTrust,
+) {
   return {
     async "trust/set"(input, grant) {
-      const db = await storage;
       grant.assertCurrent();
-      const ok = await db.request("trust/set", { input, permit: grant.permit });
-      if (ok !== true) throw new Error("Project trust storage unavailable");
+      const settled = cache.changing(input.path);
+      try {
+        const db = await storage;
+        grant.assertCurrent();
+        const ok = await db.request("trust/set", { input, permit: grant.permit });
+        if (ok !== true) throw new Error("Project trust storage unavailable");
+      } finally {
+        settled();
+      }
     },
     async "trust/readProjection"(input: ShellBusinessOperations["trust/readProjection"]["input"]) {
       const db = await storage;

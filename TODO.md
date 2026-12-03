@@ -1,110 +1,149 @@
-# TODO
+# 0.12.0 待办
 
-> 本文件只保留**未完成**的待办；已完成实现与历史验收见 Git 历史和 [能力盘点](docs/architecture/11-feature-inventory.md)。
-> 分区规则：**小 feature = 体量 M 及以下（M/S/XS），可单会话直接着手**；**大功能升级 = 体量 L**，需先方案设计再分阶段落地。
-> **当前主线核对：2026-11-10。** 本轮已 fetch 的 `origin/main` 为 `fcd8406d5`（PR #332），源码版本 `0.9.52`；相对 v0.9.52（`d97fb6018`，2026-11-02），`git rev-list --count v0.9.52..origin/main` 实测领先 **373 个提交**，这些提交不在该 tag 中。本轮未重新核对远端 Release 或装机状态。架构审查候选尚待 PR、独立审查与合入，不能计作主线完成。
-> **2026-11-05～11-06 历史合入：**浏览器（#295 profile 对齐、#300 关窗即停 / 分区只认 profile / Cookie 注入回读 / 面板授权请求、#301 空闲会话标签授权、#303 会话内复用已选标签、#304 Cookie 自动使用与启动去重）、手机远程（#297、#298）、会话实际模型显示（#299）、面板远程审批与进程同意对齐（#293、#294）及面板任务模型请求授权（#296）、外部运行时实时工具策略与 Stop 保持（#302）、账号浏览器登录与桌面账号管理（#305）。以上均为源码合入，装机与实体手机验收未做。`ci.yml` 为 14 项必需检查（ruleset 25940447）。
-> **2026-11-01 历史核对。** `origin/main` 为 `82c6f37ab`（PR #266），源码版本 `0.9.51`；最新 tag 为 v0.9.51（`3cadd158c`，2026-10-30），其前依次为 v0.9.50 `37369c0b3`、v0.9.49 `9161ff792`、v0.9.48 `d85ef7a23`、v0.9.47 `c6a1c5130`。主线领先 v0.9.51 tag 的改动包括 `773a3bba2`（停用外部输出源）、`0b0f559f1`/`d882fc717`（手机端原生模型选择）与 PR #266（手机面板目录选择）。`ci.yml` 按矩阵展开为 14 项检查；GitHub ruleset 是否全部必需本轮未核对。
-> **2026-10-26 历史发布核对。** 当时 `origin/main` 为 `2661eb04d`，源码版本 `0.9.46`；[v0.9.46](https://github.com/cjhyy/codeshell/releases/tag/v0.9.46) 已于 2026-10-22 正式发布，审计发行基线为 `c7f108ee4`。[发行流程](https://github.com/cjhyy/codeshell/actions/runs/39755931851) 三平台打包及 10 个公开包 smoke 已通过（49 typed entries / 47 runtime entries）；当时主线[普通 CI](https://github.com/cjhyy/codeshell/actions/runs/39771531242) 十二项成功。源码、发行与原生/真实环境验收分别记录，不能继续表述为尚未打包或未发行。
->
-> [CI40](https://github.com/cjhyy/codeshell/actions/runs/39104976943) 的 Windows 首窗超时、NSIS 卸载初始身份失败及此前未定位的 `0xC0000005` 仍未关闭；后续普通 CI 和发布成功不能替代这些门禁。历史判断与 2026-10-26 追认见[发布验收记录](docs/todo/release-real-operations-2026-10-16.md)，本轮源码修复与剩余阻塞见[审查交付记录](docs/todo/recovery-windows-audit-20261026.md)。
->
-> 原 **3 P0 + 7 P1** 剩余验收范围保留。**2026-10-14 云端范围决定**继续有效：按[第 16 章](docs/architecture/16-platform-consolidation.md)决策 7，只做薄云端（配对、中继、推送、Link OAuth 回调）与一任务一容器沙箱，不扩展常驻云端工作台、持久云端工作区或云端 Panel 运行时。已有云端证据保留其历史范围。
+本文件索引未完成的工作包。各项的完整范围、依赖、发布门槛和真机清单见[正式版路线图](docs/todo/roadmap-0.12.0-20261203.md)。工作包合入并通过所需验收后，从本表删除。
 
-## Goal 控制后续（2026-11-11）
+Windows 保留冷启动、真实更新、打包原生插件和 Server 正式包验收。
 
-- [ ] **L — 未消费 synthetic input 的持久历史身份。** startup hold 前 injected input 已写 transcript 和 protocol journal；同 Goal 编辑的一次有界重排会保留两个不同 runId 的相同输入。需统一 transcript/cache/journal/receipt 的未消费语义或延迟提交边界，保留审计历史，不能删除 JSONL、按文本去重或复用已完成 receipt。真实异步 gate 回归已断言该边界；见 [本轮交接](docs/todo/goal-control-fixes-20261111.md#2026-11-11-cc-后本地整改)。
-- [ ] **L — 冷 worker Goal 控制的 acceptance/deadline 契约。** 10 秒 transport 等待到期只移除 reply tap，已写入 stdin 的恢复请求仍可能稍后 CAS 并执行。当前 UI 明确结果未确认、仅刷新、不自动重发；如需保证到期后不执行，必须设计可验证的接受/过期/撤销协议，而非增加超时。真实 dispatcher + 受控延迟 stdin fixture 已覆盖，但物理 Electron/production worker 和实体手机验收仍未做。
+## 阶段 0 · 收口
 
-## 2026-11-01 全仓审查：修复与剩余验收
+- **IN-3**　按 D1 合入 Mimi 动画
+- **IN-11**　稳定 CI：main 最近 120 次推送红了 22 次
+- **IN-14**　本机清理（不进仓库），见附录 B
 
-入口：[全仓审查报告](docs/todo/repo-audit-20261101.md)（基线 `82c6f37ab`，静态审查，未运行测试；含覆盖矩阵、证据行号与验收标准）· [Mimi 单入口 + 移动模式方案](docs/todo/mimi-single-entry-movement-plan.md)。本轮未发现 P0；下列条目只总结可行动问题，证据与验收见报告对应编号。
+## 阶段 1 · Host 与运行时
 
-2026-11-04：[PR #291](https://github.com/cjhyy/codeshell/pull/291) 已实现下列源码修复并补回归；必需 CI 作为最终整合门禁。已实现代码不替代原生、正式包与实体设备验收，详见审查报告新增跟进节。
+- **HO-4**　切换
+- **HO-5**　收尾
+- **HO-6**　手机和 Mimi 窗口的分发改由 Host 发起
+- **HO-7**　后台作业
+- **HO-8**　主进程瘦身，按域逐个 PR
+- **HO-9**　验收脚本
+- **HO-10**　手机 App 回归
+- **HO-11**　阶段出口检查
 
-**P1**
+## Mimi
 
-- [ ] **Mimi 单入口、互斥与移动模式（R05，M–L）——已合入 main（PR #267，merge `e69dff688`，必需 CI 14/14 通过）；本机候选已构建并通过打包验收，并已于 2026-11-01T07:55:37Z 装入 `/Applications`（2026-11-02 核对 asar sha256 与回执一致）；2026-11-02 已在三块真实屏（2×/2×/1×，含负坐标）完成多屏与混合 DPI 实机验收并修复三处缺陷（待合入，见下）；正式发布包验收仍缺。** 唯一状态拥有者、一个显示开关、停靠/移动互斥，预览/旧 IPC/快速交错请求都经同一控制器；移动默认 200 DIP、范围 160–480、工作态不低于 96；旧默认 320 迁为 200，其他自选尺寸保留，旧配置只读保留。R06 截图隐藏、R07 显示器变化与 R08 host 直接回归测试已同批实现。构建、全部工作区类型检查、两组 guarded 回归（901 pass/0 fail；403 pass/1 skip/0 fail，有重叠不相加）、lint 0 错误通过；隔离 Electron：聊天/worker 续办通过，冷重启三次（旧配置 320→200 迁移、旧文件逐字节保留、恢复 visible/模式/尺寸/位置、关闭后重启保持隐藏）与六类独立入口 2794 次采样 0 次双显；本机原生：自有全屏 Space 内 WindowServer 5 ms 采样 962 次 0 次同时在屏，原生右键/点击/按键驱动两种形态互切，两种形态窗口截图像素正确。打包候选（0.9.51 ad-hoc，tree 与合入提交相同）私有 HOME 验收通过。**2026-11-02 三屏实机验收**（内建 2× 主屏、左侧 VG2781-4K 2× 位于负 x、右侧 LS27B61x 1× 顶边负 y；Electron 与 CoreGraphics 拓扑逐项一致）：每屏停靠/移动、24 组边角、2625 次切换采样 0 双显且不跨屏、10 次原生跨屏拖动（2×↔2×、2×↔1×、跨两条边界）落点误差 0 DIP、像素尺寸随倍率正确且 DIP 尺寸不变、显示器移除/度量变化（测试进程内模拟）夹紧到余下屏、冷重启恢复在原屏，全部通过。修复（提交 `9cebe6b06`）：停靠窗在显示其他应用全屏 Space 的屏上不可见（改为 panel）；1× 屏上停靠小狗外白色背板（`moveTop()` 引起，macOS 改为重排可见窗口）；移动形态显示期间 Dock 图标消失。**剩余：**物理热拔插未做（只模拟）；已安装的 0.9.51 不含上述修复，需合入后重新安装或发版；CUA 真实截图通道隐藏与全屏下 ⌘⇧Esc 未原生发送（会与运行中的宿主快捷键冲突）；移动模式审批徽标未做；正式包验收归 P0.3。见[实施与验证记录](docs/todo/mimi-single-entry-movement-plan.md#97-合入本机候选与安装2026-11-01)与[三屏实机验收](docs/todo/mimi-single-entry-movement-plan.md#98-2026-11-02-三屏--混合-dpi-实机验收cc任务分支-codexdesktopmimi-multidisplay-acceptance-20261102)。
-- [ ] **浏览器弹出窗口导航守卫与 `openExternal` 发送方校验（R03，源码与回归已实现，待真实环境验收）。** 弹出窗口复用主窗口的新窗口/顶层导航拦截；`shell:openExternal` 校验可信宿主窗口及来源，并收紧 `file:`，保留现有合法外链入口。
-- [ ] **退出失败后可恢复（R04，源码与回归已实现，待真实环境验收）。** 未被捕获的 flush / cleanup 失败会取消本次退出且只记日志，虽可再次触发退出重试，但缺少可见提示与明确强制退出路径；补齐提示及重试 / 仍然退出，并识别已崩溃的渲染进程；`second-instance` 无窗口时新建窗口，避免无窗口常驻占用单实例锁。
+- **MI-4**　阶段三：任务完成的汇报不挡用户（搭车处理，用户消息优先）；按已确认设计实施
+- **MI-5**　阶段四a：插话注册竞态
+- **MI-6**　阶段四b：follower 气泡显示“已合并”；先在主页面和独立宠物窗口复现
+- **MI-7**　阶段四c：派活立刻启动，按会话状态声明能追加、修正还是取消；按已确认设计实施
+- **MI-8**　悬停延迟竞态：主进程低频查光标位置，不再等渲染层报 hover
+- **MI-9**　打字时气泡被 overlay 压住
+- **MI-10**　通知规则的四个小缺口
+- **MI-11**　外部会话上的 Mimi 补齐自有工具：Notices 等，并开放 RequestMimiDelivery（D18）
+- **MI-12**　人设预设与设置页、微信纯文本、“正在输入”（D7）
+- **MI-14**　侧栏和磁盘两套归档标志不同步：先出设计
 
-R01、R02 与全部 P2（R09–R28）已随 [PR #291](https://github.com/cjhyy/codeshell/pull/291) 修复，证据见审查报告跟进节；R16、R17 的实体手机验收并入下方 P1.5。
+## 浏览器与电脑操控
 
-## 本轮 P0 / P1：待核查与继续交付
+- **CT-1**　WP8 清理
+- **CT-2**　内置浏览器的让位和全局停止
+- **CT-3**　定时任务遇到登录或二次验证时挂起并发通知、显示任务窗口，用户处理完后自动续跑（D12；现在直接返回 NEEDS_HUMAN）
+- **CT-4**　Codex 会话的图片附件被发了两次：图片只按原生图像发一次，PDF 保留路径
+- **CT-5**　删掉 Chrome 扩展和它的原生通信代码（D12）；playwright-core 旧任务迁移器留到 0.13
 
-四批[2026-10-27 组合](docs/todo/audit-integration-20261027.md)已获原 CC 最终独立验收 PASS（Host 111 files、1628/0/0；Panel check 52/0/0；三 ZIP equal；无 Critical / Important）。**2026-11-01 更正：**Host 仓相关提交（`2d031febe`、`26f8068eb`、`2035c0a30`）已包含于 v0.9.47–v0.9.51 的 tag，且已进入远端主线；本轮未核对这些 tag 对应的 Release、发行工件及 codeshell-panel-apps 一侧，不能仅凭祖先关系认定正式发行完成。批 1 NSIS（196）、批 2 Mobile（361）、批 3 probe/WER（161）、批 4 Panel ZIP（52）是来源历史 PASS，不能直接相加作为组合计数；这些 PASS 不关闭正式包/原生/实体设备项。执行边界见[runbook / 决策字段](docs/todo/audit-remaining-runbooks-20261026.md)。
+## 原生插件
 
-- [ ] **外部运行时剩余真实验收与能力边界（2026-10-26 核对）。** PR #195、#211–#214 已合入并包含于 v0.9.46；新[外部自动记忆](docs/todo/external-runtime-memory-20261026.md)源码已包含于 v0.9.47–v0.9.51 tag（2026-11-01 更正，发行工件本轮未核对）。仍缺 E05 真实 Electron reload 后 Stop 归属验收、E08 真实账号审批验证。portable dream、24h 调度、外部 runtime 原生 MCP、扩权与逐请求成本的最小推荐/批准字段见[runbook 第三章](docs/todo/audit-remaining-runbooks-20261026.md#三memory--runtime--lab-的最小推荐与批准字段)；既有[专项核对](docs/todo/external-runtime-parity-audit-20261021.md)的旧 memory 表述以新交付为准。
-- [ ] **P0.1 — 最终正式候选的原生、签名与升级门禁。** 源码已到 0.9.51（v0.9.51 已打 tag），10 包 smoke 与普通 CI 的历史通过不替代本项；仍需准确最终候选（v0.9.51 或之后）的三平台原生验收。CI40 的 Web/macOS/Linux 仅覆盖各自已记录范围，Windows 首窗、卸载身份与后续打包更新恢复未完成，旧 `0xC0000005` 无 dump 不得定位。Developer ID/公证及 Windows 签名证书/Apple 账号、真实“上一正式版 → 最终候选”升级回滚（原记录为 `0.9.44→0.9.46`，候选需按新版本重定）留待完成；v0.9.46 macOS 实际为固定 requirement 的 ad-hoc 签名，后续版本签名状态需按候选重新核对。早期 Linux services 完整验收 [38384214542](https://github.com/cjhyy/codeshell-services/actions/runs/38384214542) 的 page-errors/大工件上传仍须独立重跑，不删工件或触发远端。候选组合、16 阶段、dump 私密保管、签名/升级与 candidate.yml 准确输入见[runbook A–D](docs/todo/audit-remaining-runbooks-20261026.md#二正式环境验收-runbook)，历史保留[发布验收记录](docs/todo/release-real-operations-2026-10-16.md)。
-- [ ] **P0.2 — 重新冻结 Panel 版本并验收正式安装更新。** 旧六包草稿版本已过期，需用户逐包决定准确版本与包摘要。批 4 基线 `8434885` 的 manifest 为 Design 0.23.0、Job 5.1.0、Quant 0.47.0、Download 0.24.1、Video 0.8.0、Starter 0.1.1。现成正式 Download/Video/Design ZIP 分别 34/41/145 文件与准确 tag 一致；这不等于当前目录或新候选一致。当前同版本 tag 目录差异为 Design 47、Download 5、Video 10、Starter 6，Job/Quant 无同版本本地 tag；原 Video check 的 5 路径差异已由 I1 证实为软链依赖引起的 esbuild realpath 注释假差异；独立 clone 后完整前置门禁与 release-zip suite exit 0、52/0，无需重建 Video。具体 SHA/步骤见[runbook H](docs/todo/audit-remaining-runbooks-20261026.md#h-六-panel-重新-freeze只列事实与缺口不替用户选版本)。六包真实安装/更新/加载/项目绑定/权限保留，生产更新链为 Desktop 与 Hub，不扩展云端 Panel 运行时。
-- [ ] **P0.3 — 正式包 Pet / Mimi 与插件可靠性。** 用最终正式包验证真实 Electron / worker / Keychain、固定版本真实插件安装审阅与初始化、同 Session 续办和冷重启；完成真实微信长回合、断线与图片验收。早期真实插件 SDK 和 SVG 两次冷启动已通过，保留各自旧输入，仍缺最终正式包证据。Mimi 桌面形态合并（见上方 R05）落地后，其互斥、重启恢复与多显示器验收一并纳入本项的正式包验收。
-- [ ] **P1.1 — 六 Panel 的 12 组合完整业务（原 24 组合）。** 补齐电脑 / 手机 × 本地两组合的完整领域流程、真实服务商与项目隔离；实体设备证据单独记录。按 2026-10-14 范围决定，电脑 / 手机 × 云端两组合移出，手机经中继查看电脑上的 Panel；已有的云端组合证据保留为历史记录。受控 CI、窄屏浏览器和局部通过项不关闭完整矩阵。
-- [ ] **P1.2 — 真实旧数据迁移、升级与回滚。** 用真实旧版本数据完成审阅、取消、执行、冲突、失败保全、重启和回滚，确认其他项目不受影响。现有 Job 迁移与受控快照恢复保留，其他完整领域和真实数据验收仍缺。
-- [ ] **P1.3 — Hub / Account / Link 三仓正式兼容。** 完成版本固定的正式包 / 镜像或正式私有交付、已有 GitHub 授权的严格单仓库读取、旧 owner 显式迁移、账号 / 设备统一 authority 及正式原生 Keychain 验收。Account/Link 已有生产部署记录；Link 后续为 `da73ce5` / schema 3，见[现状追认](docs/remote-link-host.md#2026-10-26-后续部署追认)。已有 GitHub 登录/consent/native callback 证据不替代严格单仓读取、OS Keychain、旧 owner 迁移与三仓正式兼容验收；真实单仓 consent/list/A成功/B拒绝、测试用户 Keychain 冷启/logout/revoke、0600 plan 新目录迁移步骤见[runbook E–F](docs/todo/audit-remaining-runbooks-20261026.md#e-github-严格单仓真实-consent-与-keychain)。
-- [ ] **P1.4 — 目标部署、备份恢复与保留最新数据回滚。** 固定可信目标入口及最终源码 / 配置，实际验证薄云端数据备份、新目录恢复、旧授权撤销，以及兼容代码回滚仍保留最新数据。Account/Link 既有部署已执行，不能再写“部署入口待确认”；本轮恢复演练的 target/范围仍待用户决定，所需字段与既有 Account/Link/relay 脚本见[runbook G](docs/todo/audit-remaining-runbooks-20261026.md#g-恢复演练选择真实-target新目录验证完整业务)。HTTPS 200 和历史备份不能关闭本项；本轮未找到 pushgateway 实现，不能外推完整云端。按 2026-10-14 范围决定，范围仅薄云端（Account、Link、设备中继、推送）的备份恢复与回滚；云端项目持久化与项目 volume 恢复随云端工作区冻结移出。
-- [ ] **P1.5 — 实体手机弱网与后台恢复。** 验证断网 / 重连、后台 / 前台、审批、应用内通知和补收。实体 iOS / Android 环境仍待接入；本项不新增 OS push 功能。手机审批截止时间显示与时钟偏差（报告 R16、R17）修复后一并纳入实体手机验收。
-- [ ] **P1.6 — 输出持久恢复的正式消费者验收。** 主体与已覆盖 producer 的修复已合入；仍需最终正式包的 Desktop / Hub / Mobile，覆盖后台 / 无 Run、正确 Session / producer 身份、冷重启、并发和删除重用。
-- [ ] **P1.7 — 日志轮转与显式损坏修复验收。** 主体与竞态修复已合入；仍需最终正式消费者验证游标 / 恢复身份、原证据保全、容量、取消与失败路径。
+- **PL-1**　P1 后半：检查 hook 引用的文件是否存在；被忽略的 hook 在界面上可见，并写明原因
+- **PL-2**　G1 组合换代：安装、改声明、晚批准，都不用重启应用
+- **PL-3**　H1 宿主能力（通知、外链、自动化）、N2 核心能力（调模型、嵌套工具）、PN 面板调用
+- **PL-4**　创作体验：`plugin init / validate / dev / test-hook`、`definePlugin` 示例、写作 skill
+- **PL-5**　设置里加插件开关（现在只能改 settings.json）；第 06、16 章补上原生插件（D13）
 
-P2 / P3、统一工作台等后续增强和新增第三方 Link / OAuth / token 接入继续后置；具体未完成路线图保留在下方分区。既有三平台发行不替代完整 Linux services 与原生安装升级的剩余验收。小工件上传成功不证明大包容量充足；实际上传结果为准，未获授权不删除旧工件。
+## 记忆
 
-> Panel runtime 专项核对：2026-09-13。API 14 通用资源、包内工具、进程回执与 Desktop 后台任务已实现，视频处理业务已迁到面板；本次发布与最终 CI 仍见 [验收矩阵](docs/todo/panel-plugin-runtime-implementation.md)。旧 Host TTS 测试随业务迁至面板，不再作为 Host 功能待办。
+- **ME-1**　M3 自动条目试用期（D8：试用 14 天、清扫 60 天）：只注入还在试用期内或被读过的自动条目，过期的软删，删掉 `recallTtlDays`
+- **ME-2**　M4：外部会话启动时注入记忆索引
+- **ME-3**　启动时补提取：用脱离 Engine 的执行器，扫近 7 天里游标落后的会话；不能在主线程同步读盘
+- **ME-4**　看一周 `memory.closure` 日志后删掉开关
 
-## 小 feature（体量 M 及以下）
+## 轮次与 Goal
 
-- [ ] **上下文压缩样式与输入排队**（M，2026-11-11）。上下文压缩的状态展示和交互样式对标 Codex；压缩期间允许继续输入内容并加入消息队列，压缩完成后按序处理。本次仅登记，尚未实施。
-- [ ] **Diff 审查目标与完整任务范围不一致**（P2，M，2026-11-10 已复现）。后台 agent / Shell 在独立 worktree 提交后，原会话审查仍可能查询 main，显示空 diff；本轮文件卡片又只覆盖部分快照。补齐可信交付工作树与 base/head、目标/范围提示、快照完整性和跨工作树回归，保持 Host 授权边界；见[问题记录与验收标准](docs/todo/review-diff-worktree-scope-bug-20261110.md)。本次只登记，尚未修复。
-- **Server 部署性能与跨平台复验**（M）。[2026-10-27 首轮](docs/todo/server-flow-optimization-20261027.md)完成认证热路径、静态传输、关闭竞态与原生门禁；[第二轮](docs/todo/server-flow-optimization-round2-20261027.md)补静态 ETag/304、深页历史读取与账号页面恢复。后续在固定部署候选测端到端延迟，补 Linux/Windows 正式包、反向代理与实体手机弱网，评估历史索引与 Web bundle 拆分；受控源码/CI 验证不替代正式发布验收。
-- **账号上下文与跨端偏好**（M，跨仓）。已完成[可扩展模块机制设计](docs/todo/account-context-distribution-design.md)，尚未实现 context API 与同步。按 Account 注册表/存储/CAS/备份恢复 → Web 主题语言消费 → Desktop 覆盖层推进；首批资料、偏好、可用功能，后续模型/技能/MCP/策略分别接入。保留本机设置优先级、账号切换隔离和秘密引用边界，不把下发配置视为执行授权。
+- **TG-1**　Mimi 和渲染层现在按文案判断“在等后台”，改成读结构字段
+- **TG-2**　Claude Code 的后台任务识别；有后台子代理在跑时来了新消息，排队等它（D9 Q2）
+- **TG-3**　Codex 的 `thread/status/changed` 映射成“等用户”和“出错”；后台终端只展示
+- **TG-4**　拒答和内容过滤要可见：给停止原因分类，Mimi 报告“受阻”
+- **TG-5**　后台 Bash 的 `background_behavior` 改成必填，省略就报参数错误（D9 Q1）
+- **TG-6**　未消费的注入输入，要有统一的持久历史身份（transcript、缓存、日志、回执口径一致）；先出设计
+- **TG-7**　冷 worker 上 Goal 控制的接受、过期、撤销协议；先出设计
 
-- **Codex 无工具辅助推理契约**（M，等待可验证的上游接口）。外部会话已可显式选择 API 辅助模型进行记忆提取/摘要；Claude CLI 可跟随当前模型。Codex CLI 0.162.0 尚无可验证的全工具禁用入口，默认跟随路径明确拒绝，不用只读 sandbox 或提示词伪装。后续在获得受支持的能力合同后接入独立、临时、可取消的辅助调用；见[实施边界](docs/todo/external-runtime-memory-20261026.md)。
-- **无模型请求的执行观测入口**（M，2026-10-26 观测复核）。真实积累中有 4 次执行只留下 lifecycle 事件，没有模型请求记录；其中 3 次在恢复门禁失败，1 次因输出 owner 被替代而取消。当前执行观测从模型摘要进入，无法打开这些运行。后续增加独立执行记录的查询与展示，保留会话/项目授权和有界分页，不伪造模型请求、用量或费用；见[本轮复核](docs/todo/execution-observation-review-20261026.md)。
-- **Desktop / Hub 大历史恢复的正式包验收**（S，本轮源码修复已通过原 CC 二轮验收，待正式包/原生验收）。真实旧 anchor 结束于 1,963,815 字节，原读端仅扫描 1 MiB/4096 事件，与任意长度历史末 ID 的写端不匹配。本轮实现已通过原 CC 二轮验收，正式包/原生环境验收仍未完成；实现包含独立 32 MiB/262144 事件预算、每记录 1 MiB 上限、新 header 原始前缀偏移/SHA-256 和身份复核；Desktop 另将旧基线从共享分页校验中分离。普通分页与独立 cutover 上限不变。源码与隔离回归不是正式包冷重启证据，仍需最终包的刷新、冷重启、失败重试与后续流式衔接验收；Mobile 大旧基线分页的[来源批次源码](docs/todo/mobile-legacy-base-pages-20261026.md)已获原 CC PASS 361/0，已通过最终组合验收，源码包含于 v0.9.47–v0.9.51 tag（2026-11-01 更正，发行工件本轮未核对）；正式包和手机真机验收仍未完成；首页 inline 和单页 wire 保留 1 MiB，分页复用独立 32 MiB 原始基线预算，client 逐页校验并限制最多 40 页。损坏基线失败关闭并保全原数据。详见[本轮交付](docs/todo/recovery-windows-audit-20261026.md)。
-- **Pet 可靠性修复的真实环境验收**（S，部署验证；正式包部分与 P0.3 同一验收，状态以 P0.3 为准）。续办、插件初始化/故障反馈、预算终态、图片保留和提示约束已修复并做本地回归；9 月 21 日补齐微信纯图片路由、Mimi 长回合等待、断线保留消息与工具参数损坏反馈。10 月 12 日已用新构建的真实 Electron／stdio worker 验证 Pet 同 Session 连续输入、普通 Work 同 Session 续办、冷启动聊天／记忆恢复、合成固定版本插件初始化和原生 safeStorage，见[运行时验收与回执](docs/todo/pet-built-runtime-acceptance-2026-10-12.md)。仍需真实插件与固定版本／预安装发行入口、真实微信长回合及该环境的自动 Pet Work 续办、正式安装包验收。详见 [逐项 TODO 与证据](docs/todo/pet-work-reliability-audit-2026-09-20.md)、[技术方案](docs/todo/pet-work-reliability-design-2026-09-20.md) 和 [微信回合修复与回归](docs/todo/mimi-wechat-turn-lifecycle-2026-09-21.md)。不把本机隔离验收当作已部署，不重放真实账号写操作。
-- **Mimi 电脑操作（CUA）角色的真机验收**（S，验证任务，2026-11-01 补登记）。PR #239、#244–#258 的执行闸门、舞台/应用档案与角色源码已包含于 v0.9.50 tag（发行工件本轮未核对）；2026-10-28 仅确认全屏 Space 可见性。仍缺：⌘⇧Esc 在全屏 Space 下是否可用（[执行边界规格](docs/superpowers/specs/2026-10-28-mimi-cua-execution-boundary-design.md) 列为待真机验收）、选定外接显示器上的完整视觉跟随验收、`--native-cua` 受控表单夹具在本修订上的重跑；不得自动重新控制用户真实浏览器。见[角色原型说明](docs/mimi-cua-companion.md)。合并为单入口后的形态验收归上方 R05。
-- **Link 真账号 / 真 token 验证**（S，验证任务；GitHub 严格单仓库读取与账号 authority 归 P1.3，其余 provider 留在此项）。按 2026-10-09 用户要求，新增第三方应用、OAuth 授权、token 配置与接入部署暂缓，继续保留未完成。各 provider 仍需授权账号验证 action 响应与错误形状；现有 stub、契约和本地 CLI 测试不能代替真实账号验收。执行时按 provider 单独记录，不写入用户真实数据来代替只读验证。
+## 外部运行时
 
-## 大功能升级（体量 L，分阶段落地）
+- **EX-1**　统一的“需要你”入口：提问、审批、接管、面板授权合成一个
+- **EX-2**　三个小尾巴
+- **EX-3**　外部运行时接入 CodeShell 的 MCP；重建运行时不丢后台任务（D10）
+- **EX-4**　Codex 无工具辅助推理：等上游提供“禁用全部工具”的入口；先查新版 Codex 是否已经有了
+- **EX-5**　2026-09 复审留下的 7 条，逐条修或关
 
-- [ ] **桌面任务中心 Focus（L，设计完成，待实施）。** ① 实现跨会话事项归组、验收进度和证据跳转。② 复用现有账本归集执行用量，处理父子去重、共享归属与缺失回执。③ 仅在 Focus 可见时生成有预算的摘要，单列分析用量。验收覆盖未打开零调用、跨窗口复用、关页取消和按事项对账。[Focus 技术方案](docs/todo/task-center-focus-design.md)
+## 性能与缓存
 
-- [ ] **0.12 桌面 Host 与存储迁移（L，实施中）。** 2026-12-03 起分阶段 PR：输出增量不落盘（#481）、发送只刷本桶（#482）、任务首屏分组（#484）、任务开关与外部绑定缓存（#485）、旧版本遇新 schema 不隔离（#486）、日志批次与主进程长任务门槛（#487）、窗口未确认输出上限（#488）、输出独立线程（#489）、只读线程与索引维护通道（#490）。剩余：外部运行时整体迁入 Host（路线 A，6 个 PR）、手机与 Mimi 分发由 Host 发起、后台作业与主进程瘦身、三平台实包。0.12 不再承诺降级到 0.11（见[第 17 章 4.4](docs/architecture/17-host-process-and-storage.md)）。Focus 视图单独立项。[Host 总体方案及实施顺序](docs/todo/desktop-host-runtime-and-storage-0.12.md)
+- **PF-1**　面板授权每次都重建完整快照，每秒约 7 次：server 侧加缓存（desktop 侧已有 500 ms 缓存）
+- **PF-2**　每条用户消息都重读并解析整份 transcript：设计跨进程的缓存失效协议
+- **PF-3**　Codex rollout 查找：加 thread id → 路径缓存，改成流式扫描
+- **PF-4**　TUI 的 App 订阅了整个 chat store：订阅下沉到列表组件
+- **PF-5**　去重
+- **PF-6**　去掉流式下载的逐块授权，撤权后最多多发约 250 ms 的数据（D11）
+- **PF-8**　缓存的四项补齐
+- **PF-10**　原生工具引用扩面
+- **PF-11**　回收 Bun 隔离
 
-- **代码审查对标 Codex / Claude Code**（L，2026-10-17 首轮已落地）。继续实现 Host 授权的独立只读 reviewer、结构化 findings 校验与 diff 行位绑定、问题定位／选择修复／重审闭环，以及大范围完整分批审查。当前 Desktop 是按范围生成对话草稿，TUI 支持未提交／base／commit；只读要求仍是提示词约束，不代表工具权限隔离，也未完成模型审查准确率验收。
+## 手机
 
-- **Link 连接器契约与运行时重构**（L，2026-10-16 实施中）。首批增加统一 Operation 契约、五种 recipe、完整快照 CI 门禁、Figma 新旧动作分离、刷新消费错误分类、各入口状态回执、HTTP provider 注册抽取与跨会话未决写屏障；新记录按 recipe 建立，旧连接可由精确离线工具清理。剩余纯领域 helpers/CLI/MCP/verified-write 的完整迁出、在线清理收口、正式契约包与部署兼容验收。同步/Webhook/浏览器会话继续后置。见[重构方案](docs/todo/link-connector-refactor-plan-2026-10-16.md)与[准确实施边界](docs/todo/link-connector-refactor-delivery-2026-10-16.md)。
+- **MO-1**　App 功能补齐
+- **MO-2**　应用内账号中继：先定 Origin 方案（问答稿 Q11）
+- **MO-3**　推送通知：独立推送网关（跨仓）、Host 事件、App 订阅（D21）
+- **MO-4**　远程开的终端出现在桌面终端面板里，并保存历史
+- **MO-5**　在手机上停止或引导子代理
+- **MO-6**　没打开过的房间里的待审批，重连后要重放（需要改协议）
+- **MO-7**　演示模式：App 内置演示数据，商店审核员不用配对 Desktop 也能试用（D27）
 
-- **运行时等待与交互延迟优化**（L，2026-10-15 技术方案，后续实施未启动）。参考 Codex 的句柄、显式等待、工具合批和事件流机制，先建立耗时基线，再补指定对象的等待与逐工具状态，随后治理可选辅助请求、上下文预算和缓存代次。既有按需工具面、notes、输出 journal 与平台 W3 ExecutionService 继续复用。局部修复 `37b390787` 已适配到本轮收敛分支并通过 135 项定向及相邻守护回归；最终主线组合回归、正式消费者验收，以及 A 批计时基线和 B–F 后续工作仍未完成；当前发行状态以本文顶部核对为准。见[实施接口与验收方案](docs/todo/agent-runtime-performance-plan-20261015.md)。
+## 网站与云端
 
-- **Figma Link：MCP 与 REST 统一能力**（L，2026-10-15 重新规划，新增部分尚未实施）。已有 REST 按需节点、导出、素材与评论读取保留；设计上下文、截图、变量和 Make resources 规划接入官方 MCP，独立 OAuth 与连接状态。先验证 CodeShell 客户端合法准入、补每次发送的 endpoint/credential 绑定及通用 MCP 资源协议，再做能力路由和新文件授权优化；不把已有 Link downstream grant 当作 MCP token，不自动启用画布写入。见[能力与分期规划](docs/todo/figma-link-mcp-plan.md)。本项不启动其他 provider 接入或正式发布。
+- **WE-1**　云端普通对话补齐
+- **WE-2**　Web 工作台补齐桌面的功能
+- **WE-3**　账号上下文与跨端偏好（context API，跨仓）
+- **WE-4**　Server 部署性能
 
-- **平台层收敛**（L，v1.0 方案已定）。S0 与 S1 第 3–7 项已分别完成审查、CI/宿主验证并合入（PR188/189 均为本批已知前置）。第 8a 纯服务首版已接 Desktop/Hub skills inventory、MCP probe、安全 Session FS；Hub 独有模型连接测试迁 Host ownership，未新增 Desktop 付费入口。PR188 三个 P2 已经 CC closed；主控已补交三组提交和旧 head 宿主验证。PR190 同 CC 第二轮已关闭旧 P1/其余 finding；剩余 env 脱敏、Desktop JSON 日志两个 P2，以及宿主暴露的位置参数/cipher/Unicode fixture 回归本轮修复，仍待同 CC 复审及最终宿主/CI，见[审查与补验清单](docs/todo/evidence/host-shared-services-cc-review-20261015.md)。第 8 整体和 S1 **未完成**：8b 输出回放必须等 v2 journal cursor + stateVersion 两类续传；9 credentials/OAuth、10 automation、11 v2/TUI、12 policy、13 execution/report-only、14 CI 及 S2/S3 均未开始。见[第 16 章](docs/architecture/16-platform-consolidation.md)、[首版清单](docs/todo/platform-first-version-plan.md)、[P2 修复](docs/todo/platform-pr188-followups.md)与[首轮证据](docs/todo/evidence/host-shared-services-20261015.md)。
+## Panel、Link 与部署
 
-- **本地／云端项目与跨设备 Panel 完整版本**。工作包、仓库边界和发布门槛见 [总实施清单](docs/todo/project-cloud-panels-plan.md)；完整目标、基线、逐项要求和实际验证见 [交付记录](docs/todo/project-cloud-panels-delivery.md)。包含所有 Panel、项目版本绑定、手机／电脑四组合、独立 Link／services 与部署恢复；环境入口增量不代表全量完成。**2026-10-14 起**，云端项目持久工作区与云端 Panel 组合冻结，现有代码保留、不再新增功能和验收项；云端执行改为[第 16 章](docs/architecture/16-platform-consolidation.md) §8.2 的沙箱任务（S3）。
+- **PA-1**　取消面板发布的“冻结 ZIP”门禁，改成发版时记录四个面板的 commit，文档同步（D24）
+- **PA-2**　Panel 的 Web 适配：桌面独有的流程、远程选窗
+- **PA-3**　三仓版本对齐，定出 0.12 的固定组合
+- **PA-4**　独立 Link Server 并入正式域名，核实双向 OAuth2
+- **PA-5**　Figma 动态注册借用了别家客户端的名字，改成 CodeShell 自己的身份
+- **PA-6**　Linux services 候选 workflow：09-27 之后没成功过，修好，或者裁掉已冻结的云端 Panel 组合
 
-- **电脑／Web／手机统一工作台**（L，整体规划）。个人空间统一项目、任务、审批、通知和选定资料，独立选择共享范围与执行位置；支持三端发起云端／电脑任务及云端父任务委派电脑子任务。复用本地 task-inbox、现有 Host 和设备中继；选择性同步、持久投递、受理回执和跨 Host 权限需新增。见 [产品与实施规划](docs/todo/unified-desktop-web-mobile-workbench-plan.md)；中继、推送、配对和沙箱等基础设施以[第 16 章](docs/architecture/16-platform-consolidation.md) W6 为准。用户已有云端部署，实际版本与能力需实施前核对；本条不表示新能力已实现。
+## 其他修复
 
-- **Panel Host 整合与全部 Panel 服务端可用性**（Hub/Web 专项）。共享后台任务、目录书签、项目版本绑定和 Docker 公共流程已实现；实际安装包、完整 Linux 候选及受控业务流程已有验证。仍缺真实服务商、六 Panel 本地两种设备组合的完整业务验收（云端两组合按 2026-10-14 范围决定移出），以及旧数据迁移和完整升级回滚。2026-10-09 已按用户要求恢复 Panel 内部业务与手机界面改造，首批补设计触控／窄屏、求职能力发现与文件下载、下载／视频项目绑定和 Starter 上下文。独立不可信 Runner 与多租户后置。最新状态以[总实施清单](docs/todo/project-cloud-panels-plan.md)顶部检查点为准；[早期全量验收矩阵](docs/todo/panel-server-workflow-parity-2026-09-18.md)保留为历史基线。
-- **独立 Link Server + 双向 OAuth2**。Host 与服务仓库已实现现有 10 家 provider 的 26 个原动作及 GitHub 新增的 3 个仓库／Star 动作；Host PR94／Services PR28 又补上显式关闭／重开 Issue，共 30 动作（Issue 增量未纳入已发布 0.9.29）。单 owner、下游客户端／同意／PKCE／令牌轮换和撤销，以及 Hub、配对 Web、Electron 云端窗口、原生桌面及真实 Docker 项目已通过受控上游的实际程序验证，第三方原始 token 不下发。Hub 的系统浏览器交接保留原 owner／项目／PKCE，已验证一次回调及无桌面 preload／owner cookie 泄露。遗留 grant 已有持久清理和桌面启动恢复验证。新增写入授权不得扩张旧 grant，CLI 绑定仅供只读。目录新增动作采用[能力协商](docs/todo/link-catalog-compatibility-delivery.md)，与既有 grant 权限独立。剩余逐家真实账号、未配置的应用、物理手机、目标部署恢复和兼容包发布；新增第三方应用／OAuth／token／接入部署按 2026-10-09 用户要求暂缓，现有契约不代表真实接入已验收；生产 Link 已在 [Services PR30](https://github.com/cjhyy/codeshell-services/pull/30) 记录的维护中升级到 e7c08a4／公开包 0.9.28／schema 3，目录协商和 Issue 状态 adapter 已部署；旧客户端仍见 GitHub 原 11 动作，新动作仍需显式客户端能力、独立授权和真实账号验收。见 [接入与验证说明](docs/remote-link-host.md)及[总实施清单](docs/todo/project-cloud-panels-plan.md)；宿主本地连接与独立 Link 仍是不同能力。
-- **可选账号与云服务授权**。按 2026-10-09 用户要求支持多用户、用户名密码与 GitHub；本地功能无需登录。账号、轮换 token、原生安全存储和账号中继见[账号边界](docs/cloud-accounts.md)。Account/Link 已有真实 GitHub 登录、生产 consent 和原生连接记录，严格单仓库读取及 OS Keychain 持久化未证明。旧单 owner 显式迁移、账号模式恢复、账号/设备同一 authority 的目标部署及 Cloud/Link 管理体系统一继续交付，不能将多用户账号等同于多用户执行 Runtime。
-- **Hub 与 Web 后续**。单管理员、原生云端窗口、项目隔离、稳定设备目录／中继及 Cloud／Link／设备目录恢复已有实现与候选验证。剩余真实目标服务器的准确版本／配置、公开 WSS／provider 配置、三仓兼容包／镜像正式发布、目标部署恢复／跨版本回滚、实体手机弱网及通知验收；严格 HTTPS 三入口 200 只关闭本次连通性阻断；项目路由语义和完整 Panel 适配继续按阶段推进。多用户 Runtime／凭据／CLI HOME 隔离仍后置。见[总实施清单](docs/todo/project-cloud-panels-plan.md)、[共享工作台](docs/todo/shared-web-workbench.md)和 [Web 面板](docs/web-panels.md)。私有候选通过不等于正式上线。
-- **Workspace / Profile / 数字人后续**。现有 MVP、Session 绑定、portable memory 读写/编辑、JSON 导入导出和 Git 仓库分发保留。Desktop 现有项目设置与数字人页的默认 Profile 切换已支持[影响预览与确认采用](docs/todo/workspace-profile-switch-preview.md)；设置高级导出区已支持[审阅后导出 CodeShell 静态插件](docs/todo/workspace-profile-static-plugin-export.md)（CC 目录格式，无安装/激活，权限或动态字段不能忠实保留时阻断；不承诺其他宿主等价）。强制删除已补齐[全部持久会话解绑](docs/todo/profile-delete-bindings-delivery.md)，包含归档记录、条件 CAS 和异步最终检查；该修复已包含于 0.9.33。外部工具依赖预检已补齐[失败与未知版本诊断](docs/todo/profile-tool-diagnostics-delivery.md)，保留现有确认后继续的流程，已包含于 0.9.32。现有项目记忆页已支持[编辑并审阅后复制到指定数字人](docs/todo/profile-memory-promotion-delivery.md)，保留项目原件、新建手动记忆与独立 ID；未启用长期记忆的目标仅保存，不自动开启，已包含于 0.9.32。剩余是受约束的数字人 dream 策略。自动 dream 目前明确不写 portable profile memory；变更前需要单独确定 ownership 和审批语义。见 [数字人与 Pet 架构](docs/architecture/14-digital-human-and-pet.md) 和 [Profile 历史设计](docs/todo/workspace-profile-讨论稿.md)。
-- **Workspace 数据源后续**。已补齐[可复用资料集首版](docs/todo/shared-document-collections-delivery.md)：本机文件／文件夹当前清单及公网 HTTPS 静态文件链接，多项目显式选择范围、逐文件审批、版本更新与失效移除；普通入口收敛，旧连接保留在高级区，已包含于 0.9.32。资料集又补齐[明确选定多个文件的统一词法查询](docs/todo/shared-document-collection-query-delivery.md)，保留逐 scope 审批、真实 typed 来源回执、本地最终同步重验及 URL 最终实际重新下载；远程检查为顺序观测，该增量已包含于 0.9.33。网盘接入、自动同步、跨设备访问及 OCR／语义检索仍未实现。mock / mcp-resource / local-files 只读 MVP、Profile 权限求交与复用现有十家 Link 的固定只读视图已实现。持久 operation 账本、GitHub create_issue 与显式关闭/重开 Issue 的独立回读已实现（后者为 0.9.29 冻结源之后的源码增量，见[交付边界](docs/todo/github-issue-state-delivery.md)）；MCP 运行时开关已接入 Session Profile／项目／本机覆盖，按 Run 固定快照、下次 Run 应用重载，见[交付边界](docs/todo/profile-mcp-runtime-delivery.md)；已包含于 0.9.32。同名 MCP 的命令、参数、声明环境、地址、Header 与 credentialRef 变更已补齐[按 Run 捕获并重载 transport](docs/todo/profile-mcp-transport-reload-delivery.md)，当前 Run、其他会话和独立 SDK 连接继续保留其实际配置；该修复已包含于 0.9.33。上传文件已支持有界 Office/PDF 文本解析与逐文件授权的本地词法分块索引（Desktop 使用现有 managed Node；普通 Core 的 PDF 需 Node 22.13+ 及可选依赖）。现有活动记录已实现原生确认的人工接受不确定性（旧结果仍未知、旧意图不重发），见[人工处理边界](docs/todo/operation-controller-delivery-plan.md#人工接受不确定性)。现有活动记录已接入三个 GitHub 写消费者的独立只读核查（当前状态观测不证明原操作成功，原 unknown／Run 与阻断不改）；缺不可变证据时保留人工路径。账本已实现[有界冷归档保留](docs/todo/operation-ledger-retention-delivery.md)，保留原 intent 与完整回执、未知结果阻断和有限容量，已合并，已包含于 0.9.32。独立核查已实现 native 显式有限资源计划下的 Node/sh 配置与已审批插件 Hook，受控 Core/Main 验收覆盖五事件、多文件与清理，见[边界](docs/constrained-operation-hooks.md)；任意 shell 依赖、未映射资源和其他平台仍未兼容；该增量已合并，已包含于 0.9.32。剩余是其他 provider 写语义、Host 固定批量 slots、Hook 更广兼容、语义查询及 OCR。明确选择的上传文件已支持逐文件授权的统一 corpus 词法查询与最终原件重验，见[跨文件查询边界](docs/todo/workspace-crossfile-query-delivery.md)。已有真实 HTTP fixture 不代替真实第三方账号验收；Link 数据源不扩大既有连接授权。见 [数据源 ADR](docs/todo/workspace-datasource-binding-adr.md)、[Link 只读交付](docs/todo/workspace-link-source-permissions-delivery.md)、[写操作边界](docs/todo/operation-controller-delivery-plan.md)及[上传解析/索引边界](docs/todo/workspace-upload-document-index-delivery.md)。
-- **运行时共享资源与生命周期**。[AgentModule](docs/todo/agent-module-resolved-composition-design.md) Phase D 的持久 HMAC、Host 密钥托管、provider 投影与 logical/attempt 锚点已通过完整组合 CI 和 Linux 真实 SecretService 验收，见[请求证据交付](docs/model-request-boundaries.md)；macOS 原生系统钥匙串、Main 内 wire HMAC 与冷 Electron 重启已在受控本机验收，见[本机钥匙串验收](docs/todo/macos-keychain-acceptance.md)；本次源码验收不等同于正式发行、独立 OS attestation 或签名安装器验收，早期 Playwright mock-keychain 证据不计入。跨 Session receipt ledger、费用归集与现有活动记录/TUI 用量入口已实现，见[成本验收](docs/todo/runtime-cross-session-cost-ledger-delivery.md)；受控实际 Electron 的两 Session、known/unknown、partial、取消与刷新已验收；真实 provider 账单对照仍待完成，估算和 unknown 不等于实际账单，自定义 fetch 内部重试也不在当前观测范围。Runtime MCP pool/owner 隔离已有实现；Phase C 的 host→engine→session→run lifetime、disposer、部分失败回滚及各 host 的异步退出已实现，见 [验收记录](docs/todo/agent-module-phase-c-delivery.md)。关闭 active Session 的终态与未提交用量交接已补齐并通过受控实际 Engine 验收，见[关闭交接记录](docs/todo/runtime-active-close-delivery.md)；旧 epoch 普通 writer 仍被撤销。正常 heartbeat/final 对并发辅助用量的保留与累计显示已补齐受控实际 Engine/TUI 回归，见[并发用量交付](docs/todo/runtime-concurrent-usage-delivery.md)；已包含于 0.9.32。后台 Shell 已补齐无 pid 异步错误接管与 spawn target 资源恰好一次回收，见[交付记录](docs/todo/background-shell-lifecycle-delivery.md)；已包含于 0.9.32。保留现有隔离边界，不为清理占位注释重复创建共享资源。
-- **可靠性与评测体系**。Capability/Operation Controller 已接通持久账本、粘性能力解析、单次原子 claim 与未验证写终态；首个消费者为 GitHub create_issue，见[交付边界](docs/todo/operation-controller-delivery-plan.md)。Skill 元数据列表已按模型上下文的 1%／最多 2,048 估算 token 限额，并提供同权限的按需搜索和分页，见[交付边界](docs/todo/skill-discovery-budget-delivery.md)。非核心工具已实现 Run 内渐进 schema 加载、紧凑搜索和显式 select，权限与 host 完整目录保留，源码边界见[方案 10.2](docs/todo/agent-reliability-and-context-optimization.md#102-目标架构)。操作账本的[有界保留](docs/todo/operation-ledger-retention-delivery.md)已实现并通过受控原生验收，不自动删除 unknown 或放行旧 intent。剩余是其他工具/provider 的结构化后置验证与错误预算适配、provider 只读复核/批量 slots、真实长程 cache/notes 回放和按模型评估。按任务选择初始工具已实现，采用 preset 声明的有界本地词项规则，保留完整权限与按需发现，见[交付记录](docs/todo/task-capability-routing-delivery.md)。GPT-5.6 hybrid cache 已有短样本真实验证，Responses API / `previous_response_id` 仍是独立评估项。见 [可靠性方案](docs/todo/agent-reliability-and-context-optimization.md)、[Harness 评测](docs/todo/codeshell-harness-evals.md)、[通用评测层](docs/todo/agent-evals-platforms-and-adapters.md)、[优化 Agent](docs/todo/agent-optimization-agent.md)。
-- **优化实验室后续**。P1a/P1b 及 P2 的隔离无工具 Agent 试跑、指令快照、原生范围化采用和撤销已实现并通过完整组合 CI，见[P2 验收](docs/optimization-lab-p2-acceptance.md)。剩余是作者授权的具体真实模型实验、报告价值评价及需要工具的任务试验。当前默认关闭；采用必须经过原生确认，仅影响指定项目的新会话或指定会话的下次运行，不修改原 Skill、Memory 或 dream，不宣称真实收益。授权的报告／预算／验证 receipt 继续持久化，临时 Session／请求密钥／用量及 CodeShell-owned 日志不落盘；不承诺任意自定义 provider stdout 的隔离。见[引擎交付验收](docs/todo/optimization-lab-acceptance-2026-10-08.md)、[样本编辑器](docs/todo/optimization-lab-editor-2026-10-08.md)及[技术方案](docs/todo/optimization-lab-mvp.md)。
-- **聊天历史的长程流式恢复**。先落盘再发布的 output journal、独立游标、冻结分页、已发布水位与损坏屏障已有实现；Desktop、standalone Hub Web、Native Core Mobile 和已适配的 owned 外部 CLI 消费者已接入。后台／无 Run 输出与独立 producer 的持久发布、分段轮转与保留、证据保全和[显式损坏修复入口](docs/todo/manual-output-journal-repair-delivery.md)已随 PR #139 合入；[冻结游标并发竞态补丁](docs/todo/output-journal-frozen-race-delivery.md)已随 PR #146 合入。CCRoom 的[独立 Room 历史分页、transcript checkpoint 和 Desktop/Mobile 恢复](docs/todo/cc-room-durable-history-2026-10-12.md)已随 PR #142 合入，保持 Room 与 native Session／Run 身份分离。主体和这些竞态修复不再列为待开发，完整证据与当前发行边界见[交付检查点](docs/todo/p0-p1-release-2026-10-12.md)。仍需准确最终正式包、实体 GUI／手机弱网和真实环境验收；任意历史导入及未纳入现有合同的其他 producer 仍保留后续范围。旧 peer、无共同游标的旧 in-flight 运行和旧历史切入基线继续保守降级；已发布 journal 丢失、损坏或超限时显式失败并保留内容，不将任意长度、任意历史来源的恢复标作完成。
+- **OT-1**　IM 网关的三处缺陷；下线独立 CLI 模式（D16）
+- **OT-2**　手机队列里“不确定送达”的条目：轮次结束时按会话记录核对，在记录里的标成已送达，不在的退回草稿、一键重发（D17）
 
-## 明确保留、暂不盲改的边界
+## 阶段 3 · 大功能与架构
 
-- **Ink meta/escape 兼容**注释保留到明确 major 迁移策略；不能因为带 TODO 就删除兼容行为。
-- **Memory P2 背压 / rate-limit / 注入 cap**按既有产品决策挂起，待真实容量或成本证据触发。
-- **外部 CLI 的审批/排队可观测性**受上游 transcript 限制，继续诚实显示可观测状态，不通过猜测补成完整状态。Pet 外部卡片跳转、项目可见性 override 和真实委派终态收尾已实现。
-- **Core First**：Pet、coding 是独立能力包，经 extension/composition 组合，不反向加回 core 内置业务；Arena 已删除，同样不得加回 core（2026-11-10 更新）。Mimi 单入口合并只改 Desktop 宿主呈现层，不改 `packages/pet` 能力边界。
-- **quick-chat 不做 Pi 式 parent 指针树状 Session**：快聊是短对话，需要合并时使用 fork/复制派生，不引入树状会话模型。
-- **IM Gateway 不做编排大脑 / IM 内富交互审批 / 多租户**：Gateway 负责通道、隧道生命周期与入口回推；已绑定 Session 路由和通知能力保留。
-- **同一 Workspace 同时一个 active Profile**；项目专属定制仍放项目指令，项目明确 override 优先。
-- **Mimi 工作台不恢复 TodoWrite 聚合**：个人待办由 Mimi 收尾小结和跟进项承载，Session TodoWrite 是执行进度。
-- **Mimi 记忆与 core 记忆分开**：不顺手引入置信度分流、待确认收件箱、周月巩固或向量检索；隐形 segment 与 notes 上下文策略保留。
-- **结果文本里的产物路径不靠猜**（审计 ATT-R9-01，已知限制）：GenerateImage 主路径已改用结构化产物；通用工具结果的附件卡片仍从正文识别路径，含空格的路径（如 `/tmp/project with spaces/a.png`）可能被截断或漏掉，而仅凭正文无法与普通句子可靠区分。不再改进正文识别；待工具结果增加结构化 `artifacts` 字段时一并解决。
-- **执行 Runtime 先单管理员**：云账号与设备目录按用户要求支持多用户，当前不扩展团队租户或 per-user worker；显式 passcode-only 兼容入口和 identity/dataRoot 底座保留。
+- **FE-1**　任务中心 Focus
+- **FE-2**　代码审查对标 Codex 和 Claude Code；还没有设计稿，先出方案
+- **FE-3**　运行时等待与交互延迟（`agent-runtime-performance-plan-20261015.md` 的 A–F 批）
+- **FE-4**　平台层收敛：先出一页对表，删掉已被 0.12 取代的步骤，再做剩下的 8b、9–14、S2、S3（第 10 项已由 HO-7 接管；D19）
+- **FE-5**　架构存量债
+- **FE-6**　可靠性与评测
+- **FE-8**　Link 重构余项
+- **FE-10**　平台计划的 S2-C 保持在线、S2-D 手机派任务端到端、S3-C 一任务一容器
+- **FE-11**　第 15 章余项：原生 Responses API（先立项，D14）、elicitation、Permission Profile、客户端托管工具
+- **FE-12**　原生子 Agent 的 worktree 隔离
+- **FE-13**　上下文压缩期间可以继续输入并排队；压缩状态的样式对标 Codex
+- **FE-14**　Diff 审查目标与任务范围不一致（问题记录里的 8 条验收）
+- **FE-15**　没有模型请求的执行，也要有观测入口
+- **FE-16**　TUI 清理
+
+## 阶段 4 · 正式候选与发布
+
+- **RL-1**　macOS 签名与公证（Windows 按 D22 不签名）
+- **RL-2**　定版本号，补 CHANGELOG 和发布说明（降级口径按 D23 不处理）
+- **RL-3**　CI 里构建并启动根目录 Dockerfile 的镜像（现在没有构建）
+- **RL-4**　电脑操控的开关改名了，老用户升级后要重新开启：加迁移或升级提示
+- **RL-5**　用最终候选重跑 release UI acceptance
+- **RL-6**　升级链：从 0.10.1 升到 0.12.0、rc 之间的应用内更新、Windows 和 Linux 的真实更新
+- **RL-7**　正式候选包全量验收，清单见 7.2
+- **RL-8**　手机：发行签名、上传、商店资料和截图、送审；官网补下载入口
+- **RL-9**　依赖与安全扫描
+- **RL-10**　发布 0.12.0，然后清理 `TODO.md` 和本路线图
