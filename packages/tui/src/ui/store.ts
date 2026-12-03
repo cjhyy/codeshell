@@ -79,9 +79,8 @@ class ChatStore {
   private entries: ChatEntry[] = [];
   private listeners = new Set<Listener>();
 
-  getEntries(): ChatEntry[] {
-    return this.entries;
-  }
+  readonly getEntries = (): ChatEntry[] => this.entries;
+  readonly getEntryCount = (): number => this.entries.length;
 
   /** Replace all entries (used for clear, resume). */
   setEntries(entries: ChatEntry[]): void {
@@ -173,10 +172,10 @@ class ChatStore {
     this.notify();
   }
 
-  subscribe(listener: Listener): () => void {
+  readonly subscribe = (listener: Listener): (() => void) => {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
-  }
+  };
 
   private notify(): void {
     for (const listener of this.listeners) {

@@ -17,14 +17,14 @@ export class HostSessionAuthority {
   private readonly sessions = new Map<string, SessionState>();
   private readonly admissions = new Map<
     string,
-    Set<{ owner: number; claimed: boolean; current: boolean }>
+    Set<{ owner: number; claimed: boolean; current: boolean; externalRelease: boolean }>
   >();
   private readonly streamViews = new Map<string, object>();
   private readonly historicalReads = new Map<string, { readers: number }>();
 
-  setOwner(sessionId: string, owner: number | null): void {
+  setOwner(sessionId: string, owner: number | null, externalRelease = false): void {
     const previous = this.sessions.get(sessionId);
-    this.setState(sessionId, owner, previous?.deleting ?? false);
+    this.setState(sessionId, owner, previous?.deleting ?? false, externalRelease);
   }
 
   setDeleting(sessionId: string, deleting: boolean): void {
@@ -32,10 +32,30 @@ export class HostSessionAuthority {
     this.setState(sessionId, previous?.owner ?? null, deleting);
   }
 
-  private setState(sessionId: string, owner: number | null, deleting: boolean): void {
+  private setState(
+    sessionId: string,
+    owner: number | null,
+    deleting: boolean,
+    externalRelease = false,
+  ): void {
     const previous = this.sessions.get(sessionId);
     if ((previous?.owner ?? null) === owner && (previous?.deleting ?? false) === deleting) return;
     for (const candidate of this.admissions.get(sessionId) ?? []) {
+      // A renderer start can retire its own physical provider before registering the
+      // replacement. A stop retires it permanently. Only those calls may cross a
+      // single release explicitly attributed by Main to this same external owner.
+      if (
+        candidate.current &&
+        candidate.externalRelease &&
+        externalRelease &&
+        !deleting &&
+        owner === null &&
+        previous?.owner === candidate.owner
+      ) {
+        candidate.externalRelease = false;
+        candidate.claimed = false;
+        continue;
+      }
       if (candidate.current && !candidate.claimed && !deleting && owner === candidate.owner)
         candidate.claimed = true;
       else candidate.current = false;
@@ -75,16 +95,18 @@ export class HostSessionAuthority {
     };
   }
 
-  captureAdmission(sessionId: string, webContentsId: number) {
-    if (this.sessions.has(sessionId))
-      return { historical: false, assertCurrent: this.grant(sessionId, webContentsId) };
-    if (this.streamViews.has(sessionId)) throw new HostRevokedError();
-    const candidate = { owner: webContentsId, claimed: false, current: true };
+  captureAdmission(sessionId: string, webContentsId: number, externalRelease = false) {
+    const claimed = this.sessions.has(sessionId);
+    if (claimed) {
+      const assertCurrent = this.grant(sessionId, webContentsId);
+      if (!externalRelease) return { historical: false, assertCurrent };
+    } else if (this.streamViews.has(sessionId)) throw new HostRevokedError();
+    const candidate = { owner: webContentsId, claimed, current: true, externalRelease };
     let group = this.admissions.get(sessionId);
     if (!group) this.admissions.set(sessionId, (group = new Set()));
     group.add(candidate);
     return {
-      historical: true,
+      historical: !claimed,
       assertCurrent: () => {
         if (!candidate.current) throw new HostRevokedError();
       },
@@ -163,12 +185,16 @@ export class HostPortAuthority {
   }
   captureHistoryRead(
     sessionId: string,
-    mode: "output" | "admission" | "operation" = "output",
+    mode: "output" | "admission" | "operation" | "external-lifecycle" = "output",
   ): HostRequestContext {
     const frame = this.capture();
     const lease =
-      mode === "admission"
-        ? this.sessions.captureAdmission(sessionId, this.identity.webContentsId)
+      mode === "admission" || mode === "external-lifecycle"
+        ? this.sessions.captureAdmission(
+            sessionId,
+            this.identity.webContentsId,
+            mode === "external-lifecycle",
+          )
         : this.sessions.captureHistoryRead(
             sessionId,
             this.identity.webContentsId,

@@ -39,7 +39,11 @@ export class PanelHostWindowRoutes {
   private nextRevision = 0;
 
   constructor(
-    private readonly onOwnerChanged?: (sessionId: string, ownerId: number | null) => void,
+    private readonly onOwnerChanged?: (
+      sessionId: string,
+      ownerId: number | null,
+      externalRelease?: boolean,
+    ) => void,
   ) {}
 
   revision(sessionId: string): number {
@@ -53,10 +57,11 @@ export class PanelHostWindowRoutes {
     this.onOwnerChanged?.(sessionId, webContentsId);
   }
 
-  forgetSession(sessionId: string): void {
+  forgetSession(sessionId: string, externalRelease = false): void {
     if (!this.ownerBySession.delete(sessionId)) return;
     this.revisionBySession.delete(sessionId);
-    this.onOwnerChanged?.(sessionId, null);
+    if (externalRelease) this.onOwnerChanged?.(sessionId, null, true);
+    else this.onOwnerChanged?.(sessionId, null);
   }
 
   releaseWindow(webContentsId: number): void {

@@ -249,6 +249,15 @@ export class RemoteHostManager extends EventEmitter {
     return true;
   }
 
+  onlineViewerIds(): string[] {
+    const ids: string[] = [];
+    for (const client of this.wss?.clients ?? []) {
+      const viewer = this.viewers.get(client);
+      if (viewer && this.authed.has(client) && this.hasSocketAccess(client)) ids.push(viewer);
+    }
+    return ids;
+  }
+
   /** Device ids with at least one live socket right now. */
   onlineDeviceIds(): string[] {
     return [...this.onlineCounts.keys()];
@@ -876,16 +885,20 @@ export class RemoteHostManager extends EventEmitter {
 
   /** Preserve the full worker envelope while retaining exact authenticated-tab routing. */
   sendRawToViewer(viewerId: string, payload: string): void {
+    this.sendRawToViewers(new Set([viewerId]), payload);
+  }
+
+  sendRawToViewers(viewers: ReadonlySet<string>, payload: string): void {
     payload = stampApprovalClock(payload);
     for (const client of this.wss?.clients ?? []) {
       if (
         client.readyState === client.OPEN &&
         this.authed.has(client) &&
-        this.viewers.get(client) === viewerId
+        viewers.has(this.viewers.get(client) ?? "")
       ) {
         // A selected viewer cannot accumulate an unbounded outbound page queue
         // by issuing new reads while refusing to consume prior replies.
-        if (!this.sendBounded(client, payload)) return;
+        this.sendBounded(client, payload);
       }
     }
   }
@@ -954,6 +967,7 @@ export class RemoteHostManager extends EventEmitter {
     this.viewers.delete(ws);
     if (!deviceId) return;
     if (viewerId) {
+      this.emit("viewers-changed");
       this.emit("viewer-offline", { deviceId, viewerId } satisfies MobileViewerIdentity);
     }
     this.markOffline(deviceId);
@@ -970,6 +984,7 @@ export class RemoteHostManager extends EventEmitter {
     }
     this.authed.set(ws, deviceId);
     this.markOnline(deviceId);
+    this.emit("viewers-changed");
   }
 
   /** Call after revoking/removing a trusted device to release both transports immediately. */

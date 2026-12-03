@@ -59,6 +59,7 @@ import {
   inspectPluginHooks,
   pluginHookApprovalState,
   type ParsedPluginCommandHook,
+  type PluginHookDiagnostic,
   type ParsedPluginHooksDefinition,
   type PluginHookApprovalState,
   type SupportedPluginHookEvent,
@@ -223,6 +224,7 @@ export function loadPluginHooks(
       if (!snapshot.definition) continue;
 
       for (const hook of iteratePluginHooks(snapshot.definition)) {
+        if (hook.command.missingFiles?.length) continue;
         const hookKey = pluginHookKey({
           plugin: pluginName,
           rawEvent: hook.rawEvent,
@@ -275,6 +277,7 @@ export function loadPluginHooks(
 
 /** A single plugin-provided hook, surfaced read-only to the settings UI. */
 export interface PluginHookEntry {
+  missingFiles?: string[];
   /** Full install key (`plugin@marketplace`) used by approval APIs. */
   installKey: string;
   /** Source plugin name (bare, no @marketplace). */
@@ -304,8 +307,17 @@ export interface PluginHookEntry {
  * disabled plugins are still listed but flagged `disabled:true` (so the UI can
  * show "由 xxx 插件提供（已禁用）"); pass it so that flag is accurate.
  */
-export function listPluginHooks(disabledPlugins: string[] = []): PluginHookEntry[] {
-  return listPluginHooksForHost(disabledPlugins).map(
+type OnPluginHookDiagnostics = (
+  installKey: string,
+  diagnostics: PluginHookDiagnostic[],
+  plugin: string,
+) => void;
+
+export function listPluginHooks(
+  disabledPlugins: string[] = [],
+  onDiagnostics?: OnPluginHookDiagnostics,
+): PluginHookEntry[] {
+  return listPluginHooksForHost(disabledPlugins, onDiagnostics).map(
     ({ installPath: _path, timeoutMs: _timeout, source: _source, ...entry }) => entry,
   );
 }
@@ -331,7 +343,10 @@ type HostPluginHook = PluginHookEntry & {
 };
 
 /** Host-only execution metadata. The UI listing deliberately omits native paths. */
-export function listPluginHooksForHost(disabledPlugins: string[] = []): HostPluginHook[] {
+export function listPluginHooksForHost(
+  disabledPlugins: string[] = [],
+  onDiagnostics?: OnPluginHookDiagnostics,
+): HostPluginHook[] {
   const registrySnapshot = readInstalledPluginsForHookHost();
   const data = registrySnapshot?.data ?? readInstalledPlugins();
   const disabledSet = new Set(disabledPlugins);
@@ -355,6 +370,7 @@ export function listPluginHooksForHost(disabledPlugins: string[] = []): HostPlug
       } catch {
         hooksIdentity = undefined;
       }
+      if (snapshot.diagnostics) onDiagnostics?.(key, snapshot.diagnostics, plugin);
       const approval = pluginHookApprovalState(entry, snapshot);
       if (!snapshot.definition) continue;
       for (const hook of iteratePluginHooks(snapshot.definition)) {
@@ -371,6 +387,7 @@ export function listPluginHooksForHost(disabledPlugins: string[] = []): HostPlug
           event: hook.event,
           rawEvent: hook.rawEvent,
           command: hook.command.command,
+          ...(hook.command.missingFiles ? { missingFiles: hook.command.missingFiles } : {}),
           matcher: hook.matcher,
           disabled,
           approval,

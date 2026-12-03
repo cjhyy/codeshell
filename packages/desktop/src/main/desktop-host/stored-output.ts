@@ -14,7 +14,7 @@ import {
 import { projectWorkerOutput } from "./worker-output.js";
 import { annotateBrowserRuntimeStreamEvent } from "../browser-runtime/stream-projection.js";
 import { parseWorkerLine } from "../worker-line.js";
-import type { LiveStreamEnvelope } from "../parseStreamLine.js";
+import type { LiveStreamEnvelope } from "../../shared/stream-envelope.js";
 
 type Visibility = "hidden" | "milestones" | "full";
 export type OutputMutation =

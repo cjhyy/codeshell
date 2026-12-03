@@ -123,7 +123,7 @@ CodeShell 已经把“这一轮为什么停”（`TerminalReason`）和“这一
 
 影响：`session-outcome.ts` 已经按 `backgroundPending` 分支，不用改逻辑；需要补的是 C1/C2 场景的回归测试。
 
-### P2 消费方：去掉文案判断
+### P2 消费方：去掉文案判断（TG-1 已实现）
 
 - `pet-state-aggregator.ts:663`、`petWidgetActivity.ts:227` 删掉 `summary === "等待后台结果"`，只认结构字段。先确认旧数据有没有“只有 summary、没有 completionKind”的情况；如果有，在读入时迁移成结构字段，而不是继续比较文案。
 
@@ -144,6 +144,8 @@ CodeShell 已经把“这一轮为什么停”（`TerminalReason`）和“这一
 **更彻底的备选（不在本期）**：像官方 SDK 一样让 CC 进程常驻、stdin 不关闭，后续消息直接写进去，由 CC 自己排队。这样就不存在“杀进程”的问题，但改动面大（进程生命周期、恢复、权限桥），单独立项。
 
 ### P4 Codex 运行时：补齐状态，不改结束判据
+
+TG-3 已实现。线程等待信号只用于展示；输入和审批仍由已有请求处理。每个拥有实验能力的连接在收到本轮结束后读取最多 16 个后台终端标识，超时或旧服务器不支持时照常报告原始终态。
 
 1. 处理 `thread/status/changed`：`active.waitingOnApproval / waitingOnUserInput` → 等用户（与审批卡片对齐，主要用于 Mimi 状态）；`systemError` → 记录错误。
 2. 一轮结束后，如果 app-server 开启了 experimental 能力，调用一次 `thread/backgroundTerminals/list`，把结果作为“附带的常驻进程”展示，**不计入 `pendingWork`**（X1：Codex 不会自动续轮）。未开启 experimental 就跳过，不为此开启。

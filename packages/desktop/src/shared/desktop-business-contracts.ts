@@ -10,6 +10,14 @@ import type { ConfigurationReadContracts } from "./configuration-read-contracts.
  * business method here and register its parser/implementation in the Host. */
 export interface DesktopBusinessReads
   extends MarketplaceReads, ProfileLibraryReads, ActivityReads, CcRoomReads, MemoryReads, ConfigurationReadContracts, WorkspaceReadContracts {
+  "external/available": {
+    params: Record<string, never>;
+    result: import("./shell-business-contracts.js").ShellBusinessOperations["external-runtime/available"]["result"];
+  };
+  "external/models": {
+    params: Record<string, never>;
+    result: import("./shell-business-contracts.js").ShellBusinessOperations["external-runtime/models"]["result"];
+  };
   "mimi/projection": {params:Record<string,never>;result:import("../preload/pet-api.js").PetProjectionSnapshot};
   "mimi/longTasks": {params:Record<string,never>;result:import("@cjhyy/code-shell-pet").PetLongTaskSnapshot};
   "mimi/workInbox": {params: Record<string, never>;result: ReturnType<import("./mimi-records.js").MimiRecords["inboxSnapshot"]>};

@@ -272,7 +272,7 @@ interface PluginUpdateServices {
   installFromMarket(
     pluginName: string,
     marketplaceName: string,
-  ): Promise<{ ok: boolean; error?: string }>;
+  ): Promise<{ ok: boolean; error?: string; hookDiagnostics?: UpdateResult["hookDiagnostics"] }>;
   invalidateSkills(): void;
   now(): string;
 }
@@ -354,6 +354,7 @@ export async function updatePluginEntry(
   return {
     updated: true,
     reason: `refreshed ${plugin.marketplace} and reinstalled ${plugin.name}`,
+    ...(installed.hookDiagnostics && { hookDiagnostics: installed.hookDiagnostics }),
   };
 }
 

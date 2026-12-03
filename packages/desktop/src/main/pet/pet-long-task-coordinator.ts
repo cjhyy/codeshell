@@ -155,7 +155,7 @@ function wasClosedWhileWaitingForBackgroundResult(task: PetLongTask): boolean {
   }
   return (
     (priorLifecycle?.kind === "interrupted" &&
-      priorLifecycle.message === interruptReasonForCompletionKind("background_wait")) ||
+      priorLifecycle.completionKind === "background_wait") ||
     (priorLifecycle?.kind === "waiting" && priorLifecycle.phase === "waiting-worker")
   );
 }
@@ -626,6 +626,34 @@ export class PetLongTaskCoordinator {
       return;
     }
     switch (event.type) {
+      case "runtime_thread_status": {
+        const wait =
+          event.status === "waiting_approval"
+            ? "approval"
+            : event.status === "waiting_input"
+              ? "input"
+              : undefined;
+        if (wait) {
+          // A concrete Host decision owns its own resolution. A provider hint
+          // must never clear one or fabricate an approval request.
+          if (task.phase === "waiting-user" && (!task.runtimeWait || task.runtimeWait === wait))
+            return;
+          await transition({
+            kind: "waiting",
+            at,
+            runtimeWait: wait,
+            waitingFor:
+              wait === "approval"
+                ? "Codex is waiting for approval"
+                : "Codex is waiting for user input",
+          });
+        } else if (task.runtimeWait && event.status === "active") {
+          await transition({ kind: "resumed", at, message: "Codex resumed the turn" });
+        } else if (event.status === "system_error") {
+          await transition({ kind: "checkpoint", at, summary: "Codex reported a thread error" });
+        }
+        return;
+      }
       case "stream_request_start":
         if (
           task.status === "queued" ||
@@ -821,7 +849,7 @@ export class PetLongTaskCoordinator {
     }
     if (event.kind === "pending-remove") {
       const task = this.options.store.activeForSession(event.sessionId);
-      if (task?.status === "waiting" && task.phase === "waiting-user") {
+      if (task?.status === "waiting" && task.phase === "waiting-user" && !task.runtimeWait) {
         await this.options.store.transition(task.id, {
           kind: "resumed",
           at: event.observedAt,

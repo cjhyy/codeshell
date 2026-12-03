@@ -25,10 +25,7 @@ MCP 补充官方语义上下文、Make 源码资源、Code Connect 和动画数�
 
 ## 授权生命周期
 
-MCP 使用 discovery、动态注册和 PKCE，在系统浏览器完成官方 OAuth。按用户认可的实测方案，
-仅 Figma 动态注册的 `client_name` 使用 `Codex`，实际 MCP initialize 客户端仍为 `CodeShell`。
-授权界面会显示该注册名称；这不是 CodeShell 已获得官方 Catalog 准入的声明。
-注册策略变化仍可能影响连接。[实测回执](todo/figma-mcp-name-comparison-2026-10-15.json)
+MCP 经 discovery、动态注册和 PKCE 在系统浏览器完成 OAuth。注册名称与 MCP 初始化名称均为 `CodeShell`。旧版 Figma MCP 连接需要在 Link 中重新授权。旧授权一直保留到新连接验证成功或用户主动移除。Figma 要求新客户端申请目录准入；如果注册被拒绝，连接会在打开授权页面之前停止。[Figma 客户端准入说明](https://help.figma.com/hc/en-us/articles/39216419318551-Get-started-with-the-Figma-MCP-server)
 
 连接时仅发现工具并执行 `whoami` 验证账号，不读取设计或源码。验证成功后由 Host 原子保存
 凭据；Desktop 沿用系统加密的 CredentialStore。重启后复用授权，临近到期时自动刷新，
