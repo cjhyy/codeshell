@@ -222,6 +222,8 @@ try {
           ],
         },
       ];
+  assert.deepEqual(payloads, expected);
+  assert.equal(deniedFetches, 0);
   console.log(
     JSON.stringify({
       scenario,
@@ -230,11 +232,9 @@ try {
       loadedBytes: page.loadedBytes,
       payloads,
       deniedFetches,
-      passed: JSON.stringify(payloads) === JSON.stringify(expected),
+      passed: true,
     }),
   );
-  assert.deepEqual(payloads, expected);
-  assert.equal(deniedFetches, 0);
 } finally {
   await act(async () => root.unmount());
   container.parentNode?.removeChild(container);
