@@ -185,7 +185,7 @@
 | [agent-module-resolved-composition-design.md](agent-module-resolved-composition-design.md)                                 | 主体已落地 + 后续/旧设计混合，需按阶段看         |        0 |
 | [agent-optimization-agent.md](agent-optimization-agent.md)                                                                 | 前瞻设计；未作为本轮已实现宣称                   |        0 |
 | [agent-reliability-and-context-optimization.md](agent-reliability-and-context-optimization.md)                             | 前瞻设计；未作为本轮已实现宣称                   |       28 |
-| [arch-debt-p1p2-plan.md](arch-debt-p1p2-plan.md)                                                                           | 历史/实施依据，原状态可能过期                    |        0 |
+| [arch-debt-p1p2-plan.md](../archive/arch-debt-p1p2-plan.md)                                                                           | 历史/实施依据，原状态可能过期                    |        0 |
 | [architecture-debt.md](architecture-debt.md)                                                                               | 历史/实施依据，原状态可能过期                    |        0 |
 | [browser-automation-library-reuse.md](browser-automation-library-reuse.md)                                                 | 当前实现或历史验证记录；外部验收单独计           |        0 |
 | [browser-profile-workspace-lease-design.md](browser-profile-workspace-lease-design.md)                                     | 主体已落地 + 后续/旧设计混合，需按阶段看         |        0 |

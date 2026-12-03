@@ -54,7 +54,7 @@
 
 ## 历史计划与审计
 
-[架构债](architecture-debt.md)、[P1/P2 实施记录](arch-debt-p1p2-plan.md)、[Core harness 与插件面板](core-harness-and-plugin-panels.md)、[插件面板技术设计](core-universalize-plugin-panel-design.md)、[Engine 拆分旧稿](engine-split-plan.md)、[凭证 partition 旧稿](credentials-partition-mismatch-plan.md) 和 [07-10 小 feature 批次](small-features-2026-07-10/PIPELINE-SUMMARY-CORE.md) 含已完成或已被后续实现替代的阶段，不宜整篇当作开放工单。
+[架构债](architecture-debt.md)、[P1/P2 实施记录](../archive/arch-debt-p1p2-plan.md)、[Core harness 与插件面板](core-harness-and-plugin-panels.md)、[插件面板技术设计](core-universalize-plugin-panel-design.md)、[Engine 拆分旧稿](engine-split-plan.md)、[凭证 partition 旧稿](credentials-partition-mismatch-plan.md) 和 [07-10 小 feature 批次](small-features-2026-07-10/PIPELINE-SUMMARY-CORE.md) 含已完成或已被后续实现替代的阶段，不宜整篇当作开放工单。
 
 [08-30 全仓优化](claude-repository-optimization-2026-08-30.md) 的 C4 记忆正文原子写、C5 WS 上限/pending TTL 与 onboarding 并发写已在当前代码解决；其历史残余项按本轮审计重新判定。三份 [Core](bug-status-core.md)、[Desktop main](bug-status-desktop-main.md)、[Renderer/TUI](bug-status-renderer-tui.md) bug 状态文档保留历史修复证据。
 

@@ -80,7 +80,7 @@ Profile 切换预览为独立后续，不纳入该 tag。其
 12 项 CI，正常合并为 `b6bfe7637a069507d9698822d9af886563c87acf`，合并树与验收 head 一致。
 使用公开 Core writer 的合成两 Session 请求证据，验收 known/unknown、partial、取消、
 刷新和生产 Main IPC 冷读；没有真实模型或 provider 账单对照，也不补足 macOS 真实
-OS 钥匙串验收。细节见[成本交付](runtime-cross-session-cost-ledger-delivery.md)。
+OS 钥匙串验收。细节见[成本交付](../archive/runtime-cross-session-cost-ledger-delivery.md)。
 
 [PR89](https://github.com/cjhyy/codeshell/pull/89) 完成 Profile 静态插件导出的源码与本地组合验收：
 仅在 Settings → 数字人 → 高级导出选择、完整审阅并接受损失，再写入新目录；原 JSON 导出保留。
