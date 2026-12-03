@@ -30,26 +30,34 @@ interface Turn {
 }
 
 const titleOf = (dialog?: Dialog) => dialog?.title || "新对话";
-function taskSelection(id?: string) {
+function dialogSelection(taskMode: boolean, id: string | undefined, push = false) {
   const url = new URL(window.location.href);
-  if (url.searchParams.get("target") !== "tasks") return;
-  if (id) url.searchParams.set("task", id);
-  else url.searchParams.delete("task");
-  window.history.replaceState(window.history.state, "", url);
+  if ((url.searchParams.get("target") === "tasks") !== taskMode) return;
+  const key = taskMode ? "task" : "chat";
+  if ((url.searchParams.get(key) ?? undefined) === id) return;
+  if (id) url.searchParams.set(key, id);
+  else url.searchParams.delete(key);
+  window.history[push ? "pushState" : "replaceState"](window.history.state, "", url);
 }
 const nothing = () => {};
 
 export function CloudChat({
   identity,
   taskMode,
+  loadChat = true,
   onTasks,
+  onChat,
+  onComputers,
   onProjects,
   renderAccountControl,
 }: {
   identity: string;
   taskMode: boolean;
+  loadChat?: boolean;
   onTasks: () => void;
-  onProjects: () => void;
+  onChat: () => void;
+  onComputers: () => void;
+  onProjects?: () => void;
   renderAccountControl: (navigation: WorkbenchNavigation) => React.ReactNode;
 }) {
   const { request, workspaceActive } = useAccountSession();
@@ -62,8 +70,9 @@ export function CloudChat({
   const [draft, setDraft] = React.useState("");
   const [unreadable, setUnreadable] = React.useState(false);
   const selectedId = React.useRef<string | undefined>(undefined);
+  const savedBehindDialog = React.useRef<string | undefined>(undefined);
   const [loading, setLoading] = React.useState(false);
-  const [online, setOnline] = React.useState(false);
+  const [online, setOnline] = React.useState<boolean | null>(null);
   const [error, setError] = React.useState("");
   const [outgoing, setOutgoing] = React.useState<string>();
   const [model, setModel] = React.useState<Model | null>(null);
@@ -107,19 +116,30 @@ export function CloudChat({
 
   React.useEffect(() => {
     const controller = new AbortController();
-    void refresh(controller.signal);
+    if (loadChat) void refresh(controller.signal);
     return () => {
       controller.abort();
       active.current?.abort();
       lookup.current?.abort();
     };
-  }, [refresh]);
+  }, [refresh, loadChat]);
 
   const select = React.useCallback(
-    async (next: string, saved: boolean) => {
-      if (active.current) return;
+    async (
+      next: string,
+      saved: boolean,
+      historyAction: "push" | "replace" | "restore" = "push",
+    ) => {
+      if (active.current) {
+        if (historyAction !== "restore") return;
+        active.current.abort();
+        active.current = null;
+        setOutgoing(undefined);
+      }
       lookup.current?.abort();
-      if (taskMode) taskSelection(saved ? next : undefined);
+      if (historyAction !== "restore")
+        dialogSelection(taskMode, saved ? next : undefined, historyAction === "push");
+      savedBehindDialog.current = undefined;
       selectedId.current = saved ? next : undefined;
       setUnreadable(false);
       setId(next);
@@ -157,20 +177,32 @@ export function CloudChat({
   );
 
   React.useEffect(() => {
-    if (!taskMode) return;
+    if (!loadChat) return;
     const resume = (force: boolean) => {
       const url = new URL(window.location.href);
-      if (url.searchParams.get("target") !== "tasks") return;
-      const task = url.searchParams.get("task");
-      if (!force && (task ?? undefined) === selectedId.current) return;
-      if (validProjectId(task)) void select(task, true);
-      else if (selectedId.current && url.pathname === "/app") void select(browserId(), false);
+      if (url.pathname !== "/app" && url.pathname !== "/app/") return;
+      const target = url.searchParams.get("target");
+      if (taskMode ? target !== "tasks" : target !== null) return;
+      let dialog = url.searchParams.get(taskMode ? "task" : "chat");
+      if (
+        !dialog &&
+        savedBehindDialog.current &&
+        savedBehindDialog.current === selectedId.current
+      ) {
+        dialog = savedBehindDialog.current;
+        dialogSelection(taskMode, dialog);
+      }
+      if (!url.searchParams.has("overlay")) savedBehindDialog.current = undefined;
+      if (!force && (dialog ?? undefined) === selectedId.current) return;
+      if (validProjectId(dialog)) void select(dialog, true, "restore");
+      else if (selectedId.current && url.pathname === "/app")
+        void select(browserId(), false, "restore");
     };
     resume(true);
     const pop = () => resume(false);
     window.addEventListener("popstate", pop);
     return () => window.removeEventListener("popstate", pop);
-  }, [select, taskMode]);
+  }, [select, taskMode, loadChat]);
 
   const send = () => {
     if (
@@ -209,10 +241,11 @@ export function CloudChat({
       .then((result) => {
         if (controller.signal.aborted || !workspaceActive(identity)) return;
         setHistory(result.turns);
-        if (taskMode) {
-          selectedId.current = id;
-          taskSelection(id);
-        }
+        selectedId.current = id;
+        const url = new URL(window.location.href);
+        if (url.pathname !== "/app" || url.searchParams.has("overlay"))
+          savedBehindDialog.current = id;
+        dialogSelection(taskMode, id);
         if (drafts.current.get(id).text === turn.text) {
           drafts.current.setText(id, "");
           setDraft("");
@@ -244,7 +277,7 @@ export function CloudChat({
     try {
       await request(`${detailPath}/${encodeURIComponent(id)}`, "DELETE", {});
       drafts.current.setText(id, "");
-      await select(browserId(), false);
+      await select(browserId(), false, "replace");
       await refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "无法删除这段对话。");
@@ -311,13 +344,16 @@ export function CloudChat({
     <>
       <Workbench
         taskMode={taskMode}
-        onCloudTasks={!taskMode && tasksAvailable ? onTasks : undefined}
+        showConnectionStatus={loadChat}
+        onCloudTasks={tasksAvailable || taskMode ? onTasks : undefined}
+        onChat={onChat}
+        onComputers={onComputers}
         onBackToProjects={onProjects}
         renderAccountControl={renderAccountControl}
         controller={{
           host: "cloud-chat",
           workspaceApi: false,
-          connection: online ? "open" : "closed",
+          connection: online === null ? "connecting" : online ? "open" : "closed",
           retryConnection: () => void refresh(),
           activeId: id,
           panelSessionId: undefined,
@@ -333,7 +369,7 @@ export function CloudChat({
             turnCount: dialog.turnCount,
           })),
           workspaceCwd: null,
-          workspaceName: taskMode ? "云端任务" : "云端对话",
+          workspaceName: taskMode ? "云端任务" : "聊天",
           workspaceKey: taskMode ? "cloud-tasks" : "cloud-chat",
           title: taskMode && !current ? "新任务" : titleOf(current),
           configuration: null,

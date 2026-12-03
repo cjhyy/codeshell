@@ -78,6 +78,7 @@ export function ProjectsGate({
   children,
   onAuthLost,
   accountControl,
+  destinationControl,
   allowLegacy = true,
   autoEnterSingle = false,
   startCreatedProject = false,
@@ -87,6 +88,7 @@ export function ProjectsGate({
   children: (project: RuntimeProject | null, onBack?: () => void) => React.ReactNode;
   onAuthLost: () => void;
   accountControl?: React.ReactNode;
+  destinationControl?: React.ReactNode;
   allowLegacy?: boolean;
   autoEnterSingle?: boolean;
   startCreatedProject?: boolean;
@@ -400,7 +402,7 @@ export function ProjectsGate({
               CodeShell <span>Hub</span>
             </div>
           )}
-          <EnvironmentMenu />
+          {destinationControl ?? <EnvironmentMenu />}
           {accountControl}
         </div>
         <h1>

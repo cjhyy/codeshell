@@ -409,6 +409,41 @@ button.workspace-button:hover {
   padding: 0 20px;
   border-bottom: 1px solid var(--subtle);
 }
+.conversation-topbar {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+}
+.conversation-topbar > .icon-button {
+  justify-self: start;
+}
+.conversation-modes {
+  grid-column: 2;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--panel);
+}
+.conversation-modes button {
+  min-height: 36px;
+  padding: 0 17px;
+  border: 1px solid transparent;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+}
+.conversation-modes button[aria-current] {
+  border-color: var(--subtle);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+@media (max-width: 760px) {
+  .conversation-modes button {
+    min-height: 44px;
+  }
+}
 .topbar-context {
   display: flex;
   flex: 1;
