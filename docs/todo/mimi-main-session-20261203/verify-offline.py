@@ -50,16 +50,30 @@ OpenAIClient.prototype.createMessage = async function(options) {
   if (manager) fs.appendFileSync(OBSERVED, "manager\\n");
   assertNoKeyCopy(process.env.HOME);
   managerSteps += Number(manager);
-  if (manager && mode === "real-steer" && managerSteps === 1) await Bun.sleep(1650);
-  const toolCalls = manager && mode === "real-steer" && managerSteps > 1
-    ? [{id:"answer", toolName:"GatewayReply", args:{text:"下载已安排。"}}]
-    : manager ? [{id:"offline-call", toolName:"DelegateWork",
-      args:{workspace_id:"ws-video", objective:origin, reply:"我把下载交给工作会话了。"}}] : [];
+  const revised = "下载视频到本地，转成 MP3，告诉我文件路径";
+  const delegate = (id, args) => ({id, toolName: "DelegateWork", args});
+  const readme = {workspace_id: other.workspaceId, objective: other.objective};
+  if (manager && ["real-steer", "real-steer-two"].includes(mode) && managerSteps === 1)
+    await Bun.sleep(1650);
+  let toolCalls = [];
+  if (manager && mode === "real-steer" && managerSteps > 1)
+    toolCalls = [{id:"answer", toolName:"GatewayReply", args:{text:"下载已安排。"}}];
+  else if (manager && mode === "real-steer-two" && managerSteps === 2)
+    toolCalls = [delegate("revise", {replace_pending_index:1, workspace_id:first.workspaceId, objective:revised}),
+                 delegate("readme", {...readme, reply:"下载并转 MP3，README 的安装步骤也会改成 bun。"})];
+  else if (manager && mode === "real-multi")
+    toolCalls = [delegate("download", {workspace_id:first.workspaceId, objective:origin}),
+                 delegate("readme", {...readme, reply:"下载和 README 都已安排。"})];
+  else if (manager && mode === "real-compound")
+    toolCalls = [delegate("compound", {workspace_id:first.workspaceId, objective:revised,
+                                       reply:"视频会下载并转成 MP3，再告诉你路径。"})];
+  else if (manager)
+    toolCalls = [delegate("offline-call", {workspace_id:first.workspaceId, objective:origin, reply:"我把下载交给工作会话了。"})];
   const usage = {promptTokens: 10, completionTokens: 5, totalTokens: 15};
   this.recordUsage(usage, options);
   return {toolCalls, text: manager ? "" : "标题", usage, stopReason: manager ? "tool_use" : "stop"};
 };
-if (!["real", "real-steer"].includes(mode)) {
+if (!["real", "real-steer", "real-steer-two", "real-multi", "real-compound"].includes(mode)) {
   Engine.prototype.run = async function(_task, opts) {
     if (mode === "thrown") throw new Error("fixture 403 " + fakeKey);
     const emit = opts.onStream;
@@ -170,6 +184,20 @@ def run_suite(root, worktree, bun):
     require(steered["injection"] == "injected" and steered["modelCalls"] == 2,
             "real Engine failed to consume the queued follow-up after DelegateWork")
     print("ok: real step-boundary steer, stale objective rejected")
+
+    revised = {"workspaceId": "ws-video", "objective": "下载视频到本地，转成 MP3，告诉我文件路径"}
+    readme = {"workspaceId": "ws-codeshell", "objective": "把 README 的安装步骤改成 bun"}
+    two = trial("real-steer-two", "steer-two", True, " OK ")
+    require(two["injection"] == "injected" and two["pendingAtInjection"] == real["delegations"][0]
+            and two["delegations"] == [revised, readme] and len(two["replies"]) == 1,
+            "steering must revise the original, dispatch the README and keep one draft")
+    independent = trial("real-multi", "multi", True, " OK ")
+    require(independent["delegations"] == [real["delegations"][0], readme] and len(independent["replies"]) == 1,
+            "two independent tasks must stay in their respective workspaces")
+    compound = trial("real-compound", "compound", True, " OK ")
+    require(compound["delegations"] == [revised] and len(compound["replies"]) == 1,
+            "steps of one task must stay in one objective")
+    print("ok: real Engine steer-two, multi and compound scenarios")
 
     multi = trial("plural", "steer-other-work", True, " OK ")
     require(len(multi["delegations"]) == 2 and multi["pendingAtInjection"] == multi["delegations"][0],

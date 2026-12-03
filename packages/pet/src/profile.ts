@@ -179,6 +179,7 @@ export interface PetRunScopedServices {
 
 export const PET_BEHAVIOR_PROFILE: RunBehaviorProfile = {
   id: "pet",
+  contextSizeEvent: "pet.turn.context_sizes",
   systemPromptAppend: PET_SYSTEM_PROMPT,
   allowedToolNames: PET_ALLOWED_TOOL_NAMES,
   contextStrategy: "notes",

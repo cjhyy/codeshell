@@ -50,6 +50,7 @@ import {
   type ToolVisibilityInputs,
 } from "@cjhyy/code-shell-core/extension";
 import { NotificationQueue } from "../../../core/src/tool-system/builtin/agent-notifications.js";
+import { ExternalRuntimeAuthorities } from "./external-runtime-authority.js";
 import { ExternalRuntimeApprovals } from "./external-runtime-approvals.js";
 import { EXTERNAL_GOAL_TOOLS, ExternalRuntimeGoals } from "./external-runtime-goals.js";
 import type { ExternalRuntimeServiceDeps } from "./external-runtime-service.js";
@@ -64,6 +65,26 @@ import {
   ExternalRuntimeMainCallbacks,
   type ExternalRuntimeSubmissionHooks,
 } from "./external-runtime-main-callbacks.js";
+
+test("the captured Main authority is detached, serializable and revoked by either root", () => {
+  const projectBinding = { projectId: "project-a", mainRootId: "root-a" };
+  const authorities = new ExternalRuntimeAuthorities(() => ({
+    projectTrusted: true,
+    projectBinding,
+  }));
+  const request = { cwd: join(tmpdir(), "child"), mainRoot: join(tmpdir(), "primary") };
+  const snapshot = authorities.capture(request, true);
+  expect(structuredClone(snapshot)).toEqual(snapshot);
+  projectBinding.projectId = "project-b";
+  expect(snapshot.projectBinding?.projectId).toBe("project-a");
+  expect(authorities.capture(request, true).key).not.toBe(snapshot.key);
+  authorities.revoke(request.mainRoot);
+  expect(authorities.wasRevoked(snapshot)).toBe(true);
+  const next = authorities.capture(request, true);
+  expect(authorities.wasRevoked(next)).toBe(false);
+  authorities.revoke(request.cwd);
+  expect(authorities.wasRevoked(next)).toBe(true);
+});
 
 type StartArgs = Record<string, unknown>;
 const starts: StartArgs[] = [];
@@ -189,7 +210,6 @@ function service(
     mainCallbacks: authorities,
     registerSession: (sessionId, _cwd, webContentsId) => claims.push({ sessionId, webContentsId }),
     releaseSession: (sessionId) => released.push(sessionId),
-    resolveProjectBinding: () => undefined,
     emit: (sessionId, event) => {
       emitted.push({
         sessionId,
@@ -200,7 +220,7 @@ function service(
     },
     sessionStateChanged: (sessionId, active, ownerWebContentsId) =>
       stateChanges.push({ sessionId, active, ownerWebContentsId }),
-    projectTrust: () => trust,
+    readMainAuthority: () => ({ projectTrusted: trust === "trusted" }),
     prepareCodexLaunch: async () => ({ command: "/test/bin/codex", env: { PATH: "/test/bin" } }),
     ...(requestApproval ? { requestApproval } : {}),
     ...overrides,
@@ -1356,13 +1376,15 @@ describe("ExternalRuntimeService", () => {
       const registeredCwds: string[] = [];
       const snapshots: import("./external-runtime-memory.js").ExternalMemorySnapshot[] = [];
       const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
-        resolveProjectBinding: (root: string) => {
+        readMainAuthority: (root: string) => {
           const resolved = getProjectStore().resolveExactRootSync(root);
-          return resolved
-            ? { projectId: resolved.project.id, mainRootId: resolved.mainRoot.id }
-            : undefined;
+          return {
+            projectBinding: resolved
+              ? { projectId: resolved.project.id, mainRootId: resolved.mainRoot.id }
+              : undefined,
+            projectTrusted: root === mainRoot,
+          };
         },
-        projectTrust: (root: string) => (root === mainRoot ? "trusted" : "untrusted"),
         registerSession: (_id: string, root: string, id?: number) => {
           registeredCwds.push(root);
           owner = id;
@@ -1602,6 +1624,49 @@ describe("ExternalRuntimeService", () => {
     await svc.send(request.sessionId, { text: "fails", disableGoal: true }, 77);
     expect(scheduled).toBe(0);
     await svc.stopAll();
+  });
+
+  test("Panel reaches only its Main session while the provider turn is active", async () => {
+    const recipients: string[] = [];
+    const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
+      toolContextOverrides: (id: string) => ({
+        browser: {},
+        panels: {
+          list: async () => {
+            recipients.push(id);
+            return { items: [{ id: "audit", title: "Audit", source: "builtin" }] };
+          },
+          open: async (panelId: string) => ({ ok: true, panelId }),
+        },
+      }),
+    });
+    await svc.start(request);
+    try {
+      const hostContext = starts[0]!.contextOverrides;
+      expect(hostContext).toMatchObject({ delegatedBrowserAvailable: true });
+      expect(hostContext).not.toHaveProperty("browser");
+      expect(hostContext).not.toHaveProperty("panels");
+      expect(hostContext).not.toHaveProperty("injectCredentialToBrowser");
+      const registry = starts[0]!.registry as ToolRegistry;
+      const list = () => registry.executeTool("Panel", { action: "list" });
+      expect(await list()).toMatchObject({
+        isError: true,
+        error: expect.stringMatching(/revoked/),
+      });
+      let during;
+      providerSend = async () => {
+        during = await list();
+      };
+      await svc.send(request.sessionId, { text: "List panels", disableGoal: true }, 77);
+      expect(during).toMatchObject({ isError: false, result: "audit\tAudit\tbuiltin" });
+      expect(await list()).toMatchObject({
+        isError: true,
+        error: expect.stringMatching(/revoked/),
+      });
+      expect(recipients).toEqual([request.sessionId]);
+    } finally {
+      await svc.stopAll();
+    }
   });
 
   test("Host tool execution records one canonical span in the active physical trace", async () => {
@@ -3786,7 +3851,7 @@ describe("ExternalRuntimeService", () => {
     const sessionId = "external-service-project-binding";
     const project = { projectId: "project-1", mainRootId: "root-1" };
     const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
-      resolveProjectBinding: () => project,
+      readMainAuthority: () => ({ projectBinding: project, projectTrusted: trust === "trusted" }),
     });
 
     await svc.start({ ...request, sessionId });
@@ -4676,7 +4741,14 @@ describe("ExternalRuntimeService", () => {
       let binding = { projectId: "project-a", mainRootId: "root-a" };
       const svc = service(flags, undefined, {
         backgroundWork: background.delivery,
-        ...(change === "project-binding" ? { resolveProjectBinding: () => binding } : {}),
+        ...(change === "project-binding"
+          ? {
+              readMainAuthority: () => ({
+                projectBinding: binding,
+                projectTrusted: trust === "trusted",
+              }),
+            }
+          : {}),
       });
       const original = { ...request, permissionMode: "acceptEdits" as const };
       await svc.start(original);
@@ -5315,7 +5387,10 @@ for (const change of ["delete", "recreate", "symlink"] as const) {
       main,
     );
     const s = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
-      resolveProjectBinding: () => ({ projectId: project.id, mainRootId: project.roots[0]!.id }),
+      readMainAuthority: () => ({
+        projectTrusted: trust === "trusted",
+        projectBinding: { projectId: project.id, mainRootId: project.roots[0]!.id },
+      }),
     });
     await s.start({ ...request, sessionId, cwd: main });
     manager.setSessionWorkspace(sessionId, {

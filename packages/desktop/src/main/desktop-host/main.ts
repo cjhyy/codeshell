@@ -1,3 +1,4 @@
+import { NativeExternalRuntimePorts, type ExternalRuntimePortBinding } from "./external-runtime-authority-port.js";
 import { nativeMimiRules } from "./mimi-rules-client.js";
 import { NativeMimiAttention } from "./mimi-attention-client.js";
 import { NativeMimiProjection } from "./mimi-projection-client.js";
@@ -11,7 +12,7 @@ import { NativeRemoteClient } from "./remote-client.js";
 import type { NativeRemoteTerminals } from "../mobile-remote/native-terminals.js";
 import { NativeAutomationClient } from "./main-automation.js";
 import type { PreparedOperationKey } from "../../host/composition/operation-key.js";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { documentLifetimes } from "./document-lifetime.js";
 import type { OperationCommand } from "./private-operations.js";
 import type { CredentialFileCommand } from "@cjhyy/code-shell-core/internal/storage";
@@ -50,6 +51,7 @@ export function createDesktopHost(
 ) {
   let nativePath: Promise<void> | undefined;
   const providerPorts = new ExternalProviderPorts();
+  const runtimePorts = new NativeExternalRuntimePorts();
   const remote = new NativeRemoteClient((signal) => supervisor.waitUntilReady(signal));
   const im = new NativeImGateway((signal) => supervisor.waitUntilReady(signal));
   let terminals: NativeRemoteTerminals | undefined;
@@ -100,6 +102,7 @@ export function createDesktopHost(
         bindTerminals();
       } else {
         providerPorts.disconnect();
+        runtimePorts.disconnect();
         worker?.disconnect();
         automation.disconnect();
         mimiTasks.disconnect();
@@ -277,6 +280,7 @@ export function createDesktopHost(
         lease.release();
       }
     },
+    confirmRecoveryHold: supervisor.confirmRecoveryHold.bind(supervisor),
     generationSignal: supervisor.generationSignal.bind(supervisor),
     async workbenchTerminal(
       event: Pick<IpcMainEvent, "sender" | "senderFrame">,
@@ -303,6 +307,26 @@ export function createDesktopHost(
     im,
     setRemoteTerminals(client: NativeRemoteTerminals) { terminals = client; },
     mimiRecordListeners: supervisor.mimiRecordListeners,
+    async openExternalRuntimePort(binding: ExternalRuntimePortBinding, signal?: AbortSignal) {
+      await supervisor.waitUntilReady(signal);
+      signal?.throwIfAborted();
+      binding.assertCurrent();
+      const id = randomUUID();
+      const { port1, port2 } = new MessageChannelMain();
+      let server: ReturnType<typeof runtimePorts.open> | undefined;
+      try {
+        server = runtimePorts.open(binding, electronPrivatePort(port1));
+        if (!supervisor.post({ type: "external-runtime-port", id, sessionId: binding.sessionId, mainRoot: binding.mainRoot }, [port2])) {
+          throw Error("Desktop Host external runtime authority unavailable");
+        }
+        return { id, ...server };
+      } catch (error) {
+        if (server) server.close();
+        else port1.close();
+        port2.close();
+        throw error;
+      }
+    },
     externalProviders: externalProviderFactories(openExternalProvider),
     inferExternalMemory: inferExternalMemory(openExternalProvider),
     mimiDispatch,
@@ -459,6 +483,7 @@ export function createDesktopHost(
       mimiAttention.stop();
       mimiTasks.stop();
       providerPorts.disconnect();
+      runtimePorts.disconnect();
       terminals?.disconnect();
       changes?.close();
       changes = undefined;

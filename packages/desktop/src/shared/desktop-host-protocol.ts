@@ -34,6 +34,8 @@ export type DesktopHostControl =
   | { type: "runtime-path"; path: string }
   | {type:"mimi-dispatch-port"}
   | {type:"mimi-tasks-port"}
+  | { type: "output-recovery-fence"; sessionId: string; token: string; held: boolean }
+  | { type: "external-runtime-port"; id: string; sessionId: string; mainRoot: string }
   | { type: "external-provider-port" }
   | { type: "remote-services-port" }
   | { type: "im-gateway-port" }
@@ -103,6 +105,15 @@ export function isDesktopHostControl(value: unknown): value is DesktopHostContro
   if (!record(value)) return false;
   if (value.type === "mimi-dispatch-port" || value.type === "mimi-tasks-port" || value.type === "external-provider-port" || value.type === "remote-services-port" || value.type === "im-gateway-port")
     return hasOnly(value, ["type"]);
+  if (value.type === "output-recovery-fence")
+    return hasOnly(value, ["type", "sessionId", "token", "held"]) && isDesktopSessionId(value.sessionId) &&
+      typeof value.held === "boolean" && typeof value.token === "string" &&
+      /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value.token);
+  if (value.type === "external-runtime-port")
+    return hasOnly(value, ["type", "id", "sessionId", "mainRoot"]) && isDesktopSessionId(value.sessionId) &&
+      typeof value.mainRoot === "string" && value.mainRoot.length > 0 && value.mainRoot.length <= 32768 &&
+      !value.mainRoot.includes("\0") && typeof value.id === "string" &&
+      /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value.id);
   if (value.type === "automation-port")
     return Object.keys(value).length === 2 && typeof value.searchPath === "string";
   if (value.type === "worker-port")

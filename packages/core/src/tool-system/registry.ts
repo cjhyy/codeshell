@@ -253,41 +253,50 @@ export class ToolRegistry {
     const ctx: ToolContext | undefined = options?.ctx
       ? { ...options.ctx, signal: childController.signal }
       : undefined;
-    if (ctx?.askUser) {
-      const askUser = ctx.askUser;
-      ctx.askUser = async (question, askOptions) => {
+    if (ctx) {
+      const beginUserDecisionWait = () => {
         childController.signal.throwIfAborted();
+        if (finished) throw new DOMException("The owning tool has finished", "AbortError");
         if (waitingForUser++ === 0) {
           clearTimeout(timerId);
           remainingExecutionMs -= Date.now() - executionStartedAt;
         }
         const questionController = new AbortController();
         questionControllers.add(questionController);
-        const signal = AbortSignal.any([
-          childController.signal,
-          questionController.signal,
-          ...(askOptions?.signal ? [askOptions.signal] : []),
-        ]);
-        let onAbort: (() => void) | undefined;
-        try {
-          signal.throwIfAborted();
-          const abortedQuestion = new Promise<never>((_, reject) => {
-            onAbort = () => reject(signal.reason);
-            signal.addEventListener("abort", onAbort, { once: true });
-          });
-          // The server owns the question's wall-clock deadline. Waiting for a
-          // person does not consume this tool's execution budget.
-          return await Promise.race([
-            askUser(question, { ...askOptions, signal }),
-            abortedQuestion,
-          ]);
-        } finally {
-          if (onAbort) signal.removeEventListener("abort", onAbort);
-          questionControllers.delete(questionController);
-          waitingForUser -= 1;
-          resumeExecutionTimer();
-        }
+        return {
+          signal: AbortSignal.any([childController.signal, questionController.signal]),
+          finish() {
+            if (!questionControllers.delete(questionController)) return;
+            waitingForUser -= 1;
+            resumeExecutionTimer();
+          },
+        };
       };
+      ctx.beginUserDecisionWait = beginUserDecisionWait;
+      const askUser = ctx.askUser;
+      if (askUser) {
+        ctx.askUser = async (question, askOptions) => {
+          const wait = beginUserDecisionWait();
+          const signal = askOptions?.signal
+            ? AbortSignal.any([wait.signal, askOptions.signal])
+            : wait.signal;
+          let onAbort: (() => void) | undefined;
+          try {
+            signal.throwIfAborted();
+            const abortedQuestion = new Promise<never>((_, reject) => {
+              onAbort = () => reject(signal.reason);
+              signal.addEventListener("abort", onAbort, { once: true });
+            });
+            return await Promise.race([
+              askUser(question, { ...askOptions, signal }),
+              abortedQuestion,
+            ]);
+          } finally {
+            if (onAbort) signal.removeEventListener("abort", onAbort);
+            wait.finish();
+          }
+        };
+      }
     }
     const moduleId = this.moduleOwners.get(name);
     if (ctx && moduleId && ctx.capabilityServices) {

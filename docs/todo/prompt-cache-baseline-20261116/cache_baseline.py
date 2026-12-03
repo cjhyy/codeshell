@@ -34,10 +34,8 @@ Method
       first request     no earlier request of the same strategy in the session
       cold              the gap exceeds the strategy's retention
                         (5 minutes implicit, 30 minutes hybrid)
-      restart or config tools, system and config fingerprints all changed, or
-                        the config fingerprint changed. Fingerprints are HMACs
-                        with a per-process key, so a worker restart looks the
-                        same as a model or route switch.
+      restart or config config fingerprint changed (older releases also
+                        changed their fingerprint key on process restart).
       head: ...         tools and/or system fingerprint changed within one process
       run start         first request of a run
       mid-run           anything else
@@ -141,10 +139,21 @@ def ts(value: str) -> float:
 
 
 def day(value: float) -> str:
-    return datetime.datetime.fromtimestamp(value).strftime("%Y-%m-%d")
+    return datetime.datetime.fromtimestamp(value, datetime.timezone.utc).strftime("%Y-%m-%d")
 
 
-def load_requests(home: str, models: set[str]) -> tuple[list[dict], collections.Counter]:
+def week_ending(value: str) -> tuple[float, float]:
+    """Seven elapsed days ending just before a timestamp with an explicit zone."""
+    try:
+        end = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if end.tzinfo is None:
+            raise ValueError
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected an ISO timestamp with an explicit timezone") from None
+    return end.timestamp() - 7 * 86400, end.timestamp()
+
+
+def load_requests(home: str, models: set[str], window: tuple[float, float] | None = None) -> tuple[list[dict], collections.Counter]:
     requests: list[dict] = []
     skipped: collections.Counter = collections.Counter()
     last_end: dict[str, dict] = {}
@@ -172,13 +181,16 @@ def load_requests(home: str, models: set[str]) -> tuple[list[dict], collections.
                     end = last_end.pop(sid, None) or {}
                     if not usage.get("promptTokens"):
                         continue
+                    timestamp = ts(row["t"])
+                    run_start = run_started.pop(sid, False)
                     if end.get("model") not in models:
-                        skipped[end.get("model") or "unknown"] += 1
+                        if window is None or window[0] <= timestamp < window[1]:
+                            skipped[end.get("model") or "unknown"] += 1
                         continue
                     prefix = data.get("promptPrefix") or {}
                     requests.append(
                         {
-                            "t": ts(row["t"]),
+                            "t": timestamp,
                             "sid": sid,
                             "kind": kind,
                             "strategy": end.get("cacheStrategy") or "unknown",
@@ -190,7 +202,7 @@ def load_requests(home: str, models: set[str]) -> tuple[list[dict], collections.
                             "system": prefix.get("systemHash"),
                             "config": (prefix.get("configHash"), prefix.get("cacheScopeHash")),
                             "fingerprint": bool(prefix),
-                            "run_start": run_started.pop(sid, False),
+                            "run_start": run_start,
                         }
                     )
     return requests, skipped
@@ -198,7 +210,7 @@ def load_requests(home: str, models: set[str]) -> tuple[list[dict], collections.
 
 def classify(prev: dict | None, row: dict) -> tuple[str, int, int]:
     """Return (cause, lost tokens, expected reusable tokens)."""
-    if prev is None or prev["strategy"] != row["strategy"]:
+    if prev is None or prev["strategy"] != row["strategy"] or prev["model"] != row["model"]:
         return "first request", row["prompt"] - row["read"], 0
     expected = min(prev["prompt"], row["prompt"])
     lost = max(0, expected - row["read"])
@@ -218,7 +230,7 @@ def classify(prev: dict | None, row: dict) -> tuple[str, int, int]:
     return ("run start" if row["run_start"] else "mid-run"), lost, expected
 
 
-def attribution(requests: list[dict]) -> None:
+def attribution(requests: list[dict], window: tuple[float, float] | None = None) -> None:
     by_session: dict[str, list[dict]] = collections.defaultdict(list)
     for request in requests:
         by_session[request["sid"]].append(request)
@@ -235,6 +247,11 @@ def attribution(requests: list[dict]) -> None:
         rows.sort(key=lambda r: r["t"])
         prev = None
         for row in rows:
+            if window and row["t"] < window[0]:
+                prev = row
+                continue
+            if window and row["t"] >= window[1]:
+                break
             key = (row["strategy"], row["kind"])
             total = totals[key]
             total["requests"] += 1
@@ -251,7 +268,12 @@ def attribution(requests: list[dict]) -> None:
             events[key][cause] += 1
             if prev is not None and prev["strategy"] == row["strategy"]:
                 total["new_tail"] += max(0, row["prompt"] - prev["prompt"])
-                if cause in ("ok", "run start", "mid-run"):
+                if (
+                    row["model"] == prev["model"]
+                    and row["t"] - prev["t"] <= RETENTION.get(row["strategy"], 300)
+                    and all((row["tools"], row["system"], *row["config"]))
+                    and all(row[field] == prev[field] for field in ("tools", "system", "config"))
+                ):
                     cell = starts[row["strategy"]] if row["run_start"] else None
                     if cell is not None:
                         cell[0] += 1
@@ -305,7 +327,7 @@ def attribution(requests: list[dict]) -> None:
         )
 
 
-def cost_by_purpose(home: str, models: set[str]) -> None:
+def cost_by_purpose(home: str, models: set[str], window: tuple[float, float] | None = None) -> None:
     rows: dict[tuple, collections.Counter] = collections.defaultdict(collections.Counter)
     first, last, app_estimate = 1e18, 0.0, 0.0
     sizes: list[int] = []
@@ -316,6 +338,9 @@ def cost_by_purpose(home: str, models: set[str]) -> None:
         except (OSError, ValueError):
             continue
         if record.get("model") not in models:
+            continue
+        started = record.get("startedAt") or 0
+        if window and not window[0] <= started / 1000 < window[1]:
             continue
         kind = kind_of(record.get("sessionId") or "") or "other"
         usage = record.get("usage") or {}
@@ -343,10 +368,9 @@ def cost_by_purpose(home: str, models: set[str]) -> None:
         app_estimate += record.get("estimatedCostUsd") or 0
         if purpose == "main":
             sizes.append(usage.get("promptTokens") or 0)
-        started = record.get("startedAt") or 0
         first, last = min(first, started), max(last, started)
-    if not rows:
-        print("\nTable 1. No trace records for the selected models.")
+    if not rows or not any(row["prompt"] for row in rows.values()):
+        print("\nTable 1. No measured trace input for the selected models.")
         return
     def usd(row: collections.Counter) -> float:
         return row["usd_micro"] / 1e6
@@ -394,8 +418,9 @@ def cost_by_purpose(home: str, models: set[str]) -> None:
         )
 
 
-def mimi_runs(home: str, since_days: int) -> None:
-    cutoff = datetime.datetime.now().timestamp() - since_days * 86400
+def mimi_runs(home: str, since_days: int, window: tuple[float, float] | None = None) -> None:
+    cutoff, end = window or (datetime.datetime.now().timestamp() - since_days * 86400, float("inf"))
+    period = "the selected week" if window else f"the last {since_days} days"
     runs: list[tuple[float, int, int, int]] = []
     for path in glob.glob(os.path.join(home, "sessions", "pet-*", "transcript.jsonl")):
         if kind_of(os.path.basename(os.path.dirname(path))) != "mimi":
@@ -418,9 +443,9 @@ def mimi_runs(home: str, since_days: int) -> None:
                         usage.get("cacheReadTokens") or 0,
                     )
                 )
-    runs = sorted(run for run in runs if run[0] >= cutoff)
+    runs = sorted(run for run in runs if cutoff <= run[0] < end)
     if len(runs) < 2:
-        print(f"\nTable 4. Mimi runs: fewer than two runs in the last {since_days} days.")
+        print(f"\nTable 4. Mimi runs: fewer than two runs in {period}.")
         return
     gaps: collections.Counter = collections.Counter()
     for earlier, later in zip(runs, runs[1:]):
@@ -429,10 +454,11 @@ def mimi_runs(home: str, since_days: int) -> None:
     steps = [run[1] for run in runs if run[1]]
     per_step = sorted(run[2] / run[1] for run in runs if run[1] and run[2])
     prompt = sum(run[2] for run in runs)
-    print(f"\nTable 4. Mimi runs in the last {since_days} days (run_result records only)")
+    print(f"\nTable 4. Mimi runs in {period} (run_result records only)")
     print(f"runs {len(runs)}; hit {100 * sum(run[3] for run in runs) / max(1, prompt):.1f}%")
     print("gap to previous run: " + ", ".join(f"{name} {gaps[name]}" for name in ("<=5m", "5-30m", ">30m")))
-    print(f"steps per run: median {statistics.median(steps)}, mean {sum(steps) / len(steps):.1f}, max {max(steps)}")
+    if steps:
+        print(f"steps per run: median {statistics.median(steps)}, mean {sum(steps) / len(steps):.1f}, max {max(steps)}")
     if per_step:
         print(f"input tokens per step: median {int(statistics.median(per_step))}, p90 {int(per_step[int(len(per_step) * 0.9)])}")
 
@@ -442,16 +468,20 @@ def main() -> None:
     parser.add_argument("--home", default=os.path.expanduser("~/.code-shell"))
     parser.add_argument("--model", action="append", default=None)
     parser.add_argument("--mimi-days", type=int, default=32, help="window for Table 4")
+    parser.add_argument("--week-ending", type=week_ending, help="exclusive ISO timestamp for all four tables (seven days)")
     parser.add_argument("--snapshot", default=SNAPSHOT, help="OpenRouter price snapshot")
     args = parser.parse_args()
     models = set(args.model or ["openai/gpt-6.1-sol"])
     load_prices(args.snapshot, models)
-    cost_by_purpose(args.home, models)
-    requests, skipped = load_requests(args.home, models)
-    attribution([request for request in requests if request["kind"] != "subagent"])
+    if args.week_ending:
+        start, end = (datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat() for t in args.week_ending)
+        print(f"Sampling window: [{start}, {end})")
+    cost_by_purpose(args.home, models, args.week_ending)
+    requests, skipped = load_requests(args.home, models, args.week_ending)
+    attribution([request for request in requests if request["kind"] != "subagent"], args.week_ending)
     if skipped:
         print("\nmain-loop requests of other models left out: " + ", ".join(f"{name} {count}" for name, count in skipped.most_common()))
-    mimi_runs(args.home, args.mimi_days)
+    mimi_runs(args.home, args.mimi_days, args.week_ending)
 
 
 if __name__ == "__main__":

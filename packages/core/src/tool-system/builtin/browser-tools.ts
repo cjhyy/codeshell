@@ -38,7 +38,10 @@ import type { ContentBlock } from "../../types.js";
 
 const NO_BROWSER = "Error: browser automation runtime is not available in this host session.";
 
-function bridge(ctx?: ToolContext) {
+type BrowserToolContext = Pick<ToolContext, "browser" | "modelSupportsVision" | "signal"> &
+  Partial<Pick<ToolContext, "llmConfig">>;
+
+function bridge(ctx?: BrowserToolContext) {
   return ctx?.browser;
 }
 
@@ -132,7 +135,7 @@ function renderObservationWarnings(warnings?: string[]): string {
 /** Vision gate: only show images to a vision-capable model. Mirrors view_image —
  *  no vision → never read pixels into context (your rule: 不支持就不给看). An
  *  external Agent Runtime's host declares its model's capability explicitly. */
-function modelSupportsVision(ctx?: ToolContext): boolean {
+function modelSupportsVision(ctx?: BrowserToolContext): boolean {
   return toolContextSupportsVision(ctx);
 }
 
@@ -175,7 +178,7 @@ async function observationFailure(
   result: { code?: BrowserResultCode; detail?: string },
   defaultDetail: string,
   args: Record<string, unknown>,
-  ctx?: ToolContext,
+  ctx?: BrowserToolContext,
 ): Promise<BuiltinToolReturn> {
   const failure = browserFailure(result, defaultDetail);
   if (
@@ -220,7 +223,7 @@ async function observationFailure(
 
 export async function browserObserveTool(
   args: Record<string, unknown>,
-  ctx?: ToolContext,
+  ctx?: BrowserToolContext,
 ): Promise<BuiltinToolReturn> {
   const b = bridge(ctx);
   if (!b) return NO_BROWSER;
@@ -464,7 +467,7 @@ export const browserActToolDef: ToolDefinition = {
 
 export async function browserActTool(
   args: Record<string, unknown>,
-  ctx?: ToolContext,
+  ctx?: BrowserToolContext,
 ): Promise<string> {
   const b = bridge(ctx);
   if (!b) return NO_BROWSER;
@@ -702,7 +705,7 @@ export const browserNavigateToolDef: ToolDefinition = {
 
 export async function browserNavigateTool(
   args: Record<string, unknown>,
-  ctx?: ToolContext,
+  ctx?: BrowserToolContext,
 ): Promise<string> {
   const b = bridge(ctx);
   if (!b) return NO_BROWSER;
@@ -734,6 +737,6 @@ export async function browserNavigateTool(
 }
 
 /** True when the session has a browser bridge wired (used to gate visibility). */
-export function isBrowserAutomationAvailable(ctx?: ToolContext): boolean {
+export function isBrowserAutomationAvailable(ctx?: BrowserToolContext): boolean {
   return bridge(ctx) !== undefined;
 }
