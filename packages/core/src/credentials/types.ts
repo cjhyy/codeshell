@@ -61,6 +61,8 @@ export interface OAuthCredentialSecret {
   /** Dynamic registration result, retained with the encrypted secret. */
   clientRegistration?: {
     clientId: string;
+    /** Local client name supplied during dynamic registration, absent on older credentials. */
+    clientName?: string;
     clientSecret?: string;
     /** Authorization server stamped by the SDK on this registration. */
     issuer?: string;

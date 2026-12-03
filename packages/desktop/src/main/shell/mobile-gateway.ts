@@ -206,6 +206,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     mainWindows,
     getBridge,
     (device) => mobileOrchestrator.sendProjectList(device),
+    () => options.getExternalRuntimeControl?.()?.hostedBackground,
   );
   const remoteTerminals = new NativeRemoteTerminals({
     remote: mobileRemote,

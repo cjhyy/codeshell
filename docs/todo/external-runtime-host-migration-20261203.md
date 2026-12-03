@@ -2,7 +2,11 @@
 
 2026-12-03 定稿方向：外部会话（Codex / Claude Code）的事件处理整体迁入 Desktop Host。主进程只保留审批 UI、窗口、需要 Electron 的工具和 Mimi 动作，经 RPC 调用。
 
-## 现状：一帧 provider 输出跨四次进程
+## HO-4 实现
+
+Host 持有前台 CLI、会话记录器、Goal 和后台任务。输出在 Host 的写入队列提交后分发。主进程通过私有端口提供窗口、交互工具和审批。后台子任务可在发起轮结束后向原窗口请求审批，权限在任务结束、用户取消或 Host 退出时收回。
+
+## 迁移前的输出路径
 
 1. Host 内的 CLI 提供者 `host/composition/external-provider.ts` 把帧批量 `peer.call("frames")` 发给主进程。
 2. 主进程 `native-external-provider.ts` → `ExternalRuntimeService.forwardEvent` → `processEvent` → `recorder.onEvent`（同步写 journal/transcript）→ `emitSafely` → `AgentBridge.ingestOwnedExternalEvent` → `submitOutput`。
@@ -35,6 +39,7 @@
 3. **端口**：新增 `external-runtime-port`（照 `mimi-dispatch-port` 用 `PrivateHostPeer`），主进程 authority server 与 Host client，用内存端口对测试。
 4. **fence 与信任**：输出历史 fence、项目信任缓存迁到 Host。
 5. **切换**：Host composition 构造 service（开关保护），主进程换代理，provider 端口删除。
+   桌面默认由 Host 启动前台 CLI、写会话记录并管理后台任务。排查回归时可用 `CODESHELL_EXTERNAL_RUNTIME_HOST=0` 重启，让旧版主进程 service 在本进程启动 CLI。此回退只用于阶段 5 的对照。阶段 6 会移除该入口。
 6. **收尾**：Goal RPC 与渲染层外部运行时方法改为 Host server 方法，删除主进程实现与开关。
 
 ## 风险与约束

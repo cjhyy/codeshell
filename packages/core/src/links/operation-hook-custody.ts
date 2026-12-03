@@ -64,6 +64,7 @@ export function createHookSourceCustody(hook: Readonly<ConfiguredToolHook>): () 
   const { custody, ...expectedSource } = plugin;
   const matches = listPluginHooksForHost().filter(
     (item) =>
+      !item.missingFiles?.length &&
       item.event === hook.event &&
       item.command === hook.command &&
       sourceMatches(

@@ -586,7 +586,8 @@ function ProjectHooksEditor({
             {pluginHooks.map((h, i) => {
               const overrideOff = hookOverrides[h.key] === "off";
               const trustBlocked = h.approval === "pending";
-              const off = h.disabled || overrideOff || trustBlocked;
+              const missing = Boolean(h.missingFiles?.length);
+              const off = h.disabled || overrideOff || trustBlocked || missing;
               return (
                 <li
                   className={cn(
@@ -612,14 +613,16 @@ function ProjectHooksEditor({
                       h.approval === "pending" && "text-status-warn",
                     )}
                   >
-                    {h.approval === "approved"
-                      ? t("settingsX.adv.hookApprovalApproved")
-                      : t("settingsX.adv.hookApprovalPending")}
+                    {missing
+                      ? t("ext.pluginDetail.hookMissingFile", { path: h.missingFiles!.join(", ") })
+                      : h.approval === "approved"
+                        ? t("settingsX.adv.hookApprovalApproved")
+                        : t("settingsX.adv.hookApprovalPending")}
                   </span>
                   {!isGlobal && (
                     <Switch
                       checked={!off}
-                      disabled={h.disabled || trustBlocked}
+                      disabled={h.disabled || trustBlocked || missing}
                       onCheckedChange={(checked) => void togglePluginHook(h, checked)}
                       aria-label={
                         off

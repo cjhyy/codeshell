@@ -167,6 +167,7 @@ export function applySteerInjected(
           pending: false,
           text: event.text,
           injected: true,
+          steerId: event.id,
           clientMessageId: clientMessageId ?? m.clientMessageId,
           attachments: attachments ?? m.attachments,
         };

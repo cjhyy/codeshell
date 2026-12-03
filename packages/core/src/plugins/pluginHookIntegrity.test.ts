@@ -53,6 +53,34 @@ describe("plugin hook integrity snapshot", () => {
     writeFileSync(hooksPath, JSON.stringify({ hooks }));
   }
 
+  test("reports unavailable roots and ignored definitions without changing declaration approval", () => {
+    writeFileSync(join(root, "outside.js"), "");
+    symlinkSync(join(root, "outside.js"), join(installPath, "link.js"));
+    writeHooks({
+      UnknownEvent: [{ hooks: [{ type: "command", command: "echo ok" }] }],
+      Stop: [
+        {
+          hooks: [
+            { type: "prompt" },
+            { type: "command", command: 'tool "$PLUGIN_ROOT/link.js" "$PLUGIN_ROOT/missing.js"' },
+          ],
+        },
+      ],
+    });
+    const before = inspectPluginHooks(installPath);
+    expect(before.diagnostics).toEqual([
+      { rawEvent: "UnknownEvent", reason: "unsupported-event" },
+      { rawEvent: "Stop", reason: "unsupported-type", hookType: "prompt" },
+      { rawEvent: "Stop", reason: "missing-file", path: "link.js" },
+      { rawEvent: "Stop", reason: "missing-file", path: "missing.js" },
+    ]);
+    writeFileSync(join(installPath, "missing.js"), "");
+    const after = inspectPluginHooks(installPath);
+    expect(after.digest).toBe(before.digest);
+    expect(pluginHookReviewSnapshot(after)).toEqual(pluginHookReviewSnapshot(before));
+    expect(after.definition?.hooks.Stop?.[0].hooks[0].missingFiles).toEqual(["link.js"]);
+  });
+
   test("rejects an oversized canonical file before parsing it", () => {
     writeFileSync(hooksPath, Buffer.alloc(MAX_PLUGIN_HOOK_FILE_BYTES + 1, 0x20));
 

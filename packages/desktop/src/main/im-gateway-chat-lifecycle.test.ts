@@ -7,6 +7,7 @@ import { DesktopControlClient } from "../../../chat/src/desktop-control-client.j
 import { createMimiPetChat } from "../../../chat/src/gateway.js";
 import { DeliveryQueue } from "../../../chat/src/delivery-queue.js";
 import { BUILTIN_CHANNEL_CAPABILITIES, type ChannelAdapter } from "../../../chat/src/channel.js";
+import { WorkerSteerReadiness } from "./worker-steer-readiness.js";
 import { GatewayControlServer } from "./im-gateway-control-server.js";
 import { PetDispatchService } from "./pet/pet-dispatch-service.js";
 import { enrichPetChatReplyWithHostActions } from "./pet/host-action-reply.js";
@@ -29,6 +30,9 @@ process.stdin.on("data", (chunk) => {
       send({ id: req.id, result: { accepted: true } });
     } else if (req.method === "agent/run") {
       send({ method: "agent/runAccepted", params: { requestId: req.id, sessionId: p.sessionId } });
+      if (p.notifySteerReady) send({ method: "agent/steerReady", params: {
+        requestId: req.id, sessionId: p.sessionId, clientMessageId: p.clientMessageId
+      } });
       const delegate = p.clientMessageId === "im:wechat:first";
       const text = delegate
         ? "已创建工作任务，正在核对截图和501058行情。" : "消息已处理，会继续跟进。";
@@ -61,10 +65,12 @@ test("WeChat long run survives a dropped poll, steers the next input, launches o
   await writeFile(entryPath, workerScript);
   const core = new WorkerBridgeCore({ entryPath, fallbackCwd: () => root });
   const calls: Array<{ method: string; clientMessageId?: unknown; outcome?: string }> = [];
+  const steerReadiness = new WorkerSteerReadiness();
   let accepted = 0;
   let ready = false;
   core.subscribeLines((line) => {
     const msg = JSON.parse(line);
+    if (steerReadiness.consume(msg)) return;
     if (msg.method === "agent/runAccepted") accepted++;
     if (msg.method === "test/ready") ready = true;
   });
@@ -105,13 +111,21 @@ test("WeChat long run survives a dropped poll, steers the next input, launches o
       requestWorker: async (method, params, options) => {
         const call = { method, clientMessageId: params.clientMessageId, outcome: "pending" };
         calls.push(call);
-        const result = await core.request(method, params, {
-          ...options,
-          id: `http-test-${++requestId}`,
-          timeoutMs: 80,
-          ensureWorker: method === "agent/run",
-          ensureWorkerCwd: root,
-        });
+        const id = `http-test-${++requestId}`;
+        const result = await steerReadiness.request(
+          id,
+          method,
+          params,
+          options.onSteerReady,
+          (input) =>
+            core.request(method, input, {
+              ...options,
+              id,
+              timeoutMs: 80,
+              ensureWorker: method === "agent/run",
+              ensureWorkerCwd: root,
+            }),
+        );
         call.outcome = result.status;
         return result.status === "result"
           ? { ok: true, result: result.result }

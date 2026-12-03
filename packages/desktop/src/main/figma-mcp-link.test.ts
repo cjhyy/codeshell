@@ -13,6 +13,7 @@ function candidate(): Credential {
     secret: JSON.stringify({
       version: 1,
       accessToken: "fixture-access",
+      clientRegistration: { clientId: "fixture", clientName: "CodeShell" },
       refreshToken: "fixture-refresh",
       tokenType: "Bearer",
       issuer: "https://api.figma.com",

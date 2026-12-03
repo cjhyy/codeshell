@@ -1,3 +1,4 @@
+import { PluginHookDiagnostics } from "./PluginHookDiagnostics";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Clock3, Loader2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -215,6 +216,7 @@ export function PluginInstallJobsPanel({ jobs, onRetry }: Props) {
                     <span className="truncate font-medium text-foreground">{job.pluginName}</span>
                     <span className="truncate text-muted-foreground">@{job.marketplaceName}</span>
                   </div>
+                  <PluginHookDiagnostics items={job.hookDiagnostics} />
                   {job.error && <div className="mt-0.5 truncate text-status-err">{job.error}</div>}
                 </div>
                 <Badge variant={statusBadgeVariant(job.status)} className="shrink-0">

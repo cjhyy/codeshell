@@ -111,6 +111,8 @@ export type { InputAttachmentKind, InputAttachmentOrigin, InputAttachmentMeta } 
 
 /** Start an agent run with a user task. */
 export interface RunParams {
+  /** Request a private readiness receipt once this run can accept agent/steer. */
+  notifySteerReady?: boolean;
   /** Diagnostic origin label only; Hosts author this independently of Panel JSON. */
   modelTraceSource?: string;
   sessionId: string; // required, client-minted
@@ -748,6 +750,7 @@ export const Methods = {
 
   // Server → Client (notifications, no id)
   RunAccepted: "agent/runAccepted",
+  SteerReady: "agent/steerReady",
   StreamEvent: "agent/streamEvent",
   ApprovalRequest: "agent/approvalRequest",
   /** Server-initiated resolution of a pending approval/ask (e.g. a goal-mode

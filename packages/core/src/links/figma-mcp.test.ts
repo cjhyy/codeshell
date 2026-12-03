@@ -35,6 +35,7 @@ function credential(): Credential {
       expiresAt: "2099-01-01T00:00:00Z",
       tokenEndpoint: "https://api.figma.com/v1/oauth/token",
       clientId: "fixture",
+      clientRegistration: { clientId: "fixture", clientName: "CodeShell" },
       resource: FIGMA_MCP_SERVER_URL,
       issuer: "https://api.figma.com",
       scope: "mcp:connect",
