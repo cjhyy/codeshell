@@ -330,6 +330,7 @@ const expectedRuntimeExportsByPartition = {
   ],
   hostAssembly: [
     "validatePluginComposerSvg",
+    "pluginHookDiagnostics",
     "installPluginFromPath",
     "installPluginFromSource",
     "installPluginFromNpm",
@@ -464,6 +465,7 @@ const hostOnlySamples = [
   "computeEffectiveDisabledLists",
   "installPluginFromPath",
   "validatePluginComposerSvg",
+  "pluginHookDiagnostics",
   "installPlugin",
   "previewLocalPlugin",
   "uninstallPluginByName",
