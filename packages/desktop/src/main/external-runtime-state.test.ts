@@ -331,10 +331,22 @@ describe("external runtime durable state", () => {
       model: "gpt-test",
       runtimeSessionId: "thread-123",
     });
-    expect(readExternalRuntimeBinding("external-binding-test")).toMatchObject({
-      version: 1,
-      runtimeSessionId: "thread-123",
+    const first = readExternalRuntimeBinding("external-binding-test")!;
+    expect(first).toMatchObject({ version: 1, runtimeSessionId: "thread-123" });
+    // Cached reads hand out copies; a caller's edit cannot leak into the cache.
+    first.runtimeSessionId = "mutated";
+    expect(readExternalRuntimeBinding("external-binding-test")?.runtimeSessionId).toBe(
+      "thread-123",
+    );
+    writeExternalRuntimeBinding("external-binding-test", {
+      kind: "codex",
+      cwd: "/tmp/project",
+      model: "gpt-test",
+      runtimeSessionId: "thread-456",
     });
+    expect(readExternalRuntimeBinding("external-binding-test")?.runtimeSessionId).toBe(
+      "thread-456",
+    );
     removeExternalRuntimeBinding("external-binding-test");
     expect(readExternalRuntimeBinding("external-binding-test")).toBeUndefined();
   });
