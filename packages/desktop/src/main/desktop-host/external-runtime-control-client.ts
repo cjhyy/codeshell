@@ -1,4 +1,9 @@
 import {
+  externalRuntimeRpcRoute,
+  type CallExternalRuntime,
+  type ExternalRuntimeReply,
+} from "../../shared/external-runtime-rpc.js";
+import {
   isBackgroundWorkChange,
   reportBackgroundWorkChange,
 } from "@cjhyy/code-shell-core/internal";
@@ -14,11 +19,10 @@ import {
 } from "../external-runtime-control.js";
 import { ExternalRuntimeMainCallbacks } from "../external-runtime-main-callbacks.js";
 
-type Reply<T> = { ok: true; value: T } | { ok: false; message: string; code: string };
-
 /** Main retains authorization closures, the exact owner mirror and local workspace edits. */
 export function connectExternalRuntimeControl(
   port: PrivatePort,
+  callServer: CallExternalRuntime,
   epoch: number,
   enabled: () => boolean,
   mirror: ExternalRuntimeMirror,
@@ -29,6 +33,7 @@ export function connectExternalRuntimeControl(
     signal: AbortSignal,
   ) => Promise<{ id: string; close(): void }>,
   changed?: (sessionId: string, active: boolean, ownerId?: number) => void,
+  goalRead?: (sessionId: string) => void,
 ) {
   const activeOwners = new Map<string, number | undefined>();
   const lifetime = new AbortController();
@@ -37,6 +42,7 @@ export function connectExternalRuntimeControl(
     port,
     async (method, token, signal) => {
       signal.throwIfAborted();
+      if (method === "view/synchronized" && token === null) return;
       if (
         method === "run/interrupt" &&
         record(token) &&
@@ -59,6 +65,7 @@ export function connectExternalRuntimeControl(
       disconnected();
     },
     (method, input) => {
+      if (method === "goal/readObserved" && typeof input === "string") goalRead?.(input);
       if (method === "background/changed" && isBackgroundWorkChange(input))
         reportBackgroundWorkChange(input.kind, input.workId, input);
       if (
@@ -77,6 +84,7 @@ export function connectExternalRuntimeControl(
         mirror.apply(input.sessionId, input.view as ExternalRuntimeSessionView | undefined);
     },
   );
+  let connectionId: Promise<string> | undefined;
   async function invoke<K extends keyof ExternalRuntimeMethods>(
     method: K,
     ...args: Parameters<ExternalRuntimeMethods[K]>
@@ -87,12 +95,25 @@ export function connectExternalRuntimeControl(
         : undefined;
     try {
       lifetime.signal.throwIfAborted();
-      const reply = await peer.call<Reply<Awaited<ReturnType<ExternalRuntimeMethods[K]>>>>(
-        method,
-        candidate ? { scopeId: candidate.id, args } : args,
-      );
+      const route = externalRuntimeRpcRoute(method);
+      const reply = route
+        ? await callServer(
+            route,
+            {
+              connectionId: await (connectionId ??= peer.call<string>(
+                "connection/id",
+                null,
+                lifetime.signal,
+              )),
+              method,
+              args,
+              ...(candidate && { scopeId: candidate.id }),
+            },
+            lifetime.signal,
+          )
+        : await peer.call<ExternalRuntimeReply>(method, args, lifetime.signal);
       if (!reply.ok) throw Object.assign(new Error(reply.message), { code: reply.code });
-      return reply.value;
+      return reply.value as Awaited<ReturnType<ExternalRuntimeMethods[K]>>;
     } catch (error) {
       candidate?.close();
       throw error;

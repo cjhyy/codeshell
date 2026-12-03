@@ -4,7 +4,7 @@ import { PET_BEHAVIOR_PROFILE, validatePetRunParams } from "@cjhyy/code-shell-pe
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
 import type { ExternalRuntimeControl } from "../external-runtime-control.js";
 import type { ExternalRuntimeToolPreset } from "../external-runtime-tool-presets.js";
-import { removeExternalRuntimeBinding } from "../external-runtime-state.js";
+import { removeExternalRuntimeBinding } from "../external-runtime-binding.js";
 import { buildExternalRuntimeHandoffFromEvents } from "../external-runtime-handoff.js";
 import { getSessionEvents } from "../rawTranscript.js";
 import { assertDesktopSessionId } from "../session-validation.js";

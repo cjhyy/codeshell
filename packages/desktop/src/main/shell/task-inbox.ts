@@ -10,7 +10,7 @@ import type { createDesktopHost } from "../desktop-host/main.js";
 import type { hostCatalogClient } from "../desktop-host/catalog-client.js";
 import type { createExternalRuntimeModule } from "../external-runtime-module.js";
 import type { TaskInboxSourcesDeps } from "../task-inbox/task-inbox-sources.js";
-import { readExternalRuntimeBinding } from "../external-runtime-state.js";
+import { readExternalRuntimeBinding } from "../external-runtime-binding.js";
 import { taskInboxEnabled } from "../task-inbox/task-host-reads.js";
 import { dlog } from "../desktop-logger.js";
 import {
@@ -150,7 +150,10 @@ export function createDesktopTaskInbox({
         await control.interrupt(id);
       },
     },
-    background: createTaskInboxBackgroundHost({ worker, hosted: () => externalRuntime.control?.hostedBackground }),
+    background: createTaskInboxBackgroundHost({
+      worker,
+      hosted: () => externalRuntime.control?.hostedBackground,
+    }),
   });
   const taskInboxService = createTaskInboxService({
     filePath: resolve(app.getPath("userData"), "task-inbox", "v1.json"),

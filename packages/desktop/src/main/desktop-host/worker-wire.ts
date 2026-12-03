@@ -1,6 +1,7 @@
 import type { IpcMainEvent } from "electron";
 import type {
   WorkbenchRequest,
+  ExternalWorkbenchRequest,
   WorkbenchAdmission,
   WorkbenchIngressAdapter,
 } from "./ingress-wire.js";
@@ -58,7 +59,7 @@ export type WorkerCommand =
   | { type: "stop"; generation: number };
 
 export type WorkerNotice =
-  | { type: "renderer-prepare"; call: number; request: WorkbenchRequest }
+  | { type: "renderer-prepare"; call: number; request: WorkbenchRequest | ExternalWorkbenchRequest }
   | { type: "renderer-settled"; line: string }
   | { type: "frames"; frames: OutputPublication[] }
   | { type: "output-result"; call: number; snapshot?: Snapshot; error?: string }
