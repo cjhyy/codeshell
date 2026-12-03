@@ -1982,6 +1982,110 @@ describe("ExternalRuntimeService", () => {
     },
   );
 
+  test.each(["completed", "cancelled"] as const)(
+    "a fresh user turn can record a paused Goal as %s without resuming it",
+    async (status) => {
+      const svc = service({ external_agent_runtime: true, external_host_tools: true });
+      await svc.start(request);
+      let ready!: () => void;
+      let release!: () => void;
+      const started = new Promise<void>((resolve) => {
+        ready = resolve;
+      });
+      const paused = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const completed = status === "completed";
+      const tool = completed ? "complete_goal" : "cancel_goal";
+      const decision = completed
+        ? { summary: "验收通过" }
+        : { confirm: true, reason: "已经不用继续了" };
+      const settle = async (
+        args: StartArgs,
+        identity: { goalId: string; revision: number },
+        extra: Record<string, unknown> = decision,
+      ) => {
+        const result = await (args.registry as ToolRegistry).executeTool(tool, {
+          ...identity,
+          ...extra,
+        });
+        return JSON.parse(result.result!);
+      };
+      const attempts: unknown[] = [];
+      providerInterrupt = async () => release();
+      providerSend = async (args) => {
+        ready();
+        await paused;
+        const goal = svc.getGoal(request.sessionId);
+        attempts.push(await settle(args, { goalId: goal.goalId!, revision: goal.revision! }));
+      };
+      try {
+        const running = svc.send(request.sessionId, { text: "执行", goal: "核对结果" }, 77);
+        await started;
+        const active = svc.getGoal(request.sessionId);
+        const goal = await svc.updateGoal(
+          request.sessionId,
+          {
+            paused: true,
+            expectedGoalId: active.goalId!,
+            expectedRevision: active.revision!,
+          },
+          77,
+        );
+        await running;
+        expect(goal).toMatchObject({ updated: true, paused: true });
+        const identity = { goalId: goal.goalId!, revision: goal.revision! };
+        expect(attempts).toEqual([expect.objectContaining({ ok: false })]);
+
+        providerSend = async (args) => {
+          attempts.push(await settle(args, identity));
+        };
+        await svc.send(request.sessionId, { text: "自动通知", injected: true }, 77);
+        await svc.send(request.sessionId, { text: "单独提问", disableGoal: true }, 77);
+        expect(attempts.slice(1)).toEqual([
+          expect.objectContaining({ ok: false }),
+          expect.objectContaining({ ok: false }),
+        ]);
+        expect(svc.getGoal(request.sessionId)).toMatchObject({ ...identity, paused: true });
+
+        providerSend = async (args) => {
+          attempts.push(await settle(args, { ...identity, revision: active.revision! }));
+          if (!completed) attempts.push(await settle(args, identity, { reason: decision.reason }));
+          attempts.push(await settle(args, identity));
+        };
+        const text = completed ? "完成目标了，总结一下" : "取消这个目标，已经不用继续了";
+        await svc.send(request.sessionId, { text }, 77);
+        expect(attempts.slice(3)).toEqual([
+          expect.objectContaining({ ok: false }),
+          ...(!completed ? [expect.objectContaining({ ok: false })] : []),
+          { ok: true, status },
+        ]);
+        expect(providerInputs).toHaveLength(4);
+        expect(providerInputs[1]!.text).toBe("自动通知");
+        expect(providerInputs[2]!.text).toBe("单独提问");
+        expect(providerInputs[3]!.text).toContain("<codeshell_paused_goal>");
+        expect(providerInputs[3]!.injected).toBeFalsy();
+        expect(svc.getGoal(request.sessionId).goal).toBeNull();
+        expect(
+          new SessionManager().readSessionState(request.sessionId)?.goalLifecycle,
+        ).toMatchObject({
+          phase: "terminal",
+          terminal: { reason: status },
+        });
+        expect(streamEvents).toContainEqual(
+          expect.objectContaining(
+            completed
+              ? { ...identity, type: "goal_progress", status: "met", gaps: "验收通过" }
+              : { ...identity, type: "goal_cleared" },
+          ),
+        );
+      } finally {
+        release();
+        await svc.stop(request.sessionId);
+      }
+    },
+  );
+
   test("an interrupt that keeps the Goal lets the user's next message steer it", async () => {
     let release!: () => void;
     let started!: () => void;
@@ -4571,8 +4675,9 @@ describe("ExternalRuntimeService", () => {
     await settleBackgroundWakeup();
     expect(providerInputs).toHaveLength(2);
     expect(providerInputs[1]!.text).toStartWith(
-      "Review the background result\n\n<system-reminder>\n",
+      "Review the background result\n\n<codeshell_paused_goal>\n",
     );
+    expect(providerInputs[1]!.text).toContain("</codeshell_paused_goal>\n\n<system-reminder>\n");
     expect(providerInputs[1]!.text).toContain("delegated result");
     expect(background.pending.size).toBe(0);
     expect(svc.getGoal(request.sessionId)).toEqual(goal);
@@ -5378,7 +5483,9 @@ describe("a paused Goal, a working session, and replaced runtimes", () => {
     expect(svc.getGoal(request.sessionId)).toMatchObject({ paused: true });
     providerSend = undefined;
     await svc.send(request.sessionId, { text: "顺便问一句" }, 77);
-    expect(providerInputs.at(-1)!.text).toBe("顺便问一句");
+    expect(providerInputs).toHaveLength(2);
+    expect(providerInputs[1]!.text).toStartWith("顺便问一句\n\n<codeshell_paused_goal>\n");
+    expect(providerInputs[1]!.injected).toBeFalsy();
     expect(svc.getGoal(request.sessionId)).toMatchObject({ paused: true });
     await svc.stop(request.sessionId);
   });

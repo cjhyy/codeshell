@@ -977,13 +977,20 @@ export class ExternalRuntimeGoals {
     }
   }
 
-  settle(sessionId: string, status: "completed" | "cancelled", args: Record<string, unknown>) {
-    const run = this.runs.get(sessionId);
+  settle(
+    sessionId: string,
+    status: "completed" | "cancelled",
+    args: Record<string, unknown>,
+    pausedGoal?: GoalConfig,
+  ) {
+    const live = this.runs.get(sessionId);
+    const run = !pausedGoal && live && this.isCurrent(live) ? live : undefined;
+    const goal = pausedGoal ? this.read(sessionId) : run?.goal;
     if (
-      !run ||
-      !this.isCurrent(run) ||
-      args.goalId !== run.goal.goalId ||
-      args.revision !== run.goal.revision
+      !goal ||
+      (pausedGoal && (!goal.paused || !sameVersion(goal, pausedGoal))) ||
+      args.goalId !== goal.goalId ||
+      args.revision !== goal.revision
     ) {
       return {
         ok: false,
@@ -997,30 +1004,56 @@ export class ExternalRuntimeGoals {
       return { ok: false, message: "Cancellation requires confirm=true and the user's reason." };
     }
     const state = this.manager.readSessionState(sessionId);
-    if (!state || this.manager.saveGoalTerminalOutcome(state, run.goal, status) !== "persisted") {
+    const pausedProgress = pausedGoal ? this.manager.readGoalProgress(sessionId) : undefined;
+    if (!state || this.manager.saveGoalTerminalOutcome(state, goal, status) !== "persisted") {
       return { ok: false, message: "Goal changed or could not be saved; no completion recorded." };
     }
-    run.stopped = true;
-    run.settled = status;
-    run.clockStoppedAtMs ??= this.now();
+    if (run) {
+      run.stopped = true;
+      run.settled = status;
+      run.clockStoppedAtMs ??= this.now();
+    }
     this.forgetQuestions(sessionId);
     if (status === "completed") {
       this.emit(sessionId, {
         type: "goal_progress",
-        goalId: run.goal.goalId,
-        revision: run.goal.revision,
+        goalId: goal.goalId,
+        revision: goal.revision,
         status: "met",
-        ...this.progress(run, run.turns + 1),
+        ...(run
+          ? this.progress(run, run.turns + 1)
+          : {
+              round: pausedProgress?.rounds ?? 0,
+              ...(pausedProgress && {
+                progress: {
+                  rounds: pausedProgress.rounds,
+                  activeMs: pausedProgress.activeMs,
+                  atMs: this.now(),
+                },
+              }),
+            }),
         ...(typeof args.summary === "string" ? { gaps: args.summary } : {}),
       });
     } else {
       this.emit(sessionId, {
         type: "goal_cleared",
-        goalId: run.goal.goalId,
-        revision: run.goal.revision,
+        goalId: goal.goalId,
+        revision: goal.revision,
       });
     }
     return { ok: true, status };
+  }
+
+  pausedInstruction(goal: GoalConfig): string {
+    return [
+      "<codeshell_paused_goal>",
+      `Paused goal: ${goal.objective}`,
+      `goalId: ${goal.goalId}; revision: ${goal.revision}.`,
+      "Handle the user's message as an ordinary turn. The Goal remains paused.",
+      "If the user explicitly confirms the Goal is complete or accepts the finished result, call mcp__codeshell_tools__complete_goal with the current goalId and revision.",
+      "Only if the user explicitly requests cancellation, call mcp__codeshell_tools__cancel_goal with the current goalId and revision, confirm=true, and the user's reason.",
+      "</codeshell_paused_goal>",
+    ].join("\n");
   }
 
   /** The budgets this Goal's configuration set, for the instruction; empty when it set none. */

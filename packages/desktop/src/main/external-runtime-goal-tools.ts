@@ -1,4 +1,4 @@
-import type { RegisteredTool } from "@cjhyy/code-shell-core";
+import type { GoalConfig, RegisteredTool } from "@cjhyy/code-shell-core";
 import type { BuiltinToolExposure } from "@cjhyy/code-shell-core/extension";
 import { EXTERNAL_GOAL_TOOLS, type ExternalRuntimeGoals } from "./external-runtime-goals.js";
 import { GOAL_WAIT_FOR_USER_PROPERTIES } from "../shared/goal-questions.js";
@@ -89,6 +89,7 @@ export function runExternalGoalTool(
   name: string,
   args: Record<string, unknown>,
   backgroundRunning: () => boolean,
+  pausedGoal?: GoalConfig,
 ): string {
   const result = (): unknown => {
     const run = goals.running(sessionId);
@@ -111,9 +112,9 @@ export function runExternalGoalTool(
       case "wait_for_background":
         return goals.waitForBackground(sessionId, args, backgroundRunning());
       case "complete_goal":
-        return goals.settle(sessionId, "completed", args);
+        return goals.settle(sessionId, "completed", args, pausedGoal);
       default:
-        return goals.settle(sessionId, "cancelled", args);
+        return goals.settle(sessionId, "cancelled", args, pausedGoal);
     }
   };
   return JSON.stringify(result());
