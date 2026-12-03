@@ -391,17 +391,32 @@ try {
         (call) => call.path.endsWith("/cloud-tickets") || call.path.startsWith("/api/v1/projects"),
       ),
     );
-    if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
-    await page.getByRole("button", { name: "云端任务", exact: true }).click();
+    await shot(page, `${prefix}-chat`);
+    const originalChat = page.url();
+    assert.ok(new URL(originalChat).searchParams.get("chat"));
+    const modes = page.getByRole("navigation", { name: "工作模式" });
+    await modes.getByRole("button", { name: "云端任务", exact: true }).click();
     await page.getByRole("heading", { name: "你想完成什么云端任务？" }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get("target"), "tasks");
     assert.equal(state.tasksById.size, 0);
+    await shot(page, `${prefix}-tasks`);
     await page.getByLabel("任务内容", { exact: true }).fill("计算 6 × 7");
     await page.getByRole("button", { name: "发送", exact: true }).click();
     await page.getByText("计算结果为 42。", { exact: true }).waitFor();
     const taskId = new URL(page.url()).searchParams.get("task");
     assert.ok(taskId && state.tasksById.has(taskId));
     assert.equal(await page.getByLabel("任务内容", { exact: true }).inputValue(), "");
+    const originalTask = page.url();
+    await modes.getByRole("button", { name: "聊天", exact: true }).click();
+    await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
+    assert.equal(page.url(), originalChat);
+    await page.goBack();
+    await page.getByText("计算结果为 42。", { exact: true }).waitFor();
+    assert.equal(page.url(), originalTask);
+    await page.goForward();
+    await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
+    await modes.getByRole("button", { name: "云端任务", exact: true }).click();
+    await page.getByText("计算结果为 42。", { exact: true }).waitFor();
     const resumed = await page.context().newPage();
     try {
       await resumed.goto(page.url(), { waitUntil: "domcontentloaded" });
@@ -442,17 +457,14 @@ try {
     );
     await page.getByRole("button", { name: "账号设置", exact: true }).click();
     await page.getByRole("heading", { name: "账号资料", exact: true }).waitFor();
-    await page.locator(".website-account-menu > summary:visible").click();
-    await page.getByRole("button", { name: "退出登录", exact: true }).click();
-    assert.equal(calls.filter((call) => call.path.endsWith("/logout")).length, 0);
+    await page.getByRole("dialog", { name: "账号设置" }).waitFor();
+    await shot(page, `${prefix}-account-dialog`);
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog", { name: "账号设置" }).waitFor({ state: "detached" });
     assert.equal(
-      state.dialogs.length,
-      3,
-      "Both visible and retained workbench drafts guard account exit",
+      await page.getByLabel("任务内容", { exact: true }).inputValue(),
+      "帮我整理一个学习计划",
     );
-    await page.getByRole("button", { name: /返回工作台/ }).click();
-    if (width < 760)
-      await page.getByRole("button", { name: "收起侧栏", exact: true }).first().click();
     await page.getByRole("button", { name: "配置第一个模型" }).click();
     await page.getByRole("button", { name: "添加连接", exact: true }).click();
     await page.getByLabel("连接名称", { exact: true }).fill("owned-model");
@@ -521,7 +533,7 @@ try {
     assert.equal(calls.filter((call) => call.path === "/api/v1/cloud-browser/logout").length, 1);
     assert.deepEqual(
       state.dialogs.map((dialog) => dialog.type),
-      ["beforeunload", "confirm", "confirm", "confirm"],
+      ["beforeunload", "confirm", "confirm"],
     );
   }
   assert.deepEqual(errors, []);

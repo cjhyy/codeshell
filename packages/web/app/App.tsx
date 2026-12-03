@@ -7,11 +7,15 @@ import type { WorkbenchNavigation } from "./workbench-types.js";
 /** Hub authentication stays in AuthGate; hosts share the same browser view. */
 export function App({
   onBackToProjects,
+  onComputers,
+  onChat,
   projectName,
   cloudAccount,
   renderAccountControl,
   ...props
 }: Parameters<typeof useHubController>[0] & {
+  onComputers?: () => void;
+  onChat?: () => void;
   onBackToProjects?: () => void;
   projectName?: string;
   cloudAccount?: CloudAccountControlsProps;
@@ -21,6 +25,8 @@ export function App({
     <Workbench
       controller={useHubController(props)}
       onBackToProjects={onBackToProjects}
+      onComputers={onComputers}
+      onChat={onChat}
       projectName={projectName}
       cloudAccount={cloudAccount}
       renderAccountControl={renderAccountControl}

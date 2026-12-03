@@ -93,9 +93,9 @@ export function WebsiteHome() {
               <em>用手机继续。</em>
             </h1>
             <p className="public-lead">
-              用浏览器创建云端项目，或从手机连回自己的电脑。
+              登录后就能聊天。需要执行计算时，切换到云端任务。
               <br className="public-desktop-break" />
-              在同一个项目里接着聊、查文件，用你选择的模型继续工作。
+              要接着处理电脑上的文件，从「我的电脑」连接桌面端。
             </p>
             <div className="public-actions">
               <a className="public-button primary" href={signedIn ? "/app" : "/signup"}>
@@ -365,8 +365,7 @@ export function WebsiteHome() {
               CodeShell
             </h2>
             <p>
-              请向管理员领取邀请码。模型服务与 API Key
-              由你自行提供，使用费用按所选服务商规则计算。
+              请向管理员领取邀请码。模型服务与 API Key 由你自行提供，使用费用按所选服务商规则计算。
             </p>
             <a className="public-button primary" href={signedIn ? "/app" : "/signup"}>
               {signedIn ? "进入工作台" : "使用邀请码注册"} <span aria-hidden="true">→</span>

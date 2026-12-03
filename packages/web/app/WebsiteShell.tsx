@@ -37,6 +37,7 @@ import { parseAccountSession } from "./account-api.js";
 import { DesktopLoginPage, desktopLoginRequest } from "./DesktopLogin.js";
 import { DesktopRemoteAccessPage, desktopRemoteAccessRequest } from "./DesktopRemoteAccess.js";
 import { WebsiteHome } from "./WebsiteHome.js";
+import { WebsiteDialog } from "./WebsiteDialog.js";
 import { WebsiteDestinations } from "./WebsiteDestinations.js";
 import { validProjectId } from "./api-context.js";
 import type { WorkbenchNavigation } from "./workbench-types.js";
@@ -183,16 +184,10 @@ export function WebsiteEntry({ setupToken }: { setupToken: string }) {
 function WebsiteAccountMenu({
   go,
   logout,
-  chooseDestination,
-  goHome = () => window.location.assign("/"),
-  goChat,
   expanded = false,
 }: {
   go: (route: WebsiteRoute) => void;
   logout: () => void;
-  chooseDestination: () => void;
-  goHome?: () => void;
-  goChat?: () => void;
   expanded?: boolean;
 }) {
   const account = useAccountSession();
@@ -224,24 +219,6 @@ function WebsiteAccountMenu({
           <span>外观</span>
           <ThemeToggle />
         </div>
-        {goChat ? (
-          <button
-            onClick={(event) => {
-              event.currentTarget.closest("details")?.removeAttribute("open");
-              goChat();
-            }}
-          >
-            云端对话
-          </button>
-        ) : null}
-        <button
-          onClick={(event) => {
-            event.currentTarget.closest("details")?.removeAttribute("open");
-            chooseDestination();
-          }}
-        >
-          云端与我的电脑
-        </button>
         <button
           onClick={(event) => {
             event.currentTarget.closest("details")?.removeAttribute("open");
@@ -249,14 +226,6 @@ function WebsiteAccountMenu({
           }}
         >
           账号设置
-        </button>
-        <button
-          onClick={(event) => {
-            event.currentTarget.closest("details")?.removeAttribute("open");
-            go({ kind: "account", section: "connections" });
-          }}
-        >
-          连接
         </button>
         {user?.role === "admin" ? (
           <button
@@ -269,7 +238,7 @@ function WebsiteAccountMenu({
           </button>
         ) : null}
         {isPublicWebsiteOrigin(new URL(window.location.href)) ? (
-          <button onClick={goHome}>返回官网</button>
+          <button onClick={() => window.location.assign("/")}>返回官网</button>
         ) : null}
         <button disabled={account.busy} onClick={logout}>
           退出登录
@@ -284,15 +253,11 @@ function WebsiteRuntimeAccountMenu({
   register,
   go,
   logout,
-  chooseDestination,
-  goChat,
 }: {
   navigation: WorkbenchNavigation;
   register: (guard: WorkbenchNavigation["leaveWorkspace"] | null) => void;
   go: (route: WebsiteRoute) => void;
   logout: () => void;
-  chooseDestination: () => void;
-  goChat?: () => void;
 }) {
   React.useLayoutEffect(() => {
     register(navigation.leaveWorkspace);
@@ -301,11 +266,110 @@ function WebsiteRuntimeAccountMenu({
   return (
     <WebsiteAccountMenu
       expanded
-      go={go}
+      go={(route) => {
+        navigation.closeSidebar?.();
+        go(route);
+      }}
       logout={() => navigation.leaveWorkspace(logout)}
-      chooseDestination={() => navigation.leaveWorkspace(chooseDestination)}
-      goChat={goChat && (() => navigation.leaveWorkspace(goChat))}
     />
+  );
+}
+
+const adminSections = [
+  ["summary", "概览"],
+  ["users", "账号管理"],
+  ["invitations", "邀请码"],
+  ["audit", "操作记录"],
+] as const;
+const accountSections = [
+  ["profile", "账号资料"],
+  ["security", "安全"],
+  ["sessions", "登录会话"],
+  ["connections", "连接"],
+] as const;
+
+function WebsiteSettingsSurface({
+  route,
+  identity,
+  go,
+  publicWebsite,
+  administrator,
+  invitations,
+  menu,
+  leaveWorkspace,
+}: {
+  route: Exclude<WebsiteRoute, { kind: "workbench" }>;
+  identity: string;
+  go: (next: WebsiteRoute) => void;
+  publicWebsite: boolean;
+  administrator: boolean;
+  invitations: boolean;
+  menu: React.ReactNode;
+  leaveWorkspace: (action: () => void) => void;
+}) {
+  const admin = route.kind === "admin";
+  const title = admin ? "管理后台" : "账号设置";
+  const sections = admin
+    ? adminSections
+        .filter(([id]) => id !== "invitations" || invitations)
+        .map(([section, label]) => ({ route: { kind: "admin", section } as const, label }))
+    : accountSections.map(([section, label]) => ({
+        route: { kind: "account", section } as const,
+        label,
+      }));
+  const navigation = (
+    <nav aria-label={title}>
+      {sections.map(({ route: next, label }) => (
+        <button
+          key={next.section}
+          aria-current={next.section === route.section ? "page" : undefined}
+          onClick={() => go(next)}
+        >
+          {label}
+        </button>
+      ))}
+      {!admin && administrator && (
+        <button onClick={() => go({ kind: "admin", section: "summary" })}>管理后台 ↗</button>
+      )}
+    </nav>
+  );
+  const content = admin ? (
+    <AdminConsole key={`${identity}:${route.section}`} section={route.section} go={go} />
+  ) : (
+    <AccountSettings key={`${identity}:${route.section}`} route={route} go={go} />
+  );
+  const dismiss = () => go({ kind: "workbench" });
+  if (publicWebsite)
+    return (
+      <WebsiteDialog title={title} navigation={navigation} onDismiss={dismiss}>
+        {content}
+      </WebsiteDialog>
+    );
+  return (
+    <div
+      className={admin ? "website-settings-shell website-admin-shell" : "website-settings-shell"}
+    >
+      <aside className="website-settings-nav">
+        <a
+          className="website-brand"
+          href="/"
+          aria-label="CodeShell 官网"
+          onClick={(event) => {
+            event.preventDefault();
+            leaveWorkspace(() => window.location.assign("/"));
+          }}
+        >
+          <WebsiteWordmark />
+        </a>
+        <button className="website-back" onClick={dismiss}>
+          ← 返回工作台
+        </button>
+        <p className="website-eyebrow">{title}</p>
+        {navigation}
+        <div className="website-settings-avatar">{menu}</div>
+      </aside>
+      <main className={admin ? "website-admin-main" : undefined}>{content}</main>
+    </div>
   );
 }
 
@@ -361,8 +425,59 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
         cloudSession.accountOrigin === target?.accountOrigin &&
         cloudSession.installationId === target?.installationId
       ));
+  const publicWebsite = isPublicWebsiteOrigin(new URL(window.location.href));
+  const lastConversation = React.useMemo(
+    () => ({
+      mode: "chat" as "chat" | "tasks",
+      chat: null as string | null,
+      tasks: null as string | null,
+    }),
+    [identity],
+  );
+  const location = new URL(window.location.href);
+  const computersOpen =
+    publicWebsite &&
+    (location.searchParams.get("overlay") === "computers" ||
+      location.searchParams.get("target") === "choose" ||
+      computerTarget !== undefined);
+  const openComputers = () => {
+    if (computersOpen) return;
+    const next = new URL(websiteRouteUrl({ kind: "workbench" }, location), location);
+    next.searchParams.set("overlay", "computers");
+    window.history.pushState({ websiteComputerOpened: true }, "", next.pathname + next.search);
+    setRoute({ kind: "workbench" });
+  };
+  const closeComputers = () => {
+    if (window.history.state?.websiteComputerOpened) {
+      window.history.back();
+      return;
+    }
+    const next = new URL(websiteRouteUrl({ kind: "workbench" }, location), location);
+    next.searchParams.delete("overlay");
+    next.searchParams.delete("computer");
+    if (next.searchParams.get("target") === "choose") next.searchParams.delete("target");
+    window.history.replaceState(null, "", next.pathname + next.search);
+    setComputerTarget(undefined);
+    setPlainChat(websitePlainChatSelected(next));
+    setCloudSelected(websiteCloudSelected(next));
+    setRoute({ kind: "workbench" });
+  };
   const go = (next: WebsiteRoute) => {
-    window.history.pushState(null, "", websiteRouteUrl(next, new URL(window.location.href)));
+    const current = new URL(window.location.href);
+    const address = websiteRouteUrl(next, current);
+    if (address === current.pathname + current.search) return;
+    const depth = window.history.state?.websiteSettingsDepth ?? 0;
+    if (next.kind === "workbench" && depth > 0) {
+      window.history.go(-depth);
+      return;
+    }
+    if (next.kind === "workbench") window.history.replaceState(null, "", address);
+    else
+      window.history.pushState(
+        { websiteSettingsDepth: route.kind === "workbench" ? 1 : depth ? depth + 1 : 0 },
+        "",
+        address,
+      );
     setRoute(next);
     if (next.kind === "workbench") {
       const url = new URL(window.location.href);
@@ -377,11 +492,31 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
     plainChat && new URL(window.location.href).searchParams.get("target") === "tasks";
   const selectDestination = (destination: "cloud" | "choose" | "chat" | "tasks") => {
     const current = new URL(window.location.href);
+    if (plainChat && route.kind === "workbench") {
+      const mode = taskMode ? "tasks" : "chat";
+      const id = current.searchParams.get(taskMode ? "task" : "chat");
+      lastConversation.mode = mode;
+      lastConversation[mode] = validProjectId(id) ? id : null;
+    }
     const next = new URL(websiteRouteUrl({ kind: "workbench" }, current), current);
-    for (const selection of ["computer", "project", "session", "view", "section", "task"])
+    for (const selection of [
+      "computer",
+      "project",
+      "session",
+      "view",
+      "section",
+      "task",
+      "chat",
+      "overlay",
+    ])
       next.searchParams.delete(selection);
     if (destination === "chat") next.searchParams.delete("target");
     else next.searchParams.set("target", destination);
+    if (destination === "chat" || destination === "tasks") {
+      const id = lastConversation[destination];
+      if (id) next.searchParams.set(destination === "tasks" ? "task" : "chat", id);
+    }
+    if (current.href === next.href) return;
     setComputerTarget(undefined);
     window.history.pushState(null, "", next.pathname + next.search);
     setCloudSelected(destination === "cloud");
@@ -536,8 +671,8 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
   ]);
 
   React.useEffect(() => {
-    if (plainChat && route.kind === "workbench" && identity) setChatMounted(true);
-  }, [plainChat, route.kind, identity]);
+    if (plainChat && route.kind === "workbench" && !computersOpen && identity) setChatMounted(true);
+  }, [plainChat, route.kind, identity, computersOpen]);
 
   const logout = () => {
     const expected = cloudSession;
@@ -564,38 +699,39 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
     ) : (
       <WebsiteLogin />
     );
-  const menu = (
-    <WebsiteAccountMenu
-      go={go}
-      logout={() => leaveWorkspace(logout)}
-      chooseDestination={() => leaveWorkspace(() => selectDestination("choose"))}
-      goChat={
-        !plainChat && isPublicWebsiteOrigin(new URL(window.location.href))
-          ? () => leaveWorkspace(() => selectDestination("chat"))
-          : undefined
-      }
-    />
-  );
+  const menu = <WebsiteAccountMenu go={go} logout={() => leaveWorkspace(logout)} />;
+  const returnToChat = () => selectDestination(lastConversation.mode);
+  const conversationBack = publicWebsite ? (
+    <button className="website-back" onClick={returnToChat}>
+      ← {lastConversation.mode === "tasks" ? "返回云端任务" : "返回聊天"}
+    </button>
+  ) : undefined;
   const settings = route.kind !== "workbench";
   const administrator = account.session.account?.role === "admin";
   return (
     <EnvironmentApiContext.Provider value="/api/v1/cloud-browser/environment">
-      {plainChat && (!settings || chatMounted) ? (
-        <div hidden={settings} className="website-workbench-root">
+      {publicWebsite && (!cloudSelected || (settings && !cloudSession)) ? (
+        <div
+          inert={computersOpen || settings ? true : undefined}
+          className="website-workbench-root"
+        >
           <CloudChat
             key={`${identity}:${taskMode}`}
             taskMode={taskMode}
+            loadChat={chatMounted || (!computersOpen && !settings)}
             onTasks={() => selectDestination("tasks")}
+            onChat={() => selectDestination("chat")}
+            onComputers={openComputers}
             identity={identity!}
-            onProjects={() => selectDestination("cloud")}
+            onProjects={
+              cloudFeature.state === "ready" ? () => selectDestination("cloud") : undefined
+            }
             renderAccountControl={(navigation) => (
               <WebsiteRuntimeAccountMenu
                 navigation={navigation}
-                goChat={taskMode ? () => selectDestination("chat") : undefined}
                 register={registerLeaveGuard}
                 go={go}
                 logout={logout}
-                chooseDestination={() => selectDestination("choose")}
               />
             )}
           />
@@ -608,7 +744,11 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
           requestedComputer={computerTarget}
         />
       ) : cloudSession && cloudFeature.state === "ready" ? (
-        <div hidden={settings} className="website-workbench-root">
+        <div
+          hidden={settings && !publicWebsite}
+          inert={publicWebsite && (computersOpen || settings) ? true : undefined}
+          className="website-workbench-root"
+        >
           <ProjectsGate
             key={identity}
             allowLegacy={false}
@@ -620,6 +760,19 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
               setAttempt((previous) => previous + 1);
             }}
             accountControl={menu}
+            destinationControl={
+              publicWebsite ? (
+                <nav className="website-project-destinations" aria-label="工作台导航">
+                  {conversationBack}
+                  <button
+                    className="website-button"
+                    onClick={publicWebsite ? openComputers : () => selectDestination("choose")}
+                  >
+                    我的电脑
+                  </button>
+                </nav>
+              ) : undefined
+            }
           >
             {(project, back) => (
               <App
@@ -630,6 +783,8 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
                 }}
                 projectName={project?.name}
                 onBackToProjects={back}
+                onComputers={publicWebsite ? openComputers : undefined}
+                onChat={publicWebsite ? () => selectDestination("chat") : undefined}
                 cloudAccount={{
                   pending: account.busy,
                   error: "",
@@ -642,12 +797,6 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
                     register={registerLeaveGuard}
                     go={go}
                     logout={logout}
-                    chooseDestination={() => selectDestination("choose")}
-                    goChat={
-                      isPublicWebsiteOrigin(new URL(window.location.href))
-                        ? () => selectDestination("chat")
-                        : undefined
-                    }
                   />
                 )}
               />
@@ -658,6 +807,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
         <main className="website-environment-empty">
           <header className="website-brand">
             <WebsiteWordmark />
+            {conversationBack}
             {menu}
           </header>
           <section>
@@ -692,104 +842,45 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
                 重试连接账号服务
               </button>
             ) : null}
-            <button className="website-button" onClick={() => selectDestination("choose")}>
+            <button
+              className="website-button"
+              onClick={publicWebsite ? openComputers : () => selectDestination("choose")}
+            >
               连接我的电脑
             </button>
           </section>
         </main>
       ) : null}
-      {route.kind === "admin" ? (
-        <div className="website-settings-shell website-admin-shell">
-          <aside className="website-settings-nav website-admin-nav">
-            <a
-              className="website-brand"
-              href="/"
-              onClick={(event) => {
-                event.preventDefault();
-                leaveWorkspace(() => window.location.assign("/"));
-              }}
-            >
-              <WebsiteWordmark />
-            </a>
-            <p className="website-eyebrow">管理后台</p>
-            <nav aria-label="管理后台">
-              {(
-                [
-                  ["summary", "概览"],
-                  ["users", "账号管理"],
-                  ...(account.invitationRequired ? [["invitations", "邀请码"] as const] : []),
-                  ["audit", "操作记录"],
-                ] as const
-              ).map(([section, label]) => (
-                <button
-                  key={section}
-                  aria-current={route.section === section ? "page" : undefined}
-                  onClick={() => go({ kind: "admin", section })}
-                >
-                  {label}
-                </button>
-              ))}
-            </nav>
-            <button className="website-back" onClick={() => go({ kind: "workbench" })}>
-              ← 返回工作台
-            </button>
-            <div className="website-settings-avatar">{menu}</div>
-          </aside>
-          <main className="website-admin-main">
-            <AdminConsole key={`${identity}:${route.section}`} section={route.section} go={go} />
-          </main>
-        </div>
-      ) : route.kind === "account" ? (
-        <div className="website-settings-shell">
-          <aside className="website-settings-nav">
-            <a className="website-brand" href="/" aria-label="CodeShell 官网">
-              <WebsiteWordmark />
-            </a>
-            <button className="website-back" onClick={() => go({ kind: "workbench" })}>
-              ← 返回工作台
-            </button>
-            <p className="website-eyebrow">账号设置</p>
-            <nav aria-label="账号设置">
-              {(
-                [
-                  ["profile", "账号资料"],
-                  ["security", "安全"],
-                  ["sessions", "登录会话"],
-                  ["connections", "连接"],
-                ] as const
-              ).map(([section, label]) => (
-                <button
-                  key={section}
-                  aria-current={
-                    route.kind === "account" && route.section === section ? "page" : undefined
-                  }
-                  onClick={() => go({ kind: "account", section })}
-                >
-                  {label}
-                </button>
-              ))}
-            </nav>
-            {administrator ? (
-              <>
-                <p className="website-eyebrow">管理员</p>
-                <nav aria-label="管理入口">
-                  <button onClick={() => go({ kind: "admin", section: "summary" })}>
-                    管理后台 ↗
-                  </button>
-                </nav>
-              </>
-            ) : null}
-            <div className="website-settings-avatar">{menu}</div>
-          </aside>
-          <main>
-            <AccountSettings
-              go={go}
-              key={`${identity}:${route.kind}:${route.section}`}
-              route={route}
-            />
-          </main>
-        </div>
-      ) : null}
+      {computersOpen && !settings && (
+        <WebsiteDialog title="我的电脑" onDismiss={closeComputers}>
+          <WebsiteDestinations
+            key={identity}
+            embedded
+            onCloud={() => selectDestination("cloud")}
+            accountControl={null}
+            requestedComputer={computerTarget}
+            onSecurity={() => go({ kind: "account", section: "security" })}
+            onDirectory={() => {
+              const url = new URL(window.location.href);
+              url.searchParams.delete("computer");
+              window.history.replaceState(window.history.state, "", url.pathname + url.search);
+              setComputerTarget(undefined);
+            }}
+          />
+        </WebsiteDialog>
+      )}
+      {route.kind !== "workbench" && (
+        <WebsiteSettingsSurface
+          route={route}
+          identity={identity!}
+          go={go}
+          publicWebsite={publicWebsite}
+          administrator={administrator}
+          invitations={account.invitationRequired}
+          menu={menu}
+          leaveWorkspace={leaveWorkspace}
+        />
+      )}
     </EnvironmentApiContext.Provider>
   );
 }

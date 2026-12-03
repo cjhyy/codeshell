@@ -23,6 +23,7 @@ export function sessionStatusLabel(status: string): string {
 }
 
 export type WorkbenchIconName =
+  | "computer"
   | "camera"
   | "panels"
   | "links"
@@ -43,6 +44,12 @@ export type WorkbenchIconName =
 
 export function WorkbenchIcon({ name }: { name: WorkbenchIconName }) {
   const paths: Record<WorkbenchIconName, React.ReactNode> = {
+    computer: (
+      <>
+        <rect x="3" y="4" width="18" height="13" rx="2" />
+        <path d="M12 17v3M8 20h8" />
+      </>
+    ),
     terminal: (
       <>
         <rect x="3" y="4" width="18" height="16" rx="2" />

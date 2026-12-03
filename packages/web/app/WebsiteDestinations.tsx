@@ -9,12 +9,7 @@ import {
 } from "./website-devices.js";
 import "./website-destinations.css";
 import { websiteRouteUrl } from "./website-routes.js";
-import {
-  requirePasskey,
-  passkeyFailure,
-  PASSKEY_SETTINGS_URL,
-  PASSKEY_EXPLANATION,
-} from "./passkey-browser.js";
+import { requirePasskey, passkeyFailure, PASSKEY_EXPLANATION } from "./passkey-browser.js";
 
 function DestinationIcon({
   kind,
@@ -57,10 +52,16 @@ function DestinationIcon({
 export function WebsiteDestinations({
   onCloud,
   accountControl,
+  embedded = false,
+  onSecurity,
+  onDirectory,
   requestedComputer,
 }: {
   onCloud: () => void;
   accountControl: React.ReactNode;
+  embedded?: boolean;
+  onSecurity?: () => void;
+  onDirectory?: () => void;
   /** Public ID only. Authorization always comes from the current account and Passkey. */
   requestedComputer?: string | null;
 }) {
@@ -197,6 +198,19 @@ export function WebsiteDestinations({
     { kind: "account", section: "security" },
     new URL(window.location.href),
   );
+  const securityLink = (
+    <a
+      href={passkeySettings}
+      onClick={(event) => {
+        if (onSecurity && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+          event.preventDefault();
+          onSecurity();
+        }
+      }}
+    >
+      管理 Passkey
+    </a>
+  );
   if (requestedComputer !== undefined) {
     const unavailable =
       requestedComputer === null
@@ -208,7 +222,7 @@ export function WebsiteDestinations({
           : loading || directoryError
             ? ""
             : !selected
-              ? "当前账号里找不到这台电脑。请在右上角确认账号，或返回桌面端重新打开。"
+              ? "当前账号里找不到这台电脑。请确认登录的账号，或返回桌面端重新打开。"
               : !selected.online
                 ? "这台电脑暂时无法连接。请让它保持在线，并开启允许远程访问。"
                 : phone.state !== "ready"
@@ -216,14 +230,16 @@ export function WebsiteDestinations({
                   : "";
     return (
       <main className="website-destinations">
-        <header className="website-destinations-header">
-          <a className="website-brand" href="/">
-            CodeShell
-          </a>
-          {accountControl}
-        </header>
+        {!embedded && (
+          <header className="website-destinations-header">
+            <a className="website-brand" href="/">
+              <WebsiteWordmark />
+            </a>
+            {accountControl}
+          </header>
+        )}
         <section className="website-destinations-content" aria-labelledby="computer-heading">
-          <p className="website-eyebrow">连接电脑</p>
+          {!embedded && <p className="website-eyebrow">连接电脑</p>}
           <h1 id="computer-heading">{selected?.name ?? "打开电脑"}</h1>
           <p className="website-muted">
             验证后直接进入这台电脑的工作台，继续原来的聊天，也可以直接开始新对话，无需先选项目。
@@ -262,7 +278,7 @@ export function WebsiteDestinations({
             </p>
           ) : null}
           <p className="website-hint">
-            {PASSKEY_EXPLANATION} <a href={passkeySettings}>管理 Passkey</a>
+            {PASSKEY_EXPLANATION} {securityLink}
           </p>
           <div className="website-computer-entry-actions">
             {requestedComputer !== null ? (
@@ -278,7 +294,23 @@ export function WebsiteDestinations({
                 <DestinationIcon kind="refresh" size={15} /> 刷新状态
               </button>
             ) : null}
-            <a href="/app?target=choose">选择其他电脑</a>
+            <a
+              href="/app?target=choose"
+              onClick={(event) => {
+                if (
+                  onDirectory &&
+                  !event.metaKey &&
+                  !event.ctrlKey &&
+                  !event.shiftKey &&
+                  !event.altKey
+                ) {
+                  event.preventDefault();
+                  onDirectory();
+                }
+              }}
+            >
+              选择其他电脑
+            </a>
           </div>
         </section>
       </main>
@@ -287,57 +319,65 @@ export function WebsiteDestinations({
 
   return (
     <main className="website-destinations">
-      <header className="website-destinations-header">
-        <a className="website-brand" href="/">
-          <WebsiteWordmark />
-        </a>
-        {accountControl}
-      </header>
-      <section className="website-destinations-content" aria-labelledby="destination-heading">
-        <p className="website-eyebrow">远程工作台</p>
-        <h1 id="destination-heading">选择云端或电脑</h1>
-        <p className="website-muted">
-          在云端开始工作，或连接你已登录的电脑，继续使用那里的项目和工具，无需重新创建工作区。
-        </p>
-        <p className="website-hint">
-          连接电脑时，{PASSKEY_EXPLANATION} <a href={PASSKEY_SETTINGS_URL}>管理 Passkey</a>
-        </p>
-        <article className="website-destination-card website-cloud-destination">
-          <span className="website-destination-icon">
-            <DestinationIcon kind="cloud" size={24} />
-          </span>
-          <div>
-            <h2>云端</h2>
-            <p>
-              {cloud.state === "ready"
-                ? "使用云端项目，电脑离线时也能工作。"
-                : "当前服务尚未开放云端功能。"}
-            </p>
+      {!embedded && (
+        <header className="website-destinations-header">
+          <a className="website-brand" href="/">
+            <WebsiteWordmark />
+          </a>
+          {accountControl}
+        </header>
+      )}
+      <section
+        className="website-destinations-content"
+        aria-labelledby={embedded ? undefined : "destination-heading"}
+      >
+        {!embedded && <h1 id="destination-heading">选择云端或电脑</h1>}
+        {!embedded && <p className="website-muted">在云端开始工作，或连接你已登录的电脑。</p>}
+        {(!embedded || directory.state === "ready") && (
+          <p className="website-hint">
+            连接电脑时，{PASSKEY_EXPLANATION} {securityLink}
+          </p>
+        )}
+        {!embedded && (
+          <article className="website-destination-card website-cloud-destination">
+            <span className="website-destination-icon">
+              <DestinationIcon kind="cloud" size={24} />
+            </span>
+            <div>
+              <h2>云端</h2>
+              <p>
+                {cloud.state === "ready"
+                  ? "使用云端项目，电脑离线时也能工作。"
+                  : "当前服务尚未开放云端功能。"}
+              </p>
+            </div>
+            <button
+              className="website-button primary"
+              disabled={cloud.state !== "ready" || !!opening}
+              onClick={onCloud}
+            >
+              进入云端 <DestinationIcon kind="open" size={15} />
+            </button>
+          </article>
+        )}
+        {(!embedded || directory.state === "ready") && (
+          <div className="website-computers-heading">
+            <div>
+              {!embedded && <h2>我的电脑</h2>}
+              <p className="website-muted">
+                在这台电脑的 CodeShell 桌面端登录同一账号，即可在这里看到它。
+              </p>
+            </div>
+            <button
+              className="website-button"
+              aria-label="刷新电脑列表"
+              disabled={loading || !!opening || directory.state !== "ready"}
+              onClick={() => setRefresh((value) => value + 1)}
+            >
+              <DestinationIcon kind="refresh" size={15} /> 刷新
+            </button>
           </div>
-          <button
-            className="website-button primary"
-            disabled={cloud.state !== "ready" || !!opening}
-            onClick={onCloud}
-          >
-            进入云端 <DestinationIcon kind="open" size={15} />
-          </button>
-        </article>
-        <div className="website-computers-heading">
-          <div>
-            <h2>我的电脑</h2>
-            <p className="website-muted">
-              在这台电脑的 CodeShell 桌面端登录同一账号，即可在这里看到它。
-            </p>
-          </div>
-          <button
-            className="website-button"
-            aria-label="刷新电脑列表"
-            disabled={loading || !!opening || directory.state !== "ready"}
-            onClick={() => setRefresh((value) => value + 1)}
-          >
-            <DestinationIcon kind="refresh" size={15} /> 刷新
-          </button>
-        </div>
+        )}
         {directoryError || error ? (
           <p role="alert" className="form-error">
             {directoryError || error}
@@ -400,10 +440,12 @@ export function WebsiteDestinations({
             ))}
           </ul>
         )}
-        <p className="website-hint">
-          连接电脑前，请在桌面端打开“允许远程访问这台电脑”。连接时在当前设备用 Passkey
-          确认，无需在目标电脑逐次点击允许。
-        </p>
+        {!embedded && (
+          <p className="website-hint">
+            连接电脑前，请在桌面端打开“允许远程访问这台电脑”。连接时在当前设备用 Passkey
+            确认，无需在目标电脑逐次点击允许。
+          </p>
+        )}
       </section>
     </main>
   );

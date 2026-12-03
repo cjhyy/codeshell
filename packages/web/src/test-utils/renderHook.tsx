@@ -331,7 +331,13 @@ class MiniDocument extends MiniEventTarget {
   }
 
   createElement(tagName: string): MiniElement {
-    return new MiniElement(tagName, this);
+    const element = new MiniElement(tagName, this);
+    if (tagName === "dialog")
+      Object.assign(element, {
+        showModal: () => element.setAttribute("open", ""),
+        close: () => element.removeAttribute("open"),
+      });
+    return element;
   }
 
   /** Minimal element-only TreeWalker (Radix FocusScope enumerates focusable
