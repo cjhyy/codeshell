@@ -161,6 +161,10 @@ function nativeProvider(port: PrivatePort, hooks: CodexRuntimeHooks, disconnecte
         throw error;
       }
     },
+    async steer(text: string) {
+      if (!active) throw Error("No active external provider turn");
+      await peer.call<void>("steer", { id: active.id, text });
+    },
     interrupt: () => peer.call<void>("interrupt", null),
     releaseIdle: (sticky = false) => peer.call<boolean>("releaseIdle", sticky),
     async close() {
@@ -210,6 +214,7 @@ export function externalProviderFactories(
           return remote.resolvedModel;
         },
         start: remote.start,
+        steer: remote.steer,
         interrupt: remote.interrupt,
         close: remote.close,
         async send(input, sink) {

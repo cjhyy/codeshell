@@ -6,17 +6,9 @@ FROM node:22-bookworm-slim AS manifests
 WORKDIR /opt/codeshell
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 COPY package.json bun.lock LICENSE ./
+COPY patches/ patches/
 # Keep every workspace manifest so the frozen monorepo lockfile stays valid.
-COPY packages/chat/package.json packages/chat/package.json
-COPY packages/coding/package.json packages/coding/package.json
-COPY packages/core/package.json packages/core/package.json
-COPY packages/desktop/package.json packages/desktop/package.json
-COPY packages/link/package.json packages/link/package.json
-COPY packages/optimization-lab/package.json packages/optimization-lab/package.json
-COPY packages/pet/package.json packages/pet/package.json
-COPY packages/server/package.json packages/server/package.json
-COPY packages/tui/package.json packages/tui/package.json
-COPY packages/web/package.json packages/web/package.json
+COPY --parents packages/*/package.json ./
 
 FROM manifests AS build
 RUN bun install --frozen-lockfile --ignore-scripts \
@@ -26,6 +18,7 @@ RUN bun install --frozen-lockfile --ignore-scripts \
 COPY scripts/copy-assets.mjs scripts/copy-assets.mjs
 COPY packages/link/ packages/link/
 COPY packages/core/ packages/core/
+COPY packages/host/ packages/host/
 COPY packages/coding/ packages/coding/
 COPY packages/server/ packages/server/
 COPY packages/web/ packages/web/
@@ -59,6 +52,7 @@ WORKDIR /opt/codeshell
 COPY --from=production-dependencies /opt/codeshell/ ./
 COPY --from=build /opt/codeshell/packages/link/dist/ packages/link/dist/
 COPY --from=build /opt/codeshell/packages/core/dist/ packages/core/dist/
+COPY --from=build /opt/codeshell/packages/host/dist/ packages/host/dist/
 COPY --from=build /opt/codeshell/packages/coding/dist/ packages/coding/dist/
 COPY --from=build /opt/codeshell/packages/server/dist/ packages/server/dist/
 COPY --from=build /opt/codeshell/packages/web/dist/ packages/web/dist/

@@ -192,7 +192,7 @@ try {
   await seedOfflinePluginBootstrap(isolated.codeShellHome);
   await put(
     join(isolated.codeShellHome, "settings.json"),
-    JSON.stringify({ autoUpdates: false, featureFlags: { computer_use_cua: false } }),
+    JSON.stringify({ autoUpdates: false, featureFlags: { computer_use_cua_global: false } }),
   );
   // Legacy layout: companion enabled at the old default 320 with a pinned
   // position, and a docked widget position. These files must stay byte-identical.

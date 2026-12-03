@@ -9,6 +9,13 @@ test("goal answers retain their owning session while ordinary composer sends fol
   expect(
     resolveMainComposerBucket({ bucket: "repo::a", continueGoal: true }, "repo::a", "repo::b"),
   ).toBe("repo::a");
+  expect(
+    resolveMainComposerBucket(
+      { bucket: "repo::a", goalReplyKey: "question" },
+      "repo::a",
+      "repo::b",
+    ),
+  ).toBe("repo::a");
   expect(resolveMainComposerBucket({ bucket: "repo::a" }, "repo::a", "repo::b")).toBe("repo::b");
   expect(resolveMainComposerBucket("repo::a", "repo::a", "repo::b")).toBe("repo::b");
 });

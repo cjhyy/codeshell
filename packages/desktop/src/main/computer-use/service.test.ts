@@ -48,7 +48,7 @@ function enabledHarness(overrides: Partial<CuaDriverHostOptions> = {}) {
   const children: FakeChild[] = [];
   const spawnOptions: SpawnOptions[] = [];
   const inputs: CuaComputerUseInputs = {
-    flags: { computer_use_cua: true },
+    flags: { computer_use_cua_global: true },
     platform: "darwin",
     isPackaged: false,
     appPath: APP_PATH,
@@ -75,9 +75,13 @@ function enabledHarness(overrides: Partial<CuaDriverHostOptions> = {}) {
 afterEach(() => resetCuaComputerUse());
 
 describe("Computer Use spike gates", () => {
-  test("stays off unless the flag is on", () => {
+  test.each([
+    {},
+    { computer_use_cua: true },
+    { computer_use_cua: true, computer_use_cua_global: false },
+  ])("requires opt-in to the current application scope (%j)", (flags) => {
     const decision = initCuaComputerUse({
-      flags: {},
+      flags,
       platform: "darwin",
       isPackaged: false,
       env: DRIVER,
@@ -88,7 +92,7 @@ describe("Computer Use spike gates", () => {
 
   test("stays off outside macOS", () => {
     const decision = initCuaComputerUse({
-      flags: { computer_use_cua: true },
+      flags: { computer_use_cua_global: true },
       platform: "linux",
       isPackaged: false,
       env: DRIVER,
@@ -98,7 +102,7 @@ describe("Computer Use spike gates", () => {
 
   test("reports a missing driver", () => {
     const decision = initCuaComputerUse({
-      flags: { computer_use_cua: true },
+      flags: { computer_use_cua_global: true },
       platform: "darwin",
       isPackaged: false,
       appPath: "/definitely/missing",
@@ -279,7 +283,7 @@ describe("Computer Use spike gates", () => {
 describe("Computer Use execution gate wiring", () => {
   test("the driver is not offered on macOS without the proxy that enforces the gate", () => {
     const decision = initCuaComputerUse({
-      flags: { computer_use_cua: true },
+      flags: { computer_use_cua_global: true },
       platform: "darwin",
       isPackaged: false,
       appPath: APP_PATH,

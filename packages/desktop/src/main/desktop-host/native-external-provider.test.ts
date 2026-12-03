@@ -47,3 +47,34 @@ test("provider loss rejects the outstanding turn and retires its scoped MCP brid
   await session.close();
   expect(lost).toBe(1);
 });
+
+test("Codex choices reach only the active turn through the Desktop Host port", async () => {
+  const { port1, port2 } = new MessageChannel();
+  const choices: unknown[] = [];
+  const hosted = new PrivateHostPeer(nodePrivatePort(port2), (method, input) => {
+    if (method === "configure" || method === "close") return;
+    if (method === "turn") return { accepted: true, turnId: "test-turn" };
+    if (method === "steer") {
+      choices.push(input);
+      return;
+    }
+    throw Error("Unexpected provider request");
+  });
+  const session = await externalProviderFactories(() => nodePrivatePort(port1)).codex(
+    { cwd: ".", businessSessionId: "fixture" },
+    {},
+    () => {},
+  );
+  try {
+    const { done } = await session.send("question");
+    await session.steer!("同意");
+    expect(choices).toEqual([{ id: 1, text: "同意" }]);
+    await hosted.call("done", { id: 1, identity: {} });
+    await done;
+    await expect(session.steer!("不同意")).rejects.toThrow("No active external provider turn");
+    expect(choices).toHaveLength(1);
+  } finally {
+    await session.close();
+    hosted.close();
+  }
+});

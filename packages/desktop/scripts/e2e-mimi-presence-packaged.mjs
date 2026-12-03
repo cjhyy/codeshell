@@ -122,7 +122,7 @@ try {
   await mkdir(isolated.codeShellHome, { mode: 0o700, recursive: true });
   await writeFile(
     join(isolated.codeShellHome, "settings.json"),
-    JSON.stringify({ autoUpdates: false, featureFlags: { computer_use_cua: false } }),
+    JSON.stringify({ autoUpdates: false, featureFlags: { computer_use_cua_global: false } }),
     { mode: 0o600 },
   );
   await seedOfflinePluginBootstrap(isolated.codeShellHome);

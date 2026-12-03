@@ -16,6 +16,19 @@ function needs(jobConfig: any): string[] {
 }
 
 describe("release workflow guards", () => {
+  test("tag verification checks main ancestry and CI on the actual commit", () => {
+    const steps = job("verify-version").steps;
+    const checkout = steps.find((step: any) =>
+      String(step.uses ?? "").startsWith("actions/checkout@"),
+    );
+    expect(checkout.with["fetch-depth"]).toBe(0);
+    const gate = steps.find((step: any) =>
+      String(step.run ?? "").includes("scripts/require-green-ci.mjs"),
+    );
+    expect(gate.run).toContain("git merge-base --is-ancestor HEAD refs/remotes/origin/main");
+    expect(gate.run).toContain('scripts/require-green-ci.mjs "$(git rev-parse HEAD)"');
+  });
+
   test("npm publish is gated by tag/package version verification for every release package", () => {
     expect(needs(job("npm-publish"))).toContain("verify-version");
     expect(needs(job("npm-publish"))).toContain("package-release-smoke");

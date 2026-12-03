@@ -3,6 +3,7 @@ import { act } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { INITIAL_STATE, type ActiveGoal } from "../types";
 import { NO_REPO_KEY, saveSessionIndex } from "../transcripts";
+import { goalReplyKey } from "../../shared/goal-questions";
 import { useRunController } from "./useRunController";
 import { transcriptsReducer } from "../transcriptsReducer";
 
@@ -41,11 +42,16 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
     },
   });
   const yields: string[] = [];
+  const nativeSteers: string[] = [];
   const cancels: Array<{ sessionId?: string; options?: { keepGoal?: boolean } }> = [];
   const noop = () => {};
   Object.assign(window, {
     codeshell: {
       log: noop,
+      steer: async (sessionId: string) => {
+        nativeSteers.push(sessionId);
+        return { result: { accepted: true } };
+      },
       registerBrowserSessionBucket: noop,
       cancel: async (sessionId?: string, options?: { keepGoal?: boolean }) => {
         cancels.push({ sessionId, options });
@@ -127,17 +133,19 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
   await act(async () => {
     await flushMicrotasks();
   });
-  return { hook, params, yields, cancels };
+  return { hook, params, yields, cancels, nativeSteers };
 }
 
-test("a message queued behind a running external Goal asks it to yield once", async () => {
-  const { hook, yields } = await mountBusyExternal(runningGoal, true);
+test("a follow-up behind a running external Goal stays queued and never steers the native engine", async () => {
+  const { hook, params, yields, nativeSteers } = await mountBusyExternal(runningGoal, true);
   expect(yields).toEqual(["A"]);
   await act(async () => {
     await hook.rerender();
     await flushMicrotasks();
   });
   expect(yields).toEqual(["A"]);
+  expect(params.runtime.queuedInputs[A]?.map((item) => item.id)).toEqual(["q1"]);
+  expect(nativeSteers).toEqual([]);
 });
 
 // Main decides what the request means: a live Goal ends its run after the
@@ -166,6 +174,91 @@ test("interrupt-and-send keeps the Goal while Stop does not", async () => {
     { sessionId: "A", options: undefined },
   ]);
 });
+
+test("an active choice is sent straight to the question before the turn finishes", async () => {
+  const goal = { ...runningGoal, openQuestion: "apply?" };
+  const { hook, params, yields } = await mountBusyExternal(goal, false);
+  const key = goalReplyKey(goal, goal.openQuestion)!;
+  const answers: string[][] = [];
+  // A stale renderer model or busy indicator must not decide if a question is live.
+  params.preferences.modelOverrides = {};
+  params.runtime.busyKeys = new Set();
+  await hook.rerender();
+  window.codeshell.externalRuntime!.answerRunningGoal = async (sessionId, replyKey, answer) => {
+    answers.push([sessionId, replyKey, answer]);
+    return true;
+  };
+  await act(async () =>
+    hook.result.current.send("不同意", { bucket: A, continueGoal: true, goalReplyKey: key }),
+  );
+  expect(answers).toEqual([["A", key, "不同意"]]);
+  expect(params.runtime.queuedInputs[A] ?? []).toEqual([]);
+  expect(yields).toEqual([]);
+});
+
+test.each(["parked", "background", "changed", "paused"] as const)(
+  "a queued Goal answer is bound to its question (%s)",
+  async (next) => {
+    const goal = { ...runningGoal, openQuestion: "允许测试输入吗？" };
+    const { hook, params, yields } = await mountBusyExternal(goal, false);
+    const key = goalReplyKey(goal, goal.openQuestion)!;
+    const requests: Array<Record<string, unknown>> = [];
+    window.codeshell.externalRuntime!.start = async () => ({ ok: true }) as never;
+    window.codeshell.externalRuntime!.send = async (request) => {
+      requests.push(request);
+      return { ok: true } as never;
+    };
+    params.preferences.goalOverrides = { [A]: true };
+    await act(async () => {
+      hook.result.current.queueInput("稍后整理记录", { bucket: A });
+      for (let i = 0; i < 3; i++)
+        hook.result.current.queueInput("同意", { bucket: A, goalReplyKey: key });
+      if (next === "background") {
+        params.session.activeBucket = NO_REPO_KEY + "::B";
+        params.session.activeSessionId = "B";
+        params.runtime.busy = false;
+        params.transcript.transcriptsRef.current[A] = { ...INITIAL_STATE, activeGoal: goal };
+      }
+      await hook.rerender();
+    });
+    expect(params.runtime.queuedInputs[A]?.map((item) => item.text)).toEqual([
+      "同意",
+      "稍后整理记录",
+    ]);
+    expect(yields).toEqual(["A"]);
+    expect(requests).toHaveLength(0);
+    // Clearing ordinary follow-ups leaves the separate answer receipt intact.
+    window.codeshell.unsteer = (async () => ({})) as typeof window.codeshell.unsteer;
+    hook.result.current.clearActiveQueuedInput();
+    const otherMessages = next === "background" ? ["稍后整理记录"] : [];
+    expect(params.runtime.queuedInputs[A]?.map((item) => item.text)).toEqual([
+      "同意",
+      ...otherMessages,
+    ]);
+    const parked = {
+      ...runningGoal,
+      round: 3,
+      waitingForUser: next === "changed" ? "允许安装吗？" : goal.openQuestion,
+      paused: next === "paused",
+    };
+    if (next === "background") {
+      params.transcript.state.activeGoal = null;
+      params.transcript.transcriptsRef.current[A] = { ...INITIAL_STATE, activeGoal: parked };
+    } else params.transcript.state.activeGoal = parked;
+    params.runtime.busy = false;
+    params.runtime.busyKeys = new Set();
+    await act(async () => {
+      await hook.rerender();
+      await flushMicrotasks();
+    });
+    expect((params.runtime.queuedInputs[A] ?? []).map((item) => item.text)).toEqual(otherMessages);
+    if (next === "parked" || next === "background") {
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({ sessionId: "A", text: "同意", goalReplyKey: key });
+      expect(requests[0]!.goal).toBeUndefined();
+    } else expect(requests).toHaveLength(0);
+  },
+);
 
 test.each(["native", "external"] as const)(
   "a goal reply inherits its objective and preserves the next-message goal toggle (%s)",

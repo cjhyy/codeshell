@@ -5,6 +5,8 @@
 !package.json
 !bun.lock
 !LICENSE
+!patches/
+!patches/*.patch
 !scripts/
 !scripts/copy-assets.mjs
 !packages/
@@ -13,6 +15,9 @@
 !packages/link/tsconfig.json
 !packages/link/src/
 !packages/link/src/**
+!packages/host/tsconfig.json
+!packages/host/src/
+!packages/host/src/**
 !packages/core/tsconfig.json
 !packages/core/src/
 !packages/core/src/**

@@ -417,7 +417,7 @@ const GUIDANCE: Record<InputRefusalReason, string> = {
     'The user is using the keyboard or mouse right now. Input that brings an app forward or moves the real pointer is refused so you do not take over their screen. Do not retry immediately. Prefer background accessibility input (without delivery_mode:"foreground"), or ask the user to let you take over.',
   "session-cancelled": "The user cancelled this task. Do not send any further computer input.",
   "app-permission":
-    "The application grant was denied, expired or unavailable. Stop and report this result. For a new request, select one specific application and window.",
+    "CodeShell could not authorize this operation for the target application. Stop and report this result.",
   "host-unavailable":
     "CodeShell cannot confirm the user's control state, so computer input is refused. Do not retry; report the problem to the user.",
   "tool-withheld":

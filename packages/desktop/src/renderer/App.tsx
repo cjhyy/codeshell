@@ -1140,7 +1140,7 @@ function App() {
     queueInput,
     forceSend,
     clearActiveQueuedInput,
-    removeActiveQueuedInputAt,
+    removeActiveQueuedInput,
     guideActiveQueuedInput,
     stop,
     resolveEngineSessionIdForBucket,
@@ -1152,6 +1152,9 @@ function App() {
     approvalForBucket,
     setViewMode,
   } = runController;
+  const activeQueue = queuedInputs[activeBucket] ?? [];
+  const queuedGoalAnswer = activeQueue.find((item) => item.goalReplyKey);
+  const queuedFollowUps = activeQueue.filter((item) => !item.goalReplyKey);
 
   const { openPetMemory, leavePetMemory } = usePetMemoryNavigation({ openPetPage, setViewMode });
   const {
@@ -2790,7 +2793,7 @@ function App() {
                       queueInput(text, {
                         ...opts,
                         bucket: resolveMainComposerBucket(
-                          opts?.bucket,
+                          opts,
                           activeBucket,
                           activeBucketRef.current,
                         ),
@@ -2810,13 +2813,20 @@ function App() {
                     onStop={() => stop()}
                     busy={busy}
                     compacting={compacting}
-                    queuedInputCount={queuedInputs[activeBucket]?.length ?? 0}
-                    queuedInputItems={(queuedInputs[activeBucket] ?? []).map((i) => ({
+                    pendingGoalAnswer={queuedGoalAnswer}
+                    onCancelGoalAnswer={() => {
+                      if (queuedGoalAnswer) removeActiveQueuedInput(queuedGoalAnswer.id);
+                    }}
+                    queuedInputCount={queuedFollowUps.length}
+                    queuedInputItems={queuedFollowUps.map((i) => ({
                       text: i.displayText ?? i.text,
                       attachments: i.attachments,
                     }))}
                     onClearQueuedInput={clearActiveQueuedInput}
-                    onRemoveQueuedInput={removeActiveQueuedInputAt}
+                    onRemoveQueuedInput={(index) => {
+                      const item = queuedFollowUps[index];
+                      if (item) removeActiveQueuedInput(item.id);
+                    }}
                     onGuideQueuedInput={guideActiveQueuedInput}
                     activeProjectId={activeProjectId}
                     composerSeed={composerSeed}

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { releasePushError } from "../scripts/release-push-guard";
+import { releasePushError, releaseTargetError } from "../scripts/release-push-guard";
 
 const roots: string[] = [];
 afterEach(() => roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true })));
@@ -45,4 +45,20 @@ describe("release --push guard", () => {
     expect(guard).toBeGreaterThan(-1);
     expect(guard).toBeLessThan(source.indexOf("rewriteManifestVersion(rel, current, target)"));
   });
+});
+
+test("release targets must advance in SemVer order and have an unused tag", () => {
+  const { root, git } = repo();
+  const check = (from: string, to: string) => releaseTargetError(root, from, to);
+  expect(check("1.0.0-rc.9", "1.0.0-rc.10")).toBeNull();
+  expect(check("1.0.0-rc.5", "1.0.0")).toBeNull();
+  for (const to of ["1.0.0-rc.4", "1.0.0-rc.5", "1.0.0-beta.9"]) {
+    expect(check("1.0.0-rc.5", to)).toContain("newer");
+  }
+  const remote = repo();
+  remote.git("tag", "v1.0.0");
+  git("remote", "add", "origin", remote.root);
+  expect(check("1.0.0-rc.5", "1.0.0")).toContain("origin");
+  git("tag", "v1.0.0");
+  expect(check("1.0.0-rc.5", "1.0.0")).toContain("locally");
 });

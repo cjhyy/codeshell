@@ -28,6 +28,7 @@ import {
   type StreamEvent,
   type ToolRegistry,
 } from "@cjhyy/code-shell-core";
+import { goalReplyKey } from "../shared/goal-questions.js";
 import { onRunInterrupted, onRunStopRequested } from "./run-stop-signals.js";
 import {
   backgroundJobRegistry,
@@ -1835,6 +1836,80 @@ describe("ExternalRuntimeService", () => {
     ).toBe(false);
   });
 
+  test.each(["live steer", "tool read", "turn boundary", "steer failed"] as const)(
+    "records an answer during the running turn, independent of additional submissions (%s)",
+    async (delivery) => {
+      const svc = service({ external_agent_runtime: true, external_host_tools: true });
+      const session = await svc.start(request);
+      const pushed: string[] = [];
+      if (delivery === "live steer")
+        session.steer = async (text) => {
+          pushed.push(text);
+        };
+      if (delivery === "steer failed")
+        session.steer = async () => {
+          throw Error("turn closed");
+        };
+      const question = "允许测试新的输入方式？";
+      const response = "不同意";
+      const { promise: asked, resolve: shown } = Promise.withResolvers<void>();
+      const { promise: working, resolve: finish } = Promise.withResolvers<void>();
+      let providerTools!: ToolRegistry;
+      providerSend = async (args, input) => {
+        providerTools = args.registry as ToolRegistry;
+        const { goalId, revision } = svc.getGoal(request.sessionId);
+        if (input.injected) {
+          await providerTools.executeTool("complete_goal", { goalId, revision });
+          return;
+        }
+        await providerTools.executeTool("wait_for_user", {
+          goalId,
+          revision,
+          question,
+          level: "consent",
+        });
+        shown();
+        await working;
+      };
+      const ongoing = svc.send(request.sessionId, { text: "测试", goal: "检查输入" });
+      try {
+        await asked;
+        const goal = svc.getGoal(request.sessionId);
+        const key = goalReplyKey(goal, question)!;
+        expect(() => svc.answerRunningGoal(request.sessionId, key, response, 88)).toThrow();
+        expect(() => svc.answerRunningGoal(request.sessionId, "other", response, 77)).toThrow();
+        expect(svc.answerRunningGoal(request.sessionId, key, response, 77, "choice-id")).toBe(true);
+        expect(svc.answerRunningGoal(request.sessionId, key, response, 77, "choice-id")).toBe(true);
+        expect(svc.getGoal(request.sessionId).openQuestion).toBeUndefined();
+        expect(
+          new ExternalRuntimeGoals(() => {}).pendingQuestion(request.sessionId),
+        ).toBeUndefined();
+        expect(new ExternalRuntimeGoals(() => {}).lastUserReply(request.sessionId)).toEqual({
+          question,
+          answer: response,
+        });
+        expect(() => svc.answerRunningGoal(request.sessionId, key, "同意", 77)).toThrow();
+        expect(providerInputs).toHaveLength(1);
+        expect(
+          streamEvents.filter((e) => e.type === "session_user_message" && e.text === response),
+        ).toMatchObject([{ clientMessageId: "choice-id" }]);
+        if (delivery === "live steer") expect(pushed).toHaveLength(1);
+        if (delivery === "tool read") {
+          const reply = await providerTools.executeTool("get_goal", {});
+          expect(JSON.parse(reply.result!).userReply).toEqual({ question, answer: response });
+        }
+      } finally {
+        finish();
+        await ongoing;
+      }
+      expect(providerInputs).toHaveLength(2);
+      expect(providerInputs[1]!.injected).toBe(true);
+      expect(providerInputs[1]!.text.includes(response)).toBe(
+        delivery === "turn boundary" || delivery === "steer failed",
+      );
+    },
+  );
+
   test("an interrupt that keeps the Goal lets the user's next message steer it", async () => {
     let release!: () => void;
     let started!: () => void;
@@ -2654,7 +2729,22 @@ describe("ExternalRuntimeService", () => {
             revision: goal.revision,
           });
         };
-        await svc.send(request.sessionId, { text: "允许，安装吧" });
+        const target = svc.getGoal(request.sessionId);
+        const answer = {
+          text: "允许，安装吧",
+          goalReplyKey: goalReplyKey(target, target.waitingForUser),
+        };
+        expect(answer.goalReplyKey).toBeTruthy();
+        await expect(
+          svc.send(request.sessionId, {
+            ...answer,
+            goalReplyKey: goalReplyKey(target, "另一个问题？"),
+          }),
+        ).rejects.toThrow("no longer open");
+        expect(providerInputs).toHaveLength(2);
+        expect(svc.getGoal(request.sessionId).waitingForUser).toBe(target.waitingForUser);
+        await svc.send(request.sessionId, answer);
+        await expect(svc.send(request.sessionId, answer)).rejects.toThrow("no longer open");
         expect(providerInputs).toHaveLength(3);
         expect(svc.getGoal(request.sessionId).goal).toBeNull();
       } finally {
@@ -3124,7 +3214,7 @@ describe("ExternalRuntimeService", () => {
     const flags = {
       external_agent_runtime: true,
       external_host_tools: true,
-      computer_use_cua: true,
+      computer_use_cua_global: true,
     };
     const approve = async () => ({ approved: true });
     const hostServers = (index: number) =>
@@ -3170,7 +3260,7 @@ describe("ExternalRuntimeService", () => {
       // Restricted sessions keep the bridge as their only channel.
       await svc.start({ ...request, sessionId: "s-cua-plan", planMode: true });
       await svc.start({ ...request, sessionId: "s-cua-dontask", permissionMode: "dontAsk" });
-      await service({ ...flags, computer_use_cua: false }, approve).start({
+      await service({ ...flags, computer_use_cua_global: false }, approve).start({
         ...request,
         sessionId: "s-cua-setting-off",
       });
@@ -3721,15 +3811,18 @@ describe("ExternalRuntimeService", () => {
 
   test("rechecks stop ownership after an in-flight start becomes visible", async () => {
     let queuedStop: Promise<void> | undefined;
-    let svc!: ExternalRuntimeService;
-    svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
-      registerSession: () => {
-        // Registration happens before the awaited provider start and before the
-        // live entry is published. This is the exact gap where the old call-time
-        // check saw no owner and allowed another window's stop into the queue.
-        queuedStop = svc.stop("sess-1", 88);
+    const svc: ExternalRuntimeService = service(
+      { external_agent_runtime: true, external_host_tools: true },
+      undefined,
+      {
+        registerSession: () => {
+          // Registration happens before the awaited provider start and before the
+          // live entry is published. This is the exact gap where the old call-time
+          // check saw no owner and allowed another window's stop into the queue.
+          queuedStop = svc.stop("sess-1", 88);
+        },
       },
-    });
+    );
 
     await svc.start(request);
     expect(queuedStop).toBeDefined();

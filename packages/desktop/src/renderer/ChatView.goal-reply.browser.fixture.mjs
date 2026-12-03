@@ -39,13 +39,15 @@ function Fixture({width=760,height=800,legacy=false,longQuestion=false,sendFailu
  const [session,setSession]=React.useState('session-a');
  const [draft,setDraft]=React.useState('');
  const [goal,setGoal]=React.useState(()=>({...initialGoal,...(legacy?{activeMs:undefined}:{}),...(longQuestion?{waitingForUser:question+' 很长的问题内容。'.repeat(100)}:{}),...details[detail](longQuestion?question+' 很长的问题内容。'.repeat(100):question)}));
+ const [pendingGoalAnswer,setPendingGoalAnswer]=React.useState();
+ const queue=(text,opts)=>{window.calls.push(['queue',text,opts]);if(opts.goalReplyKey)setPendingGoalAnswer({text,goalReplyKey:opts.goalReplyKey});};
  const [busy,setBusy]=React.useState(false);const [openAsk,setOpenAsk]=React.useState(false);
  const [failure,setFailure]=React.useState(sendFailure);const pendingFailure=React.useRef(null);
- const send=(text,opts)=>{window.calls.push(['send',text,opts]);if(failure==='reject')return Promise.reject(new Error('Fixture send rejected'));setBusy(true);setGoal(previous=>({...previous,waitingForUser:undefined,clockSinceMs:Date.now()}));if(failure==='optimistic')return new Promise((_,reject)=>{pendingFailure.current=()=>{setBusy(false);setGoal(goal);reject(new Error('Fixture launch rejected'))}});};
+ const send=(text,opts)=>{window.calls.push(['send',text,opts]);if(failure==='reject')return Promise.reject(new Error('Fixture send rejected'));setBusy(true);setGoal(previous=>({...previous,openQuestion:undefined,openDetail:undefined,waitingForUser:undefined,clockSinceMs:Date.now()}));if(failure==='optimistic')return new Promise((_,reject)=>{pendingFailure.current=()=>{setBusy(false);setGoal(goal);reject(new Error('Fixture launch rejected'))}});};
  window.fixture={draft:()=>draft,setSession,setGoal,setBusy,setOpenAsk,setFailure,rejectPending:()=>pendingFailure.current?.(),goal:()=>goal};
  const messages=openAsk?[...history,{kind:'ask_user',id:'ask',requestId:'owned-ask',question:'真正的 AskUser 问题',options:[{label:'继续'},{label:'停止'}]}]:history;
  return <main data-fixture-pane style={{position:'fixed',top:0,left:0,width,height,overflow:'hidden',display:'flex',flexDirection:'column'}}>
- <ChatView messages={messages} onSend={send} onStop={()=>setBusy(false)} onAskUserAnswer={(id,answer)=>window.calls.push(['ask',id,answer])} busy={busy} liveTurnActive={busy} permissionMode='default' onPermissionChange={noop} modelOptions={[{key:'fixture',label:'Fixture model',provider:'fixture',supportsVision:true}]} activeModelKey='fixture' onModelChange={noop} draft={draft} onDraftChange={setDraft} attachments={[]} onAttachmentsChange={noop} variant='main' activeProjectId='fixture' engineSessionId={session} sendBucket={session} goalEnabled activeGoal={goal} onGoalToggle={noop} onGoalPausedChange={paused=>setGoal(previous=>({...previous,paused}))} onUpdateGoal={noop} onDeleteGoal={noop} contextTokens={0} projects={[]} onSelectProject={noop} onAddProject={noop} configurationTarget={{projectId:'fixture'}} configurationAvailable conversationRoot='/fixture' conversationRootId='root' conversationRootStatus='ok'/>
+ <ChatView messages={messages} onSend={send} onQueueInput={queue} pendingGoalAnswer={pendingGoalAnswer} onCancelGoalAnswer={()=>setPendingGoalAnswer(undefined)} onStop={()=>setBusy(false)} onAskUserAnswer={(id,answer)=>window.calls.push(['ask',id,answer])} busy={busy} liveTurnActive={busy} permissionMode='default' onPermissionChange={noop} modelOptions={[{key:'fixture',label:'Fixture model',provider:'fixture',supportsVision:true}]} activeModelKey='fixture' onModelChange={noop} draft={draft} onDraftChange={setDraft} attachments={[]} onAttachmentsChange={noop} variant='main' activeProjectId='fixture' engineSessionId={session} sendBucket={session} goalEnabled activeGoal={goal} onGoalToggle={noop} onGoalPausedChange={paused=>setGoal(previous=>({...previous,paused}))} onUpdateGoal={noop} onDeleteGoal={noop} contextTokens={0} projects={[]} onSelectProject={noop} onAddProject={noop} configurationTarget={{projectId:'fixture'}} configurationAvailable conversationRoot='/fixture' conversationRootId='root' conversationRootStatus='ok'/>
  </main>;
 }
 const root=createRoot(document.getElementById('root'));let generation=0;
@@ -291,6 +293,44 @@ try {
     assert.deepEqual(await sends(english), [["Agree", "session-a", true]]);
     await english.close();
   });
+  await check(
+    "three clicks answer the running Goal once without a follow-up or pending card",
+    async () => {
+      for (const [detail, label] of [
+        ["consent", "同意"],
+        ["consent", "不同意"],
+        ["options", "这处可接受"],
+      ]) {
+        const page = await mount({ detail });
+        await page.evaluate(() => {
+          window.fixture.setGoal(({ waitingForUser, waitingDetail, ...goal }) => ({
+            ...goal,
+            openQuestion: waitingForUser,
+            openDetail: waitingDetail,
+          }));
+          window.fixture.setBusy(true);
+        });
+        const option =
+          detail === "consent" ? choice(page, label) : question(page).getByRole("radio").first();
+        await option.evaluate((button) => {
+          button.click();
+          button.click();
+          button.click();
+        });
+        await page.locator('[data-goal-state="running"]').waitFor();
+        assert.equal(
+          await page.locator("[data-queued-input-card], [data-goal-answer-pending]").count(),
+          0,
+        );
+        const calls = await page.evaluate(() =>
+          window.calls.map(([op, text, opts]) => [op, text, opts.bucket, !!opts.goalReplyKey]),
+        );
+        assert.equal(calls.length, 1);
+        assert.deepEqual(calls[0], ["send", label, "session-a", true]);
+        await page.close();
+      }
+    },
+  );
   await check("answers go to the session and question that are on screen", async () => {
     const page = await mount();
     await page.evaluate(() => window.fixture.setSession("session-b"));
@@ -310,20 +350,19 @@ try {
     await page.close();
   });
   await check(
-    "a blocking AskUser goes first and the goal question queues; a pause hides it",
+    "a Goal choice stays available beside a blocking AskUser while the composer stays with that AskUser",
     async () => {
       const page = await mount({ detail: "options" });
       await page.evaluate(() => window.fixture.setOpenAsk(true));
       await frames(page);
-      // One pending item at a time: the goal question waits, it is not a disabled card.
-      assert.equal(await question(page).count(), 0);
-      assert.equal(await page.locator("[data-goal-reply-queued]").count(), 1);
+      assert.equal(await question(page).getByRole("radio").count(), 2);
+      assert.equal(await page.locator("[data-goal-reply-queued]").count(), 0);
       assert.equal(await page.getByText("真正的 AskUser 问题", { exact: true }).count(), 1);
       assert.notEqual(
         await composer(page).getAttribute("placeholder"),
         "在这里回答上面的问题，Enter 发送…",
       );
-      await screenshot(page, "queued-behind-ask-light");
+      await screenshot(page, "choice-beside-ask-light");
       await page.evaluate(() => window.fixture.setOpenAsk(false));
       await question(page).waitFor();
       assert.equal(await page.locator("[data-goal-reply-queued]").count(), 0);

@@ -465,7 +465,7 @@ try {
   await mkdir(isolated.codeShellHome, { recursive: true });
   await writeFile(
     join(isolated.codeShellHome, "settings.json"),
-    JSON.stringify({ autoUpdates: false, featureFlags: { computer_use_cua: true } }),
+    JSON.stringify({ autoUpdates: false, featureFlags: { computer_use_cua_global: true } }),
   );
   // The driver's config lives under the isolated HOME; keep its telemetry off.
   await mkdir(join(isolated.home, ".cua-driver"), { recursive: true });

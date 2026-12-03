@@ -55,7 +55,7 @@ export function persistedGoalQuestion(
   const lifecycle = state?.goalLifecycle;
   if (lifecycle?.phase !== "waiting" && lifecycle?.phase !== "active") return undefined;
   const text = lifecycle.question?.text.trim();
-  if (!text) return undefined;
+  if (!text || lifecycle.question?.answer) return undefined;
   const detail = replayedGoalQuestionDetail(text, lifecycle.question?.detail);
   return {
     text,

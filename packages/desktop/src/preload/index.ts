@@ -1609,12 +1609,26 @@ contextBridge.exposeInMainWorld("codeshell", {
       text: string;
       goal?: string | GoalConfig;
       disableGoal?: boolean;
+      goalReplyKey?: string;
       clientMessageId?: string;
       attachments?: InputAttachmentMeta[];
     }): Promise<{ ok: boolean; reason?: string; text?: string; streamed?: boolean }> =>
       ipcRenderer.invoke("externalRuntime:send", payload),
     interrupt: (sessionId: string): Promise<void> =>
       ipcRenderer.invoke("externalRuntime:interrupt", sessionId),
+    answerRunningGoal: (
+      sessionId: string,
+      key: string,
+      answer: string,
+      clientMessageId?: string,
+    ): Promise<boolean> =>
+      ipcRenderer.invoke(
+        "externalRuntime:answerRunningGoal",
+        sessionId,
+        key,
+        answer,
+        clientMessageId,
+      ),
     yieldGoal: (sessionId: string): Promise<boolean> =>
       ipcRenderer.invoke("externalRuntime:yieldGoal", sessionId),
     stop: (sessionId: string): Promise<void> => {

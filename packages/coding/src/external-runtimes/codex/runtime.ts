@@ -563,6 +563,20 @@ export class CodexRuntime {
     };
   }
 
+  async steer(text: string): Promise<void> {
+    const turnId = this.activeTurn?.id;
+    if (!this.threadId || !turnId) throw new Error("No active Codex turn");
+    await this.client.request(
+      "turn/steer",
+      {
+        threadId: this.threadId,
+        expectedTurnId: turnId,
+        input: [{ type: "text", text, text_elements: [] }],
+      },
+      CRITICAL_RPC_TIMEOUT_MS,
+    );
+  }
+
   /**
    * Interrupt the active turn.
    *

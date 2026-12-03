@@ -584,7 +584,7 @@ finally { release() }
 
 #### 3.4.7 Feature flags（`settings/feature-flags.ts`）
 
-`FEATURE_FLAGS`：`web_search`(T)、`shell_tool`(T)、`fast_mode`(F)、`undo`(F)、`shell_snapshot`(F)、`external_agent_runtime`(T)、`external_host_tools`(T)、`optimization_lab`(F，Desktop 据此决定是否把 optimization-lab 模块加进 `CODE_SHELL_CAPABILITY_MODULES`)、`computer_use_cua`(F)。`isFeatureEnabled(overrides, name)`：布尔覆盖值优先，否则默认；`resolveFeatureFlags` 给 `/features` 用；未知名在 settings 中被容忍但永远视为关。
+`FEATURE_FLAGS`：`web_search`(T)、`shell_tool`(T)、`fast_mode`(F)、`undo`(F)、`shell_snapshot`(F)、`external_agent_runtime`(T)、`external_host_tools`(T)、`optimization_lab`(F，Desktop 据此决定是否把 optimization-lab 模块加进 `CODE_SHELL_CAPABILITY_MODULES`)、`computer_use_cua_global`(F)。`isFeatureEnabled(overrides, name)`：布尔覆盖值优先，否则默认；`resolveFeatureFlags` 给 `/features` 用；未知名在 settings 中被容忍但永远视为关。
 
 #### 3.4.8 迁移 / hook provenance / recovery
 

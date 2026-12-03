@@ -358,7 +358,7 @@ process.once("SIGTERM", () => {
 
 try {
   const decision = initCuaComputerUse({
-    flags: scenario === "disabled" ? {} : { computer_use_cua: true },
+    flags: scenario === "disabled" ? {} : { computer_use_cua_global: true },
     platform: "darwin",
     isPackaged: false,
     appPath,

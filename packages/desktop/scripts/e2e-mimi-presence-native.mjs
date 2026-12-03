@@ -155,7 +155,7 @@ try {
   await mkdir(isolated.codeShellHome, { recursive: true });
   await writeFile(
     join(isolated.codeShellHome, "settings.json"),
-    JSON.stringify({ autoUpdates: false, featureFlags: { computer_use_cua: false } }),
+    JSON.stringify({ autoUpdates: false, featureFlags: { computer_use_cua_global: false } }),
   );
   app = await launchCodeShellElectron(
     {

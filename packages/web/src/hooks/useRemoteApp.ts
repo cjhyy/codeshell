@@ -216,6 +216,8 @@ export interface RemoteApp {
     /** Retry an earlier intent whose delivery could not be confirmed. The host
      *  ignores an ID it already recorded, so the task never runs twice. */
     clientMessageId?: string;
+    /** The conversation displayed by a session-bound composer. */
+    expectedSessionId?: string;
     /** The frame reached the socket but neither acceptance nor rejection
      *  arrived (lost connection or timeout): the host may have run it. */
     onUncertain?: (clientMessageId: string) => void;
@@ -225,8 +227,8 @@ export interface RemoteApp {
     onRejected?: (reason: string) => void;
   }) => Promise<boolean>;
   stopRun: () => void;
-  selectSession: (id: string) => void;
-  newSession: (target?: MobileSessionCreateTarget, name?: string) => void;
+  selectSession: (id: string) => boolean;
+  newSession: (target?: MobileSessionCreateTarget, name?: string) => boolean;
   /** Omit roots to refresh the current scope; [] selects all projects. */
   refreshSessions: (cwds?: string[]) => void;
   respondApproval: (
@@ -313,14 +315,6 @@ const PATH_SCOPED = new Set([
   "Grep",
   "ApplyPatch",
 ]);
-
-function projectContextCwd(
-  cwd: string | null | undefined,
-  projects: MobileProjectMeta[],
-): string | null | undefined {
-  if (!cwd) return cwd;
-  return projectForCwd(cwd, projects)?.path ?? cwd;
-}
 
 export interface RemoteAppOptions {
   /** Browser host features may observe notifications without opening a second
@@ -2570,6 +2564,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       permissionMode?: PermissionMode;
       modelTraceSource?: string;
       clientMessageId?: string;
+      expectedSessionId?: string;
       onUncertain?: (clientMessageId: string) => void;
       onRetired?: () => void;
       onRejected?: (reason: string) => void;
@@ -2579,6 +2574,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         input.onRejected?.(reason);
         return false;
       };
+      if (
+        input.expectedSessionId &&
+        (boundSessionRef.current !== input.expectedSessionId || activeRoomIdRef.current)
+      ) {
+        return reject("当前会话已改变，请回到原会话后再发送。");
+      }
       const permissionMode = input.permissionMode ?? permissionModeRef.current;
       const text = input.text.trim();
       if (!text && input.attachments.length === 0) return reject("请输入消息或添加附件后再发送。");
@@ -2827,7 +2828,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     (id: string) => {
       if (!socketOnlineRef.current) {
         setNotice(t("mobile.connection.offlineTitle"));
-        return;
+        return false;
       }
       conversationRevisionRef.current += 1;
       unsentCreatedSessionRef.current = null;
@@ -2867,6 +2868,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       if (!outputClient.begin(id)) {
         requestSessionHistory(id, true);
       }
+      return true;
     },
     [
       clearSessionUnread,
@@ -3061,7 +3063,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       if (!created) {
         if (!failSessionCreation()) setSessionCreationFailures((value) => value + 1);
         setNotice(t("mobile.notice.createOffline"));
-        return;
+        return false;
       }
       outputClient.cancel();
       conversationRevisionRef.current += 1;
@@ -3132,6 +3134,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       setLoadingKey("sessionHistory", false);
       setLoadingKey("roomHistory", false);
       dispatchChat({ kind: "reset" });
+      return true;
     },
     [socket, setLoadingKey, setNotice, failSessionCreation],
   );
@@ -3295,7 +3298,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   useEffect(() => {
     if (socket.status !== "online") setRuntimeModelsLoading(false);
   }, [socket.status]);
-  const activeContextCwd = projectContextCwd(activeCwd, projects);
+  const activeContextCwd = projectForCwd(activeCwd, projects)?.path ?? activeCwd;
   activeCwdRef.current = activeContextCwd;
 
   useEffect(() => {

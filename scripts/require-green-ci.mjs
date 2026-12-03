@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 /** "green" | "red" | "pending" for one commit's ci.yml runs, newest first. */
 export function ciVerdict(runs, sha) {
   const own = runs.filter(
-    (run) => run.head_sha === sha && (run.event === "push" || run.event === "workflow_dispatch"),
+    (run) => run.head_sha === sha && run.head_branch === "main" && (run.event === "push" || run.event === "workflow_dispatch"),
   );
   const latest = own[0];
   if (!latest || latest.status !== "completed") return "pending";
@@ -43,7 +43,7 @@ async function main() {
     deadline = Date.now() + Number(process.env.CI_WAIT_MINUTES ?? 60) * 60_000;
   if (!repo || !token || !sha)
     throw new Error("GITHUB_REPOSITORY, GITHUB_TOKEN and a sha are required");
-  const url = `https://api.github.com/repos/${repo}/actions/workflows/ci.yml/runs?head_sha=${sha}&per_page=50`;
+  const url = `https://api.github.com/repos/${repo}/actions/workflows/ci.yml/runs?head_sha=${sha}&branch=main&per_page=50`;
   for (;;) {
     const response = await fetchCiRuns(url, {
       headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json" },

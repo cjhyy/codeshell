@@ -354,6 +354,19 @@ export class ExternalRuntimeSessionRecorder {
       );
   }
 
+  recordGoalReply(text: string, clientMessageId: string = randomUUID()): StreamEvent {
+    this.assertOwner();
+    const user = this.transcript.appendMessage("user", text, {
+      clientMessageId,
+      displayText: text,
+    });
+    this.transcript.sync();
+    return this.appendOutput({
+      ...outputUserMessage(user.data, this.sessionId, this.cwd),
+      timestamp: user.timestamp,
+    });
+  }
+
   recordControlOutput(event: StreamEvent): StreamEvent {
     if (this.runClosed) throw new Error("Session output run is closed");
     return this.appendOutput(event);

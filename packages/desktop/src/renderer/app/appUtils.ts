@@ -133,13 +133,17 @@ export function quickChatLiveTurnActive(state: MessagesReducerState, busy: boole
 }
 
 export function resolveMainComposerBucket(
-  request: string | { bucket?: string; continueGoal?: boolean } | undefined,
+  request: string | { bucket?: string; continueGoal?: boolean; goalReplyKey?: string } | undefined,
   renderedBucket: string,
   activeBucket: string,
 ): string {
   const requestedBucket = typeof request === "object" ? request.bucket : request;
   // A goal answer belongs to its displayed question even if selection changed.
-  if (typeof request === "object" && request.continueGoal && requestedBucket)
+  if (
+    typeof request === "object" &&
+    (request.continueGoal || request.goalReplyKey) &&
+    requestedBucket
+  )
     return requestedBucket;
   if (requestedBucket === renderedBucket && renderedBucket !== activeBucket) {
     return activeBucket;

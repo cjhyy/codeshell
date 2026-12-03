@@ -67,7 +67,7 @@ async function start(name) {
   await mkdir(isolated.codeShellHome, { recursive: true });
   await writeFile(
     join(isolated.codeShellHome, "settings.json"),
-    JSON.stringify({ autoUpdates: false, featureFlags: { computer_use_cua: true } }),
+    JSON.stringify({ autoUpdates: false, featureFlags: { computer_use_cua_global: true } }),
   );
   await seedOfflinePluginBootstrap(isolated.codeShellHome);
   instance.app = await launchCodeShellElectron({

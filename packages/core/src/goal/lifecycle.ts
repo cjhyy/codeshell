@@ -166,6 +166,8 @@ export type GoalWaitKind = "background" | "user";
  */
 export interface GoalWaitQuestion {
   text: string;
+  /** A host-accepted answer, fenced to the version of the question it answered. */
+  answer?: { revision: number; text: string };
   detail?: Record<string, unknown>;
 }
 
@@ -187,11 +189,22 @@ function decodeGoalRunId(value: unknown): string | undefined {
 
 function decodeGoalWaitQuestion(value: unknown): GoalWaitQuestion | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const { text, detail } = value as Record<string, unknown>;
+  const { text, detail, answer } = value as Record<string, unknown>;
   if (typeof text !== "string" || !text.trim() || text.length > MAX_GOAL_QUESTION_CHARS)
     return undefined;
   return {
     text,
+    ...(answer &&
+    typeof answer === "object" &&
+    "revision" in answer &&
+    "text" in answer &&
+    typeof answer.revision === "number" &&
+    Number.isSafeInteger(answer.revision) &&
+    typeof answer.text === "string" &&
+    answer.text.trim() &&
+    answer.text.length <= MAX_GOAL_QUESTION_CHARS
+      ? { answer: { revision: answer.revision, text: answer.text } }
+      : {}),
     ...(detail && typeof detail === "object" && !Array.isArray(detail)
       ? { detail: detail as Record<string, unknown> }
       : {}),

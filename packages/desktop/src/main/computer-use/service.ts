@@ -2,7 +2,7 @@
  * Wiring for the Computer Use spike: decides whether the helper-owned Cua Driver
  * runs, and what the worker sees as the host-owned MCP server.
  *
- * Off unless the user-level flag `computer_use_cua` is on, the platform is
+ * Off unless the user-level flag `computer_use_cua_global` is on, the platform is
  * macOS and a cua-driver executable is found. When off, the worker env value
  * is always cleared so an inherited shell variable cannot inject servers.
  */
@@ -63,7 +63,7 @@ function disabled(
 
 /** Create (but do not start) the process-wide host when every gate passes. */
 export function initCuaComputerUse(inputs: CuaComputerUseInputs): CuaComputerUseDecision {
-  if (!isFeatureEnabled(inputs.flags, "computer_use_cua")) return disabled("flag_off", inputs.log);
+  if (!isFeatureEnabled(inputs.flags, "computer_use_cua_global")) return disabled("flag_off", inputs.log);
   // Windows/Linux embedding exists upstream but is out of scope for the spike.
   if (inputs.platform !== "darwin") return disabled("unsupported_platform", inputs.log);
   const bundle = resolveComputerUseBundle({

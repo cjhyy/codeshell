@@ -58,7 +58,7 @@ try {
     join(isolated.codeShellHome, "settings.json"),
     JSON.stringify({
       autoUpdates: false,
-      featureFlags: { computer_use_cua: true },
+      featureFlags: { computer_use_cua_global: true },
       credentials: [
         { id: "fixture", catalogId: "deepseek", apiKey: "fixture", baseUrl: provider.baseUrl },
       ],

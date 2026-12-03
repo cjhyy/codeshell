@@ -134,6 +134,7 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
         attachments?: unknown;
         goal?: unknown;
         disableGoal?: unknown;
+        goalReplyKey?: unknown;
       },
     ) => {
       const service = deps.externalRuntimeService();
@@ -144,6 +145,17 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
       const goal = parseExternalGoalInput(payload?.goal);
       if (payload?.disableGoal !== undefined && typeof payload.disableGoal !== "boolean") {
         throw new Error("disableGoal must be a boolean");
+      }
+      const goalReplyKey = payload?.goalReplyKey;
+      if (
+        goalReplyKey !== undefined &&
+        (typeof goalReplyKey !== "string" ||
+          !goalReplyKey ||
+          goalReplyKey.length > MAX_EXTERNAL_RUNTIME_TEXT_CHARS ||
+          goal ||
+          payload.disableGoal)
+      ) {
+        throw new Error("invalid goal reply target");
       }
       if (text.length > MAX_EXTERNAL_RUNTIME_TEXT_CHARS) {
         throw new Error("external runtime message is too large");
@@ -213,11 +225,39 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
           text,
           ...(goal ? { goal } : {}),
           ...(payload.disableGoal === true ? { disableGoal: true } : {}),
+          ...(goalReplyKey ? { goalReplyKey } : {}),
           ...(clientMessageId ? { clientMessageId } : {}),
           ...(attachments.length > 0 ? { attachments } : {}),
         },
         event.sender.id,
       );
+    },
+  );
+
+  ipcMain.handle(
+    "externalRuntime:answerRunningGoal",
+    (event, sessionId: unknown, key: unknown, answer: unknown, clientMessageId?: unknown) => {
+      assertDesktopSessionId(sessionId);
+      if (
+        typeof key !== "string" ||
+        !key ||
+        key.length > MAX_EXTERNAL_RUNTIME_TEXT_CHARS ||
+        typeof answer !== "string" ||
+        !answer.trim() ||
+        answer.length > 64 * 1024
+      )
+        throw new Error("Invalid Goal answer.");
+      if (
+        clientMessageId !== undefined &&
+        (typeof clientMessageId !== "string" ||
+          !clientMessageId ||
+          clientMessageId.length > MAX_EXTERNAL_RUNTIME_ID_CHARS ||
+          clientMessageId.includes("\0"))
+      )
+        throw new Error("Invalid external runtime clientMessageId");
+      const service = deps.externalRuntimeService();
+      if (!service) throw new Error("External runtime service unavailable.");
+      return service.answerRunningGoal(sessionId, key, answer, event.sender.id, clientMessageId);
     },
   );
 

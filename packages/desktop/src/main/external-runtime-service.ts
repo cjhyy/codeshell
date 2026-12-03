@@ -1,3 +1,4 @@
+import { goalReplyKey } from "../shared/goal-questions.js";
 import { askUserApprovalRequest } from "./external-runtime-approvals.js";
 /**
  * Desktop wiring for external Agent Runtimes (Codex / Claude Code).
@@ -47,12 +48,7 @@ import {
   type StreamEvent,
   type TerminalReason,
 } from "@cjhyy/code-shell-core";
-import {
-  isFeatureEnabled,
-  type FeatureFlagOverrides,
-  type ToolContext,
-  type ToolVisibilityInputs,
-} from "@cjhyy/code-shell-core/extension";
+import { isFeatureEnabled, type ToolVisibilityInputs } from "@cjhyy/code-shell-core/extension";
 import {
   canonicalKey,
   needsIndependentOutput,
@@ -60,7 +56,6 @@ import {
   withModelTraceContext,
   BackgroundContinuationController,
   type BackgroundResultDelivery,
-  type NotificationResultClaim,
 } from "@cjhyy/code-shell-core/internal";
 import { getTrustCachedSync } from "./trust-store.js";
 import { dlog } from "./desktop-logger.js";
@@ -87,10 +82,7 @@ import {
 } from "./external-runtime-operations.js";
 import { createExternalRuntimeSourceContext } from "./external-runtime-source-context.js";
 import { EXTERNAL_GOAL_TOOL_CATALOG, runExternalGoalTool } from "./external-runtime-goal-tools.js";
-import {
-  externalMimiToolInstructions,
-  type ExternalRuntimeMimiHost,
-} from "./external-runtime-mimi-tools.js";
+import { externalMimiToolInstructions } from "./external-runtime-mimi-tools.js";
 import {
   bindExternalRuntimeProfile,
   externalRuntimeProfileInstructions,
@@ -98,7 +90,7 @@ import {
   requestedExternalRuntimeProfile,
 } from "./external-runtime-profile.js";
 import { startExternalRuntimeTrace } from "./external-runtime-tracing.js";
-import type { ExternalRuntimeMemory } from "./external-runtime-memory.js";
+import type { ExternalRuntimeServiceDeps } from "./external-runtime-service-deps.js";
 import { assertOutputHistoryWriteAvailable } from "./session-output-history-lease.js";
 import { ExternalRuntimeDeltaBuffer } from "./external-runtime-delta-buffer.js";
 import { notifyRunInterrupted, notifyRunStopRequested } from "./run-stop-signals.js";
@@ -123,6 +115,11 @@ import {
   type SessionRunTrigger,
 } from "./external-runtime-run-envelope.js";
 
+export type {
+  ExternalRuntimeBackgroundWorkDelivery,
+  ExternalRuntimeServiceDeps,
+} from "./external-runtime-service-deps.js";
+
 /**
  * `code` of the refusal to change a runtime's model/permission/instructions
  * while its run is open. Callers branch on this, never on the message text.
@@ -132,6 +129,7 @@ export const EXTERNAL_RUNTIME_CONFIGURATION_LOCKED = "EXTERNAL_RUNTIME_CONFIGURA
 export type DesktopExternalRuntimeTurnInput = ExternalRuntimeTurnInput & {
   goal?: string | GoalConfig;
   disableGoal?: boolean;
+  goalReplyKey?: string;
   /** Trusted host projection of materialized attachments; never vendor input. */
   transcriptContent?: string;
   /** Host observation label; never forwarded into vendor CLI input. */
@@ -178,89 +176,6 @@ export interface ExternalRuntimeStartRequest {
   assertStartAuthority?: () => void;
   /** Refresh durable workspace/model authority before the synchronous native document check. */
   refreshStartAuthority?: () => Promise<void>;
-}
-
-/**
- * Main-process delivery path for notificationQueue work launched by an external
- * runtime. Kept as an injected dependency so the service is testable without
- * subscribing every test instance to process-global singletons.
- */
-export interface ExternalRuntimeBackgroundWorkDelivery {
-  subscribe(listener: (sessionId: string, event: StreamEvent) => void): () => void;
-  /** Reserve original result envelopes until the provider accepts the input. */
-  claimResults(sessionId: string): NotificationResultClaim | undefined;
-  hasPending(sessionId: string): boolean;
-  /** Finite work that will publish a completion notification for this Session. */
-  hasRunning(sessionId: string): boolean;
-  /** Display labels of that running work, for the Goal's waiting marker. */
-  listRunning?(sessionId: string): Array<{ kind: string; label: string }>;
-  /** Abort jobs and clear queued results when their owning Session closes. */
-  dropSession(sessionId: string): void;
-}
-
-export interface ExternalRuntimeServiceDeps {
-  /** Resolved feature flags for this workspace. */
-  featureFlags: () => FeatureFlagOverrides;
-  /**
-   * Register a session that main owns but `agent/run` never created
-   * (AgentBridge.registerExternalSession): reserves the session, registers its
-   * browser bucket, and claims the panel owner when there is a window.
-   *
-   * Paired with `releaseExternalSession` — both halves come from the same
-   * object so the several registries they touch cannot be half-updated.
-   */
-  registerSession: (sessionId: string, cwd: string, webContentsId?: number) => void;
-  /** Undo registerSession (AgentBridge.releaseExternalSession). */
-  releaseSession: (sessionId: string) => void;
-  /** Forward translated events to the renderer. */
-  emit: (sessionId: string, event: StreamEvent) => void;
-  /** Resolve stable project authority from Desktop's main-owned registry. */
-  resolveProjectBinding: (cwd: string) => SessionProjectBinding | undefined;
-  /** Keep renderer-side Stop routing in sync even when main starts the runtime. */
-  sessionStateChanged?: (sessionId: string, active: boolean, ownerWebContentsId?: number) => void;
-  /** Injectable for deterministic tests; production reads the fail-closed sync cache. */
-  projectTrust?: (cwd: string) => "trusted" | "untrusted" | "unknown";
-  /** Host seams the exposed tools need (panels, browser, …). */
-  toolContextOverrides?: (sessionId: string) => Partial<ToolContext>;
-  /**
-   * Ask the user to approve a tool call.
-   *
-   * Without this the host has no `approvalBackend`, and an `ask` decision fails
-   * closed with no prompt — safe, but indistinguishable from "the runtime is
-   * broken" for anyone watching. Supplying it is what turns a silent refusal
-   * into a dialog.
-   */
-  requestApproval?: (
-    sessionId: string,
-    request: { toolName: string; [key: string]: unknown },
-    /** `signal`: abort withdraws the prompt from every client. */
-    options?: { signal?: AbortSignal },
-  ) => Promise<{
-    approved: boolean;
-    reason?: string;
-    answer?: string;
-    /** "Allow for this session": honored per request kind, never assumed. */
-    always?: boolean;
-    scope?: "once" | "session" | "project";
-  }>;
-  /** A message somebody sent was accepted: per-request host state starts over. */
-  userTurnInterrupted?: (sessionId: string) => void;
-  userTurnStarted?: (sessionId: string) => void;
-  /** Drop any prompt still on screen for a session that is going away. */
-  cancelApprovals?: (sessionId: string) => void;
-  /** Mimi's handlers in Main (NotifyMe, ReportToMimi); read at each start, with Host tools on. */
-  mimiTools?: () => ExternalRuntimeMimiHost | undefined;
-  /** Enables real DriveAgent background delivery for external runtimes. */
-  backgroundWork?: ExternalRuntimeBackgroundWorkDelivery;
-  /** Injectable sidecar writer; failure must never orphan an otherwise-live runtime. */
-  writeBinding?: typeof writeExternalRuntimeBinding;
-  /** Resolve the executable before reserving resources; injectable for tests. */
-  prepareCodexLaunch?: (cwd: string) => Promise<CodexLaunch>;
-  /** Start the provider runtime; injectable for tests (production: the real CLI). */
-  startSession?: typeof startExternalRuntimeSession;
-  providerFactories?: Parameters<typeof startExternalRuntimeSession>[0]["providerFactories"];
-  /** Separate background maintenance; never lends the foreground CLI or tool lease. */
-  memory?: Pick<ExternalRuntimeMemory, "schedule" | "cancel" | "dispose">;
 }
 
 interface ExternalRuntimeAuthority {
@@ -1655,6 +1570,15 @@ export class ExternalRuntimeService {
       ) {
         throw new Error("External goals require host tools and execution mode, not plan mode");
       }
+      // Check the actual question inside the serialized submission slot. Another
+      // window may have answered or replaced it since the click.
+      if (
+        turnInput.goalReplyKey !== undefined &&
+        turnInput.goalReplyKey !==
+          goalReplyKey(inheritedGoal, this.goals.pendingQuestion(sessionId))
+      ) {
+        throw new Error("This Goal question is no longer open.");
+      }
       // Application conflicts are rejected before mutating any run buffers or Goal.
       entry.recorder.assertNewSubmission(turnInput);
       // Only a message somebody sent answers a wait_for_user question or resumes
@@ -1712,6 +1636,7 @@ export class ExternalRuntimeService {
       const {
         goal: _goal,
         disableGoal: _disableGoal,
+        goalReplyKey: _goalReplyKey,
         modelTraceSource: _modelTraceSource,
         trigger: _trigger,
         ...providerInput
@@ -2104,6 +2029,58 @@ export class ExternalRuntimeService {
   isRunActive(sessionId: string): boolean {
     const entry = this.sessions.get(sessionId);
     return Boolean(entry?.lifecycle.active && entry.recorder.hasOpenRun);
+  }
+
+  answerRunningGoal(
+    sessionId: string,
+    key: string,
+    answer: string,
+    ownerId: number,
+    clientMessageId?: string,
+  ): boolean {
+    this.assertOwner(sessionId, ownerId);
+    this.workspaceMutations.assertAvailable(sessionId);
+    assertOutputHistoryWriteAvailable(sessionId);
+    const entry = this.sessions.get(sessionId);
+    const run = this.goals.running(sessionId);
+    if (!entry || !run || !entry.recorder.hasOpenRun || this.goals.isWaitingForUser(sessionId))
+      return false;
+    if (
+      !entry.lifecycle.active ||
+      entry.lifecycle.faulted ||
+      !entry.goalToolsAvailable ||
+      entry.recorder.outputFailed ||
+      !this.authorityStillCurrent(entry.cwd, entry.authority)
+    )
+      throw new Error("The runtime no longer owns this Goal.");
+    if (!this.goals.pendingQuestion(sessionId)) {
+      const previous = this.goals.lastUserReply(sessionId);
+      if (previous?.answer === answer && goalReplyKey(run.goal, previous.question) === key)
+        return true;
+    }
+    entry.recorder.assertNewSubmission({ text: answer, clientMessageId });
+    this.withGoalOutput(
+      sessionId,
+      (event) => this.emitSafely(sessionId, entry.recorder.recordControlOutput(event)),
+      () => this.goals.answerOpenQuestion(run, key, answer),
+    );
+    this.emitSafely(sessionId, entry.recorder.recordGoalReply(answer, clientMessageId));
+    // Codex can accept the reply in its running turn. Other providers can
+    // read it through the Goal tools or receive it in the next continuation.
+    const reply = run.unreadUserReply;
+    if (entry.session.steer && reply) {
+      void entry.session
+        .steer("The user answered your Goal question: " + JSON.stringify(reply))
+        .then(
+          () => {
+            if (run.unreadUserReply === reply) run.unreadUserReply = undefined;
+          },
+          () => {
+            /* The committed answer remains available through the Goal. */
+          },
+        );
+    }
+    return true;
   }
 
   /** Let queued user input in after the current provider turn; see `yieldAfterTurn`. */

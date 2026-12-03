@@ -255,15 +255,16 @@ export async function initializeDesktopComputerUse(options: {
   registerComputerUseSettingsIpc({
     ipcMain: options.ipcMain,
     isMainWindow: options.isMainWindow,
-    getEnabled: () => readUserFeatureFlags(options.cwd()).computer_use_cua === true,
+    getEnabled: () => readUserFeatureFlags(options.cwd()).computer_use_cua_global === true,
     saveEnabled: (enabled) => {
       const cwd = options.cwd();
       new SettingsManager(cwd, "full").mutateSettingsForScope("user", cwd, (current) => {
         const flags = current.featureFlags;
-        current.featureFlags = {
+        const next: Record<string, unknown> = {
           ...(flags && typeof flags === "object" && !Array.isArray(flags) ? flags : {}),
-          computer_use_cua: enabled,
         };
+        delete next.computer_use_cua;
+        current.featureFlags = { ...next, computer_use_cua_global: enabled };
       });
     },
     isActive: () => getCuaDriverHost()?.status().state === "running",

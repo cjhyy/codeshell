@@ -19,12 +19,14 @@ export interface QueuedItem {
   /** Structured run attachments that must accompany this queued draft. */
   attachments?: InputAttachmentMeta[];
   clientMessageId: string;
+  /** A reply may be delivered only to this open Goal question. */
+  goalReplyKey?: string;
 }
 
 export type QueuedInputState = Record<string, QueuedItem[]>;
 
 export function canSteerQueuedItem(item: QueuedItem): boolean {
-  return item.text.trim().length > 0;
+  return !item.goalReplyKey && item.text.trim().length > 0;
 }
 
 export interface SerialTaskQueue {
@@ -46,7 +48,7 @@ export function enqueueQueuedInput(
   id: string,
   text: string,
   clientMessageId = id,
-  payload: { displayText?: string; attachments?: InputAttachmentMeta[] } = {},
+  payload: Pick<QueuedItem, "displayText" | "attachments" | "goalReplyKey"> = {},
 ): QueuedInputState {
   const trimmed = text.trim();
   const displayText = (payload.displayText ?? text).trim();
@@ -55,10 +57,14 @@ export function enqueueQueuedInput(
   const item: QueuedItem = { id, text: trimmed, clientMessageId };
   if (displayText && displayText !== trimmed) item.displayText = displayText;
   if (attachments.length > 0) item.attachments = [...attachments];
-  return {
-    ...state,
-    [bucket]: [...(state[bucket] ?? []), item],
-  };
+  const list = state[bucket] ?? [];
+  if (payload.goalReplyKey) {
+    if (list.some((entry) => entry.goalReplyKey === payload.goalReplyKey)) return state;
+    item.goalReplyKey = payload.goalReplyKey;
+    // Answer the open question before ordinary messages can advance the Goal.
+    return { ...state, [bucket]: [item, ...list.filter((entry) => !entry.goalReplyKey)] };
+  }
+  return { ...state, [bucket]: [...list, item] };
 }
 
 export function dequeueQueuedInput(
@@ -103,16 +109,15 @@ export function removeQueuedInputAt(
 }
 
 /**
- * Remove the entry with `id` (used when the engine confirms it was injected via
- * the steer_injected event). No-op if absent (e.g. the user already deleted it).
+ * Remove delivered or withdrawn entries by ID, preserving anything queued since.
  */
 export function removeQueuedInputById(
   state: QueuedInputState,
   bucket: string,
-  id: string,
+  id: string | ReadonlySet<string>,
 ): QueuedInputState {
   const list = state[bucket] ?? [];
-  const rest = list.filter((item) => item.id !== id);
+  const rest = list.filter((item) => (typeof id === "string" ? item.id !== id : !id.has(item.id)));
   if (rest.length === list.length) return state;
   const next = { ...state };
   if (rest.length === 0) delete next[bucket];

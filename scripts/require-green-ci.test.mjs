@@ -2,11 +2,15 @@ import { equal } from "node:assert/strict";
 import { test } from "node:test";
 import { ciVerdict, fetchCiRuns } from "./require-green-ci.mjs";
 
-const run = (fields) => ({ head_sha: "abc", event: "push", status: "completed", ...fields });
+const run = (fields) => ({ head_sha: "abc", head_branch: "main", event: "push", status: "completed", ...fields });
 
 test("a newer failure supersedes an older successful run", () => {
   equal(ciVerdict([run({ conclusion: "failure" }), run({ conclusion: "success" })], "abc"), "red");
   equal(ciVerdict([run({ event: "workflow_dispatch", conclusion: "success" })], "abc"), "green");
+});
+
+test("a green manual run from a different branch cannot release the commit", () => {
+  equal(ciVerdict([run({ event: "workflow_dispatch", head_branch: "feature", conclusion: "success" })], "abc"), "pending");
 });
 
 test("queued, running or not yet started CI is waited for", () => {
