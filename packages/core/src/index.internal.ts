@@ -250,6 +250,7 @@ export {
 export { backgroundJobRegistry } from "./tool-system/builtin/background-jobs.js";
 export {
   observeBackgroundWorkChange,
+  reportBackgroundWorkChange,
   isBackgroundWorkChange,
   type BackgroundWorkChange,
   cancelBackgroundWorkForUI,

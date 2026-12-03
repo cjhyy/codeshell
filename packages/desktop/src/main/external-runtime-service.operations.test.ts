@@ -88,9 +88,11 @@ beforeEach(async () => {
     registerSession: () => {},
     releaseSession: () => {},
 
-    emit: (_sessionId, event) => {
-      if (event.type === "turn_complete")
-        queuedAtTerminal.push(mirror.noticeProbe(sessionId)?.queuedAtTerminal);
+    emit: (_sessionId, event, queue) => {
+      if (event.type === "turn_complete") {
+        expect(queue).toBe(mirror.noticeProbe(sessionId)?.queuedAtTerminal);
+        queuedAtTerminal.push(queue);
+      }
       events.push(event);
     },
     readMainAuthority: () => ({ projectTrusted: false }),

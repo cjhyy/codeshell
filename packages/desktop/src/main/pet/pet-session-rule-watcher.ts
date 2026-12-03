@@ -316,7 +316,11 @@ export class PetSessionRuleWatcher {
     marks: TurnMarks,
   ): Promise<void> {
     const { sessionId } = outcome;
-    if (this.options.isSessionBusy(sessionId)) {
+    const busy =
+      outcome.queuedAtTerminal === undefined
+        ? this.options.isSessionBusy(sessionId)
+        : outcome.queuedAtTerminal > 0;
+    if (busy) {
       // More work is queued; the follow-up turn reports it, even with no tools.
       this.carriedWork.add(sessionId);
       return;

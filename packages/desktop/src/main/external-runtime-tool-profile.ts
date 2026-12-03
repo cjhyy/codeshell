@@ -20,7 +20,7 @@ import {
 } from "./external-runtime-mimi-tools.js";
 
 import {
-  createExternalMainToolDispatch,
+  type createExternalMainToolDispatch,
   delegateExternalMainTools,
 } from "./external-runtime-interactive-tools.js";
 
@@ -43,7 +43,7 @@ export interface ExternalRuntimeToolProfile {
 /** External sessions discover the browser from a capability bit. The bridges stay in Main. */
 export function externalToolHostContext(context: Partial<ToolContext>): Partial<ToolContext> {
   const { browser, panels: _panels, injectCredentialToBrowser: _inject, ...host } = context;
-  return { ...host, delegatedBrowserAvailable: !!browser };
+  return { ...host, delegatedBrowserAvailable: !!browser || context.delegatedBrowserAvailable === true };
 }
 
 /** Compose one capability's catalog, reviewed exposure and matching tool grants together. */
@@ -52,6 +52,7 @@ export function createExternalRuntimeToolSurface(options: {
   hostToolsEnabled: boolean;
   planMode: boolean;
   sessionId: string;
+  createMainToolDispatch: typeof createExternalMainToolDispatch;
   mainToolBindings: Parameters<typeof createExternalMainToolDispatch>[1];
   captureMainToolAuthority(): () => boolean;
   mimiHost(): ExternalRuntimeMimiHost | undefined;
@@ -75,7 +76,7 @@ export function createExternalRuntimeToolSurface(options: {
       ? catalog
       : delegateExternalMainTools(
           catalog,
-          createExternalMainToolDispatch(
+          options.createMainToolDispatch(
             catalog,
             options.mainToolBindings,
             options.captureMainToolAuthority,

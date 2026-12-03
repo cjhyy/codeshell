@@ -389,6 +389,7 @@ export async function cancelBackgroundWorkForUI(input: {
 
 export {
   observeBackgroundWorkChange,
+  reportBackgroundWorkChange,
   isBackgroundWorkChange,
   type BackgroundWorkChange,
 } from "../../runtime/background-work-lifecycle.js";

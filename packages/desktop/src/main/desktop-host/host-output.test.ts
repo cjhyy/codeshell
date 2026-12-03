@@ -79,6 +79,23 @@ test("Host commits worker and external publications in one sequence before subse
   expect((await output.snapshot("work")).topLevelRunning).toBe(true);
 });
 
+test("terminal queue depth travels with its owned frame without entering the renderer stream", () => {
+  const stored = store();
+  const terminal = { type: "turn_complete", reason: "completed", outputRecovery: "incomplete" };
+  const publish = (queuedAtTerminal: number, event = terminal, owned = true) =>
+    stored.mutate({ type: "publish", sessionId: "work", event, owned, queuedAtTerminal }).frames;
+  const first = publish(1);
+  const second = publish(0);
+  expect([...first, ...second].map((f) => [f.envelope.seq, f.queuedAtTerminal])).toEqual([
+    [1, 1],
+    [2, 0],
+  ]);
+  expect(first[0]!.envelope.event).not.toHaveProperty("queuedAtTerminal");
+  expect(stored.snapshots.get("work").events[0]!.event).not.toHaveProperty("queuedAtTerminal");
+  expect(publish(9, { ...terminal, type: "text_delta" })[0]).not.toHaveProperty("queuedAtTerminal");
+  expect(publish(9, terminal, false)[0]).not.toHaveProperty("queuedAtTerminal");
+});
+
 test("a forgotten source cannot publish to a subsequent session lifetime", () => {
   const stored = store();
   stored.mutate({ type: "capture", sessionId: "work", sourceId: "old", workerRunning: false });

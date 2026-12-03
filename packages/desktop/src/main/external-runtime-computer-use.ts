@@ -1,3 +1,4 @@
+import type { ExternalNativeRuntimePolicy } from "../shared/external-runtime-native-policy.js";
 /**
  * Computer Use for external runtimes (Claude Code / Codex CLIs).
  *
@@ -224,42 +225,18 @@ export function presentCodexHostMcpApproval<T extends NativeApprovalRequest>(
   return computerUse ? { ...request, ...computerUse } : request;
 }
 
-/** Only Codex elicitations for host-declared MCP servers reach this hook. */
-export function codexHostAppApproval(
-  sessionId: string,
-  scopedTools: readonly string[],
-  isCurrent: () => boolean,
-  ask: (request: {
-    toolName: string;
-    args: Record<string, unknown>;
-    riskLevel: "high";
-    description: string;
-    sessionId: string;
-  }) => Promise<{ approved: boolean }>,
-) {
-  return async (call: {
-    serverName: string;
-    toolName?: string;
-    args?: Record<string, unknown>;
-    message?: string;
-  }) => {
-    if (!isCurrent()) return false;
-    if (
-      call.serverName === EXTERNAL_COMPUTER_USE_SERVER_NAME &&
-      call.toolName &&
-      scopedTools.includes(call.toolName)
-    )
-      return true;
-    const decision = await ask(
-      presentCodexHostMcpApproval({
-        sessionId,
-        toolName: `mcp__${call.serverName}__${call.toolName ?? "tool"}`,
-        args: call.args ?? {},
-        riskLevel: "high" as const,
-        description:
-          call.message ?? `Codex wants to use ${call.toolName ?? "a tool"} on ${call.serverName}.`,
-      }),
-    );
-    return decision.approved && isCurrent();
-  };
-}
+/** Built only in Main. Provider-facing tools are named in full to preserve the driver scope. */
+export const nativeRuntimePolicy: ExternalNativeRuntimePolicy = {
+  offer(input, flags) {
+    const result = externalComputerUseFor({
+      ...input, flags, hostToolsEnabled: isFeatureEnabled(flags, "external_host_tools"),
+      planMode: input.planMode === true, permissionMode: input.permissionMode,
+    });
+    if (!result.offered) return;
+    return { servers: result.servers, instructions: result.instructions,
+      gatedTools: (result.hostApprovalTools ?? []).filter(name => /^[a-z][a-z0-9_]{0,63}$/u.test(name))
+        .map(toolName => ({serverName: EXTERNAL_COMPUTER_USE_SERVER_NAME, toolName})) };
+  },
+  presentCodex: (_sessionId, card) => presentCodexHostMcpApproval(card),
+  presentClaude: (_sessionId, prompt) => claudeNativeApprovalRequest(prompt),
+};

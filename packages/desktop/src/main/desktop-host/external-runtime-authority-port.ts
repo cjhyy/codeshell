@@ -1,3 +1,7 @@
+import type {
+  ExternalNativeRuntimePolicy,
+  NativeRuntimeOffer,
+} from "../../shared/external-runtime-native-policy.js";
 import { PrivateHostPeer, type PrivatePort } from "../../host/native-peer.js";
 import {
   record,
@@ -16,7 +20,14 @@ export interface ExternalRuntimePortBinding {
   mainRoot: string;
   ownerWebContentsId?: number;
   assertCurrent(): void;
+  browserAvailable?(): boolean;
   executeTool: ExternalMainToolDispatch;
+  /** Captures Main's admitted start options. No permission or session selector arrives from the Host. */
+  nativePolicy?: {
+    offer(): NativeRuntimeOffer | undefined | Promise<NativeRuntimeOffer | undefined>;
+    presentCodex: ExternalNativeRuntimePolicy["presentCodex"];
+    presentClaude: ExternalNativeRuntimePolicy["presentClaude"];
+  };
   services: Pick<
     ExternalRuntimeServiceDeps,
     | "readMainAuthority"
@@ -25,6 +36,7 @@ export interface ExternalRuntimePortBinding {
     | "requestApproval"
     | "cancelApprovals"
     | "mimiTools"
+    | "userTurnStarted"
   >;
 }
 
@@ -38,11 +50,14 @@ export function serveExternalRuntimeAuthority(
   const lifetime = new AbortController();
   let claimed = false;
   let retired = false;
+  const workers = new Map<string, AbortController>();
   const activeTools = new Set<number>();
   let turn: { id: string; controller: AbortController } | undefined;
   function release() {
     retired = true;
     lifetime.abort();
+    for (const worker of workers.values()) worker.abort();
+    workers.clear();
     turn?.controller.abort();
     turn = undefined;
     if (!claimed) return;
@@ -58,6 +73,19 @@ export function serveExternalRuntimeAuthority(
     signal.throwIfAborted();
     binding.assertCurrent();
   }
+  function finishTurn(id: string) {
+    if (turn?.id !== id) return;
+    turn.controller.abort();
+    turn = undefined;
+  }
+  function beginTurn() {
+    assertLive(lifetime.signal);
+    if (!claimed) throw Error("External runtime session is not registered");
+    if (turn) finishTurn(turn.id);
+    const id = crypto.randomUUID();
+    turn = { id, controller: new AbortController() };
+    return { id, finish: () => finishTurn(id) };
+  }
   const peer: PrivateHostPeer = new PrivateHostPeer(
     port,
     async (method, envelope, requestSignal) => {
@@ -67,8 +95,30 @@ export function serveExternalRuntimeAuthority(
         release();
         return;
       }
+      if (method === "worker/end" && typeof input === "string") {
+        workers.get(input)?.abort();
+        workers.delete(input);
+        return;
+      }
+      if (method === "turn/end" && typeof input === "string") {
+        finishTurn(input);
+        return;
+      }
       assertLive(signal);
       if (method === "authority/read") return services.readMainAuthority(binding.mainRoot);
+      if (method === "session/capabilities" && input === null) {
+        const mimi = services.mimiTools?.();
+        return {
+          notify: !!mimi?.upsertRule,
+          report: !!mimi?.report,
+          browser: binding.browserAvailable?.() === true,
+        };
+      }
+      if (method === "native/offer" && input === null) {
+        const result = await binding.nativePolicy?.offer();
+        assertLive(signal);
+        return result;
+      }
       if (method === "start/authorize" && typeof input === "string") {
         await callbacks.authorizeStart(input);
         assertLive(signal);
@@ -82,23 +132,75 @@ export function serveExternalRuntimeAuthority(
         return;
       }
       if (!claimed) throw Error("External runtime session is not registered");
+      if (method === "user/started" && input === null) return services.userTurnStarted?.(sessionId);
+      if (method === "turn/begin" && input === null) {
+        if (turn) throw Error("External runtime turn is already active");
+        return beginTurn().id;
+      }
       if (method === "input/authorize" && typeof input === "string") {
         await callbacks.authorizeInput(input);
         assertLive(signal);
         return;
       }
-      if (!record(envelope) || !turn || envelope.turn !== turn.id) {
-        throw Error("External runtime turn expired");
+      if (!record(envelope)) throw Error("External runtime turn expired");
+      if (typeof envelope.worker === "string") {
+        const worker = workers.get(envelope.worker);
+        if (!worker || (method !== "native/codexCard" && method !== "approval/request"))
+          throw Error("External runtime worker approval expired");
+        signal = AbortSignal.any([signal, worker.signal]);
+      } else {
+        if (!turn || envelope.turn !== turn.id) throw Error("External runtime turn expired");
+        signal = AbortSignal.any([signal, turn.controller.signal]);
+        if (method === "worker/begin" && envelope.data === null) {
+          if (workers.size >= 128) throw Error("Too many external runtime worker approvals");
+          const id = crypto.randomUUID();
+          workers.set(id, new AbortController());
+          return id;
+        }
       }
-      signal = AbortSignal.any([signal, turn.controller.signal]);
       input = envelope.data;
+      if (
+        (method === "native/codexCard" || method === "native/claudeCard") &&
+        binding.nativePolicy &&
+        record(input) &&
+        typeof input.toolName === "string" &&
+        input.toolName.length <= 512
+      ) {
+        const name = input.toolName;
+        const card =
+          method === "native/codexCard"
+            ? await binding.nativePolicy.presentCodex(sessionId, {
+                ...input,
+                toolName: name,
+                sessionId,
+              })
+            : record(input.input)
+              ? await binding.nativePolicy.presentClaude(sessionId, {
+                  toolName: name,
+                  input: input.input,
+                })
+              : undefined;
+        assertLive(signal);
+        if (!card) throw Error("Invalid native approval presentation");
+        return card;
+      }
       if (method === "approval/cancel") return services.cancelApprovals?.(sessionId);
       if (method === "approval/request" && record(input) && typeof input.toolName === "string") {
         if (!services.requestApproval) return { approved: false, reason: "Approval unavailable" };
         const { toolName, args, description, riskLevel } = input;
         const result = await services.requestApproval(
           sessionId,
-          { toolName, args, description, riskLevel },
+          {
+            toolName,
+            args,
+            description,
+            riskLevel,
+            ...(input.onceOnly === true ? { onceOnly: true } : {}),
+            ...(record(input.computerUse) ? { computerUse: input.computerUse } : {}),
+            ...(typeof input.method === "string"
+              ? { method: input.method, params: input.params }
+              : {}),
+          },
           { signal },
         );
         assertLive(signal);
@@ -184,39 +286,64 @@ export function serveExternalRuntimeAuthority(
   );
   return {
     callbacks,
-    beginTurn() {
-      assertLive(lifetime.signal);
-      if (!claimed) throw Error("External runtime session is not registered");
-      turn?.controller.abort();
-      const current = { id: crypto.randomUUID(), controller: new AbortController() };
-      turn = current;
-      return {
-        id: current.id,
-        finish() {
-          current.controller.abort();
-          if (turn === current) turn = undefined;
-        },
-      };
-    },
+    retired: lifetime.signal,
+    waitUntilBound: (signal?: AbortSignal) => peer.call<void>("authority/bound", null, signal),
+    beginTurn,
     close: () => peer.close(),
   };
 }
 
 /** Tracks Main's existing reservations through a Host restart. Close the old authority before replacement. */
 export class NativeExternalRuntimePorts {
-  private readonly sessions = new Map<string, ReturnType<typeof serveExternalRuntimeAuthority>>();
-  open(binding: ExternalRuntimePortBinding, port: PrivatePort) {
-    if (this.sessions.has(binding.sessionId) || this.sessions.size >= 128) {
+  private readonly sessions = new Map<
+    string,
+    Set<ReturnType<typeof serveExternalRuntimeAuthority>>
+  >();
+  private readonly claims = new Map<string, symbol>();
+  private readonly ports = new Set<ReturnType<typeof serveExternalRuntimeAuthority>>();
+
+  open(binding: ExternalRuntimePortBinding, port: PrivatePort, candidate = false) {
+    const { sessionId, services } = binding;
+    const session =
+      this.sessions.get(sessionId) ?? new Set<ReturnType<typeof serveExternalRuntimeAuthority>>();
+    if ((!candidate && session.size) || this.ports.size >= 128) {
       port.close();
       throw Error("External runtime Main authority port unavailable");
     }
-    const server = serveExternalRuntimeAuthority(port, binding, () =>
-      this.sessions.delete(binding.sessionId),
+    // A replacement may preflight while the current provider still owns this Session.
+    // Only one port can hold its actual browser/window registration.
+    const identity = Symbol();
+    const server = serveExternalRuntimeAuthority(
+      port,
+      {
+        ...binding,
+        services: {
+          ...services,
+          registerSession: (...args) => {
+            if (this.claims.has(sessionId))
+              throw Error("External runtime Session is already registered");
+            services.registerSession(...args);
+            this.claims.set(sessionId, identity);
+          },
+          releaseSession: (id) => {
+            if (this.claims.get(sessionId) !== identity) return;
+            this.claims.delete(sessionId);
+            services.releaseSession(id);
+          },
+        },
+      },
+      () => {
+        this.ports.delete(server);
+        session.delete(server);
+        if (!session.size) this.sessions.delete(sessionId);
+      },
     );
-    this.sessions.set(binding.sessionId, server);
+    session.add(server);
+    this.sessions.set(sessionId, session);
+    this.ports.add(server);
     return server;
   }
   disconnect() {
-    for (const server of this.sessions.values()) server.close();
+    for (const server of this.ports) server.close();
   }
 }

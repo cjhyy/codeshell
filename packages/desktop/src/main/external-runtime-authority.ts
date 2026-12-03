@@ -9,6 +9,7 @@ export interface ExternalRuntimeMainAuthority {
 
 export interface ExternalRuntimeAuthority extends ExternalRuntimeMainAuthority {
   key: string;
+  sessionId?: string;
   cwdKey: string;
   mainRoot: string;
   mainRootKey: string;
@@ -23,11 +24,15 @@ export class ExternalRuntimeAuthorities {
   private readonly epochs = new Map<string, number>();
 
   constructor(
-    private readonly readMainAuthority: (mainRoot: string) => ExternalRuntimeMainAuthority,
+    private readonly readMainAuthority: (
+      mainRoot: string,
+      sessionId?: string,
+    ) => ExternalRuntimeMainAuthority,
   ) {}
 
   capture(
     request: {
+      sessionId?: string;
       cwd: string;
       mainRoot?: string;
       permissionMode?: PermissionMode;
@@ -38,7 +43,7 @@ export class ExternalRuntimeAuthorities {
     const cwdKey = canonicalKey(request.cwd);
     const mainRoot = request.mainRoot ?? request.cwd;
     const mainRootKey = canonicalKey(mainRoot);
-    const { projectBinding, projectTrusted } = this.readMainAuthority(mainRoot);
+    const { projectBinding, projectTrusted } = this.readMainAuthority(mainRoot, request.sessionId);
     const values = {
       cwdKey,
       mainRoot,
@@ -54,7 +59,11 @@ export class ExternalRuntimeAuthorities {
       epoch: this.epochs.get(cwdKey) ?? 0,
       mainRootEpoch: this.epochs.get(mainRootKey) ?? 0,
     };
-    return { ...values, key: JSON.stringify(values) };
+    return {
+      ...values,
+      ...(request.sessionId && { sessionId: request.sessionId }),
+      key: JSON.stringify(values),
+    };
   }
 
   wasRevoked(snapshot: ExternalRuntimeAuthority): boolean {

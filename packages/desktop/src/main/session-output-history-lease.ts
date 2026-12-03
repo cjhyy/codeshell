@@ -3,6 +3,7 @@ import { OutputHistoryFence } from "../shared/output-history-fence.js";
 
 // Synchronous projection for native callers preparing work before it reaches Host.
 const native = new OutputHistoryFence();
+export const captureOutputHistoryWrite = (id: string) => native.capture(id);
 export const outputHistoryRecoveryRevision = (id: string) => native.revision(id);
 export const assertOutputHistoryWriteAvailable = (id: string, revision?: number) =>
   native.assertAvailable(id, revision);
