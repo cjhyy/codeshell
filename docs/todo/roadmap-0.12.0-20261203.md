@@ -197,7 +197,7 @@
 - **IN-1**：当前红在 Electron E2E 的 Cloud 选择器用例，main 上是通过的；手机构建重跑已经绿了。集成分支保留了各 PR 的原始提交，合并后 13 个单独的 PR 应该会自动标成已合并，没标的手动关掉；然后删掉对应的分支和工作树。
 - **IN-3**：推送分支、开 PR、过 CI。`docs/mimi-cua-companion.md` 的 Boundaries 一节要改：目标输入现在会等提示画出来，最多 180 ms。`mimi-action-timing` 的内容已经全部在集成分支里，可以删。
 - **IN-4**：先 rebase 到最新 main（#496、#500 改过同样 4 个文件），再推送、开 PR。
-- **IN-7**：截图目前一张都没产出：Android 卡在 Gradle 依赖解析，iOS 卡在 Expo 配置。
+- **IN-7**：[独立截图流程 #510](https://github.com/cjhyy/codeshell/pull/510) 与 [iOS 配对修复 #525](https://github.com/cjhyy/codeshell/pull/525) 已合入。已逐张核对并在仓库外归档连接、会话列表、对话三个画面。[Android 运行](https://github.com/cjhyy/codeshell/actions/runs/47100331400) 产出 3 张，[iOS 运行](https://github.com/cjhyy/codeshell/actions/runs/47130185144) 产出 iPhone、iPad 各 3 张。
 - **IN-8**：要入库的方案稿：
   - `mimi-main-session-20261203/`
   - `turn-completion-semantics-20261202.md`
