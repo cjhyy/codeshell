@@ -48,7 +48,7 @@ export interface ExternalRuntimeServiceDeps {
   /** Forward translated events to the renderer. */
   emit: (sessionId: string, event: StreamEvent, queuedAtTerminal?: number) => void;
   /** Resolve stable project authority from Desktop's main-owned registry. */
-  readMainAuthority: (mainRoot: string) => ExternalRuntimeMainAuthority;
+  readMainAuthority: (mainRoot: string, sessionId?: string) => ExternalRuntimeMainAuthority;
   /** Keep renderer-side Stop routing in sync even when main starts the runtime. */
   sessionStateChanged?: (sessionId: string, active: boolean, ownerWebContentsId?: number) => void;
   /** Host seams the exposed tools need (panels, browser, …). */
@@ -96,9 +96,13 @@ export interface ExternalRuntimeServiceDeps {
 
 
 /** Host and native composition supply the authority belonging to the process that owns the Session. */
-export interface ExternalRuntimeLifecycleDeps extends Omit<ExternalRuntimeServiceDeps, "registerSession" | "releaseSession"> {
+export interface ExternalRuntimeLifecycleDeps extends Omit<ExternalRuntimeServiceDeps, "registerSession" | "releaseSession" | "userTurnStarted" | "userTurnInterrupted"> {
   registerSession(sessionId: string, cwd: string, owner?: number): void | Promise<void>;
   releaseSession(sessionId: string): void | Promise<void>;
+  userTurnStarted?(sessionId: string): void | Promise<void>;
+  beforeInterrupt(sessionId: string, keepGoal: boolean): void | Promise<void>;
   captureHistoryWrite(sessionId: string): () => void;
+  /** Acquire native effects for exactly one physical provider round. */
+  openProviderTurn?(sessionId: string, signal: AbortSignal): Promise<() => Promise<void>>;
   createMainToolDispatch: typeof import("./external-runtime-interactive-tools.js").createExternalMainToolDispatch;
 }

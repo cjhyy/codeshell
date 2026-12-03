@@ -2,12 +2,14 @@ import {
   cancelBackgroundWorkForUI,
   listBackgroundWorkForUI,
 } from "@cjhyy/code-shell-core/internal";
+import type { HostedRuntimeBackground } from "../external-runtime-control.js";
 import type { AgentBridge } from "../agent-bridge.js";
 import type { TaskInboxBackgroundEntry, TaskInboxSourcesDeps } from "./task-inbox-sources.js";
 
 /** Native worker and external-runtime tools own independent process registries. */
 export function createTaskInboxBackgroundHost(options: {
   worker(): Pick<AgentBridge, "hasLiveWorker" | "requestWorker"> | null;
+  hosted?: () => HostedRuntimeBackground | undefined;
   readMain?: typeof listBackgroundWorkForUI;
   cancelMain?: typeof cancelBackgroundWorkForUI;
 }): NonNullable<TaskInboxSourcesDeps["background"]> {
@@ -19,24 +21,25 @@ export function createTaskInboxBackgroundHost(options: {
         { scope: "all" },
       ).map((entry) => ({ ...entry, executionOrigin: "main" as const }));
       const worker = options.worker();
-      if (!worker?.hasLiveWorker()) return main;
-      const result = await worker.requestWorker(
-        "agent/backgroundWork",
-        { sessionId: "task-inbox", scope: "all" },
-        5_000,
-        {
-          failFast: true,
-          settleOnExit: true,
-          meta: { origin: "host", producer: "task-inbox" },
-        },
-      );
-      if (!result.ok) throw new Error(result.message);
-      const value = result.result as { items?: TaskInboxBackgroundEntry[] };
-      if (!Array.isArray(value?.items)) throw new Error("Invalid background task snapshot");
-      const combined = [
+      const liveHost = (await options.hosted?.()?.list()) ?? [];
+      const combined: TaskInboxBackgroundEntry[] = [
         ...main,
-        ...value.items.map((entry) => ({ ...entry, executionOrigin: "worker" as const })),
+        ...liveHost.map((entry) => ({ ...entry, executionOrigin: "host" as const })),
       ];
+      if (worker?.hasLiveWorker()) {
+        const result = await worker.requestWorker(
+          "agent/backgroundWork",
+          { sessionId: "task-inbox", scope: "all" },
+          5_000,
+          { failFast: true, settleOnExit: true, meta: { origin: "host", producer: "task-inbox" } },
+        );
+        if (!result.ok) throw new Error(result.message);
+        const value = result.result as { items?: TaskInboxBackgroundEntry[] };
+        if (!Array.isArray(value?.items)) throw new Error("Invalid background task snapshot");
+        combined.push(
+          ...value.items.map((entry) => ({ ...entry, executionOrigin: "worker" as const })),
+        );
+      }
       // Both processes can read retained snapshots. A live controller always
       // wins over a read-only history row for the same job.
       const jobs = new Map<string, TaskInboxBackgroundEntry>();
@@ -65,6 +68,8 @@ export function createTaskInboxBackgroundHost(options: {
           ? { expectedRuntimeGeneration: entry.runtimeGeneration }
           : {}),
       };
+      if (entry.executionOrigin === "host")
+        return (await options.hosted?.()?.cancel(params)) ?? false;
       if (entry.executionOrigin === "main")
         return (options.cancelMain ?? cancelBackgroundWorkForUI)(params);
       if (entry.executionOrigin !== "worker") return false;

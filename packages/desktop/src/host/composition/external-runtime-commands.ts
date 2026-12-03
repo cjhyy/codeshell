@@ -2,11 +2,17 @@ import type {
   ExternalRuntimeLifecycle,
   ExternalRuntimeStartRequest,
 } from "../../main/external-runtime-lifecycle.js";
-import type { ExternalRuntimeStarted } from "../../main/external-runtime-control.js";
+import type {
+  ExternalRuntimeStarted,
+  HostedRuntimeBackground,
+} from "../../main/external-runtime-control.js";
 import { ExternalRuntimeWorkspaceLeases } from "../../main/external-runtime-workspace-leases.js";
 
 /** Main holds the callbacks and workspace mutation. The lifecycle owner sees only data. */
-export function createExternalRuntimeCommands(service: ExternalRuntimeLifecycle) {
+export function createExternalRuntimeCommands(
+  service: ExternalRuntimeLifecycle,
+  background?: HostedRuntimeBackground,
+) {
   const leases = new ExternalRuntimeWorkspaceLeases(service.withWorkspaceMutation.bind(service));
   const start = async (
     method: "ensure" | "ensureContinuation",
@@ -45,6 +51,9 @@ export function createExternalRuntimeCommands(service: ExternalRuntimeLifecycle)
       endWorkspaceMutation: leases.end.bind(leases),
       stopOwnedBy: service.stopOwnedBy.bind(service),
       stopAll: service.stopAll.bind(service),
+      listHostedBackground: () => background?.list() ?? Promise.resolve([]),
+      cancelHostedBackground: (request: Parameters<HostedRuntimeBackground["cancel"]>[0]) =>
+        background?.cancel(request) ?? Promise.resolve(false),
     },
     close: () => leases.close(),
   };

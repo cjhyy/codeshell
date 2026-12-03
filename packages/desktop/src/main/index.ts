@@ -1176,7 +1176,7 @@ taskInboxDisposers.push(
     bridge: () => bridge,
   }),
 );
-backgroundWork.registerBackgroundWorkIpc(ipcMain, mainWindows, () => bridge);
+backgroundWork.registerBackgroundWorkIpc(ipcMain, mainWindows, () => bridge, { hosted: () => externalRuntime.control?.hostedBackground });
 registerNativePluginIpc(ipcMain, mainWindows, () => bridge, resolveNoRepoCwd);
 const operationScope = {
   host: desktopHost,

@@ -101,7 +101,6 @@ import type {
   ExternalRuntimeServiceDeps,
   ExternalRuntimeLifecycleDeps,
 } from "./external-runtime-service-deps.js";
-import { notifyRunInterrupted, notifyRunStopRequested } from "./run-stop-signals.js";
 import type { ExternalNativeRuntimePolicy } from "../shared/external-runtime-native-policy.js";
 import {
   CONTROL_SURFACE_GUIDANCE,
@@ -1561,7 +1560,13 @@ export class ExternalRuntimeLifecycle {
       // a limit-paused Goal; injected continuations leave both as they are.
       if (!turnInput.injected) {
         this.goals.userReplied(sessionId);
-        this.deps.userTurnStarted?.(sessionId);
+        const nativeStart = this.deps.userTurnStarted?.(sessionId);
+        if (nativeStart) {
+          await nativeStart;
+          if (this.sessions.get(sessionId) !== entry || !entry.lifecycle.active ||
+              acceptedGeneration !== entry.lifecycle.interruptGeneration)
+            return { ok: false, reason: "aborted_streaming", streamed: true };
+        }
       }
       const resumes = !turnInput.injected && entry.goalToolsAvailable;
       const initialGoalEvents: StreamEvent[] = [];
@@ -1641,6 +1646,7 @@ export class ExternalRuntimeLifecycle {
           while (true) {
             entry.lifecycle.turnActive = true;
             let prepared = false;
+            let endProviderTurn: (() => Promise<void>) | undefined;
             let trace: ReturnType<typeof startExternalRuntimeTrace>;
             let background = providerRound === 0 ? initialBackground?.() : undefined;
             try {
@@ -1749,6 +1755,9 @@ export class ExternalRuntimeLifecycle {
                   text: withBackground(nextInput.text, background?.message),
                 };
               }
+              if (this.deps.openProviderTurn) {
+                endProviderTurn = await this.deps.openProviderTurn(sessionId, entry.toolTurnAbort.signal);
+              }
               // Reserving notifies mailbox observers synchronously. Recheck the
               // original run before handing any input to a provider after that.
               if (this.sessions.get(sessionId) !== entry || !entry.lifecycle.active)
@@ -1794,6 +1803,10 @@ export class ExternalRuntimeLifecycle {
               if (!entry.lifecycle.active || this.sessions.get(sessionId) !== entry) {
                 return entry.recorder.finishIfMissing();
               }
+              if (acceptedGeneration !== entry.lifecycle.interruptGeneration) {
+                this.abortRecordedRun(sessionId);
+                return entry.recorder.finishIfMissing();
+              }
               const detail = error instanceof Error ? error.message : String(error);
               trace?.observe({ type: "error", error: detail });
               trace?.observe({ type: "turn_complete", reason: "model_error" });
@@ -1812,6 +1825,7 @@ export class ExternalRuntimeLifecycle {
                     : undefined,
               );
               if (entry.modelTrace === trace) entry.modelTrace = undefined;
+              if (endProviderTurn) await endProviderTurn();
             }
             if (!entry.lifecycle.active || this.sessions.get(sessionId) !== entry) {
               return entry.recorder.finishIfMissing();
@@ -2095,8 +2109,15 @@ export class ExternalRuntimeLifecycle {
     // A plain Stop pauses Host-held follow-ups before the provider is interrupted;
     // interrupt-and-send is the user's own next turn, not a stop, but the run it
     // cuts short must still stop driving the computer.
-    this.deps.userTurnInterrupted?.(sessionId);
-    (options.keepGoal ? notifyRunInterrupted : notifyRunStopRequested)(sessionId);
+    const interrupted = this.deps.beforeInterrupt(sessionId, options.keepGoal === true);
+    if (interrupted) {
+      const runId = entry?.recorder.outputRunId;
+      const providerTurn = entry?.providerTurn;
+      await interrupted;
+      this.assertOwner(sessionId, callerWebContentsId);
+      if (this.sessions.get(sessionId) !== entry || entry?.recorder.outputRunId !== runId ||
+          entry?.providerTurn !== providerTurn) throw Error("External run changed before cancellation");
+    }
     this.deps.memory?.cancel(sessionId);
     if (entry) {
       try {

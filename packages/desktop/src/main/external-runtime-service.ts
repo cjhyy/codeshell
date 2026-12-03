@@ -1,3 +1,4 @@
+import { notifyRunInterrupted, notifyRunStopRequested } from "./run-stop-signals.js";
 import { captureOutputHistoryWrite } from "./session-output-history-lease.js";
 import { createExternalMainToolDispatch } from "./external-runtime-interactive-tools.js";
 import { ExternalRuntimeLifecycle } from "./external-runtime-lifecycle.js";
@@ -21,6 +22,10 @@ export class ExternalRuntimeService extends ExternalRuntimeLifecycle {
       {
         ...deps,
         captureHistoryWrite: captureOutputHistoryWrite,
+        beforeInterrupt(sessionId, keepGoal) {
+          deps.userTurnInterrupted?.(sessionId);
+          (keepGoal ? notifyRunInterrupted : notifyRunStopRequested)(sessionId);
+        },
         createMainToolDispatch: createExternalMainToolDispatch,
       },
       nativeRuntimePolicy,

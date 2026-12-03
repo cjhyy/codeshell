@@ -361,6 +361,10 @@ export interface ToolContext {
    * for as long as the Session lives. Undefined → no approval path; callers must
    * fail closed and report the denial.
    */
+  /** Keep an admitted worker's approval prompts routable until that worker settles. */
+  openDelegatedApprovalScope?(
+    request: NonNullable<ToolContext["requestDelegatedToolApproval"]>,
+  ): Promise<{ request: NonNullable<ToolContext["requestDelegatedToolApproval"]>; close(): void }>;
   requestDelegatedToolApproval?(request: {
     toolName: string;
     args: Record<string, unknown>;

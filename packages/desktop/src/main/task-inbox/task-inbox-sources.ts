@@ -31,7 +31,7 @@ import type {
 export type TaskInboxBackgroundEntry = {
   sourceSession: { sessionId: string; title?: string };
   canCancel?: boolean;
-  executionOrigin?: "worker" | "main";
+  executionOrigin?: "worker" | "main" | "host";
 } & (
   | {
       kind: "shell";
@@ -122,12 +122,12 @@ const clean = (text: string | undefined, limit = 4096): string | undefined =>
 const revision = (...parts: unknown[]): string =>
   createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 export const backgroundTaskSourceId = (
-  origin: "main" | "worker" | undefined,
+  origin: TaskInboxBackgroundEntry["executionOrigin"],
   sessionId: string,
   startedAt: number,
   workId: string,
   generation?: number | string,
-) => `${workId}:${revision(origin, sessionId, startedAt, generation).slice(0, 24)}`;
+) => `${workId}:${revision(origin === "host" ? "main" : origin, sessionId, startedAt, generation).slice(0, 24)}`;
 
 function statusOf(value: string | undefined): TaskStatus {
   switch (value) {

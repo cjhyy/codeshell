@@ -200,7 +200,13 @@ type Async<F> = F extends (...args: infer A) => infer R
  * hooks stay in `ExternalRuntimeMainCallbacks` and are named by token, and a
  * workspace mutation runs in Main between `begin` and `end` of a lease.
  */
+export interface HostedRuntimeBackground {
+  list(): Promise<ReturnType<typeof import("@cjhyy/code-shell-core/internal").listBackgroundWorkForUI>>;
+  cancel: typeof import("@cjhyy/code-shell-core/internal").cancelBackgroundWorkForUI;
+}
+
 export interface ExternalRuntimeControl {
+  readonly hostedBackground?: HostedRuntimeBackground;
   readonly epoch: number;
   isEnabled(): boolean;
   ensure(request: ExternalRuntimeControlStartRequest): Promise<ExternalRuntimeStarted>;

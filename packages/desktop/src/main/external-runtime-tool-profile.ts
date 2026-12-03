@@ -43,7 +43,7 @@ export interface ExternalRuntimeToolProfile {
 /** External sessions discover the browser from a capability bit. The bridges stay in Main. */
 export function externalToolHostContext(context: Partial<ToolContext>): Partial<ToolContext> {
   const { browser, panels: _panels, injectCredentialToBrowser: _inject, ...host } = context;
-  return { ...host, delegatedBrowserAvailable: !!browser };
+  return { ...host, delegatedBrowserAvailable: !!browser || context.delegatedBrowserAvailable === true };
 }
 
 /** Compose one capability's catalog, reviewed exposure and matching tool grants together. */

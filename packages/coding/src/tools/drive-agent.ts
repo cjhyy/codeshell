@@ -1339,7 +1339,7 @@ export function makeDriveAgentTool(
       mode: permissionMode,
       title: title ?? summarizePrompt(prompt, 40),
       ...(ctx?.requestDelegatedToolApproval
-        ? { requestApproval: ctx.requestDelegatedToolApproval }
+        ? { requestApproval: ctx.requestDelegatedToolApproval, openApprovalScope: ctx.openDelegatedApprovalScope }
         : {}),
       stop: () => stopRun(),
       ...(options.startPermissionPrompt ? { startPrompt: options.startPermissionPrompt } : {}),

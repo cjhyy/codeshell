@@ -105,7 +105,9 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
       const started = await control.ensure({
         kind: parsed.kind,
         sessionId,
-        ...workspace,
+        cwd: workspace.cwd,
+        mainRoot: workspace.mainRoot,
+        authorize: workspace.assertStartAuthority,
         modelKey,
         permissionMode,
         planMode: payload?.planMode === true,
