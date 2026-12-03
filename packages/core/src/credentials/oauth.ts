@@ -114,6 +114,9 @@ export function parseOAuthCredentialSecret(secret: string): OAuthCredentialSecre
       optionalString((raw.clientRegistration as Record<string, unknown>).clientId)
         ? {
             clientId: optionalString((raw.clientRegistration as Record<string, unknown>).clientId)!,
+            clientName: optionalString(
+              (raw.clientRegistration as Record<string, unknown>).clientName,
+            ),
             clientSecret: optionalString(
               (raw.clientRegistration as Record<string, unknown>).clientSecret,
             ),

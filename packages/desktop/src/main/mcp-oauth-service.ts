@@ -745,6 +745,13 @@ export class McpOAuthService {
     } catch {
       return spec;
     }
+    // A catalog profile that changed its registered name needs a fresh DCR.
+    // Historical records without that name cannot identify the old client.
+    if (
+      spec.registrationClientName &&
+      !spec.clientId &&
+      secret.clientRegistration?.clientName !== spec.registrationClientName
+    ) return spec;
     const storedClientId = secret.clientRegistration?.clientId ?? secret.clientId;
     const clientId = spec.clientId ?? storedClientId ?? prior.meta.clientId;
     const sameRegistration = Boolean(clientId && storedClientId && clientId === storedClientId);
@@ -887,6 +894,7 @@ export class McpOAuthService {
     let clientInformation: OAuthClientInformationMixed | undefined = spec.clientId
       ? { client_id: spec.clientId, issuer: spec.issuer }
       : undefined;
+    let registeredClientName = spec.clientRegistration?.clientName;
     let discovery: OAuthDiscoveryState | undefined;
     const clientMetadata: OAuthClientMetadata = {
       client_name: spec.registrationClientName ?? "CodeShell",
@@ -903,6 +911,7 @@ export class McpOAuthService {
       clientInformation: () => clientInformation,
       saveClientInformation: (info) => {
         clientInformation = info;
+        registeredClientName = clientMetadata.client_name;
       },
       tokens: () => tokens,
       saveTokens: (next) => {
@@ -1015,6 +1024,7 @@ export class McpOAuthService {
     secret.clientSecret = clientSecret;
     secret.clientRegistration = {
       clientId,
+      clientName: registeredClientName,
       clientSecret,
       issuer: registered.issuer,
       clientIdIssuedAt:
