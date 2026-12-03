@@ -176,9 +176,18 @@ export class PetLongTaskStore {
   }
 
   async create(input: CreatePetLongTaskInput): Promise<PetLongTask> {
+    return (await this.claimCreation(input)).task;
+  }
+
+  /** Only the caller that committed the row may submit its initial worker input. */
+  async claimCreation(input: CreatePetLongTaskInput): Promise<{ task: PetLongTask; created: boolean }> {
     return this.enqueueMutation(async () => {
       const existing = this.findByOriginClientMessageId(input.originClientMessageId);
-      if (existing) return existing;
+      if (existing) {
+        if (existing.launchDigest && existing.launchDigest !== input.launchDigest)
+          throw new Error("The delegation id is already bound to a different request");
+        return { task: existing, created: false };
+      }
       if ([...this.tasks.values()].filter(isActive).length >= MAX_STORED_TASKS) {
         throw new Error(`Pet long task store is full (${MAX_STORED_TASKS} active tasks)`);
       }
@@ -194,7 +203,7 @@ export class PetLongTaskStore {
         this.observedAt = beforeObservedAt;
         throw error;
       }
-      return structuredClone(task);
+      return { task: structuredClone(task), created: true };
     });
   }
 

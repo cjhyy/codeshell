@@ -1,3 +1,4 @@
+import { canonicalJson } from "./bounded-json-store.js";
 import { createHash } from "node:crypto";
 import {
   buildPetLongTaskContext,
@@ -235,6 +236,7 @@ export class PetLongTaskCoordinator {
   private readonly lastProgressAt = new Map<string, number>();
   private readonly closedNotifications = new Map<string, Promise<void>>();
   private readonly workMemoryNotifications = new Map<string, Promise<void>>();
+  private readonly launches = new Map<string, { digest: string; result: Promise<PetLongTaskLaunch> }>();
   private readonly sessionEventQueues = new Map<string, Promise<void>>();
 
   constructor(private readonly options: PetLongTaskCoordinatorOptions) {
@@ -355,25 +357,27 @@ export class PetLongTaskCoordinator {
   }
 
   async startDelegation(delegation: PetAutoDelegation): Promise<PetLongTaskLaunch> {
-    const existing = this.options.store.findByOriginClientMessageId(delegation.clientMessageId);
-    if (existing) {
-      // A persisted pre-acceptance failure is not a successful launch receipt.
-      // In particular, replaying a missing original Session must not turn a
-      // refused continuation into a claimed success after a host restart.
-      if (existing.status === "failed" && !existing.startedAt && !existing.runId) {
-        throw new Error(existing.lastError ?? "The original delegation was not accepted");
-      }
-      return {
-        taskId: existing.id,
-        sessionId: existing.sessionId,
-        cwd: existing.workspacePath ?? "",
-      };
+    const id = delegation.clientMessageId;
+    const digest = createHash("sha256").update(canonicalJson(delegation)).digest("hex");
+    const pending = this.launches.get(id);
+    if (pending) {
+      if (pending.digest !== digest)
+        throw new Error("The delegation id is already bound to a different request");
+      return pending.result;
     }
+    const result = this.launch(delegation, digest).finally(() => this.launches.delete(id));
+    this.launches.set(id, {digest, result});
+    return result;
+  }
+
+  private async launch(delegation: PetAutoDelegation, digest: string): Promise<PetLongTaskLaunch> {
     const sessionId =
       delegation.targetSessionId ?? petDelegationSessionId(delegation.clientMessageId);
-    const task = await this.options.store.create({
+    const { task, created } = await this.options.store.claimCreation({
       id: taskIdFor(delegation.clientMessageId),
       originClientMessageId: delegation.clientMessageId,
+      launchDigest: digest,
+      executionBackend: delegation.executionBackend === "codex" ? "codex" : undefined,
       requestClientMessageId: delegation.requestClientMessageId,
       objective: delegation.originalObjective ?? delegation.goalObjective ?? delegation.task,
       workspacePath: delegation.workspacePath,
@@ -384,15 +388,16 @@ export class PetLongTaskCoordinator {
       ...(delegation.continuationDepth ? { continuationDepth: delegation.continuationDepth } : {}),
       at: this.now(),
     });
+    if (!created) {
+      if (task.status === "failed" && !task.startedAt && !task.runId)
+        throw new Error(task.lastError ?? "The original delegation was not accepted");
+      if (task.launchDigest && !task.startedAt && !task.runId && task.status === "queued")
+        throw new Error(`Delegation ${task.id} is awaiting its original launch receipt`);
+      return { taskId: task.id, sessionId: task.sessionId, cwd: task.workspacePath ?? "" };
+    }
+    let launch: PetWorkDelegationLaunch;
     try {
-      const launch = await this.options.launcher.start(delegation);
-      const running = await this.options.store.transition(task.id, {
-        kind: "started",
-        at: this.now(),
-        message: "The worker accepted the long-running task",
-      });
-      await this.delegationStarted(running);
-      return { ...launch, taskId: running.id };
+      launch = await this.options.launcher.start(delegation);
     } catch (error) {
       const failed = await this.options.store.transition(task.id, {
         kind: "failed",
@@ -402,6 +407,15 @@ export class PetLongTaskCoordinator {
       await this.notifyClosed(failed);
       throw error;
     }
+    if (launch.uncertain)
+      throw new Error(`Delegation ${task.id} is awaiting its original launch receipt`);
+    const running = await this.options.store.transition(task.id, {
+      kind: "started",
+      at: this.now(),
+      message: "The worker accepted the long-running task",
+    });
+    await this.delegationStarted(running);
+    return { ...launch, taskId: running.id };
   }
 
   /** The worker owns the run now; a hook failure must not turn into a failed launch. */
@@ -837,7 +851,11 @@ export class PetLongTaskCoordinator {
     }
     if (event.kind === "pending-upsert") {
       const task = this.options.store.activeForSession(event.pending.agentSessionId);
-      if (task && task.status !== "paused") {
+      if (
+        task &&
+        task.status !== "paused" &&
+        !(task.launchDigest && !task.startedAt && !task.runId)
+      ) {
         await this.options.store.transition(task.id, {
           kind: "waiting",
           at: event.observedAt,
@@ -990,6 +1008,7 @@ export class PetLongTaskCoordinator {
         continue;
       }
       if (projectionPredatesCurrentAttempt(task, session)) continue;
+      if (task.launchDigest && !matchesRun(task, session)) continue;
       if (session.terminal || session.completionKind) {
         await this.observeProjectionEvent({
           kind: "session-upsert",

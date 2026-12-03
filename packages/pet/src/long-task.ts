@@ -104,6 +104,8 @@ export interface PetLongTask {
   schemaVersion: typeof PET_LONG_TASK_SCHEMA_VERSION;
   id: string;
   originClientMessageId: string;
+  /** Canonical Host request digest for idempotent delegation launches. Older rows omit it. */
+  launchDigest?: string;
   /** Common user turn when one request creates separate launch identities. */
   requestClientMessageId?: string;
   objective: string;
@@ -198,6 +200,8 @@ export type PetLongTaskControlResult =
 export interface CreatePetLongTaskInput {
   id: string;
   originClientMessageId: string;
+  /** Canonical Host request digest for idempotent delegation launches. Older rows omit it. */
+  launchDigest?: string;
   /** Common user turn when one request creates separate launch identities. */
   requestClientMessageId?: string;
   objective: string;
@@ -479,6 +483,7 @@ export function createPetLongTask(input: CreatePetLongTaskInput): PetLongTask {
     schemaVersion: PET_LONG_TASK_SCHEMA_VERSION,
     id,
     originClientMessageId,
+    ...(input.launchDigest ? { launchDigest: input.launchDigest } : {}),
     ...(input.requestClientMessageId
       ? { requestClientMessageId: bounded(input.requestClientMessageId, 256) }
       : {}),
@@ -1340,6 +1345,9 @@ export function parsePetLongTask(value: unknown): PetLongTask | null {
     schemaVersion: PET_LONG_TASK_SCHEMA_VERSION,
     id: record.id.slice(0, 128),
     originClientMessageId: record.originClientMessageId.slice(0, 256),
+    ...(typeof record.launchDigest === "string" && /^[a-f0-9]{64}$/.test(record.launchDigest)
+      ? { launchDigest: record.launchDigest }
+      : {}),
     ...(typeof record.requestClientMessageId === "string" && record.requestClientMessageId
       ? { requestClientMessageId: record.requestClientMessageId.slice(0, 256) }
       : {}),

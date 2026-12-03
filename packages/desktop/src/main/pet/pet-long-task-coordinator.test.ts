@@ -73,7 +73,7 @@ function fakeProjection(snapshot = emptySnapshot()) {
 
 async function harness(
   snapshot = emptySnapshot(),
-  hooks: { onDelegationStarted?: (task: PetLongTask) => Promise<void> } = {},
+  hooks: { onDelegationStarted?: (task: PetLongTask) => Promise<void>; uncertain?: boolean } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "pet-long-task-coordinator-"));
   roots.push(root);
@@ -109,6 +109,8 @@ async function harness(
         launches.push(delegation as unknown as Record<string, unknown>);
         const sessionId =
           delegation.targetSessionId ?? petDelegationSessionId(delegation.clientMessageId);
+        if (hooks.uncertain)
+          return { sessionId, cwd: delegation.workspacePath ?? "", uncertain: true as const };
         const identity = {
           runId: `fixture-run:${delegation.clientMessageId}`,
           clientMessageId: petDelegationClientMessageId(delegation.clientMessageId),
@@ -222,6 +224,81 @@ function waitForTaskStatus(
 }
 
 describe("PetLongTaskCoordinator", () => {
+  test("racing launch retries share their outcome and reject changed input before and after reload", async () => {
+    const gate = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const h = await harness(emptySnapshot(), {
+      onDelegationStarted: async () => {
+        entered.resolve();
+        await gate.promise;
+      },
+    });
+    const req = {
+      clientMessageId: "same-launch",
+      task: "Summarize an existing document",
+      workspacePath: "/work/app",
+    };
+    const first = h.coordinator.startDelegation(req);
+    const replay = h.coordinator.startDelegation({ ...req });
+    try {
+      await entered.promise;
+      await expect(
+        h.coordinator.startDelegation({ ...req, task: "Different work" }),
+      ).rejects.toThrow("different request");
+      expect(h.launches).toHaveLength(1);
+    } finally {
+      gate.resolve();
+    }
+    expect(await replay).toEqual(await first);
+    await h.store.load();
+    await expect(
+      h.coordinator.startDelegation({ ...req, workspacePath: "/work/other" }),
+    ).rejects.toThrow("different request");
+    expect(await h.coordinator.startDelegation(req)).toEqual(await first);
+    expect(h.launches).toHaveLength(1);
+    h.coordinator.stop();
+  });
+
+  test("a lost launch receipt stays pending across reload until the original input is observed", async () => {
+    const h = await harness(emptySnapshot(), { uncertain: true });
+    const req = {
+      clientMessageId: "uncertain-delegation",
+      task: "Check the document",
+      workspacePath: "/work/app",
+    };
+    await expect(h.coordinator.startDelegation(req)).rejects.toThrow(
+      "awaiting its original launch receipt",
+    );
+    const task = h.store.getSnapshot().tasks[0]!;
+    expect(task.status).toBe("queued");
+    expect(h.closed).toEqual([]);
+    await h.store.load();
+    await expect(h.coordinator.startDelegation(req)).rejects.toThrow(
+      "awaiting its original launch receipt",
+    );
+    await observeSessionEvent(h.coordinator, task.sessionId, {
+      type: "session_started",
+      sessionId: task.sessionId,
+      runId: "wrong-run",
+      clientMessageId: "different-input",
+      promptTokens: 0,
+    });
+    expect(h.store.get(task.id)?.status).toBe("queued");
+    await observeSessionEvent(h.coordinator, task.sessionId, {
+      type: "session_started",
+      sessionId: task.sessionId,
+      runId: "original-run",
+      clientMessageId: task.clientMessageId,
+      promptTokens: 0,
+    });
+    expect(await h.coordinator.startDelegation(req)).toMatchObject({
+      taskId: task.id,
+      sessionId: task.sessionId,
+    });
+    expect(h.launches).toHaveLength(1);
+    h.coordinator.stop();
+  });
+
   test("an accepted delegation arms its notice rule once; replays and failed launches do not", async () => {
     const started: PetLongTask[] = [];
     const h = await harness(emptySnapshot(), {

@@ -20,6 +20,7 @@ import {
   quarantineCorruptJson,
   readBoundedJson,
   writeOwnerJsonAtomic,
+  canonicalJson,
 } from "./bounded-json-store.js";
 import {
   dueAt,
@@ -276,19 +277,6 @@ function isTimestamp(value: unknown): value is number {
 
 function isEvents(value: unknown): value is NoticeEvent[] {
   return parseNoticeEvents(value) !== null;
-}
-
-/** JSON with object keys sorted, so equality ignores key order from hand-edited files. */
-function canonicalJson(value: unknown): string {
-  return JSON.stringify(value, (_key, item: unknown) =>
-    isRecord(item)
-      ? Object.fromEntries(
-          Object.keys(item)
-            .sort()
-            .map((key) => [key, item[key]]),
-        )
-      : item,
-  );
 }
 
 /**

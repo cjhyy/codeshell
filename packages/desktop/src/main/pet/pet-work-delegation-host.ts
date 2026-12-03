@@ -16,6 +16,8 @@ import { delegatedRunText } from "./pet-delegation-brief.js";
 import type { PetAutoDelegation } from "./pet-dispatch-service.js";
 
 export interface PetWorkDelegationLaunch {
+  /** The input was submitted but its original acceptance could not be confirmed. */
+  uncertain?: true;
   sessionId: string;
   cwd: string;
 }
@@ -77,7 +79,9 @@ export class PetWorkDelegationHost {
           cwd: string;
           reused: boolean;
         }) => Promise<string | null>;
-        run?: (params: Record<string, unknown>) => Promise<{ ok: boolean; message?: string }>;
+        run?: (
+          params: Record<string, unknown>,
+        ) => Promise<{ ok: boolean; message?: string; uncertain?: true }>;
       };
     },
   ) {}
@@ -172,7 +176,7 @@ export class PetWorkDelegationHost {
             : {}),
         ...(delegation.targetSessionId ? { requireExisting: true } : {}),
       };
-      let acceptance: { ok: boolean; message?: string };
+      let acceptance: { ok: boolean; message?: string; uncertain?: true };
       if (external) {
         const submit = this.options.external?.run;
         if (!submit) {
@@ -187,6 +191,9 @@ export class PetWorkDelegationHost {
         );
       }
       if (!acceptance.ok) {
+        // The worker may own the new Session already. Preserve its reservation
+        // and staged files for reconciliation against the same input id.
+        if (acceptance.uncertain) return { sessionId, cwd, uncertain: true };
         throw new Error(acceptance.message || "The delegated Work Session run was rejected");
       }
     } catch (error) {
