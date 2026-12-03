@@ -430,6 +430,91 @@ describe("CUA activity proxy", () => {
     expect(click).toMatchObject({ pid: 77, appId: "slack" });
   }, 10_000);
 
+  test("a scoped Chrome title search returns only native matching tabs, independently of app notes", async () => {
+    const server = await activityServer(true, OPEN);
+    const row = { role: "AXRadioButton", subrole: "AXTabButton" };
+    const state = {
+      pid: 77,
+      window_id: 5,
+      app_name: "Google Chrome",
+      snapshot_id: "s00000005",
+      elements: [
+        {
+          ...row,
+          element_index: 1,
+          element_token: "s00000005:1",
+          title: "NASA science",
+          selected: true,
+        },
+        { ...row, element_index: 2, element_token: "s00000005:2", title: "Personal page" },
+        {
+          ...row,
+          element_index: 3,
+          element_token: "s00000005:3",
+          title: "NASA page widget",
+          in_web_content: true,
+        },
+        { ...row, element_index: 4, element_token: "s00000001:4", title: "NASA stale" },
+      ],
+    };
+    const driver = `#!/usr/bin/env node
+require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
+ const r=JSON.parse(l), a=r.params.arguments;
+ const valid=a.pid===77 && a.window_id===5 && a.tree_format==="elements" && a.include_screenshot===false && a.query==="AXRadioButton" && !("since" in a) && !("browser_tab_search" in a);
+ console.log(JSON.stringify({jsonrpc:"2.0", id:r.id,result:{isError:!valid,structuredContent:${JSON.stringify(state)},content:[{type:"text",text:"Unfiltered page contents"}]}}));
+});
+`;
+    const args = { pid: 77, window_id: 5, since: "latest", include_screenshot: true };
+    const [first, second, malformed] = await runProxy(
+      server,
+      [
+        call(1, "get_window_state", { ...args, browser_tab_search: "nAsA" }),
+        call(2, "get_window_state", { ...args, browser_tab_search: "absent" }),
+        call(3, "get_window_state", { pid: 77, browser_tab_search: "" }),
+      ],
+      driver,
+      {
+        CODE_SHELL_CUA_APP_PROFILES: join(import.meta.dir, "../../../resources/computer-use/apps"),
+      },
+    );
+    expect(first.result.structuredContent).toMatchObject({
+      observed_tabs: 2,
+      matching_tabs: 1,
+      tabs: [{ title: "NASA science", selected: true, element_token: "s00000005:1" }],
+    });
+    expect(JSON.stringify(first)).not.toMatch(
+      /Unfiltered page contents|Personal page|NASA page widget|NASA stale/,
+    );
+    expect(JSON.parse(second.result.content[0].text)).toMatchObject({
+      observed_tabs: 2,
+      matching_tabs: 0,
+      tabs: [],
+    });
+    expect(malformed.error.code).toBe(-32602);
+    expect(
+      annotateToolList({
+        result: {
+          tools: [
+            {
+              name: "get_window_state",
+              inputSchema: { type: "object", properties: { pid: { type: "integer" } } },
+            },
+          ],
+        },
+      }),
+    ).toMatchObject({
+      result: {
+        tools: [
+          {
+            inputSchema: {
+              properties: { pid: { type: "integer" }, browser_tab_search: { type: "string" } },
+            },
+          },
+        ],
+      },
+    });
+  });
+
   // First window-state read: an empty web area; every later one: a full page.
   // Each answer also reports the arguments and id the driver received.
   const SPARSE_THEN_FULL = (failSecond = false) =>

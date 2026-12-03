@@ -154,7 +154,10 @@ const TOOLS = `mcp__${EXTERNAL_COMPUTER_USE_SERVER_NAME}__*`;
 
 export const EXTERNAL_COMPUTER_USE_INSTRUCTIONS =
   `Computer use is available through the ${TOOLS} tools (CodeShell's own driver: ` +
-  "list_apps, launch_app, get_window_state, click, set_value, type_text, press_key, …). " +
+  "list_windows, list_apps, launch_app, get_window_state, click, set_value, type_text, press_key, …). " +
+  "For the user's Chrome, list_windows first and read the relevant existing window with " +
+  "get_window_state(pid, window_id, browser_tab_search), using a title fragment or an empty string. " +
+  "Select a matching tab by its token, verify the page, and open any needed new tab in that same regular window. " +
   "Read the window with get_window_state before acting and " +
   "confirm the result with a final observation. Use run_steps with observe:{} to combine " +
   "known actions and their window read. Prefer element-based background input, which " +

@@ -22,6 +22,8 @@ import { describedApp, loadAppProfiles, withAppNotes } from "./app-profiles.js";
 import { translatedPoint, windowTranslation } from "./companion-layout.js";
 import { CUA_DRIVER_ENV } from "./driver-env.js";
 import {
+  browserTabRequest,
+  browserTabResponse,
   modelFacingResponse,
   sparseWebArea,
   withGeometry,
@@ -465,8 +467,23 @@ export function annotateToolList(message: unknown): JsonRecord | undefined {
     const base = typeof item.description === "string" ? item.description : name;
     if (base.includes(REFUSAL_POLICY_NOTE)) return item;
     changed = true;
+    const schema = record(item.inputSchema);
     return {
       ...item,
+      ...(name === "get_window_state" &&
+        schema && {
+          inputSchema: {
+            ...schema,
+            properties: {
+              ...record(schema.properties),
+              browser_tab_search: {
+                type: "string",
+                description:
+                  "Read only the Chromium tab strip in this pid and window_id. Case-insensitive title substring, or an empty string to list tabs. Returns selected state and current element tokens. Overrides page-read options.",
+              },
+            },
+          },
+        }),
       // The stock 0.66 set_value description refers to an unregistered tool.
       description: [
         name === "set_value"
@@ -509,6 +526,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   );
   // App notes reach the model once per Session root and app, on the result of
   // the call that first describes that app. Bounded; content-free keys only.
+  const tabSearches = new Map<string | number, string>();
   const noteRequests = new Map<string | number, string>();
   const appByPid = new Map<number, string>();
   const noted = new Set<string>();
@@ -667,7 +685,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         if (endsLine) discarding = false;
         continue;
       }
-      const message = pinSessionLineage(parsed(part.bytes), pinnedSession);
+      let message = pinSessionLineage(parsed(part.bytes), pinnedSession);
       const call = toolCall(message);
       let bytes = part.bytes;
       const inputStartedAt = performance.now();
@@ -699,6 +717,29 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         }
       }
       if (call) {
+        if (
+          call.name === "get_window_state" &&
+          call.args.browser_tab_search !== undefined &&
+          (typeof call.args.browser_tab_search !== "string" ||
+            !Number.isSafeInteger(call.args.pid) ||
+            Number(call.args.pid) <= 0 ||
+            !Number.isSafeInteger(call.args.window_id) ||
+            Number(call.args.window_id) <= 0)
+        ) {
+          await write(
+            process.stdout,
+            line({
+              jsonrpc: "2.0",
+              id: call.id,
+              error: {
+                code: -32602,
+                message:
+                  "browser_tab_search requires a title string and the pid and window_id from list_windows.",
+              },
+            }),
+          );
+          continue;
+        }
         // The first host push also carries user activity. Read it before deciding
         // whether this input should wait, then check the latest gate after the wait.
         if (!channel.gate()) await channel.waitForGate();
@@ -751,7 +792,13 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           appOperation = { id, stillAllowed };
         }
         if (call.stripped) bytes = line(call.stripped);
-        const base = call.stripped ?? message;
+        const tabs = browserTabRequest(call.stripped ?? message);
+        if (tabs) {
+          tabSearches.set(call.id, call.args.browser_tab_search as string);
+          message = browserTabRequest(message) ?? message;
+          bytes = line(tabs);
+        }
+        const base = tabs ?? call.stripped ?? message;
         const shaped = withGeometry(base);
         const budgeted = withReadBudget(shaped?.request ?? base);
         const forwarded = budgeted ?? shaped?.request;
@@ -760,6 +807,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         // fully loaded page. Repeating the same query cannot expand its view.
         if (
           budgeted &&
+          !tabs &&
           !channel.gate()?.appGrants &&
           call.args.display_only !== true &&
           ["query", "max_elements", "max_depth"].every((key) => call.args[key] === undefined)
@@ -823,6 +871,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           releaseTurn();
           const end = tracker.finish(refusal);
           if (end && delivered.delete(end.id)) await channel.post(end);
+          tabSearches.delete(call.id);
           geometryPaths.delete(call.id);
           noteRequests.delete(call.id);
           rereads.delete(call.id);
@@ -906,7 +955,9 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         }
       }
       const root = id !== undefined ? noteRequests.get(id) : undefined;
-      if (id !== undefined && root !== undefined && response) {
+      const search = id !== undefined ? tabSearches.get(id) : undefined;
+      if (id !== undefined) tabSearches.delete(id);
+      if (id !== undefined && (root !== undefined || search !== undefined) && response) {
         noteRequests.delete(id);
         const app = describedApp(response.result);
         const profile = app && profiles.match(app);
@@ -914,8 +965,16 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           appByPid.set(app.pid, profile.id);
           remember(appByPid, 128);
         }
+        const view =
+          search !== undefined
+            ? browserTabResponse(response, search, profile?.id === "chrome")
+            : response;
+        if (view !== response) {
+          outgoing = view;
+          bytes = line(view);
+        }
         const key = `${root}\u0000${profile?.id}`;
-        const noteful = profile && !noted.has(key) ? withAppNotes(response, profile) : undefined;
+        const noteful = profile && !noted.has(key) ? withAppNotes(view, profile) : undefined;
         if (noteful) {
           noted.add(key);
           remember(noted, 512);

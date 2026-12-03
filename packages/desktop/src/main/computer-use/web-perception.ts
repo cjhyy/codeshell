@@ -29,6 +29,100 @@ export function withReadBudget(request: unknown): JsonRecord | undefined {
   };
 }
 
+/** A native tab inventory is one scoped stock accessibility read. Drop page-read
+ * options (including a previous snapshot or screenshot) and keep the target. */
+export function browserTabRequest(request: unknown): JsonRecord | undefined {
+  const message = record(request);
+  const params = record(message?.params);
+  const args = record(params?.arguments);
+  if (
+    message?.method !== "tools/call" ||
+    params?.name !== "get_window_state" ||
+    typeof args?.browser_tab_search !== "string"
+  )
+    return;
+  return {
+    ...message,
+    params: {
+      ...params,
+      arguments: {
+        pid: args.pid,
+        window_id: args.window_id,
+        target: args.target,
+        include_screenshot: false,
+        tree_format: "elements",
+        query: "AXRadioButton",
+        max_depth: 8,
+        max_elements: 1000,
+        timeout_ms: WINDOW_STATE_TIMEOUT_MS,
+      },
+    },
+  };
+}
+
+/** Chrome also uses AXTabButton for tabs inside a web page. Only native
+ * strip rows can select an actual browser tab. Tokens belong to this read. */
+export function browserTabResponse(
+  message: JsonRecord,
+  search: string,
+  chromium: boolean,
+): JsonRecord {
+  const result = record(message.result);
+  if (!result || result.isError === true) return message;
+  const state = record(result.structuredContent) ?? {};
+  const rows = Array.isArray(state.elements) ? state.elements : [];
+  const tabs: { title: string; selected: boolean; element_token: string }[] = [];
+  const needle = search.trim().toLowerCase();
+  let observed = 0;
+  for (const row of rows) {
+    const tab = record(row);
+    if (
+      !chromium ||
+      tab?.role !== "AXRadioButton" ||
+      tab.subrole !== "AXTabButton" ||
+      tab.in_web_content === true ||
+      typeof state.snapshot_id !== "string" ||
+      !Number.isSafeInteger(tab.element_index) ||
+      typeof tab.element_token !== "string" ||
+      tab.element_token !== `${state.snapshot_id}:${tab.element_index}`
+    )
+      continue;
+    observed++;
+    const title = String(tab.title || tab.label || "");
+    if (title.toLowerCase().includes(needle)) {
+      tabs.push({
+        title: title.slice(0, 300),
+        selected: tab.selected === true || tab.value === "1" || tab.value === 1,
+        element_token: tab.element_token,
+      });
+    }
+  }
+  // Keep the selected tab in view even in a window with hundreds of tabs.
+  tabs.sort((a, b) => Number(b.selected) - Number(a.selected));
+  const inventory = {
+    pid: state.pid,
+    window_id: state.window_id,
+    snapshot_id: state.snapshot_id,
+    observed_tabs: observed,
+    matching_tabs: tabs.length,
+    tabs: tabs.slice(0, 40),
+    partial:
+      !chromium ||
+      !observed ||
+      state.truncated === true ||
+      state.elements_complete === false ||
+      tabs.length > 40,
+  };
+  return {
+    ...message,
+    result: {
+      ...result,
+      structuredContent: inventory,
+      content: [{ type: "text", text: JSON.stringify(inventory) }],
+    },
+  };
+}
+
 /** Retry a full read when the window's web content has not populated yet.
  * An empty child frame can coexist with a fully usable document. */
 export function sparseWebArea(result: unknown): boolean {

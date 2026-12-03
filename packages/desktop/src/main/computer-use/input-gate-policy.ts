@@ -455,8 +455,10 @@ export function refusalResponse(
 
 /** Input strategy appended to the model-facing tool descriptions. */
 export const INPUT_POLICY_NOTES: Readonly<Record<string, string>> = {
+  list_windows:
+    "Start here for the user’s Chrome. Pick an existing window by its title, pid and window_id. Inspect its tab strip before navigating.",
   get_window_state:
-    'For named controls, start with include_screenshot:false. Request pixels for canvas or other visually identified targets. Use since:"latest" when re-reading the same window after input. For known actions in this window, discover run_steps and include the final observation.',
+    'For local Chrome, pass browser_tab_search with a relevant title fragment (empty to list). Reuse a matching tab and verify its page. For named controls, start with include_screenshot:false. Request pixels for canvas or other visually identified targets. Use since:"latest" when re-reading the same window after input. For known actions in this window, discover run_steps and include the final observation.',
   set_value:
     "CodeShell policy: prefer this for text fields. Send the whole value at once (Unicode and indentation are preserved), then verify the field with get_window_state or a run_steps final observation. If it differs, report the difference.",
   type_text:
