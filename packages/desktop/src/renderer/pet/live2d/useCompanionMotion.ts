@@ -466,19 +466,20 @@ export function useCompanionMotion(options: {
             : next,
           state,
         );
-      // Reduced motion leaves only poses and static overlays. Keep ticking
-      // through delivery of the painted cue and any scheduled transitions.
-      // The end of the edit, a move or a preference change wakes the loop.
-      const staticEdit =
+      // A reduced-motion performance contains only poses and static overlays.
+      // Keep ticking until any pending cue has painted; without a target or
+      // highlights there is no acknowledgement to wait for. State changes wake
+      // the loop when the action ends, moves or returns from the background.
+      const staticPerformance =
         reducedMotion &&
-        activity.action === "type" &&
-        painted === activity.id &&
-        segment.kind === "perform" &&
+        (((!cueEligible || painted === activity.id) && segment.kind === "perform") ||
+          (segment.kind === "background" && segment.context.stage === "during") ||
+          (segment.kind === "hold" && segment.context.stage === "long")) &&
         segment.durationMs === null &&
         instances.current.every((i) => i.startAt <= now && instanceEnd(i) === Infinity);
       const resting =
         segment.kind === "rest" && instances.current.every((i) => i.atom.spec.kind === "pose");
-      if (staticEdit || resting) loop.stop();
+      if (staticPerformance || resting) loop.stop();
     });
     frameLoop.current = loop;
     return () => {

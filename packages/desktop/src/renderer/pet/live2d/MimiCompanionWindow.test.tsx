@@ -654,6 +654,35 @@ describe("motion loop in a half-browser environment", () => {
   });
 });
 
+function frameClock(reducedMotion = false) {
+  const frames = new Map<number, FrameRequestCallback>();
+  let frameId = 0;
+  let now = 0;
+  const painted: string[] = [];
+  replace(globalThis, "requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frames.set(++frameId, callback);
+    return frameId;
+  });
+  replace(globalThis, "cancelAnimationFrame", (id: number) => frames.delete(id));
+  replace(performance, "now", () => now);
+  replace(window, "setInterval", setInterval);
+  replace(window, "clearInterval", clearInterval);
+  replace(window, "matchMedia", () => ({
+    matches: reducedMotion,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  replace(window.mimiCompanion, "targetPainted", (id: string) => painted.push(id));
+  const step = () =>
+    act(async () => {
+      now += 1000 / 60;
+      const callbacks = [...frames.values()];
+      frames.clear();
+      callbacks.forEach((callback) => callback(now));
+    });
+  return { step, painted, frames };
+}
+
 test.each([
   ["click", undefined, true],
   ["type", true, true],
@@ -661,31 +690,7 @@ test.each([
 ] as const)(
   "a painted outline for %s (valueWrite %s) releases input early: %s",
   async (action, valueWrite, early) => {
-    const frames = new Map<number, FrameRequestCallback>();
-    let frameId = 0;
-    let now = 0;
-    const painted: string[] = [];
-    replace(globalThis, "requestAnimationFrame", (callback: FrameRequestCallback) => {
-      frames.set(++frameId, callback);
-      return frameId;
-    });
-    replace(globalThis, "cancelAnimationFrame", (id: number) => frames.delete(id));
-    replace(performance, "now", () => now);
-    replace(window, "setInterval", setInterval);
-    replace(window, "clearInterval", clearInterval);
-    replace(window, "matchMedia", () => ({
-      matches: false,
-      addEventListener() {},
-      removeEventListener() {},
-    }));
-    replace(window.mimiCompanion, "targetPainted", (id: string) => painted.push(id));
-    const step = () =>
-      act(async () => {
-        now += 1000 / 60;
-        const callbacks = [...frames.values()];
-        frames.clear();
-        callbacks.forEach((callback) => callback(now));
-      });
+    const { step, painted } = frameClock();
     await mount();
     const input: MimiCompanionState = {
       ...state,
@@ -704,5 +709,43 @@ test.each([
     expect(props(character)["data-gesture-id"]).toBeUndefined();
     await step();
     expect(painted).toEqual(early ? ["known-target"] : []);
+  },
+);
+
+test.each([
+  ["type", true],
+  ["type", false],
+  ["scroll", true],
+  ["scroll", false],
+  ["drag", true],
+  ["drag", false],
+] as const)(
+  "reduced motion parks a static %s and wakes on the next cue (highlights: %s)",
+  async (action, highlights) => {
+    const { step, painted, frames } = frameClock(true);
+    await mount();
+    const input: MimiCompanionState = {
+      ...state,
+      target: { x: 100, y: 120 },
+      stage: { element: { x: 90, y: 110, width: 20, height: 20 } },
+      preferences: { ...state.preferences, highlights },
+      activity: { id: "static", action, phase: "start", startedAt: Date.now() },
+    };
+    await act(async () => receiveState(input));
+    for (let i = 0; i < 120 && frames.size; i++) await step();
+    expect(frames.size).toBe(0);
+    expect(painted).toEqual(highlights ? ["static"] : []);
+    painted.length = 0;
+    await act(async () =>
+      receiveState({
+        ...input,
+        preferences: { ...input.preferences, highlights: true },
+        activity: { ...input.activity, id: "next", action: "click" },
+      }),
+    );
+    expect(frames.size).toBeGreaterThan(0);
+    await step();
+    await step();
+    expect(painted).toEqual(["next"]);
   },
 );
