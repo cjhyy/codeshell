@@ -484,7 +484,7 @@ export class AgentBridge implements PetStateBridge {
       sessionId: string,
       webContentsId: number,
     ) => void,
-    onSessionPanelOwnerChanged?: (sessionId: string, webContentsId: number | null) => void,
+    onSessionPanelOwnerChanged?: (sessionId: string, webContentsId: number | null, externalRelease?: boolean) => void,
     private readonly onSessionsChanged?: (ids: string[]) => void,
     private readonly onUserRunAccepted?: (id: string) => void,
     createDriver: (options: WorkerBridgeCoreOptions) => DesktopWorkerDriver = (options) =>
@@ -2202,10 +2202,10 @@ export class AgentBridge implements PetStateBridge {
   }
 
   /** Release a runtime's authority without deleting its business Session output. */
-  private releaseSessionResources(sessionId: string): void {
+  private releaseSessionResources(sessionId: string, externalRelease = false): void {
     forgetHostSessionMaps(this.sessionCwd, this.hostReservations, sessionId);
     getSessionCwdIndex().forget(sessionId);
-    this.panelHostWindowRoutes.forgetSession(sessionId);
+    this.panelHostWindowRoutes.forgetSession(sessionId, externalRelease);
     browserRuntime.close(interactiveBrowserRuntimeOwner(sessionId));
     builtInBrowserHandoffGrants.clearSession(sessionId);
     chromeExtensionRuntimeService.forgetSession(sessionId);
@@ -2370,7 +2370,7 @@ export class AgentBridge implements PetStateBridge {
    * make the renderer discard new output as already applied.
    */
   releaseExternalSession(sessionId: string): void {
-    this.releaseSessionResources(sessionId);
+    this.releaseSessionResources(sessionId, true);
     for (const listener of this.externalSessionTaps) {
       try {
         listener.released(sessionId);

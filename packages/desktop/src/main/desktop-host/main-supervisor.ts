@@ -342,6 +342,8 @@ export class DesktopHostSupervisor {
     if (!this.ready || this.stopped) await this.waitUntilReady(signal);
     // Model-backed work owns its cancellation and can outlast a normal data read.
     const waitsForRun =
+      method === "external-runtime/session" ||
+      method === "external-runtime/goal" ||
       (method === "mimi/tasks" &&
         [
           "start",
@@ -500,13 +502,18 @@ export class DesktopHostSupervisor {
     this.generation.abort();
   }
 
-  setOwner(sessionId: string, webContentsId: number | null): void {
+  setOwner(sessionId: string, webContentsId: number | null, externalRelease = false): void {
     if ((this.owners.get(sessionId) ?? null) === webContentsId) return;
     this.invalidateGoalOwners(sessionId, webContentsId);
     this.invalidateReviews(sessionId);
     if (webContentsId === null) this.owners.delete(sessionId);
     else this.owners.set(sessionId, webContentsId);
-    this.post({ type: "owner", sessionId, webContentsId });
+    this.post({
+      type: "owner",
+      sessionId,
+      webContentsId,
+      ...(externalRelease && webContentsId === null ? { externalRelease: true as const } : {}),
+    });
   }
 
   setStreamView(sessionId: string, enabled: boolean): void {

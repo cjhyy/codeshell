@@ -47,7 +47,7 @@ export type DesktopHostControl =
   | { type: "session-index-changed"; ids: string[] }
   | { type: "bind" | "revoke"; identity: DesktopHostIdentity }
   | { type: "stream-view"; sessionId: string; enabled: boolean }
-  | { type: "owner"; sessionId: string; webContentsId: number | null }
+  | { type: "owner"; sessionId: string; webContentsId: number | null; externalRelease?: true }
   | { type: "deleting"; sessionId: string; deleting: boolean };
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -143,7 +143,9 @@ export function isDesktopHostControl(value: unknown): value is DesktopHostContro
     return typeof value.enabled === "boolean" && hasOnly(value, ["type", "sessionId", "enabled"]);
   if (value.type === "owner") {
     return (
-      hasOnly(value, ["type", "sessionId", "webContentsId"]) &&
+      hasOnly(value, ["type", "sessionId", "webContentsId", "externalRelease"]) &&
+      (value.externalRelease === undefined ||
+        (value.externalRelease === true && value.webContentsId === null)) &&
       (value.webContentsId === null || positiveId(value.webContentsId))
     );
   }

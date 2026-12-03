@@ -68,6 +68,46 @@ test("admission allows only the initial claim and rejects owner and deletion ABA
   b.release?.();
 });
 
+test("only external lifecycle requests cross their own provider's single explicit release", () => {
+  const sessions = new HostSessionAuthority();
+  const id = "session";
+  sessions.setOwner(id, 1);
+  const lifecycle = () => sessions.captureAdmission(id, 1, true);
+  const replacement = lifecycle();
+  const send = sessions.captureAdmission(id, 1);
+  expect(() => sessions.captureAdmission(id, 2, true)).toThrow();
+  sessions.setOwner(id, null, true);
+  sessions.setOwner(id, 1);
+  replacement.assertCurrent();
+  expect(() => send.assertCurrent()).toThrow();
+  sessions.setOwner(id, null, true);
+  expect(() => replacement.assertCurrent()).toThrow();
+  replacement.release?.();
+  sessions.setOwner(id, 1);
+
+  for (const revoke of [
+    () => sessions.setOwner(id, null),
+    () => {
+      sessions.setOwner(id, null, true);
+      sessions.setOwner(id, 2);
+    },
+    () => {
+      sessions.setDeleting(id, true);
+      sessions.setDeleting(id, false);
+    },
+    () => {
+      sessions.setStreamView(id, true);
+      sessions.setStreamView(id, false);
+    },
+  ]) {
+    const lease = lifecycle();
+    revoke();
+    sessions.setOwner(id, 1);
+    expect(() => lease.assertCurrent()).toThrow();
+    lease.release?.();
+  }
+});
+
 test("unowned live controls require an owner while new runs pass only after checking visibility", async () => {
   const id = "new";
   const caller: DesktopHostIdentity = {

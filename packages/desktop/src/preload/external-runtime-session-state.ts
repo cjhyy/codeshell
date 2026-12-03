@@ -34,11 +34,13 @@ export async function cancelSessionRun<T>(
   nativeCancel: (sessionId: string | undefined) => Promise<T>,
   sessionId: string | undefined,
   options?: { keepGoal?: boolean },
+  interrupt = (id: string, flags: { keepGoal: boolean; ifOwned: boolean }) =>
+    ipc.invoke("externalRuntime:interrupt", id, flags),
 ): Promise<T | undefined> {
   if (sessionId) {
     // `keepGoal` (interrupt-and-send) only matters there: the native Engine
     // never pauses a Goal on cancel.
-    const reply = (await ipc.invoke("externalRuntime:interrupt", sessionId, {
+    const reply = (await interrupt(sessionId, {
       keepGoal: options?.keepGoal === true,
       ifOwned: true,
     })) as { handled?: unknown } | undefined;
