@@ -85,6 +85,7 @@ export function prepareConfiguredToolHooks(options: {
   for (const [index, hook] of plugins.entries()) {
     if (
       hook.disabled ||
+      hook.missingFiles?.length ||
       options.disabledPluginHooks.includes(hook.key) ||
       hook.approval !== "approved" ||
       !events.has(hook.event) ||

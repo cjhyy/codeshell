@@ -563,6 +563,9 @@ export const extensions = {
               "插件的其他能力仍可使用，但这些 shell Hook 在明确授权前不会执行。授权针对安装或更新下来的版本，之后在本地修改插件不影响授权；此前安装或授权的插件需要重新授权一次。",
           },
         },
+        hookMissingFile: "脚本缺失（{path}）",
+        hookUnsupportedEvent: "不支持此 hook 事件",
+        hookUnsupportedType: "不支持的 hook 类型（{type}）",
         hookApprovalLabel: {
           approved: "已授权",
           pending: "待授权，已阻止",
@@ -1853,6 +1856,9 @@ export const extensions = {
               "Other plugin capabilities remain available, but these shell hooks cannot run until explicitly approved. Approval covers the version that was installed or updated; editing the plugin locally afterwards keeps it. Plugins installed or approved earlier need to be approved once more.",
           },
         },
+        hookMissingFile: "Missing plugin file {path}",
+        hookUnsupportedEvent: "Unsupported hook event",
+        hookUnsupportedType: "Unsupported hook type {type}",
         hookApprovalLabel: {
           approved: "Approved",
           pending: "Pending; blocked",

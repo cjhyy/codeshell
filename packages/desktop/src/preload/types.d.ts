@@ -55,6 +55,8 @@ import type {
   ApprovalRequest,
   ReasoningControl,
   LocalPluginPreview,
+  PluginHookDiagnostic,
+  PluginHookDiagnostics,
   ManagedRuntimeDescriptor,
   ResolvedManagedRuntime,
 } from "@cjhyy/code-shell-core/internal";
@@ -231,7 +233,7 @@ export type {
 } from "./pet-api";
 
 export type { SessionWorkspace, SessionForkLineage };
-export type { LocalPluginPreview };
+export type { LocalPluginPreview, PluginHookDiagnostic };
 
 /** Kept local so desktop typechecking does not depend on a prebuilt core dist. */
 export interface ContextTransferStreamEvent {
@@ -453,6 +455,7 @@ export type PtyStartResult = { ok: true; pid: number } | { ok: false; detail: st
 /** A plugin-provided hook surfaced to the settings 钩子 page. Mirrors
  *  core's PluginHookEntry (renderer can't import core). */
 export interface PluginHookEntry {
+  missingFiles?: string[];
   installKey: string;
   plugin: string;
   event: string;
@@ -925,7 +928,7 @@ export type MarketplaceFormat = "claude-code" | "codex" | "universal";
 
 export type PluginInstallJobStatus = "queued" | "installing" | "installed" | "failed";
 
-export interface PluginInstallJob {
+export interface PluginInstallJob extends PluginHookDiagnostics {
   id: string;
   pluginName: string;
   marketplaceName: string;
@@ -2074,7 +2077,9 @@ export interface CodeshellApi
   /** Uninstall a local / direct-GitHub plugin (no marketplace) by bare name. */
   uninstallLocalPlugin(name: string): Promise<void>;
   /** Update one exact installed plugin from its local or marketplace source. */
-  updatePlugin(installKey: string): Promise<{ updated: boolean; reason: string }>;
+  updatePlugin(
+    installKey: string,
+  ): Promise<{ updated: boolean; reason: string } & PluginHookDiagnostics>;
   /** Check if a remote plugin has a newer commit upstream (network; never throws). */
   checkPluginUpdate(name: string): Promise<{
     name: string;
@@ -2192,7 +2197,7 @@ export interface CodeshellApi
     reviewToken: string;
     overwrite?: boolean;
   }): Promise<
-    | { ok: true; name: string }
+    | ({ ok: true; name: string } & PluginHookDiagnostics)
     | { ok: false; alreadyInstalled: true; name: string }
     | { ok: false; previewChanged: true; error: string }
     | { ok: false; error?: string }
@@ -2920,6 +2925,7 @@ export interface PluginDetail extends PluginSummary {
     commands: string[];
     agents: string[];
     hooks: PluginHookEntry[];
+    hookDiagnostics?: PluginHookDiagnostic[];
     hookReview?: PluginHookReview;
     mcpServers: string[];
     automationTemplates: Array<{

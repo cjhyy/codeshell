@@ -517,7 +517,8 @@ describe("architecture growth budgets", () => {
       // segment with the same window, human-input gate and quiet period as Engine.
       // +2 Host-only Session usage storage: receipt folders (keep billed usage when
       // a Session is deleted, child rollup ids) and the state-database usage index.
-      "packages/core/src/index.internal.ts": 137,
+      // One read-only installed hook diagnostic surface for CLI and Desktop install results.
+      "packages/core/src/index.internal.ts": 138,
       "packages/coding/src/index.ts": 12,
       // +1 for conversation-session.ts, which re-exports the four modules
       // behind entering a Work Session from a chat (route record, IM list,
