@@ -316,14 +316,6 @@ const PATH_SCOPED = new Set([
   "ApplyPatch",
 ]);
 
-function projectContextCwd(
-  cwd: string | null | undefined,
-  projects: MobileProjectMeta[],
-): string | null | undefined {
-  if (!cwd) return cwd;
-  return projectForCwd(cwd, projects)?.path ?? cwd;
-}
-
 export interface RemoteAppOptions {
   /** Browser host features may observe notifications without opening a second
    * transport or changing the session/room reducer's ownership. */
@@ -3306,7 +3298,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   useEffect(() => {
     if (socket.status !== "online") setRuntimeModelsLoading(false);
   }, [socket.status]);
-  const activeContextCwd = projectContextCwd(activeCwd, projects);
+  const activeContextCwd = projectForCwd(activeCwd, projects)?.path ?? activeCwd;
   activeCwdRef.current = activeContextCwd;
 
   useEffect(() => {

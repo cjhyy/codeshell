@@ -48,12 +48,7 @@ import {
   type StreamEvent,
   type TerminalReason,
 } from "@cjhyy/code-shell-core";
-import {
-  isFeatureEnabled,
-  type FeatureFlagOverrides,
-  type ToolContext,
-  type ToolVisibilityInputs,
-} from "@cjhyy/code-shell-core/extension";
+import { isFeatureEnabled, type ToolVisibilityInputs } from "@cjhyy/code-shell-core/extension";
 import {
   canonicalKey,
   needsIndependentOutput,
@@ -61,7 +56,6 @@ import {
   withModelTraceContext,
   BackgroundContinuationController,
   type BackgroundResultDelivery,
-  type NotificationResultClaim,
 } from "@cjhyy/code-shell-core/internal";
 import { getTrustCachedSync } from "./trust-store.js";
 import { dlog } from "./desktop-logger.js";
@@ -88,10 +82,7 @@ import {
 } from "./external-runtime-operations.js";
 import { createExternalRuntimeSourceContext } from "./external-runtime-source-context.js";
 import { EXTERNAL_GOAL_TOOL_CATALOG, runExternalGoalTool } from "./external-runtime-goal-tools.js";
-import {
-  externalMimiToolInstructions,
-  type ExternalRuntimeMimiHost,
-} from "./external-runtime-mimi-tools.js";
+import { externalMimiToolInstructions } from "./external-runtime-mimi-tools.js";
 import {
   bindExternalRuntimeProfile,
   externalRuntimeProfileInstructions,
@@ -99,7 +90,7 @@ import {
   requestedExternalRuntimeProfile,
 } from "./external-runtime-profile.js";
 import { startExternalRuntimeTrace } from "./external-runtime-tracing.js";
-import type { ExternalRuntimeMemory } from "./external-runtime-memory.js";
+import type { ExternalRuntimeServiceDeps } from "./external-runtime-service-deps.js";
 import { assertOutputHistoryWriteAvailable } from "./session-output-history-lease.js";
 import { ExternalRuntimeDeltaBuffer } from "./external-runtime-delta-buffer.js";
 import { notifyRunInterrupted, notifyRunStopRequested } from "./run-stop-signals.js";
@@ -123,6 +114,11 @@ import {
   externalRunTrigger,
   type SessionRunTrigger,
 } from "./external-runtime-run-envelope.js";
+
+export type {
+  ExternalRuntimeBackgroundWorkDelivery,
+  ExternalRuntimeServiceDeps,
+} from "./external-runtime-service-deps.js";
 
 /**
  * `code` of the refusal to change a runtime's model/permission/instructions
@@ -180,89 +176,6 @@ export interface ExternalRuntimeStartRequest {
   assertStartAuthority?: () => void;
   /** Refresh durable workspace/model authority before the synchronous native document check. */
   refreshStartAuthority?: () => Promise<void>;
-}
-
-/**
- * Main-process delivery path for notificationQueue work launched by an external
- * runtime. Kept as an injected dependency so the service is testable without
- * subscribing every test instance to process-global singletons.
- */
-export interface ExternalRuntimeBackgroundWorkDelivery {
-  subscribe(listener: (sessionId: string, event: StreamEvent) => void): () => void;
-  /** Reserve original result envelopes until the provider accepts the input. */
-  claimResults(sessionId: string): NotificationResultClaim | undefined;
-  hasPending(sessionId: string): boolean;
-  /** Finite work that will publish a completion notification for this Session. */
-  hasRunning(sessionId: string): boolean;
-  /** Display labels of that running work, for the Goal's waiting marker. */
-  listRunning?(sessionId: string): Array<{ kind: string; label: string }>;
-  /** Abort jobs and clear queued results when their owning Session closes. */
-  dropSession(sessionId: string): void;
-}
-
-export interface ExternalRuntimeServiceDeps {
-  /** Resolved feature flags for this workspace. */
-  featureFlags: () => FeatureFlagOverrides;
-  /**
-   * Register a session that main owns but `agent/run` never created
-   * (AgentBridge.registerExternalSession): reserves the session, registers its
-   * browser bucket, and claims the panel owner when there is a window.
-   *
-   * Paired with `releaseExternalSession` — both halves come from the same
-   * object so the several registries they touch cannot be half-updated.
-   */
-  registerSession: (sessionId: string, cwd: string, webContentsId?: number) => void;
-  /** Undo registerSession (AgentBridge.releaseExternalSession). */
-  releaseSession: (sessionId: string) => void;
-  /** Forward translated events to the renderer. */
-  emit: (sessionId: string, event: StreamEvent) => void;
-  /** Resolve stable project authority from Desktop's main-owned registry. */
-  resolveProjectBinding: (cwd: string) => SessionProjectBinding | undefined;
-  /** Keep renderer-side Stop routing in sync even when main starts the runtime. */
-  sessionStateChanged?: (sessionId: string, active: boolean, ownerWebContentsId?: number) => void;
-  /** Injectable for deterministic tests; production reads the fail-closed sync cache. */
-  projectTrust?: (cwd: string) => "trusted" | "untrusted" | "unknown";
-  /** Host seams the exposed tools need (panels, browser, …). */
-  toolContextOverrides?: (sessionId: string) => Partial<ToolContext>;
-  /**
-   * Ask the user to approve a tool call.
-   *
-   * Without this the host has no `approvalBackend`, and an `ask` decision fails
-   * closed with no prompt — safe, but indistinguishable from "the runtime is
-   * broken" for anyone watching. Supplying it is what turns a silent refusal
-   * into a dialog.
-   */
-  requestApproval?: (
-    sessionId: string,
-    request: { toolName: string; [key: string]: unknown },
-    /** `signal`: abort withdraws the prompt from every client. */
-    options?: { signal?: AbortSignal },
-  ) => Promise<{
-    approved: boolean;
-    reason?: string;
-    answer?: string;
-    /** "Allow for this session": honored per request kind, never assumed. */
-    always?: boolean;
-    scope?: "once" | "session" | "project";
-  }>;
-  /** A message somebody sent was accepted: per-request host state starts over. */
-  userTurnInterrupted?: (sessionId: string) => void;
-  userTurnStarted?: (sessionId: string) => void;
-  /** Drop any prompt still on screen for a session that is going away. */
-  cancelApprovals?: (sessionId: string) => void;
-  /** Mimi's handlers in Main (NotifyMe, ReportToMimi); read at each start, with Host tools on. */
-  mimiTools?: () => ExternalRuntimeMimiHost | undefined;
-  /** Enables real DriveAgent background delivery for external runtimes. */
-  backgroundWork?: ExternalRuntimeBackgroundWorkDelivery;
-  /** Injectable sidecar writer; failure must never orphan an otherwise-live runtime. */
-  writeBinding?: typeof writeExternalRuntimeBinding;
-  /** Resolve the executable before reserving resources; injectable for tests. */
-  prepareCodexLaunch?: (cwd: string) => Promise<CodexLaunch>;
-  /** Start the provider runtime; injectable for tests (production: the real CLI). */
-  startSession?: typeof startExternalRuntimeSession;
-  providerFactories?: Parameters<typeof startExternalRuntimeSession>[0]["providerFactories"];
-  /** Separate background maintenance; never lends the foreground CLI or tool lease. */
-  memory?: Pick<ExternalRuntimeMemory, "schedule" | "cancel" | "dispose">;
 }
 
 interface ExternalRuntimeAuthority {

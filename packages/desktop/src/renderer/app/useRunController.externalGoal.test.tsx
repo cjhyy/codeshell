@@ -42,11 +42,16 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
     },
   });
   const yields: string[] = [];
+  const nativeSteers: string[] = [];
   const cancels: Array<{ sessionId?: string; options?: { keepGoal?: boolean } }> = [];
   const noop = () => {};
   Object.assign(window, {
     codeshell: {
       log: noop,
+      steer: async (sessionId: string) => {
+        nativeSteers.push(sessionId);
+        return { result: { accepted: true } };
+      },
       registerBrowserSessionBucket: noop,
       cancel: async (sessionId?: string, options?: { keepGoal?: boolean }) => {
         cancels.push({ sessionId, options });
@@ -128,17 +133,19 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
   await act(async () => {
     await flushMicrotasks();
   });
-  return { hook, params, yields, cancels };
+  return { hook, params, yields, cancels, nativeSteers };
 }
 
-test("a message queued behind a running external Goal asks it to yield once", async () => {
-  const { hook, yields } = await mountBusyExternal(runningGoal, true);
+test("a follow-up behind a running external Goal stays queued and never steers the native engine", async () => {
+  const { hook, params, yields, nativeSteers } = await mountBusyExternal(runningGoal, true);
   expect(yields).toEqual(["A"]);
   await act(async () => {
     await hook.rerender();
     await flushMicrotasks();
   });
   expect(yields).toEqual(["A"]);
+  expect(params.runtime.queuedInputs[A]?.map((item) => item.id)).toEqual(["q1"]);
+  expect(nativeSteers).toEqual([]);
 });
 
 // Main decides what the request means: a live Goal ends its run after the
