@@ -464,7 +464,7 @@ ToolSearch 搜索结果应返回紧凑的名称、用途和 schema 引用。只�
 - 无匹配、无策略、无效策略、显式 Run／behavior allowlist、eager preset 和无 ToolSearch 的目录沿用既有路径。完整 catalog、执行权限、审批和撤权行为保留；按需选择从下一模型步骤生效，同一步重试沿用冻结快照。下一 Run 重新匹配，前一次选择不跨 Run 持久化。
 - 新增 `tool.surface.routed` 只记录规则 ID、工具名和数量；不在该事件中写入原始任务或命中词项。既有 Session 和任务日志合同不变。
 
-验证入口及边界见[任务工具路由交付记录](task-capability-routing-delivery.md)。本地词项匹配不代表完整自然语言理解，也未证明真实模型质量或成本收益。剩余包括跨 Run/Session 持久 schema 选择、MCP transport 懒连接、新连接器接入、真实 provider 的长程 cache/token 收益评估。
+验证入口及边界见[任务工具路由交付记录](../archive/task-capability-routing-delivery.md)。本地词项匹配不代表完整自然语言理解，也未证明真实模型质量或成本收益。剩余包括跨 Run/Session 持久 schema 选择、MCP transport 懒连接、新连接器接入、真实 provider 的长程 cache/token 收益评估。
 
 #### Skill Listing Budget
 

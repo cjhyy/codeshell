@@ -1,5 +1,7 @@
 # Cloud website workbench
 
+2026-12-03 更新。账号级云端对话和一次性任务已由 #499、#501 及 services#82 接入。站点入口及登录后能力探测、流式回复、附件和停止操作的工作列在 0.12 路线图 WE-1、WE-2。下文保留早期页面设计。
+
 The website opens the existing CodeShell Workbench, rather than an Account
 dashboard. `WebsiteEntry` opts in only after a valid version-1
 `/api/v1/cloud-browser/capabilities` response. An explicit 404 preserves the

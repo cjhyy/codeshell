@@ -711,7 +711,7 @@ Transcript 默认只记录 digest 和事件锚点，不复制完整 system promp
 
 完成标准：新模块资源只由 scope 所有，不再依赖 remove-by-prefix 或手工保存 handler identity。
 
-2026-10-09 实施与验收见 [Phase C delivery](agent-module-phase-c-delivery.md)。历史“现状/债务”章节保留设计前基线，当前 API 以代码和该验收记录为准。
+2026-10-09 实施与验收见 [Phase C delivery](../archive/agent-module-phase-c-delivery.md)。历史“现状/债务”章节保留设计前基线，当前 API 以代码和该验收记录为准。
 
 ### Phase D：Request boundary
 

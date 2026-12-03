@@ -205,6 +205,19 @@ export interface RegisteredTool {
 
 // ─── Transcript Events ────────────────────────────────────────────
 
+export interface ArchiveAnchors {
+  toClientMessageId: string;
+  fromClientMessageId?: string;
+  segmentId?: string;
+}
+
+export interface ArchiveRangeResult {
+  before: number;
+  after: number;
+  /** This call wrote a new range marker to a persistent transcript. */
+  persisted: boolean;
+}
+
 export type TranscriptEventType =
   | "model_request_boundary"
   | "model_request_attempt"

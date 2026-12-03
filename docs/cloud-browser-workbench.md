@@ -1,5 +1,7 @@
 # Account website and private cloud workbench
 
+2026-12-03 更新。账号级普通对话和一次性任务已合入。共享 Web 工作台仍有桌面对齐和 Server 正式包验证，见 0.12 路线图 WE 线。下文记录早期工作台的实现边界。
+
 The website opens the existing project picker and CodeShell workbench after
 Account sign-in. It uses actual project runtimes, files, configuration, sessions,
 and WebSockets. Profile, security, login sessions, and connections live at

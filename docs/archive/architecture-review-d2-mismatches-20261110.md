@@ -1,7 +1,7 @@
-# D2 preload contract mismatches — decision required (2026-11-10)
+# D2 preload contract mismatches — historical decisions (2026-11-10)
 
-Baseline: `fcd8406d5`. Branch: `codex/desktop/d2-preload-type-contract`.
-Worktree: `/private/tmp/codeshell-architecture-d2`.
+Baseline of the original review: `fcd8406d5`. The preload and account IPC contracts landed in `06ee8469e` via #333.
+The differences below document the investigation before the fix.
 
 Adding only `satisfies CodeshellApi` to the object passed to
 `contextBridge.exposeInMainWorld("codeshell", ...)` produces **21 distinct

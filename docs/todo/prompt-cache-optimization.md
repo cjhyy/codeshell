@@ -1,7 +1,7 @@
 # Prompt 缓存优化 — 对标 Claude Code
 
 > 状态:步骤 1–4 已落地;GPT-5.6 Responses API 迁移与线上命中率验收仍待专项推进。2026-06-26 整理,2026-09-02 更新。
-> 2026-11-13 更新第六节:跨 run 账本、回溯改写攒批和辅助缓存已在当前任务分支实现,尚未合并；第五节保留目标模型。**新增或修改会进入请求的内容前,先读第五节。**
+> 跨轮次账本、回溯改写合批与辅助缓存已通过 #363 合入；后续组合与成本修复见 #371–#383。第五节给出修改请求内容时应遵循的模型。
 > 背景:codeshell 当前缓存覆盖面极窄,且命中率不可见。本稿记录 CC 的真实做法
 > (扒自 CC sourcemap)、codeshell 现状差距、以及分步计划。
 > 关联记忆 `project_prompt_cache_gaps`。
@@ -180,7 +180,7 @@ API 限制 4 个 cache_control。CC 标准用 2-3 个(system 1 + message 1,
 
 ## 六、按模型对照的现状（2026-11-13）
 
-以下实现位于 `codex/core/prompt-cache-session-completion`，尚未合并。损失数字保留自旧版 9 天 `gpt-6.1-sol` 工作会话统计，不是修复后结果。完整实现、历史 E2E 数据及限制见 [跨 run 上下文账本](prompt-cache-cross-run-context-ledger-20261112.md)。
+以下实现已随 #363 合入。损失数字保留自旧版 9 天 `gpt-6.1-sol` 工作会话统计，不是修复后结果。完整实现、历史 E2E 数据及限制见 [跨 run 上下文账本](prompt-cache-cross-run-context-ledger-20261112.md)。
 
 | 改写源/问题 | 规则 | 历史证据 | 当前状态 |
 |---|---|---|---|
