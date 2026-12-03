@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { directoryTestBatches } from "../scripts/test-directory-batches.ts";
 import {
   checkShards,
   newInProcessBundlers,
@@ -89,15 +90,35 @@ test("Panel partitions cover resource descendants once and report new omissions 
   ]);
 });
 
-test("Panel partitions have smaller explicit process budgets", () => {
-  const label = "tests: test Hub Panel native processes";
-  const files = Array.from(
-    { length: 7 },
-    (_, index) => `packages/server/src/panels/${index}.test.ts`,
+test("directory batches grow automatically and the coverage guard checks the same files as CI", () => {
+  const dir = "packages/server/src/panels";
+  const files = [
+    "a/a.test.ts",
+    "a/b.test.ts",
+    "a/c.test.ts",
+    "a/d.test.ts",
+    "nested dir/b.test.ts",
+    "nested dir/c.test.ts",
+    "ignored/x.test.ts",
+  ].map((file) => `${dir}/${file}`);
+  const args = ["--batch-size", "3", "--path-ignore-patterns", "**/ignored/**", dir];
+  const batches = directoryTestBatches(args, files.toReversed());
+  expect(batches).toEqual([files.slice(0, 3), files.slice(3, 6)]);
+  const run = `bun scripts/test-directory-batches.ts --batch-size 3 --path-ignore-patterns '**/ignored/**' ${dir}`;
+  const processes = workflowProcesses(
+    { jobs: { tests: { steps: [{ name: "panels", run }] } } },
+    files,
   );
-  expect(
-    checkShards(files, [{ label, paths: ["packages/server/src/panels"], ignores: [] }]).oversized,
-  ).toEqual([{ label, files: 7, budget: 6 }]);
+  expect(processes.map((group) => group.paths)).toEqual(batches);
+  expect(checkShards(files, processes)).toMatchObject({
+    oversized: [],
+    overlappingPanels: [],
+    uncovered: [files[6]],
+  });
+  expect(() => directoryTestBatches(["missing"], files)).toThrow("No test files");
+  expect(() => directoryTestBatches(["--batch-size", "0", dir], files)).toThrow(
+    "Invalid batch size",
+  );
 });
 
 test("renaming a Panel process cannot restore the general default budget", () => {
