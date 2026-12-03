@@ -9,10 +9,10 @@ import { act } from "react";
 import { SessionManager, sessionsRoot } from "@cjhyy/code-shell-core";
 import { SessionOutputCoverageStore } from "@cjhyy/code-shell-core/internal";
 import { RemoteHostManager, TrustedDeviceStore } from "@cjhyy/code-shell-server/mobile-remote";
+import { inProcessControl } from "../../packages/desktop/src/main/__fixtures__/in-process-external-runtime.js";
 import { ExternalRuntimeService } from "../../packages/desktop/src/main/external-runtime-service.js";
 import {
   ExternalRuntimeMirror,
-  inProcessControl,
 } from "../../packages/desktop/src/main/external-runtime-control.js";
 import { ExternalRuntimeMainCallbacks } from "../../packages/desktop/src/main/external-runtime-main-callbacks.js";
 import { SessionSnapshotStore } from "../../packages/desktop/src/main/SessionSnapshotStore.js";
@@ -156,7 +156,7 @@ export async function run(root: string, port: number) {
     },
   });
   service.subscribeViews((id, view) => mirror.apply(id, view));
-  const control = inProcessControl(service, 1, mirror, authorities);
+  const control = inProcessControl(service, 1, authorities);
   const commands = new MobileExternalRuntimeCommands({
     authenticated: (viewer, id) => remote.hasAuthenticatedViewer(viewer, id),
     authority: mobileSessionCommandAuthority,
