@@ -1,7 +1,7 @@
 # AgentModule Phase C：资源生命周期验收
 
 日期：2026-10-09。基于 `origin/main` 的 `28f69b8e` 实施；没有改变当前 0.9.26 版本。
-本次交付覆盖生命周期 Phase C；模型请求边界 Phase D、跨 Session 成本归集继续留在 TODO。
+本记录覆盖生命周期 Phase C。Phase D 后续已实现，正式包与跨会话费用的验收见[正式版路线图](../todo/roadmap-0.12.0-20261203.md)。
 
 ## 实现与所有权
 

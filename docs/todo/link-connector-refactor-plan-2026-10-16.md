@@ -373,7 +373,7 @@ Event、Sync、浏览器会话、v2 契约协商与独立发包不作为首轮�
 
 ## 与现有计划的关系
 
-本方案补齐 [Link 目录能力协商](link-catalog-compatibility-delivery.md) 未覆盖的同名动作契约演进，沿用 [授权 UI 通用化](link-authorization-ui-unification.md) 的步骤模型和两段授权边界。Figma 任务按 [Figma MCP 与 REST 规划](figma-link-mcp-plan.md) 提供实际消费者；资源绑定延续 [Workspace 数据源 ADR](workspace-datasource-binding-adr.md)。宿主注册与执行遵守 [平台收敛方案](../architecture/16-platform-consolidation.md)。
+本方案补齐 [Link 目录能力协商](link-catalog-compatibility-delivery.md) 未覆盖的同名动作契约演进，沿用 [授权 UI 通用化](../archive/link-authorization-ui-unification.md) 的步骤模型和两段授权边界。Figma 任务按 [Figma MCP 与 REST 规划](figma-link-mcp-plan.md) 提供实际消费者；资源绑定延续 [Workspace 数据源 ADR](workspace-datasource-binding-adr.md)。宿主注册与执行遵守 [平台收敛方案](../architecture/16-platform-consolidation.md)。
 
 路线图入口位于根目录 `TODO.md`。实施时先更新对应工作包的准确源码、验证与部署状态，再关闭待办，避免用设计稿代替交付记录。
 

@@ -2,6 +2,8 @@
 
 日期：2026-11-28 · 状态：已实现（分支 `feat/goal-nonblocking-questions`，见文末“实现说明”） · 范围：`packages/desktop`（外部运行时 Goal 控制器 + 渲染层）、`packages/core`（goal 生命周期 / 事件类型）
 
+实现已经合入 #444 和 #483。下文保留原方案及当时的选择。0.12 正式包的验证见[发版检查](../release-checklist-beta.md)。
+
 ## 1. 问题
 
 外部运行时（Claude Code / Codex）里的 CodeShell Goal 一旦调用 `wait_for_user`，就会**硬停**到用户回复为止：
@@ -11,7 +13,7 @@
 - `isWaitingForUser()`（`:508`）同时挡住后台任务完成后的自动唤醒（`external-runtime-service.ts:777`）。
 - 没有超时、没有跳过；consent 级只有“同意 / 不同意”。
 
-实例：`s-mx0bvrye-3ad84103`（CC，目标“优化直到 weekly limit 刷新”）在 22:23 问“能否 push 并开 PR”，goal 停了 20 分钟，期间本可以继续处理 `perf-review-20261128-followups.md` 里的事项。11-11 的 Codex 会话 `s-mw4q76at-82b430f2` 也一样，说明这是 CodeShell 控制器的问题，与运行时无关。
+早期 Claude Code 和 Codex 会话都曾在提出需要授权的问题后停住，队列中还有可以独立推进的任务。该行为由 CodeShell 的 Goal 控制器决定。
 
 ## 2. 参照：Codex 原生 goal（`~/codex/codex-rs`，8703d32bd0）
 
@@ -174,7 +176,7 @@ if (bg === "park") { …现有逻辑… }
 
 **回放**
 - `tests/mimi-chat-replay`（改调度必须跑）。
-- 用 `s-mx0bvrye-3ad84103` 的 transcript 做一次人工核对：旧事件重放后仍显示为 parked。
+- 用一份旧版等待授权的会话记录 做一次人工核对：旧事件重放后仍显示为 parked。
 
 **真机**：CC 和 Codex 各跑一个 goal，诱导一个 consent 问题，确认 goal 在等待期间继续干活，回复后执行被问的那一步。
 

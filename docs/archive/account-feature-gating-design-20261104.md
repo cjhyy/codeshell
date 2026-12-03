@@ -2,7 +2,7 @@
 
 状态：2026-11-04 首版已实现，服务端与全部客户端一起交付。服务端改动在 `codeshell-services/apps/account-server`，
 客户端改动在本仓库 Desktop（main、preload、renderer）、TUI、`serve` 与 `packages/web`。本文是
-[账号上下文机制设计](account-context-distribution-design.md) 中
+[账号上下文机制设计](../todo/account-context-distribution-design.md) 中
 `codeshell.account.capabilities` 模块的先行落地：先用现有 overview 接口交付，
 以后迁入通用 context 传输，客户端 hook 的接口保持不变。
 
