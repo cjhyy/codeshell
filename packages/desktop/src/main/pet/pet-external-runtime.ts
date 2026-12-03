@@ -3,14 +3,14 @@ import { SessionManager, type EngineResult } from "@cjhyy/code-shell-core";
 import { PET_BEHAVIOR_PROFILE, validatePetRunParams } from "@cjhyy/code-shell-pet";
 import { PET_MANAGER_TOOL_CATALOG } from "@cjhyy/code-shell-pet/capability";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
-import type { ExternalRuntimeService } from "../external-runtime-service.js";
+import type { ExternalRuntimeControl } from "../external-runtime-control.js";
 import type { ExternalRuntimeToolProfile } from "../external-runtime-tool-profile.js";
 import { removeExternalRuntimeBinding } from "../external-runtime-state.js";
 import { buildExternalRuntimeHandoffFromEvents } from "../external-runtime-handoff.js";
 import { getSessionEvents } from "../rawTranscript.js";
 import { assertDesktopSessionId } from "../session-validation.js";
 
-type Service = Pick<ExternalRuntimeService, "ensure" | "send" | "stop">;
+type Service = Pick<ExternalRuntimeControl, "ensure" | "send" | "stop">;
 type Response = { ok: true; result: EngineResult } | { ok: false; message: string };
 
 /** Uses the same Pet profile, deferred requests and receipts as the native manager. */

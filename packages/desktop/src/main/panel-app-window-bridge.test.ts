@@ -401,7 +401,7 @@ describe("Panel App standalone window authority", () => {
     const f = await fixture();
     const ensured: any[] = [];
     const sends: any[] = [];
-    f.bridge.options.getExternalRuntimeService = () => ({
+    f.bridge.options.getExternalRuntimeControl = () => ({
       isCompatible: () => false,
       ensure: async (input: unknown) => ensured.push(input),
       send: async (...args: unknown[]) => {

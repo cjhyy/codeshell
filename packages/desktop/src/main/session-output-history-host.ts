@@ -1,6 +1,6 @@
 import type { BrowserWindow, IpcMain } from "electron";
 import type { AgentBridge } from "./agent-bridge.js";
-import type { ExternalRuntimeService } from "./external-runtime-service.js";
+import type { ExternalRuntimeControl } from "./external-runtime-control.js";
 import { registerActivityHistoryIpc } from "./activity-history-ipc.js";
 import { mobileSessionCommandAuthority } from "./mobile-remote/output-recovery-authority.js";
 import {
@@ -99,7 +99,7 @@ export function registerDesktopOutputHistoryHost(deps: {
   archive?: Parameters<typeof registerActivityHistoryIpc>[2];
   activityHost: Parameters<typeof registerActivityHistoryIpc>[3];
   bridge: () => AgentBridge | null;
-  external: () => ExternalRuntimeService | null;
+  external: () => ExternalRuntimeControl | null;
   mobile: MobileRecoveryHost;
   registerCleanup?: (cleanup: () => Promise<void>) => void;
 }): SessionOutputHistoryRecovery {

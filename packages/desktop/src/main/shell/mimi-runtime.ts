@@ -114,7 +114,8 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     const imExternalSubmissions = createExternalRuntimeHostSubmission({
       initialContext: (sessionId) =>
         desktopHost.callBusiness("transcripts/context", { sessionId, kind: "handoff" }),
-      service: () => externalRuntime.service,
+      control: () => externalRuntime.control,
+      mirror: externalRuntime.mirror,
       sessions: sessionStore,
       ownerWindow: (sessionId) => {
         const owner = bridge.panelOwnerWebContentsId(sessionId);
@@ -197,7 +198,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     const sessionOutcomes = createSessionOutcomeFanout();
     // Desktop external-runtime Sessions (Codex / Claude Code run here in Main).
     const externalSessions = createExternalSessionCatalog({
-      runtime: () => externalRuntime.service,
+      runtime: () => externalRuntime.mirror,
       readState: (id) => sessionStore.readSessionState(id),
     });
     // Mimi's own Session id, once known: rules and watches never apply to it.
@@ -239,7 +240,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       externalGoals: hostedExternalGoalNoticeSource({
         call: desktopHost.callBusiness,
         isLive: (id) => externalSessions.isLive(id),
-        isRunning: (id) => externalRuntime.service?.isSessionRunning(id) === true,
+        isRunning: (id) => externalRuntime.mirror.isSessionRunning(id),
       }),
       externalApprovals: {
         approvals: () => externalRuntime.approvals,
@@ -355,7 +356,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
         purpose: "pet_brief",
       },
       externalReplyModel: createPetExternalReplyModel({
-        service: () => externalRuntime.service,
+        service: () => externalRuntime.control,
         cwd: resolveNoRepoCwd(),
       }),
       tasks: async () => (await longTaskStore.getSnapshot()).tasks,

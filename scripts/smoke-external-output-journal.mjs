@@ -40,6 +40,7 @@ const { listDiskSessions } = await import(
 );
 const {
   ExternalRuntimeService,
+  ExternalRuntimeMirror,
   ExternalRuntimeSessionRecorder,
   SessionSnapshotStore,
   publishOwnedExternalStream,
@@ -126,7 +127,10 @@ function createService(onEvent = () => {}) {
       onEvent(sessionId, event);
     },
   });
-  return { service, snapshots, live, wrongOwner };
+  // Main reads runtime state through the mirror, as in the app.
+  const mirror = new ExternalRuntimeMirror();
+  service.subscribeViews((sessionId, view) => mirror.apply(sessionId, view));
+  return { service, mirror, snapshots, live, wrongOwner };
 }
 const start = (service, sessionId, kind = "codex") =>
   service.start({ sessionId, kind, cwd: workspace, model: "synthetic", ownerWindow: owner });
@@ -520,7 +524,7 @@ for (const stage of ["input", "delta", "terminal"]) {
     mkdirSync(path);
     injected = true;
   };
-  const { service, live } = createService((_id, event) => {
+  const { service, mirror, live } = createService((_id, event) => {
     if (
       !injected &&
       ((stage === "delta" && event.type === "stream_request_start") ||
@@ -555,7 +559,7 @@ for (const stage of ["input", "delta", "terminal"]) {
     const state = new core.SessionManager().readSessionState(id);
     assert.equal(state.outputRecoveryIncomplete, true);
     assert.equal(state.status, "model_error");
-    assert.equal(service.isSessionRunning(id), false);
+    assert.equal(mirror.isSessionRunning(id), false);
     const sources = createTaskInboxSources({
       diskSessions: async () => (await listDiskSessions({ limit: 100 })).sessions,
       native: {
@@ -564,8 +568,8 @@ for (const stage of ["input", "delta", "terminal"]) {
         cancel: async () => false,
       },
       external: {
-        hasSession: (id) => service.hasSession(id),
-        isSessionRunning: (id) => service.isSessionRunning(id),
+        hasSession: (id) => mirror.hasSession(id),
+        isSessionRunning: (id) => mirror.isSessionRunning(id),
         kind: () => "codex",
         interrupt: (id) => service.interrupt(id),
       },

@@ -17,7 +17,7 @@ import type {
   ToolJobScope,
 } from "@cjhyy/code-shell-server/panels";
 import type { AgentBridge } from "./agent-bridge.js";
-import type { ExternalRuntimeService } from "./external-runtime-service.js";
+import type { ExternalRuntimeControl } from "./external-runtime-control.js";
 import type { PanelAppProtocolResource } from "./panel-app-protocol.js";
 import type { PanelMediaService } from "./media/panel-media-service.js";
 import type { PanelAppProcessService, PanelProcessOwner } from "./panel-app-process-service.js";
@@ -111,7 +111,10 @@ export interface PanelAppBridgeOptions {
   /** Verified application-owned Node; services never select a user PATH runtime. */
   resolveBackgroundServiceNode?(): Promise<string | null>;
   getAgentBridge(): AgentBridge | null;
-  getExternalRuntimeService?(): ExternalRuntimeService | null;
+  getExternalRuntimeControl?(): Pick<
+    ExternalRuntimeControl,
+    "isCompatible" | "ensure" | "send"
+  > | null;
   /** Canonical transcript handoff used only when a fresh external thread starts. */
   externalRuntimeInitialContext?(sessionId: string): Promise<string | undefined>;
   /** Secret-free configured text connections available to isolated Panel Tasks. */

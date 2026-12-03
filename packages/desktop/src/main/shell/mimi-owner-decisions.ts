@@ -86,11 +86,12 @@ export function startMimiDecisions({
         purpose: "pet_notice_reply",
       },
       externalReplyModel: createPetExternalReplyModel({
-        service: () => externalRuntime.service,
+        service: () => externalRuntime.control,
         cwd: resolveNoRepoCwd(),
       }),
       worker: bridge,
-      external: () => externalRuntime.service ?? undefined,
+      external: () => externalRuntime.control ?? undefined,
+      externalState: externalRuntime.mirror,
       sessions: () => aggregator.getSnapshot().sessions,
       longTasks: {
         get: (id) => longTaskStore.get(id),

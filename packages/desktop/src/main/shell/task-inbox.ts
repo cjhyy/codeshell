@@ -139,14 +139,15 @@ export function createDesktopTaskInbox({
       control: (request) => desktopHost.mimiTasks.control(request),
     },
     external: {
-      hasSession: (id) => !!externalRuntime.service?.hasSession(id),
-      isSessionRunning: (id) => !!externalRuntime.service?.isSessionRunning(id),
+      hasSession: (id) => externalRuntime.mirror.hasSession(id),
+      isSessionRunning: (id) => externalRuntime.mirror.isSessionRunning(id),
       hasPending: (id) => !!externalRuntime.approvals?.hasPendingSession(id),
       kind: (id) => readExternalRuntimeBinding(id)?.kind,
       interrupt: async (id) => {
-        if (!externalRuntime.service?.hasSession(id))
+        const control = externalRuntime.control;
+        if (!control || !externalRuntime.mirror.hasSession(id))
           throw new Error("External runtime is unavailable");
-        await externalRuntime.service.interrupt(id);
+        await control.interrupt(id);
       },
     },
     background: createTaskInboxBackgroundHost({ worker }),

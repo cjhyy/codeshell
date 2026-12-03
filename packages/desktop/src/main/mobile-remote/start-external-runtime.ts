@@ -1,6 +1,6 @@
 import type { BrowserWindow } from "electron";
 import type { AgentBridge } from "../agent-bridge.js";
-import type { ExternalRuntimeService } from "../external-runtime-service.js";
+import type { ExternalRuntimeControl, ExternalRuntimeMirror } from "../external-runtime-control.js";
 import type { MobileRuntimeStart } from "./external-runtime-commands.js";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
 import { assertDesktopSessionId } from "../session-validation.js";
@@ -10,16 +10,17 @@ import { buildExternalRuntimeHandoffFromEvents } from "../external-runtime-hando
 /** The paired browser never names a window. Main pins a live owner before startup. */
 export async function startMobileExternalRuntime(
   deps: {
-    service: () => ExternalRuntimeService | null;
+    control: () => Pick<ExternalRuntimeControl, "epoch" | "ensureContinuation"> | null;
+    mirror: Pick<ExternalRuntimeMirror, "hasSession">;
     bridge: () => Pick<AgentBridge, "panelOwnerWebContentsId" | "isSessionRunning"> | null;
     windows: () => Iterable<BrowserWindow>;
     history?: typeof getSessionEvents;
   },
   request: MobileRuntimeStart,
 ): Promise<void> {
-  const service = deps.service();
+  const control = deps.control();
   const bridge = deps.bridge();
-  if (!service || !bridge) throw new Error("桌面运行时尚未就绪。");
+  if (!control || !bridge) throw new Error("桌面运行时尚未就绪。");
   assertDesktopSessionId(request.sessionId);
   const parsed = parseExternalRuntimeModelKey(request.modelKey);
   if (!parsed) throw new Error("请选择有效的 Claude Code 或 Codex 模型。");
@@ -36,7 +37,7 @@ export async function startMobileExternalRuntime(
     request.assertCurrent();
     const owner = bridge.panelOwnerWebContentsId(request.sessionId);
     if (
-      deps.service() !== service ||
+      deps.control()?.epoch !== control.epoch ||
       deps.bridge() !== bridge ||
       ownerWindow.isDestroyed() ||
       (owner !== undefined && owner !== ownerId)
@@ -44,13 +45,13 @@ export async function startMobileExternalRuntime(
       throw new Error("手机连接或桌面会话归属已改变。");
   };
   assertCurrent();
-  if (!service.get(request.sessionId) && bridge.isSessionRunning(request.sessionId))
+  if (!deps.mirror.hasSession(request.sessionId) && bridge.isSessionRunning(request.sessionId))
     throw new Error("请先停止当前任务，再切换运行时。");
   const initialContext = buildExternalRuntimeHandoffFromEvents(
     await (deps.history ?? getSessionEvents)(request.sessionId),
   );
   assertCurrent();
-  await service.ensureContinuation({
+  await control.ensureContinuation({
     kind: parsed.kind,
     sessionId: request.sessionId,
     cwd: request.cwd,

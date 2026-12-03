@@ -10,6 +10,10 @@ import { SessionManager, sessionsRoot } from "@cjhyy/code-shell-core";
 import { SessionOutputCoverageStore } from "@cjhyy/code-shell-core/internal";
 import { RemoteHostManager, TrustedDeviceStore } from "@cjhyy/code-shell-server/mobile-remote";
 import { ExternalRuntimeService } from "../../packages/desktop/src/main/external-runtime-service.js";
+import {
+  ExternalRuntimeMirror,
+  inProcessControl,
+} from "../../packages/desktop/src/main/external-runtime-control.js";
 import { SessionSnapshotStore } from "../../packages/desktop/src/main/SessionSnapshotStore.js";
 import { publishOwnedExternalStream } from "../../packages/desktop/src/main/owned-external-stream.js";
 import { MobileOutputRecovery } from "../../packages/desktop/src/main/mobile-remote/output-recovery.js";
@@ -105,9 +109,9 @@ export async function run(root: string, port: number) {
   const recovery = new MobileOutputRecovery({
     root: sessionsRoot,
     journalRequired: (id) =>
-      service.hasSession(id) ||
+      mirror.hasSession(id) ||
       isPersistedExternalRuntime(new SessionManager().readSessionState(id)),
-    hasLiveExternalProducer: (id) => service.hasSession(id),
+    hasLiveExternalProducer: (id) => mirror.hasSession(id),
     authority: async (id) => {
       const stamp = await mobileOutputRecoveryAuthority(id);
       if (stamps.has(id) && stamps.get(id) !== stamp) authorityChanges++;
@@ -128,6 +132,8 @@ export async function run(root: string, port: number) {
       remote.sendToViewer(viewer, event);
     },
   });
+  // Main reads runtime state through the mirror and acts through the control, as in the app.
+  const mirror = new ExternalRuntimeMirror();
   const service = new ExternalRuntimeService({
     featureFlags: () => ({ external_agent_runtime: true, external_host_tools: true }),
     projectTrust: () => "trusted",
@@ -144,13 +150,16 @@ export async function run(root: string, port: number) {
       if (entry && !pausedMirror) recovery.mirrorOwned(entry);
     },
   });
+  service.subscribeViews((id, view) => mirror.apply(id, view));
+  const control = inProcessControl(service, 1, mirror);
   const commands = new MobileExternalRuntimeCommands({
     authenticated: (viewer, id) => remote.hasAuthenticatedViewer(viewer, id),
     authority: mobileSessionCommandAuthority,
     owner: (id) => owners.get(id),
-    service: () => service,
+    control: () => control,
+    mirror,
     isExternal: (id) =>
-      service.hasSession(id) ||
+      mirror.hasSession(id) ||
       isPersistedExternalRuntime(new SessionManager().readSessionState(id)),
     exists: (id) => !!new SessionManager().readSessionState(id),
     attachmentPath: requireRendererProjectEntryPath,
@@ -665,7 +674,8 @@ export async function run(root: string, port: number) {
       authenticated: (viewer, id) => capacityRemote.hasAuthenticatedViewer(viewer, id),
       authority: mobileSessionCommandAuthority,
       owner: (id) => owners.get(id),
-      service: () => service,
+      control: () => control,
+    mirror,
       isExternal: (id) => isPersistedExternalRuntime(capacityManager.readSessionState(id)),
       exists: (id) => !!capacityManager.readSessionState(id),
       attachmentPath: requireRendererProjectEntryPath,

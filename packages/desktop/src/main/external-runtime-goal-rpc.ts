@@ -1,5 +1,5 @@
 import type { GoalConfig } from "@cjhyy/code-shell-core";
-import type { ExternalRuntimeService } from "./external-runtime-service.js";
+import type { ExternalRuntimeControl } from "./external-runtime-control.js";
 
 const GOAL_METHODS = new Set([
   "agent/goalGet",
@@ -83,13 +83,13 @@ export function createExternalGoalRpcHandler(deps: {
   isExternalSession(sessionId: string): boolean;
   authorize(sessionId: string, callerWebContentsId: number): void | Promise<void>;
   prepareResume(sessionId: string, callerWebContentsId: number): Promise<void>;
-  service(): Pick<ExternalRuntimeService, "updateGoal" | "deleteGoal" | "extendGoal"> & {
+  service(): Pick<ExternalRuntimeControl, "updateGoal" | "deleteGoal" | "extendGoal"> & {
     getGoal(
       id: string,
       ownerId: number,
     ):
-      | ReturnType<ExternalRuntimeService["getGoal"]>
-      | Promise<ReturnType<ExternalRuntimeService["getGoal"]>>;
+      | Awaited<ReturnType<ExternalRuntimeControl["getGoal"]>>
+      | ReturnType<ExternalRuntimeControl["getGoal"]>;
   };
   /**
    * A client read the Session's Goal: it opened (or reloaded) the Session.

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { ExternalRuntimeGoals } from "../external-runtime-goals.js";
-import type { ExternalRuntimeService } from "../external-runtime-service.js";
+import type { ExternalRuntimeControl } from "../external-runtime-control.js";
 import { PetLongTaskCoordinator } from "./pet-long-task-coordinator.js";
 import { PetLongTaskStore } from "./pet-long-task-store.js";
 import {
@@ -15,8 +15,8 @@ import {
 const sessionId = "external-pet-control";
 const requestOptions = { meta: { origin: "host" as const, producer: "fixture-pet-control" } };
 type ControlService = Pick<
-  ExternalRuntimeService,
-  "hasSession" | "getGoal" | "updateGoal" | "deleteGoal" | "stop"
+  ExternalRuntimeControl,
+  "getGoal" | "updateGoal" | "deleteGoal" | "stop"
 >;
 let previousHome: string | undefined;
 let testHome: string;
@@ -53,14 +53,14 @@ function harness() {
       return { ok: false, message: "Native worker must not receive external controls" };
     },
   };
+  const mirror = { hasSession: () => live };
   const service: ControlService = {
-    hasSession: () => live,
-    getGoal: (id) => goals.get(id),
+    getGoal: async (id) => goals.get(id),
     updateGoal: async (id, patch) => {
       updates.push({ id, patch });
       return goals.update(id, patch);
     },
-    deleteGoal: (id, expected) => {
+    deleteGoal: async (id, expected) => {
       deletes.push({ id, expected });
       return goals.delete(id, expected);
     },
@@ -72,10 +72,12 @@ function harness() {
     worker: native,
     isExternal: (id) => id === sessionId,
     service: () => service,
+    mirror,
   });
   return {
     worker,
     service,
+    mirror,
     nativeCalls,
     updates,
     stops,
@@ -111,6 +113,11 @@ describe("Mimi runtime task controls", () => {
       isExternal: () => false,
       service: () => {
         throw new Error("Native calls must not read the external service");
+      },
+      mirror: {
+        hasSession: () => {
+          throw new Error("Native calls must not read the external mirror");
+        },
       },
     });
     expect(worker.hasLiveWorker()).toBe(true);
@@ -244,6 +251,7 @@ describe("Mimi runtime task controls", () => {
       worker: h.worker,
       isExternal: () => true,
       service: () => null,
+      mirror: h.mirror,
     });
     expect(unavailable.hasLiveWorker(sessionId)).toBe(false);
     expect(

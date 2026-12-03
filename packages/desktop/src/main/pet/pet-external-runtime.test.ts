@@ -9,11 +9,17 @@ import {
 } from "@cjhyy/code-shell-core/extension";
 import type { ExternalRuntimeSessionOptions } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { ExternalRuntimeService } from "../external-runtime-service.js";
+import {
+  ExternalRuntimeMirror,
+  inProcessControl,
+  type ExternalRuntimeControl,
+} from "../external-runtime-control.js";
 import { createPetExternalRuntime } from "./pet-external-runtime.js";
 import { readExternalRuntimeBinding } from "../external-runtime-state.js";
 
 let root: string, cwd: string, previousHome: string | undefined;
 let service: ExternalRuntimeService;
+let control: ExternalRuntimeControl;
 let adapter: ReturnType<typeof createPetExternalRuntime>;
 let flags: { external_agent_runtime: boolean; external_host_tools: boolean };
 let starts: ExternalRuntimeSessionOptions[];
@@ -72,7 +78,10 @@ beforeEach(() => {
       };
     },
   });
-  adapter = createPetExternalRuntime({ service: () => service, cwd });
+  const mirror = new ExternalRuntimeMirror();
+  service.subscribeViews((id, view) => mirror.apply(id, view));
+  control = inProcessControl(service, 1, mirror);
+  adapter = createPetExternalRuntime({ service: () => control, cwd });
 });
 afterEach(async () => {
   await service.stopAll();
@@ -154,7 +163,7 @@ describe("actual external Mimi runtime composition", () => {
     expect(next.ok && next.result.extensions?.pet).toMatchObject({
       hostActions: [{ payload: { text: "reply-2" } }],
     });
-    const restarted = createPetExternalRuntime({ service: () => service, cwd });
+    const restarted = createPetExternalRuntime({ service: () => control, cwd });
     const replay = await restarted.run(params("im:wechat:second"));
     expect(replay).toEqual(next);
     expect(inputs.length).toBe(2);
@@ -190,7 +199,7 @@ describe("actual external Mimi runtime composition", () => {
       release = resolve;
     });
     adapter = createPetExternalRuntime({
-      service: () => service,
+      service: () => control,
       cwd,
       history: async () => {
         entered();

@@ -7,6 +7,11 @@ import {
   ExternalRuntimeService,
   type ExternalRuntimeServiceDeps,
 } from "./external-runtime-service.js";
+import {
+  ExternalRuntimeMirror,
+  inProcessControl,
+  type ExternalRuntimeControl,
+} from "./external-runtime-control.js";
 import { dlog } from "./desktop-logger.js";
 import type { DesktopModule } from "./desktop-shutdown.js";
 import {
@@ -21,6 +26,10 @@ interface ExternalRuntimeModuleOptions {
 
 interface ExternalRuntimeModule extends DesktopModule {
   readonly service: ExternalRuntimeService | null;
+  /** Async operations; null until started. Its `epoch` changes on every start. */
+  readonly control: ExternalRuntimeControl | null;
+  /** Synchronous state Main reads; one instance for the module's lifetime. */
+  readonly mirror: ExternalRuntimeMirror;
   readonly approvals: ExternalRuntimeApprovals | null;
   /**
    * Hear every approval prompt appear and retire, from the current router and
@@ -37,6 +46,10 @@ export function createExternalRuntimeModule(
   options: () => ExternalRuntimeModuleOptions,
 ): ExternalRuntimeModule {
   let service: ExternalRuntimeService | null = null;
+  let control: ExternalRuntimeControl | null = null;
+  let unsubscribeViews: (() => void) | undefined;
+  let epoch = 0;
+  const mirror = new ExternalRuntimeMirror();
   let approvals: ExternalRuntimeApprovals | null = null;
   const approvalListeners = new Set<(event: ExternalApprovalEvent) => void>();
   return {
@@ -44,6 +57,10 @@ export function createExternalRuntimeModule(
     get service() {
       return service;
     },
+    get control() {
+      return control;
+    },
+    mirror,
     get approvals() {
       return approvals;
     },
@@ -83,12 +100,20 @@ export function createExternalRuntimeModule(
           runtimeApprovals.request(sessionId, request, approvalOptions),
         cancelApprovals: (sessionId) => runtimeApprovals.cancelSession(sessionId),
       });
+      unsubscribeViews = service.subscribeViews((sessionId, view) => mirror.apply(sessionId, view));
+      control = inProcessControl(service, ++epoch, mirror);
     },
     dispose() {
       // Stop captured children before clearing the publicly reachable service, as Main did.
       // The service retains its approval callbacks until its sessions finish closing.
       const shutdown = service?.stopAll();
       service = null;
+      control = null;
+      // Main stops seeing the runtimes as soon as the service is unreachable,
+      // as when `service` itself went null.
+      unsubscribeViews?.();
+      unsubscribeViews = undefined;
+      mirror.clear();
       installBrowserHostHooks(undefined);
       return shutdown;
     },

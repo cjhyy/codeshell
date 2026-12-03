@@ -43,7 +43,8 @@ type MobileShellOptions = Required<
   Pick<
     MobileRemoteOrchestratorDeps,
     | "getBridge"
-    | "getExternalRuntimeService"
+    | "getExternalRuntimeControl"
+    | "externalRuntimeMirror"
     | "getExternalRuntimeModels"
     | "getExternalRuntimeApprovals"
     | "listDiskSessions"
@@ -222,13 +223,15 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     pendingApprovals: pendingMobileApprovals,
     hostedRooms,
     getBridge,
-    getExternalRuntimeService: options.getExternalRuntimeService,
+    getExternalRuntimeControl: options.getExternalRuntimeControl,
+    externalRuntimeMirror: options.externalRuntimeMirror,
     getExternalRuntimeModels: options.getExternalRuntimeModels,
     getExternalRuntimeApprovals: options.getExternalRuntimeApprovals,
     startMobileRuntime: (request) =>
       startMobileExternalRuntime(
         {
-          service: options.getExternalRuntimeService,
+          control: options.getExternalRuntimeControl,
+          mirror: options.externalRuntimeMirror,
           bridge: getBridge,
           windows: () => mainWindows,
         },
