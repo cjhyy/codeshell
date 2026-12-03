@@ -63,6 +63,7 @@ test("a window drag with observed pixel geometry can wait at its starting point"
     phase: "update",
     targetSource: "pixel",
     target: { x: 400, y: 320 },
+    dragDurationMs: 500,
     window: { x: 100, y: 200, width: 800, height: 600 },
   });
   tracker.finish(response(2, {}));

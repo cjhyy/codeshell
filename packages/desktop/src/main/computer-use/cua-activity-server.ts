@@ -12,6 +12,7 @@ import {
 } from "../../shared/mimi-companion.js";
 import {
   CUA_ELEMENT_KINDS,
+  isDragDurationMs,
   parseCuaAvoidRect,
   type CuaAvoidRect,
   type CuaElementKind,
@@ -26,6 +27,8 @@ export interface CompanionOperation {
   /** Whole-field replacement at an observed text control. */
   valueWrite?: true;
   scrollDirection?: MimiScrollDirection;
+  /** Requested duration of the dispatched pixel drag, in milliseconds. */
+  dragDurationMs?: number;
   phase: "start" | "update" | "end";
   target?: { x: number; y: number };
   targetSource?: "native-cursor" | "element" | "pixel";
@@ -143,6 +146,9 @@ export function parseCompanionOperation(value: unknown): CompanionOperation | nu
     (!target || input.capture || (!dragDestination && input.targetSource !== "native-cursor"))
   )
     return null;
+  const dragDurationMs = input.dragDurationMs;
+  if (dragDurationMs !== undefined && (!dragDestination || !isDragDurationMs(dragDurationMs)))
+    return null;
   const avoidRect = parseCuaAvoidRect(input.avoidRect);
   if (input.avoidRect !== undefined && !avoidRect) return null;
   const start = input.phase === "start";
@@ -168,6 +174,7 @@ export function parseCompanionOperation(value: unknown): CompanionOperation | nu
       : {}),
     phase: input.phase,
     capture: input.capture,
+    ...(dragDurationMs !== undefined ? { dragDurationMs } : {}),
     ...(target ? { target } : {}),
     ...(avoidRect ? { avoidRect } : {}),
     ...(input.targetSource === "native-cursor" ||

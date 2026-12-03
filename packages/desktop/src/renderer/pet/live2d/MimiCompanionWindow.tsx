@@ -390,7 +390,13 @@ export function MimiCompanionWindow() {
           key={state.activity.id}
           className={`mimi-target mimi-target--${state.activity.action}`}
           data-phase={presented.activity.phase}
-          style={{ left: state.target.x, top: state.target.y }}
+          style={{
+            left: state.target.x,
+            top: state.target.y,
+            ...(state.activity.dragDurationMs !== undefined
+              ? { "--mimi-drag-travel": `${state.activity.dragDurationMs}ms` }
+              : {}),
+          }}
         >
           {presented.activity.action === "scroll" && (
             <span>

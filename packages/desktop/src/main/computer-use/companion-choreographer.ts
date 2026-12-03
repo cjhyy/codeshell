@@ -312,6 +312,8 @@ export class CompanionChoreographer {
     }
     this.active.set(event.id, { ...previous, target: nextTarget, avoidRect: event.avoidRect });
     if (this.host.suppressed() || this.current.id !== event.id) return;
+    if (previous.action === "drag")
+      this.current = { ...this.current, dragDurationMs: event.dragDurationMs };
     // Native cursor samples and a dispatched drag's destination refine the target; they
     // must not replay its gesture or release a capture held by another call.
     const { target, avoidRect } = this.placed;

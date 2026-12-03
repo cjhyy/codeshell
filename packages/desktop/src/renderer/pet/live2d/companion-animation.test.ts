@@ -420,6 +420,16 @@ describe("director timeline", () => {
     runId: "r",
   });
 
+  test("a dispatched drag traverses the drop path over the requested duration", () => {
+    const { send, at, director } = setup();
+    send({ type: "op-start", id: "drag", action: "drag", target: { x: 0, y: 0 }, runId: "r" });
+    send({ type: "op-move", id: "drag", target: { x: 120, y: 0 }, durationMs: 850 });
+    expect(at(1_425).kind).toBe("travel");
+    expect(director.positionAt().x).toBeCloseTo(60);
+    expect(at(1_850).kind).toBe("perform");
+    expect(director.positionAt().x).toBe(120);
+  });
+
   test("a one-shot travels first and performs on arrival", () => {
     const { send, at } = setup();
     const travel = send(click("a", 400));

@@ -183,7 +183,10 @@ body,
 .mimi-target--drag {
   border-style: dashed;
   animation: none;
-  transition: opacity 200ms ease-out;
+  transition:
+    opacity 200ms ease-out,
+    left var(--mimi-drag-travel, 0ms) linear,
+    top var(--mimi-drag-travel, 0ms) linear;
 }
 
 .mimi-target--drag[data-phase="end"],

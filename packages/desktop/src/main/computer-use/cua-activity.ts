@@ -63,6 +63,10 @@ function isPopUpButton(role: unknown): boolean {
   return typeof role === "string" && /^(AX)?PopUpButton$/i.test(role);
 }
 
+export function isDragDurationMs(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 10_000;
+}
+
 export interface CuaActivityEvent {
   /** Root of the calling Session lineage, when the caller declared one. */
   sessionId?: string;
@@ -87,6 +91,8 @@ export interface CuaActivityEvent {
   /** Whole-field replacement at an observed text control. */
   valueWrite?: true;
   scrollDirection?: MimiScrollDirection;
+  /** Requested duration of the dispatched pixel drag, in milliseconds. */
+  dragDurationMs?: number;
   phase: "start" | "update" | "end";
   target?: { x: number; y: number };
   /** Where `target` came from: the element's AX frame, the pixel the call names
@@ -167,7 +173,11 @@ interface Geometry {
 
 interface Pending {
   event: CuaActivityEvent;
-  dragDestination?: { target: { x: number; y: number }; window: CuaAvoidRect };
+  dragDestination?: {
+    target: { x: number; y: number };
+    window: CuaAvoidRect;
+    dragDurationMs: number;
+  };
   name: string;
   pid?: number;
   windowId?: number;
@@ -420,9 +430,13 @@ export class CuaActivityTracker {
       event.action === "drag" && event.targetSource === "pixel" && frame && identity.windowId
         ? this.target(subject, subject.to_x, subject.to_y)
         : undefined;
+    // The stock driver defaults to a 500 ms path between press and release.
+    const dragDurationMs = subject.duration_ms === undefined ? 500 : subject.duration_ms;
     this.pending.set(key, {
       event,
-      ...(destination && frame ? { dragDestination: { target: destination, window: frame } } : {}),
+      ...(destination && frame && isDragDurationMs(dragDurationMs)
+        ? { dragDestination: { target: destination, window: frame, dragDurationMs } }
+        : {}),
       name,
       ...identity,
       displayOnly: args.display_only === true,

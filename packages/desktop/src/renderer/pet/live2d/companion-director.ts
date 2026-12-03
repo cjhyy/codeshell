@@ -36,7 +36,7 @@ export type DirectorInput =
   | OperationStart
   /** The same operation's landing point was refined (native cursor): replan
    * the trip without counting a new step or a repeat. */
-  | { type: "op-move"; id: string; target: Point; from?: Point }
+  | { type: "op-move"; id: string; target: Point; from?: Point; durationMs?: number }
   | { type: "op-end"; id: string; failed?: boolean; from?: Point }
   | { type: "cancel"; from?: Point }
   | { type: "visibility"; visible: boolean }
@@ -123,7 +123,7 @@ export class CompanionDirector {
       case "op-move":
         if (this.op?.start.id !== input.id) break;
         this.op.start = { ...this.op.start, target: input.target, from: input.from };
-        this.plan(this.op.start, now);
+        this.plan(this.op.start, now, input.durationMs);
         break;
       case "op-end":
         if (this.op?.start.id !== input.id) break;
@@ -264,7 +264,7 @@ export class CompanionDirector {
   }
 
   /** Travel to the operation's point (or perform in place when already there). */
-  private plan(input: OperationStart, now: number) {
+  private plan(input: OperationStart, now: number, travelDurationMs?: number) {
     if (!this.visible) return; // stays parked; returning flies to this target
     now = this.frozeAt ?? now; // while frozen, the new plan waits at the freeze point
     const from = input.from ?? this.positionAt(now);
@@ -272,7 +272,7 @@ export class CompanionDirector {
     const interrupted =
       this.main.kind === "travel" && now < this.main.startedAt + (this.main.durationMs ?? 0);
     const distance = Math.hypot(to.x - from.x, to.y - from.y);
-    if (distance < 4) {
+    if (distance < 4 || travelDurationMs === 0) {
       this.main = this.perform(now, to);
       return;
     }
@@ -280,7 +280,7 @@ export class CompanionDirector {
     const dy = to.y - from.y;
     const direction: Direction =
       Math.abs(dx) >= Math.abs(dy) ? (dx < 0 ? "left" : "right") : dy < 0 ? "up" : "down";
-    this.main = this.make("travel", now, this.travelMs(from, to), from, to, {
+    this.main = this.make("travel", now, travelDurationMs ?? this.travelMs(from, to), from, to, {
       ...this.opFeatures(),
       distance: Math.round(distance),
       direction,

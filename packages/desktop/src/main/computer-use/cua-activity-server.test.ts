@@ -357,7 +357,10 @@ test("start events carry window id, pixel source, batch size and hidden visibili
   const drop = { ...start, action: "drag", phase: "update" };
   expect(parseCompanionOperation(drop)).toBeNull();
   const window = { x: -100, y: 40, width: 800, height: 600 };
-  expect(parseCompanionOperation({ ...drop, window })).toMatchObject({
+  expect(parseCompanionOperation({ ...drop, window, dragDurationMs: 10_001 })).toBeNull();
+  expect(parseCompanionOperation({ ...start, window, dragDurationMs: 500 })).toBeNull();
+  expect(parseCompanionOperation({ ...drop, window, dragDurationMs: 850 })).toMatchObject({
+    dragDurationMs: 850,
     window,
     targetSource: "pixel",
   });

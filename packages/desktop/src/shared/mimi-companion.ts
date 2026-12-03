@@ -112,6 +112,8 @@ export interface MimiCompanionState {
     /** Whole-field replacement at an observed text control. */
     valueWrite?: true;
     scrollDirection?: MimiScrollDirection;
+    /** Requested duration of the dispatched pixel drag, in milliseconds. */
+    dragDurationMs?: number;
     /** The driver reported the click or edit failed. */
     failed?: true;
     phase: "start" | "end";

@@ -223,6 +223,7 @@ export function useCompanionMotion(options: {
     id?: string;
     phase?: string;
     at?: Point;
+    dragDurationMs?: number;
     window?: MimiCompanionRect;
     avoidInput?: boolean;
     reducedMotion?: boolean;
@@ -324,6 +325,9 @@ export function useCompanionMotion(options: {
     ) {
       d.send({
         type: "op-move",
+        ...(isDrag && !options.reducedMotion && activity.dragDurationMs !== last.dragDurationMs
+          ? { durationMs: activity.dragDurationMs }
+          : {}),
         id: activity.id,
         target: state.position,
         ...(from ? { from } : {}),
@@ -349,6 +353,7 @@ export function useCompanionMotion(options: {
       id: activity.id,
       phase: activity.phase,
       at: state.position,
+      dragDurationMs: activity.dragDurationMs,
       window: windowFrame,
       avoidInput: state.avoidInput,
       reducedMotion: options.reducedMotion,

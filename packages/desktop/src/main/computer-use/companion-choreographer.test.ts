@@ -473,9 +473,21 @@ describe("CompanionChoreographer", () => {
     await f.choreographer.receive(op({ ...drag, target: { x: -450, y: 10 } }));
     const moved = { ...window, x: -420, y: 40 };
     f.choreographer.notice({ ...owner, kind: "window", visibility: "moved", frame: moved });
-    const update = op({ ...drag, phase: "update", target: { x: -450, y: 90 } });
+    const update = op({
+      ...drag,
+      phase: "update",
+      target: { x: -450, y: 90 },
+      dragDurationMs: 850,
+    });
     await f.choreographer.receive(update);
     expect(f.placed.at(-1)?.[0]).toEqual({ x: -370, y: 130 });
+    expect(f.choreographer.activity.dragDurationMs).toBe(850);
+    await f.choreographer.receive({
+      ...update,
+      targetSource: "native-cursor",
+      dragDurationMs: undefined,
+    });
+    expect(f.choreographer.activity.dragDurationMs).toBeUndefined();
     f.choreographer.notice({
       ...owner,
       kind: "window",
