@@ -50,6 +50,7 @@ export function createRunFailureHandler(
     if (err instanceof GoalContinuationHeld) {
       args.session.state.status = "aborted_streaming";
       delete args.session.state.lastCompletionKind;
+      delete args.session.state.lastModelStop;
       args.persistFinalRunState(args.session.state);
       args.options?.onStream?.({
         type: "turn_complete",
@@ -404,6 +405,9 @@ export async function finalizeRunSuccess(args: {
   } else {
     delete session.state.lastCompletionKind;
   }
+  if (result.reason === "completed" && result.modelStop)
+    session.state.lastModelStop = result.modelStop;
+  else delete session.state.lastModelStop;
   if (result.reason === "completed") {
     session.state.completedSnapshotVersion = 1;
     if (!transcriptFlushFailed) {
@@ -508,6 +512,7 @@ export function buildRunFailureResult(args: {
   const error = formatFriendlyError(err);
   session.state.status = reason;
   delete session.state.lastCompletionKind;
+  delete session.state.lastModelStop;
   args.persistFinalRunState(session.state);
   session.transcript.appendError(error, { phase: "initialization" });
   logger.error("engine.run_lifecycle_failed", {

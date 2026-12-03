@@ -1442,6 +1442,7 @@ export class Engine {
         } else {
           running.state.status = options?.signal?.aborted ? "aborted_streaming" : "model_error";
           delete running.state.lastCompletionKind;
+          delete running.state.lastModelStop;
           this.persistFinalRunState(running.state);
         }
       }
@@ -4113,6 +4114,7 @@ export class Engine {
     return {
       status: state.status,
       lastCompletionKind: state.lastCompletionKind,
+      lastModelStop: state.lastModelStop,
       turnCount: state.turnCount,
       turnSeq: state.turnSeq,
       tokenUsage: usage,

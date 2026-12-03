@@ -119,6 +119,7 @@ export type SessionStateFieldPatch = Readonly<
 const RUN_FINAL_STATE_FIELDS = [
   "status",
   "lastCompletionKind",
+  "lastModelStop",
   "turnCount",
   "turnSeq",
   "tokenUsage",
@@ -1138,6 +1139,7 @@ export class SessionManager {
       state.kind = normalizedSessionKind(state.kind);
       state.status = "active";
       delete state.lastCompletionKind;
+      delete state.lastModelStop;
       Object.assign(state, normalizeCumulativeUsageCounters(state, state.tokenUsage));
       return { state, transcript: processLocal.transcript };
     }
@@ -1178,6 +1180,7 @@ export class SessionManager {
 
     state.status = "active";
     delete state.lastCompletionKind;
+    delete state.lastModelStop;
     Object.assign(state, normalizeCumulativeUsageCounters(state, state.tokenUsage));
 
     return { state, transcript };
@@ -1300,6 +1303,7 @@ export class SessionManager {
         clientMessageId,
         status: "active" as const,
         lastCompletionKind: undefined,
+        lastModelStop: undefined,
         turnSeq: (latest.turnSeq ?? 0) + 1,
       } satisfies SessionStateFieldPatch;
       Object.assign(latest, runFields);

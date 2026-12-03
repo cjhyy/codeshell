@@ -421,6 +421,7 @@ export interface SessionState {
    * Absent means `status === "completed"` is an ordinary final answer.
    */
   lastCompletionKind?: TurnCompletionKind;
+  lastModelStop?: TurnOutcome["modelStop"];
   /** Time of the most recent run or status transition; metadata edits keep it stable. */
   runActivityAt?: number;
   /** Current run's durable user-message identity; optional on historical state. */
