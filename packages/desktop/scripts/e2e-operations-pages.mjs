@@ -17,12 +17,13 @@ import {
   launchCodeShellElectron,
   makeIsolatedElectronHome,
   seedSessionCatalog,
+  seedViewOnlyWorkbench,
 } from "./electron-harness.mjs";
 
 const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const isolated = await makeIsolatedElectronHome("codeshell-operations-e2e-");
 const { prepareConfinedElectronFixture } = await import("./confined-electron-fixture.mjs");
-await mkdir(isolated.codeShellHome, { recursive: true });
+await seedViewOnlyWorkbench(isolated);
 const fixture = await prepareConfinedElectronFixture({
   appDir,
   isolated,
@@ -513,34 +514,38 @@ async function checkTraces() {
 
 async function checkApprovals() {
   await navigate("审批记录", "审批记录");
-  await app.evaluate(({ BrowserWindow }) => {
-    const main = BrowserWindow.getAllWindows().find((window) =>
-      window.webContents.getURL().includes("index.html"),
-    );
-    if (!main) throw new Error("Main renderer was not found for the synthetic approval fixture");
-    for (const [requestId, command] of [
-      ["ui-approval-allow", "读取项目发布记录"],
-      ["ui-approval-deny", "synthetic-preview/".repeat(30) + "REQUEST-TAIL"],
-      ["ui-approval-pending", "整理发布前的文档检查结果"],
-    ]) {
-      main.webContents.send("externalRuntime:approvalRequest", {
-        sessionId: "ui-history-daily",
-        requestId,
-        request: { toolName: "Bash", args: { command }, riskLevel: "medium" },
-      });
-    }
-  });
+  const approveCommand = "读取项目发布记录";
+  const denyCommand = "synthetic-preview/".repeat(30) + "REQUEST-TAIL";
+  await app.evaluate(
+    ({ BrowserWindow }, commands) => {
+      const main = BrowserWindow.getAllWindows().find((window) =>
+        window.webContents.getURL().includes("index.html"),
+      );
+      if (!main) throw new Error("Main renderer was not found for the synthetic approval fixture");
+      for (const [requestId, command] of [
+        ["ui-approval-allow", commands.approveCommand],
+        ["ui-approval-deny", commands.denyCommand],
+        ["ui-approval-pending", "整理发布前的文档检查结果"],
+      ]) {
+        main.webContents.send("externalRuntime:approvalRequest", {
+          sessionId: "ui-history-daily",
+          requestId,
+          request: { toolName: "Bash", args: { command }, riskLevel: "medium" },
+        });
+      }
+    },
+    { approveCommand, denyCommand },
+  );
   const pending = win.getByRole("region", { name: /^待批准/ });
-  await pending.getByRole("listitem").nth(2).waitFor();
-  await pending
-    .getByRole("listitem")
-    .first()
+  const pendingItems = pending.getByRole("listitem");
+  await pendingItems.nth(2).waitFor();
+  await pendingItems
+    .filter({ has: win.getByText(approveCommand, { exact: true }) })
     .getByRole("button", { name: "仅本次批准", exact: true })
     .click();
   await win.locator("span").getByText("已批准", { exact: true }).waitFor();
-  await pending
-    .getByRole("listitem")
-    .first()
+  await pendingItems
+    .filter({ has: win.getByText(denyCommand, { exact: true }) })
     .getByRole("button", { name: "拒绝", exact: true })
     .click();
   await win.locator("span").getByText("已拒绝", { exact: true }).waitFor();
@@ -731,14 +736,6 @@ try {
   win = await findCodeShellWindow(app);
   const errors = captureRendererErrors(win);
   await win.setViewportSize({ width: 1280, height: 820 });
-  const trust = win.getByRole("button", { name: /仅查看|View only/i });
-  if (
-    await trust
-      .waitFor({ timeout: 5000 })
-      .then(() => true)
-      .catch(() => false)
-  )
-    await trust.click();
   await app.evaluate(installWorkbenchReadFixture);
   await seedMetadata();
   const fixtureNow = Date.now();
