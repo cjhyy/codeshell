@@ -68,6 +68,11 @@ export interface ShellBusinessOperations extends CookieFileOperations, AgentDefi
   };
   "mimi/records": { input: import("./mimi-records.js").MimiRecordCall; result: unknown };
   "automation/command": { input: CronCommand; result: unknown };
+  "external-runtime/session": {
+    input: import("./external-runtime-rpc.js").ExternalRuntimeRpc;
+    result: import("./external-runtime-rpc.js").ExternalRuntimeReply;
+  };
+  "external-runtime/goal": ShellBusinessOperations["external-runtime/session"];
   "external-runtime/available": {
     input: { searchPath: string };
     result: ExternalRuntimeModelKind[];

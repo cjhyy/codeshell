@@ -363,6 +363,21 @@ export class SessionIndex {
           completionKind: undefined,
           terminal: undefined,
         };
+      case "runtime_thread_status": {
+        const wait = event.status === "waiting_approval" || event.status === "waiting_input";
+        return {
+          ...next,
+          phase: wait ? "waiting-decision" : "model",
+          summary:
+            event.status === "waiting_approval"
+              ? "Codex 等待审批"
+              : event.status === "waiting_input"
+                ? "Codex 等待输入"
+                : event.status === "system_error"
+                  ? "Codex 线程出错"
+                  : "Codex 已继续运行",
+        };
+      }
       case "context_compact":
         return {
           ...next,

@@ -33,6 +33,7 @@ import {
  * dispatch via ChatSessionManager.
  */
 
+import type { ExternalWorkbenchMethod } from "../shared/external-runtime-rpc";
 import { normalizeStreamEnvelope } from "../shared/stream-envelope";
 import { contextBridge, ipcRenderer, webFrame, webUtils, type IpcRendererEvent } from "electron";
 import {
@@ -544,6 +545,26 @@ const desktopHost =
       )
     : undefined;
 
+const externalLegacyChannels = {
+  "external/available": "externalRuntime:available",
+  "external/models": "externalRuntime:models",
+  "external/start": "externalRuntime:start",
+  "external/send": "externalRuntime:send",
+  "external/interrupt": "externalRuntime:interrupt",
+  "external/answerRunningGoal": "externalRuntime:answerRunningGoal",
+  "external/yieldGoal": "externalRuntime:yieldGoal",
+  "external/stop": "externalRuntime:stop",
+} satisfies Record<ExternalWorkbenchMethod, string>;
+
+function externalRequest<T>(
+  method: ExternalWorkbenchMethod,
+  params: Record<string, unknown>,
+  ...legacyArgs: unknown[]
+): Promise<T> {
+  const legacy = () => ipcRenderer.invoke(externalLegacyChannels[method], ...legacyArgs);
+  return desktopHost ? desktopHost.externalRuntime<T>(method, params, legacy) : legacy();
+}
+
 const configurationHost = desktopHostRoutes.configuration === "host" ? desktopHost : undefined;
 function routeTerminal<K extends keyof TerminalCommands>(
   method: K,
@@ -661,6 +682,7 @@ contextBridge.exposeInMainWorld("codeshell", {
       (id) => rpc("agent/cancel", { sessionId: id }),
       sessionId,
       options,
+      (id, flags) => externalRequest("external/interrupt", { sessionId: id, ...flags }, id, flags),
     ),
   /**
    * Steer an in-flight run: queue a user message that the running turn loop
@@ -1585,9 +1607,8 @@ contextBridge.exposeInMainWorld("codeshell", {
   // renderer never learns there is a separate backend beyond routing a send.
   externalRuntime: {
     /** Runtime kinds whose binary is installed. Empty when the flag is off. */
-    available: (): Promise<string[]> => ipcRenderer.invoke("externalRuntime:available"),
-    models: (): Promise<ExternalRuntimeModelEntry[]> =>
-      ipcRenderer.invoke("externalRuntime:models"),
+    available: (): Promise<string[]> => externalRequest("external/available", {}),
+    models: (): Promise<ExternalRuntimeModelEntry[]> => externalRequest("external/models", {}),
     /** Start or restart a session on the runtime encoded in `modelKey`. */
     start: (payload: {
       sessionId: string;
@@ -1600,12 +1621,14 @@ contextBridge.exposeInMainWorld("codeshell", {
       developerInstructions?: string;
       workspaceProfile?: string;
     }): Promise<{ kind: string; runtimeSessionId: string | null; tools: string[] }> =>
-      ipcRenderer
-        .invoke("externalRuntime:start", payload)
-        .then((result: { kind: string; runtimeSessionId: string | null; tools: string[] }) => {
-          externalRuntimeSessions.add(payload.sessionId);
-          return result;
-        }),
+      externalRequest<{ kind: string; runtimeSessionId: string | null; tools: string[] }>(
+        "external/start",
+        payload,
+        payload,
+      ).then((result: { kind: string; runtimeSessionId: string | null; tools: string[] }) => {
+        externalRuntimeSessions.add(payload.sessionId);
+        return result;
+      }),
     /** Send one user turn. Resolves when the turn completes. */
     send: (payload: {
       sessionId: string;
@@ -1616,27 +1639,28 @@ contextBridge.exposeInMainWorld("codeshell", {
       clientMessageId?: string;
       attachments?: InputAttachmentMeta[];
     }): Promise<{ ok: boolean; reason?: string; text?: string; streamed?: boolean }> =>
-      ipcRenderer.invoke("externalRuntime:send", payload),
+      externalRequest("external/send", payload, payload),
     interrupt: (sessionId: string): Promise<void> =>
-      ipcRenderer.invoke("externalRuntime:interrupt", sessionId),
+      externalRequest("external/interrupt", { sessionId }, sessionId),
     answerRunningGoal: (
       sessionId: string,
       key: string,
       answer: string,
       clientMessageId?: string,
     ): Promise<boolean> =>
-      ipcRenderer.invoke(
-        "externalRuntime:answerRunningGoal",
+      externalRequest(
+        "external/answerRunningGoal",
+        { sessionId, key, answer, clientMessageId },
         sessionId,
         key,
         answer,
         clientMessageId,
       ),
     yieldGoal: (sessionId: string): Promise<boolean> =>
-      ipcRenderer.invoke("externalRuntime:yieldGoal", sessionId),
+      externalRequest("external/yieldGoal", { sessionId }, sessionId),
     stop: (sessionId: string): Promise<void> => {
       externalRuntimeSessions.delete(sessionId);
-      return ipcRenderer.invoke("externalRuntime:stop", sessionId);
+      return externalRequest("external/stop", { sessionId }, sessionId);
     },
     /** Main-side runtime start/stop for a session (e.g. a Panel App replaced it). */
     onSessionState: (cb: (payload: { sessionId: string; active: boolean }) => void): (() => void) =>

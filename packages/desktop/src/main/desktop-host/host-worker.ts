@@ -129,13 +129,17 @@ export function bindHostWorker(
       else later({ type: "line", generation, line });
     }
   });
-  function nativeAdmission(request: WorkbenchRequest) {
+  function nativeAdmission(
+    request: WorkbenchRequest | import("./ingress-wire.js").ExternalWorkbenchRequest,
+  ) {
     const call = ++nextAdmission;
     return new Promise<WorkbenchAdmission>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        admissions.delete(call);
-        reject(new Error("Agent admission timed out"));
-      }, 30_000).unref();
+      const timer = request.method.startsWith("external/")
+        ? undefined
+        : setTimeout(() => {
+            admissions.delete(call);
+            reject(new Error("Agent admission timed out"));
+          }, 30_000).unref();
       admissions.set(call, {
         finish(value) {
           clearTimeout(timer);
@@ -288,6 +292,19 @@ export function bindHostWorker(
         meta: { origin: "host", producer: "pet-projection-snapshot" },
       });
       return result.status === "result" ? (result.result as PetProjectionSnapshotResult) : null;
+    },
+    async externalCommand(
+      request: import("./ingress-wire.js").ExternalWorkbenchRequest,
+      current: () => void,
+    ) {
+      await hostRuntimePath.ready;
+      current();
+      if (!active || admissions.size >= 128) throw Error("External runtime admission unavailable");
+      const admission = await nativeAdmission(request);
+      current();
+      if (admission.type !== "reply") throw Error("Invalid external runtime admission");
+      if (admission.error) throw new WorkerCommandError(admission.error);
+      return admission.result;
     },
     async rendererCommand(
       request: WorkbenchRequest,

@@ -850,3 +850,23 @@ test("a filtered parent shows its reason once on replay and leaves the composer 
     expect.objectContaining({ text: "模型提供方过滤了这次回复。" }),
   ]);
 });
+
+test("runtime statuses display pauses and attached terminals never hold the run open", () => {
+  const waiting = feed([ev({ type: "runtime_thread_status", status: "waiting_approval" })]);
+  expect(waiting.run).toBe("waiting");
+  expect(waiting.items.at(-1)).toMatchObject({ text: "Codex 正在等你审批。" });
+  const s = feed([
+    ev({ type: "runtime_thread_status", status: "system_error" }),
+    ev({
+      type: "runtime_background_terminals",
+      terminals: [{ processId: "run-1", pid: 12 }],
+      hasMore: true,
+    }),
+    ev({ type: "turn_complete", reason: "completed" }),
+  ]);
+  expect(s.run).toBe("completed");
+  expect(s.items.filter((item) => item.kind === "system").map((item) => item.text)).toEqual([
+    "Codex 报告了线程错误。",
+    "Codex 后台终端：run-1（PID 12） 等",
+  ]);
+});
