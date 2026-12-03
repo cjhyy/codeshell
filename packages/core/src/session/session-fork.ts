@@ -19,7 +19,8 @@ import type {
   TranscriptEvent,
   TranscriptEventType,
 } from "../types.js";
-import { Transcript, normalizeExternalToolRounds } from "./transcript.js";
+import { normalizeExternalToolRounds } from "./transcript-tool-history.js";
+import { Transcript } from "./transcript.js";
 import { SessionError } from "../exceptions.js";
 import { isSessionWorkspace } from "./session-state-shape.js";
 
