@@ -306,6 +306,7 @@ describe("MessageStream context selection", () => {
       [
         event("u1", "message", 0, { role: "user", content: "x".repeat(100) }),
         event("a1", "message", 0, { role: "assistant", content: "y".repeat(20_000) }),
+        event("tool1", "tool_result", 0, { result: "z".repeat(20_000) }),
         event("b1", "turn_boundary", 1),
         event("u2", "message", 1, { role: "user", content: "short" }),
         event("b2", "turn_boundary", 2),
@@ -313,6 +314,7 @@ describe("MessageStream context selection", () => {
       false,
     );
     // One line is capped at 12k, so a huge reply cannot claim more than that.
-    expect(turns.map((turn) => turn.handoffChars)).toEqual([12_100, 5]);
+    expect(turns.map((turn) => turn.handoffChars)).toEqual([24_100, 5]);
+    expect(turns.map((turn) => turn.conversationChars)).toEqual([12_100, 5]);
   });
 });

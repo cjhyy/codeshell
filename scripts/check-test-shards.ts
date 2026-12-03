@@ -2,48 +2,17 @@
 // Guard: every Bun test file in the checkout runs in some CI Bun process, and no single
 // Bun process is handed more files than it can hold.
 //
-// WHY THIS EXISTS
-// ---------------
-// Shards are hand-written path lists. A file outside every list silently never runs in
-// CI, and nothing reported it: splitting `rest` in 2026-10 had to be checked by hand.
-// The opposite failure is worse to diagnose. Bun 1.3.11 keeps one resolver descriptor per
-// path it resolved for the life of a `bun test` process; past a few thousand, late suites'
-// spawns fail with EBADF (see the Hub panels and core plugins steps in ci.yml), although
-// each suite passes alone. File count is only a proxy for that, so each shard has a
-// budget: its size when last known to pass, plus headroom. A shard past its budget is not
-// known to fail, only no longer known to pass. Split it, or raise the budget after a green
-// CI run at the new size.
-//
-// Paths follow scripts/run-bun-test-shard.mjs: an existing path becomes `./path`, so it
-// selects that file or subtree (not a substring), minus each --path-ignore-patterns glob.
+// Directory batches and dedicated suites share the same isolated runner. Check
+// the actual files in every batch so new suites cannot silently miss CI.
 import { readFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { checkoutTestFiles, directoryTestBatches } from "./test-directory-batches.ts";
 import { resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dir, "..");
-/** Files per shard, from its size on 2026-10-27 plus headroom (desktop 739, core-rest 451, core-engine 274, rest 376, rest-server 215). */
-export const SHARD_BUDGETS: Record<string, number> = {
-  // 2026-10-30: +2 for the panel identity cache and external output recovery
-  // suites; the shard is at its ceiling, split it before raising this again.
-  "tests (desktop)": 772,
-  "tests (core-rest)": 470,
-  "tests (core-engine)": 300,
-  "tests (rest)": 400,
-  // 2026-11-19: +4 for the web composer-input and tool file block suites.
-  "tests (rest-server)": 244,
-  // 2026-10-29: replace the 34-file Panel process with 4–8-file partitions.
-  "tests: test Hub Panel packages": 8,
-  "tests: test Hub Panel runtime and scopes": 8,
-  "tests: test Hub Panel native processes": 6,
-  "tests: test Hub Panel tasks": 6,
-  "tests: test Hub Panel resources and files": 10,
-  "tests: test Hub Panel connections and automations": 6,
-};
 /** Any other Bun process is a step that isolates a few suites on purpose. */
 export const DEFAULT_BUDGET = 60;
 /** Renaming a Panel step must not silently restore the general 60-file budget. */
 export const PANEL_PROCESS_BUDGET = 10;
-const TEST_FILE = /(?:\.|_)(?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/;
 /** Run by their own runners rather than a Bun shard; the reason must stay true. */
 const RUN_ELSEWHERE: Array<[RegExp, string]> = [
   // ci.yml selects these at run time: node:test suites under `node --test`, the rest with Bun.
@@ -95,16 +64,18 @@ function words(value: string): string[] {
 }
 
 /** One Bun process per run-bun-test-shard.mjs invocation in the workflow. */
-export function workflowProcesses(workflow: any): Process[] {
+export function workflowProcesses(workflow: any, files?: string[]): Process[] {
   const processes: Process[] = [];
   for (const [jobName, job] of Object.entries<any>(workflow.jobs ?? {})) {
     const include: any[] = job.strategy?.matrix?.include ?? [];
     for (const step of job.steps ?? []) {
       const run: string = step.run ?? "";
       for (const line of run.split("\n")) {
-        const at = line.indexOf("run-bun-test-shard.mjs");
+        const batched = line.includes("scripts/test-directory-batches.ts");
+        const runner = batched ? "scripts/test-directory-batches.ts" : "run-bun-test-shard.mjs";
+        const at = line.indexOf(runner);
         if (at < 0) continue;
-        const raw = line.slice(at + "run-bun-test-shard.mjs".length).replace(/`$/, "");
+        const raw = line.slice(at + runner.length).replace(/`$/, "");
         const variants = raw.includes("${{ matrix.")
           ? include.map((entry) => ({
               label: `${jobName} (${entry.shard ?? JSON.stringify(entry)})`,
@@ -114,6 +85,18 @@ export function workflowProcesses(workflow: any): Process[] {
             }))
           : [{ label: `${jobName}: ${step.name ?? "step"}`, text: raw }];
         for (const variant of variants) {
+          if (batched) {
+            files ??= checkoutTestFiles();
+            const batches = directoryTestBatches(words(variant.text), files);
+            batches.forEach((paths, i) =>
+              processes.push({
+                label: `${variant.label} [${i + 1}/${batches.length}]`,
+                paths,
+                ignores: [],
+              }),
+            );
+            continue;
+          }
           const parts = words(variant.text),
             paths: string[] = [],
             ignores: string[] = [];
@@ -139,7 +122,11 @@ export function selects(process: Process, file: string): boolean {
   return under && !process.ignores.some((pattern) => new Bun.Glob(pattern).match(file));
 }
 
-export function checkShards(files: string[], processes: Process[], budgets = SHARD_BUDGETS) {
+export function checkShards(
+  files: string[],
+  processes: Process[],
+  budgets: Record<string, number> = {},
+) {
   const counts = processes.map((process) => {
     const selected = files.filter((file) => selects(process, file));
     const hasPanels = selected.some((file) => file.startsWith("packages/server/src/panels/"));
@@ -174,12 +161,10 @@ export function checkShards(files: string[], processes: Process[], budgets = SHA
 if (import.meta.main) {
   const workflowFile = resolve(ROOT, ".github/workflows/ci.yml");
   const workflow = Bun.YAML.parse(readFileSync(workflowFile, "utf8"));
-  const files = execFileSync("git", ["ls-files"], { cwd: ROOT, encoding: "utf8" })
-    .split("\n")
-    .filter((file) => TEST_FILE.test(file) && !file.includes("/node_modules/"));
+  const files = checkoutTestFiles();
   const { counts, uncovered, oversized, overlappingPanels } = checkShards(
     files,
-    workflowProcesses(workflow),
+    workflowProcesses(workflow, files),
   );
   for (const count of [...counts].sort((a, b) => b.files - a.files))
     console.log(

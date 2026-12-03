@@ -219,15 +219,30 @@ describe("AgentServer agent/forkSession", () => {
       },
     ]);
 
+    transport.deliver({
+      jsonrpc: "2.0",
+      id: 2,
+      method: Methods.ForkSession,
+      params: { sourceSessionId: "source", mode: "selection", ranges, includeToolHistory: false },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(transport.sent.at(-1)?.error).toBeUndefined();
+    expect(fake.calls.at(-1)).toEqual({
+      sourceSessionId: "source",
+      options: { targetSessionId: undefined, ranges, includeToolHistory: false },
+      operation: "selection",
+    });
+
     for (const params of [
       { ranges: [] },
       { ranges: [{ fromEventId: "a" }] },
       { ranges, throughEventId: "z" },
       { ranges, fromEventId: "a", toEventId: "b" },
+      { ranges, includeToolHistory: "false" },
     ]) {
       transport.deliver({
         jsonrpc: "2.0",
-        id: 2,
+        id: 3,
         method: Methods.ForkSession,
         params: { sourceSessionId: "source", mode: "selection", ...params },
       });
