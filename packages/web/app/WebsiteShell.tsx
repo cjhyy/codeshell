@@ -566,9 +566,10 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
             }}
             accountControl={menu}
           >
-            {(project, back) => (
+            {(project, back, initialDraft) => (
               <App
                 hub
+                initialDraft={initialDraft}
                 onAuthLost={() => {
                   setCloudGrant(null);
                   setAttempt((previous) => previous + 1);

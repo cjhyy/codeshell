@@ -339,12 +339,17 @@ try {
       "Logging in and inspecting the optional named form do not create a project",
     );
     await shot(page, `${prefix}-03-cloud`);
-    await page.getByRole("button", { name: "新对话", exact: true }).click();
+    await page.getByLabel("任务内容", { exact: true }).fill("帮我整理一个学习计划");
+    await page.getByRole("button", { name: "开始对话", exact: true }).click();
     await page.getByText(/工作区已创建，启动尚未完成/).waitFor();
     await page.getByRole("button", { name: "启动并打开", exact: true }).click();
     await page.getByRole("heading", { name: "连接模型，开始对话" }).waitFor();
     await shot(page, `${prefix}-04-model`);
-    await page.getByLabel("任务内容", { exact: true }).fill("帮我整理一个学习计划");
+    assert.equal(
+      await page.getByLabel("任务内容", { exact: true }).inputValue(),
+      "帮我整理一个学习计划",
+      "The text typed before project startup survives a startup failure and retry",
+    );
     if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
     await page.locator(".website-account-menu > summary:visible").click();
     await page.getByRole("button", { name: "返回官网", exact: true }).click();
@@ -441,10 +446,17 @@ try {
   parallel.state.failStart = false;
   const other = await context.newPage();
   await Promise.all([parallel.page, other].map((page) => page.goto(origin + "/app")));
-  const firstChatButtons = [parallel.page, other].map((page) =>
+  const browserPages = [parallel.page, other];
+  const draftTexts = ["第一个页面的草稿", "第二个页面的草稿"];
+  await Promise.all(
+    browserPages.map((page, index) =>
+      page.getByLabel("任务内容", { exact: true }).fill(draftTexts[index]),
+    ),
+  );
+  const firstChatButtons = browserPages.map((page) =>
     page
-      .getByRole("region", { name: "开始使用云端" })
-      .getByRole("button", { name: "新对话", exact: true }),
+      .getByRole("form", { name: "开始使用云端" })
+      .getByRole("button", { name: "开始对话", exact: true }),
   );
   await Promise.all(firstChatButtons.map((button) => button.waitFor()));
   // Dispatch both clicks before either page can render the provisioning response.
@@ -453,6 +465,12 @@ try {
     [parallel.page, other].map((page) =>
       page.getByRole("heading", { name: "连接模型，开始对话" }).waitFor(),
     ),
+  );
+  assert.deepEqual(
+    await Promise.all(
+      browserPages.map((page) => page.getByLabel("任务内容", { exact: true }).inputValue()),
+    ),
+    draftTexts,
   );
   assert.equal(
     parallel.calls.filter((call) => call.path === "/api/v1/projects" && call.method === "POST")

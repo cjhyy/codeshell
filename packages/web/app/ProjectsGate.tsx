@@ -85,7 +85,11 @@ export function ProjectsGate({
   onSkipSetup,
   canRequest,
 }: {
-  children: (project: RuntimeProject | null, onBack?: () => void) => React.ReactNode;
+  children: (
+    project: RuntimeProject | null,
+    onBack?: () => void,
+    initialDraft?: string,
+  ) => React.ReactNode;
   onAuthLost: () => void;
   accountControl?: React.ReactNode;
   allowLegacy?: boolean;
@@ -105,6 +109,9 @@ export function ProjectsGate({
   const [startingCreated, setStartingCreated] = React.useState(false);
   const [name, setName] = React.useState("");
   const [namingProject, setNamingProject] = React.useState(false);
+  const [firstMessage, setFirstMessage] = React.useState("");
+  const [initialDraft, setInitialDraft] = React.useState<string>();
+  const pendingDraft = React.useRef<{ text: string; projectId?: string } | null>(null);
   const [stopTarget, setStopTarget] = React.useState<RuntimeProject | null>(null);
   const stopDialog = React.useRef<HTMLDialogElement>(null);
   const desired = React.useRef(selectedProject());
@@ -124,7 +131,14 @@ export function ProjectsGate({
 
   const enter = React.useCallback((item: RuntimeProject) => {
     if (item.status !== "running") return;
-    const keepSession = selectedProject() === item.id;
+    const suggested = pendingDraft.current;
+    const hasDraft = suggested?.projectId === item.id;
+    setInitialDraft(hasDraft ? suggested.text : undefined);
+    if (hasDraft) {
+      pendingDraft.current = null;
+      setFirstMessage("");
+    }
+    const keepSession = !hasDraft && selectedProject() === item.id;
     setApiWorkspace(undefined);
     setApiProject(item.id);
     selectionUrl(item.id, keepSession);
@@ -296,6 +310,8 @@ export function ProjectsGate({
         setSnapshot(latest);
         if (!latest.available || latest.projects.length > 0) {
           const first = latest.projects[0];
+          if (latest.projects.length === 1 && first && pendingDraft.current)
+            pendingDraft.current.projectId = first.id;
           if (latest.available && latest.projects.length === 1 && first?.status === "running")
             enter(first);
           return;
@@ -319,6 +335,8 @@ export function ProjectsGate({
         // workspace visible even when startup fails, so retry cannot duplicate it.
         created = true;
         const createdProject = next;
+        if (useDefaultName && pendingDraft.current)
+          pendingDraft.current.projectId = createdProject.id;
         setSnapshot((previous) =>
           previous
             ? {
@@ -417,7 +435,7 @@ export function ProjectsGate({
             项目状态暂时无法刷新，当前工作台会保留。{error}
           </div>
         ) : null}
-        {children(active, back)}
+        {children(active, back, initialDraft)}
       </React.Fragment>
     );
 
@@ -452,7 +470,7 @@ export function ProjectsGate({
         </h1>
         <p>
           {quickStart
-            ? "开始一段对话，或为一项工作单独建个云端项目。"
+            ? "在云端开始对话，文件和会话会随工作保留。"
             : firstWorkspace
               ? onSkipSetup
                 ? "创建云端项目是可选的，需要云端运行环境时再创建。你可以先连接电脑已有的项目，或管理账号与安全设置。"
@@ -507,24 +525,44 @@ export function ProjectsGate({
             </div>
           ) : null}
           {quickStart ? (
-            <section className="project-quick-start" aria-label="开始使用云端">
-              <button
-                className="library-button primary"
-                type="button"
-                disabled={!!busy || !snapshot.available}
-                onClick={() => void change("create", undefined, true)}
-              >
-                {busy === "create" ? "正在准备…" : "新对话"}
-              </button>
-              <button
-                className="library-button"
-                type="button"
-                disabled={!!busy}
-                onClick={() => setNamingProject(true)}
-              >
-                新建项目
-              </button>
-            </section>
+            <form
+              className="project-quick-start"
+              aria-label="开始使用云端"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (mutation.current || busy || !snapshot.available || !firstMessage.trim()) return;
+                autoSelection.current = false;
+                pendingDraft.current = { text: firstMessage };
+                void change("create", undefined, true);
+              }}
+            >
+              <label htmlFor="first-cloud-message">任务内容</label>
+              <textarea
+                id="first-cloud-message"
+                rows={3}
+                placeholder="描述你想完成的任务"
+                value={firstMessage}
+                readOnly={!!busy}
+                onChange={(event) => setFirstMessage(event.target.value)}
+              />
+              <div className="project-quick-actions">
+                <button
+                  className="library-button"
+                  type="button"
+                  disabled={!!busy}
+                  onClick={() => setNamingProject(true)}
+                >
+                  新建项目
+                </button>
+                <button
+                  className="library-button primary"
+                  type="submit"
+                  disabled={!!busy || !snapshot.available || !firstMessage.trim()}
+                >
+                  {busy === "create" ? "正在准备…" : "开始对话"}
+                </button>
+              </div>
+            </form>
           ) : (
             <section
               className={firstWorkspace ? "project-first-create" : undefined}
