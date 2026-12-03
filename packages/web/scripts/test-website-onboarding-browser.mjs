@@ -87,6 +87,7 @@ async function mount(width, theme) {
     failStart: true,
     projects: [],
     dialogsById: new Map(),
+    tasksById: new Map(),
     chatModel: null,
     configuration: {
       workspace: { path: "/owned", settingsScope: "local", skillDirectories: [] },
@@ -198,11 +199,14 @@ async function mount(width, theme) {
       state.chatModel = body.model;
       return json({ model: state.chatModel, provider: "deepseek" });
     }
-    if (pathname === "/api/v1/account/web/chat")
+    const isTask = pathname.startsWith("/api/v1/account/web/chat/tasks");
+    const threads = isTask ? state.tasksById : state.dialogsById;
+    if (pathname === "/api/v1/account/web/chat" || pathname === "/api/v1/account/web/chat/tasks")
       return json({
         model: state.chatModel,
         provider: state.chatModel ? "deepseek" : null,
-        dialogs: [...state.dialogsById].map(([id, turns]) => ({
+        tasksAvailable: true,
+        dialogs: [...threads].map(([id, turns]) => ({
           id,
           title: turns[0].prompt,
           turnCount: turns.length,
@@ -211,23 +215,24 @@ async function mount(width, theme) {
           updated: 1001,
         })),
       });
-    if (pathname.startsWith("/api/v1/account/web/chat/dialogs/")) {
+    if (isTask || pathname.startsWith("/api/v1/account/web/chat/dialogs/")) {
       const id = pathname.split("/").at(-1);
       if (request.method() === "POST") {
         const body = request.postDataJSON();
         assert.equal(state.chatModel, "fixture-model");
         assert.equal(body.key, undefined);
-        const turns = state.dialogsById.get(id) ?? [];
+        const turns = threads.get(id) ?? [];
         turns.push({
           id: body.turnId,
           seq: turns.length + 1,
           prompt: body.text,
-          reply: "这是一条普通云端回复。",
+          reply: isTask ? "计算结果为 42。" : "这是一条普通云端回复。",
+          ...(isTask ? { sandboxUsed: true } : {}),
         });
-        state.dialogsById.set(id, turns);
+        threads.set(id, turns);
         return json({ turns });
       }
-      return json({ turns: state.dialogsById.get(id) ?? [] });
+      return json({ turns: threads.get(id) ?? [] });
     }
     if (pathname === "/api/v1/account/web/cloud-tickets")
       return json({
@@ -387,6 +392,33 @@ try {
       ),
     );
     if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
+    await page.getByRole("button", { name: "云端任务", exact: true }).click();
+    await page.getByRole("heading", { name: "你想完成什么云端任务？" }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("target"), "tasks");
+    assert.equal(state.tasksById.size, 0);
+    await page.getByLabel("任务内容", { exact: true }).fill("计算 6 × 7");
+    await page.getByRole("button", { name: "发送", exact: true }).click();
+    await page.getByText("计算结果为 42。", { exact: true }).waitFor();
+    const taskId = new URL(page.url()).searchParams.get("task");
+    assert.ok(taskId && state.tasksById.has(taskId));
+    assert.equal(await page.getByLabel("任务内容", { exact: true }).inputValue(), "");
+    const resumed = await page.context().newPage();
+    try {
+      await resumed.goto(page.url(), { waitUntil: "domcontentloaded" });
+      await resumed.getByText("计算结果为 42。", { exact: true }).waitFor();
+    } finally {
+      await resumed.close();
+    }
+    assert.equal(
+      calls.filter((c) => c.method === "POST" && c.path.includes("/chat/tasks/")).length,
+      1,
+    );
+    assert.ok(
+      !calls.some(
+        (c) => c.path.endsWith("/cloud-tickets") || c.path.startsWith("/api/v1/projects"),
+      ),
+    );
+    if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
     await page.getByRole("button", { name: "云端项目", exact: true }).click();
     await page.getByRole("heading", { name: "为第一个想法，建一个工作区" }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get("target"), "cloud");
@@ -498,7 +530,7 @@ try {
     JSON.stringify(
       {
         results: [
-          "register → ordinary chat without Docker → cloud project → first task → startup retry → model connection → default → retained draft → owned reply → returning user",
+          "register → ordinary chat → lazy cloud task → restore task history without project startup → cloud project → first task → startup retry → model connection → default → retained draft → owned reply → returning user",
           "desktop light and mobile dark fit the viewport",
         ],
         errors,
