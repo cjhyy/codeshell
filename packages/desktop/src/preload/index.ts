@@ -1709,14 +1709,6 @@ contextBridge.exposeInMainWorld("codeshell", {
     ipcRenderer.invoke("browser-runtime:revoke-built-in", sessionId),
   getBuiltInBrowserRuntimeHandoff: (sessionId: string) =>
     ipcRenderer.invoke("browser-runtime:handoff-status", sessionId),
-  beginChromeBrowserRuntimePairing: (payload: { sessionId: string; label?: string }) =>
-    ipcRenderer.invoke("browser-runtime:chrome-begin-pairing", payload),
-  getChromeBrowserRuntimeStatus: (sessionId: string) =>
-    ipcRenderer.invoke("browser-runtime:chrome-status", sessionId),
-  revokeChromeBrowserRuntime: (sessionId: string) =>
-    ipcRenderer.invoke("browser-runtime:chrome-revoke", sessionId),
-  getChromeBrowserRuntimeInstallation: () =>
-    ipcRenderer.invoke("browser-runtime:chrome-installation"),
   /** From a popout: ask the owner (main window) to remove an anchor by id. */
   sendBrowserAnchorRemove: (anchorId: string) =>
     ipcRenderer.send("browser:anchor-remove", anchorId),

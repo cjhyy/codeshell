@@ -176,7 +176,7 @@ const desktopHost = createDesktopHost(
 setDesktopCredentialFiles(desktopHost.credentialCommand, desktopHost.callBusiness);
 const { listDiskSessions, automation: cron } = desktopHost;
 const mimiRuntime = createMimiRuntimeShell(desktopHost);
-const chromeNativeMessaging = prepareNativeInstance();
+prepareNativeInstance();
 const mainWindows = new Set<BrowserWindow>();
 registerNotificationFallback(
   ipcMain,
@@ -230,7 +230,6 @@ const mimiShell = createMimiPresenceShell({
   cwd: resolveNoRepoCwd,
 });
 const { ownsDesktopInstance, restoreMainWindow } = bindWorkbenchInstance(
-  chromeNativeMessaging,
   mainWindows,
   preferredMainWindow,
   createWindow,
@@ -909,7 +908,6 @@ const { assertRendererSessionAccess, deletingBrowserSessions, rendererBrowserSes
   registerBrowserSessionIpc({
     mainWindows,
     bridge: () => bridge,
-    chromeNativeRegistration: nativeStartup.chromeRegistration,
   });
 const deleteDesktopSession = registerSessionLifecycle({
   desktopHost,
