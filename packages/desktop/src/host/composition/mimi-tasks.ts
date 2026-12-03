@@ -117,6 +117,8 @@ export class HostedMimiTasks {
         case "getSnapshot":
           this.notified = false;
           return this.store.getSnapshot();
+        case "hasClosureReply":
+          return this.store.hasClosureReply(...command.args);
         case "get":
           return this.store.get(...command.args);
         case "query":
@@ -126,7 +128,14 @@ export class HostedMimiTasks {
       }
       if (!this.peer) throw Error("Mimi tasks not connected");
       if (command.method === "start") {
-        this.startup ??= this.coordinator.start({ alreadyLoaded: true }).catch((error) => {
+        if (this.startup) {
+          // A replacement native adapter needs a fresh projection. A new Host
+          // already reconciles as part of its initial restore.
+          await this.startup;
+          await this.coordinator.reconcileNow();
+          return;
+        }
+        this.startup = this.coordinator.start({ alreadyLoaded: true, backgroundReports: true }).catch((error) => {
           this.coordinator.stop();
           this.startup = undefined;
           throw error;
@@ -139,6 +148,8 @@ export class HostedMimiTasks {
       switch (command.method) {
         case "observeSessionEvent":
           return this.coordinator.observeTaskEvent(...command.args);
+        case "changeClosureClaim":
+          return this.coordinator.changeClosureClaim(...command.args);
         case "recordClosureDecision":
           return this.coordinator.recordClosureDecision(...command.args);
         case "recordContinuationStarted":

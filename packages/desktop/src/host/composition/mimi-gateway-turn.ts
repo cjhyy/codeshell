@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { stablePromptHash } from "@cjhyy/code-shell-server/storage";
 import type {
   MimiGatewayInput,
@@ -42,8 +42,13 @@ export async function runMimiGatewayTurn(
       .toLowerCase()
       .replace(/[^a-z0-9_-]/g, "-")
       .slice(0, 32) || "unknown";
+  const scopedMessageKey = origin?.messageId && (origin.accountId || origin.threadId)
+    ? createHash("sha256").update(JSON.stringify([
+        origin.channel, origin.target, origin.senderId, origin.messageId, origin.accountId, origin.threadId,
+      ])).digest("hex")
+    : undefined;
   const clientMessageId = origin?.messageId
-    ? `im:${channel}:${stablePromptHash([origin.channel, origin.target, origin.senderId, origin.messageId].join("\0"))}`
+    ? `im:${channel}:${scopedMessageKey ?? stablePromptHash([origin.channel, origin.target, origin.senderId, origin.messageId].join("\0"))}`
     : `im:${channel}:${randomUUID()}`;
   await deps.native.submitted({
     kind: "user-submitted",
@@ -70,8 +75,15 @@ export async function runMimiGatewayTurn(
     ...(deps.pending && { pendingNotices: deps.pending }),
     source: {
       kind: "im-gateway",
+      ...(input.handoff && {
+        originalMessage: input.message,
+        referencedTaskId: input.referencedTaskId,
+      }),
+      ...(!origin?.messageId && { unstableMessageId: true }),
       channel,
       ...(origin?.senderId && { senderId: origin.senderId }),
+      ...(origin?.accountId && { accountId: origin.accountId }),
+      ...(origin?.threadId && { threadId: origin.threadId }),
       isDirectMessage: origin?.isDirectMessage === true,
       capabilities: origin?.capabilities ?? {
         inbound: { text: true, attachments: [] },
@@ -86,7 +98,15 @@ export async function runMimiGatewayTurn(
   if (result.type !== "chat") throw Error("Mimi Pet 返回了非聊天结果");
   await deps.native.attachmentsSent().catch(() => {});
   if (result.suppressReply)
-    return { text: "", petSessionId: result.petSessionId, reason: "steered", suppressReply: true };
+    return {
+      text: "",
+      petSessionId: result.petSessionId,
+      reason:
+        (result.result as { reason?: unknown } | undefined)?.reason === "task_receipt"
+          ? "task_receipt"
+          : "steered",
+      suppressReply: true,
+    };
   const worker = result.result as { text?: unknown; reason?: unknown } | undefined;
   const enriched = await deps.render({
     baseText: result.authoritativeReply ?? (typeof worker?.text === "string" ? worker.text : ""),

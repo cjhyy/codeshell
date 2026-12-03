@@ -933,7 +933,10 @@ export class PetNoticeLedger {
    * and an existing index entry keeps its first time, so a key repeated
    * every day still ages out 7 days after it was first seen.
    */
-  record(notice: NoticeRecordInput, options: { id?: string } = {}): Promise<NoticeRecord> {
+  record(
+    notice: NoticeRecordInput,
+    options: { id?: string; claimChatReply?: boolean } = {},
+  ): Promise<NoticeRecord> {
     const snapshot = structuredClone(notice);
     const id = options.id;
     return this.mutate((staged, touched) => {
@@ -942,6 +945,28 @@ export class PetNoticeLedger {
         throw new PetNoticeLedgerError("invalid_notice");
       const createdAt = this.timestamp();
       const record = normalizeInput(snapshot, id ?? newNoticeRecordId(), createdAt);
+      if (options.claimChatReply && record.delivery?.status === "queued") {
+        record.delivery.key = hex24(record.dedupeKey);
+      } else if (options.claimChatReply) {
+        const channel = record.decision?.im;
+        if (
+          !channel ||
+          (record.decision?.outlet !== "im" && record.decision?.outlet !== "both") ||
+          !record.body ||
+          !isText(channel, 64)
+        )
+          throw new PetNoticeLedgerError("invalid_notice");
+        // The task already owns the inbound answer. Its dedupe record and send
+        // claim must survive the same disk write, including the first enqueue.
+        record.delivery = {
+          key: hex24(record.dedupeKey),
+          channel,
+          status: "claimed",
+          at: createdAt,
+          claimedAt: createdAt,
+          attempts: 1,
+        };
+      }
       staged.records.set(record.id, record);
       if (record.decision?.outlet !== "drop") {
         const hash = hex24(record.dedupeKey);

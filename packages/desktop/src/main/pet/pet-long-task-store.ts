@@ -2,6 +2,7 @@ import {
   parsePetDelegatedTasksQuery,
   type PetDelegatedTasksQuery,
 } from "@cjhyy/code-shell-pet/protocol";
+import { closureReplyKey } from "./pet-closure-reply-key.js";
 import { readBoundedJson, writeOwnerJsonAtomic } from "./bounded-json-store.js";
 import {
   PET_LONG_TASK_SCHEMA_VERSION,
@@ -17,12 +18,14 @@ import {
 const MAX_STORED_TASKS = 500;
 const MAX_LONG_TASK_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_LOADED_TASK_ROWS = 5_000;
+const MAX_CLOSURE_REPLIES = 8_192;
 
 interface PetLongTaskFile {
   version: typeof PET_LONG_TASK_SCHEMA_VERSION;
   revision: number;
   observedAt: number;
   tasks: PetLongTask[];
+  closureReplies?: string[];
 }
 
 function isActive(task: PetLongTask): boolean {
@@ -35,6 +38,7 @@ function isActive(task: PetLongTask): boolean {
  */
 export class PetLongTaskStore {
   private readonly tasks = new Map<string, PetLongTask>();
+  private closureReplies = new Set<string>();
   private readonly listeners = new Set<(snapshot: PetLongTaskSnapshot) => void>();
   private revision = 0;
   private observedAt = 0;
@@ -56,6 +60,13 @@ export class PetLongTaskStore {
       if (parsed.version !== PET_LONG_TASK_SCHEMA_VERSION || !Array.isArray(parsed.tasks)) return;
       if (parsed.tasks.length > MAX_LOADED_TASK_ROWS) return;
       this.tasks.clear();
+      this.closureReplies = new Set(
+        Array.isArray(parsed.closureReplies)
+          ? parsed.closureReplies
+              .slice(-MAX_CLOSURE_REPLIES)
+              .filter((key) => typeof key === "string" && /^[a-f0-9]{64}$/u.test(key))
+          : [],
+      );
       for (const row of parsed.tasks) {
         const task = parsePetLongTask(row);
         if (task) this.tasks.set(task.id, task);
@@ -79,6 +90,10 @@ export class PetLongTaskStore {
         .sort((left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id))
         .map((task) => structuredClone(task)),
     };
+  }
+
+  hasClosureReply(key: string): boolean {
+    return this.closureReplies.has(key);
   }
 
   get(taskId: string): PetLongTask | undefined {
@@ -192,9 +207,21 @@ export class PetLongTaskStore {
       const beforeRevision = this.revision;
       const beforeObservedAt = this.observedAt;
       this.tasks.set(taskId, next);
+      const beforeReplies = this.closureReplies;
+      const replyTo = next.closureDecision?.replyTo;
+      if (transition.kind === "closure-decided" && replyTo) {
+        const key = closureReplyKey(
+          replyTo.managerSessionId,
+          replyTo.userMessageId,
+          next.completionTarget,
+        );
+        // Mutate a new set so a failed atomic replacement can restore both records.
+        this.closureReplies = new Set([...beforeReplies, key].slice(-MAX_CLOSURE_REPLIES));
+      }
       try {
         await this.changed();
       } catch (error) {
+        this.closureReplies = beforeReplies;
         this.tasks.set(taskId, current);
         this.revision = beforeRevision;
         this.observedAt = beforeObservedAt;
@@ -297,6 +324,7 @@ export class PetLongTaskStore {
       version: PET_LONG_TASK_SCHEMA_VERSION,
       revision: this.revision,
       observedAt: this.observedAt,
+      ...(this.closureReplies.size > 0 && { closureReplies: [...this.closureReplies] }),
       tasks: [...this.tasks.values()].map((task) => structuredClone(task)),
     };
   }

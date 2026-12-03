@@ -118,3 +118,18 @@ test("foreign staged files are refused before notifying; a steered input consume
   });
   expect(receipts).toEqual([]);
 });
+
+
+test("keeps otherwise identical platform message ids separate across accounts and threads", async () => {
+  const { commands, deps } = fixture({ ok: true, type: "chat", result: {}, petSessionId: input.sessionId });
+  const ids: string[] = [];
+  for (const [accountId, threadId] of [["a", "one"], ["b", "one"], ["a", "two"], ["a", "one"]] as const) {
+    await runMimiGatewayTurn({ ...input, origin: { ...input.origin!, accountId, threadId } }, deps);
+    const command = commands.at(-1)!;
+    expect(command).toMatchObject({ type: "chat", source: { accountId, threadId } });
+    if (command.type !== "chat") throw new Error("missing manager input");
+    ids.push(command.clientMessageId!);
+  }
+  expect(ids[3]).toBe(ids[0]);
+  expect(new Set(ids).size).toBe(3);
+});

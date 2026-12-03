@@ -207,6 +207,14 @@ describe("durable delivery queue", () => {
     await waitUntil(() => persistedPending(path) === 0);
     expect(await queue.enqueue("line@a", message)).toBe("duplicate");
     expect(await queue.enqueue("line@c", message)).toBe("queued");
+    const old = { ...message, messageId: "before-upgrade" };
+    expect(await queue.enqueue("line:0", old)).toBe("queued");
+    expect(await queue.enqueue("line@only", old, "line:0")).toBe("duplicate");
+    const threaded = { ...message, messageId: "per-topic", threadId: "one" };
+    expect(await queue.enqueue("line@a", { ...threaded, threadId: undefined })).toBe("queued");
+    expect(await queue.enqueue("line@a", threaded)).toBe("queued");
+    expect(await queue.enqueue("line@a", { ...threaded, threadId: "two" })).toBe("queued");
+    expect(await queue.enqueue("line@a", threaded)).toBe("duplicate");
     queue.stop();
   });
 

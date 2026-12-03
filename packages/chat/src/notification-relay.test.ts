@@ -74,6 +74,22 @@ describe("expiring, revocable events with stable client ids", () => {
     expect(other.sends[0]!.clientId).not.toBe(sends[0]!.clientId);
   });
 
+  test("uses the original account and thread; ambiguous or removed accounts make no platform send", async () => {
+    const calls: Array<[string, string | undefined]> = [];
+    const account = (accountId: string): ChannelAdapter => ({
+      ...wechat().adapter, accountId,
+      send: async (_recipient, _message, opts) => { calls.push([accountId, opts?.threadId]); },
+    });
+    const relay = createDesktopNotificationHandler([account("b"), account("a")], [], {
+      authorizeTarget: () => true,
+    });
+    const ctx = { streamId: "a".repeat(32) };
+    await relay({ ...event, target: { ...owner, accountId: "a", threadId: "one" } }, ctx);
+    await expect(relay({ ...event, id: 4, target: { ...owner, accountId: "gone" } }, ctx)).rejects.toThrow();
+    await expect(relay({ ...event, id: 5, target: owner }, ctx)).rejects.toThrow();
+    expect(calls).toEqual([["a", "one"]]);
+  });
+
   test("a failure on a channel without client ids is reported as possibly sent", async () => {
     const adapter: ChannelAdapter = {
       channel: "telegram",
