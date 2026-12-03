@@ -131,9 +131,10 @@ export const chat = {
         readFailed: "暂时无法读取对话",
         alignRequired: "暂时无法对齐对话历史。请退出选择并加载更早的历史后重试。",
         selected: "已选择 {count} 轮对话",
-        selectionHint: "所选对话会原样带入新会话，不生成摘要。",
+        selectionHint: "复制所选对话，不生成摘要。",
+        includeToolHistory: "包含工具记录",
         summarize: "让模型写摘要并开新会话",
-        summaryHint: "不选对话，就由当前会话的模型写一份摘要带过去；选了则原样带入。",
+        summaryHint: "不选对话就生成交接摘要。选中后可直接复制对话。",
         overLimit:
           "所选内容约 {selected} 千字符，超过这个运行时开场能接收的 {limit} 千字符，较早的部分不会送到。可以少选几轮，或不选改用摘要。",
         summaryPrompt:
@@ -500,10 +501,11 @@ export const chat = {
         alignRequired:
           "Conversation history could not be aligned. Exit selection and load earlier history before retrying.",
         selected: "{count} conversation turns selected",
-        selectionHint: "Selected turns are copied as-is into the new session, with no summary.",
+        selectionHint: "Copy the selected conversation without generating a summary.",
+        includeToolHistory: "Include tool history",
         summarize: "Summarize into a new session",
         summaryHint:
-          "With nothing picked, this session's model writes a summary to carry over. Picked turns are copied as-is.",
+          "Pick turns to copy the conversation, or pick none to generate a handoff summary.",
         overLimit:
           "About {selected}k characters are picked, more than the {limit}k this runtime accepts when it starts, so the earliest part will not reach it. Pick fewer turns, or pick none to carry a summary.",
         summaryPrompt:
