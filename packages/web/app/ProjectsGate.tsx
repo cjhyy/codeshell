@@ -81,21 +81,15 @@ export function ProjectsGate({
   allowLegacy = true,
   autoEnterSingle = false,
   startCreatedProject = false,
-  cloudHome = false,
   onSkipSetup,
   canRequest,
 }: {
-  children: (
-    project: RuntimeProject | null,
-    onBack?: () => void,
-    initialDraft?: string,
-  ) => React.ReactNode;
+  children: (project: RuntimeProject | null, onBack?: () => void) => React.ReactNode;
   onAuthLost: () => void;
   accountControl?: React.ReactNode;
   allowLegacy?: boolean;
   autoEnterSingle?: boolean;
   startCreatedProject?: boolean;
-  cloudHome?: boolean;
   onSkipSetup?: () => void;
   canRequest?: () => boolean;
 }) {
@@ -108,10 +102,6 @@ export function ProjectsGate({
   const [busy, setBusy] = React.useState<string | null>(null);
   const [startingCreated, setStartingCreated] = React.useState(false);
   const [name, setName] = React.useState("");
-  const [namingProject, setNamingProject] = React.useState(false);
-  const [firstMessage, setFirstMessage] = React.useState("");
-  const [initialDraft, setInitialDraft] = React.useState<string>();
-  const pendingDraft = React.useRef<{ text: string; projectId?: string } | null>(null);
   const [stopTarget, setStopTarget] = React.useState<RuntimeProject | null>(null);
   const stopDialog = React.useRef<HTMLDialogElement>(null);
   const desired = React.useRef(selectedProject());
@@ -131,14 +121,7 @@ export function ProjectsGate({
 
   const enter = React.useCallback((item: RuntimeProject) => {
     if (item.status !== "running") return;
-    const suggested = pendingDraft.current;
-    const hasDraft = suggested?.projectId === item.id;
-    setInitialDraft(hasDraft ? suggested.text : undefined);
-    if (hasDraft) {
-      pendingDraft.current = null;
-      setFirstMessage("");
-    }
-    const keepSession = !hasDraft && selectedProject() === item.id;
+    const keepSession = selectedProject() === item.id;
     setApiWorkspace(undefined);
     setApiProject(item.id);
     selectionUrl(item.id, keepSession);
@@ -283,14 +266,9 @@ export function ProjectsGate({
     };
   }, [stopTarget]);
 
-  const change = async (
-    operation: "create" | "start" | "stop",
-    item?: RuntimeProject,
-    useDefaultName = false,
-  ) => {
+  const change = async (operation: "create" | "start" | "stop", item?: RuntimeProject) => {
     if (requestAllowed.current && !requestAllowed.current()) return;
-    const projectName = useDefaultName ? "我的工作区" : name.trim();
-    if (mutation.current || (operation === "create" && !projectName)) return;
+    if (mutation.current || (operation === "create" && !name.trim())) return;
     const controller = new AbortController();
     mutation.current = controller;
     setBusy(item?.id ?? "create");
@@ -298,31 +276,13 @@ export function ProjectsGate({
     setActionError("");
     refreshRevision.current++;
     let created = false;
-    const perform = async () => {
-      if (useDefaultName) {
-        // A second tab may have already created the first workspace.
-        const latest = parseSnapshot(
-          await api<unknown>("/api/v1/projects", { signal: controller.signal }),
-        );
-        if (controller.signal.aborted || (requestAllowed.current && !requestAllowed.current()))
-          return;
-        snapshotRef.current = latest;
-        setSnapshot(latest);
-        if (!latest.available || latest.projects.length > 0) {
-          const first = latest.projects[0];
-          if (latest.projects.length === 1 && first && pendingDraft.current)
-            pendingDraft.current.projectId = first.id;
-          if (latest.available && latest.projects.length === 1 && first?.status === "running")
-            enter(first);
-          return;
-        }
-      }
+    try {
       const value = await api<{ project: RuntimeProject }>(
         operation === "create" ? "/api/v1/projects" : `/api/v1/projects/${item!.id}/${operation}`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(operation === "create" ? { name: projectName } : {}),
+          body: JSON.stringify(operation === "create" ? { name: name.trim() } : {}),
           signal: controller.signal,
         },
       );
@@ -335,8 +295,6 @@ export function ProjectsGate({
         // workspace visible even when startup fails, so retry cannot duplicate it.
         created = true;
         const createdProject = next;
-        if (useDefaultName && pendingDraft.current)
-          pendingDraft.current.projectId = createdProject.id;
         setSnapshot((previous) =>
           previous
             ? {
@@ -391,17 +349,6 @@ export function ProjectsGate({
         setStopTarget(null);
       }
       await refresh(controller.signal);
-    };
-    try {
-      if (useDefaultName && navigator.locks) {
-        await navigator.locks.request(
-          "codeshell-cloud-first-project",
-          { signal: controller.signal },
-          perform,
-        );
-      } else {
-        await perform();
-      }
     } catch (cause) {
       if (controller.signal.aborted) return;
       if (cause instanceof ApiError && cause.status === 401) authLost.current();
@@ -435,12 +382,11 @@ export function ProjectsGate({
             项目状态暂时无法刷新，当前工作台会保留。{error}
           </div>
         ) : null}
-        {children(active, back, initialDraft)}
+        {children(active, back)}
       </React.Fragment>
     );
 
   const firstWorkspace = startCreatedProject && snapshot?.projects.length === 0;
-  const quickStart = cloudHome && firstWorkspace && !namingProject;
   return (
     <main className={`projects-page${firstWorkspace ? " projects-first-workspace" : ""}`}>
       <header className="projects-header">
@@ -458,26 +404,22 @@ export function ProjectsGate({
           {accountControl}
         </div>
         <h1>
-          {quickStart
-            ? "今天想完成什么？"
-            : firstWorkspace
-              ? onSkipSetup
-                ? "按需使用云端"
-                : "为第一个想法，建一个工作区"
-              : accountControl
-                ? "云端项目"
-                : "你的项目"}
+          {firstWorkspace
+            ? onSkipSetup
+              ? "按需使用云端"
+              : "为第一个想法，建一个工作区"
+            : accountControl
+              ? "云端项目"
+              : "你的项目"}
         </h1>
         <p>
-          {quickStart
-            ? "在云端开始对话，文件和会话会随工作保留。"
-            : firstWorkspace
-              ? onSkipSetup
-                ? "创建云端项目是可选的，需要云端运行环境时再创建。你可以先连接电脑已有的项目，或管理账号与安全设置。"
-                : "账号已就绪。给工作区起个名字，我们会为你准备好独立的文件、对话和运行环境。"
-              : "每个项目有独立的运行环境、文件、会话和配置。打开后继续你的工作。"}
+          {firstWorkspace
+            ? onSkipSetup
+              ? "创建云端项目是可选的，需要云端运行环境时再创建。你可以先连接电脑已有的项目，或管理账号与安全设置。"
+              : "账号已就绪。给工作区起个名字，我们会为你准备好独立的文件、对话和运行环境。"
+            : "每个项目有独立的运行环境、文件、会话和配置。打开后继续你的工作。"}
         </p>
-        {firstWorkspace && !quickStart && !cloudHome ? (
+        {firstWorkspace ? (
           onSkipSetup ? (
             <div className="project-setup-skip">
               <button
@@ -524,110 +466,59 @@ export function ProjectsGate({
               </button>
             </div>
           ) : null}
-          {quickStart ? (
+          <section
+            className={firstWorkspace ? "project-first-create" : undefined}
+            aria-label={firstWorkspace ? "创建第一个工作区" : "创建项目"}
+          >
+            {firstWorkspace ? (
+              <div className="project-first-heading">
+                <span className="project-first-icon" aria-hidden="true">
+                  ＋
+                </span>
+                <div>
+                  <h2>{onSkipSetup ? "需要时，再创建云端项目" : "从一个小目标开始"}</h2>
+                  <p>例如整理学习资料、规划一个产品，或完成一项日常任务。</p>
+                </div>
+              </div>
+            ) : null}
             <form
-              className="project-quick-start"
-              aria-label="开始使用云端"
+              className="project-create"
               onSubmit={(event) => {
                 event.preventDefault();
-                if (mutation.current || busy || !snapshot.available || !firstMessage.trim()) return;
-                autoSelection.current = false;
-                pendingDraft.current = { text: firstMessage };
-                void change("create", undefined, true);
+                void change("create");
               }}
             >
-              <label htmlFor="first-cloud-message">任务内容</label>
-              <textarea
-                id="first-cloud-message"
-                rows={3}
-                placeholder="描述你想完成的任务"
-                value={firstMessage}
-                readOnly={!!busy}
-                onChange={(event) => setFirstMessage(event.target.value)}
-              />
-              <div className="project-quick-actions">
-                <button
-                  className="library-button"
-                  type="button"
+              <label>
+                {firstWorkspace ? "工作区名称" : "新项目名称"}
+                <input
                   disabled={!!busy}
-                  onClick={() => setNamingProject(true)}
-                >
-                  新建项目
-                </button>
-                <button
-                  className="library-button primary"
-                  type="submit"
-                  disabled={!!busy || !snapshot.available || !firstMessage.trim()}
-                >
-                  {busy === "create" ? "正在准备…" : "开始对话"}
-                </button>
-              </div>
-            </form>
-          ) : (
-            <section
-              className={firstWorkspace ? "project-first-create" : undefined}
-              aria-label={firstWorkspace ? "创建第一个工作区" : "创建项目"}
-            >
-              {firstWorkspace ? (
-                <div className="project-first-heading">
-                  <span className="project-first-icon" aria-hidden="true">
-                    ＋
-                  </span>
-                  <div>
-                    <h2>{onSkipSetup ? "需要时，再创建云端项目" : "从一个小目标开始"}</h2>
-                    <p>例如整理学习资料、规划一个产品，或完成一项日常任务。</p>
-                  </div>
-                </div>
-              ) : null}
-              <form
-                className="project-create"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void change("create");
-                }}
+                  value={name}
+                  maxLength={80}
+                  required
+                  placeholder={firstWorkspace ? "例如：我的第一个工作区" : "例如：个人网站"}
+                  onChange={(event) => setName(event.target.value)}
+                />
+              </label>
+              <button
+                className="library-button primary"
+                disabled={!!busy || !name.trim() || (startCreatedProject && !snapshot.available)}
+                type="submit"
               >
-                <label>
-                  {firstWorkspace ? "工作区名称" : "新项目名称"}
-                  <input
-                    disabled={!!busy}
-                    value={name}
-                    maxLength={80}
-                    required
-                    placeholder={firstWorkspace ? "例如：我的第一个工作区" : "例如：个人网站"}
-                    onChange={(event) => setName(event.target.value)}
-                  />
-                </label>
-                <button
-                  className="library-button primary"
-                  disabled={!!busy || !name.trim() || (startCreatedProject && !snapshot.available)}
-                  type="submit"
-                >
-                  {busy === "create"
-                    ? startingCreated
-                      ? "正在启动…"
-                      : "正在创建…"
-                    : startCreatedProject
-                      ? "创建并打开"
-                      : "创建项目"}
-                </button>
-              </form>
-              {firstWorkspace && cloudHome ? (
-                <button
-                  className="library-button"
-                  type="button"
-                  disabled={!!busy}
-                  onClick={() => setNamingProject(false)}
-                >
-                  返回云端首页
-                </button>
-              ) : null}
-              {firstWorkspace ? (
-                <p className="project-first-next">
-                  下一步：连接你选择的模型，然后开始第一段对话。模型服务和 API Key 由你自行提供。
-                </p>
-              ) : null}
-            </section>
-          )}
+                {busy === "create"
+                  ? startingCreated
+                    ? "正在启动…"
+                    : "正在创建…"
+                  : startCreatedProject
+                    ? "创建并打开"
+                    : "创建项目"}
+              </button>
+            </form>
+            {firstWorkspace ? (
+              <p className="project-first-next">
+                下一步：连接你选择的模型，然后开始第一段对话。模型服务和 API Key 由你自行提供。
+              </p>
+            ) : null}
+          </section>
           {busy === "create" ? (
             <p className="project-progress" role="status">
               {startingCreated

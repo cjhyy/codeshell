@@ -75,41 +75,6 @@
   color: var(--muted);
   font-size: 13px;
 }
-.project-quick-start {
-  display: grid;
-  gap: 12px;
-  max-width: 660px;
-  padding: clamp(14px, 3vw, 24px);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--surface);
-}
-.project-quick-start label {
-  font-size: 13px;
-  font-weight: 550;
-}
-.project-quick-start textarea {
-  box-sizing: border-box;
-  width: 100%;
-  min-height: 96px;
-  min-width: 0;
-  padding: 12px;
-  resize: vertical;
-  color: inherit;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  font: inherit;
-}
-.project-quick-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 10px;
-}
-.project-quick-actions > button {
-  min-height: 42px;
-}
 .project-first-create {
   max-width: 760px;
   padding: 32px;

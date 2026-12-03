@@ -27,11 +27,38 @@ async function mount(
   options: { role?: "admin" | "member"; cloudOffline?: boolean; cloudSessionMs?: number } = {},
 ) {
   ensureMiniDom();
+  const originalMatchMedia = Object.getOwnPropertyDescriptor(window, "matchMedia");
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  });
+  cleanup.push(() => {
+    if (originalMatchMedia) Object.defineProperty(window, "matchMedia", originalMatchMedia);
+    else Reflect.deleteProperty(window, "matchMedia");
+  });
   const redirects: string[] = [];
   const location = Object.assign(new URL(address), {
     replace: (destination: string) => redirects.push(destination),
   });
   const origin = location.origin;
+  const previousHistory = Object.getOwnPropertyDescriptor(window, "history");
+  Object.defineProperty(window, "history", {
+    configurable: true,
+    value: {
+      state: null,
+      replaceState(_data: unknown, _title: string, value: string) {
+        location.href = new URL(value, location).href;
+      },
+      pushState(_data: unknown, _title: string, value: string) {
+        location.href = new URL(value, location).href;
+      },
+    },
+  });
+  cleanup.push(() => {
+    if (previousHistory) Object.defineProperty(window, "history", previousHistory);
+    else Reflect.deleteProperty(window, "history");
+  });
+
   const descriptor = Object.getOwnPropertyDescriptor(window, "location");
   Object.defineProperty(window, "location", { configurable: true, value: location });
   cleanup.push(() =>
@@ -142,6 +169,7 @@ async function mount(
       });
     }
     if (path === "/api/v1/cloud-browser/logout") return Response.json({ ok: true });
+    if (path === "/api/v1/account/web/chat") return Response.json({ dialogs: [], model: null });
     if (path === "/api/v1/projects")
       return Response.json({ runtime: "docker", available: true, projects: [] });
     if (path === "/api/v1/cloud-browser/environment") return Response.json({}, { status: 404 });
@@ -203,12 +231,11 @@ test("the official homepage renders independently of unavailable Account and Clo
   expect(view.calls).toEqual(["/api/v1/account/web/session"]);
 });
 
-test("the signed-in public workbench opens Cloud without listing computers or creating a project", async () => {
+test("the signed-in public workbench opens ordinary chat without a project runtime", async () => {
   const view = await mount("https://codeshell.site/app", "cloud", { role: "member" });
-  expect(text(view.container)).toContain("今天想完成什么？");
-  expect(all(view.container).some((node) => node.tagName === "INPUT")).toBe(false);
-  expect(view.calls).toContain("/api/v1/account/web/cloud-tickets");
-  expect(view.calls).toContain("/api/v1/projects");
+  expect(view.calls).toContain("/api/v1/account/web/chat");
+  expect(view.calls).not.toContain("/api/v1/account/web/cloud-tickets");
+  expect(view.calls).not.toContain("/api/v1/projects");
   expect(view.calls.some((path) => path.includes("/remote-hosts"))).toBe(false);
 });
 
@@ -260,14 +287,6 @@ test("a mounted workspace continues renewing while admin and account pages retai
     role: "admin",
     cloudSessionMs: 31000,
   });
-  const newProject = all(view.container).find(
-    (node) => node.tagName === "BUTTON" && text(node) === "新建项目",
-  );
-  expect(newProject).toBeDefined();
-  await act(async () => {
-    props(newProject).onClick();
-    await flushMicrotasks();
-  });
   const projectInput = () =>
     all(view.container).find(
       (node) => node.tagName === "INPUT" && props(node)?.placeholder === "例如：我的第一个工作区",
@@ -309,14 +328,6 @@ test("navigation during a delayed Cloud renewal does not revoke the mounted work
   const view = await mount("https://codeshell.site/app?target=cloud", "cloud", {
     role: "admin",
     cloudSessionMs: 31000,
-  });
-  const newProject = all(view.container).find(
-    (node) => node.tagName === "BUTTON" && text(node) === "新建项目",
-  );
-  expect(newProject).toBeDefined();
-  await act(async () => {
-    props(newProject).onClick();
-    await flushMicrotasks();
   });
   const projectInput = () =>
     all(view.container).find(
@@ -368,14 +379,6 @@ test("choosing another destination retires the Cloud workspace before account na
   const view = await mount("https://codeshell.site/app?target=cloud", "cloud", {
     role: "admin",
     cloudSessionMs: 31000,
-  });
-  const newProject = all(view.container).find(
-    (node) => node.tagName === "BUTTON" && text(node) === "新建项目",
-  );
-  expect(newProject).toBeDefined();
-  await act(async () => {
-    props(newProject).onClick();
-    await flushMicrotasks();
   });
   const projectInput = () =>
     all(view.container).find(

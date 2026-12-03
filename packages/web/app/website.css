@@ -855,3 +855,9 @@
     padding: 26px 16px;
   }
 }
+
+.cloud-chat-model-form label {
+  display: grid;
+  gap: 7px;
+  margin-block: 14px;
+}

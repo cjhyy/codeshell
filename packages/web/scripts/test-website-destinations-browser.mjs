@@ -275,7 +275,7 @@ try {
     );
     await shot(page, `destinations-${width}`);
     await page.getByRole("button", { name: "进入云端" }).click();
-    await page.getByRole("heading", { name: "今天想完成什么？" }).waitFor();
+    await page.getByRole("heading", { name: "为第一个想法，建一个工作区" }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get("target"), "cloud");
     await shot(page, `cloud-first-workspace-${width}`);
     await page.getByLabel("打开账号菜单").click();
@@ -314,8 +314,8 @@ try {
       0,
     );
   }
-  const deep = await mount(1440, "/app");
-  await deep.page.getByRole("heading", { name: "今天想完成什么？" }).waitFor();
+  const deep = await mount(1440, "/app?target=cloud");
+  await deep.page.getByRole("heading", { name: "为第一个想法，建一个工作区" }).waitFor();
   assert.ok(!deep.calls.some((call) => call.path === "/api/v1/account/web/remote-hosts"));
   const stale = await mount();
   await stale.page.getByRole("button", { name: "连接 我的 MacBook", exact: true }).waitFor();
@@ -362,7 +362,7 @@ try {
           "foreign claim rejected",
           "logout fences late claim",
           "logout fences late directory",
-          "plain /app opens Cloud",
+          "explicit Cloud project link opens Cloud",
           "account menu switches to computers without project creation",
           "empty account opens security and Passkey settings",
           "empty desktop onboarding",
