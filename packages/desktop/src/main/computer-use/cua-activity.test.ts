@@ -7,6 +7,7 @@ import {
 } from "./cua-activity.js";
 import {
   CompanionWindowTracker,
+  coveredShare,
   frontWindow,
   holdWhileUserInTarget,
   parseDriverWindows,
@@ -992,6 +993,26 @@ describe("CompanionWindowTracker", () => {
     // Half covered is still visible.
     const half = parseDriverWindows([row(1, 1, [0, 0, 100, 100]), row(2, 2, [0, 0, 100, 50])])!;
     expect(windowVisibility(half, { pid: 10, windowId: 1 }).visibility).toBe("visible");
+  });
+
+  test("fractional coverage follows the 60% threshold across overlapping windows", () => {
+    const form = row(1, 1, [-300, 50, 100, 100]);
+    const target = { pid: 10, windowId: 1 };
+    const visibleAt = (width: number) =>
+      windowVisibility(
+        parseDriverWindows([
+          form,
+          row(2, 2, [-310, 50, 50, 100]), // 40 points inside the target
+          row(3, 3, [-280, 50, width, 100]), // overlaps the first cover by 20
+        ])!,
+        target,
+      ).visibility;
+    expect(visibleAt(40)).toBe("hidden");
+    expect(visibleAt(39.99)).toBe("visible");
+    expect(visibleAt(40.01)).toBe("hidden");
+    const subject = { x: -50, y: 0, width: 100, height: 100 };
+    const cover = { x: -70, y: 30, width: 70, height: 50 };
+    expect(coveredShare(subject, [cover, cover])).toBe(0.25);
   });
 
   test("input cues see both cover and uncover before the next poll", async () => {
