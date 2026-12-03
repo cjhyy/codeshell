@@ -328,6 +328,37 @@ class WorkerTestPort extends EventEmitter {
   }
 }
 
+test("the successor Host receives current audiences and delayed notices from the old port are ignored", () => {
+  const client = new DesktopHostWorkerClient({ entryPath: "/internal/worker" });
+  const first = new WorkerTestPort();
+  client.bind(first);
+  expect(first.commands).toEqual([]);
+  const bindings = {
+    viewers: ["phone"],
+    mimiSessionId: "mimi",
+    windows: [{ id: 11, revision: 4 }],
+  };
+  client.setOutputAudiences(bindings);
+  const second = new WorkerTestPort();
+  client.bind(second);
+  expect(second.commands).toEqual([{ type: "output-audiences", bindings }]);
+  const delivered: unknown[] = [];
+  client.onAudienceOutput((outputs) => delivered.push(...outputs));
+  const output = {
+    target: "mobile",
+    viewers: ["phone"],
+    output: { type: "raw", line: "hello" },
+  } as const;
+  first.notice({ type: "audience-output", outputs: [output] });
+  second.notice({ type: "audience-output", outputs: [output] });
+  expect(delivered).toEqual([output]);
+  client.setOutputAudiences({ windows: [] });
+  expect(second.commands.at(-1)).toEqual({ type: "output-audiences", bindings: { windows: [] } });
+  const third = new WorkerTestPort();
+  client.bind(third);
+  expect(third.commands).toEqual([]);
+});
+
 test("a native reply and an outstanding call cannot cross a worker or Host replacement", async () => {
   const client = new DesktopHostWorkerClient({
     entryPath: "/owned/agent.mjs",

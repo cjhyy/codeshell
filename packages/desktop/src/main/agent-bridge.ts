@@ -1,3 +1,4 @@
+import { OutputAudienceConnections } from "./output-audience-connections.js";
 import { isRootMigrationReply, rootMigrationRequestPrefix } from "../shared/project-migration.js";
 import {
   handleRendererCommand,
@@ -342,24 +343,21 @@ export class AgentBridge implements PetStateBridge {
     report: (event, details) => dlog("bridge", event, details),
   };
   private forwardedStreamEvents = 0;
-  private mobileReceivesDeltas = false;
+  private readonly audiences = new OutputAudienceConnections(
+    (bindings) => this.core.hostedOutput?.setOutputAudiences(bindings),
+    (id) => this.panelOwnerWebContentsId(id),
+  );
+  readonly mobileOutput: Pick<OutputAudienceConnections, "setViewers" | "setMobileSink"> = this.audiences;
   private deltaReaders = new Map<string, number>();
   private mimiSessionId?: string;
   private petWindows = new Set<BrowserWindow>();
 
   private updateDeltaInterest(): void {
-    this.core.hostedOutput?.setDeltaInterest(this.mobileReceivesDeltas, [
-      ...this.deltaReaders.keys(),
-      ...(this.mimiSessionId && this.petWindows.size ? [this.mimiSessionId] : []),
-    ]);
-  }
-  setMobileOutputOnline(online: boolean): void {
-    this.mobileReceivesDeltas = online;
-    this.updateDeltaInterest();
+    this.core.hostedOutput?.setDeltaInterest(false, [...this.deltaReaders.keys()]);
   }
   setMimiSession(id: string): void {
     this.mimiSessionId = id;
-    this.updateDeltaInterest();
+    this.audiences.setMimiSession(id);
   }
   ownsMimiDocument(ownerId: number, sessionId: string) {
     return (
@@ -368,13 +366,12 @@ export class AgentBridge implements PetStateBridge {
     );
   }
 
-  attachPetWindow(window: BrowserWindow): void {
+  attachPetWindow(window: BrowserWindow, authorized: () => boolean): void {
     this.attachWindow(window);
     this.petWindows.add(window);
-    this.updateDeltaInterest();
+    this.audiences.attach(window, authorized);
     window.once("closed", () => {
       this.petWindows.delete(window);
-      this.updateDeltaInterest();
     });
   }
 
@@ -385,11 +382,11 @@ export class AgentBridge implements PetStateBridge {
    * the renderer's single run/permission path rather than a second runtime.
    */
   private readonly outboundTaps = new Set<
-    (line: string, snapshotEntry?: SnapshotEntry & { sessionId: string; epoch: string }) => void
+    (line: string, snapshotEntry?: SnapshotEntry & { sessionId: string; epoch: string }, hosted?: boolean) => void
   >();
   // Kept separate from worker taps: native streams, RPC replies and approvals
   // must not be duplicated or impersonated by an in-Main producer.
-  private readonly ownedExternalTaps = new Set<(entry: OwnedExternalStreamEntry) => void>();
+  private readonly ownedExternalTaps = new Set<(entry: OwnedExternalStreamEntry, hosted?: boolean) => void>();
   /** Every committed external-runtime event, owner window or not (Mimi notices). */
   private readonly externalSessionTaps = new Set<ExternalSessionStreamListener>();
   private readonly ownedExternalOutputSources = new Map<string, MainOutputSource>();
@@ -578,6 +575,7 @@ export class AgentBridge implements PetStateBridge {
       },
     });
     this.core.subscribeLines((line) => this.handleWorkerLine(line));
+    this.core.hostedOutput?.onAudienceOutput((outputs) => this.audiences.deliver(outputs));
     this.core.hostedOutput?.onOutput((frame) => this.observeHostedOutput(frame));
     this.core.hostedOutput?.setIngress({
       prepare: (request, current) => this.admitWorkbenchCommand(request, current),
@@ -713,11 +711,6 @@ export class AgentBridge implements PetStateBridge {
 
   private observeHostedOutput({ origin, envelope, line, queuedAtTerminal }: OutputPublication): void {
     const { sessionId, event, seq, epoch } = envelope;
-    if (sessionId === this.mimiSessionId) {
-      for (const window of this.petWindows) {
-        if (!window.isDestroyed()) window.webContents.send("agent:streamEvent", envelope);
-      }
-    }
     if (origin === "worker") {
       if (!line) return;
       const parsed = parseWorkerLine(line);
@@ -727,7 +720,7 @@ export class AgentBridge implements PetStateBridge {
       const entry = seq !== undefined && epoch ? { sessionId, event, seq, epoch } : undefined;
       for (const tap of this.outboundTaps) {
         try {
-          tap(line, entry);
+          tap(line, entry, true);
         } catch {
           /* read-only observer */
         }
@@ -737,7 +730,6 @@ export class AgentBridge implements PetStateBridge {
     this.workerRuns.observeExternal(sessionId, event);
     observeComputerUseRunEvent(sessionId, event);
     if (origin !== "owned" || seq === undefined || !epoch) return;
-    const ownerWebContentsId = this.panelOwnerWebContentsId(sessionId);
     for (const listener of this.externalSessionTaps) {
       try {
         listener.event(sessionId, event, queuedAtTerminal);
@@ -745,14 +737,16 @@ export class AgentBridge implements PetStateBridge {
         /* read-only observer */
       }
     }
-    if (ownerWebContentsId !== undefined)
+    const ownerWebContentsId = this.panelOwnerWebContentsId(sessionId);
+    if (ownerWebContentsId !== undefined) {
       for (const tap of this.ownedExternalTaps) {
         try {
-          tap({ sessionId, event, seq, epoch, ownerWebContentsId });
+          tap({ sessionId, event, seq, epoch, ownerWebContentsId }, true);
         } catch {
           /* read-only observer */
         }
       }
+    }
   }
 
   /** Lazily build the disk-backed SessionManager used for no-worker fallbacks. */
@@ -2540,6 +2534,7 @@ export class AgentBridge implements PetStateBridge {
     tap: (
       line: string,
       snapshotEntry?: SnapshotEntry & { sessionId: string; epoch: string },
+      hosted?: boolean,
     ) => void,
     deltaSession?: string,
   ): () => void {
@@ -2567,7 +2562,7 @@ export class AgentBridge implements PetStateBridge {
   }
 
   /** Observe the same committed snapshot entry delivered to its Desktop owner. */
-  subscribeOwnedExternalStream(tap: (entry: OwnedExternalStreamEntry) => void): () => void {
+  subscribeOwnedExternalStream(tap: (entry: OwnedExternalStreamEntry, hosted?: boolean) => void): () => void {
     this.ownedExternalTaps.add(tap);
     return () => this.ownedExternalTaps.delete(tap);
   }
