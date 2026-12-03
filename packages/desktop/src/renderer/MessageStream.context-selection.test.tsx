@@ -412,6 +412,7 @@ describe("MessageStream context selection session boundary", () => {
         sourceSessionId: "old-session",
         mode: "selection",
         ranges: [{ fromEventId: "u1", toEventId: "b2" }],
+        includeToolHistory: false,
       },
     ]);
 
@@ -494,6 +495,7 @@ describe("MessageStream context selection session boundary", () => {
         sourceSessionId: "old-session",
         mode: "selection",
         ranges: [{ fromEventId: "old-user", toEventId: "old-boundary" }],
+        includeToolHistory: false,
       },
       calls[0],
     ]);
@@ -575,6 +577,13 @@ describe("MessageStream context selection session boundary", () => {
       reactPropsOf(contextTurnButtons(container)[0]).onClick();
       await flushMicrotasks();
     });
+    const toolHistory = findElements(container, "INPUT").find(
+      (input) => reactPropsOf(input).type === "checkbox",
+    );
+    expect(reactPropsOf(toolHistory).checked).toBe(false);
+    await act(async () => {
+      reactPropsOf(toolHistory).onChange({ currentTarget: { checked: true } });
+    });
     await act(async () => {
       reactPropsOf(mergeButton(container)).onClick();
       await flushMicrotasks();
@@ -588,6 +597,7 @@ describe("MessageStream context selection session boundary", () => {
           { fromEventId: "u1", toEventId: "b1" },
           { fromEventId: "u3", toEventId: "b3" },
         ],
+        includeToolHistory: true,
       },
     ]);
     expect(createdTitles).toEqual(["first"]);

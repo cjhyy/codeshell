@@ -108,6 +108,76 @@ describe("SessionManager side snapshot", () => {
     );
   });
 
+  test("replays out-of-order external tool results with their original assistant batch", () => {
+    const manager = new SessionManager(dir);
+    const source = manager.create("/project", "codex/model", "codex", "external-parent");
+    const transcript = source.transcript;
+    const slow = { type: "tool_use", id: "slow", name: "commandExecution", input: {} } as const;
+    const fast = { type: "tool_use", id: "fast", name: "get_goal", input: {} } as const;
+    const later = { type: "tool_use", id: "later", name: "commandExecution", input: {} } as const;
+    transcript.appendMessage("user", "Inspect the project");
+    // Codex can log the first completion before the earlier call's metadata.
+    transcript.appendToolUse(fast.name, fast.id, fast.input);
+    transcript.appendMessage("assistant", [slow, fast]);
+    transcript.appendToolResult(fast.id, fast.name, "goal");
+    transcript.appendToolUse(later.name, later.id, later.input);
+    transcript.appendMessage("assistant", [later]);
+    const partial = transcript.appendToolResult(later.id, later.name, "later output");
+    transcript.appendToolUse(slow.name, slow.id, slow.input);
+    transcript.appendToolResult(slow.id, slow.name, "slow output");
+    const boundary = transcript.appendTurnBoundary();
+    source.state.completedThroughEventId = boundary.id;
+    manager.saveState(source.state);
+
+    const before = structuredClone(transcript.getEvents());
+    const reloaded = new SessionManager(dir);
+    const forked = reloaded.fork("external-parent", {
+      targetSessionId: "qchat-external",
+      snapshotMode: "completed",
+      ephemeral: true,
+    });
+    expect(forked.lineage.throughEventId).toBe(boundary.id);
+    expect(forked.bundle.transcript.toMessages()).toEqual([
+      { role: "user", content: "Inspect the project" },
+      { role: "assistant", content: [slow, fast] },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: slow.id, content: "slow output" },
+          { type: "tool_result", tool_use_id: fast.id, content: "goal" },
+        ],
+      },
+      { role: "assistant", content: [later] },
+      {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: later.id, content: "later output" }],
+      },
+    ]);
+    expect(reloaded.resume("external-parent").transcript.getEvents()).toEqual(before);
+    expect(() =>
+      reloaded.fork("external-parent", {
+        targetSessionId: "partial-external",
+        throughEventId: partial.id,
+      }),
+    ).toThrow(SessionError);
+    expect(reloaded.exists("partial-external")).toBe(false);
+  });
+
+  test("does not move external tool results across a user message", () => {
+    const manager = new SessionManager(dir);
+    const { transcript } = manager.create("/project", "codex/model", "codex", "late-external");
+    transcript.appendMessage("assistant", [
+      { type: "tool_use", id: "command", name: "commandExecution", input: {} },
+    ]);
+    transcript.appendToolUse("commandExecution", "command", {});
+    transcript.appendMessage("user", [{ type: "text", text: "New request" }]);
+    transcript.appendToolResult("command", "commandExecution", "late output");
+    const before = structuredClone(transcript.getEvents());
+
+    expect(() => manager.fork("late-external")).toThrow(SessionError);
+    expect(transcript.getEvents()).toEqual(before);
+  });
+
   test("copies no parent events when no completed conversation turn exists", () => {
     const manager = new SessionManager(dir);
     const source = manager.create("/project", "model", "provider", "parent-empty");

@@ -802,6 +802,7 @@ contextBridge.exposeInMainWorld("codeshell", {
     forkKind?: "side";
     throughEventId?: string;
     ranges?: Array<{ fromEventId: string; toEventId: string }>;
+    includeToolHistory?: boolean;
     summary?: string;
     quickChatClaimId?: string;
   }) =>

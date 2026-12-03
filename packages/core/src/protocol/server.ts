@@ -1429,6 +1429,7 @@ export class AgentServer {
     const throughEventId =
       typeof params.throughEventId === "string" ? params.throughEventId : undefined;
     const mode = params.mode;
+    const includeToolHistory = params.includeToolHistory;
     const isSideFork = params.forkKind === "side";
     if (!sourceSessionId || (mode !== "full" && mode !== "summary" && mode !== "selection")) {
       this.transport.send(
@@ -1436,6 +1437,19 @@ export class AgentServer {
           req.id,
           ErrorCodes.InvalidParams,
           "forkSession requires sourceSessionId and mode=full|summary|selection",
+        ),
+      );
+      return;
+    }
+    if (
+      includeToolHistory !== undefined &&
+      (mode !== "selection" || typeof includeToolHistory !== "boolean")
+    ) {
+      this.transport.send(
+        createErrorResponse(
+          req.id,
+          ErrorCodes.InvalidParams,
+          "includeToolHistory must be a boolean on a selection fork",
         ),
       );
       return;
@@ -1631,7 +1645,11 @@ export class AgentServer {
         return;
       }
       const result = ranges
-        ? engine.createSelectionFork(sourceSessionId, { targetSessionId, ranges })
+        ? engine.createSelectionFork(sourceSessionId, {
+            targetSessionId,
+            ranges,
+            ...(includeToolHistory !== undefined ? { includeToolHistory } : {}),
+          })
         : engine.forkSession(
             sourceSessionId,
             isSideFork
@@ -4301,7 +4319,7 @@ function isValidPermissionMode(value: unknown): value is PermissionMode {
   );
 }
 
-/** A selection fork carries only ranges; reject stray cursor fields from other fork modes. */
+/** Reject stray cursor fields from other fork modes. */
 function selectionForkRanges(
   params: Record<string, unknown>,
 ): Array<{ fromEventId: string; toEventId: string }> | undefined {

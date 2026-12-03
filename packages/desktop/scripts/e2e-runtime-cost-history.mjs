@@ -55,6 +55,7 @@ const {
   findCodeShellWindow,
   launchCodeShellElectron,
   navigateSettingsMenu,
+  seedViewOnlyWorkbench,
 } = await import("./electron-harness.mjs");
 const { prepareConfinedElectronFixture } = await import("./confined-electron-fixture.mjs");
 const origin = "http://127.0.0.1:9"; // Sentinel only: the guard refuses even this origin.
@@ -202,6 +203,7 @@ async function selectTrace(id, sessionId, cost, status, { unknownAttempts = 0 } 
 }
 
 try {
+  await seedViewOnlyWorkbench(isolated);
   await writeFile(
     join(isolated.codeShellHome, "settings.json"),
     JSON.stringify({ autoUpdates: false, language: "en" }),
@@ -224,14 +226,6 @@ try {
   win = await findCodeShellWindow(app);
   const rendererErrors = captureRendererErrors(win);
   await win.setViewportSize({ width: 1440, height: 1050 });
-  const viewOnly = win.getByRole("button", { name: /^(仅查看|View only)/ });
-  if (
-    await viewOnly.waitFor({ timeout: 3000 }).then(
-      () => true,
-      () => false,
-    )
-  )
-    await viewOnly.click();
   await win.evaluate(() => {
     localStorage.setItem("codeshell.uiLanguage", "en");
     window.dispatchEvent(new window.Event("codeshell:language-changed"));
