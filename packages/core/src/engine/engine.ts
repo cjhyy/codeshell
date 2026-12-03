@@ -3079,7 +3079,10 @@ export class Engine {
     // Expose this run's session bundle so a mid-run clearGoal() wipes the goal
     // on the very instance this loop keeps saving (see field doc). Top-level
     // only — sub-agents don't carry user-clearable persistent goals.
-    if (this.config.isSubAgent !== true) this.activeRunSession = session;
+    if (this.config.isSubAgent !== true) {
+      this.activeRunSession = session;
+      if (!options?.signal?.aborted) options?.onSteerReady?.();
+    }
 
     const applyGoalTermination = createGoalTerminationApplier({
       slots: goalSlots,
