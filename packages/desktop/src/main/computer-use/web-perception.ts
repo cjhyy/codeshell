@@ -49,6 +49,7 @@ export function browserTabRequest(request: unknown): JsonRecord | undefined {
         pid: args.pid,
         window_id: args.window_id,
         target: args.target,
+        session: args.session,
         include_screenshot: false,
         tree_format: "elements",
         query: "AXRadioButton",

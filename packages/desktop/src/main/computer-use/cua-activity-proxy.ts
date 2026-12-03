@@ -524,9 +524,9 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   const profiles = loadAppProfiles(process.env.CODE_SHELL_CUA_APP_PROFILES, (file, reason) =>
     process.stderr.write(`CUA app profile ${file} skipped: ${reason}\n`),
   );
+  const tabSearches = new Map<string | number, string>();
   // App notes reach the model once per Session root and app, on the result of
   // the call that first describes that app. Bounded; content-free keys only.
-  const tabSearches = new Map<string | number, string>();
   const noteRequests = new Map<string | number, string>();
   const appByPid = new Map<number, string>();
   const noted = new Set<string>();
@@ -912,7 +912,27 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   })();
   const outgoing = (async () => {
     for await (const part of cuaWireParts(child.stdout)) {
-      if (part.overflow) disableObserver();
+      if (part.overflow) {
+        const id = requestId(turnId);
+        if (id !== undefined && tabSearches.has(id)) {
+          // An unparseable frame cannot be attributed or safely title-filtered.
+          // Close this driver connection before any unfiltered bytes can escape.
+          await write(
+            process.stdout,
+            line({
+              jsonrpc: "2.0",
+              id,
+              error: {
+                code: -32603,
+                message: "Chrome tab inventory exceeded the readable response size.",
+              },
+            }),
+          );
+          stop();
+          return;
+        }
+        disableObserver();
+      }
       let message = part.inspect ? parsed(part.bytes) : undefined;
       // Always consume our late private reply, even after observation is disabled.
       if (part.inspect && cursor.consumeResponse(message)) continue;

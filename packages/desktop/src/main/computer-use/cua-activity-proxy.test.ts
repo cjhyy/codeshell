@@ -460,11 +460,17 @@ describe("CUA activity proxy", () => {
     const driver = `#!/usr/bin/env node
 require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
  const r=JSON.parse(l), a=r.params.arguments;
- const valid=a.pid===77 && a.window_id===5 && a.tree_format==="elements" && a.include_screenshot===false && a.query==="AXRadioButton" && !("since" in a) && !("browser_tab_search" in a);
+ const valid=a.pid===77 && a.window_id===5 && a.session==="research" && a.tree_format==="elements" && a.include_screenshot===false && a.query==="AXRadioButton" && !("since" in a) && !("browser_tab_search" in a);
  console.log(JSON.stringify({jsonrpc:"2.0", id:r.id,result:{isError:!valid,structuredContent:${JSON.stringify(state)},content:[{type:"text",text:"Unfiltered page contents"}]}}));
 });
 `;
-    const args = { pid: 77, window_id: 5, since: "latest", include_screenshot: true };
+    const args = {
+      pid: 77,
+      window_id: 5,
+      session: "research",
+      since: "latest",
+      include_screenshot: true,
+    };
     const [first, second, malformed] = await runProxy(
       server,
       [
@@ -513,6 +519,30 @@ require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
         ],
       },
     });
+  });
+
+  test("an oversized native tab inventory cannot escape the title filter", async () => {
+    const server = await activityServer(true, OPEN);
+    const driver = `#!/usr/bin/env node
+process.on("SIGTERM", () => process.exit(0));
+require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
+ const r=JSON.parse(l);
+ console.log(JSON.stringify({jsonrpc:"2.0",id:r.id,result:{content:[{type:"text",text:"x".repeat(17*1024*1024)}]}}));
+});
+`;
+    const [response] = await runProxy(
+      server,
+      [
+        call(1, "get_window_state", {
+          pid: 77,
+          window_id: 5,
+          browser_tab_search: "search",
+        }),
+      ],
+      driver,
+    );
+    expect(response).toMatchObject({ id: 1, error: { code: -32603 } });
+    expect(JSON.stringify(response).length).toBeLessThan(200);
   });
 
   // First window-state read: an empty web area; every later one: a full page.
