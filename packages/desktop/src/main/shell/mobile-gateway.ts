@@ -195,7 +195,6 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
   // Push the live online-device set to every renderer whenever a phone connects
   // or disconnects, so the trusted-device list can show per-device online lamps.
   mobileRemote.on("online-change", (ids: string[]) => {
-    getBridge()?.setMobileOutputOnline(ids.length > 0);
     broadcastToWindows("mobileRemote:onlineChange", ids);
   });
 
@@ -242,6 +241,9 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
   });
 
   mobileRemote.on("online-change", () => hostedRooms.presence());
+  mobileRemote.on("viewers-changed", () =>
+    getBridge()?.mobileOutput.setViewers(mobileRemote.onlineViewerIds()),
+  );
   mobileRemote.on("viewer-offline", ({ viewerId }) => mobileOrchestrator.releaseViewer(viewerId));
 
   return {

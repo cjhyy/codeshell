@@ -225,7 +225,11 @@ const mimiShell = createMimiPresenceShell({
   navigation: appRendererNavigation,
   mainWindows,
   petIpcReady,
-  attach: (win) => bridge?.attachPetWindow(win),
+  attach: (win) =>
+    bridge?.attachPetWindow(
+      win,
+      () => trustedMimiWindows([win], appRendererNavigation).length === 1,
+    ),
   openOverview: openPetOverviewFromWidget,
   cwd: resolveNoRepoCwd,
 });
@@ -524,7 +528,7 @@ async function createWindow(): Promise<BrowserWindow> {
     // only layer that knows the owning window, whether the project is trusted,
     // and which feature flags are on. The layers below deliberately refuse to
     // default any of it.
-    bridge.setMobileOutputOnline(mobileRemote.onlineDeviceIds().length > 0);
+    bridge.mobileOutput.setViewers(mobileRemote.onlineViewerIds());
     observeWorkerTasks(bridge);
     const externalBridge = bridge;
     desktopModules.start();
@@ -547,13 +551,27 @@ async function createWindow(): Promise<BrowserWindow> {
       }),
     );
 
-    bridge.subscribeOwnedExternalStream((entry) => {
-      mobileOrchestrator.mirrorOwnedExternalStream(entry);
+    bridge.mobileOutput.setMobileSink((output, viewers) => {
+      if (output.type === "stream") {
+        const { sessionId, seq, epoch, event } = output;
+        mobileRemote.sendRawToViewers(
+          viewers,
+          JSON.stringify({ type: "session.stream", sessionId, seq, epoch, event }),
+        );
+      } else if (output.type === "raw") {
+        mobileRemote.sendRawToViewers(viewers, output.line);
+      } else {
+        mobileOrchestrator.mirrorExternalOutputHint(output, viewers);
+      }
+    });
+    bridge.subscribeOwnedExternalStream((entry, hosted) => {
+      if (!hosted) mobileOrchestrator.mirrorOwnedExternalStream(entry);
     });
 
     // Mirror every worker→renderer line onto any connected mobile clients, so
     // the phone sees the same stream (messages, tool summaries, approvals).
-    bridge.subscribeOutbound((line, snapshotEntry) => {
+    bridge.subscribeOutbound((line, snapshotEntry, hosted) => {
+      if (hosted) return;
       if (snapshotEntry) {
         mobileRemote.broadcast({
           type: "session.stream",

@@ -332,6 +332,10 @@ export class DesktopHostServer {
     }
   }
 
+  sessionOwner(sessionId: string): number | null {
+    return this.sessions.owner(sessionId);
+  }
+
   setOwner(sessionId: string, owner: number | null, externalRelease = false): void {
     this.sessions.setOwner(sessionId, owner, externalRelease);
     this.rejectRevoked();

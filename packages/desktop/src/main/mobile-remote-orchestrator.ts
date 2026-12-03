@@ -1,3 +1,4 @@
+import type { OwnedOutputHint } from "../shared/output-audiences.js";
 import type { MobileApprovalAccess } from "../shared/pending-approvals.js";
 import { readMobileSnapshot } from "./mobile-remote/read-snapshot.js";
 /**
@@ -364,6 +365,10 @@ export class MobileRemoteOrchestrator {
     for (const result of await Promise.allSettled(retirements))
       if (result.status === "rejected") errors.push(result.reason);
     if (errors.length) throw new AggregateError(errors, "Session recovery retirement failed");
+  }
+
+  mirrorExternalOutputHint(entry: OwnedOutputHint, viewers: ReadonlySet<string>): void {
+    this.outputRecovery.mirrorHint(entry, viewers);
   }
 
   mirrorOwnedExternalStream(entry: OwnedExternalStreamEntry): void {

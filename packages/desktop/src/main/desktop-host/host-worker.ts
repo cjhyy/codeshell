@@ -4,6 +4,8 @@ import type { PetProjectionSnapshotResult } from "@cjhyy/code-shell-pet";
 import { prepareAgentRunMetadata } from "../agent-run-metadata.js";
 import { rendererRunFactReader } from "./renderer-run-facts.js";
 import { WorkerCommandError } from "./server.js";
+import { routeAudienceOutput } from "../../host/composition/output-audiences.js";
+import type { OutputAudiences } from "../../shared/output-audiences.js";
 import type { WorkbenchAdmission, WorkbenchRequest } from "./ingress-wire.js";
 import { WorkerRunOperations } from "./worker-run-operations.js";
 import type { HostRunOperations } from "../../host/composition/run-operations.js";
@@ -22,6 +24,7 @@ export function bindHostWorker(
   observers: {
     output?: HostOutput;
     historyFence?: OutputHistoryFence;
+    sessionOwner?: (sessionId: string) => number | null;
     runOperations?: HostRunOperations;
     observeWorkerLine?(line: ParsedWorkerLine): void;
     workerExited?(generation: number): void;
@@ -38,6 +41,7 @@ export function bindHostWorker(
     number,
     { finish(value: WorkbenchAdmission): void; fail(error: Error): void }
   >();
+  let audiences: OutputAudiences = { windows: [] };
   let allDeltas = false;
   let deltaSessions = new Set<string>();
   let env: NodeJS.ProcessEnv = {};
@@ -175,6 +179,10 @@ export function bindHostWorker(
     const message = data as WorkerCommand;
     if (message.type === "renderer-admitted") {
       admissions.get(message.call)?.finish(message.admission);
+      return;
+    }
+    if (message.type === "output-audiences") {
+      audiences = message.bindings;
       return;
     }
     if (message.type === "delta-interest") {
@@ -381,6 +389,12 @@ export function bindHostWorker(
     },
     pauseOutput: (paused: boolean) => core.pauseOutput(paused),
     publish(frames: OutputPublication[]) {
+      const deliveries = routeAudienceOutput(
+        frames,
+        audiences,
+        observers.sessionOwner ?? (() => null),
+      );
+      if (deliveries.length) post({ type: "audience-output", outputs: deliveries });
       const observed = frames.filter(({ envelope }) => {
         if (allDeltas || deltaSessions.has(envelope.sessionId)) return true;
         const type = (envelope.event as { type?: string } | null)?.type;

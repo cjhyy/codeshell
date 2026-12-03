@@ -9,18 +9,11 @@ import { parseWorkerLine, type ParsedWorkerLine } from "./worker-line.js";
  * yields null — those lines are still forwarded, just not snapshotted.
  */
 import { Methods } from "@cjhyy/code-shell-core";
-import { normalizeStreamEnvelope } from "../shared/stream-envelope.js";
+import { normalizeStreamEnvelope, type LiveStreamEnvelope } from "../shared/stream-envelope.js";
 
 export interface SnapshotAppend {
   sessionId: string;
   event: unknown;
-}
-
-export interface LiveStreamEnvelope {
-  sessionId: string;
-  event: unknown;
-  seq?: number;
-  epoch?: string;
 }
 
 export function parseSnapshotAppend(
