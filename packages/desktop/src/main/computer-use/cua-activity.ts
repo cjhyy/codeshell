@@ -83,6 +83,8 @@ export interface CuaActivityEvent {
   id: string;
   action: CuaActivityAction;
   clickVariant?: MimiClickVariant;
+  /** Whole-field replacement at an observed text control. */
+  valueWrite?: true;
   scrollDirection?: MimiScrollDirection;
   phase: "start" | "update" | "end";
   target?: { x: number; y: number };
@@ -405,6 +407,7 @@ export class CuaActivityTracker {
       // drops that geometry, so it describes the window as the model saw it.
       // Pointer input is later refined by the native cursor, when it reports.
       ...(target ? { targetSource: element ? ("element" as const) : ("pixel" as const) } : {}),
+      ...(tool === "set_value" && !skipCue && element?.kind === "text" ? { valueWrite: true } : {}),
       ...(steps ? { batch: { total: steps.length } } : {}),
       ...(avoidRect ? { avoidRect: { ...avoidRect } } : {}),
     };

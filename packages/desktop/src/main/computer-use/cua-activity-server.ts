@@ -23,6 +23,8 @@ export interface CompanionOperation {
   id: string;
   action: MimiCompanionAction;
   clickVariant?: MimiClickVariant;
+  /** Whole-field replacement at an observed text control. */
+  valueWrite?: true;
   scrollDirection?: MimiScrollDirection;
   phase: "start" | "update" | "end";
   target?: { x: number; y: number };
@@ -151,6 +153,9 @@ export function parseCompanionOperation(value: unknown): CompanionOperation | nu
   return {
     id: input.id,
     action: input.action as MimiCompanionAction,
+    ...(start && input.action === "type" && input.valueWrite === true
+      ? { valueWrite: true as const }
+      : {}),
     ...(start &&
     input.action === "click" &&
     (input.clickVariant === "double" || input.clickVariant === "context")

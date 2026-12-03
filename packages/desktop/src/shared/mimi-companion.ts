@@ -109,6 +109,8 @@ export interface MimiCompanionState {
     id: string;
     action: MimiCompanionAction;
     clickVariant?: MimiClickVariant;
+    /** Whole-field replacement at an observed text control. */
+    valueWrite?: true;
     scrollDirection?: MimiScrollDirection;
     /** The driver reported the click or edit failed. */
     failed?: true;

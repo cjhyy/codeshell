@@ -42,7 +42,7 @@ contextBridge.exposeInMainWorld("mimiCompanion", {
   })),
   onState: (l) => { listeners.add(l); return () => listeners.delete(l); },
   ready: (r) => ipcRenderer.send("bench:ready", r ?? {}),
-  targetPainted() {},
+  targetPainted: (id) => ipcRenderer.send("bench:painted", id),
   interaction() {}, move() {}, openChat: async () => {}, openActivity: async () => {},
   handoff: async () => {}, resumeFollowing() {}, presence() {}, resize() {},
   stopComputer() {}, resumeComputer() {},
@@ -84,7 +84,13 @@ function script(run) {
       element: "text",
       stage: stage(field),
       work: { steps: 1 },
-      activity: { id: `op-1-${run}`, action: "type", phase: "start", startedAt: Date.now() + 300 },
+      activity: {
+        id: `op-1-${run}`,
+        action: "type",
+        valueWrite: true,
+        phase: "start",
+        startedAt: Date.now() + 300,
+      },
     }),
     "start:type",
   );
@@ -172,7 +178,7 @@ const quantile = (values, q) => {
   return sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
 };
 
-async function runOnce(browser, run) {
+async function runOnce(browser, run, painted) {
   const { steps, durationMs } = script(run);
   const marks = [];
   const t0 = Date.now();
@@ -186,7 +192,7 @@ async function runOnce(browser, run) {
     const wait = t0 + step.ms - Date.now();
     if (wait > 0) await new Promise((ok) => setTimeout(ok, wait));
     browser.webContents.send("bench:state", { ...step.state });
-    marks.push({ mark: step.mark, at: Date.now(), position: step.state.position });
+    marks.push({ mark: step.mark, at: Date.now(), id: step.state.activity.id });
     if (SHOTS && run === 0 && step.mark !== "idle")
       setTimeout(async () => {
         const image = await browser.webContents.capturePage();
@@ -216,6 +222,11 @@ async function runOnce(browser, run) {
     );
     return first ? first.t - start.at : NaN;
   };
+  const timeToPaint = (mark) => {
+    const start = marks.find((m) => m.mark === mark);
+    const ack = painted.get(start.id);
+    return ack === undefined ? NaN : ack - start.at;
+  };
   const between = (from, to) => {
     const a = marks.find((m) => m.mark === from).at;
     const b = marks.find((m) => m.mark === to).at;
@@ -230,6 +241,9 @@ async function runOnce(browser, run) {
     frameIntervalP95: quantile(intervals, 0.95),
     startLatencyTypeMs: moved("start:type"),
     startLatencyClickMs: moved("start:click"),
+    // Host receipt of the cue that releases input, distinct from first movement.
+    valueWriteCueMs: timeToPaint("start:type"),
+    clickCueMs: timeToPaint("start:click"),
     // Rest = the director's rest segment (no segment attribute: the old renderer's idle).
     restFramesWithinRun: runSamples.filter((s) =>
       s.segment === "none" ? s.action === "idle" : s.segment === "rest",
@@ -272,7 +286,14 @@ async function main() {
   ]);
   if (readiness?.error) throw new Error(`companion renderer: ${readiness.error}`);
   const results = [];
-  for (let i = 0; i < RUNS; i++) results.push(await runOnce(browser, i));
+  const painted = new Map();
+  ipcMain.on("bench:painted", (event, id) => {
+    if (event.sender === browser.webContents && !painted.has(id)) painted.set(id, Date.now());
+  });
+  for (let i = 0; i < RUNS; i++) {
+    painted.clear();
+    results.push(await runOnce(browser, i, painted));
+  }
   const summary = Object.fromEntries(
     Object.keys(results[0]).map((key) => [
       key,

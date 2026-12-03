@@ -740,6 +740,10 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
       driver,
     );
     expect(edit.result.structuredContent.edits).toEqual([args]);
+    expect(server.events.find((event) => event.action === "type")).toMatchObject({
+      valueWrite: true,
+      targetSource: "element",
+    });
     expect(
       server.events.filter((event) => event.action === "type").map((event) => event.phase),
     ).toEqual(["start", "end"]);

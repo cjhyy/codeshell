@@ -654,48 +654,55 @@ describe("motion loop in a half-browser environment", () => {
   });
 });
 
-test("a painted click outline can release input while the character is still traveling", async () => {
-  const frames = new Map<number, FrameRequestCallback>();
-  let frameId = 0;
-  let now = 0;
-  const painted: string[] = [];
-  replace(globalThis, "requestAnimationFrame", (callback: FrameRequestCallback) => {
-    frames.set(++frameId, callback);
-    return frameId;
-  });
-  replace(globalThis, "cancelAnimationFrame", (id: number) => frames.delete(id));
-  replace(performance, "now", () => now);
-  replace(window, "setInterval", setInterval);
-  replace(window, "clearInterval", clearInterval);
-  replace(window, "matchMedia", () => ({
-    matches: false,
-    addEventListener() {},
-    removeEventListener() {},
-  }));
-  replace(window.mimiCompanion, "targetPainted", (id: string) => painted.push(id));
-  const step = () =>
-    act(async () => {
-      now += 1000 / 60;
-      const callbacks = [...frames.values()];
-      frames.clear();
-      callbacks.forEach((callback) => callback(now));
+test.each([
+  ["click", undefined, true],
+  ["type", true, true],
+  ["type", undefined, false],
+] as const)(
+  "a painted outline for %s (valueWrite %s) releases input early: %s",
+  async (action, valueWrite, early) => {
+    const frames = new Map<number, FrameRequestCallback>();
+    let frameId = 0;
+    let now = 0;
+    const painted: string[] = [];
+    replace(globalThis, "requestAnimationFrame", (callback: FrameRequestCallback) => {
+      frames.set(++frameId, callback);
+      return frameId;
     });
-  await mount();
-  const input: MimiCompanionState = {
-    ...state,
-    position: { x: 980, y: 210 },
-    target: { x: 1110, y: 280 },
-    stage: { element: { x: 1080, y: 265, width: 60, height: 30 } },
-    activity: { id: "known-click", action: "click", phase: "start", startedAt: Date.now() },
-  };
-  await act(async () => receiveState(input));
-  await step();
-  expect(painted).toEqual([]);
-  await step();
-  expect(painted).toEqual(["known-click"]);
-  const character = elements(container).find((node) => props(node)["data-segment"] === "travel");
-  expect(character).toBeDefined();
-  expect(props(character)["data-gesture-id"]).toBeUndefined();
-  await step();
-  expect(painted).toEqual(["known-click"]);
-});
+    replace(globalThis, "cancelAnimationFrame", (id: number) => frames.delete(id));
+    replace(performance, "now", () => now);
+    replace(window, "setInterval", setInterval);
+    replace(window, "clearInterval", clearInterval);
+    replace(window, "matchMedia", () => ({
+      matches: false,
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    replace(window.mimiCompanion, "targetPainted", (id: string) => painted.push(id));
+    const step = () =>
+      act(async () => {
+        now += 1000 / 60;
+        const callbacks = [...frames.values()];
+        frames.clear();
+        callbacks.forEach((callback) => callback(now));
+      });
+    await mount();
+    const input: MimiCompanionState = {
+      ...state,
+      position: { x: 980, y: 210 },
+      target: { x: 1110, y: 280 },
+      stage: { element: { x: 1080, y: 265, width: 60, height: 30 } },
+      activity: { id: "known-target", action, valueWrite, phase: "start", startedAt: Date.now() },
+    };
+    await act(async () => receiveState(input));
+    await step();
+    expect(painted).toEqual([]);
+    await step();
+    expect(painted).toEqual(early ? ["known-target"] : []);
+    const character = elements(container).find((node) => props(node)["data-segment"] === "travel");
+    expect(character).toBeDefined();
+    expect(props(character)["data-gesture-id"]).toBeUndefined();
+    await step();
+    expect(painted).toEqual(early ? ["known-target"] : []);
+  },
+);

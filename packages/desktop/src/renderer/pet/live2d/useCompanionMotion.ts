@@ -445,14 +445,13 @@ export function useCompanionMotion(options: {
         performingId = activity.id;
         setView((current) => ({ ...current, operationId: activity.id, facing: null }));
       }
-      // An observed element can show its click outline while the actor
-      // approaches. The strike still plays at arrival; typing and dragging
-      // continue to wait for their own gestures.
-      const clickOutline =
-        activity.action === "click" &&
+      // An observed control can show a click or whole-field replacement
+      // before arrival. Keystrokes and drags wait for their own gesture.
+      const targetOutlined =
+        (activity.action === "click" || activity.valueWrite === true) &&
         lock.current?.getAttribute("data-activity-id") === activity.id;
       const gesture = nearTarget && root.current?.getAttribute("data-gesture-id") === activity.id;
-      const cueReady = cueEligible && (clickOutline || gesture);
+      const cueReady = cueEligible && (targetOutlined || gesture);
       if (cueReady && cueOnLastFrame.current === activity.id) {
         window.mimiCompanion.targetPainted(activity.id);
         painted = activity.id;
