@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   buildPetLongTaskContext,
   petLongTaskResumePrompt,
+  petLongTaskClosureKey,
   type PetLongTask,
   type PetLongTaskClosureDecision,
   type PetLongTaskCompletionTarget,
@@ -1224,7 +1225,7 @@ export class PetLongTaskCoordinator {
       (session.runState === "running" || session.runState === "queued")
     )
       return;
-    const key = `${task.id}:${task.attempt}:${task.status}`;
+    const key = petLongTaskClosureKey(task);
     if (!task.closureRecordedAt) {
       const existing = this.closedNotifications.get(key);
       if (existing) {

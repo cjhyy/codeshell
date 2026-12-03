@@ -7,7 +7,7 @@ import type {
   PetReusableSessionOption,
   PetWorkspaceOption,
 } from "@cjhyy/code-shell-pet";
-import type { PetLongTaskContext } from "@cjhyy/code-shell-pet";
+import { petLongTaskClosureKey, type PetLongTaskContext } from "@cjhyy/code-shell-pet";
 import { closureRequestIdentity } from "./pet-closure-receipt.js";
 import { petContextOriginForSource } from "./pet-context-links.js";
 import {
@@ -58,7 +58,7 @@ export async function runLongTaskClosureTurn(
   host: PetManagerTurnHost,
   task: PetLongTask,
 ): Promise<PetLongTaskClosureReport> {
-  const decisionKey = `${task.id}:${task.attempt}:${task.status}`;
+  const decisionKey = petLongTaskClosureKey(task);
   const continuationDepth = task.continuationDepth ?? 0;
   const replyAttachmentKinds = task.completionTarget?.replyAttachmentKinds ?? [];
   const gatewayReplyCapability: PetGatewayReplyCapability | undefined = task.completionTarget
@@ -289,6 +289,13 @@ export async function runLongTaskClosureTurn(
           ...(continuation ? { continuation } : {}),
         })
       : undefined;
+    if (recorded && recorded.closureDecision?.key !== decisionKey) {
+      // An older turn cannot apply its reply or continuation after a retry.
+      if (petLongTaskClosureKey(recorded) !== decisionKey) {
+        return { text: "", continued: false, superseded: true };
+      }
+      throw new Error("Task closure decision was not committed");
+    }
     closureDecision = recorded?.closureDecision ?? {
       key: decisionKey,
       text,

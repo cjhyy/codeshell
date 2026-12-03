@@ -50,6 +50,7 @@ export function connectMimiTasks({
       try {
         if (reports.dispatcher) {
           const report = await reports.dispatcher.reportLongTaskClosure(task);
+          if (report.superseded) return;
           message = report.text;
           continued = report.continued;
           closureHostActions = report.hostActions;

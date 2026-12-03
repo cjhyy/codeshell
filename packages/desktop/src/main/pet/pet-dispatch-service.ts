@@ -116,6 +116,8 @@ export type PetStartedDelegation = Omit<
 
 export interface PetLongTaskClosureReport {
   text: string;
+  /** The durable task has moved to a different attempt or terminal state. */
+  superseded?: true;
   /** True when Mimi successfully started one bounded autonomous follow-up. */
   continued: boolean;
   delegation?: PetStartedDelegation;

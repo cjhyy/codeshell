@@ -270,6 +270,11 @@ type PetLongTaskTransitionInput =
       status?: PetLongTaskStatus;
     };
 
+/** Stable identity shared by settlement, continuation and notice delivery for one attempt. */
+export function petLongTaskClosureKey(task: Pick<PetLongTask, "id" | "attempt" | "status">): string {
+  return `${task.id}:${task.attempt}:${task.status}`;
+}
+
 const TERMINAL = new Set<PetLongTaskStatus>(["completed", "failed", "cancelled"]);
 
 function bounded(value: string | undefined, maximum: number): string | undefined {
@@ -484,6 +489,10 @@ export function transitionPetLongTask(
     return current;
   if (transition.kind === "result-updated" && (current.status !== "completed" || !current.runId))
     return current;
+  if (
+    (transition.kind === "closure-decided" || transition.kind === "continuation-started") &&
+    (!TERMINAL.has(current.status) || transition.key !== petLongTaskClosureKey(current))
+  ) return current;
   if (transition.kind === "closure-decided" && current.closureDecision?.key === transition.key) {
     return current;
   }

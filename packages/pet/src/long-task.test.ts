@@ -161,6 +161,12 @@ describe("Pet long-task state machine", () => {
       at: 200,
       summary: "Implementation finished",
     });
+    const stale = {
+      kind: "closure-decided" as const, at: 209, key: "task-closure:1:failed", text: "earlier failure",
+    };
+    expect(transitionPetLongTask(created, stale)).toBe(created);
+    expect(transitionPetLongTask(completed, stale)).toBe(completed);
+    expect(transitionPetLongTask(completed, { ...stale, key: "task-closure:2:completed" })).toBe(completed);
     const decided = transitionPetLongTask(completed, {
       kind: "closure-decided",
       at: 210,

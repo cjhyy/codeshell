@@ -39,6 +39,7 @@ function harness(
   options: {
     mutate?: (delegation: Record<string, unknown>) => void;
     launchError?: string;
+    supersedeWhileDeciding?: boolean;
     busy?: boolean;
     goalState?: Record<string, unknown>;
   } = {},
@@ -64,6 +65,12 @@ function harness(
       resolveNavigation: async () => ({ status: "not-found" }),
     },
     hostCwd: "/safe/pet",
+    ...(options.supersedeWhileDeciding && {
+      longTasks: {
+        context: () => ({ active: [], recent: [] }),
+        recordClosureDecision: async () => task({ status: "queued", attempt: 2, closureDecision: undefined }),
+      },
+    }),
     listWorkspaces: async () => [{ path: "/work/other", name: "Other" }],
     hostActions: {
       gatewayReply: async (payload) => {
@@ -356,4 +363,12 @@ test("a delegated candidate's request excerpt is the owner's objective, not Mimi
   expect(candidates[0]!.description).toContain("Rename the billing module");
   expect(candidates[0]!.description).not.toContain("Delegated by Mimi");
   expect(candidates[0]!.description).not.toContain("AskUserQuestionAsync");
+});
+
+
+test("a completion superseded during the manager call cannot send a reply or launch a continuation", async () => {
+  const h = harness({ supersedeWhileDeciding: true });
+  expect(await h.service.reportLongTaskClosure(task())).toEqual({ text: "", continued: false, superseded: true });
+  expect(h.starts).toEqual([]);
+  expect(h.replies).toEqual([]);
 });
