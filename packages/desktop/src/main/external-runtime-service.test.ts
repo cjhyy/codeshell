@@ -4387,6 +4387,46 @@ describe("ExternalRuntimeService", () => {
     expect(liveSession(svc, "sess-1")).toBeUndefined();
   });
 
+  test("rechecks the history generation while Main acknowledges a session claim", async () => {
+    const entered = Promise.withResolvers<void>();
+    const allowClaim = Promise.withResolvers<void>();
+    const svc = service({ external_agent_runtime: true }, undefined, {
+      registerSession: async () => {
+        entered.resolve();
+        await allowClaim.promise;
+      },
+    });
+    const start = svc.start(request);
+    await entered.promise;
+    const endRecovery = acquireOutputHistoryRecovery(request.sessionId);
+    endRecovery();
+    allowClaim.resolve();
+    await expect(start).rejects.toThrow(/output recovery changed/i);
+    expect(starts).toHaveLength(0);
+    expect(released).toEqual([request.sessionId]);
+  });
+
+  test("replacement waits for Main to acknowledge the old owner's release", async () => {
+    const entered = Promise.withResolvers<void>();
+    const allowRelease = Promise.withResolvers<void>();
+    const svc = service({ external_agent_runtime: true }, undefined, {
+      releaseSession: async () => {
+        entered.resolve();
+        await allowRelease.promise;
+      },
+    });
+    await svc.start(request);
+    const replacement = svc.start({ ...request, model: "replacement" });
+    await entered.promise;
+    expect(claims).toHaveLength(1);
+    expect(starts).toHaveLength(1);
+    allowRelease.resolve();
+    await replacement;
+    expect(claims).toHaveLength(2);
+    expect(starts).toHaveLength(2);
+    await svc.stopAll();
+  });
+
   test("restarting the same session releases before re-registering", async () => {
     // start() closes any previous session for the id; that path must release
     // too, or a restart leaves a stale owner claim pointing at an old window.

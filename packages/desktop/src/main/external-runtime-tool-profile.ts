@@ -20,7 +20,7 @@ import {
 } from "./external-runtime-mimi-tools.js";
 
 import {
-  createExternalMainToolDispatch,
+  type createExternalMainToolDispatch,
   delegateExternalMainTools,
 } from "./external-runtime-interactive-tools.js";
 
@@ -52,6 +52,7 @@ export function createExternalRuntimeToolSurface(options: {
   hostToolsEnabled: boolean;
   planMode: boolean;
   sessionId: string;
+  createMainToolDispatch: typeof createExternalMainToolDispatch;
   mainToolBindings: Parameters<typeof createExternalMainToolDispatch>[1];
   captureMainToolAuthority(): () => boolean;
   mimiHost(): ExternalRuntimeMimiHost | undefined;
@@ -75,7 +76,7 @@ export function createExternalRuntimeToolSurface(options: {
       ? catalog
       : delegateExternalMainTools(
           catalog,
-          createExternalMainToolDispatch(
+          options.createMainToolDispatch(
             catalog,
             options.mainToolBindings,
             options.captureMainToolAuthority,

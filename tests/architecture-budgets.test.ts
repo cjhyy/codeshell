@@ -64,7 +64,7 @@ const LEGACY_MAX_LINES: Record<string, number> = {
   "packages/desktop/src/renderer/i18n/ns/extensions.ts": 3_000,
   "packages/server/src/panels/runtime.ts": 3_000,
   "packages/core/src/session/session-manager.ts": 2_500,
-  "packages/desktop/src/main/external-runtime-service.ts": 2_500,
+  "packages/desktop/src/main/external-runtime-lifecycle.ts": 2_500,
   "packages/tui/src/ui/App.tsx": 2_500,
   "packages/server/src/links/service.ts": 2_500,
   "packages/server/src/mobile-remote/room-manager.ts": 2_500,

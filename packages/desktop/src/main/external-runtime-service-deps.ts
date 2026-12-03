@@ -93,3 +93,12 @@ export interface ExternalRuntimeServiceDeps {
   /** Separate background maintenance; never lends the foreground CLI or tool lease. */
   memory?: Pick<ExternalRuntimeMemory, "schedule" | "cancel" | "dispose">;
 }
+
+
+/** Host and native composition supply the authority belonging to the process that owns the Session. */
+export interface ExternalRuntimeLifecycleDeps extends Omit<ExternalRuntimeServiceDeps, "registerSession" | "releaseSession"> {
+  registerSession(sessionId: string, cwd: string, owner?: number): void | Promise<void>;
+  releaseSession(sessionId: string): void | Promise<void>;
+  captureHistoryWrite(sessionId: string): () => void;
+  createMainToolDispatch: typeof import("./external-runtime-interactive-tools.js").createExternalMainToolDispatch;
+}

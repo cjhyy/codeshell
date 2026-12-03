@@ -1,3 +1,7 @@
+import type {
+  ExternalNativeRuntimePolicy,
+  NativeRuntimeOffer,
+} from "../../shared/external-runtime-native-policy.js";
 import { PrivateHostPeer, type PrivatePort } from "../../host/native-peer.js";
 import {
   record,
@@ -17,6 +21,12 @@ export interface ExternalRuntimePortBinding {
   ownerWebContentsId?: number;
   assertCurrent(): void;
   executeTool: ExternalMainToolDispatch;
+  /** Captures Main's admitted start options. No permission or session selector arrives from the Host. */
+  nativePolicy?: {
+    offer(): NativeRuntimeOffer | undefined | Promise<NativeRuntimeOffer | undefined>;
+    presentCodex: ExternalNativeRuntimePolicy["presentCodex"];
+    presentClaude: ExternalNativeRuntimePolicy["presentClaude"];
+  };
   services: Pick<
     ExternalRuntimeServiceDeps,
     | "readMainAuthority"
@@ -69,6 +79,11 @@ export function serveExternalRuntimeAuthority(
       }
       assertLive(signal);
       if (method === "authority/read") return services.readMainAuthority(binding.mainRoot);
+      if (method === "native/offer" && input === null) {
+        const result = await binding.nativePolicy?.offer();
+        assertLive(signal);
+        return result;
+      }
       if (method === "start/authorize" && typeof input === "string") {
         await callbacks.authorizeStart(input);
         assertLive(signal);
@@ -92,13 +107,48 @@ export function serveExternalRuntimeAuthority(
       }
       signal = AbortSignal.any([signal, turn.controller.signal]);
       input = envelope.data;
+      if (
+        (method === "native/codexCard" || method === "native/claudeCard") &&
+        binding.nativePolicy &&
+        record(input) &&
+        typeof input.toolName === "string" &&
+        input.toolName.length <= 512
+      ) {
+        const name = input.toolName;
+        const card =
+          method === "native/codexCard"
+            ? await binding.nativePolicy.presentCodex(sessionId, {
+                ...input,
+                toolName: name,
+                sessionId,
+              })
+            : record(input.input)
+              ? await binding.nativePolicy.presentClaude(sessionId, {
+                  toolName: name,
+                  input: input.input,
+                })
+              : undefined;
+        assertLive(signal);
+        if (!card) throw Error("Invalid native approval presentation");
+        return card;
+      }
       if (method === "approval/cancel") return services.cancelApprovals?.(sessionId);
       if (method === "approval/request" && record(input) && typeof input.toolName === "string") {
         if (!services.requestApproval) return { approved: false, reason: "Approval unavailable" };
         const { toolName, args, description, riskLevel } = input;
         const result = await services.requestApproval(
           sessionId,
-          { toolName, args, description, riskLevel },
+          {
+            toolName,
+            args,
+            description,
+            riskLevel,
+            ...(input.onceOnly === true ? { onceOnly: true } : {}),
+            ...(record(input.computerUse) ? { computerUse: input.computerUse } : {}),
+            ...(typeof input.method === "string"
+              ? { method: input.method, params: input.params }
+              : {}),
+          },
           { signal },
         );
         assertLive(signal);

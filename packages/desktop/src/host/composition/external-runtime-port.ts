@@ -1,3 +1,7 @@
+import type {
+  NativeRuntimeApprovalCard,
+  NativeRuntimeOffer,
+} from "../../shared/external-runtime-native-policy.js";
 import { isAbsolute } from "node:path";
 import type { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import type { ExternalProjectTrust } from "./external-project-trust.js";
@@ -60,6 +64,18 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
       },
     );
   }
+  async nativeOffer() {
+    const checkWrite = this.captureWrite();
+    const trust = this.authorityTrust ?? this.trust.capture();
+    const result = await this.peer.call<NativeRuntimeOffer | undefined>(
+      "native/offer",
+      null,
+      trust.signal,
+    );
+    checkWrite();
+    trust.assertCurrent();
+    return result;
+  }
   async readAuthority() {
     const checkWrite = this.captureWrite();
     const trust = this.trust.capture();
@@ -98,6 +114,18 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
     const signalForTurn = (signal?: AbortSignal) =>
       signal ? AbortSignal.any([trust.signal, signal]) : trust.signal;
     return {
+      presentCodex: (card: NativeRuntimeApprovalCard) =>
+        this.peer.call<NativeRuntimeApprovalCard>(
+          "native/codexCard",
+          { turn, data: card },
+          trust.signal,
+        ),
+      presentClaude: (prompt: { toolName: string; input: Record<string, unknown> }) =>
+        this.peer.call<NativeRuntimeApprovalCard>(
+          "native/claudeCard",
+          { turn, data: prompt },
+          trust.signal,
+        ),
       requestApproval: async (request: ExternalApprovalRequest, signal?: AbortSignal) => {
         await this.drain();
         const active = signalForTurn(signal);

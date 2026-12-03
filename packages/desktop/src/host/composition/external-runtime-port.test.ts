@@ -352,3 +352,45 @@ test("trust revocation rejects an in-flight durable read and overlapping writes 
   expect(reads).toBe(2);
   session.release();
 });
+
+test("native provider declarations come from the pinned Main session and presentation expires with its turn", async () => {
+  const presented: string[] = [];
+  const f = fixture("offer-owner", {
+    nativePolicy: {
+      offer: () => ({ servers: [], instructions: "native feature", gatedTools: [] }),
+      presentClaude: (id, prompt) => {
+        presented.push(id);
+        return { toolName: prompt.toolName, onceOnly: true };
+      },
+      presentCodex: (id, card) => {
+        presented.push(id);
+        return card;
+      },
+    },
+  });
+  try {
+    await f.client.readAuthority();
+    expect(await f.client.nativeOffer()).toMatchObject({ instructions: "native feature" });
+    await f.client.register();
+    const lease = f.server.beginTurn();
+    const turn = f.client.forTurn(lease.id);
+    expect(await turn.presentClaude({ toolName: "pick", input: {} })).toMatchObject({
+      onceOnly: true,
+    });
+    expect(await turn.presentCodex({ toolName: "pick", sessionId: "other" })).toMatchObject({
+      sessionId: "offer-owner",
+    });
+    const card = await turn.presentClaude({ toolName: "pick", input: {} });
+    await turn.requestApproval(card);
+    expect(f.history).toContainEqual([
+      "ask",
+      "offer-owner",
+      expect.objectContaining({ toolName: "pick", onceOnly: true }),
+    ]);
+    lease.finish();
+    await rejects(turn.presentCodex({ toolName: "pick" }), /expired/);
+    expect(presented).toEqual(["offer-owner", "offer-owner", "offer-owner"]);
+  } finally {
+    f.close();
+  }
+});
