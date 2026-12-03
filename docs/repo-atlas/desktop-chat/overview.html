@@ -5047,12 +5047,13 @@
 
         <!-- Edge paths -->
         <path data-edge-from="close" data-edge-to="display" data-edge-key="0" data-composition-points="720,217;720,145" d="M 720 217 L 720 145" class="a-default" stroke-width="1.4" marker-end="url(#arrowhead)"/>
-        <path data-edge-from="decide" data-edge-to="launch" data-edge-key="1" data-composition-points="524,269;524,341" d="M 524 269 L 524 341" class="a-default" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="decide" data-edge-to="launch" data-edge-label="有有效委派" data-edge-key="1" data-composition-points="608,243;624,243;624,290;524,290;524,341" d="M 608 243 L 624 243 L 624 290 L 524 290 L 524 341" class="a-default" stroke-width="1.4" marker-end="url(#arrowhead)"/>
         <path data-edge-from="dispatch" data-edge-to="world" data-edge-key="2" data-composition-points="132,269;132,285;328,285;328,269" d="M 132 269 L 132 285 L 328 285 L 328 269" class="a-default" stroke-width="1.4" marker-end="url(#arrowhead)"/>
         <path data-edge-from="input" data-edge-to="dispatch" data-edge-key="3" data-composition-points="48,119;32,119;32,243;48,243" d="M 48 119 L 32 119 L 32 243 L 48 243" class="a-default" stroke-width="1.4" marker-end="url(#arrowhead)"/>
         <path data-edge-from="launch" data-edge-to="observe" data-edge-key="4" data-composition-points="608,367;636,367" d="M 608 367 L 636 367" class="a-default" stroke-width="1.4" marker-end="url(#arrowhead)"/>
         <path data-edge-from="observe" data-edge-to="close" data-edge-key="5" data-composition-points="720,341;720,269" d="M 720 341 L 720 269" class="a-default" stroke-width="1.4" marker-end="url(#arrowhead)"/>
         <path data-edge-from="world" data-edge-to="decide" data-edge-key="6" data-composition-points="412,243;440,243" d="M 412 243 L 440 243" class="a-default" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="decide" data-edge-to="reply" data-edge-label="没有委派" data-edge-key="7" data-edge-id="direct-reply" data-composition-points="524,217;524,145" d="M 524 217 L 524 145" class="a-default" stroke-width="1.4" marker-end="url(#arrowhead)"/>
 
         <!-- Nodes -->
         <g id="node-input" data-node-id="input" data-node-label="发送消息" tabindex="0" role="button" aria-label="Focus 发送消息, 工作台或桌宠, 桌面窗口" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="工作台或桌宠" data-node-context="桌面窗口">
@@ -5067,6 +5068,20 @@
           </g>
           <text data-node-label="" data-detail-anchor="" x="132" y="114" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">发送消息</text>
           <text data-detail="context" x="132" y="131" class="t-muted" font-size="8" text-anchor="middle">工作台或桌宠</text>
+        </g>
+
+        <g id="node-reply" data-node-id="reply" data-node-label="直接显示回复" tabindex="0" role="button" aria-label="Focus 直接显示回复, 无需启动 Work, 桌面窗口" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="无需启动 Work" data-node-context="桌面窗口">
+          <title>直接显示回复 · 无需启动 Work · 桌面窗口</title>
+          <rect x="440" y="93" width="168" height="52" rx="6" class="c-mask"/>
+          <rect x="440" y="93" width="168" height="52" rx="6" class="c-frontend" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="frontend" class="semantic-sigil s-frontend" transform="translate(446 99) scale(0.6875)">
+            <rect x="2" y="3" width="12" height="10" rx="2"/>
+            <path d="M2 6.5h12"/>
+            <circle cx="4.1" cy="4.8" r=".7" class="sigil-fill"/>
+            <circle cx="6.3" cy="4.8" r=".7" class="sigil-fill"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="524" y="114" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">直接显示回复</text>
+          <text data-detail="context" x="524" y="131" class="t-muted" font-size="8" text-anchor="middle">无需启动 Work</text>
         </g>
 
         <g id="node-display" data-node-id="display" data-node-label="显示进度与回执" tabindex="0" role="button" aria-label="Focus 显示进度与回执, 投影和聊天行, 桌面窗口" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="投影和聊天行" data-node-context="桌面窗口">
@@ -5106,15 +5121,15 @@
           <text data-detail="context" x="328" y="255" class="t-muted" font-size="8" text-anchor="middle">运行时上下文</text>
         </g>
 
-        <g id="node-decide" data-node-id="decide" data-node-label="生成派活意图" tabindex="0" role="button" aria-label="Focus 生成派活意图, DelegateWork, Mimi 调度" aria-pressed="false" data-node-kind="backend" data-node-sublabel="DelegateWork" data-node-context="Mimi 调度">
-          <title>生成派活意图 · DelegateWork · Mimi 调度</title>
+        <g id="node-decide" data-node-id="decide" data-node-label="检查派活意图" tabindex="0" role="button" aria-label="Focus 检查派活意图, 管理轮的最终清单, Mimi 调度" aria-pressed="false" data-node-kind="backend" data-node-sublabel="管理轮的最终清单" data-node-context="Mimi 调度">
+          <title>检查派活意图 · 管理轮的最终清单 · Mimi 调度</title>
           <rect x="440" y="217" width="168" height="52" rx="6" class="c-mask"/>
           <rect x="440" y="217" width="168" height="52" rx="6" class="c-backend" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(446 223) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="524" y="238" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">生成派活意图</text>
-          <text data-detail="context" x="524" y="255" class="t-muted" font-size="8" text-anchor="middle">DelegateWork</text>
+          <text data-node-label="" data-detail-anchor="" x="524" y="238" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">检查派活意图</text>
+          <text data-detail="context" x="524" y="255" class="t-muted" font-size="8" text-anchor="middle">管理轮的最终清单</text>
         </g>
 
         <g id="node-close" data-node-id="close" data-node-label="记录终态" tabindex="0" role="button" aria-label="Focus 记录终态, 归档与汇报, Mimi 调度" aria-pressed="false" data-node-kind="database" data-node-sublabel="归档与汇报" data-node-context="Mimi 调度">
@@ -5156,12 +5171,19 @@
 
         <!-- Edge labels -->
 
+        <g data-detail="context" data-edge-from="decide" data-edge-to="launch" data-edge-label="有有效委派" data-edge-key="1">
+          <rect x="545" y="270" width="58" height="14" rx="3" class="c-mask"/>
+          <text x="574" y="280" class="t-muted" font-size="8" text-anchor="middle">有有效委派</text>
+        </g>
 
 
 
 
 
-
+        <g data-detail="context" data-edge-from="decide" data-edge-to="reply" data-edge-label="没有委派" data-edge-key="7" data-edge-id="direct-reply">
+          <rect x="499.8" y="197" width="48.4" height="14" rx="3" class="c-mask"/>
+          <text x="524" y="207" class="t-muted" font-size="8" text-anchor="middle">没有委派</text>
+        </g>
 
         <!-- Legend -->
         <g data-legend="" data-legend-bridge="">

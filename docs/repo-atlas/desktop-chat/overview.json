@@ -62,8 +62,8 @@
       "lane": "mimi",
       "col": 2,
       "type": "backend",
-      "label": "生成派活意图",
-      "sublabel": "DelegateWork",
+      "label": "检查派活意图",
+      "sublabel": "管理轮的最终清单",
       "width": 168
     },
     {
@@ -101,6 +101,15 @@
       "label": "显示进度与回执",
       "sublabel": "投影和聊天行",
       "width": 168
+    },
+    {
+      "id": "reply",
+      "lane": "desktop",
+      "col": 2,
+      "type": "frontend",
+      "label": "直接显示回复",
+      "sublabel": "无需启动 Work",
+      "width": 168
     }
   ],
   "edges": [
@@ -118,7 +127,8 @@
     },
     {
       "from": "decide",
-      "to": "launch"
+      "to": "launch",
+      "label": "有有效委派"
     },
     {
       "from": "launch",
@@ -131,6 +141,12 @@
     {
       "from": "close",
       "to": "display"
+    },
+    {
+      "id": "direct-reply",
+      "from": "decide",
+      "to": "reply",
+      "label": "没有委派"
     }
   ]
 }

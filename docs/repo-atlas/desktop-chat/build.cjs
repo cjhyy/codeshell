@@ -68,24 +68,21 @@ function layout(name,ids,rawEdges,rankdir){
 }
 for(const id of ["all",...Object.keys(groups)]){
   const ns=Object.values(nodes).filter(n=>id==="all"||n.group===id);
-  const included=new Set(ns.map(n=>n.id));
-  layout(id,ns.map(n=>[n.id,n.id]),ns.flatMap(n=>n.next.filter(([to])=>included.has(to)).map(([to,label])=>[n.id,to,label])),"TB");
+  const destinations=new Set(ns.map(n=>n.id));
+  const edges=ns.flatMap(n=>n.next.map(([to,label])=>{
+    destinations.add(to);
+    return [n.id,to,label];
+  }));
+  layout(id,[...destinations].map(key=>[key,key]),edges,"TB");
 }
-// A folded reading route keeps the execution order visible without shrinking text.
-for(const [key,route] of Object.entries(routes)){
-  const ids=route.ids, points=[],edges=[], cols=3;
-  for(let i=0;i<ids.length;i++){
-    const row=Math.floor(i/cols),col=row%2===0?i%cols:cols-1-i%cols;
-    const x=125+col*275,y=61+row*128; points.push([String(i),ids[i],x,y]);
-    if(!i)continue;
-    const [,prev,px,py]=points[i-1], label=nodes[prev].next.find(e=>e[0]===ids[i])?.[1];
-    if(!label)throw Error("Missing route edge "+prev+" -> "+ids[i]);
-    const dx=Math.sign(x-px),dy=Math.sign(y-py);
-    edges.push([String(i-1),String(i),label,[[px+dx*102,py+dy*32],[x-dx*102,y-dy*32]],(x+px)/2,dy?(y+py)/2:py-14]);
-  }
-  layouts[key]={width:800,height:points.at(-1)[3]+66,nodes:points,edges};
+const {overviewLayout,routeLayout} = require("./branch-layout.cjs");
+const compactLayouts = {branches:overviewLayout(nodes,true)};
+layouts.branches = overviewLayout(nodes,false);
+for (const [id, route] of Object.entries(routes)) {
+  layouts[id]=routeLayout(route,nodes,false);
+  compactLayouts[id]=routeLayout(route,nodes,true);
 }
-const data={sha,groups,nodes,routes,layouts,cfg,source:Object.fromEntries(source)};
+const data={sha,groups,nodes,routes,layouts,compactLayouts,cfg,source:Object.fromEntries(source)};
 const html=fs.readFileSync(path.join(here,"reader.html"),"utf8")
   .replace("<!--DATA-->",()=>'<script id="data" type="application/json">'+JSON.stringify(data).replace(/</g,"\\u003c")+"</script>")
   .replace("<!--OVERVIEW-->",()=>'<script type="text/plain" id="overview-data">'+Buffer.from(fs.readFileSync(path.join(here,"overview.html"),"utf8").replace(/<link\b[^>]*https:\/\/fonts\.(?:gstatic|googleapis)\.com[^>]*>/gi,"")).toString("base64")+"</script>");
