@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import type { Readable } from "node:stream";
+import { streamAuthorizedDownload } from "../../http-authorized-download.js";
 import type { PanelResourceService } from "./service.js";
 import type { ResourceScope } from "./types.js";
 
@@ -43,36 +43,7 @@ export async function servePanelResource(
       response.end();
       return;
     }
-    let checking = false;
-    const timer = setInterval(() => {
-      if (checking) return;
-      checking = true;
-      void authorize()
-        .catch(() => {
-          source?.destroy();
-          response.destroy();
-        })
-        .finally(() => {
-          checking = false;
-        });
-    }, 250);
-    timer.unref();
-    try {
-      await pipeline(
-        Readable.from(
-          (async function* () {
-            for await (const chunk of source!) {
-              await authorize();
-              yield chunk;
-            }
-          })(),
-          { objectMode: false },
-        ),
-        response,
-      );
-    } finally {
-      clearInterval(timer);
-    }
+    await streamAuthorizedDownload(source, response, authorize);
   } catch {
     if (response.headersSent || response.destroyed) response.destroy();
     else
