@@ -189,6 +189,8 @@ export async function preparePackagedPetFixture({
         appRoot: officialApp,
         executable,
         executableSHA256: before.executableSHA256,
+        asarSHA256: before.asarSHA256,
+        managedNodeManifestSHA256: before.managedNodeManifestSHA256,
         appTreeSHA256: before.appTreeSHA256,
       };
     },
