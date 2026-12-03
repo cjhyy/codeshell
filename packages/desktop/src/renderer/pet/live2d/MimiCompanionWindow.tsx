@@ -334,7 +334,10 @@ export function MimiCompanionWindow() {
   const typing = gestureActive && ["type", "key"].includes(presented.activity.action);
   const typingFinished = typing && presented.activity.phase === "end";
   const targetEffect =
-    highlights && gestureActive && ["click", "scroll", "drag"].includes(presented.activity.action);
+    highlights &&
+    cueActive &&
+    (presented.activity.action === "drag" ||
+      (gestureActive && ["click", "scroll"].includes(presented.activity.action)));
   const position = dragPosition ?? motion.position() ?? state.position;
   // Anchor this short extension to the actual rim, independent of the
   // character's typing bounce. Her legs remain outside the editable area.

@@ -136,14 +136,22 @@ test("native target updates stay inside the active operation and disconnect rele
     send({ ...update, phase: "start", target: undefined });
     send({ ...update, action: "type" }); // Nor change its semantic identity.
     send(update);
-    send({ ...update, id: "cleared", phase: "start" });
-    send({ ...update, id: "cleared", target: { x: 100, y: 300 }, avoidRect: undefined });
+    const drag = {
+      ...update,
+      id: "cleared",
+      action: "drag",
+      targetSource: "pixel",
+      window: { x: 0, y: 0, width: 480, height: 400 },
+    };
+    send({ ...drag, phase: "start" });
+    send({ ...drag, target: { x: 100, y: 300 }, avoidRect: undefined, dragDurationMs: 850 });
     const deadline = Date.now() + 1_000;
     while (replies < 6 && Date.now() < deadline) await Bun.sleep(5);
     expect(replies).toBe(6);
     expect(events.map((event) => event.phase)).toEqual(["start", "update", "start", "update"]);
     expect(events[1]?.avoidRect).toEqual(update.avoidRect);
     expect(events[3]?.avoidRect).toBeUndefined();
+    expect(events[3]?.dragDurationMs).toBe(850);
     socket.destroy();
     await server.close();
     expect(events.find((event) => event.id === "operation" && event.phase === "end")).toMatchObject(

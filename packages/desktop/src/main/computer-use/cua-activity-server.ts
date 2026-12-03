@@ -365,6 +365,7 @@ export async function createCuaActivityServer(
                   ...started,
                   target: parsed.target,
                   targetSource: parsed.targetSource,
+                  dragDurationMs: parsed.dragDurationMs,
                   // An absent rectangle revokes the previous candidate rather
                   // than letting a stale input field survive an updated point.
                   avoidRect: parsed.avoidRect,
