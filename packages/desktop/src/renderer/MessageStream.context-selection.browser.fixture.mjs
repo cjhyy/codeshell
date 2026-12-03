@@ -31,8 +31,8 @@ const source = `
     {id:'raw-assistant-'+(index+1),type:'message',turnNumber:index,timestamp:index*3+2,data:{role:'assistant',content:'Answer '+(index+1)}},
     {id:'raw-boundary-'+(index+1),type:'turn_boundary',turnNumber:index+1,timestamp:index*3+3,data:{}},
   ]).flat();
-  const summary={zh:'我们已经确定了首页的信息层级：当前任务、最近项目和常用入口。\\n\\n设计方向保持简洁，用清晰的标题、适度的留白和统一的操作样式帮助用户快速找到下一步。\\n\\n接下来先完成首页草图，再逐步细化任务卡片与导航。',
-    en:'We agreed on the home page hierarchy: current tasks, recent projects, and common actions.\\n\\nThe design should use clear headings, comfortable spacing, and consistent controls so people can find the next step quickly.\\n\\nNext, finish the page sketch, then refine the task cards and navigation.'};
+  const summary={zh:'## 首页草图\\n\\n- **当前任务**\\n- 最近项目\\n- 常用入口',
+    en:'## Home page sketch\\n\\n- **Current tasks**\\n- Recent projects\\n- Common actions'};
   const messages=lang=>[
     {kind:'user',id:'display-user-1',sourceEventId:'raw-user-1',text:lang==='zh'?'我们要重新设计项目首页，先帮我梳理重点。':'Help me identify the priorities for redesigning the project home page.'},
     {kind:'assistant',id:'display-answer-1',done:true,text:lang==='zh'?'首页可以突出三个区域：当前任务、最近项目和常用入口。先让信息层级清楚，再考虑视觉细节。':'Start with three areas: current tasks, recent projects, and common actions. Clarify the hierarchy before refining visual details.'},
@@ -290,6 +290,7 @@ try {
                   { fromEventId: "raw-user-1", toEventId: "raw-boundary-1" },
                   { fromEventId: "raw-user-3", toEventId: "raw-boundary-3" },
                 ],
+                includeToolHistory: false,
               },
             ],
             `${label}: one raw range per picked turn`,
@@ -341,6 +342,9 @@ try {
           await turn(2).click();
           await turn(0).click();
           assert.equal(await selected.count(), 2, `${label}: pick order does not matter`);
+          const includeTools = page.getByRole("checkbox");
+          assert.equal(await includeTools.isChecked(), false);
+          await includeTools.check();
           await merge.click();
           assert.deepEqual(
             (await page.evaluate(() => window.forks)).at(-1),
@@ -351,6 +355,7 @@ try {
                 { fromEventId: "raw-user-1", toEventId: "raw-boundary-1" },
                 { fromEventId: "raw-user-3", toEventId: "raw-boundary-3" },
               ],
+              includeToolHistory: true,
             },
             `${label}: ranges follow source order, not click order`,
           );
@@ -368,6 +373,15 @@ try {
             await card.evaluate((node) => node.open),
             true,
             `${label}: keyboard opens forwarded summary`,
+          );
+          assert.equal(
+            await card.locator("h2").textContent(),
+            lang === "zh" ? "首页草图" : "Home page sketch",
+          );
+          assert.equal(await card.locator("ul > li").count(), 3);
+          assert.equal(
+            await card.locator("li > strong").textContent(),
+            lang === "zh" ? "当前任务" : "Current tasks",
           );
           await fits(page, `${label}/forwarded summary`);
           await screenshot("transferred");

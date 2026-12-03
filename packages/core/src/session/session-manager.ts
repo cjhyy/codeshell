@@ -192,6 +192,8 @@ export interface SelectionForkOptions {
   targetSessionId?: string;
   /** Inclusive source ranges, in source order and non-overlapping. */
   ranges: ReadonlyArray<{ fromEventId: string; toEventId: string }>;
+  /** Keep tool calls and results unless explicitly disabled. */
+  includeToolHistory?: boolean;
 }
 
 export type SessionWorkspaceResumeResolution =
@@ -1850,7 +1852,7 @@ export class SessionManager {
     };
     const state = buildForkState(snapshot.sourceState, targetSessionId, lineage, createdAt);
     if (options.ephemeral === true) state.ephemeral = true;
-    const events = buildForkTranscript(snapshot.copiedEvents, state);
+    const events = buildForkTranscript(snapshot.replayEvents ?? snapshot.copiedEvents, state);
     const bundle = this.publishSessionAtomically(targetSessionId, state, events);
     return { bundle, lineage, copiedEventCount: snapshot.copiedEvents.length };
   }
@@ -1914,7 +1916,7 @@ export class SessionManager {
     return { bundle, lineage, copiedEventCount: 0 };
   }
 
-  /** Publish a top-level fork holding only hand-picked source ranges, copied verbatim. */
+  /** Publish a top-level fork holding only hand-picked source ranges. */
   createSelectionFork(sourceSessionId: string, options: SelectionForkOptions): ForkSessionResult {
     assertSafeSessionId(sourceSessionId);
     if (options.targetSessionId !== undefined) assertSafeSessionId(options.targetSessionId);
@@ -1922,7 +1924,12 @@ export class SessionManager {
       throw new SessionError("Selection fork requires at least one source event range");
     }
     const source = this.resume(sourceSessionId);
-    const selected = selectForkRanges(this.readSourceEvents(sourceSessionId), options.ranges);
+    const selected = selectForkRanges(
+      this.readSourceEvents(sourceSessionId),
+      options.ranges,
+      source.state.provider,
+      options.includeToolHistory,
+    );
     const targetSessionId = options.targetSessionId ?? nanoid(16);
     const createdAt = Date.now();
     const lineage: SessionForkLineage = {

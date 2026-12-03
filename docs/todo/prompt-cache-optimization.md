@@ -14,7 +14,7 @@
   `cache_control: ephemeral`(`packages/core/src/llm/providers/anthropic.ts:187, 234`)。
 - **messages 数组零断点**:73 个工具定义 + 全量对话历史 + memory 注入全裸跑。
   turn-loop 是累积式 `messages.push`,`buildMessages` 只剥 vision、不截断,
-  **每轮全量重发历史**(promptTokens 实测从 27k 累积涨到 50k+)。
+  **每轮全量重发历史**(promptTokens 实测增至起点的约 1.85 倍以上)。
 - **OpenAI 命中没采对**:`openai.ts:250` 读的是 `response.usage?.cacheReadTokens`,
   但 OpenAI 真实字段是 `usage.prompt_tokens_details.cached_tokens` → 几乎永远 undefined。
   反直觉点:OpenAI 缓存是**自动**的(无需手动标记),gpt-5.5 很可能一直在命中,
@@ -50,7 +50,7 @@ system prompt 埋边界标记 `SYSTEM_PROMPT_DYNAMIC_BOUNDARY`(`utils/api.ts:362
 ### 粘性锁定防中途失效
 
 任何进缓存键的动态开关(fast/afk mode、TTL 资格)一旦开启就**整个 session 锁定**
-(claude.ts:1405, 393)。中途翻转 = 缓存键变 = ~20K token 白烧。
+(claude.ts:1405, 393)。中途翻转 = 缓存键变 = 旧前缀需要重写。
 
 ### 断点预算:最多 4 个
 
@@ -176,7 +176,7 @@ API 限制 4 个 cache_control。CC 标准用 2-3 个(system 1 + message 1,
 
 ### 5.6 对照 Codex 与 Claude Code
 
-两家都是这个模型:环境、权限、技能、指令文件作为普通历史条目落盘,恢复时原样回放;变化以 delta 条目追加;只有压缩时改写历史。本机会话文件可见 Codex 一个 521 次请求的会话里 `developer` 消息只有 6 条,Claude Code 的技能列表在 transcript 里只有 1 条。
+两家都是这个模型:环境、权限、技能、指令文件作为普通历史条目落盘,恢复时原样回放;变化以 delta 条目追加;只有压缩时改写历史。本机会话文件可见 Codex 一个样本里 `developer` 消息与请求数之比约为 1.2%,Claude Code 的技能列表在 transcript 里只有 1 条。
 
 ## 六、按模型对照的现状（2026-11-13）
 
@@ -184,15 +184,15 @@ API 限制 4 个 cache_control。CC 标准用 2-3 个(system 1 + message 1,
 
 | 改写源/问题 | 规则 | 历史证据 | 当前状态 |
 |---|---|---|---|
-| `ToolSearch` 往顶部加工具、资格改变工具表 | 1 | 约 3.1M token，33 次 | 前序工具表冻结已落地，仍支持必要权限/语义变更 |
-| 每个 run 拿走旧动态上下文 | 1、2 | 约 21M，其中约 7.5M 是 TTL 过期 | 本分支实现本地持久账本和增量更新；profile volatile context 保留 |
-| 旧浏览器快照折叠 | 3 | 约 5.6M，34 次 | 与去重、微压缩、图片候选一起攒批，受 cold/worth_it/pressure/hard_cap 控制 |
-| 图片占位符、重复 Read、微压缩 | 3 | 约 0.3M 可归因 | 同上；硬限制和安全处理保持即时 |
+| `ToolSearch` 往顶部加工具、资格改变工具表 | 1 | 约为动态上下文损失的 15% | 前序工具表冻结已落地，仍支持必要权限/语义变更 |
+| 每个 run 拿走旧动态上下文 | 1、2 | 以此项为 100%；其中约 36% 对应较长请求间隔 | 本分支实现本地持久账本和增量更新；profile volatile context 保留 |
+| 旧浏览器快照折叠 | 3 | 约为动态上下文损失的 27% | 与去重、微压缩、图片候选一起攒批，受 cold/worth_it/pressure/hard_cap 控制 |
+| 图片占位符、重复 Read、微压缩 | 3 | 可归因量约为动态上下文损失的 1.4% | 同上；硬限制和安全处理保持即时 |
 | marker 改变消息字符串/数组形状 | 4 | Claude 短探针确认 | 显式线路统一 text parts；拒绝数组的 route 粘性回退并报告实际策略 |
 | 稳定断点越过 pending rewrite | 4 | 带尾部 runtime context 的边界问题 | 取 volatile 边界和待改写边界的较小值 |
 | 日期与指令 head 重算 | 1、2 | 未分离历史损失 | 日期固定为 session start、变化追加；指令仍即时刷新并登记 head 变化，没有冻结指令文件 |
 | Git 状态每 run 整块累积 | 2 | dirty tree 放大上下文 | 独立 snapshot-only 段，每周期一次；40 状态行、5 条提交上限 |
-| hook 与后台提醒重复、不持久 | 2 | 每 run 重复约 1.7–1.9k token | 按来源去重并持久化，state 记住 prompt-submit 输出；真实用户计数排除提醒 |
+| hook 与后台提醒重复、不持久 | 2 | 连续 run 携带相同的提醒正文 | 按来源去重并持久化，state 记住 prompt-submit 输出；真实用户计数排除提醒 |
 | 本地上下文经远程/导出泄露 | — | 顶层标记与嵌套 checkpoint | 共享 helper 过滤事件和 state；checkpoint 整体省略，保留原始普通事件与本地历史 |
 | 诊断只看头部；全局 rewrite 豁免 | 5 | 消息变化曾被归为没有变化 | 有界内存 HMAC 消息链；suite opt-in 守卫按会话隔离、精确形状比较；head 仅 opt-in 哈希 |
 | 辅助调用零缓存/挤占主历史 | — | 证据会话未缓存量超过主循环 | 提取/摘要/写入决策稳定分段，aux 独立 history；Anthropic 保留前次稳定读取点 |

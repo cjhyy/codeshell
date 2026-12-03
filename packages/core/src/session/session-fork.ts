@@ -19,6 +19,7 @@ import type {
   TranscriptEvent,
   TranscriptEventType,
 } from "../types.js";
+import { normalizeExternalToolRounds } from "./transcript-tool-history.js";
 import { Transcript } from "./transcript.js";
 import { SessionError } from "../exceptions.js";
 import { isSessionWorkspace } from "./session-state-shape.js";
@@ -26,6 +27,7 @@ import { isSessionWorkspace } from "./session-state-shape.js";
 export interface FrozenForkSnapshot {
   sourceState: SessionState;
   copiedEvents: TranscriptEvent[];
+  replayEvents?: TranscriptEvent[];
 }
 
 type ForkEventPolicy = "copy" | "skip";
@@ -92,6 +94,10 @@ export function cleanupStaleForkStaging(sessionsDir: string): void {
   }
 }
 
+function hasExternalToolHistory(provider: string): boolean {
+  return provider === "codex" || provider === "claude-code";
+}
+
 export function freezeForkSnapshot(
   sourceSessionId: string,
   sourceState: SessionState,
@@ -143,8 +149,18 @@ export function freezeForkSnapshot(
     }
     copiedEvents.push(event);
   }
-  validateForkToolPairs(copiedEvents);
-  return { sourceState: structuredClone(sourceState), copiedEvents };
+  let replayEvents: TranscriptEvent[] | undefined;
+  try {
+    validateForkToolPairs(copiedEvents);
+  } catch (error) {
+    if (!(error instanceof SessionError) || !hasExternalToolHistory(sourceState.provider)) {
+      throw error;
+    }
+    replayEvents = normalizeExternalToolRounds(copiedEvents);
+    if (!replayEvents) throw error;
+    validateForkToolPairs(replayEvents);
+  }
+  return { sourceState: structuredClone(sourceState), copiedEvents, replayEvents };
 }
 
 /** Compaction bookkeeping rewrites what precedes it; a hand-picked copy must not carry it. */
@@ -155,20 +171,26 @@ const SELECTION_DROPPED_TYPES: ReadonlySet<TranscriptEventType> = new Set([
 
 /**
  * Freeze hand-picked source ranges, in source order, for a verbatim copy.
- * Each range is validated like a context package (whole tool rounds, no engine
- * context); turn boundaries are kept so the copy still divides into turns.
+ * A range can carry whole tool rounds or just conversation. Turn boundaries
+ * are kept so the copy still divides into turns.
  * Wherever user turns were skipped, a note says so: a reply that leans on a
  * turn left behind would otherwise read as if nothing were missing.
  */
 export function selectForkRanges(
   events: readonly TranscriptEvent[],
   ranges: ReadonlyArray<{ fromEventId: string; toEventId: string }>,
+  provider: string,
+  includeToolHistory?: boolean,
 ): { events: TranscriptEvent[]; sourceEventCount: number } {
   const selected: TranscriptEvent[] = [];
   let sourceEventCount = 0;
   let previousEnd = -1;
   for (const range of ranges) {
-    const kept = new Set(Transcript.selectContextRange(events, range).events.map((e) => e.id));
+    const { events: kept } = Transcript.selectContextRange(events, range, {
+      includeTurnBoundaries: true,
+      includeToolHistory,
+      normalizeExternalToolOrder: hasExternalToolHistory(provider),
+    });
     const from = events.findIndex((event) => event.id === range.fromEventId);
     const to = events.findIndex((event) => event.id === range.toEventId);
     if (from <= previousEnd) {
@@ -194,12 +216,10 @@ export function selectForkRanges(
       });
     }
     previousEnd = to;
-    for (const event of events.slice(from, to + 1)) {
+    for (const event of kept) {
       if (SELECTION_DROPPED_TYPES.has(event.type)) continue;
-      if (kept.has(event.id) || event.type === "turn_boundary") {
-        selected.push(event);
-        sourceEventCount += 1;
-      }
+      selected.push(event);
+      sourceEventCount += 1;
     }
   }
   if (sourceEventCount === 0) throw new SessionError("Invalid selection: nothing to copy");

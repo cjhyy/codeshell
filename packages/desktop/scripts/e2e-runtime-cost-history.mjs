@@ -203,6 +203,7 @@ async function selectTrace(id, sessionId, cost, status, { unknownAttempts = 0 } 
 }
 
 try {
+  await seedViewOnlyWorkbench(isolated);
   await writeFile(
     join(isolated.codeShellHome, "settings.json"),
     JSON.stringify({ autoUpdates: false, language: "en" }),

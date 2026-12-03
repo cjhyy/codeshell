@@ -117,4 +117,62 @@ describe("SessionManager context-transfer fork", () => {
       expect(() => manager.createSelectionFork("source", { ranges })).toThrow(/selection/i);
     }
   });
+
+  it("copies a whole external turn with overlapping tool calls and rejects a partial selection", () => {
+    dir = mkdtempSync(join(tmpdir(), "session-external-selection-"));
+    const manager = new SessionManager(dir);
+    const { transcript } = manager.create("/project", "codex/model", "codex", "source");
+    const slow = { type: "tool_use", id: "slow", name: "commandExecution", input: {} } as const;
+    const fast = { type: "tool_use", id: "fast", name: "get_goal", input: {} } as const;
+    const from = transcript.appendMessage("user", "inspect the project");
+    transcript.appendToolUse(fast.name, fast.id, fast.input);
+    const intro = { type: "text", text: "I will inspect the project" } as const;
+    transcript.appendMessage("assistant", [intro, slow, fast]);
+    transcript.appendToolResult(fast.id, fast.name, "goal output");
+    const partial = transcript.appendMessage("assistant", "the command is still running");
+    transcript.appendToolUse(slow.name, slow.id, slow.input);
+    transcript.appendToolResult(slow.id, slow.name, "command output");
+    const to = transcript.appendTurnBoundary();
+
+    expect(() =>
+      manager.createSelectionFork("source", {
+        targetSessionId: "partial",
+        ranges: [{ fromEventId: from.id, toEventId: partial.id }],
+      }),
+    ).toThrow(/incomplete or mismatched tool round/);
+    expect(manager.exists("partial")).toBe(false);
+
+    const conversation = manager.createSelectionFork("source", {
+      targetSessionId: "conversation",
+      ranges: [{ fromEventId: from.id, toEventId: partial.id }],
+      includeToolHistory: false,
+    });
+    expect(conversation.bundle.transcript.getEvents("tool_use")).toEqual([]);
+    expect(conversation.bundle.transcript.getEvents("tool_result")).toEqual([]);
+    expect(conversation.bundle.transcript.toMessages()).toEqual([
+      { role: "user", content: "inspect the project" },
+      { role: "assistant", content: [intro] },
+      { role: "assistant", content: "the command is still running" },
+    ]);
+
+    const result = manager.createSelectionFork("source", {
+      targetSessionId: "target",
+      ranges: [{ fromEventId: from.id, toEventId: to.id }],
+    });
+    expect(result.lineage).toMatchObject({ throughEventId: to.id, sourceEventCount: 8 });
+    const target = new SessionManager(dir).resume("target");
+    expect(target.transcript.getEvents().at(-1)?.type).toBe("turn_boundary");
+    expect(target.transcript.toMessages()).toEqual([
+      { role: "user", content: "inspect the project" },
+      { role: "assistant", content: [intro, slow, fast] },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: slow.id, content: "command output" },
+          { type: "tool_result", tool_use_id: fast.id, content: "goal output" },
+        ],
+      },
+      { role: "assistant", content: "the command is still running" },
+    ]);
+  });
 });

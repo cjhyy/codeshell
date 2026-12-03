@@ -303,13 +303,15 @@ export interface SummaryForkSessionParams {
   summary: string;
 }
 
-/** Copy hand-picked source ranges verbatim. No model runs. */
+/** Copy hand-picked source ranges. No model runs. */
 export interface SelectionForkSessionParams {
   sourceSessionId: string;
   targetSessionId?: string;
   mode: "selection";
   /** Inclusive stable source event ranges, in source order and non-overlapping. */
   ranges: Array<{ fromEventId: string; toEventId: string }>;
+  /** Keep tool calls and results unless explicitly disabled. */
+  includeToolHistory?: boolean;
 }
 
 export type ForkSessionParams =
