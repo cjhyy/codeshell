@@ -1850,7 +1850,7 @@ export class SessionManager {
     };
     const state = buildForkState(snapshot.sourceState, targetSessionId, lineage, createdAt);
     if (options.ephemeral === true) state.ephemeral = true;
-    const events = buildForkTranscript(snapshot.copiedEvents, state);
+    const events = buildForkTranscript(snapshot.replayEvents ?? snapshot.copiedEvents, state);
     const bundle = this.publishSessionAtomically(targetSessionId, state, events);
     return { bundle, lineage, copiedEventCount: snapshot.copiedEvents.length };
   }

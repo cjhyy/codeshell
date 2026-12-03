@@ -1139,7 +1139,8 @@ export class Transcript {
         case "message": {
           if (isDisplayOnlyMessageEvent(event)) break;
           const role = event.data.role as string;
-          messages.push({ role, content: modelContentOf(event, rewrites) });
+          const content = modelContentOf(event, rewrites);
+          messages.push({ role, content: Array.isArray(content) ? [...content] : content });
           break;
         }
         case "tool_use":

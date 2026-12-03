@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { nanoid } from "nanoid";
 import type {
+  ContentBlock,
   SessionForkLineage,
   SessionState,
   TranscriptEvent,
@@ -26,6 +27,7 @@ import { isSessionWorkspace } from "./session-state-shape.js";
 export interface FrozenForkSnapshot {
   sourceState: SessionState;
   copiedEvents: TranscriptEvent[];
+  replayEvents?: TranscriptEvent[];
 }
 
 type ForkEventPolicy = "copy" | "skip";
@@ -143,8 +145,81 @@ export function freezeForkSnapshot(
     }
     copiedEvents.push(event);
   }
-  validateForkToolPairs(copiedEvents);
-  return { sourceState: structuredClone(sourceState), copiedEvents };
+  let replayEvents: TranscriptEvent[] | undefined;
+  try {
+    validateForkToolPairs(copiedEvents);
+  } catch (error) {
+    if (
+      !(error instanceof SessionError) ||
+      (sourceState.provider !== "codex" && sourceState.provider !== "claude-code")
+    ) {
+      throw error;
+    }
+    replayEvents = normalizeExternalForkToolRounds(copiedEvents);
+    if (!replayEvents) throw error;
+    validateForkToolPairs(replayEvents);
+  }
+  return { sourceState: structuredClone(sourceState), copiedEvents, replayEvents };
+}
+
+/**
+ * External runtimes persist tool events as they arrive, including results
+ * that arrive after a later assistant message. Core replay needs the entire
+ * result batch immediately after its assistant message. Move the matching
+ * tool events in the child only, within the same conversation turn.
+ */
+function normalizeExternalForkToolRounds(
+  events: readonly TranscriptEvent[],
+): TranscriptEvent[] | undefined {
+  const batches = new Map<TranscriptEvent, string[]>();
+  const uses = new Map<string, TranscriptEvent>();
+  const results = new Map<string, TranscriptEvent>();
+  const pending = new Set<string>();
+  for (const event of events) {
+    if (event.type === "tool_use" || event.type === "tool_result") {
+      const id = event.data.toolCallId;
+      if (typeof id !== "string" || !id) return undefined;
+      if (event.type === "tool_use") {
+        if (uses.has(id)) return undefined;
+        uses.set(id, event);
+      } else {
+        if (!uses.has(id) || !pending.delete(id)) return undefined;
+        results.set(id, event);
+      }
+    } else if (event.type === "message" && event.data.role === "assistant") {
+      const content = event.data.content;
+      if (!Array.isArray(content)) continue;
+      const ids: string[] = [];
+      for (const block of content as ContentBlock[]) {
+        if (block.type !== "tool_use") continue;
+        if (!block.id || pending.has(block.id) || results.has(block.id)) return undefined;
+        ids.push(block.id);
+        pending.add(block.id);
+      }
+      if (ids.length > 0) batches.set(event, ids);
+    } else if (
+      pending.size > 0 &&
+      (event.type === "message" ||
+        event.type === "turn_boundary" ||
+        event.type === "summary" ||
+        event.type === "context_transfer" ||
+        event.type === "context_checkpoint" ||
+        event.type === "range_archive")
+    ) {
+      return undefined;
+    }
+  }
+  if (pending.size > 0 || uses.size !== results.size) return undefined;
+
+  const normalized: TranscriptEvent[] = [];
+  for (const event of events) {
+    if (event.type === "tool_use" || event.type === "tool_result") continue;
+    normalized.push(event);
+    const ids = batches.get(event);
+    if (!ids) continue;
+    for (const id of ids) normalized.push(uses.get(id)!, results.get(id)!);
+  }
+  return normalized;
 }
 
 /** Compaction bookkeeping rewrites what precedes it; a hand-picked copy must not carry it. */
