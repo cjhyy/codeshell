@@ -14,9 +14,9 @@ import {
 import { ExternalRuntimeService } from "../../packages/desktop/src/main/external-runtime-service.js";
 import {
   ExternalRuntimeMirror,
-  ExternalRuntimeStartAuthorities,
   inProcessControl,
 } from "../../packages/desktop/src/main/external-runtime-control.js";
+import { ExternalRuntimeMainCallbacks } from "../../packages/desktop/src/main/external-runtime-main-callbacks.js";
 import { ExternalRuntimeModelService } from "../../packages/desktop/src/main/external-runtime-model-service.js";
 import { ExternalRuntimeApprovals } from "../../packages/desktop/src/main/external-runtime-approvals.js";
 import { SessionSnapshotStore } from "../../packages/desktop/src/main/SessionSnapshotStore.js";
@@ -96,10 +96,10 @@ export async function runRuntimeLifecycle(root: string) {
   });
   // Main reads runtime state through the mirror and acts through the control, as in the app.
   const mirror = new ExternalRuntimeMirror();
-  const authorities = new ExternalRuntimeStartAuthorities();
+  const authorities = new ExternalRuntimeMainCallbacks();
   const service = new ExternalRuntimeService({
     featureFlags: () => ({ external_agent_runtime: true, external_host_tools: true }),
-    authorizeStart: (token) => authorities.authorize(token),
+    mainCallbacks: authorities,
     projectTrust: () => "trusted",
     registerSession: (id, _cwd, owner) => {
       if (owner !== undefined) owners.set(id, owner);

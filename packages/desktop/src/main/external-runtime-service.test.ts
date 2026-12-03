@@ -59,11 +59,11 @@ import { setProjectTrustWithRevocation } from "./project-trust-lifecycle.js";
 import { createExternalRuntimeSourceContext } from "./external-runtime-source-context.js";
 import { startMobileExternalRuntime } from "./mobile-remote/start-external-runtime.js";
 import { MobileExternalRuntimeCommands } from "./mobile-remote/external-runtime-commands.js";
+import { ExternalRuntimeMirror, inProcessControl } from "./external-runtime-control.js";
 import {
-  ExternalRuntimeMirror,
-  ExternalRuntimeStartAuthorities,
-  inProcessControl,
-} from "./external-runtime-control.js";
+  ExternalRuntimeMainCallbacks,
+  type ExternalRuntimeSubmissionHooks,
+} from "./external-runtime-main-callbacks.js";
 
 type StartArgs = Record<string, unknown>;
 const starts: StartArgs[] = [];
@@ -177,7 +177,7 @@ const stateChanges: Array<{
 }> = [];
 
 /** Main's start-authority table, shared by direct service calls and the control. */
-const authorities = new ExternalRuntimeStartAuthorities();
+const authorities = new ExternalRuntimeMainCallbacks();
 
 function service(
   flags: Record<string, boolean>,
@@ -186,7 +186,7 @@ function service(
 ) {
   return new ExternalRuntimeService({
     featureFlags: () => flags as never,
-    authorizeStart: (startAuthority) => authorities.authorize(startAuthority),
+    mainCallbacks: authorities,
     registerSession: (sessionId, _cwd, webContentsId) => claims.push({ sessionId, webContentsId }),
     releaseSession: (sessionId) => released.push(sessionId),
     resolveProjectBinding: () => undefined,
@@ -214,6 +214,21 @@ function mirrorOf(svc: Service): ExternalRuntimeMirror {
   const mirror = new ExternalRuntimeMirror();
   svc.subscribeViews((sessionId, view) => mirror.apply(sessionId, view));
   return mirror;
+}
+
+/** Sends with Main-side hooks the way the control does: by submission token. */
+function sendWith(
+  svc: Service,
+  sessionId: string,
+  input: Parameters<Service["send"]>[1],
+  callerWebContentsId: number | undefined,
+  expectedGoal: Parameters<Service["send"]>[3],
+  hooks: Partial<ExternalRuntimeSubmissionHooks>,
+) {
+  return authorities.aroundSubmission(
+    { beforeInput: async () => {}, accepted: () => {}, ...hooks },
+    (submission) => svc.send(sessionId, input, callerWebContentsId, expectedGoal, submission),
+  );
 }
 
 function controlOf(svc: Service, epoch = 1) {
@@ -538,7 +553,7 @@ describe("ExternalRuntimeService workspace mutations", () => {
     const blocked = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const turn = svc.send(request.sessionId, "accepted input", 77, undefined, {
+    const turn = sendWith(svc, request.sessionId, "accepted input", 77, undefined, {
       beforeInput: async () => {
         ready();
         await blocked;
@@ -2313,7 +2328,7 @@ describe("ExternalRuntimeService", () => {
       expect(background.dropped).toEqual([]);
 
       await expect(
-        svc.send(request.sessionId, "Rejected input", 77, undefined, {
+        sendWith(svc, request.sessionId, "Rejected input", 77, undefined, {
           beforeInput: async () => {
             throw new Error("Input rejected");
           },
@@ -2366,7 +2381,7 @@ describe("ExternalRuntimeService", () => {
       await svc.interrupt(request.sessionId, 77);
       background.complete(request.sessionId, "Result before interrupted acceptance");
 
-      const outcome = await svc.send(request.sessionId, "Try to continue", 77, undefined, {
+      const outcome = await sendWith(svc, request.sessionId, "Try to continue", 77, undefined, {
         beforeInput: async () => {},
         accepted: () => {
           stopping = svc.interrupt(request.sessionId, 77);
@@ -3050,7 +3065,7 @@ describe("ExternalRuntimeService", () => {
         return { command: "/test/bin/codex", env: {} };
       },
     });
-    const starting = authorities.around(
+    const starting = authorities.aroundStart(
       () => {
         if (!allowed) throw new Error("paired startup selection revoked");
       },
@@ -3081,7 +3096,7 @@ describe("ExternalRuntimeService", () => {
       await gate;
     };
     const svc = service({ external_agent_runtime: true, external_host_tools: true });
-    const starting = authorities.around(
+    const starting = authorities.aroundStart(
       () => {
         if (!allowed) throw new Error("paired startup selection revoked");
       },
@@ -3102,7 +3117,7 @@ describe("ExternalRuntimeService", () => {
     let allowed = true;
     const svc = service({ external_agent_runtime: true });
     const ensure = () =>
-      authorities.around(
+      authorities.aroundStart(
         () => {
           if (!allowed) throw new Error("paired startup selection revoked");
         },
@@ -4824,7 +4839,7 @@ describe("ExternalRuntimeService", () => {
     await svc.start(request);
     background.running.add(request.sessionId);
     await expect(
-      svc.send(request.sessionId, "must not reach provider", 77, undefined, {
+      sendWith(svc, request.sessionId, "must not reach provider", 77, undefined, {
         beforeInput: async () => {
           trust = "untrusted";
         },
@@ -5088,7 +5103,8 @@ test("Mobile final synchronous authority fence runs after async validation and b
   let allowed = true,
     ack = 0;
   await expect(
-    s.send(
+    sendWith(
+      s,
       "sess-1",
       { text: "revoked", clientMessageId: "revoked-id", goal: "must not start" },
       77,
@@ -5125,20 +5141,27 @@ test("external acceptance observes actual durable input and start before the pro
   providerSend = async () => {
     expect(acknowledged).toBe(true);
   };
-  await s.send("sess-1", { text: "accepted", clientMessageId: "stable-mobile" }, 77, undefined, {
-    beforeInput: async () => {},
-    assertInputOwner: () => {},
-    accepted: () => {
-      const sm = new SessionManager();
-      expect(sm.readSessionState("sess-1")?.status).toBe("active");
-      expect(sm.resume("sess-1").transcript.hasClientMessageId("stable-mobile")).toBe(true);
-      expect(
-        streamEvents.some((event) => event.type === "session_started" && !!event.outputCursor),
-      ).toBe(true);
-      expect(providerInputs.length).toBe(0);
-      acknowledged = true;
+  await sendWith(
+    s,
+    "sess-1",
+    { text: "accepted", clientMessageId: "stable-mobile" },
+    77,
+    undefined,
+    {
+      beforeInput: async () => {},
+      assertInputOwner: () => {},
+      accepted: () => {
+        const sm = new SessionManager();
+        expect(sm.readSessionState("sess-1")?.status).toBe("active");
+        expect(sm.resume("sess-1").transcript.hasClientMessageId("stable-mobile")).toBe(true);
+        expect(
+          streamEvents.some((event) => event.type === "session_started" && !!event.outputCursor),
+        ).toBe(true);
+        expect(providerInputs.length).toBe(0);
+        acknowledged = true;
+      },
     },
-  });
+  );
   expect(acknowledged).toBe(true);
   await s.stopAll();
 });
@@ -5200,7 +5223,8 @@ for (const change of ["delete", "recreate", "symlink"] as const) {
     let accepted = 0;
     try {
       await expect(
-        s.send(
+        sendWith(
+          s,
           sessionId,
           { text: "must not run", clientMessageId: "revoked-worktree", goal: "must not start" },
           77,
@@ -5494,9 +5518,13 @@ describe("Main's mirror and control", () => {
       allowed = true;
       let token: string | undefined;
       const traced = service(flags, undefined, {
-        authorizeStart: (startAuthority: string) => {
-          token = startAuthority;
-          return authorities.authorize(startAuthority);
+        mainCallbacks: {
+          authorizeStart: (startAuthority: string) => {
+            token = startAuthority;
+            return authorities.authorizeStart(startAuthority);
+          },
+          authorizeInput: (submission: string) => authorities.authorizeInput(submission),
+          inputAccepted: (submission: string) => authorities.inputAccepted(submission),
         },
       });
       const wired = controlOf(traced);
@@ -5504,7 +5532,7 @@ describe("Main's mirror and control", () => {
         await wired.control.ensure({ ...request, authorize });
         expect(checks).toBeGreaterThan(2);
         expect(token).toBeString();
-        const late = await authorities.authorize(token!).then(
+        const late = await authorities.authorizeStart(token!).then(
           () => "resolved",
           (error: Error) => error.message,
         );
@@ -5540,6 +5568,61 @@ describe("Main's mirror and control", () => {
       expect(await control.isCompatible(request)).toBe(true);
       ownerAlive = false;
       expect(await control.isCompatible(request)).toBe(false);
+    } finally {
+      await svc.stopAll();
+    }
+  });
+
+  test("a workspace mutation runs in Main while a lease holds the Session", async () => {
+    const svc = service(flags);
+    const { mirror, control } = controlOf(svc);
+    const outcome = (promise: Promise<unknown>) =>
+      promise.then(
+        () => "resolved",
+        (error: Error) => error.message,
+      );
+    try {
+      // No runtime: Main persists without a runtime step.
+      let step: unknown = "unset";
+      await control.withWorkspaceMutation(
+        request.sessionId,
+        async (beforePersist) => {
+          step = beforePersist;
+        },
+        77,
+      );
+      expect(step).toBeUndefined();
+
+      await control.ensure(request);
+      const during = await control.withWorkspaceMutation(
+        request.sessionId,
+        () => outcome(control.send(request.sessionId, "during", 77)),
+        77,
+      );
+      expect(during).not.toBe("resolved");
+      // A failed mutation still releases the Session.
+      const failed = control.withWorkspaceMutation(
+        request.sessionId,
+        async () => {
+          throw new Error("disk full");
+        },
+        77,
+      );
+      expect(await outcome(failed)).toBe("disk full");
+      await expect(control.send(request.sessionId, "after", 77)).resolves.toMatchObject({
+        ok: true,
+      });
+      await control.withWorkspaceMutation(
+        request.sessionId,
+        async (beforePersist) => {
+          await beforePersist!();
+        },
+        77,
+      );
+      expect(mirror.hasSession(request.sessionId)).toBe(false);
+      expect(await outcome(authorities.authorizeInput("main-unknown"))).toBe(
+        "external runtime submission expired",
+      );
     } finally {
       await svc.stopAll();
     }

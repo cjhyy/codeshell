@@ -12,9 +12,9 @@ import { RemoteHostManager, TrustedDeviceStore } from "@cjhyy/code-shell-server/
 import { ExternalRuntimeService } from "../../packages/desktop/src/main/external-runtime-service.js";
 import {
   ExternalRuntimeMirror,
-  ExternalRuntimeStartAuthorities,
   inProcessControl,
 } from "../../packages/desktop/src/main/external-runtime-control.js";
+import { ExternalRuntimeMainCallbacks } from "../../packages/desktop/src/main/external-runtime-main-callbacks.js";
 import { SessionSnapshotStore } from "../../packages/desktop/src/main/SessionSnapshotStore.js";
 import { publishOwnedExternalStream } from "../../packages/desktop/src/main/owned-external-stream.js";
 import { MobileOutputRecovery } from "../../packages/desktop/src/main/mobile-remote/output-recovery.js";
@@ -135,10 +135,10 @@ export async function run(root: string, port: number) {
   });
   // Main reads runtime state through the mirror and acts through the control, as in the app.
   const mirror = new ExternalRuntimeMirror();
-  const authorities = new ExternalRuntimeStartAuthorities();
+  const authorities = new ExternalRuntimeMainCallbacks();
   const service = new ExternalRuntimeService({
     featureFlags: () => ({ external_agent_runtime: true, external_host_tools: true }),
-    authorizeStart: (token) => authorities.authorize(token),
+    mainCallbacks: authorities,
     projectTrust: () => "trusted",
     registerSession: (id, _cwd, ownerId) => {
       if (ownerId !== undefined) owners.set(id, ownerId);
