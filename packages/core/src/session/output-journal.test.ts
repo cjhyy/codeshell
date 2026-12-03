@@ -70,6 +70,59 @@ describe("Session output journal", () => {
       readOutputJournal(f.root, f.id, { after: old }).frames.map((frame) => frame.cursor),
     ).toEqual(cursors!);
   });
+  test("an open writer appends a batch within a fixed file-operation budget", () => {
+    const f = fixture();
+    f.writer.append({ type: "text_delta", text: "warm" });
+    const names = [
+      "openSync",
+      "closeSync",
+      "readSync",
+      "writeSync",
+      "fsyncSync",
+      "fstatSync",
+      "statSync",
+      "lstatSync",
+      "realpathSync",
+      "readFileSync",
+      "writeFileSync",
+      "renameSync",
+      "existsSync",
+      "readdirSync",
+      "unlinkSync",
+      "fchmodSync",
+    ] as const;
+    const operations = (size: number) => {
+      let count = 0;
+      const counting = (real: (...args: unknown[]) => unknown) =>
+        ((...args: unknown[]) => {
+          count++;
+          return real(...args);
+        }) as any;
+      const realpathNative = fs.realpathSync.native;
+      const spies = names.map((name) => {
+        const real = (fs as any)[name];
+        return spyOn(fs, name as any).mockImplementation(counting(real));
+      });
+      (fs.realpathSync as any).native = counting(realpathNative as any);
+      try {
+        f.writer.appendBatch(
+          Array.from({ length: size }, (_, index) => ({
+            type: "text_delta" as const,
+            text: String(index),
+          })),
+        );
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+        (fs.realpathSync as any).native = realpathNative;
+      }
+      return count;
+    };
+    // Ownership is proven once per writer; a batch only checks the file stamp,
+    // writes and flushes. Per-event work or a full re-validation regresses this.
+    const single = operations(1);
+    expect(operations(16)).toBe(single);
+    expect(single).toBeLessThanOrEqual(36);
+  });
   for (const cut of [1, 2])
     test(`batch flush failure ${cut} publishes no cursors and preserves the old proof barrier`, () => {
       const f = fixture();
