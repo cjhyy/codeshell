@@ -1,27 +1,55 @@
 import XCTest
+
 final class ReviewScreens: XCTestCase {
     func testNativePairAndChat() throws {
+        continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "com.cjhyy.codeshell.mobile")
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
+
         func control(_ value: String) -> XCUIElement {
-            app.descendants(matching: .any).matching(NSPredicate(format:"label CONTAINS %@",value)).firstMatch
+            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", value)).firstMatch
         }
         func screenshot(_ name: String) throws {
             let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            try XCUIScreen.main.screenshot().pngRepresentation.write(to:dir.appendingPathComponent(name+".png"))
+            try XCUIScreen.main.screenshot().pngRepresentation.write(to: dir.appendingPathComponent(name + ".png"))
         }
+
         XCTAssertTrue(control("连接自己的电脑").waitForExistence(timeout: 90))
         try screenshot("01-connect")
-        let field=app.textFields.firstMatch
+        guard let link = ProcessInfo.processInfo.environment["CODESHELL_REVIEW_PAIR"], !link.isEmpty else {
+            return XCTFail("Private fixture URL missing from test runner")
+        }
+        let field = app.textFields["配对链接"]
         XCTAssertTrue(field.waitForExistence(timeout: 8))
         field.tap()
-        // A loopback-only disposable fixture supplies this one-use grant inside the test bundle.
-        guard let url=Bundle(for:Self.self).url(forResource:"pair",withExtension:"txt") else {return XCTFail("Fixture missing")}
-        let link=try String(contentsOf:url, encoding:.utf8).trimmingCharacters(in:.whitespacesAndNewlines)
-        field.typeText(link+"\n")
-        let row=control("整理发布清单")
-        XCTAssertTrue(row.waitForExistence(timeout: 60))
+        field.typeText(link)
+        // Report only whether the input arrived intact, never the grant or field value.
+        XCTAssertTrue((field.value as? String) == link, "Pairing URL did not reach the field intact")
+        let submit = app.buttons["连接"]
+        if submit.isHittable {
+            submit.tap()
+        } else {
+            field.typeText("\n")
+        }
+
+        let row = control("整理发布清单")
+        let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            if row.exists { return true }
+            if alert.exists {
+                let known = NSPredicate(format: "label CONTAINS[c] %@ OR label CONTAINS %@", "local network", "本地网络")
+                if alert.descendants(matching: .any).matching(known).firstMatch.exists {
+                    let allow = alert.buttons.matching(NSPredicate(format: "label IN %@", ["Allow", "允许"])).firstMatch
+                    if allow.isHittable { allow.tap() }
+                }
+            }
+            return false
+        }, object: nil)
+        guard XCTWaiter.wait(for: [ready], timeout: 60) == .completed else {
+            let phases = ["连接自己的电脑", "这台手机还没有和电脑配对", "重新扫码", "正在载入会话", "无法连接"]
+            return XCTFail("Session list unavailable; visible states: " + phases.filter { control($0).exists }.joined(separator: ", "))
+        }
         try screenshot("02-sessions")
         row.tap()
         XCTAssertTrue(control("列一下这次发版要做的事").waitForExistence(timeout: 30))
