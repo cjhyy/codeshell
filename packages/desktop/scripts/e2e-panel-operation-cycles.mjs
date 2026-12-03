@@ -812,6 +812,9 @@ try {
     .locator("..")
     .getByRole("button", { name: "关闭标签: 终端", exact: true })
     .click();
+  // The closing tab stays mounted during its exit animation. Wait for that
+  // particular terminal to retire before looking up or creating its successor.
+  await win.locator(`[id="${terminalLabel}"]`).waitFor({ state: "detached" });
   diagnostics.phase("panel-terminal-reopen");
   const replacement = await openPanel("terminal");
   await replacement.locator(".xterm-helper-textarea").focus();
