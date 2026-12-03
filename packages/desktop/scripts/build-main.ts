@@ -21,6 +21,7 @@ export function desktopMainBuildOptions(root = desktopRoot): BuildOptions {
       "link-provider-module": resolve(root, "src/main/link-provider-module.ts"),
       "cua-activity-proxy": resolve(root, "src/main/computer-use/cua-activity-proxy.ts"),
       "marketplace-worker":resolve(root,"src/host/composition/marketplace-worker.ts"),
+      "dream-worker": resolve(root, "src/host/composition/dream-worker.ts"),
       "skill-worker": resolve(root, "src/host/composition/skill-worker.ts"),
       "activity-history-worker": resolve(root, "src/main/activity-history-worker.ts"),
       "session-transcript-cache-worker": resolve(
