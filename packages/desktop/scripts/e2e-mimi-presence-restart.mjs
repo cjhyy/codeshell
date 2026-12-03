@@ -117,18 +117,18 @@ async function launch(label, fixture) {
     await trust.click();
   // Sample from the first moment after the window exists: startup must not flash both.
   await app.evaluate(({ BrowserWindow }) => {
+    globalThis.__mimiForm = (win) => {
+      const url = new URL(win.webContents.getURL() || "about:blank");
+      if (url.pathname.endsWith("/mimi-companion.html")) return "moving";
+      if (url.searchParams.get("popout") === "pet" && !url.searchParams.has("role"))
+        return "docked";
+      return null;
+    };
     globalThis.__mimi = { samples: 0, violations: [], seen: { docked: 0, moving: 0 } };
     globalThis.__mimiSampler = setInterval(() => {
       const kinds = BrowserWindow.getAllWindows()
         .filter((win) => !win.isDestroyed() && win.isVisible())
-        .map((win) => win.webContents.getURL())
-        .map((url) =>
-          url.includes("popout=pet")
-            ? "docked"
-            : url.endsWith("/mimi-companion.html")
-              ? "moving"
-              : "",
-        )
+        .map(globalThis.__mimiForm)
         .filter(Boolean);
       globalThis.__mimi.samples++;
       for (const kind of kinds) globalThis.__mimi.seen[kind]++;
@@ -144,12 +144,8 @@ const visibleForms = (app) =>
   app.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows()
       .filter((win) => !win.isDestroyed() && win.isVisible())
-      .map((win) => ({ url: win.webContents.getURL(), bounds: win.getBounds() }))
-      .filter(({ url }) => url.includes("popout=pet") || url.endsWith("/mimi-companion.html"))
-      .map(({ url, bounds }) => ({
-        form: url.includes("popout=pet") ? "docked" : "moving",
-        bounds,
-      })),
+      .map((win) => ({ form: globalThis.__mimiForm(win), bounds: win.getBounds() }))
+      .filter(({ form }) => form),
   );
 const presence = (main) => main.evaluate(() => window.codeshell.pet.getPresence());
 async function settled(run, expected) {
@@ -320,6 +316,102 @@ try {
 
   // Final state to restore: moving, 240, dragged to a known position.
   overlay = await companionPage(run.app);
+  // Native cursor sampling must continue while the transparent renderer cannot
+  // dispatch mouseenter. Observe the native read without changing its result.
+  await run.app.evaluate(({ BrowserWindow }) => {
+    const wc = BrowserWindow.getAllWindows().find((w) =>
+      w.webContents.getURL().endsWith("/mimi-companion.html"),
+    ).webContents;
+    const original = wc.getZoomFactor;
+    wc.__pointerSamples = [];
+    wc.getZoomFactor = function () {
+      wc.__pointerSamples.push(Date.now());
+      return original.call(this);
+    };
+    wc.__restorePointerProbe = () => {
+      wc.getZoomFactor = original;
+    };
+  });
+  await until(
+    () =>
+      run.app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows().some((w) => w.webContents.__pointerSamples?.length),
+      ),
+    "No native pointer samples",
+  );
+  const hold = await overlay.evaluate(() => {
+    const from = Date.now();
+    while (Date.now() < from + 1000) {
+      /* Delay only this fixture-owned renderer. */
+    }
+    return [from, Date.now()];
+  });
+  const samples = await run.app.evaluate(({ BrowserWindow }) => {
+    const wc = BrowserWindow.getAllWindows().find(
+      (w) => w.webContents.__pointerSamples,
+    ).webContents;
+    wc.__restorePointerProbe();
+    return wc.__pointerSamples;
+  });
+  assert(
+    samples.filter((t) => t > hold[0] && t < hold[1]).length >= 3,
+    "Main lost the OS pointer while the renderer was busy",
+  );
+  receipt.checks.push(
+    "Main continued sampling the OS pointer during a one-second companion renderer stall",
+  );
+  await overlay.evaluate(() => window.mimiCompanion.openChat());
+  const bubble = await until(
+    () =>
+      run.app.windows().find((page) => new URL(page.url()).searchParams.get("role") === "bubble"),
+    "Missing standalone chat bubble",
+  );
+  const input = bubble.locator("form input:visible").first();
+  await input.fill("Mimi typing fixture");
+  await until(
+    () =>
+      run.app.evaluate(({ BrowserWindow }) => {
+        const windows = BrowserWindow.getAllWindows();
+        const companion = windows.find((w) =>
+          w.webContents.getURL().endsWith("/mimi-companion.html"),
+        );
+        const chat = windows.find(
+          (w) =>
+            new URL(w.webContents.getURL() || "about:blank").searchParams.get("role") === "bubble",
+        );
+        return (
+          chat?.isFocused() &&
+          chat.isAlwaysOnTop() &&
+          companion?.isVisible() &&
+          !companion.isAlwaysOnTop()
+        );
+      }),
+    "Focused bubble did not stay above the moving companion while typing",
+  );
+  assert.equal(await input.inputValue(), "Mimi typing fixture");
+  await input.fill("");
+  await input.press("Escape");
+  await until(
+    () =>
+      run.app.evaluate(({ BrowserWindow }) => {
+        const windows = BrowserWindow.getAllWindows();
+        return (
+          windows.some(
+            (w) => w.webContents.getURL().endsWith("/mimi-companion.html") && w.isAlwaysOnTop(),
+          ) &&
+          !windows.some(
+            (w) =>
+              w.isVisible() &&
+              new URL(w.webContents.getURL() || "about:blank").searchParams.get("role") ===
+                "bubble",
+          )
+        );
+      }),
+    "Companion did not regain its window level after the bubble closed",
+  );
+  receipt.checks.push(
+    "typing in the native chat bubble kept it above the companion; closing restored the companion's level",
+  );
   const pinned = {
     x: Math.round(display.workArea.x + display.workArea.width * 0.6),
     y: Math.round(display.workArea.y + display.workArea.height * 0.35),

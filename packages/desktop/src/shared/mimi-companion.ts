@@ -129,6 +129,7 @@ export interface MimiCompanionApi {
   onState(listener: (state: MimiCompanionState) => void): () => void;
   ready(result?: { error?: string }): void;
   interaction(phase: "hover" | "leave" | "begin" | "end"): void;
+  pointerRegions?(regions: import("./mimi-pointer-regions.js").MimiPointerRegions): void;
   move(position: { x: number; y: number }): void;
   openChat(): Promise<void>;
   /** Open the shared bubble on its work list (the badge was clicked). */
