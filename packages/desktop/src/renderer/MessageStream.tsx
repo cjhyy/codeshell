@@ -241,8 +241,9 @@ export function MessageStream({
   }, []);
   const [selectionOpen, setSelectionOpen] = useState(false);
   const [selectionTurns, setSelectionTurns] = useState<SelectableContextTurn[]>([]);
-  // Picked turn indexes. Turns need not be adjacent: each is copied verbatim.
+  // Picked turn indexes in source order. Turns need not be adjacent.
   const [selectedTurns, setSelectedTurns] = useState<ReadonlySet<number>>(new Set());
+  const [includeToolHistory, setIncludeToolHistory] = useState(false);
   const [selectionStatus, setSelectionStatus] = useState<"idle" | "loading" | "packaging">("idle");
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const selectionLoadEpochRef = useRef(0);
@@ -304,6 +305,7 @@ export function MessageStream({
     setSelectionOpen(true);
     setSelectionStatus("loading");
     setSelectionError(null);
+    setIncludeToolHistory(false);
     try {
       const raw = await window.codeshell.getSessionRawEvents(engineSessionId);
       if (loadEpoch !== selectionLoadEpochRef.current) return;
@@ -372,6 +374,7 @@ export function MessageStream({
         sourceSessionId,
         mode: "selection",
         ranges: selectedTurnRanges(selectionTurns, selectedTurns),
+        includeToolHistory,
       });
       if (result.mode !== "selection") throw new Error("Unexpected fork response");
       const selectedTitle = selectionTurns[Math.min(...selectedTurns)]?.preview.trim();
@@ -393,10 +396,10 @@ export function MessageStream({
   };
 
   const selectedTurnCount = selectedTurns.size;
-  const selectedHandoffChars = selectionTurns.reduce(
-    (total, turn, index) => total + (selectedTurns.has(index) ? turn.handoffChars : 0),
-    0,
-  );
+  const selectedHandoffChars = selectionTurns.reduce((total, turn, index) => {
+    if (!selectedTurns.has(index)) return total;
+    return total + (includeToolHistory ? turn.handoffChars : turn.conversationChars);
+  }, 0);
   const handoffOverLimit =
     handoffCharLimit !== undefined && selectedHandoffChars > handoffCharLimit;
 
@@ -518,7 +521,16 @@ export function MessageStream({
         case "task_list":
           return null;
         case "context_boundary":
-          return <ContextBoundaryView key={m.id} message={m} />;
+          return (
+            <ContextBoundaryView
+              key={m.id}
+              message={m}
+              cwd={cwd}
+              sessionId={localRuntime ? engineSessionId : undefined}
+              sessionMainRootId={rootId}
+              rootStatus={rootStatus}
+            />
+          );
         case "goal_progress":
           return <GoalProgressView key={m.id} message={m} onExtend={onExtendGoal} />;
         case "ask_user":
@@ -933,6 +945,18 @@ export function MessageStream({
                         : "chat.contextPackage.selectionHint",
                     )}
                   </p>
+                  {selectedTurnCount > 0 && (
+                    <label className="mt-2 flex w-fit cursor-pointer items-center gap-2 text-xs text-foreground">
+                      <input
+                        type="checkbox"
+                        className="size-3.5 shrink-0 accent-primary"
+                        checked={includeToolHistory}
+                        disabled={selectionStatus !== "idle"}
+                        onChange={(event) => setIncludeToolHistory(event.currentTarget.checked)}
+                      />
+                      {t("chat.contextPackage.includeToolHistory")}
+                    </label>
+                  )}
                   {handoffOverLimit && (
                     <p className="mt-1 text-[11px] leading-4 text-amber-600" role="alert">
                       {t("chat.contextPackage.overLimit", {
