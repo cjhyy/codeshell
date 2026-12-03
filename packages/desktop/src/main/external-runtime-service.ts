@@ -223,6 +223,7 @@ export class ExternalRuntimeService {
       finalizeOperations: (reason: TerminalReason) => TerminalReason;
       toolTurnAbort?: AbortController;
       providerTurn?: symbol;
+      pausedGoalForTurn?: GoalConfig;
       profileControl?: ExternalRuntimeProfileControl;
       modelTrace?: ReturnType<typeof startExternalRuntimeTrace>;
       /** Serializes turns so one recorder can never be reset by an overlapping send. */
@@ -1028,9 +1029,21 @@ export class ExternalRuntimeService {
           if (!lifecycle.active) throw new Error("This external runtime has been replaced");
           if (name === "complete_goal" && operations.current?.hasUnverifiedWrites())
             return JSON.stringify({ ok: false, error: EXTERNAL_UNVERIFIED_WRITE_NOTICE });
+          const entry = this.sessions.get(request.sessionId);
+          const pausedGoal =
+            entry?.lifecycle === lifecycle &&
+            lifecycle.turnActive &&
+            entry.toolTurnAbort?.signal.aborted === false
+              ? entry.pausedGoalForTurn
+              : undefined;
           const operation = () =>
-            runExternalGoalTool(this.goals, request.sessionId, name, args, () =>
-              this.awaitsBackground(request.sessionId),
+            runExternalGoalTool(
+              this.goals,
+              request.sessionId,
+              name,
+              args,
+              () => this.awaitsBackground(request.sessionId),
+              pausedGoal,
             );
           return context?.streamCallback
             ? this.withGoalOutput(
@@ -1595,6 +1608,12 @@ export class ExternalRuntimeService {
         (event) => initialGoalEvents.push(event),
         () => this.goals.start(sessionId, turnInput.goal, turnInput.disableGoal, resumes),
       );
+      // Only a fresh user submission can settle the paused version it saw.
+      // A provider interrupted by Pause has no authority over that revision.
+      const pausedGoal =
+        !goalRun && resumes && !turnInput.disableGoal && inheritedGoal?.paused
+          ? inheritedGoal
+          : undefined;
       let logicalRunId: string | undefined;
       const publishGoalOutput = (event: StreamEvent) => {
         if (
@@ -1644,10 +1663,13 @@ export class ExternalRuntimeService {
       } = turnInput;
       const withBackground = (text: string, background?: string) =>
         background ? `${text}\n\n<system-reminder>\n${background}\n</system-reminder>` : text;
-      let nextInput: ExternalRuntimeTurnInput = goalRun
+      const goalInstruction = goalRun
+        ? this.goals.instruction(goalRun)
+        : pausedGoal && this.goals.pausedInstruction(pausedGoal);
+      let nextInput: ExternalRuntimeTurnInput = goalInstruction
         ? {
             ...providerInput,
-            text: `${providerInput.text}\n\n${this.goals.instruction(goalRun)}`,
+            text: `${providerInput.text}\n\n${goalInstruction}`,
           }
         : providerInput;
       let finalOutcome: ExternalRuntimeTurnOutcome | undefined;
@@ -1696,13 +1718,14 @@ export class ExternalRuntimeService {
                   return entry.recorder.finishIfMissing();
               }
               const user = entry.recorder.beginTurn(
-                goalRun && providerRound === 0 ? providerInput : nextInput,
+                goalInstruction && providerRound === 0 ? providerInput : nextInput,
                 providerRound > 0,
                 externalRunTrigger(turnInput, initialBackground !== undefined),
               );
               prepared = true;
               const runId = entry.recorder.outputRunId;
               entry.toolTurnAbort = new AbortController();
+              entry.pausedGoalForTurn = pausedGoal;
               if (providerRound === 0) {
                 // A failed new lease must never finalize the preceding submission.
                 entry.operations.current = undefined;
@@ -1928,6 +1951,7 @@ export class ExternalRuntimeService {
           entry.lifecycle.turnActive = false;
           entry.toolTurnAbort?.abort("External submission ended");
           entry.providerTurn = undefined;
+          entry.pausedGoalForTurn = undefined;
         }
       };
       const outcome = await runProviderRounds();
