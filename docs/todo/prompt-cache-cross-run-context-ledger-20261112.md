@@ -2,7 +2,7 @@
 
 - 更新：2026-11-13。
 - 基线：`main` @ `006bee8c5`；第 1、2 节的损失数字和第 6 节的探针保留为历史背景，不代表最终提交的测试结果。
-- 状态：已在 `codex/core/prompt-cache-session-completion` 分支实现，尚未合并。最终提交的离线验证与 CI 结果以 PR 为准。
+- 状态：已通过 #363 合入。11 月试验记录与后续复测采用各自的时间窗口，后续工作见路线图 PF-7 至 PF-9。
 - 关系：承接 [工具发现前缀冻结](prompt-cache-append-only-tool-discovery-20261111.md) 和 PR #316 的双断点；缓存模型见 [Prompt 缓存优化 §五](prompt-cache-optimization.md#五缓存模型2026-11-12)。
 - 历史探针：[prompt-cache-probes-20261112/](prompt-cache-probes-20261112/)。
 

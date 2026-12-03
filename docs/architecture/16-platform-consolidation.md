@@ -1,7 +1,7 @@
 # 16 · 平台层收敛技术方案
 
-> 状态：v1.6（2026-11-22），同步 0.12 工作台握手、worker 归属与两类续传。各批次进度见文末和首版实施计划。
-> 基线：codeshell `main @ 08eaa4369`（0.9.41 源码已合入、尚未正式发布；v0.9.40 之后 97 个提交）；codeshell-services `main @ a5958f0`（锁定 `@cjhyy/code-shell-server` 0.9.38）
+> 2026-12-03 复核。桌面 Host 与工作台握手已在 0.12 主线，下一轮平台层对表见路线图 FE-4。原方案及各批次进度保留在下文。
+> 当前核对基线为 CodeShell `25c2044e2`（源码 0.12.0-rc.5）和 services `2c981b6`（公开依赖的 Server 为 0.10.1）。部署端三仓组合仍需 PA-3 验证。
 > 对照：Codex（本机 ChatGPT.app 26.1002.52244 安装包、本仓库第 15 章）、Claude Code（公开设计）
 > 上游文档：[15 · Codex 对比与路线](15-codex-harness-comparison-and-roadmap.md)（Protocol v2 契约与术语以该章为准）
 > 并行文档：[统一工作台规划](../todo/unified-desktop-web-mobile-workbench-plan.md)（产品模型）、[项目本地与云端运行 V2](../todo/project-cloud-runtime-v2-plan.md)（运行位置）、Browser Panel Runtime 设计（该文档从未入库）
@@ -73,7 +73,7 @@ Desktop 已将会话输出、worker 生命周期、索引和任务投影接入�
 | `__workspace_action__`                                                                                                                                                                                                                                       | 切换会话工作区               | **未处理**                                                                                          |
 | `__panel_action__`                                                                                                                                                                                                                                           | 渲染进程的面板注册表         | 已处理（`headless-server.ts` 的 approval 拦截分支）                                                 |
 | `__ask_user__`                                                                                                                                                                                                                                               | 渲染进程                     | 租给 Web 标签页处理                                                                                 |
-| `desktop/*` 请求共 10 个：`credentialResolve`、`credentialSnapshot`、`credentialMaterializeCookie`、`oauthAccessResolve`、`localOAuthLinkAction`、`localOAuthLinkActionCancel`、`remoteLinkAction`、`modelRequestSign`、`automationCreate`、`operationBatch` | `agent-bridge.ts` 处理       | 凭据类靠 `CODE_SHELL_CREDENTIAL_ACCESS=local` 绕开；`automationCreate` 和 `operationBatch` 无人应答 |
+| `desktop/*` 请求共 11 个：`credentialResolve`、`credentialSnapshot`、`credentialMaterializeCookie`、`oauthAccessResolve`、`localOAuthLinkAction`、`localOAuthLinkActionCancel`、`remoteLinkAction`、`mcpLinkAction`、`modelRequestSign`、`automationCreate`、`operationBatch` | `agent-bridge.ts` 处理       | 凭据类靠 `CODE_SHELL_CREDENTIAL_ACCESS=local` 绕开；`automationCreate` 和 `operationBatch` 无人应答 |
 
 - S0 已处理（serve）：`desktop/*` 请求立即返回 JSON-RPC `-32601`（`failure: "unsupported"`），不再广播给 Web 标签页；`__browser_action__`、`__credential_action__`、`__workspace_action__`（passcode 模式下还有 `__panel_action__`）立即应答 `{ ok: false, failure: "unsupported", capability }`。逐项清单见 [S0 协议清点](../todo/platform-s0-protocol-inventory.md)，遗留见 9.2。
 

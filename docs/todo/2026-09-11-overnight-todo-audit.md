@@ -222,12 +222,12 @@
 | [mimi-chat-replay-2026-09-06.md](mimi-chat-replay-2026-09-06.md)                                                           | 当前实现或历史验证记录；外部验收单独计           |        0 |
 | [mimi-im-session-bridge-design.md](mimi-im-session-bridge-design.md)                                                       | 主体已落地 + 后续/旧设计混合，需按阶段看         |        0 |
 | [mimi-im-session-bridge-review-2026-09-03.md](mimi-im-session-bridge-review-2026-09-03.md)                                 | 主体已落地 + 后续/旧设计混合，需按阶段看         |        0 |
-| [mobile-remote-optimizations.md](mobile-remote-optimizations.md)                                                           | 历史/实施依据，原状态可能过期                    |        0 |
+| [mobile-remote-optimizations.md](../archive/mobile-remote-optimizations.md)                                                           | 历史/实施依据，原状态可能过期                    |        0 |
 | [multi-folder-local-project-plan.md](multi-folder-local-project-plan.md)                                                   | 主体已落地 + 后续/旧设计混合，需按阶段看         |        0 |
 | [parent-child-bidirectional-notification-phase0-design.md](parent-child-bidirectional-notification-phase0-design.md)       | 主体已落地 + 后续/旧设计混合，需按阶段看         |        0 |
 | [prompt-cache-optimization.md](prompt-cache-optimization.md)                                                               | 主体已落地 + 后续/旧设计混合，需按阶段看         |        0 |
 | [roadmap.md](roadmap.md)                                                                                                   | 早期产品方向；不是当前缺陷清单                   |        0 |
-| [session-cumulative-cache-usage-plan.md](session-cumulative-cache-usage-plan.md)                                           | 历史/实施依据，原状态可能过期                    |        0 |
+| [session-cumulative-cache-usage-plan.md](../archive/session-cumulative-cache-usage-plan.md)                                           | 历史/实施依据，原状态可能过期                    |        0 |
 | [shared-web-workbench.md](shared-web-workbench.md)                                                                         | 当前实现或历史验证记录；外部验收单独计           |        0 |
 | [small-features-2026-07-10/PIPELINE-SUMMARY-CORE.md](small-features-2026-07-10/PIPELINE-SUMMARY-CORE.md)                   | 历史计划/实施记录；已落地批次，局部后续见正文    |        0 |
 | [small-features-2026-07-10/PIPELINE-SUMMARY-CROSSCUT.md](small-features-2026-07-10/PIPELINE-SUMMARY-CROSSCUT.md)           | 历史计划/实施记录；已落地批次，局部后续见正文    |        0 |
