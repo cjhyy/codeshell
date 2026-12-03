@@ -1,3 +1,4 @@
+import type { OutputAudiences, AudienceOutput } from "../../shared/output-audiences.js";
 import type { IpcMainEvent } from "electron";
 import type { DesktopHostIdentity } from "../../shared/desktop-host-protocol.js";
 import type { WorkbenchIngressAdapter } from "./ingress-wire.js";
@@ -34,6 +35,8 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
     number,
     { resolve(value?: Snapshot): void; reject(error: Error): void }
   >();
+  private audiences: OutputAudiences = { windows: [] };
+  private readonly audienceListeners = new Set<(outputs: AudienceOutput[]) => void>();
   private readonly outputListeners = new Set<(frame: OutputPublication) => void>();
   private deltaInterest: { all: boolean; sessions: string[] } = { all: false, sessions: [] };
   private readonly handling = new AsyncLocalStorage<WorkerInstance>();
@@ -90,6 +93,8 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
     port.start();
     this.boundOnce = true;
     for (const ready of this.startupWaiters) ready();
+    if (this.audiences.viewers?.length || this.audiences.windows.length)
+      this.post({ type: "output-audiences", bindings: this.audiences });
     if (this.deltaInterest.all || this.deltaInterest.sessions.length)
       this.post({ type: "delta-interest", ...this.deltaInterest });
   }
@@ -192,6 +197,16 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
         .catch(fail);
       return;
     }
+    if (message.type === "audience-output") {
+      for (const listener of this.audienceListeners) {
+        try {
+          listener(message.outputs);
+        } catch (error) {
+          this.options.log?.("audience.delivery_failed", { error: String(error) });
+        }
+      }
+      return;
+    }
     if (message.type === "frames") {
       for (const frame of message.frames)
         for (const listener of this.outputListeners) {
@@ -248,6 +263,16 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
     }
   }
 
+  setOutputAudiences(bindings: OutputAudiences): void {
+    this.audiences = bindings;
+    this.post({ type: "output-audiences", bindings });
+  }
+  onAudienceOutput(listener: (outputs: AudienceOutput[]) => void): () => void {
+    this.audienceListeners.add(listener);
+    return () => {
+      this.audienceListeners.delete(listener);
+    };
+  }
   setDeltaInterest(all: boolean, sessions: string[]): void {
     this.deltaInterest = { all, sessions };
     this.post({ type: "delta-interest", all, sessions });
