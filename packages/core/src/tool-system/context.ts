@@ -421,6 +421,8 @@ export interface ToolContext {
   runScopedServices?: Readonly<Record<string, unknown>>;
   /** UI-backed AskUserQuestion handler. Undefined → headless mode. */
   askUser?: AskUserFn;
+  /** Pause the owning tool's execution budget while a host waits for its user's decision. */
+  beginUserDecisionWait?: () => { signal: AbortSignal; finish(): void };
   /** Nonblocking question delivery. Undefined → this host does not support it. */
   askUserAsync?: AskUserAsyncFn;
   /** Sub-agent spawner (Agent tool). Undefined → Agent tool unavailable. */
@@ -631,6 +633,8 @@ export interface ToolContext {
    * docs/superpowers/specs/2026-06-16-browser-automation-mvp.md.
    */
   browser?: import("./browser-bridge.js").BrowserBridge;
+  /** The reviewed browser tools execute on an interactive host outside this context. */
+  delegatedBrowserAvailable?: boolean;
   /**
    * Host-backed workspace switch bridge. Desktop wires this to Electron main so
    * the model's SwitchSessionWorkspace tool goes through the same path as the UI

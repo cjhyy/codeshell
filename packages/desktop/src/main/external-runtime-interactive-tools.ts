@@ -1,0 +1,121 @@
+import type { BuiltinTool, ToolContext } from "@cjhyy/code-shell-core/extension";
+
+type MainToolHandler = NonNullable<BuiltinTool["executeOnInteractiveHost"]>;
+type MainContext = Parameters<MainToolHandler>[1];
+type MainBindings = Omit<MainContext, "signal" | "streamCallback" | "modelSupportsVision">;
+
+/** Data passed from an admitted tool call. Session identity and host capabilities are bound locally. */
+export interface ExternalMainToolRequest {
+  name: string;
+  args: Record<string, unknown>;
+  modelSupportsVision: boolean;
+}
+
+export type ExternalMainToolDispatch = (
+  request: ExternalMainToolRequest,
+  call: Pick<ToolContext, "signal" | "streamCallback" | "beginUserDecisionWait">,
+) => ReturnType<MainToolHandler>;
+
+/** Bind only this catalog's interactive handlers to the Main-owned session. */
+export function createExternalMainToolDispatch(
+  catalog: readonly BuiltinTool[],
+  bindings: () => MainBindings,
+  captureAuthority: () => () => boolean,
+): ExternalMainToolDispatch {
+  const handlers = new Map(
+    catalog.flatMap((tool) =>
+      tool.executeOnInteractiveHost
+        ? [[tool.definition.name, tool.executeOnInteractiveHost] as const]
+        : [],
+    ),
+  );
+  return async (
+    { name, args, modelSupportsVision },
+    { signal, streamCallback, beginUserDecisionWait },
+  ) => {
+    const handler = handlers.get(name);
+    if (!handler) throw new Error("Tool is not registered on this interactive host");
+    const isCurrent = captureAuthority();
+    let open = true;
+    function assertActive() {
+      signal?.throwIfAborted();
+      if (!open || !isCurrent()) throw new Error("External runtime authority was revoked");
+    }
+    assertActive();
+    const context = bindings();
+    try {
+      const result = await handler(args, {
+        ...context,
+        signal,
+        modelSupportsVision,
+        askUser:
+          context.askUser &&
+          (async (question, options) => {
+            assertActive();
+            const wait = beginUserDecisionWait?.();
+            try {
+              const signals = [signal, options?.signal, wait?.signal].filter(
+                (value): value is AbortSignal => !!value,
+              );
+              const questionSignal = signals.length ? AbortSignal.any(signals) : undefined;
+              questionSignal?.throwIfAborted();
+              const answer = await context.askUser!(question, {
+                ...options,
+                signal: questionSignal,
+              });
+              questionSignal?.throwIfAborted();
+              assertActive();
+              return answer;
+            } finally {
+              wait?.finish();
+            }
+          }),
+        injectCredentialToBrowser:
+          context.injectCredentialToBrowser &&
+          ((...args) => {
+            assertActive();
+            return context.injectCredentialToBrowser!(...args);
+          }),
+        streamCallback:
+          streamCallback &&
+          ((event) => {
+            if (open && !signal?.aborted && isCurrent()) return streamCallback(event);
+          }),
+      });
+      assertActive();
+      return result;
+    } finally {
+      open = false;
+    }
+  };
+}
+
+/** Keep every catalog declaration and replace only the executor at the host boundary. */
+export function delegateExternalMainTools(
+  catalog: readonly BuiltinTool[],
+  dispatch: ExternalMainToolDispatch,
+): BuiltinTool[] {
+  return catalog.map((tool) => {
+    if (!tool.executeOnInteractiveHost) return tool;
+    const { definition, exposure } = tool;
+    return {
+      definition,
+      exposure,
+      execute: (args, context) => {
+        const { __signal, ...input } = args;
+        return dispatch(
+          {
+            name: definition.name,
+            args: input,
+            modelSupportsVision: context?.modelSupportsVision === true,
+          },
+          {
+            signal: context?.signal ?? (__signal instanceof AbortSignal ? __signal : undefined),
+            streamCallback: context?.streamCallback,
+            beginUserDecisionWait: context?.beginUserDecisionWait,
+          },
+        );
+      },
+    };
+  });
+}

@@ -1604,6 +1604,49 @@ describe("ExternalRuntimeService", () => {
     await svc.stopAll();
   });
 
+  test("Panel reaches only its Main session while the provider turn is active", async () => {
+    const recipients: string[] = [];
+    const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
+      toolContextOverrides: (id: string) => ({
+        browser: {},
+        panels: {
+          list: async () => {
+            recipients.push(id);
+            return { items: [{ id: "audit", title: "Audit", source: "builtin" }] };
+          },
+          open: async (panelId: string) => ({ ok: true, panelId }),
+        },
+      }),
+    });
+    await svc.start(request);
+    try {
+      const hostContext = starts[0]!.contextOverrides;
+      expect(hostContext).toMatchObject({ delegatedBrowserAvailable: true });
+      expect(hostContext).not.toHaveProperty("browser");
+      expect(hostContext).not.toHaveProperty("panels");
+      expect(hostContext).not.toHaveProperty("injectCredentialToBrowser");
+      const registry = starts[0]!.registry as ToolRegistry;
+      const list = () => registry.executeTool("Panel", { action: "list" });
+      expect(await list()).toMatchObject({
+        isError: true,
+        error: expect.stringMatching(/revoked/),
+      });
+      let during;
+      providerSend = async () => {
+        during = await list();
+      };
+      await svc.send(request.sessionId, { text: "List panels", disableGoal: true }, 77);
+      expect(during).toMatchObject({ isError: false, result: "audit\tAudit\tbuiltin" });
+      expect(await list()).toMatchObject({
+        isError: true,
+        error: expect.stringMatching(/revoked/),
+      });
+      expect(recipients).toEqual([request.sessionId]);
+    } finally {
+      await svc.stopAll();
+    }
+  });
+
   test("Host tool execution records one canonical span in the active physical trace", async () => {
     const cwd = join(testHome, "trace-workspace");
     mkdirSync(cwd);

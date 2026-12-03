@@ -358,7 +358,9 @@ export function createSessionToolHost(options: CreateSessionToolHostOptions): Se
     toolVisibility: buildToolVisibility({
       ...options.visibility,
       contextStrategy: undefined,
-      hasBrowserAutomation: options.contextOverrides?.browser !== undefined,
+      hasBrowserAutomation:
+        options.contextOverrides?.browser !== undefined ||
+        options.contextOverrides?.delegatedBrowserAvailable === true,
     }),
     // Belt and braces with the exposure check in execute(): the executor
     // enforces this too, so a future refactor that loses one still fails closed.
@@ -433,7 +435,7 @@ export function createSessionToolHost(options: CreateSessionToolHostOptions): Se
       isSubAgent: options.visibility.isSubAgent,
       contextStrategy: undefined,
       workspace: this.workspace,
-      hasBrowserAutomation: this.browser !== undefined,
+      hasBrowserAutomation: this.browser !== undefined || this.delegatedBrowserAvailable === true,
       sessionMessageTargets: this.sessionMessages?.targets ?? liveVisibility.sessionMessageTargets,
     });
     const snapshot = prepareToolPolicySnapshot({

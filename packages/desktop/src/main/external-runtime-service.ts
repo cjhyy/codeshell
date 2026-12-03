@@ -23,6 +23,7 @@ import { ExternalRuntimeViews, observedLifecycle } from "./external-runtime-view
 import { ExternalRuntimeProfileControl } from "./external-runtime-profile-control.js";
 import {
   createExternalRuntimeToolSurface,
+  externalToolHostContext,
   externalRuntimePermissionPolicy,
 } from "./external-runtime-tool-profile.js";
 import {
@@ -49,7 +50,11 @@ import {
   type StreamEvent,
   type TerminalReason,
 } from "@cjhyy/code-shell-core";
-import { isFeatureEnabled, type ToolVisibilityInputs } from "@cjhyy/code-shell-core/extension";
+import {
+  isFeatureEnabled,
+  type ToolContext,
+  type ToolVisibilityInputs,
+} from "@cjhyy/code-shell-core/extension";
 import {
   canonicalKey,
   needsIndependentOutput,
@@ -923,6 +928,26 @@ export class ExternalRuntimeService {
         hostToolsEnabled: this.areHostToolsEnabled(),
         planMode: request.planMode === true,
         sessionId: request.sessionId,
+        mainToolBindings: () => ({
+          cwd: request.cwd,
+          sessionId: request.sessionId,
+          settingsScope: "full",
+          panels: contextOverrides.panels,
+          browser: contextOverrides.browser,
+          injectCredentialToBrowser: contextOverrides.injectCredentialToBrowser,
+          askUser: contextOverrides.askUser,
+        }),
+        captureMainToolAuthority: () => {
+          const entry = this.sessions.get(request.sessionId);
+          const turn = entry?.providerTurn;
+          return () =>
+            !!turn &&
+            entry?.lifecycle === lifecycle &&
+            entry.providerTurn === turn &&
+            lifecycle.active &&
+            lifecycle.turnActive &&
+            this.authorityStillCurrent(request.cwd, authority);
+        },
         mimiHost: () => this.deps.mimiTools?.(),
         readGoal: () => this.goals.read(request.sessionId),
         assertActive: () => {
@@ -1164,12 +1189,16 @@ export class ExternalRuntimeService {
       externalRuntimeBackgroundDelivery: this.deps.backgroundWork !== undefined,
       ...(this.deps.requestApproval
         ? {
-            askUser: async (question: string, options?: Record<string, unknown>) => {
+            askUser: async (
+              question: string,
+              options?: Parameters<NonNullable<ToolContext["askUser"]>>[1],
+            ) => {
               if (!lifecycle.active || !this.authorityStillCurrent(request.cwd, authority))
                 throw new Error("External runtime authority was revoked");
               const decision = await this.deps.requestApproval!(
                 request.sessionId,
-                askUserApprovalRequest(question, options),
+                askUserApprovalRequest(question, { ...options }),
+                ...(options?.signal ? [{ signal: options.signal }] : []),
               );
               return (
                 decision.answer ?? decision.reason ?? (decision.approved ? "approved" : "denied")
@@ -1271,7 +1300,9 @@ export class ExternalRuntimeService {
               },
             }
           : {}),
-        contextOverrides: contextOverrides as never,
+        contextOverrides: toolProfile
+          ? contextOverrides
+          : externalToolHostContext(contextOverrides),
         captureRunContext: () => {
           const entry = this.sessions.get(request.sessionId);
           if (entry?.operations !== operations || !lifecycle.active || !lifecycle.turnActive)
