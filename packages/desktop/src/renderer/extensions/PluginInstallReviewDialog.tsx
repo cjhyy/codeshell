@@ -1,3 +1,4 @@
+import { PluginHookDiagnostics } from "./PluginHookDiagnostics";
 import { AlertTriangle, Info, Loader2, ShieldAlert } from "lucide-react";
 import type { ReactNode } from "react";
 
@@ -112,6 +113,7 @@ export function PluginInstallReviewDialog({ busy, onCancel, onInstall, preview }
             </div>
           )}
 
+          <PluginHookDiagnostics items={preview.hookDiagnostics} />
           {preview.warnings.map((warning) => (
             <div
               key={warning.kind}

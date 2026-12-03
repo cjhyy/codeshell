@@ -71,13 +71,24 @@ function parameterEnd(command: string, start: number): number {
 }
 
 export function compilePosixPluginHookCommand(command: string): string {
+  return parsePosixPluginHookCommand(command);
+}
+
+function parsePosixPluginHookCommand(command: string, rootedPath?: (path: string) => void): string {
   if (!HAS_MACRO.test(command) || !hasActivePosixTemplate(command)) return command;
   let out = "";
   type Quote = "" | "'" | '"';
-  type Word = { literal: string; dynamic: boolean; template: boolean };
+  type Word = {
+    literal: string;
+    dynamic: boolean;
+    template: boolean;
+    rooted?: boolean;
+    pattern?: boolean;
+  };
   const emptyWord = (): Word => ({ literal: "", dynamic: false, template: false });
   let word = emptyWord();
   let words: Word[] = [];
+  let outputRedirect = false;
   const finishWord = () => {
     if (word.literal || word.dynamic || word.template) {
       // Compare quote/escape-decoded literal words: '-c', -""c, e\\val, etc.
@@ -92,7 +103,17 @@ export function compilePosixPluginHookCommand(command: string): string {
       ) {
         unsupported("shell control-flow or function syntax");
       }
+      if (
+        !outputRedirect &&
+        word.rooted &&
+        !word.dynamic &&
+        !word.pattern &&
+        word.literal.startsWith("/")
+      ) {
+        rootedPath?.(word.literal.slice(1));
+      }
       words.push(word);
+      outputRedirect = false;
     }
     word = emptyWord();
   };
@@ -137,6 +158,7 @@ export function compilePosixPluginHookCommand(command: string): string {
     wordStart: number;
     word: Word;
     words: Word[];
+    outputRedirect: boolean;
   }[] = [];
   for (let i = 0; i < command.length; ) {
     const char = command[i];
@@ -168,6 +190,7 @@ export function compilePosixPluginHookCommand(command: string): string {
     const macro = macroAt(command, i);
     if (macro) {
       word.template = true;
+      word.rooted = macro.name.endsWith("ROOT");
       // Only complete rooted path words are new host templates. In particular,
       // a placeholder embedded in `node -e`/JSON/program text is not path data.
       const prefix = command.slice(wordStart, i);
@@ -209,7 +232,8 @@ export function compilePosixPluginHookCommand(command: string): string {
     if (quote !== "'" && command.startsWith("$(", i)) {
       if (command.startsWith("$((", i)) unsupported("arithmetic expansion");
       word.dynamic = true;
-      substitutions.push({ quote, parentheses: 1, wordStart, word, words });
+      substitutions.push({ quote, parentheses: 1, wordStart, word, words, outputRedirect });
+      outputRedirect = false;
       word = emptyWord();
       words = [];
       quote = "";
@@ -230,6 +254,7 @@ export function compilePosixPluginHookCommand(command: string): string {
         wordStart = frame.wordStart;
         word = frame.word;
         words = frame.words;
+        outputRedirect = frame.outputRedirect;
         substitutions.pop();
         out += char;
         i++;
@@ -239,11 +264,14 @@ export function compilePosixPluginHookCommand(command: string): string {
     if ((char === "'" || char === '"') && (!quote || quote === char)) {
       quote = quote ? "" : char;
     } else if (!quote && /[\s;&|()<>]/.test(char)) {
-      if (/[\n;&|()<>]/.test(char)) finishCommand();
-      else finishWord();
+      if (/[\n;&|()<>]/.test(char)) {
+        finishCommand();
+        outputRedirect = char === ">" || (char === "|" && command[i - 1] === ">");
+      } else finishWord();
     } else if (quote !== "'" && char === "$" && /[A-Za-z0-9_@*#?$!-]/.test(command[i + 1] ?? "")) {
       word.dynamic = true;
     } else {
+      if (!quote && "*?[{}".includes(char)) word.pattern = true;
       word.literal += char;
     }
     if (!quote && /[\s;&|()<>]/.test(char)) wordStart = i + 1;
@@ -253,6 +281,44 @@ export function compilePosixPluginHookCommand(command: string): string {
   if (quote || substitutions.length) unsupported("unclosed shell syntax");
   finishCommand();
   return out;
+}
+
+function windowsWords(command: string) {
+  return [...command.matchAll(/'[^']*'|"[^"]*"|[^\s]+/g)];
+}
+
+/** Relative file references the bounded template parser can identify without running a shell. */
+export function literalPluginHookPaths(command: string, platform = process.platform): string[] {
+  if (!HAS_MACRO.test(command)) return [];
+  const paths = new Set<string>();
+  if (platform === "win32") {
+    for (const match of windowsWords(command)) {
+      const token = match[0];
+      const quoted = token[0] === '"' || token[0] === "'";
+      if (
+        quoted &&
+        (token.at(-1) !== token[0] ||
+          (command[match.index + token.length] && !/\s/.test(command[match.index + token.length])))
+      )
+        continue;
+      const word = quoted ? token.slice(1, -1) : token;
+      const macro = macroAt(word, 0);
+      if (!macro?.name.endsWith("ROOT")) continue;
+      const suffix = word.slice(macro.text.length);
+      if (!/^[\\/]/.test(suffix) || /[%!$*?^<>|&]/.test(suffix)) continue;
+      if (suffix.length > 1) paths.add(suffix.slice(1));
+    }
+  } else {
+    try {
+      parsePosixPluginHookCommand(command, (path) => {
+        if (path) paths.add(path);
+      });
+    } catch {
+      // Unsupported shell syntax has no reliable static interpretation.
+      return [];
+    }
+  }
+  return [...paths];
 }
 
 function windowsCommand(
@@ -265,7 +331,7 @@ function windowsCommand(
   // complete path words. Native cmd programs without these templates bypass us.
   if (/CODESHELL_PLUGIN_HOOK_PATH_/i.test(command))
     unsupported("an occupied Windows template namespace");
-  const words = [...command.matchAll(/'[^']*'|"[^"]*"|[^\s]+/g)];
+  const words = windowsWords(command);
   if (!words.length) unsupported("an empty Windows invocation");
   let replaced = 0;
   let previousEnd = 0;

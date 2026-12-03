@@ -615,3 +615,9 @@ export {
   sanitizeExternalChangedFilesProvenance,
   sanitizeGitBlobRef,
 } from "./session/external-file-provenance.js";
+
+export {
+  pluginHookDiagnostics,
+  type PluginHookDiagnostic,
+  type PluginHookDiagnostics,
+} from "./plugins/pluginHookIntegrity.js";

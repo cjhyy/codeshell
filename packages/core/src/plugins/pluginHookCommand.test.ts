@@ -2,7 +2,11 @@ import { describe, expect, test, afterAll } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
-import { compilePosixPluginHookCommand, preparePluginHookInvocation } from "./pluginHookCommand.js";
+import {
+  compilePosixPluginHookCommand,
+  literalPluginHookPaths,
+  preparePluginHookInvocation,
+} from "./pluginHookCommand.js";
 import { runPluginCommandHook } from "./pluginCommandHook.js";
 
 const names = ["CODESHELL_PLUGIN_ROOT", "PLUGIN_ROOT", "CODESHELL_PLUGIN_DATA", "PLUGIN_DATA"];
@@ -11,6 +15,28 @@ const temp = mkdtempSync(join(tmpdir(), "plugin-hook-template-"));
 afterAll(() => rmSync(temp, { recursive: true, force: true }));
 
 describe("approved plugin path template compiler", () => {
+  test("collects only literal rooted inputs with the platform's quoting rules", () => {
+    expect(
+      literalPluginHookPaths(
+        'tool "${PLUGIN_ROOT}/asset one" $PLUGIN_ROOT/fixed\\ file $PLUGIN_DATA/state ' +
+          '$PLUGIN_ROOT/*.js "$PLUGIN_ROOT/$LANG" > "$PLUGIN_ROOT/output" # $PLUGIN_ROOT/comment',
+        "linux",
+      ),
+    ).toEqual(["asset one", "fixed file"]);
+    expect(
+      literalPluginHookPaths(
+        'tool "$PLUGIN_ROOT/a" "$PLUGIN_ROOT/a" "$PLUGIN_ROOT/[name]"',
+        "linux",
+      ),
+    ).toEqual(["a", "[name]"]);
+    expect(
+      literalPluginHookPaths(
+        '"$PLUGIN_ROOT\\run.cmd" "$PLUGIN_ROOT\\assets\\hello world.txt" "$PLUGIN_ROOT\\%LANG%"',
+        "win32",
+      ),
+    ).toEqual(["run.cmd", "assets\\hello world.txt"]);
+  });
+
   test("keeps unrelated complex shell commands byte-for-byte", () => {
     for (const command of [
       "cat <<'EOF'\nunknown $VALUE `date`\nEOF",
