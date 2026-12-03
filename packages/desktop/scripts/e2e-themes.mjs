@@ -26,7 +26,6 @@ import {
   launchCodeShellElectron,
   makeIsolatedElectronHome,
   navigateSettingsMenu,
-  seedSessionCatalog,
 } from "./electron-harness.mjs";
 import { checkDockedPetWindow } from "./docked-pet-window.mjs";
 import { settingsNetworkGuard } from "./settings-network-guard.mjs";
@@ -455,7 +454,7 @@ async function sampleChatPixel(bytes) {
 
 try {
   if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
-  await seedViewOnlyWorkbench(isolated);
+  await seedViewOnlyWorkbench(isolated, [workspace]);
   await mkdir(isolated.codeShellHome, { recursive: true });
   await writeFile(
     join(isolated.codeShellHome, "settings.json"),
@@ -505,25 +504,7 @@ try {
   const errors = captureRendererErrors(win);
   await win.setViewportSize({ width: 1440, height: 960 });
   await chooseViewOnlyIfPrompted(win, 2_000);
-  await seedSessionCatalog(
-    win,
-    {
-      __no_repo__: {
-        sessions: [
-          {
-            id: sessionId,
-            engineSessionId: sessionId,
-            title: sessionTitle,
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-          },
-        ],
-        activeSessionId: null,
-      },
-    },
-    { replace: true },
-  );
-  await win.reload();
+  // Let the sidebar restore the session under the project recorded on disk.
   await win.getByRole("button", { name: sessionTitle, exact: true }).click();
   await chooseViewOnlyIfPrompted(win, 2_000);
   await win.getByRole("heading", { name: "Character Theme Preview" }).waitFor();
