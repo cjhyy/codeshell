@@ -145,6 +145,8 @@ CodeShell 已经把“这一轮为什么停”（`TerminalReason`）和“这一
 
 ### P4 Codex 运行时：补齐状态，不改结束判据
 
+TG-3 已实现。线程等待信号只用于展示；输入和审批仍由已有请求处理。每个拥有实验能力的连接在收到本轮结束后读取最多 16 个后台终端标识，超时或旧服务器不支持时照常报告原始终态。
+
 1. 处理 `thread/status/changed`：`active.waitingOnApproval / waitingOnUserInput` → 等用户（与审批卡片对齐，主要用于 Mimi 状态）；`systemError` → 记录错误。
 2. 一轮结束后，如果 app-server 开启了 experimental 能力，调用一次 `thread/backgroundTerminals/list`，把结果作为“附带的常驻进程”展示，**不计入 `pendingWork`**（X1：Codex 不会自动续轮）。未开启 experimental 就跳过，不为此开启。
 
