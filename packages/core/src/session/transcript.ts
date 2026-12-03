@@ -18,7 +18,13 @@ import {
 import { dirname } from "node:path";
 import { createHash } from "node:crypto";
 import { nanoid } from "nanoid";
-import type { TranscriptEvent, TranscriptEventType, Message, ContentBlock } from "../types.js";
+import type {
+  ArchiveAnchors,
+  TranscriptEvent,
+  TranscriptEventType,
+  Message,
+  ContentBlock,
+} from "../types.js";
 import type { EngineResult } from "../engine/types.js";
 import { logger } from "../logging/logger.js";
 import {
@@ -511,7 +517,7 @@ export class Transcript {
   }
 
   private appendDurableContextEvent(
-    type: "context_note" | "context_checkpoint",
+    type: "context_note" | "context_checkpoint" | "range_archive",
     data: Record<string, unknown>,
   ): TranscriptEvent | undefined {
     // A missing earlier event makes a durable cursor unreliable, even when
@@ -694,19 +700,14 @@ export class Transcript {
    * beginning". Idempotent on segmentId so a crash-replayed closure cannot
    * double-archive.
    */
-  appendRangeArchive(data: {
-    summary: string;
-    toClientMessageId: string;
-    fromClientMessageId?: string;
-    segmentId?: string;
-  }): TranscriptEvent | undefined {
+  appendRangeArchive(data: ArchiveAnchors & { summary: string }): TranscriptEvent | undefined {
     if (
       data.segmentId &&
       this.events.some((e) => e.type === "range_archive" && e.data.segmentId === data.segmentId)
     ) {
       return undefined;
     }
-    return this.append("range_archive", { ...data });
+    return this.appendDurableContextEvent("range_archive", { ...data });
   }
 
   appendError(error: string, details?: Record<string, unknown>): TranscriptEvent {

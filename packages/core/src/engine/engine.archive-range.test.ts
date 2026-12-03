@@ -66,6 +66,7 @@ describe("Engine.archiveTurnRange", () => {
 
     const result = await engine.archiveTurnRange("archive-a", { start: 2, end: 10 });
 
+    expect(result.persisted).toBe(false);
     expect(result.before).toBeGreaterThan(0);
     expect(result.after).toBeLessThan(result.before);
 
@@ -79,7 +80,7 @@ describe("Engine.archiveTurnRange", () => {
   it("returns before === after when no session is active", async () => {
     const { engine } = makeEngine();
     const result = await engine.archiveTurnRange("", { start: 0, end: 3 });
-    expect(result).toEqual({ before: 0, after: 0 });
+    expect(result).toEqual({ before: 0, after: 0, persisted: false });
   });
 
   it("leaves messages untouched for an empty window", async () => {
