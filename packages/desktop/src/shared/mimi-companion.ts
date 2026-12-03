@@ -59,8 +59,6 @@ export interface MimiCompanionWork {
   refused?: MimiCompanionRefusal;
   /** The current target window is covered/minimized/elsewhere, or closed. */
   visibility?: "hidden" | "closed";
-  /** Input operations so far in this run. */
-  steps?: number;
 }
 
 /** Work Mimi is keeping track of, as counts only: a badge over the moving character. */

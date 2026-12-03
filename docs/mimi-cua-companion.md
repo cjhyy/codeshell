@@ -119,10 +119,10 @@ Design: `docs/superpowers/specs/2026-11-28-cua-smoothness-design.md` §4–5.
   and one pose transform per frame, particles capped at 24). Atoms and rules
   are data in `motion-profile.ts`; `useCompanionMotion.ts` wires them into
   the window. The main process no longer times gestures.
-- **Work-state layer** (`WorkStateLayer.tsx`): window outline (amber while
-  held), step pill, lock-on, field focus, click ripple, completion check, and
-  a background card when the window is out of sight. Anchored to the target
-  window's frame from the host; nothing is drawn on other windows.
+- The work-state layer highlights the target control during input. A held
+  action shows a steady amber window outline and a short waiting message.
+  A covered window has a background card. Routine input does not animate
+  the window border or display an ordinal for each tool operation.
 - **Settings → Computer Use**: show highlights, animation intensity
   (light/standard/rich), pause while you use the target window, and motion
   rules (advanced, JSON diff with check / save and preview / restore).

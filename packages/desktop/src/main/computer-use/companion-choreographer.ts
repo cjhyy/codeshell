@@ -63,7 +63,6 @@ export class CompanionChoreographer {
   private disposed = false;
   private held = new Set<string>();
   private refused?: { reason: NonNullable<MimiCompanionWork["refused"]>; timer: unknown };
-  private steps = 0;
   /** Latest tracker verdict per window, `${pid}:${windowId}`. */
   private readonly windows = new Map<string, "hidden" | "closed" | undefined>();
 
@@ -95,7 +94,6 @@ export class CompanionChoreographer {
       ...(this.held.size ? { held: true } : {}),
       ...(this.refused ? { refused: this.refused.reason } : {}),
       ...(visibility ? { visibility } : {}),
-      ...(this.steps ? { steps: this.steps } : {}),
     };
     return Object.keys(work).length ? work : undefined;
   }
@@ -224,7 +222,6 @@ export class CompanionChoreographer {
       // Read-only metadata probes must not erase the input target or cut off
       // the gesture that the input is still completing.
       if (event.action === "observe") return;
-      this.steps++;
       if (this.host.suppressed()) return;
       this.host.beginGesture();
       this.clearIdle();
@@ -265,10 +262,7 @@ export class CompanionChoreographer {
 
   run(run: { sessionId: string; outcome: RunOutcome }): void {
     if (this.disposed) return;
-    if (this.active.size === 0) {
-      this.steps = 0;
-      this.held.clear();
-    }
+    if (this.active.size === 0) this.held.clear();
     if (this.host.suppressed() || run.outcome === "cancelled" || this.active.size > 0) return;
     this.clearIdle();
     const id = `run:${run.sessionId}:${this.host.now()}`;

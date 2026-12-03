@@ -31,11 +31,11 @@ const ELEMENT_ACTIONS = new Set(["click", "type", "key", "scroll", "drag"]);
 
 /** The base work state every character shows (design §8, D2/D3): pure, so it
  * is tested without a DOM. Element-level effects only while their operation
- * is current; window-level ones for the whole run; nothing on a window out of
+ * is current; a steady window cue while input is held; nothing on a window out of
  * sight, where a background card takes over. */
 export function baseWorkOverlays(
   state: Pick<MimiCompanionState, "stage" | "work" | "activity" | "target" | "visible">,
-  label: (key: "held" | "background" | "step", count?: number) => string,
+  label: (key: "held" | "background") => string,
   options: { highlights?: boolean; approaching?: boolean } = {},
 ): WorkOverlay[] {
   const work = state.work;
@@ -47,9 +47,7 @@ export function baseWorkOverlays(
         id: "card",
         kind: "card",
         tone: "work",
-        text: [label("background"), work.steps ? label("step", work.steps) : ""]
-          .filter(Boolean)
-          .join(" · "),
+        text: label("background"),
       },
     ];
   }
@@ -63,14 +61,13 @@ export function baseWorkOverlays(
         ? "done"
         : "work";
   const frame = state.stage?.window;
-  if (frame) {
-    overlays.push({ id: "outline", kind: "outline", rect: frame, tone });
-    const text = work?.held ? label("held") : work?.steps ? label("step", work.steps) : undefined;
-    // Keyed by its text, so a new step flips the pill instead of editing it.
-    if (text) overlays.push({ id: `pill-${text}`, kind: "pill", rect: frame, tone, text });
+  if (work?.held) {
+    if (frame) {
+      overlays.push({ id: "outline", kind: "outline", rect: frame, tone });
+      overlays.push({ id: "held", kind: "pill", rect: frame, tone, text: label("held") });
+    }
+    return overlays;
   }
-  // A held window keeps only its outline: the user is working there.
-  if (work?.held) return overlays;
   const element = state.stage?.element;
   const live = activity.phase === "start" && ELEMENT_ACTIONS.has(activity.action);
   if (element && live) {
@@ -102,12 +99,8 @@ export function WorkStateLayer(props: {
   approaching?: boolean;
 }) {
   const { t } = useT();
-  const label = (key: "held" | "background" | "step", count?: number) =>
-    key === "held"
-      ? t("pet.companion.heldForUser")
-      : key === "background"
-        ? t("pet.companion.windowOutOfSight")
-        : t("pet.companion.stepCount", { count: count ?? 0 });
+  const label = (key: "held" | "background") =>
+    t(key === "held" ? "pet.companion.heldForUser" : "pet.companion.windowOutOfSight");
   const overlays = [
     ...baseWorkOverlays(props.state, label, {
       highlights: props.highlights,

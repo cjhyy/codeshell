@@ -83,7 +83,6 @@ function script(run) {
       perch: "on-field",
       element: "text",
       stage: stage(field),
-      work: { steps: 1 },
       activity: {
         id: `op-1-${run}`,
         action: "type",
@@ -102,7 +101,6 @@ function script(run) {
       perch: "on-field",
       element: "text",
       stage: stage(field),
-      work: { steps: 1 },
       activity: { id: `op-1-${run}`, action: "type", phase: "end", startedAt: Date.now() + 300 },
     }),
     "end:type",
@@ -116,7 +114,6 @@ function script(run) {
       perch: "beside-target",
       element: "button",
       stage: stage(button),
-      work: { steps: 2 },
       activity: {
         id: `op-2-${run}`,
         action: "click",
@@ -132,7 +129,6 @@ function script(run) {
       position: t2,
       target: center(button),
       stage: stage(button),
-      work: { steps: 2 },
       activity: { id: `op-2-${run}`, action: "click", phase: "end", startedAt: Date.now() + 3100 },
     }),
     "end:click",

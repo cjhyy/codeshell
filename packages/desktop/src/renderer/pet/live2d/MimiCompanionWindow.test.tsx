@@ -465,7 +465,7 @@ describe("pointer on the character", () => {
 });
 
 describe("work state overlays", () => {
-  const label = (key: string, count?: number) => (count ? `${key}:${count}` : key);
+  const label = (key: string) => key;
   const win = { x: 10, y: 20, width: 400, height: 300 };
   const field = { x: 50, y: 60, width: 120, height: 24 };
   const base = {
@@ -477,17 +477,16 @@ describe("work state overlays", () => {
   const kinds = (state: Parameters<typeof baseWorkOverlays>[0], highlights?: boolean) =>
     baseWorkOverlays(state, label, { highlights }).map((overlay) => overlay.kind);
 
-  test("typing: window outline, pill with the step, lock-on and focus on the field", () => {
-    const overlays = baseWorkOverlays({ ...base, work: { steps: 3 } }, label);
-    expect(overlays.map((o) => o.kind)).toEqual(["outline", "pill", "lock-on", "focus-glow"]);
-    expect(overlays[1]!.text).toBe("step:3");
-    expect(overlays[2]!.rect).toEqual(field);
+  test("typing highlights only the field across consecutive actions", () => {
+    const overlays = baseWorkOverlays(base, label);
+    expect(overlays.map((o) => o.kind)).toEqual(["lock-on", "focus-glow"]);
+    expect(overlays[0]!.rect).toEqual(field);
   });
 
   test("a click ripples at the target; element effects end with the operation", () => {
     const click = { ...base, activity: { ...base.activity, action: "click" } } as const;
-    expect(kinds(click)).toEqual(["outline", "lock-on", "ripple"]);
-    expect(kinds({ ...click, activity: { ...click.activity, phase: "end" } })).toEqual(["outline"]);
+    expect(kinds(click)).toEqual(["lock-on", "ripple"]);
+    expect(kinds({ ...click, activity: { ...click.activity, phase: "end" } })).toEqual([]);
   });
 
   test("waiting for the user keeps only the amber outline and its pill", () => {
@@ -499,10 +498,10 @@ describe("work state overlays", () => {
   });
 
   test("a window out of sight shows only the background card", () => {
-    expect(kinds({ ...base, work: { visibility: "hidden", steps: 2 } })).toEqual(["card"]);
-    expect(
-      baseWorkOverlays({ ...base, work: { visibility: "closed", steps: 2 } }, label)[0]!.text,
-    ).toBe("background · step:2");
+    expect(kinds({ ...base, work: { visibility: "hidden" } })).toEqual(["card"]);
+    expect(baseWorkOverlays({ ...base, work: { visibility: "closed" } }, label)[0]!.text).toBe(
+      "background",
+    );
   });
 
   test("idle and highlights-off draw nothing", () => {

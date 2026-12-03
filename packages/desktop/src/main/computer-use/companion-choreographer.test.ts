@@ -283,7 +283,7 @@ describe("CompanionChoreographer", () => {
       op({ id: "p1", target: { x: 5, y: 6 }, targetSource: "pixel", pid: 3, windowId: 4 }),
     );
     expect(f.placed.at(-1)?.[0]).toEqual({ x: 5, y: 6 });
-    expect(f.choreographer.work).toEqual({ steps: 1 });
+    expect(f.choreographer.work).toBeUndefined();
     // The tracker says the window is covered: she stays where she is.
     f.choreographer.notice({ kind: "window", pid: 3, windowId: 4, visibility: "hidden" });
     expect(f.placed.at(-1)?.[0]).toBeUndefined();
