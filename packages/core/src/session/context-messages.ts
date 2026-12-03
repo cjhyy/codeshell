@@ -41,7 +41,7 @@ export interface HookReminderEventData {
 }
 
 export type ContextMessageMark =
-  | { kind: "ledger"; eventId: string }
+  | { kind: "ledger"; eventId: string; emission?: "snapshot" | "update" }
   | { kind: "hook-reminder"; eventId: string; reminder: HookReminderEventData };
 
 const marks = new WeakMap<Message, ContextMessageMark>();

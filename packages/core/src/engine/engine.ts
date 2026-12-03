@@ -3562,8 +3562,16 @@ export class Engine {
     });
 
     // Run turn loop
+    const profileId = toolCtx.toolVisibility?.behaviorProfile;
+    const contextSizeEvent =
+      process.env.CODE_SHELL_CONTEXT_SIZES === "1" && profileId
+        ? this.behaviorProfiles.get(profileId)?.contextSizeEvent
+        : undefined;
     const turnLoop = new TurnLoop(
       {
+        ...(contextSizeEvent && {
+          contextSizeDiagnostic: { event: contextSizeEvent, runId: session.state.runId },
+        }),
         model: modelFacade,
         toolExecutor,
         contextManager,

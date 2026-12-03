@@ -30,6 +30,12 @@ import {
 } from "./prompt-cache-diagnostics.js";
 
 export interface ModelCallRecordingOptions {
+  observeDispatch?: (
+    requestId: string,
+    system: string,
+    tools: ToolDefinition[],
+    messages: Message[],
+  ) => void;
   requestBoundary?: { step: number; assistantMessageId: string };
   sensitiveToolResultRedactions?: ReadonlyMap<string, string>;
   /** Cache boundary metadata; scopeId and headId are filled in by the facade. */
@@ -136,8 +142,9 @@ export class ModelFacade {
         this.requestBinding,
         { ...recordingOptions?.requestBoundary, logicalCallId: reqId },
         signal,
-        (requestSignal) =>
-          this.client.createMessage({
+        (requestSignal) => {
+          recordingOptions?.observeDispatch?.(reqId, systemPrompt, tools, messages);
+          return this.client.createMessage({
             requestBoundaryId: reqId,
             diagnosticRedactions: recordingOptions?.sensitiveToolResultRedactions,
             systemPrompt,
@@ -175,7 +182,8 @@ export class ModelFacade {
               headId: this.headId(systemPrompt, tools),
               ...recordingOptions?.promptCache,
             },
-          }),
+          });
+        },
       );
     } catch (err) {
       recordLLMError(sid, reqId, err, Date.now() - startMs);
@@ -248,8 +256,9 @@ export class ModelFacade {
         this.requestBinding,
         { ...recordingOptions?.requestBoundary, logicalCallId: reqId },
         signal,
-        (requestSignal) =>
-          this.client.createMessage({
+        (requestSignal) => {
+          recordingOptions?.observeDispatch?.(reqId, systemPrompt, tools, messages);
+          return this.client.createMessage({
             requestBoundaryId: reqId,
             diagnosticRedactions: recordingOptions?.sensitiveToolResultRedactions,
             systemPrompt,
@@ -262,7 +271,8 @@ export class ModelFacade {
               headId: this.headId(systemPrompt, tools),
               ...recordingOptions?.promptCache,
             },
-          }),
+          });
+        },
       );
     } catch (err) {
       recordLLMError(sid, reqId, err, Date.now() - startMs);

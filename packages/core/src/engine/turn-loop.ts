@@ -30,6 +30,7 @@ import { buildAgentDirectionMessage } from "../tool-system/builtin/agent-notific
 import type { LiveChildState } from "../tool-system/builtin/agent-registry.js";
 import { newTurnId } from "./turn-state.js";
 import { outputUserMessage } from "./run-output-user-message.js";
+import { measureRequestContext } from "./request-context-sizes.js";
 import { ModelFacade, type ModelCallRecordingOptions } from "./model-facade.js";
 import { formatFriendlyError } from "./friendly-error.js";
 import { ToolExecutor } from "../tool-system/executor.js";
@@ -172,6 +173,7 @@ export interface CtxOverheadStore {
 }
 
 export interface TurnLoopDeps {
+  contextSizeDiagnostic?: { event: string; runId?: string };
   model: ModelFacade;
   toolExecutor: ToolExecutor;
   contextManager: ContextManager;
@@ -896,9 +898,29 @@ export class TurnLoop {
   private modelCallRecordingOptions(
     messages: Message[],
     assistantMessageId: string = randomUUID(),
+    foreground = true,
   ): ModelCallRecordingOptions {
     notePromptRequest(this.deps.sessionId, messages);
+    const diagnostic = this.deps.contextSizeDiagnostic;
     return {
+      ...(foreground &&
+        diagnostic && {
+          observeDispatch: (requestId, system, tools, sent) => {
+            try {
+              const sample = measureRequestContext(system, tools, sent, (m) =>
+                this.volatileContextMessages.has(m),
+              );
+              this.currentTurnLog.info(diagnostic.event, {
+                runId: diagnostic.runId,
+                step: this.turnCount,
+                requestId,
+                ...sample,
+              });
+            } catch {
+              // An optional measurement cannot change the pending model request.
+            }
+          },
+        }),
       requestBoundary: { step: this.turnCount, assistantMessageId },
       ...(this.sensitiveToolResultRedactions.size > 0
         ? { sensitiveToolResultRedactions: new Map(this.sensitiveToolResultRedactions) }
@@ -2365,7 +2387,7 @@ export class TurnLoop {
         [], // No tools available for summary turn
         this.config.onStream,
         this.config.signal,
-        this.modelCallRecordingOptions(summaryMessages),
+        this.modelCallRecordingOptions(summaryMessages, undefined, false),
       );
       if (summaryResponse.usage?.promptTokens !== undefined) {
         this.recordResponseUsage(summaryResponse.usage, "primary", false);
