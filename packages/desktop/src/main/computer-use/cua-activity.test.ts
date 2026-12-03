@@ -721,6 +721,71 @@ describe("CuaActivityTracker diff reads", () => {
     expect(clickAt(tracker, 7, "s00000001:1")?.target).toBeUndefined();
   });
 
+  test("a moved window translates unchanged diff rows while fresh rows keep their own coordinates", () => {
+    const tracker = new CuaActivityTracker("proxy");
+    const bounds = { x: 0, y: 0, width: 600, height: 400 };
+    read(tracker, 1, {
+      ...full("s00000001", [
+        [1, 100],
+        [2, 200],
+      ]),
+      window_bounds: bounds,
+    });
+    read(tracker, 2, {
+      ...diff("s00000001", "s00000002", [[2, -200]]),
+      window_bounds: { ...bounds, x: -500, y: 15 },
+    });
+    expect(clickAt(tracker, 3, "s00000002:1")).toMatchObject({
+      target: { x: -390, y: 125 },
+      avoidRect: { x: -400, y: 115, width: 20, height: 20 },
+    });
+    expect(clickAt(tracker, 4, "s00000002:2")?.target).toEqual({ x: -190, y: 110 });
+    read(tracker, 5, {
+      ...diff("s00000002", "s00000003", [[2, 50]]),
+      window_bounds: { ...bounds, width: 400 },
+    });
+    expect(clickAt(tracker, 6, "s00000003:1")?.target).toBeUndefined();
+    expect(clickAt(tracker, 7, "s00000003:2")?.target).toEqual({ x: 60, y: 110 });
+  });
+
+  test("dropped diff rows and updated rows without a frame lose their previous cue", () => {
+    const tracker = new CuaActivityTracker("proxy");
+    read(
+      tracker,
+      1,
+      full("s00000001", [
+        [1, 100],
+        [2, 200],
+        [3, 300],
+      ]),
+    );
+    read(tracker, 2, {
+      ...diff("s00000001", "s00000002", [], "- [3] AXButton"),
+      elements: [{ element_index: 2, element_token: "s00000002:2", role: "AXButton" }],
+    });
+    expect(clickAt(tracker, 3, "s00000002:1")?.target).toEqual({ x: 110, y: 110 });
+    expect(clickAt(tracker, 4, "s00000002:2")?.target).toBeUndefined();
+    expect(clickAt(tracker, 5, "s00000002:3")?.target).toBeUndefined();
+  });
+
+  test("an AX-only root can locate the window without providing a pixel mapping", () => {
+    const tracker = new CuaActivityTracker("proxy");
+    read(tracker, 1, {
+      ...full("s00000001", []),
+      elements: [
+        { element_index: 0, role: "AXWindow", frame: { x: -600, y: 40, w: 600, h: 400 } },
+        ...full("s00000001", [[1, -550]]).elements,
+      ],
+    });
+    expect(clickAt(tracker, 2, "s00000001:1")).toMatchObject({
+      window: { x: -600, y: 40, width: 600, height: 400 },
+      target: { x: -540, y: 110 },
+    });
+    expect(
+      tracker.begin(request(3, "click", { pid: 10, window_id: 20, x: 50, y: 50 }))?.target,
+    ).toBeUndefined();
+  });
+
   test("a matching diff retains the window outline without reusing screenshot pixels", () => {
     const tracker = new CuaActivityTracker("proxy");
     const bounds = { x: -900, y: 80, width: 600, height: 400 };

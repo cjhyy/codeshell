@@ -1,3 +1,4 @@
+import { translatedPoint, windowTranslation } from "./companion-layout.js";
 import {
   isMimiScrollDirection,
   type MimiClickVariant,
@@ -545,6 +546,7 @@ export class CuaActivityTracker {
     previous: Geometry | undefined,
     value: RecordValue,
     snapshotId: string | undefined,
+    frame: CuaAvoidRect | undefined,
   ): Map<string, ElementGeometry> | undefined {
     if (
       !previous?.snapshotId ||
@@ -555,13 +557,27 @@ export class CuaActivityTracker {
     )
       return;
     const diff = typeof value.tree_diff === "string" ? value.tree_diff : "";
-    // A driver-generated marker line, not prose.
-    if (diff.split("\n").some((row) => row.startsWith("reindexed:"))) return;
+    const delta = windowTranslation(previous.frame, frame);
+    if (!delta || /^reindexed:/m.test(diff)) return;
+    // In the stock driver's diff, minus rows name the old snapshot. Changed
+    // and added rows must supply their own new frame, including an absent one.
+    const changed = new Set(Array.from(diff.matchAll(/^[-~+] \[(\d+)\]/gm), (m) => m[1]));
     const prefix = `${previous.snapshotId}:`;
     const tokens = new Map<string, ElementGeometry>();
     for (const [token, element] of previous.tokens) {
       if (!token.startsWith(prefix)) continue;
-      tokens.set(`${snapshotId}:${token.slice(prefix.length)}`, element);
+      const row = token.slice(prefix.length);
+      if (changed.has(row)) continue;
+      const moved =
+        delta.x || delta.y
+          ? {
+              ...element,
+              x: element.x + delta.x,
+              y: element.y + delta.y,
+              avoidRect: translatedPoint(element.avoidRect, delta),
+            }
+          : element;
+      tokens.set(`${snapshotId}:${row}`, moved);
       if (tokens.size >= MAX_TOKENS_PER_WINDOW) break;
     }
     return tokens;
@@ -604,14 +620,23 @@ export class CuaActivityTracker {
     if (value.pid !== pid || value.window_id !== windowId) return;
     const snapshotId = typeof value.snapshot_id === "string" ? value.snapshot_id : undefined;
     const geometry: Geometry = { pid, windowId, at: this.now(), snapshotId, tokens: new Map() };
-    const extended = this.extended(previous, value, snapshotId);
-    if (extended) {
-      geometry.tokens = extended;
-    }
+    const elements = Array.isArray(value.elements)
+      ? value.elements.slice(0, MAX_TOKENS_PER_WINDOW).map(record).filter(Boolean)
+      : [];
+    const byIndex = new Map(elements.map((item) => [item!.element_index, item!]));
     const bounds = record(value.window_bounds);
-    // A matching diff may omit the frame. Only the outline carries forward.
+    // AX-only reads can omit window_bounds. The AXWindow root frame is in
+    // the same global points as its controls. It does not locate screenshot pixels.
+    const root = byIndex.get(0);
+    const ax =
+      root?.role === "AXWindow" && root.parent_index == null ? record(root.frame) : undefined;
+    const frame =
+      parseCuaAvoidRect(bounds) ??
+      (ax && parseCuaAvoidRect({ x: ax.x, y: ax.y, width: ax.w, height: ax.h }));
+    const extended = this.extended(previous, value, snapshotId, frame);
+    if (extended) geometry.tokens = extended;
     geometry.frame =
-      extended && value.window_bounds === undefined ? previous?.frame : parseCuaAvoidRect(bounds);
+      frame ?? (extended && value.window_bounds === undefined ? previous?.frame : undefined);
     if (
       value.screenshot_frame_valid === true &&
       bounds &&
@@ -630,15 +655,13 @@ export class CuaActivityTracker {
     }
     // macOS AX frame is global screen points. screenshot_frame (when present)
     // is a different, window-local pixel frame and must never be substituted.
-    const elements = Array.isArray(value.elements)
-      ? value.elements.slice(0, MAX_TOKENS_PER_WINDOW).map(record).filter(Boolean)
-      : [];
-    const byIndex = new Map(elements.map((item) => [item!.element_index, item!]));
     for (const raw of elements) {
       const element = record(raw);
       const frame = record(element?.frame);
       if (typeof element?.element_token !== "string" || !TOKEN_PATTERN.test(element.element_token))
         continue;
+      // A changed row without usable bounds must retire its old anchor too.
+      geometry.tokens.delete(element.element_token);
       if (
         !frame ||
         !finite(frame.x) ||
@@ -693,6 +716,9 @@ export class CuaActivityTracker {
           : {}),
       });
     }
+    // A diff may add a full page of new rows to a full page of carried rows.
+    while (geometry.tokens.size > MAX_TOKENS_PER_WINDOW)
+      geometry.tokens.delete(geometry.tokens.keys().next().value!);
     this.windows.set(key, geometry);
     while (this.windows.size > MAX_WINDOWS) this.windows.delete(this.windows.keys().next().value!);
   }

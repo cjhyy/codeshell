@@ -1,3 +1,4 @@
+import { translatedPoint, windowTranslation } from "./companion-layout.js";
 import type { MimiCompanionState, MimiCompanionWork } from "../../shared/mimi-companion.js";
 import type { RunOutcome } from "./computer-activity-bus.js";
 import type { CompanionNotice, CompanionOperation } from "./cua-activity-server.js";
@@ -140,21 +141,16 @@ export class CompanionChoreographer {
       // reflow them, so wait for new target evidence before drawing a cue.
       if (current && !hidden && notice.frame && !this.host.suppressed()) {
         const from = operation.window;
-        const resized =
-          from && (notice.frame.width !== from.width || notice.frame.height !== from.height);
-        const dx = from ? notice.frame.x - from.x : 0;
-        const dy = from ? notice.frame.y - from.y : 0;
-        const shift = <T extends { x: number; y: number }>(value?: T) =>
-          value && { ...value, x: value.x + dx, y: value.y + dy };
+        const delta = windowTranslation(from, notice.frame);
         const moved = {
           ...operation,
           window: { ...notice.frame },
-          target: resized ? undefined : shift(operation.target),
-          avoidRect: resized ? undefined : shift(operation.avoidRect),
+          target: translatedPoint(operation.target, delta),
+          avoidRect: translatedPoint(operation.avoidRect, delta),
         };
         this.active.set(operation.id, moved);
-        if (resized) this.place(undefined);
-        else if (dx || dy || !from || was)
+        if (!delta) this.place(undefined);
+        else if (delta.x || delta.y || !from || was)
           this.place(
             moved.target,
             moved.targetSource === "element" ? moved.avoidRect : this.placed.avoidRect,

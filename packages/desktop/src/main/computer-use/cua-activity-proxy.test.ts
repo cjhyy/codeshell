@@ -701,53 +701,73 @@ describe("CUA activity proxy", () => {
     10_000,
   );
 
-  test("stop during the pre-input window read also stops a newly covered target", async () => {
-    const host = await activityServer(true, OPEN);
-    const path = join(host.folder, "driver.sock");
-    const side = createServer((socket) => {
-      socket.once("data", () => {
-        const hold = { type: "gate", gate: { ...OPEN, version: 2, holdAll: "user-stop" } };
-        for (const peer of host.sockets) peer.write(JSON.stringify(hold) + "\n");
-        setTimeout(() => {
-          const bounds = { x: 0, y: 0, width: 300, height: 200 };
-          const windows = [
-            { pid: 10, window_id: 20, bounds, z_index: 1 },
-            { pid: 11, window_id: 21, bounds, z_index: 2 },
-          ];
-          socket.end(
-            JSON.stringify({ ok: true, result: { structuredContent: { windows } } }) + "\n",
+  test.each(["moved", "resized", "covered and stopped"] as const)(
+    "a target %s after its snapshot uses the fresh window read",
+    async (change) => {
+      const host = await activityServer(true, OPEN);
+      const path = join(host.folder, "driver.sock");
+      const target = { pid: 10, window_id: 20 };
+      const stopped = change === "covered and stopped";
+      const bounds = { x: -400, y: 50, width: change === "resized" ? 400 : 300, height: 200 };
+      const side = createServer((socket) => {
+        socket.once("data", () => {
+          if (stopped) {
+            const hold = { type: "gate", gate: { ...OPEN, version: 2, holdAll: "user-stop" } };
+            for (const peer of host.sockets) peer.write(JSON.stringify(hold) + "\n");
+          }
+          setTimeout(
+            () => {
+              const windows = [{ ...target, bounds, z_index: 1 }];
+              if (stopped) windows.push({ pid: 11, window_id: 21, bounds, z_index: 2 });
+              socket.end(
+                JSON.stringify({ ok: true, result: { structuredContent: { windows } } }) + "\n",
+              );
+            },
+            stopped ? 30 : 0,
           );
-        }, 30);
+        });
       });
-    });
-    await new Promise<void>((resolve) => side.listen(path, resolve));
-    cleanups.push(() => side.close());
-    const target = { pid: 10, window_id: 20 };
-    const geometry = {
-      ...target,
-      elements: [
-        { element_token: "s12345678:1", role: "AXButton", frame: { x: 10, y: 10, w: 40, h: 20 } },
-      ],
-    };
-    const driver = `#!/usr/bin/env node
+      await new Promise<void>((resolve) => side.listen(path, resolve));
+      cleanups.push(() => side.close());
+      const geometry = {
+        ...target,
+        window_bounds: { x: 0, y: 0, width: 300, height: 200 },
+        elements: [
+          { element_token: "s12345678:1", role: "AXButton", frame: { x: 10, y: 10, w: 40, h: 20 } },
+        ],
+      };
+      const driver = `#!/usr/bin/env node
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
   const request = JSON.parse(line);
-  if (request.params.name !== "get_window_state") process.exit(8);
-  console.log(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { content: [], structuredContent: ${JSON.stringify(geometry)} } }));
+  const read = request.params.name === "get_window_state";
+  if (!read && ${stopped}) process.exit(8);
+  const structuredContent = read ? ${JSON.stringify(geometry)} : request.params.arguments;
+  console.log(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { content: [], structuredContent } }));
 });`;
-    const [, click] = await runProxy(
-      host,
-      [
-        call(1, "get_window_state", target),
-        call(2, "click", { ...target, element_token: "s12345678:1" }),
-      ],
-      driver,
-      {},
-      path,
-    );
-    expect(click.result.structuredContent.reason).toBe("user-stop");
-    expect(host.events.some((event) => event.action === "click")).toBe(false);
-  });
+      const args = { ...target, element_token: "s12345678:1" };
+      const [, click] = await runProxy(
+        host,
+        [call(1, "get_window_state", target), call(2, "click", args)],
+        driver,
+        {},
+        path,
+      );
+      const start = host.events.find(
+        (event) => event.action === "click" && event.phase === "start",
+      );
+      if (stopped) {
+        expect(click.result.structuredContent.reason).toBe("user-stop");
+        expect(start).toBeUndefined();
+      } else {
+        expect(click.result.structuredContent).toEqual(args);
+        expect(start.window).toEqual(bounds);
+        expect(start.target).toEqual(change === "moved" ? { x: -370, y: 70 } : undefined);
+        expect(start.avoidRect).toEqual(
+          change === "moved" ? { x: -390, y: 60, width: 40, height: 20 } : undefined,
+        );
+      }
+    },
+  );
 
   test("a painted text field still receives one complete stock-driver write", async () => {
     const server = await activityServer((event, socket) =>

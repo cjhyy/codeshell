@@ -19,6 +19,7 @@ import { randomUUID } from "node:crypto";
 import { createConnection, type Socket } from "node:net";
 import type { Readable, Writable } from "node:stream";
 import { describedApp, loadAppProfiles, withAppNotes } from "./app-profiles.js";
+import { translatedPoint, windowTranslation } from "./companion-layout.js";
 import { CUA_DRIVER_ENV } from "./driver-env.js";
 import {
   modelFacingResponse,
@@ -567,15 +568,20 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   const updateCueVisibility = async (event: CuaActivityEvent, inputStartedAt: number) => {
     if (event.pid === undefined || event.windowId === undefined) return;
     const target = { pid: event.pid, windowId: event.windowId };
-    const change =
-      event.action !== "scroll" && hasInputTargetCue(event)
-        ? await windows.inputVisibility(target, inputStartedAt)
-        : windows.visibility(target);
+    const refresh = event.action !== "scroll" && hasInputTargetCue(event);
+    const change = refresh
+      ? await windows.inputVisibility(target, inputStartedAt)
+      : windows.visibility(target);
     const visibility = change?.visibility;
     event.visibility = visibility === "hidden" || visibility === "closed" ? visibility : undefined;
-    // AX-only snapshots contain global element frames without the matching
-    // window bounds. Save a reference before the first move notification.
-    event.window ??= change?.frame;
+    // The window may have moved since the agent observed this control, before
+    // the start event reached the host. Only a translation preserves its layout.
+    if (change?.frame && (refresh || !event.window)) {
+      const delta = windowTranslation(event.window, change.frame);
+      event.target = translatedPoint(event.target, delta);
+      event.avoidRect = translatedPoint(event.avoidRect, delta);
+      event.window = change.frame;
+    }
   };
   const holdLimit = pinnedSession === undefined ? HOLD_MAX_MS : EXTERNAL_HOLD_MAX_MS;
   const holdForUser = (call: { sessionIds: string[] }, target: WindowTarget) =>

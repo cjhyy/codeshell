@@ -221,8 +221,14 @@ export class CompanionWindowTracker {
       this.latest.startedAt >= inputStartedAt &&
       this.now() - inputStartedAt < 100 &&
       this.visibility(target);
-    if (!sampledThisInput || this.inFlight) await this.windows(0);
-    return this.visibility(target);
+    const windows =
+      sampledThisInput && !this.inFlight ? this.latest?.windows : await this.windows(0);
+    const change = this.visibility(target);
+    // A failed read can retain the last visibility verdict but cannot move a
+    // fresh AX snapshot back to the last successfully sampled frame.
+    return !windows && change
+      ? { pid: change.pid, windowId: change.windowId, visibility: change.visibility }
+      : change;
   }
 
   /** Windows no older than `maxAgeMs`, reading again when needed. */
