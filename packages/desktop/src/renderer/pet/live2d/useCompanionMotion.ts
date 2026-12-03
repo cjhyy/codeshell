@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import {
   companionWidth,
   type MimiCompanionRect,
@@ -204,6 +204,21 @@ export function useCompanionMotion(options: {
   const segmentId = useRef<number>(-1);
   const frameLoop = useRef<CompositorLoop | null>(null);
   const cueOnLastFrame = useRef<string | undefined>(undefined);
+  // A window move or resize can put the same operation's outline somewhere
+  // else between animation frames. Acknowledge the newly committed geometry
+  // only after it has had a frame to paint there.
+  useLayoutEffect(() => {
+    cueOnLastFrame.current = undefined;
+  }, [
+    state?.target?.x,
+    state?.target?.y,
+    state?.stage?.element?.x,
+    state?.stage?.element?.y,
+    state?.stage?.element?.width,
+    state?.stage?.element?.height,
+    state?.windowOrigin?.x,
+    state?.windowOrigin?.y,
+  ]);
   const seen = useRef<{
     id?: string;
     phase?: string;

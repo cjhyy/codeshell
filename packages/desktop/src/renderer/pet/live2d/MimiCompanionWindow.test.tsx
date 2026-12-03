@@ -712,6 +712,44 @@ test.each([
   },
 );
 
+test("a moving field must paint at its new location before a whole-value write is released", async () => {
+  const { step, painted } = frameClock();
+  await mount();
+  const input: MimiCompanionState = {
+    ...state,
+    position: { x: 980, y: 210 },
+    target: { x: 1110, y: 280 },
+    stage: { element: { x: 1080, y: 265, width: 60, height: 30 } },
+    activity: {
+      id: "moving-field",
+      action: "type",
+      valueWrite: true,
+      phase: "start",
+      startedAt: Date.now(),
+    },
+  };
+  await act(async () => receiveState(input));
+  await step();
+  const moved = {
+    ...input,
+    target: { x: 1010, y: 280 },
+    stage: { element: { x: 980, y: 265, width: 60, height: 30 } },
+  };
+  await act(async () => receiveState(moved));
+  await step();
+  expect(painted).toEqual([]);
+  // An incidental host update with identical coordinates does not restart the wait.
+  await act(async () =>
+    receiveState({
+      ...moved,
+      target: { ...moved.target },
+      stage: { element: { ...moved.stage.element } },
+    }),
+  );
+  await step();
+  expect(painted).toEqual(["moving-field"]);
+});
+
 test.each([
   ["type", true],
   ["type", false],
