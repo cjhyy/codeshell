@@ -24,7 +24,7 @@ export function createHostedExternalRuntime(
     {
       featureFlags,
       mainCallbacks: callbacks,
-      memory: new ExternalRuntimeMemory({ featureFlags }),
+      memory: new ExternalRuntimeMemory(),
       backgroundWork: createExternalRuntimeBackgroundWork(),
       captureHistoryWrite: (id) => history.capture(id),
       beforeInterrupt: callbacks.beforeInterrupt,

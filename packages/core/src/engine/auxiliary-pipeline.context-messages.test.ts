@@ -63,7 +63,16 @@ function setup(conversationMessages: number) {
   }
   return {
     calls,
-    run: () => pipeline.runMemoryPipeline(transcript, "memory-context-session", root, client),
+    run: () =>
+      pipeline.runMemoryClosure({
+        events: transcript.getEvents(),
+        sessionId: "memory-context-session",
+        cwd: root,
+        primaryClient: client,
+        trigger: "run-end",
+        readCursor: () => undefined,
+        writeCursor: () => {},
+      }),
   };
 }
 

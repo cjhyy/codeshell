@@ -24,7 +24,6 @@ export interface ExternalRuntimeModuleOptions {
     approvals: ExternalRuntimeApprovals,
     disconnected: () => void,
   ): { control: ExternalRuntimeControl; close(): void };
-  memoryInference?: NonNullable<ConstructorParameters<typeof ExternalRuntimeMemory>[0]>["infer"];
   approvals: ConstructorParameters<typeof ExternalRuntimeApprovals>[0];
   service: Omit<
     ExternalRuntimeServiceDeps,
@@ -118,10 +117,7 @@ export function createExternalRuntimeModule(
       service = new ExternalRuntimeService({
         ...deps.service,
         mainCallbacks: callbacks,
-        memory: new ExternalRuntimeMemory({
-          infer: deps.memoryInference,
-          featureFlags: deps.service.featureFlags,
-        }),
+        memory: new ExternalRuntimeMemory(),
         requestApproval: (sessionId, request, approvalOptions) =>
           runtimeApprovals.request(sessionId, request, approvalOptions),
         cancelApprovals: (sessionId) => runtimeApprovals.cancelSession(sessionId),

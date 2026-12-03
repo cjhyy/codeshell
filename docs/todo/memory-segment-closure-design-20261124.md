@@ -272,7 +272,7 @@ M3 不减少调用，它减少的是每个会话的注入体积：未读自动�
 | M3   | 试用期注入规则与清扫；删除不生效的 `recallTtlDays`                                                             | core `session/memory.ts`、orchestrator | 待做，建议 M2 稳定一周后再上 |
 | M4   | 外部会话启动时注入记忆索引                                                                                     | desktop                                | 待做，排在 M3 之后           |
 
-- M2 的功能开关是 `settings.featureFlags.memory_segment_closure`，默认开；关掉即回到每轮触发（外部会话回到 M0 的防抖）。稳定一个版本后删除开关。
+- 0.12.0 已移除分段提取的试运行开关。原生和外部会话都按分段规则收尾。仍可通过记忆设置中的自动提取选项控制写入。[七天观察记录](../superpowers/plans/2026-12-04-memory-closure-rollout.md)
 - M3 的退出索引是无损的（文件还在）；清扫是软删，可以从回收站恢复。
 
 ## 9. 明确不做
