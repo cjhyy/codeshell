@@ -769,53 +769,57 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     },
   );
 
-  test("a painted text field still receives one complete stock-driver write", async () => {
-    const server = await activityServer((event, socket) =>
-      socket.write(JSON.stringify({ id: event.id, phase: event.phase, ok: true }) + "\n"),
-    );
-    const field = {
-      pid: 10,
-      window_id: 20,
-      element_token: "s12345678:1",
-    };
-    const geometry = {
-      ...field,
-      elements: [
-        {
-          role: "AXTextField",
-          element_token: field.element_token,
-          frame: { x: 80, y: 60, w: 80, h: 20 },
-        },
-      ],
-    };
-    const driver = `#!/usr/bin/env node\nconst edits = [];
+  test.each(["set_value", "type_text"] as const)(
+    "an observed field receives the complete stock %s request once",
+    async (tool) => {
+      const server = await activityServer((event, socket) =>
+        socket.write(JSON.stringify({ id: event.id, phase: event.phase, ok: true }) + "\n"),
+      );
+      const field = {
+        pid: 10,
+        window_id: 20,
+        element_token: "s12345678:1",
+      };
+      const geometry = {
+        ...field,
+        elements: [
+          {
+            role: "AXTextField",
+            element_token: field.element_token,
+            frame: { x: 80, y: 60, w: 80, h: 20 },
+          },
+        ],
+      };
+      const driver = `#!/usr/bin/env node\nconst edits = [];
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
   const request = JSON.parse(line);
   const { name, arguments: args } = request.params;
-  if (name === "set_value") edits.push(args);
+  if (name === ${JSON.stringify(tool)}) edits.push(args);
   const structuredContent = name === "get_window_state" ? ${JSON.stringify(geometry)} : { edits };
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id,
     result: { content: [], structuredContent } }) + "\\n");
 });\n`;
-    const value = "A好👩🏽‍💻 é";
-    const args = { ...field, value };
-    const [, edit] = await runProxy(
-      server,
-      [
-        call(1, "get_window_state", { pid: field.pid, window_id: field.window_id }),
-        call(2, "set_value", args),
-      ],
-      driver,
-    );
-    expect(edit.result.structuredContent.edits).toEqual([args]);
-    expect(server.events.find((event) => event.action === "type")).toMatchObject({
-      valueWrite: true,
-      targetSource: "element",
-    });
-    expect(
-      server.events.filter((event) => event.action === "type").map((event) => event.phase),
-    ).toEqual(["start", "end"]);
-  });
+      const value = "A好👩🏽‍💻 é";
+      const args =
+        tool === "set_value" ? { ...field, value } : { ...field, text: value, delay_ms: 30 };
+      const [, edit] = await runProxy(
+        server,
+        [
+          call(1, "get_window_state", { pid: field.pid, window_id: field.window_id }),
+          call(2, tool, args),
+        ],
+        driver,
+      );
+      expect(edit.result.structuredContent.edits).toEqual([args]);
+      const start = server.events.find((event) => event.action === "type");
+      expect(start?.targetSource).toBe("element");
+      expect(start?.valueWrite).toBe(tool === "set_value" ? true : undefined);
+      expect(JSON.stringify(server.events)).not.toContain(value);
+      expect(
+        server.events.filter((event) => event.action === "type").map((event) => event.phase),
+      ).toEqual(["start", "end"]);
+    },
+  );
 
   test("input without a known target is forwarded without waiting for presentation acknowledgements", async () => {
     // A host that never acknowledges anything must not slow unlocated input.

@@ -55,8 +55,12 @@ Design: `docs/superpowers/specs/2026-11-28-cua-smoothness-design.md` §4–5.
 - **Start targets.** An element token or a pixel of the latest read's
   screenshot (same `capture_id`, no mutation since) gives the landing point when
   the action starts (`targetSource` `element` / `pixel`). A `run_steps` batch
-  starts at its first step with a known point and reports its step count. The
-  native cursor still refines pointer input when the driver reports it.
+  uses the first step's own observed target and reports its step count. A
+  leading read, wait, or unresolved locator leaves the batch unplaced. The
+  native cursor can refine individual pointer calls when the driver reports it.
+  For a click or a whole-field write, a painted control outline lets input
+  proceed while Mimi completes her approach. Keystrokes and drags use their
+  own gesture cue.
 - **Captures.** Window-scoped reads (`get_window_state`, the batch's
   `observe`) never hide the character: a window screenshot cannot contain it.
   Desktop captures and opaque calls still do, by making the shown window
@@ -143,7 +147,9 @@ bun run preview:companion --smoke
 created window, driven through this checkout's Computer Use helper
 (`out/native/CodeShell Computer Use.app`, built by the desktop dev build). It
 never submits the form and does not control an existing user browser. This
-optional fixture remains subject to the acceptance limits above.
+optional fixture checks the written value through accessibility and the page
+DOM. It also compares Mimi's global target to the observed field center and
+checks that her body clears the field.
 
 Adding `--native-smoke` runs it unattended: fill the form without focusing it,
 stop input and expect `computer_input_refused (user-stop)`, then resume and fill
