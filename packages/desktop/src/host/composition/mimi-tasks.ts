@@ -128,7 +128,14 @@ export class HostedMimiTasks {
       }
       if (!this.peer) throw Error("Mimi tasks not connected");
       if (command.method === "start") {
-        this.startup ??= this.coordinator.start({ alreadyLoaded: true }).catch((error) => {
+        if (this.startup) {
+          // A replacement native adapter needs a fresh projection. A new Host
+          // already reconciles as part of its initial restore.
+          await this.startup;
+          await this.coordinator.reconcileNow();
+          return;
+        }
+        this.startup = this.coordinator.start({ alreadyLoaded: true, backgroundReports: true }).catch((error) => {
           this.coordinator.stop();
           this.startup = undefined;
           throw error;

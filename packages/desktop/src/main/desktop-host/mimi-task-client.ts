@@ -92,9 +92,7 @@ export class NativeMimiTasks {
       }
     }));
     void this.run("start", [])
-      .then(async () => {
-        if (this.peer !== peer) return;
-        await this.reconcileNow();
+      .then(() => {
         if (this.peer !== peer) return;
         this.firstStart?.resolve();
       })
