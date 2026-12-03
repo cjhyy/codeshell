@@ -135,6 +135,8 @@ export interface CuaAvoidRect {
 }
 
 interface ElementGeometry {
+  /** Last observation of this row’s frame, preserved when a diff omits it. */
+  at: number;
   pid: number;
   windowId: number;
   x: number;
@@ -370,8 +372,8 @@ export class CuaActivityTracker {
         (first &&
           inputLane(first.name, subject) !== "read" &&
           !["app", "window", "role", "name", "nth"].some((key) => subject[key] !== undefined)));
-    let target = placeable ? this.target(subject, first?.name ?? name) : undefined;
     const element = placeable ? this.element(subject) : undefined;
+    let target = placeable ? this.target(subject, first?.name ?? name, element) : undefined;
     identity.pid ??= element?.pid;
     identity.windowId ??= element?.windowId;
     const skipCue = skipElementCue(tool, element?.disabled, element?.valueSettable);
@@ -470,13 +472,20 @@ export class CuaActivityTracker {
     return events;
   }
 
-  private fresh(geometry: Geometry | undefined): geometry is Geometry {
-    return (
-      !!geometry && this.now() - geometry.at >= 0 && this.now() - geometry.at <= GEOMETRY_TTL_MS
-    );
+  private fresh<T extends { at: number }>(
+    geometry: T | undefined,
+    now = this.now(),
+  ): geometry is T {
+    return !!geometry && geometry.at <= now && now - geometry.at <= GEOMETRY_TTL_MS;
   }
 
-  private target(args: RecordValue, name: string): CuaActivityEvent["target"] {
+  private target(
+    args: RecordValue,
+    name: string,
+    element?: ElementGeometry,
+  ): CuaActivityEvent["target"] {
+    if (typeof args.element_token === "string")
+      return element ? { x: element.x, y: element.y } : undefined;
     if (args.from_zoom === true) return;
     const explicit = record(args.target);
     const identity = windowIdentity(args);
@@ -486,10 +495,6 @@ export class CuaActivityTracker {
     if (desktop) geometry = this.desktop;
     else if (identity.pid !== undefined && identity.windowId !== undefined) {
       geometry = this.windows.get(`${identity.pid}:${identity.windowId}`);
-    }
-    if (typeof args.element_token === "string") {
-      const element = this.element(args);
-      return element ? { x: element.x, y: element.y } : undefined;
     }
     const x = name === "drag" ? args.from_x : args.x;
     const y = name === "drag" ? args.from_y : args.y;
@@ -525,12 +530,12 @@ export class CuaActivityTracker {
       return;
     const identity = windowIdentity(args);
     let match: ElementGeometry | undefined;
+    const now = this.now();
     for (const item of this.windows.values()) {
-      if (!this.fresh(item)) continue;
       if (identity.pid !== undefined && item.pid !== identity.pid) continue;
       if (identity.windowId !== undefined && item.windowId !== identity.windowId) continue;
       const element = item.tokens.get(args.element_token);
-      if (!element) continue;
+      if (!this.fresh(element, now)) continue;
       if (match) return undefined;
       match = element;
     }
@@ -549,7 +554,7 @@ export class CuaActivityTracker {
     if (
       !previous?.snapshotId ||
       !snapshotId ||
-      value.since_status !== "diff" ||
+      (value.since_status !== "diff" && value.since_status !== "no_change") ||
       value.since !== previous.snapshotId ||
       !this.fresh(previous)
     )
@@ -562,8 +567,9 @@ export class CuaActivityTracker {
     const changed = new Set(Array.from(diff.matchAll(/^[-~+] \[(\d+)\]/gm), (m) => m[1]));
     const prefix = `${previous.snapshotId}:`;
     const tokens = new Map<string, ElementGeometry>();
+    const now = this.now();
     for (const [token, element] of previous.tokens) {
-      if (!token.startsWith(prefix)) continue;
+      if (!this.fresh(element, now) || !token.startsWith(prefix)) continue;
       const row = token.slice(prefix.length);
       if (changed.has(row)) continue;
       const moved =
@@ -698,6 +704,7 @@ export class CuaActivityTracker {
         }
       }
       geometry.tokens.set(element.element_token, {
+        at: geometry.at,
         pid,
         windowId,
         x: frame.x + frame.w / 2,

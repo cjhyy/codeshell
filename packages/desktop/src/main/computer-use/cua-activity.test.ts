@@ -753,6 +753,41 @@ describe("CuaActivityTracker diff reads", () => {
     expect(clickAt(tracker, 7, "s00000001:1")?.target).toBeUndefined();
   });
 
+  test("no_change keeps the current control under its new token after verification", () => {
+    const tracker = new CuaActivityTracker("proxy");
+    read(tracker, 1, full("s00000001", [[1, 100]]));
+    act(tracker, 2);
+    read(tracker, 3, { ...diff("s00000001", "s00000002", []), since_status: "no_change" });
+    expect(clickAt(tracker, 4, "s00000002:1")?.target).toEqual({ x: 110, y: 110 });
+    expect(clickAt(tracker, 5, "s00000001:1")?.target).toBeUndefined();
+    // An input that moved the contents retires the previous geometry even
+    // when the semantic rows stay the same.
+    act(tracker, 6, "scroll", { direction: "down" });
+    read(tracker, 7, { ...diff("s00000002", "s00000003", []), since_status: "no_change" });
+    expect(clickAt(tracker, 8, "s00000003:1")?.target).toBeUndefined();
+  });
+
+  test("a chain of matching diffs cannot renew a row whose frame was never reobserved", () => {
+    let now = 0;
+    const tracker = new CuaActivityTracker("proxy", () => now);
+    read(
+      tracker,
+      1,
+      full("s00000001", [
+        [1, 100],
+        [2, 200],
+      ]),
+    );
+    now = 10_000;
+    read(tracker, 2, diff("s00000001", "s00000002", [[2, 250]]));
+    now = 16_000;
+    expect(clickAt(tracker, 3, "s00000002:1")?.target).toBeUndefined();
+    expect(clickAt(tracker, 4, "s00000002:2")?.target).toEqual({ x: 260, y: 110 });
+    read(tracker, 5, { ...diff("s00000002", "s00000003", []), since_status: "no_change" });
+    expect(clickAt(tracker, 6, "s00000003:1")?.target).toBeUndefined();
+    expect(clickAt(tracker, 7, "s00000003:2")?.target).toEqual({ x: 260, y: 110 });
+  });
+
   test("a moved window translates unchanged diff rows while fresh rows keep their own coordinates", () => {
     const tracker = new CuaActivityTracker("proxy");
     const bounds = { x: 0, y: 0, width: 600, height: 400 };
