@@ -193,13 +193,15 @@ async function mount(width, theme) {
       assert.equal(request.method(), "PUT");
       const body = request.postDataJSON();
       assert.equal(body.model, "fixture-model");
+      assert.equal(body.provider, "deepseek");
       assert.equal(body.key, "sk-isolated-browser-fixture");
       state.chatModel = body.model;
-      return json({ model: state.chatModel });
+      return json({ model: state.chatModel, provider: "deepseek" });
     }
     if (pathname === "/api/v1/account/web/chat")
       return json({
         model: state.chatModel,
+        provider: state.chatModel ? "deepseek" : null,
         dialogs: [...state.dialogsById].map(([id, turns]) => ({
           id,
           title: turns[0].prompt,
@@ -370,10 +372,11 @@ try {
     await page.getByLabel("任务内容", { exact: true }).fill("先问一个普通问题");
     assert.equal(new URL(page.url()).searchParams.has("target"), false);
     await page.getByRole("button", { name: "发送", exact: true }).click();
+    await page.getByLabel("模型服务", { exact: true }).selectOption("deepseek");
     await page.getByLabel("模型名称", { exact: true }).fill("fixture-model");
-    await page.getByLabel("OpenAI API Key", { exact: true }).fill("sk-isolated-browser-fixture");
+    await page.getByLabel("API Key", { exact: true }).fill("sk-isolated-browser-fixture");
     await page
-      .getByRole("dialog", { name: "连接 OpenAI 模型" })
+      .getByRole("dialog", { name: "连接模型服务" })
       .getByRole("button", { name: "保存模型", exact: true })
       .click();
     await page.getByRole("button", { name: "发送", exact: true }).click();

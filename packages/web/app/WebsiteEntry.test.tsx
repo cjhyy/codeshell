@@ -169,7 +169,8 @@ async function mount(
       });
     }
     if (path === "/api/v1/cloud-browser/logout") return Response.json({ ok: true });
-    if (path === "/api/v1/account/web/chat") return Response.json({ dialogs: [], model: null });
+    if (path === "/api/v1/account/web/chat")
+      return Response.json({ dialogs: [], model: null, provider: null });
     if (path === "/api/v1/projects")
       return Response.json({ runtime: "docker", available: true, projects: [] });
     if (path === "/api/v1/cloud-browser/environment") return Response.json({}, { status: 404 });

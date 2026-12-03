@@ -15,6 +15,11 @@ interface Dialog {
   turnCount: number;
 }
 
+interface Model {
+  model: string;
+  provider: "openai" | "deepseek" | "openrouter";
+}
+
 interface Turn {
   id: string;
   seq: number;
@@ -44,7 +49,7 @@ export function CloudChat({
   const [online, setOnline] = React.useState(false);
   const [error, setError] = React.useState("");
   const [outgoing, setOutgoing] = React.useState<string>();
-  const [model, setModel] = React.useState<string | null>(null);
+  const [model, setModel] = React.useState<Model | null>(null);
   const [savingModel, setSavingModel] = React.useState(false);
   const [modelError, setModelError] = React.useState("");
   const modelDialog = React.useRef<HTMLDialogElement>(null);
@@ -59,15 +64,18 @@ export function CloudChat({
   const refresh = React.useCallback(
     async (signal?: AbortSignal) => {
       try {
-        const result = await request<{ dialogs: Dialog[]; model: string | null }>(
-          "/chat",
-          "GET",
-          undefined,
-          signal,
-        );
+        const result = await request<{
+          dialogs: Dialog[];
+          model: string | null;
+          provider: Model["provider"] | null;
+        }>("/chat", "GET", undefined, signal);
         if (signal?.aborted || !workspaceActive(identity)) return;
         setDialogs(result.dialogs);
-        setModel(result.model);
+        setModel(
+          result.model && result.provider
+            ? { model: result.model, provider: result.provider }
+            : null,
+        );
         setOnline(true);
       } catch (cause) {
         if (signal?.aborted || !workspaceActive(identity)) return;
@@ -187,13 +195,14 @@ export function CloudChat({
   const saveModel = async (form: HTMLFormElement) => {
     const data = new FormData(form);
     const name = String(data.get("model") ?? "").trim();
+    const provider = String(data.get("provider") ?? "openai");
     const key = String(data.get("key") ?? "").trim();
     if (!name || !key || savingModel) return;
     setSavingModel(true);
     setModelError("");
     try {
-      const result = await request<{ model: string }>("/chat/model", "PUT", { model: name, key });
-      setModel(result.model);
+      const result = await request<Model>("/chat/model", "PUT", { model: name, key, provider });
+      setModel(result);
       form.reset();
       modelDialog.current?.close();
     } catch (cause) {
@@ -282,13 +291,18 @@ export function CloudChat({
           approvals: [],
           approvalCount: () => 0,
           approvalContent: null,
+          chatControls: current ? (
+            <button className="ghost" disabled={!!outgoing} onClick={() => void removeDialog()}>
+              删除对话
+            </button>
+          ) : undefined,
           composerControls: (
             <button
               className="model-button"
               ref={modelButton}
               onClick={() => modelDialog.current?.showModal()}
             >
-              {model ?? "连接模型"}
+              {model?.model ?? "连接模型"}
             </button>
           ),
           error,
@@ -324,7 +338,7 @@ export function CloudChat({
         }}
       >
         <header>
-          <h2 id="cloud-model-title">连接 OpenAI 模型</h2>
+          <h2 id="cloud-model-title">连接模型服务</h2>
         </header>
         <p>模型配置归当前账号所有。API Key 加密保存。发送对话时，消息会交给你配置的模型服务。</p>
         <form
@@ -335,11 +349,19 @@ export function CloudChat({
           }}
         >
           <label>
-            模型名称
-            <input name="model" defaultValue={model ?? ""} required maxLength={101} />
+            模型服务
+            <select name="provider" defaultValue={model?.provider ?? "openai"}>
+              <option value="openai">OpenAI</option>
+              <option value="deepseek">DeepSeek</option>
+              <option value="openrouter">OpenRouter</option>
+            </select>
           </label>
           <label>
-            OpenAI API Key
+            模型名称
+            <input name="model" defaultValue={model?.model ?? ""} required maxLength={101} />
+          </label>
+          <label>
+            API Key
             <input name="key" type="password" autoComplete="off" required maxLength={403} />
           </label>
           {modelError ? (
