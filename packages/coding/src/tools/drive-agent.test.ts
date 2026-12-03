@@ -219,7 +219,7 @@ describe("DriveAgent tool", () => {
     expect(seen?.aborted).toBe(true);
   });
 
-  it("appends attachment paths to the driven prompt and passes Codex image paths", async () => {
+  it("passes Codex images only through native input and includes document paths in the prompt", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "drive-attachments-"));
     try {
       const image = join(tmp, "shot.png");
@@ -244,7 +244,7 @@ describe("DriveAgent tool", () => {
         { cwd: tmp, sessionId: "S-CTX" } as any,
       );
       expect(seenPrompt).toContain("Attached files:");
-      expect(seenPrompt).toContain(realpathSync(image));
+      expect(seenPrompt).not.toContain(realpathSync(image));
       expect(seenPrompt).toContain(realpathSync(text));
       expect(seenImages).toEqual([realpathSync(image)]);
     } finally {

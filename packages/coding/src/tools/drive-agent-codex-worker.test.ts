@@ -148,7 +148,7 @@ describe("runCodexWorkerOnce", () => {
       model: "some-model",
     });
     expect(seen.input[0]).toMatchObject({ type: "text" });
-    expect(seen.input[0].text).toContain("do the task");
+    expect(seen.input[0].text).toBe("do the task");
     expect(seen.input[1]).toEqual({ type: "localImage", path: "/tmp/shot.png" });
     expect(sessionIds).toEqual(["thread-worker-1"]);
     expect(pids).toHaveLength(1);

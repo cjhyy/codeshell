@@ -26,7 +26,11 @@ import {
   validateExternalHostMcpServers,
   type ExternalHostMcpServer,
 } from "../shared/host-mcp-servers.js";
-import { textWithAttachmentReferences, type ExternalRuntimeTurnInput } from "../turn-input.js";
+import {
+  isImageAttachment,
+  textWithAttachmentReferences,
+  type ExternalRuntimeTurnInput,
+} from "../turn-input.js";
 
 /** A thread/start or turn/start that hangs is worse than one that fails. */
 const CRITICAL_RPC_TIMEOUT_MS = 60_000;
@@ -506,23 +510,22 @@ export class CodexRuntime {
     };
     this.activeTurn = turn;
 
-    let text = textWithAttachmentReferences(input);
+    const attachments = (input.attachments ?? []).filter((attachment) => attachment.path.trim());
+    let text = textWithAttachmentReferences({
+      ...input,
+      attachments: attachments.filter((attachment) => !isImageAttachment(attachment)),
+    });
     if (this.firstTurn && !this.resumed && this.options.initialContext) {
       text = `${this.options.initialContext}\n\n<current_user_request>\n${text}\n</current_user_request>`;
     }
     this.firstTurn = false;
-    const imageInputs = (input.attachments ?? [])
-      .filter(
-        (attachment) =>
-          attachment.kind === "image" || attachment.mime?.toLowerCase().startsWith("image/"),
-      )
-      .map((attachment) => ({
-        type: "localImage" as const,
-        path: attachment.path,
-        ...(attachment.detail === "low" || attachment.detail === "high"
-          ? { detail: attachment.detail }
-          : {}),
-      }));
+    const imageInputs = attachments.filter(isImageAttachment).map((attachment) => ({
+      type: "localImage" as const,
+      path: attachment.path,
+      ...(attachment.detail === "low" || attachment.detail === "high"
+        ? { detail: attachment.detail }
+        : {}),
+    }));
     let response: { turn?: { id?: string } } | undefined;
     try {
       response = (await this.client.request(
