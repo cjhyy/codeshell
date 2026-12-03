@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { CharacterActorProps } from "./character-renderer";
-import { poseBehavior, poseFacesLeft, poseLayout, posePick } from "./pose-library";
+import { poseHitClipPath, poseBehavior, poseFacesLeft, poseLayout, posePick } from "./pose-library";
 import { spriteCharacter } from "./sprite-characters";
 import { SpriteActor } from "./SpriteActor";
 
@@ -138,13 +138,9 @@ export function PoseActor(props: CharacterActorProps) {
   }, [beat, pose, cueActive, behavior, reducedMotion]);
 
   if (!poses || !name || !pose) return <SpriteActor {...props} />;
-  const layout = poseLayout(
-    poses.library,
-    pose,
-    state,
-    poseFacesLeft(state, moving),
-    cueActive && state.activity.action === "click",
-  );
+  const striking = cueActive && state.activity.action === "click";
+  const layout = poseLayout(poses.library, pose, state, poseFacesLeft(state, moving), striking);
+  const outline = poseHitClipPath(pose);
   const typing =
     !reducedMotion &&
     !moving &&
@@ -161,10 +157,10 @@ export function PoseActor(props: CharacterActorProps) {
         className={`mimi-pose-body${reducedMotion ? "" : ` mimi-pose-motion--${name}`}`}
         data-working={cueActive || undefined}
         data-typing={typing || undefined}
-        // At rest the whole drawn pose is the character you hover, click and
-        // drag (it sits inside the body button). While acting it stays
-        // click-through: a pose drawn over a real control must not take its clicks.
-        data-hit={(!cueActive && !moving) || undefined}
+        // Without an outline the whole image rectangle is the character you
+        // hover, click and drag, at rest only: while acting a rectangle would
+        // cover real controls around her.
+        data-hit={(!outline && !cueActive && !moving) || undefined}
         style={
           {
             width: layout.width,
@@ -184,6 +180,16 @@ export function PoseActor(props: CharacterActorProps) {
           draggable={false}
           style={{ transformOrigin: layout.origin }}
         />
+        {outline && (
+          // Only the drawn figure takes the pointer, her head included, in
+          // every state but a strike: the pose pinned onto the control being
+          // clicked must not take that control's click.
+          <span
+            className="mimi-pose-hit"
+            data-hit={!striking || undefined}
+            style={{ clipPath: outline, transformOrigin: layout.origin }}
+          />
+        )}
       </div>
       {typing && (
         // Keycaps popping off the keyboard while text is going in.

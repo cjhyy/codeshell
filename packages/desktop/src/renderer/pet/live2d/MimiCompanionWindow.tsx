@@ -294,7 +294,7 @@ export function MimiCompanionWindow() {
       )}
       <div
         ref={rootRef}
-        className={`mimi-companion${held ? " mimi-companion--held" : ""}${yielding ? " mimi-companion--yield" : ""}`}
+        className={`mimi-companion${held ? " mimi-companion--held" : ""}${hovered || held ? " mimi-companion--hover" : ""}${yielding ? " mimi-companion--yield" : ""}`}
         data-appearance={state.appearance}
         data-action={cueActive ? presented.activity.action : "idle"}
         data-perch={state.perch ?? "beside-target"}

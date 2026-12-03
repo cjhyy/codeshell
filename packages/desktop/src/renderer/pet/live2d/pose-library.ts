@@ -54,6 +54,10 @@ export interface Pose {
   contact?: { x: number; y: number };
   /** Sound-effect word shown when the pose makes contact, or when a behavior pose appears. */
   sfx?: string;
+  /** The drawn figure's outline as flat x, y image-pixel pairs (scripts/mimi-pack
+   * `poses.py outline`). Only this shape takes the pointer; without it the whole
+   * image rectangle does. */
+  hit?: number[];
 }
 
 export interface PoseLibrary {
@@ -108,12 +112,36 @@ export function parsePoseLibrary(raw: unknown): PoseLibrary {
           pose.contact.y >= 0 &&
           pose.contact.y <= pose.height
         )) ||
-      (pose.sfx !== undefined && (typeof pose.sfx !== "string" || pose.sfx.length > 8))
+      (pose.sfx !== undefined && (typeof pose.sfx !== "string" || pose.sfx.length > 8)) ||
+      (pose.hit !== undefined && !validHit(pose.hit, pose.width, pose.height))
     )
       throw new Error(`pose library: invalid pose ${name}`);
     poses[name] = pose;
   }
   return { ...library, poses };
+}
+
+function validHit(hit: unknown, width: number, height: number): boolean {
+  if (!Array.isArray(hit) || hit.length < 6 || hit.length > 1024 || hit.length % 2 !== 0)
+    return false;
+  return hit.every(
+    (value, index) =>
+      typeof value === "number" &&
+      Number.isFinite(value) &&
+      value >= 0 &&
+      value <= (index % 2 === 0 ? width : height),
+  );
+}
+
+/** The pose's hit outline as a CSS clip-path over its drawn image box. */
+export function poseHitClipPath(pose: Pose): string | undefined {
+  const hit = pose.hit;
+  if (!hit) return undefined;
+  const percent = (value: number, size: number) => `${Math.round((value / size) * 10000) / 100}%`;
+  const points: string[] = [];
+  for (let index = 0; index < hit.length; index += 2)
+    points.push(`${percent(hit[index]!, pose.width)} ${percent(hit[index + 1]!, pose.height)}`);
+  return `polygon(${points.join(", ")})`;
 }
 
 /** One of the character's poses for `behavior`, chosen by `seed` (any number). */

@@ -3,11 +3,16 @@
 
   PACK_CHARACTER=shiro poses.py cut --run DIR      decoded/<pose>.png -> assets/<character>/poses/
   PACK_CHARACTER=shiro poses.py sheet --run DIR    contact sheet with each pose's anchor marked
+  PACK_CHARACTER=shiro poses.py outline            poses.json gets each pose's hit outline
 
 `cut` keys out the flat #00FF00 background, crops to the figure, scales it to
 POSE_HEIGHT and despills the edges with hatch-pet's script. It prints each
 pose's size and its lowest opaque row (the feet, seat or belly line) so the
 anchors in poses.json can be checked. See the character pack guideline.
+
+`outline` writes each pose's `hit` polygon: the figure's opaque pixels, grown by
+HIT_GROW and traced band by band, so only the drawn character takes the pointer
+(her head included) and the transparent rest of the image stays click-through.
 """
 
 from __future__ import annotations
@@ -19,7 +24,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 DESKTOP = Path(__file__).resolve().parents[2]
 CHARACTER = os.environ.get("PACK_CHARACTER", "shiro")
@@ -27,6 +32,9 @@ ASSETS = DESKTOP / "src/renderer/assets" / CHARACTER
 HATCH_PET = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")) / "skills/hatch-pet/scripts"
 POSE_HEIGHT = 640
 PAD = 6
+HIT_ALPHA = 64
+HIT_GROW = 10
+HIT_BAND = 16
 
 
 def key(image: Image.Image) -> Image.Image:
@@ -95,12 +103,56 @@ def sheet(run: Path) -> None:
     print(run / "pose-sheet.png")
 
 
+def hit_outline(image: Image.Image) -> list[int]:
+    """Left edge down, right edge up: one span per band of rows, as flat x, y pairs."""
+    alpha = image.getchannel("A").point(lambda a: 255 if a >= HIT_ALPHA else 0)
+    # A max filter grows the figure so an edge pixel is still easy to hit.
+    alpha = alpha.filter(ImageFilter.MaxFilter(HIT_GROW * 2 + 1))
+    width, height = alpha.size
+    pixels = alpha.load()
+    left: list[list[int]] = []
+    right: list[list[int]] = []
+    for top in range(0, height, HIT_BAND):
+        bottom = min(height, top + HIT_BAND)
+        xs = [x for x in range(width) for y in range(top, bottom, 2) if pixels[x, y]]
+        if not xs:
+            continue
+        lo, hi = min(xs), max(xs) + 1
+        left += [[lo, top], [lo, bottom]]
+        right += [[hi, top], [hi, bottom]]
+    if not left:
+        raise SystemExit("hit outline: the pose has no opaque pixels")
+    points = left + right[::-1]
+    # Bands with the same span are one straight edge: keep only the corners.
+    corners = [
+        point for index, point in enumerate(points)
+        if not (0 < index < len(points) - 1
+                and points[index - 1][0] == point[0] == points[index + 1][0])
+    ]
+    return [value for point in corners for value in point]
+
+
+def outline(_run: Path | None) -> None:
+    path = ASSETS / "poses.json"
+    library = json.loads(path.read_text())
+    for name, pose in library["poses"].items():
+        image = Image.open(ASSETS / "poses" / pose["file"]).convert("RGBA")
+        if image.size != (pose["width"], pose["height"]):
+            raise SystemExit(f"{name}: image is {image.size}, poses.json says {pose['width']}x{pose['height']}")
+        pose["hit"] = hit_outline(image)
+        print(json.dumps({"pose": name, "points": len(pose["hit"]) // 2}))
+    path.write_text(json.dumps(library, indent=2, ensure_ascii=False) + "\n")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=("cut", "sheet"))
-    parser.add_argument("--run", required=True, type=Path)
+    parser.add_argument("step", choices=("cut", "sheet", "outline"))
+    parser.add_argument("--run", type=Path)
     args = parser.parse_args()
-    {"cut": cut, "sheet": sheet}[args.step](args.run.resolve())
+    if args.step != "outline" and not args.run:
+        parser.error(f"{args.step} needs --run")
+    run = args.run.resolve() if args.run else None
+    {"cut": cut, "sheet": sheet, "outline": outline}[args.step](run)
 
 
 if __name__ == "__main__":

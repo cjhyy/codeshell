@@ -18,6 +18,7 @@ import {
 import {
   parsePoseLibrary,
   poseBehavior,
+  poseHitClipPath,
   poseLayout,
   posePick,
   POSE_NAMES,
@@ -178,6 +179,37 @@ describe("pose library", () => {
       "stand",
       "stomp",
     ]);
+  });
+
+  test("every bundled pose has a hit outline that reaches the top of her head", () => {
+    for (const raw of [makiPoses, shiroPoses]) {
+      const library = parsePoseLibrary(raw);
+      for (const [name, pose] of Object.entries(library.poses)) {
+        const hit = pose!.hit;
+        expect(hit, name).toBeDefined();
+        const ys = hit!.filter((_, index) => index % 2 === 1);
+        // Images are cropped to the figure: the outline starts on the first row.
+        expect(Math.min(...ys), name).toBe(0);
+        expect(Math.max(...ys), name).toBe(pose!.height);
+      }
+      // At the default size most of the head is drawn above the character box,
+      // which is why the box alone left her head unclickable.
+      const stand = library.poses.stand!;
+      const layout = poseLayout(library, stand, poseState, false);
+      expect(layout.height + layout.bottom).toBeGreaterThan(poseState.size);
+    }
+  });
+
+  test("a hit outline becomes a clip-path over the image and must stay inside it", () => {
+    const library = parsePoseLibrary(makiPoses);
+    const pose = { ...library.poses.stand!, hit: [0, 0, 141, 0, 141, 320, 0, 640] };
+    expect(poseHitClipPath(pose)).toBe("polygon(0% 0%, 50% 0%, 50% 50%, 0% 100%)");
+    expect(poseHitClipPath({ ...pose, hit: undefined })).toBeUndefined();
+    const broken = structuredClone(makiPoses) as Record<string, any>;
+    broken.poses.stand.hit = [0, 0, 10, 0, 10, 9999];
+    expect(() => parsePoseLibrary(broken)).toThrow();
+    broken.poses.stand.hit = [0, 0, 10, 0, 10];
+    expect(() => parsePoseLibrary(broken)).toThrow();
   });
 
   test("rejects unknown poses, anchors outside the image and a missing head", () => {
