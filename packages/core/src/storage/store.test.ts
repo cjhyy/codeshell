@@ -85,6 +85,28 @@ test("quarantines corruption and unknown schemas together with their sidecars, w
   expect(await readFile(facts, "utf8")).toBe('{"title":"preserved"}');
 });
 
+test("an index migrated by a newer build is read-only evidence: fall back, never quarantine it", async () => {
+  const dir = await fixture();
+  const root = join(dir, "sessions");
+  const first = await open(root);
+  const file = first.read<{ file: string }>("PRAGMA database_list")![0].file;
+  const known = first.read<{ version: number }>("SELECT version FROM schema_migrations")!.length;
+  await first.close();
+  const db = sqliteDriver()!(file);
+  db.run("INSERT INTO schema_migrations VALUES (?,?)", [known + 1, 0]);
+  db.close();
+  const older = await open(root);
+  expect(older.mode).toBe("json");
+  await older.close();
+  const bucket = dirname(dirname(file));
+  expect((await readdir(bucket)).filter((v) => v.startsWith("quarantine-"))).toEqual([]);
+  const after = sqliteDriver()!(file);
+  expect(after.all<{ version: number }>("SELECT version FROM schema_migrations").length).toBe(
+    known + 1,
+  );
+  after.close();
+});
+
 test("an incompatible live peer falls back without renaming another process's open WAL", async () => {
   const dir = await fixture();
   const root = join(dir, "sessions");

@@ -146,6 +146,8 @@ export function applyStreamEvent(
 ): MessagesReducerState {
   // A journal replay or delayed/reconnected delivery must retain the source
   // event's time. Sample the fallback clock once so one event has one timestamp.
+  // A commit notice for live deltas: only its cursor matters to callers.
+  if (event.type === "output_checkpoint") return state;
   const eventTime = validTimestamp(event.timestamp) ?? now();
   now = () => eventTime;
   if (

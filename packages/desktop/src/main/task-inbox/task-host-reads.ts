@@ -13,12 +13,19 @@ import {
   type TaskInboxRecordV1,
 } from "./task-inbox-types.js";
 
+let flagSettings: { home: string; manager: SettingsManager } | undefined;
+/**
+ * Checked on every task refresh and list request. One manager per user home
+ * keeps its stamped scope view, so an unchanged settings file is not reparsed.
+ */
 export function taskInboxEnabled(): boolean {
-  const settings = new SettingsManager(
-    join(userHome(), ".code-shell", "no-repo"),
-    "full",
-  ).getForScope("user");
-  return settings.featureFlags?.taskInboxV1 !== false;
+  const home = userHome();
+  if (flagSettings?.home !== home)
+    flagSettings = {
+      home,
+      manager: new SettingsManager(join(home, ".code-shell", "no-repo"), "full"),
+    };
+  return flagSettings.manager.getForScope("user").featureFlags?.taskInboxV1 !== false;
 }
 
 /** The public port exposes only task reads. Lifecycle and executor commands use the private parent pipe. */

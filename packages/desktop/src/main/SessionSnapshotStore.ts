@@ -48,6 +48,14 @@ export interface Snapshot {
   outputCoverageIdentity?: string;
   outputJournalIdentity?: string;
   historicalGap?: true;
+  /**
+   * Streamed deltas after the last cursored event of their agent: delivered
+   * live but not yet in the journal. Kept apart from event eviction so a
+   * journal recovery can append exactly the uncommitted text.
+   */
+  liveTail?: unknown[];
+  /** The tail outgrew its bound; recovery must not claim the live text. */
+  liveTailIncomplete?: true;
 }
 
 interface SessionLog {
@@ -61,9 +69,43 @@ interface SessionLog {
   coverage: OutputCoverage;
   persistedBlocked?: boolean;
   publicationFailed?: boolean;
+  /** Uncommitted live deltas per agent ("" is the top level). */
+  tail: Map<string, { events: unknown[]; bytes: number; incomplete: boolean }>;
 }
 
 const DEFAULT_MAX_PER_SESSION = 2000;
+/** One flush interval of streamed text per agent is far below this. */
+const MAX_LIVE_TAIL_BYTES = 2 * 1024 * 1024;
+
+function isLiveDelta(value: { type?: unknown; outputCursor?: unknown } | null): boolean {
+  return (
+    !value?.outputCursor &&
+    (value?.type === "text_delta" ||
+      value?.type === "thinking_delta" ||
+      value?.type === "tool_use_args_delta")
+  );
+}
+
+function observeTail(log: SessionLog, event: unknown, bytes: number): void {
+  const value = event as { type?: unknown; agentId?: unknown; outputCursor?: unknown } | null;
+  const agent = typeof value?.agentId === "string" ? value.agentId : "";
+  if (isLiveDelta(value)) {
+    let tail = log.tail.get(agent);
+    if (!tail) log.tail.set(agent, (tail = { events: [], bytes: 0, incomplete: false }));
+    if (tail.incomplete) return;
+    if (tail.bytes + bytes > MAX_LIVE_TAIL_BYTES) {
+      tail.events = [];
+      tail.bytes = 0;
+      tail.incomplete = true;
+      return;
+    }
+    tail.events.push(event);
+    tail.bytes += bytes;
+    return;
+  }
+  // A cursored event of this agent commits every earlier merged run with it.
+  if (typeof value?.outputCursor === "string") log.tail.delete(agent);
+}
 
 export class SessionSnapshotStore {
   readonly epoch = randomUUID();
@@ -99,6 +141,7 @@ export class SessionSnapshotStore {
         topLevelRun: { running: false },
         bytes: 0,
         coverage: new OutputCoverage(),
+        tail: new Map(),
       };
       this.logs.set(sessionId, log);
     }
@@ -152,6 +195,7 @@ export class SessionSnapshotStore {
     log.nextSeq += 1;
     const serialized = JSON.stringify(event) ?? "null";
     const bytes = Buffer.byteLength(serialized);
+    if (!historicalCursor) observeTail(log, JSON.parse(serialized), bytes);
     if (bytes > Math.min(this.maxBytesPerSession, this.maxTotalBytes)) {
       // Keep a contiguous retained suffix. A skipped large frame must never
       // leave a misleading sequence-1 prefix followed by an internal hole.
@@ -178,6 +222,11 @@ export class SessionSnapshotStore {
     return this.logs.get(sessionId)?.outputCursor;
   }
 
+  /** Live deltas this Main delivered that no cursored event has committed yet. */
+  liveTail(sessionId: string): unknown[] {
+    return [...(this.logs.get(sessionId)?.tail.values() ?? [])].flatMap((tail) => tail.events);
+  }
+
   /**
    * Snapshot for a session. With `sinceSeq`, returns only entries with a
    * strictly-greater seq (the increment the client is missing).
@@ -195,7 +244,11 @@ export class SessionSnapshotStore {
     if (!log)
       return { epoch: this.epoch, events: [], nextSeq: 1, topLevelRunning: false, ...coverage };
     const events = sinceSeq > 0 ? log.events.filter((e) => e.seq > sinceSeq) : log.events.slice();
+    const tails = [...log.tail.values()];
+    const liveTail = tails.flatMap((tail) => tail.events);
     return {
+      ...(liveTail.length ? { liveTail } : {}),
+      ...(tails.some((tail) => tail.incomplete) ? { liveTailIncomplete: true as const } : {}),
       epoch: this.epoch,
       events,
       nextSeq: log.nextSeq,
@@ -241,6 +294,7 @@ export class SessionSnapshotStore {
       bytes: 0,
       topLevelRun: { running: false },
       coverage: new OutputCoverage(),
+      tail: new Map(),
     });
   }
 

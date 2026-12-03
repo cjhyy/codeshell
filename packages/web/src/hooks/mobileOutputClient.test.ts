@@ -778,3 +778,31 @@ test("an explicit unsupported display view falls back to the original required j
   expect(f.sent.filter((event) => event.type === "session.outputJournal")).toHaveLength(1);
   expect(f.failures()).toBe(0);
 });
+
+test("live deltas without cursors apply live and never revoke the selection", async () => {
+  const f = fixture();
+  f.client.begin("external");
+  await settled(() => f.commits.length === 1);
+  for (const text of [" stream", "ed"])
+    expect(f.client.hold("external", { type: "text_delta", text })).toBe(false);
+  expect(
+    f.client.hold("external", { type: "output_checkpoint", outputCursor: f.append(" streamed") }),
+  ).toBe(false);
+  expect(f.failures()).toBe(0);
+});
+
+test("a delta withheld during recovery is recovered from the journal at the next commit notice", async () => {
+  const f = fixture();
+  f.beforePageReply((count) => {
+    if (count === 1)
+      expect(f.client.hold("external", { type: "text_delta", text: " late" })).toBe("pending");
+  });
+  f.client.begin("external");
+  await settled(() => f.commits.length === 1);
+  expect(
+    f.client.hold("external", { type: "output_checkpoint", outputCursor: f.append(" late") }),
+  ).toBe("pending");
+  await settled(() => f.commits.length === 2);
+  expect(f.commits.at(-1)).toBe("first late");
+  expect(f.failures()).toBe(0);
+});

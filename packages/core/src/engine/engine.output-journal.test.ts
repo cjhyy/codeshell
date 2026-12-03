@@ -422,8 +422,13 @@ test("actual Engine rejects a swallowed journal write failure and never reports 
     expect(
       events.some((event) => event.type === "turn_complete" && event.reason === "completed"),
     ).toBe(false);
+    // Live deltas are delivered before their merged run is committed; the
+    // failed commit fences everything durable after them.
     expect(
-      events.some((event) => event.type === "text_delta" && event.text === "unpublished"),
+      events.some(
+        (event) =>
+          event.type === "text_delta" && event.text === "unpublished" && event.outputCursor,
+      ),
     ).toBe(false);
     expect(events.at(-1)).toMatchObject({
       type: "turn_complete",

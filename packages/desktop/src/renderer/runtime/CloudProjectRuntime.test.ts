@@ -794,6 +794,49 @@ describe("native cloud history completeness", () => {
       }),
     );
   });
+  test("buffered live deltas join the journal once: committed runs come from the fold", async () => {
+    const root = mkdtempSync(join(tmpdir(), "codeshell-cloud-live-"));
+    temporaryDirectories.push(root);
+    const manager = new SessionManager(root);
+    const session = manager.create(root, "fixture", "fixture", "remote-live");
+    manager.startSessionRun(session.state, "run");
+    const writer = new SessionOutputJournal(root, "remote-live", "run", "legacy-meta");
+    writer.append({ type: "session_user_message", text: "question", clientMessageId: "input" });
+    writer.append({ type: "stream_request_start", turnNumber: 1 });
+    const committed = writer.append({ type: "text_delta", text: "Hello there" });
+    const page = readOutputJournal(root, "remote-live");
+    const proof = {
+      unpaired: false,
+      inputIds: ["input"],
+      incarnation: page.coverageIdentity,
+      journalIdentity: writer.identityPin,
+      outputCursor: committed,
+    };
+    const live = (event: Record<string, unknown>) => ({ sessionId: "remote-live", event }) as any;
+    const restored = await hydrateCloudHistory({
+      detail: {
+        transcript: [
+          { id: "legacy-meta", type: "session_meta", data: { sessionId: "remote-live" } },
+        ],
+        outputJournal: page,
+        outputCoverage: proof,
+        running: true,
+      },
+      buffered: [
+        live({ type: "text_delta", text: "Hello " }),
+        live({ type: "text_delta", text: "there" }),
+        live({ type: "output_checkpoint", outputCursor: committed }),
+        live({ type: "text_delta", text: ", more" }),
+      ],
+      read: async (options) => readOutputJournal(root, "remote-live", options),
+      coverage: async () => proof,
+      canContinue: () => true,
+    });
+    const replies = restored.state.messages.filter((message) => message.kind === "assistant");
+    expect(replies.map((message) => (message as { text: string }).text)).toEqual([
+      "Hello there, more",
+    ]);
+  });
   test("fails closed for truncated snapshots without a durable journal", async () => {
     await expect(
       hydrateCloudHistory({

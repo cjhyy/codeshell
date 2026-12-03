@@ -26,6 +26,9 @@ import {
 import {
   SessionOutputJournal,
   SessionOutputPublisher,
+  OUTPUT_SESSION_REPLACED,
+  OutputDeltaJournal,
+  isStreamDelta,
   outputUserMessage,
   createRunTiming,
   normalizeCumulativeUsageCounters,
@@ -159,9 +162,44 @@ function parseBinding(value: unknown): ExternalRuntimeBinding | undefined {
   };
 }
 
+const MAX_CACHED_BINDINGS = 1024;
+/** Parsed bindings keyed by sessions root and id, valid while the file keeps its stamp. */
+const bindingCache = new Map<
+  string,
+  { stamp: string; value: ExternalRuntimeBinding | undefined }
+>();
+function bindingStamp(path: string): string | undefined {
+  try {
+    const at = lstatSync(path, { bigint: true });
+    if (at.isSymbolicLink() || !at.isFile()) return undefined;
+    return `${at.dev}:${at.ino}:${at.size}:${at.mtimeNs}:${at.ctimeNs}`;
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return "absent";
+    return undefined;
+  }
+}
+
 export function readExternalRuntimeBinding(sessionId: string): ExternalRuntimeBinding | undefined {
   try {
-    return parseBinding(JSON.parse(readBindingFile(bindingPath(sessionId))) as unknown);
+    const root = sessionsRoot();
+    const key = `${root}\0${sessionId}`;
+    const cached = bindingCache.get(key);
+    // Task projections ask for every external Session's kind on each refresh;
+    // an unchanged file needs one lstat, not a full path proof and parse.
+    if (cached && bindingStamp(join(root, sessionId, BINDING_FILE)) === cached.stamp)
+      return cached.value && { ...cached.value };
+    const path = bindingPath(sessionId);
+    // Captured before the read: a racing write can only cause another read.
+    const stamp = bindingStamp(path);
+    const value =
+      stamp === "absent" ? undefined : parseBinding(JSON.parse(readBindingFile(path)) as unknown);
+    if (stamp !== undefined) {
+      bindingCache.delete(key);
+      bindingCache.set(key, { stamp, value });
+      if (bindingCache.size > MAX_CACHED_BINDINGS)
+        bindingCache.delete(bindingCache.keys().next().value!);
+    }
+    return value && { ...value };
   } catch {
     return undefined;
   }
@@ -256,7 +294,12 @@ export class ExternalRuntimeSessionRecorder {
   private runTiming: ReturnType<typeof createRunTiming> | undefined;
   private persistenceFailed = false;
   private boundaryId: string | undefined;
-  private deltaBatch: StreamEvent[] | undefined;
+  /** Streamed deltas: live now, journaled as merged runs with the next durable event. */
+  private deltaJournal: OutputDeltaJournal | undefined;
+  private live: { publish(event: StreamEvent): void; failed(error: unknown): void } = {
+    publish: () => {},
+    failed: () => {},
+  };
 
   private textBuffer = "";
   private finalText = "";
@@ -369,7 +412,7 @@ export class ExternalRuntimeSessionRecorder {
 
   recordControlOutput(event: StreamEvent): StreamEvent {
     if (this.runClosed) throw new Error("Session output run is closed");
-    return this.appendOutput(event);
+    return this.appendDurable(event);
   }
 
   /** Background/control output belongs to this Session, even after its run closes. */
@@ -449,8 +492,18 @@ export class ExternalRuntimeSessionRecorder {
         this.runId!,
         index > 0 ? events[index - 1].id : undefined,
       );
+      const journal = this.journal;
+      this.deltaJournal = new OutputDeltaJournal({
+        commit: (batch) => {
+          if (this.persistenceFailed) throw new Error("Session output recovery is incomplete");
+          this.assertOwner();
+          return journal.appendBatch(batch);
+        },
+        publish: (event) => this.live.publish(event),
+        failed: (error) => this.live.failed(error),
+      });
     }
-    return this.appendOutput({
+    return this.appendDurable({
       ...outputUserMessage(user.data, this.sessionId, this.cwd),
       timestamp: user.timestamp,
     });
@@ -486,7 +539,7 @@ export class ExternalRuntimeSessionRecorder {
   }
 
   startEvent(): StreamEvent {
-    return this.appendOutput({
+    return this.appendDurable({
       type: "session_started",
       sessionId: this.sessionId,
       runId: this.runId,
@@ -629,42 +682,46 @@ export class ExternalRuntimeSessionRecorder {
       throw new Error("Session output recovery is incomplete");
   }
 
-  private appendOutput(event: StreamEvent): StreamEvent {
-    if (!this.deltaBatch) this.assertOwner();
-    if (this.persistenceFailed || !this.journal)
+  /**
+   * Where live deltas and timer checkpoints go. A timer flush that fails
+   * reports through `failed`, the same fence as a synchronous append error.
+   */
+  setLiveOutput(live: { publish(event: StreamEvent): void; failed(error: unknown): void }): void {
+    this.live = live;
+  }
+
+  /**
+   * Make streamed text durable now (lifecycle fences); publishes a checkpoint.
+   * A failed commit reports through the live failure fence, as a timer would.
+   */
+  flushDeltas(): void {
+    // After a failure the pending text is never committed; the fence stands.
+    if (!this.deltaJournal?.hasPending || this.persistenceFailed) return;
+    try {
+      this.deltaJournal.flush();
+    } catch (error) {
+      this.live.failed(error);
+    }
+  }
+
+  private appendDurable(event: StreamEvent): StreamEvent {
+    if (isStreamDelta(event)) throw new Error("A streamed delta has no durable cursor");
+    return this.appendOutput(event)!;
+  }
+
+  private appendOutput(event: StreamEvent): StreamEvent | undefined {
+    if (!isStreamDelta(event)) this.assertOwner();
+    if (this.persistenceFailed || !this.journal || !this.deltaJournal)
       throw new Error("Session output recovery is incomplete");
     if (this.transcript.flushFailed()) throw new Error("Transcript persistence is incomplete");
     event = this.runTiming?.prepareEvent(event) ?? event;
     if (event.type === "session_started") event = { ...event, runId: this.runId };
     event = this.envelope?.prepare(event) ?? event;
-    if (this.deltaBatch) {
-      const pending = { ...event };
-      this.deltaBatch.push(pending);
-      return pending;
+    if (isStreamDelta(event)) {
+      this.deltaJournal.push(event);
+      return undefined;
     }
-    return { ...event, outputCursor: this.journal.append(event) };
-  }
-
-  /** No event escapes until the entire bounded delta batch and its head are durable. */
-  onDeltaBatch(events: readonly StreamEvent[]): StreamEvent[] {
-    if (
-      this.deltaBatch ||
-      !events.length ||
-      events.length > 64 ||
-      events.some((event) => event.type !== "text_delta" && event.type !== "thinking_delta")
-    )
-      throw new Error("Invalid external output delta batch");
-    this.assertOwner();
-    const batch: StreamEvent[] = [];
-    this.deltaBatch = batch;
-    try {
-      for (const event of events) this.onEvent(event);
-      if (!batch.length) return [];
-      const cursors = this.journal!.appendBatch(batch);
-      return batch.map((event, index) => ({ ...event, outputCursor: cursors[index] }));
-    } finally {
-      this.deltaBatch = undefined;
-    }
+    return { ...event, outputCursor: this.deltaJournal.commitWith(event) };
   }
 
   /** One terminal for the whole logical submission, including Goal continuations. */
@@ -690,7 +747,7 @@ export class ExternalRuntimeSessionRecorder {
       },
       this.runId,
     );
-    const event = this.appendOutput({
+    const event = this.appendDurable({
       type: "turn_complete",
       reason,
       ...(cutOff ? {} : this.completedText(reason)),
@@ -709,7 +766,12 @@ export class ExternalRuntimeSessionRecorder {
 
   onEvent(event: StreamEvent, providerTerminalOnly = false): StreamEvent | undefined {
     if (!this.runId && event.type === "session_started") return event;
-    if (!this.deltaBatch) this.assertOwner();
+    // The durable owner proof runs for every durable event and the first delta
+    // of each pending run; later deltas rely on the in-memory generation fence
+    // until their merged run is committed (at most one flush interval later).
+    if (!isStreamDelta(event) || !this.deltaJournal?.hasPending) this.assertOwner();
+    else if (!this.manager.isSessionGenerationCurrent(this.sessionId))
+      throw new Error("Session output owner was closed");
     if (this.persistenceFailed) throw new Error("Session output recovery is incomplete");
     if (this.outcome || this.runClosed) return undefined;
     switch (event.type) {
@@ -1058,5 +1120,26 @@ export class ExternalRuntimeSessionRecorder {
           ? { text: this.finalText }
           : {}),
     };
+  }
+}
+
+/**
+ * One long-lived producer for cold Session output. A fresh publisher per
+ * event re-admitted the journal (full owner and prefix proof) every time.
+ */
+export class ColdSessionOutput {
+  private publisher?: SessionOutputPublisher;
+
+  publish(sessionId: string, event: StreamEvent): StreamEvent {
+    const publisher = (this.publisher ??= new SessionOutputPublisher(() => sessionsRoot(), "host"));
+    try {
+      return publisher.project(sessionId, event) as StreamEvent;
+    } catch (error) {
+      // Cold output has no run to fence: a recreated Session id is a new
+      // Session, exactly as a fresh per-event publisher used to treat it.
+      if ((error as { code?: unknown }).code !== OUTPUT_SESSION_REPLACED) throw error;
+      publisher.forget(sessionId);
+      return publisher.project(sessionId, event) as StreamEvent;
+    }
   }
 }

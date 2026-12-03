@@ -54,6 +54,11 @@ const migrations = [
 ];
 
 export class UnrecognizedStorageSchema extends Error {}
+/**
+ * A newer build migrated this index. It is not damage: an older build must
+ * leave it in place and read source files instead of quarantining it.
+ */
+export class NewerStorageSchema extends Error {}
 
 export function migrate(db: StorageDatabase): void {
   const tables = db.all<{ name: string }>(
@@ -74,8 +79,10 @@ export function migrate(db: StorageDatabase): void {
     const applied = db.all<{ version: number }>(
       "SELECT version FROM schema_migrations ORDER BY version",
     );
-    if (applied.length > migrations.length || applied.some(({ version }, i) => version !== i + 1))
+    if (applied.some(({ version }, i) => version !== i + 1))
       throw new UnrecognizedStorageSchema("Unknown storage schema version");
+    if (applied.length > migrations.length)
+      throw new NewerStorageSchema("Storage index was created by a newer CodeShell");
     for (let i = applied.length; i < migrations.length; i++) {
       db.exec(migrations[i]);
       db.run("INSERT INTO schema_migrations VALUES (?,?)", [i + 1, Date.now()]);

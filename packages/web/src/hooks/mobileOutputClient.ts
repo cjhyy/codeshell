@@ -58,6 +58,8 @@ interface Selection {
   deadlineTimer?: ReturnType<typeof setTimeout>;
   capacityTimer?: ReturnType<typeof setTimeout>;
   capacityPending?: boolean;
+  /** A live delta was withheld while recovering; its text is only in the journal. */
+  withheldLive?: boolean;
   capacityCursor?: string;
   chat?: Result["chat"];
   snapshot?: Result["snapshot"];
@@ -846,7 +848,32 @@ export class MobileOutputClient {
       return "pending";
     }
     if (selection.pendingInputIds?.size) return "pending";
-    if (selection.failed || selection.recovering || selection.capacityPending) return "pending";
+    const liveDelta =
+      !event?.outputCursor &&
+      (event?.type === "text_delta" ||
+        event?.type === "thinking_delta" ||
+        event?.type === "tool_use_args_delta");
+    if (selection.failed || selection.recovering || selection.capacityPending) {
+      if (liveDelta) selection.withheldLive = true;
+      return "pending";
+    }
+    // Streamed deltas are live-only. A journal view receives the same text as
+    // one merged run at the next commit notice (a durable event or
+    // output_checkpoint), so the delta is covered; live display applies it.
+    if (liveDelta) return selection.view ? "covered" : false;
+    if (
+      selection.withheldLive &&
+      !selection.view &&
+      event?.outputCursor &&
+      (!selection.applied || compareOutputCursors(event.outputCursor, selection.applied) === 1)
+    ) {
+      // Text withheld during recovery exists only as a merged journal run.
+      selection.withheldLive = false;
+      const latest = selection.latest;
+      this.begin(sessionId);
+      if (this.selection) this.selection.latest = latest;
+      return "pending";
+    }
     const changedTool =
       event?.type === "tool_result"
         ? event.result?.id
