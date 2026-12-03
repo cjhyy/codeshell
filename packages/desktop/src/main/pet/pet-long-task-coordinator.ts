@@ -153,7 +153,7 @@ function wasClosedWhileWaitingForBackgroundResult(task: PetLongTask): boolean {
   }
   return (
     (priorLifecycle?.kind === "interrupted" &&
-      priorLifecycle.message === interruptReasonForCompletionKind("background_wait")) ||
+      priorLifecycle.completionKind === "background_wait") ||
     (priorLifecycle?.kind === "waiting" && priorLifecycle.phase === "waiting-worker")
   );
 }
