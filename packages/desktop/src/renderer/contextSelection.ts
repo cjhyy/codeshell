@@ -11,14 +11,30 @@ export interface SelectableContextTurn {
   clientMessageId?: string;
   /** Roughly what this turn costs of an external runtime's bounded handoff. */
   handoffChars: number;
+  conversationChars: number;
 }
 
 const HANDOFF_LINE_CHARS = 12_000;
 
 /** Mirrors the handoff builders: each message or tool line is capped on its own. */
-function eventHandoffChars(event: RawTranscriptEvent): number {
+function eventHandoffChars(event: RawTranscriptEvent, includeToolHistory: boolean): number {
   if (!SELECTABLE_TYPES.has(event.type)) return 0;
-  const content = event.type === "message" ? event.data.content : event.data;
+  let content = event.type === "message" ? event.data.content : event.data;
+  if (!includeToolHistory) {
+    if (
+      event.type === "tool_use" ||
+      event.type === "tool_result" ||
+      (event.type === "message" && event.data.role === "tool")
+    )
+      return 0;
+    if (Array.isArray(content)) {
+      const blocks = content.filter(
+        (block) => block?.type !== "tool_use" && block?.type !== "tool_result",
+      );
+      if (blocks.length === 0) return 0;
+      content = blocks;
+    }
+  }
   const size = typeof content === "string" ? content.length : JSON.stringify(content ?? "").length;
   return Math.min(size, HANDOFF_LINE_CHARS);
 }
@@ -70,7 +86,11 @@ export function buildSelectableContextTurns(
       if (continuation.length === 0) return;
       previous.eventIds.push(...continuation.map((event) => event.id));
       previous.handoffChars += continuation.reduce(
-        (total, event) => total + eventHandoffChars(event),
+        (total, event) => total + eventHandoffChars(event, true),
+        0,
+      );
+      previous.conversationChars += continuation.reduce(
+        (total, event) => total + eventHandoffChars(event, false),
         0,
       );
       previous.toEventId = continuation[continuation.length - 1]!.id;
@@ -91,7 +111,11 @@ export function buildSelectableContextTurns(
       fromEventId: first.id,
       toEventId: last.id,
       eventIds: taskTurn.map((event) => event.id),
-      handoffChars: taskTurn.reduce((total, event) => total + eventHandoffChars(event), 0),
+      handoffChars: taskTurn.reduce((total, event) => total + eventHandoffChars(event, true), 0),
+      conversationChars: taskTurn.reduce(
+        (total, event) => total + eventHandoffChars(event, false),
+        0,
+      ),
       ...(typeof realUserEvent.data.clientMessageId === "string" &&
       realUserEvent.data.clientMessageId
         ? { clientMessageId: realUserEvent.data.clientMessageId }
