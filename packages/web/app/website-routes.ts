@@ -77,12 +77,20 @@ export function websiteRouteUrl(route: WebsiteRoute, current: URL): string {
   const query = new URLSearchParams();
   const computer = websiteComputerTarget(current);
   const target = current.searchParams.get("target");
-  if (target === "cloud" || target === "choose") query.set("target", target);
+  if (target === "tasks" || target === "cloud" || target === "choose") query.set("target", target);
   if (computer !== undefined) {
     query.set("target", "choose");
     // Keep invalid selections visibly invalid, without copying untrusted input.
     query.set("computer", computer ?? "");
   }
+  const task = current.searchParams.get("task");
+  if (
+    computer === undefined &&
+    target === "tasks" &&
+    validProjectId(task) &&
+    !validProjectId(current.searchParams.get("project"))
+  )
+    query.set("task", task);
   const project = current.searchParams.get("project");
   const session = current.searchParams.get("session");
   if (computer === undefined && validProjectId(project)) {

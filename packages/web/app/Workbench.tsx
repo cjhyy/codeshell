@@ -95,12 +95,16 @@ export function submitWorkbenchPanelPrompt(
 export function Workbench({
   controller,
   onBackToProjects,
+  onCloudTasks,
+  taskMode = false,
   projectName,
   cloudAccount,
   renderAccountControl,
 }: {
   controller: WorkbenchController;
   onBackToProjects?: () => void;
+  onCloudTasks?: () => void;
+  taskMode?: boolean;
   projectName?: string;
   cloudAccount?: CloudAccountControlsProps;
   renderAccountControl?: (navigation: WorkbenchNavigation) => React.ReactNode;
@@ -715,6 +719,12 @@ export function Workbench({
             }}
           />
           <nav className="workbench-nav" aria-label="主要功能">
+            {onCloudTasks ? (
+              <button className="nav-button" onClick={() => leaveWorkspace(onCloudTasks)}>
+                <WorkbenchIcon name="folder" />
+                <span>云端任务</span>
+              </button>
+            ) : null}
             {onBackToProjects ? (
               <button
                 className="nav-button"
@@ -734,7 +744,7 @@ export function Workbench({
             ) : null}
             <button className="nav-button new-chat-button" onClick={startNewSession}>
               <WorkbenchIcon name="plus" />
-              <span>新对话</span>
+              <span>{taskMode ? "新任务" : "新对话"}</span>
             </button>
             <button
               className={`nav-button${view === "chat" ? " active" : ""}`}
@@ -1352,8 +1362,12 @@ export function Workbench({
                       <span className="welcome-mark">
                         <WorkbenchIcon name="brand" />
                       </span>
-                      <h1>今天想完成什么？</h1>
-                      <p>从一个问题或想法开始，让 CodeShell 帮你一步步完成。</p>
+                      <h1>{taskMode ? "你想完成什么云端任务？" : "今天想完成什么？"}</h1>
+                      <p>
+                        {taskMode
+                          ? "先描述任务。需要计算时，模型会临时运行 JavaScript。"
+                          : "从一个问题或想法开始，让 CodeShell 帮你一步步完成。"}
+                      </p>
                       <span className="welcome-workspace">
                         <WorkbenchIcon name="folder" />
                         {projectName ?? workspaceName}
@@ -1604,7 +1618,7 @@ export function Workbench({
               </div>
             </footer>
             <div className="composer-caption">
-              <span>{plainChat ? "云端对话" : `任务在${hostLabel}工作区执行`}</span>
+              <span>{plainChat ? workspaceName : `任务在${hostLabel}工作区执行`}</span>
               <span>Enter 发送 · Shift + Enter 换行</span>
             </div>
           </div>

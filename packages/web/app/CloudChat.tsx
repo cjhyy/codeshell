@@ -1,6 +1,7 @@
 import React from "react";
 import { initialChatState, reduceStream } from "../src/lib/streamReducer.js";
 import { useAccountSession } from "./AccountSessionProvider.js";
+import { validProjectId } from "./api-context.js";
 import { browserId } from "./auth.js";
 import { SessionDrafts } from "./drafts.js";
 import { Workbench } from "./Workbench.js";
@@ -25,26 +26,42 @@ interface Turn {
   seq: number;
   prompt: string;
   reply: string;
+  sandboxUsed?: boolean;
 }
 
 const titleOf = (dialog?: Dialog) => dialog?.title || "新对话";
-const apiPath = (id: string) => `/chat/dialogs/${encodeURIComponent(id)}`;
+function taskSelection(id?: string) {
+  const url = new URL(window.location.href);
+  if (url.searchParams.get("target") !== "tasks") return;
+  if (id) url.searchParams.set("task", id);
+  else url.searchParams.delete("task");
+  window.history.replaceState(window.history.state, "", url);
+}
 const nothing = () => {};
 
 export function CloudChat({
   identity,
+  taskMode,
+  onTasks,
   onProjects,
   renderAccountControl,
 }: {
   identity: string;
+  taskMode: boolean;
+  onTasks: () => void;
   onProjects: () => void;
   renderAccountControl: (navigation: WorkbenchNavigation) => React.ReactNode;
 }) {
   const { request, workspaceActive } = useAccountSession();
+  const listPath = taskMode ? "/chat/tasks" : "/chat";
+  const detailPath = taskMode ? "/chat/tasks" : "/chat/dialogs";
+  const [tasksAvailable, setTasksAvailable] = React.useState(false);
   const [dialogs, setDialogs] = React.useState<Dialog[]>([]);
   const [id, setId] = React.useState(browserId);
   const [history, setHistory] = React.useState<Turn[]>([]);
   const [draft, setDraft] = React.useState("");
+  const [unreadable, setUnreadable] = React.useState(false);
+  const selectedId = React.useRef<string | undefined>(undefined);
   const [loading, setLoading] = React.useState(false);
   const [online, setOnline] = React.useState(false);
   const [error, setError] = React.useState("");
@@ -65,11 +82,13 @@ export function CloudChat({
     async (signal?: AbortSignal) => {
       try {
         const result = await request<{
+          tasksAvailable?: boolean;
           dialogs: Dialog[];
           model: string | null;
           provider: Model["provider"] | null;
-        }>("/chat", "GET", undefined, signal);
+        }>(listPath, "GET", undefined, signal);
         if (signal?.aborted || !workspaceActive(identity)) return;
+        setTasksAvailable(result.tasksAvailable === true);
         setDialogs(result.dialogs);
         setModel(
           result.model && result.provider
@@ -83,7 +102,7 @@ export function CloudChat({
         setError(cause instanceof Error ? cause.message : "云端聊天暂时无法连接。");
       }
     },
-    [identity, request, workspaceActive],
+    [identity, request, workspaceActive, listPath],
   );
 
   React.useEffect(() => {
@@ -96,41 +115,72 @@ export function CloudChat({
     };
   }, [refresh]);
 
-  const select = async (next: string, saved: boolean) => {
-    if (active.current) return;
-    lookup.current?.abort();
-    setId(next);
-    setDraft(drafts.current.get(next).text);
-    setHistory([]);
-    setError("");
-    if (!saved) {
-      setLoading(false);
-      return;
-    }
-    const controller = new AbortController();
-    lookup.current = controller;
-    setLoading(true);
-    try {
-      const result = await request<{ turns: Turn[] }>(
-        apiPath(next),
-        "GET",
-        undefined,
-        controller.signal,
-      );
-      if (!controller.signal.aborted) setHistory(result.turns);
-    } catch (cause) {
-      if (!controller.signal.aborted)
-        setError(cause instanceof Error ? cause.message : "无法读取云端对话。");
-    } finally {
-      if (lookup.current === controller) {
-        lookup.current = null;
+  const select = React.useCallback(
+    async (next: string, saved: boolean) => {
+      if (active.current) return;
+      lookup.current?.abort();
+      if (taskMode) taskSelection(saved ? next : undefined);
+      selectedId.current = saved ? next : undefined;
+      setUnreadable(false);
+      setId(next);
+      setDraft(drafts.current.get(next).text);
+      setHistory([]);
+      setError("");
+      if (!saved) {
         setLoading(false);
+        return;
       }
-    }
-  };
+      const controller = new AbortController();
+      lookup.current = controller;
+      setLoading(true);
+      try {
+        const result = await request<{ turns: Turn[] }>(
+          `${detailPath}/${encodeURIComponent(next)}`,
+          "GET",
+          undefined,
+          controller.signal,
+        );
+        if (!controller.signal.aborted) setHistory(result.turns);
+      } catch (cause) {
+        if (!controller.signal.aborted) {
+          setUnreadable(true);
+          setError(cause instanceof Error ? cause.message : "无法读取云端对话。");
+        }
+      } finally {
+        if (lookup.current === controller) {
+          lookup.current = null;
+          setLoading(false);
+        }
+      }
+    },
+    [request, taskMode, detailPath],
+  );
+
+  React.useEffect(() => {
+    if (!taskMode) return;
+    const resume = (force: boolean) => {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get("target") !== "tasks") return;
+      const task = url.searchParams.get("task");
+      if (!force && (task ?? undefined) === selectedId.current) return;
+      if (validProjectId(task)) void select(task, true);
+      else if (url.pathname === "/app") void select(browserId(), false);
+    };
+    resume(true);
+    const pop = () => resume(false);
+    window.addEventListener("popstate", pop);
+    return () => window.removeEventListener("popstate", pop);
+  }, [select, taskMode]);
 
   const send = () => {
-    if (!draft.trim() || active.current || loading || !online || !workspaceActive(identity))
+    if (
+      !draft.trim() ||
+      active.current ||
+      loading ||
+      unreadable ||
+      !online ||
+      !workspaceActive(identity)
+    )
       return false;
     if (!model) {
       modelDialog.current?.showModal();
@@ -147,7 +197,7 @@ export function CloudChat({
         : { id, turnId: browserId(), after: history.length, text: draft };
     retry.current = turn;
     void request<{ turns: Turn[] }>(
-      apiPath(id),
+      `${detailPath}/${encodeURIComponent(id)}`,
       "POST",
       {
         turnId: turn.turnId,
@@ -159,6 +209,10 @@ export function CloudChat({
       .then((result) => {
         if (controller.signal.aborted || !workspaceActive(identity)) return;
         setHistory(result.turns);
+        if (taskMode) {
+          selectedId.current = id;
+          taskSelection(id);
+        }
         if (drafts.current.get(id).text === turn.text) {
           drafts.current.setText(id, "");
           setDraft("");
@@ -181,9 +235,14 @@ export function CloudChat({
 
   const current = dialogs.find((dialog) => dialog.id === id);
   const removeDialog = async () => {
-    if (!current || active.current || !window.confirm("删除这段云端对话？")) return;
+    if (
+      !current ||
+      active.current ||
+      !window.confirm(taskMode ? "删除这个云端任务及对话记录？" : "删除这段云端对话？")
+    )
+      return;
     try {
-      await request(apiPath(id), "DELETE", {});
+      await request(`${detailPath}/${encodeURIComponent(id)}`, "DELETE", {});
       drafts.current.setText(id, "");
       await select(browserId(), false);
       await refresh();
@@ -251,6 +310,8 @@ export function CloudChat({
   return (
     <>
       <Workbench
+        taskMode={taskMode}
+        onCloudTasks={!taskMode && tasksAvailable ? onTasks : undefined}
         onBackToProjects={onProjects}
         renderAccountControl={renderAccountControl}
         controller={{
@@ -272,9 +333,9 @@ export function CloudChat({
             turnCount: dialog.turnCount,
           })),
           workspaceCwd: null,
-          workspaceName: "云端对话",
-          workspaceKey: "cloud-chat",
-          title: titleOf(current),
+          workspaceName: taskMode ? "云端任务" : "云端对话",
+          workspaceKey: taskMode ? "cloud-tasks" : "cloud-chat",
+          title: taskMode && !current ? "新任务" : titleOf(current),
           configuration: null,
           configurationVersion: 0,
           sessionsVersion: 0,
@@ -292,9 +353,14 @@ export function CloudChat({
           approvalCount: () => 0,
           approvalContent: null,
           chatControls: current ? (
-            <button className="ghost" disabled={!!outgoing} onClick={() => void removeDialog()}>
-              删除对话
-            </button>
+            <>
+              {taskMode && history.some((turn) => turn.sandboxUsed) && (
+                <span className="website-muted">已使用代码沙箱</span>
+              )}
+              <button className="ghost" disabled={!!outgoing} onClick={() => void removeDialog()}>
+                {taskMode ? "删除任务" : "删除对话"}
+              </button>
+            </>
           ) : undefined,
           composerControls: (
             <button
