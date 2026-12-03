@@ -134,6 +134,22 @@ export class PetManagerTurnScheduler {
     return this.activeChatTurn;
   }
 
+  /** A receipt belongs to this one user input. Refuse the lease if another input already joined. */
+  isolateReceiptTurn(clientMessageId: string | undefined): boolean {
+    const active = this.activeChatTurn;
+    if (
+      !active ||
+      active.executor !== "native" ||
+      active.clientMessageId !== clientMessageId ||
+      active.followerCount ||
+      !active.acceptingFollowers ||
+      active.stopRequested
+    )
+      return false;
+    active.acceptingFollowers = false;
+    return true;
+  }
+
   recordLeaderAttachments(
     clientMessageId: string | undefined,
     attachments: InputAttachmentMeta[],

@@ -26,6 +26,35 @@ import {
 } from "./notice-tools-protocol.js";
 import { PET_ALLOWED_TOOL_NAMES, PET_BEHAVIOR_PROFILE, PET_SYSTEM_PROMPT } from "./profile.js";
 
+import { taskReceiptChoiceTool, taskReceiptChoiceAvailable } from "./task-receipt-choice.js";
+
+test("receipt decisions require the live exact receipt; a changed user input invalidates that authority", async () => {
+  const key = "pet-task-1:1:completed";
+  const reported: Record<string, unknown> = {};
+  const params = { closureReceiptKey: key, closureCanContinue: false };
+  const meta = PET_BEHAVIOR_PROFILE.buildVisibilityMeta!(params);
+  expect(taskReceiptChoiceAvailable({ ...visibility([]), profileMeta: meta })).toBe(true);
+  expect(taskReceiptChoiceAvailable(visibility([]))).toBe(false);
+  const services = PET_BEHAVIOR_PROFILE.createRunServices!({
+    profileParams: params,
+    reportResult: (name, value) => {
+      reported[name] = value;
+    },
+  });
+  const ctx = { runScopedServices: services } as ToolContext;
+  expect(
+    await taskReceiptChoiceTool({ key, action: "continue", objective: "核查" }, ctx),
+  ).toStartWith("Error");
+  expect(
+    await taskReceiptChoiceTool({ key: "other:1:completed", action: "report" }, ctx),
+  ).toStartWith("Error");
+  expect(await taskReceiptChoiceTool({ key, action: "report" }, ctx)).not.toStartWith("Error");
+  expect(reported.closureChoice).toEqual({ key, action: "report" });
+  PET_BEHAVIOR_PROFILE.onUserInputChanged!(services);
+  expect(reported.closureChoice).toBeUndefined();
+  expect(await taskReceiptChoiceTool({ key, action: "report" }, ctx)).toStartWith("Error");
+});
+
 const NOTICE_TOOLS = [
   DELEGATED_TASKS_TOOL_NAME,
   NOTICES_TOOL_NAME,

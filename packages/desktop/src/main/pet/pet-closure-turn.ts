@@ -49,6 +49,25 @@ export function formatPetLongTaskClosureMessage(task: PetLongTask): string {
   return detail ? `${heading}\n\n${detail}` : heading;
 }
 
+export async function canContinueTaskClosure(host: PetManagerTurnHost, task: PetLongTask) {
+  const continuationDepth = task.continuationDepth ?? 0;
+  const goalContinuation =
+    task.verificationMode === "goal" ? await readContinuableGoal(host, task) : undefined;
+  const currentSession = (await host.options.aggregator.getSnapshot()).sessions.find(
+    (session) => session.agentSessionId === task.sessionId,
+  );
+  const canContinue =
+    task.status !== "cancelled" &&
+    (task.verificationMode !== "goal" || goalContinuation !== undefined) &&
+    continuationDepth < MAX_AUTONOMOUS_CONTINUATION_DEPTH &&
+    currentSession?.runState !== "running" &&
+    currentSession?.runState !== "queued" &&
+    !(currentSession?.pendingDecisionCount && currentSession.pendingDecisionCount > 0) &&
+    task.executionBackend !== "codex" &&
+    Boolean(host.options.startWorkSession);
+  return { goalContinuation, canContinue };
+}
+
 /**
  * Turn a trusted Work Session terminal signal into a durable Mimi manager
  * decision. Mimi may report/ask the user, or start one bounded follow-up.
@@ -77,19 +96,7 @@ export async function runLongTaskClosureTurn(
     task.completionTarget?.kind === "im-gateway" &&
     typeof host.options.hostActions?.gatewayReply === "function";
   const closureHostActionKinds = canGatewayReply ? ["gatewayReply"] : [];
-  const goalContinuation =
-    task.verificationMode === "goal" ? await readContinuableGoal(host, task) : undefined;
-  const currentSession = (await host.options.aggregator.getSnapshot())
-    .sessions.find((session) => session.agentSessionId === task.sessionId);
-  const canContinue =
-    task.status !== "cancelled" &&
-    (task.verificationMode !== "goal" || goalContinuation !== undefined) &&
-    continuationDepth < MAX_AUTONOMOUS_CONTINUATION_DEPTH &&
-    currentSession?.runState !== "running" &&
-    currentSession?.runState !== "queued" &&
-    !(currentSession?.pendingDecisionCount && currentSession.pendingDecisionCount > 0) &&
-    task.executionBackend !== "codex" &&
-    Boolean(host.options.startWorkSession);
+  const { goalContinuation, canContinue } = await canContinueTaskClosure(host, task);
   let closureDecision =
     task.closureDecision?.key === decisionKey ? task.closureDecision : undefined;
   let delegationError: string | undefined;
@@ -289,11 +296,10 @@ export async function runLongTaskClosureTurn(
           ...(continuation ? { continuation } : {}),
         })
       : undefined;
+    if (recorded && petLongTaskClosureKey(recorded) !== decisionKey) {
+      return { text: "", continued: false, superseded: true };
+    }
     if (recorded && recorded.closureDecision?.key !== decisionKey) {
-      // An older turn cannot apply its reply or continuation after a retry.
-      if (petLongTaskClosureKey(recorded) !== decisionKey) {
-        return { text: "", continued: false, superseded: true };
-      }
       throw new Error("Task closure decision was not committed");
     }
     closureDecision = recorded?.closureDecision ?? {
@@ -321,6 +327,9 @@ export async function runLongTaskClosureTurn(
     return {
       text,
       continued: true,
+      ...(closureDecision.replyTo && {
+        hostActions: await executeClosureGatewayReply(host, task, closureDecision),
+      }),
       delegation: {
         clientMessageId: continuation.clientMessageId,
         task: continuation.objective,
@@ -403,6 +412,9 @@ export async function runLongTaskClosureTurn(
   return {
     text,
     continued: true,
+    ...(closureDecision.replyTo && {
+      hostActions: await executeClosureGatewayReply(host, task, closureDecision),
+    }),
     delegation: {
       clientMessageId: request.clientMessageId,
       task: request.task,

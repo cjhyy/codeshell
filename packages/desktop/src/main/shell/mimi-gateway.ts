@@ -51,6 +51,9 @@ export async function dispatchGatewayPetChat(
           message: request.message,
           origin: request.origin,
           handoff: decisionReply?.handoff,
+          ...(decisionReply?.referencedTaskId && {
+            referencedTaskId: decisionReply.referencedTaskId,
+          }),
           attachments,
         },
         {

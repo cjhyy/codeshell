@@ -46,12 +46,14 @@ export function connectMimiTasks({
     onTaskClosed: async (task) => {
       let message: string | undefined;
       let continued = false;
+      let userMessageId = task.closureDecision?.replyTo?.userMessageId;
       let closureHostActions: PetHostActionExecution[] | undefined;
       try {
         if (reports.dispatcher) {
           const report = await reports.dispatcher.reportLongTaskClosure(task);
           if (report.superseded) return;
           message = report.text;
+          userMessageId = report.replyTo?.userMessageId;
           continued = report.continued;
           closureHostActions = report.hostActions;
           // The closure manager runs outside the renderer-initiated chat IPC.
@@ -65,6 +67,9 @@ export function connectMimiTasks({
           });
         }
       } catch (error) {
+        const current = await longTaskStore.get(task.id);
+        if (!current || current.attempt !== task.attempt || current.status !== task.status) return;
+        if (current.closureClaim || current.closureDecision?.replyTo) throw error;
         // The notice router still templates a result from the task's facts
         // when Mimi cannot compose one (for example while the worker restarts).
         dlog("main", "pet.longTask.reply.failed", { error: String(error), taskId: task.id });
@@ -73,7 +78,7 @@ export function connectMimiTasks({
       // A successful continuation is an internal manager hand-off. Otherwise
       // the closure's GatewayReply is a DRAFT (text + validated files/button):
       // the router delivers it as the one owner-facing message for the chain.
-      if (continued) return;
+      if (continued && !userMessageId) return;
       const enriched =
         message === undefined
           ? undefined
@@ -90,7 +95,7 @@ export function connectMimiTasks({
           recorder: reports.receipts,
           input: {
             petSessionId: await reports.dispatcher!.getSessionId(),
-            clientMessageId: task.originClientMessageId,
+            clientMessageId: userMessageId ?? task.originClientMessageId,
             receiptId: `${task.id}:${task.attempt}:${task.status}`,
             executions: closureHostActions ?? [],
             authoritativeMessage: enriched.text,
@@ -111,6 +116,7 @@ export function connectMimiTasks({
         );
       }
       await notices.notifyTaskClosed(task, {
+        ...(userMessageId && { answeredInChat: true, continued }),
         ...(enriched ? { text: enriched.text } : {}),
         ...(enriched && (enriched.button || enriched.attachments.length > 0)
           ? {

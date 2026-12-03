@@ -15,6 +15,7 @@ import { mapWithConcurrency } from "./map-with-concurrency.js";
 import type {
   PetLongTask,
   PetLongTaskClosureDecision,
+  PetClosureClaim,
   PetLongTaskContinuationDecision,
   PetLongTaskCompletionTarget,
   PetGatewayCatalog,
@@ -43,7 +44,8 @@ import {
 import type { TaskInboxPetView } from "../task-inbox/task-inbox-pet-view.js";
 import type { PetContextOriginRef, PetGroundedTaskRef } from "@cjhyy/code-shell-pet";
 import { petContextOriginForSource, type PetContextLinkStore } from "./pet-context-links.js";
-import { runLongTaskClosureTurn } from "./pet-closure-turn.js";
+import { PetClosureInbox, receiptWorld, type ClaimedReceipt } from "./pet-closure-inbox.js";
+import { runLongTaskClosureTurn, canContinueTaskClosure } from "./pet-closure-turn.js";
 import {
   contextAssociationFor,
   delegationLaunchIds,
@@ -116,6 +118,7 @@ export type PetStartedDelegation = Omit<
 
 export interface PetLongTaskClosureReport {
   text: string;
+  replyTo?: PetLongTaskClosureDecision["replyTo"];
   /** The durable task has moved to a different attempt or terminal state. */
   superseded?: true;
   /** True when Mimi successfully started one bounded autonomous follow-up. */
@@ -214,6 +217,10 @@ export type PetDispatchCommand =
       pendingNotices?: PetPendingNoticeSource;
       source?: {
         kind: "im-gateway";
+        /** Original inbound text before a host handoff adds other context. */
+        originalMessage?: string;
+        referencedTaskId?: string;
+        unstableMessageId?: true;
         accountId?: string;
         threadId?: string;
         channel: string;
@@ -387,7 +394,7 @@ export interface PetDispatchOptions {
    * proactive message). Optional: when absent, behaviour is the pre-existing at-least-once
    * one.
    */
-  hostActionReceipts?: Pick<PetHostActionReceiptStore,"claim"|"record">;
+  hostActionReceipts?: Pick<PetHostActionReceiptStore, "claim" | "record">;
   /** Mimi's own recent briefs / heartbeat for the conversation a chat turn answers. */
   recentProactive?: PetRecentProactiveSource;
   /** Whose turn it is, for Mimi's notice tools (shown and readable only in the owner's). */
@@ -421,9 +428,19 @@ export interface PetDispatchOptions {
   /** Durable Pet task continuity injected into every manager turn. */
   longTasks?: {
     context(): unknown;
+    get?(id: string): Promise<PetLongTask | undefined>;
+    hasClosureReply?(key: string): Promise<boolean>;
+    changeClosureClaim?(
+      taskId: string,
+      kind: "closure-claimed" | "closure-released",
+      claim: PetClosureClaim,
+      expectedRevision?: number,
+    ): Promise<PetLongTask>;
     recordClosureDecision?(
       taskId: string,
       decision: Pick<PetLongTaskClosureDecision, "key" | "text"> & {
+        claim?: PetClosureClaim;
+        expectedRevision?: number;
         replyAttachmentPaths?: string[];
         replyButton?: { text: string; url: string };
         continuation?: PetLongTaskContinuationDecision;
@@ -641,6 +658,7 @@ export class PetDispatchService {
   /** Mimi's last durable lists; internal turns resend them to the ledger unchanged. */
   private lastLedgerContext?: string;
   private readonly turns: PetManagerTurnScheduler;
+  private readonly closureInbox: PetClosureInbox;
 
   constructor(private readonly options: PetDispatchOptions) {
     this.recentWorkContext = options.sessionsRootDir
@@ -650,9 +668,26 @@ export class PetDispatchService {
           readLatestWorkContext(dir, { maxChars: 180 }),
         )
       : undefined;
+    this.closureInbox = new PetClosureInbox(options.longTasks);
     this.turns = new PetManagerTurnScheduler(
       options,
-      (command) => this.dispatchNow(command),
+      (command) => {
+        const sessionId = this.turns.current!.sessionId;
+        return this.closureInbox.withChat<PetDispatchResult>(
+          command,
+          sessionId,
+          () => this.turns.isolateReceiptTurn(command.clientMessageId),
+          () => noticeGate.isNoticeOwnerTurn(command, this.options.noticeTurns),
+          (text) => ({
+            ok: true,
+            type: "chat",
+            petSessionId: sessionId,
+            result: { text, reason: "task_receipt" },
+            suppressReply: !!command.source,
+          }),
+          (receipt) => this.dispatchNow(command, receipt),
+        );
+      },
       (command) =>
         this.prepareWorldContextInput({
           message: command.message.trim(),
@@ -737,13 +772,17 @@ export class PetDispatchService {
     });
   }
 
-  private async requestManagerRun(params: Record<string, unknown>, producer: string) {
+  private async requestManagerRun(
+    params: Record<string, unknown>,
+    producer: string,
+    onAdmission?: () => void,
+  ) {
     const model =
       typeof params.model === "string" ? params.model : await this.options.managerModel?.();
-    return this.turns.withManagerTurn(
-      () => this.requestRoutedRun({ ...params, model: model ?? null }, producer),
-      model,
-    );
+    return this.turns.withManagerTurn(() => {
+      onAdmission?.();
+      return this.requestRoutedRun({ ...params, model: model ?? null }, producer);
+    }, model);
   }
 
   private async currentPersonalization(): Promise<PetPersonalization | undefined> {
@@ -898,7 +937,9 @@ export class PetDispatchService {
    * The turn itself lives in pet-closure-turn.ts.
    */
   async reportLongTaskClosure(task: PetLongTask): Promise<PetLongTaskClosureReport> {
-    return runLongTaskClosureTurn(this.turnHost(), task);
+    return this.closureInbox.report(task, (row, onAdmission) =>
+      runLongTaskClosureTurn(this.turnHost(onAdmission), row),
+    );
   }
 
   /**
@@ -915,7 +956,7 @@ export class PetDispatchService {
   }
 
   /** The shared turn plumbing the closure and report turns run on. */
-  private turnHost(): PetManagerTurnHost {
+  private turnHost(onAdmission?: () => void): PetManagerTurnHost {
     return {
       options: this.options,
       getReplyAttachmentRoots: () => this.getReplyAttachmentRoots(),
@@ -923,7 +964,8 @@ export class PetDispatchService {
       prepareWorldContextInput: (input, knownTasks) =>
         this.prepareWorldContextInput(input, knownTasks),
       recallWorld: (input) => this.recallWorld(input),
-      requestManagerRun: (params, producer) => this.requestManagerRun(params, producer),
+      requestManagerRun: (params, producer) =>
+        this.requestManagerRun(params, producer, onAdmission),
       executeHostActions: (requests, capability, replayIdentity) =>
         this.executeHostActions(requests, capability, replayIdentity),
     };
@@ -931,19 +973,20 @@ export class PetDispatchService {
 
   async dispatch(command: PetDispatchCommand): Promise<PetDispatchResult> {
     if (command?.type === "stop_chat") return this.turns.stopChat(command.clientMessageId);
-    return command?.type === "chat"
-      ? this.turns.dispatchChat(command)
-      : this.dispatchNow(command);
+    return command?.type === "chat" ? this.turns.dispatchChat(command) : this.dispatchNow(command);
   }
 
-  private async dispatchNow(command: PetDispatchCommand): Promise<PetDispatchResult> {
+  private async dispatchNow(
+    command: PetDispatchCommand,
+    receipt?: ClaimedReceipt,
+  ): Promise<PetDispatchResult> {
     if (!command || typeof command !== "object" || typeof command.type !== "string") {
       return { ok: false, code: "invalid-command" };
     }
     switch (command.type) {
       case "get_global_status": {
         const taskInbox = await this.readTaskInbox();
-        const snapshot = (await this.options.aggregator.getSnapshot());
+        const snapshot = await this.options.aggregator.getSnapshot();
         const metadata = await this.options.metadata.ensure();
         const pending = snapshot.pending.filter((entry) => entry.status === "pending");
         return {
@@ -968,8 +1011,8 @@ export class PetDispatchService {
         return {
           ok: true,
           type: "pending_list",
-          pending: (await this.options.aggregator.getSnapshot())
-            .pending.filter((pending) => pending.status === "pending")
+          pending: (await this.options.aggregator.getSnapshot()).pending
+            .filter((pending) => pending.status === "pending")
             .slice(0, 100),
           ...(taskInbox
             ? {
@@ -992,8 +1035,15 @@ export class PetDispatchService {
       case "chat": {
         const requestedAt = Date.now();
         const attachments = Array.isArray(command.attachments) ? command.attachments : [];
-        const replyAttachmentKinds = replyAttachmentKindsFor(command.source);
         const gatewayReplyCapability = gatewayReplyCapabilityFor(command.source);
+        if (receipt && gatewayReplyCapability) {
+          const original = receipt.task.completionTarget;
+          gatewayReplyCapability.attachments = gatewayReplyCapability.attachments.filter((kind) =>
+            original?.replyAttachmentKinds?.includes(kind),
+          );
+          if (original?.replyButton !== "native") gatewayReplyCapability.button = "link";
+        }
+        const replyAttachmentKinds = [...(gatewayReplyCapability?.attachments ?? [])];
         const gatewayCatalog = gatewayCatalogFor(command.source);
         const currentCompletionTarget: PetLongTaskCompletionTarget | undefined =
           command.hostWake?.completionTarget ??
@@ -1211,7 +1261,7 @@ export class PetDispatchService {
           });
         }
         await catalogTask;
-        const snapshot = (await this.options.aggregator.getSnapshot());
+        const snapshot = await this.options.aggregator.getSnapshot();
         const unavailableSessionIds = new Set(
           snapshot.sessions
             .filter(
@@ -1329,6 +1379,7 @@ export class PetDispatchService {
         const reservedWorldKeys = new Set([
           ...Object.keys(projectionWorld),
           "carryoverBrief",
+          "claimedTaskReceipt",
           "longTasks",
           "taskInbox",
           "workspaces",
@@ -1353,9 +1404,12 @@ export class PetDispatchService {
             .filter(([key]) => !reservedWorldKeys.has(key))
             .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
         );
-        const longTaskContext = (await this.options.longTasks?.context());
+        const longTaskContext = await this.options.longTasks?.context();
         const taskInbox = await taskInboxTask;
         const noticeWorld = await petNoticeWorld(command, this.options.recentProactive);
+        const closureCanContinue = receipt
+          ? (await canContinueTaskClosure(this.turnHost(), receipt.task)).canContinue
+          : false;
         const world = {
           version: projectionWorld.version,
           generation: projectionWorld.generation,
@@ -1387,6 +1441,7 @@ export class PetDispatchService {
               }
             : {}),
           // Early, so the bounded serializer keeps them ahead of noisier arrays.
+          ...(receipt && { claimedTaskReceipt: receiptWorld(receipt, closureCanContinue) }),
           ...noticeWorld,
           ...(gatewayCatalog
             ? {
@@ -1458,6 +1513,7 @@ export class PetDispatchService {
           profileParams: {
             runtimeContext,
             ledgerContext,
+            ...(receipt && { closureReceiptKey: receipt.claim.key, closureCanContinue }),
             workspaces: petWorkspaces,
             reusableSessions: petReusableSessions,
             ...(hostActionKinds.length > 0 ? { hostActions: hostActionKinds } : {}),
@@ -1623,7 +1679,11 @@ export class PetDispatchService {
                 );
               }
               return {
-                ...delegationLaunchIds(delegationClientMessageId, index, resolvedDelegations.length),
+                ...delegationLaunchIds(
+                  delegationClientMessageId,
+                  index,
+                  resolvedDelegations.length,
+                ),
                 task: entry.objective,
                 workspacePath: workspacePathById.get(entry.workspaceId) ?? null,
                 ...(selectedAttachments.length
@@ -1654,10 +1714,9 @@ export class PetDispatchService {
                 const selectionError = selectionErrors[index];
                 if (selectionError) throw selectionError;
                 if (command.hostWake) {
-                  const source = (await this.options.aggregator.getSnapshot())
-                    .sessions.find(
-                      (row) => row.agentSessionId === command.hostWake!.sourceSessionId,
-                    );
+                  const source = (await this.options.aggregator.getSnapshot()).sessions.find(
+                    (row) => row.agentSessionId === command.hostWake!.sourceSessionId,
+                  );
                   if (
                     !source ||
                     source.external ||
@@ -1869,6 +1928,18 @@ export class PetDispatchService {
               Boolean(command.source?.target),
             ) || incompleteReply
           : undefined;
+        if (receipt && !incompleteReply) {
+          const settlement = await this.closureInbox.settle(receipt, {
+            decisionResult: response.result,
+            replyResult,
+            gateway: hostActions.find((action) => action.kind === "gatewayReply" && action.ok),
+            im: !!command.source,
+            canContinue: closureCanContinue && workDelegations.length === 0,
+            launchFailed: !!delegationError,
+            authorized: await noticeGate.isNoticeOwnerTurn(command, this.options.noticeTurns),
+          });
+          if (settlement) return settlement;
+        }
         return {
           ok: true,
           type: "chat",

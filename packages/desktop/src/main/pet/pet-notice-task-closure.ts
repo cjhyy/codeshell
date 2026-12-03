@@ -14,6 +14,10 @@ const MAX_SUMMARY = 2_000;
 const MAX_ERROR = 500;
 
 export interface PetTaskClosureNotice {
+  /** A user turn already displayed the reply on desktop, or surrendered its IM reply to this router. */
+  answeredInChat?: boolean;
+  /** Preserve the rule armed by the successor in the same execution session. */
+  continued?: boolean;
   /** Mimi's owner-facing closure message, when the closure turn produced one. */
   text?: string;
   /** Files / URL action from the closure turn's validated GatewayReply draft. */
@@ -32,7 +36,7 @@ export interface PetTaskClosureDeps {
   deliveries: Pick<PetDeliveryResolver, "plan" | "taskOrigin">;
   /** Stores loaded (the wiring's `ready`). */
   ready: Promise<void>;
-  /** Hand a notice to the router (tracked for shutdown, never rejects). */
+  /** Hand a notice to the router; propagate storage failures so the task can replay. */
   submit(notice: NoticeSubmission): Promise<unknown>;
   /** The closure notice's open item (retry a failed task, open what it produced). */
   actionsFor?(task: PetLongTask): NoticeSubmission["actions"];
@@ -138,6 +142,11 @@ export function createTaskClosureAdapter(deps: PetTaskClosureDeps): PetTaskClosu
     await ready;
     const event = task.status === "completed" ? "done" : "failed";
     const plan = await deliveries.plan({ sessionId: task.sessionId, event, task });
+    if (closure.answeredInChat && !task.completionTarget) {
+      if (!closure.continued)
+        await spend([...plan.rules, ...(await pausedDelegation(task.sessionId))]);
+      return;
+    }
     // A plan for a task opens with its closure entry.
     const delivery = plan.entries[0]!;
     const title =
@@ -167,11 +176,13 @@ export function createTaskClosureAdapter(deps: PetTaskClosureDeps): PetTaskClosu
       ...(body ? { body } : {}),
       // The owner asked for this over IM: their answer is never held back.
       ...(delivery.reply ? { reply: true } : {}),
+      ...(closure.answeredInChat && { claimedChatReply: true }),
       ...(media ? { media } : {}),
       ...(actions ? { actions } : {}),
     });
     // This notice satisfies every Session rule that was waiting for the outcome.
-    await spend([...plan.rules, ...(await pausedDelegation(task.sessionId))]);
+    if (!closure.continued)
+      await spend([...plan.rules, ...(await pausedDelegation(task.sessionId))]);
   }
 
   return { notifyTaskClosed, armDelegationRule };

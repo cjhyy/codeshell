@@ -117,6 +117,8 @@ export class HostedMimiTasks {
         case "getSnapshot":
           this.notified = false;
           return this.store.getSnapshot();
+        case "hasClosureReply":
+          return this.store.hasClosureReply(...command.args);
         case "get":
           return this.store.get(...command.args);
         case "query":
@@ -139,6 +141,8 @@ export class HostedMimiTasks {
       switch (command.method) {
         case "observeSessionEvent":
           return this.coordinator.observeTaskEvent(...command.args);
+        case "changeClosureClaim":
+          return this.coordinator.changeClosureClaim(...command.args);
         case "recordClosureDecision":
           return this.coordinator.recordClosureDecision(...command.args);
         case "recordContinuationStarted":

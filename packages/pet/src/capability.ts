@@ -29,6 +29,11 @@ import {
 } from "./mobile-remote.js";
 import { gatewayAvailability, gatewayTool, gatewayToolDef } from "./gateway.js";
 import { sessionsAvailability, sessionsTool, sessionsToolDef } from "./sessions-tool.js";
+import {
+  taskReceiptChoiceDef,
+  taskReceiptChoiceTool,
+  taskReceiptChoiceAvailable,
+} from "./task-receipt-choice.js";
 import { currentTimeAvailability, currentTimeTool, currentTimeToolDef } from "./current-time.js";
 import {
   bindConversationSessionAvailability,
@@ -581,6 +586,7 @@ function buildPetParts(): PetParts {
       },
       // Mimi's own notice tools (design §4.7). Reads ask the host synchronously;
       // changes are deferred host actions. Not declared for external runtimes.
+      noticeTool(taskReceiptChoiceDef, false, taskReceiptChoiceTool, taskReceiptChoiceAvailable),
       noticeTool(delegatedTasksToolDef, true, (args, ctx) =>
         delegatedTasksTool(args, ctx, ruleRequesterFor(ctx?.sessionId)),
       ),

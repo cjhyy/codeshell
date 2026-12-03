@@ -161,6 +161,42 @@ describe("Pet long-task state machine", () => {
       at: 200,
       summary: "Implementation finished",
     });
+    const claim = {
+      key: "task-closure:1:completed",
+      userMessageId: "incoming-one",
+      managerSessionId: "manager",
+      holder: "boot-a",
+    };
+    const acquire = { kind: "closure-claimed" as const, at: 201, claim };
+    const leased = transitionPetLongTask(completed, acquire);
+    expect(parsePetLongTask(JSON.parse(JSON.stringify(leased)))?.closureClaim).toEqual(claim);
+    expect(
+      transitionPetLongTask(leased, { ...acquire, claim: { ...claim, userMessageId: "other" } }),
+    ).toBe(leased);
+    expect(
+      transitionPetLongTask(leased, {
+        kind: "closure-released",
+        at: 202,
+        claim: { ...claim, holder: "boot-b" },
+      }),
+    ).toBe(leased);
+    const draft = {
+      kind: "closure-decided" as const,
+      at: 203,
+      key: claim.key,
+      text: "one joint reply",
+    };
+    expect(transitionPetLongTask(leased, draft)).toBe(leased);
+    const released = transitionPetLongTask(leased, { kind: "closure-released", at: 204, claim });
+    expect(released.closureClaim).toBeUndefined();
+    expect(transitionPetLongTask(released, { ...draft, claim })).toBe(released);
+    const merged = transitionPetLongTask(leased, { ...draft, claim });
+    expect(parsePetLongTask(JSON.parse(JSON.stringify(merged)))?.closureDecision?.replyTo).toEqual({
+      userMessageId: "incoming-one",
+      managerSessionId: "manager",
+    });
+    expect(merged.closureClaim).toBeUndefined();
+    expect(transitionPetLongTask(merged, acquire)).toBe(merged);
     const stale = {
       kind: "closure-decided" as const, at: 209, key: "task-closure:1:failed", text: "earlier failure",
     };

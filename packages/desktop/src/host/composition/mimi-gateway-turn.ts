@@ -75,6 +75,11 @@ export async function runMimiGatewayTurn(
     ...(deps.pending && { pendingNotices: deps.pending }),
     source: {
       kind: "im-gateway",
+      ...(input.handoff && {
+        originalMessage: input.message,
+        referencedTaskId: input.referencedTaskId,
+      }),
+      ...(!origin?.messageId && { unstableMessageId: true }),
       channel,
       ...(origin?.senderId && { senderId: origin.senderId }),
       ...(origin?.accountId && { accountId: origin.accountId }),
@@ -93,7 +98,15 @@ export async function runMimiGatewayTurn(
   if (result.type !== "chat") throw Error("Mimi Pet 返回了非聊天结果");
   await deps.native.attachmentsSent().catch(() => {});
   if (result.suppressReply)
-    return { text: "", petSessionId: result.petSessionId, reason: "steered", suppressReply: true };
+    return {
+      text: "",
+      petSessionId: result.petSessionId,
+      reason:
+        (result.result as { reason?: unknown } | undefined)?.reason === "task_receipt"
+          ? "task_receipt"
+          : "steered",
+      suppressReply: true,
+    };
   const worker = result.result as { text?: unknown; reason?: unknown } | undefined;
   const enriched = await deps.render({
     baseText: result.authoritativeReply ?? (typeof worker?.text === "string" ? worker.text : ""),

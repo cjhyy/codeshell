@@ -4,6 +4,7 @@ import {
   petLongTaskResumePrompt,
   petLongTaskClosureKey,
   type PetLongTask,
+  type PetClosureClaim,
   type PetLongTaskClosureDecision,
   type PetLongTaskCompletionTarget,
   type PetLongTaskContinuationDecision,
@@ -286,9 +287,20 @@ export class PetLongTaskCoordinator {
     await this.reconcile(await this.options.projection.getSnapshot());
   }
 
+  async changeClosureClaim(
+    taskId: string,
+    kind: "closure-claimed" | "closure-released",
+    claim: PetClosureClaim,
+    expectedRevision?: number,
+  ): Promise<PetLongTask> {
+    return this.options.store.transition(taskId, { kind, claim, expectedRevision, at: this.now() });
+  }
+
   async recordClosureDecision(
     taskId: string,
     decision: Pick<PetLongTaskClosureDecision, "key" | "text"> & {
+      claim?: PetClosureClaim;
+      expectedRevision?: number;
       replyAttachmentPaths?: string[];
       replyButton?: { text: string; url: string };
       continuation?: PetLongTaskContinuationDecision;

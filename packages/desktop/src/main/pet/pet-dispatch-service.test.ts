@@ -884,7 +884,7 @@ describe("PetDispatchService", () => {
         context: () => ({ version: 1, active: [], recent: [] }),
         recordClosureDecision: async (_taskId, decision) => {
           durableDecision = { ...decision, decidedAt: 301 };
-          return { closureDecision: durableDecision } as never;
+          return { ...task, closureDecision: durableDecision } as never;
         },
       },
     });
@@ -1006,12 +1006,22 @@ describe("PetDispatchService", () => {
         recordClosureDecision: async (_taskId, decision) => {
           effects.push("decision-persisted");
           durableDecision = { ...decision, decidedAt: 301 };
-          return { closureDecision: durableDecision } as never;
+          return {
+            id: _taskId,
+            attempt: 1,
+            status: "completed",
+            closureDecision: durableDecision,
+          } as never;
         },
         recordContinuationStarted: async (_taskId, _key, launch) => {
           effects.push("launch-persisted");
           durableDecision = { ...durableDecision, launch: { ...launch, at: 302 } };
-          return { closureDecision: durableDecision } as never;
+          return {
+            id: _taskId,
+            attempt: 1,
+            status: "completed",
+            closureDecision: durableDecision,
+          } as never;
         },
       },
       listWorkspaces: async () => [{ path: "/work/codeshell", name: "CodeShell" }],

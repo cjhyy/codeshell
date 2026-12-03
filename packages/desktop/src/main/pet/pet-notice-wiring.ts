@@ -344,7 +344,7 @@ export function wirePetNotices(deps: PetNoticeWiringDeps): PetNoticeWiring {
     ruleStore,
     deliveries,
     ready,
-    submit,
+    submit: submitNotice,
     actionsFor: actionSources.forTask,
     nudge: decisions.nudge,
     sessionTitle: view.sessionTitle,

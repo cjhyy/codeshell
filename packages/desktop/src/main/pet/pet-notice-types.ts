@@ -178,6 +178,8 @@ export interface NoticeSubmission {
    * result): never held for quiet hours, the hourly cap or the merge window.
    */
   reply?: boolean;
+  /** The chat sender yielded this reply. The router must persist its delivery before acknowledging it. */
+  claimedChatReply?: boolean;
   /** Files / URL action sent with the text; such a notice is never digested or merged. */
   media?: NoticeMedia;
   /**
