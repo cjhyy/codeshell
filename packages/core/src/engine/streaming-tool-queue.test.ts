@@ -10,9 +10,11 @@ import type { ToolCall, ToolResult } from "../types.js";
 function fakeExecutor(opts: {
   behavior: (call: ToolCall) => Promise<ToolResult>;
   concurrencySafe?: (name: string) => boolean;
+  runsAfterCommittedReply?: (name: string) => boolean;
 }): ToolExecutor {
   return {
     isConcurrencySafe: (name: string) => opts.concurrencySafe?.(name) ?? false,
+    runsAfterCommittedReply: (name: string) => opts.runsAfterCommittedReply?.(name) ?? false,
     executeSingle: (call: ToolCall) => opts.behavior(call),
   } as unknown as ToolExecutor;
 }
@@ -104,6 +106,29 @@ describe("StreamingToolQueue.drain result integrity", () => {
       isError: true,
       error: expect.stringContaining("reply is already committed"),
     });
+  });
+  test("a tool declaring runsAfterCommittedReply still runs after the reply commits", async () => {
+    const ran: string[] = [];
+    let terminalReason: string | undefined;
+    const exec = fakeExecutor({
+      concurrencySafe: () => false,
+      runsAfterCommittedReply: (name) => name === "DelegateWork",
+      behavior: async (c) => {
+        ran.push(c.id);
+        if (c.id === "first") terminalReason = "the reply is already committed";
+        return { id: c.id, toolName: c.toolName, result: `ok-${c.id}` } as ToolResult;
+      },
+    });
+    const q = new StreamingToolQueue(exec, { pendingUnsafeSkipReason: () => terminalReason });
+    q.enqueue(call("first", "DelegateWork"));
+    q.enqueue(call("note", "SaveContextNote"));
+    q.enqueue(call("second", "DelegateWork"));
+
+    const results = await q.drain();
+
+    expect(ran).toEqual(["first", "second"]);
+    expect(results[1]).toMatchObject({ toolName: "SaveContextNote", isError: true });
+    expect(results[2].isError).not.toBe(true);
   });
   test("unsafe SaveContextNote then GatewayReply execute sequentially in emission order", async () => {
     const ran: string[] = [];

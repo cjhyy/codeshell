@@ -155,6 +155,11 @@ export class ToolExecutor {
     return tool?.isConcurrencySafe ?? false;
   }
 
+  /** True when this tool still runs after a committed reply in the same batch. */
+  runsAfterCommittedReply(toolName: string): boolean {
+    return this.registry.getTool(toolName)?.runsAfterCommittedReply === true;
+  }
+
   async executeSingle(
     callIn: ToolCall,
     constraint?: { pinnedInput?: string; assertAuthorized?: () => void },

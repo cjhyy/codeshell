@@ -13,6 +13,7 @@ import {
 } from "./registered-follow-ups.js";
 import type { PetOutboundTargetOption } from "./outbound-message.js";
 import { MAX_MIMI_LEDGER_CONTEXT_LENGTH } from "./world-ledger.js";
+import { MAX_PENDING_PET_DELEGATIONS } from "./pending-delegations.js";
 
 const MAX_RUNTIME_CONTEXT_LENGTH = 32_768;
 /** Reusable Sessions inactive longer than this are trimmed from the turn snapshot. */
@@ -41,6 +42,8 @@ export interface PetRunOptions {
   followUps: readonly PetFollowUpItem[];
   /** Host-authorized proactive owner destinations. */
   outboundTargets: readonly PetOutboundTargetOption[];
+  /** How many delegations may be pending at once in this turn (1–8, default 8). */
+  maxPendingDelegations: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -319,6 +322,7 @@ function freezeOptions(options: {
   sessionsRootDir?: string;
   followUps: PetFollowUpItem[];
   outboundTargets: PetOutboundTargetOption[];
+  maxPendingDelegations: number;
 }): PetRunOptions {
   return Object.freeze({
     workspaces: Object.freeze(options.workspaces.map((entry) => Object.freeze(entry))),
@@ -329,7 +333,17 @@ function freezeOptions(options: {
     ...(options.sessionsRootDir ? { sessionsRootDir: options.sessionsRootDir } : {}),
     followUps: Object.freeze(options.followUps.map((entry) => Object.freeze(entry))),
     outboundTargets: Object.freeze(options.outboundTargets.map((entry) => Object.freeze(entry))),
+    maxPendingDelegations: options.maxPendingDelegations,
   });
+}
+
+function parseMaxPendingDelegations(value: unknown): number | undefined {
+  if (value === undefined) return MAX_PENDING_PET_DELEGATIONS;
+  return Number.isInteger(value) &&
+    (value as number) >= 1 &&
+    (value as number) <= MAX_PENDING_PET_DELEGATIONS
+    ? (value as number)
+    : undefined;
 }
 
 function parseSessionsRootDir(value: unknown): string | undefined {
@@ -410,6 +424,9 @@ export function petRunOptionsFrom(profileParams: Readonly<Record<string, unknown
   const sessionsRootDir = parseSessionsRootDir(profileParams.sessionsRootDir);
   const followUps = parseFollowUps(profileParams.followUps) ?? [];
   const outboundTargets = parseOutboundTargets(profileParams.outboundTargets) ?? [];
+  // Fail closed: an invalid cap allows a single delegation, never more.
+  const maxPendingDelegations =
+    parseMaxPendingDelegations(profileParams.maxPendingDelegations) ?? 1;
   const hostActionKinds = declaredHostActionKinds.filter(
     (kind) => kind !== "gatewayReply" || gatewayReply !== undefined,
   );
@@ -422,6 +439,7 @@ export function petRunOptionsFrom(profileParams: Readonly<Record<string, unknown
     ...(sessionsRootDir ? { sessionsRootDir } : {}),
     followUps,
     outboundTargets,
+    maxPendingDelegations,
   });
   const workspaces =
     profileParams.workspaces === undefined ? [] : parseWorkspaces(profileParams.workspaces);
@@ -441,6 +459,7 @@ export function petRunOptionsFrom(profileParams: Readonly<Record<string, unknown
     ...(sessionsRootDir ? { sessionsRootDir } : {}),
     followUps,
     outboundTargets,
+    maxPendingDelegations,
   });
 }
 
@@ -612,6 +631,12 @@ export function validatePetRunParams(params: Record<string, unknown>): string | 
   }
   if (hasCanonicalOutboundTargets && !parseOutboundTargets(profileParams.outboundTargets)) {
     return "profileParams.outboundTargets contains an invalid or duplicate destination";
+  }
+  if (
+    profileParams !== undefined &&
+    parseMaxPendingDelegations(profileParams.maxPendingDelegations) === undefined
+  ) {
+    return `profileParams.maxPendingDelegations must be an integer from 1 to ${MAX_PENDING_PET_DELEGATIONS}`;
   }
 
   return null;

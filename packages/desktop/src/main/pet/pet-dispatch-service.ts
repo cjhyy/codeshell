@@ -1937,6 +1937,7 @@ export class PetDispatchService {
               : {}),
             followUps: petFollowUps,
             outboundTargets: listedOutboundTargets.slice(0, 32),
+            ...(command.hostWake ? { maxPendingDelegations: 1 } : {}),
           },
           cwd: this.options.hostCwd,
           behaviorMode: "pet",

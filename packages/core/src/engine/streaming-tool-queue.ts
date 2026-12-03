@@ -76,11 +76,14 @@ export class StreamingToolQueue {
 
     // Execute unsafe tools sequentially. A rejection here must not stop the
     // remaining unsafe tools from running. A trusted terminal boundary may,
-    // however, skip calls that have not started yet. We still synthesize one
+    // however, skip calls that have not started yet, except tools that declare
+    // runsAfterCommittedReply (the committed reply may already describe them). We still synthesize one
     // result per call so tool_use/tool_result history remains structurally
     // complete even though the run will stop after this batch.
     for (const call of this.unsafeQueue) {
-      const skipReason = this.pendingUnsafeSkipReason?.();
+      const skipReason = this.executor.runsAfterCommittedReply?.(call.toolName)
+        ? undefined
+        : this.pendingUnsafeSkipReason?.();
       if (skipReason) {
         resultMap.set(call.id, {
           id: call.id,

@@ -138,6 +138,10 @@ test("closure retains original Session, full objective, checkpoint and Goal opt-
       delegation: { sessionId: original.sessionId, reusedSession: true },
     });
     expect(h.starts).toHaveLength(1);
+    // A report turn may continue only one follow-up; the tool enforces it.
+    expect(
+      (h.paramsSeen[0]!.profileParams as { maxPendingDelegations?: number }).maxPendingDelegations,
+    ).toBe(1);
     expect(h.starts[0]).toMatchObject({
       targetSessionId: original.sessionId,
       workspacePath: original.workspacePath,
