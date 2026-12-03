@@ -1,6 +1,7 @@
 import type { ExternalRuntimeMainCallbackPort } from "./external-runtime-main-callbacks.js";
 import type { startExternalRuntimeSession } from "@cjhyy/code-shell-capability-coding/external-runtimes";
-import type { SessionProjectBinding, StreamEvent } from "@cjhyy/code-shell-core";
+import type { ExternalRuntimeMainAuthority } from "./external-runtime-authority.js";
+import type { StreamEvent } from "@cjhyy/code-shell-core";
 import type { FeatureFlagOverrides, ToolContext } from "@cjhyy/code-shell-core/extension";
 import type { NotificationResultClaim } from "@cjhyy/code-shell-core/internal";
 import type { CodexLaunch } from "./external-runtime-launch.js";
@@ -47,11 +48,9 @@ export interface ExternalRuntimeServiceDeps {
   /** Forward translated events to the renderer. */
   emit: (sessionId: string, event: StreamEvent) => void;
   /** Resolve stable project authority from Desktop's main-owned registry. */
-  resolveProjectBinding: (cwd: string) => SessionProjectBinding | undefined;
+  readMainAuthority: (mainRoot: string) => ExternalRuntimeMainAuthority;
   /** Keep renderer-side Stop routing in sync even when main starts the runtime. */
   sessionStateChanged?: (sessionId: string, active: boolean, ownerWebContentsId?: number) => void;
-  /** Injectable for deterministic tests; production reads the fail-closed sync cache. */
-  projectTrust?: (cwd: string) => "trusted" | "untrusted" | "unknown";
   /** Host seams the exposed tools need (panels, browser, …). */
   toolContextOverrides?: (sessionId: string) => Partial<ToolContext>;
   /**

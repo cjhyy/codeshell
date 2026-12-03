@@ -142,7 +142,7 @@ test("external runtime registration stays lazy and owns one service subscription
         featureFlags: () => ({ external_agent_runtime: true }),
         registerSession() {},
         releaseSession() {},
-        resolveProjectBinding: () => undefined,
+        readMainAuthority: () => ({ projectTrusted: false }),
         emit() {},
         backgroundWork: {
           subscribe: () => {
@@ -193,7 +193,7 @@ test("approval listeners subscribed before the module starts hear its router, an
       featureFlags: () => ({}),
       registerSession() {},
       releaseSession() {},
-      resolveProjectBinding: () => undefined,
+      readMainAuthority: () => ({ projectTrusted: false }),
       emit() {},
     },
   }));
