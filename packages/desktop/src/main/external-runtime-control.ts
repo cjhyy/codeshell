@@ -154,7 +154,44 @@ export class ExternalRuntimeMirror {
 }
 
 type Service = import("./external-runtime-service.js").ExternalRuntimeService;
+type StartRequest = import("./external-runtime-service.js").ExternalRuntimeStartRequest;
 type Started = Awaited<ReturnType<Service["ensure"]>>;
+
+/** What Main asks to start. Serializable except `authorize`, which stays in Main. */
+export type ExternalRuntimeControlStartRequest = Omit<StartRequest, "startAuthority"> & {
+  /**
+   * Rechecks the caller's authority (refresh, then the synchronous check).
+   * Runs in Main before the start and whenever the runtime asks during startup.
+   */
+  authorize?: () => void | Promise<void>;
+};
+
+/** Main-side table the runtime calls back into by token while a start is in flight. */
+export class ExternalRuntimeStartAuthorities {
+  private readonly checks = new Map<string, () => void | Promise<void>>();
+  private next = 0;
+
+  async around<T>(
+    authorize: (() => void | Promise<void>) | undefined,
+    start: (startAuthority: string | undefined) => Promise<T>,
+  ): Promise<T> {
+    if (!authorize) return start(undefined);
+    await authorize();
+    const token = `start-${++this.next}`;
+    this.checks.set(token, authorize);
+    try {
+      return await start(token);
+    } finally {
+      this.checks.delete(token);
+    }
+  }
+
+  async authorize(startAuthority: string): Promise<void> {
+    const check = this.checks.get(startAuthority);
+    if (!check) throw new Error("external runtime start authority expired");
+    await check();
+  }
+}
 
 /** What Main learns from a start; serializable stand-in for the session object. */
 export interface ExternalRuntimeStarted {
@@ -171,20 +208,19 @@ type Async<F> = F extends (...args: infer A) => infer R ? (...args: A) => Promis
  * become an RPC to the Desktop Host. `epoch` replaces service object identity
  * as the "the runtime domain restarted" fence.
  *
- * 1a: request types still carry `ownerWindow` and authority callbacks; 1b/1c
- * make them serializable.
+ * Start requests are serializable apart from Main's `authorize`; 1c does the
+ * same for the send hooks and workspace mutations.
  */
 export interface ExternalRuntimeControl {
   readonly epoch: number;
   isEnabled(): boolean;
-  ensure(...args: Parameters<Service["ensure"]>): Promise<ExternalRuntimeStarted>;
-  ensureContinuation(
-    ...args: Parameters<Service["ensureContinuation"]>
-  ): Promise<ExternalRuntimeStarted>;
+  ensure(request: ExternalRuntimeControlStartRequest): Promise<ExternalRuntimeStarted>;
+  ensureContinuation(request: ExternalRuntimeControlStartRequest): Promise<ExternalRuntimeStarted>;
   send: Async<Service["send"]>;
   stop: Async<Service["stop"]>;
   interrupt: Async<Service["interrupt"]>;
   releaseIdle: Async<Service["releaseIdle"]>;
+  answerRunningGoal: Async<Service["answerRunningGoal"]>;
   yieldGoal: Async<Service["yieldGoal"]>;
   isCompatible: Async<Service["isCompatible"]>;
   canResumeGoal: Async<Service["canResumeGoal"]>;
@@ -213,7 +249,17 @@ export function inProcessControl(
   service: Service,
   epoch: number,
   mirror: ExternalRuntimeMirror,
+  authorities: ExternalRuntimeStartAuthorities,
 ): ExternalRuntimeControl {
+  const start = async (
+    method: "ensure" | "ensureContinuation",
+    { authorize, ...request }: ExternalRuntimeControlStartRequest,
+  ): Promise<ExternalRuntimeStarted> => {
+    const session = await authorities.around(authorize, (startAuthority) =>
+      service[method]({ ...request, ...(startAuthority ? { startAuthority } : {}) }),
+    );
+    return { ...started(session), runtimeEpoch: mirror.runtimeEpoch(request.sessionId) };
+  };
   const call =
     <K extends keyof Service>(key: K) =>
     async (...args: unknown[]) =>
@@ -221,18 +267,13 @@ export function inProcessControl(
   return {
     epoch,
     isEnabled: () => service.isEnabled(),
-    ensure: async (...args) => {
-      const session = await service.ensure(...args);
-      return { ...started(session), runtimeEpoch: mirror.runtimeEpoch(args[0].sessionId) };
-    },
-    ensureContinuation: async (...args) => {
-      const session = await service.ensureContinuation(...args);
-      return { ...started(session), runtimeEpoch: mirror.runtimeEpoch(args[0].sessionId) };
-    },
+    ensure: (request) => start("ensure", request),
+    ensureContinuation: (request) => start("ensureContinuation", request),
     send: call("send") as ExternalRuntimeControl["send"],
     stop: call("stop") as ExternalRuntimeControl["stop"],
     interrupt: call("interrupt") as ExternalRuntimeControl["interrupt"],
     releaseIdle: call("releaseIdle") as ExternalRuntimeControl["releaseIdle"],
+    answerRunningGoal: call("answerRunningGoal") as ExternalRuntimeControl["answerRunningGoal"],
     yieldGoal: call("yieldGoal") as ExternalRuntimeControl["yieldGoal"],
     isCompatible: call("isCompatible") as ExternalRuntimeControl["isCompatible"],
     canResumeGoal: call("canResumeGoal") as ExternalRuntimeControl["canResumeGoal"],

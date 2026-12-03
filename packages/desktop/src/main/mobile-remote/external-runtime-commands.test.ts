@@ -27,7 +27,7 @@ import {
   type ExternalApprovalEvent,
 } from "../external-runtime-approvals.js";
 import type { BrowserWindow } from "electron";
-import type { ExternalRuntimeStartRequest } from "../external-runtime-service.js";
+import type { ExternalRuntimeControlStartRequest } from "../external-runtime-control.js";
 import { startMobileExternalRuntime } from "./start-external-runtime.js";
 
 /** Fake runtime objects stand in for sessions; Main sees only their start epoch. */
@@ -1133,8 +1133,8 @@ test("an active external run: a same-mode send queues on the live runtime, a mod
     getCwd: () => "/workspace",
     captureActiveRun: () =>
       activeRun ? { runtimeEpoch: epochOf(runtime)!, runId: "run-1" } : undefined,
-    ensureContinuation: async (request: ExternalRuntimeStartRequest) => {
-      request.assertStartAuthority?.();
+    ensureContinuation: async (request: ExternalRuntimeControlStartRequest) => {
+      await request.authorize?.();
       ensured.push(request.permissionMode);
       if (activeRun && liveMode && request.permissionMode !== liveMode)
         throw Object.assign(

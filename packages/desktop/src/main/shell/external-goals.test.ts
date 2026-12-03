@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import type { BrowserWindow } from "electron";
-import type { ExternalRuntimeStartRequest } from "../external-runtime-service.js";
-import type { ExternalRuntimeControl } from "../external-runtime-control.js";
+import type {
+  ExternalRuntimeControl,
+  ExternalRuntimeControlStartRequest,
+} from "../external-runtime-control.js";
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
 import { nativeExternalGoals } from "./external-goals.js";
 
@@ -57,8 +59,8 @@ test("a changed project or Session during persisted Goal resume prevents the pro
     const runtime = {
       epoch: 1,
       canResumeGoal: async () => false,
-      async ensure(request: ExternalRuntimeStartRequest) {
-        await request.refreshStartAuthority!();
+      async ensure(request: ExternalRuntimeControlStartRequest) {
+        await request.authorize!();
         throw Error("Unexpected provider launch");
       },
       updateGoal: () => {

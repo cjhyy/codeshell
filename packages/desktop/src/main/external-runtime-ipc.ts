@@ -114,7 +114,7 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
         ...(developerInstructions ? { developerInstructions } : {}),
         ...(parsed.model ? { model: parsed.model } : {}),
         workspaceProfile: assertWorkspaceProfileName(payload?.workspaceProfile),
-        ownerWindow,
+        ownerWebContentsId: ownerWindow.webContents.id,
       });
       return {
         kind: started.kind,
@@ -256,9 +256,9 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
           clientMessageId.includes("\0"))
       )
         throw new Error("Invalid external runtime clientMessageId");
-      const service = deps.externalRuntimeService();
-      if (!service) throw new Error("External runtime service unavailable.");
-      return service.answerRunningGoal(sessionId, key, answer, event.sender.id, clientMessageId);
+      const control = deps.externalRuntimeControl();
+      if (!control) throw new Error("External runtime control unavailable.");
+      return control.answerRunningGoal(sessionId, key, answer, event.sender.id, clientMessageId);
     },
   );
 

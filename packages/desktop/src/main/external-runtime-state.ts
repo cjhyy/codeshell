@@ -242,6 +242,8 @@ export interface ExternalRuntimeTurnOutcome {
   text?: string;
   /** The terminal/error events were already delivered to the shared stream. */
   streamed: true;
+  /** What the run's tool preset reported (Pet manager results). */
+  profileResult?: Record<string, unknown>;
 }
 
 /** UTF-16 units of a final answer an external run's `turn_complete.text` carries. */
@@ -1136,4 +1138,13 @@ export class ColdSessionOutput {
       return publisher.project(sessionId, event) as StreamEvent;
     }
   }
+}
+
+/** Identity of a Session directory a recovered runtime may continue; throws once it changed. */
+export function externalRecoverySessionIdentity(sessionId: string): string {
+  const state = new SessionManager().readSessionState(sessionId);
+  const directory = lstatSync(join(sessionsRoot(), sessionId));
+  if (!state || directory.isSymbolicLink() || !directory.isDirectory())
+    throw new Error("Session changed");
+  return JSON.stringify([directory.dev, directory.ino, state.startedAt, state.cwd, state.project]);
 }

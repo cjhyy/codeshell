@@ -14,6 +14,7 @@ import {
 import { ExternalRuntimeService } from "../../packages/desktop/src/main/external-runtime-service.js";
 import {
   ExternalRuntimeMirror,
+  ExternalRuntimeStartAuthorities,
   inProcessControl,
 } from "../../packages/desktop/src/main/external-runtime-control.js";
 import { ExternalRuntimeModelService } from "../../packages/desktop/src/main/external-runtime-model-service.js";
@@ -95,8 +96,10 @@ export async function runRuntimeLifecycle(root: string) {
   });
   // Main reads runtime state through the mirror and acts through the control, as in the app.
   const mirror = new ExternalRuntimeMirror();
+  const authorities = new ExternalRuntimeStartAuthorities();
   const service = new ExternalRuntimeService({
     featureFlags: () => ({ external_agent_runtime: true, external_host_tools: true }),
+    authorizeStart: (token) => authorities.authorize(token),
     projectTrust: () => "trusted",
     registerSession: (id, _cwd, owner) => {
       if (owner !== undefined) owners.set(id, owner);
@@ -114,7 +117,7 @@ export async function runRuntimeLifecycle(root: string) {
     },
   });
   service.subscribeViews((id, view) => mirror.apply(id, view));
-  const control = inProcessControl(service, 1, mirror);
+  const control = inProcessControl(service, 1, mirror, authorities);
   let nativeStarts = 0;
   const bridge = {
     panelOwnerWebContentsId: (id: string) => owners.get(id),

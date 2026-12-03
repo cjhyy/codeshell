@@ -28,6 +28,10 @@ export interface ExternalRuntimeBackgroundWorkDelivery {
 export interface ExternalRuntimeServiceDeps {
   /** Resolved feature flags for this workspace. */
   featureFlags: () => FeatureFlagOverrides;
+  /** Rechecks the caller authority a start request names; throws when it is gone. */
+  authorizeStart?: (startAuthority: string) => Promise<void>;
+  /** Whether the owner renderer still exists; omitted means it does. */
+  ownerAlive?: (webContentsId: number) => boolean;
   /**
    * Register a session that main owns but `agent/run` never created
    * (AgentBridge.registerExternalSession): reserves the session, registers its

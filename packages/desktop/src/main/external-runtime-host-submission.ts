@@ -86,9 +86,9 @@ export function createExternalRuntimeHostSubmission(deps: {
         ...(typeof params.workspaceProfile === "string"
           ? { workspaceProfile: params.workspaceProfile }
           : {}),
-        ...(ownerWindow ? { ownerWindow } : {}),
+        ...(ownerWindow ? { ownerWebContentsId: ownerWindow.webContents.id } : {}),
         ...(initialContext ? { initialContext } : {}),
-        assertStartAuthority: assertCurrent,
+        authorize: assertCurrent,
       });
       assertCurrent();
       const text = typeof params.task === "string" ? params.task : "";

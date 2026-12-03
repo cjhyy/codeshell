@@ -2,7 +2,7 @@ import { observeComputerUseRunControl } from "../computer-use/service.js";
 import { createExternalRuntimeModule } from "../external-runtime-module.js";
 import { externalRuntimeMimiHost } from "../external-runtime-mimi-tools.js";
 import { createExternalRuntimeBackgroundWork } from "../external-runtime-background-work.js";
-import type { BrowserWindow } from "electron";
+import { webContents, type BrowserWindow } from "electron";
 import { SettingsManager } from "@cjhyy/code-shell-core";
 import type { createDesktopHost } from "../desktop-host/main.js";
 import type { AgentBridge } from "../agent-bridge.js";
@@ -45,6 +45,10 @@ export function createNativeExternalRuntime(deps: {
             featureFlags?: Record<string, boolean>;
           };
           return settings.featureFlags ?? {};
+        },
+        ownerAlive: (id) => {
+          const owner = webContents.fromId(id);
+          return owner !== undefined && !owner.isDestroyed();
         },
         registerSession: (sessionId, cwd, webContentsId) =>
           externalBridge.registerExternalSession(sessionId, cwd, webContentsId),

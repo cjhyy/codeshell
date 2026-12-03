@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
 import { SessionManager, type EngineResult } from "@cjhyy/code-shell-core";
 import { PET_BEHAVIOR_PROFILE, validatePetRunParams } from "@cjhyy/code-shell-pet";
-import { PET_MANAGER_TOOL_CATALOG } from "@cjhyy/code-shell-pet/capability";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
 import type { ExternalRuntimeControl } from "../external-runtime-control.js";
-import type { ExternalRuntimeToolProfile } from "../external-runtime-tool-profile.js";
+import type { ExternalRuntimeToolPreset } from "../external-runtime-tool-presets.js";
 import { removeExternalRuntimeBinding } from "../external-runtime-state.js";
 import { buildExternalRuntimeHandoffFromEvents } from "../external-runtime-handoff.js";
 import { getSessionEvents } from "../rawTranscript.js";
@@ -21,15 +20,6 @@ export function createPetExternalRuntime(deps: {
   history?: typeof getSessionEvents;
 }) {
   const manager = deps.manager ?? new SessionManager();
-  const profiles = new Map<
-    string,
-    {
-      profile: ExternalRuntimeToolProfile;
-      params: Readonly<Record<string, unknown>>;
-      services: Record<string, unknown>;
-      result: Record<string, unknown>;
-    }
-  >();
   const tails = new Map<string, Promise<unknown>>();
   const generations = new Map<string, number>();
 
@@ -98,50 +88,15 @@ export function createPetExternalRuntime(deps: {
     if (!service) throw new Error("外部聊天运行时尚未就绪；未切换到 API 模型。");
     if (params.archiveBeforeCurrentTurn) await resetContext(sessionId);
 
-    const toolAllowlist = Array.isArray(params.toolAllowlist)
-      ? new Set(params.toolAllowlist.filter((name): name is string => typeof name === "string"))
-      : undefined;
-    const catalog = toolAllowlist
-      ? PET_MANAGER_TOOL_CATALOG.filter((tool) => toolAllowlist.has(tool.definition.name))
-      : PET_MANAGER_TOOL_CATALOG;
-    const profileId = `pet-manager:${catalog.map((tool) => tool.definition.name).join(",")}`;
-    let state = profiles.get(sessionId);
-    if (!state || state.profile.id !== profileId) {
-      state = {
-        params: {},
-        services: {},
-        result: {},
-        profile: undefined as unknown as ExternalRuntimeToolProfile,
-      };
-      const current = state;
-      state.profile = {
-        id: profileId,
-        catalog,
-        instructions: PET_BEHAVIOR_PROFILE.systemPromptAppend ?? "",
-        context: {},
-        services: () => current.services,
-        visibility: () => ({
-          behaviorProfile: PET_BEHAVIOR_PROFILE.id,
-          profileMeta: PET_BEHAVIOR_PROFILE.buildVisibilityMeta?.(current.params),
-        }),
-        mimiHost: true,
-        readOnly: true,
-        disableMemory: true,
-        sessionKind: "pet",
-        maxToolCalls: PET_BEHAVIOR_PROFILE.maxTurns ?? 6,
-      };
-      profiles.set(sessionId, state);
-    }
-    state.params = (params.profileParams ?? {}) as Record<string, unknown>;
-    state.result = {};
-    const results = state.result;
-    let reporting = true;
-    state.services = PET_BEHAVIOR_PROFILE.createRunServices!({
-      profileParams: state.params,
-      reportResult: (key, value) => {
-        if (reporting) results[key] = value;
-      },
-    });
+    const toolProfile: ExternalRuntimeToolPreset = {
+      preset: "pet-manager",
+      ...(Array.isArray(params.toolAllowlist)
+        ? {
+            tools: params.toolAllowlist.filter((name): name is string => typeof name === "string"),
+          }
+        : {}),
+      profileParams: (params.profileParams ?? {}) as Record<string, unknown>,
+    };
     const events = await (deps.history ?? getSessionEvents)(sessionId);
     let resetIndex = -1;
     for (let i = events.length - 1; i >= 0; i -= 1) {
@@ -179,8 +134,8 @@ export function createPetExternalRuntime(deps: {
       modelKey: model,
       model: parsed.model,
       permissionMode: "default",
-      toolProfile: state.profile,
-      assertStartAuthority: assertCurrent,
+      toolProfile,
+      authorize: assertCurrent,
       ...(initialContext ? { initialContext } : {}),
     });
     try {
@@ -191,25 +146,21 @@ export function createPetExternalRuntime(deps: {
     }
     // The changing world is input context, not durable system instructions.
     const runtimeContext =
-      typeof state.params.runtimeContext === "string"
-        ? state.params.runtimeContext.replace(/</g, "\\u003c")
+      typeof toolProfile.profileParams?.runtimeContext === "string"
+        ? toolProfile.profileParams.runtimeContext.replace(/</g, "\\u003c")
         : "{}";
     const usageBefore = manager.readSessionState(sessionId)?.tokenUsage;
-    const outcome = await service
-      .send(sessionId, {
-        text: `${PET_BEHAVIOR_PROFILE.runtimeContextHeading}\n<pet-world>\n${runtimeContext}\n</pet-world>\n\n${task}`,
-        displayText: task,
-        transcriptContent: task,
-        ...(clientMessageId ? { clientMessageId } : {}),
-        ...(params.injected === true ? { injected: true } : {}),
-        disableGoal: true,
-        modelTraceSource: "pet-chat-external",
-        // Managers reason about the host-selected attachment references in pet-world;
-        // inspecting/executing files still belongs in a delegated Work Session.
-      })
-      .finally(() => {
-        reporting = false;
-      });
+    const outcome = await service.send(sessionId, {
+      text: `${PET_BEHAVIOR_PROFILE.runtimeContextHeading}\n<pet-world>\n${runtimeContext}\n</pet-world>\n\n${task}`,
+      displayText: task,
+      transcriptContent: task,
+      ...(clientMessageId ? { clientMessageId } : {}),
+      ...(params.injected === true ? { injected: true } : {}),
+      disableGoal: true,
+      modelTraceSource: "pet-chat-external",
+      // Managers reason about the host-selected attachment references in pet-world;
+      // inspecting/executing files still belongs in a delegated Work Session.
+    });
     const failed =
       !outcome.ok && outcome.reason !== "aborted_streaming" && outcome.reason !== "aborted_tools";
     const failure = outcome.text || "外部聊天执行失败，未切换到 API 模型。";
@@ -233,7 +184,7 @@ export function createPetExternalRuntime(deps: {
       extensions: {
         externalManagerModel: model,
         externalManagerInputHash: inputHash,
-        ...(!failed && Object.keys(results).length ? { pet: results } : {}),
+        ...(!failed && outcome.profileResult ? { pet: outcome.profileResult } : {}),
         ...(failed ? { externalRuntimeFailure: failure } : {}),
       },
     };
