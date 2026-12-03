@@ -32,7 +32,8 @@ describe("Mimi accepted chat input snapshot", () => {
         },
         hostCwd: "/work",
         worker: {
-          requestWorker: async (method, params) => {
+          requestWorker: async (method, params, lifecycle) => {
+            if (method === "agent/run") lifecycle.onSteerReady?.();
             calls.push({ method, clientMessageId: params.clientMessageId });
             if (method === "agent/steer") {
               steered.resolve();

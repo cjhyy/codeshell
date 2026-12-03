@@ -84,6 +84,8 @@ export type PetLongTaskEventKind =
 export interface PetLongTaskEvent {
   id: string;
   sequence: number;
+  /** Older coordinators persisted a background yield as an interruption. */
+  completionKind?: "background_wait";
   kind: PetLongTaskEventKind;
   at: number;
   message?: string;
@@ -1040,6 +1042,13 @@ function parseEvent(value: unknown): PetLongTaskEvent | null {
   return {
     id: event.id.slice(0, 256),
     sequence: event.sequence,
+    ...(event.kind === "interrupted" &&
+    (event.completionKind === "background_wait" ||
+      (event.completionKind === undefined &&
+        event.message ===
+          "The work session yielded until its background result notification arrives"))
+      ? { completionKind: "background_wait" as const }
+      : {}),
     kind: event.kind,
     at: event.at,
     ...(typeof event.attempt === "number" &&

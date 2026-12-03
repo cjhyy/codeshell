@@ -134,6 +134,31 @@ describe("previewLocalPlugin", () => {
     );
   }
 
+  test("returns missing scripts and ignored definitions in the preview and installed result", async () => {
+    writeCodexPlugin();
+    const manifest = join(source, ".codex-plugin", "plugin.json");
+    const data = JSON.parse(readFileSync(manifest, "utf8"));
+    data.hooks.SessionStart[0].hooks = [
+      { type: "command", command: 'tool "$PLUGIN_ROOT/unavailable.js"' },
+      { type: "prompt" },
+    ];
+    data.hooks.FutureEvent = [];
+    writeFileSync(manifest, JSON.stringify(data));
+    const input = { kind: "dir" as const, path: source };
+    const preview = await previewLocalPlugin(input);
+    expect(preview.hookDiagnostics).toEqual([
+      { rawEvent: "SessionStart", reason: "missing-file", path: "unavailable.js" },
+      { rawEvent: "SessionStart", reason: "unsupported-type", hookType: "prompt" },
+      { rawEvent: "FutureEvent", reason: "unsupported-event" },
+    ]);
+    const installed = await installReviewedLocalPlugin(
+      input,
+      preview.reviewToken,
+      "2026-12-03T00:00:00Z",
+    );
+    expect(installed.hookDiagnostics).toEqual(preview.hookDiagnostics);
+  });
+
   test("projects authoritative contents and trust warnings without installed-state mutation", async () => {
     writeCodexPlugin();
 

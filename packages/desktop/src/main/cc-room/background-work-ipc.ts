@@ -14,11 +14,12 @@ export function registerBackgroundWorkIpc(
   windows: Iterable<BrowserWindow>,
   worker: Parameters<typeof createTaskInboxBackgroundHost>[0]["worker"],
   deps: {
+    hosted?: Parameters<typeof createTaskInboxBackgroundHost>[0]["hosted"];
     host?: BackgroundHost;
     markInterrupted?: typeof markBackgroundJobInterruptedForUI;
   } = {},
 ): void {
-  const host = deps.host ?? createTaskInboxBackgroundHost({ worker });
+  const host = deps.host ?? createTaskInboxBackgroundHost({ worker, hosted: deps.hosted });
   const markInterrupted = deps.markInterrupted ?? markBackgroundJobInterruptedForUI;
   const requireWindow = (event: IpcMainInvokeEvent) => {
     if (

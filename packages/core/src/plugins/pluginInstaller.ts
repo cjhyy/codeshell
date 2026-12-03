@@ -19,7 +19,11 @@ import {
   removeInstallEntries,
 } from "./installedPlugins.js";
 import { rewritePluginVars } from "./varRewrite.js";
-import { pluginHookInstallRecord } from "./pluginHookIntegrity.js";
+import {
+  pluginHookDiagnostics,
+  pluginHookInstallRecord,
+  type PluginHookDiagnostics,
+} from "./pluginHookIntegrity.js";
 import { pluginMcpInstallRecord } from "./pluginMcpIntegrity.js";
 import { pluginContentInstallRecord } from "./pluginTreeDigest.js";
 import { pluginNativeInstallRecord } from "./native/approval.js";
@@ -118,7 +122,12 @@ export interface VarRewriteReport {
 }
 
 export type InstallResult =
-  | { ok: true; entry: PluginInstallEntry; freshlyCloned: boolean; varRewrite: VarRewriteReport }
+  | ({
+      ok: true;
+      entry: PluginInstallEntry;
+      freshlyCloned: boolean;
+      varRewrite: VarRewriteReport;
+    } & PluginHookDiagnostics)
   | { ok: false; error: string };
 
 async function projectMarketplacePluginRuntime(
@@ -456,6 +465,7 @@ export async function installPlugin(
   return {
     ok: true,
     entry: installEntry,
+    ...pluginHookDiagnostics(mat.cacheDir),
     freshlyCloned: true,
     varRewrite: {
       filesScanned: rewriteSummary.filesScanned,

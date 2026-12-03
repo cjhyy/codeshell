@@ -1,5 +1,9 @@
+import { bindHostedExternalRuntime } from "./hosted-external-runtime.js";
 import { observeComputerUseRunControl } from "../computer-use/service.js";
-import { createExternalRuntimeModule } from "../external-runtime-module.js";
+import {
+  createExternalRuntimeModule,
+  type ExternalRuntimeModuleOptions,
+} from "../external-runtime-module.js";
 import { externalRuntimeMimiHost } from "../external-runtime-mimi-tools.js";
 import { createExternalRuntimeBackgroundWork } from "../external-runtime-background-work.js";
 import { webContents, type BrowserWindow } from "electron";
@@ -21,7 +25,10 @@ import {
 import type { ExternalApprovalEvent } from "../external-runtime-approvals.js";
 
 export function createNativeExternalRuntime(deps: {
-  host: Pick<ReturnType<typeof createDesktopHost>, "inferExternalMemory" | "externalProviders">;
+  host: Pick<
+    ReturnType<typeof createDesktopHost>,
+    "openExternalRuntimeControlPort" | "openExternalRuntimePort"
+  >;
   bridge: () => AgentBridge;
   windows: Set<BrowserWindow>;
   onApproval(event: ExternalApprovalEvent): void;
@@ -31,15 +38,13 @@ export function createNativeExternalRuntime(deps: {
 }) {
   return createExternalRuntimeModule(() => {
     const externalBridge = deps.bridge();
-    return {
-      memoryInference: deps.host.inferExternalMemory,
+    const options = {
       approvals: {
         windows: () => deps.windows,
         ownerWebContentsId: (sessionId) => externalBridge.panelOwnerWebContentsId(sessionId),
         onPendingChange: deps.onApproval,
       },
       service: {
-        providerFactories: deps.host.externalProviders,
         featureFlags: () => {
           const cwd = resolveNoRepoCwd();
           const settings = new SettingsManager(cwd, "full").getForScope("user") as {
@@ -66,8 +71,8 @@ export function createNativeExternalRuntime(deps: {
         },
         // Route events to the window that owns the session, not every window: a
         // second window showing a different session must not receive its stream.
-        emit: (sessionId, event) => {
-          externalBridge.ingestOwnedExternalEvent(sessionId, event);
+        emit: (sessionId, event, queuedAtTerminal) => {
+          externalBridge.ingestOwnedExternalEvent(sessionId, event, queuedAtTerminal);
         },
         sessionStateChanged: deps.changed,
         // The host seams the exposed tools need. `panels` points at the same
@@ -90,6 +95,16 @@ export function createNativeExternalRuntime(deps: {
         },
         mimiTools: () => externalRuntimeMimiHost(deps.notices(), externalBridge),
       },
+    } satisfies ExternalRuntimeModuleOptions;
+    return {
+      ...options,
+      ...(process.env.CODESHELL_EXTERNAL_RUNTIME_HOST !== "0" && {
+        hosted: bindHostedExternalRuntime(
+          deps.host,
+          options.service,
+          (id) => !!interactiveBrowserBridgeForSession(id),
+        ),
+      }),
     };
   });
 }

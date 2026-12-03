@@ -38,7 +38,11 @@ async function setup() {
       renderer.emit(channel, {}, value);
     },
   };
-  const window = { isDestroyed: () => false, webContents: sender } as unknown as BrowserWindow;
+  const events = new EventEmitter();
+  const window = Object.assign(events, {
+    isDestroyed: () => false,
+    webContents: sender,
+  }) as unknown as BrowserWindow;
   const catalog = new SessionCatalogStore({ file: join(directory, "catalog.json") });
   // These cases exercise the metadata boundary only; no default-path cache IO occurs.
   const transcriptCache = { flush: async () => undefined } as SessionTranscriptCache;
@@ -49,7 +53,7 @@ async function setup() {
       invoke: async (channel: string, input: unknown) => handlers.get(channel)!(event, input),
     }) as Pick<IpcRenderer, "on" | "removeListener" | "invoke">,
   );
-  return { handlers, event, catalog, broadcasts, sent, registration, directory, preload };
+  return { events, handlers, event, catalog, broadcasts, sent, registration, directory, preload };
 }
 
 test("catalog IPC rejects embedded frames and unregistered windows before reading private data", async () => {
@@ -76,6 +80,15 @@ test("a new row is durable before IPC resolves and broadcasts reach other views"
   expect(broadcasts).toEqual([result]);
   registration.dispose();
   expect(handlers.size).toBe(0);
+});
+
+test("a window closed during the quit save releases its pending acknowledgement", async () => {
+  const { events, registration } = await setup();
+  const saving = registration.flushRenderers();
+  expect(events.listenerCount("closed")).toBe(1);
+  events.emit("closed");
+  await saving;
+  expect(events.listenerCount("closed")).toBe(0);
 });
 
 test("normal quit waits for the owning renderer to acknowledge queued edits", async () => {

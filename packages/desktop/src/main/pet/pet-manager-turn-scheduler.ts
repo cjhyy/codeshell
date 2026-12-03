@@ -27,9 +27,9 @@ interface PetActiveChatTurn {
   workerRunPending: boolean;
   /** From admission until completion: native same-route input may join this turn. */
   acceptingFollowers: boolean;
-  /** Resolves true when agent/run starts, false if the turn ends without one. */
-  runStarted: Promise<boolean>;
-  resolveRunStarted: (started: boolean) => void;
+  /** True after this exact worker loop can receive input, false if it ends first. */
+  steerReady: Promise<boolean>;
+  resolveSteerReady: (started: boolean) => void;
   stopRequested: boolean;
   stopConfirmed: boolean;
   /** The model successfully called NewContext during this turn. */
@@ -60,17 +60,6 @@ export function petChatRouteKey(command: PetChatCommand): string {
     `im:${command.source.channel}:isolated:${command.clientMessageId ?? randomUUID()}`
   );
 }
-
-/**
- * agent/run and agent/steer are handled concurrently by the worker, and the
- * run registers its active turn only after an async session lookup. A steer
- * sent right after agent/run can therefore be rejected simply because the turn
- * is not registered yet. No worker event marks that moment (session_user_message
- * is optional and Mimi does not send displayText), so retry briefly while our
- * own run is still pending instead of falling back to a separate reply.
- */
-const STEER_REGISTRATION_RETRY_MS = 50;
-const STEER_REGISTRATION_MAX_ATTEMPTS = 40;
 
 function isPetContextControl(command: PetChatCommand): boolean {
   return command.message.trim().toLowerCase() === "/clear";
@@ -170,7 +159,7 @@ export class PetManagerTurnScheduler {
     executor: "native" | "external" = "native",
   ): PetActiveChatTurn {
     let resolveRunDone!: () => void;
-    let resolveRunStarted!: (started: boolean) => void;
+    let resolveSteerReady!: (started: boolean) => void;
     let resolveFullyDone!: () => void;
     return {
       routeKey,
@@ -179,10 +168,10 @@ export class PetManagerTurnScheduler {
       executor,
       workerRunPending: false,
       acceptingFollowers: true,
-      runStarted: new Promise<boolean>((resolve) => {
-        resolveRunStarted = resolve;
+      steerReady: new Promise<boolean>((resolve) => {
+        resolveSteerReady = resolve;
       }),
-      resolveRunStarted,
+      resolveSteerReady,
       stopRequested: false,
       stopConfirmed: false,
       newContextSucceeded: false,
@@ -296,7 +285,7 @@ export class PetManagerTurnScheduler {
         } finally {
           await this.admission.run(() => {
             admission.active.acceptingFollowers = false;
-            admission.active.resolveRunStarted(false);
+            admission.active.resolveSteerReady(false);
             admission.active.runSettled = true;
             admission.active.resolveRunDone();
             this.finishActiveChatTurnIfDrained(admission.active);
@@ -314,47 +303,31 @@ export class PetManagerTurnScheduler {
       await this.rememberFollower(command);
       const outcome = await resolveSteerOutcome({
         steer: async () => {
-          // Admitted during preparation: wait for the leader's run to start.
-          // A turn that ends without one releases us to re-admit as our own turn.
-          if (!admission.active.workerRunPending) {
-            const started = await admission.active.runStarted;
-            if (!started) return { accepted: false };
-          }
-          const request = () =>
-            this.options.worker.requestWorker(
-              "agent/steer",
-              {
-                sessionId: admission.active.sessionId,
-                expectedClientMessageId: admission.active.clientMessageId,
-                text: command.message.trim(),
-                id: admission.steer.id,
-                ...(command.clientMessageId ? { clientMessageId: command.clientMessageId } : {}),
-                ...(command.attachments?.length ? { attachments: command.attachments } : {}),
-              },
-              {
-                settleOnExit: true,
-                failFast: true,
-                meta: { origin: "host", producer: "pet-dispatch-steer" },
-              },
-            );
-          for (let attempt = 0; ; attempt += 1) {
-            if (!admission.active.workerRunPending || admission.active.stopRequested) {
-              return { accepted: false };
-            }
-            const response = await request();
-            if (response.ok && readWorkerBoolean(response.result, "accepted") === true) {
-              return { accepted: true };
-            }
-            // A rejected steer while our run is still pending usually means the
-            // worker has not registered the turn yet (see the constants above).
-            if (!response.ok || attempt + 1 >= STEER_REGISTRATION_MAX_ATTEMPTS) {
-              return { accepted: false };
-            }
-            await Promise.race([
-              new Promise<void>((resolve) => setTimeout(resolve, STEER_REGISTRATION_RETRY_MS)),
-              admission.active.runDone,
-            ]);
-          }
+          if (
+            !(await admission.active.steerReady) ||
+            !admission.active.workerRunPending ||
+            admission.active.stopRequested
+          )
+            return { accepted: false };
+          const response = await this.options.worker.requestWorker(
+            "agent/steer",
+            {
+              sessionId: admission.active.sessionId,
+              expectedClientMessageId: admission.active.clientMessageId,
+              text: command.message.trim(),
+              id: admission.steer.id,
+              ...(command.clientMessageId ? { clientMessageId: command.clientMessageId } : {}),
+              ...(command.attachments?.length ? { attachments: command.attachments } : {}),
+            },
+            {
+              settleOnExit: true,
+              failFast: true,
+              meta: { origin: "host", producer: "pet-dispatch-steer" },
+            },
+          );
+          return {
+            accepted: response.ok && readWorkerBoolean(response.result, "accepted") === true,
+          };
         },
         wasInjected: () => admission.steer.injected,
         unsteer: async () => {
@@ -418,7 +391,7 @@ export class PetManagerTurnScheduler {
       } finally {
         await this.admission.run(() => {
           active.acceptingFollowers = false;
-          active.resolveRunStarted(false);
+          active.resolveSteerReady(false);
           active.runSettled = true;
           active.resolveRunDone();
           this.finishActiveChatTurnIfDrained(active);
@@ -427,38 +400,45 @@ export class PetManagerTurnScheduler {
     }
   }
 
-  async runChat<T>(clientMessageId: string | undefined, run: () => Promise<T>): Promise<T> {
+  async runChat<T>(
+    clientMessageId: string | undefined,
+    run: (ready?: () => void) => Promise<T>,
+  ): Promise<T> {
     const active = this.activeChatTurn;
-    if (active && active.clientMessageId === clientMessageId) {
-      active.workerRunPending = true;
-      active.resolveRunStarted(true);
-    }
+    if (!active || active.clientMessageId !== clientMessageId) return run();
+    active.workerRunPending = true;
     try {
-      return await run();
+      return await run(() => {
+        if (
+          this.activeChatTurn === active &&
+          active.executor === "native" &&
+          active.workerRunPending
+        )
+          active.resolveSteerReady(true);
+      });
     } finally {
-      if (active) {
-        active.workerRunPending = false;
-        active.acceptingFollowers = false;
-        active.resolveRunDone();
-        // Revoke accepted but unused steers before a host receipt run can
-        // consume them with its different prompt and capability set.
-        await active.steersDrained;
-        // Persist only inputs consumed by this run, before admitting its queued
-        // successor. Post-run model/launch work must never overwrite newer input.
-        // Retention is best effort: a failed write must not leave this turn
-        // unsettled and wedge every later chat behind it.
-        await this.options.attachmentContext
-          ?.remember({
-            routeKey: active.routeKey,
-            sessionId: active.sessionId,
-            attachments: active.inputAttachments,
-          })
-          .catch(() => undefined);
-        await this.admission.run(() => {
-          active.runSettled = true;
-          this.finishActiveChatTurnIfDrained(active);
-        });
-      }
+      active.workerRunPending = false;
+      active.resolveSteerReady(false);
+      active.acceptingFollowers = false;
+      active.resolveRunDone();
+      // Revoke accepted but unused steers before a host receipt run can
+      // consume them with its different prompt and capability set.
+      await active.steersDrained;
+      // Persist only inputs consumed by this run, before admitting its queued
+      // successor. Post-run model/launch work must never overwrite newer input.
+      // Retention is best effort: a failed write must not leave this turn
+      // unsettled and wedge every later chat behind it.
+      await this.options.attachmentContext
+        ?.remember({
+          routeKey: active.routeKey,
+          sessionId: active.sessionId,
+          attachments: active.inputAttachments,
+        })
+        .catch(() => undefined);
+      await this.admission.run(() => {
+        active.runSettled = true;
+        this.finishActiveChatTurnIfDrained(active);
+      });
     }
   }
 
@@ -496,8 +476,12 @@ export class PetManagerTurnScheduler {
         return { ok: false, code: "worker-error", message: response.message };
       }
       const stopped = readWorkerBoolean(response.result, "stopped") === true;
-      if (stopped) active.stopConfirmed = true;
-      if (!stopped) active.stopRequested = false;
+      if (stopped) {
+        active.stopConfirmed = true;
+        active.resolveSteerReady(false);
+      } else {
+        active.stopRequested = false;
+      }
       return { ok: true, type: "chat_stopped", stopped };
     } catch (error) {
       active.stopRequested = false;

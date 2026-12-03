@@ -286,7 +286,7 @@ describe("PetChatHost", () => {
         id: "queued-user",
         role: "user",
         text: "再补充一点",
-        pending: true,
+        inputStatus: "queued",
       },
     ]);
   });

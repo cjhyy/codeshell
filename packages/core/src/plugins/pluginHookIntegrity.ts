@@ -13,6 +13,13 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { pluginContentState, type InstallRecordOptions } from "./pluginTreeDigest.js";
 import type { PluginInstallEntry, StoredPluginHookReview } from "./types.js";
 
+import { literalPluginHookPaths } from "./pluginHookCommand.js";
+
+export type PluginHookDiagnostic =
+  | { rawEvent: string; reason: "unsupported-event" }
+  | { rawEvent: string; reason: "unsupported-type"; hookType: string }
+  | { rawEvent: string; reason: "missing-file"; path: string };
+
 const DIGEST_DOMAIN = "codeshell-plugin-hooks-v1";
 const ABSENT_HOOKS = "<absent>";
 const INVALID_HOOKS = "<invalid>";
@@ -42,6 +49,7 @@ export const SUPPORTED_PLUGIN_HOOK_EVENTS = [
 export type SupportedPluginHookEvent = (typeof SUPPORTED_PLUGIN_HOOK_EVENTS)[number];
 
 export interface ParsedPluginCommandHook {
+  missingFiles?: string[];
   command: string;
   async?: boolean;
   timeoutMs?: number;
@@ -61,6 +69,7 @@ export interface PluginHooksSnapshot {
   digest: string;
   definition: ParsedPluginHooksDefinition | null;
   hasExecutableHooks: boolean;
+  diagnostics?: PluginHookDiagnostic[];
   error?: string;
 }
 
@@ -187,7 +196,28 @@ function readBoundedRegularFile(installPath: string): Buffer | null | Error {
   }
 }
 
-function parseHooksDefinition(bytes: Buffer): ParsedPluginHooksDefinition {
+function parseHooksDefinition(
+  bytes: Buffer,
+  installPath: string,
+  diagnostics: PluginHookDiagnostic[],
+): ParsedPluginHooksDefinition {
+  const checked = new Map<string, boolean>();
+  const root = realpathSync(installPath);
+  function isMissing(path: string): boolean {
+    const cached = checked.get(path);
+    if (cached !== undefined) return cached;
+    let missing = true;
+    const target = root + sep + path;
+    if (pathIsWithin(root, target)) {
+      try {
+        missing = !pathIsWithin(root, realpathSync.native(target));
+      } catch {
+        /* Missing, unreadable or dangling. */
+      }
+    }
+    checked.set(path, missing);
+    return missing;
+  }
   let value: unknown;
   try {
     value = JSON.parse(bytes.toString("utf8"));
@@ -227,6 +257,7 @@ function parseHooksDefinition(bytes: Buffer): ParsedPluginHooksDefinition {
     }
 
     const supported = SUPPORTED_EVENT_SET.has(eventName);
+    if (!supported) diagnostics.push({ rawEvent: eventName, reason: "unsupported-event" });
     const parsedGroups: ParsedPluginHookGroup[] = [];
     for (const rawGroup of rawGroups) {
       if (!isRecord(rawGroup)) throw new Error(`hook group for "${eventName}" must be an object`);
@@ -263,7 +294,18 @@ function parseHooksDefinition(bytes: Buffer): ParsedPluginHooksDefinition {
         if (!isRecord(rawCommand)) {
           throw new Error(`hook command for "${eventName}" must be an object`);
         }
-        if (rawCommand.type !== "command") continue;
+        if (rawCommand.type !== "command") {
+          if (supported)
+            diagnostics.push({
+              rawEvent: eventName,
+              reason: "unsupported-type",
+              hookType:
+                typeof rawCommand.type === "string"
+                  ? rawCommand.type.slice(0, 128)
+                  : "(unspecified)",
+            });
+          continue;
+        }
 
         const command = rawCommand.command;
         if (typeof command !== "string") {
@@ -291,8 +333,12 @@ function parseHooksDefinition(bytes: Buffer): ParsedPluginHooksDefinition {
         }
 
         if (supported && command.trim().length > 0) {
+          const missingFiles = literalPluginHookPaths(command).filter(isMissing);
+          for (const path of missingFiles)
+            diagnostics.push({ rawEvent: eventName, reason: "missing-file", path });
           parsedCommands.push({
             command,
+            ...(missingFiles.length ? { missingFiles } : {}),
             ...(rawCommand.async === undefined ? {} : { async: rawCommand.async }),
             ...(timeoutMs === undefined ? {} : { timeoutMs }),
           });
@@ -326,10 +372,12 @@ export function inspectPluginHooks(installPath: string): PluginHooksSnapshot {
   if (bytes instanceof Error) return invalidSnapshot(bytes.message);
 
   try {
-    const definition = parseHooksDefinition(bytes);
+    const diagnostics: PluginHookDiagnostic[] = [];
+    const definition = parseHooksDefinition(bytes, installPath, diagnostics);
     return {
       state: "valid",
       digest: digestHooks(bytes),
+      ...(diagnostics.length ? { diagnostics } : {}),
       definition,
       hasExecutableHooks: Object.values(definition.hooks).some((groups) =>
         groups?.some((group) => group.hooks.length > 0),
@@ -338,6 +386,15 @@ export function inspectPluginHooks(installPath: string): PluginHooksSnapshot {
   } catch (error) {
     return invalidSnapshot(error instanceof Error ? error.message : String(error));
   }
+}
+
+export interface PluginHookDiagnostics {
+  hookDiagnostics?: PluginHookDiagnostic[];
+}
+
+export function pluginHookDiagnostics(installPath: string): PluginHookDiagnostics {
+  const { diagnostics } = inspectPluginHooks(installPath);
+  return diagnostics ? { hookDiagnostics: diagnostics } : {};
 }
 
 /**

@@ -123,7 +123,7 @@ CodeShell 已经把“这一轮为什么停”（`TerminalReason`）和“这一
 
 影响：`session-outcome.ts` 已经按 `backgroundPending` 分支，不用改逻辑；需要补的是 C1/C2 场景的回归测试。
 
-### P2 消费方：去掉文案判断
+### P2 消费方：去掉文案判断（TG-1 已实现）
 
 - `pet-state-aggregator.ts:663`、`petWidgetActivity.ts:227` 删掉 `summary === "等待后台结果"`，只认结构字段。先确认旧数据有没有“只有 summary、没有 completionKind”的情况；如果有，在读入时迁移成结构字段，而不是继续比较文案。
 

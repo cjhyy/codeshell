@@ -55,7 +55,10 @@ async function launch() {
     userDataDir: isolated.userDataDir,
     // This suite includes a real 60-second permit timeout, interactive goal and recovery.
     runtimeTimeoutMs: 300_000,
-    env: { PATH: cli.bin + ":" + process.env.PATH, CODE_SHELL_EXTERNAL_CLI_DIR: cli.bin },
+    env: {
+      PATH: cli.bin + ":" + process.env.PATH,
+      CODE_SHELL_EXTERNAL_CLI_DIR: cli.bin,
+    },
   });
   win = await findCodeShellWindow(app);
   await win.setViewportSize({ width: 1360, height: 860 });
@@ -241,14 +244,16 @@ async function runScenarios() {
   const address = slot.locator('input[placeholder*="URL"]');
   await address.fill(pageUrl);
   await address.press("Enter");
-  await win.waitForFunction(
-    (url) =>
-      document
-        .querySelector('[data-panel-id="browser"][data-panel-active="true"] webview')
-        ?.getAttribute("src")
-        ?.startsWith(url) === true,
-    pageUrl,
-  );
+  // The src attribute updates before Electron attaches its guest to this panel.
+  // Drive the first turn after the actual page is available to the user.
+  await win.waitForFunction((url) => {
+    const guest = document.querySelector('[data-panel-id="browser"][data-panel-active="true"] webview');
+    try {
+      return guest?.getURL().startsWith(url) && !guest.isLoadingMainFrame();
+    } catch {
+      return false;
+    }
+  }, pageUrl);
   const partition = await slot.locator("webview").getAttribute("partition");
   assert(
     partition === `persist:browser:p:${project.id}`,

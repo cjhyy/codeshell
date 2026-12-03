@@ -1858,8 +1858,21 @@ export class AgentServer {
           this.notify(Methods.StreamEvent, { sessionId: sid, event: userMessageEvent });
         }
         start.signal.throwIfAborted();
+        const leaderId = params.clientMessageId;
         const run = session.enqueueTurn(params.task, {
           ...runOptions(params, () => session.getGoal()),
+          ...(params.notifySteerReady === true && typeof leaderId === "string"
+            ? {
+                onSteerReady: () => {
+                  if (session.matchesActiveTurn(leaderId))
+                    this.notify(Methods.SteerReady, {
+                      requestId: req.id,
+                      sessionId: sid,
+                      clientMessageId: leaderId,
+                    });
+                },
+              }
+            : {}),
           cwd: params.cwd,
           workspaceContext: params.workspaceContext,
           displayText: displayText || undefined,
