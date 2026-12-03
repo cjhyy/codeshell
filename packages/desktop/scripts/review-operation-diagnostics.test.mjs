@@ -450,7 +450,7 @@ test("eleven Review operations retain the verified Host receipt, assertions and 
     const marker = "  const scopeTrigger = review.getByRole(";
     const start = source.indexOf(marker);
     const end = source.indexOf(
-      '  const fileSection = (name) =>',
+      '  // The menu closes before the staged Git response',
       start,
     );
     assert.notEqual(start, -1, "Review menu close barrier must be present");
@@ -472,7 +472,7 @@ test("eleven Review operations retain the verified Host receipt, assertions and 
   assert.equal(
     digest(JSON.stringify(shape(parse(`async function proof(){\n${body}\n}`)))),
     // File sections, Pierre line numbers and scoped open-file actions.
-    "3656fcc496c9010e376ea2b13be365f3edb4664adef0ed5b653e547d6311e371",
+    "40ad41cceca7f2add1e5f19f9cf10550d38c75a27d7c38155d3156a9415db405",
   );
   const setup = driver.slice(
     driver.indexOf("  await mkdir(projectPath, { mode: 0o700 });"),

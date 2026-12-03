@@ -363,6 +363,8 @@ ipcMain.on=(channel,listener)=>on(channel,channel!=="agent:msg"?listener:(event,
   const scopeMenu = win.locator(`[id=${JSON.stringify(scopeMenuId)}]`);
   await scopeMenu.getByRole("menuitem", { name: /^(已暂存|Staged)$/ }).click();
   await scopeMenu.waitFor({ state: "hidden" });
+  // The menu closes before the staged Git response replaces the working-tree panel.
+  await review.getByText("new-normal", { exact: true }).waitFor();
   const fileSection = (name) =>
     review.locator("[data-diff-file]").filter({
       has: win.locator(`[data-review-path][title=${JSON.stringify(name)}]`),
@@ -371,7 +373,7 @@ ipcMain.on=(channel,listener)=>on(channel,channel!=="agent:msg"?listener:(event,
   for (const name of [...Object.keys(files), modeFile, binaryFile]) {
     const section = fileSection(name);
     const toggle = section.getByRole("button", { expanded: false });
-    await section.scrollIntoViewIfNeeded();
+    await section.evaluate((element) => element.scrollIntoView({ block: "nearest" }));
     if (await toggle.count()) await toggle.click();
     const heading = section.getByRole("button", { expanded: true });
     const noText = section.locator("[data-diff-no-text]");
