@@ -1,6 +1,6 @@
+import { WebsiteWordmark } from "./WebsiteWordmark.js";
 import React from "react";
 import { useAccountSession } from "./AccountSessionProvider.js";
-import { WebsiteSetupSteps } from "./WebsiteSetupSteps.js";
 import { ThemeToggle } from "./ThemeToggle.js";
 import { isPublicWebsiteOrigin, websiteAuthUrl } from "./website-routes.js";
 
@@ -22,6 +22,9 @@ export function WebsiteLogin({
   const [register, setRegister] = React.useState(registration || websiteAuth === "signup");
   const [username, setUsername] = React.useState("");
   const [password, setPassword] = React.useState("");
+  const [inviteCode, setInviteCode] = React.useState("");
+  const inviteNeeded = register && account.invitationRequired;
+  const validInvite = /^CS-[A-Za-z0-9_-]{22}$/.test(inviteCode.trim());
   const [showPassword, setShowPassword] = React.useState(false);
   const [validation, setValidation] = React.useState("");
   React.useEffect(() => {
@@ -46,6 +49,10 @@ export function WebsiteLogin({
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     setValidation("");
+    if (inviteNeeded && !validInvite) {
+      setValidation("请输入管理员发给你的完整邀请码。");
+      return;
+    }
     if (!/^[a-z0-9][a-z0-9._-]{2,63}$/i.test(username.trim())) {
       setValidation("用户名须为 3–64 位字母、数字、点、下划线或连字符。");
       return;
@@ -58,9 +65,11 @@ export function WebsiteLogin({
       await account.signIn(register ? "register" : "login", {
         username: username.trim().toLowerCase(),
         password,
+        ...(inviteNeeded ? { inviteCode: inviteCode.trim() } : {}),
       })
     ) {
       setPassword("");
+      setInviteCode("");
       setShowPassword(false);
     }
   };
@@ -69,12 +78,11 @@ export function WebsiteLogin({
       <header className="website-brand">
         {officialWebsite ? (
           <a href="/" aria-label="CodeShell 官网">
-            CodeShell
+            <WebsiteWordmark />
           </a>
         ) : (
-          "CodeShell"
-        )}{" "}
-        <span>工作台</span>
+          <WebsiteWordmark />
+        )}
         {officialWebsite ? (
           <a className="website-home-link" href="/">
             返回官网
@@ -83,39 +91,9 @@ export function WebsiteLogin({
         <ThemeToggle className={officialWebsite ? undefined : "website-header-theme"} />
       </header>
       <div className="website-welcome">
-        <section className="website-introduction">
-          <p className="website-eyebrow">你的想法，你的工作空间</p>
-          <h1>
-            给想法一个
-            <br />
-            开始的地方。
-          </h1>
-          <p>
-            与 CodeShell 对话，把问题、计划和想法变成行动。
-            <br />
-            对话、文件与工具，都在你的工作区。
-          </p>
-          {!desktopLogin && !remoteAccess && !registration ? (
-            <WebsiteSetupSteps current={1} />
-          ) : null}
-          <div className="website-features">
-            <p>
-              <strong>一个工作区，装下一个想法</strong>
-              <span>文件、对话和配置随项目保留，随时回来继续。</span>
-            </p>
-            <p>
-              <strong>连接你选择的模型</strong>
-              <span>创建工作区后，添加模型服务和 API Key，再开始对话。</span>
-            </p>
-            <p>
-              <strong>需要时，再添加能力</strong>
-              <span>用 Skills、工具和面板，让工作区适合你的任务。</span>
-            </p>
-          </div>
-        </section>
         <section className="auth-card website-auth" aria-labelledby="website-login-title">
           <p className="website-eyebrow">{register ? "从这里开始" : "欢迎回来"}</p>
-          <h2 id="website-login-title">
+          <h1 id="website-login-title">
             {register
               ? "创建你的账号"
               : remoteAccess
@@ -123,7 +101,7 @@ export function WebsiteLogin({
                 : desktopLogin
                   ? "登录 CodeShell 电脑端"
                   : "继续你的工作"}
-          </h2>
+          </h1>
           <p className="website-muted">
             {remoteAccess
               ? "登录后继续确认本次远程访问。请核对目标电脑，再使用 Passkey 验证。"
@@ -146,20 +124,6 @@ export function WebsiteLogin({
               当前服务未开放注册，可使用已有账号登录。
             </p>
           ) : null}
-          {account.githubEnabled ? (
-            <>
-              <button
-                className="website-button website-wide"
-                disabled={
-                  account.busy || account.loginCapabilitiesLoading || !account.githubEnabled
-                }
-                onClick={() => void account.github("login")}
-              >
-                使用 GitHub 继续
-              </button>
-              <p className="website-hint">首次登录会按服务设置创建账号，工具访问另行授权。</p>
-            </>
-          ) : null}
           {account.loginCapabilitiesLoading ? <p role="status">正在读取登录方式…</p> : null}
           {account.loginCapabilitiesError ? (
             <div>
@@ -175,10 +139,27 @@ export function WebsiteLogin({
               </button>
             </div>
           ) : null}
-          <div className="website-divider">
-            {account.githubEnabled ? "或使用用户名和密码" : "使用用户名和密码"}
-          </div>
           <form onSubmit={(event) => void submit(event)}>
+            {inviteNeeded ? (
+              <label>
+                邀请码
+                <input
+                  aria-label="邀请码"
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  maxLength={25}
+                  required
+                  value={inviteCode}
+                  onChange={(event) => setInviteCode(event.target.value)}
+                  disabled={account.busy}
+                  aria-describedby="account-invite-help"
+                />
+                <small id="account-invite-help">
+                  当前仅限邀请注册。请向管理员领取，每个码可创建一个账号。
+                </small>
+              </label>
+            ) : null}
             <label>
               用户名
               <input
@@ -239,6 +220,32 @@ export function WebsiteLogin({
               {account.busy ? "正在连接…" : register ? "创建账号" : "登录"}
             </button>
           </form>
+          {account.githubEnabled ? (
+            <div className="website-provider-login">
+              <div className="website-divider">其他登录方式</div>
+              <button
+                className="website-button website-wide"
+                disabled={
+                  account.busy || account.loginCapabilitiesLoading || !account.githubEnabled
+                }
+                onClick={() => {
+                  if (inviteNeeded && !validInvite) {
+                    setValidation("请输入管理员发给你的完整邀请码。");
+                    return;
+                  }
+                  setValidation("");
+                  void account.github("login", inviteNeeded ? inviteCode.trim() : undefined);
+                }}
+              >
+                使用 GitHub 继续
+              </button>
+              <p className="website-hint">
+                {account.invitationRequired
+                  ? "已绑定的 GitHub 账号可直接登录，首次注册需要邀请码。"
+                  : "首次登录会按服务设置创建账号，工具访问另行授权。"}
+              </p>
+            </div>
+          ) : null}
           {account.registrationAllowed && websiteAuth ? (
             <a
               className="website-button website-wide"
@@ -281,8 +288,24 @@ export function WebsiteLogin({
             </button>
           ) : null}
         </section>
+        <aside className="website-introduction" aria-label="账号使用指南">
+          <h2>连接你的工作区</h2>
+          <dl className="website-access-guide">
+            <div>
+              <dt>云端工作区</dt>
+              <dd>登录后创建项目，连接自己的模型，再开始第一段对话。</dd>
+            </div>
+            <div>
+              <dt>自己的电脑</dt>
+              <dd>在桌面端登录同一账号，开启中继后可用 Passkey 远程访问。</dd>
+            </div>
+            <div>
+              <dt>手机连接</dt>
+              <dd>在同一 Wi-Fi 下扫码配对，外出时用浏览器打开已登记的电脑。</dd>
+            </div>
+          </dl>
+        </aside>
       </div>
-      <footer className="website-login-footer">CodeShell · 让工作继续</footer>
     </main>
   );
 }
@@ -292,7 +315,12 @@ export function WebsiteRegistration() {
   const account = useAccountSession();
   if (!account.session?.authenticated) return <WebsiteLogin registration />;
   return (
-    <main className="website-login">
+    <main className="website-login website-desktop-login">
+      <header className="website-brand">
+        <a href="/" aria-label="CodeShell 官网">
+          <WebsiteWordmark />
+        </a>
+      </header>
       <section className="auth-card website-auth">
         <h1>账号已就绪</h1>
         <p>{account.session.account?.displayName}</p>

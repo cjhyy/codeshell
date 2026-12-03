@@ -3,7 +3,7 @@
  */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -135,6 +135,14 @@ async function mount(width, theme) {
       return route.abort();
     }
     const pathname = url.pathname;
+    if (pathname === "/assets/codeshell-studio-1.webp")
+      return route.fulfill({
+        contentType: "image/webp",
+        body: await readFile(
+          path.join(repo, "packages/web/app/public/assets/codeshell-studio-1.webp"),
+        ),
+      });
+
     calls.push({ path: pathname, method: request.method() });
     const json = (body, status = 200) =>
       route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
@@ -278,12 +286,13 @@ try {
     const prefix = `${width}-${theme}`;
     state.accountOffline = true;
     await page.goto(origin);
-    await page.getByRole("heading", { name: /从一个想法开始/ }).waitFor();
+    await page.getByRole("heading", { name: /在电脑上做/ }).waitFor();
     assert.equal(await page.getByLabel("用户名", { exact: true }).count(), 0);
     assert.ok(
       !calls.some((call) => call.path.includes("cloud") || call.path.endsWith("/status")),
       "Homepage never probes Cloud or waits for Account",
     );
+    await page.getByRole("link", { name: "使用邀请码注册" }).first().waitFor();
     await shot(page, `${prefix}-00-home`);
     await page.getByRole("button", { name: "产品与内容", exact: true }).click();
     await page
@@ -376,7 +385,7 @@ try {
     if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
     await page.getByLabel("打开账号菜单", { exact: true }).click();
     await page.getByRole("button", { name: "返回官网", exact: true }).click();
-    await page.getByRole("heading", { name: /从一个想法开始/ }).waitFor();
+    await page.getByRole("heading", { name: /在电脑上做/ }).waitFor();
     assert.equal(new URL(page.url()).pathname, "/");
     const homepageCalls = calls.length;
     await page

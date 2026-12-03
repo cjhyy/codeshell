@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildPetProgress, taskProgressState } from "./petProgress";
+import { buildPetProgress, rowMimiStatus, taskProgressState } from "./petProgress";
 import type { PetLongTask, PetPendingDecision, PetSessionProjection } from "../../preload/types";
 import { buildPetWorkMap } from "./petWorkMap";
 import type { PetWorkGroup, PetWorkspaceWorkGroup } from "./petWorkMap";
@@ -363,9 +363,75 @@ describe("Mimi work progress", () => {
     };
   }
 
-  test("joins explicit steps even across restarts and sessions without absorbing other work in a reused session", () => {
+  const mimiOf = (row: ReturnType<typeof buildPetProgress>[number] | undefined) =>
+    row?.entry.kind === "session" ? row.entry.mimi : undefined;
+
+  test("dispatched work is the session's own row, never a row of its own", () => {
+    const sessions = [
+      session("done", { terminal: { status: "completed", at: 10, runId: "r1" } }),
+      session("moved-on", { terminal: { status: "completed", at: 10, runId: "later" } }),
+      session("plain", { terminal: { status: "completed", at: 10 } }),
+    ];
+    const map = buildPetWorkMap(sessions, []);
+    const rows = buildPetProgress(
+      [
+        task("stopped", "interrupted", { sessionId: "done", runId: "r1" }),
+        task("old", "failed", { sessionId: "moved-on", runId: "earlier" }),
+      ],
+      [],
+      map.allItems!,
+      sessions,
+      [],
+    );
+    expect(rows.map((row) => row.id).sort()).toEqual([
+      "completed:done",
+      "completed:moved-on",
+      "completed:plain",
+    ]);
+    const done = rows.find((row) => row.id === "completed:done")!;
+    // Mimi's unfinished record says what is next for a session that has gone quiet.
+    expect(done.state).toBe("next");
+    expect(rowMimiStatus(done)).toBe("interrupted");
+    expect(mimiOf(done)).toMatchObject({ current: { id: "stopped" }, stale: false, orphan: false });
+    // The session ran again afterwards: it keeps the tag, and its own state counts.
+    const moved = rows.find((row) => row.id === "completed:moved-on")!;
+    expect(moved.state).toBe("completed");
+    expect(rowMimiStatus(moved)).toBeUndefined();
+    expect(mimiOf(moved)?.stale).toBe(true);
+    expect(mimiOf(rows.find((row) => row.id === "completed:plain"))).toBeUndefined();
+  });
+
+  test("sessions opened by one request point at each other; a reused session is not an edge", () => {
+    const sessions = [
+      session("first", { runState: "running" }),
+      session("second", { runState: "running" }),
+      session("unrelated", { runState: "running" }),
+    ];
+    const map = buildPetWorkMap(sessions, []);
+    const rows = buildPetProgress(
+      [
+        task("a", "running", { sessionId: "first", requestClientMessageId: "turn" }),
+        task("b", "running", { sessionId: "second", requestClientMessageId: "turn" }),
+        task("c", "running", { sessionId: "unrelated" }),
+      ],
+      [],
+      map.allItems!,
+      sessions,
+      [],
+    );
+    expect(mimiOf(rows.find((row) => row.id === "running:first"))).toMatchObject({
+      siblings: ["running:second"],
+      origins: ["turn"],
+    });
+    expect(mimiOf(rows.find((row) => row.id === "running:second"))?.siblings).toEqual([
+      "running:first",
+    ]);
+    expect(mimiOf(rows.find((row) => row.id === "running:unrelated"))?.siblings).toEqual([]);
+  });
+
+  test("work whose session is not listed stands in only while it is unfinished", () => {
     const steps = [
-      task("a", "completed", { requestClientMessageId: "turn" }),
+      task("a", "completed", { sessionId: "first", requestClientMessageId: "turn" }),
       task("b", "waiting", {
         requestClientMessageId: "turn",
         sessionId: "second",
@@ -379,14 +445,20 @@ describe("Mimi work progress", () => {
       }),
       task("c", "paused", { createdAt: 3 }),
       task("other", "completed"),
+      task("waiting", "queued", { sessionId: "not-started" }),
     ];
     const rows = buildPetProgress(steps, [], [], [], []);
-    expect(rows).toHaveLength(2);
-    expect(rows.find((r) => r.id === "task:a")).toMatchObject({
-      state: "next",
-      entry: { kind: "delegation", tasks: [{ id: "a" }, { id: "b" }, { id: "c" }] },
+    // Ended work and work handed over to a successor are not listed without their session.
+    expect(rows.map((row) => [row.id, row.state]).sort()).toEqual([
+      ["task:c", "next"],
+      ["task:waiting", "running"],
+    ]);
+    expect(mimiOf(rows.find((row) => row.id === "task:c"))).toMatchObject({
+      orphan: true,
+      tasks: [{ id: "other" }, { id: "c" }],
     });
-    expect(rows.find((r) => r.id === "task:other")?.state).toBe("completed");
+    const queued = rows.find((row) => row.id === "task:waiting")!;
+    expect(queued.entry.kind === "session" && queued.entry.item.state).toBe("queued");
     expect(taskProgressState(steps[1]!)).toBe("running");
   });
 
@@ -400,20 +472,26 @@ describe("Mimi work progress", () => {
       pending("reused", { requestId: "b" }),
     ]);
     const rows = buildPetProgress(
-      [task("past", "completed", { runId: "old" }), task("current", "running", { runId: "now" })],
+      [
+        task("past", "completed", { runId: "old" }),
+        task("current", "running", { runId: "now", createdAt: 2 }),
+      ],
       [],
       map.allItems!,
       sessions,
       [],
     );
     expect(rows).toHaveLength(3);
-    expect(rows.find((r) => r.id === "task:past")?.state).toBe("completed");
-    const current = rows.find((r) => r.id === "task:current")!;
-    expect(current.state).toBe("pending");
+    const waiting = rows.filter((row) => row.state === "pending");
     expect(
-      current.entry.kind === "delegation" &&
-        current.entry.requests.map((i) => i.navigation.requestId),
+      waiting.map((row) => row.entry.kind === "session" && row.entry.item.navigation.requestId),
     ).toEqual(["a", "b"]);
+    for (const row of waiting) {
+      expect(mimiOf(row)).toMatchObject({
+        current: { id: "current" },
+        tasks: [{ id: "past" }, { id: "current" }],
+      });
+    }
     expect(rows.find((r) => r.title === "limit")?.state).toBe("next");
   });
 });

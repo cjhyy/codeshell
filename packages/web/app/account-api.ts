@@ -49,6 +49,8 @@ const messages: Record<string, string> = {
   incorrect_password: "当前密码不正确，请重新输入。",
   password_changed: "密码已在其他页面修改，请使用最新密码重试。",
   password_not_configured: "此账号尚未设置密码，请继续使用 GitHub 登录。",
+  invitation_required: "创建新账号需要有效邀请码。请前往注册页，并输入管理员发给你的邀请码。",
+  invitation_limit: "有效邀请码已达上限，请先撤销不再使用的码。",
   registration_disabled: "当前服务未开放注册，请使用已有账号登录。",
   authentication_required: "登录已过期，请重新登录。",
   invalid_session: "登录已过期，请重新登录。",

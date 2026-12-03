@@ -1,21 +1,20 @@
 import { BrowserWindow, dialog, ipcMain } from "electron";
-import type { IpcMainInvokeEvent } from "electron";
+import type { IpcMainInvokeEvent, WebContents } from "electron";
 import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 import { AppRendererNavigation } from "./app-renderer-navigation.js";
 import { requireRendererProjectPath } from "./renderer-project-path.js";
 import type { PtyStartRequest, TerminalCommands } from "../shared/pty.js";
 import { registerLocalFilePreviewIpc } from "./local-file-preview-ipc.js";
 import { registerProfilePluginExportIpc } from "./profile-plugin-export-ipc.js";
-import {
-  openExternal,
-  revealInFinder,
-  openPath,
-  openInEditor,
-} from "./desktop-services.js";
+import { openExternal, revealInFinder, openPath, openInEditor } from "./desktop-services.js";
 import { resolveRendererConfigurationTarget } from "./renderer-configuration-authority.js";
 
 export interface WorkspaceFilesIpcDeps {
-  turnHistory(event: IpcMainInvokeEvent, sessionId: string, action: "state" | "undo" | "redo"): Promise<unknown>;
+  turnHistory(
+    event: IpcMainInvokeEvent,
+    sessionId: string,
+    action: "state" | "undo" | "redo",
+  ): Promise<unknown>;
   terminal(
     event: Electron.IpcMainInvokeEvent,
     method: keyof TerminalCommands,
@@ -23,6 +22,8 @@ export interface WorkspaceFilesIpcDeps {
   ): Promise<unknown>;
   appRendererNavigation: AppRendererNavigation;
   mainWindows: Set<BrowserWindow>;
+  /** Browser popout windows, which may open local pages as tabs. */
+  isBrowserPopout?: (sender: WebContents) => boolean;
   business: CallShellBusiness;
   documentSignal(event: IpcMainInvokeEvent): AbortSignal;
   assertRendererSessionAccess: (sessionId: unknown, senderWebContentsId: number) => string;
@@ -70,7 +71,11 @@ export function registerWorkspaceFilesIpc(deps: WorkspaceFilesIpcDeps) {
   // Turn-level undo/redo via core FileHistory snapshots (keyed by sessionId, not
   // cwd). Always operates on the latest turn internally — see file-history-service.
   ipcMain.handle("files:turnUndoState", async (event, sessionId: unknown) => {
-    return deps.turnHistory(event, assertRendererSessionAccess(sessionId, event.sender.id), "state");
+    return deps.turnHistory(
+      event,
+      assertRendererSessionAccess(sessionId, event.sender.id),
+      "state",
+    );
   });
   ipcMain.handle("files:undoTurn", async (event, sessionId: unknown) => {
     return deps.turnHistory(event, assertRendererSessionAccess(sessionId, event.sender.id), "undo");
@@ -91,11 +96,24 @@ export function registerWorkspaceFilesIpc(deps: WorkspaceFilesIpcDeps) {
   ipcMain.handle("pty:resize", (event, sessionId, cols, rows) =>
     deps.terminal(event, "pty/resize", { sessionId, cols, rows }),
   );
-  ipcMain.handle("pty:kill", (event, sessionId) => deps.terminal(event, "pty/kill", { sessionId }));
+  ipcMain.handle("pty:kill", (event, sessionId, opts) =>
+    deps.terminal(event, "pty/kill", {
+      sessionId,
+      ...(opts && typeof opts === "object" && !Array.isArray(opts)
+        ? {
+            ...(typeof opts.historyKey === "string" ? { historyKey: opts.historyKey } : {}),
+            ...(opts.probe === true ? { probe: true } : {}),
+          }
+        : {}),
+    }),
+  );
 
   // ── Filesystem reads — file-browser panel ──────────────────────────────────
-  registerLocalFilePreviewIpc(ipcMain, (sender) =>
-    [...mainWindows].some((window) => !window.isDestroyed() && window.webContents === sender),
+  registerLocalFilePreviewIpc(
+    ipcMain,
+    (sender) =>
+      [...mainWindows].some((window) => !window.isDestroyed() && window.webContents === sender),
+    deps.isBrowserPopout,
   );
   registerProfilePluginExportIpc(
     ipcMain,

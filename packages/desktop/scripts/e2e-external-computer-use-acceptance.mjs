@@ -69,19 +69,6 @@ async function launch() {
       CODESHELL_E2E_STOP_SHORTCUT: "virtual",
     },
   });
-  await app.evaluate(({ dialog }) => {
-    const showMessageBox = dialog.showMessageBox.bind(dialog);
-    dialog.showMessageBox = (owner, options) => {
-      if (options?.title !== "电脑操控授权") return showMessageBox(owner, options);
-      const fixture =
-        options.message.includes("com.example.acceptance") &&
-        options.detail.startsWith("/Applications/Fixture.app");
-      return Promise.resolve({
-        response: fixture && !globalThis.denyFixtureAppGrant ? 2 : 0,
-        checkboxChecked: false,
-      });
-    };
-  });
   win = await findCodeShellWindow(app);
   await win.setViewportSize({ width: 1360, height: 860 });
   return captureRendererErrors(win);
@@ -241,31 +228,9 @@ try {
 
   // With the user away the same foreground call is let through (to the stand-in).
   await setUserIdleSeconds(9999);
-  const grant = await win.evaluate(async () =>
-    (await window.codeshell.computerUse.status()).applicationGrants.find(
-      (item) => item.bundle === "com.example.acceptance" && item.scope === "session",
-    ),
-  );
-  assert(grant, "The first app grant did not appear in control settings");
-  await win.evaluate((id) => window.codeshell.computerUse.revokeApp(id), grant.id);
-  await app.evaluate(() => {
-    globalThis.denyFixtureAppGrant = true;
-  });
-  const callsBeforeRevoke = (await driverNames()).length;
-  await cli.script([{ computer: [foreground], text: "fixture: grant revoked" }]);
-  await send("check the revoked application");
-  await win.getByText("fixture: grant revoked").first().waitFor({ timeout: 25_000 });
-  assert(
-    refusal((await cli.computerCalls()).at(-1)) === "app-permission" &&
-      (await driverNames()).length === callsBeforeRevoke,
-    "Revoked input reached the driver",
-  );
-  await app.evaluate(() => {
-    globalThis.denyFixtureAppGrant = false;
-  });
   await cli.script([{ computer: [foreground], text: "fixture: user was away" }]);
   await send("now bring it forward");
-  const away = await turn(5, { noCard: true });
+  const away = await turn(4, { noCard: true });
   assert(
     refusal(away.computer[0]) === undefined &&
       (await standIn.driverCalls()).at(-1).arguments.delivery_mode === "foreground",
@@ -299,14 +264,14 @@ try {
       (await driverNames()).slice(reachedDriver).join(",") === "click,list_apps",
     `After Stop the gate decided ${stopped.map((call) => refusal(call) ?? "ran")}; driver saw ${(await driverNames()).slice(reachedDriver)}`,
   );
-  await turn(6);
+  await turn(5);
   await screenshot("03-stopped-mid-turn.png");
   console.log("acceptance: Stop refused this session's next input as session-cancelled");
 
   // The session's next run starts clean.
   await cli.script([{ computer: [background], text: "fixture: next run" }]);
   await send("carry on");
-  const resumed = await turn(7, { noCard: true });
+  const resumed = await turn(6, { noCard: true });
   assert(refusal(resumed.computer[0]) === undefined, "A Stop outlived the run it stopped");
   await win.getByText("fixture: next run").first().waitFor({ timeout: 15_000 });
 
@@ -326,7 +291,7 @@ try {
     interrupted.map((call) => refusal(call) ?? "ran").join(",") === "ran,session-cancelled,ran",
     `After interrupt-and-send the gate decided ${interrupted.map((call) => refusal(call) ?? "ran")}`,
   );
-  const redirected = await turn(9, { noCard: true });
+  const redirected = await turn(8, { noCard: true });
   assert(
     redirected.prompt.includes("do this instead") && refusal(redirected.computer[0]) === undefined,
     "The message sent with the interrupt did not start a clean run",
@@ -367,7 +332,7 @@ try {
     3_000,
   );
   await kit.pressStopShortcut(app);
-  const shortcut = await turn(10, { noCard: true });
+  const shortcut = await turn(9, { noCard: true });
   assert(
     shortcut.computer.map((call) => refusal(call) ?? "ran").join(",") === "ran,user-stop,ran" &&
       (await driverNames()).slice(reachedDriver).join(",") === "click,list_apps",
@@ -388,7 +353,7 @@ try {
   await cli.script([{ computer: [background], text: "fixture: still stopped" }]);
   await send("try once more");
   assert(
-    refusal((await turn(11, { noCard: true })).computer[0]) === "user-stop",
+    refusal((await turn(10, { noCard: true })).computer[0]) === "user-stop",
     "A ⌘⇧Esc stop did not outlive the run it interrupted",
   );
   await win.getByText("fixture: still stopped").first().waitFor({ timeout: 15_000 });
@@ -396,7 +361,7 @@ try {
   await cli.script([{ computer: [background], text: "fixture: resumed" }]);
   await send("continue now");
   assert(
-    refusal((await turn(12, { noCard: true })).computer[0]) === undefined,
+    refusal((await turn(11, { noCard: true })).computer[0]) === undefined,
     "Resume did not lift the ⌘⇧Esc stop",
   );
   await win.getByText("fixture: resumed").first().waitFor({ timeout: 15_000 });
@@ -437,7 +402,7 @@ try {
   );
   await win.evaluate(() => window.codeshell.computerUse.controlInput("stop"));
   assert(
-    refusal((await turn(13, { noCard: true })).computer[1]) === "user-stop",
+    refusal((await turn(12, { noCard: true })).computer[1]) === "user-stop",
     "The on-screen stop did not hold input while the shortcut was unavailable",
   );
   assert(
@@ -460,7 +425,7 @@ try {
   await win.getByRole("option", { name: /计划模式|Plan/ }).click();
   await cli.script([{ computer: [{ name: "list_apps" }], text: "fixture: planning" }]);
   await send("plan the next step");
-  const planning = await turn(14, { noCard: true });
+  const planning = await turn(13, { noCard: true });
   assert(
     planning.permissionMode === "plan" &&
       !planning.mcpServers.includes(SERVER) &&
@@ -635,7 +600,7 @@ try {
   await win.locator(`[data-model-key="${modelKey}"]`).first().click();
   await cli.script([{ computer: [{ name: "list_apps" }], text: "fixture: Mimi reply" }]);
   await send("what is on my screen?");
-  const mimi = await turn(15, { noCard: true });
+  const mimi = await turn(14, { noCard: true });
   assert(
     mimi.prompt.includes("pet-world") &&
       mimi.mcpServers.join(",") === "codeshell_tools" &&
@@ -669,7 +634,7 @@ try {
   await selectModel();
   await cli.script([{ computer: [{ name: "list_apps" }], text: "fixture: setting off" }]);
   await send("which apps are open now?");
-  const off = await turn(16, { noCard: true });
+  const off = await turn(15, { noCard: true });
   assert(
     off.permissionMode === "default" && off.mcpServers.join(",") === "codeshell_tools",
     `With the setting off the session listed ${off.mcpServers} (${off.permissionMode})`,

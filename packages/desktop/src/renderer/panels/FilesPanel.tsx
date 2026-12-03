@@ -25,6 +25,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { nativeBasename, nativeDirname } from "../nativePath";
 import { HTML_PREVIEW_PARTITION, isHtmlPreviewPath } from "../../shared/html-preview";
+import { fileUrlForPath } from "../browser/localPage";
 
 /** localStorage key persisting whether the file tree is shown ("1") or hidden ("0"). */
 const TREE_OPEN_KEY = "codeshell.filesPanel.treeOpen";
@@ -950,6 +951,26 @@ const FileViewer = memo(function FileViewer({
             source={isHtml ? htmlSource : mdSource}
             onToggle={(source) => setMdChoice(source ? "source" : "preview")}
           />
+        )}
+        {isHtml && !reference && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-6 shrink-0 px-1.5 text-xs text-muted-foreground"
+            data-file-open-in-browser
+            onClick={() =>
+              window.dispatchEvent(
+                new CustomEvent("codeshell:open-url", {
+                  detail: {
+                    url: fileUrlForPath(isAbsolutePath(path) ? path : joinPath(root, path)),
+                  },
+                }),
+              )
+            }
+          >
+            {t("panels.files.openInBrowser")}
+          </Button>
         )}
       </div>
       <FilePreviewContent

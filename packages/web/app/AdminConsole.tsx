@@ -47,7 +47,7 @@ function useAdminData<T>(path: string | null, parse: (value: unknown) => T) {
 }
 
 const date = (value: number) => new Date(value).toLocaleString("zh-CN", { hour12: false });
-const titles = { summary: "概览", users: "账号管理", audit: "操作记录" };
+const titles = { summary: "概览", users: "账号管理", audit: "操作记录", invitations: "邀请码" };
 
 export function AdminConsole({
   section,
@@ -114,6 +114,7 @@ function Heading({ section, children }: { section: AdminSection; children?: Reac
             {
               summary: "了解账号与登录情况，快速处理日常管理。",
               users: "查找账号、管理访问权限与登录会话。",
+              invitations: "为新账号签发一次性邀请码。有效期七天，过期或撤销后无法注册。",
               audit: "查看管理员对账号和登录会话的操作。",
             }[section]
           }
@@ -130,7 +131,123 @@ function AdminContent({
   section: AdminSection;
   go: (route: WebsiteRoute) => void;
 }) {
+  if (section === "invitations") return <Invitations />;
   return section === "summary" ? <Summary go={go} /> : section === "users" ? <Users /> : <Audit />;
+}
+interface InviteRow {
+  id: string;
+  issuedAt: number;
+  expiresAt: number;
+  usedAt: number | null;
+  revokedAt: number | null;
+}
+function readInvitations(value: unknown): InviteRow[] {
+  const items = (value as { invitations?: InviteRow[] } | null)?.invitations;
+  if (
+    !Array.isArray(items) ||
+    items.length > 100 ||
+    items.some(
+      (item) =>
+        !item ||
+        !/^[a-f0-9-]{36}$/.test(item.id) ||
+        !Number.isSafeInteger(item.expiresAt) ||
+        !Number.isSafeInteger(item.issuedAt) ||
+        ![item.usedAt, item.revokedAt].every((v) => v === null || Number.isSafeInteger(v)),
+    )
+  )
+    throw new Error("邀请码列表无效，请刷新。");
+  return items;
+}
+function Invitations() {
+  const account = useAccountSession();
+  const data = useAdminData(
+    account.invitationRequired ? "/admin/invitations" : null,
+    readInvitations,
+  );
+  const [code, setCode] = React.useState("");
+  const [error, setError] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  async function update(id?: string) {
+    if (busy || (id && !window.confirm("撤销这个未使用的邀请码？"))) return;
+    setBusy(true);
+    setError("");
+    setCode("");
+    try {
+      if (id) await account.request("/admin/invitations/" + id, "DELETE");
+      else {
+        const result = await account.request<{ code: string }>("/admin/invitations", "POST", {});
+        if (!/^CS-[A-Za-z0-9_-]{22}$/.test(result?.code))
+          throw new Error("签发结果无效，请刷新列表。");
+        setCode(result.code);
+      }
+      data.reload();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "无法更新邀请码。");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <Heading section="invitations">
+        {account.invitationRequired && (
+          <button className="website-button primary" disabled={busy} onClick={() => void update()}>
+            生成邀请码
+          </button>
+        )}
+      </Heading>
+      {!account.invitationRequired && <p>此安装尚未启用邀请注册。</p>}
+      {code && (
+        <div className="website-settings-card" role="status">
+          <label>
+            新邀请码
+            <input readOnly value={code} onFocus={(event) => event.target.select()} />
+          </label>
+          <p>请私下交给受邀人。离开此页后无法再次显示完整码。</p>
+        </div>
+      )}
+      {error && <p role="alert">{error}</p>}
+      {data.error && <LoadError error={data.error} retry={data.reload} />}
+      {data.value && (
+        <div className="website-settings-card">
+          <h2>签发记录</h2>
+          {data.value.length === 0 && <p>尚未签发邀请码。</p>}
+          <ul className="admin-invite-list">
+            {data.value.map((item) => {
+              const status =
+                item.usedAt !== null
+                  ? "已使用"
+                  : item.revokedAt !== null
+                    ? "已撤销"
+                    : item.expiresAt <= Date.now()
+                      ? "已过期"
+                      : "可使用";
+              return (
+                <li key={item.id}>
+                  <div>
+                    <strong>{status}</strong>
+                    <small>
+                      编号 {item.id.slice(0, 8)} · 到期{" "}
+                      {new Date(item.expiresAt).toLocaleString("zh-CN")}
+                    </small>
+                  </div>
+                  {status === "可使用" && (
+                    <button
+                      className="website-button"
+                      disabled={busy}
+                      onClick={() => void update(item.id)}
+                    >
+                      撤销
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+    </>
+  );
 }
 function Summary({ go }: { go: (route: WebsiteRoute) => void }) {
   const data = useAdminData("/admin/summary", parseAdminSummary);
@@ -145,30 +262,43 @@ function Summary({ go }: { go: (route: WebsiteRoute) => void }) {
       {data.loading ? <p role="status">正在读取系统概览…</p> : null}
       {data.value ? (
         <>
-          <div className="admin-statistics">
-            {[
-              ["账号总数", data.value.users.total, "所有已注册账号"],
-              ...(data.value.users.registeredLast7Days === undefined
-                ? []
-                : [
-                    [
-                      "近七天新注册",
-                      data.value.users.registeredLast7Days,
-                      "过去 7 × 24 小时创建的账号",
-                    ],
-                  ]),
-              ["正常账号", data.value.users.active, "可登录并使用服务"],
-              ["已停用账号", data.value.users.disabled, "已限制账号访问"],
-              ["管理员", data.value.users.administrators, "具有后台管理权限"],
-              ["有效登录会话", data.value.sessions.active, "尚未过期或被撤销"],
-              ["操作记录", data.value.auditEvents, "累计管理操作"],
-            ].map(([label, value, hint]) => (
-              <article key={label}>
-                <span>{label}</span>
-                <strong>{Number(value).toLocaleString("zh-CN")}</strong>
-                <small>{hint}</small>
+          <div className="admin-overview">
+            <div className="admin-registration-metrics">
+              <article>
+                <span>账号总数</span>
+                <strong>{data.value.users.total.toLocaleString("zh-CN")}</strong>
               </article>
-            ))}
+              {data.value.users.registeredLast7Days !== undefined ? (
+                <article>
+                  <span>近七天新注册</span>
+                  <strong>{data.value.users.registeredLast7Days.toLocaleString("zh-CN")}</strong>
+                </article>
+              ) : null}
+            </div>
+            <section className="admin-account-health" aria-label="账号状态">
+              <h2>账号状态</h2>
+              <div className="admin-status-bar" aria-hidden="true">
+                <span
+                  style={{
+                    width: `${data.value.users.total ? (data.value.users.active / data.value.users.total) * 100 : 0}%`,
+                  }}
+                />
+              </div>
+              <dl>
+                {[
+                  ["正常账号", data.value.users.active],
+                  ["已停用账号", data.value.users.disabled],
+                  ["管理员", data.value.users.administrators],
+                  ["有效登录会话", data.value.sessions.active],
+                  ["操作记录", data.value.auditEvents],
+                ].map(([label, value]) => (
+                  <div key={label}>
+                    <dt>{label}</dt>
+                    <dd>{Number(value).toLocaleString("zh-CN")}</dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
           </div>
           <div className="admin-shortcuts">
             <article>

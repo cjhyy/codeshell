@@ -1,9 +1,18 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync as writeRaw,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   _setPtyForTest,
+  configureTerminalHistory,
   ptyAttachRemote,
   ptyDetachRemote,
   ptyKill,
@@ -18,7 +27,15 @@ import {
   ptyRevokeRemoteAccess,
   ptyStart,
   ptyWrite,
+  isValidPtySessionId,
+  resolveShell,
 } from "./pty-service.js";
+import {
+  HISTORY_MAX_CHARS,
+  TerminalHistoryStore,
+  restoreBanner,
+  trimHistory,
+} from "./terminal-history-store.js";
 import { RemoteTerminalPolicy, RemoteTerminals } from "./mobile-remote/remote-terminals.js";
 
 interface FakePty {
@@ -382,5 +399,321 @@ describe("RemoteTerminals (phone protocol)", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("terminal history store", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "term-hist-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("trimHistory keeps the tail and starts on a line boundary", () => {
+    const text = "a".repeat(10) + "\n" + "b".repeat(HISTORY_MAX_CHARS);
+    const out = trimHistory(text);
+    expect(out.length).toBeLessThanOrEqual(HISTORY_MAX_CHARS);
+    expect(out.startsWith("b") || out === "").toBe(true);
+    expect(trimHistory("short")).toBe("short");
+    const cut = trimHistory("x".repeat(20) + "\nkeep", 10);
+    expect(cut).toBe("keep");
+  });
+
+  test("saves, loads and forgets by key", async () => {
+    const store = new TerminalHistoryStore(dir);
+    store.saveSync("term:terminal-1", "hello\r\n");
+    expect(store.load("term:terminal-1")?.text).toBe("hello\r\n");
+    await store.save("term:terminal-2", "world");
+    expect(store.load("term:terminal-2")?.text).toBe("world");
+    store.forget("term:terminal-1");
+    expect(store.load("term:terminal-1")).toBeNull();
+    // Forgetting does not block the key forever: a later save works again.
+    await store.save("term:terminal-1", "again");
+    expect(store.load("term:terminal-1")?.text).toBe("again");
+  });
+
+  test("empty text removes the file instead of writing an empty one", () => {
+    const store = new TerminalHistoryStore(dir);
+    store.saveSync("term:a", "x");
+    store.saveSync("term:a", "");
+    expect(store.load("term:a")).toBeNull();
+  });
+
+  test("sweep drops files past the TTL and the oldest files past the total cap", () => {
+    const now = 100 * 24 * 3600 * 1000;
+    // Size of one saved file, so the cap fits exactly the newest one.
+    const probe = new TerminalHistoryStore(dir);
+    probe.saveSync("term:probe", "n".repeat(200));
+    const oneFile = statSync(join(dir, probe.fileName("term:probe"))).size;
+    probe.forget("term:probe");
+    const store = new TerminalHistoryStore(dir, {
+      now: () => now,
+      ttlMs: 1000,
+      totalMaxBytes: oneFile,
+    });
+    store.saveSync("term:old", "o");
+    store.saveSync("term:mid", "m".repeat(200));
+    store.saveSync("term:new", "n".repeat(200));
+    const at = (ms: number) => new Date(ms);
+    utimesSync(join(dir, store.fileName("term:old")), at(0), at(0)); // past TTL
+    utimesSync(join(dir, store.fileName("term:mid")), at(now - 500), at(now - 500));
+    utimesSync(join(dir, store.fileName("term:new")), at(now - 100), at(now - 100));
+    writeRaw(join(dir, "stale.gz.123.tmp"), "junk");
+    utimesSync(join(dir, "stale.gz.123.tmp"), at(0), at(0));
+    writeRaw(join(dir, "fresh.gz.456.tmp"), "junk");
+    utimesSync(join(dir, "fresh.gz.456.tmp"), at(now - 1000), at(now - 1000));
+    store.sweep();
+    expect(store.load("term:old")).toBeNull(); // past TTL
+    expect(store.load("term:mid")).toBeNull(); // over the total cap
+    expect(store.load("term:new")).not.toBeNull(); // newest survives the cap
+    const left = readdirSync(dir).filter((f) => f.endsWith(".tmp"));
+    expect(left).toEqual(["fresh.gz.456.tmp"]); // only temps older than 60s are reaped
+  });
+
+  test("a newer saveSync wins over an older in-flight async save", async () => {
+    const store = new TerminalHistoryStore(dir);
+    const pending = store.save("term:race", "older");
+    store.saveSync("term:race", "newer");
+    await pending;
+    expect(store.load("term:race")?.text).toBe("newer");
+    expect(readdirSync(dir).some((f) => f.endsWith(".tmp"))).toBe(false);
+  });
+
+  test("forget cancels an in-flight save but later saves work again", async () => {
+    const store = new TerminalHistoryStore(dir);
+    const pending = store.save("term:f", "gone");
+    store.forget("term:f");
+    await pending;
+    expect(store.load("term:f")).toBeNull();
+    store.saveSync("term:f", "back");
+    expect(store.load("term:f")?.text).toBe("back");
+  });
+
+  test("restoreBanner resets terminal modes before the separator", () => {
+    const banner = restoreBanner(Date.UTC(2026, 11, 2, 7, 5));
+    expect(banner).toContain("\x1b[?1049l"); // leave alternate screen
+    expect(banner).toContain("\x1b[0m");
+    expect(banner).toMatch(/2026-12-0\d \d\d:\d\d/);
+  });
+});
+
+describe("pty history", () => {
+  let dir: string;
+  let store: TerminalHistoryStore;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "pty-hist-"));
+    store = new TerminalHistoryStore(dir);
+    configureTerminalHistory(store);
+  });
+  afterEach(() => {
+    ptyKillAll();
+    configureTerminalHistory(null);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("a new shell replays saved text first, followed by the reset banner", () => {
+    store.saveSync("term:terminal-9", "old output\r\n");
+    const pty = makePty();
+    _setPtyForTest({ spawn: () => pty });
+    const sent: Array<[string, unknown]> = [];
+    const wc = makeWebContents(1, sent);
+    ptyStart(wc, { sessionId: "term:b::s:terminal-9@w", historyKey: "term:terminal-9" });
+    const first = sent[0]![1] as { data: string; replay?: boolean };
+    expect(first.replay).toBe(true);
+    expect(first.data.startsWith("old output\r\n")).toBe(true);
+    expect(first.data).toContain("\x1b[?1049l");
+  });
+
+  test("quitting flushes the live buffer synchronously", () => {
+    const pty = makePty();
+    _setPtyForTest({ spawn: () => pty });
+    ptyStart(makeWebContents(1), { sessionId: "term:b::s:t1@w", historyKey: "term:t1" });
+    pty.emit("$ ls\r\nfile\r\n");
+    ptyKillAll();
+    expect(store.load("term:t1")?.text).toContain("file");
+  });
+
+  test("closing a terminal deletes its saved text", () => {
+    const pty = makePty();
+    _setPtyForTest({ spawn: () => pty });
+    const wc = makeWebContents(1);
+    ptyStart(wc, { sessionId: "term:b::s:t2@w", historyKey: "term:t2" });
+    pty.emit("secret\r\n");
+    expect(ptyKill(wc, "term:b::s:t2@w", { historyKey: "term:t2" })).toEqual({ busy: null });
+    ptyKillAll();
+    expect(store.load("term:t2")).toBeNull();
+    expect(pty.kills).toBe(1);
+  });
+
+  test("probe reports a foreground program and leaves the shell running", () => {
+    const pty = Object.assign(makePty(), { process: "vim" });
+    _setPtyForTest({ spawn: () => pty });
+    const wc = makeWebContents(1);
+    ptyStart(wc, { sessionId: "term:b::s:t3@w", historyKey: "term:t3" });
+    expect(ptyKill(wc, "term:b::s:t3@w", { probe: true })).toEqual({ busy: "vim" });
+    expect(pty.kills).toBe(0);
+  });
+
+  test("probe treats the login shell itself as idle", () => {
+    const pty = Object.assign(makePty(), { process: `-${basename(resolveShell())}` });
+    _setPtyForTest({ spawn: () => pty });
+    const wc = makeWebContents(1);
+    ptyStart(wc, { sessionId: "term:b::s:t4@w" });
+    expect(ptyKill(wc, "term:b::s:t4@w", { probe: true })).toEqual({ busy: null });
+  });
+
+  test("forgetting history works even when the shell is already gone", () => {
+    store.saveSync("term:t5", "x");
+    expect(ptyKill(makeWebContents(1), "term:b::s:t5@w", { historyKey: "term:t5" })).toEqual({
+      busy: null,
+    });
+    expect(store.load("term:t5")).toBeNull();
+  });
+});
+
+describe("pty live buffer", () => {
+  test("a full buffer drops whole lines, never starting mid-escape", () => {
+    const pty = makePty();
+    _setPtyForTest({ spawn: () => pty });
+    const sent: Array<[string, unknown]> = [];
+    const wc = makeWebContents(1, sent);
+    ptyStart(wc, { sessionId: "term:b::s:cap@w" });
+    const max = 256 * 1024;
+    pty.emit("\x1b[38;5;196m" + "A".repeat(100) + "\r\n");
+    pty.emit("B".repeat(max - 50) + "\r\n" + "tail");
+    sent.length = 0;
+    ptyStart(wc, { sessionId: "term:b::s:cap@w" });
+    const replay = sent.find(([channel]) => channel === "pty:data")![1] as { data: string };
+    expect(replay.data.startsWith("B")).toBe(true);
+    expect(replay.data).not.toContain("A");
+    expect(replay.data.endsWith("tail")).toBe(true);
+    expect(replay.data.length).toBeLessThanOrEqual(max);
+  });
+
+  test("per-session history keys for real buckets pass the Host id check", () => {
+    expect(
+      isValidPtySessionId(
+        "term:3f1c2b9e-8d47-4a5e-9b1a-2c3d4e5f6a7b::s-mabc123-1a2b3c4d:terminal-1764633600000",
+      ),
+    ).toBe(true);
+    expect(isValidPtySessionId("term:__no_repo__::_none_:terminal-1")).toBe(true);
+    expect(isValidPtySessionId("term:r-lx2k9a-abc123::s-lx2k9b-1a2b3c4d:terminal-1")).toBe(true);
+  });
+});
+
+describe("pty history hardening", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "pty-hist2-"));
+  });
+  afterEach(() => {
+    ptyKillAll();
+    configureTerminalHistory(null);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  async function waitFor(cond: () => boolean, ms = 1000): Promise<void> {
+    const deadline = Date.now() + ms;
+    while (!cond() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+  }
+
+  test("the throttled timer flush writes the buffer", async () => {
+    const store = new TerminalHistoryStore(dir);
+    configureTerminalHistory(store, { flushDelayMs: 5 });
+    const pty = makePty();
+    _setPtyForTest({ spawn: () => pty });
+    ptyStart(makeWebContents(1), { sessionId: "term:b::s:h1@w", historyKey: "term:h1" });
+    pty.emit("timer text\r\n");
+    await waitFor(() => store.load("term:h1") !== null);
+    expect(store.load("term:h1")?.text).toContain("timer text");
+  });
+
+  test("a failed async save is retried by the synchronous flush on kill", async () => {
+    class Failing extends TerminalHistoryStore {
+      saves = 0;
+      override async save(): Promise<void> {
+        this.saves++;
+        throw new Error("disk full");
+      }
+    }
+    const store = new Failing(dir);
+    configureTerminalHistory(store, { flushDelayMs: 5 });
+    const pty = makePty();
+    _setPtyForTest({ spawn: () => pty });
+    ptyStart(makeWebContents(1), { sessionId: "term:b::s:h2@w", historyKey: "term:h2" });
+    pty.emit("must survive\r\n");
+    await waitFor(() => store.saves >= 2); // failed once, then retried
+    expect(store.saves).toBeGreaterThanOrEqual(2);
+    expect(store.load("term:h2")).toBeNull();
+    ptyKillAll();
+    expect(store.load("term:h2")?.text).toContain("must survive");
+  });
+
+  test("a shell that exits on its own flushes its text", () => {
+    const store = new TerminalHistoryStore(dir);
+    configureTerminalHistory(store);
+    const pty = makePty();
+    _setPtyForTest({ spawn: () => pty });
+    ptyStart(makeWebContents(1), { sessionId: "term:b::s:h3@w", historyKey: "term:h3" });
+    pty.emit("bye\r\n");
+    pty.exit(0);
+    expect(store.load("term:h3")?.text).toContain("bye");
+  });
+
+  test("a store that throws on load does not break the new shell", () => {
+    class Broken extends TerminalHistoryStore {
+      override load(): never {
+        throw new Error("corrupt");
+      }
+    }
+    configureTerminalHistory(new Broken(dir));
+    const pty = makePty();
+    _setPtyForTest({ spawn: () => pty });
+    const sent: Array<[string, unknown]> = [];
+    const result = ptyStart(makeWebContents(1, sent), {
+      sessionId: "term:b::s:h4@w",
+      historyKey: "term:h4",
+    });
+    expect(result.ok).toBe(true);
+    pty.emit("still flows");
+    expect(sent.some(([, p]) => (p as { data?: string }).data === "still flows")).toBe(true);
+  });
+
+  test("forget does not block a new session with the same key from saving", () => {
+    const store = new TerminalHistoryStore(dir);
+    configureTerminalHistory(store);
+    store.saveSync("term:h5", "old");
+    const wc = makeWebContents(1);
+    const first = makePty();
+    _setPtyForTest({ spawn: () => first });
+    ptyStart(wc, { sessionId: "term:b::s:h5a@w", historyKey: "term:h5" });
+    ptyKill(wc, "term:b::s:h5a@w", { historyKey: "term:h5" });
+    expect(store.load("term:h5")).toBeNull();
+    const second = makePty();
+    _setPtyForTest({ spawn: () => second });
+    ptyStart(wc, { sessionId: "term:b::s:h5b@w", historyKey: "term:h5" });
+    second.emit("fresh\r\n");
+    ptyKillAll();
+    expect(store.load("term:h5")?.text).toContain("fresh");
+  });
+
+  test("closing in one window keeps the text another window still shows", () => {
+    const store = new TerminalHistoryStore(dir);
+    configureTerminalHistory(store);
+    store.saveSync("term:h6", "seed\r\n");
+    const wc1 = makeWebContents(1);
+    const wc2 = makeWebContents(2);
+    const p1 = makePty();
+    const p2 = makePty();
+    _setPtyForTest({ spawn: () => p1 });
+    ptyStart(wc1, { sessionId: "term:b::s:h6@w1", historyKey: "term:h6" });
+    _setPtyForTest({ spawn: () => p2 });
+    ptyStart(wc2, { sessionId: "term:b::s:h6@w2", historyKey: "term:h6" });
+    ptyKill(wc1, "term:b::s:h6@w1", { historyKey: "term:h6" });
+    expect(store.load("term:h6")).not.toBeNull();
+    p2.emit("more\r\n");
+    ptyKillAll();
+    expect(store.load("term:h6")?.text).toContain("more");
   });
 });

@@ -7,6 +7,7 @@ import type { PermissionMode } from "../chat/PermissionPill";
 import type { MessagesReducerState } from "../types";
 import type { PanelTab } from "../view";
 import type { SubagentSelection } from "../subagents/SubagentNavigation";
+import { mergeLegacyTerminalTabs } from "../panels/terminalTabsState";
 import { loadPanelState, NO_REPO_KEY } from "../transcripts";
 
 export function stablePromptHash(text: string): string {
@@ -65,7 +66,13 @@ export interface ApprovalHistoryEntry {
 
 export interface PanelBucketState {
   open: boolean;
-  tabs: { id: string; kind: PanelTab; cliTask?: string; terminalName?: string }[];
+  tabs: {
+    id: string;
+    kind: PanelTab;
+    cliTask?: string;
+    terminalName?: string;
+    restore?: unknown;
+  }[];
   activeId: string | null;
   requestNonce: number;
   requestKind: PanelTab | null;
@@ -93,7 +100,8 @@ export function shouldShowPanelDockFallback(panelOpen: boolean, isChatView: bool
 
 export function hydratePanelBucketState(bucket: string): PanelBucketState {
   const snap = loadPanelState<PanelTab>(bucket);
-  return { ...snap, requestNonce: 0, requestKind: null };
+  const { tabs, activeId } = mergeLegacyTerminalTabs(snap.tabs, snap.activeId);
+  return { ...snap, tabs, activeId, requestNonce: 0, requestKind: null };
 }
 
 export function parsePanelBucket(bucket: string): {

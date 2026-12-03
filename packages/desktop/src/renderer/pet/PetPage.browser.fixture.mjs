@@ -33,7 +33,7 @@ import {ToastProvider} from './ui/ToastProvider';
 import {applyTheme} from './theme';
 const stamp=1792513800000;
 let options={lang:'zh',mode:'light',scenario:'populated'},latest;
-const calls={sent:[],opened:[],archived:[],settings:0,memory:0};
+const calls={sent:[],opened:[],archived:[],external:[],settings:0,memory:0};
 let onTasks=()=>{};
 let inbox={revision:0,dismissedIds:[]},inboxListener=()=>{},followupListener=()=>{};
 const labels=()=>options.lang==='zh'?{
@@ -53,7 +53,9 @@ function projection(){
  row('fixture-pending','idle',text.pending,{pendingDecisionCount:1}),
  row('fixture-running','running',text.running),
  row('fixture-completed','idle',text.completed,{terminal:{status:'completed',at:stamp-60000}}),
- row('fixture-other','idle',text.other,{terminal:{status:'failed',at:stamp-120000}})],
+ row('fixture-other','idle',text.other,{terminal:{status:'failed',at:stamp-120000}}),
+ row('delegated-research','idle',options.lang==='zh'?'改造 Mimi 工作台':'Improve the Mimi workbench',{terminal:{status:'completed',at:stamp-100}}),
+ row('delegated-review','idle',options.lang==='zh'?'验证窄屏布局':'Verify the narrow layout')],
  pending:options.scenario==='empty'?[]:[{agentSessionId:'fixture-pending',requestId:'fixture-decision',routeGeneration:3,kind:'ask_user',status:'pending',title:text.pending,createdAt:stamp,riskLevel:'low'}]};
 }
 const bells=new Map();
@@ -84,7 +86,13 @@ const api={
   throw new Error('Unexpected fixture command: '+command.type);
  },
 };
-window.codeshell={pet:api,log:()=>{},openExternal:async()=>{},revealInFinder:async()=>{}};
+api.getRecentSummary=async()=>null;
+api.generateRecentSummary=async rows=>({text:options.lang==='zh'?'Mimi 工作空间：Codex 已更新模型列表；Claude Code 在等你批准测试命令。':'Mimi workspace: Codex refreshed the model list; Claude Code is waiting for approval.',generatedAt:stamp+30000,rowCount:rows.length});
+api.getRecentSessions=async({sinceDays})=>({refreshedAt:stamp+30000,sinceDays,sources:{claude:{enabled:true},codex:{enabled:true}},sessions:options.scenario==='empty'?[]:[
+ {source:'claude',sessionId:'fixture-cc',cwd:'/work/mimi',title:options.lang==='zh'?'修复登录页的跳转问题':'Fix the login redirect',lastActiveAt:stamp-5*60000,status:'waiting',waitingFor:'permission prompt',latest:{role:'assistant',text:options.lang==='zh'?'改好了，要跑测试吗？':'Done. Run the tests?'}},
+ {source:'codex',sessionId:'01a2302d-4af2-7b72-936e-fe9d5abd9fac',cwd:'/work/mimi',title:options.lang==='zh'?'更新 Codex 模型列表':'Refresh the Codex model list',lastActiveAt:stamp-40*60000,status:'running',latest:{role:'assistant',text:options.lang==='zh'?'已更新模型缓存，正在核对。':'Updated the cache; verifying.'}},
+]});
+window.codeshell={pet:api,log:()=>{},openExternal:async url=>{calls.external.push(url)},revealInFinder:async()=>{},getSettings:async()=>({pet:{showExternalClaudeSessions:true,showExternalCodexSessions:true}}),updateSettings:async()=>{}};
 function openFixtureSession(request){
  calls.opened.push(request);
  window.dispatchEvent(new CustomEvent('mimi-preview-session',{detail:request}));
@@ -108,7 +116,7 @@ function Surface(){
  </PetPage>;
 }
 const root=createRoot(document.getElementById('root'));
-window.fixture={calls,setTasks:tasks=>onTasks({revision:2,observedAt:stamp,tasks}),get latest(){return latest},get options(){return options},setBusy:busy=>latest.setChatBusy(busy),setDraft:draft=>latest.dispatch({type:'set-chat-draft',draft}),resetCalls:()=>{for(const key of ['sent','opened','archived'])calls[key].length=0}};
+window.fixture={calls,setTasks:tasks=>onTasks({revision:2,observedAt:stamp,tasks}),get latest(){return latest},get options(){return options},setBusy:busy=>latest.setChatBusy(busy),setDraft:draft=>latest.dispatch({type:'set-chat-draft',draft}),resetCalls:()=>{for(const key of ['sent','opened','archived','external'])calls[key].length=0}};
 window.renderFixture=next=>{
  options={...options,...next};inbox={revision:0,dismissedIds:[]};
  saveUILanguage(options.lang);applyTheme(options.mode);
@@ -343,42 +351,33 @@ try {
           assert.equal(await input.inputValue(), "", `${phase}: sent draft clears`);
         } else {
           await openWork(page, width);
-          const group = page.locator('[data-pet-progress-item="task:step-a"]');
+          // Work Mimi dispatched is its session's own row: tagged, linked to the
+          // other session of the same request, and never a separate task card.
+          const group = page.locator('[data-pet-progress-item="other:delegated-review"]');
+          assert.equal(await group.locator("[data-pet-mimi-tag]").count(), 1, `${phase}: Mimi tag`);
+          assert.equal(await page.locator('[data-pet-progress-item^="task:"]').count(), 0);
           await group.getByRole("button").first().click();
-          assert.equal(await group.locator("[data-pet-long-task]").count(), 2);
+          assert.equal(await page.locator("[data-pet-long-task]").count(), 0);
+          assert.equal(await group.locator("[data-pet-mimi-sibling]").count(), 1, `${phase}: same request`);
           await input.fill("Keep this draft");
           await group.getByRole("button", {name:lang === "zh" ? "回到 Mimi 原消息" : "Show in Mimi chat"}).click();
           assert.equal(await input.inputValue(), "Keep this draft");
           assert.equal(await page.evaluate(()=>document.activeElement?.id), "pet-chat-origin-fixture-user");
           await input.fill("");
-          await page.locator('[data-pet-rail-view="activity"]').click();
-          const priority = page.locator('[aria-labelledby="pet-pending-heading"]');
-          const category = (name) => page.locator(`[data-pet-overview-stat="${name}"]`);
-          await category("running").click();
-          const running = page.locator('[data-pet-work-expand="running:fixture-running"]');
-          await running.click();
-          await page.locator('[data-session-bell="off"]').click();
-          await page.locator('[data-session-bell="on"]').waitFor();
-          await category("follow-up").click();
-          assert.equal(await running.count(), 0);
-          await page.locator("[data-pet-follow-up-row]").waitFor();
-          await category("pending").click();
+          // Quick filters narrow the overview to one group.
+          const pendingChip = page.locator('[data-pet-progress-filter="pending"]');
+          await pendingChip.click();
+          assert.equal(await pendingChip.getAttribute("aria-pressed"), "true", `${phase}: active filter is announced`);
+          assert.equal(await page.locator('[data-pet-progress-group="running"]').count(), 0, `${phase}: filter hides other groups`);
+          // The decision row offers Ask Mimi and opens the exact live request.
+          const decision = page.locator('[data-pet-progress-item="pending:fixture-pending:fixture-decision"]');
+          await decision.getByRole("button").first().click();
           await input.fill("My note");
-          await priority.getByRole("button", { name: lang === "zh" ? "问问 Mimi" : "Ask Mimi" }).click();
+          await decision.getByRole("button", { name: lang === "zh" ? "问问 Mimi" : "Ask Mimi" }).click();
           assert.match(await input.inputValue(), /My note[\s\S]+fixture-decision/);
-          assert.equal(await input.evaluate(el => el === document.activeElement), true);
           assert.equal(await page.evaluate(() => window.fixture.calls.sent.length), 0);
-          // A newer host projection resolves the selected request while the queue is open.
-          await page.evaluate(() => {
-            const pet = window.fixture.latest;
-            const snap = pet.state.projection;
-            pet.dispatch({type:"snapshot-received", snapshot:{...snap, version:2, pending:[], sessions:snap.sessions.map(row=>({...row,pendingDecisionCount:0}))}});
-          });
-          await page.getByText(lang === "zh" ? "目前没有这类事项" : "No items in this category").waitFor();
-          await page.evaluate(async () => window.fixture.latest.dispatch({type:"snapshot-received", snapshot:await window.codeshell.pet.getSnapshot()}));
-          await category("pending").click();
           await input.fill("");
-          await priority.getByRole("button", {name:lang === "zh" ? "打开并处理" : "Open and handle"}).click();
+          await decision.getByRole("button", { name: lang === "zh" ? "打开并处理" : "Open and handle" }).click();
           assert.deepEqual(
             await page.evaluate(() => window.fixture.calls.opened.pop()),
             {
@@ -388,72 +387,23 @@ try {
               snapshotVersion: 1,
               generation: 7,
             },
-            `${phase}: workbench priority request opens the exact live request`,
-          );
-          const pending = page.locator(
-            '[data-pet-work-open="pending:fixture-pending:fixture-decision"]',
-          );
-          await pending.scrollIntoViewIfNeeded();
-          await pending.click();
-          assert.deepEqual(
-            await page.evaluate(() => window.fixture.calls.opened[0]),
-            {
-              agentSessionId: "fixture-pending",
-              requestId: "fixture-decision",
-              routeGeneration: 3,
-              snapshotVersion: 1,
-              generation: 7,
-            },
             `${phase}: decision navigation preserves exact routing`,
           );
-          const pendingFilter = page.locator('[data-pet-work-filter="pending"]');
-          if (await pendingFilter.count()) {
-            await pendingFilter.click();
-            assert.equal(
-              await pendingFilter.getAttribute("aria-pressed"),
-              "true",
-              `${phase}: active filter is announced`,
-            );
-            assert.equal(
-              await page.locator("[data-pet-work-open]").count(),
-              1,
-              `${phase}: decision filter shows actionable work`,
-            );
-            await page.locator('[data-pet-work-filter="all"]').click();
-          }
-          const search = page.locator("[data-pet-work-search]");
-          if (await search.count()) {
-            await search.fill("no-fixture-task-matches-this-query");
-            assert.equal(
-              await page.locator("[data-pet-work-open]").count(),
-              0,
-              `${phase}: search removes unrelated rows`,
-            );
-            await search.fill("");
-            await pending.waitFor();
-            await page.locator('[data-pet-work-filter="completed"]').click();
-            await search.fill("no-fixture-task-matches-this-query");
-            await page.locator("[data-pet-work-drawer]").click();
-            await page.evaluate(() =>
-              window.fixture.latest.dispatch({ type: "set-overview-focus", focus: "pending" }),
-            );
-            await pending.waitFor({ state: "visible" });
-            assert.equal(
-              await search.inputValue(),
-              "",
-              `${phase}: pending focus clears stale search`,
-            );
-            assert.equal(
-              await page.locator('[data-pet-work-filter="all"]').getAttribute("aria-pressed"),
-              "true",
-              `${phase}: pending focus clears stale filter`,
-            );
-            assert.equal(
-              await page.locator("[data-pet-work-drawer]").getAttribute("aria-expanded"),
-              "true",
-              `${phase}: pending focus reopens inbox`,
-            );
-          }
+          // A deep link to the decisions clears a stale filter.
+          await page.locator('[data-pet-progress-filter="pending"]').click();
+          await page.locator('[data-pet-progress-filter="running"]').click();
+          await page.evaluate(() =>
+            window.fixture.latest.dispatch({ type: "set-overview-focus", focus: "pending" }),
+          );
+          await page.locator('[data-pet-progress-group="pending"]').waitFor({ state: "visible" });
+          assert.equal(await page.locator('[data-pet-progress-group="next"]').count(), 1, `${phase}: pending focus clears stale filter`);
+          // A running row shows its latest result and the result bell.
+          const running = page.locator('[data-pet-progress-item="running:fixture-running"]');
+          await running.getByRole("button").first().click();
+          await running.locator("[data-pet-work-latest-result]").waitFor();
+          await running.locator('[data-session-bell="off"]').click();
+          await running.locator('[data-session-bell="on"]').waitFor();
+          await page.locator('[data-pet-progress-item="follow-up:fixture-followup"]').getByRole("button").first().click();
           await page.evaluate(() => window.fixture.setDraft("Existing draft"));
           const ask = page
             .locator('[data-pet-follow-up-id="fixture-followup"]')
@@ -530,8 +480,9 @@ try {
               },
             });
           });
-          const priorityRows = page.locator('[aria-labelledby="pet-pending-heading"] li');
-          await priorityRows.filter({ hasText: "Second request" }).getByRole("button", {name:lang === "zh" ? "打开并处理" : "Open and handle"}).click();
+          const second = page.locator('[data-pet-progress-item="pending:fixture-pending:second-decision"]');
+          await second.getByRole("button").first().click();
+          await second.getByRole("button", {name:lang === "zh" ? "打开并处理" : "Open and handle"}).click();
           assert.deepEqual(await page.evaluate(() => window.fixture.calls.opened.at(-1)), {
             agentSessionId: original.agentSessionId,
             requestId: "second-decision",
@@ -550,38 +501,49 @@ try {
               },
             });
           });
-          await priorityRows.filter({ hasText: "Second request" }).waitFor({ state: "detached" });
-          const older = page.locator('[data-pet-work-open="completed:fixture-older-11"]');
-          assert.equal(await older.count(), 0, `${phase}: older item starts beyond preview limit`);
-          await page.locator("[data-pet-work-search]").fill("Older bounded task 11");
-          await older.waitFor({ state: "visible" });
+          await second.waitFor({ state: "detached" });
+          // Recent sessions: all three sources, search beyond the overview's preview limit.
+          await page.locator('[data-pet-rail-view="recent"]').click();
+          await page.locator('[data-pet-recent-open="claude:fixture-cc"]').waitFor();
+          await page.locator('[data-pet-recent-open="codex:01a2302d-4af2-7b72-936e-fe9d5abd9fac"]').waitFor();
+          await page.screenshot({ path: path.join(output, `${phase}-recent.png`) });
+          const recentSearch = page.locator('[data-pet-recent="sessions"] input[type="search"]');
+          await recentSearch.fill("Older bounded task 11");
           assert.equal(
-            await page.locator("[data-pet-work-open]").count(),
+            await page.locator("[data-pet-recent-open]").count(),
             1,
-            `${phase}: search finds older items beyond preview limit`,
+            `${phase}: search finds older sessions`,
           );
+          await recentSearch.fill("");
+          await page.locator("[data-pet-recent-summarize]").click();
+          await page.locator("[data-pet-recent-summary]").waitFor();
+          await page.screenshot({ path: path.join(output, `${phase}-recent-summary.png`) });
+          await page.locator('[data-pet-recent-open="claude:fixture-cc"]').click();
+          assert.deepEqual(await page.evaluate(() => window.fixture.calls.opened.at(-1)), {
+            agentSessionId: "fixture-cc",
+            external: { cli: "claude", cwd: "/work/mimi", sessionId: "fixture-cc" },
+            snapshotVersion: 4,
+            generation: 7,
+          });
+          await page.locator('[data-pet-rail-view="progress"]').click();
         }
         if (scenario === "populated" && width === 1600 && lang === "zh") {
           await page.evaluate(() => {
             const now = Date.now();
             window.fixture.setTasks(Array.from({ length: 25 }, (_, i) => ({
               id: "history-" + i, sessionId: "reused-session", objective: "Build " + i,
+              createdAt: now - i, updatedAt: now - i,
               status: "completed", phase: "finalizing", attempt: 1, resultSummary: "Result " + i,
               artifacts: [], events: Array.from({ length: 8 }, (_, n) => ({
                 id: "step-" + n, kind: "progress", at: now + n, message: "Milestone " + n,
               })),
             })));
           });
-          const tasks = page.locator("[data-pet-long-tasks]");
-          const taskDrawer = tasks.locator("h3 button");
-          if (await taskDrawer.getAttribute("aria-expanded") === "false") await taskDrawer.click();
-          const last = tasks.locator('[data-pet-long-task="history-24"]');
-          assert.equal(await last.count(), 0);
-          await tasks.getByRole("button", {name: "显示更多任务" }).click();
-          await last.getByText("Result 24").waitFor();
-          await last.getByRole("button", {name: "事件记录" }).click();
-          assert.equal(await last.locator("ol li").count(), 8);
-          assert.match(await last.locator("ol li").last().innerText(), /Milestone 0/);
+          // Ended records whose session is not listed are not rows of their own.
+          await page.waitForFunction(
+            () => !document.querySelector('[data-pet-progress-item="other:delegated-review"] [data-pet-mimi-tag]'),
+          );
+          assert.equal(await page.locator('[data-pet-progress-item^="task:"]').count(), 0);
         }
         await page.close();
       }

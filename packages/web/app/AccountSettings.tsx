@@ -90,34 +90,41 @@ export function AccountSettings({
         <>
           {route.section === "profile" ? (
             <>
-              <ProfileSettings key={overview.account.id} profile={overview.account} />
-              <div className="website-settings-card">
-                <h2>登录与设备</h2>
-                <p>
-                  登录方式 ·{" "}
-                  {[
-                    overview.security.hasPassword && "密码",
-                    overview.security.githubLinked && "GitHub",
-                  ]
-                    .filter(Boolean)
-                    .join("、") || "暂无"}
-                </p>
-                <div className="website-account-links">
-                  <button
-                    className="website-button"
-                    onClick={() => go({ kind: "account", section: "security" })}
-                  >
-                    管理密码与 Passkey
-                  </button>
-                  {overview.capabilities.sessions && (
+              <div className="account-profile-layout">
+                <div className="account-profile-editor">
+                  <ProfileSettings key={overview.account.id} profile={overview.account} />
+                </div>
+                <aside className="account-access-panel">
+                  <div className="account-profile-initial" aria-hidden="true">
+                    {Array.from(overview.account.displayName)[0]}
+                  </div>
+                  <h2>登录与设备</h2>
+                  <p>
+                    登录方式 ·{" "}
+                    {[
+                      overview.security.hasPassword && "密码",
+                      overview.security.githubLinked && "GitHub",
+                    ]
+                      .filter(Boolean)
+                      .join("、") || "暂无"}
+                  </p>
+                  <div className="website-account-links">
                     <button
                       className="website-button"
-                      onClick={() => go({ kind: "account", section: "sessions" })}
+                      onClick={() => go({ kind: "account", section: "security" })}
                     >
-                      查看有效会话（{overview.stats.activeSessions}）
+                      管理密码与 Passkey
                     </button>
-                  )}
-                </div>
+                    {overview.capabilities.sessions && (
+                      <button
+                        className="website-button"
+                        onClick={() => go({ kind: "account", section: "sessions" })}
+                      >
+                        查看有效会话（{overview.stats.activeSessions}）
+                      </button>
+                    )}
+                  </div>
+                </aside>
               </div>
             </>
           ) : null}

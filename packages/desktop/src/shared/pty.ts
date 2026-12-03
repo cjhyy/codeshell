@@ -6,6 +6,14 @@ export interface PtyStartRequest {
   rows?: number;
   /** Session whose current workspace (e.g. its managed worktree) authorizes `cwd`. */
   engineSessionId?: string;
+  /** Bucket-free key under which this terminal's text is saved and restored. */
+  historyKey?: string;
+}
+
+export interface PtyKillRequest {
+  sessionId: string;
+  historyKey?: string;
+  probe?: boolean;
 }
 
 export interface TerminalCommands {
@@ -15,7 +23,7 @@ export interface TerminalCommands {
   };
   "pty/write": { input: { sessionId: string; data: string; reply?: boolean }; result: void };
   "pty/resize": { input: { sessionId: string; cols: number; rows: number }; result: void };
-  "pty/kill": { input: { sessionId: string }; result: void };
+  "pty/kill": { input: PtyKillRequest; result: { busy: string | null } };
 }
 export interface TerminalEvents {
   "pty/data": { sessionId: string; data: string; replay?: boolean };

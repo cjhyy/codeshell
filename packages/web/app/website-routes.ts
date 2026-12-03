@@ -1,7 +1,7 @@
 import { validProjectId } from "./api-context.js";
 
 export type AccountSection = "profile" | "security" | "sessions" | "connections";
-export type AdminSection = "users" | "summary" | "audit";
+export type AdminSection = "users" | "summary" | "audit" | "invitations";
 export type WorkbenchView =
   | "chat"
   | "activity"
@@ -18,7 +18,7 @@ export type WebsiteRoute =
   | { kind: "admin"; section: AdminSection };
 
 const accounts: AccountSection[] = ["profile", "security", "sessions", "connections"];
-const administrators: AdminSection[] = ["users", "summary", "audit"];
+const administrators: AdminSection[] = ["users", "summary", "audit", "invitations"];
 
 /** This bundle also serves local/private Hosts. Only the official public
  * deployment replaces the root with a product website. No network discovery. */

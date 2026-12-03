@@ -62,9 +62,15 @@ test("external link IPC accepts only registered application top frames and HTTP 
     "data:text/html,x",
     "mailto:a@b",
     "not a URL",
+    "codex://threads/not-a-thread",
+    "codex://threads/01a2302d-4af2-7b72-936e-fe9d5abd9fac/extra",
+    "codex://settings/connections",
+    "codex://threads/01a2302d-4af2-7b72-936e-fe9d5abd9fac?x=1",
   ])
     expect(() => checkedExternalUrl(value)).toThrow();
   expect(checkedExternalUrl("https://example.test/path")).toBe("https://example.test/path");
+  const thread = "codex://threads/01a2302d-4af2-7b72-936e-fe9d5abd9fac";
+  expect(checkedExternalUrl(thread)).toBe(thread);
 });
 test("development renderer matching uses URL origin and document rather than a prefix", () => {
   const { contents, event } = fixture("http://localhost:3000/?popout=browser");

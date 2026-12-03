@@ -7,13 +7,11 @@ import type {
 } from "../../preload/types";
 import React from "react";
 import { isPetFollowUpStateId } from "../../shared/pet-work-item-id";
+import type { MimiRecentExternalSession } from "../../shared/mimi-recent-sessions";
 import { Button } from "@/components/ui/button";
 import { useT } from "../i18n";
 import { useOptionalPetState } from "./PetStateProvider";
-import { PetOverviewHeader, type PetActivityFilter } from "./PetOverviewHeader";
-import { PetWorkTree, WorkTreeItem } from "./PetWorkTree";
-import { PetLongTaskSection } from "./PetLongTaskSection";
-import { PetFollowUpSection, isVisiblePetFollowUp } from "./PetFollowUpSection";
+import { isVisiblePetFollowUp } from "./PetFollowUpSection";
 import {
   loadDismissedPetWorkItemIds,
   newerPetWorkInboxSnapshot,
@@ -21,7 +19,9 @@ import {
 } from "./petWorkInbox";
 import { petExternalSessionLocator } from "./petExternalSession";
 import { PetProgressOverview } from "./PetProgressOverview";
-import { PendingDecisionSection } from "./PendingDecisionSection";
+import { buildPetProgress } from "./petProgress";
+import { PetProgressCountsContext, countProgressRows } from "./petProgressCounts";
+import { PetRecentSessions } from "./PetRecentSessions";
 import { buildPetWorkMap, type PetWorkItem } from "./petWorkMap";
 import { selectPetOverview } from "./petSelectors";
 import type { PetProjectionStatus } from "./petStateReducer";
@@ -52,11 +52,8 @@ export function PetWorldPane({
   excludedSessionIds?: ReadonlySet<string>;
 }) {
   const { t } = useT();
-  const { dispatch, longTasks, longTaskError } = useOptionalPetState();
-  const [filter, setFilter] = React.useState<PetActivityFilter | null>(null);
-  const [view, setView] = React.useState<"progress" | "activity">(
-    focusPending || selectedLongTaskId ? "activity" : "progress",
-  );
+  const { longTasks, longTaskError, delegationReceipts } = useOptionalPetState();
+  const [view, setView] = React.useState<"progress" | "recent">("progress");
   const selected = selectPetOverview(projection, status, fixedNow);
   const [dismissedIds, setDismissedIds] = React.useState<Set<string>>(() => new Set());
   const dismissedIdsRef = React.useRef(dismissedIds);
@@ -116,18 +113,6 @@ export function PetWorldPane({
     dismissedIds,
     excludedSessionIds,
   });
-  const pendingItems = new Map(
-    workMap.allItems?.filter((item) => item.group === "pending").map((item) => [item.id, item]),
-  );
-  const decisionKey = (decision: (typeof selected.pending)[number]) =>
-    `pending:${decision.agentSessionId}:${decision.requestId}`;
-  const decisions = selected.pending.filter((row) => pendingItems.has(decisionKey(row)));
-  const nextDecisions = filter === "pending" ? decisions : decisions.slice(0, 5);
-  const filteredSessionItems = workMap.allItems?.filter((item) =>
-    filter === "running"
-      ? item.group === "running"
-      : filter === "pending" && item.group === "pending" && !item.navigation.requestId,
-  );
   const openItem = (item: PetWorkItem | undefined) => {
     if (!item || !projection || (item.external && !item.navigation.external)) return;
     onNavigate?.({
@@ -141,8 +126,6 @@ export function PetWorldPane({
     () => selectVisibleFollowUps(followUps, dismissedIds),
     [followUps, dismissedIds],
   );
-  const visibleFollowUpCount = visibleFollowUps.length;
-  const pendingRef = React.useRef<HTMLDivElement>(null);
   const dismissItems = React.useCallback(
     (ids: readonly string[]) => {
       const next = new Set(dismissedIdsRef.current);
@@ -177,23 +160,47 @@ export function PetWorldPane({
       unsubscribe();
     };
   }, [receiveDismissedSnapshot]);
-  // An incoming deep link takes precedence over the category being browsed.
+  // Every summary on the Mimi page counts the overview's own rows.
+  const reportProgress = React.useContext(PetProgressCountsContext);
+  const progressCounts = React.useMemo(
+    () =>
+      countProgressRows(
+        buildPetProgress(
+          longTasks.tasks,
+          delegationReceipts,
+          workMap.allItems ?? [],
+          selected.sessions,
+          visibleFollowUps,
+        ),
+      ),
+    [longTasks.tasks, delegationReceipts, workMap.allItems, selected.sessions, visibleFollowUps],
+  );
+  React.useEffect(() => {
+    reportProgress?.(progressCounts);
+  }, [reportProgress, progressCounts]);
+  // An incoming deep link opens the overview, which focuses its target.
   const [lastTarget, setLastTarget] = React.useState({ focusPending, selectedLongTaskId });
   if (
     lastTarget.focusPending !== focusPending ||
     lastTarget.selectedLongTaskId !== selectedLongTaskId
   ) {
     setLastTarget({ focusPending, selectedLongTaskId });
-    if (selectedLongTaskId || focusPending) {
-      setFilter(null);
-      setView("activity");
-    }
+    if (selectedLongTaskId || focusPending) setView("progress");
   }
-  React.useEffect(() => {
-    if (!focusPending) return;
-    pendingRef.current?.focus();
-    pendingRef.current?.scrollIntoView({ block: "start" });
-  }, [focusPending]);
+  const openExternal = (session: MimiRecentExternalSession) => {
+    if (!projection) return;
+    onNavigate?.({
+      agentSessionId: session.sessionId,
+      external: { cli: session.source, cwd: session.cwd, sessionId: session.sessionId },
+      snapshotVersion: projection.version,
+      generation: projection.generation,
+    });
+  };
+  const archive = async (item: PetWorkItem) => {
+    const archiveSession = window.codeshell.pet.archiveSession;
+    if (!archiveSession) throw new Error("Session archive is unavailable");
+    await archiveSession(item.navigation.agentSessionId);
+  };
   return (
     <section
       data-pet-world-pane="deterministic"
@@ -204,7 +211,7 @@ export function PetWorldPane({
         aria-label={t("pet.overview.regionLabel")}
         className="flex shrink-0 gap-1 border-b border-border/50 p-2"
       >
-        {(["progress", "activity"] as const).map((mode) => (
+        {(["progress", "recent"] as const).map((mode) => (
           <Button
             key={mode}
             type="button"
@@ -214,7 +221,7 @@ export function PetWorldPane({
             data-pet-rail-view={mode}
             onClick={() => setView(mode)}
           >
-            {t(mode === "progress" ? "pet.progress.title" : "pet.progress.activity")}
+            {t(mode === "progress" ? "pet.progress.title" : "pet.recent.title")}
           </Button>
         ))}
       </div>
@@ -238,6 +245,13 @@ export function PetWorldPane({
               followUps={visibleFollowUps}
               onDismiss={(id) => dismissItems([id])}
               onOpenItem={openItem}
+              focusPending={focusPending}
+              selectedLongTaskId={selectedLongTaskId}
+              restorableCount={workMap.dismissedCount}
+              onRestoreDismissed={restoreDismissed}
+              onDismissMany={dismissItems}
+              onArchive={archive}
+              now={fixedNow}
               onOpenSession={
                 projection
                   ? (sessionId) => {
@@ -257,121 +271,15 @@ export function PetWorldPane({
           )}
         </div>
       )}
-      {view === "activity" && (
-        <>
-          <PetOverviewHeader
-            filter={filter}
-            onFilter={(next) => {
-              setFilter((current) => (current === next ? null : next));
-              pendingRef.current?.parentElement?.scrollTo?.({ top: 0 });
-            }}
-            runningCount={workMap.counts.running}
-            pendingCount={workMap.counts.pending}
-            followUpCount={visibleFollowUpCount}
-            observedAt={projection?.observedAt}
-            now={fixedNow}
-            loading={status === "loading"}
-            reconciling={status === "reconciling"}
-            retrying={status === "error"}
-          />
-          <div
-            data-pet-world-scroll="true"
-            className="min-h-0 flex-1 overflow-visible px-3 py-4 @min-[1100px]/pet-page:overflow-y-auto"
-          >
-            <div ref={pendingRef} tabIndex={-1} className="space-y-3 outline-none">
-              {filter && (
-                <Button type="button" size="sm" variant="outline" onClick={() => setFilter(null)}>
-                  {t("pet.overview.allActivity")}
-                </Button>
-              )}
-              {filter &&
-                (filter === "follow-up" ? visibleFollowUpCount : workMap.counts[filter]) === 0 && (
-                  <p role="status" className="px-2 py-3 text-sm text-muted-foreground">
-                    {t("pet.overview.emptyFilter")}
-                  </p>
-                )}
-              {(!filter || filter === "pending") && nextDecisions.length > 0 && (
-                <PendingDecisionSection
-                  pending={nextDecisions}
-                  onAskMimi={(row) => {
-                    dispatch({
-                      type: "insert-chat-prompt",
-                      draft: t("pet.pending.explainPrompt", {
-                        title: row.title,
-                        sessionId: row.agentSessionId,
-                        requestId: row.requestId,
-                      }),
-                    });
-                    window.dispatchEvent(new Event("codeshell:pet-compose"));
-                  }}
-                  canOpen={(row) => {
-                    const item = pendingItems.get(decisionKey(row));
-                    return Boolean(item && (!item.external || item.navigation.external));
-                  }}
-                  onOpen={(row) => openItem(pendingItems.get(decisionKey(row)))}
-                />
-              )}
-              {filteredSessionItems && filteredSessionItems.length > 0 && (
-                <ul className="divide-y divide-border/40">
-                  {filteredSessionItems.map((item) => (
-                    <WorkTreeItem key={item.id} item={item} onOpen={openItem} />
-                  ))}
-                </ul>
-              )}
-              {(!filter || filter === "follow-up") && (
-                <PetFollowUpSection
-                  limit={filter === "follow-up" ? followUps.length : 20}
-                  rows={followUps}
-                  dismissedIds={dismissedIds}
-                  onDismiss={(id) => dismissItems([id])}
-                  onOpen={(sessionId) => {
-                    if (!projection) return;
-                    onNavigate?.({
-                      agentSessionId: sessionId,
-                      snapshotVersion: projection.version,
-                      generation: projection.generation,
-                    });
-                  }}
-                />
-              )}
-              {/* Long tasks stay above the inbox: they are the most time-sensitive
-              work, and the inbox opens expanded and can fill the rail. */}
-              {!filter && (
-                <>
-                  <div data-pet-work-section="long-tasks">
-                    <PetLongTaskSection
-                      selectedTaskId={selectedLongTaskId}
-                      onOpenSession={(sessionId) => {
-                        if (!projection) return;
-                        onNavigate?.({
-                          agentSessionId: sessionId,
-                          snapshotVersion: projection.version,
-                          generation: projection.generation,
-                        });
-                      }}
-                    />
-                  </div>
-                  <div data-pet-work-section="inbox">
-                    <PetWorkTree
-                      workMap={workMap}
-                      emptyState={selected.emptyState}
-                      focusPending={focusPending}
-                      onDismiss={(item) => dismissItems([item.id])}
-                      onArchive={async (item) => {
-                        const archive = window.codeshell.pet.archiveSession;
-                        if (!archive) throw new Error("Session archive is unavailable");
-                        await archive(item.navigation.agentSessionId);
-                      }}
-                      onClearCompleted={() => dismissItems(workMap.itemIds.completed)}
-                      onRestoreDismissed={restoreDismissed}
-                      onOpen={openItem}
-                    />
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
-        </>
+      {view === "recent" && (
+        <PetRecentSessions
+          items={workMap.allItems ?? []}
+          active={view === "recent"}
+          now={fixedNow}
+          onOpenItem={openItem}
+          onOpenExternal={openExternal}
+          onArchive={archive}
+        />
       )}
     </section>
   );

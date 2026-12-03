@@ -150,6 +150,41 @@ describe("subagent conversation dock requests", () => {
     });
   });
 
+  test("a local .html file opens as a browser tab; other files and references stay in Files", async () => {
+    hook = await renderHook(useHarness);
+    const before = hook.result.current.activePanelState.revealFile;
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent("codeshell:open-file", {
+          detail: { path: "out/my page.html", cwd: "/repo" },
+        }),
+      );
+    });
+    expect(hook.result.current.activePanelState).toMatchObject({
+      open: true,
+      requestKind: "browser",
+      openUrl: { url: "file:///repo/out/my%20page.html" },
+    });
+    expect(hook.result.current.activePanelState.revealFile).toBe(before);
+
+    const reference = {
+      kind: "external-agent",
+      sourceId: "external",
+      ref: { path: "page.html", absolutePath: "/remote/page.html", presence: "present" },
+    };
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent("codeshell:open-file", {
+          detail: { path: "/remote/page.html", cwd: "/repo", reference },
+        }),
+      );
+    });
+    expect(hook.result.current.activePanelState).toMatchObject({
+      requestKind: "files",
+      revealFile: { path: "/remote/page.html", reference },
+    });
+  });
+
   test("does not acknowledge another conversation's late review draft", async () => {
     hook = await renderHook(useHarness);
     await act(async () => {

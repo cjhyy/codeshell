@@ -157,6 +157,9 @@ export const panels = {
         startFailed: "[终端启动失败: {detail}]",
         workspaceChanged: "工作区已切换；此终端仍在旧目录。新建终端以使用新工作区。",
         remoteViewers: "手机/网页正在查看（{count}）",
+        closeBusyTitle: "关闭终端？",
+        closeBusyMessage: "还有命令在运行：{programs}。关闭会结束这些命令。",
+        closeBusyConfirm: "关闭",
       },
       room: {
         cliUnavailable: "未检测到对应的 Claude Code / Codex CLI",
@@ -283,6 +286,7 @@ export const panels = {
         plainTruncated: "仅显示前 {shown} 行（共 {total} 行）",
         largeMarkdownSource: "Markdown 文件较大，已按源码打开。可切换到预览查看渲染效果。",
         htmlPreviewUnavailable: "这里无法渲染 HTML 页面，已按源码显示。",
+        openInBrowser: "在浏览器中打开",
       },
       review: {
         oneFile: "1 个文件",
@@ -378,6 +382,7 @@ export const panels = {
         copyAddressFailed: "复制地址失败",
         openAddressExternally: "在系统浏览器中打开",
         openExternalFailed: "无法在系统浏览器中打开地址",
+        localPageUnavailable: "无法打开本地页面：{{path}}",
         pickHint: "点选页面上的元素以添加评论 · Esc 取消",
         cannotAccess: "无法访问此页面",
         localhostDown: "本地服务器可能没有启动 —— 确认 dev server 已在运行。",
@@ -607,6 +612,9 @@ export const panels = {
         workspaceChanged:
           "The workspace changed; this terminal remains in its original directory. Open a new terminal to use the new workspace.",
         remoteViewers: "Viewed remotely ({count})",
+        closeBusyTitle: "Close terminal?",
+        closeBusyMessage: "Still running: {programs}. Closing will end them.",
+        closeBusyConfirm: "Close",
       },
       room: {
         cliUnavailable: "The corresponding Claude Code / Codex CLI is unavailable",
@@ -740,6 +748,7 @@ export const panels = {
         largeMarkdownSource:
           "This Markdown file is large, so it opens as source. Switch to preview to render it.",
         htmlPreviewUnavailable: "This HTML page cannot be rendered here, so it is shown as source.",
+        openInBrowser: "Open in browser",
       },
       review: {
         oneFile: "1 file",
@@ -839,6 +848,7 @@ export const panels = {
         copyAddressFailed: "Failed to copy address",
         openAddressExternally: "Open in system browser",
         openExternalFailed: "Could not open the address in the system browser",
+        localPageUnavailable: "Could not open the local page: {{path}}",
         pickHint: "Click an element on the page to add a comment · Esc to cancel",
         cannotAccess: "Cannot reach this page",
         localhostDown: "The local server may not be running — make sure the dev server is up.",

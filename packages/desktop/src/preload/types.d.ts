@@ -1341,8 +1341,11 @@ export interface CodeshellApi
   ptyWrite(sessionId: string, data: string, reply?: boolean): Promise<void>;
   /** Tell the shell the viewport changed. */
   ptyResize(sessionId: string, cols: number, rows: number): Promise<void>;
-  /** Terminate the shell. */
-  ptyKill(sessionId: string): Promise<void>;
+  /** Terminate the shell (and delete its saved text when `historyKey` is given), or with `probe` only report a running foreground program. */
+  ptyKill(
+    sessionId: string,
+    opts?: { historyKey?: string; probe?: boolean },
+  ): Promise<{ busy: string | null }>;
   /** Subscribe to shell output. Returns an unsubscribe fn. */
   /** `replay` marks scrollback re-sent on remount; queries in it are stale. */
   onPtyData(cb: (msg: { sessionId: string; data: string; replay?: boolean }) => void): () => void;

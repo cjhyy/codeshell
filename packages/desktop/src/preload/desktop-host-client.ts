@@ -34,6 +34,8 @@ const serviceDeadlines: ReadonlySet<keyof DesktopBusinessReads> = new Set([
   "models/provider",
   "models/meta",
   "skills/checkUpdate",
+  // A background-model call; only the workbench's 整理 button sends it.
+  "mimi/recentSummary",
 ]);
 
 // Each migrated domain keeps its original IPC handler available for rollback.
@@ -343,7 +345,7 @@ export class DesktopHostClient {
         ? await legacy()
         : ((await this.request(port, method, { ...params })) as TerminalCommands[K]["result"]);
       if (this.port !== port) throw rpcError(DesktopHostErrors.revoked, "Terminal Host changed");
-      if (slot && result?.ok && this.terminals.get(sessionId) === slot) slot.live = true;
+      if (slot && (result as { ok?: boolean } | undefined)?.ok && this.terminals.get(sessionId) === slot) slot.live = true;
       return result;
     } finally {
       if (slot) {

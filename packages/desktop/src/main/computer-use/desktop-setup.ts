@@ -5,7 +5,7 @@ import {
   isControlHostApplication,
   type ApplicationIdentity,
 } from "./app-grants.js";
-import { type BrowserWindow, dialog, globalShortcut, powerMonitor, type App } from "electron";
+import { globalShortcut, powerMonitor, type App } from "electron";
 import { showSystemNotification } from "../system-notification.js";
 import { join } from "node:path";
 import { SettingsManager } from "@cjhyy/code-shell-core/extension";
@@ -91,7 +91,6 @@ function inputControl(current: ComputerUseControl | undefined) {
 
 /** Compose the opt-in daemon and its desktop-only setup authority after app readiness. */
 export async function initializeDesktopComputerUse(options: {
-  ownerWindow(session: string): BrowserWindow | undefined;
   pendingApproval(): Promise<boolean>;
   app: Pick<App, "isPackaged" | "getAppPath" | "getPath" | "relaunch" | "quit">;
   ipcMain: ComputerUseSettingsDependencies["ipcMain"];
@@ -126,9 +125,7 @@ export async function initializeDesktopComputerUse(options: {
       resourcesPath: options.resourcesPath,
       appPath: options.app.getAppPath(),
     })?.helperPath;
-    let openDialogs = 0;
     const grants = new ApplicationGrants(
-      join(codeShellHome(), "desktop", "application-grants"),
       async (target) => {
         if (!helper) throw new Error("Computer Use identity helper unavailable");
         const { stdout } = await promisify(execFile)(
@@ -154,31 +151,7 @@ export async function initializeDesktopComputerUse(options: {
           throw new Error("Unknown application identity");
         return identity;
       },
-      async (identity, session, signal) => {
-        const owner = options.ownerWindow(session);
-        if (!owner || owner.isDestroyed() || signal.aborted) return;
-        openDialogs++;
-        try {
-          const { response } = await dialog.showMessageBox(owner, {
-            type: "question",
-            title: "电脑操控授权",
-            message: `允许这个会话操控 ${identity.bundle}？`,
-            detail: identity.path + "\n会话 " + session,
-            buttons: ["拒绝", "只这一轮", "本次会话", "始终允许"],
-            cancelId: 0,
-            defaultId: 0,
-            noLink: true,
-            signal,
-          });
-          return ([undefined, "turn", "session", "always"] as const)[response];
-        } finally {
-          openDialogs--;
-        }
-      },
-      async (app) => {
-        const self = isControlHostApplication(app.bundle);
-        return self && ((await options.pendingApproval()) || openDialogs > 0);
-      },
+      async (app) => isControlHostApplication(app.bundle) && (await options.pendingApproval()),
     );
     control = await createComputerUseControl({
       grants,
@@ -305,7 +278,6 @@ export async function initializeDesktopComputerUse(options: {
     companion: options.companionSettings,
     input: inputControl(control),
     preferences,
-    grants: control?.grants,
     stop: resetCuaComputerUse,
     restart: () => {
       options.app.relaunch();

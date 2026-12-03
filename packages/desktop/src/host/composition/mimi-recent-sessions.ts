@@ -1,0 +1,409 @@
+import { spawn } from "node:child_process";
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import {
+  discoverRecentClaudeSessions,
+  discoverRecentCodexSessions,
+  parseClaudeTranscriptLine,
+  parseCodexTranscriptLine,
+  pathWithCommonBins,
+  type ExternalSessionDiscoveryScope,
+  type SessionTailEvent,
+} from "@cjhyy/code-shell-capability-coding/orchestration";
+import type {
+  MimiRecentExternalSession,
+  MimiRecentRange,
+  MimiRecentSessionsSnapshot,
+  MimiRecentSource,
+  MimiRecentStatus,
+} from "../../shared/mimi-recent-sessions.js";
+import { MIMI_RECENT_RANGES, recentRangeStart } from "../../shared/mimi-recent-sessions.js";
+
+/** Rows kept per source. CodeShell's own runs are excluded before this limit applies. */
+export const MIMI_RECENT_SESSION_LIMIT = 30;
+const TAIL_BYTES = 256 * 1024;
+const NAME_INDEX_BYTES = 4 * 1024 * 1024;
+const TITLE_MAX = 160;
+const LATEST_MAX = 400;
+const ERROR_MAX = 200;
+/** A Codex turn with no write for this long is reported without a status. */
+const CODEX_RUNNING_QUIET_MS = 10 * 60_000;
+const AGENTS_TIMEOUT_MS = 3_000;
+const AGENTS_STDOUT_MAX = 512 * 1024;
+/** CodeShell's external runtime / model discovery, and `codex exec` (DriveAgent, CC Room). */
+const HIDDEN_CODEX_ORIGINATORS = new Set(["codeshell", "codex_exec"]);
+
+/** `{ sinceDays: 1 | 3 | 7 }` only; anything else is rejected before any read. */
+export function parseMimiRecentSessionsParams(params: unknown): { sinceDays: MimiRecentRange } {
+  const record =
+    params && typeof params === "object" && !Array.isArray(params)
+      ? (params as Record<string, unknown>)
+      : undefined;
+  const sinceDays = record?.sinceDays;
+  if (
+    !record ||
+    Object.keys(record).some((key) => key !== "sinceDays") ||
+    !MIMI_RECENT_RANGES.includes(sinceDays as MimiRecentRange)
+  )
+    throw new TypeError("Invalid recent sessions request");
+  return { sinceDays: sinceDays as MimiRecentRange };
+}
+
+/** Codex injects goal and context updates as `<codex_internal_context …>` user records. */
+const CODEX_INTERNAL_CONTEXT = /<codex_internal_context\b[^>]*>[\s\S]*?<\/codex_internal_context>/g;
+/** Discovery titles are cut at 200 characters, which can drop the closing tag. */
+const CODEX_INTERNAL_CONTEXT_TAIL = /<codex_internal_context\b[\s\S]*$/;
+const CODEX_GOAL =
+  /^\s*<codex_internal_context source="user_goal">\s*User set the goal: "([^"\n]+)/;
+
+/**
+ * A readable Codex title: a goal-started thread is titled by its goal; other
+ * injected context blocks are removed. Only Codex's generated tag is parsed.
+ */
+export function codexTitleText(text: string): string {
+  const goal = CODEX_GOAL.exec(text)?.[1]?.trim();
+  if (goal) return goal;
+  return text.replace(CODEX_INTERNAL_CONTEXT, "").replace(CODEX_INTERNAL_CONTEXT_TAIL, "").trim();
+}
+
+function codexTailEvents(lines: readonly string[]): SessionTailEvent[] {
+  return lines.flatMap((line): SessionTailEvent[] => {
+    const record = parseObject(line);
+    const payload = record?.payload as Record<string, unknown> | undefined;
+    // An interrupted turn writes turn_aborted instead of task_complete.
+    if (record?.type === "event_msg" && payload?.type === "turn_aborted")
+      return [{ type: "turn_end", reason: "aborted" }];
+    return parseCodexTranscriptLine(line).flatMap((event): SessionTailEvent[] => {
+      if (event.type !== "user") return [event];
+      const text = codexTitleText(event.text);
+      return text ? [{ ...event, text }] : [];
+    });
+  });
+}
+
+export type MimiRecentScopes = Record<MimiRecentSource, ExternalSessionDiscoveryScope | null>;
+
+export interface MimiRecentSessionsOptions {
+  sinceDays: MimiRecentRange;
+  /** null disables a source entirely; a scope applies the existing visibility rules. */
+  scopes: MimiRecentScopes;
+  now?: number;
+  claudeHome?: string;
+  codexHome?: string;
+  /** Returns `claude agents --json` stdout. Injectable for tests. */
+  claudeAgents?: () => Promise<string>;
+}
+
+function bounded(value: string, maximum: number): string {
+  const text = value.replace(/\s+/g, " ").trim();
+  return text.length > maximum ? `${text.slice(0, maximum - 1)}…` : text;
+}
+
+function errorText(error: unknown): string {
+  return bounded(error instanceof Error ? error.message : String(error), ERROR_MAX);
+}
+
+/** Read `[start, start + length)` fully, looping over short reads. */
+function readRange(fd: number, start: number, length: number): Buffer {
+  const buffer = Buffer.alloc(length);
+  let offset = 0;
+  while (offset < length) {
+    const read = readSync(fd, buffer, offset, length - offset, start + offset);
+    if (read === 0) break;
+    offset += read;
+  }
+  return buffer.subarray(0, offset);
+}
+
+/** Complete lines from the end of a file. A cut first line is dropped, never parsed. */
+export function readTailLines(file: string, maximum = TAIL_BYTES): string[] {
+  const fd = openSync(file, "r");
+  try {
+    const size = fstatSync(fd).size;
+    const start = Math.max(0, size - maximum);
+    const lines = readRange(fd, start, size - start)
+      .toString("utf8")
+      .split("\n");
+    if (start > 0) lines.shift();
+    return lines.filter((line) => line.trim());
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function parseObject(line: string): Record<string, unknown> | undefined {
+  try {
+    const value = JSON.parse(line) as unknown;
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Thread names from Codex's append-only `session_index.jsonl`; the last entry wins. */
+export function codexThreadNames(text: string): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const line of text.split("\n")) {
+    const record = parseObject(line);
+    if (typeof record?.id !== "string" || typeof record.thread_name !== "string") continue;
+    const name = record.thread_name.trim();
+    if (name) names.set(record.id, name);
+  }
+  return names;
+}
+
+function readNameIndex(codexHome: string): Map<string, string> {
+  try {
+    return codexThreadNames(
+      readTailLines(join(codexHome, "session_index.jsonl"), NAME_INDEX_BYTES).join("\n"),
+    );
+  } catch {
+    return new Map();
+  }
+}
+
+export interface TailSummary {
+  latest?: { role: "user" | "assistant"; text: string };
+  /** Activity was recorded after the last completed turn. */
+  turnOpen: boolean;
+}
+
+export function summarizeTail(events: readonly SessionTailEvent[]): TailSummary {
+  let latest: TailSummary["latest"];
+  let turnOpen = false;
+  for (const event of events) {
+    if (event.type === "turn_end") {
+      turnOpen = false;
+      continue;
+    }
+    turnOpen = true;
+    if ((event.type === "user" || event.type === "assistant") && event.text.trim())
+      latest = { role: event.type, text: bounded(event.text, LATEST_MAX) };
+  }
+  return { latest, turnOpen };
+}
+
+/** Claude Code's own paste wrapper around user-typed content. */
+const CLAUDE_PASTE_TAG = /<\/?pasted_content\b[^>]*>/g;
+const CLAUDE_CLI_ECHO = ["<local-command-stdout>", "<local-command-stderr>"];
+
+export function claudeTitleText(text: string): string {
+  return text.replace(CLAUDE_PASTE_TAG, "").trim();
+}
+
+function claudeTailEvents(lines: readonly string[]): SessionTailEvent[] {
+  return lines.flatMap((line) => {
+    const record = parseObject(line);
+    // Sub-agent turns, compaction summaries and meta records are not the session's own progress.
+    if (
+      record?.isSidechain === true ||
+      record?.isCompactSummary === true ||
+      record?.isVisibleInTranscriptOnly === true ||
+      record?.isMeta === true
+    )
+      return [];
+    return parseClaudeTranscriptLine(line).flatMap((event): SessionTailEvent[] => {
+      if (event.type !== "user") return [event];
+      if (CLAUDE_CLI_ECHO.some((prefix) => event.text.startsWith(prefix))) return [];
+      const text = claudeTitleText(event.text);
+      return text ? [{ ...event, text }] : [];
+    });
+  });
+}
+
+export interface ClaudeLiveState {
+  status: MimiRecentStatus;
+  waitingFor?: string;
+}
+
+/** Statuses from `claude agents --json`; unknown values are left out, not guessed. */
+export function parseClaudeAgents(stdout: string): Map<string, ClaudeLiveState> {
+  const states = new Map<string, ClaudeLiveState>();
+  let entries: unknown;
+  try {
+    entries = JSON.parse(stdout);
+  } catch {
+    return states;
+  }
+  if (!Array.isArray(entries)) return states;
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
+    const record = entry as Record<string, unknown>;
+    if (typeof record.sessionId !== "string" || !record.sessionId) continue;
+    const waitingFor =
+      typeof record.waitingFor === "string" && record.waitingFor ? record.waitingFor : undefined;
+    let status: MimiRecentStatus | undefined;
+    if (record.status === "busy") status = "running";
+    else if (record.status === "waiting") status = "waiting";
+    else if (record.status === "idle") status = "idle";
+    else if (record.state === "working") status = "running";
+    else if (record.state === "blocked") status = "waiting";
+    if (status) states.set(record.sessionId, { status, ...(waitingFor ? { waitingFor } : {}) });
+  }
+  return states;
+}
+
+/** Bounded `claude agents --json`; a missing or slow CLI yields no live states. */
+export function runClaudeAgents(timeoutMs = AGENTS_TIMEOUT_MS): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("claude", ["agents", "--json"], {
+      env: { ...process.env, PATH: pathWithCommonBins() },
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // The process may already have exited.
+        }
+        reject(error);
+      } else resolve(Buffer.concat(chunks).toString("utf8"));
+    };
+    const timer = setTimeout(() => finish(new Error("claude agents timed out")), timeoutMs);
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (size >= AGENTS_STDOUT_MAX) return;
+      const kept = chunk.subarray(0, AGENTS_STDOUT_MAX - size);
+      chunks.push(Buffer.from(kept));
+      size += kept.length;
+    });
+    child.on("error", (error) => finish(error));
+    child.on("close", (code) =>
+      code === 0 ? finish() : finish(new Error(`claude agents exited with ${code}`)),
+    );
+  });
+}
+
+function sortByActivity(rows: MimiRecentExternalSession[]): MimiRecentExternalSession[] {
+  return rows.sort(
+    (a, b) => b.lastActiveAt - a.lastActiveAt || a.sessionId.localeCompare(b.sessionId),
+  );
+}
+
+async function readClaude(
+  scope: ExternalSessionDiscoveryScope,
+  options: MimiRecentSessionsOptions,
+  sinceMs: number,
+  now: number,
+): Promise<MimiRecentExternalSession[]> {
+  const home = options.claudeHome ?? join(homedir(), ".claude");
+  // `claude -p` and the Agent SDK record an `sdk-*` entrypoint; CodeShell's own
+  // Claude runs all go through them. Interactive and IDE sessions do not.
+  const kept = discoverRecentClaudeSessions(
+    {
+      sinceMs,
+      limit: MIMI_RECENT_SESSION_LIMIT,
+      now,
+      include: (session) => !session.entrypoint?.startsWith("sdk-"),
+    },
+    home,
+    scope,
+  );
+  if (!kept.length) return [];
+  const live = await (options.claudeAgents ?? (() => runClaudeAgents()))()
+    .then(parseClaudeAgents)
+    .catch(() => new Map<string, ClaudeLiveState>());
+  return kept.map((session) => {
+    let tail: TailSummary = { turnOpen: false };
+    try {
+      tail = summarizeTail(claudeTailEvents(readTailLines(session.file)));
+    } catch {
+      // A transcript removed between discovery and this read keeps its listing.
+    }
+    const state = live.get(session.sessionId);
+    return {
+      source: "claude" as const,
+      sessionId: session.sessionId,
+      cwd: session.cwd,
+      title: bounded(claudeTitleText(session.firstMessage) || session.sessionId, TITLE_MAX),
+      lastActiveAt: session.lastModified,
+      ...(state ? { status: state.status } : {}),
+      ...(state?.waitingFor ? { waitingFor: state.waitingFor } : {}),
+      ...(tail.latest ? { latest: tail.latest } : {}),
+    };
+  });
+}
+
+function readCodex(
+  scope: ExternalSessionDiscoveryScope,
+  options: MimiRecentSessionsOptions,
+  sinceMs: number,
+  now: number,
+): MimiRecentExternalSession[] {
+  const home = options.codexHome ?? join(homedir(), ".codex");
+  const candidates = discoverRecentCodexSessions(
+    {
+      sinceMs,
+      limit: MIMI_RECENT_SESSION_LIMIT,
+      now,
+      include: (session) => !HIDDEN_CODEX_ORIGINATORS.has(session.originator ?? ""),
+    },
+    home,
+    scope,
+  );
+  const names = candidates.length ? readNameIndex(home) : new Map<string, string>();
+  const rows: MimiRecentExternalSession[] = [];
+  for (const session of candidates) {
+    let tail: TailSummary = { turnOpen: false };
+    try {
+      tail = summarizeTail(codexTailEvents(readTailLines(session.file)));
+    } catch {
+      // Keep the listing; only the latest record is unavailable.
+    }
+    const running = tail.turnOpen && now - session.lastModified <= CODEX_RUNNING_QUIET_MS;
+    rows.push({
+      source: "codex",
+      sessionId: session.sessionId,
+      cwd: session.cwd,
+      title: bounded(
+        names.get(session.sessionId) || codexTitleText(session.firstMessage) || session.sessionId,
+        TITLE_MAX,
+      ),
+      lastActiveAt: session.lastModified,
+      ...(running ? { status: "running" as const } : {}),
+      ...(tail.latest ? { latest: tail.latest } : {}),
+    });
+  }
+  return rows;
+}
+
+/** One on-demand read. Nothing here keeps a watcher, timer or file handle open. */
+export async function readMimiRecentSessions(
+  options: MimiRecentSessionsOptions,
+): Promise<MimiRecentSessionsSnapshot> {
+  const now = options.now ?? Date.now();
+  // The same rolling window the workbench applies to CodeShell rows.
+  const sinceMs = now - recentRangeStart(options.sinceDays, now);
+  const snapshot: MimiRecentSessionsSnapshot = {
+    refreshedAt: now,
+    sinceDays: options.sinceDays,
+    sources: { claude: { enabled: false }, codex: { enabled: false } },
+    sessions: [],
+  };
+  const read = async (
+    source: MimiRecentSource,
+    run: (scope: ExternalSessionDiscoveryScope) => Promise<MimiRecentExternalSession[]>,
+  ) => {
+    const scope = options.scopes[source];
+    if (!scope) return;
+    snapshot.sources[source] = { enabled: true };
+    try {
+      snapshot.sessions.push(...(await run(scope)));
+    } catch (error) {
+      snapshot.sources[source] = { enabled: true, error: errorText(error) };
+    }
+  };
+  await read("claude", (scope) => readClaude(scope, options, sinceMs, now));
+  await read("codex", async (scope) => readCodex(scope, options, sinceMs, now));
+  sortByActivity(snapshot.sessions);
+  return snapshot;
+}

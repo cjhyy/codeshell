@@ -1,7 +1,7 @@
 .website-login {
   min-height: 100dvh;
-  padding: 30px max(24px, calc((100vw - 1200px) / 2));
-  background: radial-gradient(ellipse at 12% 8%, var(--panel) 0%, transparent 60%);
+  padding: 0 max(24px, calc((100vw - 1136px) / 2)) 32px;
+  background: var(--bg);
 }
 .website-brand {
   display: flex;
@@ -9,14 +9,6 @@
   gap: 10px;
   font-size: 18px;
   font-weight: 650;
-}
-.website-brand > span {
-  color: var(--muted);
-  font-size: 11px;
-  border: 1px solid var(--border);
-  padding: 4px 7px;
-  border-radius: 5px;
-  font-weight: 450;
 }
 .website-brand > a {
   color: inherit;
@@ -344,6 +336,7 @@
   flex-direction: column;
 }
 .website-back {
+  align-self: flex-start;
   border: 0;
   background: transparent;
   color: var(--text);
@@ -596,4 +589,245 @@
   display: flex;
   flex-wrap: wrap;
   gap: 12px 24px;
+}
+
+.website-login > .website-brand {
+  min-height: 82px;
+  border-bottom: 1px solid var(--border);
+}
+.website-provider-login {
+  margin-top: 20px;
+}
+.website-settings-nav > a.website-brand {
+  align-self: flex-start;
+  color: var(--text);
+  text-decoration: none;
+  margin: 0 0 16px;
+}
+.website-settings-shell main {
+  background: var(--bg);
+}
+@media (max-width: 740px) {
+  .website-login > .website-brand {
+    min-height: 64px;
+  }
+  .website-settings-nav > a.website-brand {
+    margin: 0;
+  }
+}
+
+.website-welcome {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.85fr);
+  max-width: 960px;
+  gap: 0;
+  margin: clamp(28px, 5vw, 68px) auto;
+  align-items: stretch;
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.website-welcome > .website-auth {
+  max-width: none;
+  box-shadow: none;
+  border: 0;
+  border-radius: 0;
+  padding: clamp(25px, 4vw, 54px);
+  background: var(--surface);
+}
+.website-auth #website-login-title {
+  margin: 8px 0 14px;
+  font-size: clamp(30px, 3.3vw, 44px);
+  font-weight: 600;
+  letter-spacing: -0.045em;
+  line-height: 1.18;
+}
+.website-welcome > .website-introduction {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: clamp(28px, 4vw, 52px);
+  background: #26302a;
+  color: #fffdf2;
+}
+.website-introduction h2 {
+  font-size: clamp(26px, 2.7vw, 38px);
+  letter-spacing: -0.045em;
+  font-weight: 550;
+  margin: 0 0 24px;
+}
+.website-access-guide {
+  margin: 0;
+}
+.website-access-guide > div {
+  border-top: 1px solid #5d685b;
+  padding: 17px 0;
+}
+.website-access-guide dt {
+  color: #f4b38a;
+  font-weight: 600;
+  font-size: 15px;
+}
+.website-access-guide dd {
+  margin: 5px 0 0;
+  color: #d6dfd2;
+  font-size: 13px;
+  line-height: 1.85;
+}
+.website-settings-shell,
+.website-settings-shell.website-admin-shell {
+  display: block;
+  min-height: 100dvh;
+  background: var(--bg);
+}
+.website-settings-shell > .website-settings-nav {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  height: auto;
+  min-height: 78px;
+  padding: 12px max(22px, calc((100vw - 1180px) / 2));
+  position: relative;
+  top: auto;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.website-settings-shell > .website-settings-nav > .website-brand {
+  align-self: center;
+  order: 0;
+  padding: 0;
+  margin: 0 12px 0 0;
+}
+.website-settings-shell > .website-settings-nav > p {
+  display: none;
+}
+.website-settings-shell > .website-settings-nav nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  order: 1;
+}
+.website-settings-shell > .website-settings-nav nav button {
+  border-radius: 7px;
+  padding: 9px 12px;
+}
+.website-settings-shell > .website-settings-nav nav button[aria-current="page"] {
+  color: var(--accent);
+  background: var(--panel);
+  box-shadow: none;
+  font-weight: 650;
+}
+.website-settings-shell > .website-settings-nav .website-back {
+  order: 2;
+  padding: 8px;
+  margin: 0 0 0 auto;
+  align-self: center;
+}
+.website-settings-shell > .website-settings-nav .website-settings-avatar {
+  position: relative;
+  inset: auto;
+  order: 3;
+  padding: 0;
+  margin: 0;
+}
+.website-settings-shell .website-settings-avatar .website-account-popover {
+  top: 42px;
+  right: 0;
+  bottom: auto;
+  left: auto;
+}
+.website-settings-shell .website-settings-content {
+  width: min(100%, 1180px);
+  max-width: none;
+  margin: 0 auto;
+  padding: clamp(28px, 5vw, 68px) 24px;
+}
+.account-profile-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(240px, 0.75fr);
+  align-items: start;
+  gap: clamp(22px, 5vw, 64px);
+}
+.account-profile-editor input {
+  width: 100%;
+}
+.account-access-panel {
+  border-radius: 16px;
+  padding: 28px;
+  background: #26302a;
+  color: #fffdf2;
+}
+.account-access-panel h2 {
+  font-size: 24px;
+  margin: 19px 0 12px;
+}
+.account-access-panel p {
+  color: #d8e0d5;
+  line-height: 1.75;
+}
+.account-profile-initial {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: #eeccaf;
+  color: #31251b;
+  font-size: 21px;
+}
+.account-access-panel .website-account-links {
+  display: grid;
+  margin-top: 24px;
+  gap: 8px;
+}
+.account-access-panel .website-button {
+  text-align: left;
+  background: #344239;
+  border-color: #657568;
+  color: #fffdf2;
+}
+@media (max-width: 820px) {
+  .website-welcome {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    margin: 20px auto;
+    max-width: 560px;
+  }
+  .website-welcome > .website-auth {
+    padding: 26px 22px;
+  }
+  .website-welcome > .website-introduction {
+    padding: 24px;
+  }
+  .website-introduction h2 {
+    font-size: 23px;
+    margin-bottom: 10px;
+  }
+  .website-access-guide > div {
+    padding: 12px 0;
+  }
+  .website-settings-shell > .website-settings-nav {
+    gap: 6px 8px;
+    padding: 12px 16px;
+  }
+  .website-settings-shell > .website-settings-nav nav {
+    order: 4;
+  }
+  .website-settings-shell > .website-settings-nav nav:first-of-type {
+    flex-basis: 100%;
+  }
+  .website-settings-shell > .website-settings-nav nav button {
+    padding: 7px 9px;
+  }
+  .account-profile-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .website-settings-shell .website-settings-content {
+    padding: 26px 16px;
+  }
 }
