@@ -1,3 +1,4 @@
+import { setTimeout as waitForRunStateLock } from "node:timers/promises";
 import { claimRootMigration } from "../storage/root-migration-permit.js";
 import type { Dirent } from "node:fs";
 /**
@@ -212,6 +213,7 @@ export type SessionWorkspaceResumeResolution =
       reason: "worktree_missing_branch_exists" | "workspace_capability_unavailable";
     };
 
+class SessionRunStateBusy extends SessionError {}
 export class SessionManager {
   private readonly sessionsDir: string;
   private readonly registeredCloseEpochs = new Map<string, number>();
@@ -1286,6 +1288,7 @@ export class SessionManager {
     runId: string,
     clientMessageId?: string,
     actualModel?: { model: string; provider: string; modelConnectionId?: string },
+    generation?: number,
   ): string | undefined {
     assertSafeSessionId(state.sessionId);
     for (let attempt = 0; attempt <= SESSION_STATE_LOCK_RETRY_DELAYS_MS.length; attempt++) {
@@ -1300,10 +1303,15 @@ export class SessionManager {
         turnSeq: (latest.turnSeq ?? 0) + 1,
       } satisfies SessionStateFieldPatch;
       Object.assign(latest, runFields);
-      const result = this.saveStateAttempt(latest);
+      const result = this.saveStateAttempt(latest, generation);
       if (result.ok) {
         Object.assign(state, runFields, { stateRevision: latest.stateRevision });
         return previousRunId;
+      }
+      if (result.reason === "lock_conflict") {
+        throw new SessionRunStateBusy(
+          `Could not start session run for ${state.sessionId}: lock_conflict`,
+        );
       }
       if (result.reason !== "revision_conflict") {
         throw new SessionError(
@@ -1314,6 +1322,31 @@ export class SessionManager {
       // recompute both that identity and the turn sequence on the next attempt.
     }
     throw new SessionError(`Session state revision conflict for ${state.sessionId}`);
+  }
+
+  /** Wait only for the final state claim. The transcript input has already been recorded once. */
+  async startSessionRunWhenAvailable(
+    state: SessionState,
+    runId: string,
+    clientMessageId: string | undefined,
+    actualModel: { model: string; provider: string; modelConnectionId?: string },
+    options: { signal?: AbortSignal; assertCurrent?: () => void },
+  ): Promise<string | undefined> {
+    const generation =
+      this.registeredCloseEpochs.get(state.sessionId) ??
+      currentSessionCloseEpochs.get(this.generationKey(state.sessionId)) ??
+      0;
+    for (let attempt = 0; ; attempt++) {
+      options.signal?.throwIfAborted();
+      options.assertCurrent?.();
+      try {
+        return this.startSessionRun(state, runId, clientMessageId, actualModel, generation);
+      } catch (error) {
+        const delay = SESSION_STATE_LOCK_RETRY_DELAYS_MS[attempt];
+        if (!(error instanceof SessionRunStateBusy) || delay === undefined) throw error;
+        await waitForRunStateLock(delay, undefined, { signal: options.signal });
+      }
+    }
   }
 
   /**

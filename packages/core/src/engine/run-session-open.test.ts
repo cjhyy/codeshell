@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "../session/session-manager.js";
+import { acquireStateLock } from "../session/session-state-file.js";
 import { openRunSession, type OpenRunSessionArgs } from "./run-session-open.js";
 
 describe("run session identity claim", () => {
@@ -99,6 +100,87 @@ describe("run session identity claim", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+  it("lets a local writer release the state lock without recording a second input", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "run-lock-handoff-"));
+    const manager = new SessionManager(dir);
+    manager.create(dir, "seed", "seed", "handoff");
+    let release: (() => void) | undefined;
+    const claim = manager.startSessionRun.bind(manager);
+    let attempts = 0;
+    manager.startSessionRun = (...params) => {
+      if (attempts++ === 0) {
+        release = acquireStateLock(join(dir, "handoff", "state.json"));
+        if (!release) throw Error("Fixture did not acquire the state lock");
+        const unlock = release;
+        setTimeout(() => {
+          unlock();
+          release = undefined;
+        }, 1);
+      }
+      return claim(...params);
+    };
+    try {
+      const result = await openRunSession(
+        {
+          sessionManager: manager,
+          options: { sessionId: "handoff", clientMessageId: "stable-input" },
+          parsedTask: { text: "hello", images: [], hasImages: false },
+          taskText: "hello",
+          userMessageContent: "hello",
+          cwd: dir,
+          sessionKind: "work",
+          sessionWorkspaceProfile: undefined,
+          llmModel: "model",
+          llmProvider: "provider",
+          isSubAgent: false,
+          origin: undefined,
+          costStore: undefined,
+          cachedCompactedMessages: undefined,
+          onAgentDirectionsDelivered: undefined,
+        },
+        {},
+      );
+      expect(result.ok).toBe(true);
+      expect(attempts).toBeGreaterThan(1);
+      expect(manager.readSessionState("handoff")).toMatchObject({
+        turnSeq: 1,
+        clientMessageId: "stable-input",
+      });
+      expect(
+        manager
+          .resumeForRun("handoff")
+          .transcript.getEvents("message")
+          .filter((e) => e.data.role === "user"),
+      ).toHaveLength(1);
+    } finally {
+      release?.();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("an admission waiting for state storage cannot claim a closed generation", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "run-lock-closed-"));
+    const manager = new SessionManager(dir);
+    const session = manager.create(dir, "seed", "seed", "closing");
+    manager.registerSessionGeneration("closing");
+    const release = acquireStateLock(join(dir, "closing", "state.json"))!;
+    try {
+      const pending = manager.startSessionRunWhenAvailable(
+        session.state,
+        "run",
+        undefined,
+        { model: "model", provider: "provider" },
+        {},
+      );
+      manager.incrementSessionGeneration("closing");
+      release();
+      await expect(pending).rejects.toThrow(/generation_conflict/);
+      expect(manager.readSessionState("closing")?.runId).not.toBe("run");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("links an opener with an old resume snapshot to the run it actually replaces", () => {
     const dir = mkdtempSync(join(tmpdir(), "run-session-open-"));
     const manager = new SessionManager(dir);
