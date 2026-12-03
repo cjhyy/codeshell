@@ -7,15 +7,13 @@
  * alive, restarts or gives up on the ones that fail, and reacts when the
  * install registry changes underneath it.
  *
- * What a plugin declares is fixed for the life of the composition. A refresh
- * can therefore withdraw a plugin at once and swap in new code that declares
- * the same things, but a plugin that is new or declares something different
- * waits for the next composition.
+ * Each composition keeps its declarations. A registry change can publish a
+ * new composition while busy sessions finish on the previous plugin process.
  */
 
 import { join } from "node:path";
 import { compileComposition } from "../composition/compiler.js";
-import type { AgentModule, PluginAgentModule } from "../composition/types.js";
+import type { AgentModule, PluginAgentModule, ResolvedComposition } from "../composition/types.js";
 import { readInstalledPlugins } from "../plugins/installedPlugins.js";
 import {
   inspectNativePlugin,
@@ -61,6 +59,7 @@ const CONSECUTIVE_FAILURE_LIMIT = 5;
 /** A plugin without background logic gives its process back after this long without a call. */
 const IDLE_REAP_MS = 10 * 60 * 1000;
 const IDLE_SWEEP_MS = 60 * 1000;
+const RETIRE_AFTER_MS = 30 * 60 * 1000;
 /** How long a plugin with background logic stays down after its process died. */
 const BACKGROUND_REVIVE_MS = 1_000;
 /**
@@ -105,6 +104,8 @@ export interface NativePluginStatus {
   lastError?: string;
   lastErrorAt?: number;
   logFile: string;
+  /** Resident sessions still using an earlier declaration of this plugin. */
+  olderSessions?: number;
 }
 
 export interface NativePluginRuntimeOptions {
@@ -115,6 +116,10 @@ export interface NativePluginRuntimeOptions {
   disabledPlugins(sessionId: string | undefined): readonly string[];
   sessionCwd(sessionId: string | undefined): string | undefined;
   log?(event: string, fields?: Record<string, unknown>): void;
+  residentCompositions?(): readonly ResolvedComposition[];
+  onCompositionChanged?(): void;
+  /** False keeps the startup declaration set, while approval changes still take effect. */
+  liveGenerations?: boolean;
   /** Test seams. */
   entry?: string;
   setupTimeoutMs?: number;
@@ -148,6 +153,9 @@ function describe(error: unknown): string {
 class PluginSlot implements NativePluginCalls {
   process: PluginProcess | undefined;
   private starting: Promise<PluginProcess> | undefined;
+  readonly compositions = new WeakSet<ResolvedComposition>();
+  superseded = false;
+  expired = false;
   fenced = false;
   circuitOpen = false;
   restarts = 0;
@@ -169,7 +177,7 @@ class PluginSlot implements NativePluginCalls {
 
   constructor(
     private readonly runtime: NativePluginRuntime,
-    readonly candidate: Candidate,
+    public candidate: Candidate,
     public spec: PluginProcessSpec,
     /** The installed version this slot serves. */
     public recordDigest: string,
@@ -185,6 +193,7 @@ class PluginSlot implements NativePluginCalls {
 
   blocked(sessionId: string | undefined): NativeCallBlock | undefined {
     if (this.fenced) return "revoked";
+    if (this.expired) return "expired";
     return this.runtime.options.disabledPlugins(sessionId).includes(this.candidate.plugin)
       ? "disabled"
       : undefined;
@@ -197,6 +206,8 @@ class PluginSlot implements NativePluginCalls {
   /** Why no process may serve this plugin right now, if anything stands in the way. */
   private refusal(): PluginCallError | undefined {
     if (this.fenced) return new PluginCallError("REVOKED", "the plugin is no longer approved");
+    if (this.expired)
+      return new PluginCallError("PLUGIN_UNAVAILABLE", "this plugin generation has expired");
     if (this.runtime.isClosed) {
       return new PluginCallError("PLUGIN_UNAVAILABLE", "the host is shutting down");
     }
@@ -293,7 +304,7 @@ class PluginSlot implements NativePluginCalls {
     this.spec = spec;
     if (this.idleStopped) this.idleStopped = false;
     else this.restarts += 1;
-    if (this.background) process.setBackground(true);
+    if (this.background && !this.superseded) process.setBackground(true);
   }
 
   /** An update takes over: a start of the previous code still under way never serves. */
@@ -325,9 +336,9 @@ class PluginSlot implements NativePluginCalls {
    * the next call that happens to need it. The others start on demand.
    */
   revive(delayMs = 0): void {
-    if (!this.background) return;
+    if (!this.background || this.superseded) return;
     const timer = setTimeout(() => {
-      if (this.refusal() || this.process) return;
+      if (this.superseded || this.refusal() || this.process) return;
       void this.ensureProcess().catch(() => {});
     }, delayMs);
     timer.unref?.();
@@ -406,14 +417,36 @@ export class NativePluginRuntime {
   /** Why an installed native plugin is not part of this composition. */
   private readonly notes = new Map<string, { state: NativePluginRuntimeState; error?: string }>();
   /** Plugins that could not be loaded when this worker started, and the version that failed. */
-  private readonly loadFailures = new Map<string, { recordDigest: string; error: string }>();
+  private readonly loadFailures = new Map<
+    string,
+    { recordDigest: string; error: string; composition: string }
+  >();
   private accepted: PluginAgentModule[] = [];
+  private readonly superseded = new Map<PluginSlot, { deadline: number; timer: NodeJS.Timeout }>();
+  // Draining processes still belong to the runtime until they have actually exited.
+  private readonly draining = new Map<PluginProcess, { installKey: string; done: Promise<void> }>();
+  private readonly stopping = new Set<Promise<void>>();
+  private started?: Promise<void>;
+  private composition: ResolvedComposition;
   private sweeper: ReturnType<typeof setInterval> | undefined;
   private refreshing: Promise<void> = Promise.resolve();
   private closed = false;
   private readonly root = nativeRuntimeRoot();
 
-  constructor(readonly options: NativePluginRuntimeOptions) {}
+  constructor(readonly options: NativePluginRuntimeOptions) {
+    this.composition = compileComposition({ modules: options.baseModules });
+  }
+
+  currentComposition(): ResolvedComposition {
+    return this.composition;
+  }
+
+  private publish(modules: PluginAgentModule[], composition: ResolvedComposition) {
+    this.accepted = modules;
+    this.composition = composition;
+    for (const slot of this.slots.values()) slot.compositions.add(composition);
+    this.options.onCompositionChanged?.();
+  }
 
   now(): number {
     return (this.options.now ?? Date.now)();
@@ -539,7 +572,11 @@ export class NativePluginRuntime {
    * finished `setup` or been given up on; a plugin can only delay this by its
    * own setup deadline, and none of them can fail the others.
    */
-  async start(): Promise<void> {
+  start(): Promise<void> {
+    return (this.started ??= this.queue(() => this.initialize()));
+  }
+
+  private async initialize(): Promise<void> {
     const reaped = await reapLeftoverPluginProcesses(this.pidDir);
     if (reaped.length > 0) this.options.log?.("native_plugin.leftovers_stopped", { reaped });
 
@@ -556,7 +593,38 @@ export class NativePluginRuntime {
         this.fail(candidate, describe(outcome.reason));
         continue;
       }
-      const { process, spec, declarations, onExit, runDigest } = outcome.value;
+      await this.installPrepared(candidate, outcome.value).catch((error) =>
+        this.fail(candidate, describe(error)),
+      );
+    }
+    if (this.closed) return;
+    this.collectSnapshots();
+    this.sweeper = setInterval(() => this.sweepIdle(), IDLE_SWEEP_MS);
+    this.sweeper.unref?.();
+    this.options.log?.("native_plugin.started", {
+      loaded: [...this.slots.keys()],
+      skipped: [...this.notes.keys()],
+    });
+  }
+
+  private stillApproved(candidate: Candidate): boolean {
+    const current = readInstalledPlugins().plugins[candidate.installKey]?.at(-1);
+    return (
+      !!current &&
+      current.installPath === candidate.entry.installPath &&
+      current.contentDigest === candidate.recordDigest &&
+      inspectNativePlugin(candidate.installKey, current).state === "approved"
+    );
+  }
+
+  /** Compile before handing over background work or publishing a new engine surface. */
+  private async installPrepared(
+    candidate: Candidate,
+    prepared: Awaited<ReturnType<NativePluginRuntime["prepare"]>>,
+    previous?: PluginSlot,
+  ): Promise<void> {
+    const { process, spec, declarations, onExit, runDigest } = prepared;
+    try {
       const revision = nativeDeclarationsDigest(declarations);
       const slot = new PluginSlot(
         this,
@@ -574,38 +642,79 @@ export class NativePluginRuntime {
         declarations,
         calls: slot,
       });
-      try {
-        compileComposition({
-          modules: this.options.baseModules,
-          pluginModules: [...this.accepted, { module, revision }],
-        });
-      } catch (error) {
-        await process.stop();
-        this.fail(candidate, describe(error));
-        continue;
+      const item = { module, revision };
+      const modules = previous
+        ? this.accepted.map((entry) => (entry.module.id === module.id ? item : entry))
+        : [...this.accepted, item];
+      const composition = compileComposition({
+        modules: this.options.baseModules,
+        pluginModules: modules,
+      });
+      if (previous) {
+        previous.superseded = true;
+        if (previous.background) await previous.process?.stopBackground();
       }
-      onExit.current = (reason) => slot.handleExit(process, reason);
-      if (declarations.background) process.setBackground(true);
-      this.accepted.push({ module, revision });
+      // Installation or approval can change while a child performs setup.
+      if (this.closed || !this.stillApproved(candidate)) {
+        if (previous) await previous.fence();
+        throw new Error("plugin installation changed during setup");
+      }
+      if (previous) {
+        const timer = setTimeout(() => this.expire(previous), RETIRE_AFTER_MS).unref();
+        this.superseded.set(previous, { deadline: this.now() + RETIRE_AFTER_MS, timer });
+      }
       this.slots.set(candidate.installKey, slot);
+      this.notes.delete(candidate.installKey);
+      this.loadFailures.delete(candidate.installKey);
+      onExit.current = (reason) => slot.handleExit(process, reason);
+      this.publish(modules, composition);
+      if (declarations.background) process.setBackground(true);
+    } catch (error) {
+      await process.stop();
+      throw error;
     }
-
-    this.collectSnapshots();
-    this.sweeper = setInterval(() => this.sweepIdle(), IDLE_SWEEP_MS);
-    this.sweeper.unref?.();
-    this.options.log?.("native_plugin.started", {
-      loaded: [...this.slots.keys()],
-      skipped: [...this.notes.keys()],
-    });
   }
 
   /** Drop old snapshots no loaded plugin runs from. */
   private collectSnapshots(): void {
-    collectNativeSnapshots(new Set([...this.slots.values()].map((slot) => slot.spec.root)));
+    collectNativeSnapshots(
+      new Set([
+        ...[...this.slots.values(), ...this.superseded.keys()].map((slot) => slot.spec.root),
+        ...[...this.draining.keys()].map((process) => process.spec.root),
+      ]),
+    );
+  }
+
+  private expire(slot: PluginSlot) {
+    const retired = this.superseded.get(slot);
+    if (!retired) return;
+    clearTimeout(retired.timer);
+    this.superseded.delete(slot);
+    slot.expired = true;
+    const done = slot
+      .stopForGood()
+      .catch((error) =>
+        this.options.log?.("native_plugin.retirement_failed", { error: describe(error) }),
+      )
+      .finally(() => {
+        this.stopping.delete(done);
+      });
+    this.stopping.add(done);
+  }
+
+  collectRetired(): void {
+    if (!this.superseded.size) return;
+    const residents = this.options.residentCompositions?.();
+    const now = this.now();
+    for (const [slot, { deadline }] of this.superseded) {
+      if (now >= deadline || (residents && !residents.some((c) => slot.compositions.has(c))))
+        this.expire(slot);
+    }
   }
 
   /** Give back the processes of plugins nobody has called for a while. */
   sweepIdle(): void {
+    this.collectRetired();
     const now = this.now();
     for (const slot of this.slots.values()) {
       slot.reapIfIdle(now, this.options.idleReapMs ?? IDLE_REAP_MS);
@@ -614,7 +723,11 @@ export class NativePluginRuntime {
 
   private fail(candidate: Candidate, error: string): void {
     const { installKey, recordDigest } = candidate;
-    this.loadFailures.set(installKey, { recordDigest, error });
+    this.loadFailures.set(installKey, {
+      recordDigest,
+      error,
+      composition: this.composition.digest,
+    });
     this.notes.set(installKey, { state: "failed", error });
     this.options.log?.("native_plugin.load_failed", { plugin: installKey, error });
   }
@@ -639,7 +752,38 @@ export class NativePluginRuntime {
    * again, so files a plugin or its tools write meanwhile swap nothing.
    */
   refresh(): Promise<void> {
-    return this.queue(() => this.applyRegistry());
+    if (this.closed) return Promise.resolve();
+    // A revoke arriving during another plugin’s slow setup fences both current
+    // and retained call targets before this refresh takes its place in the queue.
+    const records = readInstalledPlugins().plugins;
+    const withdrawn = [...this.slots.values(), ...this.superseded.keys()].filter((slot) => {
+      const key = slot.candidate.installKey;
+      const entry = records[key]?.at(-1);
+      if (slot.fenced) return false;
+      const inspection = entry && inspectNativePlugin(key, entry);
+      if (inspection?.state === "approved") return false;
+      this.notes.set(
+        key,
+        inspection && inspection.state !== "none"
+          ? {
+              state: inspection.state,
+              ...(inspection.error ? { error: inspection.error } : {}),
+            }
+          : { state: "revoked" },
+      );
+      return true;
+    });
+    const drained = [...this.draining].filter(([, { installKey }]) =>
+      withdrawn.some((slot) => slot.candidate.installKey === installKey),
+    );
+    const stopped = Promise.allSettled([
+      ...withdrawn.map((slot) => slot.fence()),
+      ...drained.map(([process]) => process.stop()),
+    ]);
+    return this.queue(async () => {
+      await stopped;
+      await this.applyRegistry();
+    });
   }
 
   private async applyRegistry(): Promise<void> {
@@ -648,52 +792,79 @@ export class NativePluginRuntime {
     this.notes.clear();
     for (const [installKey, note] of ineligible) this.notes.set(installKey, note);
 
-    for (const [installKey, slot] of this.slots) {
-      const candidate = approved.get(installKey);
-      if (!candidate) {
-        // Uninstalled or revoked: withdrawn at once, in every session,
-        // including the ones that are running.
-        if (!slot.fenced) {
-          this.options.log?.("native_plugin.fenced", { plugin: installKey });
-          // Refused at once; then its process is stopped, a starting one included.
-          await slot.fence();
+    const revoked = [...this.slots.values(), ...this.superseded.keys()].filter(
+      (slot) => !approved.has(slot.candidate.installKey),
+    );
+    // Fence all generations synchronously before awaiting any child's shutdown.
+    const stopping = revoked.map((slot) => slot.fence());
+    const generations = this.options.liveGenerations !== false;
+    for (const slot of revoked) {
+      clearTimeout(this.superseded.get(slot)?.timer);
+      this.superseded.delete(slot);
+      if (generations) this.slots.delete(slot.candidate.installKey);
+      if (!this.notes.has(slot.candidate.installKey))
+        this.notes.set(slot.candidate.installKey, { state: "revoked" });
+    }
+    if (generations && revoked.length) {
+      const modules = this.accepted.filter(
+        (item) => !revoked.some((slot) => item.module.id === slot.candidate.moduleId),
+      );
+      this.publish(
+        modules,
+        compileComposition({ modules: this.options.baseModules, pluginModules: modules }),
+      );
+    }
+    await Promise.allSettled(stopping);
+    for (const candidate of candidates) {
+      if (this.closed) break;
+      const slot = this.slots.get(candidate.installKey);
+      if (slot) {
+        if (slot.fenced && !generations) {
+          if (candidate.recordDigest === slot.recordDigest) {
+            slot.fenced = false;
+            slot.revive();
+          } else {
+            this.notes.set(candidate.installKey, { state: "restart-required" });
+          }
+        } else if (slot.fenced) {
+          try {
+            await this.installPrepared(candidate, await this.prepare(candidate), slot);
+          } catch (error) {
+            this.fail(candidate, describe(error));
+          }
+        } else if (
+          candidate.recordDigest !== slot.recordDigest &&
+          candidate.recordDigest !== slot.declined?.recordDigest
+        ) {
+          await this.replace(slot, candidate);
         }
         continue;
       }
-      const wasFenced = slot.fenced;
-      slot.fenced = false;
-      if (
-        candidate.recordDigest !== slot.recordDigest &&
-        candidate.recordDigest !== slot.declined?.recordDigest
-      ) {
-        await this.replace(slot, candidate);
-      }
-      // Reapproval may keep the original snapshot. Its background effects
-      // need a process even when no session subsequently calls this plugin.
-      if (wasFenced && !slot.process) slot.revive();
-    }
-    for (const candidate of candidates) {
-      if (this.slots.has(candidate.installKey)) continue;
       const failure = this.loadFailures.get(candidate.installKey);
-      this.notes.set(
-        candidate.installKey,
-        // The version that failed to load at start is still not loaded.
-        failure?.recordDigest === candidate.recordDigest
-          ? { state: "failed", error: failure.error }
-          : {
-              state: "restart-required",
-              error: failure
-                ? "updated after it failed to load; it loads on the next start"
-                : "approved after this worker started; it loads on the next start",
-            },
-      );
+      if (
+        failure?.recordDigest === candidate.recordDigest &&
+        failure.composition === this.composition.digest
+      ) {
+        this.notes.set(candidate.installKey, { state: "failed", error: failure.error });
+        continue;
+      }
+      if (!generations) {
+        this.notes.set(candidate.installKey, { state: "restart-required" });
+        continue;
+      }
+      try {
+        await this.installPrepared(candidate, await this.prepare(candidate));
+      } catch (error) {
+        this.fail(candidate, describe(error));
+      }
     }
+    this.sweepIdle();
   }
 
   /**
-   * Run a loaded plugin's files as they are on disk now, in place, if nothing
-   * the model sees changed. Otherwise the version this composition was built
-   * with keeps serving and the reason is reported. Returns whether it took over.
+   * Reuse the current call target on a code-only update, or publish a successor
+   * for changed declarations after it compiles. A bad candidate leaves the
+   * last good version available.
    */
   private async replace(slot: PluginSlot, candidate: Candidate): Promise<boolean> {
     const decline = (state: Declined["state"], error: string) => {
@@ -712,31 +883,52 @@ export class NativePluginRuntime {
       return false;
     }
     if (nativeDeclarationsDigest(prepared.declarations) !== slot.revision) {
-      await prepared.process.stop();
-      return decline(
-        "restart-required",
-        "the plugin now declares something different; it loads on the next start",
-      );
+      if (this.options.liveGenerations === false) {
+        await prepared.process.stop();
+        return decline("restart-required", "updated declarations load on the next worker start");
+      }
+      try {
+        await this.installPrepared(candidate, prepared, slot);
+        return true;
+      } catch (error) {
+        return decline("failed", describe(error));
+      }
     }
     // Background logic changes hands without overlap: the old copy's effects
     // are cleaned up before the new copy starts its own.
+    slot.superseded = true;
     if (slot.background) await slot.process?.stopBackground();
     if (this.closed) {
       await prepared.process.stop();
       return false;
     }
+    if (!this.stillApproved(candidate)) {
+      await Promise.allSettled([prepared.process.stop(), slot.fence()]);
+      return false;
+    }
     // Read after the wait: the old copy may have been replaced meanwhile.
     const previous = slot.process;
     prepared.onExit.current = (reason) => slot.handleExit(prepared.process, reason);
+    slot.candidate = candidate;
     slot.recordDigest = candidate.recordDigest;
     slot.runDigest = prepared.runDigest;
     slot.declined = undefined;
     slot.resetCircuit();
+    slot.superseded = false;
     slot.takeOver(prepared.process, prepared.spec);
     this.options.log?.("native_plugin.replaced", { plugin: candidate.installKey });
     // Calls already running finish on the process they started on.
     if (previous && previous !== prepared.process) {
-      void previous.retire().then(() => this.collectSnapshots());
+      const done = previous
+        .retire()
+        .catch((error) =>
+          this.options.log?.("native_plugin.retirement_failed", { error: describe(error) }),
+        )
+        .finally(() => {
+          this.draining.delete(previous);
+          if (!this.closed) this.collectSnapshots();
+        });
+      this.draining.set(previous, { installKey: candidate.installKey, done });
     }
     return true;
   }
@@ -748,10 +940,11 @@ export class NativePluginRuntime {
    * version is restarted instead. Returns false when it is not loaded here.
    */
   async restart(installKey: string): Promise<boolean> {
-    const slot = this.slots.get(installKey);
-    if (!slot || slot.fenced) return false;
+    let restarted = false;
     await this.queue(async () => {
-      if (slot.fenced) return;
+      const slot = this.slots.get(installKey);
+      if (!slot || slot.fenced || !this.stillApproved(slot.candidate)) return;
+      restarted = true;
       slot.resetCircuit();
       const files = pluginTreeDigest(slot.candidate.entry.installPath);
       if (files.ok && files.digest !== slot.runDigest) {
@@ -763,18 +956,23 @@ export class NativePluginRuntime {
       await slot.process?.stop();
       slot.revive();
     });
-    return true;
+    return restarted;
   }
 
   status(): NativePluginStatus[] {
     const out: NativePluginStatus[] = [];
     const seen = new Set<string>();
+    const resident = this.options.residentCompositions?.() ?? [];
     for (const [installKey, slot] of this.slots) {
       seen.add(installKey);
       const note = slot.fenced
         ? this.notes.get(installKey)
         : (slot.declined ?? this.notes.get(installKey));
+      const olderSessions = resident.filter(
+        (composition) => !slot.compositions.has(composition),
+      ).length;
       out.push({
+        ...(olderSessions ? { olderSessions } : {}),
         installKey,
         plugin: slot.candidate.plugin,
         moduleId: slot.candidate.moduleId,
@@ -819,7 +1017,14 @@ export class NativePluginRuntime {
   async close(): Promise<void> {
     this.closed = true;
     clearInterval(this.sweeper);
-    await Promise.allSettled([...this.slots.values()].map((slot) => slot.stopForGood()));
+    await this.refreshing;
+    for (const retired of this.superseded.values()) clearTimeout(retired.timer);
+    await Promise.allSettled([
+      ...[...this.slots.values(), ...this.superseded.keys()].map((slot) => slot.stopForGood()),
+      ...[...this.draining].flatMap(([process, { done }]) => [process.stop(), done]),
+      ...this.stopping,
+    ]);
+    this.superseded.clear();
   }
 }
 
