@@ -203,6 +203,20 @@ test("the official homepage renders independently of unavailable Account and Clo
   expect(view.calls).toEqual(["/api/v1/account/web/session"]);
 });
 
+test("the signed-in public workbench opens Cloud without listing computers or creating a project", async () => {
+  const view = await mount("https://codeshell.site/app", "cloud", { role: "member" });
+  expect(text(view.container)).toContain("为第一个想法，建一个工作区");
+  expect(view.calls).toContain("/api/v1/account/web/cloud-tickets");
+  expect(view.calls).toContain("/api/v1/projects");
+  expect(view.calls.some((path) => path.includes("/remote-hosts"))).toBe(false);
+});
+
+test("public login remains reachable when Cloud is unavailable", async () => {
+  const view = await mount("https://codeshell.site/app", "cloud", { cloudOffline: true });
+  expect(view.redirects).toContain("/login");
+  expect(view.calls.some((path) => path.startsWith("/api/v1/cloud-browser/"))).toBe(false);
+});
+
 test("the official administrator landing page works with Cloud unavailable and never requests Cloud authority", async () => {
   const view = await mount("https://codeshell.site/admin", "cloud", {
     role: "admin",

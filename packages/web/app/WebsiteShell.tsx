@@ -96,20 +96,11 @@ export function WebsiteEntry({ setupToken }: { setupToken: string }) {
   const publicHome = publicWebsite && url.pathname === "/";
   const publicAuth =
     publicWebsite && ["/login", "/login/", "/signup", "/signup/"].includes(url.pathname);
-  const publicAccountPage = publicWebsite && parseWebsiteRoute(url).kind !== "workbench";
   const [capability, setCapability] = React.useState<WebsiteCloudCapability | null>();
   const [error, setError] = React.useState("");
   const [retry, setRetry] = React.useState(0);
   React.useEffect(() => {
-    if (
-      registration ||
-      desktopLogin ||
-      desktopRemote ||
-      publicHome ||
-      publicAuth ||
-      publicAccountPage
-    )
-      return;
+    if (publicWebsite || registration || desktopLogin || desktopRemote) return;
     const controller = new AbortController();
     setError("");
     void detectWebsiteCloud(globalThis.fetch, controller.signal)
@@ -121,7 +112,7 @@ export function WebsiteEntry({ setupToken }: { setupToken: string }) {
           setError(cause instanceof Error ? cause.message : "无法连接工作台，请重试。");
       });
     return () => controller.abort();
-  }, [retry, registration, desktopLogin, desktopRemote, publicHome, publicAuth, publicAccountPage]);
+  }, [retry, registration, desktopLogin, desktopRemote, publicWebsite]);
   if (publicHome) {
     // Older desktop/project links explicitly selected a project at /. Keep
     // those selections usable without turning an ordinary homepage visit into login.
@@ -153,7 +144,7 @@ export function WebsiteEntry({ setupToken }: { setupToken: string }) {
         <WebsiteRegistration />
       </AccountSessionProvider>
     );
-  if (publicAccountPage)
+  if (publicWebsite)
     return (
       <AccountSessionProvider>
         <WebsiteShell />
@@ -192,18 +183,35 @@ function WebsiteAccountMenu({
   logout,
   chooseDestination,
   goHome = () => window.location.assign("/"),
+  expanded = false,
 }: {
   go: (route: WebsiteRoute) => void;
   logout: () => void;
   chooseDestination: () => void;
   goHome?: () => void;
+  expanded?: boolean;
 }) {
   const account = useAccountSession();
   const user = account.session?.account;
+  const details = React.useRef<HTMLDetailsElement>(null);
   return (
-    <details className="website-account-menu">
+    <details
+      ref={details}
+      className={
+        expanded ? "website-account-menu website-account-menu-expanded" : "website-account-menu"
+      }
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !details.current?.open) return;
+        event.stopPropagation();
+        details.current.open = false;
+        details.current.querySelector("summary")?.focus();
+      }}
+    >
       <summary aria-label="打开账号菜单">
-        <span aria-hidden="true">{(user?.displayName || "C").slice(0, 1)}</span>
+        <span className="website-account-initial" aria-hidden="true">
+          {Array.from(user?.displayName || "C")[0]}
+        </span>
+        {expanded ? <span className="website-account-name">{user?.displayName}</span> : null}
       </summary>
       <div className="website-account-popover">
         <strong>{user?.displayName}</strong>
@@ -212,7 +220,14 @@ function WebsiteAccountMenu({
           <span>外观</span>
           <ThemeToggle />
         </div>
-        <button onClick={chooseDestination}>切换云端或电脑</button>
+        <button
+          onClick={(event) => {
+            event.currentTarget.closest("details")?.removeAttribute("open");
+            chooseDestination();
+          }}
+        >
+          云端与我的电脑
+        </button>
         <button
           onClick={(event) => {
             event.currentTarget.closest("details")?.removeAttribute("open");
@@ -269,6 +284,7 @@ function WebsiteRuntimeAccountMenu({
   }, [navigation.leaveWorkspace, register]);
   return (
     <WebsiteAccountMenu
+      expanded
       go={go}
       logout={() => navigation.leaveWorkspace(logout)}
       chooseDestination={() => navigation.leaveWorkspace(chooseDestination)}
@@ -327,13 +343,19 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
   const go = (next: WebsiteRoute) => {
     window.history.pushState(null, "", websiteRouteUrl(next, new URL(window.location.href)));
     setRoute(next);
+    if (next.kind === "workbench") {
+      const url = new URL(window.location.href);
+      setCloudSelected(websiteCloudSelected(url));
+      setComputerTarget(websiteComputerTarget(url));
+    }
     account.clearError();
     if (account.oauthPending) account.cancelGithub();
   };
   const selectDestination = (cloud: boolean) => {
     const current = new URL(window.location.href);
     const next = new URL(websiteRouteUrl({ kind: "workbench" }, current), current);
-    next.searchParams.delete("computer");
+    for (const selection of ["computer", "project", "session", "view", "section"])
+      next.searchParams.delete(selection);
     next.searchParams.set("target", cloud ? "cloud" : "choose");
     setComputerTarget(undefined);
     window.history.pushState(null, "", next.pathname + next.search);
@@ -536,7 +558,6 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
             allowLegacy={false}
             autoEnterSingle
             startCreatedProject
-            onSkipSetup={() => selectDestination(false)}
             canRequest={() => account.workspaceActive(identity!)}
             onAuthLost={() => {
               setCloudGrant(null);
@@ -574,7 +595,10 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
         </div>
       ) : !settings ? (
         <main className="website-environment-empty">
-          <header className="website-brand">CodeShell {menu}</header>
+          <header className="website-brand">
+            <WebsiteWordmark />
+            {menu}
+          </header>
           <section>
             <p className="website-eyebrow">你的工作台</p>
             <h1>
@@ -608,10 +632,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
               </button>
             ) : null}
             <button className="website-button" onClick={() => selectDestination(false)}>
-              选择云端或其他电脑
-            </button>
-            <button className="ghost" onClick={() => go({ kind: "account", section: "profile" })}>
-              账号设置
+              连接我的电脑
             </button>
           </section>
         </main>
