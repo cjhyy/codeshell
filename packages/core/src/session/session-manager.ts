@@ -1337,14 +1337,22 @@ export class SessionManager {
       currentSessionCloseEpochs.get(this.generationKey(state.sessionId)) ??
       0;
     for (let attempt = 0; ; attempt++) {
-      options.signal?.throwIfAborted();
+      // The uncontended first claim establishes the run whose initialization
+      // publishes a durable cancellation terminal even for a pre-aborted call.
+      // Later attempts must never claim on behalf of a cancelled waiter.
+      if (attempt > 0) options.signal?.throwIfAborted();
       options.assertCurrent?.();
       try {
         return this.startSessionRun(state, runId, clientMessageId, actualModel, generation);
       } catch (error) {
         const delay = SESSION_STATE_LOCK_RETRY_DELAYS_MS[attempt];
         if (!(error instanceof SessionRunStateBusy) || delay === undefined) throw error;
-        await waitForRunStateLock(delay, undefined, { signal: options.signal });
+        try {
+          await waitForRunStateLock(delay, undefined, { signal: options.signal });
+        } catch (waitError) {
+          options.signal?.throwIfAborted();
+          throw waitError;
+        }
       }
     }
   }

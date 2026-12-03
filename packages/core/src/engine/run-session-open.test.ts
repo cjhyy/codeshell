@@ -158,6 +158,30 @@ describe("run session identity claim", () => {
     }
   });
 
+  it("releases a cancelled state-lock waiter with its original reason before claiming a turn", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "run-lock-aborted-"));
+    const manager = new SessionManager(dir);
+    const session = manager.create(dir, "seed", "seed", "cancelled-waiter");
+    const release = acquireStateLock(join(dir, "cancelled-waiter", "state.json"))!;
+    try {
+      const controller = new AbortController();
+      const reason = new Error("user cancelled waiting input");
+      const pending = manager.startSessionRunWhenAvailable(
+        session.state,
+        "waiting-run",
+        undefined,
+        { model: "model", provider: "provider" },
+        { signal: controller.signal },
+      );
+      controller.abort(reason);
+      await expect(pending).rejects.toBe(reason);
+      expect(manager.readSessionState("cancelled-waiter")?.runId).not.toBe("waiting-run");
+    } finally {
+      release();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("an admission waiting for state storage cannot claim a closed generation", async () => {
     const dir = mkdtempSync(join(tmpdir(), "run-lock-closed-"));
     const manager = new SessionManager(dir);
