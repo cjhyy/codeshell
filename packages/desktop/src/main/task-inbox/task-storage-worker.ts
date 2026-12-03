@@ -46,16 +46,34 @@ import {
   type CredentialFileCommand,
 } from "@cjhyy/code-shell-core/internal/storage";
 import { serveSessionIndexWorker } from "@cjhyy/code-shell-server/storage";
+import { isTaskSource, TASK_SOURCES } from "./task-inbox-types.js";
 import { createTaskInboxStorageHandlers } from "./task-projection-storage.js";
 import { usageIndexCommand } from "../usage-history-service.js";
 
 const port = workerData?.config?.schedulerPort;
 if (port instanceof MessagePort) attachCronStorage(port);
-const tasks = createTaskInboxStorageHandlers();
+const taskRefreshPort = workerData?.config?.taskRefreshPort;
+const tasks = createTaskInboxStorageHandlers(() => {
+  if (taskRefreshPort instanceof MessagePort) taskRefreshPort.postMessage("due");
+});
+if (taskRefreshPort instanceof MessagePort) {
+  taskRefreshPort.on("message", (event) => {
+    if (
+      !Array.isArray(event?.sources) ||
+      event.sources.length > TASK_SOURCES.length ||
+      (event.id !== undefined &&
+        (typeof event.id !== "string" || !event.id.length || event.id.length > 1024))
+    )
+      return;
+    for (const source of event.sources) if (isTaskSource(source)) tasks.mark(source, event.id);
+  });
+  taskRefreshPort.unref();
+}
 const catalog = new SessionCatalogStore();
 let catalogRevision: number | undefined;
 catalog.onChanged((snapshot) => {
   catalogRevision = snapshot.revision;
+  tasks.mark("session");
 });
 let runLedger: RunOperationStorage | undefined;
 let ledger: OperationStorage | undefined;

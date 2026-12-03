@@ -44,6 +44,7 @@ export class DesktopHostSupervisor {
   private readonly restartTimes: number[] = [];
   private readonly recoveryHolds = new Map<string, string>();
   private readonly readyWaiters = new Set<() => void>();
+  taskRefreshDue?: () => void;
   mimiRulesChanged?: () => void;
   mimiAttentionEvent?: (event: import('../../shared/mimi-attention.js').PetAttentionEvent) => void;
   mimiProjectionUpdate?: (
@@ -168,6 +169,8 @@ export class DesktopHostSupervisor {
         });
       } else if (message?.type === "mimi-rules-changed" && this.ready) {
         this.mimiRulesChanged?.();
+      } else if (message?.type === "task-refresh-due" && this.ready) {
+        this.taskRefreshDue?.();
       } else if (message?.type === "mimi-attention" && this.ready) {
         this.mimiAttentionEvent?.(message.event);
       } else if (message?.type === "mimi-projection" && this.ready) {
