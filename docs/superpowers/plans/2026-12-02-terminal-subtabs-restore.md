@@ -1,6 +1,6 @@
 # 终端子标签 + 重启恢复终端内容 Implementation Plan
 
-> 已随 #474 合入。下文保留实施时的步骤；正式候选包上的操作验收见路线图第 7.2 节。
+> [#474](https://github.com/cjhyy/codeshell/pull/474) 已合入。已勾项对应主线实现与通过的检查。2026-12-03 复跑了 PTY 归属、终端面板、子标签和快照等 6 个测试文件，114 项通过。旧方案里的首次红灯步骤只保留为历史操作说明。正式候选包的操作验收见[路线图第 7.2 节](../../todo/roadmap-0.12.0-20261203.md)。
 
 **Goal:** 右侧面板只保留一个"终端"标签，里面像浏览器一样有多个子终端；应用退出再打开后，每个子终端的输出内容恢复显示，并在原工作区起一个新 shell。
 
@@ -68,7 +68,7 @@
 - Create: `packages/desktop/src/main/terminal-history-store.ts`
 - Test: `packages/desktop/src/main/pty-ownership.test.ts`（文件末尾追加 `describe`）
 
-- [ ] **Step 1: 写失败测试**（追加到 `pty-ownership.test.ts` 末尾；文件头已有 `mkdtempSync/rmSync/tmpdir/join` 导入，补上下面新增的导入）
+- [x] **Step 1: 写失败测试**（追加到 `pty-ownership.test.ts` 末尾；文件头已有 `mkdtempSync/rmSync/tmpdir/join` 导入，补上下面新增的导入）
 
 ```ts
 import { readdirSync, utimesSync, writeFileSync as writeRaw } from "node:fs";
@@ -145,12 +145,12 @@ describe("terminal history store", () => {
 });
 ```
 
-- [ ] **Step 2: 运行，确认失败**
+- **Step 2: 运行，确认失败**（当时的 TDD 步骤）
 
 Run: `cd packages/desktop && bun test ./src/main/pty-ownership.test.ts`
 Expected: FAIL，`Cannot find module './terminal-history-store.js'`
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 ```ts
 // packages/desktop/src/main/terminal-history-store.ts
@@ -320,12 +320,12 @@ export class TerminalHistoryStore {
 
 注意：sweep 测试里 `term:new` 是最新且单个文件远小于 60 字节上限之外的 gzip 头开销——如果 gzip 后单个文件就超过 60 字节导致最新文件也被删，把测试的 `totalMaxBytes` 调到"恰好容纳一个文件"（先在测试里 `statSync` 取 `term:new` 的大小，再构造 store）。实现语义不变：按修改时间从新到旧累加，超出上限的旧文件删除。
 
-- [ ] **Step 4: 运行，确认通过**
+- [x] **Step 4: 运行，确认通过**
 
 Run: `cd packages/desktop && bun test ./src/main/pty-ownership.test.ts`
 Expected: PASS（含原有用例）
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git reset
@@ -343,7 +343,7 @@ git commit -m "feat(desktop): add on-disk terminal history store"
 - Modify: `packages/desktop/src/main/pty-service.ts`
 - Test: `packages/desktop/src/main/pty-ownership.test.ts`
 
-- [ ] **Step 1: 写失败测试**（追加；复用文件里已有的 `makePty`、`makeWebContents`、`_setPtyForTest`。先读文件里 `_setPtyForTest` 的用法与现有 `beforeEach/afterEach`，沿用同样的设置方式）
+- [x] **Step 1: 写失败测试**（追加；复用文件里已有的 `makePty`、`makeWebContents`、`_setPtyForTest`。先读文件里 `_setPtyForTest` 的用法与现有 `beforeEach/afterEach`，沿用同样的设置方式）
 
 ```ts
 import { configureTerminalHistory } from "./pty-service.js";
@@ -425,12 +425,12 @@ describe("pty history", () => {
 
 `process: "-zsh"` 这条只有在 `resolveShell()` 解析出 zsh 时才成立。先读 `resolveShell()`；若测试环境 shell 不确定，在测试里用 `Object.assign(makePty(), { process: <resolveShell() 的 basename> })` 计算期望值，或给 `_setPtyForTest` 旁边加一个 `_setShellForTest`（仅测试用导出）。
 
-- [ ] **Step 2: 运行，确认失败**
+- **Step 2: 运行，确认失败**（当时的 TDD 步骤）
 
 Run: `cd packages/desktop && bun test ./src/main/pty-ownership.test.ts`
 Expected: FAIL，`configureTerminalHistory` 未导出
 
-- [ ] **Step 3: 实现**（`pty-service.ts`）
+- [x] **Step 3: 实现**（`pty-service.ts`）
 
 1. `IPty` 接口加 `readonly process?: string;`（node-pty 在 macOS/Linux 提供前台进程名）。
 2. 顶部导入：`import { basename } from "node:path";`（已有 `dirname, join`，并入同一行）与
@@ -554,12 +554,12 @@ export function ptyKill(
 
 （`ptyKill` 没有 `historyKey` 时也走 `"forget"`：`s.historyKey` 存在就删；这符合"用户关闭终端"的语义。）
 
-- [ ] **Step 4: 运行，确认通过**
+- [x] **Step 4: 运行，确认通过**
 
 Run: `cd packages/desktop && bun test ./src/main/pty-ownership.test.ts ./src/main/pty-resize-clamp.test.ts`
 Expected: PASS
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git reset
@@ -580,7 +580,7 @@ git commit -m "feat(desktop): restore and persist terminal scrollback in the pty
 - Modify: `packages/desktop/src/main/workspace-files-ipc.ts:94`
 - Modify: `packages/desktop/src/preload/index.ts:1441-1442`、`packages/desktop/src/preload/types.d.ts:1346`
 
-- [ ] **Step 1: 改共享类型**（`shared/pty.ts`）
+- [x] **Step 1: 改共享类型**（`shared/pty.ts`）
 
 ```ts
 export interface PtyStartRequest {
@@ -603,7 +603,7 @@ export interface PtyKillRequest {
 
 `TerminalCommands["pty/kill"]` 改为 `{ input: PtyKillRequest; result: { busy: string | null } }`。
 
-- [ ] **Step 2: 组合层**（`host/composition/terminals.ts`）
+- [x] **Step 2: 组合层**（`host/composition/terminals.ts`）
 
 - `hostedTerminals(host, list)` 加第三个参数 `historyDir?: string`，函数体开头：
   ```ts
@@ -633,7 +633,7 @@ export interface PtyKillRequest {
 
   （`historyKey` 复用 `assertValidPtySessionId`：必须以 `term:` 开头且只含路径安全字符。）
 
-- [ ] **Step 3: utility 注入目录**（`main/desktop-host/utility.ts:364`）
+- [x] **Step 3: utility 注入目录**（`main/desktop-host/utility.ts:364`）
 
 ```ts
 const terminals = hostedTerminals(
@@ -645,7 +645,7 @@ const terminals = hostedTerminals(
 
 （`join` 与 `codeShellHome` 在该文件已导入，执行前 `grep -n "from \"node:path\"" utility.ts` 确认。）
 
-- [ ] **Step 4: 旧 IPC 路径与 preload**
+- [x] **Step 4: 旧 IPC 路径与 preload**
 
 `workspace-files-ipc.ts:94`：
 
@@ -682,7 +682,7 @@ ipcMain.handle("pty:kill", (event, sessionId, opts) =>
   ): Promise<{ busy: string | null }>;
 ```
 
-- [ ] **Step 5: 类型检查 + 相关测试 + 契约测试**
+- [x] **Step 5: 类型检查 + 相关测试 + 契约测试**
 
 Run:
 
@@ -695,7 +695,7 @@ bun test ./tests 2>&1 | grep -E -i "ipc-contract|index.exports|architecture-budg
 Expected: 类型检查无新错误；pty 测试 PASS。契约测试若报 IPC 签名快照不一致，按测试提示更新快照（这是有意的签名变化），**不要抬高 IPC 通道数量上限**——本任务没有新增通道。
 （`typecheck` 脚本名以 `packages/desktop/package.json` 为准，先 `grep -n typecheck package.json`。）
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git reset
@@ -713,7 +713,7 @@ git commit -m "feat(desktop): pass terminal history keys and close probes throug
 - Create: `packages/desktop/src/renderer/panels/terminalTabsState.ts`
 - Test: `packages/desktop/src/renderer/panels/panelTabIds.test.ts`（追加）
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```ts
 import {
@@ -805,12 +805,12 @@ describe("terminal tabs state", () => {
 });
 ```
 
-- [ ] **Step 2: 运行，确认失败**
+- **Step 2: 运行，确认失败**（当时的 TDD 步骤）
 
 Run: `cd packages/desktop && bun test ./src/renderer/panels/panelTabIds.test.ts`
 Expected: FAIL，模块不存在
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 ```ts
 // packages/desktop/src/renderer/panels/terminalTabsState.ts
@@ -947,12 +947,12 @@ export function mergeLegacyTerminalTabs<T extends LegacyTab>(
 }
 ```
 
-- [ ] **Step 4: 运行，确认通过**
+- [x] **Step 4: 运行，确认通过**
 
 Run: `cd packages/desktop && bun test ./src/renderer/panels/panelTabIds.test.ts`
 Expected: PASS
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git reset
@@ -971,7 +971,7 @@ git commit -m "feat(desktop): model terminal sub-tabs as a restorable panel stat
 - Modify: `packages/desktop/src/renderer/app/appUtils.ts:94-97`
 - Test: `packages/desktop/src/renderer/transcripts.test.ts`（追加）
 
-- [ ] **Step 1: 写失败测试**（`transcripts.test.ts` 已有 localStorage 假实现；沿用其 `beforeEach` 设置。读文件开头确认假 localStorage 的写法后再追加）
+- [x] **Step 1: 写失败测试**（`transcripts.test.ts` 已有 localStorage 假实现；沿用其 `beforeEach` 设置。读文件开头确认假 localStorage 的写法后再追加）
 
 ```ts
 import { loadPanelState, savePanelState } from "./transcripts";
@@ -1019,12 +1019,12 @@ describe("panel state restore payload", () => {
 });
 ```
 
-- [ ] **Step 2: 运行，确认失败**
+- **Step 2: 运行，确认失败**（当时的 TDD 步骤）
 
 Run: `cd packages/desktop && bun test ./src/renderer/transcripts.test.ts`
 Expected: FAIL（`restore` 被丢弃）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `transcripts.ts`：
 
@@ -1079,12 +1079,12 @@ export function hydratePanelBucketState(bucket: string): PanelBucketState {
 
 `PanelBucketState.tabs` 的元素类型若不含 `restore`，在其定义处加 `restore?: unknown`（`grep -n "interface PanelBucketState" -A8 app/appUtils.ts`）。
 
-- [ ] **Step 4: 运行，确认通过**
+- [x] **Step 4: 运行，确认通过**
 
 Run: `cd packages/desktop && bun test ./src/renderer/transcripts.test.ts ./src/renderer/transcripts.quota.test.ts`
 Expected: PASS
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git reset
@@ -1103,7 +1103,7 @@ git commit -m "feat(desktop): persist per-tab restore payloads and fold legacy t
 - Modify: `packages/desktop/src/renderer/i18n/ns/panels.ts`（中英各加 3 条）
 - Test: `packages/desktop/src/renderer/panels/TerminalPanel.workspace.test.tsx`（追加；该文件已有 `window.codeshell` 假实现，给它补 `ptyKill`）
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `beforeEach` 的 `codeshell` 假对象里加：
 
@@ -1179,12 +1179,12 @@ describe("terminal lifecycle", () => {
 
 （该文件 `beforeEach` 把 `localStorage` 定义成 `configurable` 的对象，所以测试里可以直接改 `localStorage.getItem`。）
 
-- [ ] **Step 2: 运行，确认失败**
+- **Step 2: 运行，确认失败**（当时的 TDD 步骤）
 
 Run: `cd packages/desktop && bun test ./src/renderer/panels/TerminalPanel.workspace.test.tsx`
 Expected: FAIL，模块不存在
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 ```ts
 // packages/desktop/src/renderer/panels/terminalLifecycle.ts
@@ -1263,12 +1263,12 @@ i18n（`panels.ts`，`terminal:` 对象内；中文段在第 ~154 行附近，�
 
 若 i18n 有键一致性测试（`grep -rln "panels.ts" src/renderer/i18n/*.test.ts`），一并运行。
 
-- [ ] **Step 4: 运行，确认通过**
+- [x] **Step 4: 运行，确认通过**
 
 Run: `cd packages/desktop && bun test ./src/renderer/panels/TerminalPanel.workspace.test.tsx`
 Expected: PASS
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git reset
@@ -1287,7 +1287,7 @@ git commit -m "feat(desktop): confirm before closing busy terminals and forget t
 - Modify: `packages/desktop/src/renderer/panels/PanelRegistry.ts:52-79, 183-200`
 - Test: `packages/desktop/src/renderer/panels/TerminalPanel.workspace.test.tsx`
 
-- [ ] **Step 1: 改写/新增测试**
+- [x] **Step 1: 改写/新增测试**
 
 现有两个用例用 `<TerminalPanel cwd=… sessionId="term:bucket:1" />`。新接口是 `bucket` + `tabId`：把它们改成
 `<TerminalPanel cwd="/repo/.worktrees/feature" bucket="bucket" tabId="1" />`，期望的 `sessionId` 仍为 `"term:bucket:1@window-7"`，并在期望对象里加 `historyKey: "term:1"`。
@@ -1329,12 +1329,12 @@ describe("TerminalPanel sub-tabs", () => {
 
 `starts` 的类型加 `historyKey?: string`。
 
-- [ ] **Step 2: 运行，确认失败**
+- **Step 2: 运行，确认失败**（当时的 TDD 步骤）
 
 Run: `cd packages/desktop && bun test ./src/renderer/panels/TerminalPanel.workspace.test.tsx`
 Expected: FAIL
 
-- [ ] **Step 3: 实现 TerminalPanel.tsx**
+- [x] **Step 3: 实现 TerminalPanel.tsx**
 
 1. 把现有 `export function TerminalPanel(...)` 改名为内部 `function TerminalView(...)`，Props 改为：
 
@@ -1491,7 +1491,7 @@ export function TerminalPanel({
 
 （`ConfirmDialogOptions` 的字段名以 `renderer/ui/ConfirmDialog.tsx` 为准——先 `grep -n "interface ConfirmDialogOptions" -A12` 核对 `title/message/confirmLabel/destructive` 是否同名，不同就照实际字段改。`useOptionalConfirm` 在没有 `DialogProvider` 的测试里也能用。）
 
-- [ ] **Step 4: PanelRegistry**
+- [x] **Step 4: PanelRegistry**
 
 `PanelRenderContext` 加：
 
@@ -1522,12 +1522,12 @@ export function TerminalPanel({
       ),
 ```
 
-- [ ] **Step 5: 运行，确认通过**
+- [x] **Step 5: 运行，确认通过**
 
 Run: `cd packages/desktop && bun test ./src/renderer/panels/TerminalPanel.workspace.test.tsx ./src/renderer/panels/PanelRegistry.test.ts`
 Expected: PASS（`PanelRegistry.test.ts` 若断言终端非 singleton，按新语义更新该断言）
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git reset
@@ -1548,7 +1548,7 @@ git commit -m "feat(desktop): host several shells inside one terminal panel tab"
 
 先 `wc -l PanelArea.tsx`，确认改后不超过 1500 行（本任务净删除，应该更短）。
 
-- [ ] **Step 1: OpenTab 类型**（`:55-61`）
+- [x] **Step 1: OpenTab 类型**（`:55-61`）
 
 ```ts
 export interface OpenTab {
@@ -1563,7 +1563,7 @@ export interface OpenTab {
 }
 ```
 
-- [ ] **Step 2: 删除终端专用 UI**
+- [x] **Step 2: 删除终端专用 UI**
   - `:271` `const terminalTabs = …` 删除。
   - `:594-616` 外层 `onKeyDownCapture` 的 Ctrl+Tab 终端轮换整段删除（已移进 TerminalPanel）。
   - `:646-656` Tab 条 `if (tab.kind === "terminal") {…}` 分支删除（终端标签用注册表标题）。
@@ -1571,7 +1571,7 @@ export interface OpenTab {
   - `:699-710` 工具栏"新建终端"按钮删除。
   - `addTab` 里 `if (kind === "terminal") pendingShellFocus.current = tab.id;` 保留（新建终端标签后聚焦 xterm 的逻辑仍然适用）。
 
-- [ ] **Step 3: 关闭终端标签走确认流程**
+- [x] **Step 3: 关闭终端标签走确认流程**
 
 把现有 `closeTab` 函数体改名为 `removeTab(id: string): void`（内容不变），新 `closeTab`：
 
@@ -1596,7 +1596,7 @@ const closeTab = (id: string): void => {
 
 `bucket` 在 PanelArea 作用域里的变量名以实际为准（`entry.render({ bucket, … })` 处用的就是它）。导入 `useOptionalConfirm`、`closeTerminals`、`parseTerminalTabsState`。
 
-- [ ] **Step 4: 渲染上下文回写**
+- [x] **Step 4: 渲染上下文回写**
 
 `entry.render({...})`（`:955`）所在的子组件需要能更新 tabs。给它加两个 prop：`onTabRestoreChange: (tabId: string, value: unknown) => void` 与 `onRemoveTab: (tabId: string) => void`，由 PanelArea 传入：
 
@@ -1620,7 +1620,7 @@ const onTabRestoreChange = useCallback(
 
 确认 `usePanelBuckets.ts:631-646` 的保存逻辑是把整个 tab 对象交给 `savePanelState`（读 `:631-646`）；若它挑字段，就把 `restore` 也挑上。
 
-- [ ] **Step 5: 跑面板相关测试**
+- [x] **Step 5: 跑面板相关测试**
 
 Run:
 
@@ -1630,7 +1630,7 @@ cd packages/desktop && bun test ./src/renderer/panels/ ./src/renderer/app/
 
 Expected: PASS。原先断言"多个终端标签 / Ctrl+Tab 在 dock 层轮换 / 工具栏新建终端按钮"的用例，按新语义改成在 TerminalPanel 内部断言或删除；每改一个断言写清原因。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git reset
@@ -1648,7 +1648,7 @@ git commit -m "feat(desktop): one terminal tab per dock; close asks when shells 
 - Modify: `packages/desktop/src/renderer/app/useSessionNavigation.ts:293, :402`
 - Modify: `packages/desktop/src/renderer/app/useSessionHistorySync.ts:77`
 
-- [ ] **Step 1: 改调用点**
+- [x] **Step 1: 改调用点**
 
 三处 `clearPanelState(X)` 之前各加一行（`X` 为该处的 bucket 变量）：
 
@@ -1660,12 +1660,12 @@ void forgetSessionTerminals(X);
 
 **不要**改 `usePanelBuckets.ts:679` 的 `clearPanelState(sourceBucket)`：那里是草稿转正式会话时把面板状态搬走，不是丢弃。
 
-- [ ] **Step 2: 跑相关测试**
+- [x] **Step 2: 跑相关测试**
 
 Run: `cd packages/desktop && bun test ./src/renderer/app/`
 Expected: PASS。若某个测试的 `window.codeshell` 假对象没有 `ptyKill` 而报错，给该假对象补 `ptyKill: async () => ({ busy: null })`。
 
-- [ ] **Step 3: 提交**
+- [x] **Step 3: 提交**
 
 ```bash
 git reset
@@ -1678,7 +1678,7 @@ git commit -m "fix(desktop): end and forget a session's terminals when it is del
 
 ### Task 10: 全量验证与真机验收
 
-- [ ] **Step 1: 构建与全量测试**
+- **Step 1: 构建与全量测试**（#474 的必需 CI 已通过，正式版在最终候选上再跑）
 
 ```bash
 cd "$(git rev-parse --show-toplevel)"
@@ -1689,7 +1689,7 @@ cd ../.. && bun test packages tests 2>&1 | tail -30   # 不要裸 bun test（会
 
 Expected: 无新增失败。中文路径导致的 `URL.pathname` 两个已知失败（docker-candidate）不算回归。
 
-- [ ] **Step 2: 只格式化改过的文件**
+- **Step 2: 只格式化改过的文件**（当时的操作说明）
 
 ```bash
 git diff --name-only main... | grep -E '\.(ts|tsx)$' | xargs bunx prettier --write
@@ -1708,7 +1708,7 @@ git diff --stat
 6. 关掉一个子终端 → `ls ~/.code-shell/desktop/terminal-history/` 文件少一个；删除整个会话 → 该会话的终端文件全部消失。
 7. 旧版本留下的"多个终端标签"会话（若本机有）：打开后合并为一个终端标签 + 多个子终端。
 
-- [ ] **Step 4: 开 PR 前**
+- **Step 4: 开 PR 前**（当时的操作说明）
 
 ```bash
 bun test ./tests 2>&1 | grep -E -i "fail" | head
