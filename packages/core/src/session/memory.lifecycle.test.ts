@@ -14,7 +14,6 @@ function withBase<T>(fn: (base: string) => T): T {
   }
 }
 
-const DAY = 24 * 60 * 60 * 1000;
 
 describe("lifecycle frontmatter (createdAt/lastUsedAt/useCount/updateCount)", () => {
   it("save writes stable id and new lifecycle fields", () => {
