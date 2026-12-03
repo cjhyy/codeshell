@@ -1009,11 +1009,11 @@ export class CronScheduler {
    * does not disturb the existing timer. Returns false if the id is unknown.
    */
   runNow(id: string, assertCurrent?: (job: Readonly<CronJob>) => void): boolean {
-    if (!this.executionEnabled || (this.sharedConfigured && !this.sharedClock)) return false;
     if (assertCurrent && this.store) this.loadJobs();
     const job = this.jobs.get(id);
     if (!job) return false;
     assertCurrent?.(job);
+    if (!this.executionEnabled || (this.sharedConfigured && !this.sharedClock)) return false;
     // Run-stat bookkeeping is shared with scheduled fires; nextRun is left as-is
     // (a manual run shouldn't shift the next scheduled occurrence). force=true
     // so a paused job can still be run on demand.
