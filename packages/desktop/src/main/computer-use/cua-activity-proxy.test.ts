@@ -461,6 +461,23 @@ describe("CUA activity proxy", () => {
     expect(seen(responses[1])).toMatchObject({ id: 2, read: 3, args: { timeout_ms: 800 } });
   }, 10_000);
 
+  test("an explicitly shallow view does not trigger a second accessibility walk", async () => {
+    const server = await activityServer();
+    const [answer] = await runProxy(
+      server,
+      [
+        call(1, "get_window_state", {
+          pid: 1,
+          window_id: 2,
+          max_depth: 2,
+          tree_format: "elements",
+        }),
+      ],
+      SPARSE_THEN_FULL(),
+    );
+    expect(seen(answer)).toMatchObject({ id: 1, read: 1, args: { max_depth: 2 } });
+  });
+
   test("a failed re-read leaves the first answer in place", async () => {
     const server = await activityServer(true, OPEN);
     const responses = await runProxy(

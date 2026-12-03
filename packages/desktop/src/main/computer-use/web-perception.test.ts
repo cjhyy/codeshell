@@ -47,6 +47,10 @@ describe("web perception", () => {
     expect(sparseWebArea(result(web(2)))).toBe(true);
     // Grandchildren count: one direct child holding the rest of the page.
     expect(sparseWebArea(result(web(5)))).toBe(false);
+    expect(
+      sparseWebArea(result([...web(5), { element_index: 8, parent_index: 1, role: "AXWebArea" }])),
+    ).toBe(false);
+    expect(sparseWebArea({ structuredContent: { elements: web(1), truncated: true } })).toBe(false);
     expect(sparseWebArea(result([{ element_index: 0, role: "AXWindow" }]))).toBe(false);
     expect(sparseWebArea(result(web(0), true))).toBe(false);
     expect(sparseWebArea({ content: [] })).toBe(false);

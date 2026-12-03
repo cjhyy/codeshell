@@ -29,37 +29,43 @@ export function withReadBudget(request: unknown): JsonRecord | undefined {
   };
 }
 
-/** True when a successful window state contains a web area that is still
- * empty: the page's accessibility tree had not been built yet. */
+/** Retry a full read when the window's web content has not populated yet.
+ * An empty child frame can coexist with a fully usable document. */
 export function sparseWebArea(result: unknown): boolean {
   const value = record(result);
   if (!value || value.isError === true) return false;
   const content = record(value.structuredContent);
   // A diff read lists only changed rows: too few descendants proves nothing.
-  if (content?.since_status === "diff") return false;
+  if (
+    content?.since_status === "diff" ||
+    content?.since_status === "no_change" ||
+    content?.truncated === true
+  )
+    return false;
   const elements = content?.elements;
-  if (!Array.isArray(elements)) return false;
+  if (!Array.isArray(elements) || elements.length > 5_000) return false;
   const parents = new Map<unknown, unknown>();
-  const areas: unknown[] = [];
-  for (const raw of elements.slice(0, 5_000)) {
+  const descendants = new Map<unknown, number>();
+  for (const raw of elements) {
     const element = record(raw);
     if (!element) continue;
     parents.set(element.element_index, element.parent_index);
-    if (/web.?area/i.test(String(element.role))) areas.push(element.element_index);
+    if (/web.?area/i.test(String(element.role))) descendants.set(element.element_index, 0);
   }
-  if (!areas.length) return false;
-  const descendants = new Map<unknown, number>(areas.map((area) => [area, 0]));
+  if (!descendants.size) return false;
   for (const index of parents.keys()) {
     let parent = parents.get(index);
     for (let depth = 0; parent !== undefined && depth < 64; depth++) {
-      if (descendants.has(parent)) {
-        descendants.set(parent, descendants.get(parent)! + 1);
+      const count = descendants.get(parent);
+      if (count !== undefined) {
+        if (count + 1 >= SPARSE_WEB_AREA) return false;
+        descendants.set(parent, count + 1);
         break;
       }
       parent = parents.get(parent);
     }
   }
-  return [...descendants.values()].some((count) => count < SPARSE_WEB_AREA);
+  return true;
 }
 
 /** Where a geometry-shaped response keeps the structured elements the model

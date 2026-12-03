@@ -756,7 +756,14 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         const budgeted = withReadBudget(shaped?.request ?? base);
         const forwarded = budgeted ?? shaped?.request;
         if (forwarded) bytes = line(forwarded);
-        if (budgeted && !channel.gate()?.appGrants) {
+        // A deliberately filtered tree may contain an empty web area on a
+        // fully loaded page. Repeating the same query cannot expand its view.
+        if (
+          budgeted &&
+          !channel.gate()?.appGrants &&
+          call.args.display_only !== true &&
+          ["query", "max_elements", "max_depth"].every((key) => call.args[key] === undefined)
+        ) {
           rereads.set(call.id, budgeted);
           remember(rereads, 16);
         }
