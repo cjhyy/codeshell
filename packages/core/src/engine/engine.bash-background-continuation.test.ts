@@ -59,6 +59,15 @@ function harness(behavior?: "continue" | "wait_for_exit") {
         };
       }
       if (mainRequests === 2) {
+        if (behavior === undefined) {
+          expect(JSON.stringify(request.messages)).toContain("background_behavior is required");
+          return {
+            text: "Choose a background behavior before launch.",
+            toolCalls: [],
+            stopReason: "stop",
+            usage,
+          };
+        }
         const shellId = JSON.stringify(request.messages).match(/shell_id: (bg_\w+)/)?.[1];
         expect(shellId).toBeDefined();
         return {
@@ -150,31 +159,43 @@ describe("Bash background turn continuation", () => {
     }
   });
 
-  for (const behavior of [undefined, "wait_for_exit"] as const) {
-    test(`${behavior ?? "omitted behavior"} keeps the finite-task wait boundary`, async () => {
-      const h = harness(behavior);
-      try {
-        const result = await h.engine.run(
-          "Launch a finite background task and wait for its result",
-          {
-            onStream: (event) => h.events.push(event),
-          },
-        );
-        expect(h.mainRequests()).toBe(1);
-        expect(h.inspectedWhileRunning()).toBe(false);
-        expect(h.manager.listForSession(result.sessionId)[0]!.status).toBe("running");
-        expect(h.events).toContainEqual(
-          expect.objectContaining({
-            type: "turn_complete",
-            reason: "completed",
-            completionKind: "background_wait",
-          }),
-        );
-      } finally {
-        await h.close();
-      }
-    });
-  }
+  test("missing behavior returns the tool error to the model in the same turn", async () => {
+    const h = harness();
+    try {
+      const result = await h.engine.run("Launch a background task", {
+        onStream: (event) => h.events.push(event),
+      });
+      expect(result.text).toBe("Choose a background behavior before launch.");
+      expect(h.mainRequests()).toBe(2);
+      expect(h.manager.listForSession(result.sessionId)).toHaveLength(0);
+      expect(h.events).not.toContainEqual(
+        expect.objectContaining({ type: "turn_complete", completionKind: "background_wait" }),
+      );
+    } finally {
+      await h.close();
+    }
+  });
+
+  test("explicit wait_for_exit keeps the finite-task wait boundary", async () => {
+    const h = harness("wait_for_exit");
+    try {
+      const result = await h.engine.run("Launch a finite background task and wait for its result", {
+        onStream: (event) => h.events.push(event),
+      });
+      expect(h.mainRequests()).toBe(1);
+      expect(h.inspectedWhileRunning()).toBe(false);
+      expect(h.manager.listForSession(result.sessionId)[0]!.status).toBe("running");
+      expect(h.events).toContainEqual(
+        expect.objectContaining({
+          type: "turn_complete",
+          reason: "completed",
+          completionKind: "background_wait",
+        }),
+      );
+    } finally {
+      await h.close();
+    }
+  });
 });
 
 describe("background wake with work still running", () => {

@@ -67,7 +67,10 @@ describe("Bash multi-root sandbox", () => {
     } as unknown as ToolContext;
 
     await bashTool({ command: "echo foreground" }, context);
-    await bashTool({ command: "echo background", run_in_background: true }, context);
+    await bashTool(
+      { command: "echo background", run_in_background: true, background_behavior: "continue" },
+      context,
+    );
 
     expect(resolvedConfigs).toHaveLength(1);
     const expandedRoots = expandConfig(resolvedConfigs[0]!, primary).writableRoots;

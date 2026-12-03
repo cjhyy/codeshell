@@ -11,7 +11,7 @@
     "kind": "self-contained",
     "status": "exposed",
     "reason": "Same argument as Read, and it is the tool where it matters most: the runtime's own shell runs under the runtime's approval policy, which the user did not configure and cannot see. Routing a shell call through ToolExecutor puts it under the user's own permission rules and the approval UI. Note this does NOT remove the runtime's own shell — it adds a governed alternative.",
-    "contractFingerprint": "d8bf6298adc991af06e4f35269985a71cb62134fbc173b0d25e880e1eb27a9b9"
+    "contractFingerprint": "c9ca9b5756420f7e8c6a9ecc70952974286400999c6dcf689a61549c79d8bf3d"
   },
   {
     "tool": "BashOutput",

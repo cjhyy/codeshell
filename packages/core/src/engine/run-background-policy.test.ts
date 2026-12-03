@@ -18,7 +18,11 @@ test("per-turn background prohibition is enforced by the real Bash tool and does
       expect(context.allowBackgroundShells).toBe(base && perRun !== false);
       if (!context.allowBackgroundShells) {
         const result = await bashTool(
-          { command: "echo should-not-run", run_in_background: true },
+          {
+            command: "echo should-not-run",
+            run_in_background: true,
+            background_behavior: "continue",
+          },
           context,
         );
         expect(result).toMatchObject({ ok: false });
