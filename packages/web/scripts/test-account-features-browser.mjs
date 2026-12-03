@@ -189,7 +189,8 @@ try {
     fixture.calls.some((call) => call.path.endsWith("/cloud-tickets")),
     false,
   );
-  await fixture.page.getByRole("button", { name: "账号设置", exact: true }).last().click();
+  await fixture.page.getByLabel("打开账号菜单").click();
+  await fixture.page.getByRole("button", { name: "账号设置", exact: true }).click();
   await fixture.page.getByRole("button", { name: "连接", exact: true }).click();
   assert.equal(
     fixture.calls.some((call) => call.path.endsWith("/links")),
@@ -204,7 +205,7 @@ try {
     },
   });
   await fixture.page.goto(origin);
-  await fixture.page.getByRole("button", { name: "选择云端或其他电脑", exact: true }).click();
+  await fixture.page.getByRole("button", { name: "连接我的电脑", exact: true }).click();
   await fixture.page.getByRole("heading", { name: "选择云端或电脑", exact: true }).waitFor();
   await fixture.page.getByRole("button", { name: "连接 测试电脑", exact: true }).waitFor();
   assert.equal(
@@ -226,7 +227,7 @@ try {
   fixture.state.offline = true;
   await fixture.page.evaluate(() => globalThis.dispatchEvent(new globalThis.Event("focus")));
   await fixture.page.getByRole("button", { name: "重试连接账号服务" }).waitFor();
-  await fixture.page.getByRole("button", { name: "选择云端或其他电脑", exact: true }).click();
+  await fixture.page.getByRole("button", { name: "连接我的电脑", exact: true }).click();
   assert.equal(
     await fixture.page.getByRole("button", { name: "刷新电脑列表", exact: true }).isDisabled(),
     true,

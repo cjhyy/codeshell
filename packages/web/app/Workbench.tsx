@@ -133,13 +133,14 @@ export function Workbench({
   const navigationSessions = controller.navigationSessions ?? sessions;
   const sessionSidebar = useSessionSidebar(controller.workspaceKey, sessions, navigationSessions);
   const hub = controller.workspaceApi;
+  const plainChat = controller.host === "cloud-chat";
   const fileTransfer = useComposerFileTransfer(
     hub && !controller.uploadBusy && connection === "open" && !controller.readOnly,
     controller.addFiles,
   );
   const currentController = React.useRef(controller);
   currentController.current = controller;
-  const hostLabel = controller.host === "desktop" ? "桌面" : "服务端";
+  const hostLabel = plainChat ? "云端" : controller.host === "desktop" ? "桌面" : "服务端";
   const [devicesOpen, setDevicesOpen] = React.useState(false);
   const historyFocus = useHistoryActionFocus();
   const historyHandoff = React.useRef<{
@@ -154,7 +155,9 @@ export function Workbench({
   const [logoutOpen, setLogoutOpen] = React.useState(false);
   const navigation = useWorkbenchNavigation(
     controller.workspaceKey,
-    controller.host === "desktop" ? undefined : { projectId: getApiProject(), sessionId: activeId },
+    controller.host === "desktop" || plainChat
+      ? undefined
+      : { projectId: getApiProject(), sessionId: activeId },
   );
   const {
     route,
@@ -163,7 +166,7 @@ export function Workbench({
     pending: pendingNavigation,
     guard: requestNavigation,
   } = navigation;
-  const view = route.view;
+  const view = plainChat ? "chat" : route.view;
   const settingsSection = route.section ?? "overview";
   // A Panel belongs to the project and conversation selected when it was opened,
   // not whichever conversation the user happens to be reading now.
@@ -682,7 +685,7 @@ export function Workbench({
           </span>
           <strong>CodeShell</strong>
           <span className="hub-badge">
-            {cloudAccount
+            {cloudAccount || plainChat
               ? "Cloud"
               : controller.host === "desktop"
                 ? "Desktop"
@@ -726,7 +729,7 @@ export function Workbench({
                 }}
               >
                 <WorkbenchIcon name="folder" />
-                <span>返回项目列表</span>
+                <span>{plainChat ? "云端项目" : "返回项目列表"}</span>
               </button>
             ) : null}
             <button className="nav-button new-chat-button" onClick={startNewSession}>
@@ -808,8 +811,8 @@ export function Workbench({
               </>
             ) : null}
           </nav>
-          <div className="rail-section-label">工作区</div>
-          {hub ? (
+          {plainChat ? null : <div className="rail-section-label">工作区</div>}
+          {plainChat ? null : hub ? (
             <button
               className="workspace-button"
               title={workspaceCwd ?? undefined}
@@ -1601,7 +1604,7 @@ export function Workbench({
               </div>
             </footer>
             <div className="composer-caption">
-              <span>任务在{hostLabel}工作区执行</span>
+              <span>{plainChat ? "云端对话" : `任务在${hostLabel}工作区执行`}</span>
               <span>Enter 发送 · Shift + Enter 换行</span>
             </div>
           </div>

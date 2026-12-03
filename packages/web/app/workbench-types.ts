@@ -26,7 +26,7 @@ export type HistoryDetailLoader = (reference: string) => Promise<HistoryDetail>;
 /** Host adapters supply existing transport state; the browser workbench owns
  * navigation, focus, message rendering and the composer for every host. */
 export interface WorkbenchController {
-  host: "hub" | "desktop" | "legacy";
+  host: "hub" | "desktop" | "legacy" | "cloud-chat";
   /** Shared Desktop terminals; only a Desktop host offers them. */
   terminal?: RemoteTerminalChannel;
   workspaceApi: boolean;

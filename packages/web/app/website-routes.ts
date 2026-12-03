@@ -41,8 +41,16 @@ export function websiteCloudSelected(url: URL): boolean {
   if (url.searchParams.get("target") === "choose") return false;
   if (url.searchParams.get("target") === "cloud" || validProjectId(url.searchParams.get("project")))
     return true;
-  // Preserve existing private Host/root entry. Public /app starts with a choice.
   return !isPublicWebsiteOrigin(url) && !["/app", "/app/"].includes(url.pathname);
+}
+
+export function websitePlainChatSelected(url: URL): boolean {
+  return (
+    isPublicWebsiteOrigin(url) &&
+    url.searchParams.get("target") !== "choose" &&
+    websiteComputerTarget(url) === undefined &&
+    !websiteCloudSelected(url)
+  );
 }
 
 /** Registration accepts no callback, redirect, token or mode from the URL. */

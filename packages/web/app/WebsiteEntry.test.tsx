@@ -27,11 +27,38 @@ async function mount(
   options: { role?: "admin" | "member"; cloudOffline?: boolean; cloudSessionMs?: number } = {},
 ) {
   ensureMiniDom();
+  const originalMatchMedia = Object.getOwnPropertyDescriptor(window, "matchMedia");
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  });
+  cleanup.push(() => {
+    if (originalMatchMedia) Object.defineProperty(window, "matchMedia", originalMatchMedia);
+    else Reflect.deleteProperty(window, "matchMedia");
+  });
   const redirects: string[] = [];
   const location = Object.assign(new URL(address), {
     replace: (destination: string) => redirects.push(destination),
   });
   const origin = location.origin;
+  const previousHistory = Object.getOwnPropertyDescriptor(window, "history");
+  Object.defineProperty(window, "history", {
+    configurable: true,
+    value: {
+      state: null,
+      replaceState(_data: unknown, _title: string, value: string) {
+        location.href = new URL(value, location).href;
+      },
+      pushState(_data: unknown, _title: string, value: string) {
+        location.href = new URL(value, location).href;
+      },
+    },
+  });
+  cleanup.push(() => {
+    if (previousHistory) Object.defineProperty(window, "history", previousHistory);
+    else Reflect.deleteProperty(window, "history");
+  });
+
   const descriptor = Object.getOwnPropertyDescriptor(window, "location");
   Object.defineProperty(window, "location", { configurable: true, value: location });
   cleanup.push(() =>
@@ -142,6 +169,8 @@ async function mount(
       });
     }
     if (path === "/api/v1/cloud-browser/logout") return Response.json({ ok: true });
+    if (path === "/api/v1/account/web/chat")
+      return Response.json({ dialogs: [], model: null, provider: null });
     if (path === "/api/v1/projects")
       return Response.json({ runtime: "docker", available: true, projects: [] });
     if (path === "/api/v1/cloud-browser/environment") return Response.json({}, { status: 404 });
@@ -201,6 +230,20 @@ test("the official homepage renders independently of unavailable Account and Clo
   expect(text(view.container)).toContain("沪ICP备2026060456号-1");
   expect(text(view.container)).not.toContain("正在连接工作台");
   expect(view.calls).toEqual(["/api/v1/account/web/session"]);
+});
+
+test("the signed-in public workbench opens ordinary chat without a project runtime", async () => {
+  const view = await mount("https://codeshell.site/app", "cloud", { role: "member" });
+  expect(view.calls).toContain("/api/v1/account/web/chat");
+  expect(view.calls).not.toContain("/api/v1/account/web/cloud-tickets");
+  expect(view.calls).not.toContain("/api/v1/projects");
+  expect(view.calls.some((path) => path.includes("/remote-hosts"))).toBe(false);
+});
+
+test("public login remains reachable when Cloud is unavailable", async () => {
+  const view = await mount("https://codeshell.site/app", "cloud", { cloudOffline: true });
+  expect(view.redirects).toContain("/login");
+  expect(view.calls.some((path) => path.startsWith("/api/v1/cloud-browser/"))).toBe(false);
 });
 
 test("the official administrator landing page works with Cloud unavailable and never requests Cloud authority", async () => {

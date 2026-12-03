@@ -9,6 +9,25 @@
   position: relative;
   margin-bottom: 32px;
 }
+.projects-toolbar {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+}
+.projects-toolbar .auth-brand {
+  margin-bottom: 0;
+}
+.projects-toolbar .environment-switcher {
+  min-width: 0;
+  max-width: 100%;
+  justify-self: end;
+}
+.projects-brand {
+  display: inline-flex;
+  color: inherit;
+  text-decoration: none;
+}
 .projects-header h1 {
   margin: 24px 0 10px;
   font-size: 28px;

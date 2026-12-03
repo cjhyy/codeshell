@@ -86,6 +86,8 @@ async function mount(width, theme) {
     signedIn: false,
     failStart: true,
     projects: [],
+    dialogsById: new Map(),
+    chatModel: null,
     configuration: {
       workspace: { path: "/owned", settingsScope: "local", skillDirectories: [] },
       defaults: {},
@@ -187,6 +189,46 @@ async function mount(width, theme) {
     }
     if (pathname === "/api/v1/cloud-browser/logout") return json({ ok: true });
     if (pathname === "/api/v1/account/web/overview") return json(session().overview);
+    if (pathname === "/api/v1/account/web/chat/model") {
+      assert.equal(request.method(), "PUT");
+      const body = request.postDataJSON();
+      assert.equal(body.model, "fixture-model");
+      assert.equal(body.provider, "deepseek");
+      assert.equal(body.key, "sk-isolated-browser-fixture");
+      state.chatModel = body.model;
+      return json({ model: state.chatModel, provider: "deepseek" });
+    }
+    if (pathname === "/api/v1/account/web/chat")
+      return json({
+        model: state.chatModel,
+        provider: state.chatModel ? "deepseek" : null,
+        dialogs: [...state.dialogsById].map(([id, turns]) => ({
+          id,
+          title: turns[0].prompt,
+          turnCount: turns.length,
+          model: "fixture-model",
+          created: 1000,
+          updated: 1001,
+        })),
+      });
+    if (pathname.startsWith("/api/v1/account/web/chat/dialogs/")) {
+      const id = pathname.split("/").at(-1);
+      if (request.method() === "POST") {
+        const body = request.postDataJSON();
+        assert.equal(state.chatModel, "fixture-model");
+        assert.equal(body.key, undefined);
+        const turns = state.dialogsById.get(id) ?? [];
+        turns.push({
+          id: body.turnId,
+          seq: turns.length + 1,
+          prompt: body.text,
+          reply: "这是一条普通云端回复。",
+        });
+        state.dialogsById.set(id, turns);
+        return json({ turns });
+      }
+      return json({ turns: state.dialogsById.get(id) ?? [] });
+    }
     if (pathname === "/api/v1/account/web/cloud-tickets")
       return json({
         ticket: "T".repeat(43),
@@ -327,11 +369,29 @@ try {
     await visibility.click();
     await shot(page, `${prefix}-02-register`);
     await page.getByRole("button", { name: "创建账号", exact: true }).click();
-    await page.getByRole("heading", { name: "选择云端或电脑" }).waitFor();
-    await page.getByRole("button", { name: "进入云端" }).click();
-    await page.getByRole("heading", { name: "按需使用云端" }).waitFor();
+    await page.getByLabel("任务内容", { exact: true }).fill("先问一个普通问题");
+    assert.equal(new URL(page.url()).searchParams.has("target"), false);
+    await page.getByRole("button", { name: "发送", exact: true }).click();
+    await page.getByLabel("模型服务", { exact: true }).selectOption("deepseek");
+    await page.getByLabel("模型名称", { exact: true }).fill("fixture-model");
+    await page.getByLabel("API Key", { exact: true }).fill("sk-isolated-browser-fixture");
+    await page
+      .getByRole("dialog", { name: "连接模型服务" })
+      .getByRole("button", { name: "保存模型", exact: true })
+      .click();
+    await page.getByRole("button", { name: "发送", exact: true }).click();
+    await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
+    assert.ok(
+      !calls.some(
+        (call) => call.path.endsWith("/cloud-tickets") || call.path.startsWith("/api/v1/projects"),
+      ),
+    );
+    if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
+    await page.getByRole("button", { name: "云端项目", exact: true }).click();
+    await page.getByRole("heading", { name: "为第一个想法，建一个工作区" }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("target"), "cloud");
     await page.getByLabel("工作区名称", { exact: true }).fill("我的第一个工作区");
-    await shot(page, `${prefix}-03-workspace`);
+    await shot(page, `${prefix}-03-project`);
     await page.getByRole("button", { name: "创建并打开", exact: true }).click();
     await page.getByText(/工作区已创建，启动尚未完成/).waitFor();
     await page.getByRole("button", { name: "启动并打开", exact: true }).click();
@@ -403,8 +463,9 @@ try {
       .locator("..")
       .getByRole("link", { name: "进入工作台", exact: true })
       .click();
-    await page.getByRole("heading", { name: "选择云端或电脑" }).waitFor();
-    await page.getByRole("button", { name: "进入云端" }).click();
+    await page.getByLabel("任务内容", { exact: true }).waitFor();
+    if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
+    await page.getByRole("button", { name: "云端项目", exact: true }).click();
     await page.getByLabel("任务内容", { exact: true }).waitFor();
     assert.equal(new URL(page.url()).pathname, "/app");
     assert.equal(
@@ -437,7 +498,7 @@ try {
     JSON.stringify(
       {
         results: [
-          "register → create → startup retry → model connection → default → retained draft → owned reply → returning user",
+          "register → ordinary chat without Docker → cloud project → first task → startup retry → model connection → default → retained draft → owned reply → returning user",
           "desktop light and mobile dark fit the viewport",
         ],
         errors,
