@@ -127,7 +127,7 @@ export interface BrowserActionRequest {
   show?: "hidden" | "panel";
 }
 
-/** Resolve a target webContents and authorize external writes. Injected so
+/** Resolve the built-in target and its current control grant. Injected so
  *  tests don't need Electron / the real settings store. */
 export interface AutomationDeps {
   /** Grant and control generations captured by the caller; checked after waits. */
@@ -144,19 +144,8 @@ export interface AutomationDeps {
    * human is needed. Policy enforcement remains the bridge owner's job.
    */
   backgroundBridge?: BrowserBridge;
-  /** Writes to an external browser require explicit approval. */
-  strictApproval?: () => boolean;
-  /**
-   * Ask whether this Session may still WRITE the active tab (§3.2). Optional:
-   * a host with no lease wiring stays permissive, exactly as before.
-   * Read-only actions never consult it — observation must not contend for a
-   * writer lock.
-   */
-  validateTabControl?: () => Promise<{ ok: true } | { ok: false; reason: string }>;
   /** Domain whitelist / policy (read from settings). */
   policy: () => BrowserAutomationPolicy;
-  /** Approve a write when strictApproval is enabled. */
-  approve?: (summary: string) => Promise<boolean>;
   /**
    * Open the browser panel (and optionally navigate to `url`) when no guest is
    * active yet, then resolve once a guest attaches (or reject/false on timeout).
@@ -282,25 +271,6 @@ async function performBrowserAction(
       detail: "This field requires human input.",
     });
   }
-  const externalWrite = deps.strictApproval?.() === true && isWriteAction(req.action);
-  if (externalWrite) {
-    const ok = await requestApproval(deps, `External browser write: ${req.action}`);
-    if (!ok) return JSON.stringify({ ok: false, detail: "External browser write declined" });
-  }
-
-  // Exclusive-writer check, last gate before execution. Only writes consult
-  // it: the dangerous case is not a stolen tab but a MOVED one — the user
-  // navigates between turns and the agent resumes typing into another page.
-  if (deps.validateTabControl && isWriteAction(req.action)) {
-    const control = await deps.validateTabControl();
-    if (!control.ok) {
-      return JSON.stringify({
-        ok: false,
-        detail: `browser tab control unavailable: ${control.reason}`,
-      });
-    }
-  }
-
   // Reuse the per-guest driver so the snapshot's ref map survives into the
   // following click/type calls (each is a separate worker request).
   try {
@@ -502,15 +472,6 @@ export async function dispatchBrowserBridgeAction(
       ok: false,
       detail: error instanceof Error ? error.message : String(error),
     });
-  }
-}
-
-async function requestApproval(deps: AutomationDeps, summary: string): Promise<boolean> {
-  if (!deps.approve) return false; // no approver → refuse (fail-closed)
-  try {
-    return await deps.approve(summary);
-  } catch {
-    return false;
   }
 }
 
