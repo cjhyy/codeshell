@@ -153,7 +153,7 @@ const automation = new HostAutomationRuns({
       });
   },
   drain: () => output.drain(),
-});
+}, new URL("./automation-worker.mjs", import.meta.url));
 const scheduler = new HostScheduler(schedulerPorts.port1, automation);
 const ruleScheduler = hostedMimiRuleScheduler({
   petDir: join(dirname(process.argv[2]), "pet"),
