@@ -390,7 +390,7 @@ setOnLine((m) => {
     await expect(runtime.steer("too late")).rejects.toThrow("No active");
   });
 
-  test("sends client id and local image attachments through turn/start", async () => {
+  test("sends images once as native inputs and keeps PDF paths in turn/start", async () => {
     const file = fakeServerScript(`
       let captured = null;
       setOnLine((m) => {
@@ -416,14 +416,31 @@ setOnLine((m) => {
     const turn = await runtime.send({
       text: "inspect",
       clientMessageId: "client-1",
-      attachments: [{ path: "/tmp/example.png", kind: "image", mime: "image/png" }],
+      attachments: [
+        { path: "/tmp/example.png", kind: "image" },
+        { path: "/tmp/evidence.pdf", kind: "file", mime: "application/pdf" },
+        { path: "/tmp/scan", mime: "IMAGE/JPEG", detail: "high" },
+      ],
     });
     await turn.done;
     const captured = (await (
       runtime as unknown as { client: { request(m: string): Promise<unknown> } }
-    ).client.request("collect")) as { clientUserMessageId?: string; input?: unknown[] };
+    ).client.request("collect")) as {
+      clientUserMessageId?: string;
+      input: Array<{ type: string; text?: string }>;
+    };
     expect(captured.clientUserMessageId).toBe("client-1");
-    expect(captured.input).toContainEqual({ type: "localImage", path: "/tmp/example.png" });
+    expect(captured.input).toEqual([
+      {
+        type: "text",
+        text_elements: [],
+        text: expect.stringContaining("- file: /tmp/evidence.pdf"),
+      },
+      { type: "localImage", path: "/tmp/example.png" },
+      { type: "localImage", path: "/tmp/scan", detail: "high" },
+    ]);
+    expect(captured.input[0].text).not.toContain("/tmp/example.png");
+    expect(captured.input[0].text).not.toContain("/tmp/scan");
   });
 
   test("send() before start() is refused", async () => {
