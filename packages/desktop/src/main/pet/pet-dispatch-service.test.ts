@@ -1994,6 +1994,79 @@ describe("PetDispatchService", () => {
     ]);
   });
 
+  test.each([true, false])(
+    "launches only final pending work and commits one WeChat reply (final items present: %s)",
+    async (retained) => {
+      const starts: Array<{ task: string; workspacePath: string | null }> = [];
+      const replies: string[] = [];
+      const text = retained ? "下载和安装说明都已安排。" : "这几项都撤回了。";
+      const service = new PetDispatchService({
+        metadata: { ensure: async () => ({ petSessionId: "pet-launch-replay" }) },
+        aggregator: {
+          getSnapshot: () => snapshot,
+          resolveNavigation: async () => ({ status: "not-found" }),
+        },
+        hostCwd: "/safe/pet",
+        listWorkspaces: async () => [
+          { path: "/work/video", name: "Video" },
+          { path: "/work/docs", name: "Docs" },
+        ],
+        worker: {
+          requestWorker: async (_method, params) => {
+            const workspaces = params.petWorkspaces as Array<{ name: string; id: string }>;
+            const workspace = (name: string) => workspaces.find((entry) => entry.name === name)!.id;
+            const stale = { workspaceId: workspace("Video"), objective: "已经撤回的旧任务" };
+            return {
+              ok: true,
+              result: {
+                reason: "completed",
+                petWorkDelegation: stale,
+                extensions: {
+                  pet: {
+                    workDelegation: stale,
+                    workDelegations: retained
+                      ? [
+                          { workspaceId: workspace("Video"), objective: "下载视频" },
+                          { workspaceId: workspace("Docs"), objective: "改 README 安装步骤" },
+                        ]
+                      : [],
+                    hostActions: [{ kind: "gatewayReply", payload: { text } }],
+                  },
+                },
+              },
+            };
+          },
+        },
+        startWorkSession: async (request) => {
+          starts.push({ task: request.task, workspacePath: request.workspacePath });
+          return { sessionId: "started-" + starts.length, cwd: request.workspacePath! };
+        },
+        hostActions: {
+          gatewayReply: async (payload) => {
+            replies.push(payload.text);
+            return { text: payload.text };
+          },
+        },
+      });
+      const result = await service.dispatch({
+        type: "chat",
+        message: "按最后确认的任务办理",
+        clientMessageId: "final-pending",
+        source: { ...imSource("owner"), isDirectMessage: true },
+      });
+      expect(result.ok).toBe(true);
+      expect(starts).toEqual(
+        retained
+          ? [
+              { task: "下载视频", workspacePath: "/work/video" },
+              { task: "改 README 安装步骤", workspacePath: "/work/docs" },
+            ]
+          : [],
+      );
+      expect(replies).toEqual([text]);
+    },
+  );
+
   test("keeps every actual started session in the bounded partial-launch receipt", async () => {
     let receiptWorld: Record<string, any> = {};
     let runtimeLength = 0;
