@@ -61,6 +61,44 @@ export function browserTabRequest(request: unknown): JsonRecord | undefined {
   };
 }
 
+interface NativeChromeTab {
+  title: string;
+  selected: boolean;
+  element_token: string;
+  positionKey?: string;
+}
+
+/** Chrome can expose several copies of its whole tab strip in a single AX
+ * window. Two occurrences of the same selected tab suggest a period. Only
+ * discard rows when every subsequent title, selection and frame repeats in
+ * strip order. This preserves actual same-title tabs, even in a dense strip. */
+function firstTabStrip(rows: NativeChromeTab[]): NativeChromeTab[] {
+  const first = rows.findIndex((tab) => tab.selected);
+  const selected = rows[first];
+  if (!selected?.positionKey) return rows;
+  const next = rows.findIndex(
+    (tab, i) =>
+      i > first &&
+      tab.selected &&
+      tab.positionKey === selected.positionKey &&
+      tab.title === selected.title,
+  );
+  if (next < 0) return rows;
+  const period = next - first;
+  for (let i = period; i < rows.length; i++) {
+    const tab = rows[i]!;
+    const previous = rows[i - period]!;
+    if (
+      !tab.positionKey ||
+      tab.positionKey !== previous.positionKey ||
+      tab.selected !== previous.selected ||
+      tab.title !== previous.title
+    )
+      return rows;
+  }
+  return rows.slice(0, period);
+}
+
 /** Chrome also uses AXTabButton for tabs inside a web page. Only native
  * strip rows can select an actual browser tab. Tokens belong to this read. */
 export function browserTabResponse(
@@ -72,9 +110,7 @@ export function browserTabResponse(
   if (!result || result.isError === true) return message;
   const state = record(result.structuredContent) ?? {};
   const rows = Array.isArray(state.elements) ? state.elements : [];
-  const tabs: { title: string; selected: boolean; element_token: string }[] = [];
-  const needle = search.trim().toLowerCase();
-  let observed = 0;
+  const nativeRows: NativeChromeTab[] = [];
   for (const row of rows) {
     const tab = record(row);
     if (
@@ -88,28 +124,39 @@ export function browserTabResponse(
       tab.element_token !== `${state.snapshot_id}:${tab.element_index}`
     )
       continue;
-    observed++;
-    const title = String(tab.title || tab.label || "");
-    if (title.toLowerCase().includes(needle)) {
-      tabs.push({
-        title: title.slice(0, 300),
-        selected: tab.selected === true || tab.value === "1" || tab.value === 1,
-        element_token: tab.element_token,
-      });
-    }
+    const frame = record(tab.frame);
+    const rect = frame && [frame.x, frame.y, frame.w, frame.h];
+    nativeRows.push({
+      title: String(tab.title || tab.label || ""),
+      selected: tab.selected === true || tab.value === "1" || tab.value === 1,
+      element_token: tab.element_token,
+      positionKey:
+        rect?.every(Number.isFinite) && Number(frame?.w) > 0 && Number(frame?.h) > 0
+          ? rect.join(",")
+          : undefined,
+    });
   }
+  const strip = firstTabStrip(nativeRows);
+  const needle = search.trim().toLowerCase();
+  const tabs = strip.filter((tab) => tab.title.toLowerCase().includes(needle));
   // Keep the selected tab in view even in a window with hundreds of tabs.
   tabs.sort((a, b) => Number(b.selected) - Number(a.selected));
   const inventory = {
     pid: state.pid,
     window_id: state.window_id,
     snapshot_id: state.snapshot_id,
-    observed_tabs: observed,
+    observed_tabs: strip.length,
     matching_tabs: tabs.length,
-    tabs: tabs.slice(0, 40),
+    tabs: tabs
+      .slice(0, 40)
+      .map(({ title, selected, element_token }) => ({
+        title: title.slice(0, 300),
+        selected,
+        element_token,
+      })),
     partial:
       !chromium ||
-      !observed ||
+      !strip.length ||
       state.truncated === true ||
       state.elements_complete === false ||
       tabs.length > 40,

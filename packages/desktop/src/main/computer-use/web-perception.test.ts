@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  browserTabResponse,
   modelFacingResponse,
   sparseWebArea,
   WINDOW_STATE_TIMEOUT_MS,
@@ -40,6 +41,41 @@ describe("web perception", () => {
       withReadBudget({ ...state(), params: { name: "click", arguments: {} } }),
     ).toBeUndefined();
     expect(withReadBudget({ jsonrpc: "2.0", id: 1, method: "tools/list" })).toBeUndefined();
+  });
+
+  test("duplicate AX strips collapse while identical titles in distinct tabs stay selectable", () => {
+    const rows = Array.from({ length: 12 }, (_, i) => ({
+      role: "AXRadioButton",
+      subrole: "AXTabButton",
+      element_index: i,
+      element_token: `s00000001:${i}`,
+      title: i % 3 === 1 ? "NASA" : "Same title",
+      frame: { x: (i % 3) * 50, y: 0, w: 50, h: 30 },
+      selected: i % 3 === 1,
+    }));
+    const view = (elements: typeof rows, search: string) => {
+      const result = browserTabResponse(
+        { result: { structuredContent: { elements, snapshot_id: "s00000001" } } },
+        search,
+        true,
+      );
+      return (
+        result.result as {
+          structuredContent: { observed_tabs: number; tabs: { element_token: string }[] };
+        }
+      ).structuredContent;
+    };
+    expect(view(rows, "NASA")).toMatchObject({
+      observed_tabs: 3,
+      tabs: [{ element_token: "s00000001:1" }],
+    });
+    expect(view(rows, "same").tabs.map((t) => t.element_token)).toEqual([
+      "s00000001:0",
+      "s00000001:2",
+    ]);
+    expect(view(rows.slice(0, 8), "").observed_tabs).toBe(3);
+    rows[10]!.title = "different tab";
+    expect(view(rows, "").observed_tabs).toBe(12);
   });
 
   test("only an empty web area is sparse", () => {
