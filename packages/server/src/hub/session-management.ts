@@ -1,11 +1,11 @@
+import { listHubSessionEntries } from "./indexed-session-list.js";
+import type { SessionIndex } from "../session-index.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   SessionFileError,
   readSessionFileSync,
-  sessionListStorage,
 } from "@cjhyy/code-shell-host/session-files";
 import {
-  listSessionEntries,
   withoutContextEvents,
   withoutLocalContextState,
 } from "@cjhyy/code-shell-core/internal";
@@ -111,6 +111,7 @@ export function createHubSessions(options: {
   isAuthorized: (req: IncomingMessage) => Promise<boolean>;
   isRunning: (sessionId: string) => boolean;
   onChanged: (sessionId: string) => void;
+  sessionIndex?: () => SessionIndex;
 }) {
   const sessionRootDir = resolve(options.sessionRootDir);
   const manager = new SessionManager(sessionRootDir);
@@ -188,7 +189,7 @@ export function createHubSessions(options: {
     }
     const customTitles = await titles.listTitles();
     const search = query.toLocaleLowerCase();
-    const entries = listSessionEntries(
+    const entries = await listHubSessionEntries(
       sessionRootDir,
       limit + 1,
       {
@@ -203,7 +204,7 @@ export function createHubSessions(options: {
                 .includes(search)
           : undefined,
       },
-      sessionListStorage(sessionRootDir),
+      options.sessionIndex?.(),
     );
     const page = entries.slice(0, limit);
     const last = page.at(-1);
