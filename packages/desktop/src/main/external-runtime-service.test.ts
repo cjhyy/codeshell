@@ -3415,6 +3415,54 @@ describe("ExternalRuntimeService", () => {
     expect(starts[0]!.developerInstructions).toContain("never launch codex exec");
   });
 
+  test.each(["claude-code", "codex"] as const)(
+    "freezes the authorized memory index at %s startup",
+    async (kind) => {
+      let snapshot = "first memory index";
+      const roots: string[] = [];
+      const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
+        readMemoryIndex: async (scope: { projectDir: string }) => {
+          roots.push(scope.projectDir);
+          return snapshot;
+        },
+      });
+      const start = { ...request, kind };
+      await svc.ensure(start);
+      snapshot = "updated memory index";
+      await svc.ensure(start);
+      await svc.send(start.sessionId, "continue");
+      expect(roots).toEqual([request.cwd]);
+      expect(starts).toHaveLength(1);
+      expect(starts[0]!.developerInstructions).toContain("first memory index");
+      expect(starts[0]!.developerInstructions).not.toContain("updated memory index");
+      await svc.stopAll();
+    },
+  );
+
+  test("skips the index before reading when the workspace is untrusted, Host tools are off or the preset suppresses memory", async () => {
+    let reads = 0;
+    const flags = { external_agent_runtime: true, external_host_tools: false };
+    const svc = service(flags, undefined, {
+      readMemoryIndex: async () => {
+        reads++;
+        return "private memory";
+      },
+    });
+    await svc.start(request);
+    flags.external_host_tools = true;
+    trust = "untrusted";
+    await svc.start({ ...request, sessionId: "untrusted-index" });
+    trust = "trusted";
+    await svc.start({
+      ...request,
+      sessionId: "preset-index",
+      toolProfile: { preset: "pet-notice-reply", instructions: "interpret one reply" },
+    });
+    expect(reads).toBe(0);
+    for (const args of starts) expect(args.developerInstructions).not.toContain("private memory");
+    await svc.stopAll();
+  });
+
   test("Claude Code gets guidance naming its own runtime and CLI (E07)", async () => {
     // The guidance is no longer Codex-only: Claude now receives it as an appended
     // system prompt, so it must not tell Claude it is a Codex runtime.

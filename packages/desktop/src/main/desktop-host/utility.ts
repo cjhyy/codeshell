@@ -477,7 +477,8 @@ parent.on("message", ({ data, ports }) => {
     else {
       const connection = serveExternalRuntimeControl(electronPrivatePort(ports[0]), callbacks =>
       createHostedExternalRuntime(runtimeScopes, callbacks, output, failSessionOutput, historyFence,
-        () => new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user").featureFlags ?? {}),
+        () => new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user").featureFlags ?? {},
+        (input) => historyWorker.externalMemoryIndex(input)),
       runtimeScopes, {
         list: async () => listBackgroundWorkForUI("task-inbox", {scope: "all"}).filter(entry => entry.canCancel),
         cancel: cancelBackgroundWorkForUI,

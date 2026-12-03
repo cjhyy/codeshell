@@ -2,6 +2,8 @@ import {
   ExternalRuntimeApprovals,
   type ExternalApprovalEvent,
 } from "./external-runtime-approvals.js";
+import { sessionsRoot } from "@cjhyy/code-shell-core";
+import { ActivityHistoryWorker } from "./activity-history-worker-client.js";
 import { ExternalRuntimeMemory } from "./external-runtime-memory.js";
 import {
   ExternalRuntimeService,
@@ -54,6 +56,7 @@ export function createExternalRuntimeModule(
   options: () => ExternalRuntimeModuleOptions,
 ): ExternalRuntimeModule {
   let service: ExternalRuntimeService | null = null;
+  let memoryReader: ActivityHistoryWorker | undefined;
   let control: ExternalRuntimeControl | null = null;
   let unsubscribeViews: (() => void) | undefined;
   let connectHosted: (() => void) | undefined;
@@ -115,8 +118,12 @@ export function createExternalRuntimeModule(
         return;
       }
       const callbacks = new ExternalRuntimeMainCallbacks();
+      const reader = new ActivityHistoryWorker({ sessionsDir: sessionsRoot() });
+      memoryReader = reader;
       service = new ExternalRuntimeService({
         ...deps.service,
+        readMemoryIndex:
+          deps.service.readMemoryIndex ?? ((input) => reader.externalMemoryIndex(input)),
         mainCallbacks: callbacks,
         memory: new ExternalRuntimeMemory({
           infer: deps.memoryInference,
@@ -135,9 +142,11 @@ export function createExternalRuntimeModule(
       connectHosted = undefined;
       const connection = hosted;
       hosted = undefined;
+      const reader = memoryReader;
+      memoryReader = undefined;
       const shutdown = connection
         ? connection.control.stopAll().finally(() => connection.close())
-        : service?.stopAll();
+        : service?.stopAll().finally(() => reader?.close());
       service = null;
       control = null;
       // Main stops seeing the runtimes as soon as the service is unreachable,
