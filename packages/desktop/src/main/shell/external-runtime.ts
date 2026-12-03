@@ -6,6 +6,7 @@ import { webContents, type BrowserWindow } from "electron";
 import { SettingsManager } from "@cjhyy/code-shell-core";
 import type { createDesktopHost } from "../desktop-host/main.js";
 import type { AgentBridge } from "../agent-bridge.js";
+import { getTrustCachedSync } from "../trust-store.js";
 import { getProjectStore } from "../project-store.js";
 import { resolveNoRepoCwd } from "../no-repo-cwd.js";
 import {
@@ -53,14 +54,15 @@ export function createNativeExternalRuntime(deps: {
         registerSession: (sessionId, cwd, webContentsId) =>
           externalBridge.registerExternalSession(sessionId, cwd, webContentsId),
         releaseSession: (sessionId) => externalBridge.releaseExternalSession(sessionId),
-        resolveProjectBinding: (cwd) => {
+        readMainAuthority: (cwd) => {
           const resolved = getProjectStore().resolveExactRootSync(cwd);
-          return resolved
+          const projectBinding = resolved
             ? {
                 projectId: resolved.project.id,
                 mainRootId: resolved.mainRoot.id,
               }
             : undefined;
+          return { projectBinding, projectTrusted: getTrustCachedSync(cwd) === "trusted" };
         },
         // Route events to the window that owns the session, not every window: a
         // second window showing a different session must not receive its stream.

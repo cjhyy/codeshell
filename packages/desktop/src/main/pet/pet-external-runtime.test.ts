@@ -45,9 +45,9 @@ beforeEach(() => {
     mainCallbacks: authorities,
     registerSession: () => {},
     releaseSession: () => {},
-    resolveProjectBinding: () => undefined,
+
     emit: () => {},
-    projectTrust: () => "trusted",
+    readMainAuthority: () => ({ projectTrusted: true }),
     prepareCodexLaunch: async () => ({ command: "/fixture/codex", env: {} }),
     memory: {
       schedule: () => {
