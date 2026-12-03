@@ -121,6 +121,38 @@ describe("CuaActivityTracker", () => {
     expect(hasInputTargetCue(visible)).toBe(true);
   });
 
+  test("a batch's initial cue uses the first action's own observed window", () => {
+    const tracker = new CuaActivityTracker("batch");
+    observe(tracker);
+    const field = { pid: 10, window_id: 20, element_token: "s12345678:1" };
+    const batch = (id: number, steps: unknown[]) =>
+      tracker.begin(
+        request(id, "run_steps", {
+          pid: 10,
+          window_id: 99,
+          steps,
+          observe: {},
+        }),
+      );
+    expect(batch(2, [{ click: field }])).toMatchObject({
+      pid: 10,
+      windowId: 20,
+      target: { x: 200, y: 290 },
+    });
+    expect(batch(3, [{ click: { pid: 10, element_token: field.element_token } }])).toMatchObject({
+      pid: 10,
+      windowId: 20,
+      target: { x: 200, y: 290 },
+    });
+    for (const [index, first] of [
+      { press_key: { key: "tab" } },
+      { wait_for: { name: "Next" } },
+      { click: field, wait_for: { name: "Ready" } },
+    ].entries()) {
+      expect(batch(4 + index, [first, { click: field }])?.target).toBeUndefined();
+    }
+  });
+
   test("popup options use the menu click cue for direct and one-step batch writes", () => {
     const tracker = new CuaActivityTracker("select");
     const target = { pid: 10, window_id: 20 };
@@ -817,6 +849,36 @@ describe("CuaActivityTracker diff reads", () => {
     act(tracker, 8, "scroll", { direction: "down" });
     read(tracker, 9, diff("s00000005", "s00000006", []));
     expect(clickAt(tracker, 10, "s00000006:1")?.target).toBeUndefined();
+  });
+
+  test("a failed batch can return fresh controls from its recovery dialog", () => {
+    const tracker = new CuaActivityTracker("batch");
+    read(tracker, 1, full("s00000001", [[1, 100]]));
+    tracker.begin(
+      request(2, "run_steps", {
+        pid: 10,
+        window_id: 20,
+        steps: [{ press_key: { key: "Return" } }],
+      }),
+    );
+    const state = { ...full("s00000002", [[1, 400]]), window_id: 21 };
+    expect(
+      tracker.finish({
+        id: 2,
+        result: {
+          isError: true,
+          structuredContent: {
+            observation: { ok: true, tool: "get_window_state", state },
+          },
+        },
+      }),
+    ).toMatchObject({ failed: true });
+    expect(clickAt(tracker, 3, "s00000001:1")?.target).toBeUndefined();
+    const args = { pid: 10, window_id: 21, element_token: "s00000002:1" };
+    expect(tracker.begin(request(4, "click", args))?.target).toEqual({ x: 410, y: 110 });
+    tracker.begin(request(5, "run_steps", { pid: 10, window_id: 21, steps: [{ click: args }] }));
+    tracker.finish(response(5, { observation: { ok: false, state } }));
+    expect(tracker.begin(request(6, "click", args))?.target).toBeUndefined();
   });
 
   test("a batch's end-of-batch read is observed after its steps, and its first token leads", () => {

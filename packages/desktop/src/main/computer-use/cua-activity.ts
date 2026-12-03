@@ -135,6 +135,7 @@ export interface CuaAvoidRect {
 }
 
 interface ElementGeometry {
+  pid: number;
   windowId: number;
   x: number;
   y: number;
@@ -345,42 +346,34 @@ export class CuaActivityTracker {
     if (this.pending.has(key) || this.pending.size >= MAX_PENDING) return;
     const args = record(params.arguments) ?? {};
     const name = params.name;
-    const identity = windowIdentity(args);
     const steps = name === "run_steps" ? batchSteps(args) : undefined;
-    // A one-action batch without a precondition starts the same gesture as a
-    // direct call. A wait or mixed batch cannot vouch for a step in advance.
+    const firstRaw = steps && Array.isArray(args.steps) ? record(args.steps[0]) : undefined;
+    // A wait, read or unresolved first action may change the window before
+    // the next control is used. Never announce a later landing in advance.
+    const first =
+      firstRaw && !firstRaw.wait_for ? batchSteps({ steps: [firstRaw] })?.[0] : undefined;
     const onlyStep =
-      steps?.length === 1 &&
-      Array.isArray(args.steps) &&
-      args.steps.length === 1 &&
-      !record(args.steps[0])?.wait_for
-        ? steps[0]
-        : undefined;
+      first && Array.isArray(args.steps) && args.steps.length === 1 ? first : undefined;
     const tool = onlyStep?.name ?? name;
     const classified = classify(tool, onlyStep?.args ?? args);
-    // A batch is shown at its first step whose landing point is known (element
-    // or pixel); later steps follow the native cursor.
-    let subject = args;
-    let target: CuaActivityEvent["target"];
-    if (!classified.capture) {
-      for (const step of steps ?? [{ name, args }]) {
-        const candidate = steps
-          ? {
-              ...step.args,
-              pid: step.args.pid ?? args.pid,
-              window_id: step.args.window_id ?? args.window_id,
-            }
-          : step.args;
-        const found = this.target(candidate, step.name);
-        if (found || !steps) {
-          subject = candidate;
-          target = found;
-          break;
-        }
-      }
+    let subject = first?.args ?? args;
+    if (
+      first &&
+      !["pid", "window_id", "target", "app", "window"].some((key) => subject[key] !== undefined)
+    ) {
+      subject = { ...subject, pid: args.pid, window_id: args.window_id };
     }
-    const element = classified.capture ? undefined : this.element(subject);
-    if (!steps && identity.pid !== undefined) identity.windowId ??= element?.windowId;
+    const identity = windowIdentity(subject);
+    const placeable =
+      !classified.capture &&
+      (name !== "run_steps" ||
+        (first &&
+          inputLane(first.name, subject) !== "read" &&
+          !["app", "window", "role", "name", "nth"].some((key) => subject[key] !== undefined)));
+    let target = placeable ? this.target(subject, first?.name ?? name) : undefined;
+    const element = placeable ? this.element(subject) : undefined;
+    identity.pid ??= element?.pid;
+    identity.windowId ??= element?.windowId;
     const skipCue = skipElementCue(tool, element?.disabled, element?.valueSettable);
     const selecting = tool === "set_value" && element?.popUpButton === true;
     const adjusting = tool === "set_value" && element?.kind === "slider";
@@ -446,8 +439,13 @@ export class CuaActivityTracker {
       this.windows.clear();
       this.desktop = undefined;
     }
-    // After the reset: a batch's end-of-batch read is newer than its steps.
-    if (!failed) this.observe(pending, record(result?.structuredContent));
+    // The stock driver can stop a batch on a dialog and return a successful
+    // recovery read of that dialog. Its observed rows remain usable even
+    // though the action failed. No geometry carries over the failed action.
+    const content = record(result?.structuredContent);
+    const observation = pending.name === "run_steps" ? record(content?.observation) : undefined;
+    if (!failed || (response.error === undefined && observation?.ok === true))
+      this.observe(pending, content);
     return {
       id: pending.event.id,
       action: pending.event.action,
@@ -605,8 +603,10 @@ export class CuaActivityTracker {
     let windowId = pending.windowId;
     if (pending.name === "run_steps") {
       // The end-of-batch read names its own window (steps may name an app).
-      value = record(record(value.observation)?.state);
-      if (!value) return;
+      const observation = record(value.observation);
+      if (observation?.ok !== true) return;
+      value = record(observation.state);
+      if (!value || value.display_only === true) return;
       pid = integer(value.pid);
       windowId = integer(value.window_id);
     } else if (pending.name === "get_window_state") {
@@ -698,6 +698,7 @@ export class CuaActivityTracker {
         }
       }
       geometry.tokens.set(element.element_token, {
+        pid,
         windowId,
         x: frame.x + frame.w / 2,
         y: frame.y + frame.h / 2,

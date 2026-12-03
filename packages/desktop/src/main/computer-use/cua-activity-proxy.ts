@@ -781,6 +781,17 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         event = tracker.begin(message);
         const appId = event?.pid !== undefined ? appByPid.get(event.pid) : undefined;
         if (event && appId) event.appId = appId;
+        // A batch step can name its own observed window. Its cue belongs to
+        // that window even when the whole batch has no single input target.
+        if (
+          call?.name === "run_steps" &&
+          event?.pid &&
+          event.windowId &&
+          event.target &&
+          (event.pid !== aimed?.pid || event.windowId !== aimed?.windowId)
+        ) {
+          windows.watch({ pid: event.pid, windowId: event.windowId });
+        }
         if (event) await updateCueVisibility(event, inputStartedAt);
         // The character must be hidden before the driver captures desktop pixels.
         if (event?.capture) {
