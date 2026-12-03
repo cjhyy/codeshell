@@ -29,9 +29,7 @@ import {
   ExternalRuntimeToolPresets,
   type ExternalRuntimeToolPreset,
 } from "./external-runtime-tool-presets.js";
-import {
-  submissionHooks,
-} from "./external-runtime-main-callbacks.js";
+import { submissionHooks } from "./external-runtime-main-callbacks.js";
 import { startExternalRuntimeSession } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import {
   answerCodexUserInput,
@@ -45,7 +43,6 @@ import type {
   ExternalRuntimeSession,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import {
-  sessionsRoot,
   type GoalConfig,
   type PermissionMode,
   type SessionProjectBinding,

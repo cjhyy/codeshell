@@ -400,7 +400,7 @@ export class ExternalRuntimeSessionRecorder {
       displayText: text,
     });
     this.transcript.sync();
-    return this.appendOutput({
+    return this.appendDurable({
       ...outputUserMessage(user.data, this.sessionId, this.cwd),
       timestamp: user.timestamp,
     });

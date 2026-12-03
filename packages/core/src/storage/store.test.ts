@@ -111,8 +111,8 @@ test("an index migrated by a newer build is read-only evidence: fall back, never
   const dir = await fixture();
   const root = join(dir, "sessions");
   const first = await open(root);
-  const file = first.read<{ file: string }>("PRAGMA database_list")![0].file;
-  const known = first.read<{ version: number }>("SELECT version FROM schema_migrations")!.length;
+  const file = (await sql<{ file: string }>(first, "PRAGMA database_list"))![0]!.file;
+  const known = (await sql<{ version: number }>(first, "SELECT version FROM schema_migrations"))!.length;
   await first.close();
   const db = sqliteDriver()!(file);
   db.run("INSERT INTO schema_migrations VALUES (?,?)", [known + 1, 0]);

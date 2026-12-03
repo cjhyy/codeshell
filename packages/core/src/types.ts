@@ -2,6 +2,8 @@
  * Core type definitions for the code-shell orchestration framework.
  */
 
+import type { TurnDiffSnapshot } from "./session/turn-diff-types.js";
+export type { TurnDiffFile, TurnDiffSnapshot } from "./session/turn-diff-types.js";
 import type { GoalConfig, GoalLifecycleV1, GoalTerminal } from "./goal/lifecycle.js";
 
 /** Trusted lifecycle metadata; never accepted from an Agent tool's model input. */
@@ -708,30 +710,6 @@ export type PromptTokenConfidence = "high" | "medium" | "low";
  * Goal-control boundary as objective completion.
  */
 export type TurnCompletionKind = "background_wait" | "goal_control_stop" | "limit_stop";
-
-/** Actual file states captured by execution, relative to the logical turn's first mutation. */
-export interface TurnDiffFile {
-  /** Absolute normalized execution path, independent of the client's current cwd. */
-  path: string;
-  status: "added" | "modified" | "deleted";
-  diff: string;
-  added: number;
-  removed: number;
-}
-
-export interface TurnDiffSnapshot {
-  /** Transcript id of the non-injected user input that owns these changes. */
-  turnId: string;
-  cwd: string;
-  /** Actual file capture time; delivery/replay of saved evidence does not advance it. */
-  capturedAt?: number;
-  files: TurnDiffFile[];
-  /** Includes reversals and omitted files: clients must not resurrect tool previews. */
-  trackedPaths: string[];
-  toolCallIds: string[];
-  complete: boolean;
-  omissions: { path: string; reason: string }[];
-}
 
 /** Why a run started; see `session_started.trigger`. */
 export type SessionRunTrigger = "user" | "host_message" | "background_wake";
