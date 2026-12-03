@@ -1,5 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { ImmediateDelegationReceipt } from "@cjhyy/code-shell-pet/protocol";
+import {
+  nativeWorkActions,
+  sameWorkAttempt,
+  type WorkControlTarget,
+} from "./pet-immediate-controls.js";
+import type {
+  ImmediateControlResult,
+  ImmediateDelegationReceipt,
+  ImmediateWorkAction,
+} from "@cjhyy/code-shell-pet/protocol";
 import {
   normalizePetWorkDelegation,
   type PetLongTask,
@@ -16,7 +25,11 @@ import type {
 } from "./pet-dispatch-service.js";
 import { parsePetWorkDelegation } from "./pet-dispatch-helpers.js";
 import type { PetHostActionReceiptStore } from "./pet-host-action-receipts.js";
-import { petDelegationTaskId, petDelegationSessionId } from "./pet-work-delegation-host.js";
+import {
+  petDelegationClientMessageId,
+  petDelegationTaskId,
+  petDelegationSessionId,
+} from "./pet-work-delegation-host.js";
 
 type Receipts = Pick<PetHostActionReceiptStore, "claim" | "record" | "delegationReceipts">;
 type Candidate = PetReusableSessionCandidate & { workspaceId: string };
@@ -26,6 +39,7 @@ interface Turn {
   route: string;
   cwd: string;
   target?: PetLongTaskCompletionTarget;
+  externalManager?: boolean;
   workspaces: ReadonlyMap<string, string | null>;
   reusable: ReadonlyMap<string, Candidate>;
   disclosed: readonly PetReusableSessionOption[];
@@ -35,6 +49,14 @@ interface Turn {
   refreshSession(id: string, candidate: Candidate): Promise<boolean>;
   receipts: Receipts;
   readTask(id: string): Promise<PetLongTask | undefined>;
+  external?: PetDispatchOptions["externalWork"];
+  native(task: PetLongTask): Promise<boolean>;
+  control(
+    task: PetLongTask,
+    action: Exclude<ImmediateWorkAction, "inspect">,
+    id: string,
+    text: string,
+  ): Promise<ImmediateControlResult>;
   start: NonNullable<PetDispatchOptions["startWorkSession"]>;
 }
 
@@ -58,18 +80,28 @@ function started(task: PetLongTask): PetStartedDelegation {
 /** A capability held only while its authenticated manager input is executing. */
 export class PetImmediateTurn {
   readonly token = randomUUID();
+  private closed = false;
+  close() {
+    this.closed = true;
+  }
   readonly prefix: string;
+  readonly tickets?: readonly string[];
   private readonly seen = new Set<string>();
   private readonly invocations = new Map<
     string,
     { kind: string; result: Promise<ImmediateDelegationReceipt> }
   >();
-  private readonly selectors = new Map<string, ImmediateDelegationReceipt>();
+  private readonly selectors = new Map<string, WorkControlTarget>();
   private constructor(
     private readonly turn: Turn,
     private readonly restored: Set<string>,
   ) {
     this.prefix = PetImmediateTurn.prefix(turn);
+    if (turn.externalManager)
+      this.tickets = Array.from(
+        { length: 24 },
+        (_, i) => "op-" + hash(this.prefix + i).slice(0, 24),
+      );
   }
   private static prefix(turn: Turn) {
     return (
@@ -81,7 +113,22 @@ export class PetImmediateTurn {
     return new PetImmediateTurn(turn, new Set(previous.map((row) => row.id)));
   }
   private assertCurrent() {
-    if (!this.turn.current()) throw Error("This Mimi turn no longer owns the dispatch");
+    if (this.closed || !this.turn.current())
+      throw Error("This Mimi turn no longer owns the dispatch");
+  }
+  private invocationId(args: Record<string, unknown>) {
+    if (typeof args.callId !== "string" || !args.callId.trim() || args.callId.length > 256)
+      throw Error("Missing tool invocation identity");
+    if (this.tickets) {
+      if (typeof args.ticket !== "string" || !this.tickets.includes(args.ticket))
+        throw Error(
+          "Copy the original operation_ticket from delegationTickets. Use an unused ticket only for a new intent.",
+        );
+      return this.prefix + hash(args.ticket);
+    }
+    if (args.ticket !== undefined)
+      throw Error("This manager uses its provider invocation identity");
+    return this.prefix + hash(args.callId);
   }
   async request(
     sessionId: string,
@@ -90,9 +137,7 @@ export class PetImmediateTurn {
     if (sessionId !== this.turn.sessionId || args.token !== this.token)
       throw Error("Mimi dispatch belongs to a different turn");
     this.assertCurrent();
-    if (typeof args.callId !== "string" || !args.callId.trim() || args.callId.length > 256)
-      throw Error("Missing stable tool invocation identity");
-    const id = this.prefix + hash(args.callId);
+    const id = this.invocationId(args);
     const kind = "launch:" + hash(canonicalJson(args.delegation ?? null));
     const pending = this.invocations.get(id);
     if (pending) {
@@ -189,13 +234,24 @@ export class PetImmediateTurn {
       (!task.startedAt && !task.runId)
     )
       throw Error("The original launch is awaiting confirmation");
+    const original =
+      task.attempt === 1 && task.clientMessageId === petDelegationClientMessageId(id);
+    const external = original
+      ? turn.external?.workGeneration(task.sessionId, task.clientMessageId, task.runId)
+      : undefined;
+    const entry = parsePetWorkDelegation(raw)!;
     const receipt: ImmediateDelegationReceipt = {
       taskId: task.id,
       sessionId: task.sessionId,
       status: task.status,
-      attempt: task.attempt,
-      clientMessageId: task.clientMessageId,
-      ...(task.runId && { runId: task.runId }),
+      attempt: 1,
+      clientMessageId: petDelegationClientMessageId(id),
+      allowedActions: external
+        ? ["inspect", "append", "cancel"]
+        : original
+          ? nativeWorkActions(task, await turn.native(task))
+          : ["inspect"],
+      ...(original && task.runId && { runId: task.runId }),
       selector: randomUUID(),
     };
     if (claim.claimed || claim.receipt.phase === "claimed")
@@ -206,9 +262,152 @@ export class PetImmediateTurn {
         completedAt: Date.now(),
       });
     this.assertCurrent();
-    this.selectors.set(receipt.selector, receipt);
+    this.selectors.set(receipt.selector, {
+      receipt,
+      external,
+      workspaceId: entry.workspaceId,
+      workspacePath: task.workspacePath,
+    });
     return receipt;
   }
+  async control(sessionId: string, args: Record<string, unknown>): Promise<ImmediateControlResult> {
+    const op = args.control as
+      | { selector?: unknown; workspaceId?: unknown; action?: ImmediateWorkAction; text?: unknown }
+      | undefined;
+    if (
+      sessionId !== this.turn.sessionId ||
+      args.token !== this.token ||
+      !op ||
+      typeof args.callId !== "string" ||
+      !args.callId.trim() ||
+      args.callId.length > 256 ||
+      typeof op.selector !== "string" ||
+      typeof op.text !== "string" ||
+      !op.text.trim() ||
+      op.text.length > 8000 ||
+      !op.action ||
+      !["inspect", "append", "correct", "cancel"].includes(op.action)
+    )
+      throw Error("Invalid Mimi work control");
+    this.assertCurrent();
+    const target = this.selectors.get(op.selector);
+    if (!target || target.workspaceId !== op.workspaceId)
+      throw Error("Work selector is outside this turn or workspace");
+    const { turn } = this;
+    if (target.workspacePath && !(await turn.refreshWorkspace(target.workspacePath)))
+      throw Error("Workspace authorization changed");
+    const id = this.invocationId(args);
+    const { selector: _selector, ...payload } = op;
+    const kind =
+      "control:" +
+      hash(
+        canonicalJson({
+          taskId: target.receipt.taskId,
+          attempt: target.receipt.attempt,
+          ...payload,
+        }),
+      );
+    const read = async () => {
+      const task = await turn.readTask(target.receipt.taskId);
+      if (!sameWorkAttempt(target, task)) return { allowed: ["inspect"] as ImmediateWorkAction[] };
+      const external =
+        task.clientMessageId &&
+        turn.external?.workGeneration(task.sessionId, task.clientMessageId, task.runId);
+      if (
+        target.external &&
+        (!external ||
+          external.runtimeEpoch !== target.external.runtimeEpoch ||
+          external.runId !== target.external.runId)
+      )
+        return { allowed: ["inspect"] as ImmediateWorkAction[] };
+      if (external) {
+        target.external = external;
+        return {
+          task,
+          external,
+          allowed: ["inspect", "append", "cancel"] as ImmediateWorkAction[],
+        };
+      }
+      const allowed = nativeWorkActions(task, await turn.native(task));
+      return { task, allowed };
+    };
+    if (op.action === "inspect") {
+      const { task, allowed } = await read();
+      this.assertCurrent();
+      return {
+        status: task ? "unchanged" : "stale",
+        detail: task ? task.status : "Original work attempt has ended or changed",
+        allowedActions: allowed,
+      };
+    }
+    const claim = await turn.receipts.claim(turn.sessionId, id, 0, kind);
+    if (!claim.claimed) {
+      if (claim.receipt.kind !== kind)
+        throw Error("Mimi invocation already has different arguments");
+      if (!claim.receipt.result)
+        return {
+          status: "unknown",
+          detail: "The previous operation is awaiting confirmation.",
+          allowedActions: ["inspect"],
+        };
+      return claim.receipt.result as unknown as ImmediateControlResult;
+    }
+    const { task, allowed, external } = await read();
+    this.assertCurrent();
+    const inputId = "mimi-input-" + hash(id);
+    let result: ImmediateControlResult;
+    if (!task) {
+      result = {
+        status: "stale",
+        detail: "The original work attempt has changed.",
+        allowedActions: allowed,
+      };
+    } else if (!allowed.includes(op.action)) {
+      result = {
+        status: "unavailable",
+        detail:
+          "This operation is unavailable for the selected run. Ask the user before appending a new input.",
+        allowedActions: allowed,
+      };
+    } else if (external && turn.external && (op.action === "cancel" || op.action === "append")) {
+      const accepted = await turn.external.controlDelegatedWork(
+        task.sessionId,
+        task.clientMessageId!,
+        external,
+        op.action,
+        inputId,
+        op.text,
+      );
+      if (!accepted)
+        result = {
+          status: "stale",
+          detail: "The external run changed.",
+          allowedActions: ["inspect"],
+        };
+      else if (op.action === "cancel")
+        result = {
+          status: "stopped",
+          detail: "The original external run accepted Stop.",
+          allowedActions: ["inspect"],
+        };
+      else
+        result = {
+          status: "queued",
+          detail: "Input was queued for the original external Session.",
+          allowedActions: ["inspect"],
+        };
+    } else {
+      result = await turn.control(task, op.action, inputId, op.text);
+    }
+    await turn.receipts.record(turn.sessionId, id, 0, {
+      kind,
+      ok: true,
+      completedAt: Date.now(),
+      result: { ...result },
+    });
+    return result;
+  }
+
   async outcomes(): Promise<PetStartedDelegation[]> {
     const rows = await this.turn.receipts.delegationReceipts(this.turn.sessionId, this.prefix);
     const tasks = await Promise.all(

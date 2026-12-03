@@ -49,8 +49,8 @@
     "kind": "host-loopback",
     "status": "exposed",
     "requires": "mimi-host",
-    "reason": "Adds, replaces or cancels this turn's pending delegations through the Host-owned per-turn Pet profile services. Workspace ids and reusable Session evidence are validated against that turn's bounded options; reporting a request does not launch work or grant a general execution tool.",
-    "contractFingerprint": "de72c8f14b18b1baea19da80b9665d4a1af163bf74ac4e3f9483e0e801a99d5c"
+    "reason": "A Host-scoped manager launch validates its authenticated session, current turn, workspace, reusable session and attachments. Each external mutation uses one disclosed operation ticket. A work selector restricts control to the original task, attempt and physical input. Older manager turns retain their bounded pending list.",
+    "contractFingerprint": "6539cd7af45f3e6539b12c61c8b73e903dfb73d7b9489c76782f0e5a01e54f37"
   },
   {
     "tool": "DriveAgent",

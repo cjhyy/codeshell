@@ -1,4 +1,4 @@
-import { immediateReceipt, type ImmediateDelegationRequest } from "./immediate-delegation.js";
+import { immediateReceipt } from "./immediate-delegation.js";
 import type {
   ToolContext,
   ToolDefinition,
@@ -25,6 +25,9 @@ import { hasOnlyDeclaredToolArguments } from "./tool-arguments.js";
 const SUPPORTED_DELEGATE_WORK_BACKENDS = ["codeshell"] as const;
 const DELEGATE_WORK_ARGUMENTS = [
   "workspace_id",
+  "operation",
+  "work_selector",
+  "operation_ticket",
   "objective",
   "executor",
   "session_id",
@@ -47,7 +50,8 @@ export const delegateWorkToolDef: ToolDefinition = {
     "If the user asked for a new Session, omit session_id regardless of how continuous the work looks. " +
     "The available Workspaces are the entries of the workspaces list in your context; copy workspace_id exactly from one of them. " +
     "Reusable Session candidates are the entries of the reusableSessions list, each naming its Workspace; being listed is not a reason to reuse a Session. " +
-    "Each accepted call adds one entry to this turn's pending delegations; the host launches every pending entry after the turn. " +
+    "When the Host returns work.selector, that exact work is already registered. Use its allowedActions for further changes. " +
+    "Older Hosts return pendingDelegations which they launch after the turn. " +
     "Independent work goes in separate calls (one Work Session each); one piece of work with several steps is one call. " +
     "When the user adds to or corrects work already pending in this turn, pass replace_pending_index with the merged complete objective instead of adding another entry; " +
     "when the user withdraws it, pass cancel_pending_index. Indexes come from pendingDelegations in earlier results. " +
@@ -56,6 +60,22 @@ export const delegateWorkToolDef: ToolDefinition = {
     type: "object",
     additionalProperties: false,
     properties: {
+      operation: {
+        type: "string",
+        enum: ["inspect", "append", "correct", "cancel"],
+        description:
+          "To act on work already launched in this manager turn, choose an allowed action from its current receipt. For a new launch omit operation and work_selector.",
+      },
+      operation_ticket: {
+        type: "string",
+        description:
+          "When the current manager context lists delegationTickets, copy an unused ticket for a new action. Retry the same action with its original ticket. Other manager turns omit it.",
+      },
+      work_selector: {
+        type: "string",
+        description:
+          "The exact work.selector issued in this manager turn. Copy its workspace_id. For append or correct give the new input in objective. For cancel or inspect state the reason in objective.",
+      },
       workspace_id: {
         type: "string",
         description:
@@ -142,10 +162,9 @@ type DelegateWorkOutcome = { text: string; repliedAfterChange: boolean };
 export async function delegateWorkTool(
   args: Record<string, unknown>,
   ctx?: ToolContext,
-  hostRequest?: ImmediateDelegationRequest,
 ): Promise<string> {
   const replyCommittedBefore = ctx?.runYield?.peek?.("reply_committed") === true;
-  const outcome = await runDelegateWork(args, ctx, hostRequest);
+  const outcome = await runDelegateWork(args, ctx);
   const services = ctx?.runScopedServices as Partial<PetRunScopedServices> | undefined;
   const failed = outcome.text.startsWith("Error:");
   if (failed && services) recordDelegationFailure(services, ctx?.modelStep);
@@ -242,7 +261,6 @@ async function commitReply(
 async function runDelegateWork(
   args: Record<string, unknown>,
   ctx?: ToolContext,
-  hostRequest?: ImmediateDelegationRequest,
 ): Promise<DelegateWorkOutcome> {
   const fail = (text: string): DelegateWorkOutcome => ({ text, repliedAfterChange: false });
   const services = ctx?.runScopedServices as Partial<PetRunScopedServices> | undefined;
@@ -284,6 +302,70 @@ async function runDelegateWork(
   const replyRoute = reply === undefined ? undefined : gatewayReplyTextProblem(reply, ctx);
   const routed = (replyRoute ?? gatewayReplyTextProblem("", ctx)).routed;
   if (replyRoute?.routed && replyRoute.error) return fail(`Error: ${replyRoute.error}`);
+
+  if (args.operation !== undefined || args.work_selector !== undefined) {
+    const operation = args.operation;
+    if (
+      !services.immediateDelegationToken ||
+      !ctx?.sessionId ||
+      !ctx.toolCallId ||
+      ctx.isSubAgent ||
+      (operation !== "inspect" &&
+        operation !== "append" &&
+        operation !== "correct" &&
+        operation !== "cancel") ||
+      typeof args.work_selector !== "string" ||
+      typeof args.workspace_id !== "string" ||
+      typeof args.objective !== "string" ||
+      !args.objective.trim() ||
+      args.objective.length > 8000 ||
+      !hasOnlyDeclaredToolArguments(args, [
+        "operation",
+        "work_selector",
+        "workspace_id",
+        "objective",
+        "reply",
+        "operation_ticket",
+      ])
+    )
+      return fail(
+        "Error: invalid immediate work operation. Use its current selector, workspace and allowed action.",
+      );
+    const submit = services.immediateDelegationRequest;
+    if (!submit) return fail("Error: work control is unavailable.");
+    try {
+      const result = await submit(ctx.sessionId, {
+        token: services.immediateDelegationToken,
+        callId: ctx.toolCallId,
+        ...(typeof args.operation_ticket === "string" && { ticket: args.operation_ticket }),
+        control: {
+          action: operation,
+          selector: args.work_selector,
+          workspaceId: args.workspace_id,
+          text: args.objective.trim(),
+        },
+      });
+      if (
+        !result ||
+        typeof result !== "object" ||
+        !("status" in result) ||
+        !["unchanged", "queued", "correction_queued", "stopped"].includes(String(result.status))
+      ) {
+        const detail =
+          result && typeof result === "object" && "detail" in result
+            ? String(result.detail)
+            : "The original operation could not be confirmed.";
+        return fail("Error: " + detail);
+      }
+      const replied = await commitReply(reply, routed, ctx);
+      return {
+        text: JSON.stringify({ ...result, ...replied.fields }),
+        repliedAfterChange: replied.recorded,
+      };
+    } catch (error) {
+      return fail("Error: " + (error instanceof Error ? error.message : String(error)));
+    }
+  }
 
   if (cancelIndex !== undefined) {
     if (
@@ -412,8 +494,8 @@ async function runDelegateWork(
   );
   if (!normalized.ok) return fail(`Error: ${normalized.error}`);
   if (services.immediateDelegationToken && replaceIndex === undefined) {
-    const request = services.immediateDelegationRequest ?? hostRequest;
-    if (!request || !ctx?.sessionId || !ctx.toolCallId)
+    const request = services.immediateDelegationRequest;
+    if (!request || !ctx?.sessionId || !ctx.toolCallId || ctx.isSubAgent)
       return fail(
         "Error: Missing manager launch identity. Reconcile the original task before continuing.",
       );
@@ -421,6 +503,7 @@ async function runDelegateWork(
       const answer = await request(ctx.sessionId, {
         token: services.immediateDelegationToken,
         callId: ctx.toolCallId,
+        ...(typeof args.operation_ticket === "string" && { ticket: args.operation_ticket }),
         delegation: normalized.delegation,
       });
       const receipt = immediateReceipt(answer);
@@ -440,6 +523,8 @@ async function runDelegateWork(
         text: JSON.stringify({
           status: "accepted",
           launchStatus: receipt.status,
+          workspace: { id: workspaceId, name: workspace.name },
+          session: normalized.sessionDecision,
           work: receipt,
           ...replied.fields,
         }),

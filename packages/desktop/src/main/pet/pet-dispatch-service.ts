@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
+import { controlNativeWork } from "./pet-immediate-controls.js";
 import { PetImmediateTurn } from "./pet-immediate-turn.js";
 import { petChatRouteKey, PetManagerTurnScheduler } from "./pet-manager-turn-scheduler.js";
 import type {
@@ -344,6 +345,10 @@ export interface PetDispatchOptions {
     stop(sessionId: string): Promise<unknown>;
     resetContext?(sessionId: string): Promise<void>;
   };
+  externalWork?: Pick<
+    import("../external-runtime-lifecycle.js").ExternalRuntimeLifecycle,
+    "workGeneration" | "controlDelegatedWork"
+  >;
   hostCwd: string;
   /** Bounded source-scoped attachment context retained across follow-up messages. */
   attachmentContext?: Pick<PetChatAttachmentContext, "remember" | "list" | "clear">;
@@ -808,9 +813,15 @@ export class PetDispatchService {
     }
   }
 
+  revokeImmediateTurn() {
+    this.immediateTurn?.close();
+  }
+
   async requestImmediateDelegation(sessionId: string, args: Record<string, unknown>) {
     if (!this.immediateTurn) throw Error("No active Mimi delegation turn");
-    return this.immediateTurn.request(sessionId, args);
+    return args.control !== undefined
+      ? this.immediateTurn.control(sessionId, args)
+      : this.immediateTurn.request(sessionId, args);
   }
 
   async getSessionId(): Promise<string> {
@@ -1513,15 +1524,12 @@ export class PetDispatchService {
           ...(carryoverBrief ? { carryoverBrief } : {}),
           ...remainingWorldExtras,
         };
-        const { runtimeContext, ledgerContext } = splitPetWorld(world);
-        this.lastLedgerContext = ledgerContext;
-        timer.done();
         const activeChat = this.turns.current;
         await command.pendingNotices?.started();
         const receipts = this.options.hostActionReceipts;
         const readTask = this.options.longTasks?.get;
         const immediate =
-          activeChat?.executor === "native" &&
+          activeChat &&
           command.clientMessageId &&
           !command.hostWake &&
           !receipt &&
@@ -1530,6 +1538,7 @@ export class PetDispatchService {
           readTask &&
           this.options.startWorkSession
             ? await PetImmediateTurn.open({
+                externalManager: activeChat.executor === "external",
                 sessionId: metadata.petSessionId,
                 messageId: command.clientMessageId,
                 route: activeChat.routeKey,
@@ -1544,6 +1553,20 @@ export class PetDispatchService {
                   delegationReceipts: receipts.delegationReceipts.bind(receipts),
                 },
                 readTask: (id) => readTask.call(this.options.longTasks, id),
+                external: this.options.externalWork,
+                native: async (task) => {
+                  const row = (await this.options.aggregator.getSnapshot()).sessions.find(
+                    (row) => row.agentSessionId === task.sessionId,
+                  );
+                  return (
+                    !!row &&
+                    !row.external &&
+                    row.clientMessageId === task.clientMessageId &&
+                    (!task.runId || task.runId === row.runId)
+                  );
+                },
+                control: (task, action, id, text) =>
+                  controlNativeWork(this.options.worker, task, action, id, text),
                 start: (request) => this.options.startWorkSession!(request),
                 current: () =>
                   this.turns.current === activeChat &&
@@ -1586,6 +1609,16 @@ export class PetDispatchService {
                 },
               })
             : undefined;
+        const { runtimeContext, ledgerContext } = splitPetWorld(
+          immediate?.tickets
+            ? {
+                delegationTickets: immediate.tickets,
+                ...world,
+              }
+            : world,
+        );
+        this.lastLedgerContext = ledgerContext;
+        timer.done();
         this.immediateTurn = immediate;
         const response = await this.requestChatRun(command, {
           sessionId: metadata.petSessionId,
@@ -1641,6 +1674,7 @@ export class PetDispatchService {
               }
             : {}),
         }).finally(() => {
+          immediate?.close();
           if (this.immediateTurn === immediate) this.immediateTurn = undefined;
           if (activeChat?.newContextSucceeded) {
             this.options.segmentController?.requestRolloverBoundary?.();

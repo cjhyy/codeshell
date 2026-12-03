@@ -20,6 +20,7 @@ import type {
 const workerControls = new Set([
   "agent/run",
   "agent/steer",
+  "agent/queueFollowUp",
   "agent/unsteer",
   "agent/cancel",
   "agent/goalGet",

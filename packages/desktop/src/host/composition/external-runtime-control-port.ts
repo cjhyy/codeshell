@@ -168,6 +168,10 @@ export function serveExternalRuntimeControl(
     return reply;
   };
   return {
+    workGeneration: (...args: Parameters<ExternalRuntimeLifecycle["workGeneration"]>) =>
+      owner.workGeneration(...args),
+    controlDelegatedWork: (...args: Parameters<ExternalRuntimeLifecycle["controlDelegatedWork"]>) =>
+      owner.controlDelegatedWork(...args),
     call,
     renderer,
     goal(request: GoalRpcRequest, caller: number, check: () => void) {

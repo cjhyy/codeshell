@@ -458,6 +458,15 @@ export interface SteerParams {
   clientMessageId?: string;
 }
 
+/** Admit one follow-up to the exact active turn, preserving its authority. */
+export interface QueueFollowUpParams {
+  sessionId: string;
+  expectedClientMessageId: string;
+  expectedRunId?: string;
+  clientMessageId: string;
+  text: string;
+}
+
 /** Revoke a still-pending steer entry by id (before the loop consumes it). */
 export interface UnsteerParams {
   sessionId: string;
@@ -715,6 +724,7 @@ export const Methods = {
   Inject: "agent/inject",
   /** Steer an in-flight run: queue a user message spliced at the next step (不打断). */
   Steer: "agent/steer",
+  QueueFollowUp: "agent/queueFollowUp",
   /** Revoke a still-pending steer entry by id (撤回, before the loop consumes it). */
   Unsteer: "agent/unsteer",
   /** Close (destroy) a session. */

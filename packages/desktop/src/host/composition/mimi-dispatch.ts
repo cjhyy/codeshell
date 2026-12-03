@@ -31,7 +31,12 @@ import { readMimiList } from "./mimi-records.js";
 import type { HostedMimiTasks } from "./mimi-tasks.js";
 
 export class HostedMimiDispatch {
+  private manager?: PetDispatchService;
   private peer?: PrivateHostPeer;
+  async requestImmediateDelegation(id: string, args: Record<string, unknown>) {
+    if (!this.peer || !this.manager) throw Error("Mimi manager disconnected");
+    return this.manager.requestImmediateDelegation(id, args);
+  }
   private stream?: Parameters<NonNullable<PetDispatchOptions["worker"]["subscribeOutbound"]>>[0];
   constructor(
     private readonly storage: Promise<StateStorage>,
@@ -46,6 +51,7 @@ export class HostedMimiDispatch {
       command: MimiTurnStorageCommand,
       signal?: AbortSignal,
     ) => Promise<unknown>,
+    private readonly externalWork?: PetDispatchOptions["externalWork"],
   ) {}
   observe(envelope: { sessionId: string; event: unknown }) {
     const event = envelope.event as { type?: string; result?: { toolName?: string } } | null;
@@ -58,6 +64,8 @@ export class HostedMimiDispatch {
   close() {
     this.peer?.close();
     this.peer = undefined;
+    this.manager?.revokeImmediateTurn();
+    this.manager = undefined;
     this.stream = undefined;
   }
   bind(port: PrivatePort) {
@@ -114,6 +122,7 @@ export class HostedMimiDispatch {
         },
       };
       service = new PetDispatchService({
+        externalWork: this.externalWork,
         hostCwd,
         sessionsRootDir: this.sessionsDir,
         metadata: { ensure: () => readMimiList(this.storage, "metadata") },
@@ -248,6 +257,7 @@ export class HostedMimiDispatch {
             }));
         },
       });
+      this.manager = service;
     };
     const peer: PrivateHostPeer = new PrivateHostPeer(
       port,
@@ -325,6 +335,8 @@ export class HostedMimiDispatch {
         steerReceipts.clear();
         if (this.peer === peer) {
           this.peer = undefined;
+          this.manager?.revokeImmediateTurn();
+          this.manager = undefined;
           this.stream = undefined;
         }
       },

@@ -202,6 +202,71 @@ export function handleSteerRequest(req: RpcRequest, host: SteerHost): void {
   }
 }
 
+/** Check and enqueue synchronously so a successor cannot take the source turn's place. */
+export function handleQueueFollowUpRequest(
+  req: RpcRequest,
+  host: RunControlHost & {
+    stream(id: string, event: import("../types.js").StreamEvent): void;
+    boundary(id: string, state: "start" | "end" | "error"): void;
+  },
+) {
+  const params = (req.params ?? {}) as unknown as import("./types.js").QueueFollowUpParams;
+  const { sessionId, expectedClientMessageId, expectedRunId, clientMessageId, text } = params;
+  if (
+    ![sessionId, expectedClientMessageId, clientMessageId].every(
+      (value) => typeof value === "string" && value.trim() && value.length <= 256,
+    ) ||
+    (expectedRunId !== undefined && (typeof expectedRunId !== "string" || !expectedRunId.trim())) ||
+    typeof text !== "string" ||
+    !text.trim() ||
+    text.length > 8000 ||
+    clientMessageId === expectedClientMessageId
+  ) {
+    host.transport.send(
+      createErrorResponse(req.id, ErrorCodes.InvalidParams, "Invalid scoped follow-up input"),
+    );
+    return;
+  }
+  const manager = host.chatManager;
+  const session = manager?.get(sessionId);
+  if (
+    !session ||
+    manager?.isUnavailable(sessionId) ||
+    !session.matchesActiveTurn(expectedClientMessageId, expectedRunId)
+  ) {
+    host.transport.send(createResponse(req.id, { accepted: false }));
+    return;
+  }
+  const owner = session.engine;
+  const continuation = session.captureFollowUpOptions();
+  const run = session.enqueueTurn(text, {
+    ...continuation,
+    clientMessageId,
+    displayText: text,
+    trigger: "user",
+    assertCanStart: () => {
+      if (
+        manager?.get(sessionId) !== session ||
+        manager.isUnavailable(sessionId) ||
+        session.engine !== owner
+      )
+        throw Error("The original follow-up Session is unavailable");
+      continuation.assertCanStart?.();
+    },
+    onStream: (event) => host.stream(sessionId, event),
+  });
+  host.boundary(sessionId, "start");
+  host.stream(sessionId, { type: "session_user_message", text, clientMessageId });
+  void run.then(
+    () => host.boundary(sessionId, "end"),
+    (error) => {
+      host.boundary(sessionId, "error");
+      host.stream(sessionId, { type: "error", error: String(error), clientMessageId });
+    },
+  );
+  host.transport.send(createResponse(req.id, { accepted: true, clientMessageId }));
+}
+
 /** Configured connections acknowledge the durable claim, not merely admission to a queue. */
 export function runAcceptance(
   params: RunParams,

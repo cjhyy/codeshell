@@ -19,10 +19,12 @@ export function createHostedExternalRuntime(
   failOutput: (error: unknown) => void,
   history: OutputHistoryFence,
   featureFlags: () => FeatureFlagOverrides,
+  immediateDelegation?: import("@cjhyy/code-shell-pet/protocol").ImmediateDelegationRequest,
 ) {
   return new ExternalRuntimeLifecycle(
     {
       featureFlags,
+      immediateDelegation,
       mainCallbacks: callbacks,
       memory: new ExternalRuntimeMemory({ featureFlags }),
       backgroundWork: createExternalRuntimeBackgroundWork(),

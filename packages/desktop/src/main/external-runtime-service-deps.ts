@@ -28,6 +28,8 @@ export interface ExternalRuntimeBackgroundWorkDelivery {
 }
 
 export interface ExternalRuntimeServiceDeps {
+  immediateDelegation?: import("@cjhyy/code-shell-pet/protocol").ImmediateDelegationRequest;
+
   /** Resolved feature flags for this workspace. */
   featureFlags: () => FeatureFlagOverrides;
   /** Main callbacks that start requests and submissions name by token. */

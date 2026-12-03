@@ -27,6 +27,7 @@ export interface ProtocolRequestHandlers {
   [Methods.Query]: ProtocolRequestHandler;
   [Methods.Inject]: ProtocolRequestHandler;
   [Methods.Steer]: ProtocolRequestHandler;
+  [Methods.QueueFollowUp]: ProtocolRequestHandler;
   [Methods.Unsteer]: ProtocolRequestHandler;
   [Methods.CloseSession]: ProtocolRequestHandler;
   [Methods.ReleaseWorkspace]: ProtocolRequestHandler;

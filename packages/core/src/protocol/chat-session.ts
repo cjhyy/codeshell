@@ -243,6 +243,7 @@ export class ChatSession {
     const opts = this.active?.opts;
     if (!opts) return {};
     return {
+      ...(opts.assertCanStart && { assertCanStart: opts.assertCanStart }),
       cwd: opts.cwd,
       workspaceContext: opts.workspaceContext
         ? {

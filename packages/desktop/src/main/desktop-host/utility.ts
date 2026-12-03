@@ -287,6 +287,11 @@ const mimiDispatch = new HostedMimiDispatch(
   (cmd, signal) => mimiBusiness("mimi/tasks", cmd, signal),
   (cmd, signal) => mimiBusiness("mimi/records", cmd, signal),
   (cmd, signal) => mimiBusiness("mimi/turnStorage", cmd, signal),
+  {
+    workGeneration: (...args) => runtimeControl?.workGeneration(...args),
+    controlDelegatedWork: (...args) =>
+      runtimeControl?.controlDelegatedWork(...args) ?? Promise.resolve(false),
+  },
 );
 let server: DesktopHostServer | undefined;
 const approvals = new HostApprovalState((id, owner) => server?.allows(id, owner) ?? false);
@@ -488,7 +493,8 @@ parent.on("message", ({ data, ports }) => {
     else {
       const connection = serveExternalRuntimeControl(electronPrivatePort(ports[0]), callbacks =>
       createHostedExternalRuntime(runtimeScopes, callbacks, output, failSessionOutput, historyFence,
-        () => new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user").featureFlags ?? {}),
+        () => new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user").featureFlags ?? {},
+        (id,args) => mimiDispatch.requestImmediateDelegation(id,{...args})),
       runtimeScopes, {
         list: async () => listBackgroundWorkForUI("task-inbox", {scope: "all"}).filter(entry => entry.canCancel),
         cancel: cancelBackgroundWorkForUI,

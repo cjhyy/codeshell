@@ -18,10 +18,11 @@ test("manager retries recover exact launches, journal refusals and keep later ca
   const starts: string[] = [];
   let current = true;
   const filename = join(directory, "receipts.json");
-  const setup = () =>
+  const setup = (externalManager = false) =>
     PetImmediateTurn.open({
+      externalManager,
       sessionId: "manager",
-      messageId: "desktop-input",
+      messageId: externalManager ? "external-input" : "desktop-input",
       route: "desktop",
       cwd: "/manager",
       workspaces: new Map([["one", "/one"]]),
@@ -31,6 +32,12 @@ test("manager retries recover exact launches, journal refusals and keep later ca
       attachments: async () => [],
       refreshWorkspace: async () => true,
       refreshSession: async () => false,
+      native: async () => true,
+      control: async () => ({
+        status: "stopped",
+        detail: "worker stopped original",
+        allowedActions: ["inspect"],
+      }),
       receipts: new PetHostActionReceiptStore(filename),
       readTask: async (id) => tasks.get(id),
       start: async (request: PetAutoDelegation) => {
@@ -68,6 +75,24 @@ test("manager retries recover exact launches, journal refusals and keep later ca
       turn.request("manager", first),
     ]);
     expect(a).toEqual(b);
+    const stop = {
+      token: turn.token,
+      callId: "stop-call",
+      control: {
+        selector: a.selector,
+        workspaceId: "one",
+        action: "cancel",
+        text: "withdraw work",
+      },
+    };
+    expect(await turn.control("manager", stop)).toMatchObject({ status: "stopped" });
+    const oldTask = tasks.get(a.taskId)!;
+    tasks.set(a.taskId, { ...oldTask, attempt: 2, runId: "successor" });
+    expect(await turn.control("manager", { ...stop, callId: "new-stop" })).toMatchObject({
+      status: "stale",
+    });
+    expect(await turn.control("manager", stop)).toMatchObject({ status: "stopped" });
+    tasks.set(a.taskId, oldTask);
     const second = await turn.request("manager", { ...first, callId: "second" });
     expect(second.taskId).not.toBe(a.taskId);
     const bad = {
@@ -101,9 +126,28 @@ test("manager retries recover exact launches, journal refusals and keep later ca
         callId: "missing-original-id",
       }),
     ).rejects.toThrow("dispatch history");
+    const external = await setup(true);
+    const remote = {
+      ...first,
+      token: external.token,
+      callId: "mcp-one",
+      ticket: external.tickets![0],
+    };
+    expect((await external.request("manager", remote)).taskId).toBe(
+      (await external.request("manager", { ...remote, callId: "mcp-two" })).taskId,
+    );
+    await expect(external.request("manager", { ...remote, ticket: "unknown" })).rejects.toThrow(
+      "operation_ticket",
+    );
+    await expect(
+      external.request("manager", {
+        ...remote,
+        delegation: { ...first.delegation, objective: "other" },
+      }),
+    ).rejects.toThrow("different arguments");
     current = false;
     await expect(turn.request("manager", first)).rejects.toThrow("no longer owns");
-    expect(starts).toHaveLength(2);
+    expect(starts).toHaveLength(3);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

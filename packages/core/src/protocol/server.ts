@@ -25,6 +25,7 @@ import type { Transport } from "./transport.js";
 import {
   handleCancelRequest,
   handleSteerRequest,
+  handleQueueFollowUpRequest,
   runAcceptance,
   runOptions,
 } from "./server-run-controls.js";
@@ -633,6 +634,16 @@ export class AgentServer {
         [Methods.Query]: (req) => this.handleQuery(req),
         [Methods.Inject]: (req) => this.handleInject(req),
         [Methods.Steer]: (req) => this.handleSteer(req),
+        [Methods.QueueFollowUp]: (req) =>
+          handleQueueFollowUpRequest(req, {
+            transport: this.transport,
+            chatManager: this.chatManager,
+            stream: (sessionId, event) => {
+              this.observeSessionStream(sessionId, event);
+              this.notify(Methods.StreamEvent, { sessionId, event });
+            },
+            boundary: (sessionId, state) => this.observeRunBoundary(sessionId, state),
+          }),
         [Methods.Unsteer]: (req) => this.handleUnsteer(req),
         [Methods.CloseSession]: (req) => this.handleCloseSession(req),
         [Methods.ReleaseWorkspace]: (req) => this.sessionWorkspaceRpc.release(req),

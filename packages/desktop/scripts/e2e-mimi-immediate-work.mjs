@@ -20,6 +20,9 @@ const message = "MI7_LOCAL_INPUT: delegate the fixture document check";
 const objective = "MI7_WORK_OBJECTIVE: check the fixture document and report its title";
 const clientMessageId = "mi7-local-manager-input";
 const toolResult = Promise.withResolvers();
+const appendReceipt = Promise.withResolvers();
+const appended = Promise.withResolvers();
+const followUp = "MI7_FOLLOWUP: also report the page count";
 const workEntered = Promise.withResolvers();
 const releaseManager = Promise.withResolvers();
 const releaseWork = Promise.withResolvers();
@@ -33,10 +36,29 @@ try {
       const latestTool = messages.findLast(
         (row) => row.role === "tool" && row.tool_call_id === "mimi-stable-call",
       );
-      if (latestTool && body.tools?.some((tool) => tool.function?.name === "DelegateWork")) {
+      const hasManager = body.tools?.some((tool) => tool.function?.name === "DelegateWork");
+      const append = messages.findLast(
+        (row) => row.role === "tool" && row.tool_call_id === "mimi-append-call",
+      );
+      if (hasManager && append) {
+        appendReceipt.resolve(append.content);
+        return { text: "The document check and its follow-up have been registered." };
+      }
+      if (hasManager && latestTool) {
         toolResult.resolve(latestTool.content);
         await releaseManager.promise;
-        return { text: "I started the document check." };
+        return {
+          toolCall: {
+            id: "mimi-append-call",
+            toolName: "DelegateWork",
+            args: {
+              workspace_id: "no-workspace",
+              work_selector: JSON.parse(latestTool.content).work.selector,
+              operation: "append",
+              objective: followUp,
+            },
+          },
+        };
       }
       if (
         messages.some((row) => row.role === "user" && row.content === message) &&
@@ -49,6 +71,10 @@ try {
             args: { workspace_id: "no-workspace", objective },
           },
         };
+      }
+      if (!hasManager && messages.some((row) => row.role === "user" && row.content === followUp)) {
+        appended.resolve();
+        return { text: "Two fixture pages." };
       }
       if (
         messages.some(
@@ -130,12 +156,16 @@ try {
   assert.equal(task.sessionId, receipt.work.sessionId);
   assert.equal(task.status, "running");
   releaseManager.resolve();
+  const appendRaw = await Promise.race([appendReceipt.promise, deadline]);
+  assert.equal(JSON.parse(appendRaw).status, "queued", appendRaw);
   assert.equal((await manager).delegation?.taskId, task.id);
   assert.equal((await dispatch()).delegation?.taskId, task.id);
   assert.equal(workRequests, 1);
   assert.equal((await readRows()).length, 1);
+  releaseWork.resolve();
+  await Promise.race([appended.promise, deadline]);
   console.log(
-    "PASS: real Work Session began before Mimi's reply; the same manager input replayed its original task.",
+    "PASS: real Work Session began before Mimi's reply; retry recovered the original task and its queued follow-up reached the same session.",
   );
 } catch (error) {
   console.error(
