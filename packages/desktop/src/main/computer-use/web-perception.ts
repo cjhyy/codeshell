@@ -147,13 +147,17 @@ export function browserTabResponse(
     snapshot_id: state.snapshot_id,
     observed_tabs: strip.length,
     matching_tabs: tabs.length,
-    tabs: tabs
-      .slice(0, 40)
-      .map(({ title, selected, element_token }) => ({
-        title: title.slice(0, 300),
-        selected,
-        element_token,
-      })),
+    tabs: tabs.slice(0, 40).map(({ title, selected, element_token }) => ({
+      title: title.slice(0, 300),
+      selected,
+      element_token,
+    })),
+    ...(tabs.length && !tabs.some((tab) => tab.selected)
+      ? {
+          selection_hint:
+            "Read this same window with get_window_state and query a distinctive title fragment. Find the matching entry under Chrome's native tab menu. Use invoke_menu with that observed menu path, pid and window_id, then verify the selected tab. If the path is ambiguous, refresh the window before acting.",
+        }
+      : {}),
     partial:
       !chromium ||
       !strip.length ||

@@ -73,6 +73,12 @@ describe("web perception", () => {
       "s00000001:0",
       "s00000001:2",
     ]);
+    expect(view(rows, "same")).toHaveProperty(
+      "selection_hint",
+      expect.stringContaining("invoke_menu"),
+    );
+    expect(view(rows, "NASA")).not.toHaveProperty("selection_hint");
+    expect(view(rows, "absent")).not.toHaveProperty("selection_hint");
     expect(view(rows.slice(0, 8), "").observed_tabs).toBe(3);
     rows[10]!.title = "different tab";
     expect(view(rows, "").observed_tabs).toBe(12);

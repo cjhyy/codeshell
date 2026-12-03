@@ -17,7 +17,7 @@ stage:
 
 ## Chromium browsers (Chrome, Edge)
 
-- For the user's browser or sign-in, start with `list_windows`. Use `get_window_state` with the observed `pid`, `window_id` and `browser_tab_search` (title fragment, or empty to list). Reuse the matching tab, clicking its current token if needed, then verify the selected page. A partial read may miss tabs. Open any new tab in the same regular window. Use a separate profile only on request.
+- For the user's browser or sign-in, start with `list_windows`. Use `get_window_state` with the observed `pid`, `window_id` and `browser_tab_search` (title fragment, or empty to list). Reuse the selected match. For an inactive match, follow the inventory’s selection_hint: select its observed tab-menu entry in that window, then verify the page. A partial read may miss tabs. Open any new tab in the same regular window. Use a separate profile only on request.
 - Without a browser preference, use CodeShell's built-in `browser_navigate`, `browser_observe` and `browser_act` for reading or testing.
 - A covered Chrome page can go stale. If its web area is missing, inspect a screenshot, scroll one line down and back at the page centre and read again. If still missing, ask the user to bring it into view.
 - Use background `set_value` for replacement. For visible typing or live search, send one background `type_text` with the observed field token, full string and positive `delay_ms`. Verify the field and page response. Click observed tokens. Use screenshot coordinates for canvas, video or custom controls.
