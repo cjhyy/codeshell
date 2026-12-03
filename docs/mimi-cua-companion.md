@@ -167,9 +167,12 @@ it the driver reports `ax_window_unresolved` and finds no fields.
 bun run preview:companion --native-cua --native-smoke
 ```
 
-Background `type_text` into web content is refused by cua-driver (0.34.1, still in 0.66.0)
-(`background_unavailable`); the fixture writes with `set_value`, which works
-without focus.
+The fixture uses background `set_value` to replace each field. On macOS Chrome,
+stock 0.66.0 also delivered a single `type_text` call with a positive
+`delay_ms` as individual key events in the Python documentation search field.
+The background window retained the final mixed Chinese and English value
+while the other application kept focus. Other controls can accept a whole
+string through accessibility, so verify the visible effect on the target.
 
 For the full application path, after building Desktop run from
 `packages/desktop`:

@@ -158,8 +158,11 @@ export const EXTERNAL_COMPUTER_USE_INSTRUCTIONS =
   "Read the window with get_window_state before acting and " +
   "confirm the result with a final observation. Use run_steps with observe:{} to combine " +
   "known actions and their window read. Prefer element-based background input, which " +
-  "neither brings the app forward nor moves the user's pointer; inside a web page in the " +
-  "user's own browser only background set_value is accepted for text. The user enables computer control in Settings. The host enforces application restrictions and the user can stop input at any time. A tool result may carry notes for the app you are driving and " +
+  "preserves focus and the user's pointer. Use set_value to replace a web field. For visible typing " +
+  "or a search that reacts to each key, use one background type_text call on the observed field " +
+  "with the whole string and a positive delay_ms. Verify the page response. The user enables " +
+  "computer control in Settings. The host enforces application restrictions and the user can stop " +
+  "input at any time. A tool result may carry notes for the app you are driving and " +
   "tool descriptions carry CodeShell's input policy: follow both. If a call returns " +
   "computer_input_refused, follow its guidance and do not retry the same action; when " +
   "the user stopped computer control, stop and report what is left.";

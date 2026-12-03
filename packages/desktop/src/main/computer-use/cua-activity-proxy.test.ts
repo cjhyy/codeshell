@@ -215,7 +215,7 @@ describe("CUA activity proxy", () => {
     };
     const annotated = annotateToolList(listed) as any;
     expect(annotated.result.tools[0].description).toContain("never loop over characters");
-    expect(annotated.result.tools[0].description).toContain("keyboard fallback only");
+    expect(annotated.result.tools[0].description).toContain("one background type_text call");
     expect(annotated.result.tools[1].description).toContain("computer_input_refused");
     expect(annotated.result.tools[2].description).toContain("Set a field.");
     expect(annotated.result.tools[2].description).not.toContain("type_text_chars");

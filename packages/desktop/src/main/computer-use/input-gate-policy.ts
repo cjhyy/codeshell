@@ -460,7 +460,7 @@ export const INPUT_POLICY_NOTES: Readonly<Record<string, string>> = {
   set_value:
     "CodeShell policy: prefer this for text fields. Send the whole value at once (Unicode and indentation are preserved), then verify the field with get_window_state or a run_steps final observation. If it differs, report the difference.",
   type_text:
-    "CodeShell policy: use set_value for form fields and browser or Electron web content. For insertion into a native control, send the whole string in one call. Leave delay_ms at 0 for speed. On a native control that needs paced key events, a positive delay_ms (1–200) spaces characters on the keyboard fallback only. Accessibility insertion can still write the text at once. Check the observed effect before any further input; never loop over characters.",
+    "CodeShell policy: use set_value for whole-field replacement. For visible typing or per-key search, send the whole string in one background type_text call to the observed element_token with a positive delay_ms (1–200). The delay paces key events; accessibility insertion can still write the whole string at once. Verify the field and any search suggestions before continuing; never loop over characters.",
   press_key:
     "CodeShell policy: for shortcuts and navigation keys only, never to type text character by character.",
   hotkey: "CodeShell policy: for shortcuts only, never to type text.",
