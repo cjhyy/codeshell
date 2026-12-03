@@ -27,7 +27,7 @@ export const browserInspectToolDef: ToolDefinition = {
 
 export async function browserInspectTool(
   args: Record<string, unknown>,
-  ctx?: ToolContext,
+  ctx?: Pick<ToolContext, "browser">,
 ): Promise<string> {
   if (!ctx?.browser?.inspect) return "Error: developer browser inspection is unavailable";
   const mode = args.mode as BrowserInspectOptions["mode"];
