@@ -8,6 +8,7 @@ import type { ConnectionState, SessionSummary } from "./protocol.js";
 import type { RemoteTerminalChannel } from "../src/hooks/remoteTerminalChannel.js";
 
 export interface WorkbenchNavigation {
+  closeSidebar?: () => void;
   /** Supply the destination when an action replaces the current workspace. */
   guard: (action: () => void, targetWorkspace?: string | null) => void;
   conversation: (action: () => void, targetWorkspace?: string | null) => void;

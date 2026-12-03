@@ -96,6 +96,9 @@ export function Workbench({
   controller,
   onBackToProjects,
   onCloudTasks,
+  showConnectionStatus = true,
+  onChat,
+  onComputers,
   taskMode = false,
   projectName,
   cloudAccount,
@@ -103,7 +106,10 @@ export function Workbench({
 }: {
   controller: WorkbenchController;
   onBackToProjects?: () => void;
+  showConnectionStatus?: boolean;
   onCloudTasks?: () => void;
+  onChat?: () => void;
+  onComputers?: () => void;
   taskMode?: boolean;
   projectName?: string;
   cloudAccount?: CloudAccountControlsProps;
@@ -661,6 +667,12 @@ export function Workbench({
     view === "activity" ||
     view === "links" ||
     (view === "settings" && settingsSection !== "skills");
+  const newSessionButton = (
+    <button className="nav-button new-chat-button" onClick={startNewSession}>
+      <WorkbenchIcon name="plus" />
+      <span>{taskMode ? "新任务" : "新对话"}</span>
+    </button>
+  );
   return (
     <div className={`shell${sidebarOpen ? " sidebar-open" : ""}`}>
       {narrow && sidebarOpen ? (
@@ -688,15 +700,17 @@ export function Workbench({
             <WorkbenchIcon name="brand" />
           </span>
           <strong>CodeShell</strong>
-          <span className="hub-badge">
-            {cloudAccount || plainChat
-              ? "Cloud"
-              : controller.host === "desktop"
-                ? "Desktop"
-                : hub
-                  ? "Hub"
-                  : "Web"}
-          </span>
+          {!plainChat && (
+            <span className="hub-badge">
+              {cloudAccount
+                ? "Cloud"
+                : controller.host === "desktop"
+                  ? "Desktop"
+                  : hub
+                    ? "Hub"
+                    : "Web"}
+            </span>
+          )}
           <button
             className="icon-button sidebar-close"
             aria-label="收起侧栏"
@@ -709,22 +723,25 @@ export function Workbench({
           </button>
         </div>
         <div className="rail-content" role="region" aria-label="功能与最近对话" tabIndex={0}>
-          <EnvironmentMenu
-            discover={controller.workspaceApi}
-            navigate={(address) => {
-              const go = () => window.location.assign(address);
-              if (navigationDirty || controller.hasUnsent || controller.uploadBusy)
-                navigation.prompt(go);
-              else go();
-            }}
-          />
+          {!onComputers && (
+            <EnvironmentMenu
+              discover={controller.workspaceApi}
+              navigate={(address) => {
+                const go = () => window.location.assign(address);
+                if (navigationDirty || controller.hasUnsent || controller.uploadBusy)
+                  navigation.prompt(go);
+                else go();
+              }}
+            />
+          )}
           <nav className="workbench-nav" aria-label="主要功能">
-            {onCloudTasks ? (
-              <button className="nav-button" onClick={() => leaveWorkspace(onCloudTasks)}>
-                <WorkbenchIcon name="folder" />
-                <span>云端任务</span>
+            {plainChat && newSessionButton}
+            {!plainChat && onChat && (
+              <button className="nav-button" onClick={() => leaveWorkspace(onChat)}>
+                <WorkbenchIcon name="chat" />
+                <span>返回聊天</span>
               </button>
-            ) : null}
+            )}
             {onBackToProjects ? (
               <button
                 className="nav-button"
@@ -742,23 +759,34 @@ export function Workbench({
                 <span>{plainChat ? "云端项目" : "返回项目列表"}</span>
               </button>
             ) : null}
-            <button className="nav-button new-chat-button" onClick={startNewSession}>
-              <WorkbenchIcon name="plus" />
-              <span>{taskMode ? "新任务" : "新对话"}</span>
-            </button>
-            <button
-              className={`nav-button${view === "chat" ? " active" : ""}`}
-              onClick={() => {
-                requestNavigation(() => {
-                  setView("chat");
+            {!plainChat && newSessionButton}
+            {onComputers && (
+              <button
+                className="nav-button"
+                onClick={() => {
                   closeMobileSidebar();
-                });
-              }}
-              aria-current={view === "chat" ? "page" : undefined}
-            >
-              <WorkbenchIcon name="chat" />
-              <span>对话</span>
-            </button>
+                  onComputers();
+                }}
+              >
+                <WorkbenchIcon name="computer" />
+                <span>我的电脑</span>
+              </button>
+            )}
+            {!plainChat && (
+              <button
+                className={`nav-button${view === "chat" ? " active" : ""}`}
+                onClick={() => {
+                  requestNavigation(() => {
+                    setView("chat");
+                    closeMobileSidebar();
+                  });
+                }}
+                aria-current={view === "chat" ? "page" : undefined}
+              >
+                <WorkbenchIcon name="chat" />
+                <span>对话</span>
+              </button>
+            )}
             {controller.terminal ? (
               <button
                 className={`nav-button${view === "terminal" ? " active" : ""}`}
@@ -854,14 +882,20 @@ export function Workbench({
           {controller.navigationSessions === undefined || localDrafts.length > 0 ? (
             <>
               <div className="rail-section-label history-label">
-                <span>{controller.navigationSessions === undefined ? "最近对话" : "草稿"}</span>
+                <span>
+                  {controller.navigationSessions === undefined
+                    ? taskMode
+                      ? "最近任务"
+                      : "最近对话"
+                    : "草稿"}
+                </span>
                 <span>
                   {controller.navigationSessions === undefined
                     ? sessionSidebar.sessions.length
                     : localDrafts.length}
                 </span>
               </div>
-              <ul className="sessions" aria-label="最近对话">
+              <ul className="sessions" aria-label={taskMode ? "最近任务" : "最近对话"}>
                 {localDrafts.map(({ sessionId, draft: pendingDraft, cwd }) => (
                   <li key={`draft-${sessionId}`}>
                     <button
@@ -882,7 +916,9 @@ export function Workbench({
                   ? sessionSidebar.sessions.map(renderNavigationSession)
                   : null}
                 {sessions.length === 0 && localDrafts.length === 0 ? (
-                  <li className="empty">开始对话后，记录会保存在这里。</li>
+                  <li className="empty">
+                    {taskMode ? "创建任务后可在这里继续。" : "开始对话后，记录会保存在这里。"}
+                  </li>
                 ) : null}
               </ul>
             </>
@@ -909,16 +945,19 @@ export function Workbench({
           ) : null}
         </div>
         <div className="rail-footer">
-          <div className="host-label">
-            <span className={`dot ${connection}`} />
-            <span>
-              {hostLabel}
-              {connectionLabel}
-            </span>
-            <ThemeToggle className="host-theme-toggle" />
-          </div>
+          {showConnectionStatus && (!plainChat || connection !== "open") && (
+            <div className="host-label">
+              <span className={`dot ${connection}`} />
+              <span>
+                {hostLabel}
+                {connectionLabel}
+              </span>
+              {!renderAccountControl && <ThemeToggle className="host-theme-toggle" />}
+            </div>
+          )}
           {renderAccountControl ? (
             renderAccountControl({
+              closeSidebar: closeMobileSidebar,
               guard: requestNavigation,
               conversation: openConversation,
               leaveWorkspace,
@@ -963,7 +1002,7 @@ export function Workbench({
       </aside>
 
       <main className="workbench-main" inert={narrow && sidebarOpen ? true : undefined}>
-        <header className="workbench-topbar">
+        <header className={plainChat ? "workbench-topbar conversation-topbar" : "workbench-topbar"}>
           <button
             ref={sidebarToggleRef}
             className="icon-button"
@@ -980,18 +1019,37 @@ export function Workbench({
               <span>{navigation.backLabel}</span>
             </button>
           ) : null}
-          <div className="topbar-context">
-            <span
-              className="topbar-project"
-              aria-label="当前项目"
-              title={projectName ?? workspaceName}
-            >
-              {projectName ?? workspaceName}
-            </span>
-            <span className="topbar-title" title={currentTitle}>
-              {currentTitle}
-            </span>
-          </div>
+          {plainChat && onCloudTasks && onChat ? (
+            <nav className="conversation-modes" aria-label="工作模式">
+              <button
+                aria-current={!taskMode ? "page" : undefined}
+                onClick={() => taskMode && leaveWorkspace(onChat)}
+              >
+                聊天
+              </button>
+              <button
+                aria-current={taskMode ? "page" : undefined}
+                onClick={() => !taskMode && leaveWorkspace(onCloudTasks)}
+              >
+                云端任务
+              </button>
+            </nav>
+          ) : plainChat ? (
+            <span className="topbar-title">{currentTitle}</span>
+          ) : (
+            <div className="topbar-context">
+              <span
+                className="topbar-project"
+                aria-label="当前项目"
+                title={projectName ?? workspaceName}
+              >
+                {projectName ?? workspaceName}
+              </span>
+              <span className="topbar-title" title={currentTitle}>
+                {currentTitle}
+              </span>
+            </div>
+          )}
           {controller.statusBadges?.length ? (
             <span className="topbar-badges">
               {controller.statusBadges.map((badge) => (
@@ -1001,13 +1059,15 @@ export function Workbench({
               ))}
             </span>
           ) : null}
-          <span
-            className="connection-pill"
-            title={`任务在${hostLabel}工作区执行 · ${connectionLabel}`}
-          >
-            <span className={`dot ${connection}`} />
-            <span>{connection === "open" ? hostLabel : connectionLabel}</span>
-          </span>
+          {!plainChat && (
+            <span
+              className="connection-pill"
+              title={`任务在${hostLabel}工作区执行 · ${connectionLabel}`}
+            >
+              <span className={`dot ${connection}`} />
+              <span>{connection === "open" ? hostLabel : connectionLabel}</span>
+            </span>
+          )}
         </header>
         {hub &&
         (view === "panels" || view === "panel") &&
@@ -1107,7 +1167,7 @@ export function Workbench({
             ))}
           </div>
         ) : null}
-        <ConnectionBanner controller={controller} />
+        {showConnectionStatus && <ConnectionBanner controller={controller} />}
         {view !== "chat" && approvals.length > 0 ? (
           <div className="banner">
             {blockingApprovals.length ? "当前对话需要你的确认。" : "当前对话有可稍后回答的问题。"}
@@ -1363,15 +1423,17 @@ export function Workbench({
                         <WorkbenchIcon name="brand" />
                       </span>
                       <h1>{taskMode ? "你想完成什么云端任务？" : "今天想完成什么？"}</h1>
-                      <p>
-                        {taskMode
-                          ? "先描述任务。需要计算时，模型会临时运行 JavaScript。"
-                          : "从一个问题或想法开始，让 CodeShell 帮你一步步完成。"}
-                      </p>
-                      <span className="welcome-workspace">
-                        <WorkbenchIcon name="folder" />
-                        {projectName ?? workspaceName}
-                      </span>
+                      {taskMode ? (
+                        <p>描述目标与预期结果。任务需要计算时才会启动临时沙箱。</p>
+                      ) : (
+                        !plainChat && <p>从一个问题或想法开始，让 CodeShell 帮你一步步完成。</p>
+                      )}
+                      {!plainChat && (
+                        <span className="welcome-workspace">
+                          <WorkbenchIcon name="folder" />
+                          {projectName ?? workspaceName}
+                        </span>
+                      )}
                     </div>
                   )
                 ) : null}
@@ -1460,7 +1522,11 @@ export function Workbench({
                 placeholder={
                   queueing
                     ? "任务进行中，可继续输入，结束后按顺序执行…"
-                    : "描述你的任务，或提出一个问题…"
+                    : taskMode
+                      ? "描述任务和预期结果…"
+                      : plainChat
+                        ? "输入消息…"
+                        : "描述你的任务，或提出一个问题…"
                 }
                 onChange={(event) => {
                   controller.setDraft(event.target.value);
@@ -1618,7 +1684,7 @@ export function Workbench({
               </div>
             </footer>
             <div className="composer-caption">
-              <span>{plainChat ? workspaceName : `任务在${hostLabel}工作区执行`}</span>
+              {!plainChat && <span>{`任务在${hostLabel}工作区执行`}</span>}
               <span>Enter 发送 · Shift + Enter 换行</span>
             </div>
           </div>

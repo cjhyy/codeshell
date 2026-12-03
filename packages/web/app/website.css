@@ -861,3 +861,189 @@
   gap: 7px;
   margin-block: 14px;
 }
+
+/* Account tools open over the current conversation or project. */
+dialog.workbench-dialog {
+  box-sizing: border-box;
+  width: min(760px, calc(100vw - 32px));
+  max-width: none;
+  max-height: min(780px, calc(100dvh - 48px));
+  margin: auto;
+  padding: 0;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  box-shadow: 0 18px 68px #0003;
+  overflow: hidden;
+}
+.workbench-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.workbench-dialog::backdrop {
+  background: rgb(16 17 20 / 36%);
+}
+.workbench-dialog-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+}
+.workbench-dialog-header h2:focus {
+  outline: none;
+}
+.workbench-dialog .website-settings-heading > .website-eyebrow {
+  display: none;
+}
+.workbench-dialog-header h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+.workbench-dialog-nav {
+  flex: none;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--subtle);
+}
+.workbench-dialog-nav nav {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+}
+.workbench-dialog-nav button {
+  cursor: pointer;
+  white-space: nowrap;
+  font: inherit;
+  font-size: 13px;
+  color: var(--muted);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  padding: 10px;
+}
+.workbench-dialog-nav button[aria-current] {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.workbench-dialog-content {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 6px 24px 24px;
+}
+.workbench-dialog .website-destinations,
+.workbench-dialog .website-settings-content {
+  width: 100%;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  max-width: none;
+}
+.workbench-dialog .website-destinations-content {
+  margin: 0;
+}
+.workbench-dialog .website-settings-content {
+  padding-top: 20px;
+}
+.workbench-dialog .website-settings-heading {
+  margin-bottom: 14px;
+}
+.workbench-dialog .website-settings-heading h1,
+.workbench-dialog .website-destinations h1 {
+  font-size: 18px;
+  margin: 0 0 8px;
+}
+.workbench-dialog .website-settings-heading p,
+.workbench-dialog .website-muted {
+  font-size: 13px;
+  color: var(--muted);
+}
+.workbench-dialog .website-settings-card {
+  padding: 16px;
+  gap: 14px;
+  margin: 12px 0;
+  box-shadow: none;
+}
+.workbench-dialog .account-profile-layout {
+  display: block;
+}
+.workbench-dialog .account-access-panel {
+  border-top: 1px solid var(--subtle);
+  background: transparent;
+  color: var(--text);
+  border-radius: 0;
+  padding: 12px 0 0;
+}
+.workbench-dialog .account-profile-initial {
+  display: none;
+}
+.workbench-dialog .account-access-panel h2 {
+  font-size: 15px;
+  margin: 0 0 4px;
+}
+.workbench-dialog .account-access-panel p {
+  color: var(--muted);
+  font-size: 13px;
+}
+.workbench-dialog .account-access-panel .website-button {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+.workbench-dialog .website-computers-heading {
+  margin: 12px 0;
+}
+.workbench-dialog .website-computers-list {
+  margin: 0;
+  gap: 0;
+}
+.workbench-dialog .website-destination-card {
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--subtle);
+  border-radius: 0;
+  padding: 14px 0;
+  gap: 12px;
+}
+.workbench-dialog .website-destination-card h3 {
+  font-size: 14px;
+}
+.workbench-dialog .website-destination-icon {
+  width: 36px;
+  height: 36px;
+  border: 0;
+  background: var(--panel);
+}
+.workbench-dialog .website-computers-empty {
+  margin: 0;
+  padding: 28px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--panel);
+}
+@media (max-width: 600px) {
+  dialog.workbench-dialog {
+    width: calc(100vw - 20px);
+    max-height: calc(100dvh - 28px);
+    border-radius: 14px;
+  }
+  .workbench-dialog-header {
+    padding: 8px 12px 8px 16px;
+  }
+  .workbench-dialog-header .icon-button {
+    width: 44px;
+    height: 44px;
+  }
+  .workbench-dialog-content {
+    padding: 4px 16px 16px;
+  }
+  .workbench-dialog-nav {
+    padding: 0 10px;
+  }
+  .workbench-dialog-nav button {
+    min-height: 44px;
+  }
+}

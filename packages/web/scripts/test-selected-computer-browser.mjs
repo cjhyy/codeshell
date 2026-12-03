@@ -176,7 +176,13 @@ try {
     const connect = page.getByRole("button", { name: "使用指纹连接", exact: true });
     await connect.waitFor();
     assert.equal(await connect.isEnabled(), true);
-    assert.equal(await page.locator("select,textarea").count(), 0);
+    const dialog = page.getByRole("dialog", { name: "我的电脑" });
+    assert.equal(await dialog.locator("select,textarea").count(), 0);
+    await page.getByLabel("任务内容", { exact: true }).evaluate((el) => el.focus());
+    assert.equal(
+      await dialog.evaluate((el) => el.matches(":modal") && el.contains(document.activeElement)),
+      true,
+    );
     assert.equal(await page.getByRole("button", { name: "进入云端" }).count(), 0);
     assert.equal(await page.evaluate(() => window.fixturePasskeys), 0);
     assert.equal(

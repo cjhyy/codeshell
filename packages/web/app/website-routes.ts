@@ -83,6 +83,16 @@ export function websiteRouteUrl(route: WebsiteRoute, current: URL): string {
     // Keep invalid selections visibly invalid, without copying untrusted input.
     query.set("computer", computer ?? "");
   }
+  const chat = current.searchParams.get("chat");
+  if (websitePlainChatSelected(current) && target !== "tasks" && validProjectId(chat))
+    query.set("chat", chat);
+  if (
+    isPublicWebsiteOrigin(current) &&
+    computer === undefined &&
+    target !== "choose" &&
+    current.searchParams.get("overlay") === "computers"
+  )
+    query.set("overlay", "computers");
   const task = current.searchParams.get("task");
   if (
     computer === undefined &&
