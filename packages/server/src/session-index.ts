@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { openStateStorage, type StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import { assertSessionFileId } from "@cjhyy/code-shell-host/session-files";
 import { listDiskSessions, listSessions, type DesktopSessionSummary } from "./sessions-service.js";
-import { listIndexedDiskSessions } from "./indexed-disk-sessions.js";
+import type { SessionHistoryRow } from "./session-index-reads.js";
 
 function rootIsDirectory(root: string): boolean {
   try {
@@ -15,6 +15,8 @@ function rootIsDirectory(root: string): boolean {
 }
 
 type ListOptions = Parameters<typeof listDiskSessions>[0];
+const ext = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
+const sibling = (name: string) => new URL(`./${name}${ext}`, import.meta.url);
 
 export interface SessionIndex {
   history(): Promise<DesktopSessionSummary[]>;
@@ -26,16 +28,32 @@ export interface SessionIndex {
 
 export function createSessionIndex(
   root: string,
-  options: { workerUrl?: URL; storage?: Promise<StateStorage> } = {},
+  options: {
+    workerUrl?: URL;
+    readerUrl?: URL;
+    /** Must register `sessionIndexReads` on its read thread. */
+    storage?: Promise<StateStorage>;
+    /** Write-only lane serving `serveSessionIndexMaintenance`. */
+    maintenance?: Promise<StateStorage>;
+    maintenanceUrl?: URL;
+  } = {},
 ): SessionIndex {
   const sessionsRoot = resolve(root);
   const storage =
     options.storage ??
     openStateStorage(sessionsRoot, {
-      workerUrl: options.workerUrl ?? new URL("./session-index-worker.js", import.meta.url),
+      workerUrl: options.workerUrl ?? sibling("session-index-worker"),
+      readerUrl: options.readerUrl ?? sibling("session-index-reader"),
+    });
+  const maintenance =
+    options.maintenance ??
+    openStateStorage(sessionsRoot, {
+      workerUrl: options.maintenanceUrl ?? sibling("session-index-maintenance"),
+      reader: false,
     });
   let closed = false;
-  let usable = true;
+  // Reads wait for the first full pass; an unreconciled index is never served.
+  let usable = false;
   let watcher: FSWatcher | undefined;
   let watchedInode: number | undefined;
   const dirty = new Map<string, number>();
@@ -45,7 +63,7 @@ export function createSessionIndex(
   let full: Promise<void> | undefined;
 
   async function reconcile(ids?: string[]) {
-    const db = await storage;
+    const db = await maintenance;
     if (closed || db.mode !== "sqlite") return;
     try {
       const ok = await db.request<boolean>("sessions/reconcile", ids);
@@ -117,6 +135,7 @@ export function createSessionIndex(
   }
 
   watchRoot();
+  const initial = reconcileAll();
   const timer = setInterval(() => {
     void reconcileAll();
   }, 60_000);
@@ -124,15 +143,9 @@ export function createSessionIndex(
   return {
     async history() {
       const db = await storage;
+      await initial;
       if (!closed && usable && db.mode === "sqlite") {
-        const rows = db.read<
-          Omit<DesktopSessionSummary, "title" | "file"> & {
-            title: string | null;
-            file: string | null;
-          }
-        >(
-          "SELECT id, file, title, size, created_at AS createdAt, updated_at AS updatedAt FROM session_history",
-        );
+        const rows = await db.query<SessionHistoryRow[]>("sessions/history");
         if (rows) {
           if (!watcher) watchRoot();
           const indexed = new Map<string, DesktopSessionSummary | null>();
@@ -147,13 +160,14 @@ export function createSessionIndex(
         }
       }
       return (
-        (await db
+        (await (await maintenance)
           .request<DesktopSessionSummary[]>("sessions/historyFallback")
           .catch(() => undefined)) ?? listSessions(sessionsRoot)
       );
     },
     async list(options) {
       const db = await storage;
+      await initial;
       if (
         !closed &&
         usable &&
@@ -163,7 +177,10 @@ export function createSessionIndex(
         // as if the Sessions were still on disk.
         rootIsDirectory(sessionsRoot)
       ) {
-        const page = await listIndexedDiskSessions(db, options);
+        // Null when the index cannot answer or the read stayed busy.
+        const page = await db
+          .query<Awaited<ReturnType<typeof listDiskSessions>>>("sessions/list", options)
+          .catch(() => null);
         if (page) {
           if (!options.sessionId || page.sessions.length || options.cursor) return page;
           // A legacy writer can create its directory, allow the watcher to run,
@@ -185,6 +202,7 @@ export function createSessionIndex(
       await batch;
       await full;
       if (!options.storage) await (await storage).close();
+      if (!options.maintenance) await (await maintenance).close();
     },
   };
 }

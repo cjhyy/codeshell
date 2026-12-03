@@ -13,8 +13,11 @@ async function fixture() {
   dirs.push(dir);
   return dir;
 }
-async function open(root: string, workerUrl?: URL) {
-  const store = await openStateStorage(root, { workerUrl });
+function sql<T = Record<string, unknown>>(store: StateStorage, query: string) {
+  return store.query<T[]>("sql", { sql: query });
+}
+async function open(root: string, workerUrl?: URL, readerUrl?: URL) {
+  const store = await openStateStorage(root, { workerUrl, readerUrl });
   stores.push(store);
   return store;
 }
@@ -29,26 +32,26 @@ test("WAL shares committed batches between hosts, isolates sibling roots, and ro
     ["sessions", "sessions", "alternate"].map((root) => open(join(dir, root))),
   );
   expect([a.mode, peer.mode, other.mode]).toEqual(["sqlite", "sqlite", "sqlite"]);
-  expect(a.read("PRAGMA journal_mode")).toEqual([{ journal_mode: "wal" }]);
-  expect(a.read("PRAGMA query_only")).toEqual([{ query_only: 1 }]);
+  expect(await sql(a, "PRAGMA journal_mode")).toEqual([{ journal_mode: "wal" }]);
+  expect(await sql(a, "PRAGMA query_only")).toEqual([{ query_only: 1 }]);
   const insert = (id: string) => ({
     sql: "INSERT INTO sessions (id,state_mtime_ns) VALUES (?,?)",
     params: [id, "9007199254740993551"],
   });
   expect(await a.write([insert("committed")])).toBe(true);
   expect(await a.write([insert("rolled-back"), insert("committed")])).toBe(false);
-  expect(peer.read("SELECT id,state_mtime_ns FROM sessions")).toEqual([
+  expect(await sql(peer, "SELECT id,state_mtime_ns FROM sessions")).toEqual([
     { id: "committed", state_mtime_ns: "9007199254740993551" },
   ]);
-  expect(other.read("SELECT id FROM sessions")).toEqual([]);
-  expect(a.read("SELECT version FROM schema_migrations")).toEqual([
+  expect(await sql(other, "SELECT id FROM sessions")).toEqual([]);
+  expect(await sql(a, "SELECT version FROM schema_migrations")).toEqual([
     { version: 1 },
     { version: 2 },
     { version: 3 },
     { version: 4 },
   ]);
   await a.close();
-  expect(peer.read("SELECT id FROM sessions")).toEqual([{ id: "committed" }]);
+  expect(await sql(peer, "SELECT id FROM sessions")).toEqual([{ id: "committed" }]);
   expect((await readdir(join(dir, ".codeshell-state"))).length).toBe(2);
 });
 
@@ -56,7 +59,7 @@ test("quarantines corruption and unknown schemas with their sidecars, keeps a ne
   const dir = await fixture();
   const root = join(dir, "sessions");
   const first = await open(root);
-  const file = first.read<{ file: string }>("PRAGMA database_list")![0].file;
+  const file = (await sql<{ file: string }>(first, "PRAGMA database_list"))![0]!.file;
   await first.close();
   const facts = join(root, "fixture-state.json");
   await writeFile(facts, '{"title":"preserved"}');
@@ -75,7 +78,7 @@ test("quarantines corruption and unknown schemas with their sidecars, keeps a ne
   db.run("INSERT INTO schema_migrations VALUES (?,?)", [99, 0]);
   db.close();
   const afterUnknown = await open(root);
-  expect(afterUnknown.read("SELECT version FROM schema_migrations")).toEqual([
+  expect(await sql(afterUnknown, "SELECT version FROM schema_migrations")).toEqual([
     { version: 1 },
     { version: 2 },
     { version: 3 },
@@ -134,7 +137,7 @@ test("an incompatible live peer falls back without renaming another process's op
   const peer = await open(root);
   expect(peer.mode).toBe("json");
   expect(await peer.write([{ sql: "DELETE FROM sessions" }])).toBe(false);
-  expect(owner.read("SELECT version FROM schema_migrations ORDER BY version")).toEqual([
+  expect(await sql(owner, "SELECT version FROM schema_migrations ORDER BY version")).toEqual([
     { version: 1 },
     { version: 2 },
     { version: 3 },
@@ -162,6 +165,7 @@ test("publishes only initialized data, serializes registered JSON mutations, and
       },
       async handle({sessionsRoot,mutateJsonFile},name) {
         if (name === "crash") { process.exit(23); return new Promise(() => {}); }
+        if (name === "busy") throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
         if (name !== "increment") throw new Error("Unknown command");
         return mutateJsonFile(join(dirname(sessionsRoot),"counter.json"), {
           parse: raw=>raw ? JSON.parse(raw) : 0, serialize: JSON.stringify,
@@ -173,13 +177,17 @@ test("publishes only initialized data, serializes registered JSON mutations, and
   );
   const root = join(dir, "sessions");
   const s = await open(root, pathToFileURL(worker));
-  expect(s.read("SELECT id FROM sessions")).toEqual([{ id: "prepared" }]);
+  expect(await sql(s, "SELECT id FROM sessions")).toEqual([{ id: "prepared" }]);
   expect(await Promise.all([s.request("increment"), s.request("increment")])).toEqual([1, 2]);
   expect(await readFile(join(dir, "counter.json"), "utf8")).toBe("2");
   await expect(s.request("unknown")).rejects.toThrow("Unknown command");
+  // A lock wait that outlasted busy_timeout fails the call, not the store.
+  await expect(s.request("busy")).rejects.toThrow("database is locked");
+  expect(s.mode).toBe("sqlite");
+  expect(await s.write([{ sql: "INSERT INTO sessions(id) VALUES ('after-busy')" }])).toBe(true);
   await expect(s.request("crash")).rejects.toThrow("acknowledging");
   expect(s.mode).toBe("json");
-  expect(s.read("SELECT id FROM sessions")).toBeNull();
+  expect(await sql(s, "SELECT id FROM sessions")).toBeNull();
   expect(await s.request("increment")).toBeNull();
   expect(await s.write([{ sql: "DELETE FROM sessions" }])).toBe(false);
 });
@@ -209,4 +217,60 @@ test("a transaction SQLite already rolled back reports the original failure", as
     close() {},
   });
   expect(() => db.transaction(() => db.run("INSERT INTO t VALUES (1)"))).toThrow(full);
+});
+
+test("reads run on the read thread; busy backs off and requeues without leaving SQL mode", async () => {
+  const dir = await fixture();
+  const reader = join(dir, "reader.mjs");
+  const entry = new URL("./reader.ts", import.meta.url).href;
+  await writeFile(
+    reader,
+    `
+    import { threadId } from "node:worker_threads";
+    import { serveStorageReader } from ${JSON.stringify(entry)};
+    const busy = (code) => Object.assign(new Error("database is locked"), { code });
+    let flaky = 0;
+    await serveStorageReader({
+      thread: () => threadId,
+      flaky: ({ db }) => {
+        if (++flaky < 3) throw busy("SQLITE_BUSY");
+        return { attempts: flaky, rows: db.all("SELECT count(*) AS n FROM sessions") };
+      },
+      stuck: () => { throw busy("SQLITE_BUSY_SNAPSHOT"); },
+      invalid: () => { throw new Error("bad request"); },
+      broken: () => { throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" }); },
+    });
+  `,
+  );
+  const s = await open(join(dir, "sessions"), undefined, pathToFileURL(reader));
+  const { threadId } = await import("node:worker_threads");
+  expect(s.mode).toBe("sqlite");
+  expect(await s.query<number>("thread")).not.toBe(threadId);
+  expect(await s.query("flaky")).toEqual({ attempts: 3, rows: [{ n: 0 }] });
+  expect(await s.query("stuck")).toBeNull();
+  expect(s.mode).toBe("sqlite");
+  const failure = (name: string) =>
+    s.query(name).then(
+      () => "resolved",
+      (error: Error) => error.message,
+    );
+  expect(await failure("invalid")).toBe("bad request");
+  expect(await failure("missing")).toBe("Unknown storage read");
+  expect(s.mode).toBe("sqlite");
+  expect(await s.write([{ sql: "INSERT INTO sessions(id) VALUES ('kept')" }])).toBe(true);
+  expect(await s.query("broken")).toBeNull();
+  expect(s.mode).toBe("json");
+  expect(await s.query("flaky")).toBeNull();
+  expect(await s.write([{ sql: "DELETE FROM sessions" }])).toBe(false);
+});
+
+test("a write-only lane has SQL without a read thread", async () => {
+  const dir = await fixture();
+  const lane = await openStateStorage(join(dir, "sessions"), { reader: false });
+  stores.push(lane);
+  expect(lane.mode).toBe("sqlite");
+  expect(await lane.query("sql", { sql: "SELECT 1" })).toBeNull();
+  expect(await lane.write([{ sql: "INSERT INTO sessions(id) VALUES ('lane')" }])).toBe(true);
+  const peer = await open(join(dir, "sessions"));
+  expect(await sql(peer, "SELECT id FROM sessions")).toEqual([{ id: "lane" }]);
 });

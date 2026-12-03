@@ -1,5 +1,4 @@
-import { SqlTaskReadRows } from "./task-projection-rows.js";
-import { displayTask, taskSnapshot } from "./task-projection.js";
+import type { TaskSnapshotRead } from "./task-reads.js";
 import { join } from "node:path";
 import { SettingsManager, userHome } from "@cjhyy/code-shell-core";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
@@ -45,8 +44,9 @@ export function taskHostReads(
         throw error;
       }));
   }
-  // Committed snapshots per opened database and visibility; an unchanged
-  // header skips the row read. A reopened database starts a new cache.
+  // Committed snapshots per opened database and visibility. The read thread
+  // compares headers, so an unchanged header copies nothing back. A reopened
+  // database starts a new cache.
   const committed = new WeakMap<
     object,
     Map<string, { key: string; snapshot: TaskInboxSnapshot }>
@@ -55,17 +55,16 @@ export function taskHostReads(
     const db = await ready();
     let cache = committed.get(db);
     if (!cache) committed.set(db, (cache = new Map()));
-    const indexed = db.readSnapshot((view) => {
-      const rows = new SqlTaskReadRows(view);
-      const header = rows.header();
-      const key = `${header.version}:${header.intentVersion}`;
-      const cached = cache.get(visibility);
-      if (cached?.key === key) return cached.snapshot;
-      const snapshot = taskSnapshot(rows, visibility);
-      cache.set(visibility, { key, snapshot });
-      return snapshot;
+    const cached = cache.get(visibility);
+    const indexed = await db.query<TaskSnapshotRead>("tasks/snapshot", {
+      visibility,
+      known: cached?.key,
     });
-    if (indexed) return indexed;
+    if (indexed?.snapshot) {
+      cache.set(visibility, { key: indexed.key, snapshot: indexed.snapshot });
+      return indexed.snapshot;
+    }
+    if (indexed && cached?.key === indexed.key) return cached.snapshot;
     const result = await db.request<TaskInboxSnapshot>("tasks/snapshot", { visibility });
     if (!result) throw new Error("Task storage is unavailable");
     return result;
@@ -94,13 +93,11 @@ export function taskHostReads(
           const input = checkedTaskObject(params, new Set(["taskKey"]));
           const taskKey = checkedTaskText(input.taskKey, "key", 1100);
           const db = await ready();
-          const indexed = db.readSnapshot((view) =>
-            new SqlTaskReadRows(view).rows({ key: taskKey }),
-          );
+          const indexed = await db.query<{ record: TaskInboxRecordV1 | null }>("tasks/get", {
+            taskKey,
+          });
           const result = indexed
-            ? indexed[0]
-              ? displayTask(indexed[0])
-              : null
+            ? indexed.record
             : await db.request<TaskInboxRecordV1>("tasks/get", { taskKey });
           ctx.assertCurrent();
           checkEnabled();

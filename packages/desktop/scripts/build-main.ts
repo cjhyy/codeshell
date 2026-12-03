@@ -11,6 +11,11 @@ export function desktopMainBuildOptions(root = desktopRoot): BuildOptions {
     entryPoints: {
       index: resolve(root, "src/main/index.ts"),
       "session-index-worker": resolve(root, "src/main/task-inbox/task-storage-worker.ts"),
+      "session-index-maintenance": resolve(
+        root,
+        "src/main/desktop-host/session-index-maintenance-worker.ts",
+      ),
+      "storage-reader": resolve(root, "src/main/desktop-host/storage-reader.ts"),
       "desktop-host": resolve(root, "src/main/desktop-host/utility.ts"),
       "output-lane-worker": resolve(root, "src/main/desktop-host/output-lane-worker.ts"),
       "link-provider-module": resolve(root, "src/main/link-provider-module.ts"),

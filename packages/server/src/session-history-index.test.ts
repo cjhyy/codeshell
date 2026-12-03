@@ -81,31 +81,38 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     const hidden = join(root, "private");
     const storage = openStateStorage(root, {
       workerUrl: new URL("./session-index-worker.ts", import.meta.url),
+      readerUrl: new URL("./session-index-reader.ts", import.meta.url),
     });
     const catalog = createSessionIndex(root, { storage });
+    // A peer on the default read thread inspects the committed index.
+    const peer = openStateStorage(root);
     try {
       for (const id of ["private", "readable"]) {
         await mkdir(join(root, id));
         await writeFile(join(root, id, "state.json"), JSON.stringify({ title: id }));
       }
       const db = await storage;
-      expect(db.mode).toBe("sqlite");
+      const inspect = await peer;
+      expect([db.mode, inspect.mode]).toEqual(["sqlite", "sqlite"]);
       await catalog.reconcile();
       await chmod(hidden, 0);
       await catalog.reconcile();
-      const ids = () =>
-        db
-          .read<{ id: string }>("SELECT id FROM session_history WHERE file IS NOT NULL ORDER BY id")
-          ?.map((row) => row.id);
-      expect(ids()).toEqual(["readable"]);
+      const ids = async () =>
+        (
+          await inspect.query<{ id: string }[]>("sql", {
+            sql: "SELECT id FROM session_history WHERE file IS NOT NULL ORDER BY id",
+          })
+        )?.map((row) => row.id);
+      expect(await ids()).toEqual(["readable"]);
       expect((await catalog.history()).map((row) => row.id)).toEqual(["readable"]);
       await chmod(hidden, 0o700);
       await catalog.changed("private");
-      expect(ids()).toEqual(["private", "readable"]);
+      expect(await ids()).toEqual(["private", "readable"]);
     } finally {
       await chmod(hidden, 0o700).catch(() => {});
       await catalog.close();
       await (await storage).close();
+      await (await peer).close();
       await rm(root, { recursive: true, force: true });
     }
   },
@@ -171,4 +178,42 @@ describe("reconcileSessionIndex", () => {
     reconcileSessionIndex(db, root);
     expect(ids(raw)).toEqual(["one"]);
   });
+});
+
+test("index maintenance and reads do not queue behind a busy business lane", async () => {
+  const root = await mkdtemp(join(tmpdir(), "codeshell-history-lanes-"));
+  const sessions = join(root, "sessions");
+  const business = join(root, "business.mjs");
+  await writeFile(
+    business,
+    `import { serveSessionIndexWorker } from ${JSON.stringify(new URL("./session-index-host.ts", import.meta.url).href)};
+    await serveSessionIndexWorker({
+      async handle(_ctx, command) {
+        if (command === "hold") return new Promise((resolve) => setTimeout(() => resolve("held"), 3000));
+        throw new Error("Unknown storage command");
+      },
+    });`,
+  );
+  const storage = openStateStorage(sessions, {
+    workerUrl: new URL(`file://${business}`),
+    readerUrl: new URL("./session-index-reader.ts", import.meta.url),
+  });
+  const catalog = createSessionIndex(sessions, { storage });
+  try {
+    await mkdir(join(sessions, "lane"), { recursive: true });
+    await writeFile(join(sessions, "lane", "state.json"), JSON.stringify({ title: "独立通道" }));
+    const db = await storage;
+    expect(db.mode).toBe("sqlite");
+    await expect(db.request("sessions/reconcile")).rejects.toThrow("Unknown storage command");
+    const held = db.request("hold");
+    const started = Date.now();
+    await catalog.reconcile();
+    expect((await catalog.history()).map((row) => row.title)).toEqual(["独立通道"]);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(await held).toBe("held");
+  } finally {
+    await catalog.close();
+    await (await storage).close();
+    await rm(root, { recursive: true, force: true });
+  }
 });
