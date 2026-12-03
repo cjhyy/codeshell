@@ -11,10 +11,10 @@ import {
   TrustedDeviceStore,
   MobileUploadService,
 } from "@cjhyy/code-shell-server/mobile-remote";
+import { inProcessControl } from "../../packages/desktop/src/main/__fixtures__/in-process-external-runtime.js";
 import { ExternalRuntimeService } from "../../packages/desktop/src/main/external-runtime-service.js";
 import {
   ExternalRuntimeMirror,
-  inProcessControl,
 } from "../../packages/desktop/src/main/external-runtime-control.js";
 import { ExternalRuntimeMainCallbacks } from "../../packages/desktop/src/main/external-runtime-main-callbacks.js";
 import { ExternalRuntimeModelService } from "../../packages/desktop/src/main/external-runtime-model-service.js";
@@ -119,7 +119,7 @@ export async function runRuntimeLifecycle(root: string) {
     },
   });
   service.subscribeViews((id, view) => mirror.apply(id, view));
-  const control = inProcessControl(service, 1, mirror, authorities);
+  const control = inProcessControl(service, 1, authorities);
   let nativeStarts = 0;
   const bridge = {
     panelOwnerWebContentsId: (id: string) => owners.get(id),

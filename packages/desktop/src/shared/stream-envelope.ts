@@ -1,3 +1,10 @@
+export interface LiveStreamEnvelope {
+  sessionId: string;
+  event: unknown;
+  seq?: number;
+  epoch?: string;
+}
+
 /** Validate the host envelope without changing the domain-neutral stream payload. */
 export function normalizeStreamEnvelope(value: unknown): {
   sessionId: string;

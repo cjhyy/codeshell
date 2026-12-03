@@ -2,7 +2,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { encodeCwd } from "./session-discovery.js";
-import { findCodexRolloutFile } from "./codex-session-history.js";
+import { codexRolloutLines, findCodexRolloutFile } from "./codex-rollout-file.js";
 import { logger } from "@cjhyy/code-shell-core/extension";
 
 /**
@@ -93,8 +93,12 @@ export function readClaudeChangedFiles(
  * Exported for unit testing.
  */
 export function extractChangedFilesFromCodexLines(text: string): string[] {
+  return codexChangedPaths(text.split("\n"));
+}
+
+function codexChangedPaths(lines: Iterable<string>): string[] {
   const seen = new Set<string>();
-  for (const line of text.split("\n")) {
+  for (const line of lines) {
     if (!line.trim()) continue;
     let d: { type?: string; payload?: Record<string, unknown> } | undefined;
     try {
@@ -168,13 +172,11 @@ export function readCodexChangedFiles(
   // Same locator as history/tails: a resumed thread uses its newest rollout.
   const file = findCodexRolloutFile(codexHome, cwd, threadId);
   if (!file) return [];
-  let text: string;
   try {
-    text = readFileSync(file, "utf-8");
+    return codexChangedPaths(codexRolloutLines(file, cwd, threadId));
   } catch {
     return [];
   }
-  return extractChangedFilesFromCodexLines(text);
 }
 
 /** Dispatch by CLI. Unknown cli → []. Never throws. */

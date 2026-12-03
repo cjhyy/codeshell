@@ -1464,6 +1464,32 @@ describe("PetLongTaskCoordinator", () => {
     expect(h.closed).toEqual([{ id: launch.taskId, status: "completed" }]);
   });
 
+  test("a Codex wait is visible and clears only after the same delegated run resumes", async () => {
+    const h = await harness();
+    const launch = await h.coordinator.startDelegation({
+      clientMessageId: "codex-status",
+      task: "Read notes",
+      workspacePath: "/work/app",
+    });
+    await h.stream(launch.sessionId, { type: "runtime_thread_status", status: "waiting_input" });
+    expect(h.store.get(launch.taskId)).toMatchObject({
+      status: "waiting",
+      phase: "waiting-user",
+      runtimeWait: "input",
+    });
+    await h.stream(launch.sessionId, {
+      type: "runtime_background_terminals",
+      terminals: [{ processId: "term" }],
+      hasMore: false,
+    });
+    expect(h.store.get(launch.taskId)?.status).toBe("waiting");
+    await h.stream(launch.sessionId, { type: "runtime_thread_status", status: "active" });
+    expect(h.store.get(launch.taskId)).toMatchObject({ status: "running", phase: "executing" });
+    expect(h.store.get(launch.taskId)?.runtimeWait).toBeUndefined();
+    await h.stream(launch.sessionId, { type: "turn_complete", reason: "completed", text: "Read." });
+    expect(h.store.get(launch.taskId)?.status).toBe("completed");
+  });
+
   test("does not report a run-limit stop as ordinary completion", async () => {
     const h = await harness();
     const launch = await h.coordinator.startDelegation({

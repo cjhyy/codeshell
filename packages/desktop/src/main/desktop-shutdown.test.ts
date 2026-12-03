@@ -131,49 +131,44 @@ test("unstarted modules acquire no resources and duplicate registration is rejec
   expect(() => modules.start()).toThrow("disposed");
 });
 
-test("external runtime registration stays lazy and owns one service subscription until shutdown", async () => {
+test("external runtime registration opens one Host control lazily and awaits its release", async () => {
   const { createExternalRuntimeModule } = await import("./external-runtime-module.js");
   const calls: string[] = [];
-  const external = createExternalRuntimeModule(() => {
-    calls.push("options");
-    return {
-      approvals: { windows: () => [] },
-      service: {
-        featureFlags: () => ({ external_agent_runtime: true }),
-        registerSession() {},
-        releaseSession() {},
-        readMainAuthority: () => ({ projectTrusted: false }),
-        emit() {},
-        backgroundWork: {
-          subscribe: () => {
-            calls.push("subscribe");
-            return () => {
-              calls.push("unsubscribe");
-            };
+  const stopped = Promise.withResolvers<void>();
+  const external = createExternalRuntimeModule(() => ({
+    approvals: { windows: () => [] },
+    hosted(epoch) {
+      calls.push("connect");
+      return {
+        control: {
+          epoch,
+          stopAll: () => {
+            calls.push("stop");
+            return stopped.promise;
           },
-          claimResults: () => undefined,
-          hasPending: () => false,
-          hasRunning: () => false,
-          dropSession() {},
+        } as import("./external-runtime-control.js").ExternalRuntimeControl,
+        close: () => {
+          calls.push("close");
         },
-      },
-    };
-  });
+      };
+    },
+  }));
   const modules = createDesktopModuleRegistry([external]);
-  expect(calls).toEqual([]);
-  expect(external.service).toBeNull();
+  expect(external.control).toBeNull();
   expect(external.approvals).toBeNull();
   modules.start();
-  const service = external.service;
-  expect(service?.isEnabled()).toBe(true);
+  expect(calls).toEqual([]);
+  const control = external.control;
+  expect(control?.epoch).toBe(1);
   expect(external.approvals).not.toBeNull();
   modules.start();
-  expect(external.service).toBe(service);
-  expect(calls).toEqual(["options", "subscribe"]);
+  expect(external.control).toBe(control);
   const pending = modules.dispose();
-  expect(external.service).toBeNull();
+  expect(external.control).toBeNull();
+  expect(calls).toEqual(["connect", "stop"]);
+  stopped.resolve();
   await pending;
-  expect(calls).toEqual(["options", "subscribe", "unsubscribe"]);
+  expect(calls).toEqual(["connect", "stop", "close"]);
 });
 
 test("approval listeners subscribed before the module starts hear its router, and stop when removed", async () => {
@@ -189,12 +184,8 @@ test("approval listeners subscribed before the module starts hear its router, an
       windows: () => [window] as never,
       onPendingChange: (event) => void mobile.push(event.type),
     },
-    service: {
-      featureFlags: () => ({}),
-      registerSession() {},
-      releaseSession() {},
-      readMainAuthority: () => ({ projectTrusted: false }),
-      emit() {},
+    hosted() {
+      throw Error("Approval subscriptions must not start an external runtime");
     },
   }));
   const early: string[] = [];

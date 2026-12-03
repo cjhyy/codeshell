@@ -672,8 +672,7 @@ export class PetStateAggregator {
 
   private withDurableOverlay(session: DesktopPetSession): DesktopPetSession {
     const durable = this.diskSessions.get(session.agentSessionId);
-    const staleBackgroundWait =
-      session.completionKind === "background_wait" || session.summary === "等待后台结果";
+    const staleBackgroundWait = session.completionKind === "background_wait";
     const reconciledCompletionKind =
       (!session.runId ||
         (durable?.runId === session.runId &&

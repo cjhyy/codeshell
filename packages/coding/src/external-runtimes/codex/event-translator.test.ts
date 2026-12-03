@@ -31,6 +31,40 @@ function tokenUsage(
 }
 
 describe("CodexEventTranslator", () => {
+  test("thread observations belong to one live turn and do not finish it", () => {
+    const t = translator();
+    const status = (state: unknown, threadId: string | undefined = "thread-a") =>
+      t.translate({ method: "thread/status/changed", params: { threadId, status: state } });
+    const waiting = { type: "active", activeFlags: ["waitingOnApproval", "waitingOnUserInput"] };
+    expect(status(waiting)).toEqual([]);
+    t.translate({ method: "turn/started", params: { threadId: "thread-a", turn: { id: "t1" } } });
+    expect(status(waiting, "other")).toEqual([]);
+    expect(t.translate({ method: "thread/status/changed", params: { status: waiting } })).toEqual(
+      [],
+    );
+    expect(status(waiting)).toEqual([
+      { type: "runtime_thread_status", status: "waiting_approval" },
+    ]);
+    expect(status(waiting)).toEqual([]);
+    expect(status({ type: "active", activeFlags: ["waitingOnUserInput"] })).toEqual([
+      { type: "runtime_thread_status", status: "waiting_input" },
+    ]);
+    expect(status({ type: "active", activeFlags: [] })).toEqual([
+      { type: "runtime_thread_status", status: "active" },
+    ]);
+    expect(status({ type: "systemError" })).toEqual([
+      { type: "runtime_thread_status", status: "system_error" },
+    ]);
+    expect(status({ type: "idle" })).toEqual([]);
+    expect(
+      t.translate({
+        method: "turn/completed",
+        params: { threadId: "thread-a", turn: { id: "t1", status: "completed" } },
+      }),
+    ).toEqual([{ type: "turn_complete", reason: "completed" }]);
+    expect(status(waiting)).toEqual([]);
+  });
+
   test("turn/started opens a stream request", () => {
     const events = translator().translate({
       method: "turn/started",

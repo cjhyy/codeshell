@@ -160,10 +160,9 @@ import type {
   ExternalRuntimeMainCallbacks,
   ExternalRuntimeSubmissionHooks,
 } from "./external-runtime-main-callbacks.js";
-import {
-  createExternalRuntimeCommands,
-  type ExternalRuntimeInvoke,
-  type ExternalRuntimeMethods,
+import type {
+  ExternalRuntimeInvoke,
+  ExternalRuntimeMethods,
 } from "../host/composition/external-runtime-commands.js";
 
 type Service = import("./external-runtime-service.js").ExternalRuntimeService;
@@ -201,7 +200,9 @@ type Async<F> = F extends (...args: infer A) => infer R
  * workspace mutation runs in Main between `begin` and `end` of a lease.
  */
 export interface HostedRuntimeBackground {
-  list(): Promise<ReturnType<typeof import("@cjhyy/code-shell-core/internal").listBackgroundWorkForUI>>;
+  list(): Promise<
+    ReturnType<typeof import("@cjhyy/code-shell-core/internal").listBackgroundWorkForUI>
+  >;
   cancel: typeof import("@cjhyy/code-shell-core/internal").cancelBackgroundWorkForUI;
 }
 
@@ -294,20 +295,4 @@ export function createExternalRuntimeControl(
       }
     },
   };
-}
-
-/** Same command surface when the in-process implementation owns the lifecycle. */
-export function inProcessControl(
-  service: Service,
-  epoch: number,
-  _mirror: ExternalRuntimeMirror,
-  callbacks: ExternalRuntimeMainCallbacks,
-): ExternalRuntimeControl {
-  const { methods } = createExternalRuntimeCommands(service);
-  return createExternalRuntimeControl(
-    epoch,
-    () => service.isEnabled(),
-    async (method, ...args) => Reflect.apply(methods[method], undefined, args),
-    callbacks,
-  );
 }
