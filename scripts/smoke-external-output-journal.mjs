@@ -116,10 +116,9 @@ function createService(onEvent = () => {}) {
   ];
   const service = new ExternalRuntimeService({
     featureFlags: () => ({ external_agent_runtime: true, external_host_tools: true }),
-    projectTrust: () => "trusted",
     registerSession: () => {},
     releaseSession: () => {},
-    resolveProjectBinding: () => undefined,
+    readMainAuthority: () => ({ projectTrusted: true }),
     prepareCodexLaunch: async () => ({ command: join(bin, "codex"), env: process.env }),
     emit: (sessionId, event) => {
       publishOwnedExternalStream(snapshots, windows, 77, sessionId, event);

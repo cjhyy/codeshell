@@ -100,14 +100,16 @@ export async function runRuntimeLifecycle(root: string) {
   const service = new ExternalRuntimeService({
     featureFlags: () => ({ external_agent_runtime: true, external_host_tools: true }),
     mainCallbacks: authorities,
-    projectTrust: () => "trusted",
     registerSession: (id, _cwd, owner) => {
       if (owner !== undefined) owners.set(id, owner);
     },
     releaseSession: (id) => {
       owners.delete(id);
     },
-    resolveProjectBinding: () => ({ projectId: project.id, mainRootId: project.roots[0]!.id }),
+    readMainAuthority: () => ({
+      projectTrusted: true,
+      projectBinding: { projectId: project.id, mainRootId: project.roots[0]!.id },
+    }),
     prepareCodexLaunch: async () => ({ command: join(root, "bin/codex"), env: process.env }),
     requestApproval: (id, request) => approvals.request(id, request),
     cancelApprovals: (id) => approvals.cancelSession(id),

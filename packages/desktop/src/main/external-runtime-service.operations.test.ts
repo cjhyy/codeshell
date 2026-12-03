@@ -87,13 +87,13 @@ beforeEach(async () => {
     featureFlags: () => ({ external_agent_runtime: true, external_host_tools: true }),
     registerSession: () => {},
     releaseSession: () => {},
-    resolveProjectBinding: () => undefined,
+
     emit: (_sessionId, event) => {
       if (event.type === "turn_complete")
         queuedAtTerminal.push(mirror.noticeProbe(sessionId)?.queuedAtTerminal);
       events.push(event);
     },
-    projectTrust: () => "untrusted",
+    readMainAuthority: () => ({ projectTrusted: false }),
     prepareCodexLaunch: async () => ({ command: "/fixture/codex", env: { PATH: "/fixture" } }),
   });
   mirror = new ExternalRuntimeMirror();

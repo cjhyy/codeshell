@@ -119,12 +119,12 @@ function newService(): ExternalRuntimeService {
     featureFlags: () => ({ external_agent_runtime: true, external_host_tools: true }),
     registerSession: () => {},
     releaseSession: () => {},
-    resolveProjectBinding: () => undefined,
+
     emit: (sessionId, event) => {
       published.push(event);
       sink(sessionId, event);
     },
-    projectTrust: () => "untrusted",
+    readMainAuthority: () => ({ projectTrusted: false }),
     prepareCodexLaunch: async () => ({ command: "/fixture/codex", env: { PATH: "/fixture" } }),
     startSession,
     backgroundWork: {
@@ -892,9 +892,9 @@ describe("Mimi's tools in an external Session", () => {
         featureFlags: () => flags,
         registerSession: () => {},
         releaseSession: () => {},
-        resolveProjectBinding: () => undefined,
+
         emit: () => undefined,
-        projectTrust: () => "untrusted",
+        readMainAuthority: () => ({ projectTrusted: false }),
         prepareCodexLaunch: async () => ({ command: "/fixture/codex", env: { PATH: "/fixture" } }),
         startSession,
         ...(flags.external_host_tools
