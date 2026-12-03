@@ -373,17 +373,19 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
     account.clearError();
     if (account.oauthPending) account.cancelGithub();
   };
-  const selectDestination = (destination: "cloud" | "choose" | "chat") => {
+  const taskMode =
+    plainChat && new URL(window.location.href).searchParams.get("target") === "tasks";
+  const selectDestination = (destination: "cloud" | "choose" | "chat" | "tasks") => {
     const current = new URL(window.location.href);
     const next = new URL(websiteRouteUrl({ kind: "workbench" }, current), current);
-    for (const selection of ["computer", "project", "session", "view", "section"])
+    for (const selection of ["computer", "project", "session", "view", "section", "task"])
       next.searchParams.delete(selection);
     if (destination === "chat") next.searchParams.delete("target");
     else next.searchParams.set("target", destination);
     setComputerTarget(undefined);
     window.history.pushState(null, "", next.pathname + next.search);
     setCloudSelected(destination === "cloud");
-    setPlainChat(destination === "chat");
+    setPlainChat(destination === "chat" || destination === "tasks");
     setRoute({ kind: "workbench" });
     account.clearError();
   };
@@ -581,12 +583,15 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
       {plainChat && (!settings || chatMounted) ? (
         <div hidden={settings} className="website-workbench-root">
           <CloudChat
-            key={identity}
+            key={`${identity}:${taskMode}`}
+            taskMode={taskMode}
+            onTasks={() => selectDestination("tasks")}
             identity={identity!}
             onProjects={() => selectDestination("cloud")}
             renderAccountControl={(navigation) => (
               <WebsiteRuntimeAccountMenu
                 navigation={navigation}
+                goChat={taskMode ? () => selectDestination("chat") : undefined}
                 register={registerLeaveGuard}
                 go={go}
                 logout={logout}
