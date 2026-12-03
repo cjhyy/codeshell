@@ -226,6 +226,8 @@ export async function runLongTaskClosureTurn(
           runtimeContext,
           workspaces: petWorkspaces,
           reusableSessions: petReusableSessions,
+          // The host continues at most one follow-up from a report turn.
+          maxPendingDelegations: 1,
           ...(closureHostActionKinds.length > 0 ? { hostActions: closureHostActionKinds } : {}),
           ...(gatewayReplyCapability && canGatewayReply
             ? { gatewayReply: gatewayReplyCapability }

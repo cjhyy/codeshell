@@ -164,6 +164,13 @@ export interface RegisteredTool {
   permissionDefault: PermissionDecision;
   isConcurrencySafe?: boolean;
   isReadOnly?: boolean;
+  /**
+   * Keep executing when an earlier call in the same model batch already
+   * committed the authoritative host reply. Only for trusted bookkeeping tools
+   * whose later calls the committed reply may describe (Mimi's DelegateWork);
+   * every other sequential call after a committed reply is skipped.
+   */
+  runsAfterCommittedReply?: boolean;
   /** Used when file targets cannot be described as one direct schema argument. */
   pathResolver?: ToolPathResolver;
   /** Declaratively marks result bodies as sensitive for retained Goal evidence. */

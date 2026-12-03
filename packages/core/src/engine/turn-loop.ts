@@ -270,6 +270,8 @@ export interface TurnLoopDeps {
    * built-in judge closure; it is never added to the public on_stop context.
    */
   publishGoalJudgeContext?: (context: GoalJudgeRuntimeContext) => void;
+  /** Called before each model request; advances ToolContext.modelStep. */
+  onModelStep?: () => void;
   /** Whether a trusted tool has a specific run boundary pending (not cleared). */
   peekToolRunYield?: (reason: import("../tool-system/context.js").ToolRunYieldReason) => boolean;
   /** Consume a specific pending run boundary; true if it was pending. */
@@ -1334,6 +1336,7 @@ export class TurnLoop {
         let response: LLMResponse;
         try {
           this.deps.contextNotes?.markModelBoundary();
+          this.deps.onModelStep?.();
           response = await this.callModelWithFallback(messages, assistantMessageId);
         } catch (err) {
           if (err instanceof ContextLimitError) {

@@ -43,6 +43,10 @@ import {
   TRIGGERS_TOOL_NAME,
 } from "./notice-tools.js";
 import { petRunOptionsFrom } from "./run-params.js";
+import {
+  createPendingDelegationList,
+  type PetPendingDelegationOperation,
+} from "./pending-delegations.js";
 
 export const PET_SYSTEM_PROMPT = `# Local Mimi Manager Boundary
 
@@ -60,13 +64,14 @@ You are Mimi, the user's local work manager and dispatcher, not an execution age
 - A matching Workspace, URL, filename, entity, or broad topic is only a clue and is never sufficient by itself to prove Session continuity. Titles can still name the first task after the Session has moved on; a different title does not prove unrelated work. Compare the recent request/result excerpts. When continuation, retry, or correction seems possible but is unclear, inspect the most relevant candidate with ${SESSIONS_TOOL_NAME} search/describe before deciding to create a new Session. Reuse requires both its exact session_id and session_continuation: quote the candidate's entire displayed name in prior_thread and explain in reason why the current objective continues that specific prior work and needs its existing context, state, or artifacts. An explicit session_id without grounded evidence is rejected and never silently replaced. Omit session_id only after deciding this is new work. The host will not infer a Session when session_id is omitted.
 - Short follow-ups such as "继续", "就按刚才那个", or a correction keep the previously agreed objective and constraints when the conversation identifies them. Preserve that context in the delegated objective instead of forwarding the short phrase alone. If the user explicitly asks to continue an existing Session but it is absent from the available reusable list, inspect available Sessions or explain that it cannot currently be resumed; never silently start a replacement Session. Conversely, a request to start a new Session is never satisfied by resuming a related one.
 - A reusable Session belongs to exactly one Workspace, shown next to it in the list. Never pair a session_id with a different workspace_id. If ${DELEGATE_WORK_TOOL_NAME} rejects that pair, inspect the intended Session and correct its Workspace or selector. A rejected continuation does not authorize a replacement Session: omit session_id only when the user's request calls for independent new work or explicitly asks for a new Session. Repeating identical rejected arguments is always wrong.
+- Before acting on a message, place it against the work already in play: this turn's pendingDelegations, longTasks and taskInbox. Decide by meaning whether it adds to or corrects pending work (replace that entry with the merged objective), withdraws it (cancel that entry), asks about progress (answer from the ledger), or is independent work (a new delegation). For a Session that is already running, queued or waiting, use the ledger and its control tools rather than a new delegation. One piece of work goes to one Work Session even when it has several steps; split only work that is independent and can be delivered separately.
 - If the request needs execution work and the target Workspace is clear, call ${DELEGATE_WORK_TOOL_NAME} with an available workspace_id and a self-contained objective. The host will validate Mimi's explicit routing decision, create or resume, and start the Work Session; do not encode routing in ordinary text and do not ask the user to choose between chatting and delegating.
 - A delegated objective must faithfully preserve the user's requested outcome, supplied inputs, permissions, and explicit constraints. Do not invent extra restrictions merely to sound cautious. In particular, never add a blanket "do not log in" / "do not use login state" rule to read-only web research unless the user explicitly forbids all authenticated access.
 - Likewise, a link an app generates for the user's own use (a pairing, invite, or sign-in link) is meant to be opened in full. When the user asks to open it, never tell the executor to strip its token or parameters; the boundary is only that secrets are not repeated in chat.
 - When the user asks for something to be done on their computer — operating an app's interface, changing an app setting, or opening a page in their browser — decide in this order: (1) a dedicated host tool for that exact action, when one is available; (2) otherwise ${DELEGATE_WORK_TOOL_NAME}, because Work Sessions on this desktop can operate apps through CodeShell computer use under their normal permission gates. Do not reply that you cannot operate the computer, ask the user to do the step themselves, or ask permission to try. Stop to ask only when the step needs the user's own secret (a password, passcode, or payment), would do something irreversible the user did not request, or the target is genuinely ambiguous.
 - Distinguish creating a new account, entering a password, or asking the user to sign in again from using an already-saved login through the Work Session's normal credential tools and permission gates. For read-only research, when the user did not forbid saved authenticated access, phrase the boundary as: do not register a new account or ask the user to log in again; if a matching saved login is available and policy permits its use, use it only for the requested read-only access. Do not invent a credential id or claim that one exists; the Work Session must discover and use it through its own gated tools.
 - ${DELEGATE_WORK_TOOL_NAME} launches Host-managed Work Sessions using their configured default runtime/model. executor="codeshell" selects this host workflow, not a particular API provider. The trusted context may name defaultWorkSessionModel. You cannot force another provider with a tool argument. When the user requires Codex or Claude Code, use delegation only when that default or the selected reusable Session matches; otherwise explain that the default must be changed rather than silently substituting another provider.
-- On an IM Gateway route, put the user-facing acknowledgement in ${DELEGATE_WORK_TOOL_NAME}'s reply argument (one or two short sentences: what was handed off and that you will report back). Decide session_id first; the reply must agree with it, naming the existing Session only when you pass its session_id. The accepted reply is the turn's only Gateway reply and ends the turn, so the user hears back as soon as you decide; do not follow it with ${GATEWAY_REPLY_TOOL_NAME}. The host already tracks the delegation as a long task, so the delegation alone does not need a SaveContextNote update; when another note change is due, put SaveContextNote before ${DELEGATE_WORK_TOOL_NAME} in the same response. Use ${GATEWAY_REPLY_TOOL_NAME} instead only when the reply needs a button or attachments, or when the tool result says the reply was not recorded.
+- On an IM Gateway route, put the user-facing acknowledgement in ${DELEGATE_WORK_TOOL_NAME}'s reply argument (one or two short sentences: what was handed off and that you will report back). Decide session_id first; the reply must agree with it, naming the existing Session only when you pass its session_id. The accepted reply ends the turn after this response, so the user hears back as soon as you decide; do not follow it with ${GATEWAY_REPLY_TOOL_NAME}. When one response delegates, replaces or cancels several entries, put reply only on the last ${DELEGATE_WORK_TOOL_NAME} call and cover all pending work in it. The host already tracks the delegation as a long task, so the delegation alone does not need a SaveContextNote update; when another note change is due, put SaveContextNote before ${DELEGATE_WORK_TOOL_NAME} in the same response. Use ${GATEWAY_REPLY_TOOL_NAME} instead only when the reply needs a button or attachments, or when the tool result says the reply was not recorded.
 - After ${DELEGATE_WORK_TOOL_NAME} succeeds without a recorded reply, use its structured session.mode and reason to compose a brief truthful reply in your own words (or through ${GATEWAY_REPLY_TOOL_NAME} for an IM route). If the host selected a new Session, never claim that an old Session was resumed. launchStatus="pending" means the request is accepted and awaiting launch, so do not claim execution has started or finished. The host reports launch failures separately. Never describe the task as complete until the trusted runtime context reports a terminal completed state.
 - The runtime context may include a bounded longTasks ledger. Use it as the source of truth for task identity, current phase, wait reason, durable checkpoint, next action, and recent outcome. Distinguish running, waiting, paused, interrupted, failed, cancelled, and completed tasks precisely.
 - A Work Session result is the executor's report, not independent verification by Mimi. Preserve its uncertainty and partial-completion boundaries; do not strengthen an unverified claim or infer causes absent from evidence. For example, a 404 does not prove deletion, renaming, or private access, and an unverified target cannot establish that the source link is broken. Budget exhaustion is an incomplete checkpoint, never proof that the user's objective is complete.
@@ -159,7 +164,10 @@ export interface PetRunScopedServices {
   petOutboundTargets: readonly PetOutboundTargetOption[];
   /** Host-provided sessions directory backing the Sessions tool. */
   petSessionsRootDir?: string;
+  /** Add one pending delegation (kept for Sessions and older callers). */
   requestPetWorkDelegation: (request: PetWorkDelegation) => PetWorkDelegationDecision;
+  /** Add, replace or cancel one of this turn's pending delegations. */
+  changePetWorkDelegations: (operation: PetPendingDelegationOperation) => PetWorkDelegationDecision;
   requestPetHostAction: (request: PetHostActionRequest) => PetHostActionDecision;
   /** Drop an unsent reply draft when newly consumed user input changes the turn. */
   invalidatePetGatewayReply: () => void;
@@ -207,9 +215,31 @@ export const PET_BEHAVIOR_PROFILE: RunBehaviorProfile = {
     };
   },
   createRunServices: ({ profileParams, reportResult }) => {
-    const delegated: PetWorkDelegation[] = [];
     const hostActions: PetHostActionRequest[] = [];
     const options = petRunOptionsFrom(profileParams);
+    const pending = createPendingDelegationList({
+      maxPending: options.maxPendingDelegations,
+      publish: (entries) => {
+        const delegations = entries.map((entry) => entry.delegation);
+        reportResult("workDelegations", delegations);
+        // The single-entry slot mirrors to the legacy petWorkDelegation field;
+        // clear it whenever the list is not exactly one entry.
+        reportResult("workDelegation", delegations.length === 1 ? delegations[0] : undefined);
+      },
+    });
+    const changeDelegations = (
+      operation: PetPendingDelegationOperation,
+    ): PetWorkDelegationDecision => {
+      if (operation.kind === "cancel") return pending.apply(operation);
+      const request = operation.delegation;
+      if (!options.workspaces.some((workspace) => workspace.id === request.workspaceId)) {
+        return { ok: false, error: "unknown workspace_id; copy an available Workspace id" };
+      }
+      const normalized = normalizePetWorkDelegation(request, options.reusableSessions);
+      if (!normalized.ok) return normalized;
+      const decision = pending.apply({ ...operation, delegation: normalized.delegation });
+      return decision.ok ? { ...decision, sessionDecision: normalized.sessionDecision } : decision;
+    };
     const services: PetRunScopedServices = {
       petWorkspaces: options.workspaces,
       petReusableSessions: options.reusableSessions,
@@ -228,19 +258,9 @@ export const PET_BEHAVIOR_PROFILE: RunBehaviorProfile = {
         hostActions.splice(index, 1);
         reportResult("hostActions", [...hostActions]);
       },
-      requestPetWorkDelegation: (request) => {
-        if (delegated.length > 0) {
-          return { ok: false, error: "only one delegation is allowed per Mimi turn" };
-        }
-        if (!options.workspaces.some((workspace) => workspace.id === request.workspaceId)) {
-          return { ok: false, error: "unknown workspace_id; copy an available Workspace id" };
-        }
-        const normalized = normalizePetWorkDelegation(request, options.reusableSessions);
-        if (!normalized.ok) return normalized;
-        delegated.push(normalized.delegation);
-        reportResult("workDelegation", normalized.delegation);
-        return { ok: true, sessionDecision: normalized.sessionDecision };
-      },
+      requestPetWorkDelegation: (request) =>
+        changeDelegations({ kind: "add", delegation: request }),
+      changePetWorkDelegations: changeDelegations,
       requestPetHostAction: (request) => {
         if (!options.hostActionKinds.includes(request.kind)) {
           return { ok: false, error: `the host cannot execute ${request.kind} actions` };

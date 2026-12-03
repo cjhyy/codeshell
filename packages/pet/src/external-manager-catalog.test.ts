@@ -244,7 +244,12 @@ describe("reviewed external Mimi manager catalog", () => {
         name: "DelegateWork",
         input: { workspace_id: "workspace-owned", objective: "A second task" },
       });
-      expect(reported.workDelegation).toBe(first);
+      // Independent work is a second pending entry; the single slot clears.
+      expect(reported.workDelegations).toEqual([
+        first,
+        { workspaceId: "workspace-owned", objective: "A second task" },
+      ]);
+      expect(reported.workDelegation).toBeUndefined();
       const reply = await host.execute({
         id: "bounded-reply",
         name: "GatewayReply",

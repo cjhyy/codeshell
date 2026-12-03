@@ -592,6 +592,152 @@ describe("Mimi mocked multi-turn chat replay", () => {
     expect(transcript).not.toContain("release-note-ledger");
   });
 
+  test("runs every delegation in a batch whose first call already committed the reply", async () => {
+    const replay = createReplay((_options, round) =>
+      round === 1
+        ? {
+            text: "",
+            toolCalls: [
+              {
+                id: "download",
+                toolName: "DelegateWork",
+                args: {
+                  workspace_id: "ws-no-workspace",
+                  objective: "下载视频",
+                  reply: "两件都交给会话了。",
+                },
+              },
+              { id: "note", toolName: "SaveContextNote", args: { note: "skipped after reply" } },
+              {
+                id: "readme",
+                toolName: "DelegateWork",
+                args: { workspace_id: "ws-project", objective: "把 README 安装步骤改成 bun" },
+              },
+              {
+                id: "final",
+                toolName: "DelegateWork",
+                args: {
+                  cancel_pending_index: 1,
+                  workspace_id: "ws-no-workspace",
+                  objective: "用户说下载先不要",
+                  reply: "README 交给会话了，下载先不做。",
+                },
+              },
+            ],
+          }
+        : { text: "", toolCalls: [] },
+    );
+    const result = await replay.run("下载视频，再把 README 改成 bun；算了下载先不要");
+
+    expect(result.reason).toBe("completed");
+    expect(replay.replay.rounds).toHaveLength(1);
+    const results = toolResults(replay.events);
+    expect(results.map((entry) => [entry.toolName, entry.isError === true])).toEqual([
+      ["DelegateWork", false],
+      ["SaveContextNote", true],
+      ["DelegateWork", false],
+      ["DelegateWork", false],
+    ]);
+    expect(result.extensions?.pet).toMatchObject({
+      workDelegations: [{ workspaceId: "ws-project", objective: "把 README 安装步骤改成 bun" }],
+      hostActions: [{ kind: "gatewayReply", payload: { text: "README 交给会话了，下载先不做。" } }],
+    });
+    expect(result.petWorkDelegation).toEqual({
+      workspaceId: "ws-project",
+      objective: "把 README 安装步骤改成 bun",
+    });
+  });
+
+  test("a failed delegation after a committed reply withdraws it and lets Mimi answer again", async () => {
+    const replay = createReplay((options, round) => {
+      if (round === 1) {
+        return {
+          text: "",
+          toolCalls: [
+            {
+              id: "download",
+              toolName: "DelegateWork",
+              args: {
+                workspace_id: "ws-no-workspace",
+                objective: "下载视频",
+                reply: "两件都安排了。",
+              },
+            },
+            {
+              id: "bad",
+              toolName: "DelegateWork",
+              args: { workspace_id: "ws-missing", objective: "改 README" },
+            },
+          ],
+        };
+      }
+      if (round === 2) {
+        expect(JSON.stringify(options.messages)).toContain("was withdrawn");
+        return call("GatewayReply", {
+          text: "下载交给会话了；README 那个项目没找到，告诉我是哪个项目。",
+        });
+      }
+      return { text: "", toolCalls: [] };
+    });
+    const result = await replay.run("下载视频，再把 README 改了");
+
+    expect(result.reason).toBe("completed");
+    expect(replay.replay.rounds).toHaveLength(2);
+    expect(result.extensions?.pet).toMatchObject({
+      workDelegations: [{ workspaceId: "ws-no-workspace", objective: "下载视频" }],
+      hostActions: [
+        {
+          kind: "gatewayReply",
+          payload: { text: "下载交给会话了；README 那个项目没找到，告诉我是哪个项目。" },
+        },
+      ],
+    });
+  });
+
+  test("a reply composed in the same response as a failed delegation is not delivered", async () => {
+    const replay = createReplay((options, round) => {
+      if (round === 1) {
+        return {
+          text: "",
+          toolCalls: [
+            {
+              id: "bad",
+              toolName: "DelegateWork",
+              args: { workspace_id: "ws-missing", objective: "改 README" },
+            },
+            {
+              id: "download",
+              toolName: "DelegateWork",
+              args: {
+                workspace_id: "ws-no-workspace",
+                objective: "下载视频",
+                reply: "两件都安排了。",
+              },
+            },
+          ],
+        };
+      }
+      if (round === 2) {
+        expect(toolResultJson(options, "download")).toMatchObject({ reply: "not_recorded" });
+        return call("GatewayReply", { text: "下载安排了；README 的项目没找到，是哪个项目？" });
+      }
+      return { text: "", toolCalls: [] };
+    });
+    const result = await replay.run("下载视频，再把 README 改了");
+
+    expect(result.reason).toBe("completed");
+    expect(replay.replay.rounds).toHaveLength(2);
+    expect(result.extensions?.pet).toMatchObject({
+      workDelegations: [{ workspaceId: "ws-no-workspace", objective: "下载视频" }],
+      hostActions: [
+        {
+          kind: "gatewayReply",
+          payload: { text: "下载安排了；README 的项目没找到，是哪个项目？" },
+        },
+      ],
+    });
+  });
+
   test.each(["wrong workspace", "invalid follow-up lookup"])(
     "bounds an uncooperative model that repeatedly attempts %s without dispatching work",
     async (failure) => {

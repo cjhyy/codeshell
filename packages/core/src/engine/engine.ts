@@ -3673,6 +3673,9 @@ export class Engine {
         // can be woken later. A committed host reply is a synchronous terminal
         // boundary, so it must remain visible in headless and sub-agent runs.
         // One predicate serves peek and consume so they can never disagree.
+        onModelStep: () => {
+          toolCtx.modelStep = (toolCtx.modelStep ?? 0) + 1;
+        },
         peekToolRunYield: (reason) =>
           !this.suppressesRunYield(reason) && toolCtx.runYield?.peek(reason) === true,
         consumeToolRunYield: (reason) =>

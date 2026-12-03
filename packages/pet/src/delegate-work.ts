@@ -14,12 +14,24 @@ import {
   gatewayReplyTextProblem,
   gatewayReplyTool,
 } from "./host-actions.js";
+import type { PetWorkDelegationDecision } from "./delegation.js";
+import { recordDelegationFailure } from "./pending-delegations.js";
 import type { PetRunScopedServices } from "./profile.js";
 import { hasOnlyDeclaredToolArguments } from "./tool-arguments.js";
 
 // Keep the wire/domain type forward-compatible with persisted "codex"
 // decisions, but advertise only backends the current host actually launches.
 const SUPPORTED_DELEGATE_WORK_BACKENDS = ["codeshell"] as const;
+const DELEGATE_WORK_ARGUMENTS = [
+  "workspace_id",
+  "objective",
+  "executor",
+  "session_id",
+  "session_continuation",
+  "replace_pending_index",
+  "cancel_pending_index",
+  "reply",
+];
 
 export const delegateWorkToolDef: ToolDefinition = {
   name: DELEGATE_WORK_TOOL_NAME,
@@ -33,19 +45,25 @@ export const delegateWorkToolDef: ToolDefinition = {
     "A shared Workspace, URL, filename, entity, or broad topic alone does not prove continuity. " +
     "If the user asked for a new Session, omit session_id regardless of how continuous the work looks. " +
     "The available Workspaces are the entries of the workspaces list in your context; copy workspace_id exactly from one of them. " +
-    "Reusable Session candidates are the entries of the reusableSessions list, each naming its Workspace; being listed is not a reason to reuse a Session.",
+    "Reusable Session candidates are the entries of the reusableSessions list, each naming its Workspace; being listed is not a reason to reuse a Session. " +
+    "Each accepted call adds one entry to this turn's pending delegations; the host launches every pending entry after the turn. " +
+    "Independent work goes in separate calls (one Work Session each); one piece of work with several steps is one call. " +
+    "When the user adds to or corrects work already pending in this turn, pass replace_pending_index with the merged complete objective instead of adding another entry; " +
+    "when the user withdraws it, pass cancel_pending_index. Indexes come from pendingDelegations in earlier results. " +
+    "A reply describes only what the calls in this response actually do: a requested change needs its own replace call.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
     properties: {
       workspace_id: {
         type: "string",
-        description: "Exact opaque id of one entry of the workspaces list in your context.",
+        description:
+          "Exact opaque id of one entry of the workspaces list in your context. With cancel_pending_index, the Workspace of the entry being withdrawn.",
       },
       objective: {
         type: "string",
         description:
-          "Faithful, self-contained objective for the Work Session. Preserve the user's inputs, permissions, and explicit constraints; do not invent new restrictions. For read-only web research, do not forbid saved authenticated access unless the user explicitly did so: prohibit new registration or asking the user to log in again while allowing a matching saved login through normal credential gates.",
+          "With cancel_pending_index, a short note of why the user withdrew it. Otherwise a faithful, self-contained objective for the Work Session. Preserve the user's inputs, permissions, and explicit constraints; do not invent new restrictions. For read-only web research, do not forbid saved authenticated access unless the user explicitly did so: prohibit new registration or asking the user to log in again while allowing a matching saved login through normal credential gates.",
       },
       executor: {
         type: "string",
@@ -79,6 +97,18 @@ export const delegateWorkToolDef: ToolDefinition = {
         description:
           "Mimi's explicit evidence for reusing session_id. For new or uncertain work omit session_id and session_continuation together. Reusing session_id without grounded evidence is rejected; the host never silently creates a replacement Session.",
       },
+      replace_pending_index: {
+        type: "integer",
+        minimum: 1,
+        description:
+          "Index of an entry in this turn's pendingDelegations to replace. Keep its workspace_id and session_id and send the complete merged objective.",
+      },
+      cancel_pending_index: {
+        type: "integer",
+        minimum: 1,
+        description:
+          "Index of an entry in this turn's pendingDelegations to withdraw before launch, only when the user no longer wants that work. To change pending work use replace_pending_index instead. Send workspace_id, objective (the reason) and optionally reply; nothing else.",
+      },
       reply: {
         type: "string",
         minLength: 1,
@@ -86,7 +116,8 @@ export const delegateWorkToolDef: ToolDefinition = {
         description:
           "IM Gateway turns only. The short user-facing acknowledgement for this delegation, in your own voice, e.g. that the work is handed off and you will report back. " +
           "You write it before the host answers, so it must match this call's own arguments: say an existing Session continues only when you pass session_id, otherwise say new work was handed off. " +
-          "It must not claim the work has started or finished. When accepted it becomes this turn's only Gateway reply and the turn ends: do not call GatewayReply afterwards. " +
+          "It must not claim the work has started or finished. When accepted it replaces any earlier draft and becomes this turn's Gateway reply; the turn ends after this response, so do not call GatewayReply afterwards. " +
+          "When one response makes several DelegateWork calls, put reply only on the last call and cover every pending delegation in it. " +
           "Omit it when the reply needs a button or attachments, or on desktop turns (where it is ignored).",
       },
     },
@@ -98,93 +129,252 @@ export function delegateWorkAvailability(ctx: ToolVisibilityContext): boolean {
   return ctx.behaviorProfile === "pet";
 }
 
+type DelegateWorkOutcome = { text: string; repliedAfterChange: boolean };
+
+/**
+ * A committed reply ends the turn after this model batch, and later
+ * DelegateWork calls in the same batch still run. When one of them fails, or
+ * changes the pending list without carrying its own reply, the committed
+ * draft may describe work that is not pending: withdraw it and keep the turn
+ * open so Mimi answers once more against the final list.
+ */
 export async function delegateWorkTool(
   args: Record<string, unknown>,
   ctx?: ToolContext,
 ): Promise<string> {
+  const replyCommittedBefore = ctx?.runYield?.peek?.("reply_committed") === true;
+  const outcome = await runDelegateWork(args, ctx);
+  const services = ctx?.runScopedServices as Partial<PetRunScopedServices> | undefined;
+  const failed = outcome.text.startsWith("Error:");
+  if (failed && services) recordDelegationFailure(services, ctx?.modelStep);
+  // GatewayReply refuses a reply written after a failure in the same response;
+  // here a reply committed before this failure or change is withdrawn.
+  if (!replyCommittedBefore || outcome.repliedAfterChange) return outcome.text;
+  services?.invalidatePetGatewayReply?.();
+  ctx?.runYield?.consume?.("reply_committed");
+  const note =
+    `The reply recorded in this response was withdrawn because the pending delegations changed after it or a ${DELEGATE_WORK_TOOL_NAME} call in this response failed. ` +
+    `Reply once more covering every delegation still pending (put reply on your last ${DELEGATE_WORK_TOOL_NAME} call, or call ${GATEWAY_REPLY_TOOL_NAME}).`;
+  if (failed) return `${outcome.text} ${note}`;
+  return JSON.stringify({
+    ...JSON.parse(outcome.text),
+    earlierReply: "withdrawn",
+    earlierReplyNote: note,
+  });
+}
+
+function pendingIndex(value: unknown, name: string): number | string | undefined {
+  if (value === undefined) return undefined;
+  return Number.isSafeInteger(value) && (value as number) >= 1
+    ? (value as number)
+    : `Error: ${name} must be the positive integer index of an entry in pendingDelegations.`;
+}
+
+function pendingView(decision: PetWorkDelegationDecision) {
+  return (decision.pending ?? []).map(({ index, delegation }) => ({
+    index,
+    workspace_id: delegation.workspaceId,
+    ...(delegation.reusableSessionId ? { session_id: delegation.reusableSessionId } : {}),
+    objective: delegation.objective,
+  }));
+}
+
+async function commitReply(
+  reply: string | undefined,
+  routed: boolean | undefined,
+  ctx: ToolContext | undefined,
+  overriddenTo?: string,
+): Promise<{ fields: Record<string, unknown>; recorded: boolean }> {
+  if (reply === undefined) {
+    return routed
+      ? {
+          fields: {
+            replyNote: `This call recorded no Gateway reply. Unless a later ${DELEGATE_WORK_TOOL_NAME} call in this response carries reply, call ${GATEWAY_REPLY_TOOL_NAME} once covering every pending delegation.`,
+          },
+          recorded: false,
+        }
+      : { fields: {}, recorded: false };
+  }
+  if (!routed) {
+    return {
+      fields: {
+        reply: "ignored",
+        replyNote: "This turn has no Gateway route; answer with normal assistant text.",
+      },
+      recorded: false,
+    };
+  }
+  if (overriddenTo) {
+    // The acknowledgement was written against Mimi's own session choice;
+    // the host changed it, so that text may now be untrue.
+    return {
+      fields: {
+        reply: "not_recorded",
+        replyNote: `The host changed the session decision to ${overriddenTo}; call ${GATEWAY_REPLY_TOOL_NAME} with a reply that matches it.`,
+      },
+      recorded: false,
+    };
+  }
+  const committed = await gatewayReplyTool({ text: reply }, ctx);
+  if (committed.startsWith("Error:")) {
+    return {
+      fields: {
+        reply: "not_recorded",
+        replyNote: `${committed} Call ${GATEWAY_REPLY_TOOL_NAME} for this turn.`,
+      },
+      recorded: false,
+    };
+  }
+  return {
+    fields: {
+      reply: "accepted_not_sent",
+      replyNote:
+        `The reply was recorded and the host delivers it after this turn, replacing any earlier draft. ` +
+        `Other ${DELEGATE_WORK_TOOL_NAME} calls already in this response still run; then the turn ends. ` +
+        `Do not call ${GATEWAY_REPLY_TOOL_NAME} or produce assistant text.`,
+    },
+    recorded: true,
+  };
+}
+
+async function runDelegateWork(
+  args: Record<string, unknown>,
+  ctx?: ToolContext,
+): Promise<DelegateWorkOutcome> {
+  const fail = (text: string): DelegateWorkOutcome => ({ text, repliedAfterChange: false });
   const services = ctx?.runScopedServices as Partial<PetRunScopedServices> | undefined;
   const workspaces = Array.isArray(services?.petWorkspaces) ? services.petWorkspaces : undefined;
   const reusableSessions = Array.isArray(services?.petReusableSessions)
     ? services.petReusableSessions
     : undefined;
   if (!services?.requestPetWorkDelegation || !workspaces || !reusableSessions) {
-    return "Error: DelegateWork is available only in a Mimi manager turn.";
+    return fail("Error: DelegateWork is available only in a Mimi manager turn.");
+  }
+  if (!hasOnlyDeclaredToolArguments(args, DELEGATE_WORK_ARGUMENTS)) {
+    return fail(`Error: DelegateWork accepts only ${DELEGATE_WORK_ARGUMENTS.join(", ")}.`);
+  }
+  const replaceIndex = pendingIndex(args.replace_pending_index, "replace_pending_index");
+  const cancelIndex = pendingIndex(args.cancel_pending_index, "cancel_pending_index");
+  if (typeof replaceIndex === "string") return fail(replaceIndex);
+  if (typeof cancelIndex === "string") return fail(cancelIndex);
+  if (replaceIndex !== undefined && cancelIndex !== undefined) {
+    return fail("Error: pass either replace_pending_index or cancel_pending_index, not both.");
   }
   if (
-    !hasOnlyDeclaredToolArguments(args, [
-      "workspace_id",
-      "objective",
-      "executor",
-      "session_id",
-      "session_continuation",
-      "reply",
-    ])
+    (replaceIndex !== undefined || cancelIndex !== undefined) &&
+    !services.changePetWorkDelegations
   ) {
-    return "Error: DelegateWork accepts only workspace_id, objective, executor, session_id, session_continuation, and reply.";
+    return fail("Error: this host cannot change pending delegations.");
   }
   const reply = typeof args.reply === "string" ? args.reply.trim() : undefined;
-  if (args.reply !== undefined && reply === undefined) return "Error: reply must be a string.";
-  // Validate before recording the delegation: only one is allowed per turn, so
-  // a rejected reply must not leave an accepted delegation behind it.
+  if (args.reply !== undefined && reply === undefined)
+    return fail("Error: reply must be a string.");
+  // Validate before changing the pending list, so a rejected reply never
+  // leaves a recorded change behind it.
   const replyRoute = reply === undefined ? undefined : gatewayReplyTextProblem(reply, ctx);
-  if (replyRoute?.routed && replyRoute.error) return `Error: ${replyRoute.error}`;
+  const routed = (replyRoute ?? gatewayReplyTextProblem("", ctx)).routed;
+  if (replyRoute?.routed && replyRoute.error) return fail(`Error: ${replyRoute.error}`);
+
+  if (cancelIndex !== undefined) {
+    if (
+      !hasOnlyDeclaredToolArguments(args, [
+        "cancel_pending_index",
+        "workspace_id",
+        "objective",
+        "reply",
+      ])
+    ) {
+      return fail(
+        "Error: a cancellation accepts only cancel_pending_index, workspace_id, objective and reply.",
+      );
+    }
+    if (typeof args.workspace_id !== "string" || !args.workspace_id) {
+      return fail(
+        "Error: workspace_id is required: copy the Workspace of the entry being withdrawn.",
+      );
+    }
+    const decision = services.changePetWorkDelegations!({
+      kind: "cancel",
+      index: cancelIndex,
+      workspaceId: args.workspace_id,
+    });
+    if (!decision.ok) return fail(`Error: ${decision.error ?? "the cancellation was rejected"}`);
+    const replied = await commitReply(reply, routed, ctx);
+    return {
+      text: JSON.stringify({
+        status: "cancelled",
+        index: cancelIndex,
+        ...replied.fields,
+        pendingDelegations: pendingView(decision),
+      }),
+      repliedAfterChange: replied.recorded,
+    };
+  }
+
   const workspaceId = typeof args.workspace_id === "string" ? args.workspace_id.trim() : "";
   const objective = typeof args.objective === "string" ? args.objective.trim() : "";
   const executor = args.executor === undefined ? "codeshell" : args.executor;
   const reusableSessionId = typeof args.session_id === "string" ? args.session_id.trim() : "";
-  if (!workspaceId) return "Error: workspace_id is required.";
+  if (!workspaceId) return fail("Error: workspace_id is required.");
   if (args.workspace_id !== workspaceId) {
-    return "Error: workspace_id must be copied exactly from the available Workspace list.";
+    return fail("Error: workspace_id must be copied exactly from the available Workspace list.");
   }
   if (
     args.session_id !== undefined &&
     (!reusableSessionId || args.session_id !== reusableSessionId)
   ) {
-    return (
+    return fail(
       "Error: session_id must be one exact non-blank reusable Session id. " +
-      "For a continuation, copy the existing Session id; omit session_id only to request new work."
+        "For a continuation, copy the existing Session id; omit session_id only to request new work.",
     );
   }
-  if (!objective) return "Error: objective is required.";
-  if (objective.length > 8_000) return "Error: objective is too long (maximum 8000 characters).";
+  if (!objective) return fail("Error: objective is required.");
+  if (objective.length > 8_000)
+    return fail("Error: objective is too long (maximum 8000 characters).");
   if (executor === "codex") {
-    return "Error: the external Codex execution backend is not supported yet; do not substitute a CodeShell Work Session.";
+    return fail(
+      "Error: the external Codex execution backend is not supported yet; do not substitute a CodeShell Work Session.",
+    );
   }
   if (!isPetWorkExecutionBackend(executor)) {
-    return `Error: unknown executor ${JSON.stringify(executor)}. Use ${SUPPORTED_DELEGATE_WORK_BACKENDS.map(
-      (backend) => JSON.stringify(backend),
-    ).join(" or ")}.`;
+    return fail(
+      `Error: unknown executor ${JSON.stringify(executor)}. Use ${SUPPORTED_DELEGATE_WORK_BACKENDS.map(
+        (backend) => JSON.stringify(backend),
+      ).join(" or ")}.`,
+    );
   }
 
   const workspace = workspaces.find((candidate) => candidate?.id === workspaceId);
   if (!workspace) {
-    return `Error: unknown workspace_id ${JSON.stringify(workspaceId)}. Copy one exact id from workspaces: ${
-      workspaces.length
-        ? workspaces.map((candidate) => JSON.stringify(candidate.id)).join(", ")
-        : "(none available this turn)"
-    }.`;
+    return fail(
+      `Error: unknown workspace_id ${JSON.stringify(workspaceId)}. Copy one exact id from workspaces: ${
+        workspaces.length
+          ? workspaces.map((candidate) => JSON.stringify(candidate.id)).join(", ")
+          : "(none available this turn)"
+      }.`,
+    );
   }
   const reusableSession = reusableSessionId
     ? reusableSessions.find((candidate) => candidate?.id === reusableSessionId)
     : undefined;
   if (reusableSessionId && !reusableSession) {
-    return (
+    return fail(
       `Error: unknown session_id ${JSON.stringify(reusableSessionId)}. ` +
-      "Do not send it again. Identify the intended Session and copy its exact eligible id. " +
-      "If the user asked to continue existing work, do not silently create a replacement. " +
-      "Omit session_id only when the user's request calls for independent new work or explicitly asks for a new Session."
+        "Do not send it again. Identify the intended Session and copy its exact eligible id. " +
+        "If the user asked to continue existing work, do not silently create a replacement. " +
+        "Omit session_id only when the user's request calls for independent new work or explicitly asks for a new Session.",
     );
   }
   if (reusableSession && reusableSession.workspaceId !== workspaceId) {
     // A bare "does not belong" is a dead end: the model has no action to take
     // and re-sends the same pair. Name both halves and the two ways out, so
     // the next call is a correction rather than a repeat.
-    return (
+    return fail(
       `Error: session_id ${JSON.stringify(reusableSessionId)} belongs to Workspace ` +
-      `${JSON.stringify(reusableSession.workspaceId)}, not ${JSON.stringify(workspaceId)}. ` +
-      "Do not send this pair again. Inspect the intended Session and correct the selector, or set workspace_id to " +
-      `${JSON.stringify(reusableSession.workspaceId)} to continue this Session. ` +
-      "A rejected continuation does not authorize creating a replacement Session."
+        `${JSON.stringify(reusableSession.workspaceId)}, not ${JSON.stringify(workspaceId)}. ` +
+        "Do not send this pair again. Inspect the intended Session and correct the selector, or set workspace_id to " +
+        `${JSON.stringify(reusableSession.workspaceId)} to continue this Session. ` +
+        "A rejected continuation does not authorize creating a replacement Session.",
     );
   }
   const evidence = args.session_continuation;
@@ -210,52 +400,45 @@ export async function delegateWorkTool(
     },
     reusableSessions,
   );
-  if (!normalized.ok) return `Error: ${normalized.error}`;
-  const decision = services.requestPetWorkDelegation(normalized.delegation);
-  if (!decision.ok) return `Error: ${decision.error ?? "work delegation was rejected"}`;
+  if (!normalized.ok) return fail(`Error: ${normalized.error}`);
+  const decision =
+    replaceIndex !== undefined
+      ? services.changePetWorkDelegations!({
+          kind: "replace",
+          index: replaceIndex,
+          delegation: normalized.delegation,
+        })
+      : services.changePetWorkDelegations
+        ? services.changePetWorkDelegations({ kind: "add", delegation: normalized.delegation })
+        : services.requestPetWorkDelegation(normalized.delegation);
+  if (!decision.ok) return fail(`Error: ${decision.error ?? "work delegation was rejected"}`);
   const sessionDecision =
     decision.sessionDecision && decision.sessionDecision.mode !== normalized.sessionDecision.mode
       ? decision.sessionDecision
       : normalized.sessionDecision;
   const sessionOverridden = sessionDecision !== normalized.sessionDecision;
-  let replyOutcome: Record<string, unknown> = {};
-  if (reply !== undefined && replyRoute?.routed) {
-    if (sessionOverridden) {
-      // The acknowledgement was written against Mimi's own session choice;
-      // the host changed it, so that text may now be untrue.
-      replyOutcome = {
-        reply: "not_recorded",
-        replyNote: `The host changed the session decision to ${sessionDecision.mode}; call ${GATEWAY_REPLY_TOOL_NAME} with a reply that matches it.`,
-      };
-    } else {
-      const committed = await gatewayReplyTool({ text: reply }, ctx);
-      replyOutcome = committed.startsWith("Error:")
-        ? {
-            reply: "not_recorded",
-            replyNote: `${committed} Call ${GATEWAY_REPLY_TOOL_NAME} for this turn.`,
-          }
-        : {
-            reply: "accepted_not_sent",
-            replyNote: `The reply was recorded exactly once and the host delivers it after this turn. End the turn now: do not call ${GATEWAY_REPLY_TOOL_NAME} or produce assistant text.`,
-          };
-    }
-  } else if (reply !== undefined) {
-    replyOutcome = {
-      reply: "ignored",
-      replyNote: "This turn has no Gateway route; answer with normal assistant text.",
-    };
-  }
-  return JSON.stringify({
-    status: "accepted",
-    launchStatus: "pending",
-    ...replyOutcome,
-    workspace: { id: workspace.id, name: workspace.name },
-    objective,
-    session: {
-      ...sessionDecision,
-      ...(sessionDecision.mode === "reuse" && reusableSession
-        ? { name: reusableSession.name }
-        : {}),
-    },
-  });
+  const replied = await commitReply(
+    reply,
+    routed,
+    ctx,
+    sessionOverridden ? sessionDecision.mode : undefined,
+  );
+  return {
+    text: JSON.stringify({
+      status: replaceIndex !== undefined ? "replaced" : "accepted",
+      launchStatus: "pending",
+      ...(decision.index !== undefined ? { index: decision.index } : {}),
+      ...replied.fields,
+      workspace: { id: workspace.id, name: workspace.name },
+      objective,
+      session: {
+        ...sessionDecision,
+        ...(sessionDecision.mode === "reuse" && reusableSession
+          ? { name: reusableSession.name }
+          : {}),
+      },
+      ...(decision.pending ? { pendingDelegations: pendingView(decision) } : {}),
+    }),
+    repliedAfterChange: replied.recorded,
+  };
 }
