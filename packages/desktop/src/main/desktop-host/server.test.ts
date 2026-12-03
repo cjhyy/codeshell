@@ -16,6 +16,10 @@ import {
   type DesktopHostMethod,
 } from "./server.js";
 
+import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
+import { workbenchSettings } from "../../host/composition/workbench-settings.js";
+import { claimBusinessCommit } from "../../host/composition/business-calls.js";
+
 class TestPort extends EventEmitter {
   messages: Array<RpcResponse | RpcNotification> = [];
   closed = false;
@@ -604,4 +608,82 @@ test("a window that does not acknowledge output is never throttled", () => {
   for (let i = 0; i < MAX_UNACKED_STREAM_FRAMES + 10; i++)
     server.notifySession(sessionId, "agent/streamEvent", { sessionId, i });
   expect(a.messages.at(-1)).toHaveProperty("params.i", MAX_UNACKED_STREAM_FRAMES + 9);
+});
+
+
+test("workbench settings commit under their document and session grant and await the matching refresh", async () => {
+  const captured: Array<{ permit: Int32Array; resume: () => void }> = [];
+  const effects = {
+    git: true,
+    pet: false,
+    panelApps: false,
+    pluginCommands: false,
+    externalVisibility: false,
+  };
+  const commits: unknown[] = [];
+  const receipts: string[] = [];
+  const db = {
+    async request(method: string, { input, permit }: { input: unknown; permit: Int32Array }) {
+      expect(method).toBe("settings/patch");
+      const gate = Promise.withResolvers<void>();
+      captured.push({ permit, resume: gate.resolve });
+      await gate.promise;
+      claimBusinessCommit(permit);
+      commits.push(input);
+      return effects;
+    },
+  } as unknown as StateStorage;
+  const methods = new Map<string, DesktopHostMethod>();
+  const server = new DesktopHostServer("test", methods);
+  const service = workbenchSettings(
+    Promise.resolve(db),
+    async () => ({ sessions: [], nextCursor: null }),
+    (ctx) => server.reserveDocumentCommit(ctx.identity, ctx),
+    (id, flags) => {
+      expect(flags).toEqual(effects);
+      receipts.push(id);
+    },
+  );
+  methods.set("settings/patch", service.method);
+  const identity = frame(9);
+  const port = connect(server, identity);
+  const project = { scope: "project", target: { sessionId }, patch: { git: {} } };
+  const user = { scope: "user", patch: { git: {} } };
+  server.setOwner(sessionId, 9);
+  port.request(1, "settings/patch", { ...user, frameToken: "other" });
+  port.request(2, "settings/patch", { ...user, target: { sessionId } });
+  port.request(3, "settings/patch", { ...project, target: { cwd: "/fictional" } });
+  await tick();
+  for (const id of [1, 2, 3]) expect(port.responses(id)[0]?.error?.code).toBe(-32602);
+  expect(captured).toHaveLength(0);
+
+  port.request(4, "settings/patch", project);
+  await tick();
+  server.setOwner(sessionId, 10);
+  captured[0]!.resume();
+  await tick();
+  expect(port.responses(4)[0]?.error?.code).toBe(revoked);
+  expect(commits).toEqual([]);
+
+  port.request(5, "settings/patch", user);
+  await tick();
+  captured[1]!.resume();
+  await tick();
+  expect(commits).toEqual([user]);
+  expect(receipts).toHaveLength(1);
+  expect(port.responses(5)).toEqual([]);
+  service.receive({ type: "settings-refreshed", requestId: "unrelated", ok: true });
+  expect(port.responses(5)).toEqual([]);
+  service.receive({ type: "settings-refreshed", requestId: receipts[0], ok: true });
+  await tick();
+  expect(port.responses(5)[0]?.result).toBeNull();
+
+  port.request(6, "settings/patch", user);
+  await tick();
+  connect(server, frame(9, 2));
+  captured[2]!.resume();
+  await tick();
+  expect(commits).toEqual([user]);
+  expect(receipts).toHaveLength(1);
+  service.close();
 });

@@ -57,7 +57,7 @@ interface Connection {
   port: HostPort;
   authority: HostPortAuthority;
   initialized: boolean;
-  commits: Set<Int32Array>;
+  commits: Map<Int32Array, HostRequestContext | undefined>;
   pending: Map<RpcRequest["id"], PendingRequest & { guard: HostRequestContext }>;
   compatibilityReads: Set<PendingRequest>;
   nextPressureLogAt: number;
@@ -174,7 +174,7 @@ export class DesktopHostServer {
       port,
       authority: new HostPortAuthority(identity, this.sessions),
       initialized: false,
-      commits: new Set(),
+      commits: new Map(),
       pending: new Map(),
       compatibilityReads: new Set(),
       nextPressureLogAt: 0,
@@ -247,9 +247,9 @@ export class DesktopHostServer {
     return connection.authority.captureHistoryRead(sessionId, "operation");
   }
 
-  /** Only the private parent pipe can reserve a one-shot write for a bound document.
+  /** A trusted Host handler reserves a one-shot write for its bound document.
    * The storage thread acquires it inside the transaction, after lock acquisition. */
-  reserveDocumentCommit(identity: DesktopHostIdentity) {
+  reserveDocumentCommit(identity: DesktopHostIdentity, guard?: HostRequestContext) {
     const conn = this.windows.get(identity.webContentsId);
     const bound = conn?.authority.identity;
     if (
@@ -261,7 +261,8 @@ export class DesktopHostServer {
     )
       throw new HostRevokedError();
     const permit = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
-    conn.commits.add(permit);
+    guard?.assertCurrent();
+    conn.commits.set(permit, guard);
     return { permit, release: () => conn.commits.delete(permit) };
   }
 
@@ -388,7 +389,7 @@ export class DesktopHostServer {
     this.windows.delete(id);
     connection.authority.revoke();
     this.changed?.();
-    for (const permit of connection.commits) Atomics.compareExchange(permit, 0, 0, -1);
+    for (const permit of connection.commits.keys()) Atomics.compareExchange(permit, 0, 0, -1);
     connection.commits.clear();
     try {
       for (const id of connection.pending.keys()) {
@@ -411,6 +412,14 @@ export class DesktopHostServer {
   private rejectRevoked(): void {
     this.changed?.();
     for (const connection of this.windows.values()) {
+      for (const [permit, guard] of connection.commits) {
+        try {
+          guard?.assertCurrent();
+        } catch {
+          Atomics.compareExchange(permit, 0, 0, -1);
+          connection.commits.delete(permit);
+        }
+      }
       for (const [id, { guard }] of connection.pending) {
         try {
           guard.assertCurrent();

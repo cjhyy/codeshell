@@ -69,6 +69,7 @@ import { projectRegistryOperations } from "../../host/composition/project-regist
 import { projectTrustOperations } from "../../host/composition/project-trust.js";
 import { catalogOperations } from "../../host/composition/session-catalog.js";
 import { businessRead, noBusinessArguments } from "./business-read.js";
+import { workbenchSettings } from "../../host/composition/workbench-settings.js";
 import { settingsOperations } from "../../host/composition/settings.js";
 import { scopedConfigurationReads } from "./scoped-configuration-reads.js";
 import { configurationReads } from "./configuration-reads.js";
@@ -308,6 +309,15 @@ const callExternalRuntime: import("../../shared/external-runtime-rpc.js").CallEx
   if (!runtimeControl) throw Error("External runtime unavailable");
   return runtimeControl.call(route, input, signal);
 };
+const directSettings = workbenchSettings(
+  storage,
+  (options) => catalog.list(options),
+  (context) => {
+    if (!server) throw new Error("Desktop Host unavailable");
+    return server.reserveDocumentCommit(context.identity, context);
+  },
+  (requestId, effects) => parent.postMessage({ type: "settings-committed", requestId, effects }),
+);
 const business = new HostBusinessCalls({
   ...startupOperations,
   ...cookieFileOperations(storage),
@@ -573,6 +583,7 @@ parent.on("message", ({ data, ports }) => {
     closeRemoteTerminals?.();
     terminals.close();
     runKeys.close();
+    directSettings.close();
     runOperations.close();
     attention.close();
     business.close();
@@ -621,6 +632,7 @@ parent.on("message", ({ data, ports }) => {
       new Map([
         ...desktopHostMethods((options) => catalog.list(options)),
         ...taskHostReads(storage),
+        ["settings/patch", directSettings.method],
         ...externalRuntimeWorkbench(
           (request, current) => {
             if (!worker) throw Error("External runtime admission unavailable");
@@ -732,7 +744,7 @@ parent.on("message", ({ data, ports }) => {
     return;
   }
 
-  if (runKeys.receive(data)) return;
+  if (runKeys.receive(data) || directSettings.receive(data)) return;
   if (
     isRpcRequest(data) &&
     data.method === "host/readOperationWrappedKey" &&

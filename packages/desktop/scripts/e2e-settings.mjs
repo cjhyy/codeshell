@@ -240,6 +240,29 @@ async function screenshot(win, filename) {
   console.log(`settings visual: ${output}`);
 }
 
+async function checkWorkbenchWrites(app, win) {
+  // If the workbench falls back to Main, these writes fail even if the disk
+  // contents would otherwise look right. This app and HOME are test fixtures.
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler("settings:set");
+    ipcMain.removeHandler("settings:setConfiguration");
+  });
+  await win.evaluate(async () => {
+    const [project] = await window.codeshell.projectRegistry.list();
+    await Promise.all([
+      window.codeshell.updateSettings("user", { e2eDirectFirst: true }),
+      window.codeshell.updateSettings("user", { e2eDirectSecond: true }),
+      window.codeshell.updateConfigurationSettings({projectId: project.id}, {e2eProjectDirect: true}),
+    ]);
+  });
+  const read = async (dir) => JSON.parse(await readFile(join(dir,"settings.json"),"utf8"));
+  const user = await read(isolated.codeShellHome);
+  const project = await read(join(projectPath,".code-shell"));
+  assert(user.e2eDirectFirst && user.e2eDirectSecond, "Concurrent user patches did not both reach storage");
+  assert(project.e2eProjectDirect && !user.e2eProjectDirect, "Project patch landed in the wrong scope");
+  console.log("PASS workbench settings: two concurrent user patches and a project write with both legacy handlers removed");
+}
+
 async function checkShortcuts(win) {
   await win.getByRole("button", { name: /键盘快捷键|Keyboard shortcuts/i }).click();
   const heading = win.getByRole("heading", { name: /键盘快捷键|Keyboard shortcuts/i, level: 1 });
@@ -581,6 +604,7 @@ require("node:module").syncBuiltinESMExports();
 
   await checkDataSourceAdds(app, win);
   await checkShortcuts(win);
+  await checkWorkbenchWrites(app, win);
 
   await win.getByRole("button", { name: /外观|Appearance/i }).click();
   await win.getByRole("heading", { name: /外观|Appearance/i }).waitFor({ state: "visible" });

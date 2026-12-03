@@ -453,6 +453,47 @@ test("committed settings refresh once even if the original document withdraws", 
   completion.resolve();
 });
 
+test.each(["saved", "failed", "replaced"] as const)(
+  "direct settings refresh replies to the committing Host only (%s)",
+  async (outcome) => {
+    const { supervisor, children, advance } = processFixture();
+    const first = children[0]!;
+    first.emit("message", { type: "ready" });
+    const gate = Promise.withResolvers<void>();
+    supervisor.settingsCommitted = () => gate.promise;
+    const id = "workbench-settings:receipt";
+    first.emit("message", {
+      type: "settings-committed",
+      requestId: id,
+      effects: {
+        git: true,
+        pet: false,
+        panelApps: false,
+        externalVisibility: false,
+        pluginCommands: false,
+      },
+    });
+    await Promise.resolve();
+    expect(first.messages).toHaveLength(0);
+    if (outcome === "replaced") {
+      first.emit("exit", 1);
+      advance();
+      children[1]!.emit("message", { type: "ready" });
+    }
+    if (outcome === "failed") gate.reject(new Error("cannot refresh"));
+    else gate.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (outcome === "replaced") {
+      for (const child of children)
+        expect(child.messages).not.toContainEqual(expect.objectContaining({ requestId: id }));
+    } else {
+      expect(first.messages).toEqual([
+        { type: "settings-refreshed", requestId: id, ok: outcome === "saved" },
+      ]);
+    }
+  },
+);
+
 test("private operation key preparation reads the fixed ledger and discards a late reply after Host restart", async () => {
   const { children, supervisor, advance } = processFixture();
   const entered = Promise.withResolvers<void>(),
