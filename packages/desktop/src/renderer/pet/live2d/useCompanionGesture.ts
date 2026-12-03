@@ -45,6 +45,8 @@ export function useCompanionGesture(options: {
   const hoverNeedsRefresh = useRef(false);
   const menu = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLButtonElement>(null);
+  /** Last pointer position seen in this window, forwarded moves included. */
+  const pointer = useRef<{ x: number; y: number } | null>(null);
   const interaction = useCallback((phase: Parameters<MimiCompanionApi["interaction"]>[0]) => {
     if (phase !== "end") mouseActive.current = phase !== "leave";
     window.mimiCompanion.interaction(phase);
@@ -56,10 +58,20 @@ export function useCompanionGesture(options: {
     void window.mimiCompanion.openChat().then(
       () => {
         hoverNeedsRefresh.current = true;
+        // Opening the chat hands the mouse back to the apps below. A pointer
+        // still resting on her must keep her clickable, or the next click
+        // without a move falls through.
+        const at = pointer.current;
+        if (at && !gesture.current && hitsInteractiveContent(at.x, at.y)) {
+          setHovered(true);
+          lastHoverAt.current = performance.now();
+          hoverNeedsRefresh.current = false;
+          interaction("hover");
+        }
       },
       () => onChat.current("failed"),
     );
-  }, []);
+  }, [interaction]);
 
   const closeMenu = useCallback(() => {
     setMenuOpen(false);
@@ -129,6 +141,7 @@ export function useCompanionGesture(options: {
 
   useEffect(() => {
     const move = (event: MouseEvent) => {
+      pointer.current = { x: event.clientX, y: event.clientY };
       // Electron forwards mousemove even while the transparent window yields
       // clicks. Recover a release lost during a window/display transition.
       if (gesture.current && (event.buttons & 1) === 0) finishGesture(undefined, true);
@@ -178,6 +191,7 @@ export function useCompanionGesture(options: {
       if (!gesture.current && !menuOpen) interaction("leave");
     },
     onPointerDown: (event) => {
+      pointer.current = { x: event.clientX, y: event.clientY };
       if (event.button !== 0 || !state) return;
       event.preventDefault();
       const origin = state.windowOrigin ?? { x: 0, y: 0 };
@@ -225,7 +239,10 @@ export function useCompanionGesture(options: {
       setDragPosition({ x: globalPosition.x - origin.x, y: globalPosition.y - origin.y });
       window.mimiCompanion.move(globalPosition);
     },
-    onPointerUp: (event) => finishGesture(event, false),
+    onPointerUp: (event) => {
+      pointer.current = { x: event.clientX, y: event.clientY };
+      finishGesture(event, false);
+    },
     onPointerCancel: (event) => finishGesture(event, true),
     onLostPointerCapture: (event) => finishGesture(event, true),
     onClick: (event) => {

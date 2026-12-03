@@ -53,6 +53,17 @@ body,
   -webkit-app-region: no-drag;
 }
 
+/* With a figure outline only the outline takes the pointer; the transparent
+ * rest of the box stays click-through. While she is held the box takes it
+ * again, so the drag's pointer capture always has a hit-testable target. */
+.mimi-companion__body:has(.mimi-pose-hit) {
+  pointer-events: none;
+}
+
+.mimi-companion--held .mimi-companion__body {
+  pointer-events: auto;
+}
+
 .mimi-companion__body:focus-visible {
   outline: 2px solid #7d9b89;
   outline-offset: -8px;
@@ -436,6 +447,19 @@ body,
   pointer-events: auto;
 }
 
+/* The figure's outline from poses.json (clip-path set inline): the part of the
+ * image that takes the pointer. Mirrored with the image it covers. */
+.mimi-pose-hit {
+  position: absolute;
+  inset: 0;
+  transform: scaleX(var(--mimi-pose-flip, 1));
+  pointer-events: none;
+}
+
+.mimi-pose-hit[data-hit] {
+  pointer-events: auto;
+}
+
 .mimi-pose {
   display: block;
   width: 100%;
@@ -444,6 +468,23 @@ body,
   transform: scaleX(var(--mimi-pose-flip, 1));
   filter: drop-shadow(0 6px 6px #1c23352e);
   user-select: none;
+}
+
+/* Under the pointer her outline lights up: she can be picked up or clicked.
+ * drop-shadow follows the drawn pixels, so the glow is her silhouette. */
+.mimi-pose,
+.mimi-companion__sprite {
+  transition: filter 140ms ease-out;
+}
+
+.mimi-companion--hover .mimi-pose {
+  filter: drop-shadow(0 0 1.5px #fff) drop-shadow(0 0 3px #ffa93a) drop-shadow(0 0 8px #ffb84dcc)
+    drop-shadow(0 6px 6px #1c23352e);
+}
+
+.mimi-companion--hover .mimi-companion__sprite {
+  filter: drop-shadow(0 0 1.5px #fff) drop-shadow(0 0 3px #ffa93a) drop-shadow(0 0 8px #ffb84dcc)
+    drop-shadow(0 5px 5px #1c23351a);
 }
 
 .mimi-pose--pop {

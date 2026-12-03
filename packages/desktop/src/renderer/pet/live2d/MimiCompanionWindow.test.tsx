@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import type { MimiCompanionApi, MimiCompanionState } from "../../../shared/mimi-companion";
 import { ensureMiniDom, flushMicrotasks } from "../../test-utils/renderHook";
 import { MimiCompanionWindow } from "./MimiCompanionWindow";
+import { PoseActor } from "./PoseActor";
 import { baseWorkOverlays } from "./WorkStateLayer";
 
 function props(node: unknown): Record<string, any> {
@@ -378,7 +379,85 @@ describe("moving pet mouse release", () => {
     await pointer("onPointerUp", { buttons: 0 });
     expect(chats).toBe(1);
     expect(captured.size).toBe(0);
-    expect(interactions.at(-1)).toBe("end");
+    expect(interactions).toContain("end");
+  });
+});
+
+describe("pointer on the character", () => {
+  test("a tap that opens the chat keeps her clickable while the pointer rests on her", async () => {
+    await mount();
+    await pointer("onPointerDown");
+    await pointer("onPointerUp", { buttons: 0 });
+    await act(async () => flushMicrotasks());
+    expect(chats).toBe(1);
+    // Opening the chat makes her window click-through again; without a fresh
+    // hover the next click on the same spot would land on the app below.
+    expect(interactions.slice(-2)).toEqual(["end", "hover"]);
+  });
+
+  test("a tap that ends off her does not claim the mouse again", async () => {
+    await mount();
+    await pointer("onPointerDown");
+    hit = document.body;
+    await pointer("onPointerUp", { buttons: 0 });
+    await act(async () => flushMicrotasks());
+    expect(chats).toBe(1);
+    expect(interactions.slice(-2)).toEqual(["end", "leave"]);
+  });
+
+  test("hovering lights up her outline until the pointer leaves", async () => {
+    await mount();
+    const lit = () =>
+      elements(container).some((node) =>
+        String(props(node).className).includes("mimi-companion--hover"),
+      );
+    expect(lit()).toBe(false);
+    await pointer("onPointerEnter");
+    expect(lit()).toBe(true);
+    hit = document.body;
+    await pointer("onPointerLeave");
+    expect(lit()).toBe(false);
+  });
+
+  test("a key-pose character takes the pointer by her outline, except mid-strike", async () => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const show = async (cueActive: boolean, activity: MimiCompanionState["activity"]) => {
+      await act(async () => {
+        root!.render(
+          <PoseActor
+            state={{ ...state, appearance: "maki-sprite", activity }}
+            reducedMotion
+            moving={null}
+            cueActive={cueActive}
+            onReady={() => {}}
+            onError={() => {}}
+          />,
+        );
+        await flushMicrotasks();
+      });
+      const outline = elements(container).find((node) => props(node).className === "mimi-pose-hit");
+      const poseBody = elements(container).find((node) =>
+        String(props(node).className).startsWith("mimi-pose-body"),
+      );
+      expect(outline).toBeDefined();
+      // The image rectangle itself never takes the pointer once there is an outline.
+      expect(props(poseBody)["data-hit"]).toBeUndefined();
+      expect(props(outline).style.clipPath).toStartWith("polygon(");
+      return props(outline)["data-hit"];
+    };
+    expect(await show(false, { id: "idle", action: "idle", phase: "end", startedAt: 0 })).toBe(
+      true,
+    );
+    // Working: her head stays clickable, so the pointer can reach her from above.
+    expect(await show(true, { id: "r:1", action: "type", phase: "start", startedAt: 1 })).toBe(
+      true,
+    );
+    // Striking a control: the pose sits on that control and must not take its click.
+    expect(
+      await show(true, { id: "r:2", action: "click", phase: "start", startedAt: 2 }),
+    ).toBeUndefined();
   });
 });
 
