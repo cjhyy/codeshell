@@ -13,6 +13,7 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
     const entries = options.entryPoints as Record<string, string>;
     expect(Object.keys(entries).sort()).toEqual([
       "activity-history-worker",
+      "automation-worker",
       "cua-activity-proxy",
       "desktop-host",
       "index",
