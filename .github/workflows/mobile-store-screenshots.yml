@@ -1,0 +1,89 @@
+name: Mobile store screenshots
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact application source for capture
+        required: true
+      platform:
+        description: Capture platform
+        type: choice
+        options: [all, ios, android]
+        default: all
+      recipient_cert_der:
+        description: RSA public certificate for screenshots
+        required: true
+permissions:
+  contents: read
+jobs:
+  capture:
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.platform == 'ios' && '[{"platform":"ios","runner":"xcode-27"}]' || inputs.platform == 'android' && '[{"platform":"android","runner":"ubuntu-24.04"}]' || '[{"platform":"ios","runner":"xcode-27"},{"platform":"android","runner":"ubuntu-24.04"}]') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 85
+    env:
+      EXPO_NO_TELEMETRY: 1
+      NODE_ENV: production
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: helper
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: app-src
+          ref: ${{ inputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - if: matrix.platform == 'android'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Prepare exact merged application source
+        working-directory: app-src
+        env:
+          SOURCE: ${{ inputs.source_sha }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -eu
+          [[ "$SOURCE" =~ ^[a-f0-9]{40}$ && "$(git rev-parse HEAD)" == "$SOURCE" ]]
+          git merge-base --is-ancestor "$SOURCE" origin/main
+          mkdir -p "$RUNNER_TEMP/review-images"
+          echo "SHOT_DIR=$RUNNER_TEMP/review-images" >> "$GITHUB_ENV"
+          NODE_ENV=development bun install --frozen-lockfile --ignore-scripts
+          bun run --filter '@cjhyy/code-shell-link' build
+          bun run --filter '@cjhyy/code-shell-core' build
+          cd apps/mobile
+          npm ci --include=dev --no-fund
+          npx --no-install expo prebuild --platform "$PLATFORM" --no-install
+      - name: Capture native screens with the isolated fixture
+        working-directory: app-src
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: bash "$GITHUB_WORKSPACE/helper/scripts/mobile-review-qa/$PLATFORM.sh"
+      - name: Encrypt captured PNG files
+        env:
+          CERT: ${{ inputs.recipient_cert_der }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -eu
+          umask 077
+          printf '%s' "$CERT" | openssl base64 -d -A | openssl x509 -inform DER -out "$RUNNER_TEMP/recipient.pem"
+          tar -czf "$RUNNER_TEMP/screens.tar.gz" -C "$SHOT_DIR" .
+          echo "Plain archive SHA256 $(shasum -a 256 "$RUNNER_TEMP/screens.tar.gz" | cut -d' ' -f1)"
+          openssl smime -encrypt -binary -aes256 -outform DER -in "$RUNNER_TEMP/screens.tar.gz" -out "$RUNNER_TEMP/$PLATFORM.der" "$RUNNER_TEMP/recipient.pem"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: private-screens-${{ matrix.platform }}
+          path: ${{ runner.temp }}/${{ matrix.platform }}.der
+          if-no-files-found: error
+          retention-days: 1
