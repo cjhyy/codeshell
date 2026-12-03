@@ -33,6 +33,7 @@ const SOURCE_VARIANT: Record<PetNoticeRuleSummary["source"], "accent" | "info" |
   "follow-up": "accent",
   delegation: "info",
   watch: "info",
+  binding: "info",
   system: "secondary",
 };
 

@@ -197,8 +197,18 @@ const rows: Row[] = [
     expected: { outlet: "desktop", reason: "no-im-available" },
   },
   {
-    name: "important attention routes exactly like always",
-    notice: { channel: "auto", attention: "important" },
+    name: "an ordinary update judged unimportant stays in the ledger",
+    notice: { attention: "important", importance: false },
+    expected: { outlet: "record", reason: "unimportant" },
+  },
+  {
+    name: "an unavailable importance judgement holds the update for the digest",
+    notice: { attention: "important" },
+    expected: { outlet: "digest", reason: "importance-unknown" },
+  },
+  {
+    name: "important attention delivers a judged important result through normal policy",
+    notice: { channel: "auto", attention: "important", importance: true },
     state: { lastInboundChannel: "wechat" },
     expected: { outlet: "im", im: "wechat", reason: "away-last-inbound" },
   },

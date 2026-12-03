@@ -1,18 +1,9 @@
-import { getDomain } from "tldts";
+import { normalizeDnsDomain } from "../utils/dns-domain.js";
 import type { CookieLike } from "./cookie-jar.js";
 
-/** A DNS cookie/account domain, excluding public and private suffixes. */
+/** Cookie domain attributes may start with a dot. */
 export function normalizeCookieDomain(raw: unknown): string | undefined {
-  if (typeof raw !== "string") return;
-  const value = raw.toLowerCase().replace(/^\./, "");
-  if (
-    value.length > 253 ||
-    !value.includes(".") ||
-    !value.split(".").every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) ||
-    !getDomain(value, { allowPrivateDomains: true })
-  )
-    return;
-  return value;
+  return typeof raw === "string" ? normalizeDnsDomain(raw.replace(/^\./, "")) : undefined;
 }
 
 /**
