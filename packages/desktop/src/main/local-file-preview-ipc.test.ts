@@ -118,6 +118,34 @@ test("the preview IPC mints an .html origin only for the main window and frees i
   }
 });
 
+test("a browser popout may mint local page origins but reads no other file", async () => {
+  const handlers = new Map<string, (...args: any[]) => unknown>();
+  const popout = { id: 42, mainFrame: {}, once: () => undefined };
+  registerLocalFilePreviewIpc(
+    { handle: (channel, handler) => void handlers.set(channel, handler) },
+    () => false,
+    (candidate) => candidate === (popout as any),
+  );
+  const preview = handlers.get("fsLocal:readPreview")!;
+  const exists = handlers.get("fsLocal:exists")!;
+  const root = await realpath(await mkdtemp(join(tmpdir(), "codeshell-preview-ipc-popout-")));
+  try {
+    await writeFile(join(root, "page.html"), "<p>page</p>");
+    const event = { sender: popout, senderFrame: popout.mainFrame };
+    const minted = (await preview(event, join(root, "page.html"), { html: true })) as {
+      htmlPreviewUrl?: string;
+    };
+    expect(htmlPreviewGrantOwner(minted.htmlPreviewUrl!)).toBe(42);
+    await expect(preview(event, join(root, "page.html"))).rejects.toThrow("Desktop main window");
+    expect(await exists(event, join(root, "page.html"))).toBe(false);
+    await expect(
+      preview({ sender: popout, senderFrame: {} }, join(root, "page.html"), { html: true }),
+    ).rejects.toThrow("Desktop main window");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 describe("cshtml:// local HTML previews", () => {
   let base = "";
   let site = "";

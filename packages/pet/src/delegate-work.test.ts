@@ -308,3 +308,96 @@ describe("delegateWorkAvailability", () => {
     ).toBe(false);
   });
 });
+
+describe("DelegateWork reply", () => {
+  function gatewayContext(maxTextLength = 200) {
+    const base = context();
+    const hostActions: Array<{ kind: string; payload: unknown }> = [];
+    const yields: string[] = [];
+    const ctx = {
+      runScopedServices: {
+        ...(base.ctx.runScopedServices as object),
+        petGatewayReply: {
+          button: "link",
+          attachments: [],
+          maxTextLength,
+          maxAttachments: 0,
+          maxAttachmentBytes: 0,
+        },
+        requestPetHostAction: (request: { kind: string; payload: unknown }) => {
+          hostActions.push(request);
+          return { ok: true };
+        },
+      },
+      runYield: { request: (reason: string) => yields.push(reason) },
+    } as unknown as ToolContext;
+    return { ctx, recorded: base.recorded, hostActions, yields };
+  }
+
+  test("records the acknowledgement as this turn's Gateway reply and ends the turn", async () => {
+    const { ctx, recorded, hostActions, yields } = gatewayContext();
+    const result = JSON.parse(
+      await delegateWorkTool(
+        {
+          workspace_id: "workspace-a",
+          objective: "Fix the login bug",
+          reply: "  好，已交给会话去修，修好告诉你。 ",
+        },
+        ctx,
+      ),
+    );
+    expect(result).toMatchObject({ status: "accepted", reply: "accepted_not_sent" });
+    expect(recorded).toHaveLength(1);
+    expect(hostActions).toEqual([
+      { kind: "gatewayReply", payload: { text: "好，已交给会话去修，修好告诉你。" } },
+    ]);
+    expect(yields).toEqual(["reply_committed"]);
+  });
+
+  test("rejects an over-limit reply before recording the delegation", async () => {
+    const { ctx, recorded, hostActions } = gatewayContext(5);
+    const result = await delegateWorkTool(
+      { workspace_id: "workspace-a", objective: "Fix the login bug", reply: "这句话超过了五个字" },
+      ctx,
+    );
+    expect(result).toStartWith("Error: reply exceeds");
+    expect(recorded).toHaveLength(0);
+    expect(hostActions).toHaveLength(0);
+  });
+
+  test("ignores the reply on a desktop turn without a Gateway route", async () => {
+    const { ctx, recorded } = context();
+    const result = JSON.parse(
+      await delegateWorkTool(
+        { workspace_id: "workspace-a", objective: "Fix the login bug", reply: "好的" },
+        ctx,
+      ),
+    );
+    expect(result).toMatchObject({ status: "accepted", reply: "ignored" });
+    expect(recorded).toHaveLength(1);
+  });
+
+  test("does not record a reply written against a session choice the host overrode", async () => {
+    const { ctx, hostActions, yields } = gatewayContext();
+    const services = ctx.runScopedServices as Record<string, unknown>;
+    services.requestPetWorkDelegation = () => ({
+      ok: true,
+      sessionDecision: { mode: "new", reason: "host forced a new Session" },
+    });
+    const result = JSON.parse(
+      await delegateWorkTool(
+        {
+          workspace_id: "workspace-a",
+          objective: "Continue the login fix",
+          session_id: "session-alpha-login",
+          session_continuation: CONTINUATION,
+          reply: "继续在原会话里修。",
+        },
+        ctx,
+      ),
+    );
+    expect(result).toMatchObject({ reply: "not_recorded" });
+    expect(hostActions).toHaveLength(0);
+    expect(yields).toHaveLength(0);
+  });
+});

@@ -45,12 +45,10 @@ export function ConnectScreen({
       style={[ui.ghostButton, { marginTop: 16 }]}
       accessibilityRole="link"
       onPress={() =>
-        void Linking.openURL(
-          "https://github.com/cjhyy/codeshell/blob/main/apps/mobile/guide.zh-CN.md",
-        ).catch(() => {
+        void Linking.openURL("https://codeshell.site/help/mobile/").catch(() => {
           scanningActive.current = false;
           setScanning(false);
-          setError("使用说明暂时无法打开，请稍后重试。");
+          setError("使用说明暂时无法打开，请访问 codeshell.site/help/mobile/。");
         })
       }
     >
@@ -126,7 +124,6 @@ export function ConnectScreen({
           <Text style={ui.ghostText}>连接</Text>
         </Pressable>
 
-        {helpLink}
         {error ? (
           <Text accessibilityRole="alert" style={styles.error}>
             {error}
@@ -147,6 +144,7 @@ export function ConnectScreen({
             <Text style={ui.ghostText}>在浏览器打开电脑列表</Text>
           </Pressable>
         </View>
+        {helpLink}
       </ScrollView>
     </SafeAreaView>
   );

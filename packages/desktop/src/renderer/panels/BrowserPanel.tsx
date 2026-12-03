@@ -46,6 +46,8 @@ import { copyText } from "../lib/clipboard";
 import { useToast } from "../ui/ToastProvider";
 import type { ChromeBrowserRuntimeStatus } from "../../preload/types";
 import { useBrowserSessionTarget } from "../browser/useBrowserSessionTarget";
+import { isLocalPageUrl, localHtmlPathFromUrl, pageAddress } from "../browser/localPage";
+import { HTML_PREVIEW_PARTITION } from "../../shared/html-preview";
 
 interface Props {
   /** Workspace root — reserved for future "open file in browser" wiring. */
@@ -232,9 +234,13 @@ export function BrowserPanel({
     closeTab,
     openInNewTab,
     navigate,
-  } = useBrowserTabs(initialUrl, openUrl, bucket);
+  } = useBrowserTabs(initialUrl, openUrl, bucket, (path) =>
+    toast({ message: t("panels.browser.localPageUnavailable", { path }), variant: "error" }),
+  );
 
   const showingNewTab = active.url === NEW_TAB;
+  // What the address bar shows and anchors record: a local page by its file path.
+  const address = pageAddress(active);
 
   // Element-picking ("圈选").
   const { selecting, picked, setPicked, startPicking } = useElementPicking(
@@ -369,10 +375,7 @@ export function BrowserPanel({
 
   const markers = useMemo(() => browserMarkersFrom(anchors ?? []), [anchors]);
   // Markers belong to a page; hide them when not on that URL.
-  const visibleMarkers = useMemo(
-    () => visibleMarkersOn(markers, active.url),
-    [markers, active.url],
-  );
+  const visibleMarkers = useMemo(() => visibleMarkersOn(markers, address), [markers, address]);
 
   // The edited anchor can disappear underneath us (removed in the composer /
   // another window, or cleared on send) — drop the editing state with it.
@@ -384,9 +387,12 @@ export function BrowserPanel({
 
   const openExternally = useCallback(
     async (url: string): Promise<void> => {
-      if (!isExternalHttpUrl(url)) return;
+      const localPath = localHtmlPathFromUrl(url);
+      if (!localPath && !isExternalHttpUrl(url)) return;
       try {
-        await window.codeshell.openExternal(url);
+        // A local page opens in the system's default app for .html files.
+        if (localPath) await window.codeshell.openPath(localPath);
+        else await window.codeshell.openExternal(url);
       } catch {
         toast({ message: t("panels.browser.openExternalFailed"), variant: "error" });
       }
@@ -470,7 +476,7 @@ export function BrowserPanel({
           <RotateCw className={`h-4 w-4 ${nav.loading ? "animate-spin" : ""}`} />
         </IconBtn>
         <BrowserAddressField
-          url={active.url}
+          url={address}
           draft={active.draft}
           onDraftChange={(draft) => patchTab(activeId, { draft })}
           onNavigate={navigate}
@@ -507,7 +513,7 @@ export function BrowserPanel({
                     {gi > 0 && <DropdownMenuSeparator />}
                     <DropdownMenuLabel className="truncate text-xs font-normal text-muted-foreground">
                       {group.title}
-                      {urlsMatch(group.url, active.url) ? t("panels.browser.onThisPage") : ""}
+                      {urlsMatch(group.url, address) ? t("panels.browser.onThisPage") : ""}
                     </DropdownMenuLabel>
                     {group.markers.map((m) => (
                       <DropdownMenuItem
@@ -517,7 +523,7 @@ export function BrowserPanel({
                           // navigate there first — the echo engine re-highlights
                           // after dom-ready, and the dot appears once
                           // active.url matches.
-                          if (!urlsMatch(group.url, active.url)) navigate(group.url);
+                          if (!urlsMatch(group.url, address)) navigate(group.url);
                           setEditingMarker(m.anchor.id);
                         }}
                       >
@@ -536,7 +542,7 @@ export function BrowserPanel({
             <IconBtn
               onClick={() =>
                 void window.codeshell.openBrowserPopout(
-                  active.url === NEW_TAB ? undefined : active.url,
+                  active.url === NEW_TAB ? undefined : address,
                   activeGuestId,
                 )
               }
@@ -546,7 +552,7 @@ export function BrowserPanel({
             </IconBtn>
           )}
           <IconBtn
-            onClick={() => void openExternally(active.url)}
+            onClick={() => void openExternally(address)}
             label={t("panels.browser.openExternal")}
           >
             <ExternalLink className="h-4 w-4" />
@@ -727,6 +733,11 @@ export function BrowserPanel({
                 const label = picked.id
                   ? `${picked.tag}#${picked.id}`
                   : picked.labelHint || picked.selector.split(" > ").pop() || picked.tag;
+                // A local page is named by its file path, not its per-open origin.
+                const pageUrl =
+                  active.local && isLocalPageUrl(picked.url)
+                    ? pageAddress({ url: picked.url, local: active.local })
+                    : picked.url;
                 // Single source of truth: emit the anchor WITH its echo payload;
                 // the dot appears when the anchor flows back via the anchors
                 // prop (App state / hub broadcast) — no local marker copy.
@@ -734,7 +745,7 @@ export function BrowserPanel({
                   kind: "browser",
                   label,
                   locator: {
-                    网址: picked.url,
+                    网址: pageUrl,
                     选择器: picked.selector,
                     元素: picked.tag + (picked.className ? ` .${picked.className}` : ""),
                     ...(picked.text ? { 文本: picked.text } : {}),
@@ -742,7 +753,7 @@ export function BrowserPanel({
                   },
                   comment,
                   browser: {
-                    url: picked.url,
+                    url: pageUrl,
                     pageTitle:
                       picked.pageTitle ??
                       (active.title !== NEW_TAB_TITLE ? active.title : undefined),
@@ -786,7 +797,7 @@ function BrowserTabGuest({
   onUnavailable: (id: string) => void;
 }) {
   const evicted = useIdleEvict(visible || keepAlive);
-  const guestPartition = partition ?? "persist:browser";
+  const guestPartition = tab.local ? HTML_PREVIEW_PARTITION : (partition ?? "persist:browser");
   const guestView = useRef<WebviewElement | null>(null);
   const attachView = useCallback(
     (view: WebviewElement | null) => {
@@ -819,6 +830,7 @@ function BrowserTabGuest({
           ref={attachView}
           initialUrl={tab.url}
           partition={partition}
+          guestPartition={tab.local ? HTML_PREVIEW_PARTITION : undefined}
           bucket={bucket}
           engineSessionId={engineSessionId}
           onDomReady={ready}

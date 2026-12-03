@@ -38,6 +38,8 @@ import {
 import type { TranscriptsAction } from "../transcriptsReducer";
 import type { ApprovalState } from "../types";
 import type { ApprovalRequestEnvelope } from "../../preload/types";
+import { isHtmlPreviewPath } from "../../shared/html-preview";
+import { fileUrlForPath, resolveLocalPath } from "../browser/localPage";
 import type { PanelTab, ViewMode } from "../view";
 import { isExternalRuntimeModelKey } from "../../shared/external-runtime-models";
 import { onComposerSeedRequest } from "../chat/composerSeed";
@@ -965,6 +967,18 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
     const onOpenFile = (e: Event): void => {
       const detail = (e as CustomEvent<Partial<FileRevealRequest>>).detail;
       if (!detail?.path) return;
+      // A local .html page opens as a browser tab, like Codex; the Files panel
+      // stays the place to read its source.
+      const htmlPath =
+        !detail.reference && isHtmlPreviewPath(detail.path)
+          ? resolveLocalPath(detail.path, detail.cwd)
+          : null;
+      if (htmlPath) {
+        window.dispatchEvent(
+          new CustomEvent("codeshell:open-url", { detail: { url: fileUrlForPath(htmlPath) } }),
+        );
+        return;
+      }
       const nonce = (revealFileNonceRef.current ?? 0) + 1;
       revealFileNonceRef.current = nonce;
       // Fresh, un-consumed request — the targeted (or newly opened) Files panel

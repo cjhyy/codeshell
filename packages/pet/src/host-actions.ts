@@ -336,6 +336,30 @@ function gatewayReplyCapability(ctx?: ToolContext): PetGatewayReplyCapability | 
   return services?.petGatewayReply;
 }
 
+/**
+ * Pre-check a text-only Gateway reply carried by another tool (DelegateWork's
+ * `reply`) before that tool commits its own side effect. `undefined` means
+ * the current turn has no Gateway reply route (desktop), so the caller should
+ * ignore the text rather than fail.
+ */
+export function gatewayReplyTextProblem(
+  text: string,
+  ctx?: ToolContext,
+): { routed: false } | { routed: true; error?: string } {
+  if (!hostActionService(ctx) || !gatewayReplyCapability(ctx)) return { routed: false };
+  const capability = gatewayReplyCapability(ctx)!;
+  if (!text || !isGatewayReplyPayload({ text })) {
+    return { routed: true, error: "reply must be non-empty bounded text." };
+  }
+  if (text.length > capability.maxTextLength) {
+    return {
+      routed: true,
+      error: `reply exceeds the current Gateway route limit of ${capability.maxTextLength} characters.`,
+    };
+  }
+  return { routed: true };
+}
+
 export async function gatewayReplyTool(
   args: Record<string, unknown>,
   ctx?: ToolContext,

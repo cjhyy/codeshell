@@ -208,7 +208,7 @@ export class ExternalRuntimeGoals {
     const goal = this.read(sessionId);
     const question = goal ? this.pending(sessionId) : undefined;
     return {
-      ...goalGetPayload(goal, goal ? this.manager.readGoalProgress(sessionId) : undefined),
+      ...goalGetPayload(goal, goal ? this.liveProgress(sessionId, goal) : undefined),
       ...questionFields(question, this.isWaitingForUser(sessionId)),
     };
   }
@@ -261,6 +261,23 @@ export class ExternalRuntimeGoals {
       status: "not_met",
       ...this.progress(run, run.turns + 1),
     });
+  }
+
+  /**
+   * Goal-level progress as of now. The persisted figures move only when a run
+   * ends, and one run can span hours of automatic continuations: while it is
+   * going, its own turns and clock are added to the base it started from.
+   */
+  private liveProgress(sessionId: string, goal: GoalConfig) {
+    const persisted = this.manager.readGoalProgress(sessionId);
+    const run = this.runs.get(sessionId);
+    if (!run || !goal.goalId || run.goal.goalId !== goal.goalId) return persisted;
+    return {
+      ...persisted,
+      goalId: goal.goalId,
+      rounds: run.progressBase.rounds + run.turns,
+      activeMs: run.progressBase.activeMs + this.elapsed(run),
+    };
   }
 
   /** The open question of a Session: this process's, else the one its waiting Goal persisted. */
@@ -1016,11 +1033,27 @@ export class ExternalRuntimeGoals {
     return budgets.length > 0 ? ` (this run: ${budgets.join(", ")})` : "";
   }
 
+  /**
+   * The clock, stated in every instruction: the model is the one that decides
+   * when a Goal with a duration or a deadline is done, and it has no other
+   * reliable source for how long the Goal has been driven.
+   */
+  private clockNote(run: ExternalGoalRun): string {
+    const { rounds, activeMs, atMs } = this.progress(run, run.turns).progress;
+    const minutes = Math.floor(activeMs / 60_000);
+    const spent = `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+    const setAt = run.goal.setAtMs
+      ? `The goal was set at ${new Date(run.goal.setAtMs).toISOString()}; it`
+      : "It";
+    return `Time: ${setAt} is now ${new Date(atMs).toISOString()}. CodeShell has driven this goal for ${spent} over ${rounds} ${rounds === 1 ? "turn" : "turns"} so far; time while it was paused or parked on a question to the user is not counted. get_goal returns these figures as of the moment you call it. When the objective names a duration or a deadline, judge it against these figures, not against your own estimate.`;
+  }
+
   instruction(run: ExternalGoalRun): string {
     return [
       "<codeshell_goal>",
       `Goal: ${run.goal.objective}`,
       `goalId: ${run.goal.goalId}; revision: ${run.goal.revision}; setAtMs: ${run.goal.setAtMs}.`,
+      this.clockNote(run),
       "Continue useful work toward this persisted goal. A normal final reply does not complete it.",
       "Only when the objective is fully achieved, call mcp__codeshell_tools__complete_goal with this goalId and revision and a completion summary.",
       "Only if the user explicitly cancels it, call mcp__codeshell_tools__cancel_goal with this goalId, revision, confirm=true and the user's reason.",

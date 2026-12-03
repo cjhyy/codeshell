@@ -43,7 +43,8 @@ In the app, scan the pairing QR shown by Desktop, or paste the pairing link the
 dev Host prints. For LAN HTTP pairing the phone and computer must be on the same network.
 Public direct Hosts require HTTPS. Existing users should scan once after upgrading to
 1.0.1 because older pairing keys did not uniquely identify the Host. The app only
-requests camera access after the user chooses to scan; pasting also works.
+requests camera access after the user chooses to scan. Pasting a pairing link and opening the
+support and privacy guide from the connection screen both work with camera access denied.
 
 The first version only uses native modules bundled in Expo Go, so no Xcode or
 Android SDK is needed. A development build (`npx expo run:ios`) is the next step
@@ -63,4 +64,4 @@ for the protocol types used by the typecheck.
 
 Use `npm ci`, run the typecheck, then `npx expo export --platform ios --platform android` for the release bundles. Inspect the generated native permissions with `npx expo config --type introspect`. For an installable build use the existing bundle identifiers in app.json and the publisher's signing account. On a phone, check local-network permission, QR scanning, manual entry after denying camera, relaunch after pairing, switching an offline Host, and opening the account workbench in the system browser. Signing and store submission are separate from the bundle export.
 
-The 1.0.1 candidate uses build 2 on both platforms. Generate the Android and iOS projects with `npx expo prebuild --no-install` in a clean checkout. The production Android manifest removes microphone, shared storage, system overlay and vibration permissions. iOS declares camera and local network usage. For review, pair with a Desktop Host on the same Wi-Fi using its one-time QR code or pairing link. Account-based remote access opens the official workbench in the system browser and requires a registered computer and a Passkey.
+The 1.0.1 candidate uses build 3 on both platforms. Generate the Android and iOS projects with `npx expo prebuild --no-install` in a clean checkout. The production Android manifest removes microphone, shared storage, system overlay and vibration permissions. iOS declares camera and local network usage. For review, pair with a Desktop Host on the same Wi-Fi using its one-time QR code or pairing link. Account-based remote access opens the official workbench in the system browser and requires a registered computer and a Passkey.
