@@ -18,6 +18,7 @@ function setup(
   options: {
     human?: boolean;
     maxRequests?: number;
+    timeoutMs?: number;
     upstream?: typeof fetch;
     regression?: boolean;
     semanticRegression?: boolean;
@@ -129,7 +130,7 @@ function setup(
       maxRequests: options.maxRequests ?? 30,
       maxExecutionMs: 60000,
       maxOutputTokens: 1000,
-      timeoutMs: 1000,
+      timeoutMs: options.timeoutMs ?? 1000,
       maxCandidates: 1,
       repeats: 1,
     },
@@ -313,7 +314,8 @@ test("fixed candidate trial preserves both human checkpoints without reflection"
 });
 
 test("six-case experiment closes without touching live Skill and never leaks holdout to optimizer", async () => {
-  const s = setup();
+  // The thirteen synthetic operations include real filesystem and provider setup.
+  const s = setup({ timeoutMs: 4000 });
   expect(s.payloads).toHaveLength(0);
   expect(s.prepared.estimate.worstCaseTokens).toBeNull();
   const started = s.controller.start(

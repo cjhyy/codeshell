@@ -1,22 +1,7 @@
-// Ratchet: ESLint warnings may go down, never up.
-//
-// WHY THIS EXISTS
-// ---------------
-// `bun run lint` is 0 errors / ~132 warnings. A pile that size stops being
-// signal: a genuinely new warning scrolls past unnoticed among the pre-existing
-// ones, so in practice nobody reads them and the count only grows.
-//
-// Cleaning all of them at once is not worth it — they are spread across dozens
-// of files and most are cosmetic (unused type imports, ts-expect-error
-// descriptions). What matters is that the number cannot increase. This gate
-// fails when it does, and asks you to lower the baseline when it drops, so the
-// pile can only shrink.
-//
-// Run: bun run lint:baseline
-
+// Keep independent warning counts per source file and rule so concurrent PRs cannot spend each other's reductions.
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -40,37 +25,34 @@ try {
   process.exit(1);
 }
 
-let warnings = 0;
+const counts = new Map();
 let errors = 0;
+let warnings = 0;
 for (const file of report) {
-  warnings += file.warningCount ?? 0;
-  errors += file.errorCount ?? 0;
+  errors += file.errorCount;
+  const path = relative(repoRoot, file.filePath).split(sep).join("/");
+  for (const message of file.messages) {
+    if (message.severity !== 1) continue;
+    const key = `${path} | ${message.ruleId ?? "eslint"} | ${message.messageId ?? "warning"}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+    warnings++;
+  }
 }
-
-const baseline = JSON.parse(readFileSync(baselineFile, "utf8"));
-
-if (errors > 0) {
-  console.error(`✗ ${errors} ESLint error(s). Errors are never allowed.`);
+if (errors) {
+  console.error(`ESLint reported ${errors} errors.`);
   process.exit(1);
 }
-
-if (warnings > baseline.maxWarnings) {
-  console.error(
-    `✗ ESLint warnings went UP: ${warnings} (baseline ${baseline.maxWarnings}).\n` +
-      `  Fix the new warning, or — if it is genuinely unavoidable — raise the\n` +
-      `  baseline in scripts/lint-baseline.json in the same commit, with a reason.`,
-  );
+const { warnings: baseline } = JSON.parse(readFileSync(baselineFile, "utf8"));
+const increased = [...counts].filter(([key, count]) => count > (baseline[key] ?? 0));
+if (increased.length) {
+  for (const [key, count] of increased) console.error(`${key}: ${baseline[key] ?? 0} → ${count}`);
   process.exit(1);
 }
-
-if (warnings < baseline.maxWarnings) {
-  // Lower it automatically so the ratchet cannot silently slip back up later.
-  writeFileSync(baselineFile, `${JSON.stringify({ maxWarnings: warnings }, null, 2)}\n`);
-  console.log(
-    `✓ ESLint warnings dropped ${baseline.maxWarnings} → ${warnings}. ` +
-      `Baseline lowered — commit scripts/lint-baseline.json.`,
-  );
-  process.exit(0);
+const entries = [...counts].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
+const current = { warnings: Object.fromEntries(entries) };
+if (Object.keys(baseline).some((key) => baseline[key] !== (counts.get(key) ?? 0))) {
+  writeFileSync(baselineFile, `${JSON.stringify(current, null, 2)}\n`);
+  console.log("Lowered the warning counts. Commit scripts/lint-baseline.json with the fixes.");
+  if (process.env.CI) process.exit(1);
 }
-
-console.log(`✓ ESLint: 0 errors, ${warnings} warnings (at baseline)`);
+console.log(`ESLint passed with ${warnings} known warnings.`);
