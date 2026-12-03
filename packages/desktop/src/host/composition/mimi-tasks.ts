@@ -167,6 +167,8 @@ export class HostedMimiTasks {
           return this.coordinator.observeTaskEvent(...command.args);
         case "changeClosureClaim":
           return this.coordinator.changeClosureClaim(...command.args);
+        case "recordQueuedInput":
+          return this.coordinator.recordQueuedInput(...command.args);
         case "recordClosureDecision":
           return this.coordinator.recordClosureDecision(...command.args);
         case "recordContinuationStarted":

@@ -23,6 +23,8 @@ const toolResult = Promise.withResolvers();
 const appendReceipt = Promise.withResolvers();
 const appended = Promise.withResolvers();
 const followUp = "MI7_FOLLOWUP: also report the page count";
+const nextMessage = "MI7_CHECK_ACTIVE: inspect the work I just assigned";
+const inspected = Promise.withResolvers();
 const workEntered = Promise.withResolvers();
 const releaseManager = Promise.withResolvers();
 const releaseWork = Promise.withResolvers();
@@ -37,6 +39,40 @@ try {
         (row) => row.role === "tool" && row.tool_call_id === "mimi-stable-call",
       );
       const hasManager = body.tools?.some((tool) => tool.function?.name === "DelegateWork");
+      if (
+        hasManager &&
+        messages.some((row) => row.role === "user" && row.content === nextMessage)
+      ) {
+        const result = messages.findLast(
+          (row) => row.role === "tool" && row.tool_call_id === "mimi-later-inspect",
+        );
+        if (result) {
+          inspected.resolve(JSON.parse(result.content));
+          return { text: "The original work is still running." };
+        }
+        const context = messages
+          .map((row) =>
+            typeof row.content === "string" ? row.content : JSON.stringify(row.content),
+          )
+          .reverse()
+          .find((content) => content?.includes('"delegatedWorkControls"'));
+        const selector = context?.match(
+          /"delegatedWorkControls"\s*:\s*\[\s*\{[^}]*?"selector"\s*:\s*"([^"]+)"/,
+        )?.[1];
+        if (!selector) throw Error("Missing current-turn selector for the original delegated work");
+        return {
+          toolCall: {
+            id: "mimi-later-inspect",
+            toolName: "DelegateWork",
+            args: {
+              workspace_id: "no-workspace",
+              work_selector: selector,
+              operation: "inspect",
+              objective: "Check this task's current state",
+            },
+          },
+        };
+      }
       const append = messages.findLast(
         (row) => row.role === "tool" && row.tool_call_id === "mimi-append-call",
       );
@@ -162,10 +198,29 @@ try {
   assert.equal((await dispatch()).delegation?.taskId, task.id);
   assert.equal(workRequests, 1);
   assert.equal((await readRows()).length, 1);
+  const later = win.evaluate(
+    (message) =>
+      window.codeshell.pet.dispatch({
+        type: "chat",
+        message,
+        clientMessageId: "mi7-new-manager-input",
+      }),
+    nextMessage,
+  );
+  const state = await Promise.race([
+    inspected.promise,
+    deadline,
+    later.then(() => {
+      throw Error("Manager returned before inspecting the original task");
+    }),
+  ]);
+  assert.equal(state.status, "unchanged", JSON.stringify(state));
+  assert.ok(state.allowedActions.includes("cancel"), JSON.stringify(state));
+  await later;
   releaseWork.resolve();
   await Promise.race([appended.promise, deadline]);
   console.log(
-    "PASS: real Work Session began before Mimi's reply; retry recovered the original task and its queued follow-up reached the same session.",
+    "PASS: real Work Session began before Mimi's reply; retry recovered the original task, a new manager turn inspected it, and its queued follow-up reached the same session.",
   );
 } catch (error) {
   console.error(

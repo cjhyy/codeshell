@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
-import { controlNativeWork } from "./pet-immediate-controls.js";
+import { controlNativeWork, nativeQueueRevision } from "./pet-immediate-controls.js";
 import { PetImmediateTurn } from "./pet-immediate-turn.js";
 import { petChatRouteKey, PetManagerTurnScheduler } from "./pet-manager-turn-scheduler.js";
 import type {
@@ -431,6 +431,13 @@ export interface PetDispatchOptions {
   longTasks?: {
     context(): unknown;
     get?(id: string): Promise<PetLongTask | undefined>;
+    recordQueuedInput?(
+      id: string,
+      attempt: number,
+      clientMessageId: string,
+      version: number,
+      objective?: string,
+    ): Promise<void>;
     hasClosureReply?(key: string): Promise<boolean>;
     changeClosureClaim?(
       taskId: string,
@@ -1554,8 +1561,12 @@ export class PetDispatchService {
                 },
                 readTask: (id) => readTask.call(this.options.longTasks, id),
                 external: this.options.externalWork,
-                native: async (task) => {
-                  const row = (await this.options.aggregator.getSnapshot()).sessions.find(
+                queued: (task) => nativeQueueRevision(this.options.worker, task),
+                native: async (task, useInitialSnapshot) => {
+                  const projection = useInitialSnapshot
+                    ? snapshot
+                    : await this.options.aggregator.getSnapshot();
+                  const row = projection.sessions.find(
                     (row) => row.agentSessionId === task.sessionId,
                   );
                   return (
@@ -1565,8 +1576,16 @@ export class PetDispatchService {
                     (!task.runId || task.runId === row.runId)
                   );
                 },
-                control: (task, action, id, text) =>
-                  controlNativeWork(this.options.worker, task, action, id, text),
+                control: (task, action, id, text, revision) =>
+                  controlNativeWork(
+                    this.options.worker,
+                    task,
+                    action,
+                    id,
+                    text,
+                    revision,
+                    this.options.longTasks?.recordQueuedInput?.bind(this.options.longTasks),
+                  ),
                 start: (request) => this.options.startWorkSession!(request),
                 current: () =>
                   this.turns.current === activeChat &&
@@ -1609,14 +1628,12 @@ export class PetDispatchService {
                 },
               })
             : undefined;
-        const { runtimeContext, ledgerContext } = splitPetWorld(
-          immediate?.tickets
-            ? {
-                delegationTickets: immediate.tickets,
-                ...world,
-              }
-            : world,
-        );
+        const previousWork = await immediate?.previousWork(longTaskContext);
+        const { runtimeContext, ledgerContext } = splitPetWorld({
+          ...(previousWork?.length && { delegatedWorkControls: previousWork }),
+          ...(immediate?.tickets && { delegationTickets: immediate.tickets }),
+          ...world,
+        });
         this.lastLedgerContext = ledgerContext;
         timer.done();
         this.immediateTurn = immediate;

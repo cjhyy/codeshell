@@ -50,7 +50,7 @@
     "status": "exposed",
     "requires": "mimi-host",
     "reason": "A Host-scoped manager launch validates its authenticated session, current turn, workspace, reusable session and attachments. Each external mutation uses one disclosed operation ticket. A work selector restricts control to the original task, attempt and physical input. Older manager turns retain their bounded pending list.",
-    "contractFingerprint": "6539cd7af45f3e6539b12c61c8b73e903dfb73d7b9489c76782f0e5a01e54f37"
+    "contractFingerprint": "b4fc4d95200d3a2b98a9a26224e2b98663de6bf0f038e5c572f4b10516b41276"
   },
   {
     "tool": "DriveAgent",

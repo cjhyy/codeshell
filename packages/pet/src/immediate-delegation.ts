@@ -20,6 +20,7 @@ export interface ImmediateControlResult {
   status:
     | "unchanged"
     | "queued"
+    | "revised"
     | "correction_queued"
     | "stopped"
     | "stale"

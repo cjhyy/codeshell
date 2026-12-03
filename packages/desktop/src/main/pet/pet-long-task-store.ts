@@ -157,6 +157,24 @@ export class PetLongTaskStore {
     return task ? structuredClone(task) : undefined;
   }
 
+  /** Identify the work that produced the event even when the same Session has a newer queued task. */
+  forObservedRun(
+    sessionId: string,
+    identity: { clientMessageId?: string; runId?: string; previousRunId?: string },
+  ) {
+    const rows = [...this.tasks.values()].filter((task) => task.sessionId === sessionId);
+    const matching = rows.filter((task) =>
+      identity.clientMessageId
+        ? task.clientMessageId === identity.clientMessageId
+        : (!!identity.runId && task.runId === identity.runId) ||
+          (!!identity.previousRunId && task.runId === identity.previousRunId),
+    );
+    if (matching.length === 1) return structuredClone(matching[0]!);
+    if (matching.length > 1) return;
+    // Historical watch records have no launch identity. Keep their existing single-task binding.
+    return rows.length === 1 ? structuredClone(rows[0]!) : undefined;
+  }
+
   latestForSession(sessionId: string): PetLongTask | undefined {
     const task = [...this.tasks.values()]
       .filter((candidate) => candidate.sessionId === sessionId)

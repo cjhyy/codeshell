@@ -21,6 +21,7 @@ const workerControls = new Set([
   "agent/run",
   "agent/steer",
   "agent/queueFollowUp",
+  "agent/queuedInput",
   "agent/unsteer",
   "agent/cancel",
   "agent/goalGet",

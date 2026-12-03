@@ -10,6 +10,7 @@ export type DirectMimiTask = Pick<
   | "clearTerminalTask"
   | "reconcileNow"
   | "changeClosureClaim"
+  | "recordQueuedInput"
   | "recordClosureDecision"
   | "recordContinuationStarted"
 > &

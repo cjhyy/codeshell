@@ -18,12 +18,16 @@ test("manager retries recover exact launches, journal refusals and keep later ca
   const starts: string[] = [];
   let current = true;
   const filename = join(directory, "receipts.json");
-  const setup = (externalManager = false) =>
+  const setup = (
+    externalManager = false,
+    route = "desktop",
+    messageId = externalManager ? "external-input" : "desktop-input",
+  ) =>
     PetImmediateTurn.open({
       externalManager,
       sessionId: "manager",
-      messageId: externalManager ? "external-input" : "desktop-input",
-      route: "desktop",
+      messageId,
+      route,
       cwd: "/manager",
       workspaces: new Map([["one", "/one"]]),
       disclosed: [],
@@ -86,6 +90,23 @@ test("manager retries recover exact launches, journal refusals and keep later ca
       },
     };
     expect(await turn.control("manager", stop)).toMatchObject({ status: "stopped" });
+    const later = await setup(false, "desktop", "next-user-input");
+    const shared = { active: [{ taskId: a.taskId }] };
+    const [prior] = await later.previousWork(shared);
+    expect(prior?.selector).toBeDefined();
+    expect(prior?.selector).not.toBe(a.selector);
+    await expect(later.control("manager", { ...stop, token: later.token })).rejects.toThrow(
+      "outside this turn",
+    );
+    expect(
+      await later.control("manager", {
+        ...stop,
+        token: later.token,
+        control: { ...stop.control, selector: prior!.selector },
+      }),
+    ).toMatchObject({ status: "stopped" });
+    const elsewhere = await setup(false, "im:other:user", "next-user-input");
+    expect(await elsewhere.previousWork(shared)).toEqual([]);
     const oldTask = tasks.get(a.taskId)!;
     tasks.set(a.taskId, { ...oldTask, attempt: 2, runId: "successor" });
     expect(await turn.control("manager", { ...stop, callId: "new-stop" })).toMatchObject({

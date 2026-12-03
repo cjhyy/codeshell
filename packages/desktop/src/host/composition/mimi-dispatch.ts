@@ -153,6 +153,7 @@ export class HostedMimiDispatch {
           get: (id) => task({ method: "get", args: [id] }),
           hasClosureReply: (key) => task({ method: "hasClosureReply", args: [key] }),
           changeClosureClaim: (...args) => task({ method: "changeClosureClaim", args }, true),
+          recordQueuedInput: (...args) => task({ method: "recordQueuedInput", args }, true),
           recordClosureDecision: (...args) => task({ method: "recordClosureDecision", args }, true),
           recordContinuationStarted: (...args) =>
             task({ method: "recordContinuationStarted", args }, true),

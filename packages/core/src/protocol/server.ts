@@ -26,6 +26,7 @@ import {
   handleCancelRequest,
   handleSteerRequest,
   handleQueueFollowUpRequest,
+  handleQueuedInputRequest,
   runAcceptance,
   runOptions,
 } from "./server-run-controls.js";
@@ -99,7 +100,7 @@ import {
 import { logger } from "../logging/logger.js";
 import { nanoid } from "nanoid";
 import { UserDecisionLifecycle } from "./user-decision-lifecycle.js";
-import { withRunTrigger, type ChatSession } from "./chat-session.js";
+import { withRunTrigger, type ChatSession, type TurnOpts } from "./chat-session.js";
 import type { ChatSessionManager, EngineConfigSlice } from "./chat-session-manager.js";
 import { wakeSessionForBackgroundResults } from "./background-result-wakeup.js";
 import { assertSafeSessionId, SessionManager } from "../session/session-manager.js";
@@ -634,6 +635,11 @@ export class AgentServer {
         [Methods.Query]: (req) => this.handleQuery(req),
         [Methods.Inject]: (req) => this.handleInject(req),
         [Methods.Steer]: (req) => this.handleSteer(req),
+        [Methods.QueuedInput]: (req) =>
+          handleQueuedInputRequest(req, {
+            transport: this.transport,
+            chatManager: this.chatManager,
+          }),
         [Methods.QueueFollowUp]: (req) =>
           handleQueueFollowUpRequest(req, {
             transport: this.transport,
@@ -1870,7 +1876,7 @@ export class AgentServer {
         }
         start.signal.throwIfAborted();
         const leaderId = params.clientMessageId;
-        const run = session.enqueueTurn(params.task, {
+        const options: TurnOpts = {
           ...runOptions(params, () => session.getGoal()),
           ...(params.notifySteerReady === true && typeof leaderId === "string"
             ? {
@@ -1919,7 +1925,8 @@ export class AgentServer {
           kind: params.kind,
           approvalRouter: this.approvalRouter,
           assertCanStart: requireUnarchived,
-        });
+        };
+        const run = session.enqueueTurn(params.task, options, params.editableQueuedInput);
         // ChatSession now owns cancellation, including turns queued behind an
         // active run. Do not let a later cancel affect a newer preparation.
         releaseStart();

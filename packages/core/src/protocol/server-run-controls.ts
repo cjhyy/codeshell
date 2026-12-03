@@ -202,6 +202,45 @@ export function handleSteerRequest(req: RpcRequest, host: SteerHost): void {
   }
 }
 
+/** Compare the worker-issued entry revision and mutate before the FIFO can advance. */
+export function handleQueuedInputRequest(req: RpcRequest, host: RunControlHost): void {
+  const { sessionId, expectedClientMessageId, action, revision, text } = req.params ?? {};
+  if (
+    typeof sessionId !== "string" ||
+    !sessionId ||
+    typeof expectedClientMessageId !== "string" ||
+    !expectedClientMessageId.trim() ||
+    (action !== "inspect" && action !== "correct" && action !== "cancel") ||
+    (action !== "inspect" && (typeof revision !== "string" || !revision.trim())) ||
+    (action === "correct" && (typeof text !== "string" || !text.trim() || text.length > 8000))
+  ) {
+    host.transport.send(
+      createErrorResponse(req.id, ErrorCodes.InvalidParams, "Invalid queued input control"),
+    );
+    return;
+  }
+  const session = host.chatManager?.get(sessionId);
+  if (!session || host.chatManager?.isUnavailable(sessionId)) {
+    host.transport.send(createResponse(req.id, { accepted: false }));
+    return;
+  }
+  if (action === "inspect") {
+    const current = session.queuedInputRevision(expectedClientMessageId);
+    host.transport.send(
+      createResponse(req.id, current ? { accepted: true, revision: current } : { accepted: false }),
+    );
+    return;
+  }
+  const version = session.changeQueuedInput(
+    expectedClientMessageId,
+    revision as string,
+    action === "correct" ? (text as string) : undefined,
+  );
+  host.transport.send(
+    createResponse(req.id, version ? { accepted: true, version } : { accepted: false }),
+  );
+}
+
 /** Check and enqueue synchronously so a successor cannot take the source turn's place. */
 export function handleQueueFollowUpRequest(
   req: RpcRequest,
@@ -211,12 +250,23 @@ export function handleQueueFollowUpRequest(
   },
 ) {
   const params = (req.params ?? {}) as unknown as import("./types.js").QueueFollowUpParams;
-  const { sessionId, expectedClientMessageId, expectedRunId, clientMessageId, text } = params;
+  const {
+    sessionId,
+    expectedClientMessageId,
+    expectedRunId,
+    expectedQueueRevision,
+    clientMessageId,
+    text,
+  } = params;
   if (
     ![sessionId, expectedClientMessageId, clientMessageId].every(
       (value) => typeof value === "string" && value.trim() && value.length <= 256,
     ) ||
     (expectedRunId !== undefined && (typeof expectedRunId !== "string" || !expectedRunId.trim())) ||
+    (expectedQueueRevision !== undefined &&
+      (typeof expectedQueueRevision !== "string" ||
+        !expectedQueueRevision ||
+        expectedRunId !== undefined)) ||
     typeof text !== "string" ||
     !text.trim() ||
     text.length > 8000 ||
@@ -232,13 +282,17 @@ export function handleQueueFollowUpRequest(
   if (
     !session ||
     manager?.isUnavailable(sessionId) ||
-    !session.matchesActiveTurn(expectedClientMessageId, expectedRunId)
+    (expectedQueueRevision
+      ? session.queuedInputRevision(expectedClientMessageId) !== expectedQueueRevision
+      : !session.matchesActiveTurn(expectedClientMessageId, expectedRunId))
   ) {
     host.transport.send(createResponse(req.id, { accepted: false }));
     return;
   }
   const owner = session.engine;
-  const continuation = session.captureFollowUpOptions();
+  const continuation = session.captureFollowUpOptions(
+    expectedQueueRevision ? expectedClientMessageId : undefined,
+  );
   const run = session.enqueueTurn(text, {
     ...continuation,
     clientMessageId,

@@ -503,6 +503,45 @@ export class PetLongTaskCoordinator {
     return { task, alreadyWatching: false };
   }
 
+  async recordQueuedInput(
+    id: string,
+    attempt: number,
+    clientMessageId: string,
+    version: number,
+    objective?: string,
+  ) {
+    const task = await this.options.store.transition(
+      id,
+      objective === undefined
+        ? {
+            kind: "cancelled",
+            at: this.now(),
+            attempt,
+            clientMessageId,
+            reason: "Withdrawn before execution",
+          }
+        : {
+            kind: "queued-input-revised",
+            at: this.now(),
+            attempt,
+            clientMessageId,
+            version,
+            objective,
+          },
+    );
+    if (
+      objective === undefined &&
+      task.status === "cancelled" &&
+      task.attempt === attempt &&
+      task.clientMessageId === clientMessageId
+    ) {
+      // The foreground manager holds the delivery slot until it can return this receipt.
+      void this.notifyClosed(task).catch((error) =>
+        this.options.onBackgroundError?.("queued-withdrawal", error),
+      );
+    }
+  }
+
   async control(request: PetLongTaskControlRequest): Promise<PetLongTaskControlResult> {
     const task = this.options.store.get(request.taskId);
     if (!task) {
@@ -576,9 +615,7 @@ export class PetLongTaskCoordinator {
     // outcome → task-state mapping is tabulated in session-outcome.ts.
     const closing = closingOutcome(outcomes);
     const running = runningOutcome(outcomes);
-    const task =
-      this.options.store.activeForSession(sessionId) ??
-      this.options.store.latestForSession(sessionId);
+    const task = this.options.store.forObservedRun(sessionId, event);
     if (!task || task.status === "paused" || task.status === "cancelled") return;
     const at = this.now();
     if (event.type === "session_started") {
@@ -879,9 +916,7 @@ export class PetLongTaskCoordinator {
     if (event.kind !== "session-upsert") return;
     if (event.session.runState !== "running" && event.session.runState !== "queued")
       await this.sessionEventQueues.get(event.session.agentSessionId);
-    const task =
-      this.options.store.activeForSession(event.session.agentSessionId) ??
-      this.options.store.latestForSession(event.session.agentSessionId);
+    const task = this.options.store.forObservedRun(event.session.agentSessionId, event.session);
     if (!task || task.status === "paused") return;
     // Disk reconciliation can replay the terminal/completion marker of a
     // previous attempt that reused this Session. It is historical evidence,

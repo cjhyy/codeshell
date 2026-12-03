@@ -110,7 +110,14 @@ export const ErrorCodes = {
 export type { InputAttachmentKind, InputAttachmentOrigin, InputAttachmentMeta } from "../types.js";
 
 /** Start an agent run with a user task. */
+/** UTF-16 offsets of the replaceable user input within a Host-prepared prompt. */
+export interface QueuedInputRange {
+  start: number;
+  end: number;
+}
+
 export interface RunParams {
+  editableQueuedInput?: QueuedInputRange;
   /** Request a private readiness receipt once this run can accept agent/steer. */
   notifySteerReady?: boolean;
   /** Diagnostic origin label only; Hosts author this independently of Panel JSON. */
@@ -460,6 +467,7 @@ export interface SteerParams {
 
 /** Admit one follow-up to the exact active turn, preserving its authority. */
 export interface QueueFollowUpParams {
+  expectedQueueRevision?: string;
   sessionId: string;
   expectedClientMessageId: string;
   expectedRunId?: string;
@@ -725,6 +733,7 @@ export const Methods = {
   /** Steer an in-flight run: queue a user message spliced at the next step (不打断). */
   Steer: "agent/steer",
   QueueFollowUp: "agent/queueFollowUp",
+  QueuedInput: "agent/queuedInput",
   /** Revoke a still-pending steer entry by id (撤回, before the loop consumes it). */
   Unsteer: "agent/unsteer",
   /** Close (destroy) a session. */

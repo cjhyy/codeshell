@@ -50,12 +50,14 @@ interface Turn {
   receipts: Receipts;
   readTask(id: string): Promise<PetLongTask | undefined>;
   external?: PetDispatchOptions["externalWork"];
-  native(task: PetLongTask): Promise<boolean>;
+  queued?(task: PetLongTask): Promise<string | undefined>;
+  native(task: PetLongTask, useInitialSnapshot?: boolean): Promise<boolean>;
   control(
     task: PetLongTask,
     action: Exclude<ImmediateWorkAction, "inspect">,
     id: string,
     text: string,
+    queueRevision?: string,
   ): Promise<ImmediateControlResult>;
   start: NonNullable<PetDispatchOptions["startWorkSession"]>;
 }
@@ -103,7 +105,7 @@ export class PetImmediateTurn {
         (_, i) => "op-" + hash(this.prefix + i).slice(0, 24),
       );
   }
-  private static prefix(turn: Turn) {
+  private static prefix(turn: Pick<Turn, "sessionId" | "messageId" | "route">) {
     return (
       "mimi-launch-v1:" + hash(JSON.stringify([turn.sessionId, turn.route, turn.messageId])) + ":"
     );
@@ -234,26 +236,6 @@ export class PetImmediateTurn {
       (!task.startedAt && !task.runId)
     )
       throw Error("The original launch is awaiting confirmation");
-    const original =
-      task.attempt === 1 && task.clientMessageId === petDelegationClientMessageId(id);
-    const external = original
-      ? turn.external?.workGeneration(task.sessionId, task.clientMessageId, task.runId)
-      : undefined;
-    const entry = parsePetWorkDelegation(raw)!;
-    const receipt: ImmediateDelegationReceipt = {
-      taskId: task.id,
-      sessionId: task.sessionId,
-      status: task.status,
-      attempt: 1,
-      clientMessageId: petDelegationClientMessageId(id),
-      allowedActions: external
-        ? ["inspect", "append", "cancel"]
-        : original
-          ? nativeWorkActions(task, await turn.native(task))
-          : ["inspect"],
-      ...(original && task.runId && { runId: task.runId }),
-      selector: randomUUID(),
-    };
     if (claim.claimed || claim.receipt.phase === "claimed")
       await turn.receipts.record(turn.sessionId, id, 0, {
         kind,
@@ -262,14 +244,102 @@ export class PetImmediateTurn {
         completedAt: Date.now(),
       });
     this.assertCurrent();
+    const receipt = await this.issueSelector(task, id, parsePetWorkDelegation(raw)!.workspaceId);
+    this.assertCurrent();
+    return receipt;
+  }
+
+  private async issueSelector(
+    task: PetLongTask,
+    id: string,
+    workspaceId: string,
+    useInitialSnapshot = false,
+  ) {
+    const { turn } = this;
+    const original =
+      task.attempt === 1 && task.clientMessageId === petDelegationClientMessageId(id);
+    const external = original
+      ? turn.external?.workGeneration(task.sessionId, petDelegationClientMessageId(id), task.runId)
+      : undefined;
+    const queueRevision =
+      original && !external && !task.runId ? await turn.queued?.(task) : undefined;
+    const receipt: ImmediateDelegationReceipt = {
+      taskId: task.id,
+      sessionId: task.sessionId,
+      status: task.status,
+      attempt: 1,
+      clientMessageId: petDelegationClientMessageId(id),
+      allowedActions: queueRevision
+        ? ["inspect", "append", "correct", "cancel"]
+        : external
+          ? ["inspect", "append", "cancel"]
+          : original
+            ? nativeWorkActions(task, await turn.native(task, useInitialSnapshot))
+            : ["inspect"],
+      ...(original && task.runId && { runId: task.runId }),
+      selector: randomUUID(),
+    };
     this.selectors.set(receipt.selector, {
       receipt,
       external,
-      workspaceId: entry.workspaceId,
+      queueRevision,
+      workspaceId,
       workspacePath: task.workspacePath,
     });
     return receipt;
   }
+  /** The shared task list provides candidates only. Prove their original sender and room from
+   * the Host's launch identity before issuing fresh, turn-local controls. */
+  async previousWork(context: unknown) {
+    if (
+      !context ||
+      typeof context !== "object" ||
+      !("active" in context) ||
+      !Array.isArray(context.active)
+    )
+      return [];
+    const candidates = [
+      ...new Set(
+        context.active
+          .slice(0, 20)
+          .flatMap((row) => (row && typeof row.taskId === "string" ? [row.taskId as string] : [])),
+      ),
+    ];
+    const work = await Promise.allSettled(
+      candidates.map(async (taskId) => {
+        const task = await this.turn.readTask(taskId);
+        if (
+          !task?.requestClientMessageId ||
+          task.attempt !== 1 ||
+          task.id !== petDelegationTaskId(task.originClientMessageId) ||
+          task.clientMessageId !== petDelegationClientMessageId(task.originClientMessageId) ||
+          !task.originClientMessageId.startsWith(
+            PetImmediateTurn.prefix({
+              sessionId: this.turn.sessionId,
+              route: this.turn.route,
+              messageId: task.requestClientMessageId,
+            }),
+          )
+        )
+          return;
+        const workspace = [...this.turn.workspaces.entries()].find(
+          ([, path]) => path === task.workspacePath,
+        );
+        if (!workspace) return;
+        const { selector, allowedActions } = await this.issueSelector(
+          task,
+          task.originClientMessageId,
+          workspace[0],
+          true,
+        );
+        return { taskId, workspace_id: workspace[0], selector, allowedActions };
+      }),
+    );
+    return work.flatMap((entry) =>
+      entry.status === "fulfilled" && entry.value ? [entry.value] : [],
+    );
+  }
+
   async control(sessionId: string, args: Record<string, unknown>): Promise<ImmediateControlResult> {
     const op = args.control as
       | { selector?: unknown; workspaceId?: unknown; action?: ImmediateWorkAction; text?: unknown }
@@ -310,6 +380,15 @@ export class PetImmediateTurn {
     const read = async () => {
       const task = await turn.readTask(target.receipt.taskId);
       if (!sameWorkAttempt(target, task)) return { allowed: ["inspect"] as ImmediateWorkAction[] };
+      if (target.queueRevision) {
+        const current = await turn.queued?.(task);
+        if (current !== target.queueRevision)
+          return { allowed: ["inspect"] as ImmediateWorkAction[] };
+        return {
+          task,
+          allowed: ["inspect", "append", "correct", "cancel"] as ImmediateWorkAction[],
+        };
+      }
       const external =
         task.clientMessageId &&
         turn.external?.workGeneration(task.sessionId, task.clientMessageId, task.runId);
@@ -340,6 +419,10 @@ export class PetImmediateTurn {
         allowedActions: allowed,
       };
     }
+    if (this.restored.size && !this.restored.has(id))
+      throw Error(
+        "This manager input already has a dispatch history. Check the original operation before sending new controls.",
+      );
     const claim = await turn.receipts.claim(turn.sessionId, id, 0, kind);
     if (!claim.claimed) {
       if (claim.receipt.kind !== kind)
@@ -397,7 +480,7 @@ export class PetImmediateTurn {
           allowedActions: ["inspect"],
         };
     } else {
-      result = await turn.control(task, op.action, inputId, op.text);
+      result = await turn.control(task, op.action, inputId, op.text, target.queueRevision);
     }
     await turn.receipts.record(turn.sessionId, id, 0, {
       kind,

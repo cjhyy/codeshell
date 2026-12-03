@@ -1,10 +1,11 @@
+import { randomUUID } from "node:crypto";
 import type { Engine, EngineResult } from "../engine/engine.js";
 import type { ModelEntry } from "../llm/model-pool.js";
 import type { SessionRunTrigger, StreamEvent } from "../types.js";
 import type { PermissionMode, SessionKind } from "../types.js";
 import { isAbortError } from "../llm/client-base.js";
 import { withOutcomeTrigger } from "../engine/turn-outcome.js";
-import type { InputAttachmentMeta, PendingApprovalMetadata } from "./types.js";
+import type { InputAttachmentMeta, PendingApprovalMetadata, QueuedInputRange } from "./types.js";
 import type { ApprovalRouter } from "../tool-system/permission.js";
 import type { EngineRunOptions, RunBehaviorMode } from "../engine/run-types.js";
 import type { SessionMessageTarget } from "../session/session-message.js";
@@ -121,6 +122,7 @@ export function withRunTrigger(
 }
 
 interface QueuedTurn {
+  editable?: QueuedInputRange & { revision: string; version: number };
   /** Physical run observed for this queue entry, even when a submit id is replayed. */
   runId?: string;
   task: string;
@@ -211,7 +213,7 @@ export class ChatSession {
     this.currentEngine = replacement;
   }
 
-  enqueueTurn(task: string, opts: TurnOpts): Promise<EngineResult> {
+  enqueueTurn(task: string, opts: TurnOpts, editable?: QueuedInputRange): Promise<EngineResult> {
     if (opts.configuredModel && this.isBusy())
       return Promise.reject(
         new Error("Session is busy; a configured model selection cannot be queued"),
@@ -222,6 +224,7 @@ export class ChatSession {
       this.cancelledSinceLastTurn = false;
     return new Promise((resolve, reject) => {
       this.queue.push({
+        ...(editable && { editable: { ...editable, revision: randomUUID(), version: 0 } }),
         task,
         opts: {
           ...opts,
@@ -238,9 +241,44 @@ export class ChatSession {
     });
   }
 
+  private editableQueuedTurn(clientMessageId: string) {
+    const matches = this.queue.filter((turn) => turn.opts.clientMessageId === clientMessageId);
+    return matches.length === 1 && matches[0]?.editable ? matches[0] : undefined;
+  }
+
+  queuedInputRevision(clientMessageId: string) {
+    return this.editableQueuedTurn(clientMessageId)?.editable?.revision;
+  }
+
+  /** Only the authorized user input is editable. The surrounding Host instructions and
+   * verified attachments keep their original content and custody. */
+  changeQueuedInput(
+    clientMessageId: string,
+    revision: string,
+    replacement?: string,
+  ): number | undefined {
+    const turn = this.editableQueuedTurn(clientMessageId);
+    if (!turn?.editable || turn.editable.revision !== revision) return;
+    const version = turn.editable.version + 1;
+    if (replacement === undefined) {
+      this.queue.splice(this.queue.indexOf(turn), 1);
+      turn.reject(
+        Object.assign(new Error("Queued input withdrawn before execution"), { name: "AbortError" }),
+      );
+    } else {
+      const { start, end } = turn.editable;
+      turn.task = turn.task.slice(0, start) + replacement + turn.task.slice(end);
+      turn.opts.displayText = replacement;
+      turn.editable = { start, end: start + replacement.length, revision: randomUUID(), version };
+    }
+    return version;
+  }
+
   /** Preserve the requesting turn's authority for an asynchronous follow-up. */
-  captureFollowUpOptions(): TurnOpts {
-    const opts = this.active?.opts;
+  captureFollowUpOptions(queuedClientMessageId?: string): TurnOpts {
+    const opts = queuedClientMessageId
+      ? this.editableQueuedTurn(queuedClientMessageId)?.opts
+      : this.active?.opts;
     if (!opts) return {};
     return {
       ...(opts.assertCanStart && { assertCanStart: opts.assertCanStart }),

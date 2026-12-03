@@ -50,7 +50,7 @@ export const delegateWorkToolDef: ToolDefinition = {
     "If the user asked for a new Session, omit session_id regardless of how continuous the work looks. " +
     "The available Workspaces are the entries of the workspaces list in your context; copy workspace_id exactly from one of them. " +
     "Reusable Session candidates are the entries of the reusableSessions list, each naming its Workspace; being listed is not a reason to reuse a Session. " +
-    "When the Host returns work.selector, that exact work is already registered. Use its allowedActions for further changes. " +
+    "A launch receipt or the current runtime context delegatedWorkControls supplies a work selector and allowedActions. Use these for changes to that exact work. " +
     "Older Hosts return pendingDelegations which they launch after the turn. " +
     "Independent work goes in separate calls (one Work Session each); one piece of work with several steps is one call. " +
     "When the user adds to or corrects work already pending in this turn, pass replace_pending_index with the merged complete objective instead of adding another entry; " +
@@ -64,7 +64,7 @@ export const delegateWorkToolDef: ToolDefinition = {
         type: "string",
         enum: ["inspect", "append", "correct", "cancel"],
         description:
-          "To act on work already launched in this manager turn, choose an allowed action from its current receipt. For a new launch omit operation and work_selector.",
+          "To act on prior work, choose an allowed action from its current receipt or delegatedWorkControls entry. For a new launch omit operation and work_selector.",
       },
       operation_ticket: {
         type: "string",
@@ -74,7 +74,7 @@ export const delegateWorkToolDef: ToolDefinition = {
       work_selector: {
         type: "string",
         description:
-          "The exact work.selector issued in this manager turn. Copy its workspace_id. For append or correct give the new input in objective. For cancel or inspect state the reason in objective.",
+          "The exact selector issued for this manager turn. Copy its workspace_id. For append or correct give the new input in objective. For cancel or inspect state the reason in objective.",
       },
       workspace_id: {
         type: "string",

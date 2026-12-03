@@ -28,6 +28,7 @@ export interface ProtocolRequestHandlers {
   [Methods.Inject]: ProtocolRequestHandler;
   [Methods.Steer]: ProtocolRequestHandler;
   [Methods.QueueFollowUp]: ProtocolRequestHandler;
+  [Methods.QueuedInput]: ProtocolRequestHandler;
   [Methods.Unsteer]: ProtocolRequestHandler;
   [Methods.CloseSession]: ProtocolRequestHandler;
   [Methods.ReleaseWorkspace]: ProtocolRequestHandler;
@@ -93,6 +94,20 @@ export function runInputError(params: RunParams): string | null {
   )
     return "configuredModel requires a valid exclusive configured text intent";
   if (typeof params.task !== "string") return "task must be a string";
+  if (params.editableQueuedInput !== undefined) {
+    const range = params.editableQueuedInput;
+    if (
+      !range ||
+      !Number.isSafeInteger(range.start) ||
+      !Number.isSafeInteger(range.end) ||
+      range.start < 0 ||
+      range.end < range.start ||
+      range.end > params.task.length ||
+      typeof params.clientMessageId !== "string" ||
+      !params.clientMessageId.trim()
+    )
+      return "editableQueuedInput requires a bounded input range and a stable client message id";
+  }
   if (
     params.requireUnarchived !== undefined &&
     (typeof params.requireUnarchived !== "boolean" ||

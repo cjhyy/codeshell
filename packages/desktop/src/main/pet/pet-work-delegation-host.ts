@@ -137,10 +137,11 @@ export class PetWorkDelegationHost {
     // The first message of a delegation tells the model who started it; every
     // display surface shows the owner's objective (displayText) instead.
     const runText = delegatedRunText(delegation, this.options.channelLabel);
+    const prefix = runText.task.slice(0, runText.task.length - delegation.task.length);
     let prepared: Awaited<ReturnType<typeof preparePetDelegationAttachments>>;
     try {
       prepared = await preparePetDelegationAttachments({
-        task: runText.task,
+        task: delegation.task,
         cwd,
         sessionId,
         inputAttachments: delegation.inputAttachments,
@@ -157,7 +158,15 @@ export class PetWorkDelegationHost {
       const external = isExternalRuntimeModelKey(model);
       const configuredMode = (await this.options.permissionMode?.({ cwd })) ?? "default";
       const params: Record<string, unknown> = {
-        task: prepared.task,
+        task: prefix + prepared.task,
+        ...(!external &&
+          !delegation.redrive &&
+          delegation.clientMessageId.startsWith("mimi-launch-v1:") && {
+            editableQueuedInput: {
+              start: prefix.length,
+              end: prefix.length + (prepared.objectiveLength ?? prepared.task.length),
+            },
+          }),
         sessionId,
         cwd,
         clientMessageId: workClientMessageId,

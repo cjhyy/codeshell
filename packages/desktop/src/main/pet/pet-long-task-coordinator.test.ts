@@ -611,6 +611,44 @@ describe("PetLongTaskCoordinator", () => {
     });
     expect(h.store.get(task.id)?.status).toBe("failed");
   });
+  test("two delegated tasks sharing a Session bind only their original inputs", async () => {
+    const h = await harness();
+    const sessionId = "shared-work";
+    for (const [id, at] of [
+      ["one", 100],
+      ["two", 101],
+    ] as const)
+      await h.store.create({
+        id,
+        originClientMessageId: "launch-" + id,
+        clientMessageId: "user-" + id,
+        objective: id,
+        sessionId,
+        workspacePath: null,
+        at,
+      });
+    await h.stream(sessionId, {
+      type: "session_started",
+      clientMessageId: "user-one",
+      runId: "run-one",
+    });
+    expect(h.store.get("one")?.runId).toBe("run-one");
+    expect(h.store.get("two")?.runId).toBeUndefined();
+    await h.stream(sessionId, {
+      type: "session_started",
+      clientMessageId: "user-two",
+      runId: "run-two",
+    });
+    await h.stream(sessionId, {
+      type: "assistant_message",
+      clientMessageId: "user-one",
+      runId: "run-one",
+      message: { content: [{ type: "text", text: "first result" }] },
+    });
+    expect(h.store.get("one")?.resultSummary).toBe("first result");
+    expect(h.store.get("two")?.resultSummary).toBeUndefined();
+  });
+
   test("fences stale stream and projection terminals after a new attempt starts", async () => {
     const h = await harness();
     const launch = await h.coordinator.startDelegation({
