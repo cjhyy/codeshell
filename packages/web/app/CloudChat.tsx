@@ -164,7 +164,7 @@ export function CloudChat({
       const task = url.searchParams.get("task");
       if (!force && (task ?? undefined) === selectedId.current) return;
       if (validProjectId(task)) void select(task, true);
-      else if (url.pathname === "/app") void select(browserId(), false);
+      else if (selectedId.current && url.pathname === "/app") void select(browserId(), false);
     };
     resume(true);
     const pop = () => resume(false);

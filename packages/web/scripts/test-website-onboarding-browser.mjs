@@ -401,8 +401,14 @@ try {
     await page.getByText("计算结果为 42。", { exact: true }).waitFor();
     const taskId = new URL(page.url()).searchParams.get("task");
     assert.ok(taskId && state.tasksById.has(taskId));
-    await page.reload();
-    await page.getByText("计算结果为 42。", { exact: true }).waitFor();
+    assert.equal(await page.getByLabel("任务内容", { exact: true }).inputValue(), "");
+    const resumed = await page.context().newPage();
+    try {
+      await resumed.goto(page.url(), { waitUntil: "domcontentloaded" });
+      await resumed.getByText("计算结果为 42。", { exact: true }).waitFor();
+    } finally {
+      await resumed.close();
+    }
     assert.equal(
       calls.filter((c) => c.method === "POST" && c.path.includes("/chat/tasks/")).length,
       1,
