@@ -87,6 +87,11 @@ describe("element geometry for presentation", () => {
       expect(withGeometry(call("get_window_state", args))).toBeUndefined();
     expect(withGeometry(call("run_steps", { steps: [] }))).toBeUndefined();
     expect(
+      withGeometry(
+        call("run_steps", { steps: [], observe: { include_accessibility_tree: false } }),
+      ),
+    ).toBeUndefined();
+    expect(
       withGeometry(call("run_steps", { steps: [], observe: { tree_format: "elements" } })),
     ).toBeUndefined();
     expect(withGeometry(call("click", {}))).toBeUndefined();
@@ -102,6 +107,8 @@ describe("element geometry for presentation", () => {
         snapshot_id: "s00000001",
         tree_markdown: tree,
         elements: [{ element_index: 1 }],
+        observations: [{ role: "AXStaticText", label: "Doc" }],
+        observations_truncated: false,
       },
     },
   };
@@ -112,13 +119,21 @@ describe("element geometry for presentation", () => {
     const structured = (facing.result as { structuredContent: Record<string, unknown> })
       .structuredContent;
     expect(structured).not.toHaveProperty("elements");
+    expect(structured).not.toHaveProperty("observations");
+    expect(structured).not.toHaveProperty("observations_truncated");
     expect(structured).not.toHaveProperty("tree_markdown");
     expect(windowResponse.result.structuredContent.elements).toHaveLength(1);
+    // A caller that requested structured rows keeps them, including display-only rows.
+    const explicit = modelFacingResponse(windowResponse, undefined, true)!;
+    expect(explicit.result).toMatchObject({
+      structuredContent: { observations: windowResponse.result.structuredContent.observations },
+    });
     // External CLIs keep the structured tree; they may read only that copy.
     const external = modelFacingResponse(windowResponse, "window", false)!;
     expect(
       (external.result as { structuredContent: Record<string, unknown> }).structuredContent,
     ).toHaveProperty("tree_markdown", tree);
+    expect(external.result).not.toHaveProperty("structuredContent.observations");
   });
 
   test("a tree the text does not carry is kept, and a response needing no change is not rebuilt", () => {

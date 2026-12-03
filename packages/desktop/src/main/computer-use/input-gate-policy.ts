@@ -456,7 +456,7 @@ export function refusalResponse(
 /** Input strategy appended to the model-facing tool descriptions. */
 export const INPUT_POLICY_NOTES: Readonly<Record<string, string>> = {
   get_window_state:
-    "Use the observed controls for the next action. For multiple known actions in this window, discover run_steps and issue one batch with a final observation.",
+    'For named controls, start with include_screenshot:false. Request pixels for canvas or other visually identified targets. Use since:"latest" when re-reading the same window after input. For known actions in this window, discover run_steps and include the final observation.',
   set_value:
     "CodeShell policy: prefer this for text fields. Send the whole value at once (Unicode and indentation are preserved), then verify the field with get_window_state or a run_steps final observation. If it differs, report the difference.",
   type_text:

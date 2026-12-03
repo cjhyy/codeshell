@@ -93,7 +93,13 @@ export function withGeometry(
   }
   if (params.name === "run_steps") {
     const observe = record(args.observe);
-    if (!observe || observe.tree_format !== undefined || observe.full_output === true) return;
+    if (
+      !observe ||
+      observe.tree_format !== undefined ||
+      observe.full_output === true ||
+      observe.include_accessibility_tree === false
+    )
+      return;
     return {
       request: {
         ...message,
@@ -125,15 +131,26 @@ export function modelFacingResponse(
   const result = record(message?.result);
   const content = record(result?.structuredContent);
   if (!message || !result || !content) return;
-  const text = Array.isArray(result.content)
-    ? result.content
-        .map((part) => (record(part)?.type === "text" ? String(record(part)?.text ?? "") : ""))
-        .join("\n")
-    : "";
+  const text =
+    dedupeTree && Array.isArray(result.content)
+      ? result.content
+          .map((part) => (record(part)?.type === "text" ? String(record(part)?.text ?? "") : ""))
+          .join("\n")
+      : "";
   const shape = (state: JsonRecord, stripElements: boolean): JsonRecord | undefined => {
     let next: JsonRecord | undefined;
-    if (stripElements && "elements" in state) {
-      const { elements: _elements, ...rest } = state;
+    if (
+      stripElements &&
+      ("elements" in state || "observations" in state || "observations_truncated" in state)
+    ) {
+      // 0.66's Markdown view omits these structured rows. We only requested
+      // both formats to place the character; the model already has the tree.
+      const {
+        elements: _elements,
+        observations: _observations,
+        observations_truncated: _truncated,
+        ...rest
+      } = state;
       next = rest;
     }
     if (!dedupeTree) return next;
