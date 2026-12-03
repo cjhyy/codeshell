@@ -2,6 +2,7 @@ import { EnvironmentMenu } from "./EnvironmentMenu.js";
 import React from "react";
 import { api, ApiError } from "./auth.js";
 import { setApiProject, setApiWorkspace, validProjectId } from "./api-context.js";
+import { WebsiteWordmark } from "./WebsiteWordmark.js";
 import { WebsiteSetupSteps } from "./WebsiteSetupSteps.js";
 import "./projects.css";
 
@@ -96,6 +97,7 @@ export function ProjectsGate({
   const [legacy, setLegacy] = React.useState(false);
   const [active, setActive] = React.useState<RuntimeProject | null>(null);
   const [error, setError] = React.useState("");
+  const [actionError, setActionError] = React.useState("");
   const [checking, setChecking] = React.useState(true);
   const [busy, setBusy] = React.useState<string | null>(null);
   const [startingCreated, setStartingCreated] = React.useState(false);
@@ -128,6 +130,7 @@ export function ProjectsGate({
     activeRef.current = item;
     setActive(item);
     setError("");
+    setActionError("");
   }, []);
 
   const back = React.useCallback(() => {
@@ -270,6 +273,7 @@ export function ProjectsGate({
     mutation.current = controller;
     setBusy(item?.id ?? "create");
     setError("");
+    setActionError("");
     refreshRevision.current++;
     let created = false;
     try {
@@ -349,9 +353,16 @@ export function ProjectsGate({
       if (controller.signal.aborted) return;
       if (cause instanceof ApiError && cause.status === 401) authLost.current();
       else
-        setError(
-          (created ? "工作区已创建，启动尚未完成。请在下方点击“启动并打开”重试。" : "") +
-            (cause instanceof Error ? cause.message : "项目操作失败，请重试。"),
+        setActionError(
+          (created ? "工作区已创建，启动尚未完成。 " : "") +
+            (operation !== "stop" &&
+            cause instanceof ApiError &&
+            cause.status === 503 &&
+            startCreatedProject
+              ? "云端运行环境未能启动，请点击「启动并打开」重试。"
+              : cause instanceof Error
+                ? cause.message
+                : "项目操作失败，请重试。"),
         );
     } finally {
       if (mutation.current === controller) mutation.current = null;
@@ -379,17 +390,27 @@ export function ProjectsGate({
   return (
     <main className={`projects-page${firstWorkspace ? " projects-first-workspace" : ""}`}>
       <header className="projects-header">
-        <div className="auth-brand">
-          CodeShell <span>{accountControl ? "Cloud" : "Hub"}</span>
+        <div className="projects-toolbar">
+          {accountControl ? (
+            <a className="projects-brand" href="/" aria-label="CodeShell 官网">
+              <WebsiteWordmark />
+            </a>
+          ) : (
+            <div className="auth-brand">
+              CodeShell <span>Hub</span>
+            </div>
+          )}
+          <EnvironmentMenu />
+          {accountControl}
         </div>
-        <EnvironmentMenu />
-        {accountControl}
         <h1>
           {firstWorkspace
             ? onSkipSetup
               ? "按需使用云端"
               : "为第一个想法，建一个工作区"
-            : "你的项目"}
+            : accountControl
+              ? "云端项目"
+              : "你的项目"}
         </h1>
         <p>
           {firstWorkspace
@@ -417,10 +438,16 @@ export function ProjectsGate({
         ) : null}
       </header>
       {checking ? <p role="status">正在读取项目…</p> : null}
-      {error ? (
+      {error || actionError ? (
         <div className="form-error" role="alert">
-          {error}
-          <button className="library-button" onClick={() => void refresh()}>
+          {actionError || error}
+          <button
+            className="library-button"
+            onClick={() => {
+              setActionError("");
+              void refresh();
+            }}
+          >
             刷新项目
           </button>
         </div>
