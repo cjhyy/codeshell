@@ -89,6 +89,14 @@ const messages: Record<string, string> = {
   invalid_remote_access_request: "远程连接链接无效，请返回 CodeShell 重新连接。",
   remote_access_denied: "此次远程连接已取消，请重新发起连接。",
   remote_access_limit: "远程连接请求过于频繁，请稍后重新连接。",
+  chat_not_found: "这段对话已删除或不存在。",
+  chat_model_required: "请检查模型服务、模型名称和 API Key。",
+  chat_model_auth_failed: "模型服务拒绝了当前密钥，请在模型设置中检查。",
+  chat_model_error: "模型暂时未能回复，你的输入已保留。",
+  chat_busy: "另一个对话正在发送，请稍后重试。",
+  chat_changed: "对话已在其他页面更新，请重新打开后再发送。",
+  chat_limit: "已达到对话容量，请新建对话或清理旧对话。",
+  invalid_chat_message: "消息为空或超出长度限制，请缩短后再发送。",
   relay_unavailable: "电脑连接服务暂时不可用，请稍后重试。",
 };
 

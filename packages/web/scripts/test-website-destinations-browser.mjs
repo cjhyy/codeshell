@@ -65,7 +65,7 @@ const screenshots = [],
   errors = [],
   blocked = [];
 let context;
-async function mount(width = 1440, initial = "/app") {
+async function mount(width = 1440, initial = "/app?target=choose") {
   await context?.close();
   context = await browser.newContext({ viewport: { width, height: 980 }, serviceWorkers: "block" });
   const state = {
@@ -244,7 +244,7 @@ async function shot(page, name) {
   screenshots.push(file);
 }
 try {
-  for (const width of [1440, 390]) {
+  for (const width of [1440, 390, 320]) {
     const { page, calls, state } = await mount(width);
     await page.getByRole("heading", { name: "选择云端或电脑" }).waitFor();
     await page.getByRole("button", { name: "连接 我的 MacBook", exact: true }).waitFor();
@@ -255,7 +255,7 @@ try {
     assert.equal(await page.getByText("已撤销电脑", { exact: true }).count(), 0);
     assert.ok(
       !calls.some((call) => call.path === "/api/v1/account/web/cloud-tickets"),
-      "Landing must not silently select Cloud",
+      "Explicit computer view must not request Cloud authority",
     );
     // Inline links use the accent like Desktop, not the browser default blue.
     assert.equal(
@@ -275,10 +275,11 @@ try {
     );
     await shot(page, `destinations-${width}`);
     await page.getByRole("button", { name: "进入云端" }).click();
-    await page.getByRole("heading", { name: "按需使用云端" }).waitFor();
+    await page.getByRole("heading", { name: "为第一个想法，建一个工作区" }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get("target"), "cloud");
-    await shot(page, `optional-cloud-${width}`);
-    await page.getByRole("button", { name: "暂不创建", exact: true }).click();
+    await shot(page, `cloud-first-workspace-${width}`);
+    await page.getByLabel("打开账号菜单").click();
+    await page.getByRole("button", { name: "云端与我的电脑", exact: true }).click();
     await page.getByRole("heading", { name: "选择云端或电脑" }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get("target"), "choose");
     state.hosts = [];
@@ -293,7 +294,7 @@ try {
     assert.equal(
       calls.some((call) => call.path === "/api/v1/projects" && call.method === "POST"),
       false,
-      "Skipping Cloud setup and opening security never creates a project",
+      "Opening security and switching to a computer never creates a project",
     );
     await page.getByRole("button", { name: "← 返回工作台", exact: true }).click();
     await page.getByRole("heading", { name: "选择云端或电脑" }).waitFor();
@@ -314,7 +315,7 @@ try {
     );
   }
   const deep = await mount(1440, "/app?target=cloud");
-  await deep.page.getByRole("heading", { name: "按需使用云端" }).waitFor();
+  await deep.page.getByRole("heading", { name: "为第一个想法，建一个工作区" }).waitFor();
   assert.ok(!deep.calls.some((call) => call.path === "/api/v1/account/web/remote-hosts"));
   const stale = await mount();
   await stale.page.getByRole("button", { name: "连接 我的 MacBook", exact: true }).waitFor();
@@ -361,8 +362,8 @@ try {
           "foreign claim rejected",
           "logout fences late claim",
           "logout fences late directory",
-          "Cloud deep link",
-          "optional Cloud setup returns to chooser without project creation",
+          "explicit Cloud project link opens Cloud",
+          "account menu switches to computers without project creation",
           "empty account opens security and Passkey settings",
           "empty desktop onboarding",
         ],

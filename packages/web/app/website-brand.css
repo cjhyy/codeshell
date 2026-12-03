@@ -19,14 +19,36 @@
   white-space: nowrap;
 }
 .site-terminal-mark {
+  box-sizing: border-box;
   display: inline-grid;
-  place-items: center;
+  grid-template-columns: 7px 7px;
+  place-content: center;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 31px;
   width: 31px;
   height: 31px;
   border: 1px solid currentColor;
   border-radius: 9px;
   color: var(--accent, var(--website-brand-accent));
-  font: 650 21px/1 monospace;
+}
+.site-terminal-mark::before,
+.site-terminal-mark::after {
+  content: "";
+  box-sizing: border-box;
+}
+.site-terminal-mark::before {
+  width: 7px;
+  height: 7px;
+  border-top: 1.5px solid currentColor;
+  border-right: 1.5px solid currentColor;
+  transform: translateX(-1px) rotate(45deg);
+}
+.site-terminal-mark::after {
+  width: 7px;
+  height: 1.5px;
+  margin-top: 6px;
+  background: currentColor;
 }
 .public-site .site-terminal-mark {
   color: var(--website-brand-accent);

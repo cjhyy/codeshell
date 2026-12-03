@@ -208,6 +208,33 @@
   font-size: 12px;
   font-weight: 600;
 }
+.website-account-menu-expanded > summary {
+  box-sizing: border-box;
+  width: 100%;
+  height: auto;
+  min-height: 44px;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 8px;
+  text-align: left;
+}
+.website-account-menu-expanded .website-account-initial {
+  display: grid;
+  place-items: center;
+  flex: 0 0 29px;
+  height: 29px;
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--text);
+}
+.website-account-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .website-account-menu > summary::-webkit-details-marker {
   display: none;
 }
@@ -220,8 +247,10 @@
   z-index: 60;
   bottom: 43px;
   left: 0;
-  width: 200px;
+  width: min(224px, calc(100vw - 48px));
+  max-height: calc(100dvh - 94px);
   display: grid;
+  overflow-y: auto;
   gap: 3px;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -288,12 +317,7 @@
 .rail-footer > .website-account-menu {
   margin-top: 12px;
 }
-.projects-header > .website-account-menu {
-  position: absolute;
-  right: 0;
-  top: 0;
-}
-.projects-header > .website-account-menu .website-account-popover,
+.projects-toolbar .website-account-popover,
 .website-destinations-header .website-account-popover,
 .website-environment-empty .website-account-popover {
   bottom: auto;
@@ -830,4 +854,10 @@
   .website-settings-shell .website-settings-content {
     padding: 26px 16px;
   }
+}
+
+.cloud-chat-model-form label {
+  display: grid;
+  gap: 7px;
+  margin-block: 14px;
 }
