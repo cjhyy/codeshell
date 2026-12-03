@@ -18,9 +18,12 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
       "index",
       "link-provider-module",
       "marketplace-worker",
+      "output-lane-worker",
+      "session-index-maintenance",
       "session-index-worker",
       "session-transcript-cache-worker",
       "skill-worker",
+      "storage-reader",
     ]);
     const result = await esbuild.build({
       ...options,

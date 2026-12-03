@@ -40,7 +40,6 @@ import { writeHostedSettings } from "../hosted-settings-write.js";
 import { SessionCatalogStore } from "../session-catalog-store.js";
 import { claimBusinessCommit } from "../../host/composition/business-calls.js";
 import type { SessionCatalogPatch, SessionIndex } from "../../shared/session-catalog.js";
-import { StoredDesktopOutput, type OutputMutation } from "../desktop-host/stored-output.js";
 import {
   credentialCommands,
   credentialFileCommand,
@@ -58,7 +57,6 @@ let catalogRevision: number | undefined;
 catalog.onChanged((snapshot) => {
   catalogRevision = snapshot.revision;
 });
-let output: StoredDesktopOutput | undefined;
 let runLedger: RunOperationStorage | undefined;
 let ledger: OperationStorage | undefined;
 let attentionReceipts: ReturnType<typeof storedAttentionReceipts> | undefined;
@@ -179,12 +177,6 @@ await serveSessionIndexWorker({
           ? await catalog.commitPatch(input as SessionCatalogPatch, commit)
           : await catalog.commitLegacy(input as Record<string, SessionIndex>, commit);
       return { snapshot, changed: before !== catalogRevision };
-    }
-    if (command === "output/mutate" || command === "output/snapshot") {
-      output ??= new StoredDesktopOutput(ctx.sessionsRoot);
-      if (command === "output/mutate") return output.mutate(payload as OutputMutation);
-      const { sessionId, sinceSeq } = payload as { sessionId: string; sinceSeq?: number };
-      return output.snapshots.get(sessionId, sinceSeq);
     }
     if (credentialCommands.includes(command as CredentialFileCommand)) {
       const req = payload as { payload?: unknown; permit?: unknown };

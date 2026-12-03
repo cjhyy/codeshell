@@ -401,7 +401,7 @@ describe("Panel App standalone window authority", () => {
     const f = await fixture();
     const ensured: any[] = [];
     const sends: any[] = [];
-    f.bridge.options.getExternalRuntimeService = () => ({
+    f.bridge.options.getExternalRuntimeControl = () => ({
       isCompatible: () => false,
       ensure: async (input: unknown) => ensured.push(input),
       send: async (...args: unknown[]) => {
@@ -422,7 +422,7 @@ describe("Panel App standalone window authority", () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(ensured).toHaveLength(1);
-    expect(ensured[0].ownerWindow).toBe(f.main);
+    expect(ensured[0].ownerWebContentsId).toBe(f.main.webContents.id);
     expect(ensured[0]).toMatchObject({
       sessionId: "session-1",
       permissionMode: "acceptEdits",

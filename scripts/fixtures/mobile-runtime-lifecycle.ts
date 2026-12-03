@@ -12,6 +12,11 @@ import {
   MobileUploadService,
 } from "@cjhyy/code-shell-server/mobile-remote";
 import { ExternalRuntimeService } from "../../packages/desktop/src/main/external-runtime-service.js";
+import {
+  ExternalRuntimeMirror,
+  inProcessControl,
+} from "../../packages/desktop/src/main/external-runtime-control.js";
+import { ExternalRuntimeMainCallbacks } from "../../packages/desktop/src/main/external-runtime-main-callbacks.js";
 import { ExternalRuntimeModelService } from "../../packages/desktop/src/main/external-runtime-model-service.js";
 import { ExternalRuntimeApprovals } from "../../packages/desktop/src/main/external-runtime-approvals.js";
 import { SessionSnapshotStore } from "../../packages/desktop/src/main/SessionSnapshotStore.js";
@@ -83,14 +88,18 @@ export async function runRuntimeLifecycle(root: string) {
     root: sessionsRoot,
     authority: mobileOutputRecoveryAuthority,
     journalRequired: (id) => isPersistedExternalRuntime(manager.readSessionState(id)),
-    hasLiveExternalProducer: (id) => service.hasSession(id),
+    hasLiveExternalProducer: (id) => mirror.hasSession(id),
     snapshot: (id, since) => snapshots.get(id, since),
     owner: (id) => owners.get(id),
     authenticated: (viewer, id) => remote.hasAuthenticatedViewer(viewer, id),
     reply: (viewer, event) => remote.sendToViewer(viewer, event),
   });
+  // Main reads runtime state through the mirror and acts through the control, as in the app.
+  const mirror = new ExternalRuntimeMirror();
+  const authorities = new ExternalRuntimeMainCallbacks();
   const service = new ExternalRuntimeService({
     featureFlags: () => ({ external_agent_runtime: true, external_host_tools: true }),
+    mainCallbacks: authorities,
     projectTrust: () => "trusted",
     registerSession: (id, _cwd, owner) => {
       if (owner !== undefined) owners.set(id, owner);
@@ -107,10 +116,12 @@ export async function runRuntimeLifecycle(root: string) {
       if (entry) recovery.mirrorOwned(entry);
     },
   });
+  service.subscribeViews((id, view) => mirror.apply(id, view));
+  const control = inProcessControl(service, 1, mirror, authorities);
   let nativeStarts = 0;
   const bridge = {
     panelOwnerWebContentsId: (id: string) => owners.get(id),
-    isSessionRunning: (id: string) => service.get(id) && !!service.captureActiveRun(id, 177),
+    isSessionRunning: (id: string) => mirror.hasSession(id) && !!mirror.captureActiveRun(id, 177),
     getLastRunContext: () => ({}),
     getSnapshot: (id: string, since: number) => snapshots.get(id, since),
     injectWorkerMessage: () => {
@@ -122,15 +133,21 @@ export async function runRuntimeLifecycle(root: string) {
     authenticated: (viewer, id) => remote.hasAuthenticatedViewer(viewer, id),
     authority: mobileSessionCommandAuthority,
     owner: (id) => owners.get(id),
-    service: () => service,
+    control: () => control,
+    mirror,
     isExternal: (id) =>
-      service.hasSession(id) || isPersistedExternalRuntime(manager.readSessionState(id)),
+      mirror.hasSession(id) || isPersistedExternalRuntime(manager.readSessionState(id)),
     exists: (id) => !!manager.readSessionState(id),
     modelKey: (id) => persistedExternalRuntimeModelKey(manager.readSessionState(id)),
     attachmentPath: requireRendererProjectEntryPath,
     startRuntime: (request) =>
       startMobileExternalRuntime(
-        { service: () => service, bridge: () => bridge as never, windows: () => windows as never },
+        {
+          control: () => control,
+          mirror,
+          bridge: () => bridge as never,
+          windows: () => windows as never,
+        },
         request,
       ),
     approvals: () => approvals,
@@ -284,7 +301,7 @@ export async function runRuntimeLifecycle(root: string) {
     assert(!failed, "Canonical external output must recover");
     return result;
   };
-  const idle = (id: string) => !service.captureActiveRun(id, 177);
+  const idle = (id: string) => !mirror.captureActiveRun(id, 177);
   const submit = async (id: string, text: string, modelKey?: string) => {
     const clientMessageId = `lifecycle-message-${++sequence}`;
     const result = await ask(
@@ -411,7 +428,7 @@ export async function runRuntimeLifecycle(root: string) {
         ),
       );
       await service.stop(id, 177);
-      assert.equal(service.get(id), undefined);
+      assert.equal(mirror.hasSession(id), false);
       phase = `${kind} saved session resume`;
       await select(id);
       await submit(id, "lifecycle saved continuation");
@@ -500,7 +517,7 @@ export async function runRuntimeLifecycle(root: string) {
             .length ===
           heldBefore + 1,
       );
-      assert(service.captureActiveRun(id, 177));
+      assert(mirror.captureActiveRun(id, 177));
       send({ type: "run.stop", sessionId: id });
       await until(() => idle(id));
       const stopped = await recover(id);

@@ -2597,7 +2597,7 @@ export class PanelAppBridge {
       : null;
     const dispatch = parsedRuntime
       ? async (): Promise<{ ok: boolean; message?: string; failureStreamed: boolean }> => {
-          const service = this.options.getExternalRuntimeService?.();
+          const service = this.options.getExternalRuntimeControl?.();
           if (!service) throw new Error("external runtime service is unavailable");
           if (!owner || owner.isDestroyed()) throw new Error("owner window is unavailable");
           // Not the permission-gated workspace cwd: the runtime route must match
@@ -2611,9 +2611,9 @@ export class PanelAppBridge {
             planMode: execution.planMode,
             hasGoal: execution.hasGoal,
             ...(parsedRuntime.model ? { model: parsedRuntime.model } : {}),
-            ownerWindow: owner,
+            ownerWebContentsId: owner.webContents.id,
           };
-          if (!service.isCompatible(startRequest)) {
+          if (!(await service.isCompatible(startRequest))) {
             const initialContext = await this.options.externalRuntimeInitialContext?.(sessionId);
             this.assertSessionBinding(binding);
             await service.ensure({

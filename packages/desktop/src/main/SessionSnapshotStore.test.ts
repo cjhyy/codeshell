@@ -174,3 +174,31 @@ describe("SessionSnapshotStore", () => {
     expect(store.get("s2").events.length).toBe(1);
   });
 });
+
+describe("SessionSnapshotStore live delta tail", () => {
+  it("keeps uncommitted deltas per agent until a cursored event of that agent", () => {
+    const store = new SessionSnapshotStore({ maxPerSession: 1 });
+    store.append("s", { type: "text_delta", text: "top" });
+    store.append("s", { type: "thinking_delta", agentId: "child", text: "child" });
+    // Event eviction does not drop the tail.
+    expect(store.get("s").events).toHaveLength(1);
+    expect(store.get("s").liveTail).toEqual([
+      { type: "text_delta", text: "top" },
+      { type: "thinking_delta", agentId: "child", text: "child" },
+    ]);
+    store.append("s", { type: "output_checkpoint", agentId: "child", outputCursor: "c1" });
+    expect(store.get("s").liveTail).toEqual([{ type: "text_delta", text: "top" }]);
+    store.append("s", { type: "turn_complete", reason: "completed", outputCursor: "c2" });
+    expect(store.get("s").liveTail).toBeUndefined();
+  });
+
+  it("marks an oversized tail incomplete instead of claiming partial text", () => {
+    const store = new SessionSnapshotStore();
+    store.append("s", { type: "text_delta", text: "x".repeat(1024 * 1024) });
+    store.append("s", { type: "text_delta", text: "y".repeat(1024 * 1024 + 1) });
+    expect(store.get("s").liveTail).toBeUndefined();
+    expect(store.get("s").liveTailIncomplete).toBe(true);
+    store.append("s", { type: "turn_complete", reason: "completed", outputCursor: "c" });
+    expect(store.get("s").liveTailIncomplete).toBeUndefined();
+  });
+});

@@ -821,6 +821,8 @@ contextBridge.exposeInMainWorld("codeshell", {
     reloadModels?: boolean;
     reloadSettings?: boolean;
   }) => rpc("agent/configure", params),
+  onStreamResync: (cb: (sessionIds: string[]) => void): (() => void) =>
+    agentHost?.onStreamResync((ids) => cb([...ids])) ?? (() => {}),
   onStreamEvent: (cb: (env: StreamEventEnvelope) => void): (() => void) => {
     streamListeners.push(cb);
     return () => {

@@ -1,13 +1,14 @@
 import { compareOutputCursors } from "./outputJournalRecovery.js";
 
-/** Bounded display-coverage proof, independent of the evictable Main event suffix. */
+/**
+ * Bounded display-coverage proof, independent of the evictable Main event suffix.
+ * Streamed deltas are live-only (journaled later as merged runs), so an
+ * uncursored delta is not unpaired output.
+ */
 const visible = new Set([
   "session_started",
   "stream_request_start",
-  "text_delta",
-  "thinking_delta",
   "tool_use_start",
-  "tool_use_args_delta",
   "tool_result",
   "room_tool_result",
   "tool_summary",

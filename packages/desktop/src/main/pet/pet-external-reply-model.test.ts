@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { createPetExternalReplyModel } from "./pet-external-reply-model.js";
+import type { DesktopExternalRuntimeTurnInput } from "../external-runtime-service.js";
 import type {
-  ExternalRuntimeService,
-  ExternalRuntimeStartRequest,
-  DesktopExternalRuntimeTurnInput,
-} from "../external-runtime-service.js";
+  ExternalRuntimeControl,
+  ExternalRuntimeControlStartRequest,
+} from "../external-runtime-control.js";
 import type { ExternalRuntimeTurnOutcome } from "../external-runtime-state.js";
 
 function deferred<T>() {
@@ -18,18 +18,19 @@ function deferred<T>() {
 }
 
 function harness(options: { ensureGate?: Promise<void>; ensureFailure?: string } = {}) {
-  const starts: ExternalRuntimeStartRequest[] = [];
+  const starts: ExternalRuntimeControlStartRequest[] = [];
   const sends: Array<{ sessionId: string; input: DesktopExternalRuntimeTurnInput }> = [];
   const stops: string[] = [];
   const pending = new Map<string, ReturnType<typeof deferred<ExternalRuntimeTurnOutcome>>>();
   const started = deferred<void>();
   const sent = deferred<void>();
   const service = {
-    ensure: async (request: ExternalRuntimeStartRequest) => {
+    epoch: 1,
+    ensure: async (request: ExternalRuntimeControlStartRequest) => {
       starts.push(request);
       started.resolve();
       await options.ensureGate;
-      request.assertStartAuthority?.();
+      await request.authorize?.();
       if (options.ensureFailure) throw new Error(options.ensureFailure);
       return {};
     },
@@ -43,7 +44,7 @@ function harness(options: { ensureGate?: Promise<void>; ensureFailure?: string }
     stop: async (sessionId: string) => {
       stops.push(sessionId);
     },
-  } as unknown as Pick<ExternalRuntimeService, "ensure" | "send" | "stop">;
+  } as unknown as Pick<ExternalRuntimeControl, "epoch" | "ensure" | "send" | "stop">;
   const model = createPetExternalReplyModel({ service: () => service, cwd: "/host/no-repo" });
   return { model, starts, sends, stops, pending, started: started.promise, sent: sent.promise };
 }
@@ -64,15 +65,11 @@ describe("isolated external notice reply interpreter", () => {
       expect(start.sessionId).toMatch(/^pet-reply-[a-f0-9-]{36}$/);
       expect(start.modelKey).toBe(key);
       expect(start.cwd).toBe("/host/no-repo");
-      expect(start.ownerWindow).toBeUndefined();
-      expect(start.toolProfile).toMatchObject({
-        catalog: [],
+      expect(start.ownerWebContentsId).toBeUndefined();
+      expect(start.toolProfile).toEqual({
+        preset: "pet-notice-reply",
         instructions: REQUEST.systemPrompt,
-        readOnly: true,
-        disableMemory: true,
-        sessionKind: "pet",
       });
-      expect(start.toolProfile!.services()).toEqual({});
       expect(f.sends[0]).toEqual({
         sessionId: start.sessionId,
         input: {

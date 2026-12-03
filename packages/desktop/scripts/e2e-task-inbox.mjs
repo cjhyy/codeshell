@@ -109,6 +109,40 @@ try {
         (row) =>
           query.visibility === "all" || Boolean(row.hidden) === (query.visibility === "hidden"),
       );
+      if (query.groupHead) {
+        // Same contract as Main's pages (src/shared/task-inbox-groups.ts):
+        // each group's head plus background-work counts and projects.
+        const group = (status) =>
+          ["waiting", "paused", "interrupted"].includes(status)
+            ? "waiting"
+            : ["queued", "running"].includes(status)
+              ? "running"
+              : status === "failed"
+                ? "failed"
+                : "done";
+        const background = (row) =>
+          ["mimi-delegation", "subagent", "background-shell", "background-job"].includes(
+            row.source,
+          ) ||
+          row.capabilities.includes("verify") ||
+          (row.source === "session" && !!(row.automationId || row.parentSessionId));
+        const groupCounts = { waiting: 0, running: 0, failed: 0, done: 0 };
+        const projects = new Set();
+        const records = [];
+        for (const row of matches) {
+          if (!background(row)) continue;
+          const project = row.projectId ?? row.workspacePath ?? "";
+          if (project) projects.add(project);
+          if (groupCounts[group(row.status)]++ < query.groupHead) records.push(row);
+        }
+        return {
+          version: fixture.version,
+          records,
+          errors: [{ source: "automation", message: "synthetic partial outage" }],
+          groupCounts,
+          projects: [...projects].sort(),
+        };
+      }
       const records = matches.slice(offset, offset + 200);
       return {
         version: fixture.version,

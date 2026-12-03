@@ -30,17 +30,24 @@ follow normal input speed, never slow real work to extend a gesture.
 ## Interaction contract
 
 - Hover takes priority over automatic movement and working gestures.
-- Drag places the pet in global desktop logical coordinates and pins it there.
-  Dragging does not open chat. The saved position is clamped after monitor changes.
-- Click opens the existing Mimi chat page in the main application. The floating
-  pet does not take keyboard focus away from another application.
+- Drag places the pet in global desktop logical coordinates and pins it there:
+  after release she stays exactly where she was dropped until the next computer
+  action takes her back to the work. Dragging does not open chat. The saved
+  position is clamped after monitor changes.
+- Click opens the Mimi chat in a bubble beside her (the full Mimi page is one
+  click away from it). The character itself never takes keyboard focus; the
+  bubble does while it is open for typing.
 - The context menu can resume following CUA actions after manual placement,
   switch Mimi to docked mode, or close Mimi.
 - Idle is still. Text input follows the real operation with a short completion
   tail; consecutive key input retains its animation phase. Reduced-motion mode
   suppresses gesture playback and movement easing.
-- The character's body accepts pointer interaction; the rest of the transparent
-  surface passes input through. A human interaction suppresses incoming CUA
+- Her drawn outline accepts pointer interaction, her head included, while she
+  rests, works or walks; only while a striking pose sits on the control being
+  clicked does she pass input through. The rest of the transparent surface,
+  including the empty parts of her image and character box, passes input
+  through. While the pointer is on her, her outline glows. See "Pointer hit
+  area, hover glow and drop placement" below. A human interaction suppresses incoming CUA
   animation and movement. Dragging does not stop work.
 - Stopping work is an execution-side action, not a character state: the
   character menu, Command/Ctrl+Shift+Escape and Settings → Computer Use all
@@ -197,6 +204,95 @@ tool calls. A caller sends start/end around the real action; only explicit,
 authoritative global logical coordinates move the character. Without a target,
 the pet stays in place: the human pointer is not a proxy for a CUA target. The normal
 CodeShell integration observes its embedded CUA MCP transport automatically.
+
+## Pointer hit area, hover glow and drop placement (2026-12-03)
+
+Merged in PR #471 (`2013c47af`) and PR #495 (`6e31a25ec`). The user reported
+that Mimi sometimes could not be dragged, that the chat bubble opened by a click
+could not be clicked, and that clicks next to her head often missed.
+
+Causes found:
+
+- **Snap-back after a drop.** After release the motion engine kept drawing her at
+  the destination of the segment it was playing before the drag, so a drop
+  looked as if the drag had failed.
+- **Head outside the hit area.** Key-pose characters (Maki, Shiro) are scaled so
+  every pose has the same head size. At the default 200 DIP box the drawn image
+  is about 230–285 DIP tall in the upright poses and most of the head sits 60–110 DIP above the 140×200
+  character box (180–250 DIP above it in the 1.5× poses drawn on a control). The
+  part outside the box took the pointer only while she rested, so a click on
+  her head while she worked or walked went to the app below. A hover could not
+  start there either, so she stayed click-through.
+- **Transparent parts blocked clicks.** While she rested, the whole image
+  rectangle and the whole box took the pointer, including the empty corners
+  beside her head and the space under an extended leg.
+- **Click again in place after opening the chat.** Opening the chat made her
+  window click-through again even with the pointer still on her. Without a new
+  mouse move, the next click fell through.
+
+Capabilities now:
+
+- Each pose in a character's `poses.json` carries a `hit` outline: flat x, y
+  image-pixel pairs traced from the image alpha (threshold 64) and grown by
+  10 image px. `scripts/mimi-pack/poses.py outline` generates it, and the
+  character pack guideline requires running it. The parser rejects outlines
+  outside the image.
+- The outline is applied as a `clip-path` on a hit layer that is mirrored with
+  the image. When a pose has an outline, the character box and the image
+  rectangle do not take the pointer, except while she is held, so the drag's
+  pointer capture keeps a target. A pose without an outline keeps the old
+  rule: the image rectangle at rest only.
+- Hovering or holding her lights her silhouette with a warm `drop-shadow` glow.
+  It is drawn from the same pixels, so it matches what takes the click.
+- After a tap opens the chat, a pointer still resting on her reports hover
+  again, so the next click lands on her.
+- After a drop, a pinned Mimi is drawn at her saved position until the host
+  unpins her for the next operation.
+
+Cases (A = automated regression in `packages/desktop/src/renderer/pet/live2d`,
+C = hit test in real Chromium, offscreen Electron with the real `companion.css`
+and Maki's `stand` pose at size 200, M = manual on the installed app):
+
+| #   | Case                                                             | Expected                                                                                      | Evidence                                                                              | Status      |
+| --- | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ----------- |
+| 1   | Point on her head, above the character box, at rest              | Hits her outline                                                                              | C                                                                                     | Pass        |
+| 2   | Same point while she types (working)                             | Hits her outline (old: passed through)                                                        | A `a key-pose character takes the pointer by her outline, except mid-strike`          | Pass        |
+| 3   | While a click strike lands on a control                          | Passes through to the control                                                                 | A same test                                                                           | Pass        |
+| 4   | Empty corner beside her head, inside the image rectangle         | Passes through (old: blocked)                                                                 | C                                                                                     | Pass        |
+| 5   | Transparent top-left / bottom-right corners of the character box | Passes through (old: blocked)                                                                 | C                                                                                     | Pass        |
+| 6   | Character box while held (dragging)                              | Box takes the pointer, so capture is kept                                                     | C                                                                                     | Pass        |
+| 7   | Every bundled Maki and Shiro pose                                | Has an outline spanning the full image height; the default stand is drawn taller than its box | A `every bundled pose has a hit outline that reaches the top of her head`             | Pass        |
+| 8   | Outline outside the image, or an odd number of values            | Library rejected                                                                              | A `a hit outline becomes a clip-path over the image and must stay inside it`          | Pass        |
+| 9   | Pointer enters her, then leaves                                  | Glow on, then off                                                                             | A `hovering lights up her outline until the pointer leaves`                           | Pass        |
+| 10  | Tap opens the chat, pointer stays on her                         | Hover reported again after `end`, so the next click lands                                     | A `a tap that opens the chat keeps her clickable while the pointer rests on her`      | Pass        |
+| 11  | Tap that ends off her                                            | `leave`, no new hover                                                                         | A `a tap that ends off her does not claim the mouse again`                            | Pass        |
+| 12  | Drag, release, then the next computer action                     | Stays at the drop point, then goes to the work                                                | A (PR #471) `the animation keeps the dropped position until the next computer action` | Pass        |
+| 13  | Glow on light and dark backgrounds                               | Visible on both, not heavy                                                                    | Offscreen render of Maki `stand` and `kick`                                           | Pass        |
+| 14  | Click her head while she works or walks                          | Opens the chat bubble, no click reaches the app below                                         | M                                                                                     | Not yet run |
+| 15  | Hover feel and glow colour on the real desktop                   | Glow follows her as she moves                                                                 | M                                                                                     | Not yet run |
+| 16  | Open the chat, click her again without moving                    | Closes the bubble                                                                             | M                                                                                     | Not yet run |
+| 17  | Drag and drop on another app's window                            | Stays where dropped                                                                           | M                                                                                     | Not yet run |
+
+Automated: 629 tests across `src/renderer/pet`, `src/main/computer-use` and the
+Mimi/bubble main tests passed. Desktop typecheck passed, `lint:baseline` was at
+baseline, and CI passed 18/18 on both PRs. Without the fix, the three new
+renderer tests fail. A local package of `6e31a25ec` (app.asar `dba91c83…`,
+signed with the local identity) is queued to install when CodeShell quits.
+Cases 14–17 wait for that install.
+
+Still open:
+
+- **Hover latency.** Her window becomes clickable only after the renderer reports
+  hover and main stops ignoring the mouse. A press right after the pointer
+  arrives can still reach the app below. Proposed fix: main checks
+  `screen.getCursorScreenPoint()` against her rect at a low rate while she is
+  shown.
+- **Bubble under the overlay while typing.** A focused bubble drops to the
+  `floating` level, and the full-display overlay stays at `screen-saver` and
+  calls `moveTop()` on every state publish. While the overlay is interactive (the
+  pointer on her, or her menu open), the bubble cannot be clicked.
+- Outlines are traced per band of rows, so the gap between a raised arm or leg
+  and the body is part of the outline.
 
 ## Boundaries
 

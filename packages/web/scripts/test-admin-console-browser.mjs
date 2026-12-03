@@ -107,6 +107,8 @@ async function mount({ width = 1440, theme = "light", role = "admin" } = {}) {
     });
     const json = (body, status = 200) =>
       route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+    if (pathname === "/api/v1/account/web/chat")
+      return json({ dialogs: [], model: null, tasksAvailable: true });
     if (pathname === "/fixture.js")
       return route.fulfill({ contentType: "text/javascript", body: js });
     if (pathname === "/fixture.css") return route.fulfill({ contentType: "text/css", body: css });
@@ -247,10 +249,10 @@ try {
       await page.evaluate(() => {
         const probe = globalThis.document.createElement("span");
         probe.style.background = "var(--accent)";
-        globalThis.document.querySelector(".website-admin-shell").append(probe);
+        globalThis.document.querySelector("dialog:modal").append(probe);
         const accent = globalThis.getComputedStyle(probe).backgroundColor;
         probe.remove();
-        const button = globalThis.document.querySelector(".website-button.primary");
+        const button = globalThis.document.querySelector("dialog:modal .website-button.primary");
         return globalThis.getComputedStyle(button).backgroundColor === accent;
       }),
       true,
@@ -380,10 +382,12 @@ try {
   recovering.state.holdUsers = null;
   await recovering.page.getByRole("button", { name: "重试读取", exact: true }).click();
   await recovering.page.getByRole("row").filter({ hasText: "member-01" }).waitFor();
+  await recovering.page.getByRole("button", { name: "关闭管理后台" }).click();
   await recovering.page.getByLabel("打开账号菜单", { exact: true }).click();
   await recovering.page.getByRole("button", { name: "管理后台", exact: true }).click();
   await recovering.page.getByText("账号总数", { exact: true }).waitFor();
   // Appearance lives in the account menu, as on Desktop; the explicit choice wins over the OS.
+  await recovering.page.getByRole("button", { name: "关闭管理后台" }).click();
   await recovering.page.getByLabel("打开账号菜单", { exact: true }).click();
   await recovering.page
     .getByRole("group", { name: "外观", exact: true })
@@ -393,12 +397,15 @@ try {
     await recovering.page.evaluate(() => globalThis.document.documentElement.dataset.theme),
     "dark",
   );
+  await recovering.page.getByRole("button", { name: "管理后台", exact: true }).click();
+  await recovering.page.getByText("账号总数", { exact: true }).waitFor();
   await shot(recovering.page, "1440-explicit-dark-overview");
 
   const member = await mount({ role: "member" });
   await member.page.goto(`${origin}/admin/users`);
   await member.page.getByText(/没有管理员权限/).waitFor();
   assert.equal(adminRequests(member.calls).length, 0);
+  await member.page.getByRole("button", { name: "关闭管理后台" }).click();
   await member.page.getByLabel("打开账号菜单", { exact: true }).click();
   assert.equal(await member.page.getByRole("button", { name: "管理后台", exact: true }).count(), 0);
   assert.deepEqual(errors, []);

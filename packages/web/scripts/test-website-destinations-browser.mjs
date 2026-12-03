@@ -149,6 +149,8 @@ async function mount(width = 1440, initial = "/app?target=choose") {
     if (url.pathname === "/api/v1/account/status")
       return json({ registrationAllowed: true, githubEnabled: false, features });
     if (url.pathname === "/api/v1/account/web/session") return json(session());
+    if (url.pathname === "/api/v1/account/web/chat")
+      return json({ dialogs: [], model: null, tasksAvailable: true });
     if (url.pathname === "/api/v1/account/web/overview") return json(session().overview);
     if (url.pathname === "/api/v1/account/web/passkeys")
       return json({
@@ -246,7 +248,7 @@ async function shot(page, name) {
 try {
   for (const width of [1440, 390, 320]) {
     const { page, calls, state } = await mount(width);
-    await page.getByRole("heading", { name: "选择云端或电脑" }).waitFor();
+    await page.getByRole("heading", { name: "我的电脑", exact: true }).waitFor();
     await page.getByRole("button", { name: "连接 我的 MacBook", exact: true }).waitFor();
     assert.equal(
       await page.getByRole("button", { name: "连接 家里的电脑", exact: true }).isDisabled(),
@@ -274,21 +276,32 @@ try {
       "the 管理 Passkey link must use the accent colour",
     );
     await shot(page, `destinations-${width}`);
-    await page.getByRole("button", { name: "进入云端" }).click();
+    assert.equal(await page.getByRole("button", { name: "进入云端" }).count(), 0);
+    await page.getByRole("button", { name: "关闭我的电脑" }).click();
+    const composer = page.getByLabel("任务内容", { exact: true });
+    await composer.fill("尚未发送的聊天草稿");
+    if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
+    await page.getByRole("button", { name: "我的电脑", exact: true }).click();
+    const devices = page.getByRole("dialog", { name: "我的电脑" });
+    await devices.waitFor();
+    assert.equal(await devices.evaluate((el) => el.matches(":modal")), true);
+    await page.keyboard.press("Escape");
+    await devices.waitFor({ state: "detached" });
+    assert.equal(await composer.inputValue(), "尚未发送的聊天草稿");
+    await composer.fill("");
+    if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
+    await page.getByRole("button", { name: "云端项目", exact: true }).click();
     await page.getByRole("heading", { name: "为第一个想法，建一个工作区" }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get("target"), "cloud");
     await shot(page, `cloud-first-workspace-${width}`);
-    await page.getByLabel("打开账号菜单").click();
-    await page.getByRole("button", { name: "云端与我的电脑", exact: true }).click();
-    await page.getByRole("heading", { name: "选择云端或电脑" }).waitFor();
-    assert.equal(new URL(page.url()).searchParams.get("target"), "choose");
+    await page.getByRole("button", { name: "我的电脑", exact: true }).click();
+    await page.getByRole("heading", { name: "我的电脑", exact: true }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("overlay"), "computers");
     state.hosts = [];
     await page.getByRole("button", { name: "刷新电脑列表" }).click();
     await page.getByRole("heading", { name: "还没有登录的电脑" }).waitFor();
     await shot(page, `destinations-empty-${width}`);
-    await page.getByLabel("打开账号菜单").click();
-    await page.getByRole("button", { name: "账号设置", exact: true }).click();
-    await page.getByRole("button", { name: "安全", exact: true }).click();
+    await page.getByRole("link", { name: "管理 Passkey", exact: true }).click();
     await page.getByRole("heading", { name: "安全", exact: true }).waitFor();
     await page.getByRole("region", { name: "Passkey", exact: true }).waitFor();
     assert.equal(
@@ -296,8 +309,8 @@ try {
       false,
       "Opening security and switching to a computer never creates a project",
     );
-    await page.getByRole("button", { name: "← 返回工作台", exact: true }).click();
-    await page.getByRole("heading", { name: "选择云端或电脑" }).waitFor();
+    await page.getByRole("button", { name: "关闭账号设置", exact: true }).click();
+    await page.getByRole("heading", { name: "我的电脑", exact: true }).waitFor();
     state.hosts = globalThis.structuredClone(hosts);
     await page.getByRole("button", { name: "刷新电脑列表" }).click();
     await page.getByRole("button", { name: "连接 我的 MacBook", exact: true }).waitFor();
@@ -325,6 +338,7 @@ try {
   );
   await stale.page.getByRole("button", { name: "连接 我的 MacBook", exact: true }).click();
   await claimStarted;
+  await stale.page.getByRole("button", { name: "关闭我的电脑" }).click();
   await stale.page.getByLabel("打开账号菜单").click();
   await stale.page.getByRole("button", { name: "退出登录", exact: true }).click();
   await stale.page.getByRole("heading", { name: "继续你的工作", exact: true }).waitFor();
@@ -339,6 +353,7 @@ try {
   await lateList.page.getByRole("button", { name: "连接 我的 MacBook", exact: true }).waitFor();
   lateList.state.holdList = true;
   await lateList.page.getByRole("button", { name: "刷新电脑列表" }).click();
+  await lateList.page.getByRole("button", { name: "关闭我的电脑" }).click();
   await lateList.page.getByLabel("打开账号菜单").click();
   await lateList.page.getByRole("button", { name: "退出登录", exact: true }).click();
   await lateList.page.getByRole("heading", { name: "继续你的工作", exact: true }).waitFor();
@@ -363,7 +378,7 @@ try {
           "logout fences late claim",
           "logout fences late directory",
           "explicit Cloud project link opens Cloud",
-          "account menu switches to computers without project creation",
+          "project navigation opens computers without project creation",
           "empty account opens security and Passkey settings",
           "empty desktop onboarding",
         ],

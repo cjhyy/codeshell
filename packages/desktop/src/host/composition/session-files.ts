@@ -10,9 +10,12 @@ type Command = "sessions/archive" | "sessions/deleteFiles";
 export function sessionFileOperations(
   storage: Promise<StateStorage>,
   changed: (id: string) => Promise<void>,
+  /** Output runs on its own lane; let in-flight appends land before files move. */
+  drainOutput: () => Promise<void> = async () => {},
 ) {
   const route = (command: Command) => async (input: Change, grant: BusinessGrant) => {
     const db = await storage;
+    await drainOutput();
     grant.assertCurrent();
     if (!(await db.request<boolean>(command, { input, permit: grant.permit })))
       throw Error("Session storage is unavailable");

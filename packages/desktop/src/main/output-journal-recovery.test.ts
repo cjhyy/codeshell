@@ -157,3 +157,61 @@ test("a committed journal that is still unreadable when read again is reported l
   ).rejects.toThrow("Output recovery journal is unavailable");
   expect(reads).toBe(2);
 });
+
+test("recovery appends the snapshot's uncommitted live deltas exactly once", async () => {
+  const root = sessionsRoot();
+  const id = `journal-tail-${Date.now()}-${Math.floor(Math.random() * 1e8)}`;
+  const manager = new SessionManager(root);
+  const session = manager.create(root, "fixture", "fixture", id);
+  session.transcript.appendMessage("user", "question");
+  manager.startSessionRun(session.state, "run");
+  const writer = new SessionOutputJournal(
+    root,
+    id,
+    "run",
+    session.transcript.getEvents().at(-1)!.id,
+  );
+  const snapshots = new SessionSnapshotStore({
+    coverage: new SessionOutputCoverageStore(() => root),
+  });
+  const handlers = new Map<string, (...args: any[]) => any>();
+  registerSessionTranscriptIpc({
+    handle: (channel, listener) => {
+      handlers.set(channel, listener);
+    },
+  });
+  const durable = (event: any) =>
+    snapshots.append(id, { ...event, outputCursor: writer.append(event) });
+  const live = (text: string) => snapshots.append(id, { type: "text_delta", text });
+  const recover = () =>
+    recoverDesktopOutputJournal({
+      read: (options) => handlers.get("sessions:outputJournal")!({}, id, options),
+      snapshot: async () => snapshots.get(id) as any,
+      canContinue: () => true,
+      latestObservedCursor: () => undefined,
+    });
+  try {
+    durable({ type: "session_started", sessionId: id, runId: "run", promptTokens: 0 });
+    durable({ type: "stream_request_start", turnNumber: 1, messageId: "reply" });
+    // Committed: live deltas, then their merged run and a checkpoint.
+    live("Hello ");
+    live("there");
+    const committed = writer.append({ type: "text_delta", text: "Hello there" });
+    snapshots.append(id, { type: "output_checkpoint", outputCursor: committed });
+    // Uncommitted: only in the snapshot's live tail.
+    live(", still ");
+    live("streaming");
+    expect(snapshots.get(id).liveTail).toEqual([
+      { type: "text_delta", text: ", still " },
+      { type: "text_delta", text: "streaming" },
+    ]);
+    const recovered = await recover();
+    const reply = recovered?.state.messages.filter((item) => item.kind === "assistant");
+    expect(reply?.map((item) => (item as { text: string }).text)).toEqual([
+      "Hello there, still streaming",
+    ]);
+    expect(recovered?.outputCursor).toBe(committed);
+  } finally {
+    rmSync(join(root, id), { recursive: true, force: true });
+  }
+});

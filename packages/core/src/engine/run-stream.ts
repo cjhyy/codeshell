@@ -6,6 +6,7 @@ import { outputJournalCutover, SessionOutputJournal } from "../session/output-jo
 import { outputCoverageIncarnation } from "../session/output-coverage-state.js";
 import { outputUserMessage } from "./run-output-user-message.js";
 import { stampStreamEvent } from "../session/stream-timing.js";
+import { isStreamDelta, OutputDeltaJournal } from "../session/output-delta-journal.js";
 
 export function createRunOutputJournalPolicy(
   manager: SessionManager,
@@ -76,6 +77,8 @@ export function buildWrappedOnStream(args: {
     onFailure: () => void;
     onIndependentFailure?: (incarnation: string) => void;
     allowLateMetadata?: (event: StreamEvent) => boolean;
+    /** Upper bound before streamed deltas are journaled without a durable event. */
+    deltaFlushMs?: number;
   };
 }): StreamCallback & { finish(): void } {
   const { userOnStream, getSession, setLatestTodos } = args;
@@ -94,75 +97,33 @@ export function buildWrappedOnStream(args: {
       /* Retain the live barrier when its durable marker also fails. */
     }
   };
-  // Every append reopens, verifies and fsyncs the Session journal: tens of ms
-  // once it is large or on-access scanned. Streamed deltas therefore commit in
-  // bounded batches; one append per delta held the worker's event loop for
-  // minutes while a child Agent streamed into a long-lived Session.
-  const deltaBatch = (commit: (events: StreamEvent[]) => string[]) => {
-    let pending: StreamEvent[] = [],
-      pendingBytes = 0,
-      lastBytes = 0;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const flush = () => {
-      if (timer) clearTimeout(timer);
-      timer = undefined;
-      const events = pending;
-      pending = [];
-      pendingBytes = 0;
-      if (!events.length) return;
-      const cursors = commit(events);
-      for (let index = 0; index < events.length; index++)
-        userOnStream?.({ ...events[index], outputCursor: cursors[index] });
-    };
-    const push = (event: StreamEvent) => {
-      const bytes = Buffer.byteLength(JSON.stringify(event));
-      // Each tool_use_args_delta carries the complete arguments so far, so a
-      // newer snapshot for the same call replaces a queued one. Only the last
-      // queued event is replaced, which keeps the arrival order intact.
-      const last = pending[pending.length - 1];
-      if (
-        event.type === "tool_use_args_delta" &&
-        last?.type === "tool_use_args_delta" &&
-        last.toolCallId === event.toolCallId &&
-        last.agentId === event.agentId
-      ) {
-        pendingBytes -= lastBytes;
-        pending.pop();
+  // Streamed deltas reach subscribers at once without a cursor; the journal
+  // keeps one merged record per run, committed with the next durable event
+  // or on a bounded timer (then a live output_checkpoint carries the cursor).
+  // One journal append per delta held the worker's event loop for minutes.
+  const parentOutput = new OutputDeltaJournal({
+    commit: (events) => {
+      try {
+        return journal!.appendBatch(events);
+      } catch (cause) {
+        failure();
+        throw cause;
       }
-      lastBytes = bytes;
-      if (pending.length && (pending.length >= 64 || pendingBytes + bytes > 256 * 1024)) flush();
-      pending.push({ ...event });
-      pendingBytes += bytes;
-      if (pendingBytes >= 256 * 1024) flush();
-      else if (!timer) {
-        timer = setTimeout(() => {
-          try {
-            flush();
-          } catch {
-            // flush fences storage failures itself; a consumer throw must
-            // not mark already durable output as damaged.
-          }
-        }, 8);
-        timer.unref?.();
-      }
-    };
-    return { push, flush };
-  };
-  const parentOutput = deltaBatch((events) => {
-    try {
-      return journal!.appendBatch(events);
-    } catch (cause) {
-      failure();
-      throw cause;
-    }
+    },
+    publish: (event) => userOnStream?.(event),
+    flushMs: args.outputJournal?.deltaFlushMs,
   });
-  const childOutput = deltaBatch((events) => {
-    try {
-      return childJournal!.appendBatch(events);
-    } catch (cause) {
-      failure(true);
-      throw cause;
-    }
+  const childOutput = new OutputDeltaJournal({
+    commit: (events) => {
+      try {
+        return childJournal!.appendBatch(events);
+      } catch (cause) {
+        failure(true);
+        throw cause;
+      }
+    },
+    publish: (event) => userOnStream?.(event),
+    flushMs: args.outputJournal?.deltaFlushMs,
   });
   // The two queues are never both non-empty: each flushes the other first, so
   // parent and child output keep their arrival order.
@@ -170,12 +131,6 @@ export function buildWrappedOnStream(args: {
     childOutput.flush();
     parentOutput.flush();
   };
-  // Streamed tool arguments arrive per provider chunk; batching them matters
-  // as much as text, since a large Write/Edit streams hundreds of snapshots.
-  const isDelta = (event: StreamEvent) =>
-    event.type === "text_delta" ||
-    event.type === "thinking_delta" ||
-    event.type === "tool_use_args_delta";
   const onStream: StreamCallback = (event) => {
     event = stampStreamEvent(args.prepareEvent?.(event) ?? event);
     if (!("agentId" in event && event.agentId) && args.outputJournal?.allowLateMetadata?.(event))
@@ -219,14 +174,8 @@ export function buildWrappedOnStream(args: {
           failure(true);
           throw error;
         }
-        if (isDelta(event)) return childOutput.push(event);
-        childOutput.flush();
-        try {
-          event = { ...event, outputCursor: childJournal.append(event) };
-        } catch (error) {
-          failure(true);
-          throw error;
-        }
+        if (isStreamDelta(event)) return childOutput.push(event);
+        event = { ...event, outputCursor: childOutput.commitWith(event) };
       }
       userOnStream?.(event);
       return;
@@ -295,14 +244,8 @@ export function buildWrappedOnStream(args: {
         failure();
         throw error;
       }
-      if (isDelta(event)) return parentOutput.push(event);
-      parentOutput.flush();
-      try {
-        event = { ...event, outputCursor: journal!.append(event) };
-      } catch (error) {
-        failure();
-        throw error;
-      }
+      if (isStreamDelta(event)) return parentOutput.push(event);
+      event = { ...event, outputCursor: parentOutput.commitWith(event) };
     }
     if (event.type === "task_update") {
       setLatestTodos(event.tasks);

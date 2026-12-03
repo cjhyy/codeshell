@@ -6,17 +6,17 @@ import {
 } from "@cjhyy/code-shell-core/internal/storage";
 import { reconcileSessionIndex } from "./session-index-reconcile.js";
 
-/** Single storage queue for this data root, shared by every registered domain. */
+/** Business-commit lane for this data root, shared by every registered domain.
+ * Index reconciliation runs on its own lane (`serveSessionIndexMaintenance`). */
 export function serveSessionIndexWorker(extra?: StorageWorkerHandlers): Promise<void> {
+  return serveStorageWorker(extra);
+}
+
+/** Index-maintenance lane: directory scans, reconciliation and fallback
+ * listings. Its own writer connection commits in short batches, so business
+ * commits never queue behind a scan. */
+export function serveSessionIndexMaintenance(): Promise<void> {
   return serveStorageWorker({
-    ...extra,
-    async initialize(ctx) {
-      if (ctx.db) {
-        reconcileSessionIndex(ctx.db, ctx.sessionsRoot);
-        await reconcileSessionHistory(ctx.db, ctx.sessionsRoot);
-      }
-      await extra?.initialize?.(ctx);
-    },
     async handle(ctx, command, payload) {
       if (command === "sessions/historyFallback") return listSessions(ctx.sessionsRoot);
       if (command === "sessions/reconcile") {
@@ -32,7 +32,6 @@ export function serveSessionIndexWorker(extra?: StorageWorkerHandlers): Promise<
         await reconcileSessionHistory(ctx.db, ctx.sessionsRoot, payload);
         return true;
       }
-      if (extra?.handle) return extra.handle(ctx, command, payload);
       throw new Error("Unknown storage command");
     },
   });

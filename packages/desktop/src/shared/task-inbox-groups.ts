@@ -1,0 +1,26 @@
+import type { TaskInboxRecordV1, TaskStatus } from "../main/task-inbox/task-inbox-types";
+
+/** Task page grouping, shared so Main can count groups the renderer will show. */
+export const TASK_INBOX_GROUPS = ["waiting", "running", "failed", "done"] as const;
+export type TaskInboxGroup = (typeof TASK_INBOX_GROUPS)[number];
+
+export function taskInboxGroup(status: TaskStatus): TaskInboxGroup {
+  if (status === "waiting" || status === "paused" || status === "interrupted") return "waiting";
+  if (status === "queued" || status === "running") return "running";
+  if (status === "failed") return "failed";
+  return "done";
+}
+
+/** Ordinary conversations and schedule definitions are navigation records, not background work. */
+export function isBackgroundWork(record: TaskInboxRecordV1): boolean {
+  return (
+    ["mimi-delegation", "subagent", "background-shell", "background-job"].includes(record.source) ||
+    record.capabilities.includes("verify") ||
+    (record.source === "session" && !!(record.automationId || record.parentSessionId))
+  );
+}
+
+/** Missing project IDs still have a useful workspace filter and visible path. */
+export function taskInboxProject(record: TaskInboxRecordV1): string {
+  return record.projectId ?? record.workspacePath ?? "";
+}

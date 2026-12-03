@@ -110,7 +110,7 @@ function createBridge() {
   bridge.workerRuns = new WorkerRunOwnership();
   bridge.mainOutput = new MainOutputPublisher({
     root: () => root,
-    latest: (id) => bridge.getSnapshot(id).outputCursor,
+    snapshots: bridge.snapshots,
     worker: () => {
       throw new Error("Owned replay must never enter the broadcast worker path");
     },
@@ -199,7 +199,11 @@ bridge.windows.add({
   isDestroyed: () => false,
   webContents: { id: 88, send: (...args) => foreign.push(args) },
 });
-const late = committed({ type: "text_delta", text: "late provider output" });
+// Streamed deltas are live-only, so the in-flight frame is a durable event.
+const late = committed({
+  type: "tool_use_start",
+  toolCall: { id: "late-provider-call", toolName: "Read", args: {} },
+});
 bridge.ingestOwnedExternalEvent(sessionId, {
   type: "background_agent_completed",
   agentId: "delegated-job",
@@ -210,14 +214,14 @@ bridge.ingestOwnedExternalEvent(sessionId, {
 });
 assert.equal(foreign.length, 0);
 assert.equal(envelopes.length, 2);
-assert.equal(envelopes[0].event.text, "late provider output");
+assert.equal(envelopes[0].event.toolCall.id, "late-provider-call");
 assert.equal(envelopes[1].event.type, "background_agent_completed");
 assert.equal(taps.length, 2);
 assert.ok(taps.every((entry) => entry.ownerWebContentsId === 77));
 assert.deepEqual(
   observed.map(({ id, event }) => [id, event.type, event.text]),
   [
-    [sessionId, "text_delta", "late provider output"],
+    [sessionId, "tool_use_start", undefined],
     [sessionId, "background_agent_completed", undefined],
   ],
 );
@@ -251,11 +255,7 @@ const recovered = await recoverDesktopOutputJournal({
 });
 assert.ok(recovered);
 assert.equal(recovered.outputCursor, envelopes[1].event.outputCursor);
-assert.ok(
-  recovered.state.messages.some(
-    (message) => message.kind === "assistant" && message.text.includes("late provider output"),
-  ),
-);
+assert.ok(JSON.stringify(recovered.state.messages).includes("late-provider-call"));
 assert.ok(
   recovered.state.messages.some(
     (message) => message.kind === "system" && message.text.includes("review passed"),
@@ -371,7 +371,10 @@ const liveWriter = new SessionOutputJournal(root, longId, "live-after-register")
 const pendingEvents = [
   { type: "session_started", sessionId: longId, runId: "live-after-register", promptTokens: 0 },
   { type: "stream_request_start", turnNumber: 1, messageId: "new-live-assistant" },
-  { type: "text_delta", text: "committed after cold registration" },
+  {
+    type: "tool_use_start",
+    toolCall: { id: "committed-after-cold-registration", toolName: "Read", args: {} },
+  },
 ].map((event) => ({ ...event, outputCursor: liveWriter.append(event) }));
 longCold.ingestOwnedExternalEvent(longId, { type: "goal_cleared" });
 assert.equal(envelopes.length, 4);

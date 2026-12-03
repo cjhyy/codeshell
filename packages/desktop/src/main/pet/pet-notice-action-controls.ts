@@ -32,10 +32,8 @@ type WorkerRequest = (
   options: { meta: { origin: "host"; producer: string } },
 ) => Promise<{ ok: true; result: unknown } | { ok: false; message: string; code?: number }>;
 
-/** The slice of the desktop external runtime service the actions use (trusted Main calls). */
+/** The slice of the desktop external runtime control the actions use (trusted Main calls). */
 export interface NoticeExternalRuntime {
-  get(sessionId: string): unknown;
-  isSessionRunning(sessionId: string): boolean;
   getGoal(sessionId: string): unknown;
   updateGoal(
     sessionId: string,
@@ -44,16 +42,23 @@ export interface NoticeExternalRuntime {
   deleteGoal(
     sessionId: string,
     expected: { expectedGoalId: string; expectedRevision: number },
-  ): { cleared: boolean };
+  ): { cleared: boolean } | Promise<{ cleared: boolean }>;
   send(
     sessionId: string,
     input: { text: string; displayText: string; clientMessageId: string },
   ): Promise<unknown>;
 }
 
+/** Synchronous external runtime state (Main's mirror). */
+export interface NoticeExternalState {
+  hasSession(sessionId: string): boolean;
+  isSessionRunning(sessionId: string): boolean;
+}
+
 export interface NoticeActionControlsDeps {
   worker: MobileRunBridge & { requestWorker: WorkerRequest };
   external: () => NoticeExternalRuntime | undefined;
+  externalState: NoticeExternalState;
   /** The projection's Sessions (run state). */
   sessions: () => ReadonlyArray<{ agentSessionId: string; runState?: string }>;
   longTasks: {
@@ -100,14 +105,13 @@ export function createNoticeActionControls(deps: NoticeActionControlsDeps): Noti
   };
   return {
     async goal(sessionId, runtime) {
-      if (runtime === "external") return liveGoal(deps.external()?.getGoal(sessionId));
+      if (runtime === "external") return liveGoal(await deps.external()?.getGoal(sessionId));
       return liveGoal(await request("agent/goalGet", { sessionId }));
     },
     sessionState(sessionId, runtime) {
       if (runtime === "external") {
-        const external = deps.external();
-        if (!external?.get(sessionId)) return "missing";
-        return external.isSessionRunning(sessionId) ? "running" : "idle";
+        if (!deps.externalState.hasSession(sessionId)) return "missing";
+        return deps.externalState.isSessionRunning(sessionId) ? "running" : "idle";
       }
       const session = deps.sessions().find((entry) => entry.agentSessionId === sessionId);
       // A Session the catalog no longer lists was deleted (or archived away).
@@ -154,7 +158,7 @@ export function createNoticeActionControls(deps: NoticeActionControlsDeps): Noti
     async deleteGoal(sessionId, runtime, expected) {
       const cas = { expectedGoalId: expected.goalId, expectedRevision: expected.revision };
       if (runtime === "external")
-        return deps.external()?.deleteGoal(sessionId, cas).cleared === true;
+        return (await deps.external()?.deleteGoal(sessionId, cas))?.cleared === true;
       const result = (await request("agent/goalDelete", { sessionId, ...cas })) as {
         deleted?: unknown;
       };

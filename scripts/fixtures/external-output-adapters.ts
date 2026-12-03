@@ -1,5 +1,6 @@
 // Native fixture bundles the real Main adapters; public compiled packages stay external.
 export { ExternalRuntimeService } from "../../packages/desktop/src/main/external-runtime-service.js";
+export { ExternalRuntimeMirror } from "../../packages/desktop/src/main/external-runtime-control.js";
 export { SessionSnapshotStore } from "../../packages/desktop/src/main/SessionSnapshotStore.js";
 export { publishOwnedExternalStream } from "../../packages/desktop/src/main/owned-external-stream.js";
 export { registerSessionTranscriptIpc } from "../../packages/desktop/src/main/session-transcript-ipc.js";

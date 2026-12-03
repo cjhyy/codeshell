@@ -2,7 +2,7 @@ import { forgetComputerUseSession } from "../computer-use/service.js";
 import { ipcMain, session } from "electron";
 import type { AgentBridge } from "../agent-bridge.js";
 import type { createDesktopHost } from "../desktop-host/main.js";
-import type { ExternalRuntimeService } from "../external-runtime-service.js";
+import type { ExternalRuntimeControl } from "../external-runtime-control.js";
 import type { NativeMediaProtocol } from "../hosted-media-protocol.js";
 import type { QuickChatOwnershipRegistry } from "../quick-chat-ownership.js";
 import type { RendererBrowserSessionAccess } from "../renderer-browser-session-access.js";
@@ -46,7 +46,7 @@ export function registerSessionLifecycle({
   rendererBrowserSessionAccess: Pick<RendererBrowserSessionAccess, "forgetSession">;
   mediaPreviewService: Pick<NativeMediaProtocol, "releaseSession">;
   bridge(): AgentBridge | null;
-  external(): ExternalRuntimeService | null;
+  external(): Pick<ExternalRuntimeControl, "stop"> | null;
   deleted(id: string): Promise<unknown>;
   quickChatOwnership: QuickChatOwnershipRegistry;
   quickChatsReady: Promise<unknown>;

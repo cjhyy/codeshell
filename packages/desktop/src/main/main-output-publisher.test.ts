@@ -28,7 +28,7 @@ function fixture() {
   };
   const publisher = new MainOutputPublisher({
     root: () => root,
-    latest: () => latest,
+    snapshots: { latestOutputCursor: () => latest, liveTail: () => [] },
     worker: (_id, event) => apply(event),
   });
   return { root, writer, publisher, applied, apply };
@@ -64,4 +64,42 @@ test("a submitted worker or an already-running Main Session cannot skip unseen o
   const source = f.publisher.capture("session", (event) => f.apply(event as StreamEvent));
   source.publish({ type: "error", error: "active producer failed" });
   expect(f.applied.filter((event) => event.type === "text_delta")).toHaveLength(512);
+});
+
+test("a join publishes only the unseen part of a merged delta run and absorbs its checkpoint", () => {
+  const root = mkdtempSync(join(tmpdir(), "main-output-tail-"));
+  roots.push(root);
+  const manager = new SessionManager(root);
+  const session = manager.create(root, "test", "test", "session");
+  manager.startSessionRun(session.state, "run");
+  const writer = new SessionOutputJournal(root, "session", "run");
+  const start = writer.append({ type: "stream_request_start", turnNumber: 1 });
+  const applied: StreamEvent[] = [];
+  let latest: string | undefined = start;
+  const publisher = new MainOutputPublisher({
+    root: () => root,
+    snapshots: {
+      latestOutputCursor: () => latest,
+      // "Hello " reached this Main live; "there" was still in flight.
+      liveTail: () => [{ type: "text_delta", text: "Hello " }],
+    },
+    worker: (_id, event) => {
+      latest = event.outputCursor;
+      applied.push(event);
+      return true;
+    },
+  });
+  const source = publisher.capture("session", (event) => {
+    applied.push(event as StreamEvent);
+    return true;
+  });
+  const run = writer.append({ type: "text_delta", text: "Hello there" });
+  source.publish({ type: "error", error: "independent" });
+  expect(applied.map((event) => [event.type, (event as { text?: string }).text])).toEqual([
+    ["text_delta", "there"],
+    ["error", undefined],
+  ]);
+  expect(publisher.observeWorker("session", { type: "output_checkpoint", outputCursor: run })).toBe(
+    false,
+  );
 });

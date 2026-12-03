@@ -28,6 +28,7 @@ import {
 import {
   admitPersistentPublishedOutputHead,
   initializePublishedOutputHead,
+  outputJournalHeadName,
   readPublishedOutputHead,
   updatePublishedOutputHead,
   type OutputHeadPin,
@@ -96,6 +97,7 @@ interface VerifiedFile {
 // affects performance only; the journal is always sufficient to rebuild them.
 const verifiedFiles = new Map<string, VerifiedFile>();
 const MAX_VERIFIED_FILES = 16;
+const MAX_EXTENDED_CHECKPOINTS = 4096;
 type OutputFile = number | SegmentedOutputFile;
 const outputSize = (fd: OutputFile): number =>
   typeof fd === "number" ? fstatSync(fd).size : fd.currentSize();
@@ -103,6 +105,51 @@ function fileStamp(fd: OutputFile): string {
   if (typeof fd !== "number") return fd.stamp();
   const stat = fstatSync(fd, { bigint: true });
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+/**
+ * Cheap identity of everything owner verification reads: the canonical root,
+ * the Session directory, the repair barrier, state.json and the published
+ * watermark. Captured BEFORE a full verification, so a change racing that
+ * verification can only cause another full check, never a stale success.
+ */
+interface OwnerKey {
+  base: string;
+  head: string;
+}
+function metadataStamp(path: string): string {
+  try {
+    const at = lstatSync(path, { bigint: true });
+    if (at.isSymbolicLink()) return "symlink";
+    return `${at.dev}:${at.ino}:${at.size}:${at.mtimeNs}:${at.ctimeNs}`;
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return "absent";
+    throw cause;
+  }
+}
+function headStamp(
+  location: ReturnType<typeof sessionLocation>,
+  state: ReturnType<typeof sessionLocation>["state"],
+): string {
+  const pin = state.outputJournalHead;
+  if (!pin || pin.version === 1) return "inline";
+  return metadataStamp(join(location.directory, outputJournalHeadName(pin)));
+}
+function ownerKey(
+  location: ReturnType<typeof sessionLocation>,
+  state: ReturnType<typeof sessionLocation>["state"],
+): OwnerKey {
+  const directory = lstatSync(location.directory, { bigint: true });
+  return {
+    base: [
+      realpathSync.native(location.root),
+      directory.isDirectory() && !directory.isSymbolicLink()
+        ? `${directory.dev}:${directory.ino}`
+        : "invalid",
+      metadataStamp(join(location.directory, "output-journal-repair-pending.json")),
+      metadataStamp(location.statePath),
+    ].join("|"),
+    head: headStamp(location, state),
+  };
 }
 interface Cursor extends Position {
   identity: string;
@@ -294,11 +341,12 @@ function* lines(
   start: number,
   end: number,
   maxRecordBytes = MAX_RECORD_BYTES,
+  chunkBytes = CHUNK_BYTES,
 ): Generator<{ text: string; end: number; raw: Buffer }> {
   let offset = start;
   let pending = Buffer.alloc(0);
   while (offset < end) {
-    const buffer = Buffer.alloc(Math.min(CHUNK_BYTES, end - offset));
+    const buffer = Buffer.alloc(Math.min(chunkBytes, end - offset));
     const n =
       typeof fd === "number"
         ? readSync(fd, buffer, 0, buffer.length, offset)
@@ -540,7 +588,15 @@ export function readOutputJournalLegacyBase(
   return { complete: false, events: [] };
 }
 function readHeader(fd: number, location: ReturnType<typeof sessionLocation>) {
-  const first = lines(fd, 0, Math.min(fstatSync(fd).size, MAX_RECORD_BYTES + 1)).next();
+  // The header is a few hundred bytes; read it in small chunks, not a full
+  // 64 KiB record chunk, since every sibling append re-proves it.
+  const first = lines(
+    fd,
+    0,
+    Math.min(fstatSync(fd).size, MAX_RECORD_BYTES + 1),
+    MAX_RECORD_BYTES,
+    4096,
+  ).next();
   if (first.done) throw new JournalError("incomplete", "Missing output journal header");
   const header = JSON.parse(first.value.text) as Header;
   if (
@@ -721,6 +777,49 @@ function verifiedFile(fd: OutputFile, file: string, start: Position, size: numbe
       verifiedFiles.delete(verifiedFiles.keys().next().value!);
   }
   return result;
+}
+/**
+ * Carry the process-wide proof forward across our own append, so a sibling
+ * writer or reader of the same file need not rescan the committed prefix.
+ * Only a proof of exactly the bytes we appended to is extended; anything
+ * else (another writer, a storage reshape) drops it and forces a rescan.
+ */
+function extendVerifiedFile(
+  file: string,
+  previousStamp: string,
+  previous: Position,
+  next: Position,
+  stamp: string,
+  reshaped: boolean,
+): void {
+  const cached = verifiedFiles.get(file);
+  if (!cached) return;
+  if (
+    reshaped ||
+    cached.stamp !== previousStamp ||
+    cached.head.sequence !== previous.sequence ||
+    cached.head.offset !== previous.offset ||
+    cached.head.hash !== previous.hash
+  ) {
+    verifiedFiles.delete(file);
+    return;
+  }
+  // Every committed head a writer may still hold stays an exact checkpoint,
+  // so a sibling's position check reads nothing. Thin interior points when
+  // the list grows; any committed checkpoint subset remains a valid proof.
+  const checkpoints = cached.checkpoints;
+  checkpoints.push({ ...next, committed: true });
+  if (checkpoints.length > MAX_EXTENDED_CHECKPOINTS) {
+    const thinned = checkpoints.filter(
+      (_, index) => index === 0 || index >= checkpoints.length - 64 || index % 2 === 0,
+    );
+    checkpoints.splice(0, checkpoints.length, ...thinned);
+  }
+  cached.head = next;
+  cached.stamp = stamp;
+  cached.requiresHead = true;
+  verifiedFiles.delete(file);
+  verifiedFiles.set(file, cached);
 }
 function verifyPosition(
   fd: OutputFile,
@@ -1056,6 +1155,10 @@ export class SessionOutputJournal {
   private position: Position;
   private readonly fileIdentity: { dev: number; ino: number };
   private verifiedStamp: string;
+  /** Last full owner verification and the metadata identity it was proved against. */
+  private ownerMemo?: { key: OwnerKey; current: ReturnType<typeof sessionLocation> };
+  /** Header proof of the anchor file, valid while its stamp and the owner proof hold. */
+  private headerMemo?: { stamp: string; loaded: ReturnType<typeof readHeader> };
   readonly identityPin: string;
   constructor(
     root: string,
@@ -1256,6 +1359,25 @@ export class SessionOutputJournal {
     }
   }
   private assertOwner(allowUnpinned = false): ReturnType<typeof sessionLocation> {
+    const memo = this.ownerMemo;
+    if (memo && (allowUnpinned || this.position !== undefined)) {
+      const key = ownerKey(this.location, memo.current.state);
+      if (key.base === memo.key.base && key.head === memo.key.head) return memo.current;
+    }
+    const key = ownerKey(this.location, memo?.current.state ?? this.location.state);
+    this.ownerMemo = undefined;
+    this.headerMemo = undefined;
+    const current = this.verifyOwner(allowUnpinned);
+    // An unpinned admission proof says nothing about a later pinned watermark.
+    if (!allowUnpinned && this.position !== undefined) this.ownerMemo = { key, current };
+    return current;
+  }
+  /** Our own watermark write moved the head file; the rest of the proof is unchanged. */
+  private ownerHeadWritten(current: ReturnType<typeof sessionLocation>): void {
+    if (this.ownerMemo?.current === current)
+      this.ownerMemo.key = { ...this.ownerMemo.key, head: headStamp(this.location, current.state) };
+  }
+  private verifyOwner(allowUnpinned: boolean): ReturnType<typeof sessionLocation> {
     const current = sessionLocation(this.location.root, this.location.state.sessionId!);
     if (current.state.outputRecoveryIncomplete)
       throw new JournalError(
@@ -1306,9 +1428,10 @@ export class SessionOutputJournal {
     const current = verified ?? this.assertOwner(true);
     const head = { version: 1 as const, identity: this.identity, ...position };
     const pin = current.state.outputJournalHead;
-    if (pin?.version === 2 || pin?.version === 3)
+    if (pin?.version === 2 || pin?.version === 3) {
       updatePublishedOutputHead(current.directory, pin, head);
-    else {
+      this.ownerHeadWritten(current);
+    } else {
       const next = initializePublishedOutputHead(current.directory, head);
       const patch = {
         outputJournalHead: next,
@@ -1321,6 +1444,8 @@ export class SessionOutputJournal {
   }
   private persistProof(patch: Partial<ReturnType<typeof sessionLocation>["state"]>): void {
     const current = this.assertOwner(true);
+    this.ownerMemo = undefined;
+    this.headerMemo = undefined;
     const temporary = join(this.location.directory, `.output-pin-${randomUUID()}.tmp`);
     let fd: number | undefined;
     try {
@@ -1413,7 +1538,11 @@ export class SessionOutputJournal {
         (!current.state.outputJournalStorage && stat.size < this.position.offset)
       )
         invalid("Output journal changed under its owner");
-      const loaded = readHeader(fd, current);
+      const anchorStamp = fileStamp(fd);
+      const loaded =
+        this.headerMemo?.stamp === anchorStamp && this.ownerMemo?.current === current
+          ? this.headerMemo.loaded
+          : readHeader(fd, current);
       if (current.state.outputJournalStorage)
         storage = new SegmentedOutputFile(
           fd,
@@ -1465,7 +1594,9 @@ export class SessionOutputJournal {
         if (eventEnd) cursors.push(token(this.identity, next));
       }
       const nextBytes = next.offset - this.position.offset;
+      let reshaped = false;
       if (!storage && shouldSegmentOutput(this.position.offset, nextBytes)) {
+        reshaped = true;
         const headPin = current.state.outputJournalHead!;
         const pin = initializeOutputStorage(
           fd,
@@ -1494,6 +1625,7 @@ export class SessionOutputJournal {
           nextBytes,
         )
       ) {
+        reshaped = true;
         const pin = storage.pin;
         storage.close();
         storage = undefined;
@@ -1536,8 +1668,13 @@ export class SessionOutputJournal {
             // A failed acknowledgement retains pending/invalid coverage. This
             // observational proof must never revoke the next model run.
           }
+      // `stamp` is the file identity observed (and, if needed, rescanned)
+      // under this lock just before our write.
+      const previous = this.position;
       this.position = next;
       this.verifiedStamp = fileStamp(storage ?? fd);
+      if (this.ownerMemo?.current === current) this.headerMemo = { stamp: fileStamp(fd), loaded };
+      extendVerifiedFile(this.location.file, stamp, previous, next, this.verifiedStamp, reshaped);
       return cursors;
     } finally {
       if (activeFd !== undefined) closeSync(activeFd);

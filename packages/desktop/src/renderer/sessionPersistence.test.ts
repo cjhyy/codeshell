@@ -665,3 +665,47 @@ test("skipping the same queued snapshot still retries a failed durable write", a
   await persistence.flush();
   expect(writes).toEqual([JSON.stringify(state), JSON.stringify(state)]);
 });
+
+test("a scoped flush stages and persists only its conversation, ahead of other queued writes", async () => {
+  const writes: string[] = [];
+  const inFlight = deferred<void>();
+  const { persistence } = fixture({
+    writeTranscript: async ({ sessionId, value }) => {
+      writes.push(`${sessionId}:${value}`);
+      if (value === "in-flight") await inFlight.promise;
+    },
+  });
+  await persistence.initialize();
+  const staged: Array<string | undefined> = [];
+  persistence.subscribeBeforeFlush((scope) => staged.push(scope?.bucket));
+  persistence.saveTranscript("project", "busy", "in-flight");
+  persistence.saveTranscript("project", "other", "queued");
+  persistence.saveTranscript("project", "mine", "draft");
+  let done = false;
+  const flushed = persistence.flush({ bucket: "project::mine" }).then(() => {
+    done = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(staged).toEqual(["project::mine"]);
+  // The write already crossing IPC is never reordered.
+  expect(done).toBe(false);
+  inFlight.resolve();
+  await flushed;
+  expect(writes.slice(0, 2)).toEqual(["busy:in-flight", "mine:draft"]);
+  await persistence.flush();
+  expect(writes).toEqual(["busy:in-flight", "mine:draft", "other:queued"]);
+});
+
+test("a scoped flush rejects when its conversation's write fails and keeps it queued", async () => {
+  let fail = true;
+  const { persistence } = fixture({
+    writeTranscript: async () => {
+      if (fail) throw new Error("disk full");
+    },
+  });
+  await persistence.initialize();
+  persistence.saveTranscript("project", "mine", "draft");
+  await expect(persistence.flush({ bucket: "project::mine" })).rejects.toThrow("disk full");
+  fail = false;
+  await persistence.flush({ bucket: "project::mine" });
+});

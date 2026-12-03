@@ -1,5 +1,7 @@
 import { goalReplyKey } from "../shared/goal-questions.js";
 import { askUserApprovalRequest } from "./external-runtime-approvals.js";
+import type { ExternalRuntimeSessionView } from "./external-runtime-control.js";
+import { ExternalRuntimeViews, observedLifecycle } from "./external-runtime-views.js";
 /**
  * Desktop wiring for external Agent Runtimes (Codex / Claude Code).
  *
@@ -18,15 +20,16 @@ import { askUserApprovalRequest } from "./external-runtime-approvals.js";
  *     untrusted project's rules must be stripped. Desktop owns the trust store,
  *     so it resolves the real value rather than letting a default decide.
  */
-import type { BrowserWindow } from "electron";
-import { lstatSync } from "node:fs";
 import { ExternalRuntimeProfileControl } from "./external-runtime-profile-control.js";
 import {
   createExternalRuntimeToolSurface,
   externalRuntimePermissionPolicy,
-  type ExternalRuntimeToolProfile,
 } from "./external-runtime-tool-profile.js";
-import { join } from "node:path";
+import {
+  ExternalRuntimeToolPresets,
+  type ExternalRuntimeToolPreset,
+} from "./external-runtime-tool-presets.js";
+import { submissionHooks } from "./external-runtime-main-callbacks.js";
 import { startExternalRuntimeSession } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import {
   answerCodexUserInput,
@@ -40,8 +43,6 @@ import type {
   ExternalRuntimeSession,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import {
-  sessionsRoot,
-  SessionManager,
   type GoalConfig,
   type PermissionMode,
   type SessionProjectBinding,
@@ -52,7 +53,6 @@ import { isFeatureEnabled, type ToolVisibilityInputs } from "@cjhyy/code-shell-c
 import {
   canonicalKey,
   needsIndependentOutput,
-  SessionOutputPublisher,
   withModelTraceContext,
   BackgroundContinuationController,
   type BackgroundResultDelivery,
@@ -61,7 +61,9 @@ import { getTrustCachedSync } from "./trust-store.js";
 import { dlog } from "./desktop-logger.js";
 import { createCodexLaunchResolver, type CodexLaunch } from "./external-runtime-launch.js";
 import {
+  ColdSessionOutput,
   ExternalRuntimeSessionRecorder,
+  externalRecoverySessionIdentity,
   readExternalRuntimeBinding,
   writeExternalRuntimeBinding,
   type ExternalRuntimeTurnOutcome,
@@ -92,7 +94,6 @@ import {
 import { startExternalRuntimeTrace } from "./external-runtime-tracing.js";
 import type { ExternalRuntimeServiceDeps } from "./external-runtime-service-deps.js";
 import { assertOutputHistoryWriteAvailable } from "./session-output-history-lease.js";
-import { ExternalRuntimeDeltaBuffer } from "./external-runtime-delta-buffer.js";
 import { notifyRunInterrupted, notifyRunStopRequested } from "./run-stop-signals.js";
 import { computerUseActionOf } from "../shared/computer-use-approval.js";
 import {
@@ -141,15 +142,6 @@ export type DesktopExternalRuntimeTurnInput = ExternalRuntimeTurnInput & {
   trigger?: SessionRunTrigger;
 };
 
-export interface ExternalRuntimeSubmissionHooks {
-  /** Revalidate host authority inside the actual queue, before any input/Goal mutation. */
-  beforeInput: () => Promise<void>;
-  /** Synchronous final socket/selection fence after the asynchronous checks. */
-  assertInputOwner?: () => void;
-  /** Observational ack only after the canonical user and journal have committed. */
-  accepted: () => void;
-}
-
 export interface ExternalRuntimeStartRequest {
   kind: ExternalRuntimeKind;
   sessionId: string;
@@ -164,18 +156,19 @@ export interface ExternalRuntimeStartRequest {
   initialContext?: string;
   developerInstructions?: string;
   /** Main-owned capability restriction; never supplied by renderer/provider input. */
-  toolProfile?: ExternalRuntimeToolProfile;
+  toolProfile?: ExternalRuntimeToolPreset;
   /**
    * Digital human to pin on the canonical Session (a new Session's first run).
    * Omitted means "keep the persisted pin"; Main resolves it either way.
    */
   workspaceProfile?: string;
-  /** The renderer window that owns this session's host-loopback surface. */
-  ownerWindow?: BrowserWindow;
-  /** Host request authority, checked only until startup completes; never a turn lease. */
-  assertStartAuthority?: () => void;
-  /** Refresh durable workspace/model authority before the synchronous native document check. */
-  refreshStartAuthority?: () => Promise<void>;
+  /** The renderer that owns this session's host-loopback surface. */
+  ownerWebContentsId?: number;
+  /**
+   * Caller authority, checked through `mainCallbacks.authorizeStart` only until startup
+   * completes; never a turn lease.
+   */
+  startAuthority?: string;
 }
 
 interface ExternalRuntimeAuthority {
@@ -256,6 +249,8 @@ export class ExternalRuntimeService {
         carryOver?: number;
       };
       goalToolsAvailable: boolean;
+      /** Increments per start; Main compares it instead of session object identity. */
+      runtimeEpoch: number;
     }
   >();
   /** Serializes start/stop for one business id, including concurrent IPC calls. */
@@ -291,10 +286,17 @@ export class ExternalRuntimeService {
   private backgroundWorkUnsubscribe?: () => void;
   private readonly prepareCodexLaunch: (cwd: string) => Promise<CodexLaunch>;
   private readonly goals: ExternalRuntimeGoals;
+  private readonly toolPresets = new ExternalRuntimeToolPresets();
   private readonly goalEventScopes = new Map<string, (event: StreamEvent) => void>();
+  private readonly views = new ExternalRuntimeViews((sessionId) => ({
+    entry: this.sessions.get(sessionId),
+    retained: this.retainedBackgroundOwners.get(sessionId),
+  }));
+  private runtimeEpochs = 0;
 
   constructor(private readonly deps: ExternalRuntimeServiceDeps) {
     this.goals = new ExternalRuntimeGoals((sessionId, event) => {
+      this.views.refreshGoal(sessionId, () => this.goals.get(sessionId));
       const owned = this.goalEventScopes.get(sessionId);
       if (owned) owned(event);
       else this.emitSafely(sessionId, event);
@@ -327,6 +329,13 @@ export class ExternalRuntimeService {
     }
   }
 
+  /** Serializable per-session state for Main's mirror; see `external-runtime-control.ts`. */
+  subscribeViews(
+    listener: (sessionId: string, view: ExternalRuntimeSessionView | undefined) => void,
+  ): () => void {
+    return this.views.subscribe(listener);
+  }
+
   /** Whether the product currently permits an external runtime at all. */
   isEnabled(): boolean {
     return isFeatureEnabled(this.deps.featureFlags(), "external_agent_runtime");
@@ -337,25 +346,13 @@ export class ExternalRuntimeService {
     return isFeatureEnabled(this.deps.featureFlags(), "external_host_tools");
   }
 
-  get(sessionId: string): ExternalRuntimeSession | undefined {
-    return this.sessions.get(sessionId)?.session;
-  }
-
-  hasSession(sessionId: string): boolean {
-    return this.sessions.has(sessionId);
-  }
-
-  /** Live runtimes a renderer owns, replayed to it after a reload. */
-  ownedSessionIds(ownerWebContentsId: number): string[] {
-    return [...this.sessions]
-      .filter(
-        ([, entry]) => entry.lifecycle.active && entry.ownerWebContentsId === ownerWebContentsId,
-      )
-      .map(([sessionId]) => sessionId);
+  /** The current view of one Session, as published to subscribers. */
+  view(sessionId: string): ExternalRuntimeSessionView | undefined {
+    return this.views.view(sessionId);
   }
 
   /** Allocation alone is not live work; task projections need the authoritative turn state. */
-  isSessionRunning(sessionId: string): boolean {
+  private isSessionRunning(sessionId: string): boolean {
     const entry = this.sessions.get(sessionId);
     return (
       !!entry?.lifecycle.active && (entry.lifecycle.turnActive || entry.lifecycle.goalRunActive)
@@ -453,8 +450,8 @@ export class ExternalRuntimeService {
    * restart it and discard richer instructions supplied by the chat renderer.
    */
   isCompatible(request: ExternalRuntimeStartRequest): boolean {
-    if (request.ownerWindow?.isDestroyed?.()) return false;
-    const ownerId = request.ownerWindow?.webContents.id;
+    if (this.ownerClosed(request)) return false;
+    const ownerId = request.ownerWebContentsId;
     this.assertOwner(request.sessionId, ownerId);
     const entry = this.sessions.get(request.sessionId);
     return (
@@ -467,10 +464,13 @@ export class ExternalRuntimeService {
     );
   }
 
-  /** Canonical project root for validating renderer-supplied turn attachments. */
-  getCwd(sessionId: string, callerWebContentsId?: number): string | undefined {
-    this.assertOwner(sessionId, callerWebContentsId);
-    return this.sessions.get(sessionId)?.cwd;
+  private async authorizeStart(startAuthority: string | undefined): Promise<void> {
+    if (startAuthority !== undefined) await this.deps.mainCallbacks!.authorizeStart(startAuthority);
+  }
+
+  private ownerClosed(request: ExternalRuntimeStartRequest): boolean {
+    const id = request.ownerWebContentsId;
+    return id !== undefined && this.deps.ownerAlive?.(id) === false;
   }
 
   private assertOwner(sessionId: string, callerWebContentsId?: number): void {
@@ -505,6 +505,9 @@ export class ExternalRuntimeService {
     return this.enqueueLifecycle(sessionId, operation);
   }
 
+  /** One long-lived producer for cold Session output (see ColdSessionOutput). */
+  private readonly coldOutput = new ColdSessionOutput();
+
   private emitSafely(sessionId: string, event: StreamEvent): void {
     if (needsIndependentOutput(event)) {
       const entry = this.sessions.get(sessionId);
@@ -514,10 +517,7 @@ export class ExternalRuntimeService {
         // not allocate a CLI or borrow a prior runtime's asynchronous identity.
         event = entry
           ? entry.recorder.recordIndependentOutput(event)
-          : (new SessionOutputPublisher(() => sessionsRoot(), "host").project(
-              sessionId,
-              event,
-            ) as StreamEvent);
+          : this.coldOutput.publish(sessionId, event);
       } catch (error) {
         // Never publish an unjournaled visible event or attach a late source
         // to a replacement Session. The existing failure path retains its fence.
@@ -530,6 +530,8 @@ export class ExternalRuntimeService {
       const entry = this.sessions.get(sessionId);
       if (entry) entry.queuedAtTerminal = this.queuedTurns(entry);
     }
+    // Main's mirror sees run/queue changes before any listener reacts to the event.
+    this.views.publish(sessionId);
     try {
       this.deps.emit(sessionId, event);
     } catch (error) {
@@ -552,6 +554,7 @@ export class ExternalRuntimeService {
     active: boolean,
     ownerWebContentsId?: number,
   ): void {
+    this.views.publish(sessionId);
     try {
       this.deps.sessionStateChanged?.(sessionId, active, ownerWebContentsId);
     } catch (error) {
@@ -630,6 +633,7 @@ export class ExternalRuntimeService {
     }
     if (!preserveBackgroundWork) {
       this.retainedBackgroundOwners.delete(sessionId);
+      this.views.publish(sessionId);
       this.backgroundWakePaused.delete(sessionId);
       this.recoveryContinuations.delete(sessionId);
       try {
@@ -773,7 +777,7 @@ export class ExternalRuntimeService {
     return this.enqueueRuntimeStart(request.sessionId, () => {
       const entry = this.sessions.get(request.sessionId);
       const recovered = this.recoveryContinuations.get(request.sessionId);
-      if (recovered && recovered.identity !== this.recoverySessionIdentity(request.sessionId))
+      if (recovered && recovered.identity !== externalRecoverySessionIdentity(request.sessionId))
         throw new Error("Recovered runtime Session identity changed");
       const configuration = entry?.continuationConfiguration ?? recovered?.configuration;
       const continuation = {
@@ -796,18 +800,18 @@ export class ExternalRuntimeService {
   private async ensureExclusive(
     request: ExternalRuntimeStartRequest,
   ): Promise<ExternalRuntimeSession> {
-    if (request.refreshStartAuthority) await request.refreshStartAuthority();
-    request.assertStartAuthority?.();
+    await this.authorizeStart(request.startAuthority);
+    this.toolPresets.beginRun(request.sessionId, request.toolProfile);
     if (!this.isEnabled()) {
       throw new Error(
         "External Agent Runtimes are disabled. Enable the `external_agent_runtime` " +
           "feature flag to run a session on Codex or Claude Code.",
       );
     }
-    if (request.ownerWindow?.isDestroyed?.()) {
+    if (this.ownerClosed(request)) {
       throw new Error(`external runtime owner window is closed: ${request.sessionId}`);
     }
-    const ownerId = request.ownerWindow?.webContents.id;
+    const ownerId = request.ownerWebContentsId;
     this.assertOwner(request.sessionId, ownerId);
     const entry = this.sessions.get(request.sessionId);
     // A faulted runtime is never reused: the caller has already been told its
@@ -821,8 +825,7 @@ export class ExternalRuntimeService {
       entry.workspaceProfile ===
         requestedExternalRuntimeProfile(request.sessionId, request.workspaceProfile)
     ) {
-      if (request.refreshStartAuthority) await request.refreshStartAuthority();
-      request.assertStartAuthority?.();
+      await this.authorizeStart(request.startAuthority);
       return entry.session;
     }
     return this.startExclusive(request);
@@ -834,10 +837,10 @@ export class ExternalRuntimeService {
     assertOutputHistoryWriteAvailable(request.sessionId);
     // Do not retain a paired socket's startup grant in the long-lived runtime
     // hooks. A disconnect after successful startup must not revoke its work.
-    const { assertStartAuthority, refreshStartAuthority, ...runtimeRequest } = request;
+    const { startAuthority, ...runtimeRequest } = request;
     request = runtimeRequest;
-    if (refreshStartAuthority) await refreshStartAuthority();
-    assertStartAuthority?.();
+    const toolProfile = this.toolPresets.profile(request.sessionId, request.toolProfile);
+    await this.authorizeStart(startAuthority);
     if (!this.isEnabled()) {
       throw new Error(
         "External Agent Runtimes are disabled. Enable the `external_agent_runtime` " +
@@ -845,7 +848,7 @@ export class ExternalRuntimeService {
       );
     }
 
-    const ownerId = request.ownerWindow?.webContents.id;
+    const ownerId = request.ownerWebContentsId;
     this.assertOwner(request.sessionId, ownerId);
 
     let authority: ExternalRuntimeAuthority;
@@ -862,23 +865,21 @@ export class ExternalRuntimeService {
     // old CLI running with authority the user has just withdrawn.
     if (previous && (!authority.projectTrusted || previous.authority.key !== authority.key)) {
       await this.stopExclusive(request.sessionId);
-      if (refreshStartAuthority) await refreshStartAuthority();
-      assertStartAuthority?.();
+      await this.authorizeStart(startAuthority);
     }
 
     // Do not tear down a usable runtime or reserve its replacement until the
     // replacement's program and working directory have passed preflight.
     const codexLaunch =
       request.kind === "codex" ? await this.prepareCodexLaunch(request.cwd) : undefined;
-    if (refreshStartAuthority) await refreshStartAuthority();
-    assertStartAuthority?.();
+    await this.authorizeStart(startAuthority);
 
     // Environment recovery can wait for a shell. Recheck the caller's authority
     // after that wait, before closing a live runtime or spawning its replacement.
     if (!this.isEnabled()) {
       throw new Error("External Agent Runtimes were disabled while preparing the session.");
     }
-    if (request.ownerWindow?.isDestroyed?.()) {
+    if (this.ownerClosed(request)) {
       throw new Error(`external runtime owner window closed while preparing: ${request.sessionId}`);
     }
 
@@ -904,8 +905,7 @@ export class ExternalRuntimeService {
     const replaced = preserveBackgroundWork ? this.sessions.get(request.sessionId) : undefined;
     if (replaced) replaced.lifecycle.carryOver = replaced.lifecycle.interruptGeneration;
     await this.stopExclusive(request.sessionId, preserveBackgroundWork);
-    if (refreshStartAuthority) await refreshStartAuthority();
-    assertStartAuthority?.();
+    await this.authorizeStart(startAuthority);
     if (!this.authorityStillCurrent(request.cwd, authority)) {
       await this.stopExclusive(request.sessionId);
       throw new Error("External runtime authority changed while replacing its provider");
@@ -918,7 +918,7 @@ export class ExternalRuntimeService {
 
     const { registry, exposure, mimiTools, goalToolsAvailable, presetRules } =
       createExternalRuntimeToolSurface({
-        toolProfile: request.toolProfile,
+        toolProfile: toolProfile,
         hostToolsEnabled: this.areHostToolsEnabled(),
         planMode: request.planMode === true,
         sessionId: request.sessionId,
@@ -929,7 +929,7 @@ export class ExternalRuntimeService {
         },
       });
     const { fullAccess, hostPermissionMode, sandbox, approvalPolicy, claudePermissionMode } =
-      externalRuntimePermissionPolicy(request);
+      externalRuntimePermissionPolicy({ ...request, toolProfile });
     type ToolApproval = NonNullable<ExternalRuntimeServiceDeps["requestApproval"]>;
     const toolApprovalBackend = fullAccess
       ? { requestApproval: async () => ({ approved: true }) }
@@ -955,7 +955,7 @@ export class ExternalRuntimeService {
       request.modelKey ?? `${request.kind}/${request.model ?? "default"}`,
       request.kind,
       authority.projectBinding,
-      request.toolProfile?.sessionKind,
+      toolProfile?.sessionKind,
     );
     recorder.envelope = new ExternalRunEnvelope(
       (name) => registry.getTool(name)?.bookkeeping === true,
@@ -985,17 +985,20 @@ export class ExternalRuntimeService {
       cua?.instructions,
       externalRuntimeProfileInstructions(profile),
       request.developerInstructions,
-      request.toolProfile?.instructions,
+      toolProfile?.instructions,
     ]
       .filter(Boolean)
       .join("\n\n");
-    const lifecycle = {
-      active: true,
-      turnActive: false,
-      faulted: false,
-      goalRunActive: false,
-      interruptGeneration: 0,
-    };
+    const lifecycle = observedLifecycle(
+      {
+        active: true,
+        turnActive: false,
+        faulted: false,
+        goalRunActive: false,
+        interruptGeneration: 0,
+      },
+      () => this.views.publish(request.sessionId),
+    );
     const operations: { current?: ExternalRuntimeOperationRun } = {};
     let operationNoticeRunId: string | undefined;
     const finalizeOperations = (reason: TerminalReason): TerminalReason => {
@@ -1124,16 +1127,10 @@ export class ExternalRuntimeService {
         outputFailure();
       }
     };
-    const output = new ExternalRuntimeDeltaBuffer({
-      single: processEvent,
-      batch: (events) => {
-        if (!lifecycle.active || !lifecycle.turnActive) return;
-        try {
-          for (const event of recorder.onDeltaBatch(events))
-            this.emitSafely(request.sessionId, event);
-        } catch {
-          outputFailure();
-        }
+    // Live deltas reach windows at once; the recorder journals merged runs.
+    recorder.setLiveOutput({
+      publish: (event) => {
+        if (lifecycle.active) this.emitSafely(request.sessionId, event);
       },
       failed: outputFailure,
     });
@@ -1144,16 +1141,12 @@ export class ExternalRuntimeService {
         (event.type === "text_delta" || event.type === "assistant_message")
       )
         return;
-      try {
-        output.push(event);
-      } catch {
-        outputFailure();
-      }
+      processEvent(event);
     };
     const contextOverrides = {
       ...(this.deps.toolContextOverrides?.(request.sessionId) ?? {}),
       ...(profile.profileMemoryDir ? { profileMemoryDir: profile.profileMemoryDir } : {}),
-      ...request.toolProfile?.context,
+      ...toolProfile?.context,
       streamCallback: forwardEvent,
       externalRuntimeBackgroundDelivery: this.deps.backgroundWork !== undefined,
       ...(this.deps.requestApproval
@@ -1181,7 +1174,7 @@ export class ExternalRuntimeService {
       }
       return {
         ...hostContext.toolVisibility,
-        ...request.toolProfile?.visibility(),
+        ...toolProfile?.visibility(),
         cwd: request.cwd,
         workspace: hostContext.workspace,
         hasGoal: this.goals.read(request.sessionId) !== undefined,
@@ -1196,8 +1189,7 @@ export class ExternalRuntimeService {
     // Register immediately before the runtime starts: a host tool call on the
     // first turn needs its bucket, while all fallible preparation above should
     // happen before this externally visible reservation is made.
-    if (refreshStartAuthority) await refreshStartAuthority();
-    assertStartAuthority?.();
+    await this.authorizeStart(startAuthority);
     this.deps.registerSession(request.sessionId, request.cwd, ownerId);
     try {
       session = await (this.deps.startSession ?? startExternalRuntimeSession)({
@@ -1238,14 +1230,14 @@ export class ExternalRuntimeService {
         visibility: getVisibility(),
         getVisibility,
         goalController: goalToolsAvailable,
-        mimiHost: mimiTools.length > 0 || request.toolProfile?.mimiHost === true,
+        mimiHost: mimiTools.length > 0 || toolProfile?.mimiHost === true,
         ...(exposure ? { exposure } : {}),
         ...(request.model ? { model: request.model } : {}),
         ...(resumeRuntimeSessionId ? { resumeRuntimeSessionId } : {}),
         ...(request.initialContext ? { initialContext: request.initialContext } : {}),
         developerInstructions,
         sandbox,
-        ...(request.toolProfile?.readOnly ? { disableNativeTools: true } : {}),
+        ...(toolProfile?.readOnly ? { disableNativeTools: true } : {}),
         approvalPolicy,
         ...(request.kind === "claude-code" ? { claudePermissionMode } : {}),
         ...(cua ? { hostMcpServers: cua.servers } : {}),
@@ -1283,7 +1275,7 @@ export class ExternalRuntimeService {
           if (!run || !physicalTurn || !turnSignal) return undefined;
           return {
             ...run,
-            ...(request.toolProfile ? { runScopedServices: request.toolProfile.services() } : {}),
+            ...(toolProfile ? { runScopedServices: toolProfile.services() } : {}),
             ...(entry.profileControl ? { runYield: entry.profileControl.runYield } : {}),
             signal: AbortSignal.any([run.signal, turnSignal]),
             runToolWithTrace: (toolCallId, operation) => {
@@ -1317,7 +1309,7 @@ export class ExternalRuntimeService {
                   : {}),
                 onNativeApproval: async (nativeRequest) => {
                   if (
-                    request.toolProfile?.readOnly ||
+                    toolProfile?.readOnly ||
                     !lifecycle.active ||
                     !this.authorityStillCurrent(request.cwd, authority)
                   )
@@ -1395,12 +1387,11 @@ export class ExternalRuntimeService {
     }
 
     try {
-      if (refreshStartAuthority) await refreshStartAuthority();
-      assertStartAuthority?.();
+      await this.authorizeStart(startAuthority);
       if (lifecycle.faulted || !this.authorityStillCurrent(request.cwd, authority)) {
         throw new Error("External runtime authority changed while starting");
       }
-      if (request.ownerWindow?.isDestroyed?.()) {
+      if (this.ownerClosed(request)) {
         throw new Error(
           `external runtime owner window closed while starting: ${request.sessionId}`,
         );
@@ -1440,8 +1431,9 @@ export class ExternalRuntimeService {
       queuedAtTerminal: 0,
       lifecycle,
       goalToolsAvailable,
+      runtimeEpoch: ++this.runtimeEpochs,
       forwardEvent,
-      flushOutput: () => output.flush(),
+      flushOutput: () => recorder.flushDeltas(),
       outputFailure,
       operations,
       finalizeOperations,
@@ -1450,6 +1442,7 @@ export class ExternalRuntimeService {
     });
     this.retainedBackgroundOwners.delete(request.sessionId);
     this.recoveryContinuations.delete(request.sessionId);
+    this.views.refreshGoal(request.sessionId, () => this.goals.get(request.sessionId));
     this.notifySessionStateSafely(request.sessionId, true, ownerId);
     if (session.runtimeSessionId) {
       this.persistBindingSafely(request.sessionId, {
@@ -1480,11 +1473,20 @@ export class ExternalRuntimeService {
     input: DesktopExternalRuntimeTurnInput | string,
     callerWebContentsId?: number,
     expectedGoal?: { goalId: string; revision: number },
-    hooks?: ExternalRuntimeSubmissionHooks,
+    submission?: string,
   ): Promise<ExternalRuntimeTurnOutcome> {
     const turnInput = typeof input === "string" ? { text: input } : input;
     assertExternalSubmission(turnInput);
-    return this.submit(sessionId, () => turnInput, callerWebContentsId, expectedGoal, hooks);
+    const hooks = submissionHooks(this.deps.mainCallbacks, submission);
+    let profileResult: Record<string, unknown> | undefined;
+    const outcome = await this.submit(
+      sessionId,
+      () => turnInput,
+      callerWebContentsId,
+      expectedGoal,
+      hooks,
+    ).finally(() => (profileResult = this.toolPresets.finishRun(sessionId)));
+    return profileResult ? { ...outcome, profileResult } : outcome;
   }
 
   /**
@@ -1497,7 +1499,7 @@ export class ExternalRuntimeService {
     resolveInput: () => DesktopExternalRuntimeTurnInput | undefined,
     callerWebContentsId?: number,
     expectedGoal?: { goalId: string; revision: number },
-    hooks?: ExternalRuntimeSubmissionHooks,
+    hooks?: { beforeInput(): Promise<void>; accepted(): void },
     initialBackground?: () => BackgroundResultDelivery | undefined,
   ): Promise<ExternalRuntimeTurnOutcome> {
     this.workspaceMutations.assertAvailable(sessionId);
@@ -1549,7 +1551,6 @@ export class ExternalRuntimeService {
         };
       if (hooks) {
         await hooks.beforeInput();
-        hooks.assertInputOwner?.();
         this.assertOwner(sessionId, callerWebContentsId);
         if (
           this.sessions.get(sessionId) !== entry ||
@@ -1661,7 +1662,10 @@ export class ExternalRuntimeService {
             try {
               const physicalTurn = Symbol("provider-turn");
               entry.providerTurn = physicalTurn;
-              const toolProfile = entry.continuationConfiguration.toolProfile;
+              const toolProfile = this.toolPresets.profile(
+                sessionId,
+                entry.continuationConfiguration.toolProfile,
+              );
               entry.profileControl = toolProfile
                 ? new ExternalRuntimeProfileControl(
                     toolProfile.maxToolCalls ?? 6,
@@ -1939,7 +1943,8 @@ export class ExternalRuntimeService {
       const outcome = await runTurnExclusive();
       if (
         this.deps.memory &&
-        !entry.continuationConfiguration.toolProfile?.disableMemory &&
+        !this.toolPresets.profile(sessionId, entry.continuationConfiguration.toolProfile)
+          ?.disableMemory &&
         outcome.reason === "completed" &&
         !entry.recorder.outputFailed &&
         this.sessions.get(sessionId) === entry &&
@@ -2000,20 +2005,6 @@ export class ExternalRuntimeService {
     return outcome;
   }
 
-  captureActiveRun(sessionId: string, callerWebContentsId: number) {
-    this.assertOwner(sessionId, callerWebContentsId);
-    const entry = this.sessions.get(sessionId);
-    return entry?.lifecycle.active && entry.recorder.hasOpenRun && entry.recorder.outputRunId
-      ? { session: entry.session, runId: entry.recorder.outputRunId }
-      : undefined;
-  }
-
-  /** Trusted Main probe for Mimi notices (`pet/pet-notice-external-sessions.ts`). */
-  noticeProbe(sessionId: string): { queuedAtTerminal: number } | undefined {
-    const entry = this.sessions.get(sessionId);
-    return entry?.lifecycle.active ? { queuedAtTerminal: entry.queuedAtTerminal } : undefined;
-  }
-
   /** Queued turns an interrupt has not already cancelled. */
   private queuedTurns(entry: {
     queuedTurns: Set<{ generation: number }>;
@@ -2025,8 +2016,8 @@ export class ExternalRuntimeService {
     return count;
   }
 
-  /** Trusted Main probe: the Session has an open provider run (including Goal turns). */
-  isRunActive(sessionId: string): boolean {
+  /** The Session has an open provider run (including Goal turns). */
+  private isRunActive(sessionId: string): boolean {
     const entry = this.sessions.get(sessionId);
     return Boolean(entry?.lifecycle.active && entry.recorder.hasOpenRun);
   }
@@ -2103,14 +2094,14 @@ export class ExternalRuntimeService {
   async interrupt(
     sessionId: string,
     callerWebContentsId?: number,
-    expected?: { session: ExternalRuntimeSession; runId: string },
+    expected?: { runtimeEpoch: number; runId: string },
     options: { keepGoal?: boolean } = {},
   ): Promise<void> {
     this.assertOwner(sessionId, callerWebContentsId);
     const entry = this.sessions.get(sessionId);
     if (
       expected &&
-      (entry?.session !== expected.session ||
+      (entry?.runtimeEpoch !== expected.runtimeEpoch ||
         entry.recorder.outputRunId !== expected.runId ||
         !entry.recorder.hasOpenRun)
     )
@@ -2205,20 +2196,6 @@ export class ExternalRuntimeService {
       throw new Error("Session still has active work");
   }
 
-  private recoverySessionIdentity(sessionId: string): string {
-    const state = new SessionManager().readSessionState(sessionId);
-    const directory = lstatSync(join(sessionsRoot(), sessionId));
-    if (!state || directory.isSymbolicLink() || !directory.isDirectory())
-      throw new Error("Session changed");
-    return JSON.stringify([
-      directory.dev,
-      directory.ino,
-      state.startedAt,
-      state.cwd,
-      state.project,
-    ]);
-  }
-
   /** Close only an idle CLI; preserve its provider resume key and actual Host owner. */
   async quiesceForOutputRecovery(sessionId: string, callerWebContentsId?: number): Promise<void> {
     return this.enqueueLifecycle(sessionId, async () => {
@@ -2226,7 +2203,7 @@ export class ExternalRuntimeService {
       const entry = this.sessions.get(sessionId);
       if (!entry) return;
       this.recoveryContinuations.set(sessionId, {
-        identity: this.recoverySessionIdentity(sessionId),
+        identity: externalRecoverySessionIdentity(sessionId),
         configuration: entry.continuationConfiguration,
       });
       entry.lifecycle.active = false;
@@ -2237,6 +2214,7 @@ export class ExternalRuntimeService {
         cwd: entry.cwd,
         authority: entry.authority,
       });
+      this.views.publish(sessionId);
       this.deps.memory?.cancel(sessionId);
       this.goals.stop(sessionId);
       await entry.session.close();

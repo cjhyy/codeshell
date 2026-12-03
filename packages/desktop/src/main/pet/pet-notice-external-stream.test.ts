@@ -26,6 +26,7 @@ import {
   ExternalRuntimeService,
   type ExternalRuntimeServiceDeps,
 } from "../external-runtime-service.js";
+import { ExternalRuntimeMirror } from "../external-runtime-control.js";
 import { createExternalSessionCatalog } from "./pet-notice-external-sessions.js";
 import { externalGoalNoticeSource } from "./pet-notice-goal-reconcile.js";
 import { PetLongTaskCoordinator } from "./pet-long-task-coordinator.js";
@@ -85,6 +86,8 @@ let home: string;
 let previousHome: string | undefined;
 let cwd: string;
 let svc: ExternalRuntimeService;
+/** Main's mirror of the current `svc`. */
+let mirror: ExternalRuntimeMirror;
 let current: Harness | undefined;
 /** Every event the service published, as the bridge would hand it on. */
 const published: StreamEvent[] = [];
@@ -112,7 +115,7 @@ beforeEach(async () => {
 
 /** The service as Main builds it; a relaunch builds another over the same Session store. */
 function newService(): ExternalRuntimeService {
-  return new ExternalRuntimeService({
+  const service = new ExternalRuntimeService({
     featureFlags: () => ({ external_agent_runtime: true, external_host_tools: true }),
     registerSession: () => {},
     releaseSession: () => {},
@@ -140,6 +143,9 @@ function newService(): ExternalRuntimeService {
       report: (event) => reports.push(event),
     }),
   });
+  mirror = new ExternalRuntimeMirror();
+  service.subscribeViews((id, view) => mirror.apply(id, view));
+  return service;
 }
 
 afterEach(async () => {
@@ -156,7 +162,7 @@ afterEach(async () => {
 function noticeHarness(readsPersistedGoals = false): Harness {
   const target = harness({
     externalSessions: createExternalSessionCatalog({
-      runtime: () => svc,
+      runtime: () => mirror,
       readState: (id) => new SessionManager().readSessionState(id),
     }),
     ...(readsPersistedGoals
@@ -164,7 +170,7 @@ function noticeHarness(readsPersistedGoals = false): Harness {
           externalGoals: externalGoalNoticeSource({
             sessionsRootDir: sessionsRoot(),
             readState: (id) => new SessionManager().readSessionState(id),
-            isRunning: (id) => svc.isSessionRunning(id),
+            isRunning: (id) => mirror.isSessionRunning(id),
           }),
         }
       : {}),
@@ -498,7 +504,7 @@ describe("outcomes of external runs", () => {
     const held = new Promise<void>((resolve) => (release = resolve));
     providerTurn = async () => held;
     const running = svc.send(CODEX, { text: "做迁移", goal: { objective: "迁移" } });
-    await settle(() => svc.isRunActive(CODEX));
+    await settle(() => mirror.isRunActive(CODEX));
     await svc.interrupt(CODEX);
     release();
     await running;
@@ -722,7 +728,7 @@ describe("Goal notices a restart lost", () => {
     const held = new Promise<void>((resolve) => (release = resolve));
     providerTurn = async () => held;
     const running = svc.send(CODEX, { text: "做迁移", goal: { objective: "迁移" } });
-    await settle(() => svc.isRunActive(CODEX));
+    await settle(() => mirror.isRunActive(CODEX));
     await svc.interrupt(CODEX);
     release();
     await running;

@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
-import type { ExternalRuntimeService } from "../external-runtime-service.js";
+import type { ExternalRuntimeControl } from "../external-runtime-control.js";
 import type { ExternalReplyModel } from "./pet-notice-reply-models.js";
 
 /** Hidden, tool-free interpreter calls never share Mimi's conversation or cancel one another. */
 export function createPetExternalReplyModel(deps: {
-  service(): Pick<ExternalRuntimeService, "ensure" | "send" | "stop"> | null;
+  service(): Pick<ExternalRuntimeControl, "epoch" | "ensure" | "send" | "stop"> | null;
   cwd: string;
 }): ExternalReplyModel {
   return async (modelKey, { systemPrompt, user, signal }) => {
@@ -17,7 +17,8 @@ export function createPetExternalReplyModel(deps: {
     const sessionId = `pet-reply-${randomUUID()}`;
     const assertCurrent = () => {
       signal.throwIfAborted();
-      if (deps.service() !== service) throw new Error("通知回复运行环境已改变，请重试。");
+      if (deps.service()?.epoch !== service.epoch)
+        throw new Error("通知回复运行环境已改变，请重试。");
     };
     let stopping: Promise<void> | undefined;
     const stop = () => (stopping ??= service.stop(sessionId));
@@ -41,19 +42,8 @@ export function createPetExternalReplyModel(deps: {
           modelKey,
           model: parsed.model,
           permissionMode: "default",
-          assertStartAuthority: assertCurrent,
-          toolProfile: {
-            id: "pet-notice-reply-interpreter",
-            catalog: [],
-            instructions: systemPrompt,
-            context: {},
-            services: () => ({}),
-            visibility: () => ({ behaviorProfile: "pet" }),
-            readOnly: true,
-            disableMemory: true,
-            sessionKind: "pet",
-            maxToolCalls: 1,
-          },
+          authorize: assertCurrent,
+          toolProfile: { preset: "pet-notice-reply", instructions: systemPrompt },
         }),
         aborted,
       ]);

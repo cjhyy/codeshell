@@ -33,6 +33,8 @@ export class HubRunReplay {
       outputCursor?: string;
       persistedBlocked?: boolean;
       publicationFailed?: boolean;
+      /** Visible output was withheld because the Session storage does not exist yet. */
+      awaitingStorage?: boolean;
     }
   >();
   private coverageBytes = 0;
@@ -79,7 +81,16 @@ export class HubRunReplay {
     if (this.coverageBytes + coverage.proof.memoryBytes > 4 * 1024 * 1024)
       coverage.proof.discardProof();
     let withheldBeforeSession = false;
+    const type = (event as { type?: unknown } | null)?.type;
     try {
+      // A live-only delta must not run ahead of the input it answers.
+      if (
+        coverage.awaitingStorage &&
+        (type === "text_delta" || type === "thinking_delta" || type === "tool_use_args_delta")
+      ) {
+        withheldBeforeSession = true;
+        throw new Error("Session output coverage is unavailable before publication");
+      }
       if (
         this.persistence &&
         ((coverage.proof.incomplete && !coverage.persistedBlocked) ||
@@ -91,9 +102,11 @@ export class HubRunReplay {
         });
         if (!saved.incarnation) {
           withheldBeforeSession = saved.status === "unavailable";
+          if (withheldBeforeSession) coverage.awaitingStorage = true;
           throw new Error("Session output coverage is unavailable before publication");
         }
         if (saved.incarnation) {
+          coverage.awaitingStorage = undefined;
           coverage.proof.acknowledgeInputs(coverage.proof.inputIds);
           coverage.persistedBlocked = saved.unpaired;
         }
@@ -106,7 +119,10 @@ export class HubRunReplay {
       this.coverageBytes += coverage.proof.memoryBytes;
     }
     const outputCursor = (event as { outputCursor?: unknown } | null)?.outputCursor;
-    if (typeof outputCursor === "string") coverage.outputCursor = outputCursor;
+    if (typeof outputCursor === "string") {
+      coverage.outputCursor = outputCursor;
+      coverage.awaitingStorage = undefined; // a journal cursor proves the storage exists
+    }
     const sequence = ++this.sequence;
     const log = this.sessions.get(sessionId);
     if (log && !log.truncated) {

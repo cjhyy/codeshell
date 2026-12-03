@@ -40,6 +40,7 @@ const { listDiskSessions } = await import(
 );
 const {
   ExternalRuntimeService,
+  ExternalRuntimeMirror,
   ExternalRuntimeSessionRecorder,
   SessionSnapshotStore,
   publishOwnedExternalStream,
@@ -97,7 +98,6 @@ const requests = () => {
 };
 const turns = () => requests().filter((event) => event.event === "physical-turn").length;
 const part = (index) => `${index.toString().padStart(4, "0")}-汉🙂${"x".repeat(48 * 1024)}\n`;
-const owner = { isDestroyed: () => false, webContents: { id: 77 } };
 function createService(onEvent = () => {}) {
   const snapshots = new SessionSnapshotStore({
     coverage: new SessionOutputCoverageStore(core.sessionsRoot),
@@ -126,10 +126,13 @@ function createService(onEvent = () => {}) {
       onEvent(sessionId, event);
     },
   });
-  return { service, snapshots, live, wrongOwner };
+  // Main reads runtime state through the mirror, as in the app.
+  const mirror = new ExternalRuntimeMirror();
+  service.subscribeViews((sessionId, view) => mirror.apply(sessionId, view));
+  return { service, mirror, snapshots, live, wrongOwner };
 }
 const start = (service, sessionId, kind = "codex") =>
-  service.start({ sessionId, kind, cwd: workspace, model: "synthetic", ownerWindow: owner });
+  service.start({ sessionId, kind, cwd: workspace, model: "synthetic", ownerWebContentsId: 77 });
 const output = { ...identity(), compiledCore: true, syntheticCliOnly: true, cases: [] };
 const waitUntil = async (predicate) => {
   const deadline = Date.now() + 10000;
@@ -182,17 +185,27 @@ for (const kind of ["codex", "claude-code"]) {
     assert(Buffer.byteLength(expected) > 8 * 1024 * 1024);
     assert.equal(hash(outcome.text), hash(expected));
     assert.equal(wrongOwner.length, 0);
+    // Deltas go out live without a cursor; every other frame carries one.
+    const liveDelta = (event) =>
+      event.type === "text_delta" ||
+      event.type === "thinking_delta" ||
+      event.type === "tool_use_args_delta";
     assert(
       live.every(
         (frame) =>
           frame.channel === "agent:streamEvent" &&
-          frame.event.outputCursor &&
+          (liveDelta(frame.event) ? !frame.event.outputCursor : frame.event.outputCursor) &&
           frame.epoch === snapshots.epoch,
       ),
     );
-    for (let index = 1; index < live.length; index++)
+    const cursored = live.filter((frame) => frame.event.outputCursor);
+    assert(cursored.length > 0);
+    for (let index = 1; index < cursored.length; index++)
       assert.equal(
-        compareOutputCursors(live[index].event.outputCursor, live[index - 1].event.outputCursor),
+        compareOutputCursors(
+          cursored[index].event.outputCursor,
+          cursored[index - 1].event.outputCursor,
+        ),
         1,
       );
     assert.notEqual(snapshots.get(id).outputUnpaired, true);
@@ -510,7 +523,7 @@ for (const stage of ["input", "delta", "terminal"]) {
     mkdirSync(path);
     injected = true;
   };
-  const { service, live } = createService((_id, event) => {
+  const { service, mirror, live } = createService((_id, event) => {
     if (
       !injected &&
       ((stage === "delta" && event.type === "stream_request_start") ||
@@ -545,7 +558,7 @@ for (const stage of ["input", "delta", "terminal"]) {
     const state = new core.SessionManager().readSessionState(id);
     assert.equal(state.outputRecoveryIncomplete, true);
     assert.equal(state.status, "model_error");
-    assert.equal(service.isSessionRunning(id), false);
+    assert.equal(mirror.isSessionRunning(id), false);
     const sources = createTaskInboxSources({
       diskSessions: async () => (await listDiskSessions({ limit: 100 })).sessions,
       native: {
@@ -554,8 +567,8 @@ for (const stage of ["input", "delta", "terminal"]) {
         cancel: async () => false,
       },
       external: {
-        hasSession: (id) => service.hasSession(id),
-        isSessionRunning: (id) => service.isSessionRunning(id),
+        hasSession: (id) => mirror.hasSession(id),
+        isSessionRunning: (id) => mirror.isSessionRunning(id),
         kind: () => "codex",
         interrupt: (id) => service.interrupt(id),
       },
@@ -682,7 +695,15 @@ for (const mode of ["stop", "replace"]) {
     assert.equal(state.turnSeq, 1);
     assert.equal(state.turnCount, 2);
     assert.equal(live.filter(({ event }) => event.type === "turn_complete").length, 1);
-    assert(live.every(({ event }) => typeof event.outputCursor === "string"));
+    assert(
+      live.every(
+        ({ event }) =>
+          event.type === "text_delta" ||
+          event.type === "thinking_delta" ||
+          event.type === "tool_use_args_delta" ||
+          typeof event.outputCursor === "string",
+      ),
+    );
     const recovered = await recover(id, snapshots);
     assert.equal(hash(assistantText(recovered)), hash(part(0) + part(0)));
     assert.equal(recovered.state.messages.filter((item) => item.kind === "user").length, 1);

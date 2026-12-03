@@ -184,9 +184,10 @@ export function useHostSubscriptions({
   const [, refreshExternalApprovals] = useState(0);
   useEffect(
     () =>
-      subscribeSessionPersistenceFlush(() => {
+      subscribeSessionPersistenceFlush((scope) => {
         flushSync(() => {
-          for (const coalescer of coalescersRef.current.values()) coalescer.flush();
+          for (const [bucket, coalescer] of coalescersRef.current)
+            if (!scope || bucket === scope.bucket) coalescer.flush();
         });
       }, "events"),
     [coalescersRef],
@@ -338,7 +339,8 @@ export function useHostSubscriptions({
         event.type === "text_delta" ||
         event.type === "tool_use_args_delta" ||
         event.type === "usage_update" ||
-        event.type === "thinking_delta";
+        event.type === "thinking_delta" ||
+        event.type === "output_checkpoint";
       if (!noisy) {
         window.codeshell.log("stream.event", {
           type: event.type,

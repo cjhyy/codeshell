@@ -1,3 +1,4 @@
+import type { ExternalRuntimeMainCallbackPort } from "./external-runtime-main-callbacks.js";
 import type { startExternalRuntimeSession } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import type { SessionProjectBinding, StreamEvent } from "@cjhyy/code-shell-core";
 import type { FeatureFlagOverrides, ToolContext } from "@cjhyy/code-shell-core/extension";
@@ -28,6 +29,10 @@ export interface ExternalRuntimeBackgroundWorkDelivery {
 export interface ExternalRuntimeServiceDeps {
   /** Resolved feature flags for this workspace. */
   featureFlags: () => FeatureFlagOverrides;
+  /** Main callbacks that start requests and submissions name by token. */
+  mainCallbacks?: ExternalRuntimeMainCallbackPort;
+  /** Whether the owner renderer still exists; omitted means it does. */
+  ownerAlive?: (webContentsId: number) => boolean;
   /**
    * Register a session that main owns but `agent/run` never created
    * (AgentBridge.registerExternalSession): reserves the session, registers its

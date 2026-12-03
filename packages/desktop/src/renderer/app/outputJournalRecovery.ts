@@ -18,6 +18,7 @@ type DesktopPage = OutputJournalPage & {
 };
 
 const RECOVERY_PAGE_FRAMES = 2048;
+const LIVE_TAIL_RETRY_MS = 25;
 
 /**
  * The Session's journal is known to exist but could not be read back. A new
@@ -167,6 +168,19 @@ export async function recoverDesktopOutputJournal(args: {
       );
     }
     if (target === recovery.cursor) {
+      // Streamed deltas reach the journal only as merged runs, up to one flush
+      // interval late. Append the snapshot's uncommitted tail once the snapshot
+      // has observed the journal's end; earlier, the tail may still hold text
+      // the fold already applied, so wait for the commit notice instead.
+      const tail = snapshot.liveTailIncomplete ? [] : (snapshot.liveTail ?? []);
+      if (tail.length && snapshot.outputCursor !== recovery.cursor) {
+        if (round < 7) {
+          await new Promise((resolve) => setTimeout(resolve, LIVE_TAIL_RETRY_MS));
+          continue;
+        }
+      } else {
+        for (const event of tail) state = applyTranscriptStreamEvent(state, event);
+      }
       return {
         state: {
           ...state,

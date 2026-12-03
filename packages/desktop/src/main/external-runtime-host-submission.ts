@@ -6,13 +6,17 @@ import {
   persistedExternalRuntimeModelKey,
   isPersistedExternalRuntime,
 } from "./mobile-remote/external-runtime-commands.js";
-import type { ExternalRuntimeService } from "./external-runtime-service.js";
+import type { ExternalRuntimeControl, ExternalRuntimeMirror } from "./external-runtime-control.js";
 import { resolveExternalRuntimeStartWorkspace } from "./external-runtime-start-workspace.js";
 import { assertDesktopSessionId } from "./session-validation.js";
 
 /** Main-originated IM/delegation submissions keep their selected provider. */
 export function createExternalRuntimeHostSubmission(deps: {
-  service(): ExternalRuntimeService | null;
+  control(): Pick<
+    ExternalRuntimeControl,
+    "epoch" | "releaseIdle" | "ensureContinuation" | "send" | "stop"
+  > | null;
+  mirror: Pick<ExternalRuntimeMirror, "hasSession" | "isSessionRunning">;
   ownerWindow(sessionId: string): BrowserWindow | undefined;
   sessions?: SessionManager;
   initialContext(sessionId: string): Promise<string | undefined>;
@@ -30,8 +34,8 @@ export function createExternalRuntimeHostSubmission(deps: {
     try {
       const sessionId = params.sessionId;
       assertDesktopSessionId(sessionId);
-      const service = deps.service();
-      if (!service) throw new Error("外部运行时尚未就绪，未切换到 API 模型。");
+      const control = deps.control();
+      if (!control) throw new Error("外部运行时尚未就绪，未切换到 API 模型。");
       const state = sessions.readSessionState(sessionId);
       const modelKey =
         typeof params.model === "string" ? params.model : persistedExternalRuntimeModelKey(state);
@@ -45,13 +49,13 @@ export function createExternalRuntimeHostSubmission(deps: {
       // explicitly rather than acknowledge a memory-only queued provider call.
       // A provider that already replied and only lingers for its own background
       // shell is not a running turn: end it so this message is not parked behind it.
-      if (service.isSessionRunning(sessionId) && !(await service.releaseIdle(sessionId)))
+      if (deps.mirror.isSessionRunning(sessionId) && !(await control.releaseIdle(sessionId)))
         throw new Error("当前外部会话仍在运行，请等待本轮结束后重试；未切换到 API 模型。");
       const workspace = await resolveStartWorkspace(sessionId, requestedCwd);
       const ownerWindow = deps.ownerWindow(sessionId);
       const assertCurrent = () => {
         workspace.assertStartAuthority();
-        if (deps.service() !== service || ownerWindow?.isDestroyed())
+        if (deps.control()?.epoch !== control.epoch || ownerWindow?.isDestroyed())
           throw new Error("会话运行环境已改变，请重试。");
         const current = sessions.readSessionState(sessionId);
         if (state) {
@@ -68,7 +72,7 @@ export function createExternalRuntimeHostSubmission(deps: {
       };
       assertCurrent();
       const initialContext = await deps.initialContext(sessionId);
-      await service.ensureContinuation({
+      await control.ensureContinuation({
         kind: parsed.kind,
         sessionId,
         cwd: workspace.cwd,
@@ -82,9 +86,9 @@ export function createExternalRuntimeHostSubmission(deps: {
         ...(typeof params.workspaceProfile === "string"
           ? { workspaceProfile: params.workspaceProfile }
           : {}),
-        ...(ownerWindow ? { ownerWindow } : {}),
+        ...(ownerWindow ? { ownerWebContentsId: ownerWindow.webContents.id } : {}),
         ...(initialContext ? { initialContext } : {}),
-        assertStartAuthority: assertCurrent,
+        authorize: assertCurrent,
       });
       assertCurrent();
       const text = typeof params.task === "string" ? params.task : "";
@@ -104,7 +108,7 @@ export function createExternalRuntimeHostSubmission(deps: {
             resolve(result);
           }
         };
-        void service
+        void control
           .send(
             sessionId,
             {
@@ -146,9 +150,9 @@ export function createExternalRuntimeHostSubmission(deps: {
     run,
     isExternal: (sessionId: string) => {
       const state = sessions.readSessionState(sessionId);
-      return state ? isPersistedExternalRuntime(state) : !!deps.service()?.get(sessionId);
+      return state ? isPersistedExternalRuntime(state) : deps.mirror.hasSession(sessionId);
     },
-    isRunning: (sessionId: string) => deps.service()?.isSessionRunning(sessionId) ?? false,
+    isRunning: (sessionId: string) => deps.mirror.isSessionRunning(sessionId),
     async runBound(input: { sessionId: string; text: string; clientMessageId: string }) {
       const result = await run({
         ...input,
@@ -159,9 +163,9 @@ export function createExternalRuntimeHostSubmission(deps: {
       return { started: result.ok, ...(result.message ? { reason: result.message } : {}) };
     },
     async stop(sessionId: string) {
-      const service = deps.service();
-      if (!service) throw new Error("外部运行时尚未就绪。");
-      await service.stop(sessionId);
+      const control = deps.control();
+      if (!control) throw new Error("外部运行时尚未就绪。");
+      await control.stop(sessionId);
     },
   };
 }

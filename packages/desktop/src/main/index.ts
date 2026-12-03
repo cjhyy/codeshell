@@ -274,7 +274,7 @@ const panelAppBridge = new PanelAppBridge({
   resolveProjectScope: resolvePanelProjectScope,
   resolveBackgroundServiceNode: desktopManagedRuntimes.resolveBackgroundServiceNode,
   getAgentBridge: () => bridge,
-  getExternalRuntimeService: () => externalRuntime.service,
+  getExternalRuntimeControl: () => externalRuntime.control,
   externalRuntimeInitialContext: (sessionId) =>
     desktopHost.callBusiness("transcripts/context", { sessionId, kind: "handoff" }),
   agentTaskModels: async (cwd) => {
@@ -422,7 +422,8 @@ const mobileShell = createMobileGatewayShell({
     broadcastPanelAppsChanged(BrowserWindow.getAllWindows());
   },
   getBridge: () => bridge,
-  getExternalRuntimeService: () => externalRuntime.service,
+  getExternalRuntimeControl: () => externalRuntime.control,
+  externalRuntimeMirror: externalRuntime.mirror,
   getExternalRuntimeApprovals: () => externalRuntime.approvals,
   getExternalRuntimeModels: () => externalRuntimeModelService.list(),
   listDiskSessions,
@@ -466,10 +467,10 @@ async function createWindow(): Promise<BrowserWindow> {
       mediaPreviewService.releaseOwner(id);
       rendererBrowserSessionAccess.forgetWindow(id);
     },
-    ownedSessionIds: (id) => externalRuntime.service?.ownedSessionIds(id) ?? [],
+    ownedSessionIds: (id) => externalRuntime.mirror.ownedSessionIds(id),
     releaseWindow(id, parentId) {
       externalRuntime.approvals?.cancelWindow(id);
-      void externalRuntime.service?.stopOwnedBy(id);
+      void externalRuntime.control?.stopOwnedBy(id);
       browserWindows.releaseParent(parentId);
     },
     lastNonMacWindowClosed: () => browserRuntime.closeAll(),
@@ -538,7 +539,8 @@ async function createWindow(): Promise<BrowserWindow> {
         ownsMimiDocument: (id, sessionId) => externalBridge.ownsMimiDocument(id, sessionId),
         watchOwner: desktopHost.watchGoalOwner,
         call: desktopHost.callBusiness,
-        runtime: () => externalRuntime.service,
+        runtime: () => externalRuntime.control,
+        mirror: externalRuntime.mirror,
         hasWorker: () => externalBridge.hasLiveWorker(),
         onGoalRead: (id) => void mimiRuntime.notices?.reconcileGoalNotices(id),
       }),
@@ -915,7 +917,7 @@ const deleteDesktopSession = registerSessionLifecycle({
   rendererBrowserSessionAccess,
   mediaPreviewService,
   bridge: () => bridge,
-  external: () => externalRuntime.service,
+  external: () => externalRuntime.control,
   deleted: (id) => taskInboxService.sessionIntent({ type: "sessionDeleted", sessionId: id }),
   quickChatOwnership,
   quickChatsReady: nativeStartup.quickChatsReady,
@@ -1020,7 +1022,7 @@ registerProjectAuthorityIpc({
   applyGitPathFromSettings,
   projectStore,
   getBridge: () => bridge,
-  getExternalRuntimeService: () => externalRuntime.service,
+  getExternalRuntimeControl: () => externalRuntime.control,
   getTrust,
   assertSessionId: assertDesktopSessionId,
   trackGitRoot: (root) => knownGitRoots.add(root),
@@ -1044,7 +1046,8 @@ mimiShell.registerIpc();
 
 const { externalRuntimeModelService } = registerExternalRuntimeIpc({
   callBusiness: desktopHost.callBusiness,
-  externalRuntimeService: () => externalRuntime.service,
+  externalRuntimeControl: () => externalRuntime.control,
+  externalRuntimeMirror: externalRuntime.mirror,
   externalRuntimeApprovals: () => externalRuntime.approvals,
 });
 const { sweepStaleWorktrees } = registerGitReviewIpc({
@@ -1146,7 +1149,7 @@ registerDesktopOutputHistoryHost({
     return [...mainWindows, ...mimiShell.windows()];
   },
   bridge: () => bridge,
-  external: () => externalRuntime.service,
+  external: () => externalRuntime.control,
   mobile: mobileOrchestrator,
   registerCleanup: (cleanup) => {
     closeActivityHistory = cleanup;
@@ -1181,7 +1184,7 @@ const operationScope = {
   isSessionRunning: (id: string) =>
     taskInboxAutomationSessions.has(id) ||
     bridge?.isSessionRunning(id) === true ||
-    externalRuntime.service?.isSessionRunning(id) === true,
+    externalRuntime.mirror.isSessionRunning(id),
 };
 const disposeOperationBatchHost = registerOperationBatchHost({
   ...operationScope,
@@ -1191,7 +1194,7 @@ const disposeOperationResolutionHost = registerOperationResolutionHost(operation
 registerAutomationIpc(cron, desktopHost.documentSignal);
 registerTrustNotificationIpc({
   host: desktopHost,
-  externalRuntimeService: () => externalRuntime.service,
+  externalRuntimeControl: () => externalRuntime.control,
 });
 registerNativeShutdown({
   ownsDesktopInstance,

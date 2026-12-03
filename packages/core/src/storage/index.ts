@@ -1,5 +1,12 @@
 export { reserveRootMigration, withdrawRootMigration } from "./root-migration-permit.js";
-export { openStateStorage, type StateStorage } from "./store.js";
+export { openStateStorage, MAX_PENDING_STORAGE_REQUESTS, type StateStorage } from "./store.js";
+export {
+  serveStorageReader,
+  isBusy,
+  READ_BUSY_ATTEMPTS,
+  type StorageReaderContext,
+  type StorageReadHandlers,
+} from "./reader.js";
 export {
   serveStorageWorker,
   type StorageWorkerContext,

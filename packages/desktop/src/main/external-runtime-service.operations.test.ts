@@ -64,8 +64,11 @@ mock.module("@cjhyy/code-shell-capability-coding/external-runtimes", () => ({
   },
 }));
 const { ExternalRuntimeService } = await import("./external-runtime-service.js");
+const { ExternalRuntimeMirror } = await import("./external-runtime-control.js");
 let home: string, previousHome: string | undefined, cwd: string;
 let svc: InstanceType<typeof ExternalRuntimeService>;
+/** Main's mirror of `svc`, wired the way the module wires it. */
+let mirror: InstanceType<typeof ExternalRuntimeMirror>;
 const events: any[] = [];
 /** The probe's queuedAtTerminal as each terminal is published (when the notices sample it). */
 const queuedAtTerminal: Array<number | undefined> = [];
@@ -87,12 +90,14 @@ beforeEach(async () => {
     resolveProjectBinding: () => undefined,
     emit: (_sessionId, event) => {
       if (event.type === "turn_complete")
-        queuedAtTerminal.push(svc.noticeProbe(sessionId)?.queuedAtTerminal);
+        queuedAtTerminal.push(mirror.noticeProbe(sessionId)?.queuedAtTerminal);
       events.push(event);
     },
     projectTrust: () => "untrusted",
     prepareCodexLaunch: async () => ({ command: "/fixture/codex", env: { PATH: "/fixture" } }),
   });
+  mirror = new ExternalRuntimeMirror();
+  svc.subscribeViews((id, view) => mirror.apply(id, view));
   await svc.start({ kind: "codex", sessionId, cwd });
 });
 afterEach(async () => {
@@ -335,7 +340,7 @@ function heldTurns() {
 const idleProbe = { queuedAtTerminal: 0 };
 
 test("each terminal samples the user turns still queued behind it", async () => {
-  expect(svc.noticeProbe(sessionId)).toEqual(idleProbe);
+  expect(mirror.noticeProbe(sessionId)).toEqual(idleProbe);
   const turns = heldTurns();
   const firstEntered = turns.entered();
   const first = svc.send(sessionId, { text: "first", disableGoal: true });
@@ -348,13 +353,16 @@ test("each terminal samples the user turns still queued behind it", async () => 
   turns.release();
   await second;
   expect(queuedAtTerminal).toEqual([1, 0]);
-  expect(svc.noticeProbe(sessionId)).toEqual(idleProbe);
-  expect(svc.noticeProbe("not-started")).toBeUndefined();
+  expect(mirror.noticeProbe(sessionId)).toEqual(idleProbe);
+  expect(mirror.noticeProbe("not-started")).toBeUndefined();
 });
 
 test("busy is what was queued at the terminal, even once the next turn has started", async () => {
   const { createExternalSessionCatalog } = await import("./pet/pet-notice-external-sessions.js");
-  const catalog = createExternalSessionCatalog({ runtime: () => svc, readState: () => undefined });
+  const catalog = createExternalSessionCatalog({
+    runtime: () => mirror,
+    readState: () => undefined,
+  });
   const atTerminal: boolean[] = [];
   const realEmit = events.push.bind(events);
   events.push = (...items: any[]) => {
@@ -374,7 +382,7 @@ test("busy is what was queued at the terminal, even once the next turn has start
     await first;
     await secondEntered;
     // Only now does the (late) watcher read busy for the first turn.
-    expect(svc.noticeProbe(sessionId)).toEqual({ queuedAtTerminal: 1 });
+    expect(mirror.noticeProbe(sessionId)).toEqual({ queuedAtTerminal: 1 });
     expect(catalog.get(sessionId)?.busy).toBe(true);
     turns.release();
     await second;
@@ -417,7 +425,7 @@ test("an interrupt drains the queued turns it cancels", async () => {
   await Promise.allSettled(sends);
   // Cancelled at once: the interrupted turn's terminal leaves nothing queued behind it.
   expect(queuedAtTerminal[0]).toBe(0);
-  expect(svc.noticeProbe(sessionId)).toEqual(idleProbe);
+  expect(mirror.noticeProbe(sessionId)).toEqual(idleProbe);
 });
 
 test("a replaced runtime starts with an empty queue", async () => {
@@ -429,9 +437,9 @@ test("a replaced runtime starts with an empty queue", async () => {
   const stopping = svc.stop(sessionId);
   turns.release();
   await stopping;
-  expect(svc.noticeProbe(sessionId)).toBeUndefined();
+  expect(mirror.noticeProbe(sessionId)).toBeUndefined();
   await Promise.allSettled([first, second]);
   providerBody = undefined;
   await svc.start({ kind: "codex", sessionId, cwd });
-  expect(svc.noticeProbe(sessionId)).toEqual(idleProbe);
+  expect(mirror.noticeProbe(sessionId)).toEqual(idleProbe);
 });

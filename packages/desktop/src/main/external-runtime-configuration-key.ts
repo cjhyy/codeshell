@@ -1,4 +1,5 @@
 import type { ExternalRuntimeStartRequest } from "./external-runtime-service.js";
+import { externalToolPresetId } from "./external-runtime-tool-presets.js";
 
 /**
  * What a live runtime must match to be reused for another caller's turn.
@@ -22,7 +23,7 @@ export function externalRuntimeRoutingKey(
     permissionMode: request.permissionMode ?? "default",
     planMode: request.planMode === true,
     hostToolsEnabled,
-    ownerWebContentsId: request.ownerWindow?.webContents.id ?? null,
+    ownerWebContentsId: request.ownerWebContentsId ?? null,
   });
 }
 
@@ -34,6 +35,6 @@ export function externalRuntimeConfigurationKey(
   return JSON.stringify({
     routingKey: externalRuntimeRoutingKey(request, hostToolsEnabled),
     developerInstructions: request.developerInstructions ?? null,
-    toolProfile: request.toolProfile?.id ?? null,
+    toolProfile: request.toolProfile ? externalToolPresetId(request.toolProfile) : null,
   });
 }
