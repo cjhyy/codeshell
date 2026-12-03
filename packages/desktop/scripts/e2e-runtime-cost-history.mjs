@@ -209,6 +209,7 @@ try {
     JSON.stringify({ autoUpdates: false, language: "en" }),
     { mode: 0o600 },
   );
+  await seedViewOnlyWorkbench(isolated);
   app = await launchCodeShellElectron({
     appDir,
     ...isolated,
