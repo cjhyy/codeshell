@@ -6,7 +6,11 @@
  */
 
 import { randomUUID } from "node:crypto";
-import type { CronStore } from "./store.js";
+import { cronDefinitionKey, type CronStore } from "./store.js";
+import { SharedCronClock, type SharedCronOptions } from "./shared-clock.js";
+import type { CronTrigger } from "./trigger-journal.js";
+import type { CronStoreOwner } from "./store-owner.js";
+import { logger } from "../logging/logger.js";
 import { isCronExpression, parseCronExpression, nextCronTime } from "./cron-expr.js";
 
 /**
@@ -130,6 +134,8 @@ export interface CronJobLifecycleEvent {
   durationMs?: number;
   reason?: string;
   error?: string;
+  /** Stable identity reserved on disk before the executor starts. */
+  triggerId?: string;
   /** Planned wall-clock instant that was skipped after the host woke too late. */
   scheduledFor?: number;
   /** Time the scheduler observed the skipped occurrence. */
@@ -284,7 +290,11 @@ export class CronScheduler {
     string,
     { controller: AbortController; done: Promise<void> }
   >();
-  private onExecute?: (job: CronJob, signal: AbortSignal) => Promise<void | CronExecutionOutcome>;
+  private onExecute?: (
+    job: CronJob,
+    signal: AbortSignal,
+    triggerId?: string,
+  ) => Promise<void | CronExecutionOutcome>;
   private definitionListener?: (id: string) => void;
   setDefinitionListener(listener?: (id: string) => void): void {
     this.definitionListener = listener;
@@ -304,6 +314,59 @@ export class CronScheduler {
    *  (so it can't execute). Used by the desktop agent worker, a separate
    *  process from the main process that owns execution. Default true. */
   private executionEnabled = true;
+  private sharedClock?: SharedCronClock;
+  private sharedConfigured = false;
+  private sharedOptions?: SharedCronOptions;
+
+  /** Attach timers to the elected owner. Passive agent workers only read/write
+   * definitions and never call this method. */
+  startShared(options: SharedCronOptions = {}): void {
+    if (!this.store || !this.onExecute)
+      throw Error("Persisted automation requires a store and executor");
+    if (this.sharedClock) return;
+    this.sharedConfigured = true;
+    this.sharedOptions = options;
+    this.clearTimers();
+    this.executionEnabled = true;
+    const clock = new SharedCronClock(
+      this.store,
+      (first) => {
+        if (first) options.onElected?.();
+        this.loadJobs();
+      },
+      (lost) => {
+        this.clearTimers();
+        if (lost) for (const { controller } of this.runningControllers.values()) controller.abort();
+      },
+      options.host,
+    );
+    this.sharedClock = clock;
+    try {
+      clock.start();
+      if (!clock.active) this.loadJobs({ arm: false });
+    } catch (error) {
+      this.stopAll();
+      throw error;
+    }
+  }
+
+  private get canArm(): boolean {
+    return this.executionEnabled && (!this.sharedClock || this.sharedClock.active);
+  }
+
+  private accepts(job: CronJob): boolean {
+    const options = this.sharedOptions;
+    if (
+      (options?.host === "tui" || options?.host === "serve") &&
+      (job.resumeSessionId || job.projectId || job.rootId || job.panelSource || job.creationKey)
+    )
+      return false;
+    return options?.accepts?.(job) ?? true;
+  }
+
+  isTimerOwner(): boolean {
+    return this.canArm && (!this.sharedClock || this.sharedClock.owner.current());
+  }
 
   constructor(store?: CronStore) {
     this.store = store;
@@ -316,20 +379,25 @@ export class CronScheduler {
    */
   setExecutionEnabled(enabled: boolean): void {
     this.executionEnabled = enabled;
-    if (!enabled) {
-      for (const timer of this.timers.values()) clearTimeout(timer);
-      this.timers.clear();
-    }
+    if (!enabled) this.stopAll();
+    else if (this.sharedConfigured && !this.sharedClock) this.startShared(this.sharedOptions);
   }
 
   /** Attach (or replace) the persistence backend. Used to give the shared
    *  singleton a store at runtime startup without changing its identity. */
   setStore(store: CronStore): void {
+    if (this.sharedClock) this.stopAll();
+    this.sharedConfigured = false;
+    this.sharedOptions = undefined;
     this.store = store;
   }
 
   setExecutor(
-    fn: (job: CronJob, signal: AbortSignal) => Promise<void | CronExecutionOutcome>,
+    fn: (
+      job: CronJob,
+      signal: AbortSignal,
+      triggerId?: string,
+    ) => Promise<void | CronExecutionOutcome>,
   ): void {
     this.onExecute = fn;
   }
@@ -397,7 +465,7 @@ export class CronScheduler {
   }
 
   private reconcileJobs(persisted: CronJob[], opts?: { arm?: boolean }): void {
-    const arm = opts?.arm ?? true;
+    const mayArm = (opts?.arm ?? true) && this.canArm;
     const onDisk = new Map(persisted.map((j) => [j.id, j]));
 
     // 1. Drop in-memory jobs that no longer exist on disk (deleted elsewhere).
@@ -411,12 +479,13 @@ export class CronScheduler {
     // 2. Add or update jobs from disk.
     for (const job of persisted) {
       const prev = this.jobs.get(job.id);
+      const arm = mayArm && this.accepts(job);
 
       if (!prev) {
         const observedAt = Date.now();
         const missedWhileStopped =
           arm &&
-          this.executionEnabled &&
+          this.canArm &&
           job.enabled &&
           job.runAt === undefined &&
           typeof job.nextRun === "number" &&
@@ -425,7 +494,7 @@ export class CronScheduler {
             : undefined;
         this.jobs.set(job.id, job);
         if (arm && job.enabled) {
-          this.arm(job);
+          this.arm(job, true);
         } else {
           this.refreshNextRunForDisplay(job);
         }
@@ -456,7 +525,7 @@ export class CronScheduler {
         // after stopAll or when taking over from an arm:false worker): reset the
         // absolute phase from now and arm.
         this.mergeJobFromDisk(prev, job);
-        this.arm(prev);
+        this.arm(prev, !definitionChanged);
       } else {
         // Unchanged enabled job with a live timer: preserve the timer and the
         // absolute nextRun. Merge user-editable fields into the same object so
@@ -533,13 +602,13 @@ export class CronScheduler {
     if (!this.store) return;
     try {
       this.store.mutate((jobs) => {
-        const idx = jobs.findIndex((j) => j.id === job.id);
+        const idx = jobs.findIndex((j) => j.id === job.id && j.createdAt === job.createdAt);
         if (idx === -1) return { jobs, result: null };
         const next = [...jobs];
         next[idx] = {
           ...next[idx],
           lastRun: job.lastRun,
-          nextRun: job.nextRun,
+          ...(this.jobDefinitionChanged(next[idx], job) ? {} : { nextRun: job.nextRun }),
           runCount: job.runCount,
           ...(job.lastRunId !== undefined ? { lastRunId: job.lastRunId } : {}),
         };
@@ -918,6 +987,16 @@ export class CronScheduler {
   }
 
   stopAll(): void {
+    this.clearTimers();
+    if (this.sharedClock) {
+      this.executionEnabled = false;
+      const runs = [...this.runningControllers.values()].map(({ done }) => done);
+      this.sharedClock.close(runs.length ? Promise.all(runs).then(() => {}) : undefined);
+      this.sharedClock = undefined;
+    }
+  }
+
+  private clearTimers(): void {
     for (const timer of this.timers.values()) {
       clearTimeout(timer);
     }
@@ -930,6 +1009,7 @@ export class CronScheduler {
    * does not disturb the existing timer. Returns false if the id is unknown.
    */
   runNow(id: string, assertCurrent?: (job: Readonly<CronJob>) => void): boolean {
+    if (!this.executionEnabled || (this.sharedConfigured && !this.sharedClock)) return false;
     if (assertCurrent && this.store) this.loadJobs();
     const job = this.jobs.get(id);
     if (!job) return false;
@@ -937,8 +1017,8 @@ export class CronScheduler {
     // Run-stat bookkeeping is shared with scheduled fires; nextRun is left as-is
     // (a manual run shouldn't shift the next scheduled occurrence). force=true
     // so a paused job can still be run on demand.
-    void this.fire(job, () => {}, true);
-    return true;
+    const run = this.fire(job, () => {}, true);
+    return this.sharedConfigured ? run !== false : true;
   }
 
   /**
@@ -947,8 +1027,9 @@ export class CronScheduler {
    * instant), so reconcileJobs preserves unchanged live timers instead of
    * calling arm() repeatedly.
    */
-  private arm(job: CronJob): void {
+  private arm(job: CronJob, restorePhase = false): void {
     this.clearTimer(job.id);
+    if (!this.accepts(job)) return;
     if (job.runAt !== undefined) {
       this.armAbsoluteOnce(job);
       return;
@@ -958,13 +1039,17 @@ export class CronScheduler {
       const cron = parseCronExpression(job.schedule);
       const next = nextCronTime(cron, job.timezone ?? "UTC", Date.now());
       job.nextRun = next ?? undefined;
-      if (!this.executionEnabled) return;
+      if (!this.canArm) return;
       this.armCron(job);
     } else {
       const intervalMs = parseSchedule(job.schedule);
-      const nextRun = Date.now() + intervalMs;
+      const now = Date.now();
+      const nextRun =
+        restorePhase && this.sharedClock && typeof job.nextRun === "number" && job.nextRun > now
+          ? job.nextRun
+          : now + intervalMs;
       job.nextRun = nextRun;
-      if (!this.executionEnabled) return;
+      if (!this.canArm) return;
       this.armInterval(job, intervalMs, nextRun);
     }
   }
@@ -973,13 +1058,14 @@ export class CronScheduler {
   private armAbsoluteOnce(job: CronJob): void {
     const scheduledFor = job.runAt!;
     job.nextRun = scheduledFor;
-    if (!this.executionEnabled || this.running.has(job.id)) return;
+    if (!this.canArm || this.running.has(job.id)) return;
     // A cold restore/resume is a missed occurrence even inside the timer jitter
     // grace window. A live timer retains the normal on-time grace below.
     const now = Date.now();
     const missedOnArm = scheduledFor < now;
     const onDue = () => {
-      if (!this.executionEnabled || !job.enabled || !this.jobs.has(job.id)) return;
+      if (!this.canArm || !job.enabled || !this.jobs.has(job.id)) return;
+      if (!this.isTimerOwner()) return;
       const observedAt = Date.now();
       if (observedAt < scheduledFor) {
         this.armAbsoluteOnce(job);
@@ -997,10 +1083,17 @@ export class CronScheduler {
         return;
       }
       // Reuse the existing once lifecycle: persist stats, execute, then delete.
-      // A crash may replay within the catch-up window; Hosts own effect idempotency.
-      void this.fire(job, () => {
-        job.nextRun = undefined;
-      });
+      // A manual execution may still hold the per-job lease during handover.
+      const run = this.fire(
+        job,
+        () => {
+          job.nextRun = undefined;
+        },
+        false,
+        scheduledFor,
+      );
+      if (run === false && this.sharedClock && this.isTimerOwner() && job.enabled)
+        this.armAt(job.id, Date.now() + 1000, onDue);
     };
     if (scheduledFor <= now) {
       // Defer recovery until reconciliation/create has finished installing all
@@ -1036,7 +1129,7 @@ export class CronScheduler {
       const remaining = scheduledFor - Date.now();
       if (remaining <= 0) {
         this.timers.delete(jobId);
-        onDue();
+        if (this.isTimerOwner()) onDue();
         return;
       }
       const timer = setTimeout(step, Math.min(remaining, MAX_TIMER_DELAY_MS));
@@ -1049,7 +1142,7 @@ export class CronScheduler {
     job.nextRun = scheduledFor;
     this.armAt(job.id, scheduledFor, () => {
       const rearm = () => {
-        if (!this.executionEnabled || !job.enabled || !this.jobs.has(job.id)) return;
+        if (!this.canArm || !job.enabled || !this.jobs.has(job.id)) return;
         this.armInterval(
           job,
           intervalMs,
@@ -1066,9 +1159,7 @@ export class CronScheduler {
         this.emitJobEvent({ type: "job_missed", job, scheduledFor, observedAt });
         return;
       }
-      void this.fire(job, rearm).then((ran) => {
-        if (!ran) rearm();
-      });
+      if (!this.fire(job, rearm, false, scheduledFor)) rearm();
     });
   }
 
@@ -1110,11 +1201,9 @@ export class CronScheduler {
         // Re-arm for the following occurrence — but only if the job still
         // exists. A one-shot (once) job deletes itself in fire()'s finally,
         // so this closure must not resurrect it via a stale reference.
-        if (job.enabled && this.jobs.has(job.id)) this.armCron(job);
+        if (this.canArm && job.enabled && this.jobs.has(job.id)) this.armCron(job);
       };
-      void this.fire(job, rearm).then((ran) => {
-        if (!ran) rearm();
-      });
+      if (!this.fire(job, rearm, false, scheduledFor)) rearm();
     });
   }
 
@@ -1133,32 +1222,74 @@ export class CronScheduler {
    * state or the re-entrancy guard, so one-shot timers can still schedule the
    * next absolute slot without starting overlapping executions.
    */
-  private async fire(job: CronJob, afterStats: () => void, force = false): Promise<boolean> {
-    if (!job.enabled && !force) return false;
+  private fire(
+    job: CronJob,
+    afterStats: () => void,
+    force = false,
+    scheduledFor: number | null = null,
+  ): Promise<void> | false {
+    if ((!job.enabled && !force) || !this.accepts(job)) return false;
     // Re-entrancy guard: if this job's previous run is still in flight
     // (onExecute slower than the interval), skip rather than stacking
     // overlapping executions that double-count runCount.
     if (this.running.has(job.id)) return false;
+    const store = this.store;
+    const clock = this.sharedClock;
+    const controller = new AbortController();
+    let claim: { trigger: CronTrigger; execution: CronStoreOwner } | undefined;
+    if (clock && store) {
+      try {
+        claim = store.claimTrigger(force ? undefined : clock.owner, job, scheduledFor, () =>
+          controller.abort(),
+        );
+      } catch (error) {
+        logger.warn("cron_scheduler.claim_failed", { jobId: job.id, error: String(error) });
+      }
+      if (!claim) return false;
+    }
+    return this.executeFire(job, afterStats, scheduledFor, controller, store, claim);
+  }
+
+  private async executeFire(
+    job: CronJob,
+    afterStats: () => void,
+    scheduledFor: number | null,
+    controller: AbortController,
+    store?: CronStore,
+    claim?: { trigger: CronTrigger; execution: CronStoreOwner },
+  ): Promise<void> {
+    const trigger = claim?.trigger;
     this.running.add(job.id);
     // One in-flight entry per job. abort(jobId) trips `controller` (Engine.run
     // cooperates and resolves early) and awaits `done`, which we resolve in the
     // finally below once the run — including any post-abort write — has settled.
-    const controller = new AbortController();
     let resolveDone!: () => void;
     const done = new Promise<void>((r) => {
       resolveDone = r;
     });
     this.runningControllers.set(job.id, { controller, done });
-    job.lastRun = Date.now();
-    job.runCount++;
-    afterStats();
-    // Persist updated run stats so runCount/lastRun/nextRun survive a restart.
-    this.persistRunStats(job);
+    const definition = cronDefinitionKey(job);
     const startedAt = Date.now();
-    this.emitJobEvent({ type: "job_start", job });
+    const identity = trigger
+      ? { triggerId: trigger.id, ...(scheduledFor !== null && { scheduledFor }) }
+      : {};
+    let terminal: CronJobLifecycleEvent;
+    let status: "completed" | "failed" | "cancelled" | "stopped";
     try {
-      const outcome = await this.onExecute?.(job, controller.signal);
-      this.emitJobEvent({
+      job.lastRun = startedAt;
+      job.runCount++;
+      afterStats();
+      this.persistRunStats(job);
+      this.emitJobEvent({ type: "job_start", job, ...identity });
+      const outcome = await this.onExecute?.(job, controller.signal, trigger?.id);
+      status =
+        controller.signal.aborted || outcome?.cancelled
+          ? "cancelled"
+          : outcome?.stoppedReason
+            ? "stopped"
+            : "completed";
+      terminal = {
+        ...identity,
         type:
           controller.signal.aborted || outcome?.cancelled
             ? "job_cancelled"
@@ -1168,35 +1299,46 @@ export class CronScheduler {
         job,
         durationMs: Date.now() - startedAt,
         ...(outcome?.stoppedReason ? { reason: outcome.stoppedReason } : {}),
-      });
+      };
     } catch (err) {
       // Cancellation is an owner decision, not a job failure. A transport may
       // reject on AbortSignal instead of resolving, so classify from the
       // scheduler-owned signal on both terminal paths.
-      this.emitJobEvent({
+      status = controller.signal.aborted ? "cancelled" : "failed";
+      terminal = {
+        ...identity,
         type: controller.signal.aborted ? "job_cancelled" : "job_error",
         job,
         durationMs: Date.now() - startedAt,
         ...(controller.signal.aborted
           ? {}
           : { error: err instanceof Error ? err.message : String(err) }),
-      });
-    } finally {
-      // The executor may have recorded lastRunId on the job. Persist only run
-      // metadata so an old in-flight job cannot overwrite an edited prompt or
-      // schedule with its stale copy.
-      try {
+      };
+    }
+    try {
+      if (claim && !claim.execution.current()) return;
+      if (trigger) store!.finishTrigger(trigger, status);
+      this.emitJobEvent(terminal);
+      if (this.store === store) {
         this.persistRunStats(job);
-        // Removal can fail (for example a read-only or replaced store). The
-        // execution still ended, so always release abort waiters and ownership.
-        if (job.once) this.delete(job.id);
+        if (job.once)
+          this.delete(job.id, (current) => {
+            if (cronDefinitionKey(current) !== definition)
+              throw Error("One-shot definition changed during execution");
+          });
+      }
+    } catch (error) {
+      if (!claim) throw error;
+      logger.warn("cron_scheduler.settlement_failed", { jobId: job.id, error: String(error) });
+    } finally {
+      try {
+        claim?.execution.close();
       } finally {
         this.running.delete(job.id);
         this.runningControllers.delete(job.id);
         resolveDone();
       }
     }
-    return true;
   }
 }
 

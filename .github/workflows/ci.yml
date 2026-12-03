@@ -463,6 +463,9 @@ jobs:
       - name: Compiled reviewed Profile static plugin export
         if: matrix.shard == 'rest'
         run: node scripts/run-isolated-node-smoke.mjs scripts/smoke-profile-plugin-export.mjs
+      - name: Node and Bun shared scheduler election and crash recovery
+        if: matrix.shard == 'core-engine'
+        run: node scripts/run-isolated-node-smoke.mjs scripts/smoke-shared-cron-owner.mjs
       - name: compiled SDK verified Link write lifecycle
         if: matrix.shard == 'core-engine'
         run: node scripts/run-isolated-node-smoke.mjs scripts/smoke-verified-link-write.mjs
