@@ -105,6 +105,7 @@ describe("element geometry for presentation", () => {
       content: [{ type: "text", text: `header\n${tree}` }],
       structuredContent: {
         snapshot_id: "s00000001",
+        tree_format: "both",
         tree_markdown: tree,
         elements: [{ element_index: 1 }],
         observations: [{ role: "AXStaticText", label: "Doc" }],
@@ -118,6 +119,7 @@ describe("element geometry for presentation", () => {
     expect(facing.result).toMatchObject({ structuredContent: { snapshot_id: "s00000001" } });
     const structured = (facing.result as { structuredContent: Record<string, unknown> })
       .structuredContent;
+    expect(structured.tree_format).toBe("markdown");
     expect(structured).not.toHaveProperty("elements");
     expect(structured).not.toHaveProperty("observations");
     expect(structured).not.toHaveProperty("observations_truncated");
@@ -126,7 +128,10 @@ describe("element geometry for presentation", () => {
     // A caller that requested structured rows keeps them, including display-only rows.
     const explicit = modelFacingResponse(windowResponse, undefined, true)!;
     expect(explicit.result).toMatchObject({
-      structuredContent: { observations: windowResponse.result.structuredContent.observations },
+      structuredContent: {
+        tree_format: "both",
+        observations: windowResponse.result.structuredContent.observations,
+      },
     });
     // External CLIs keep the structured tree; they may read only that copy.
     const external = modelFacingResponse(windowResponse, "window", false)!;

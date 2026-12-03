@@ -153,6 +153,10 @@ export function modelFacingResponse(
       } = state;
       next = rest;
     }
+    // The stock driver reports the representation it produced. Reflect the
+    // Markdown view actually delivered to this caller, including on a diff.
+    if (stripElements && state.tree_format === "both")
+      next = { ...(next ?? state), tree_format: "markdown" };
     if (!dedupeTree) return next;
     for (const key of ["tree_markdown", "tree_diff"] as const) {
       const tree = (next ?? state)[key];
