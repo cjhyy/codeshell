@@ -86,6 +86,8 @@ function readWorkerBoolean(result: unknown, key: string): boolean | undefined {
 export class PetManagerTurnScheduler {
   private activeChatTurn?: PetActiveChatTurn;
   private readonly admission = new AdmissionGate();
+  private readonly reportAdmission = new AdmissionGate();
+  private readonly waitingChats = new Set<Promise<void>>();
   private readonly chatInputs = new Map<
     string,
     { command: PetChatCommand; createdAt: number; result: Promise<PetDispatchResult> }
@@ -230,14 +232,31 @@ export class PetManagerTurnScheduler {
     if (existing) return existing.result;
     // Main outlives renderer reloads. Retain only accepted, unsettled inputs;
     // retries with the same identity share the existing admission/result.
+    // Register synchronously, before model selection or metadata can yield to
+    // another report. A chat can itself need a receipt after its model turn.
+    let admitted!: () => void;
+    const seat = new Promise<void>((resolve) => {
+      admitted = resolve;
+    });
+    this.waitingChats.add(seat);
+    const releaseSeat = () => {
+      this.waitingChats.delete(seat);
+      admitted();
+    };
     const result = Promise.resolve()
-      .then(() => this.runScheduledChat(command))
-      .finally(() => this.chatInputs.delete(key));
+      .then(() => this.runScheduledChat(command, releaseSeat))
+      .finally(() => {
+        releaseSeat();
+        this.chatInputs.delete(key);
+      });
     this.chatInputs.set(key, { command, createdAt: Date.now(), result });
     return result;
   }
 
-  private async runScheduledChat(command: PetChatCommand): Promise<PetDispatchResult> {
+  private async runScheduledChat(
+    command: PetChatCommand,
+    releaseSeat: () => void,
+  ): Promise<PetDispatchResult> {
     const sessionId = (await this.options.metadata.ensure()).petSessionId;
     const routeKey = petChatRouteKey(command);
     // Pin the selected manager before admission. External turns cannot consume
@@ -257,6 +276,7 @@ export class PetManagerTurnScheduler {
             executor,
           );
           this.activeChatTurn = leader;
+          releaseSeat();
           return { kind: "leader" as const, active: leader };
         }
         if (
@@ -395,35 +415,36 @@ export class PetManagerTurnScheduler {
 
   /** Background reports reserve the same session as chat, without accepting steers. */
   async withManagerTurn<T>(operation: () => Promise<T>, model?: string | null): Promise<T> {
-    const sessionId = (await this.options.metadata.ensure()).petSessionId;
-    for (;;) {
-      const admission = await this.admission.run(() => {
-        if (this.activeChatTurn) return { wait: this.activeChatTurn.fullyDone };
-        const active = this.createActiveChatTurn(
-          `internal:${randomUUID()}`,
-          sessionId,
-          undefined,
-          parseExternalRuntimeModelKey(model) ? "external" : "native",
-        );
-        this.activeChatTurn = active;
-        return { active };
-      });
-      if (admission.wait) {
-        await admission.wait;
-        continue;
-      }
-      const active = admission.active!;
-      try {
-        return await operation();
-      } finally {
-        await this.admission.run(() => {
-          active.acceptingFollowers = false;
-          active.resolveRunStarted(false);
-          active.runSettled = true;
-          active.resolveRunDone();
-          this.finishActiveChatTurnIfDrained(active);
+    const active = await this.reportAdmission.run(async () => {
+      const sessionId = (await this.options.metadata.ensure()).petSessionId;
+      for (;;) {
+        const next = await this.admission.run(() => {
+          if (this.activeChatTurn) return { wait: this.activeChatTurn.fullyDone };
+          const chat = this.waitingChats.values().next().value;
+          if (chat) return { wait: chat };
+          const turn = this.createActiveChatTurn(
+            `internal:${randomUUID()}`,
+            sessionId,
+            undefined,
+            parseExternalRuntimeModelKey(model) ? "external" : "native",
+          );
+          this.activeChatTurn = turn;
+          return { turn };
         });
+        if (next.turn) return next.turn;
+        await next.wait;
       }
+    });
+    try {
+      return await operation();
+    } finally {
+      await this.admission.run(() => {
+        active.acceptingFollowers = false;
+        active.resolveRunStarted(false);
+        active.runSettled = true;
+        active.resolveRunDone();
+        this.finishActiveChatTurnIfDrained(active);
+      });
     }
   }
 
