@@ -369,6 +369,8 @@ export type {
   ApprovalRequest,
   ApprovalResult,
   ApprovalScope,
+  ArchiveAnchors,
+  ArchiveRangeResult,
   BackgroundAgentCompletedEvent,
   TaskInfo,
 } from "./types.js";

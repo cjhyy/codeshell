@@ -156,6 +156,7 @@ describe("Engine archive persistence", () => {
       { start: 0, end: 2 },
       { toClientMessageId: "m2", fromClientMessageId: "m1", segmentId: "seg-1" },
     );
+    expect(result.persisted).toBe(false);
     expect(result.after).toBe(result.before);
     const session = (engine as any).sessionManager.resume(sessionId);
     expect(session.transcript.getEvents("range_archive")).toHaveLength(0);
@@ -194,6 +195,7 @@ describe("Engine archive persistence", () => {
       // replaces, so token count isn't a useful signal here; what matters is
       // that summarization actually ran and replaced the span (asserted via
       // the persisted marker + replay below).
+      expect(result.persisted).toBe(true);
       expect(result.after).not.toBe(result.before);
 
       const session = (summarizerEngine as any).sessionManager.resume(sessionId);

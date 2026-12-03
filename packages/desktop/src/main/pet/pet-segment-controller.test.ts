@@ -56,7 +56,7 @@ describe("PetSegmentController", () => {
       petSessionId: "pet-1",
       archiveRange: async (sessionId, range) => {
         archived.push({ sessionId, range });
-        return { before: 100, after: 20 };
+        return { before: 100, after: 20, persisted: false };
       },
       now: () => 1_000,
       idleMs: 12 * HOUR,
@@ -87,7 +87,7 @@ describe("PetSegmentController", () => {
       petSessionId: "pet-1",
       archiveRange: async () => {
         archiveCalls += 1;
-        return { before: 0, after: 0 };
+        return { before: 0, after: 0, persisted: false };
       },
       now: () => 1_000,
       idleMs: 12 * HOUR,
@@ -113,7 +113,7 @@ describe("PetSegmentController", () => {
     const controller = new PetSegmentController({
       store,
       petSessionId: "pet-1",
-      archiveRange: async () => ({ before: 0, after: 0 }),
+      archiveRange: async () => ({ before: 0, after: 0, persisted: false }),
       now: () => 13 * HOUR,
       idleMs: 12 * HOUR,
     });
@@ -138,7 +138,7 @@ describe("PetSegmentController", () => {
     const controller = new PetSegmentController({
       store,
       petSessionId: "pet-1",
-      archiveRange: async () => ({ before: 0, after: 0 }),
+      archiveRange: async () => ({ before: 0, after: 0, persisted: false }),
       now: () => now,
       idleMs: 12 * HOUR,
     });
@@ -158,7 +158,7 @@ describe("PetSegmentController", () => {
     const controller = new PetSegmentController({
       store,
       petSessionId: "pet-1",
-      archiveRange: async () => ({ before: 0, after: 0 }),
+      archiveRange: async () => ({ before: 0, after: 0, persisted: false }),
       now: () => now,
       idleMs: 12 * HOUR,
     });
@@ -182,7 +182,7 @@ describe("PetSegmentController", () => {
     const controller = new PetSegmentController({
       store,
       petSessionId: "pet-1",
-      archiveRange: async () => ({ before: 0, after: 0 }),
+      archiveRange: async () => ({ before: 0, after: 0, persisted: false }),
       now: () => now,
       idleMs: 12 * HOUR,
     });
@@ -216,7 +216,7 @@ describe("PetSegmentController", () => {
     const controller = new PetSegmentController({
       store,
       petSessionId: "pet-1",
-      archiveRange: async () => ({ before: 0, after: 0 }),
+      archiveRange: async () => ({ before: 0, after: 0, persisted: false }),
       now: () => 13 * HOUR,
       idleMs: 12 * HOUR,
     });
@@ -233,7 +233,7 @@ describe("PetSegmentController", () => {
     const controller = new PetSegmentController({
       store,
       petSessionId: "pet-1",
-      archiveRange: async () => ({ before: 0, after: 0 }),
+      archiveRange: async () => ({ before: 0, after: 0, persisted: false }),
       onSegmentClosed: (event) => closed.push(event),
       now: () => now,
       idleMs: 12 * HOUR,
@@ -263,7 +263,7 @@ describe("PetSegmentController", () => {
     const controller = new PetSegmentController({
       store,
       petSessionId: "pet-1",
-      archiveRange: async () => ({ before: 0, after: 0 }),
+      archiveRange: async () => ({ before: 0, after: 0, persisted: false }),
       now: () => now,
       idleMs: 48 * HOUR,
     });
@@ -280,7 +280,7 @@ describe("PetSegmentController", () => {
     const controller = new PetSegmentController({
       store,
       petSessionId: "pet-1",
-      archiveRange: async () => ({ before: 0, after: 0 }),
+      archiveRange: async () => ({ before: 0, after: 0, persisted: false }),
       now: () => now,
       idleMs: 12 * HOUR,
     });
@@ -342,7 +342,7 @@ describe("PetSegmentController", () => {
     const controller = new PetSegmentController({
       store,
       petSessionId: "pet-1",
-      archiveRange: async () => ({ before: 0, after: 0 }),
+      archiveRange: async () => ({ before: 0, after: 0, persisted: false }),
       now: () => 13 * HOUR,
       idleMs: 12 * HOUR,
     });
@@ -375,7 +375,7 @@ describe("PetSegmentController", () => {
     const controller = new PetSegmentController({
       store,
       petSessionId: "pet-1",
-      archiveRange: async () => ({ before: 0, after: 0 }),
+      archiveRange: async () => ({ before: 0, after: 0, persisted: false }),
       onSegmentClosed: (event) => closed.push(event),
       now: () => 13 * HOUR,
       idleMs: 12 * HOUR,

@@ -230,7 +230,6 @@ import {
   resolveArchiveWindow,
   tryNotesRollover,
   unchangedArchiveStats,
-  type ArchiveAnchors,
 } from "./session-archive.js";
 import {
   assertSummarizableContextPackage,
@@ -243,7 +242,7 @@ import {
   createRunFailureHandler,
 } from "./run-finalize.js";
 import { join } from "node:path";
-import type { InputAttachmentMeta } from "../types.js";
+import type { ArchiveAnchors, ArchiveRangeResult, InputAttachmentMeta } from "../types.js";
 
 /**
  * Build ScanOptions.compatFileNames from the user's instruction compat toggles.
@@ -4544,9 +4543,9 @@ export class Engine {
     sessionId: string,
     range: { start: number; end: number },
     anchors?: ArchiveAnchors,
-  ): Promise<{ before: number; after: number }> {
+  ): Promise<ArchiveRangeResult> {
     const effectiveSessionId = sessionId || this.lastSessionId;
-    if (!effectiveSessionId) return { before: 0, after: 0 };
+    if (!effectiveSessionId) return { before: 0, after: 0, persisted: false };
     notePromptPrefixRewrite(effectiveSessionId, "archive");
 
     const session = this.sessionManager.resume(effectiveSessionId);
@@ -4572,7 +4571,7 @@ export class Engine {
 
     const archived = await contextManager.summarizeRange(sourceMessages, window);
     const after = estimateTokens(archived);
-    persistArchivedRange(session, anchors, window, sourceMessages, archived);
+    const persisted = persistArchivedRange(session, anchors, window, sourceMessages, archived);
     if (archived !== sourceMessages) this.rebaseSessionToolCache(session);
     // In the anchored path this replaces any in-process-only cache state with
     // the fresh-replay-based result — safe, because the transcript is the
@@ -4580,7 +4579,7 @@ export class Engine {
     this.compactedMessagesBySession.set(effectiveSessionId, archived);
     this.lastSessionId = effectiveSessionId;
     this.lastMessages = archived;
-    return { before, after };
+    return { before, after, persisted };
   }
 
   /**
