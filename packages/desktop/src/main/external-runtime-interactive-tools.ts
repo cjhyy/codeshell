@@ -13,7 +13,9 @@ export interface ExternalMainToolRequest {
 
 export type ExternalMainToolDispatch = (
   request: ExternalMainToolRequest,
-  call: Pick<ToolContext, "signal" | "streamCallback" | "beginUserDecisionWait">,
+  call: Pick<ToolContext, "signal" | "streamCallback" | "beginUserDecisionWait"> & {
+    beforeUserDecision?(signal?: AbortSignal): Promise<void>;
+  },
 ) => ReturnType<MainToolHandler>;
 
 /** Bind only this catalog's interactive handlers to the Main-owned session. */
@@ -31,7 +33,7 @@ export function createExternalMainToolDispatch(
   );
   return async (
     { name, args, modelSupportsVision },
-    { signal, streamCallback, beginUserDecisionWait },
+    { signal, streamCallback, beginUserDecisionWait, beforeUserDecision },
   ) => {
     const handler = handlers.get(name);
     if (!handler) throw new Error("Tool is not registered on this interactive host");
@@ -58,7 +60,9 @@ export function createExternalMainToolDispatch(
                 (value): value is AbortSignal => !!value,
               );
               const questionSignal = signals.length ? AbortSignal.any(signals) : undefined;
+              if (beforeUserDecision) await beforeUserDecision(questionSignal);
               questionSignal?.throwIfAborted();
+              assertActive();
               const answer = await context.askUser!(question, {
                 ...options,
                 signal: questionSignal,

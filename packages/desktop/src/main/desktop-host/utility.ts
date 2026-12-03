@@ -1,3 +1,4 @@
+import { HostedExternalRuntimePorts } from "../../host/composition/external-runtime-port.js";
 import { readPanelTaskModels } from "../panel-app-agent-task-models.js";
 import { transcriptContextOperation } from "../../host/composition/transcript-context.js";
 import { sessionFileOperations } from "../../host/composition/session-files.js";
@@ -426,6 +427,8 @@ const output = new HostOutput(
   },
 );
 
+const runtimePorts = new HostedExternalRuntimePorts(() => output.drain());
+
 parent.on("message", ({ data, ports }) => {
   if (stopping) {
     for (const port of ports) port.close();
@@ -445,6 +448,10 @@ parent.on("message", ({ data, ports }) => {
   }
   if (isDesktopHostControl(data) && data.type === "mimi-tasks-port" && server && ports.length === 1) {
     mimiTasks.bind(electronPrivatePort(ports[0]));
+    return;
+  }
+  if (isDesktopHostControl(data) && data.type === "external-runtime-port" && server && ports.length === 1) {
+    runtimePorts.bind(data.id, electronPrivatePort(ports[0]));
     return;
   }
   if (isDesktopHostControl(data) && data.type === "external-provider-port" && server && ports.length === 1) {
@@ -518,6 +525,7 @@ parent.on("message", ({ data, ports }) => {
 
   if (isDesktopHostControl(data) && data.type === "shutdown") {
     stopping = true;
+    runtimePorts.close();
     ruleScheduler.coordinator.stop();
     closeRemoteTerminals?.();
     terminals.close();
