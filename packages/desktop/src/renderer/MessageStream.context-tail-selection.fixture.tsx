@@ -213,6 +213,7 @@ try {
         {
           sourceSessionId: session,
           mode: "selection",
+          includeToolHistory: false,
           ranges: [
             {
               fromEventId: scenario === "normal" ? "old-user" : "recent-user",

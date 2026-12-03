@@ -192,6 +192,8 @@ export interface SelectionForkOptions {
   targetSessionId?: string;
   /** Inclusive source ranges, in source order and non-overlapping. */
   ranges: ReadonlyArray<{ fromEventId: string; toEventId: string }>;
+  /** Keep tool calls and results unless explicitly disabled. */
+  includeToolHistory?: boolean;
 }
 
 export type SessionWorkspaceResumeResolution =
@@ -1914,7 +1916,7 @@ export class SessionManager {
     return { bundle, lineage, copiedEventCount: 0 };
   }
 
-  /** Publish a top-level fork holding only hand-picked source ranges, copied verbatim. */
+  /** Publish a top-level fork holding only hand-picked source ranges. */
   createSelectionFork(sourceSessionId: string, options: SelectionForkOptions): ForkSessionResult {
     assertSafeSessionId(sourceSessionId);
     if (options.targetSessionId !== undefined) assertSafeSessionId(options.targetSessionId);
@@ -1926,6 +1928,7 @@ export class SessionManager {
       this.readSourceEvents(sourceSessionId),
       options.ranges,
       source.state.provider,
+      options.includeToolHistory,
     );
     const targetSessionId = options.targetSessionId ?? nanoid(16);
     const createdAt = Date.now();

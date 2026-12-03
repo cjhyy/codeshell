@@ -1212,7 +1212,11 @@ export class Transcript {
   static selectContextRange(
     events: readonly TranscriptEvent[],
     range: ContextEventRange,
-    options: { includeTurnBoundaries?: boolean; normalizeExternalToolOrder?: boolean } = {},
+    options: {
+      includeTurnBoundaries?: boolean;
+      includeToolHistory?: boolean;
+      normalizeExternalToolOrder?: boolean;
+    } = {},
   ): SelectedContextRange {
     const fromMatches = events
       .map((event, index) => (event.id === range.fromEventId ? index : -1))
@@ -1227,7 +1231,7 @@ export class Transcript {
     const toIndex = toMatches[0]!;
     if (fromIndex > toIndex) throw new Error("Context range endpoints are out of order");
 
-    const frozen = structuredClone(events.slice(fromIndex, toIndex + 1));
+    const frozen = events.slice(fromIndex, toIndex + 1);
     if (frozen[0]?.type === "session_meta" || frozen.at(-1)?.type === "session_meta") {
       throw new Error("Context range cannot use session metadata as a boundary");
     }
@@ -1239,14 +1243,22 @@ export class Transcript {
           !isContextMessageEvent(event) &&
           !isDisplayOnlyMessageEvent(event)),
     );
-    const replay = options.normalizeExternalToolOrder
-      ? normalizeExternalToolRounds(selected)
-      : selected;
-    if (!replay) throw new Error("Context range contains an incomplete or mismatched tool round");
-    validateSelectedToolPairs(replay);
+    let replay: TranscriptEvent[];
+    if (options.includeToolHistory === false) {
+      replay = selected.flatMap(withoutToolHistory);
+    } else {
+      const normalized = options.normalizeExternalToolOrder
+        ? normalizeExternalToolRounds(selected)
+        : selected;
+      if (!normalized)
+        throw new Error("Context range contains an incomplete or mismatched tool round");
+      validateSelectedToolPairs(normalized);
+      replay = normalized;
+    }
+    const detached = structuredClone(replay);
     return {
-      events: replay,
-      messages: Transcript.eventsToMessages(replay) as Message[],
+      events: detached,
+      messages: Transcript.eventsToMessages(detached) as Message[],
       sourceEventCount: frozen.length,
     };
   }
@@ -1516,6 +1528,19 @@ export function normalizeExternalToolRounds(
     for (const id of ids) normalized.push(uses.get(id)!, results.get(id)!);
   }
   return normalized;
+}
+
+function withoutToolHistory(event: TranscriptEvent): TranscriptEvent[] {
+  if (event.type === "tool_use" || event.type === "tool_result") return [];
+  if (event.type !== "message") return [event];
+  if (event.data.role === "tool") return [];
+  const content = event.data.content;
+  if (!Array.isArray(content)) return [event];
+  const blocks = (content as ContentBlock[]).filter(
+    (block) => block.type !== "tool_use" && block.type !== "tool_result",
+  );
+  if (blocks.length === content.length) return [event];
+  return blocks.length > 0 ? [{ ...event, data: { ...event.data, content: blocks } }] : [];
 }
 
 function validateSelectedToolPairs(events: readonly TranscriptEvent[]): void {

@@ -170,8 +170,8 @@ const SELECTION_DROPPED_TYPES: ReadonlySet<TranscriptEventType> = new Set([
 
 /**
  * Freeze hand-picked source ranges, in source order, for a verbatim copy.
- * Each range is validated like a context package (whole tool rounds, no engine
- * context); turn boundaries are kept so the copy still divides into turns.
+ * A range can carry whole tool rounds or just conversation. Turn boundaries
+ * are kept so the copy still divides into turns.
  * Wherever user turns were skipped, a note says so: a reply that leans on a
  * turn left behind would otherwise read as if nothing were missing.
  */
@@ -179,6 +179,7 @@ export function selectForkRanges(
   events: readonly TranscriptEvent[],
   ranges: ReadonlyArray<{ fromEventId: string; toEventId: string }>,
   provider: string,
+  includeToolHistory?: boolean,
 ): { events: TranscriptEvent[]; sourceEventCount: number } {
   const selected: TranscriptEvent[] = [];
   let sourceEventCount = 0;
@@ -186,6 +187,7 @@ export function selectForkRanges(
   for (const range of ranges) {
     const { events: kept } = Transcript.selectContextRange(events, range, {
       includeTurnBoundaries: true,
+      includeToolHistory,
       normalizeExternalToolOrder: hasExternalToolHistory(provider),
     });
     const from = events.findIndex((event) => event.id === range.fromEventId);
