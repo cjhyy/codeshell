@@ -708,7 +708,7 @@ export class AgentBridge implements PetStateBridge {
     if (!this.core.hostedOutput) this.snapshots.onWorkerExit(ids);
   }
 
-  private observeHostedOutput({ origin, envelope, line }: OutputPublication): void {
+  private observeHostedOutput({ origin, envelope, line, queuedAtTerminal }: OutputPublication): void {
     const { sessionId, event, seq, epoch } = envelope;
     if (sessionId === this.mimiSessionId) {
       for (const window of this.petWindows) {
@@ -737,7 +737,7 @@ export class AgentBridge implements PetStateBridge {
     const ownerWebContentsId = this.panelOwnerWebContentsId(sessionId);
     for (const listener of this.externalSessionTaps) {
       try {
-        listener.event(sessionId, event);
+        listener.event(sessionId, event, queuedAtTerminal);
       } catch {
         /* read-only observer */
       }
@@ -2874,9 +2874,9 @@ export class AgentBridge implements PetStateBridge {
   }
 
   /** External interactive streams retain their exact owning window. */
-  ingestOwnedExternalEvent(sessionId: string, event: unknown): void {
+  ingestOwnedExternalEvent(sessionId: string, event: unknown, queuedAtTerminal?: number): void {
     if (this.core.hostedOutput) {
-      this.submitOutput({ type: "publish", sessionId, event, owned: true });
+      this.submitOutput({ type: "publish", sessionId, event, owned: true, queuedAtTerminal });
       return;
     }
     try {
@@ -2897,7 +2897,7 @@ export class AgentBridge implements PetStateBridge {
         // provider/tool work. It is now safe to bind without a legacy cutover.
         this.bindOwnedExternalOutputSource(sessionId);
       }
-      this.publishOwnedExternalEvent(sessionId, event);
+      this.publishOwnedExternalEvent(sessionId, event, queuedAtTerminal);
     } catch (error) {
       if ((error as { coverageIncomplete?: boolean }).coverageIncomplete)
         this.publishOwnedExternalEvent(sessionId, {
@@ -2922,7 +2922,7 @@ export class AgentBridge implements PetStateBridge {
     );
   }
 
-  private publishOwnedExternalEvent(sessionId: string, event: unknown): boolean {
+  private publishOwnedExternalEvent(sessionId: string, event: unknown, queuedAtTerminal?: number): boolean {
     this.workerRuns.observeExternal(sessionId, event);
     observeComputerUseRunEvent(sessionId, event);
     const entry = publishOwnedExternalStream(
@@ -2934,7 +2934,7 @@ export class AgentBridge implements PetStateBridge {
     );
     for (const listener of entry ? this.externalSessionTaps : []) {
       try {
-        listener.event(sessionId, entry!.event);
+        listener.event(sessionId, entry!.event, queuedAtTerminal);
       } catch {
         // Read-only observers cannot turn a committed output into a retry.
       }

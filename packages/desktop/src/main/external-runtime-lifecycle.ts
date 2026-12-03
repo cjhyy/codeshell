@@ -519,14 +519,18 @@ export class ExternalRuntimeLifecycle {
         return;
       }
     }
+    let queuedAtTerminal: number | undefined;
     if (event.type === "turn_complete") {
       const entry = this.sessions.get(sessionId);
-      if (entry) entry.queuedAtTerminal = this.queuedTurns(entry);
+      if (entry) {
+        queuedAtTerminal = this.queuedTurns(entry);
+        entry.queuedAtTerminal = queuedAtTerminal;
+      }
     }
     // Main's mirror sees run/queue changes before any listener reacts to the event.
     this.views.publish(sessionId);
     try {
-      this.deps.emit(sessionId, event);
+      this.deps.emit(sessionId, event, queuedAtTerminal);
     } catch (error) {
       dlog("external-runtime", "event.emit_failed", {
         sessionId,

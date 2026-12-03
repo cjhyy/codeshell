@@ -66,8 +66,8 @@ export function createNativeExternalRuntime(deps: {
         },
         // Route events to the window that owns the session, not every window: a
         // second window showing a different session must not receive its stream.
-        emit: (sessionId, event) => {
-          externalBridge.ingestOwnedExternalEvent(sessionId, event);
+        emit: (sessionId, event, queuedAtTerminal) => {
+          externalBridge.ingestOwnedExternalEvent(sessionId, event, queuedAtTerminal);
         },
         sessionStateChanged: deps.changed,
         // The host seams the exposed tools need. `panels` points at the same

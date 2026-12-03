@@ -103,6 +103,8 @@ interface SessionOutcomeBase {
    * that acted on the earlier one must not act again.
    */
   repeat?: true;
+  /** External user/host submissions waiting at this exact committed terminal. */
+  queuedAtTerminal?: number;
   /** Outcomes with the same value belong to the same turn of this Session. */
   turn: number;
   /**
@@ -697,9 +699,13 @@ export interface SessionOutcomeConsumers {
 export function createSessionOutcomeTap(
   consumers: SessionOutcomeConsumers,
   deriver: SessionOutcomeDeriver = new SessionOutcomeDeriver(),
-): (sessionId: string, event: unknown) => void {
-  return (sessionId, event) => {
-    const outcomes: readonly SessionOutcome[] = deriver.derive(sessionId, event);
+): (sessionId: string, event: unknown, queuedAtTerminal?: number) => void {
+  return (sessionId, event, queuedAtTerminal) => {
+    const derived = deriver.derive(sessionId, event);
+    const outcomes =
+      queuedAtTerminal === undefined
+        ? derived
+        : derived.map((outcome) => ({ ...outcome, queuedAtTerminal }));
     try {
       consumers.coordinator(sessionId, event, outcomes);
     } finally {
@@ -742,7 +748,7 @@ export interface SessionOutcomeSources {
   ): () => void;
   /** Desktop external-runtime Sessions, owner window or not. */
   subscribeExternalSessionStream(listener: {
-    event(sessionId: string, event: unknown): void;
+    event(sessionId: string, event: unknown, queuedAtTerminal?: number): void;
     released(sessionId: string): void;
   }): () => void;
 }
@@ -754,7 +760,7 @@ export interface SessionOutcomeSources {
  */
 export function feedSessionOutcomeTap(input: {
   sources: SessionOutcomeSources;
-  observe: (sessionId: string, event: unknown) => void;
+  observe: (sessionId: string, event: unknown, queuedAtTerminal?: number) => void;
   deriver: SessionOutcomeDeriver;
   runtimeEnded: (sessionId: string) => void;
 }): () => void {
@@ -763,7 +769,7 @@ export function feedSessionOutcomeTap(input: {
       if (entry) input.observe(entry.sessionId, entry.event);
     }),
     input.sources.subscribeExternalSessionStream({
-      event: (sessionId, event) => input.observe(sessionId, event),
+      event: input.observe,
       released: (sessionId) => {
         input.deriver.reset((id) => id !== sessionId);
         input.runtimeEnded(sessionId);

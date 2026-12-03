@@ -46,7 +46,7 @@ export interface ExternalRuntimeServiceDeps {
   /** Undo registerSession (AgentBridge.releaseExternalSession). */
   releaseSession: (sessionId: string) => void;
   /** Forward translated events to the renderer. */
-  emit: (sessionId: string, event: StreamEvent) => void;
+  emit: (sessionId: string, event: StreamEvent, queuedAtTerminal?: number) => void;
   /** Resolve stable project authority from Desktop's main-owned registry. */
   readMainAuthority: (mainRoot: string) => ExternalRuntimeMainAuthority;
   /** Keep renderer-side Stop routing in sync even when main starts the runtime. */

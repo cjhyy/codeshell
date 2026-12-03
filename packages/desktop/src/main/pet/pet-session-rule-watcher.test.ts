@@ -6,7 +6,7 @@ import type { NoticeRule, NoticeRulePatch } from "./pet-rule-store.js";
 import { PetRuleStoreError } from "./pet-rule-store.js";
 import type { DesktopPendingDecision, DesktopPetProjectionEvent } from "./pet-state-aggregator.js";
 import { PetSessionRuleWatcher, type NoticeDraft } from "./pet-session-rule-watcher.js";
-import { SessionOutcomeDeriver } from "./session-outcome.js";
+import { createSessionOutcomeTap, SessionOutcomeDeriver } from "./session-outcome.js";
 
 const SID = "s-work";
 const NOW = 1_700_000_000_000;
@@ -1141,6 +1141,34 @@ describe("core's real flows", () => {
     await feed(w, [started(), tool("ToolSearch"), tool("NotifyMe"), done({ text: "OK" })]);
     expect(drafts).toEqual([]);
     expect(rules.rules[0]!.state).toBe("active");
+  });
+
+  test("two external terminals retain their own queue depth while notification work is delayed", async () => {
+    rules.rules.push(systemRule());
+    const w = watcher({
+      isSessionBusy: () => {
+        throw new Error("stale external mirror");
+      },
+    });
+    const pending: Promise<void>[] = [];
+    const tap = createSessionOutcomeTap(
+      {
+        coordinator: () => {},
+        watcher: (id, outcomes) => {
+          pending.push(w.observe(id, outcomes));
+        },
+      },
+      new SessionOutcomeDeriver({ now: () => clock }),
+    );
+    tap(SID, started());
+    tap(SID, tool("Bash"));
+    tap(SID, done({ text: "older reply" }), 1);
+    tap(SID, started({ runId: "newer", clientMessageId: "next" }));
+    tap(SID, done({ text: "final reply" }), 0);
+    await Promise.all(pending);
+    expect(
+      drafts.filter((draft) => draft.kind === "session.done").map((draft) => draft.facts.summary),
+    ).toEqual(["final reply"]);
   });
 
   test("work deferred by a busy Session is reported by the follow-up turn", async () => {
