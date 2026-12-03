@@ -350,7 +350,11 @@ export function CloudChat({
         >
           <label>
             模型服务
-            <select name="provider" defaultValue={model?.provider ?? "openai"}>
+            <select
+              name="provider"
+              aria-label="模型服务"
+              defaultValue={model?.provider ?? "openai"}
+            >
               <option value="openai">OpenAI</option>
               <option value="deepseek">DeepSeek</option>
               <option value="openrouter">OpenRouter</option>
