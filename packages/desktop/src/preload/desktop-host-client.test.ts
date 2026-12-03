@@ -390,6 +390,31 @@ test("long runs have no clock timeout and reject on disconnect without IPC retry
   await expect(client.agentCommand("agent/run", {}, 0, "again", ipc)).rejects.toThrow("-32011");
 });
 
+test("external turns use the bound document across a long turn and never replay on disconnect", async () => {
+  const { client } = clientWithStatus(15);
+  let fallbacks = 0;
+  const legacy = async () => ++fallbacks;
+  await attach(client);
+  expect(await client.externalRuntime("external/available", {}, legacy)).toBe(1);
+  const host = await attach(client, {
+    ...capabilities,
+    methods: [...capabilities.methods, "external/send"],
+  });
+  const params = { sessionId: "workbench", text: "second turn" };
+  const pending = client.externalRuntime("external/send", params, legacy);
+  const req = await nextRequest(host);
+  expect([req.method, req.params]).toEqual(["external/send", params]);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  host.postMessage({ jsonrpc: "2.0", id: req.id, result: { ok: true } });
+  expect(await pending).toEqual({ ok: true });
+  const next = client.externalRuntime("external/send", params, legacy);
+  await nextRequest(host);
+  client.disconnect("reconnecting");
+  await expect(next).rejects.toThrow("-32011");
+  await expect(client.externalRuntime("external/send", params, legacy)).rejects.toThrow("-32011");
+  expect(fallbacks).toBe(1);
+});
+
 test("old Hosts use existing IPC and a negotiated request honors its own deadline", async () => {
   const { client } = clientWithStatus();
   const ipc = async () => ({ jsonrpc: "2.0" as const, id: "legacy", result: "old host" });

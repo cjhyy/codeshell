@@ -41,6 +41,10 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
   private readonly calls = new Map<number, (outcome: WorkerRpcOutcome) => void>();
 
   private ingress?: WorkbenchIngressAdapter;
+  externalAdmission?: (
+    request: import("./ingress-wire.js").ExternalWorkbenchRequest,
+    check: () => void,
+  ) => Promise<unknown>;
   setIngress(adapter: WorkbenchIngressAdapter): void {
     this.ingress = adapter;
   }
@@ -150,8 +154,16 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
       void Promise.resolve()
         .then(() => {
           assertCurrent();
+          const request = message.request;
+          if (request.method === "external/start") {
+            if (!this.externalAdmission) throw Error("External runtime admission unavailable");
+            return this.externalAdmission(request, assertCurrent).then((result) => ({
+              type: "reply" as const,
+              result,
+            }));
+          }
           if (!this.ingress) throw new Error("Agent admission is unavailable");
-          return this.ingress.prepare(message.request, assertCurrent);
+          return this.ingress.prepare(request, assertCurrent);
         })
         .then((admission) => {
           assertCurrent();

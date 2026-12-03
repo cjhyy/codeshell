@@ -33,9 +33,7 @@ import {
 import { externalNativeApprovalHooks } from "./external-runtime-native-approvals.js";
 import { submissionHooks } from "./external-runtime-main-callbacks.js";
 import { startExternalRuntimeSession } from "@cjhyy/code-shell-capability-coding/external-runtimes";
-import {
-  answerCodexUserInput,
-} from "./external-runtime-codex-approvals.js";
+import { answerCodexUserInput } from "./external-runtime-codex-approvals.js";
 import type {
   ExternalRuntimeTurnInput,
   ExternalRuntimeKind,
@@ -1449,9 +1447,24 @@ export class ExternalRuntimeLifecycle {
     expectedGoal?: { goalId: string; revision: number },
     submission?: string,
   ): Promise<ExternalRuntimeTurnOutcome> {
+    return this.sendWithHooks(
+      sessionId,
+      input,
+      callerWebContentsId,
+      expectedGoal,
+      submissionHooks(this.deps.mainCallbacks, submission),
+    );
+  }
+
+  async sendWithHooks(
+    sessionId: string,
+    input: DesktopExternalRuntimeTurnInput | string,
+    callerWebContentsId?: number,
+    expectedGoal?: { goalId: string; revision: number },
+    hooks?: { beforeInput(): Promise<void>; accepted(): void },
+  ): Promise<ExternalRuntimeTurnOutcome> {
     const turnInput = typeof input === "string" ? { text: input } : input;
     assertExternalSubmission(turnInput);
-    const hooks = submissionHooks(this.deps.mainCallbacks, submission);
     let profileResult: Record<string, unknown> | undefined;
     const outcome = await this.submit(
       sessionId,
@@ -1563,8 +1576,11 @@ export class ExternalRuntimeLifecycle {
         const nativeStart = this.deps.userTurnStarted?.(sessionId);
         if (nativeStart) {
           await nativeStart;
-          if (this.sessions.get(sessionId) !== entry || !entry.lifecycle.active ||
-              acceptedGeneration !== entry.lifecycle.interruptGeneration)
+          if (
+            this.sessions.get(sessionId) !== entry ||
+            !entry.lifecycle.active ||
+            acceptedGeneration !== entry.lifecycle.interruptGeneration
+          )
             return { ok: false, reason: "aborted_streaming", streamed: true };
         }
       }
@@ -1756,7 +1772,10 @@ export class ExternalRuntimeLifecycle {
                 };
               }
               if (this.deps.openProviderTurn) {
-                endProviderTurn = await this.deps.openProviderTurn(sessionId, entry.toolTurnAbort.signal);
+                endProviderTurn = await this.deps.openProviderTurn(
+                  sessionId,
+                  entry.toolTurnAbort.signal,
+                );
               }
               // Reserving notifies mailbox observers synchronously. Recheck the
               // original run before handing any input to a provider after that.
@@ -2115,8 +2134,12 @@ export class ExternalRuntimeLifecycle {
       const providerTurn = entry?.providerTurn;
       await interrupted;
       this.assertOwner(sessionId, callerWebContentsId);
-      if (this.sessions.get(sessionId) !== entry || entry?.recorder.outputRunId !== runId ||
-          entry?.providerTurn !== providerTurn) throw Error("External run changed before cancellation");
+      if (
+        this.sessions.get(sessionId) !== entry ||
+        entry?.recorder.outputRunId !== runId ||
+        entry?.providerTurn !== providerTurn
+      )
+        throw Error("External run changed before cancellation");
     }
     this.deps.memory?.cancel(sessionId);
     if (entry) {

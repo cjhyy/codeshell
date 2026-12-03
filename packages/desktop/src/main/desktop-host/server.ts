@@ -31,7 +31,7 @@ interface HostPort {
 export interface DesktopHostMethod {
   /** Allows an unowned row only when run verifies current, visible disk history. */
   readonly historyRead?: "output" | "operation";
-  readonly admission?: boolean;
+  readonly admission?: boolean | "external-lifecycle";
   /** A session-scoped method derives its scope from its validated arguments. */
   sessionId?(params: RpcRequest["params"]): string | undefined;
   /** Configuration views can be user/project-scoped or refer to a session. */
@@ -307,7 +307,7 @@ export class DesktopHostServer {
     const guard = sessionId
       ? connection.authority.captureHistoryRead(
           sessionId,
-          handler.admission ? "admission" : handler.historyRead,
+          handler.admission === true ? "admission" : handler.admission || handler.historyRead,
         )
       : connection.authority.capture();
     const request = { method, startedAt: performance.now() };
@@ -332,8 +332,8 @@ export class DesktopHostServer {
     }
   }
 
-  setOwner(sessionId: string, owner: number | null): void {
-    this.sessions.setOwner(sessionId, owner);
+  setOwner(sessionId: string, owner: number | null, externalRelease = false): void {
+    this.sessions.setOwner(sessionId, owner, externalRelease);
     this.rejectRevoked();
   }
 
@@ -516,7 +516,7 @@ export class DesktopHostServer {
         (handler.historyRead || handler.admission) && sessionId
           ? authority.captureHistoryRead(
               sessionId,
-              handler.admission ? "admission" : handler.historyRead,
+              handler.admission === true ? "admission" : handler.admission || handler.historyRead,
             )
           : authority.capture(sessionId);
       pending.set(id, { guard, method, startedAt: performance.now() });

@@ -1,3 +1,4 @@
+import { inProcessControl } from "../__fixtures__/in-process-external-runtime.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,11 +10,7 @@ import {
 } from "@cjhyy/code-shell-core/extension";
 import type { ExternalRuntimeSessionOptions } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { ExternalRuntimeService } from "../external-runtime-service.js";
-import {
-  ExternalRuntimeMirror,
-  inProcessControl,
-  type ExternalRuntimeControl,
-} from "../external-runtime-control.js";
+import { ExternalRuntimeMirror, type ExternalRuntimeControl } from "../external-runtime-control.js";
 import { ExternalRuntimeMainCallbacks } from "../external-runtime-main-callbacks.js";
 import { createPetExternalRuntime } from "./pet-external-runtime.js";
 import { readExternalRuntimeBinding } from "../external-runtime-state.js";
@@ -83,7 +80,7 @@ beforeEach(() => {
   });
   const mirror = new ExternalRuntimeMirror();
   service.subscribeViews((id, view) => mirror.apply(id, view));
-  control = inProcessControl(service, 1, mirror, authorities);
+  control = inProcessControl(service, 1, authorities);
   adapter = createPetExternalRuntime({ service: () => control, cwd });
 });
 afterEach(async () => {
