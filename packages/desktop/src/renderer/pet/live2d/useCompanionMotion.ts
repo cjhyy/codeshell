@@ -303,9 +303,10 @@ export function useCompanionMotion(options: {
         });
       }
       instances.current = pruneInstances(instances.current, now);
+      // Manual placement owns the position until the host unpins it for work.
       const next = composeFrame(instances.current, now, {
-        motion: reducedMotion ? undefined : motion.current,
-        rest: segment.to,
+        motion: reducedMotion || state.pinned ? undefined : motion.current,
+        rest: state.pinned ? state.position : segment.to,
       });
       frame.current = next;
       // The human's drag moves the body directly; the engine resumes after.
@@ -323,5 +324,5 @@ export function useCompanionMotion(options: {
     return () => loop.stop();
   }, []);
 
-  return { ...view, position: () => frame.current?.root };
+  return { ...view, position: () => (state?.pinned ? state.position : frame.current?.root) };
 }

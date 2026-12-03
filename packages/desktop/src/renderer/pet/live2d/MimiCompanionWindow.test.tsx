@@ -172,6 +172,39 @@ function isHeld() {
 }
 
 describe("moving pet mouse release", () => {
+  test("the animation keeps the dropped position until the next computer action", async () => {
+    let frame: FrameRequestCallback;
+    replace(globalThis, "requestAnimationFrame", (callback: FrameRequestCallback) => {
+      frame = callback;
+      return 1;
+    });
+    replace(globalThis, "cancelAnimationFrame", () => {});
+    const tick = () => act(async () => frame(performance.now()));
+
+    await mount();
+    await tick();
+    await drag();
+    await act(async () => receiveState({ ...state, position: moves[0]!, pinned: true }));
+    const character = body.parentNode as HTMLElement;
+    expect(character.style.transform).toBe("translate3d(480px, 200px, 0)");
+
+    await pointer("onPointerUp", { buttons: 0 });
+    expect(character.style.transform).toBe("translate3d(480px, 200px, 0)");
+    await tick();
+    expect(character.style.transform).toBe("translate3d(480px, 200px, 0)");
+
+    await act(async () =>
+      receiveState({
+        ...state,
+        position: { x: 250, y: 100 },
+        pinned: false,
+        activity: { id: "click", action: "click", phase: "start", startedAt: 0 },
+      }),
+    );
+    await tick();
+    expect(character.style.transform).toBe("translate3d(250px, 100px, 0)");
+  });
+
   test("a captured drop outside the body immediately restores click-through", async () => {
     await mount();
     await drag();
