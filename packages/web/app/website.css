@@ -1047,3 +1047,16 @@ dialog.workbench-dialog {
     min-height: 44px;
   }
 }
+
+dialog.workbench-dialog:has(.admin-console) {
+  width: min(1120px, calc(100vw - 24px));
+}
+.workbench-dialog .admin-console {
+  padding: 16px 0 0;
+}
+.workbench-dialog .admin-heading .website-eyebrow {
+  display: none;
+}
+.workbench-dialog .admin-heading h1 {
+  font-size: 20px;
+}
