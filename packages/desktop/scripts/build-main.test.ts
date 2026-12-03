@@ -18,6 +18,7 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
       "index",
       "link-provider-module",
       "marketplace-worker",
+      "output-lane-worker",
       "session-index-worker",
       "session-transcript-cache-worker",
       "skill-worker",
