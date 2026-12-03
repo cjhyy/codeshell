@@ -6,6 +6,8 @@ import {
   delegateWorkToolDef,
 } from "./delegate-work.js";
 import type { PetWorkDelegation } from "./delegation.js";
+import { PET_BEHAVIOR_PROFILE } from "./profile.js";
+import { gatewayReplyTool } from "./host-actions.js";
 
 const WORKSPACES = [
   { id: "workspace-a", name: "Alpha", description: "/work/alpha" },
@@ -399,5 +401,249 @@ describe("DelegateWork reply", () => {
     expect(result).toMatchObject({ reply: "not_recorded" });
     expect(hostActions).toHaveLength(0);
     expect(yields).toHaveLength(0);
+  });
+});
+
+describe("DelegateWork pending delegations", () => {
+  // Real Pet run services: the pending list, host-action dedupe and result
+  // reporting are the production implementation, only the run boundary is fake.
+  function turn(options: { maxPendingDelegations?: number; gateway?: boolean } = {}) {
+    const reported: Record<string, unknown> = {};
+    const services = PET_BEHAVIOR_PROFILE.createRunServices!({
+      profileParams: {
+        workspaces: WORKSPACES,
+        reusableSessions: REUSABLE_SESSIONS,
+        ...(options.gateway === false
+          ? {}
+          : {
+              hostActions: ["gatewayReply"],
+              gatewayReply: {
+                button: "link",
+                attachments: [],
+                maxTextLength: 2000,
+                maxAttachments: 1,
+                maxAttachmentBytes: 1,
+              },
+            }),
+        ...(options.maxPendingDelegations !== undefined
+          ? { maxPendingDelegations: options.maxPendingDelegations }
+          : {}),
+      },
+      reportResult: (key, value) => {
+        reported[key] = value;
+      },
+    } as never);
+    const pendingYields = new Set<string>();
+    const ctx = {
+      runScopedServices: services,
+      modelStep: 1,
+      runYield: {
+        request: (reason: string) => pendingYields.add(reason),
+        peek: (reason: string) => pendingYields.has(reason),
+        consume: (reason: string) => pendingYields.delete(reason),
+      },
+    } as unknown as ToolContext;
+    const call = async (args: Record<string, unknown>) => {
+      const text = await delegateWorkTool(args, ctx);
+      return text.startsWith("Error:") ? { error: text } : JSON.parse(text);
+    };
+    const drafts = () =>
+      ((reported.hostActions as Array<{ kind: string; payload: { text: string } }>) ?? [])
+        .filter((action) => action.kind === "gatewayReply")
+        .map((action) => action.payload.text);
+    const nextStep = () => {
+      (ctx as { modelStep: number }).modelStep += 1;
+    };
+    const gatewayReply = (text: string) => gatewayReplyTool({ text }, ctx);
+    return { call, reported, drafts, pendingYields, nextStep, gatewayReply };
+  }
+
+  test("adds independent work without any follow-up message and reports the list", async () => {
+    const { call, reported } = turn();
+    const first = await call({ workspace_id: "workspace-a", objective: "Download the video" });
+    const second = await call({ workspace_id: "workspace-b", objective: "Update the README" });
+    expect(first).toMatchObject({ status: "accepted", index: 1 });
+    expect(second).toMatchObject({ status: "accepted", index: 2 });
+    expect(second.pendingDelegations).toEqual([
+      { index: 1, workspace_id: "workspace-a", objective: "Download the video" },
+      { index: 2, workspace_id: "workspace-b", objective: "Update the README" },
+    ]);
+    expect(reported.workDelegations).toEqual([
+      { workspaceId: "workspace-a", objective: "Download the video" },
+      { workspaceId: "workspace-b", objective: "Update the README" },
+    ]);
+    expect(reported.workDelegation).toBeUndefined();
+  });
+
+  test("replaces and cancels by stable index without renumbering", async () => {
+    const { call, reported } = turn();
+    await call({ workspace_id: "workspace-a", objective: "Download the video" });
+    await call({ workspace_id: "workspace-b", objective: "Update the README" });
+    await call({ workspace_id: "workspace-b", objective: "Write release notes" });
+    const replaced = await call({
+      replace_pending_index: 1,
+      workspace_id: "workspace-a",
+      objective: "Download the video and convert it to mp3",
+    });
+    expect(replaced).toMatchObject({ status: "replaced", index: 1 });
+    const cancelled = await call({
+      cancel_pending_index: 2,
+      workspace_id: "workspace-b",
+      objective: "dropped",
+    });
+    expect(cancelled).toMatchObject({ status: "cancelled", index: 2 });
+    const added = await call({ workspace_id: "workspace-b", objective: "Fix the typo" });
+    expect(added.index).toBe(4);
+    expect(added.pendingDelegations.map((entry: { index: number }) => entry.index)).toEqual([
+      1, 3, 4,
+    ]);
+    expect(
+      (await call({ cancel_pending_index: 2, workspace_id: "workspace-b", objective: "again" }))
+        .error,
+    ).toContain("#2 does not exist");
+    await call({ cancel_pending_index: 3, workspace_id: "workspace-b", objective: "dropped" });
+    await call({ cancel_pending_index: 4, workspace_id: "workspace-b", objective: "dropped" });
+    expect(reported.workDelegation).toEqual({
+      workspaceId: "workspace-a",
+      objective: "Download the video and convert it to mp3",
+    });
+    await call({ cancel_pending_index: 1, workspace_id: "workspace-a", objective: "dropped" });
+    expect(reported.workDelegations).toEqual([]);
+    expect(reported.workDelegation).toBeUndefined();
+  });
+
+  test("rejects malformed, mixed and cross-target changes without touching the list", async () => {
+    const { call, reported } = turn();
+    await call({ workspace_id: "workspace-a", objective: "Download the video" });
+    const before = reported.workDelegations;
+    for (const args of [
+      { replace_pending_index: 0, workspace_id: "workspace-a", objective: "x" },
+      { replace_pending_index: "1", workspace_id: "workspace-a", objective: "x" },
+      { replace_pending_index: 1, cancel_pending_index: 1 },
+      { cancel_pending_index: 1, objective: "drop it" },
+      { cancel_pending_index: 1, workspace_id: "workspace-b", objective: "wrong workspace" },
+      { cancel_pending_index: 1, workspace_id: "workspace-a", session_id: "x", objective: "extra" },
+      { replace_pending_index: 1, workspace_id: "workspace-b", objective: "Move it" },
+      { replace_pending_index: 9, workspace_id: "workspace-a", objective: "Missing" },
+    ]) {
+      expect((await call(args)).error).toStartWith("Error:");
+    }
+    expect(reported.workDelegations).toBe(before);
+  });
+
+  test("blocks exact duplicates and a second pending entry for one Session", async () => {
+    const { call } = turn();
+    await call({ workspace_id: "workspace-a", objective: "Download the video" });
+    const duplicate = await call({ workspace_id: "workspace-a", objective: "Download the video" });
+    expect(duplicate.error).toContain("already pending as #1");
+    const continuation = {
+      workspace_id: "workspace-a",
+      session_id: "session-alpha-login",
+      session_continuation: CONTINUATION,
+    };
+    await call({ ...continuation, objective: "Continue the login fix" });
+    const second = await call({ ...continuation, objective: "Also add a test" });
+    expect(second.error).toContain("replace_pending_index=2");
+  });
+
+  test("honours the host cap, still allowing replace and cancel when full", async () => {
+    const { call } = turn({ maxPendingDelegations: 1 });
+    await call({ workspace_id: "workspace-a", objective: "Download the video" });
+    expect((await call({ workspace_id: "workspace-b", objective: "Other" })).error).toContain(
+      "only one Work Session",
+    );
+    expect(
+      await call({
+        replace_pending_index: 1,
+        workspace_id: "workspace-a",
+        objective: "Download it",
+      }),
+    ).toMatchObject({ status: "replaced" });
+    expect(
+      await call({ cancel_pending_index: 1, workspace_id: "workspace-a", objective: "dropped" }),
+    ).toMatchObject({ status: "cancelled" });
+  });
+
+  test("calls after a committed reply keep it only when they carry their own reply", async () => {
+    const { call, drafts, pendingYields } = turn();
+    await call({
+      workspace_id: "workspace-a",
+      objective: "Download the video",
+      reply: "下载交给会话了。",
+    });
+    expect(pendingYields.has("reply_committed")).toBe(true);
+    const second = await call({
+      workspace_id: "workspace-b",
+      objective: "Update the README",
+      reply: "下载和 README 都交给会话了。",
+    });
+    expect(second).toMatchObject({ reply: "accepted_not_sent" });
+    expect(second.earlierReply).toBeUndefined();
+    expect(drafts()).toEqual(["下载和 README 都交给会话了。"]);
+    expect(pendingYields.has("reply_committed")).toBe(true);
+
+    const third = await call({ workspace_id: "workspace-b", objective: "Write release notes" });
+    expect(third).toMatchObject({ status: "accepted", earlierReply: "withdrawn" });
+    expect(drafts()).toEqual([]);
+    expect(pendingYields.has("reply_committed")).toBe(false);
+  });
+
+  test("a failed call after a committed reply withdraws it and keeps the turn open", async () => {
+    const { call, drafts, pendingYields, reported } = turn();
+    await call({
+      workspace_id: "workspace-a",
+      objective: "Download the video",
+      reply: "两件都安排了。",
+    });
+    const failed = await call({ workspace_id: "workspace-x", objective: "Unknown workspace" });
+    expect(failed.error).toContain("unknown workspace_id");
+    expect(failed.error).toContain("was withdrawn");
+    expect(drafts()).toEqual([]);
+    expect(pendingYields.has("reply_committed")).toBe(false);
+    expect(reported.workDelegations).toHaveLength(1);
+  });
+
+  test("a reply written in the same response as a failed call is refused until the next step", async () => {
+    const { call, drafts, pendingYields, nextStep, gatewayReply } = turn();
+    await call({ workspace_id: "workspace-a", objective: "Download the video" });
+    const failed = await call({
+      replace_pending_index: 1,
+      workspace_id: "workspace-a",
+      objective: "Download and convert",
+      reply: "",
+    });
+    expect(failed.error).toStartWith("Error:");
+    const later = await call({
+      workspace_id: "workspace-b",
+      objective: "Update the README",
+      reply: "下载已改成转 mp3，README 也安排了。",
+    });
+    expect(later).toMatchObject({ status: "accepted", reply: "not_recorded" });
+    expect(await gatewayReply("都安排了。")).toContain("was not recorded");
+    expect(drafts()).toEqual([]);
+    expect(pendingYields.size).toBe(0);
+    nextStep();
+    expect(await gatewayReply("README 安排了；下载的修改没成功，我再试一次。")).toContain(
+      "ACCEPTED",
+    );
+    expect(drafts()).toHaveLength(1);
+  });
+
+  test("tells the model on an IM route when a change carried no reply", async () => {
+    const im = turn();
+    expect(
+      (await im.call({ workspace_id: "workspace-a", objective: "Download the video" })).replyNote,
+    ).toContain("recorded no Gateway reply");
+    const desktop = turn({ gateway: false });
+    expect(
+      await desktop.call({ workspace_id: "workspace-a", objective: "Download the video" }),
+    ).not.toHaveProperty("replyNote");
+  });
+
+  test("a failure without a committed reply leaves drafts and yields alone", async () => {
+    const { call, pendingYields } = turn();
+    const failed = await call({ workspace_id: "workspace-x", objective: "Unknown workspace" });
+    expect(failed.error).not.toContain("withdrawn");
+    expect(pendingYields.size).toBe(0);
   });
 });

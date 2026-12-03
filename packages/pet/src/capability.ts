@@ -102,7 +102,7 @@ import { mimiWorldLedgerProviders } from "./world-ledger.js";
 
 const PET_MANAGER_EXTERNAL_REASONS: Readonly<Record<string, string>> = {
   DelegateWork:
-    "Records one delegation through the Host-owned per-turn Pet profile services. Workspace ids and reusable Session evidence are validated against that turn's bounded options; reporting a request does not launch work or grant a general execution tool.",
+    "Adds, replaces or cancels this turn's pending delegations through the Host-owned per-turn Pet profile services. Workspace ids and reusable Session evidence are validated against that turn's bounded options; reporting a request does not launch work or grant a general execution tool.",
   MobileRemote:
     "Records a mobile-remote request only through the Host-owned per-turn Pet profile services and authorized host action kinds. The Host validates and executes it after the manager turn; the tool does not open a tunnel directly.",
   ControlLongTask:
@@ -368,6 +368,8 @@ function buildPetParts(): PetParts {
           permissionDefault: "allow",
           isReadOnly: false,
           isConcurrencySafe: false,
+          // A reply committed earlier in the batch may describe this call.
+          runsAfterCommittedReply: true,
         },
         execute: delegateWorkTool,
         exposure: {

@@ -62,6 +62,10 @@ export interface PetWorkDelegationDecision {
   ok: boolean;
   error?: string;
   sessionDecision?: PetWorkSessionDecision;
+  /** Stable index of the added, replaced or cancelled pending entry. */
+  index?: number;
+  /** Every delegation still pending in this turn after the change. */
+  pending?: readonly import("./pending-delegations.js").PetPendingDelegation[];
 }
 
 export type PetWorkDelegationNormalization =

@@ -375,6 +375,7 @@ describe("Pet behavior profile inputs", () => {
       ],
       reusableSessions: [],
       hostActionKinds: [],
+      maxPendingDelegations: 8,
       followUps: [],
       outboundTargets: [],
     });

@@ -525,6 +525,12 @@ export interface ToolContext {
    */
   runYield?: ToolRunYieldController;
   /**
+   * Increments before each model request of this run. Calls that see the same
+   * value come from one model response, so a tool can tell whether the model
+   * has already seen an earlier result.
+   */
+  modelStep?: number;
+  /**
    * Skill names the user has hidden from the LLM (full namespaced names
    * for plugin skills, e.g. "docs:pdf"). The skill builtin tool uses
    * this to refuse direct invocation of a disabled skill so the UI

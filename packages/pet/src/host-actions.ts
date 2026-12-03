@@ -17,6 +17,7 @@ import {
   isPetTriggerMutationRequest,
 } from "./notice-tools-protocol.js";
 import { isPetFollowUpMutationPayload } from "./registered-follow-ups.js";
+import { delegationFailedInStep } from "./pending-delegations.js";
 
 export const PET_HOST_ACTION_KINDS = [
   "mobileRemote",
@@ -390,6 +391,15 @@ export async function gatewayReplyTool(
     if (attachmentPaths.length > capability.maxAttachments) {
       return `Error: the current Gateway route accepts at most ${capability.maxAttachments} attachments.`;
     }
+  }
+  const services = ctx?.runScopedServices;
+  if (services && delegationFailedInStep(services, ctx?.modelStep)) {
+    // Written in the same response as a failed DelegateWork, before the model
+    // saw that failure; it may claim work that is not pending.
+    return (
+      "Error: a DelegateWork call in this response failed, so this reply was not recorded. " +
+      "Read that result, fix or drop the work, then reply once covering what is actually pending."
+    );
   }
   const decision = request({ kind: "gatewayReply", payload });
   if (!decision.ok) {
