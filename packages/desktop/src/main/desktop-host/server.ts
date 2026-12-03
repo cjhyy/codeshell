@@ -40,6 +40,12 @@ export interface DesktopHostMethod {
 }
 
 const MAX_PENDING_REQUESTS = 128;
+/**
+ * Output frames a window may leave unacknowledged. A window past this stops
+ * receiving output (control messages still flow) until it catches up, then
+ * resyncs the affected sessions from the Host snapshot and journal.
+ */
+export const MAX_UNACKED_STREAM_FRAMES = 4096;
 const PRESSURE_LOG_INTERVAL_MS = 5_000;
 
 interface PendingRequest {
@@ -55,6 +61,8 @@ interface Connection {
   pending: Map<RpcRequest["id"], PendingRequest & { guard: HostRequestContext }>;
   compatibilityReads: Set<PendingRequest>;
   nextPressureLogAt: number;
+  /** Present when the window acknowledges output frames. */
+  stream?: { unacked: number; skipped?: Set<string> };
 }
 
 function atRequestLimit(
@@ -355,9 +363,15 @@ export class DesktopHostServer {
     for (const connection of this.windows.values()) {
       if (!connection.initialized) continue;
       try {
+        const stream = method === "agent/streamEvent" ? connection.stream : undefined;
         if (method === "agent/streamEvent") connection.authority.assertStreamAccess(sessionId);
         else connection.authority.capture(sessionId);
+        if (stream?.skipped) {
+          stream.skipped.add(sessionId);
+          continue;
+        }
         connection.port.postMessage({ jsonrpc: "2.0", method, params });
+        if (stream && ++stream.unacked > MAX_UNACKED_STREAM_FRAMES) stream.skipped = new Set();
       } catch (error) {
         if (!(error instanceof HostRevokedError)) this.detach(connection);
       }
@@ -414,11 +428,35 @@ export class DesktopHostServer {
     }
   }
 
+  /** A lagging window that has drained everything sent resyncs what it missed. */
+  private streamAck(connection: Connection, params: unknown): void {
+    const stream = connection.stream;
+    const received = record(params) ? params.received : undefined;
+    if (!stream || typeof received !== "number" || !Number.isSafeInteger(received) || received < 0)
+      return;
+    stream.unacked = Math.max(0, stream.unacked - received);
+    if (!stream.skipped || stream.unacked > 0) return;
+    const sessionIds = [...stream.skipped];
+    stream.skipped = undefined;
+    try {
+      connection.port.postMessage({
+        jsonrpc: "2.0",
+        method: "host/streamResync",
+        params: { sessionIds },
+      });
+    } catch {
+      this.detach(connection);
+    }
+  }
+
   private async receive(connection: Connection, raw: unknown): Promise<void> {
     const { port, pending, authority } = connection;
     if (this.windows.get(authority.identity.webContentsId) !== connection) return;
     if (!isRpcRequest(raw)) {
-      if (record(raw) && !Object.hasOwn(raw, "id") && typeof raw.method === "string") return;
+      if (record(raw) && !Object.hasOwn(raw, "id") && typeof raw.method === "string") {
+        if (raw.method === "host/streamAck") this.streamAck(connection, raw.params);
+        return;
+      }
       const id = record(raw) ? raw.id : undefined;
       sendError(
         port,
@@ -439,6 +477,7 @@ export class DesktopHostServer {
         return;
       }
       connection.initialized = true;
+      if (params?.streamAck === true) connection.stream = { unacked: 0 };
       port.postMessage({
         jsonrpc: "2.0",
         id,
