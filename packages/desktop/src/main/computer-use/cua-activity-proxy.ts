@@ -466,7 +466,19 @@ export function annotateToolList(message: unknown): JsonRecord | undefined {
     changed = true;
     return {
       ...item,
-      description: [base, note, REFUSAL_POLICY_NOTE].filter(Boolean).join("\n\n"),
+      // The stock 0.66 set_value description refers to an unregistered tool.
+      description: [
+        name === "set_value"
+          ? base.replace(
+              " For free-form text in web inputs use `type_text_chars`: WebKit ignores AXValue writes.",
+              "",
+            )
+          : base,
+        note,
+        REFUSAL_POLICY_NOTE,
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
     };
   });
   return changed ? { ...response, result: { ...result, tools } } : undefined;

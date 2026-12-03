@@ -458,9 +458,9 @@ export const INPUT_POLICY_NOTES: Readonly<Record<string, string>> = {
   get_window_state:
     "Use the observed controls for the next action. For multiple known actions in this window, discover run_steps and issue one batch with a final observation.",
   set_value:
-    "CodeShell policy: prefer this for text fields. Send the whole value at once (Unicode and indentation are preserved), then re-read the field with get_window_state; if it differs, report the difference instead of retrying blindly.",
+    "CodeShell policy: prefer this for text fields. Send the whole value at once (Unicode and indentation are preserved), then verify the field with get_window_state or a run_steps final observation. If it differs, report the difference.",
   type_text:
-    "CodeShell policy: use only when set_value is not supported. Background keystrokes into browser or Electron web content are refused (background_unavailable); use set_value there. Send the whole string in one call with delay_ms 0; never loop over characters. Re-read the field afterwards; if it differs, report instead of retrying blindly.",
+    "CodeShell policy: use set_value for form fields and browser or Electron web content. For insertion into a native control, send the whole string in one call. Leave delay_ms at 0 for speed. On a native control that needs paced key events, a positive delay_ms (1–200) spaces characters on the keyboard fallback only. Accessibility insertion can still write the text at once. Check the observed effect before any further input; never loop over characters.",
   press_key:
     "CodeShell policy: for shortcuts and navigation keys only, never to type text character by character.",
   hotkey: "CodeShell policy: for shortcuts only, never to type text.",
@@ -468,7 +468,7 @@ export const INPUT_POLICY_NOTES: Readonly<Record<string, string>> = {
     'CodeShell policy: use background delivery by default. For multiple known clicks in one window, send the observed targets together in run_steps. Use delivery_mode:"foreground" only after background_occluded or background_unavailable, and tell the user.',
   drag: 'CodeShell policy: use delivery_mode:"foreground" only after background_unavailable, and tell the user.',
   run_steps:
-    "CodeShell policy: the default for two or more known actions. Use pid and window_id from list_windows to bind the batch. Pass observe:{} instead of a separate get_window_state; add include_screenshot only when you must see pixels. Leave foreground_fallback off unless a step was refused as background_unavailable, and tell the user before retrying in the foreground.",
+    "CodeShell policy: combine a known action and its verification, or several already-known actions, in one call. Use pid and window_id from list_windows to bind the batch. Pass observe:{} instead of a separate get_window_state; add include_screenshot only when you must see pixels. Leave foreground_fallback off unless a step was refused as background_unavailable, and tell the user before retrying in the foreground.",
 };
 
 export const REFUSAL_POLICY_NOTE =

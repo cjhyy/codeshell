@@ -156,7 +156,8 @@ export const EXTERNAL_COMPUTER_USE_INSTRUCTIONS =
   `Computer use is available through the ${TOOLS} tools (CodeShell's own driver: ` +
   "list_apps, launch_app, get_window_state, click, set_value, type_text, press_key, …). " +
   "Read the window with get_window_state before acting and " +
-  "again afterwards to confirm the result. Prefer element-based background input, which " +
+  "confirm the result with a final observation. Use run_steps with observe:{} to combine " +
+  "known actions and their window read. Prefer element-based background input, which " +
   "neither brings the app forward nor moves the user's pointer; inside a web page in the " +
   "user's own browser only background set_value is accepted for text. The user enables computer control in Settings. The host enforces application restrictions and the user can stop input at any time. A tool result may carry notes for the app you are driving and " +
   "tool descriptions carry CodeShell's input policy: follow both. If a call returns " +
