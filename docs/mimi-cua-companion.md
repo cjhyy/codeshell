@@ -1,9 +1,7 @@
 # Mimi CUA character prototype
 
 The desktop companion is the opt-in **moving mode** of the single desktop Mimi
-(see "One Mimi" below), with a replaceable character renderer. The first effect set uses Mimi's bundled full-body sprite atlas. A
-Live2D adapter is reserved behind the same presentation contract; it is not
-enabled by the settings UI and has not been validated with Cubism Core.
+(see "One Mimi" below), with a replaceable character renderer. The first effect set uses Mimi's bundled full-body sprite atlas. The Live2D prototype was removed.
 
 ## Acceptance status — 2026-10-28
 
@@ -387,7 +385,7 @@ or visual acceptance result.
 | ------------------ | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | Position authority | Window-scoped operations can move a virtual cursor without moving the human's OS pointer. | Never derive an operation target from the human pointer. Unknown targets leave the pet in place.                                 |
 | Execution timing   | The driver can await cursor arrival before input and supplies semantic begin/end events.  | The MCP observer sees request/response boundaries, not resolved input stages. Strict synchronization needs an additional bridge. |
-| Appearance         | The default 42-point theme is authored in dotLottie and compiled into a bounded artifact. | Keep the full character renderer and its sprite/Live2D adapter; use a separate exact action hotspot.                             |
+| Appearance         | The default 42-point theme is authored in dotLottie and compiled into a bounded artifact. | Keep the full character renderer and its sprite renderer; use a separate exact action hotspot.                             |
 | Playback           | Native actions distinguish one-shot, held and loop playback, with end transitions.        | The current brief cues are an experiment. Authored gestures should follow the corresponding action lifecycle.                    |
 | Human interaction  | The native overlay passes mouse input through.                                            | The pet adds explicit drag/chat priority and must remain interactive.                                                            |
 | Multiple displays  | The pinned macOS overlay draws on `NSScreen.mainScreen`.                                  | Keep independent per-display placement and actual window-origin conversion; do not copy this limitation.                         |

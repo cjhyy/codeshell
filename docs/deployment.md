@@ -1,5 +1,7 @@
 # 用 Node.js 部署个人 CodeShell Hub
 
+0.12 部署范围包含独立 Node Server、Web 工作台和账号级一次性云端任务。候选版的 Linux/Windows 安装包、反向代理与端到端时延验证按路线图 WE-4 执行，部署版本组合按 PA-3 核对。
+
 需要为多个项目分配独立容器、文件和配置时，请使用 [项目沙箱部署](project-sandboxes.md)。本文保留默认的单工作区部署方式。
 
 当前部署形态是单管理员、单 Workspace、一个独立 Worker。电脑和手机浏览器可登录远端 Hub，进行对话、审批、停止、历史管理、工作区文件预览/下载，以及模型、Skills、MCP 和 Link 管理。服务进程直接使用 Node.js，Bun 只用于安装依赖和构建；无需启动桌面 Electron。

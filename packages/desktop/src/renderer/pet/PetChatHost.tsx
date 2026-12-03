@@ -86,8 +86,7 @@ export interface PetChatRow {
   delegation?: PetDelegationReceipt;
   deliveryLabel?: string;
   images?: PetChatImage[];
-  /** This user input is waiting to join the active Mimi turn. */
-  pending?: boolean;
+  inputStatus?: "queued" | "merged";
   failure?: PetChatFailure;
   updatedResult?: { sessionId: string };
 }
@@ -372,7 +371,11 @@ export function selectPetChatRows(
         text: content.text,
         ...(content.images.length > 0 ? { images: content.images } : {}),
         ...(channel ? { source: IM_GATEWAY_CHANNEL_NAMES[channel] } : {}),
-        ...(message.pending ? { pending: true } : {}),
+        ...(message.pending
+          ? { inputStatus: "queued" as const }
+          : message.injected && message.steerId
+            ? { inputStatus: "merged" as const }
+            : {}),
         ...(message.clientMessageId && failuresById.has(message.clientMessageId)
           ? { failure: failuresById.get(message.clientMessageId)! }
           : {}),
@@ -736,9 +739,9 @@ function PetChatRowView({
               {row.text}
             </div>
           )}
-          {row.pending && (
+          {row.inputStatus && (
             <div className="mt-1.5 text-[10px] leading-4 text-primary-foreground/70">
-              {t("pet.chat.inputQueued")}
+              {t(row.inputStatus === "merged" ? "pet.chat.inputMerged" : "pet.chat.inputQueued")}
             </div>
           )}
           {row.failure && (

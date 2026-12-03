@@ -60,6 +60,11 @@ import { setProjectTrustWithRevocation } from "./project-trust-lifecycle.js";
 import { createExternalRuntimeSourceContext } from "./external-runtime-source-context.js";
 import { startMobileExternalRuntime } from "./mobile-remote/start-external-runtime.js";
 import { MobileExternalRuntimeCommands } from "./mobile-remote/external-runtime-commands.js";
+import { rejects } from "node:assert/strict";
+import { MessageChannel } from "node:worker_threads";
+import { nodePrivatePort } from "../host/native-peer.js";
+import { serveExternalRuntimeControl } from "../host/composition/external-runtime-control-port.js";
+import { connectExternalRuntimeControl } from "./desktop-host/external-runtime-control-client.js";
 import { ExternalRuntimeMirror, inProcessControl } from "./external-runtime-control.js";
 import {
   ExternalRuntimeMainCallbacks,
@@ -4387,6 +4392,46 @@ describe("ExternalRuntimeService", () => {
     expect(liveSession(svc, "sess-1")).toBeUndefined();
   });
 
+  test("rechecks the history generation while Main acknowledges a session claim", async () => {
+    const entered = Promise.withResolvers<void>();
+    const allowClaim = Promise.withResolvers<void>();
+    const svc = service({ external_agent_runtime: true }, undefined, {
+      registerSession: async () => {
+        entered.resolve();
+        await allowClaim.promise;
+      },
+    });
+    const start = svc.start(request);
+    await entered.promise;
+    const endRecovery = acquireOutputHistoryRecovery(request.sessionId);
+    endRecovery();
+    allowClaim.resolve();
+    await expect(start).rejects.toThrow(/output recovery changed/i);
+    expect(starts).toHaveLength(0);
+    expect(released).toEqual([request.sessionId]);
+  });
+
+  test("replacement waits for Main to acknowledge the old owner's release", async () => {
+    const entered = Promise.withResolvers<void>();
+    const allowRelease = Promise.withResolvers<void>();
+    const svc = service({ external_agent_runtime: true }, undefined, {
+      releaseSession: async () => {
+        entered.resolve();
+        await allowRelease.promise;
+      },
+    });
+    await svc.start(request);
+    const replacement = svc.start({ ...request, model: "replacement" });
+    await entered.promise;
+    expect(claims).toHaveLength(1);
+    expect(starts).toHaveLength(1);
+    allowRelease.resolve();
+    await replacement;
+    expect(claims).toHaveLength(2);
+    expect(starts).toHaveLength(2);
+    await svc.stopAll();
+  });
+
   test("restarting the same session releases before re-registering", async () => {
     // start() closes any previous session for the id; that path must release
     // too, or a restart leaves a stale owner claim pointing at an old window.
@@ -5752,6 +5797,139 @@ describe("Main's mirror and control", () => {
       expect(await control.isCompatible(request)).toBe(false);
     } finally {
       await svc.stopAll();
+    }
+  });
+
+  test("a private MessagePort carries runtime commands, views, typed failures and acknowledgements", async () => {
+    const mirror = new ExternalRuntimeMirror();
+    const { port1, port2 } = new MessageChannel();
+    const host = serveExternalRuntimeControl(
+      nodePrivatePort(port1),
+      (callbacks) => service(flags, undefined, { mainCallbacks: callbacks }),
+    );
+    let disconnected = 0;
+    const client = connectExternalRuntimeControl(
+      nodePrivatePort(port2),
+      9,
+      () => true,
+      mirror,
+      () => {
+        disconnected++;
+      },
+    );
+    const allowProvider = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    providerSend = async () => {
+      entered.resolve();
+      await allowProvider.promise;
+    };
+    try {
+      const start = await client.control.ensure({
+        ...request,
+        authorize: () => {
+          calls.push("start");
+        },
+      });
+      expect(calls.length).toBeGreaterThan(1);
+      expect(mirror.runtimeEpoch(request.sessionId)).toBe(start.runtimeEpoch);
+      expect(mirror.view(request.sessionId)?.ownerWebContentsId).toBe(77);
+      const send = client.control.send(
+        request.sessionId,
+        { text: "first", clientMessageId: "message" },
+        77,
+        undefined,
+        {
+          beforeInput: async () => {
+            calls.push("input");
+          },
+          accepted: () => {
+            calls.push("accepted");
+          },
+        },
+      );
+      await Promise.race([
+        entered.promise,
+        send.then(() => {
+          throw Error("provider was never entered");
+        }),
+      ]);
+      try {
+        await rejects(
+          client.control.ensureContinuation({ ...request, model: "different" }),
+          { code: "EXTERNAL_RUNTIME_CONFIGURATION_LOCKED" },
+        );
+        await rejects(
+          client.control.stop(request.sessionId, 78),
+          /owner|window/i,
+        );
+      } finally {
+        allowProvider.resolve();
+      }
+      expect((await send).ok).toBe(true);
+      expect(calls.filter((c) => c !== "start")).toEqual(["input", "accepted"]);
+      expect(client.control.epoch).toBe(9);
+      client.close();
+      expect(disconnected).toBe(1);
+      expect(mirror.hasSession(request.sessionId)).toBe(false);
+      await rejects(client.control.getGoal(request.sessionId), /unavailable/);
+    } finally {
+      allowProvider.resolve();
+      client.close();
+      await host.close();
+    }
+  });
+
+  test("disconnect releases a held workspace mutation and one waiting for its turn", async () => {
+    const { port1, port2 } = new MessageChannel();
+    const host = serveExternalRuntimeControl(
+      nodePrivatePort(port1),
+      (callbacks) => service(flags, undefined, { mainCallbacks: callbacks }),
+    );
+    const client = connectExternalRuntimeControl(
+      nodePrivatePort(port2),
+      1,
+      () => true,
+      new ExternalRuntimeMirror(),
+      () => {},
+    );
+    const held = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    let queuedEntered = false;
+    try {
+      await client.control.ensure(request);
+      const first = client.control.withWorkspaceMutation(
+        request.sessionId,
+        async (beforePersist) => {
+          expect(beforePersist).toBeFunction();
+          held.resolve();
+          await finish.promise;
+        },
+        77,
+      );
+      await held.promise;
+      const second = client.control.withWorkspaceMutation(
+        request.sessionId,
+        async () => {
+          queuedEntered = true;
+        },
+        77,
+      );
+      const both = Promise.allSettled([first, second]);
+      // Receive a later request's response so the second begin has reached the Host.
+      await client.control.getGoal(request.sessionId, 77);
+      client.close();
+      await host.close();
+      finish.resolve();
+      expect((await both).map((v) => v.status)).toEqual([
+        "rejected",
+        "rejected",
+      ]);
+      expect(queuedEntered).toBe(false);
+    } finally {
+      finish.resolve();
+      client.close();
+      await host.close();
     }
   });
 

@@ -1,6 +1,6 @@
 # codeshell 功能清单（desktop / tui）
 
-> **核对日期（2026-07-06）**：本清单已按当前代码树只读核对，覆盖 Desktop 主进程、Desktop 渲染进程和 TUI/CLI 三块能力。每项含：功能、做什么、入口（文件:行 + 触发点）、怎么使用。
+> 2026-12-03 复核了优化实验室的实现与版本范围。Desktop 主进程、渲染进程和 TUI/CLI 的初版清单核对于 2026-07-06，历史行号以当时的代码为准。
 
 ![CodeShell feature inventory overview](images/feature-inventory-overview.png)
 
@@ -340,4 +340,4 @@ Desktop 的默认关闭用户级 `optimization_lab` 开关加载私有能力包�
 
 P1b 样本编辑器已补齐：全部案例字段、评分规则和三类硬断言可通过表单编辑，与原始 JSON 保持语义；支持案例增删复制、原生 JSON 导入导出、逐项校验反馈和窗口内项目隔离草稿。编辑立即作废旧校验，冻结计划与授权仍沿用原有边界。见[样本编辑器交付](../todo/optimization-lab-editor-2026-10-08.md)。
 
-本轮是 `text_fragment` 实验闭环，自动验证使用本地假服务；不宣称真实收益、完整 Agent 验证或普通任务采用。Token/费用最坏上界未知、价格未知和实际 usage 缺失均明确显示。P1b 证据导入/实验室内试用、P2 隔离执行/范围化采用/回滚仍待实施。实现与测试边界见[交付记录](../todo/optimization-lab-acceptance-2026-10-08.md)。
+证据导入和实验室内试用已随 #67 合入，隔离执行、范围化采用和回滚已随 #71 合入。功能默认关闭。按 0.12 路线图 D21，真实模型实验不在本版验收范围。历史交付见[实验引擎记录](../todo/optimization-lab-acceptance-2026-10-08.md)。

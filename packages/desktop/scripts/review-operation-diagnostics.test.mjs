@@ -450,11 +450,11 @@ test("eleven Review operations retain the verified Host receipt, assertions and 
     const marker = "  const scopeTrigger = review.getByRole(";
     const start = source.indexOf(marker);
     const end = source.indexOf(
-      '  await review.getByText("new-normal", { exact: true }).waitFor();',
+      '  // The menu closes before the staged Git response',
       start,
     );
     assert.notEqual(start, -1, "Review menu close barrier must be present");
-    assert.notEqual(end, -1, "Review menu close barrier must precede the original card wait");
+    assert.notEqual(end, -1, "Review menu close barrier must precede file inspection");
     assert.equal(source.indexOf(marker, start + 1), -1, "Review menu close barrier must be unique");
     assert.deepEqual(
       shape(parse(`async function proof(){\n${source.slice(start, end)}\n}`)),
@@ -471,7 +471,8 @@ test("eleven Review operations retain the verified Host receipt, assertions and 
     .replace(/^\s*diagnostics\.caseCompleted[^\n]*\n/gm, "");
   assert.equal(
     digest(JSON.stringify(shape(parse(`async function proof(){\n${body}\n}`)))),
-    "b14ba843b9df68c5c72bb346da5369de32737e1b4980481014cffed90e54ccad",
+    // File sections, Pierre line numbers and scoped open-file actions.
+    "40ad41cceca7f2add1e5f19f9cf10550d38c75a27d7c38155d3156a9415db405",
   );
   const setup = driver.slice(
     driver.indexOf("  await mkdir(projectPath, { mode: 0o700 });"),

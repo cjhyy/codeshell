@@ -10,7 +10,7 @@
 import { open, stat } from "node:fs/promises";
 import {
   textWithAttachmentReferences,
-  type ExternalRuntimeAttachment,
+  isImageAttachment,
   type ExternalRuntimeTurnInput,
 } from "../turn-input.js";
 
@@ -39,10 +39,6 @@ export interface ClaudeUserMessage {
 }
 
 type ImageFallbackReason = "unreadable" | "too_large" | "unsupported_type";
-
-function isImageAttachment(attachment: ExternalRuntimeAttachment): boolean {
-  return attachment.kind === "image" || !!attachment.mime?.toLowerCase().startsWith("image/");
-}
 
 /**
  * Media type from the file's magic bytes. The API checks the declared type

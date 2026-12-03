@@ -37,9 +37,20 @@ function reverseMethods(
     return bound;
   };
   return {
-    worker: (...args: Parameters<typeof services.worker.requestWorker>) => {
-      if (!workerControls.has(args[0])) throw Error("Unknown Mimi worker operation");
-      return services.worker.requestWorker(...args);
+    worker: (
+      method: string,
+      params: Record<string, unknown>,
+      options: Omit<Parameters<typeof services.worker.requestWorker>[2], "onSteerReady">,
+      readinessToken?: string,
+    ) => {
+      if (!workerControls.has(method)) throw Error("Unknown Mimi worker operation");
+      const port = peer();
+      return services.worker.requestWorker(method, params, {
+        ...options,
+        ...(method === "agent/run" && typeof readinessToken === "string"
+          ? { onSteerReady: () => port.notify("steerReady", readinessToken) }
+          : {}),
+      });
     },
     externalRun: (...args: Parameters<typeof services.externalRuntime.run>) =>
       services.externalRuntime.run(...args),

@@ -150,7 +150,7 @@ export function createDesktopTaskInbox({
         await control.interrupt(id);
       },
     },
-    background: createTaskInboxBackgroundHost({ worker }),
+    background: createTaskInboxBackgroundHost({ worker, hosted: () => externalRuntime.control?.hostedBackground }),
   });
   const taskInboxService = createTaskInboxService({
     filePath: resolve(app.getPath("userData"), "task-inbox", "v1.json"),

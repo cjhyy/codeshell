@@ -93,6 +93,16 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
     const host = [...outputs.keys()].find((path) => path.endsWith("desktop-host.mjs"));
     expect(host).toBeDefined();
     expect(externalsOf(host!).has("electron")).toBe(false);
+    const hostSources = [...dependenciesOf(host!).visited].flatMap((path) =>
+      Object.keys(outputs.get(path)!.inputs),
+    );
+    expect(
+      hostSources.filter((source) =>
+        /\/main\/(?:computer-use\/|external-runtime-computer-use\.ts$|desktop-host\/native-external-provider\.ts$)/.test(
+          source,
+        ),
+      ),
+    ).toEqual([]);
     const proxy = [...outputs.keys()].find((path) => path.endsWith("cua-activity-proxy.mjs"));
     expect(proxy).toBeDefined();
     expect([...externalsOf(proxy!)].filter((specifier) => !isBuiltin(specifier))).toEqual([]);

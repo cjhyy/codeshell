@@ -29,7 +29,7 @@ import type {
   PetOutboundTargetOption,
 } from "@cjhyy/code-shell-pet";
 import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
-import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
+import type { HostWorkerRequestOptions } from "../worker-steer-readiness.js";
 import type { PetHostActionReceiptStore } from "./pet-host-action-receipts.js";
 import type { PetPersonalization } from "../../shared/pet-settings.js";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
@@ -328,12 +328,7 @@ export interface PetDispatchOptions {
     requestWorker(
       method: string,
       params: Record<string, unknown>,
-      options: {
-        settleOnExit?: boolean;
-        failFast?: boolean;
-        waitForRunCompletion?: boolean;
-        meta: WorkerFrameMeta;
-      },
+      options: HostWorkerRequestOptions,
     ): Promise<{ ok: true; result: unknown } | { ok: false; message: string; code?: number }>;
     /** Optional live stream tap used to confirm that a queued steer was actually consumed. */
     subscribeOutbound?(
@@ -685,7 +680,7 @@ export class PetDispatchService {
             result: { text, reason: "task_receipt" },
             suppressReply: !!command.source,
           }),
-          (receipt) => this.dispatchNow(command, receipt),
+          (receipt) => this.dispatchNow(command, { receipt }),
         );
       },
       (command) =>
@@ -722,17 +717,21 @@ export class PetDispatchService {
     command: Extract<PetDispatchCommand, { type: "chat" }>,
     params: Record<string, unknown>,
   ) {
-    return this.turns.runChat(command.clientMessageId, () =>
+    return this.turns.runChat(command.clientMessageId, (ready) =>
       noticeGate.withNoticeTurn(
         this.options.noticeTurns,
         params,
-        () => this.requestRoutedRun(params, "pet-dispatch"),
+        () => this.requestRoutedRun(params, "pet-dispatch", ready),
         () => noticeGate.isNoticeOwnerTurn(command, this.options.noticeTurns),
       ),
     );
   }
 
-  private async requestRoutedRun(params: Record<string, unknown>, producer: string) {
+  private async requestRoutedRun(
+    params: Record<string, unknown>,
+    producer: string,
+    onSteerReady?: () => void,
+  ) {
     // Internal reports/closures intentionally omit a per-turn model. Resolve
     // their manager setting here as well, so they never fall back to an API.
     const { model: suppliedModel, ...runParams } = params;
@@ -763,6 +762,7 @@ export class PetDispatchService {
       }
     }
     return this.options.worker.requestWorker("agent/run", routedParams, {
+      ...(onSteerReady ? { onSteerReady } : {}),
       waitForRunCompletion: true,
       // An exited worker cannot answer this turn. Release the chat and its
       // queued inputs immediately instead of waiting for the RPC timeout.
@@ -775,14 +775,18 @@ export class PetDispatchService {
   private async requestManagerRun(
     params: Record<string, unknown>,
     producer: string,
-    onAdmission?: () => void,
+    { onAdmission, managerTurnHeld = false }: {
+      onAdmission?: () => void;
+      managerTurnHeld?: boolean;
+    } = {},
   ) {
     const model =
       typeof params.model === "string" ? params.model : await this.options.managerModel?.();
-    return this.turns.withManagerTurn(() => {
+    const run = () => {
       onAdmission?.();
       return this.requestRoutedRun({ ...params, model: model ?? null }, producer);
-    }, model);
+    };
+    return managerTurnHeld ? run() : this.turns.withManagerTurn(run, model);
   }
 
   private async currentPersonalization(): Promise<PetPersonalization | undefined> {
@@ -816,22 +820,25 @@ export class PetDispatchService {
     const model = await this.options.managerModel?.();
     const result = await this.turns.withManagerTurn(
       () =>
-        this.dispatchNow({
-          type: "chat",
-          hostWake: item,
-          // Per occurrence: a repeating follow-up's next wake must not replay this one.
-          clientMessageId: `pet-followup-${item.id}-${item.revision}-${item.occurrence}`,
-          ...(model ? { model } : {}),
-          message:
-            "The host is waking a previously authorized follow-up. Re-check current state and continue ONLY its exact original Session if still appropriate. " +
-            "Never start a new Session, change the objective, bypass a pending decision, or treat launch as completion. " +
-            "If blocked or already resolved, briefly explain what the owner needs to do. Follow-up descriptive data: " +
-            JSON.stringify({
-              title: item.title,
-              text: item.text,
-              sourceSessionId: item.sourceSessionId,
-            }),
-        }),
+        this.dispatchNow(
+          {
+            type: "chat",
+            hostWake: item,
+            // Per occurrence: a repeating follow-up's next wake must not replay this one.
+            clientMessageId: `pet-followup-${item.id}-${item.revision}-${item.occurrence}`,
+            ...(model ? { model } : {}),
+            message:
+              "The host is waking a previously authorized follow-up. Re-check current state and continue ONLY its exact original Session if still appropriate. " +
+              "Never start a new Session, change the objective, bypass a pending decision, or treat launch as completion. " +
+              "If blocked or already resolved, briefly explain what the owner needs to do. Follow-up descriptive data: " +
+              JSON.stringify({
+                title: item.title,
+                text: item.text,
+                sourceSessionId: item.sourceSessionId,
+              }),
+          },
+          { managerTurnHeld: true },
+        ),
       model,
     );
     if (!result.ok || result.type !== "chat")
@@ -965,7 +972,7 @@ export class PetDispatchService {
         this.prepareWorldContextInput(input, knownTasks),
       recallWorld: (input) => this.recallWorld(input),
       requestManagerRun: (params, producer) =>
-        this.requestManagerRun(params, producer, onAdmission),
+        this.requestManagerRun(params, producer, { onAdmission }),
       executeHostActions: (requests, capability, replayIdentity) =>
         this.executeHostActions(requests, capability, replayIdentity),
     };
@@ -978,7 +985,10 @@ export class PetDispatchService {
 
   private async dispatchNow(
     command: PetDispatchCommand,
-    receipt?: ClaimedReceipt,
+    { receipt, managerTurnHeld = false }: {
+      receipt?: ClaimedReceipt;
+      managerTurnHeld?: boolean;
+    } = {},
   ): Promise<PetDispatchResult> {
     if (!command || typeof command !== "object" || typeof command.type !== "string") {
       return { ok: false, code: "invalid-command" };
@@ -1841,6 +1851,8 @@ export class PetDispatchService {
                 },
               },
               "pet-delegation-launch-receipt",
+              // A scheduled wake owns this slot until its receipt is delivered.
+              { managerTurnHeld },
             );
             const receiptResult =
               receipt.ok && receipt.result && typeof receipt.result === "object"

@@ -1,5 +1,7 @@
 ## 2026-07-08 只读探查：mobile remote 两个 UI 优化点
 
+> 历史记录。这里分析的是已被共享 Web 工作台取代的旧手机页面。当前桌面移动入口是 `packages/desktop/src/mobile/main.tsx`，原生手机客户端在 `apps/mobile/`。本版仍需完成的手机工作见路线图 MO 线。
+
 ### 1. 移动端 remote 前端整体文件结构
 
 - 移动端独立 Vite 入口在 `packages/desktop/src/mobile/index.html:13-14` 和 `packages/desktop/src/mobile/main.tsx:1-16`，根组件是 `packages/desktop/src/mobile/App.tsx:18`。

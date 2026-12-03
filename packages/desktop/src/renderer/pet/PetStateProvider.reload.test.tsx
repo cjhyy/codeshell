@@ -351,6 +351,11 @@ describe("Mimi reload during a live reply", () => {
         expect(
           view.state.chatState.messages.filter((m) => m.kind === "assistant").map((m) => m.text),
         ).toEqual(["same reply", "same reply"]);
+        const merged = selectPetChatRows(view.state.chatState.messages).filter(
+          (row) => row.text === secondText,
+        );
+        expect(merged).toHaveLength(1);
+        expect(merged[0]?.inputStatus).toBe("merged");
         expect(view.state.chatBusy).toBe(mode === "partial");
         if (mode === "partial") {
           await act(async () => {
@@ -464,7 +469,24 @@ describe("Mimi reload during a live reply", () => {
     ]);
     try {
       await act(async () => {
-        view.emit(envelope(4, { type: "steer_injected", id: "queued", text: "another input" }));
+        const injected = envelope(4, {
+          type: "steer_injected",
+          id: "queued",
+          text: "another input",
+        });
+        const event = { ...injected.event, sessionId, clientMessageId: "queued" };
+        view.emit({
+          ...injected,
+          event: {
+            ...event,
+            runId: "old-run",
+            id: "stale",
+            clientMessageId: "stale",
+            text: "stale",
+          },
+        } as StreamEventEnvelope);
+        view.emit({ ...injected, seq: 5, event } as StreamEventEnvelope);
+        view.emit({ ...injected, seq: 6, event } as StreamEventEnvelope);
         await view.hydrate();
       });
       const queued = view.state.chatState.messages.filter(
@@ -472,6 +494,11 @@ describe("Mimi reload during a live reply", () => {
       );
       expect(queued).toHaveLength(1);
       expect(queued[0]?.pending).not.toBe(true);
+      expect(
+        selectPetChatRows(view.state.chatState.messages)
+          .filter((row) => row.inputStatus === "merged")
+          .map((row) => row.text),
+      ).toEqual(["another input"]);
       expect(queued[0]).toMatchObject({ clientMessageId: "queued", attachments });
     } finally {
       await view.close();

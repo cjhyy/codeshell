@@ -17,13 +17,14 @@ export function bindNativeRooms(
   windows: Set<BrowserWindow>,
   getBridge: MobileRemoteOrchestratorDeps["getBridge"],
   projects: (device: string) => Promise<void>,
+  hostedBackground?: Parameters<typeof createTaskInboxBackgroundHost>[0]["hosted"],
 ) {
   const hostedRooms = host.remote.createRooms({
     remote,
     uploads,
     document: host.documentSignal,
     confirm: confirmOnDesktop,
-    listBackground: createTaskInboxBackgroundHost({ worker: getBridge }).list,
+    listBackground: createTaskInboxBackgroundHost({ worker: getBridge, hosted: hostedBackground }).list,
     projects,
     publish(event) {
       const publishToWindows = (channel: string, data: unknown) => {

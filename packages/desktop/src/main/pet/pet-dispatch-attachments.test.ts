@@ -278,7 +278,8 @@ describe("Mimi attachment delegation context", () => {
             outbound = listener;
             return () => undefined;
           },
-          requestWorker: async (method, params) => {
+          requestWorker: async (method, params, lifecycle) => {
+            if (method === "agent/run") lifecycle.onSteerReady?.();
             if (method === "agent/steer") {
               if (consumed)
                 outbound?.("", {
@@ -335,7 +336,8 @@ describe("Mimi attachment delegation context", () => {
       ...data,
       starts,
       worker: {
-        requestWorker: async (method, params) => {
+        requestWorker: async (method, params, lifecycle) => {
+          if (method === "agent/run") lifecycle.onSteerReady?.();
           if (method === "agent/steer") {
             steerAccepted.resolve(undefined);
             return { ok: true, result: { accepted: true } };

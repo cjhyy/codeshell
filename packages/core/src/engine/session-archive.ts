@@ -10,13 +10,7 @@ import type { SessionContextNotes } from "../context/notes.js";
 import { logger } from "../logging/logger.js";
 import { isAnchoredHookReminder } from "../session/context-messages.js";
 import type { SessionBundle } from "../session/session-manager.js";
-import type { Message } from "../types.js";
-
-export interface ArchiveAnchors {
-  toClientMessageId: string;
-  fromClientMessageId?: string;
-  segmentId?: string;
-}
+import type { ArchiveAnchors, ArchiveRangeResult, Message } from "../types.js";
 
 /** Attempt the durable note path without issuing a separate model request. */
 export function tryNotesRollover(
@@ -111,15 +105,17 @@ export function persistArchivedRange(
   window: { start: number; end: number },
   sourceMessages: Message[],
   archived: Message[],
-): void {
-  if (!anchors || archived === sourceMessages) return;
+): boolean {
+  if (!anchors || archived === sourceMessages) return false;
   const clampedStart = Math.max(0, Math.min(window.start, archived.length - 1));
   const summaryMessage = archived[clampedStart];
   const summaryText =
     typeof summaryMessage?.content === "string" ? summaryMessage.content : undefined;
   if (summaryText && hasLiveArchiveAnchors(session, anchors)) {
-    session.transcript.appendRangeArchive({ summary: summaryText, ...anchors });
+    const marker = session.transcript.appendRangeArchive({ summary: summaryText, ...anchors });
+    return marker !== undefined && session.transcript.isPersistent();
   }
+  return false;
 }
 
 /**
@@ -135,10 +131,7 @@ export function persistArchivedRange(
  * data model (absent means "from the beginning"), so only validate it when
  * present; missing it is fail-open by design, same as the replay path.
  */
-export function hasLiveArchiveAnchors(
-  session: SessionBundle,
-  anchors: { toClientMessageId: string; fromClientMessageId?: string },
-): boolean {
+export function hasLiveArchiveAnchors(session: SessionBundle, anchors: ArchiveAnchors): boolean {
   if (!session.transcript.hasClientMessageId(anchors.toClientMessageId)) return false;
   if (
     anchors.fromClientMessageId !== undefined &&
@@ -183,7 +176,7 @@ export function appendSessionArchiveMarker(
 }
 
 /** Token estimate of an unresolved/no-op archive: before === after. */
-export function unchangedArchiveStats(messages: Message[]): { before: number; after: number } {
+export function unchangedArchiveStats(messages: Message[]): ArchiveRangeResult {
   const before = estimateTokens(messages);
-  return { before, after: before };
+  return { before, after: before, persisted: false };
 }

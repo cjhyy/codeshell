@@ -102,3 +102,33 @@ test("read-only restored jobs do not shadow the live worker controller", async (
     { ...retained, status: "running", canCancel: true, executionOrigin: "worker" },
   ]);
 });
+
+test("Host-owned live jobs supersede retained records without a native worker and cancel the exact attempt", async () => {
+  const cancelled: unknown[] = [];
+  const job = {
+    kind: "job",
+    jobId: "external-job",
+    startedAt: 17,
+    status: "running",
+    canCancel: true,
+    sourceSession: { sessionId: "owner" },
+  };
+  const host = createTaskInboxBackgroundHost({
+    worker: () => null,
+    readMain: () => [{ ...job, status: "unknown", canCancel: false }] as any,
+    hosted: () => ({
+      list: async () => [job] as any,
+      cancel: async (request) => {
+        cancelled.push(request);
+        return true;
+      },
+    }),
+  });
+  const rows = await host.list();
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ executionOrigin: "host", status: "running" });
+  expect(await host.cancel(rows[0])).toBe(true);
+  expect(cancelled).toEqual([
+    { sessionId: "owner", workId: "external-job", kind: "job", expectedStartedAt: 17 },
+  ]);
+});

@@ -1,3 +1,7 @@
+import { listBackgroundWorkForUI, cancelBackgroundWorkForUI, observeBackgroundWorkChange } from "@cjhyy/code-shell-core/internal";
+import { HostedExternalRuntimeScopes } from "../../host/composition/external-runtime-scopes.js";
+import { serveExternalRuntimeControl } from "../../host/composition/external-runtime-control-port.js";
+import { createHostedExternalRuntime } from "../../host/composition/external-runtime-lifecycle.js";
 import { HostedExternalRuntimePorts } from "../../host/composition/external-runtime-port.js";
 import { readPanelTaskModels } from "../panel-app-agent-task-models.js";
 import { transcriptContextOperation } from "../../host/composition/transcript-context.js";
@@ -24,7 +28,6 @@ import { hostSessionVisible } from "../../shared/disk-session-query.js";
 import { hostedMimiSegments } from "../../host/composition/mimi-segments.js";
 import { hostedSkills } from "../../host/composition/skills.js";
 import { wechatLoginOperations } from "../../host/composition/wechat-login.js";
-import { bindExternalProvider } from "../../host/composition/external-provider.js";
 import { electronPrivatePort } from "../../host/native-peer.js";
 import { mimiWorkView, type MimiWorkSnapshot } from "../../shared/mimi-work-memory.js";
 import { ccRoomReads } from "../../host/composition/cc-room-reads.js";
@@ -86,7 +89,7 @@ import { HostOutput } from "./host-output.js";
 import { startOutputLane } from "./output-lane.js";
 import { outputMethods } from "./output-methods.js";
 import { bindHostWorker } from "./host-worker.js";
-import { codeShellHome, registerOpenRouterCatalogCache, sessionsRoot } from "@cjhyy/code-shell-core";
+import { SettingsManager, codeShellHome, registerOpenRouterCatalogCache, sessionsRoot } from "@cjhyy/code-shell-core";
 import { cookieFileOperations } from "../../host/composition/cookie-files.js";
 import { linkedFileSourceOperation } from "../../host/composition/linked-file-sources.js";
 import { startupOperations } from "../../host/composition/startup.js";
@@ -404,7 +407,6 @@ const terminals = hostedTerminals(
 let im: ReturnType<typeof bindImGateway> | undefined;
 let remote: ReturnType<typeof bindRemoteServices> | undefined;
 let stopping = false;
-const providers = new Set<() => Promise<void>>();
 let closeRemoteTerminals: (() => void) | undefined;
 let worker: ReturnType<typeof bindHostWorker> | undefined;
 // Output appends get their own thread instead of the shared storage queue.
@@ -413,6 +415,11 @@ const outputLane = startOutputLane(
   (workerData) =>
     new Worker(new URL("./output-lane-worker.mjs", import.meta.url), { workerData }),
 );
+function failSessionOutput(error: unknown): never {
+  // An append failure requires a new epoch. Clients recover from their durable cursor.
+  console.error("[Desktop Host] Session output storage unavailable", error);
+  process.exit(1);
+}
 const output = new HostOutput(
   Promise.resolve(outputLane),
   (frames) => {
@@ -424,16 +431,14 @@ const output = new HostOutput(
   },
   (message, details) => console.warn("[Desktop Host]", message, details),
   (paused) => worker?.pauseOutput(paused),
-  (error) => {
-    // Storage failure after consuming worker stdout requires a new epoch.
-    // The supervisor closes grants and clients recover from their durable cursor.
-    console.error("[Desktop Host] Session output storage unavailable", error);
-    process.exit(1);
-  },
+  failSessionOutput,
 );
 
 const historyFence = new OutputHistoryFence();
 const runtimePorts = new HostedExternalRuntimePorts(() => output.drain(), historyFence, externalTrust);
+
+const runtimeScopes = new HostedExternalRuntimeScopes(runtimePorts, () => output.drain(), hostRuntimePath.ready);
+let runtimeControl: ReturnType<typeof serveExternalRuntimeControl> | undefined;
 
 parent.on("message", ({ data, ports }) => {
   if (stopping) {
@@ -467,17 +472,25 @@ parent.on("message", ({ data, ports }) => {
     mimiTasks.bind(electronPrivatePort(ports[0]));
     return;
   }
-  if (isDesktopHostControl(data) && data.type === "external-runtime-port" && server && ports.length === 1) {
-    runtimePorts.bind(data.id, data.sessionId, data.mainRoot, electronPrivatePort(ports[0]));
+  if (isDesktopHostControl(data) && data.type === "external-runtime-control-port" && server && ports.length === 1) {
+    if (runtimeControl) ports[0].close();
+    else {
+      const connection = serveExternalRuntimeControl(electronPrivatePort(ports[0]), callbacks =>
+      createHostedExternalRuntime(runtimeScopes, callbacks, output, failSessionOutput, historyFence,
+        () => new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user").featureFlags ?? {}),
+      runtimeScopes, {
+        list: async () => listBackgroundWorkForUI("task-inbox", {scope: "all"}).filter(entry => entry.canCancel),
+        cancel: cancelBackgroundWorkForUI,
+        observe: observeBackgroundWorkChange,
+      });
+      runtimeControl = connection;
+      const retire = () => { if (runtimeControl === connection) runtimeControl = undefined; };
+      void connection.closed.then(retire, retire);
+    }
     return;
   }
-  if (isDesktopHostControl(data) && data.type === "external-provider-port" && server && ports.length === 1) {
-    if (providers.size >= 128) {
-      ports[0].close();
-      return;
-    }
-    const dispose = bindExternalProvider(electronPrivatePort(ports[0]), () => providers.delete(dispose));
-    providers.add(dispose);
+  if (isDesktopHostControl(data) && data.type === "external-runtime-port" && server && ports.length === 1) {
+    runtimePorts.bind(data.id, data.sessionId, data.mainRoot, electronPrivatePort(ports[0]));
     return;
   }
   if (
@@ -543,7 +556,7 @@ parent.on("message", ({ data, ports }) => {
 
   if (isDesktopHostControl(data) && data.type === "shutdown") {
     stopping = true;
-    runtimePorts.close();
+    const closingRuntime = (runtimeControl?.close() ?? Promise.resolve()).finally(() => runtimePorts.close());
     ruleScheduler.coordinator.stop();
     closeRemoteTerminals?.();
     terminals.close();
@@ -566,13 +579,12 @@ parent.on("message", ({ data, ports }) => {
         worker?.close(),
         transcripts.close(),
         automation.close(),
-        ...[...providers].map((close) => close()),
         remote?.close(),
         im?.close(),
         mediaProtocol.close(),
       ]),
     );
-    void Promise.allSettled([closingMarketplace, closingServices])
+    void Promise.allSettled([closingMarketplace, closingServices, closingRuntime])
       .then((closures) => {
         for (const result of closures) if (result.status === "rejected") throw result.reason;
         return output.drain();

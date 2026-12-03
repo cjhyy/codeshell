@@ -15,11 +15,15 @@ import {
 import { ExternalRuntimeMainCallbacks } from "./external-runtime-main-callbacks.js";
 import { dlog } from "./desktop-logger.js";
 import type { DesktopModule } from "./desktop-shutdown.js";
-import {
-  installBrowserHostHooks,
-} from "./browser-runtime/host-hooks.js";
+import { installBrowserHostHooks } from "./browser-runtime/host-hooks.js";
 
-interface ExternalRuntimeModuleOptions {
+export interface ExternalRuntimeModuleOptions {
+  hosted?(
+    epoch: number,
+    mirror: ExternalRuntimeMirror,
+    approvals: ExternalRuntimeApprovals,
+    disconnected: () => void,
+  ): { control: ExternalRuntimeControl; close(): void };
   memoryInference?: NonNullable<ConstructorParameters<typeof ExternalRuntimeMemory>[0]>["infer"];
   approvals: ConstructorParameters<typeof ExternalRuntimeApprovals>[0];
   service: Omit<
@@ -52,6 +56,8 @@ export function createExternalRuntimeModule(
   let service: ExternalRuntimeService | null = null;
   let control: ExternalRuntimeControl | null = null;
   let unsubscribeViews: (() => void) | undefined;
+  let connectHosted: (() => void) | undefined;
+  let hosted: ReturnType<NonNullable<ExternalRuntimeModuleOptions["hosted"]>> | undefined;
   let epoch = 0;
   const mirror = new ExternalRuntimeMirror();
   let approvals: ExternalRuntimeApprovals | null = null;
@@ -62,6 +68,7 @@ export function createExternalRuntimeModule(
       return service;
     },
     get control() {
+      if (!control) connectHosted?.();
       return control;
     },
     mirror,
@@ -94,6 +101,19 @@ export function createExternalRuntimeModule(
       installBrowserHostHooks({
         ownerWebContentsId: deps.approvals.ownerWebContentsId,
       });
+      if (deps.hosted) {
+        const open = deps.hosted;
+        connectHosted = () => {
+          const connectionEpoch = ++epoch;
+          hosted = open(connectionEpoch, mirror, runtimeApprovals, () => {
+            if (epoch !== connectionEpoch) return;
+            control = null;
+            hosted = undefined;
+          });
+          control = hosted.control;
+        };
+        return;
+      }
       const callbacks = new ExternalRuntimeMainCallbacks();
       service = new ExternalRuntimeService({
         ...deps.service,
@@ -112,7 +132,12 @@ export function createExternalRuntimeModule(
     dispose() {
       // Stop captured children before clearing the publicly reachable service, as Main did.
       // The service retains its approval callbacks until its sessions finish closing.
-      const shutdown = service?.stopAll();
+      connectHosted = undefined;
+      const connection = hosted;
+      hosted = undefined;
+      const shutdown = connection
+        ? connection.control.stopAll().finally(() => connection.close())
+        : service?.stopAll();
       service = null;
       control = null;
       // Main stops seeing the runtimes as soon as the service is unreachable,

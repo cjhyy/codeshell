@@ -27,7 +27,7 @@ Figma 按需读取的参数、大小限制及授权规则见 [Figma Link 完整�
 需要 Host 与独立 Link 服务的对应版本同时具备此实现；原部署的摘要接口不会因客户端
 更新自动获得完整节点数据。
 
-不同授权方式已接入首版通用 UI，见 [Link 授权 UI 通用化方案](todo/link-authorization-ui-unification.md)。
+不同授权方式已接入首版通用 UI，见 [Link 授权 UI 通用化方案](archive/link-authorization-ui-unification.md)。
 Desktop 与 Hub Web 共用授权 controller 和步骤视图，Host 提供统一任务及步骤提交 API；
 Token、CLI 会话、设备码和全部 10 个 provider 的远端网页授权已有适配器。扫码和追加验证码目前仅有
 公共视图，不作为生产连接能力发布。独立 Link 服务已于 2026-10-09 升级为 `82d0e4d`／schema 3，
