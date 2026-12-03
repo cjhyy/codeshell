@@ -130,6 +130,9 @@ test("replies independently to two accounts with the same platform message ID", 
     await waitUntil(() => calls === 2 && gateway.healthSnapshot().inbox.inFlight === 2);
     release({ text: "answer" });
     await waitUntil(() => gateway.healthSnapshot().inbox.pending === 0);
+    // The projection removes the last item before its atomic write finishes.
+    ac.abort();
+    await run;
     const completed = Object.keys(JSON.parse(readFileSync(path, "utf8")).completed).length;
     expect(sends).toEqual([1, 1]);
     expect(completed).toBe(2);

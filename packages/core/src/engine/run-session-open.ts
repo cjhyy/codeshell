@@ -59,7 +59,15 @@ export type OpenRunSessionResult =
   | { ok: true; opened: OpenedRunSession }
   | { ok: false; result: EngineResult };
 
-export function openRunSession(args: OpenRunSessionArgs): OpenRunSessionResult {
+export function openRunSession(args: OpenRunSessionArgs): OpenRunSessionResult;
+export function openRunSession(
+  args: OpenRunSessionArgs,
+  claim: { assertCurrent?: () => void },
+): OpenRunSessionResult | Promise<OpenRunSessionResult>;
+export function openRunSession(
+  args: OpenRunSessionArgs,
+  claim?: { assertCurrent?: () => void },
+): OpenRunSessionResult | Promise<OpenRunSessionResult> {
   const { options } = args;
   const continuation =
     options?.subAgentContinuation === undefined
@@ -270,14 +278,12 @@ export function openRunSession(args: OpenRunSessionArgs): OpenRunSessionResult {
   // Derive the predecessor and turn sequence from the same successful CAS that
   // publishes this run. The earlier resume snapshot may predate another opener.
   // Model identity belongs to this same claim; duplicates return above without relabeling it.
-  const previousRunId = args.sessionManager.startSessionRun(
-    session.state,
-    runId,
-    options?.clientMessageId,
-    { model: args.llmModel, provider: args.llmProvider, modelConnectionId: args.modelConnectionId },
-  );
-
-  return {
+  const actualModel = {
+    model: args.llmModel,
+    provider: args.llmProvider,
+    modelConnectionId: args.modelConnectionId,
+  };
+  const finish = (previousRunId: string | undefined): OpenRunSessionResult => ({
     ok: true,
     opened: {
       session,
@@ -291,5 +297,21 @@ export function openRunSession(args: OpenRunSessionArgs): OpenRunSessionResult {
         claimedClientMessageIds.delete(id);
       },
     },
-  };
+  });
+  if (claim) {
+    return args.sessionManager
+      .startSessionRunWhenAvailable(session.state, runId, options?.clientMessageId, actualModel, {
+        ...claim,
+        signal: options?.signal,
+      })
+      .then(finish);
+  }
+  return finish(
+    args.sessionManager.startSessionRun(
+      session.state,
+      runId,
+      options?.clientMessageId,
+      actualModel,
+    ),
+  );
 }
