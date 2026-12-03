@@ -171,7 +171,9 @@ if (!process.argv.includes("--serve")) {
         position: destination,
         stage: { element: { x: previous.x + 5, y: previous.y + 20, width: 160, height: 35 } },
       });
-      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      await new Promise((done) =>
+        window.requestAnimationFrame(() => window.requestAnimationFrame(done)),
+      );
       const actual = actor.getBoundingClientRect();
       return Math.hypot(actual.x - destination.x, actual.y - destination.y);
     });
