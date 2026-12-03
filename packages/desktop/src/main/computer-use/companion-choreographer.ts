@@ -123,45 +123,43 @@ export class CompanionChoreographer {
       this.windows.delete(key);
       this.windows.set(key, hidden);
       while (this.windows.size > 32) this.windows.delete(this.windows.keys().next().value!);
-      // A drag can keep moving while its window is covered. Wait for a fresh
-      // pointer sample when the window returns, including for overlapping actions.
-      if (hidden && !was) {
-        for (const [id, active] of this.active) {
-          if (
-            active.action === "drag" &&
-            active.pid === notice.pid &&
-            active.windowId === notice.windowId
-          )
-            this.active.set(id, { ...active, target: undefined, avoidRect: undefined });
-        }
-      }
       const operation = this.active.get(this.current.id);
-      const current = operation && `${operation.pid}:${operation.windowId}` === key;
-      // A translation preserves the window's element positions. A resize may
-      // reflow them, so wait for new target evidence before drawing a cue.
-      if (current && !hidden && notice.frame && !this.host.suppressed()) {
-        const from = operation.window;
-        const delta = windowTranslation(from, notice.frame);
+      const current =
+        operation && operation.pid === notice.pid && operation.windowId === notice.windowId;
+      // A window can move while another operation or the human owns the stage.
+      // Keep every matching operation current so a resumed gesture uses the
+      // new field location. Only the visible operation moves the character.
+      for (const [id, active] of this.active) {
+        if (active.pid !== notice.pid || active.windowId !== notice.windowId) continue;
+        if (hidden) {
+          if (!was && active.action === "drag")
+            this.active.set(id, { ...active, target: undefined, avoidRect: undefined });
+          continue;
+        }
+        if (!notice.frame) continue;
+        const delta = windowTranslation(active.window, notice.frame);
+        if (active.window && delta && !delta.x && !delta.y && !was) continue;
         const moved = {
-          ...operation,
-          window: { ...notice.frame },
-          target: translatedPoint(operation.target, delta),
-          avoidRect: translatedPoint(operation.avoidRect, delta),
+          ...active,
+          window: notice.frame,
+          target: translatedPoint(active.target, delta),
+          avoidRect: translatedPoint(active.avoidRect, delta),
         };
-        this.active.set(operation.id, moved);
-        if (!delta) this.place(undefined);
-        else if (delta.x || delta.y || !from || was)
-          this.place(
-            moved.target,
-            moved.targetSource === "element" ? moved.avoidRect : this.placed.avoidRect,
-            {
-              window: moved.window,
-              element: moved.element,
-              elementFrame: moved.avoidRect,
-              appId: moved.appId,
-            },
-            moved,
-          );
+        this.active.set(id, moved);
+        if (id !== this.current.id || this.host.suppressed()) continue;
+        this.place(
+          moved.target,
+          moved.targetSource === "element"
+            ? moved.avoidRect
+            : translatedPoint(this.placed.avoidRect, delta),
+          {
+            window: moved.window,
+            element: moved.element,
+            elementFrame: moved.avoidRect,
+            appId: moved.appId,
+          },
+          moved,
+        );
       }
       // The window she is working in went out of sight: stay where she is
       // instead of standing on the window now in front of it.
@@ -181,6 +179,10 @@ export class CompanionChoreographer {
           this.placed = { windowKey: key, operationId: this.current.id };
           this.expireCoveredPlacement();
         }
+      } else if (notice.visibility === "moved" && currentPlacement && !operation) {
+        // A finished edit can still be settling on screen. Its old control
+        // is no longer there and there is no active input to follow.
+        this.place(undefined);
       } else if (!hidden && was === "hidden" && currentPlacement && !operation) {
         this.clearIdle();
         this.placed = {};

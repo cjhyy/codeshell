@@ -401,6 +401,33 @@ describe("CompanionChoreographer", () => {
     expect(f.choreographer.work?.visibility).toBeUndefined();
   });
 
+  test("moving a finished edit's window clears its lingering field outline", async () => {
+    const f = fixture();
+    const owner = { pid: 3, windowId: 4 };
+    const edit = op({
+      id: "finished",
+      action: "type",
+      ...owner,
+      window: { x: 0, y: 0, width: 500, height: 400 },
+      targetSource: "element",
+      target: { x: 50, y: 20 },
+      avoidRect: { x: 10, y: 10, width: 80, height: 20 },
+    });
+    await f.choreographer.receive(edit);
+    await f.choreographer.receive({ ...edit, phase: "end" });
+    const count = f.placed.length;
+    f.choreographer.notice({ kind: "window", ...owner, windowId: 5, visibility: "moved" });
+    expect(f.placed).toHaveLength(count);
+    f.choreographer.notice({
+      kind: "window",
+      ...owner,
+      visibility: "moved",
+      frame: { x: 300, y: 0, width: 500, height: 400 },
+    });
+    expect(f.placed.at(-1)).toEqual([undefined, undefined]);
+    expect(f.choreographer.activity).toMatchObject({ id: "finished", phase: "end" });
+  });
+
   test("a field that returns to view mid-edit restores its translated target", async () => {
     const f = fixture();
     const owner = { pid: 3, windowId: 4 };
@@ -478,6 +505,54 @@ describe("CompanionChoreographer", () => {
     expect(f.choreographer.work?.visibility).toBe("hidden");
     expect(f.placed.at(-1)?.[0]).toBeUndefined();
   });
+
+  test.each(["move", "resize"] as const)(
+    "an overlapping operation resumes after a window %s with current field geometry",
+    async (change) => {
+      const f = fixture();
+      const owner = { pid: 3, windowId: 4 };
+      const window = { x: 0, y: 0, width: 500, height: 400 };
+      const field = { x: 100, y: 210, width: 40, height: 20 };
+      await f.choreographer.receive(
+        op({
+          id: "edit",
+          action: "type",
+          targetSource: "element",
+          ...owner,
+          window,
+          target: { x: 120, y: 220 },
+          avoidRect: field,
+        }),
+      );
+      await f.choreographer.receive(
+        op({
+          id: "click",
+          pid: 5,
+          windowId: 6,
+          targetSource: "element",
+          target: { x: 10, y: 20 },
+        }),
+      );
+      const placements = f.placed.length;
+      f.choreographer.notice({
+        kind: "window",
+        ...owner,
+        visibility: "moved",
+        frame: { ...window, x: -100, width: change === "resize" ? 350 : 500 },
+      });
+      expect(f.placed).toHaveLength(placements);
+      await f.choreographer.receive(op({ id: "click", phase: "end" }));
+      expect(f.choreographer.activity.id).toBe("edit");
+      expect(f.placed.at(-1)).toEqual(
+        change === "resize"
+          ? [undefined, undefined]
+          : [
+              { x: 20, y: 220 },
+              { ...field, x: 0 },
+            ],
+      );
+    },
+  );
 
   test("held, released and refused notices reach the work state", () => {
     const f = fixture();
