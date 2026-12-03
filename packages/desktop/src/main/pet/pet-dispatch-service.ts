@@ -214,6 +214,8 @@ export type PetDispatchCommand =
       pendingNotices?: PetPendingNoticeSource;
       source?: {
         kind: "im-gateway";
+        accountId?: string;
+        threadId?: string;
         channel: string;
         target?: string;
         /** Authenticated sender within the target (important for group chats). */
@@ -999,6 +1001,8 @@ export class PetDispatchService {
             ? {
                 kind: "im-gateway",
                 channel: command.source.channel,
+                ...(command.source.accountId && { accountId: command.source.accountId }),
+                ...(command.source.threadId && { threadId: command.source.threadId }),
                 target: command.source.target,
                 ...(command.source.senderId
                   ? {

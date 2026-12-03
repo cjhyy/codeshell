@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { stablePromptHash } from "@cjhyy/code-shell-server/storage";
 import type {
   MimiGatewayInput,
@@ -42,8 +42,13 @@ export async function runMimiGatewayTurn(
       .toLowerCase()
       .replace(/[^a-z0-9_-]/g, "-")
       .slice(0, 32) || "unknown";
+  const scopedMessageKey = origin?.messageId && (origin.accountId || origin.threadId)
+    ? createHash("sha256").update(JSON.stringify([
+        origin.channel, origin.target, origin.senderId, origin.messageId, origin.accountId, origin.threadId,
+      ])).digest("hex")
+    : undefined;
   const clientMessageId = origin?.messageId
-    ? `im:${channel}:${stablePromptHash([origin.channel, origin.target, origin.senderId, origin.messageId].join("\0"))}`
+    ? `im:${channel}:${scopedMessageKey ?? stablePromptHash([origin.channel, origin.target, origin.senderId, origin.messageId].join("\0"))}`
     : `im:${channel}:${randomUUID()}`;
   await deps.native.submitted({
     kind: "user-submitted",
@@ -72,6 +77,8 @@ export async function runMimiGatewayTurn(
       kind: "im-gateway",
       channel,
       ...(origin?.senderId && { senderId: origin.senderId }),
+      ...(origin?.accountId && { accountId: origin.accountId }),
+      ...(origin?.threadId && { threadId: origin.threadId }),
       isDirectMessage: origin?.isDirectMessage === true,
       capabilities: origin?.capabilities ?? {
         inbound: { text: true, attachments: [] },

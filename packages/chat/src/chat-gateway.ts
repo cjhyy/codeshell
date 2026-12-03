@@ -194,6 +194,13 @@ export class ChatGateway {
 
     const runners: Promise<void>[] = [];
     for (const [adapterId, adapter] of adapterById) {
+      // Completed and pending messages from single-account gateways used this
+      // ordinal before the adapter exposed a stable account identity.
+      const legacyAdapterId =
+        adapter.accountId &&
+        this.adapters.filter((candidate) => candidate.channel === adapter.channel).length === 1
+          ? `${adapter.channel}:0`
+          : undefined;
       const handler = async (message: ChannelMessage) => {
         if (message.channel !== adapter.channel)
           throw new Error("Adapter message channel mismatch");
@@ -203,7 +210,7 @@ export class ChatGateway {
           )
         )
           return;
-        await queue.enqueue(adapterId, message);
+        await queue.enqueue(adapterId, message, legacyAdapterId);
       };
       if (isWebhookChannelAdapter(adapter)) webhooks.push({ adapter, handler });
       runners.push(this.superviseAdapter(adapterId, adapter, handler, ownedAbort.signal));

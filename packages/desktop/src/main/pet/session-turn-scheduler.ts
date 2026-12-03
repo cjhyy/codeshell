@@ -105,6 +105,8 @@ export type InboundDisposition = "ran" | "steered" | "queued";
  * person.
  */
 export function imConversationRouteKey(input: {
+  accountId?: string;
+  threadId?: string;
   channel: string;
   target?: string;
   senderId?: string;
@@ -112,5 +114,8 @@ export function imConversationRouteKey(input: {
   const target = input.target?.trim();
   const senderId = input.senderId?.trim();
   if (!input.channel.trim() || !target || !senderId) return undefined;
+  if (input.accountId || input.threadId) {
+    return "im-scoped:" + JSON.stringify([input.channel, target, senderId, input.accountId, input.threadId]);
+  }
   return `im:${input.channel}\u0000${target}\u0000${senderId}`;
 }

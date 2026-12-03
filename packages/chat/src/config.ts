@@ -142,6 +142,8 @@ export interface GatewayConfig {
 }
 
 export interface GatewayNotificationTarget {
+  accountId?: string;
+  threadId?: string;
   channel: ConfiguredChannel["channel"];
   target: string;
 }

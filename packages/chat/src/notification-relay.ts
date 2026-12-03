@@ -151,7 +151,7 @@ export function createDesktopNotificationHandler(
     now?: () => number;
   } = {},
 ): (event: DesktopControlEvent, context: DesktopEventContext) => Promise<DesktopEventDelivery> {
-  const adapterByChannel = new Map(adapters.map((adapter) => [adapter.channel, adapter]));
+
   const progress = new NotificationDeliveryProgress(options.progressStore);
   const now = options.now ?? Date.now;
   const configuredTargetKeys = new Set(
@@ -193,9 +193,13 @@ export function createDesktopNotificationHandler(
     };
 
     const results = await Promise.allSettled(
-      eventTargets.map(async ({ channel, target }) => {
-        const targetKey = notificationTargetProgressKey(channel, target);
-        const adapter = adapterByChannel.get(channel);
+      eventTargets.map(async (destination) => {
+        const { channel, target, accountId, threadId } = destination;
+        const targetKey = notificationTargetProgressKey(channel, accountId || threadId
+          ? JSON.stringify([target, accountId, threadId]) : target);
+        const matches = adapters.filter((candidate) => candidate.channel === channel &&
+          (accountId === undefined || candidate.accountId === accountId));
+        const adapter = matches.length === 1 ? matches[0] : undefined;
         if (!adapter) {
           throw new TargetSendFailure(
             new Error(`Notification adapter is unavailable: ${channel}`),
@@ -209,9 +213,10 @@ export function createDesktopNotificationHandler(
         const send = async (message: Parameters<ChannelAdapter["send"]>[1], part: string) => {
           await gate();
           try {
-            if (idempotent)
+            if (idempotent || threadId)
               await adapter.send(target, message, {
-                clientId: notificationClientId(eventKey, targetKey, part),
+                ...(idempotent && { clientId: notificationClientId(eventKey, targetKey, part) }),
+                ...(threadId && { threadId }),
               });
             else await adapter.send(target, message);
           } catch (error) {
@@ -335,6 +340,10 @@ function validateDesktopNotificationEvent(event: DesktopControlEvent): void {
         typeof event.target.channel !== "string" ||
         !/^[a-z0-9_-]{1,64}$/u.test(event.target.channel) ||
         typeof event.target.target !== "string" ||
+        (event.target.accountId !== undefined && (typeof event.target.accountId !== "string" ||
+          !event.target.accountId.trim() || event.target.accountId.length > 128 || NOTIFICATION_CONTROL_CHARACTER_RE.test(event.target.accountId))) ||
+        (event.target.threadId !== undefined && (typeof event.target.threadId !== "string" ||
+          !event.target.threadId.trim() || event.target.threadId.length > 256 || NOTIFICATION_CONTROL_CHARACTER_RE.test(event.target.threadId))) ||
         !event.target.target.trim() ||
         event.target.target.length > 4_096 ||
         NOTIFICATION_CONTROL_CHARACTER_RE.test(event.target.target))) ||

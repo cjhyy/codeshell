@@ -43,6 +43,8 @@ export interface PetLongTaskArtifact {
 
 /** Host-owned delivery route for a proactive completion receipt. */
 export interface PetLongTaskCompletionTarget {
+  accountId?: string;
+  threadId?: string;
   kind: "im-gateway";
   channel: string;
   target: string;
@@ -319,6 +321,10 @@ function normalizeReplyButton(value: unknown): { text: string; url: string } | u
   return { text: record.text.trim(), url: record.url };
 }
 
+function validRouteScope(value: unknown, limit: number): value is string {
+  return typeof value === "string" && !!value.trim() && value.length <= limit && !/[\u0000-\u001f\u007f]/u.test(value);
+}
+
 /**
  * Canonical IM completion route, or undefined when it is not addressable.
  * Shared with host stores that persist the same route shape so field limits
@@ -332,6 +338,8 @@ export function normalizePetLongTaskCompletionTarget(
   const channel = typeof record.channel === "string" ? record.channel.trim().toLowerCase() : "";
   const target = typeof record.target === "string" ? record.target.trim() : "";
   if (
+    (record.accountId !== undefined && !validRouteScope(record.accountId, 128)) ||
+    (record.threadId !== undefined && !validRouteScope(record.threadId, 256)) ||
     record.kind !== "im-gateway" ||
     !/^[a-z0-9_-]{1,32}$/u.test(channel) ||
     !target ||
@@ -356,6 +364,8 @@ export function normalizePetLongTaskCompletionTarget(
     kind: "im-gateway",
     channel,
     target,
+    ...(record.accountId && { accountId: record.accountId }),
+    ...(record.threadId && { threadId: record.threadId }),
     ...(typeof record.senderId === "string" &&
     record.senderId.trim() &&
     record.senderId.length <= 4_096 &&

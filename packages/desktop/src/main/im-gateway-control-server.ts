@@ -129,7 +129,7 @@ export interface GatewayControlEventInput {
   title?: string;
   button?: { text: string; url: string };
   attachments?: GatewayControlEventAttachment[];
-  target?: { channel: string; target: string };
+  target?: { channel: string; target: string; accountId?: string; threadId?: string };
   /** Epoch ms: never delivered at or after it; settled `expired` instead. */
   expiresAt?: number;
   /**
@@ -208,6 +208,8 @@ export interface PetChatControlRequest {
   message: string;
   attachments?: PetChatControlAttachment[];
   origin?: {
+    accountId?: string;
+    threadId?: string;
     channel: string;
     target: string;
     senderId: string;
@@ -1604,10 +1606,17 @@ function isValidGatewayEventButton(value: unknown): value is { text: string; url
   }
 }
 
+function validOptionalRouteField(value: unknown, limit: number): value is string | undefined {
+  return value === undefined || (typeof value === "string" && value.trim().length > 0 &&
+    value.length <= limit && !GATEWAY_EVENT_CONTROL_CHARACTER_RE.test(value));
+}
+
 function isValidGatewayEventTarget(value: unknown): value is { channel: string; target: string } {
   return (
     isPlainRecord(value) &&
-    hasOnlyKeys(value, ["channel", "target"]) &&
+    hasOnlyKeys(value, ["channel", "target", "accountId", "threadId"]) &&
+    validOptionalRouteField(value.accountId, 128) &&
+    validOptionalRouteField(value.threadId, 256) &&
     typeof value.channel === "string" &&
     /^[a-z0-9_-]{1,64}$/u.test(value.channel) &&
     typeof value.target === "string" &&
@@ -1727,6 +1736,8 @@ function parseOrigin(value: unknown): PetChatControlRequest["origin"] | undefine
         key !== "target" &&
         key !== "senderId" &&
         key !== "isDirectMessage" &&
+        key !== "accountId" &&
+        key !== "threadId" &&
         key !== "messageId" &&
         key !== "capabilities" &&
         key !== "channels",
@@ -1735,6 +1746,8 @@ function parseOrigin(value: unknown): PetChatControlRequest["origin"] | undefine
     !/^[a-z0-9][a-z0-9_-]{0,31}$/u.test(record.channel) ||
     typeof record.target !== "string" ||
     typeof record.senderId !== "string" ||
+    !validOptionalRouteField(record.accountId, 128) ||
+    !validOptionalRouteField(record.threadId, 256) ||
     (record.isDirectMessage !== undefined && typeof record.isDirectMessage !== "boolean") ||
     (record.messageId !== undefined && typeof record.messageId !== "string") ||
     (record.channels !== undefined && !Array.isArray(record.channels)) ||
@@ -1748,6 +1761,8 @@ function parseOrigin(value: unknown): PetChatControlRequest["origin"] | undefine
     channel: record.channel,
     target: record.target,
     senderId: record.senderId,
+    ...(record.accountId && { accountId: record.accountId }),
+    ...(record.threadId && { threadId: record.threadId }),
     ...(typeof record.isDirectMessage === "boolean"
       ? { isDirectMessage: record.isDirectMessage }
       : {}),

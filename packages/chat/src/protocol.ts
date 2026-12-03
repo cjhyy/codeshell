@@ -41,7 +41,7 @@ export interface DesktopControlEvent {
   button?: { text: string; url: string };
   attachments?: DesktopControlEventAttachment[];
   /** One originating IM conversation; bypasses general notification targets. */
-  target?: { channel: string; target: string };
+  target?: { channel: string; target: string; accountId?: string; threadId?: string };
   /** Epoch ms. Never sent at or after this moment; reported `expired` instead. */
   expiresAt?: number;
   /** Desktop's retry budget for this delivery (Desktop retries; the relay tries once). */
@@ -118,6 +118,8 @@ export interface PetChatRequest {
   message: string;
   attachments?: PetChatInputAttachment[];
   origin?: {
+    accountId?: string;
+    threadId?: string;
     channel: string;
     target: string;
     senderId: string;

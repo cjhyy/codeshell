@@ -318,7 +318,11 @@ function isTarget(value: unknown): value is NoticeRule["target"] {
 export function noticeTargetKey(target: NoticeRule["target"]): string {
   if (target.kind === "owner") return "owner";
   const route = target.route;
-  return imConversationRouteKey(route) ?? JSON.stringify(["im", route.channel, route.target, null]);
+  const key = imConversationRouteKey(route);
+  if (key) return key;
+  return JSON.stringify(route.accountId || route.threadId
+    ? ["im", route.channel, route.target, null, route.accountId, route.threadId]
+    : ["im", route.channel, route.target, null]);
 }
 
 /**

@@ -155,6 +155,7 @@ export function createMimiPetChat(options: MimiPetChatOptions): ChatMiddleware {
           message,
           channelCapabilities(adapter),
           configuredChannels,
+          adapter.accountId,
         );
       } else {
         const cached = replies.get(cacheKey);
@@ -170,6 +171,7 @@ export function createMimiPetChat(options: MimiPetChatOptions): ChatMiddleware {
             message,
             channelCapabilities(adapter),
             configuredChannels,
+          adapter.accountId,
           );
           const entry: MimiCachedReply = {
             outgoing: pending,
@@ -236,6 +238,7 @@ async function buildMimiOutgoingReplies(
   message: ChannelMessage,
   capabilities: ChannelCapabilities,
   configuredChannels: readonly ChannelAdapter[],
+  accountId?: string,
 ): Promise<OutgoingMessage[]> {
   const attachments = await materializeChatAttachments(message.attachments);
   const result = await options.desktop.petChat({
@@ -243,6 +246,8 @@ async function buildMimiOutgoingReplies(
     ...(attachments.length > 0 ? { attachments } : {}),
     origin: {
       channel: message.channel,
+      ...(accountId && { accountId }),
+      ...(message.threadId && { threadId: message.threadId }),
       target: message.target,
       senderId: message.senderId,
       isDirectMessage: message.isDirectMessage === true,
@@ -335,7 +340,7 @@ function normalizePetReplyButton(value: unknown): OutgoingMessage["button"] | un
 
 function mimiReplyCacheKey(message: ChannelMessage, account: string): string | undefined {
   if (!message.messageId) return undefined;
-  return [account, message.channel, message.target, message.senderId, message.messageId].join("\0");
+  return JSON.stringify([account, message.channel, message.target, message.senderId, message.threadId ?? null, message.messageId]);
 }
 
 /** Render the one-time pairing URL as a PNG QR code; failures degrade to text+button. */

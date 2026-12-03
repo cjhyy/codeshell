@@ -367,6 +367,8 @@ export type NoticeLedgerPort = Pick<
  * replays for the owner's own messages.
  */
 export interface NoticeConversation {
+  accountId?: string;
+  threadId?: string;
   target: string;
   senderId?: string;
   isDirectMessage?: boolean;
@@ -466,8 +468,10 @@ export function imTarget(target: NoticeTarget, channel: string): NoticeTarget {
 /** Groups notices that go to the same place: the owner, or one IM conversation. */
 export function targetKey(target: NoticeTarget): string {
   if (target.kind === "owner") return "owner";
-  const { channel, target: address, senderId } = target.route;
-  return JSON.stringify([channel, address, senderId ?? ""]);
+  const { channel, target: address, senderId, accountId, threadId } = target.route;
+  return JSON.stringify(accountId || threadId
+    ? [channel, address, senderId ?? "", accountId, threadId]
+    : [channel, address, senderId ?? ""]);
 }
 
 /**
@@ -482,7 +486,8 @@ export function matchesConversation(
 ): boolean {
   if (target.kind === "owner") return conversation.isDirectMessage === true;
   const route = target.route;
-  if (route.channel !== channel || route.target !== conversation.target) return false;
+  if (route.channel !== channel || route.target !== conversation.target ||
+    route.accountId !== conversation.accountId || route.threadId !== conversation.threadId) return false;
   return route.senderId === undefined || route.senderId === conversation.senderId;
 }
 
