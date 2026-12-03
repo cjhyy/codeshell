@@ -321,7 +321,7 @@ jobs:
           node scripts/run-bun-test-shard.mjs --timeout 30000 packages/desktop/src/main/pet/pet-proactive-models.test.ts packages/desktop/src/main/pet/pet-proactive-wiring.test.ts
       - name: test shard
         if: matrix.paths
-        run: node scripts/run-bun-test-shard.mjs --timeout 30000 ${{ matrix.ignore }} ${{ matrix.paths }}
+        run: bun scripts/test-directory-batches.ts ${{ matrix.ignore }} ${{ matrix.paths }}
       - name: test Desktop suites that need their own Bun process
         if: matrix.shard == 'desktop'
         run: |
@@ -392,71 +392,9 @@ jobs:
           bun_suites=$(git grep -L 'from "node:test"' -- 'packages/desktop/scripts/*.test.mjs')
           node scripts/run-isolated-node-smoke.mjs --test $node_suites
           node scripts/run-bun-test-shard.mjs --timeout 30000 $bun_suites
-      - name: test Hub Panel packages
+      - name: test Hub Panel suites in small batches
         if: matrix.shard == 'rest-server'
-        run: >-
-          node scripts/run-bun-test-shard.mjs --timeout 30000
-          packages/server/src/panels/management.test.ts
-          packages/server/src/panels/management-http.test.ts
-          packages/server/src/panels/management-force-update.test.ts
-          packages/server/src/panels/management-update-drain.test.ts
-          packages/server/src/panels/package-mutation.test.ts
-          packages/server/src/panels/project-packages.test.ts
-          packages/server/src/panels/execution-gate.test.ts
-      - name: test Hub Panel runtime and scopes
-        if: matrix.shard == 'rest-server'
-        run: >-
-          node scripts/run-bun-test-shard.mjs --timeout 30000
-          packages/server/src/panels/runtime.test.ts
-          packages/server/src/panels/runtime-agent-task.test.ts
-          packages/server/src/panels/runtime-services.test.ts
-          packages/server/src/panels/hub-binding.test.ts
-          packages/server/src/panels/project-scope.test.ts
-          packages/server/src/panels/project-scope-http.test.ts
-      - name: test Hub Panel native processes
-        if: matrix.shard == 'rest-server'
-        run: >-
-          node scripts/run-bun-test-shard.mjs --timeout 30000
-          packages/server/src/panels/process-service.test.ts
-          packages/server/src/panels/process-protocol.test.ts
-          packages/server/src/panels/process-state.test.ts
-          packages/server/src/panels/model-trace-process.test.ts
-          packages/server/src/panels/model-traces.test.ts
-      - name: test Hub Panel background services
-        if: matrix.shard == 'rest-server'
-        run: >-
-          node scripts/run-bun-test-shard.mjs --timeout 30000
-          packages/server/src/panels/background-service-store.recovery.test.ts
-          packages/server/src/panels/background-service-process.recovery.test.ts
-          packages/server/src/panels/background-services.recovery.test.ts
-          packages/server/src/panels/background-services.test.ts
-      - name: test Hub Panel tasks
-        if: matrix.shard == 'rest-server'
-        run: >-
-          node scripts/run-bun-test-shard.mjs --timeout 30000
-          packages/server/src/panels/agent-task-host.test.ts
-          packages/server/src/panels/agent-task-host.integration.test.ts
-          packages/server/src/panels/agent-task-execution.test.ts
-          packages/server/src/panels/tool-executor.test.ts
-          packages/server/src/panels/tool-jobs.test.ts
-          packages/server/src/panels/tool-jobs-storage.test.ts
-      - name: test Hub Panel resources and files
-        if: matrix.shard == 'rest-server'
-        run: >-
-          node scripts/run-bun-test-shard.mjs --timeout 30000
-          packages/server/src/panels/resources
-          packages/server/src/panels/directory-bookmarks.test.ts
-          packages/server/src/panels/directory-bookmarks.worktree.test.ts
-          packages/server/src/panels/process-files.test.ts
-          packages/server/src/panels/worktree-directory-flow.test.ts
-      - name: test Hub Panel connections and automations
-        if: matrix.shard == 'rest-server'
-        run: >-
-          node scripts/run-bun-test-shard.mjs --timeout 30000
-          packages/server/src/panels/connections.test.ts
-          packages/server/src/panels/task-cookie-host.test.ts
-          packages/server/src/panels/task-cookies.test.ts
-          packages/server/src/panels/hub-automations.test.ts
+        run: bun scripts/test-directory-batches.ts --batch-size 6 packages/server/src/panels
       - name: Native Hub lifecycle gate and deployment smoke
         if: matrix.shard == 'rest-server'
         # Reuse this job's completed workspace build. The driver, native Host and
@@ -506,13 +444,13 @@ jobs:
           packages/core/src/engine/volatile-context-tail.test.ts
       - name: test core plugins in their own Bun process
         if: matrix.shard == 'core-rest'
-        run: node scripts/run-bun-test-shard.mjs --timeout 30000 packages/core/src/plugins
+        run: bun scripts/test-directory-batches.ts packages/core/src/plugins
       - name: test the native plugin runtime in its own Bun process
         if: matrix.shard == 'core-rest'
         run: node scripts/run-bun-test-shard.mjs --timeout 30000 packages/core/src/plugin-runtime
       - name: test core session in its own Bun process
         if: matrix.shard == 'core-rest'
-        run: node scripts/run-bun-test-shard.mjs --timeout 30000 --path-ignore-patterns '**/src/session/*.privacy.test.ts' --path-ignore-patterns '**/src/session/session-state-file.test.ts' packages/core/src/session
+        run: bun scripts/test-directory-batches.ts --path-ignore-patterns '**/src/session/*.privacy.test.ts' --path-ignore-patterns '**/src/session/session-state-file.test.ts' packages/core/src/session
       - name: test durable session publication and context privacy
         if: matrix.shard == 'core-rest'
         run: node scripts/run-bun-test-shard.mjs --timeout 30000 packages/core/src/session/context-messages.privacy.test.ts packages/core/src/session/session-state-file.test.ts
