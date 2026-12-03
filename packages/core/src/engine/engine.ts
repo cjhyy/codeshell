@@ -1725,33 +1725,36 @@ export class Engine {
     // Resume persisted state or create the Host-minted/new ID, then atomically claim
     // the accepted input and its actual model identity. Duplicate inputs return early.
     configured.assertCurrent?.();
-    const openedResult = openRunSession({
-      sessionManager: this.sessionManager,
-      options,
-      parsedTask,
-      taskText,
-      userMessageContent,
-      cwd,
-      sessionKind,
-      sessionWorkspaceProfile,
-      projectBinding: authoritativeWorkspaceContext
-        ? {
-            projectId: workspaceContext.projectId,
-            mainRootId: workspaceContext.sessionMainRootId,
-          }
-        : undefined,
-      ...(options?.sessionBrief ? { sessionBrief: options.sessionBrief } : {}),
-      llmModel: this.config.llm.model,
-      llmProvider: this.config.llm.provider,
-      modelConnectionId: this.configuredModels.id,
-      isSubAgent: this.config.isSubAgent === true,
-      origin: this.config.origin,
-      costStore: this.config.costStore,
-      onAgentDirectionsDelivered: (ids) => this.agentDirectionsDeliveredListener?.(ids),
-      cachedCompactedMessages: options?.sessionId
-        ? this.compactedMessagesBySession.get(options.sessionId)
-        : undefined,
-    });
+    const openedResult = await openRunSession(
+      {
+        sessionManager: this.sessionManager,
+        options,
+        parsedTask,
+        taskText,
+        userMessageContent,
+        cwd,
+        sessionKind,
+        sessionWorkspaceProfile,
+        projectBinding: authoritativeWorkspaceContext
+          ? {
+              projectId: workspaceContext.projectId,
+              mainRootId: workspaceContext.sessionMainRootId,
+            }
+          : undefined,
+        ...(options?.sessionBrief ? { sessionBrief: options.sessionBrief } : {}),
+        llmModel: this.config.llm.model,
+        llmProvider: this.config.llm.provider,
+        modelConnectionId: this.configuredModels.id,
+        isSubAgent: this.config.isSubAgent === true,
+        origin: this.config.origin,
+        costStore: this.config.costStore,
+        onAgentDirectionsDelivered: (ids) => this.agentDirectionsDeliveredListener?.(ids),
+        cachedCompactedMessages: options?.sessionId
+          ? this.compactedMessagesBySession.get(options.sessionId)
+          : undefined,
+      },
+      { assertCurrent: configured.assertCurrent },
+    );
     if (!openedResult.ok) return openedResult.result;
     this.configuredModelRunAccepted = true;
     if (options.configuredModel && this.configuredModels.supersedesPending(this.pendingLlm))
@@ -3559,8 +3562,16 @@ export class Engine {
     });
 
     // Run turn loop
+    const profileId = toolCtx.toolVisibility?.behaviorProfile;
+    const contextSizeEvent =
+      process.env.CODE_SHELL_CONTEXT_SIZES === "1" && profileId
+        ? this.behaviorProfiles.get(profileId)?.contextSizeEvent
+        : undefined;
     const turnLoop = new TurnLoop(
       {
+        ...(contextSizeEvent && {
+          contextSizeDiagnostic: { event: contextSizeEvent, runId: session.state.runId },
+        }),
         model: modelFacade,
         toolExecutor,
         contextManager,
