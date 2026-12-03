@@ -1,3 +1,4 @@
+/* global window */
 // Run after the workspace and Desktop builds via run-isolated-node-smoke.mjs --private-keyring.
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
