@@ -123,7 +123,7 @@ export async function drainHeadlessBackgroundAgents(args: {
   for (;;) {
     // A one-shot run can also ask a user question. Keep background results in
     // the mailbox for their answer instead of entering a new summarize turn.
-    if (goalBlocksAutomaticContinuation(session.state.goalLifecycle)) break;
+    if (result.modelStop || goalBlocksAutomaticContinuation(session.state.goalLifecycle)) break;
     while (!aborted && asyncAgentRegistry.hasRunningForSession(sid)) {
       aborted = await args.waitForBackgroundAgentChange(sid, args.signal);
       if (goalBlocksAutomaticContinuation(session.state.goalLifecycle)) break;
@@ -476,6 +476,7 @@ export async function finalizeRunSuccess(args: {
     text: result.text,
     reason: result.reason,
     ...(result.completionKind ? { completionKind: result.completionKind } : {}),
+    ...(result.reason === "completed" && result.modelStop ? { modelStop: result.modelStop } : {}),
     goalTermination: firstGoalTermination,
     sessionId: session.state.sessionId,
     turnCount,

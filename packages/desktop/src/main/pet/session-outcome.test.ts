@@ -731,3 +731,25 @@ describe("createSessionOutcomeTap", () => {
     expect(watched).toMatchObject([{ kind: "failed" }]);
   });
 });
+
+test("Mimi reports a provider stop as blocked and forwards its reason even without final text", () => {
+  for (const [modelStop, text, notice] of [
+    ["filtered", "", "模型提供方过滤了这次回复。"],
+    ["refused", "Some context.", "模型拒绝了这次请求。"],
+  ]) {
+    const events = [
+      started(),
+      tool("Glob"),
+      complete({
+        text,
+        outcome: { didWork: true, backgroundPending: true, modelStop },
+      }),
+    ];
+    expect(derive(events).at(-1)).toMatchObject({
+      kind: "blocked",
+      reason: "model_refused",
+      modelStop,
+      replyText: text ? [text, notice].join("\n\n") : notice,
+    });
+  }
+});

@@ -511,6 +511,15 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
       if (event.agentId) {
         return { ...s, liveByAgent: rest, items };
       }
+      const outcome = event.outcome as { modelStop?: unknown } | undefined;
+      const stop = reason === "completed" && outcome?.modelStop;
+      if (stop === "refused" || stop === "filtered") {
+        const text = stop === "refused" ? "模型拒绝了这次请求。" : "模型提供方过滤了这次回复。";
+        const [fallbackId, next] = freshId("model-stop");
+        const id = typeof event.runId === "string" ? `model-stop-${event.runId}` : fallbackId;
+        if (!items.some((item) => item.id === id)) items.push({ kind: "system", id, text });
+        return { ...next, liveByAgent: rest, items, run: "idle" };
+      }
       return { ...s, liveByAgent: rest, items, run: runStateForReason(reason) };
     }
 

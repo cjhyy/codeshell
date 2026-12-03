@@ -1445,6 +1445,9 @@ function isEngineResultReceipt(value: unknown): value is EngineResult {
       result.completionKind === "background_wait" ||
       result.completionKind === "goal_control_stop" ||
       result.completionKind === "limit_stop") &&
+    (result.modelStop === undefined ||
+      result.modelStop === "refused" ||
+      result.modelStop === "filtered") &&
     typeof result.sessionId === "string" &&
     typeof result.turnCount === "number" &&
     Number.isSafeInteger(result.turnCount) &&

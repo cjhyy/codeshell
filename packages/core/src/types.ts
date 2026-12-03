@@ -733,6 +733,8 @@ export type SessionRunTrigger = "user" | "host_message" | "background_wake";
  * the event stream when it is absent.
  */
 export interface TurnOutcome {
+  /** The provider ended this reply with an explicit policy stop. */
+  modelStop?: "refused" | "filtered";
   /**
    * The run called at least one tool that is real work (not one declared
    * `bookkeeping`), or was started by a background wake.

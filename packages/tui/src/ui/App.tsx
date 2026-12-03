@@ -728,6 +728,14 @@ export function App({
           if (agentId === undefined && queryGuard.endExternal()) {
             finalizeStreamPresentation();
           }
+          if (agentId === undefined && event.reason === "completed" && event.outcome?.modelStop) {
+            const text =
+              event.outcome.modelStop === "filtered"
+                ? "The provider filtered this reply."
+                : "The model declined this request.";
+            flushTextBuffer();
+            chatStore.update((prev) => [...prev, entry({ type: "system", subtype: "info", text })]);
+          }
           if (agentId === undefined && cancelledExternalRunPendingRef.current) {
             cancelledExternalRunPendingRef.current = false;
             if (cancelledLocalRunTokensRef.current.size === 0) cancelledRef.current = false;
