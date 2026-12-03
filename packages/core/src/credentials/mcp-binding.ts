@@ -1,4 +1,8 @@
-import { linkConnectionMetadata } from "@cjhyy/code-shell-link";
+import {
+  FIGMA_MCP_REGISTRATION_CLIENT_NAME,
+  FIGMA_MCP_SERVER_URL,
+  linkConnectionMetadata,
+} from "@cjhyy/code-shell-link";
 import type { Credential, OAuthCredentialSecret } from "./types.js";
 
 /** Normalize an MCP protected endpoint without permitting credential-bearing URLs. */
@@ -62,5 +66,19 @@ export function assertMcpOAuthCredentialBinding(
         normalizeMcpServerUrl(secret.clientRegistration.issuer) !== issuer))
   )
     throw new Error("MCP OAuth credential authority does not match its verified binding");
+  if (
+    secret &&
+    target === FIGMA_MCP_SERVER_URL &&
+    (meta?.oauthProvider === "figma" ||
+      (meta?.linkProvider === "figma" && meta.linkConnectionMethod === "mcp")) &&
+    secret.clientRegistration?.clientName !== FIGMA_MCP_REGISTRATION_CLIENT_NAME
+  ) {
+    throw Object.assign(
+      new Error(`Figma MCP requires login with ${FIGMA_MCP_REGISTRATION_CLIENT_NAME}`),
+      {
+        code: "invalid_grant",
+      },
+    );
+  }
   return { serverUrl: target, resource, issuer };
 }

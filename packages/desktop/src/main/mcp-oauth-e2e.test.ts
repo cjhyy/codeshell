@@ -241,7 +241,7 @@ describe("MCP OAuth local protocol round-trip", () => {
           provider: "fixture",
           label: "Local MCP",
           serverUrl: `${origin}/mcp`,
-          registrationClientName: "Codex",
+          registrationClientName: "Fixture MCP Client",
         },
       },
       openExternal: async (rawUrl) => {
@@ -279,7 +279,7 @@ describe("MCP OAuth local protocol round-trip", () => {
     expect(authorizationDiscoveryCalls).toBe(1);
     expect(registrationCalls).toBe(1);
     expect(registrationBody).toMatchObject({
-      client_name: "Codex",
+      client_name: "Fixture MCP Client",
       token_endpoint_auth_method: "none",
       scope: "tools",
     });
