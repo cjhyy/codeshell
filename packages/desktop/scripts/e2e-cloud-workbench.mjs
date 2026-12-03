@@ -15,6 +15,7 @@ import {
   launchCodeShellElectron,
   makeIsolatedElectronHome,
   openSettingsMenu,
+  seedViewOnlyWorkbench,
   waitForAsyncFunction,
 } from "./electron-harness.mjs";
 
@@ -222,6 +223,7 @@ try {
     passed = true;
   } else {
     nativeKeyring = await fixture.keyring();
+    await seedViewOnlyWorkbench(isolated);
     app = await launchCodeShellElectron({
       appDir,
       home: isolated.home,
@@ -234,15 +236,6 @@ try {
     await fixture.assertGuards(app);
     const win = await findCodeShellWindow(app),
       errors = captureRendererErrors(win);
-    const viewOnly = win.getByRole("button", { name: /仅查看|View only/i });
-    if (
-      await viewOnly.waitFor({ state: "visible", timeout: 2500 }).then(
-        () => true,
-        () => false,
-      )
-    )
-      await viewOnly.click();
-
     // Select the owned deployment through the production discovery bridge. The
     // feature snapshot must reflect anonymous service policy before opening UI.
     const initialFeatures = await win.evaluate(
