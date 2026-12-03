@@ -1,20 +1,47 @@
 import { randomUUID } from "node:crypto";
 import { compareTaskInboxRecords, deduplicateTaskInboxRecords } from "./task-inbox-mappers.js";
+import {
+  isBackgroundWork,
+  taskInboxGroup,
+  taskInboxProject,
+} from "../../shared/task-inbox-groups.js";
 import type {
+  TaskInboxGroupCounts,
   TaskInboxListQuery,
   TaskInboxListResult,
   TaskInboxSnapshot,
   TaskInboxVisibility,
 } from "./task-inbox-types.js";
 
-/** Cursor snapshots belong to one committed document. A new port or frame cannot reuse them. */
+/**
+ * Cursor snapshots belong to one committed document. A new port or frame
+ * cannot reuse a cursor, but every window and refresh of the same committed
+ * version and filter shares one immutable deduplicated, sorted view.
+ */
+function recordsFingerprint(snapshot: TaskInboxSnapshot): number {
+  let hash = 0x811c9dc5 ^ snapshot.records.length;
+  const mix = (text: string) => {
+    for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
+  };
+  for (const record of snapshot.records) {
+    mix(record.taskKey);
+    mix(record.sourceRevision);
+    mix(`${record.status}:${record.updatedAt}:${record.hidden ? 1 : 0}`);
+  }
+  mix(JSON.stringify(snapshot.errors));
+  return hash >>> 0;
+}
+
 export function createTaskInboxPages(
   read: (visibility: TaskInboxVisibility) => Promise<TaskInboxSnapshot>,
 ) {
+  type View = { version: number; fingerprint: number; snapshot: TaskInboxSnapshot; bytes: number };
   const pages = new Map<
     string,
     { owner: object; expires: number; query: string; snapshot: TaskInboxSnapshot; bytes: number }
   >();
+  // One shared view per filter; a newer committed version replaces it.
+  const views = new Map<string, View>();
   const queryKey = (query: TaskInboxListQuery) =>
     JSON.stringify([
       query.source,
@@ -32,6 +59,50 @@ export function createTaskInboxPages(
       pages.delete(oldest);
     }
   };
+  function sharedView(key: string, current: TaskInboxSnapshot, query: TaskInboxListQuery): View {
+    // A restored Host database can reuse a version number for other rows.
+    const fingerprint = recordsFingerprint(current);
+    const cached = views.get(key);
+    if (cached && cached.version === current.version && cached.fingerprint === fingerprint)
+      return cached;
+    const search = query.search?.trim().toLocaleLowerCase();
+    const snapshot: TaskInboxSnapshot = Object.freeze({
+      ...current,
+      records: deduplicateTaskInboxRecords(current.records)
+        .filter(
+          (record) =>
+            (!query.source || record.source === query.source) &&
+            (!query.status || record.status === query.status) &&
+            (!query.projectId || record.projectId === query.projectId) &&
+            (!search || record.title.toLocaleLowerCase().includes(search)),
+        )
+        .sort(compareTaskInboxRecords),
+    });
+    const view = {
+      version: current.version,
+      fingerprint,
+      snapshot,
+      bytes: Buffer.byteLength(JSON.stringify(snapshot)),
+    };
+    views.delete(key);
+    views.set(key, view);
+    while (views.size > 8) views.delete(views.keys().next().value!);
+    return view;
+  }
+  function groupHead(snapshot: TaskInboxSnapshot, size: number): TaskInboxListResult {
+    const groupCounts: TaskInboxGroupCounts = { waiting: 0, running: 0, failed: 0, done: 0 };
+    const records: TaskInboxSnapshot["records"] = [];
+    const projects = new Set<string>();
+    // The view is already in group order, newest first within each group.
+    for (const record of snapshot.records) {
+      if (!isBackgroundWork(record)) continue;
+      const project = taskInboxProject(record);
+      if (project) projects.add(project);
+      const group = taskInboxGroup(record.status);
+      if (groupCounts[group]++ < size) records.push(record);
+    }
+    return { ...snapshot, records, groupCounts, projects: [...projects].sort() };
+  }
   async function list(
     owner: object,
     query: TaskInboxListQuery,
@@ -61,26 +132,16 @@ export function createTaskInboxPages(
       assertCurrent();
       // One immutable authority snapshot for the whole read. A cursor never
       // scans sources again or mixes records from a later streaming update.
-      const search = query.search?.trim().toLocaleLowerCase();
-      snapshot = {
-        ...current,
-        records: deduplicateTaskInboxRecords(current.records)
-          .filter(
-            (record) =>
-              (!query.source || record.source === query.source) &&
-              (!query.status || record.status === query.status) &&
-              (!query.projectId || record.projectId === query.projectId) &&
-              (!search || record.title.toLocaleLowerCase().includes(search)),
-          )
-          .sort(compareTaskInboxRecords),
-      };
+      const view = sharedView(queryKey(query), current, query);
+      snapshot = view.snapshot;
+      if (query.groupHead) return groupHead(snapshot, query.groupHead);
       token = randomUUID();
       pages.set(token, {
         owner: owner,
         expires: Date.now() + 60_000,
         query: queryKey(query),
         snapshot,
-        bytes: Buffer.byteLength(JSON.stringify(snapshot)),
+        bytes: view.bytes,
       });
       prune();
     }
@@ -94,5 +155,11 @@ export function createTaskInboxPages(
       ...(more ? { nextCursor: `page:${token}:${offset + limit}` } : {}),
     };
   }
-  return { list, clear: () => pages.clear() };
+  return {
+    list,
+    clear: () => {
+      pages.clear();
+      views.clear();
+    },
+  };
 }

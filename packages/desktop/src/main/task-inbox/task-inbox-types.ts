@@ -71,9 +71,19 @@ export interface TaskInboxListQuery {
   search?: string;
   cursor?: string;
   limit?: number;
+  /**
+   * First screen of the task page: the newest N background-work records of
+   * each group plus every group's count, in one response without a cursor.
+   */
+  groupHead?: number;
 }
+export type TaskInboxGroupCounts = Record<"waiting" | "running" | "failed" | "done", number>;
 export interface TaskInboxListResult extends TaskInboxSnapshot {
   nextCursor?: string;
+  /** Present only for a `groupHead` read. */
+  groupCounts?: TaskInboxGroupCounts;
+  /** Every background-work project filter value, for a `groupHead` read. */
+  projects?: string[];
 }
 export type TaskInboxQuery = TaskInboxListQuery;
 export interface TaskInboxActionRequest {
@@ -253,7 +263,16 @@ export function parseTaskInboxRecord(value: unknown): TaskInboxRecordV1 {
 export function parseTaskInboxListQuery(value: unknown = {}): TaskInboxListQuery {
   const raw = checkedTaskObject(
     value,
-    new Set(["status", "source", "projectId", "search", "cursor", "limit", "visibility"]),
+    new Set([
+      "status",
+      "source",
+      "projectId",
+      "search",
+      "cursor",
+      "limit",
+      "visibility",
+      "groupHead",
+    ]),
   );
   const result: TaskInboxListQuery = {};
   if (raw.visibility !== undefined) {
@@ -276,6 +295,16 @@ export function parseTaskInboxListQuery(value: unknown = {}): TaskInboxListQuery
     if (!Number.isSafeInteger(raw.limit) || Number(raw.limit) < 1 || Number(raw.limit) > 200)
       throw new Error("Invalid task page limit");
     result.limit = raw.limit as number;
+  }
+  if (raw.groupHead !== undefined) {
+    if (
+      !Number.isSafeInteger(raw.groupHead) ||
+      Number(raw.groupHead) < 1 ||
+      Number(raw.groupHead) > 200 ||
+      raw.cursor !== undefined
+    )
+      throw new Error("Invalid task group head");
+    result.groupHead = raw.groupHead as number;
   }
   return result;
 }

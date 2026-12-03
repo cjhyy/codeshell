@@ -1,25 +1,26 @@
-import type { TaskInboxRecordV1, TaskStatus } from "../../preload/task-inbox-api";
+import type { TaskInboxRecordV1 } from "../../preload/task-inbox-api";
 
-export const TASK_INBOX_GROUPS = ["waiting", "running", "failed", "done"] as const;
-export type TaskInboxGroup = (typeof TASK_INBOX_GROUPS)[number];
+import {
+  isBackgroundWork,
+  TASK_INBOX_GROUPS,
+  taskInboxGroup,
+  taskInboxProject,
+  type TaskInboxGroup,
+} from "../../shared/task-inbox-groups";
 
-export function taskInboxGroup(status: TaskStatus): TaskInboxGroup {
-  if (status === "waiting" || status === "paused" || status === "interrupted") return "waiting";
-  if (status === "queued" || status === "running") return "running";
-  if (status === "failed") return "failed";
-  return "done";
-}
+export {
+  isBackgroundWork,
+  TASK_INBOX_GROUPS,
+  taskInboxGroup,
+  taskInboxProject,
+  type TaskInboxGroup,
+};
 
 export interface TaskInboxFilters {
   source: string;
   status: string;
   project: string;
   search: string;
-}
-
-/** Missing project IDs still have a useful workspace filter and visible path. */
-export function taskInboxProject(record: TaskInboxRecordV1): string {
-  return record.projectId ?? record.workspacePath ?? "";
 }
 
 export function groupTaskInboxRecords(
@@ -75,13 +76,4 @@ export function taskInboxOpenTarget(record: TaskInboxRecordV1): TaskInboxOpenTar
   if (record.source === "legacy-run") return { kind: "run", runId: record.sourceId };
   if (record.parentSessionId) return { kind: "session", sessionId: record.parentSessionId };
   return null;
-}
-
-/** Ordinary conversations and schedule definitions are navigation records, not background work. */
-export function isBackgroundWork(record: TaskInboxRecordV1): boolean {
-  return (
-    ["mimi-delegation", "subagent", "background-shell", "background-job"].includes(record.source) ||
-    record.capabilities.includes("verify") ||
-    (record.source === "session" && !!(record.automationId || record.parentSessionId))
-  );
 }
