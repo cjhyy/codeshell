@@ -860,6 +860,37 @@ describe("CompanionWindowTracker", () => {
     }
   });
 
+  test("only a fresh window sample taken during the same input saves a second read", async () => {
+    const target = { pid: 10, windowId: 1 };
+    let clock = 10;
+    let reads = 0;
+    const tracker = new CompanionWindowTracker({
+      now: () => clock,
+      query: async () => {
+        reads++;
+        return parseDriverWindows([row(1, 1, [0, 0, 100, 100])]);
+      },
+      onChange() {},
+    });
+    try {
+      tracker.watch(target);
+      // The first yield check collected window order in the current call.
+      await tracker.windows(0);
+      clock += 15;
+      expect((await tracker.inputVisibility(target, 10))?.visibility).toBe("visible");
+      expect(reads).toBe(1);
+      // A later input, even one millisecond later, needs new evidence.
+      await tracker.inputVisibility(target, clock);
+      expect(reads).toBe(2);
+      // Authorization or a user hold may outlive the same call's sample.
+      clock += 200;
+      await tracker.inputVisibility(target, 25);
+      expect(reads).toBe(3);
+    } finally {
+      tracker.close();
+    }
+  });
+
   test("polls while input flows, reports only changes, then goes idle", async () => {
     let clock = 0;
     let listing: DriverWindow[] = parseDriverWindows([row(1, 1, [0, 0, 100, 100])])!;

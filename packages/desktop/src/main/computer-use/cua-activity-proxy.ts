@@ -564,10 +564,13 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         }),
       ),
   });
-  const updateCueVisibility = async (event: CuaActivityEvent, refresh: boolean) => {
+  const updateCueVisibility = async (event: CuaActivityEvent, inputStartedAt: number) => {
     if (event.pid === undefined || event.windowId === undefined) return;
     const target = { pid: event.pid, windowId: event.windowId };
-    const change = refresh ? await windows.inputVisibility(target) : windows.visibility(target);
+    const change =
+      event.action !== "scroll" && hasInputTargetCue(event)
+        ? await windows.inputVisibility(target, inputStartedAt)
+        : windows.visibility(target);
     const visibility = change?.visibility;
     event.visibility = visibility === "hidden" || visibility === "closed" ? visibility : undefined;
     // AX-only snapshots contain global element frames without the matching
@@ -593,12 +596,9 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   let appOperation: { id: string; stillAllowed(): boolean } | undefined;
   const beforeInput = async (
     call: ToolCall,
-    cue: CuaActivityEvent,
+    target: WindowTarget | undefined,
   ): Promise<JsonRecord | undefined> => {
-    const userYielded =
-      cue.pid === undefined ||
-      !channel.gate()?.userActive ||
-      (await holdForUser(call, { pid: cue.pid, windowId: cue.windowId }));
+    const userYielded = !target || !channel.gate()?.userActive || (await holdForUser(call, target));
     const decision = gateDecision(channel.gate(), call);
     const reason = !decision.allow
       ? decision.reason
@@ -608,7 +608,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           ? "user-in-target"
           : undefined;
     if (!reason) return;
-    await channel.notice({ kind: "refused", reason, pid: cue.pid });
+    await channel.notice({ kind: "refused", reason, pid: target?.pid });
     return refusalResponse(call.id, { allow: false, lane: decision.lane, reason });
   };
   const releaseTurn = (): void => {
@@ -664,6 +664,8 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       const message = pinSessionLineage(parsed(part.bytes), pinnedSession);
       const call = toolCall(message);
       let bytes = part.bytes;
+      const inputStartedAt = performance.now();
+      let aimed: WindowTarget | undefined;
       // Only protocol traffic and classified calls may cross the app grant boundary.
       if (!call) {
         const frame = record(message);
@@ -694,7 +696,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         // The first host push also carries user activity. Read it before deciding
         // whether this input should wait, then check the latest gate after the wait.
         if (!channel.gate()) await channel.waitForGate();
-        const aimed = inputTarget(call.name, call.args);
+        aimed = inputTarget(call.name, call.args);
         if (aimed && call.name !== "run_steps")
           aimed.windowId ??= tracker.elementWindowId(call.args);
         if (aimed && observing) windows.watch(aimed);
@@ -704,9 +706,8 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
             lane: inputLane(call.name, call.args),
             reason: "user-in-target" as const,
           };
-          enqueue(() =>
-            channel.notice({ kind: "refused", reason: refusal.reason, pid: aimed.pid }),
-          );
+          const pid = aimed.pid;
+          enqueue(() => channel.notice({ kind: "refused", reason: refusal.reason, pid }));
           await write(process.stdout, line(refusalResponse(call.id, refusal)));
           continue;
         }
@@ -717,6 +718,31 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
             enqueue(() => channel.notice({ kind: "refused", reason: decision.reason }));
           await write(process.stdout, line(refusalResponse(call.id, decision)));
           continue;
+        }
+        const current = channel.gate();
+        const target = applicationTarget(call.name, call.args);
+        if (target !== null && (requiresAppGrants || current?.appGrants || !current)) {
+          const id = randomUUID();
+          const session = call.sessionIds.at(-1);
+          const stillAllowed =
+            target && session && current?.appGrants
+              ? await channel.authorize(id, target, session)
+              : undefined;
+          if (!stillAllowed?.() || !gateDecision(channel.gate(), call).allow) {
+            channel.releaseApp(id);
+            await write(
+              process.stdout,
+              line(
+                refusalResponse(call.id, {
+                  allow: false,
+                  lane: inputLane(call.name, call.args),
+                  reason: "app-permission",
+                }),
+              ),
+            );
+            continue;
+          }
+          appOperation = { id, stillAllowed };
         }
         if (call.stripped) bytes = line(call.stripped);
         const base = call.stripped ?? message;
@@ -749,8 +775,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         event = tracker.begin(message);
         const appId = event?.pid !== undefined ? appByPid.get(event.pid) : undefined;
         if (event && appId) event.appId = appId;
-        if (event)
-          await updateCueVisibility(event, event.action !== "scroll" && hasInputTargetCue(event));
+        if (event) await updateCueVisibility(event, inputStartedAt);
         // The character must be hidden before the driver captures desktop pixels.
         if (event?.capture) {
           await channel.send(event);
@@ -758,50 +783,25 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         }
       }
       if (call) {
-        const current = channel.gate();
-        const target = applicationTarget(call.name, call.args);
-        if (target !== null && (requiresAppGrants || current?.appGrants || !current)) {
-          const id = randomUUID();
-          const session = call.sessionIds.at(-1);
-          const stillAllowed =
-            target && session && current?.appGrants
-              ? await channel.authorize(id, target, session)
-              : undefined;
-          if (!stillAllowed?.() || !gateDecision(channel.gate(), call).allow) {
-            channel.releaseApp(id);
-            const end = tracker.finish({ id: call.id, error: { code: -32000 } });
-            if (end && delivered.delete(end.id)) await channel.post(end);
-            geometryPaths.delete(call.id);
-            noteRequests.delete(call.id);
-            rereads.delete(call.id);
-            await write(
-              process.stdout,
-              line(
-                refusalResponse(call.id, {
-                  allow: false,
-                  lane: inputLane(call.name, call.args),
-                  reason: "app-permission",
-                }),
-              ),
-            );
-            continue;
-          }
-          appOperation = { id, stillAllowed };
-        }
         if (event && hasInputTargetCue(event)) {
           const cue = event;
           if (cue.action === "type") windows.setTypingCueActive(true);
           delivered.add(cue.id);
           enqueue(() => channel.send(cue, targetCueTimeoutMs(cue.action) + 50));
           await emitting;
-          const refusal = await beforeInput(call, cue);
-          if (refusal) {
-            releaseTurn();
-            const end = tracker.finish(refusal);
-            if (end && delivered.delete(end.id)) await channel.post(end);
-            await write(process.stdout, line(refusal));
-            continue;
-          }
+        }
+        // Recheck after any asynchronous window read, approval or presentation
+        // wait. A newly covered window may no longer have a cue to acknowledge.
+        const refusal = await beforeInput(call, aimed);
+        if (refusal) {
+          releaseTurn();
+          const end = tracker.finish(refusal);
+          if (end && delivered.delete(end.id)) await channel.post(end);
+          geometryPaths.delete(call.id);
+          noteRequests.delete(call.id);
+          rereads.delete(call.id);
+          await write(process.stdout, line(refusal));
+          continue;
         }
       }
       if (

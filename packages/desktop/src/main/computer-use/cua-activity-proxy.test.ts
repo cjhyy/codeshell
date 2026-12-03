@@ -701,6 +701,54 @@ describe("CUA activity proxy", () => {
     10_000,
   );
 
+  test("stop during the pre-input window read also stops a newly covered target", async () => {
+    const host = await activityServer(true, OPEN);
+    const path = join(host.folder, "driver.sock");
+    const side = createServer((socket) => {
+      socket.once("data", () => {
+        const hold = { type: "gate", gate: { ...OPEN, version: 2, holdAll: "user-stop" } };
+        for (const peer of host.sockets) peer.write(JSON.stringify(hold) + "\n");
+        setTimeout(() => {
+          const bounds = { x: 0, y: 0, width: 300, height: 200 };
+          const windows = [
+            { pid: 10, window_id: 20, bounds, z_index: 1 },
+            { pid: 11, window_id: 21, bounds, z_index: 2 },
+          ];
+          socket.end(
+            JSON.stringify({ ok: true, result: { structuredContent: { windows } } }) + "\n",
+          );
+        }, 30);
+      });
+    });
+    await new Promise<void>((resolve) => side.listen(path, resolve));
+    cleanups.push(() => side.close());
+    const target = { pid: 10, window_id: 20 };
+    const geometry = {
+      ...target,
+      elements: [
+        { element_token: "s12345678:1", role: "AXButton", frame: { x: 10, y: 10, w: 40, h: 20 } },
+      ],
+    };
+    const driver = `#!/usr/bin/env node
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const request = JSON.parse(line);
+  if (request.params.name !== "get_window_state") process.exit(8);
+  console.log(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { content: [], structuredContent: ${JSON.stringify(geometry)} } }));
+});`;
+    const [, click] = await runProxy(
+      host,
+      [
+        call(1, "get_window_state", target),
+        call(2, "click", { ...target, element_token: "s12345678:1" }),
+      ],
+      driver,
+      {},
+      path,
+    );
+    expect(click.result.structuredContent.reason).toBe("user-stop");
+    expect(host.events.some((event) => event.action === "click")).toBe(false);
+  });
+
   test("a painted text field still receives one complete stock-driver write", async () => {
     const server = await activityServer((event, socket) =>
       socket.write(JSON.stringify({ id: event.id, phase: event.phase, ok: true }) + "\n"),

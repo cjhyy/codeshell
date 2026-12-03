@@ -165,7 +165,7 @@ export interface CompanionWindowTrackerOptions {
 export class CompanionWindowTracker {
   private readonly watched = new Map<string, { pid: number; windowId: number }>();
   private readonly reported = new Map<string, WindowChange>();
-  private latest?: { at: number; windows: DriverWindow[] };
+  private latest?: { at: number; startedAt: number; windows: DriverWindow[] };
   private timer?: ReturnType<typeof setTimeout>;
   private inFlight?: Promise<DriverWindow[] | undefined>;
   private lastWatch = Number.NEGATIVE_INFINITY;
@@ -174,7 +174,7 @@ export class CompanionWindowTracker {
   private readonly now: () => number;
 
   constructor(private readonly options: CompanionWindowTrackerOptions) {
-    this.now = options.now ?? Date.now;
+    this.now = options.now ?? (() => performance.now());
   }
 
   /** Follow this window from now on (an input call names it). */
@@ -209,10 +209,19 @@ export class CompanionWindowTracker {
     return this.reported.get(`${target.pid}:${target.windowId}`);
   }
 
-  /** A window can be covered or uncovered between polls. Refresh it before
-   * presenting an input cue and keep the last verdict if the read fails. */
-  async inputVisibility(target: WindowTarget): Promise<WindowChange | undefined> {
-    await this.windows(0);
+  /** A window may change between inputs. Reuse a poll or yield check only
+   * if it actually started during this input and the call did not wait. */
+  async inputVisibility(
+    target: WindowTarget,
+    inputStartedAt?: number,
+  ): Promise<WindowChange | undefined> {
+    const sampledThisInput =
+      inputStartedAt !== undefined &&
+      this.latest &&
+      this.latest.startedAt >= inputStartedAt &&
+      this.now() - inputStartedAt < 100 &&
+      this.visibility(target);
+    if (!sampledThisInput || this.inFlight) await this.windows(0);
     return this.visibility(target);
   }
 
@@ -233,12 +242,13 @@ export class CompanionWindowTracker {
 
   private read(): Promise<DriverWindow[] | undefined> {
     if (this.inFlight) return this.inFlight;
+    const startedAt = this.now();
     const pending = this.options
       .query()
       .catch(() => undefined)
       .then((windows) => {
         if (windows && !this.closed) {
-          this.latest = { at: this.now(), windows };
+          this.latest = { at: this.now(), startedAt, windows };
           this.report(windows);
         }
         return windows;
