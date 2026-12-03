@@ -45,6 +45,7 @@ export class SessionOutputHistoryRecovery {
   private readonly pendingRetirement = new Map<string, () => void>();
   constructor(
     private readonly deps: {
+      acquireFence?: (sessionId: string) => Promise<() => void>;
       bridge: () => RecoveryBridge | null;
       external: () => RecoveryExternal | null;
       authorize: (
@@ -52,7 +53,7 @@ export class SessionOutputHistoryRecovery {
         caller: OutputHistoryRecoveryCaller,
       ) => Promise<OutputHistoryRecoveryAuthorization>;
       /** All viewers/approvals for this Session, not only the caller's tab. */
-      retire: (sessionId: string) => void;
+      retire: (sessionId: string) => void | Promise<void>;
       /** Only for synthetic tests; production always checks the actual registries. */
       assertBackgroundIdle?: (sessionId: string) => void;
     },
@@ -98,7 +99,7 @@ export class SessionOutputHistoryRecovery {
       complete = false;
     }
     try {
-      this.deps.retire(sessionId);
+      await this.deps.retire(sessionId);
     } catch {
       complete = false;
     }
@@ -179,7 +180,10 @@ export class SessionOutputHistoryRecovery {
           return { status: "blocked", sessionId, reason: "storage_error" };
         return validated;
       }
-      release = acquireOutputHistoryRecovery(sessionId);
+      release = this.deps.acquireFence
+        ? await this.deps.acquireFence(sessionId)
+        : acquireOutputHistoryRecovery(sessionId);
+      authority.assertCurrent();
       await this.deps
         .external()
         ?.quiesceForOutputRecovery(sessionId, authorized.ownerWebContentsId);

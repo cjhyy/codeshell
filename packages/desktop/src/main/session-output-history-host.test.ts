@@ -187,6 +187,7 @@ test.each(["workspace", "session"] as const)(
     let installed: unknown;
     let mobileAuthorizations = 0;
     const shared = registerDesktopOutputHistoryHost({
+      confirmRecoveryHold: async () => () => {},
       ipcMain: {
         handle: (name, handler) => {
           handlers.set(name, handler as any);

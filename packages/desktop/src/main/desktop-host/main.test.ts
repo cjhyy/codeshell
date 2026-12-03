@@ -492,3 +492,33 @@ test("a cold Goal permits its own initial claim and expires on any ownership or 
   children[0]!.emit("exit", 1);
   expect(last.signal.aborted).toBe(true);
 });
+
+test("an acknowledged output recovery hold reaches a replacement Host before any workbench and only its holder may release it", async () => {
+  const { supervisor, children, advance } = processFixture();
+  const first = children[0]!;
+  first.emit("message", { type: "ready" });
+  const token = crypto.randomUUID();
+  const held = { type: "output-recovery-fence", sessionId: "history", token, held: true };
+  const pending = supervisor.confirmRecoveryHold("history", token);
+  await Promise.resolve();
+  const acknowledgement = first.messages.at(-1) as { method: string; id: string };
+  expect(first.messages.at(-2)).toEqual(held);
+  expect(acknowledgement.method).toBe("host/checkOutputRecoveryFence");
+  first.emit("message", { jsonrpc: "2.0", id: acknowledgement.id, result: true });
+  const release = await pending;
+  supervisor.setOwner("history", 15);
+  first.emit("exit", 1);
+  advance();
+  const replacement = children[1]!;
+  replacement.emit("message", { type: "ready" });
+  const frames = replacement.messages as Array<Partial<{ type: string; held: boolean }>>;
+  const fenceAt = frames.findIndex((frame) => frame.type === "output-recovery-fence");
+  const ownerAt = frames.findIndex((frame) => frame.type === "owner");
+  expect(fenceAt).toBeGreaterThanOrEqual(0);
+  expect(fenceAt).toBeLessThan(ownerAt);
+  expect(frames[fenceAt]).toEqual(held);
+  release();
+  release();
+  expect(frames.filter((frame) => frame.type === "output-recovery-fence" && !frame.held))
+    .toEqual([{ ...held, held: false }]);
+});

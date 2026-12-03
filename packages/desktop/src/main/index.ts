@@ -1141,6 +1141,7 @@ const {
 });
 let closeActivityHistory: (() => Promise<void>) | undefined;
 registerDesktopOutputHistoryHost({
+  confirmRecoveryHold: desktopHost.confirmRecoveryHold,
   activityHost: desktopHost,
   ipcMain,
   windows: () => [...mainWindows],

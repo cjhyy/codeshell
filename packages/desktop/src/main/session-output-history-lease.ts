@@ -1,29 +1,32 @@
-/** Main-owned fence shared by native ingress and external-runtime submissions. */
-const revisions = new Map<string, number>();
-const held = new Set<string>();
-export function outputHistoryRecoveryRevision(sessionId: string): number {
-  return revisions.get(sessionId) ?? 0;
-}
-export function assertOutputHistoryWriteAvailable(
-  sessionId: string,
-  expectedRevision?: number,
-): void {
-  if (
-    held.has(sessionId) ||
-    (expectedRevision !== undefined &&
-      expectedRevision !== outputHistoryRecoveryRevision(sessionId))
-  )
-    throw new Error(
-      "Session output recovery changed; review the current conversation before sending",
-    );
-}
+import { randomUUID } from "node:crypto";
+import { OutputHistoryFence } from "../shared/output-history-fence.js";
+
+// Synchronous projection for native callers preparing work before it reaches Host.
+const native = new OutputHistoryFence();
+export const outputHistoryRecoveryRevision = (id: string) => native.revision(id);
+export const assertOutputHistoryWriteAvailable = (id: string, revision?: number) =>
+  native.assertAvailable(id, revision);
+
 export function acquireOutputHistoryRecovery(sessionId: string): () => void {
-  assertOutputHistoryWriteAvailable(sessionId);
-  if (!revisions.has(sessionId) && revisions.size >= 8192)
-    throw new Error("Output recovery fence capacity");
-  revisions.set(sessionId, outputHistoryRecoveryRevision(sessionId) + 1);
-  held.add(sessionId);
-  return () => {
-    held.delete(sessionId);
-  };
+  const token = randomUUID();
+  native.hold(sessionId, token);
+  return () => native.release(sessionId, token);
+}
+
+export async function acquireHostedOutputHistoryRecovery(
+  sessionId: string,
+  confirm: (sessionId: string, token: string) => Promise<() => void>,
+): Promise<() => void> {
+  const token = randomUUID();
+  native.hold(sessionId, token);
+  try {
+    const releaseHost = await confirm(sessionId, token);
+    return () => {
+      releaseHost();
+      native.release(sessionId, token);
+    };
+  } catch (error) {
+    native.release(sessionId, token);
+    throw error;
+  }
 }

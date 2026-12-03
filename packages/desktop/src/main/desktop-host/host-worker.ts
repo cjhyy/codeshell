@@ -7,6 +7,8 @@ import { WorkerCommandError } from "./server.js";
 import type { WorkbenchAdmission, WorkbenchRequest } from "./ingress-wire.js";
 import { WorkerRunOperations } from "./worker-run-operations.js";
 import type { HostRunOperations } from "../../host/composition/run-operations.js";
+import type { OutputHistoryFence } from "../../shared/output-history-fence.js";
+import { isDesktopAgentMethod } from "../../shared/desktop-agent-methods.js";
 import type { HostOutput } from "./host-output.js";
 import type { OutputPublication } from "./stored-output.js";
 import { WorkerBridgeCore } from "@cjhyy/code-shell-server/worker";
@@ -19,6 +21,7 @@ export function bindHostWorker(
   launch: { execPath: string; entryPath: string },
   observers: {
     output?: HostOutput;
+    historyFence?: OutputHistoryFence;
     runOperations?: HostRunOperations;
     observeWorkerLine?(line: ParsedWorkerLine): void;
     workerExited?(generation: number): void;
@@ -46,6 +49,28 @@ export function bindHostWorker(
       void close();
     }
   };
+  function checkNativeWrite(method: unknown, params: unknown) {
+    if (
+      !observers.historyFence ||
+      !isDesktopAgentMethod(method) ||
+      !params ||
+      typeof params !== "object"
+    )
+      return;
+    const source =
+      "sourceSessionId" in params && method === "agent/forkSession"
+        ? params.sourceSessionId
+        : "sessionId" in params
+          ? params.sessionId
+          : undefined;
+    if (typeof source === "string") observers.historyFence.assertAvailable(source);
+    if (
+      method === "agent/forkSession" &&
+      "targetSessionId" in params &&
+      typeof params.targetSessionId === "string"
+    )
+      observers.historyFence.assertAvailable(params.targetSessionId);
+  }
   const runs =
     observers.runOperations &&
     new WorkerRunOperations(observers.runOperations, () => active && core.hasLiveWorker());
@@ -197,6 +222,24 @@ export function bindHostWorker(
         post({ type: "result", call: message.call, outcome: { status: "sendFailed" } });
         return;
       }
+      const recoveryClose =
+        message.method === "agent/closeSession" &&
+        message.options.meta?.origin === "host" &&
+        message.options.meta.producer === "output-history-recovery" &&
+        (message.params as { onlyIfIdle?: unknown } | null)?.onlyIfIdle === true;
+      try {
+        if (!recoveryClose) checkNativeWrite(message.method, message.params);
+      } catch (error) {
+        post({
+          type: "result",
+          call: message.call,
+          outcome: {
+            status: "error",
+            error: { code: -32001, message: (error as Error).message },
+          },
+        });
+        return;
+      }
       void core
         .request(message.method, message.params, { ...message.options, ensureWorker: false })
         .then((outcome) => later({ type: "result", call: message.call, outcome }));
@@ -204,8 +247,28 @@ export function bindHostWorker(
       if (message.type === "stop") {
         runs?.close();
         core.kill();
-      } else if (message.type === "write" && typeof message.line === "string")
+      } else if (message.type === "write" && typeof message.line === "string") {
+        const frame = parseWorkerLine(message.line).message as
+          | { id?: unknown; method?: unknown; params?: unknown }
+          | null
+          | undefined;
+        try {
+          checkNativeWrite(frame?.method, frame?.params);
+        } catch (error) {
+          if (typeof frame?.id === "string" || typeof frame?.id === "number")
+            post({
+              type: "line",
+              generation,
+              line: JSON.stringify({
+                jsonrpc: "2.0",
+                id: frame.id,
+                error: { code: -32001, message: (error as Error).message },
+              }),
+            });
+          return;
+        }
         core.sendLine(message.line);
+      }
     }
   });
   hostRuntimePath.whenReady(() => {
@@ -226,10 +289,13 @@ export function bindHostWorker(
       });
       return result.status === "result" ? (result.result as PetProjectionSnapshotResult) : null;
     },
-    async rendererCommand(request: WorkbenchRequest, current: () => void): Promise<unknown> {
+    async rendererCommand(
+      request: WorkbenchRequest,
+      current: () => void,
+      beforeDispatch = current,
+    ): Promise<unknown> {
       await hostRuntimePath.ready;
-      current();
-      current();
+      beforeDispatch();
       if (!active || admissions.size >= 128) throw new Error("Agent admission is unavailable");
       // These controls operate solely on the actual worker. The port grant
       // already binds their session, including approvals during a busy Main.
@@ -263,7 +329,7 @@ export function bindHostWorker(
         { origin: "renderer", producer: "agent:msg" },
         rendererRunFactReader(admission.facts ?? {}),
       );
-      current();
+      beforeDispatch();
       if (!active || generation !== admission.generation || !core.canSend())
         throw new Error("Worker generation changed");
       const outcome = await core.request(request.method, JSON.parse(normalized.outLine).params, {

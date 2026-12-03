@@ -2,6 +2,8 @@ import { rejects } from "node:assert/strict";
 import { expect, test } from "bun:test";
 import { MessageChannel } from "node:worker_threads";
 import { nodePrivatePort } from "../native-peer.js";
+import { OutputHistoryFence } from "../../shared/output-history-fence.js";
+import { ExternalProjectTrust } from "./external-project-trust.js";
 import { HostedExternalRuntimePorts } from "./external-runtime-port.js";
 import {
   NativeExternalRuntimePorts,
@@ -16,7 +18,9 @@ function fixture(
 ) {
   const history: unknown[] = [];
   const main = new NativeExternalRuntimePorts();
-  const host = new HostedExternalRuntimePorts(drain);
+  const fence = new OutputHistoryFence();
+  const trust = new ExternalProjectTrust(async () => "trusted");
+  const host = new HostedExternalRuntimePorts(drain, fence, trust);
   const binding: ExternalRuntimePortBinding = {
     sessionId: id,
     cwd: "/fixture/worktree",
@@ -44,9 +48,11 @@ function fixture(
   };
   const { port1, port2 } = new MessageChannel();
   const server = main.open(binding, nodePrivatePort(port1));
-  host.bind(id, nodePrivatePort(port2));
+  host.bind(id, binding.sessionId, binding.mainRoot, nodePrivatePort(port2));
   return {
     host,
+    fence,
+    trust,
     client: host.get(id),
     server,
     beginTurn: () => host.get(id).forTurn(server.beginTurn().id),
@@ -59,10 +65,16 @@ function fixture(
 }
 
 test("private control accepts exactly one Main-issued authority id", () => {
-  const msg = { type: "external-runtime-port", id: crypto.randomUUID() };
+  const msg = {
+    type: "external-runtime-port",
+    id: crypto.randomUUID(),
+    sessionId: "owned",
+    mainRoot: "/owned",
+  };
   expect(isDesktopHostControl(msg)).toBe(true);
   for (const other of [
-    { ...msg, sessionId: "other" },
+    { ...msg, sessionId: "../other" },
+    { ...msg, mainRoot: "" },
     { ...msg, id: 7 },
     { ...msg, id: "" },
     { type: msg.type },
@@ -299,4 +311,44 @@ test("replacing a physical turn withdraws its active effects and queued requests
   } finally {
     f.close();
   }
+});
+
+test("the Host rejects external input during recovery and an old approval after trust changes", async () => {
+  const f = fixture("external-guarded");
+  try {
+    await f.client.register();
+    const turn = f.beginTurn();
+    f.fence.hold("external-guarded", "owned-recovery");
+    await rejects(f.client.authorizeInput("unused"), /recovery/);
+    f.fence.release("external-guarded", "old-release");
+    await rejects(f.client.readAuthority(), /recovery/);
+    f.fence.release("external-guarded", "owned-recovery");
+    await f.client.readAuthority();
+    const settle = f.trust.changing("/fixture/project");
+    settle();
+    await rejects(turn.requestApproval({ toolName: "Panel" }), /trust changed/);
+    expect(f.history.some((row) => Array.isArray(row) && row[0] === "ask")).toBe(false);
+  } finally {
+    f.close();
+  }
+});
+
+test("trust revocation rejects an in-flight durable read and overlapping writes remain closed", async () => {
+  const old = Promise.withResolvers<"trusted">();
+  let reads = 0;
+  const cache = new ExternalProjectTrust(async () => (++reads === 1 ? old.promise : "untrusted"));
+  const session = cache.watch("/fixture/project");
+  const initial = session.capture().trusted();
+  const settleFirst = cache.changing("/fixture/project");
+  const settleSecond = cache.changing("/fixture/project");
+  old.resolve("trusted");
+  await rejects(initial, /trust changed/);
+  settleFirst();
+  expect(await session.capture().trusted()).toBe(false);
+  expect(reads).toBe(1);
+  settleSecond();
+  expect(await session.capture().trusted()).toBe(false);
+  expect(await session.capture().trusted()).toBe(false);
+  expect(reads).toBe(2);
+  session.release();
 });
