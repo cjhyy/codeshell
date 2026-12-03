@@ -285,7 +285,7 @@ export class ChatSessionManager {
         this.canEvict(existing)
       ) {
         requestedSlice = { ...this.sessionSlices.get(sessionId), ...slice };
-        restoreModel = true;
+        restoreModel = options.restorePersistedModel ?? this.metadata(requestedSlice).exists(sessionId);
         await waitForSessionTransition(this.closeSession(sessionId, false), options.signal);
         continue;
       }
@@ -744,11 +744,17 @@ export class ChatSessionManager {
   /** Running work and process-local sessions still own their Engine across a generation change. */
   private canEvict(session: ChatSession): boolean {
     const id = session.id;
-    return !id.startsWith("qchat-") &&
-      !this.residentMigrations.has(id) && !this.closingSessions.has(id) &&
-      !session.isBusy() && session.queueDepth() === 0 && session.pendingApprovals.size === 0 &&
-      !backgroundJobRegistry.hasRunningForSession(id) && !this.runtime?.memoryClosures?.hasPending(id) &&
-      !(session.wasCancelledSinceLastTurn() && this.evictedStops.size >= CLOSED_CHAT_SESSION_TOMBSTONE_LIMIT);
+    return (
+      !id.startsWith("qchat-") &&
+      !this.residentMigrations.has(id) &&
+      !this.closingSessions.has(id) &&
+      !session.isBusy() &&
+      session.queueDepth() === 0 &&
+      session.pendingApprovals.size === 0 &&
+      !backgroundJobRegistry.hasRunningForSession(id) &&
+      !this.runtime?.memoryClosures?.hasPending(id) &&
+      (!session.wasCancelledSinceLastTurn() || this.evictedStops.size < CLOSED_CHAT_SESSION_TOMBSTONE_LIMIT)
+    );
   }
 
   sweepIdle(): void {
