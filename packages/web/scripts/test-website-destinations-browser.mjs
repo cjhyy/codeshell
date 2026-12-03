@@ -275,7 +275,7 @@ try {
     );
     await shot(page, `destinations-${width}`);
     await page.getByRole("button", { name: "进入云端" }).click();
-    await page.getByRole("heading", { name: "为第一个想法，建一个工作区" }).waitFor();
+    await page.getByRole("heading", { name: "今天想完成什么？" }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get("target"), "cloud");
     await shot(page, `cloud-first-workspace-${width}`);
     await page.getByLabel("打开账号菜单").click();
@@ -315,7 +315,7 @@ try {
     );
   }
   const deep = await mount(1440, "/app");
-  await deep.page.getByRole("heading", { name: "为第一个想法，建一个工作区" }).waitFor();
+  await deep.page.getByRole("heading", { name: "今天想完成什么？" }).waitFor();
   assert.ok(!deep.calls.some((call) => call.path === "/api/v1/account/web/remote-hosts"));
   const stale = await mount();
   await stale.page.getByRole("button", { name: "连接 我的 MacBook", exact: true }).waitFor();

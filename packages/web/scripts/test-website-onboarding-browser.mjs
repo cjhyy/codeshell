@@ -327,11 +327,19 @@ try {
     await visibility.click();
     await shot(page, `${prefix}-02-register`);
     await page.getByRole("button", { name: "创建账号", exact: true }).click();
-    await page.getByRole("heading", { name: "为第一个想法，建一个工作区" }).waitFor();
+    await page.getByRole("heading", { name: "今天想完成什么？" }).waitFor();
     assert.equal(new URL(page.url()).searchParams.has("target"), false);
-    await page.getByLabel("工作区名称", { exact: true }).fill("我的第一个工作区");
-    await shot(page, `${prefix}-03-workspace`);
-    await page.getByRole("button", { name: "创建并打开", exact: true }).click();
+    assert.equal(await page.getByLabel("工作区名称", { exact: true }).count(), 0);
+    await page.getByRole("button", { name: "新建项目", exact: true }).click();
+    await page.getByLabel("工作区名称", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "返回云端首页", exact: true }).click();
+    assert.equal(
+      calls.filter((call) => call.path === "/api/v1/projects" && call.method === "POST").length,
+      0,
+      "Logging in and inspecting the optional named form do not create a project",
+    );
+    await shot(page, `${prefix}-03-cloud`);
+    await page.getByRole("button", { name: "新对话", exact: true }).click();
     await page.getByText(/工作区已创建，启动尚未完成/).waitFor();
     await page.getByRole("button", { name: "启动并打开", exact: true }).click();
     await page.getByRole("heading", { name: "连接模型，开始对话" }).waitFor();
@@ -428,14 +436,39 @@ try {
       ["beforeunload", "confirm", "confirm", "confirm"],
     );
   }
+  const parallel = await mount(1024, "light");
+  parallel.state.signedIn = true;
+  parallel.state.failStart = false;
+  const other = await context.newPage();
+  await Promise.all([parallel.page, other].map((page) => page.goto(origin + "/app")));
+  const firstChatButtons = [parallel.page, other].map((page) =>
+    page
+      .getByRole("region", { name: "开始使用云端" })
+      .getByRole("button", { name: "新对话", exact: true }),
+  );
+  await Promise.all(firstChatButtons.map((button) => button.waitFor()));
+  // Dispatch both clicks before either page can render the provisioning response.
+  await Promise.all(firstChatButtons.map((button) => button.dispatchEvent("click")));
+  await Promise.all(
+    [parallel.page, other].map((page) =>
+      page.getByRole("heading", { name: "连接模型，开始对话" }).waitFor(),
+    ),
+  );
+  assert.equal(
+    parallel.calls.filter((call) => call.path === "/api/v1/projects" && call.method === "POST")
+      .length,
+    1,
+    "Two tabs starting their first chat share one saved project",
+  );
   assert.deepEqual(errors, []);
   assert.deepEqual(blocked, []);
   console.log(
     JSON.stringify(
       {
         results: [
-          "register → create → startup retry → model connection → default → retained draft → owned reply → returning user",
+          "register → cloud home → first chat → startup retry → model connection → default → retained draft → owned reply → returning user",
           "desktop light and mobile dark fit the viewport",
+          "two tabs starting their first chat create one saved project",
         ],
         errors,
         blocked,

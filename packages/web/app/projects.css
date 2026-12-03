@@ -75,6 +75,14 @@
   color: var(--muted);
   font-size: 13px;
 }
+.project-quick-start {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.project-quick-start > button {
+  min-height: 42px;
+}
 .project-first-create {
   max-width: 760px;
   padding: 32px;

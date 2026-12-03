@@ -205,7 +205,8 @@ test("the official homepage renders independently of unavailable Account and Clo
 
 test("the signed-in public workbench opens Cloud without listing computers or creating a project", async () => {
   const view = await mount("https://codeshell.site/app", "cloud", { role: "member" });
-  expect(text(view.container)).toContain("为第一个想法，建一个工作区");
+  expect(text(view.container)).toContain("今天想完成什么？");
+  expect(all(view.container).some((node) => node.tagName === "INPUT")).toBe(false);
   expect(view.calls).toContain("/api/v1/account/web/cloud-tickets");
   expect(view.calls).toContain("/api/v1/projects");
   expect(view.calls.some((path) => path.includes("/remote-hosts"))).toBe(false);
@@ -259,6 +260,14 @@ test("a mounted workspace continues renewing while admin and account pages retai
     role: "admin",
     cloudSessionMs: 31000,
   });
+  const newProject = all(view.container).find(
+    (node) => node.tagName === "BUTTON" && text(node) === "新建项目",
+  );
+  expect(newProject).toBeDefined();
+  await act(async () => {
+    props(newProject).onClick();
+    await flushMicrotasks();
+  });
   const projectInput = () =>
     all(view.container).find(
       (node) => node.tagName === "INPUT" && props(node)?.placeholder === "例如：我的第一个工作区",
@@ -300,6 +309,14 @@ test("navigation during a delayed Cloud renewal does not revoke the mounted work
   const view = await mount("https://codeshell.site/app?target=cloud", "cloud", {
     role: "admin",
     cloudSessionMs: 31000,
+  });
+  const newProject = all(view.container).find(
+    (node) => node.tagName === "BUTTON" && text(node) === "新建项目",
+  );
+  expect(newProject).toBeDefined();
+  await act(async () => {
+    props(newProject).onClick();
+    await flushMicrotasks();
   });
   const projectInput = () =>
     all(view.container).find(
@@ -351,6 +368,14 @@ test("choosing another destination retires the Cloud workspace before account na
   const view = await mount("https://codeshell.site/app?target=cloud", "cloud", {
     role: "admin",
     cloudSessionMs: 31000,
+  });
+  const newProject = all(view.container).find(
+    (node) => node.tagName === "BUTTON" && text(node) === "新建项目",
+  );
+  expect(newProject).toBeDefined();
+  await act(async () => {
+    props(newProject).onClick();
+    await flushMicrotasks();
   });
   const projectInput = () =>
     all(view.container).find(

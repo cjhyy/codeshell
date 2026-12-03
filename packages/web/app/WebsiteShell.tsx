@@ -558,6 +558,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
             allowLegacy={false}
             autoEnterSingle
             startCreatedProject
+            cloudHome
             canRequest={() => account.workspaceActive(identity!)}
             onAuthLost={() => {
               setCloudGrant(null);
