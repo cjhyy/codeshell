@@ -7,6 +7,10 @@ import {
   type TaskInboxIpcService,
 } from "./task-inbox-ipc.js";
 import type { TaskInboxSnapshot } from "./task-inbox-types.js";
+import { taskInboxEnabled } from "./task-host-reads.js";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 function setup() {
   const handlers = new Map<string, (...args: any[]) => any>();
@@ -143,6 +147,66 @@ test("cursor pages remain on one snapshot while authority updates continuously",
   await expect(list(state.event, { cursor: first.nextCursor })).rejects.toThrow("expired");
 });
 
+test("the first screen returns each group's background head, counts and projects", async () => {
+  const state = setup();
+  const record = (i: number, patch: Record<string, unknown> = {}) => ({
+    schemaVersion: 1 as const,
+    taskKey: `background-job:j${i}`,
+    source: "background-job" as const,
+    sourceId: `j${i}`,
+    title: `Job ${i}`,
+    status: "running" as const,
+    capabilities: ["open" as const],
+    artifacts: [],
+    createdAt: 1,
+    updatedAt: i + 1,
+    sourceRevision: `r${i}`,
+    projectId: `p${i % 3}`,
+    ...patch,
+  });
+  const records = [
+    ...Array.from({ length: 7 }, (_, i) => record(i)),
+    ...Array.from({ length: 4 }, (_, i) => record(100 + i, { status: "failed" })),
+    // An ordinary conversation is navigation, not background work.
+    record(200, { taskKey: "session:plain", source: "session", status: "waiting" }),
+  ];
+  state.setSnapshot({ version: 4, records, errors: [] });
+  const list = state.handlers.get("taskInbox:list")!;
+  const head = await list(state.event, { groupHead: 2 });
+  expect(head.version).toBe(4);
+  expect(head.nextCursor).toBeUndefined();
+  expect(head.groupCounts).toEqual({ waiting: 0, running: 7, failed: 4, done: 0 });
+  expect(head.records.map((r: { sourceId: string }) => r.sourceId)).toEqual([
+    "j6",
+    "j5",
+    "j103",
+    "j102",
+  ]);
+  expect(head.projects).toEqual(["p0", "p1", "p2"]);
+  // A second window on the same committed version reuses the shared view;
+  // the complete list still pages with its own cursor.
+  const all = await list(state.event, { limit: 5 });
+  expect(all.records).toHaveLength(5);
+  expect((await list(state.event, { limit: 200, cursor: all.nextCursor })).records).toHaveLength(7);
+  state.setSnapshot({ version: 5, records: [record(9, { status: "done" })], errors: [] });
+  expect((await list(state.event, { groupHead: 2 })).groupCounts).toEqual({
+    waiting: 0,
+    running: 0,
+    failed: 0,
+    done: 1,
+  });
+  // A restored Host database can reuse the version number for other rows.
+  state.setSnapshot({ version: 5, records: [record(9, { status: "waiting" })], errors: [] });
+  expect((await list(state.event, { groupHead: 2 })).groupCounts).toEqual({
+    waiting: 1,
+    running: 0,
+    failed: 0,
+    done: 0,
+  });
+  expect(() => parseTaskInboxListQuery({ groupHead: 2, cursor: "page:x:1" })).toThrow();
+  expect(() => parseTaskInboxListQuery({ groupHead: 0 })).toThrow();
+});
+
 test("query and action validation bound input and reject undeclared fields", () => {
   for (const input of [
     null,
@@ -167,5 +231,25 @@ test("query and action validation bound input and reject undeclared fields", () 
     { taskKey: "s", action: "cancel", expectedRevision: "" },
   ]) {
     expect(() => parseTaskInboxAction(input)).toThrow();
+  }
+});
+
+test("the task switch follows user settings edits through its cached answer", () => {
+  const home = mkdtempSync(join(tmpdir(), "task-switch-"));
+  const previous = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    expect(taskInboxEnabled()).toBe(true);
+    mkdirSync(join(home, ".code-shell"));
+    const settings = join(home, ".code-shell", "settings.json");
+    writeFileSync(settings, JSON.stringify({ featureFlags: { taskInboxV1: false } }));
+    expect(taskInboxEnabled()).toBe(false);
+    expect(taskInboxEnabled()).toBe(false);
+    writeFileSync(settings, JSON.stringify({ featureFlags: { taskInboxV1: true } }));
+    expect(taskInboxEnabled()).toBe(true);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    if (previous === undefined) delete process.env.HOME;
+    else process.env.HOME = previous;
   }
 });

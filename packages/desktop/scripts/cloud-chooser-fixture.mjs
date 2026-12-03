@@ -129,6 +129,8 @@ export async function prepareCloudChooserFixture(
     const tlsUrl = new URL("./cloud-chooser-tls.mjs", import.meta.url).href;
     const workerPreload = join(home, "chooser-worker.mjs"),
       mainEntry = join(home, "chooser-main.mjs");
+    const hostEntry = join(appDir, "out/main/desktop-host.mjs");
+    const guardedHost = join(home, "chooser-host.mjs");
     const origins = [ready.accountOrigin, ready.cloudOrigin];
     await writeFile(
       workerPreload,
@@ -139,15 +141,32 @@ export async function prepareCloudChooserFixture(
     const workerEntry = createRequire(join(appDir, "package.json")).resolve(
       "@cjhyy/code-shell-core/bin/agent-server-stdio",
     );
+    const guardOptions = JSON.stringify({
+      origins,
+      workerPreload: pathToFileURL(workerPreload).href,
+      workerEntry,
+    });
+    await writeFile(
+      guardedHost,
+      `import { installChooserGuard } from ${JSON.stringify(guardUrl)};
+installChooserGuard({ ...${guardOptions}, role: "host" });
+await import(${JSON.stringify(pathToFileURL(hostEntry).href)});
+`,
+      { mode: 0o600 },
+    );
     await writeFile(
       mainEntry,
-      `import { app, ipcMain, net, session } from "electron";
+      `import { app, ipcMain, net, session, utilityProcess } from "electron";
 import assert from "node:assert/strict";
 import { appendFileSync } from "node:fs";
 import { installChooserGuard } from ${JSON.stringify(guardUrl)};
 import { installCloudChooserDiagnostics } from ${JSON.stringify(diagnosticsUrl)};
 import { verifyChooserCertificate } from ${JSON.stringify(tlsUrl)};
-installChooserGuard({ origins: ${JSON.stringify(origins)}, workerPreload: ${JSON.stringify(pathToFileURL(workerPreload).href)}, workerEntry: ${JSON.stringify(workerEntry)}, role: "main" });
+installChooserGuard({ ...${guardOptions}, role: "main" });
+const forkUtility = utilityProcess.fork;
+utilityProcess.fork = function(entry, args, options) {
+  return forkUtility.call(this, entry === ${JSON.stringify(hostEntry)} ? ${JSON.stringify(guardedHost)} : entry, args, options);
+};
 globalThis.chooserOpenDiagnostics = installCloudChooserDiagnostics({ app, ipcMain, cloudOrigin: ${JSON.stringify(ready.cloudOrigin)} });
 app.commandLine.removeSwitch("no-sandbox");
 app.enableSandbox();
@@ -222,6 +241,7 @@ await import(${JSON.stringify(pathToFileURL(join(appDir, "out/main/index.mjs")).
 `,
       { mode: 0o600 },
     );
+    execFileSync(process.execPath, ["--check", guardedHost], { env, stdio: "pipe" });
     execFileSync(process.execPath, ["--check", mainEntry], { env, stdio: "pipe" });
     execFileSync(process.execPath, ["--check", workerPreload], { env, stdio: "pipe" });
     const removed = Object.fromEntries(Object.keys(process.env).map((key) => [key, undefined]));
@@ -349,13 +369,30 @@ await import(${JSON.stringify(pathToFileURL(join(appDir, "out/main/index.mjs")).
                 row.pid === app.process().pid && row.role === "main" && row.negativeProbes === 4,
             ),
           );
+          const hosts = await app.evaluate(({ app }) =>
+            app
+              .getAppMetrics()
+              .filter((row) => row.name === "CodeShell Desktop Host")
+              .map((row) => row.pid),
+          );
+          assert.ok(
+            hosts.length > 0 &&
+              hosts.every((pid) =>
+                guards.some(
+                  (row) => row.pid === pid && row.role === "host" && row.negativeProbes === 4,
+                ),
+              ),
+            "Active Desktop Host must have the Cloud chooser guard",
+          );
           for (const worker of workers)
             assert.ok(
               guards.some(
                 (row) =>
                   row.pid === worker.pid &&
                   row.role === "worker" &&
-                  guards.some((main) => main.pid === row.ppid && main.role === "main") &&
+                  guards.some(
+                    (parent) => parent.pid === row.ppid && ["main", "host"].includes(parent.role),
+                  ) &&
                   row.negativeProbes === 4,
               ),
             );

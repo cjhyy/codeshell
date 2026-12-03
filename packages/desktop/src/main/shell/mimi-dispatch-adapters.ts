@@ -62,7 +62,7 @@ export function connectMimiDispatch({
     worker: bridge,
     hostCwd: resolveNoRepoCwd(),
     externalRuntime: createPetExternalRuntime({
-      service: () => externalRuntime.service,
+      service: () => externalRuntime.control,
       cwd: resolveNoRepoCwd(),
     }),
     segmentController: {

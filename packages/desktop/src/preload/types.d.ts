@@ -1279,6 +1279,11 @@ export interface CodeshellApi
   }): Promise<RpcResponse>;
   onStreamEvent(cb: (env: StreamEventEnvelope) => void): Unsubscribe;
   /**
+   * The Desktop Host withheld output from this window while it lagged behind;
+   * these sessions must reload from their snapshot and journal.
+   */
+  onStreamResync?(cb: (sessionIds: string[]) => void): Unsubscribe;
+  /**
    * Live automation session announcement. Fires once when an in-main
    * automation run emits session_started, carrying the engine sessionId plus
    * the job cwd + display title so the renderer can place the live run in the

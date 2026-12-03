@@ -36,7 +36,7 @@ function fixture() {
   };
   main = new MainOutputPublisher({
     root: () => root,
-    latest: () => snapshots.get(id).outputCursor,
+    snapshots,
     worker: (_sid, event) => deliver(event),
   });
   const external = main.capture(id, (event) => {
@@ -101,7 +101,7 @@ test("real stdout worker committed A + Main B are applied in cursor order before
 test("captured asynchronous Main source and first late native cursor cannot bind a deleted/reused Session", () => {
   const f = fixture(),
     old = new SessionOutputPublisher(() => f.root, "protocol");
-  const event = old.project(f.id, { type: "text_delta", text: "old native" });
+  const event = old.project(f.id, { type: "assistant_text", text: "old native" });
   rmSync(join(f.root, f.id), { recursive: true });
   f.manager.create(f.root, "new", "fixture", f.id);
   f.main.forget(f.id);
@@ -115,7 +115,7 @@ test("captured asynchronous Main source and first late native cursor cannot bind
 test("only actually applied late duplicates are suppressed; backwards unknowns and changed output keep barriers", () => {
   const f = fixture(),
     writer = new SessionOutputPublisher(() => f.root, "protocol");
-  const event = writer.project(f.id, { type: "text_delta", text: "native A" }) as any;
+  const event = writer.project(f.id, { type: "assistant_text", text: "native A" }) as any;
   f.external.publish({ type: "error", error: "Main B" });
   expect(() => f.main.observeWorker(f.id, { ...event, text: "changed" })).toThrow("changed");
   expect(f.main.observeWorker(f.id, event)).toBe(false);

@@ -576,9 +576,15 @@ try {
   assert.equal(recovery.incomplete, false);
   assert.equal(recovery.appliedCursor, activeSnapshot.data.outputCoverage.outputCursor);
   const recoveredCursors = new Set(recovered.map((event) => event.outputCursor));
+  // Uncursored deltas are the live tail past the journal; everything else
+  // in the live snapshot is already in the journal.
+  const liveDelta = (event) =>
+    event.type === "text_delta" ||
+    event.type === "thinking_delta" ||
+    event.type === "tool_use_args_delta";
   assert.ok(
     activeSnapshot.data.liveStream.events.every(({ event }) =>
-      recoveredCursors.has(event.outputCursor),
+      event.outputCursor ? recoveredCursors.has(event.outputCursor) : liveDelta(event),
     ),
     "The canonical journal must cover the live snapshot without replaying it twice",
   );
@@ -586,8 +592,12 @@ try {
   assert.equal(recoveredUsers.length, 1);
   assert.equal(recoveredUsers[0].clientMessageId, "smoke-cancel-client-message");
   assert.equal(recoveredUsers[0].text, "SMOKE_CANCEL: stream until stopped.");
+  // Unpersisted text is the snapshot's live tail, applied after the journal.
+  const liveTail = activeSnapshot.data.liveStream.events
+    .map(({ event }) => event)
+    .filter((event) => !event.outputCursor && liveDelta(event));
   assert.equal(
-    recovered
+    [...recovered, ...liveTail]
       .filter((event) => event.type === "text_delta")
       .map((event) => event.text)
       .join(""),

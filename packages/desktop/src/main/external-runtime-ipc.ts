@@ -1,5 +1,5 @@
 import { BrowserWindow, ipcMain } from "electron";
-import type { ExternalRuntimeService } from "./external-runtime-service.js";
+import type { ExternalRuntimeControl, ExternalRuntimeMirror } from "./external-runtime-control.js";
 import { assertWorkspaceProfileName } from "./external-runtime-profile.js";
 import { parseExternalGoalInput } from "./external-runtime-goal-rpc.js";
 import {
@@ -23,7 +23,8 @@ export const MAX_EXTERNAL_RUNTIME_ID_CHARS = 512;
 
 export interface ExternalRuntimeIpcDeps {
   callBusiness: CallShellBusiness;
-  externalRuntimeService: () => ExternalRuntimeService | null;
+  externalRuntimeControl: () => ExternalRuntimeControl | null;
+  externalRuntimeMirror: Pick<ExternalRuntimeMirror, "getCwd" | "hasSession">;
   externalRuntimeApprovals: () => ExternalRuntimeApprovals | null;
 }
 
@@ -34,12 +35,12 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
   const search = () => ({ searchPath: process.env.PATH ?? "" });
   const externalRuntimeModelService = {
     list: () =>
-      deps.externalRuntimeService()
+      deps.externalRuntimeControl()
         ? deps.callBusiness("external-runtime/models", search())
         : Promise.resolve([]),
   };
   ipcMain.handle("externalRuntime:available", () =>
-    deps.externalRuntimeService() ? deps.callBusiness("external-runtime/available", search()) : [],
+    deps.externalRuntimeControl() ? deps.callBusiness("external-runtime/available", search()) : [],
   );
   ipcMain.handle("externalRuntime:models", () => externalRuntimeModelService.list());
 
@@ -66,8 +67,8 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
         workspaceProfile?: unknown;
       },
     ) => {
-      const service = deps.externalRuntimeService();
-      if (!service) throw new Error("external runtime service is unavailable");
+      const control = deps.externalRuntimeControl();
+      if (!control) throw new Error("external runtime service is unavailable");
       const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId : "";
       assertDesktopSessionId(sessionId);
       const modelKey = typeof payload?.modelKey === "string" ? payload.modelKey : "";
@@ -101,7 +102,7 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
         throw new Error("external runtime requires a live owner window");
       }
       const workspace = await resolveExternalRuntimeStartWorkspace(sessionId, payload?.cwd);
-      const session = await service.ensure({
+      const started = await control.ensure({
         kind: parsed.kind,
         sessionId,
         ...workspace,
@@ -113,12 +114,12 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
         ...(developerInstructions ? { developerInstructions } : {}),
         ...(parsed.model ? { model: parsed.model } : {}),
         workspaceProfile: assertWorkspaceProfileName(payload?.workspaceProfile),
-        ownerWindow,
+        ownerWebContentsId: ownerWindow.webContents.id,
       });
       return {
-        kind: session.kind,
-        runtimeSessionId: session.runtimeSessionId ?? null,
-        tools: session.listTools().map((tool) => tool.name),
+        kind: started.kind,
+        runtimeSessionId: started.runtimeSessionId ?? null,
+        tools: started.tools,
       };
     },
   );
@@ -137,8 +138,8 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
         goalReplyKey?: unknown;
       },
     ) => {
-      const service = deps.externalRuntimeService();
-      if (!service) throw new Error("external runtime service is unavailable");
+      const control = deps.externalRuntimeControl();
+      if (!control) throw new Error("external runtime service is unavailable");
       const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId : "";
       assertDesktopSessionId(sessionId);
       const text = typeof payload?.text === "string" ? payload.text : "";
@@ -179,7 +180,7 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
       }
       // The service owns the canonical cwd; use the renderer payload only for
       // turn content, never to retarget an existing runtime.
-      const entryCwd = service.getCwd(sessionId, event.sender.id);
+      const entryCwd = deps.externalRuntimeMirror.getCwd(sessionId, event.sender.id);
       if (!entryCwd) throw new Error("external runtime session has no authorized project");
       const attachments: ExternalRuntimeAttachment[] = await Promise.all(
         attachmentValues.map(async (value) => {
@@ -219,7 +220,7 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
       if (!text.trim() && attachments.length === 0) {
         throw new Error("external runtime message or attachment is required");
       }
-      return await service.send(
+      return await control.send(
         sessionId,
         {
           text,
@@ -255,9 +256,9 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
           clientMessageId.includes("\0"))
       )
         throw new Error("Invalid external runtime clientMessageId");
-      const service = deps.externalRuntimeService();
-      if (!service) throw new Error("External runtime service unavailable.");
-      return service.answerRunningGoal(sessionId, key, answer, event.sender.id, clientMessageId);
+      const control = deps.externalRuntimeControl();
+      if (!control) throw new Error("External runtime control unavailable.");
+      return control.answerRunningGoal(sessionId, key, answer, event.sender.id, clientMessageId);
     },
   );
 
@@ -267,10 +268,13 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
       assertDesktopSessionId(sessionId);
       // Stop asks with ifOwned: Main, not preload memory, decides which backend
       // runs the session, so a reloaded renderer still interrupts the provider.
-      const service = deps.externalRuntimeService();
-      if (!service || (options?.ifOwned === true && !service.hasSession(sessionId)))
+      const control = deps.externalRuntimeControl();
+      if (
+        !control ||
+        (options?.ifOwned === true && !deps.externalRuntimeMirror.hasSession(sessionId))
+      )
         return { handled: false };
-      await service.interrupt(sessionId, event.sender.id, undefined, {
+      await control.interrupt(sessionId, event.sender.id, undefined, {
         keepGoal: options?.keepGoal === true,
       });
       return { handled: true };
@@ -280,7 +284,7 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
   /** A queued chat message asks the running Goal to yield after this provider turn. */
   ipcMain.handle("externalRuntime:yieldGoal", (event, sessionId: unknown) => {
     assertDesktopSessionId(sessionId);
-    return deps.externalRuntimeService()?.yieldGoal(sessionId, event.sender.id) ?? false;
+    return deps.externalRuntimeControl()?.yieldGoal(sessionId, event.sender.id) ?? false;
   });
 
   /** The renderer answering a prompt this session's runtime is parked on. */
@@ -301,7 +305,7 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
 
   ipcMain.handle("externalRuntime:stop", async (event, sessionId: unknown) => {
     assertDesktopSessionId(sessionId);
-    await deps.externalRuntimeService()?.stop(sessionId, event.sender.id);
+    await deps.externalRuntimeControl()?.stop(sessionId, event.sender.id);
   });
   return { externalRuntimeModelService };
 }

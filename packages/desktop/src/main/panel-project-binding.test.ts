@@ -126,6 +126,7 @@ function scope(rootId = "root") {
 function fixture(permissions = ["context.workspace", "context.session"]) {
   const owner = {
     id: 1,
+    webContents: { id: 1 },
     closed: false,
     isDestroyed() {
       return this.closed;
@@ -564,7 +565,7 @@ test("external runtime context await rechecks the session before ensure or send"
     new Promise((resolve) => {
       finish = resolve;
     });
-  f.bridge.options.getExternalRuntimeService = () => ({
+  f.bridge.options.getExternalRuntimeControl = () => ({
     isCompatible: () => false,
     ensure: async () => {
       dispatched++;
@@ -597,7 +598,7 @@ test("actual Panel asynchronous dispatch failure persists against its captured S
       errors: unknown[] = [];
     const main = new MainOutputPublisher({
       root: () => root,
-      latest: () => applied.at(-1)?.outputCursor,
+      snapshots: { latestOutputCursor: () => applied.at(-1)?.outputCursor, liveTail: () => [] },
       worker: () => {
         throw new Error("unexpected worker output");
       },

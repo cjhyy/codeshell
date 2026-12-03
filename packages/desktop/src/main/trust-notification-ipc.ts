@@ -1,6 +1,6 @@
 import { app, ipcMain } from "electron";
 import { showSystemNotification } from "./system-notification.js";
-import { ExternalRuntimeService } from "./external-runtime-service.js";
+import type { ExternalRuntimeControl } from "./external-runtime-control.js";
 import { setProjectTrustWithRevocation } from "./project-trust-lifecycle.js";
 import { requireRendererProjectPath } from "./renderer-project-path.js";
 import { loadRecents } from "./recents-store.js";
@@ -11,7 +11,7 @@ import { getTrust, summarizeProjectTrustRisks, type TrustLevel } from "./trust-s
 
 export interface TrustNotificationIpcDeps {
   host: { callBusiness: CallShellBusiness; documentSignal(event: IpcMainInvokeEvent): AbortSignal };
-  externalRuntimeService: () => ExternalRuntimeService | null;
+  externalRuntimeControl: () => Pick<ExternalRuntimeControl, "revokeProjectTrust"> | null;
 }
 
 /** Project trust, recents, native notification and dock-badge routes. */
@@ -29,7 +29,7 @@ export function registerTrustNotificationIpc(deps: TrustNotificationIpcDeps) {
       setTrust: (path, level) =>
         updateHostedProjectTrust(deps.host.callBusiness, path, level, signal),
       revokeExternalRuntimeTrust: async (cwd) =>
-        deps.externalRuntimeService()?.revokeProjectTrust(cwd),
+        deps.externalRuntimeControl()?.revokeProjectTrust(cwd),
     });
   });
 

@@ -706,7 +706,9 @@ export function useRunController({
     let directorySaved = false;
     const pendingLaunch = { cancelled: false };
     pendingLaunchesRef.current.set(bucket, pendingLaunch);
-    const startRun = flushSessionPersistence().then(async () => {
+    // Only this conversation (and the directory) must be durable before it
+    // starts; other conversations' snapshot writes never delay a send.
+    const startRun = flushSessionPersistence({ bucket }).then(async () => {
       if (pendingLaunch.cancelled || !ownsCurrentLaunch()) return null;
       pendingLaunchesRef.current.delete(bucket);
       directorySaved = true;

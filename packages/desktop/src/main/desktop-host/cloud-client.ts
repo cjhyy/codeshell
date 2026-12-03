@@ -46,8 +46,6 @@ export class NativeCloudAccount {
     // Restoring a shared account belongs to this utility generation. A workbench
     // may navigate while the OS is unlocking the grant for other windows.
     const ready = this.documents.exit(async () => {
-      await this.waitForHost?.(signal);
-      signal.throwIfAborted();
       const state = await this.call<CloudAuthority>({ op: "initialize" });
       signal.throwIfAborted();
       this.publish(state);
@@ -136,6 +134,7 @@ export class NativeCloudAccount {
       ...(extra ? [extra] : []),
     ]);
     const current = () => !signal.aborted && allowed();
+    await this.waitForHost?.(signal);
     if (!current()) throw Error("云账号操作已取消。");
     const flow = randomUUID();
     this.flows.set(flow, {

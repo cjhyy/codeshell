@@ -184,6 +184,23 @@ describe("TaskInboxPage", () => {
   };
   const click = async (node: Element) => settle(() => props(node).onClick());
   const cards = () => nodes().filter((node) => node.tagName === "ARTICLE");
+  const headQuery = (visibility = "visible") => ({ visibility, groupHead: 50 });
+  // The first screen reads group heads; "load more" switches to the complete
+  // list. Drop the head read so a test indexes the complete reads from 0.
+  const renderComplete = async () => {
+    await render();
+    expect(requests[0].query).toEqual(headQuery());
+    await settle(() =>
+      requests[0].request.resolve({
+        ...snapshot([row("head")]),
+        groupCounts: { waiting: 0, running: 51, failed: 0, done: 0 },
+      }),
+    );
+    expect(textOf(container)).toContain("51");
+    await click(button("加载更多"));
+    requests.splice(0, 1);
+    expect(requests[0].query).toEqual({ visibility: "visible", limit: 200 });
+  };
 
   test("existing activity Session detail loads masked writes on demand and delegates resolution to native confirmation", async () => {
     const calls: unknown[] = [];
@@ -385,8 +402,32 @@ describe("TaskInboxPage", () => {
     await settle(() => props(input).onChange({ target: { value: "missing" } }));
     expect(textOf(container)).toContain("没有符合筛选条件的任务");
   });
-  test("pagination includes later tasks and changed events refresh once newer than the current snapshot", async () => {
+  test("the first screen shows Main's group counts and a search reads the complete list once", async () => {
     await render();
+    expect(requests).toHaveLength(1);
+    await settle(() =>
+      requests[0].request.resolve({
+        ...snapshot([row("a"), row("b")]),
+        groupCounts: { waiting: 0, running: 120, failed: 0, done: 0 },
+        projects: [],
+      }),
+    );
+    expect(textOf(container)).toContain("120");
+    expect(cards()).toHaveLength(2);
+    const input = nodes().find((node) => node.tagName === "INPUT")!;
+    await settle(() => props(input).onChange({ target: { value: "任务 z" } }));
+    expect(requests).toHaveLength(2);
+    expect(requests[1].query).toEqual({ visibility: "visible", limit: 200 });
+    await settle(() => requests[1].request.resolve(snapshot([row("a"), row("z")])));
+    expect(cards()).toHaveLength(1);
+    expect(textOf(container)).toContain("任务 z");
+    // Clearing the search keeps the complete list; a later change re-reads it.
+    await settle(() => props(input).onChange({ target: { value: "" } }));
+    await settle(() => changed(2));
+    expect(requests[2].query).toEqual({ visibility: "visible", limit: 200 });
+  });
+  test("pagination includes later tasks and changed events refresh once newer than the current snapshot", async () => {
+    await renderComplete();
     await settle(() => requests[0].request.resolve({ ...snapshot([row("a")]), nextCursor: "p2" }));
     expect(requests[1].query).toEqual({ visibility: "visible", limit: 200, cursor: "p2" });
     await settle(() => requests[1].request.resolve(snapshot([row("b")])));
@@ -402,7 +443,7 @@ describe("TaskInboxPage", () => {
     expect(cards()).toHaveLength(1);
   });
   test("continuous updates finish and publish an immutable paginated snapshot before following the newest version", async () => {
-    await render();
+    await renderComplete();
     await settle(() => {
       changed(3);
       changed(3);
@@ -479,7 +520,7 @@ describe("TaskInboxPage", () => {
     expect(textOf(container)).not.toContain("任务 late-old");
   });
   test("a change during pagination restarts rather than presenting mixed versions", async () => {
-    await render();
+    await renderComplete();
     await settle(() =>
       requests[0].request.resolve({ ...snapshot([row("old-page")], 1), nextCursor: "p2" }),
     );
@@ -548,7 +589,7 @@ describe("TaskInboxPage", () => {
     expect(textOf(container)).toContain("still offline");
   });
   test("repeated mixed pagination versions stop with a recoverable error", async () => {
-    await render();
+    await renderComplete();
     for (let attempt = 0; attempt < 3; attempt += 1) {
       await settle(() =>
         requests[attempt * 2].request.resolve({ ...snapshot([row("old")], 1), nextCursor: "p2" }),
@@ -556,7 +597,10 @@ describe("TaskInboxPage", () => {
       await settle(() => requests[attempt * 2 + 1].request.resolve(snapshot([row("mixed")], 2)));
     }
     expect(requests).toHaveLength(6);
-    expect(cards()).toHaveLength(0);
+    // Only the already published first screen stays; no mixed page is shown.
+    expect(cards()).toHaveLength(1);
+    expect(textOf(container)).toContain("任务 head");
+    expect(textOf(container)).not.toContain("任务 mixed");
     expect(textOf(container)).toContain("Task snapshot changed repeatedly");
     expect(button("重试读取")).toBeDefined();
   });
@@ -588,7 +632,7 @@ describe("TaskInboxPage", () => {
     expect(textOf(container)).toContain("任务状态已变化");
     expect(requests).toHaveLength(3);
   });
-  test("hidden and visible views reload with their own query across pagination and ignore late replies", async () => {
+  test("hidden and visible views reload with their own query and ignore late replies", async () => {
     await render();
     await settle(() => requests[0].request.resolve(snapshot([row("visible")])));
     const changeView = (view: string) =>
@@ -605,14 +649,11 @@ describe("TaskInboxPage", () => {
     ]);
     await changeView("hidden");
     expect(cards()).toHaveLength(0);
-    expect(requests[2].query).toEqual({ visibility: "hidden", limit: 200 });
+    expect(requests[1].query).toEqual(headQuery());
+    expect(requests[2].query).toEqual(headQuery("hidden"));
     await settle(() => requests[1].request.resolve(snapshot([row("old-visible")], 2)));
     const hidden = row("hidden", { hidden: true });
-    await settle(() =>
-      requests[2].request.resolve({ ...snapshot([hidden], 2), nextCursor: "h-next" }),
-    );
-    expect(requests[3].query).toEqual({ visibility: "hidden", limit: 200, cursor: "h-next" });
-    await settle(() => requests[3].request.resolve(snapshot([hidden], 2)));
+    await settle(() => requests[2].request.resolve(snapshot([hidden], 2)));
     expect(cards()).toHaveLength(1);
     expect(textOf(container)).not.toContain("old-visible");
     await click(button("取消隐藏"));
@@ -621,7 +662,7 @@ describe("TaskInboxPage", () => {
       taskKey: hidden.taskKey,
       expectedRevision: "r1",
     });
-    expect(requests[4].query).toEqual({ visibility: "hidden", limit: 200 });
+    expect(requests[3].query).toEqual(headQuery("hidden"));
   });
   test("only ended or interrupted records offer permanent deletion, guarded by confirmation and source revision", async () => {
     await render();
@@ -682,7 +723,7 @@ describe("TaskInboxPage", () => {
       throw new Error("disk unavailable");
     };
     await click(button("隐藏记录"));
-    expect(requests[1].query).toEqual({ visibility: "visible", limit: 200 });
+    expect(requests[1].query).toEqual(headQuery());
     await settle(() => requests[1].request.resolve(snapshot([row("waiting")], 2)));
     expect(textOf(container)).toContain("disk unavailable");
     expect(cards()).toHaveLength(1);

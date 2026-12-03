@@ -26,6 +26,7 @@ import {
 } from "./output-journal.js";
 import { buildWrappedOnStream } from "../engine/run-stream.js";
 import type { StreamEvent } from "../types.js";
+import { OutputDeltaJournal } from "./output-delta-journal.js";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -69,6 +70,59 @@ describe("Session output journal", () => {
       readOutputJournal(f.root, f.id, { after: old }).frames.map((frame) => frame.cursor),
     ).toEqual(cursors!);
   });
+  test("an open writer appends a batch within a fixed file-operation budget", () => {
+    const f = fixture();
+    f.writer.append({ type: "text_delta", text: "warm" });
+    const names = [
+      "openSync",
+      "closeSync",
+      "readSync",
+      "writeSync",
+      "fsyncSync",
+      "fstatSync",
+      "statSync",
+      "lstatSync",
+      "realpathSync",
+      "readFileSync",
+      "writeFileSync",
+      "renameSync",
+      "existsSync",
+      "readdirSync",
+      "unlinkSync",
+      "fchmodSync",
+    ] as const;
+    const operations = (size: number) => {
+      let count = 0;
+      const counting = (real: (...args: unknown[]) => unknown) =>
+        ((...args: unknown[]) => {
+          count++;
+          return real(...args);
+        }) as any;
+      const realpathNative = fs.realpathSync.native;
+      const spies = names.map((name) => {
+        const real = (fs as any)[name];
+        return spyOn(fs, name as any).mockImplementation(counting(real));
+      });
+      (fs.realpathSync as any).native = counting(realpathNative as any);
+      try {
+        f.writer.appendBatch(
+          Array.from({ length: size }, (_, index) => ({
+            type: "text_delta" as const,
+            text: String(index),
+          })),
+        );
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+        (fs.realpathSync as any).native = realpathNative;
+      }
+      return count;
+    };
+    // Ownership is proven once per writer; a batch only checks the file stamp,
+    // writes and flushes. Per-event work or a full re-validation regresses this.
+    const single = operations(1);
+    expect(operations(16)).toBe(single);
+    expect(single).toBeLessThanOrEqual(36);
+  });
   for (const cut of [1, 2])
     test(`batch flush failure ${cut} publishes no cursors and preserves the old proof barrier`, () => {
       const f = fixture();
@@ -100,7 +154,7 @@ describe("Session output journal", () => {
         expect(page.uncommittedTail).toBe(true);
       } else expect(page.complete).toBe(false);
     });
-  test("incremental batches flush before control/terminal events and at Run lifetime teardown", () => {
+  test("deltas publish live without cursors; the journal commits them with the next durable event and at teardown", () => {
     const f = fixture(),
       events: StreamEvent[] = [];
     const wrapped = buildWrappedOnStream({
@@ -114,22 +168,51 @@ describe("Session output journal", () => {
         },
       },
       userOnStream: (event) => {
-        const proof = readOutputJournal(f.root, f.id, {
-          after: event.outputCursor,
-          through: event.outputCursor,
-        });
-        expect(proof.status).toBe("ok");
+        if (event.outputCursor) {
+          const proof = readOutputJournal(f.root, f.id, {
+            after: event.outputCursor,
+            through: event.outputCursor,
+          });
+          expect(proof.status).toBe("ok");
+        }
         events.push(event);
       },
     });
-    wrapped({ type: "text_delta", text: "A" });
-    wrapped({ type: "thinking_delta", text: "B" });
-    expect(events).toHaveLength(0);
-    wrapped({ type: "error", error: "control" });
-    expect(events.map((event) => event.type)).toEqual(["text_delta", "thinking_delta", "error"]);
-    wrapped({ type: "text_delta", text: "C" });
-    wrapped.finish();
-    expect(events.at(-1)).toMatchObject({ text: "C" });
+    const appends = spyOn(SessionOutputJournal.prototype, "appendBatch");
+    try {
+      wrapped({ type: "text_delta", text: "A" });
+      wrapped({ type: "text_delta", text: "B" });
+      wrapped({ type: "thinking_delta", text: "C" });
+      // Live at once, uncursored, and nothing written yet.
+      expect(events.map((event) => [event.type, event.outputCursor])).toEqual([
+        ["text_delta", undefined],
+        ["text_delta", undefined],
+        ["thinking_delta", undefined],
+      ]);
+      // Only the run's synthetic user anchor has been written.
+      expect(appends).toHaveBeenCalledTimes(1);
+      wrapped({ type: "error", error: "control" });
+      // Both merged runs and the control event share one append.
+      expect(appends).toHaveBeenCalledTimes(2);
+      expect(events.at(-1)).toMatchObject({ type: "error", outputCursor: expect.any(String) });
+      wrapped({ type: "text_delta", text: "D" });
+      wrapped.finish();
+    } finally {
+      appends.mockRestore();
+    }
+    expect(events.at(-1)).toMatchObject({
+      type: "output_checkpoint",
+      outputCursor: expect.any(String),
+    });
+    const replay = readOutputJournal(f.root, f.id)
+      .frames.map((frame) => frame.event!)
+      .filter((event) => event.type !== "session_user_message");
+    expect(replay.map((event) => [event.type, "text" in event ? event.text : undefined])).toEqual([
+      ["text_delta", "AB"],
+      ["thinking_delta", "C"],
+      ["error", undefined],
+      ["text_delta", "D"],
+    ]);
     expect(() => wrapped({ type: "text_delta", text: "too late" })).toThrow("closed");
   });
   test("buffered deltas retain source timestamps and replay uses the original user anchor time", () => {
@@ -161,7 +244,7 @@ describe("Session output journal", () => {
     );
     expect(replay.slice(1).map((event) => event?.timestamp)).toEqual([1_000, 2_000, 3_000]);
   });
-  test("timer flush failure latches without unhandled errors and never publishes pending deltas or success", async () => {
+  test("timer flush failure latches without unhandled errors and never publishes a checkpoint or success", async () => {
     const f = fixture(),
       events: StreamEvent[] = [];
     let failed = 0;
@@ -174,6 +257,7 @@ describe("Session output journal", () => {
         onFailure() {
           failed++;
         },
+        deltaFlushMs: 5,
       },
       userOnStream: (event) => {
         events.push(event);
@@ -181,15 +265,20 @@ describe("Session output journal", () => {
     });
     wrapped({ type: "text_delta", text: "not yet durable" });
     chmodSync(f.file, 0o400);
-    await new Promise((done) => setTimeout(done, 30));
+    await new Promise((done) => setTimeout(done, 40));
     expect(failed).toBeGreaterThan(0);
-    expect(events).toHaveLength(0);
+    // The live delta was shown; nothing claims it became durable.
+    expect(events.map((event) => [event.type, event.outputCursor])).toEqual([
+      ["text_delta", undefined],
+    ]);
     expect(() => wrapped({ type: "turn_complete", reason: "completed" })).toThrow("incomplete");
     wrapped({ type: "error", error: "failed" });
     wrapped({ type: "turn_complete", reason: "model_error" });
-    expect(events).toHaveLength(2);
+    expect(events).toHaveLength(3);
     expect(
-      events.every((event) => event.outputRecovery === "incomplete" && !event.outputCursor),
+      events
+        .slice(1)
+        .every((event) => event.outputRecovery === "incomplete" && !event.outputCursor),
     ).toBe(true);
     wrapped.finish();
   });
@@ -447,22 +536,27 @@ describe("Session output journal", () => {
     wrapped({ type: "text_delta", text: "child output", agentId: "child", outputCursor: origin });
     wrapped.finish();
     expect(output[0].outputOriginCursor).toBe(origin);
-    expect(output[0].outputCursor).not.toBe(origin);
-    expect(readOutputJournal(parent.root, parent.id).through).toBe(output[0].outputCursor);
+    expect(output[0].outputCursor).toBeUndefined();
+    const checkpoint = output.at(-1)!;
+    expect(checkpoint).toMatchObject({ type: "output_checkpoint", agentId: "child" });
+    expect(checkpoint.outputCursor).not.toBe(origin);
+    expect(readOutputJournal(parent.root, parent.id).through).toBe(checkpoint.outputCursor);
     expect(readOutputJournal(child.root, child.id).through).toBe(origin);
   });
-  test("streamed child deltas commit in bounded batches and keep order with parent output", () => {
+  test("streamed child deltas merge into one record per run and keep order with parent output", () => {
     const f = fixture();
     const output: StreamEvent[] = [];
     const wrapped = buildWrappedOnStream({
       getSession: () => f.session,
       setLatestTodos: () => {},
       userOnStream: (event) => {
-        const proof = readOutputJournal(f.root, f.id, {
-          after: event.outputCursor,
-          through: event.outputCursor,
-        });
-        expect(proof.status).toBe("ok");
+        if (event.outputCursor) {
+          const proof = readOutputJournal(f.root, f.id, {
+            after: event.outputCursor,
+            through: event.outputCursor,
+          });
+          expect(proof.status).toBe("ok");
+        }
         output.push(event);
       },
       outputJournal: { root: f.root, getRunId: () => f.runId, onFailure: () => {} },
@@ -471,10 +565,13 @@ describe("Session output journal", () => {
     try {
       for (let index = 0; index < 130; index++)
         wrapped({ type: "text_delta", text: `c${index}`, agentId: "child" });
-      // 64 + 64 committed, 2 still pending: one append per batch, not per delta.
-      expect(appends).toHaveBeenCalledTimes(2);
-      expect(output).toHaveLength(128);
+      // Every delta is live; none has been written yet.
+      expect(appends).toHaveBeenCalledTimes(0);
+      expect(output).toHaveLength(130);
+      // Switching to parent output commits the child run first (one append),
+      // then the parent run writes its synthetic user anchor (another).
       wrapped({ type: "text_delta", text: "parent" });
+      expect(appends).toHaveBeenCalledTimes(2);
       wrapped({
         type: "tool_use_start",
         toolCall: { id: "t", toolName: "Read", args: {} },
@@ -484,7 +581,8 @@ describe("Session output journal", () => {
     } finally {
       appends.mockRestore();
     }
-    expect(output.map((event) => ("text" in event ? event.text : event.type))).toEqual([
+    const visible = output.filter((event) => event.type !== "output_checkpoint");
+    expect(visible.map((event) => ("text" in event ? event.text : event.type))).toEqual([
       ...Array.from({ length: 130 }, (_, index) => `c${index}`),
       "parent",
       "tool_use_start",
@@ -492,9 +590,11 @@ describe("Session output journal", () => {
     const replay = readOutputJournal(f.root, f.id)
       .frames.map((frame) => frame.event!)
       .filter((event) => event.type !== "session_user_message");
-    expect(replay.map((event) => ("text" in event ? event.text : event.type))).toEqual(
-      output.map((event) => ("text" in event ? event.text : event.type)),
-    );
+    expect(replay.map((event) => ("text" in event ? event.text : event.type))).toEqual([
+      Array.from({ length: 130 }, (_, index) => `c${index}`).join(""),
+      "parent",
+      "tool_use_start",
+    ]);
   });
   test("a truncated frozen upper bound is invalid and malformed complete records are incomplete", () => {
     const f = fixture();
@@ -862,9 +962,12 @@ describe("Session output journal", () => {
         },
       },
     });
-    expect(() => wrapped({ type: "text_delta", text: "x".repeat(16 * 1024 * 1024 + 1) })).toThrow(
-      "16 MiB",
-    );
+    expect(() =>
+      wrapped({
+        type: "tool_result",
+        result: { id: "big", result: "x".repeat(16 * 1024 * 1024 + 1) },
+      } as StreamEvent),
+    ).toThrow("16 MiB");
     expect(published).toEqual([]);
     expect(() => wrapped({ type: "turn_complete", reason: "completed" })).toThrow("incomplete");
     wrapped({ type: "error", error: "storage unavailable" });
@@ -897,5 +1000,100 @@ describe("Session output journal", () => {
       expect(page.status).toBe("cursor_invalid");
       expect(page.complete).toBe(false);
     }
+  });
+});
+
+describe("OutputDeltaJournal", () => {
+  function deltaHarness(flushMs = 60_000) {
+    const committed: StreamEvent[][] = [];
+    const live: StreamEvent[] = [];
+    let next = 0;
+    const journal = new OutputDeltaJournal({
+      commit: (events) => {
+        committed.push(events);
+        return events.map(() => `c${++next}`);
+      },
+      publish: (event) => live.push(event),
+      flushMs,
+    });
+    return { journal, committed, live };
+  }
+
+  test("contiguous deltas of one slot merge; a slot change starts a new record", () => {
+    const { journal, committed, live } = deltaHarness();
+    journal.push({ type: "text_delta", text: "a", tokens: 1, timestamp: 10 });
+    journal.push({ type: "text_delta", text: "b", tokens: 2, timestamp: 20 });
+    journal.push({ type: "text_delta", text: "x", agentId: "child" });
+    journal.push({ type: "thinking_delta", text: "t" });
+    journal.push({ type: "text_delta", text: "c", runId: "other" });
+    expect(live.map((event) => event.outputCursor)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    const cursor = journal.commitWith({ type: "turn_complete", reason: "completed" });
+    expect(cursor).toBe("c5");
+    expect(committed).toHaveLength(1);
+    expect(committed[0]).toEqual([
+      { type: "text_delta", text: "ab", tokens: 3, timestamp: 10, outputCursor: undefined },
+      { type: "text_delta", text: "x", agentId: "child", outputCursor: undefined },
+      { type: "thinking_delta", text: "t", outputCursor: undefined },
+      { type: "text_delta", text: "c", runId: "other", outputCursor: undefined },
+      { type: "turn_complete", reason: "completed" },
+    ]);
+  });
+
+  test("tool argument snapshots keep only the newest per call", () => {
+    const { journal, committed } = deltaHarness();
+    journal.push({ type: "tool_use_args_delta", toolCallId: "t1", args: { a: 1 } });
+    journal.push({ type: "tool_use_args_delta", toolCallId: "t1", args: { a: 1, b: 2 } });
+    journal.push({ type: "tool_use_args_delta", toolCallId: "t2", args: { z: 1 } });
+    journal.flush();
+    expect(committed[0].map((event) => (event as { args: unknown }).args)).toEqual([
+      { a: 1, b: 2 },
+      { z: 1 },
+    ]);
+  });
+
+  test("a long run splits at the record bound and flushes before the batch bound", () => {
+    const { journal, committed, live } = deltaHarness();
+    const chunk = "x".repeat(16 * 1024);
+    for (let index = 0; index < 13; index++) journal.push({ type: "text_delta", text: chunk });
+    // 13 x 16 KiB: records of at most 64 KiB, flushed once 192 KiB is pending.
+    expect(committed).toHaveLength(1);
+    expect(committed[0].map((event) => (event as { text: string }).text.length)).toEqual([
+      65536, 65536, 65536,
+    ]);
+    // The checkpoint follows the twelfth delta, before the thirteenth goes live.
+    expect(live[12]).toEqual({ type: "output_checkpoint", outputCursor: "c3" });
+    expect(live[13]).toMatchObject({ type: "text_delta", outputCursor: undefined });
+    journal.flush();
+    expect(committed[1].map((event) => (event as { text: string }).text.length)).toEqual([16384]);
+  });
+
+  test("a large durable event commits after the pending runs instead of in their batch", () => {
+    const { journal, committed } = deltaHarness();
+    journal.push({ type: "text_delta", text: "before" });
+    const big = { type: "tool_result", result: { id: "r", result: "y".repeat(300 * 1024) } };
+    journal.commitWith(big as StreamEvent);
+    expect(committed.map((batch) => batch.map((event) => event.type))).toEqual([
+      ["text_delta"],
+      ["tool_result"],
+    ]);
+  });
+
+  test("the timer journals a quiet run and announces its cursor", async () => {
+    const { journal, committed, live } = deltaHarness(5);
+    journal.push({ type: "text_delta", text: "slow", agentId: "child" });
+    await new Promise((done) => setTimeout(done, 30));
+    expect(committed).toHaveLength(1);
+    expect(live.at(-1)).toEqual({
+      type: "output_checkpoint",
+      agentId: "child",
+      outputCursor: "c1",
+    });
+    expect(journal.hasPending).toBe(false);
   });
 });

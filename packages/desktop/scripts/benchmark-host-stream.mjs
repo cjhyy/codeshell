@@ -322,7 +322,10 @@ try {
     (e) => e.pid === pid && e.tid === main.tid && e.ph === "X" && /RunTask/.test(e.name),
   );
   assert(mainTasks.length > 0, "Trace omitted Main task timing");
-  const tasks = mainTasks.filter((e) => e.dur >= 50000);
+  // One frame at 60 Hz. Measured before tightening from 50 ms: the longest
+  // Main task while streaming and scrolling was about 13 ms.
+  const MAIN_TASK_LIMIT_MS = 16;
+  const tasks = mainTasks.filter((e) => e.dur >= MAIN_TASK_LIMIT_MS * 1000);
   const gaps = stamps.slice(1).map((x, i) => x - stamps[i]);
   assert(gaps.length > 100 && emitted >= 500 && Math.max(...stamps) - Math.min(...stamps) > 19000);
   const result = {
@@ -348,7 +351,9 @@ try {
     taskRowChangesDuringStream: changesDuringStream.length,
     changesDuringStream,
     recordedMainTasks: mainTasks.length,
-    mainTasksOver50Ms: tasks.map((t) => ({
+    mainTaskLimitMs: MAIN_TASK_LIMIT_MS,
+    longestMainTaskMs: Math.max(...mainTasks.map((t) => t.dur)) / 1000,
+    mainTasksOverLimit: tasks.map((t) => ({
       name: t.name,
       ms: t.dur / 1000,
       nested: [
@@ -386,7 +391,11 @@ try {
     result.streamingIndexedList.p99Ms < 10 && writes.elapsed < 1200,
     "Indexed reads must complete while the write lock is held",
   );
-  assert.equal(tasks.length, 0, "Inspect native Main tasks lasting at least 50 ms");
+  assert.equal(
+    tasks.length,
+    0,
+    `Inspect native Main tasks lasting at least ${MAIN_TASK_LIMIT_MS} ms`,
+  );
   assert.equal(changesDuringStream.length, 0, "Task rows changed during text streaming");
 } catch (error) {
   console.error(error);

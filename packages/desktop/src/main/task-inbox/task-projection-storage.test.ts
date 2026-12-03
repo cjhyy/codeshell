@@ -8,6 +8,7 @@ import { openStateStorage, type StateStorage } from "@cjhyy/code-shell-core/inte
 import { createTaskInboxStore } from "./task-inbox-store.js";
 import { mapTaskInboxRecord } from "./task-inbox-mappers.js";
 import type { TaskInboxSnapshot } from "./task-inbox-types.js";
+import type { TaskSnapshotRead } from "./task-reads.js";
 
 const stores: StateStorage[] = [];
 const roots: string[] = [];
@@ -42,15 +43,23 @@ async function fixture() {
     import {createTaskInboxStorageHandlers} from ${JSON.stringify(handler)};
     await serveStorageWorker(createTaskInboxStorageHandlers());`,
   );
-  const open = async (sessionsRoot = root) => {
+  const reader = join(d, "reader.mjs");
+  await writeFile(
+    reader,
+    `import {serveStorageReader} from ${JSON.stringify(core)};
+    import {taskReads} from ${JSON.stringify(new URL("./task-reads.ts", import.meta.url).href)};
+    await serveStorageReader(taskReads);`,
+  );
+  const open = async (sessionsRoot = root, readerUrl?: URL) => {
     const s = await openStateStorage(sessionsRoot, {
       workerUrl: pathToFileURL(entry),
       workerConfig: { taskInboxDirectory: dir },
+      readerUrl,
     });
     stores.push(s);
     return s;
   };
-  return { open, dir, root, d };
+  return { open, dir, root, d, reader: pathToFileURL(reader) };
 }
 async function snapshot(s: StateStorage, visibility = "visible") {
   const r = await s.request<TaskInboxSnapshot>("tasks/snapshot", { visibility });
@@ -126,7 +135,8 @@ test("0.11 external task navigation survives migration, owner disappearance, dow
       status: "interrupted",
     },
   ]);
-  const file = s.read<{ file: string }>("PRAGMA database_list")![0].file;
+  const file = (await s.query<{ file: string }[]>("sql", { sql: "PRAGMA database_list" }))![0]!
+    .file;
   await s.close();
   await writeFile(file, "damaged test sqlite");
   const restored = await f.open();
@@ -228,7 +238,9 @@ test("full and per-key input converge, timestamp-only streaming does not rewrite
     task("paused", { status: "paused" }),
     task("interrupted", { status: "interrupted" }),
   ]);
-  expect(a.read("SELECT count(*) AS n FROM tasks WHERE status='done'")).toEqual([{ n: 2000 }]);
+  expect(
+    await a.query("sql", { sql: "SELECT count(*) AS n FROM tasks WHERE status='done'" }),
+  ).toEqual([{ n: 2000 }]);
   await intent(a, { type: "clear", before: 130 });
   const left = await ordered(a);
   expect(left.filter((r) => r.status === "done").every((r) => r.updatedAt >= 130)).toBe(true);
@@ -418,4 +430,27 @@ test("completed session lifecycle commands record while the inbox is disabled an
   } finally {
     service.dispose();
   }
+});
+
+test("task reads run on the read thread and an unchanged header copies nothing back", async () => {
+  const f = await fixture(),
+    s = await f.open(f.root, f.reader);
+  expect(s.mode).toBe("sqlite");
+  await ingest(s, [task("one"), task("two", { status: "running" })], true);
+  const first = await s.query<TaskSnapshotRead>("tasks/snapshot", { visibility: "visible" });
+  expect(first?.snapshot).toEqual(await snapshot(s));
+  expect(await s.query("tasks/snapshot", { visibility: "visible", known: first!.key })).toEqual({
+    key: first!.key,
+  });
+  expect(await s.query("tasks/get", { taskKey: "session:two" })).toEqual({
+    record: await s.request("tasks/get", { taskKey: "session:two" }),
+  });
+  expect(await s.query("tasks/get", { taskKey: "session:none" })).toEqual({ record: null });
+  await ingest(s, [task("three")]);
+  const next = await s.query<TaskSnapshotRead>("tasks/snapshot", {
+    visibility: "visible",
+    known: first!.key,
+  });
+  expect(next?.key).not.toBe(first!.key);
+  expect(next?.snapshot?.records.map((r) => r.sessionId).sort()).toEqual(["one", "three", "two"]);
 });

@@ -278,9 +278,7 @@ function assertLateOutput(h: Harness, sessionId: string, parentBoundary: string)
     (frame) => frame.event?.type === "text_delta" && frame.event.text === LATE_TEXT,
   );
   expect(late).toBeDefined();
-  const origin = late!.event!.outputOriginCursor;
   expect(late!.event!.agentId).toBe(h.childId());
-  expect(typeof origin).toBe("string");
   const childEvents = page.frames
     .filter((frame) => frame.event?.agentId === h.childId())
     .map((frame) => frame.event!);
@@ -289,28 +287,30 @@ function assertLateOutput(h: Harness, sessionId: string, parentBoundary: string)
   );
   expect(childEvents.find((event) => event.type === "agent_end")?.text).toBe(FINAL_RESULT);
 
+  // The late text was delivered live, without a cursor; the parent journal
+  // holds it as part of a merged run.
   const delivered = h.events.find(
     (event) =>
       event.type === "text_delta" && event.text === LATE_TEXT && event.agentId === h.childId(),
   );
-  expect(delivered!.outputCursor).toBe(late!.cursor);
-  expect(delivered!.outputOriginCursor).toBe(origin);
-  const parentPrefix = readOutputJournal(h.sessions, sessionId, {
-    through: delivered!.outputCursor,
-  });
-  expect(parentPrefix.status).toBe("ok");
-  expect(parentPrefix.frames.at(-1)?.event).toMatchObject({ type: "text_delta", text: LATE_TEXT });
-  const childPrefix = readOutputJournal(h.sessions, h.childId(), {
-    through: origin,
-  });
-  expect(childPrefix.status).toBe("ok");
-  expect(childPrefix.frames.at(-1)?.event).toMatchObject({ type: "text_delta", text: LATE_TEXT });
+  expect(delivered).toBeDefined();
+  expect(delivered!.outputCursor).toBeUndefined();
+
+  // A cursored late child event keeps both cursor domains apart.
+  const forwarded = page.frames.findLast(
+    (frame) => frame.event?.agentId === h.childId() && frame.event.outputOriginCursor,
+  )!;
+  const origin = forwarded.event!.outputOriginCursor!;
+  const live = h.events.find((event) => event.outputCursor === forwarded.cursor);
+  expect(live?.outputOriginCursor).toBe(origin);
+  expect(readOutputJournal(h.sessions, sessionId, { through: forwarded.cursor }).status).toBe("ok");
+  expect(readOutputJournal(h.sessions, h.childId(), { through: origin }).status).toBe("ok");
   expect(readOutputJournal(h.sessions, sessionId, { through: origin }).status).toBe(
     "cursor_invalid",
   );
-  expect(
-    readOutputJournal(h.sessions, h.childId(), { through: delivered!.outputCursor }).status,
-  ).toBe("cursor_invalid");
+  expect(readOutputJournal(h.sessions, h.childId(), { through: forwarded.cursor }).status).toBe(
+    "cursor_invalid",
+  );
 }
 
 async function resumeFromNotification(h: Harness, sessionId: string) {

@@ -94,7 +94,7 @@ describe("workspace authority for Host-owned process-local sessions", () => {
       },
       projectStore,
       getBridge: () => bridge,
-      getExternalRuntimeService: () => ({
+      getExternalRuntimeControl: () => ({
         async withWorkspaceMutation<T>(
           sessionId: string,
           operation: (beforePersist?: () => Promise<void>) => Promise<T>,

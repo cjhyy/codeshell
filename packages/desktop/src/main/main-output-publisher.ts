@@ -1,7 +1,11 @@
 /** Join independent Main output with committed, possibly late worker notifications. */
 import { createHash } from "node:crypto";
 import type { StreamEvent } from "@cjhyy/code-shell-core";
-import { readOutputJournal, SessionOutputPublisher } from "@cjhyy/code-shell-core/internal";
+import {
+  isStreamDelta,
+  readOutputJournal,
+  SessionOutputPublisher,
+} from "@cjhyy/code-shell-core/internal";
 import { applyOutputJournalPage, type OutputJournalRecovery } from "@cjhyy/code-shell-web";
 
 function fingerprint(event: unknown): string {
@@ -44,6 +48,51 @@ export function captureIdleOutputPrefix(
   return history.status === "ok" ? history.through : undefined;
 }
 
+type Delta = Extract<
+  StreamEvent,
+  { type: "text_delta" | "thinking_delta" | "tool_use_args_delta" }
+>;
+
+/**
+ * Remove from a committed merged run the live deltas this Main already
+ * delivered (consuming them from `tail`); return what remains to publish.
+ */
+function unseenDelta(run: Delta, tail: unknown[]): Delta | undefined {
+  const sameAgent = (value: Delta) => value.agentId === run.agentId;
+  const live = () =>
+    tail.findIndex((value) => isStreamDelta(value as StreamEvent) && sameAgent(value as Delta));
+  if (run.type === "tool_use_args_delta") {
+    let shown = false;
+    for (let index = tail.length - 1; index >= 0; index--) {
+      const value = tail[index] as Delta;
+      if (
+        value.type === "tool_use_args_delta" &&
+        sameAgent(value) &&
+        value.toolCallId === run.toolCallId
+      ) {
+        tail.splice(index, 1);
+        shown = true;
+      }
+    }
+    return shown ? undefined : run;
+  }
+  let rest = run.text;
+  for (let index = live(); index >= 0; index = live()) {
+    const value = tail[index] as Delta;
+    if (
+      value.type !== run.type ||
+      value.runId !== run.runId ||
+      value.clientMessageId !== run.clientMessageId ||
+      !rest.startsWith(value.text)
+    )
+      break;
+    rest = rest.slice(value.text.length);
+    tail.splice(index, 1);
+  }
+  if (rest === run.text) return run;
+  return rest ? { ...run, text: rest } : undefined;
+}
+
 export class MainOutputPublisher {
   private readonly workerSources = new Map<string, SessionOutputPublisher>();
   private readonly replayed = new Map<string, Map<string, string>>();
@@ -51,7 +100,11 @@ export class MainOutputPublisher {
   constructor(
     private readonly options: {
       root(sessionId: string): string;
-      latest(sessionId: string): string | undefined;
+      /** The applied cursor, and live deltas delivered but not yet committed. */
+      snapshots: {
+        latestOutputCursor(sessionId: string): string | undefined;
+        liveTail(sessionId: string): unknown[];
+      };
       worker(sessionId: string, event: StreamEvent): boolean;
     },
   ) {}
@@ -71,7 +124,8 @@ export class MainOutputPublisher {
     publisher.project(sessionId, event);
     const applied = this.replayed.get(sessionId)?.get(cursor);
     if (applied === undefined) return true;
-    if (applied !== fingerprint(event))
+    // A checkpoint only announces the cursor of a run the join already applied.
+    if ((event as StreamEvent).type !== "output_checkpoint" && applied !== fingerprint(event))
       throw Object.assign(new Error("Replayed output notification changed"), {
         coverageIncomplete: true,
       });
@@ -103,7 +157,7 @@ export class MainOutputPublisher {
           // frames beyond it still require the normal live join/deduplication.
           // RPC responses must never provide this historical boundary.
           const recovery: OutputJournalRecovery = {
-            cursor: this.options.latest(sessionId) ?? historicalPrefix,
+            cursor: this.options.snapshots.latestOutputCursor(sessionId) ?? historicalPrefix,
             through: event.outputCursor,
             incomplete: false,
           };
@@ -129,10 +183,21 @@ export class MainOutputPublisher {
           if (this.replayCount + joined.length > 8192)
             throw new Error("Main output replay identity capacity");
           this.replayed.set(sessionId, previous);
+          let tail: unknown[] | undefined;
           for (const { event: value, host } of joined) {
             if (value.outputCursor === event.outputCursor || host) {
               if (!publish(value.outputCursor === event.outputCursor ? event : value))
                 throw new Error("Main external output was not applied");
+            } else if (isStreamDelta(value)) {
+              // A merged delta run: publish only the text this Main has not
+              // already delivered live. Its later commit notice (a checkpoint
+              // with this cursor) is then deduplicated like any frame.
+              tail ??= this.options.snapshots.liveTail(sessionId).slice();
+              const unseen = unseenDelta(value, tail);
+              if (unseen && !replayWorker(sessionId, unseen))
+                throw new Error("Main output replay was not applied");
+              previous.set(value.outputCursor!, fingerprint(value));
+              this.replayCount++;
             } else {
               if (!replayWorker(sessionId, value))
                 throw new Error("Main output replay was not applied");

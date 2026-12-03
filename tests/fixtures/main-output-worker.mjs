@@ -9,7 +9,7 @@ const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 for await (const line of createInterface({ input: process.stdin })) {
   const request = JSON.parse(line);
   if (request.method === "hold") {
-    const event = publisher.project(sessionId, { type: "text_delta", text: request.params.text });
+    const event = publisher.project(sessionId, { type: "assistant_text", text: request.params.text });
     held.push(event);
     // This is a genuine RPC response after commit, before the notification.
     // A response fence alone must never imply event.outputCursor was applied.

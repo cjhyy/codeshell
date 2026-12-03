@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
+import { EventEmitter } from "node:events";
+import type { Worker } from "node:worker_threads";
 import { HostOutput } from "./host-output.js";
+import { startOutputLane } from "./output-lane.js";
 import {
   StoredDesktopOutput,
   type OutputMutation,
@@ -120,4 +123,33 @@ test("Host pauses worker on bounded bytes, flushes in order, and surfaces loss",
   output.push("lost");
   await output.drain();
   expect(String(errors[0])).toContain("storage offline");
+});
+
+test("output lane matches replies by id and fails every waiter once the worker dies", async () => {
+  const posted: Array<{ id: number; command: string }> = [];
+  const refs: string[] = [];
+  const worker = Object.assign(new EventEmitter(), {
+    postMessage: (message: { id: number; command: string }) => posted.push(message),
+    ref: () => refs.push("ref"),
+    unref: () => refs.push("unref"),
+    terminate: async () => 0,
+  });
+  let data: unknown;
+  const lane = startOutputLane("/sessions", (workerData) => {
+    data = workerData;
+    return worker as unknown as Worker;
+  });
+  expect(data).toEqual({ sessionsRoot: "/sessions" });
+  const first = lane.request<string>("output/mutate", { n: 1 });
+  const second = lane.request<string>("output/snapshot");
+  expect(posted.map((message) => message.command)).toEqual(["output/mutate", "output/snapshot"]);
+  worker.emit("message", { id: posted[1]!.id, value: "snap" });
+  worker.emit("message", { id: posted[0]!.id, error: "disk full" });
+  expect(await second).toBe("snap");
+  await expect(first).rejects.toThrow("disk full");
+  expect(refs.at(-1)).toBe("unref");
+  const stranded = lane.request("output/mutate");
+  worker.emit("exit", 1);
+  await expect(stranded).rejects.toThrow("Output lane exited");
+  await expect(lane.request("output/snapshot")).rejects.toThrow("Output lane exited");
 });

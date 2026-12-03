@@ -140,7 +140,14 @@ bun run lint           # eslint packages/
 bun run lint:engine-bypass  # guard: every internal `new Engine(` must be allowlisted
 bun run format         # prettier --write 'packages/**/*.ts'
 bun run bench:render   # render benchmarks (tail / streaming / spinner / wheel)
+bun run bench:host-stream <new-evidence-dir>  # Desktop: stream + scroll for 20 s, built app
 ```
+
+Before a Desktop release, run `bun run --cwd packages/desktop build` and then
+`bun run bench:host-stream` on a quiet machine. It fails when any native Main
+task reaches 16 ms or an input gap reaches 50 ms; keep its `metrics.json` with the
+release evidence. External output correctness (`scripts/smoke-external-output-journal.mjs`)
+already runs in CI.
 
 `bun run test:package-release` clean-builds the audited packages before packing them.
 Run it to completion before starting other checks that read `dist/`, including Desktop

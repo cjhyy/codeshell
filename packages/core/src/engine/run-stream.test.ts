@@ -42,11 +42,14 @@ function fixture(options: { ephemeral?: boolean; onStream?: StreamCallback } = {
   const wrapped = buildWrappedOnStream({
     getSession: () => session,
     setLatestTodos: (todos) => todoSnapshots.push(todos),
-    outputJournal: createRunOutputJournalPolicy(
-      manager,
-      () => session,
-      () => runId,
-    ),
+    outputJournal: {
+      ...createRunOutputJournalPolicy(
+        manager,
+        () => session,
+        () => runId,
+      ),
+      deltaFlushMs: 5,
+    },
     userOnStream: (event) => {
       events.push(event);
       options.onStream?.(event);
@@ -139,9 +142,13 @@ describe("run stream background output boundaries", () => {
       (event) => event.type === "text_delta" && event.agentId === "background-child",
     )!;
     expect(forwarded.outputOriginCursor).toBe(origin);
-    expect(forwarded.outputCursor).not.toBe(origin);
+    // Deltas are live-only; their merged run is journaled with the next event.
+    expect(forwarded.outputCursor).toBeUndefined();
     expect(frames[2].event?.outputOriginCursor).toBe(origin);
-    for (const event of f.events.filter((event) => "agentId" in event)) {
+    for (const event of f.events.filter(
+      (event) =>
+        "agentId" in event && event.type !== "text_delta" && event.type !== "thinking_delta",
+    )) {
       expect(event.outputCursor).toEqual(expect.any(String));
       expect(
         readOutputJournal(f.root, f.id, {
@@ -230,7 +237,8 @@ describe("run stream background output boundaries", () => {
         text: "must not publish success",
       }),
     ).toThrow("incomplete");
-    expect(f.events.at(-1)?.type).toBe("agent_start");
+    // The live delta was delivered; nothing durable followed it.
+    expect(f.events.at(-1)?.type).toBe("text_delta");
   });
 
   test("a late child cannot recreate its deleted parent Session", async () => {
@@ -244,7 +252,8 @@ describe("run stream background output boundaries", () => {
       f.wrapped({ type: "agent_end", agentId: "background-child", description: "late" }),
     ).toThrow();
     expect(existsSync(f.directory)).toBe(false);
-    expect(f.events.at(-1)?.type).toBe("agent_start");
+    // The live delta was delivered; nothing durable followed it.
+    expect(f.events.at(-1)?.type).toBe("text_delta");
   });
 
   test("a late child rejects a copied replacement without changing its state or journal", async () => {
@@ -303,7 +312,10 @@ describe("run stream background output boundaries", () => {
           "UI callback failed",
         );
       else {
-        f.wrapped({ type: "text_delta", text: "durable before consumer failure" });
+        // Live deltas reach the consumer at once; its failure keeps the text queued.
+        expect(() =>
+          f.wrapped({ type: "text_delta", text: "durable before consumer failure" }),
+        ).toThrow("UI callback failed");
         if (route === "finish") f.wrapped.finish();
         else
           expect(() => f.wrapped({ type: "error", error: "flush prior output" })).toThrow(
@@ -327,8 +339,10 @@ describe("run stream background output boundaries", () => {
         toolCallId: "call-1",
         args: { content: "x".repeat(index) },
       });
-    // Still queued: nothing reached the consumer before the batch flushes.
-    expect(f.events.filter((event) => event.type === "tool_use_args_delta")).toHaveLength(0);
+    // Every snapshot is delivered live, without a cursor.
+    const live = f.events.filter((event) => event.type === "tool_use_args_delta");
+    expect(live).toHaveLength(40);
+    expect(live.every((event) => event.outputCursor === undefined)).toBe(true);
     f.wrapped({ type: "text_delta", text: "after" });
     f.wrapped.finish();
     const page = readOutputJournal(f.root, f.id);
@@ -336,8 +350,5 @@ describe("run stream background output boundaries", () => {
     const frames = page.frames.filter((frame) => frame.event?.type === "tool_use_args_delta");
     expect(frames).toHaveLength(1);
     expect(frames[0].event).toMatchObject({ args: { content: "x".repeat(40) } });
-    const forwarded = f.events.filter((event) => event.type === "tool_use_args_delta");
-    expect(forwarded).toHaveLength(1);
-    expect(forwarded[0].outputCursor).toEqual(expect.any(String));
   });
 });

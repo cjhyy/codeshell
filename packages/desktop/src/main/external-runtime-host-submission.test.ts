@@ -9,11 +9,13 @@ import { readTranscriptContext } from "../host/composition/transcript-context.js
 import { createExternalRuntimeHostSubmission } from "./external-runtime-host-submission.js";
 import type {
   DesktopExternalRuntimeTurnInput,
-  ExternalRuntimeService,
-  ExternalRuntimeStartRequest,
   ExternalRuntimeSubmissionHooks,
 } from "./external-runtime-service.js";
 import type { ExternalRuntimeTurnOutcome } from "./external-runtime-state.js";
+import type {
+  ExternalRuntimeControl,
+  ExternalRuntimeControlStartRequest,
+} from "./external-runtime-control.js";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -53,7 +55,7 @@ function harness(
   } = {},
 ) {
   const sessions = new SessionManager(storage);
-  const starts: ExternalRuntimeStartRequest[] = [];
+  const starts: ExternalRuntimeControlStartRequest[] = [];
   const workspaceRequests: Array<{ sessionId: string; requestedCwd: unknown }> = [];
   const sends: Array<{
     sessionId: string;
@@ -75,17 +77,20 @@ function harness(
     webContents: { id: 57 },
     isDestroyed: () => ownerClosed,
   } as BrowserWindow;
-  const fake = {
-    get: () => (runtimeExists ? {} : undefined),
+  const mirror = {
+    hasSession: () => runtimeExists,
     isSessionRunning: () => busy,
+  };
+  const fake = {
+    epoch: 1,
     releaseIdle: async () => {
       releases++;
       return options.idle === true;
     },
-    ensureContinuation: async (request: ExternalRuntimeStartRequest) => {
+    ensureContinuation: async (request: ExternalRuntimeControlStartRequest) => {
       starts.push(request);
       options.duringEnsure?.();
-      request.assertStartAuthority?.();
+      await request.authorize?.();
       if (options.ensureFailure) throw options.ensureFailure;
       return {};
     },
@@ -102,12 +107,13 @@ function harness(
     },
     stop: async () => undefined,
   };
-  let currentService: ExternalRuntimeService | null = fake as unknown as ExternalRuntimeService;
+  let currentService: ExternalRuntimeControl | null = fake as unknown as ExternalRuntimeControl;
   const submit = createExternalRuntimeHostSubmission({
     initialContext: (sessionId) =>
       readTranscriptContext(sessions.getStorageDir(), { sessionId, kind: "handoff" }),
     sessions,
-    service: () => currentService,
+    control: () => currentService,
+    mirror,
     resolveStartWorkspace: async (sessionId, requestedCwd) => {
       workspaceRequests.push({ sessionId, requestedCwd });
       if (options.workspaceFailure) throw options.workspaceFailure;
@@ -240,7 +246,7 @@ describe("Main-originated external runtime submissions", () => {
       planMode: false,
       workspaceProfile: "researcher",
     });
-    expect(f.starts[0]!.ownerWindow?.webContents.id).toBe(57);
+    expect(f.starts[0]!.ownerWebContentsId).toBe(57);
     expect(f.sends[0]).toMatchObject({
       sessionId: NEW_RUN.sessionId,
       input: {
@@ -290,7 +296,7 @@ describe("Main-originated external runtime submissions", () => {
       cwd: "/persisted/claude-project",
       mainRoot: "/persisted/claude-project",
     });
-    expect(f.starts[0]!.ownerWindow).toBeUndefined();
+    expect(f.starts[0]!.ownerWebContentsId).toBeUndefined();
     expect(f.sends[0]!.input).toMatchObject({
       text: "继续刚才的工作",
       displayText: "继续刚才的工作",

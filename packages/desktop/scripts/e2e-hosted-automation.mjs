@@ -136,9 +136,15 @@ try {
     text.length && text.some(({ at }) => at >= from && at < to),
     "Headless Engine must publish live output while Main is busy",
   );
+  // Deltas are live-only; their merged runs reach the journal with the next
+  // durable event, so the terminal event's cursor covers all of them.
   assert(
-    text.every(({ env }) => env.event.outputCursor && env.epoch && env.seq),
-    "Host output must have a journal cursor and sequence",
+    text.every(({ env }) => !env.event.outputCursor && env.epoch && env.seq),
+    "Live text has a Host sequence and no journal cursor",
+  );
+  assert(
+    events.find(({ env }) => env.event.type === "turn_complete").env.event.outputCursor,
+    "The terminal event carries the journal cursor",
   );
   const { frames } = await win.evaluate(
     (id) => window.codeshell.getSessionOutputJournal(id, {}),

@@ -1,9 +1,9 @@
-import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
+import type { OutputStore } from "./output-lane.js";
 import type { Snapshot } from "../SessionSnapshotStore.js";
 import type { OutputMutation, OutputPublication, OutputResult } from "./stored-output.js";
 
 /** Preserve read-after-write across worker stdout, Main producers and renderer
- * recovery. The shared store thread owns locks, journal joins and memory bounds. */
+ * recovery. The output lane thread owns locks, journal joins and memory bounds. */
 export class HostOutput {
   private tail: Promise<void> = Promise.resolve();
   private buffered: string[] = [];
@@ -14,7 +14,7 @@ export class HostOutput {
   private paused = false;
 
   constructor(
-    private readonly storage: Promise<StateStorage>,
+    private readonly storage: Promise<OutputStore>,
     private readonly publish: (frames: OutputPublication[]) => void,
     private readonly log: (message: string, data: Record<string, unknown>) => void,
     private readonly pauseWorker: (paused: boolean) => void,

@@ -318,7 +318,7 @@ export class AgentBridge implements PetStateBridge {
   });
   private readonly mainOutput = new MainOutputPublisher({
     root: () => sessionsRoot(),
-    latest: (sessionId) => this.snapshots.latestOutputCursor(sessionId),
+    snapshots: this.snapshots,
     worker: (sessionId, event) => {
       this.handleWorkerLine(
         JSON.stringify({

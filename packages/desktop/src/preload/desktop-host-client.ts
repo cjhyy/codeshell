@@ -100,6 +100,10 @@ export class DesktopHostClient {
   private readonly terminals = new Map<string, { live: boolean; pending: number }>();
   private readonly terminalExit = new Set<(message: TerminalEvents["pty/exit"]) => void>();
   private readonly streams = new Set<(envelope: StreamEventEnvelope) => void>();
+  private readonly resyncs = new Set<(sessionIds: string[]) => void>();
+  /** Output frames received but not yet acknowledged to the Host. */
+  private streamReceived = 0;
+  private streamAckTimer?: ReturnType<typeof setTimeout>;
   private status: DesktopHostStatus = "connecting";
   private readonly listeners = new Set<Listener>();
   private readonly pending = new Map<number, PendingReply>();
@@ -186,9 +190,28 @@ export class DesktopHostClient {
         data.method === "agent/streamEvent" &&
         "params" in data
       ) {
+        this.acknowledgeStream(port);
         const envelope = normalizeStreamEnvelope(data.params);
         if (envelope?.sessionId)
           for (const listener of this.streams) listener(envelope as StreamEventEnvelope);
+        return;
+      }
+      if (
+        data &&
+        typeof data === "object" &&
+        "method" in data &&
+        data.method === "host/streamResync" &&
+        !("id" in data) &&
+        "params" in data &&
+        data.params &&
+        typeof data.params === "object" &&
+        "sessionIds" in data.params &&
+        Array.isArray(data.params.sessionIds)
+      ) {
+        const ids = data.params.sessionIds.filter(
+          (id: unknown): id is string => typeof id === "string" && id.length > 0,
+        );
+        for (const listener of this.resyncs) listener(ids);
         return;
       }
       if (!isRpcResponse(data) || typeof data.id !== "number") return;
@@ -203,7 +226,11 @@ export class DesktopHostClient {
     port.start();
 
     try {
-      const result = await this.request(port, "initialize", { protocolVersions: ["2.0"] });
+      this.streamReceived = 0;
+      const result = await this.request(port, "initialize", {
+        protocolVersions: ["2.0"],
+        streamAck: true,
+      });
       if (this.port !== port) return;
       if (!supportsProviderCatalog(result)) {
         this.disconnect("unavailable");
@@ -354,6 +381,29 @@ export class DesktopHostClient {
           this.terminals.delete(sessionId);
       }
     }
+  }
+
+  /** The Host withheld output while this window lagged; reload these sessions. */
+  onStreamResync(listener: (sessionIds: string[]) => void): () => void {
+    this.resyncs.add(listener);
+    return () => {
+      this.resyncs.delete(listener);
+    };
+  }
+
+  /** Acknowledge output in batches so the Host can bound what a window holds. */
+  private acknowledgeStream(port: MessagePort): void {
+    this.streamReceived++;
+    const send = () => {
+      if (this.streamAckTimer) clearTimeout(this.streamAckTimer);
+      this.streamAckTimer = undefined;
+      const received = this.streamReceived;
+      this.streamReceived = 0;
+      if (received && this.port === port)
+        port.postMessage({ jsonrpc: "2.0", method: "host/streamAck", params: { received } });
+    };
+    if (this.streamReceived >= 256) send();
+    else this.streamAckTimer ??= setTimeout(send, 50);
   }
 
   onStreamEvent(listener: (envelope: StreamEventEnvelope) => void): () => void {

@@ -98,3 +98,73 @@ test("token-heavy history keeps bounded page reads and preserves every frame", (
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("an owned writer appends without re-reading unchanged Session metadata", () => {
+  const root = fs.mkdtempSync(join(tmpdir(), "journal-append-cost-"));
+  try {
+    const manager = new SessionManager(root);
+    const session = manager.create(root, "fixture", "fixture", "appends");
+    manager.startSessionRun(session.state, "run");
+    const writer = new SessionOutputJournal(root, "appends", "run");
+    writer.append({ type: "text_delta", text: "warm" });
+    const opened: string[] = [];
+    const open = fs.openSync;
+    const spy = spyOn(fs, "openSync").mockImplementation(((path: fs.PathLike, ...rest: any[]) => {
+      opened.push(String(path));
+      return (open as any)(path, ...rest);
+    }) as any);
+    try {
+      for (let index = 0; index < 50; index++)
+        writer.append({ type: "tool_result", result: { id: `t${index}`, result: "ok" } });
+    } finally {
+      spy.mockRestore();
+    }
+    const metadataReads = opened.filter((path) => path.endsWith("state.json")).length;
+    // Owner verification is proved once; unchanged metadata is never reopened.
+    expect(metadataReads).toBe(0);
+    // One journal open plus one watermark write per append.
+    expect(opened.length).toBeLessThanOrEqual(50 * 2);
+    expect(readOutputJournal(root, "appends").status).toBe("ok");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("sibling writers of one journal never rescan each other's committed appends", () => {
+  const root = fs.mkdtempSync(join(tmpdir(), "journal-sibling-cost-"));
+  try {
+    const manager = new SessionManager(root);
+    const session = manager.create(root, "fixture", "fixture", "siblings");
+    manager.startSessionRun(session.state, "run");
+    const run = new SessionOutputJournal(root, "siblings", "run");
+    for (let batch = 0; batch < 40; batch++)
+      run.appendBatch(
+        Array.from({ length: 64 }, () => ({ type: "text_delta" as const, text: "x".repeat(512) })),
+      );
+    const host = new SessionOutputJournal(root, "siblings", { kind: "host", id: "host-1" });
+    const file = join(root, "siblings", "output-journal.jsonl");
+    const ino = fs.statSync(file).ino;
+    const read = fs.readSync;
+    let readBytes = 0;
+    const spy = spyOn(fs, "readSync").mockImplementation((...args: any[]) => {
+      const size = (read as any)(...args);
+      if (fs.fstatSync(args[0]).ino === ino) readBytes += size;
+      return size;
+    });
+    try {
+      for (let index = 0; index < 20; index++) {
+        run.append({ type: "text_delta", text: "y" });
+        host.append({ type: "task_update", task: { id: `n${index}` } } as any);
+      }
+    } finally {
+      spy.mockRestore();
+    }
+    // A full prefix scan would read the whole ~1.6 MiB journal on every
+    // switch; only the small header proof may be re-read.
+    expect(readBytes).toBeLessThanOrEqual(40 * 8192);
+    expect(fs.statSync(file).size).toBeGreaterThan(1024 * 1024);
+    expect(readOutputJournal(root, "siblings").status).toBe("ok");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -65,7 +65,7 @@ export class StoredDesktopOutput {
     });
     this.publisher = new MainOutputPublisher({
       root: () => root,
-      latest: (id) => this.snapshots.latestOutputCursor(id),
+      snapshots: this.snapshots,
       worker: (sessionId, event) => {
         this.worker(
           JSON.stringify({

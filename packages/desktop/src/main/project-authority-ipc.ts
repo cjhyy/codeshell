@@ -9,7 +9,7 @@ import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 import { projectRegistryEdits } from "./hosted-project-registry.js";
 import type { LocalProject } from "./project-store.js";
 import type { AgentBridge } from "./agent-bridge.js";
-import type { ExternalRuntimeService } from "./external-runtime-service.js";
+import type { ExternalRuntimeControl } from "./external-runtime-control.js";
 import { createLegacyProjectMigrationService } from "./legacy-project-migration.js";
 import type { ProjectStore, ProjectResolveSource } from "./project-store.js";
 import { requireRendererProjectRoot } from "./renderer-project-path.js";
@@ -45,7 +45,7 @@ export interface ProjectAuthorityIpcDependencies {
   applyGitPathFromSettings(): Promise<void>;
   projectStore: ProjectStore;
   getBridge(): AgentBridge | null | undefined;
-  getExternalRuntimeService?(): Pick<ExternalRuntimeService, "withWorkspaceMutation"> | null;
+  getExternalRuntimeControl?(): Pick<ExternalRuntimeControl, "withWorkspaceMutation"> | null;
   getTrust: typeof import("./trust-store.js").getTrust;
   assertSessionId(value: unknown): asserts value is string;
   trackGitRoot(root: string): void;
@@ -65,7 +65,7 @@ export function registerProjectAuthorityIpc(deps: ProjectAuthorityIpcDependencie
   ): Promise<T> {
     const mutate = (beforePersist?: () => Promise<void>) =>
       operation(beforePersist ? undefined : deps.getBridge(), beforePersist);
-    const external = deps.getExternalRuntimeService?.();
+    const external = deps.getExternalRuntimeControl?.();
     return external
       ? external.withWorkspaceMutation(sessionId, mutate, ownerWebContentsId)
       : mutate();

@@ -2,6 +2,8 @@
  * Core type definitions for the code-shell orchestration framework.
  */
 
+import type { TurnDiffSnapshot } from "./session/turn-diff-types.js";
+export type { TurnDiffFile, TurnDiffSnapshot } from "./session/turn-diff-types.js";
 import type { GoalConfig, GoalLifecycleV1, GoalTerminal } from "./goal/lifecycle.js";
 
 /** Trusted lifecycle metadata; never accepted from an Agent tool's model input. */
@@ -709,30 +711,6 @@ export type PromptTokenConfidence = "high" | "medium" | "low";
  */
 export type TurnCompletionKind = "background_wait" | "goal_control_stop" | "limit_stop";
 
-/** Actual file states captured by execution, relative to the logical turn's first mutation. */
-export interface TurnDiffFile {
-  /** Absolute normalized execution path, independent of the client's current cwd. */
-  path: string;
-  status: "added" | "modified" | "deleted";
-  diff: string;
-  added: number;
-  removed: number;
-}
-
-export interface TurnDiffSnapshot {
-  /** Transcript id of the non-injected user input that owns these changes. */
-  turnId: string;
-  cwd: string;
-  /** Actual file capture time; delivery/replay of saved evidence does not advance it. */
-  capturedAt?: number;
-  files: TurnDiffFile[];
-  /** Includes reversals and omitted files: clients must not resurrect tool previews. */
-  trackedPaths: string[];
-  toolCallIds: string[];
-  complete: boolean;
-  omissions: { path: string; reason: string }[];
-}
-
 /** Why a run started; see `session_started.trigger`. */
 export type SessionRunTrigger = "user" | "host_message" | "background_wake";
 
@@ -838,6 +816,12 @@ type StreamEventPayload =
   // completes: an LLM-generated one-line title for the sidebar. Best-effort
   // — absent on failure / when aux model unavailable.
   | { type: "session_title"; sessionId: string; title: string }
+  /**
+   * Live-only marker: the streamed deltas before it are now durable under
+   * `outputCursor`. Streamed deltas themselves carry no cursor; the journal
+   * keeps one merged record per run of deltas. Never displayed.
+   */
+  | { type: "output_checkpoint"; agentId?: string }
   | { type: "stream_request_start"; turnNumber: number; messageId?: string; agentId?: string }
   // A host-queued user message was spliced into the running turn at the
   // turn-loop step boundary (Engine.enqueueSteer / 引导不打断注入). The client

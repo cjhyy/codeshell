@@ -32,6 +32,9 @@ export interface SessionSnapshot {
   outputCoverageIdentity?: string;
   outputJournalIdentity?: string;
   historicalGap?: true;
+  /** Live deltas not yet in the journal (see SessionSnapshotStore). */
+  liveTail?: StreamEvent[];
+  liveTailIncomplete?: true;
 }
 
 /**

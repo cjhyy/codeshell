@@ -1,7 +1,7 @@
 import { PROVIDER_KINDS } from "@cjhyy/code-shell-core/internal";
 import { randomUUID } from "node:crypto";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
-import type { ExternalRuntimeService } from "../external-runtime-service.js";
+import type { ExternalRuntimeControl, ExternalRuntimeMirror } from "../external-runtime-control.js";
 import type {
   DispatchMobileChatTurnInput,
   MobileClientEvent,
@@ -70,7 +70,8 @@ export interface MobileExternalRuntimeCommandsDeps {
   authority: (sessionId: string) => Promise<Authority>;
   owner: (sessionId: string) => number | undefined;
   ownerRevision?: (sessionId: string) => unknown;
-  service: () => ExternalRuntimeService | null;
+  control: () => Pick<ExternalRuntimeControl, "epoch" | "isEnabled" | "send" | "interrupt"> | null;
+  mirror: Pick<ExternalRuntimeMirror, "runtimeEpoch" | "getCwd" | "captureActiveRun">;
   isExternal: (sessionId: string) => boolean;
   exists: (sessionId: string) => boolean;
   attachmentPath: (path: string, cwd: string) => Promise<string>;
@@ -137,9 +138,9 @@ export class MobileExternalRuntimeCommands {
     )
       throw new Error("External command selection unavailable");
     this.assertSelection(viewer, device, selection);
-    const service = this.deps.service();
+    const control = this.deps.control();
     if (!this.deps.startRuntime) return;
-    if (!service?.isEnabled()) throw new Error("请先在桌面端启用外部 Agent 运行时。");
+    if (!control?.isEnabled()) throw new Error("请先在桌面端启用外部 Agent 运行时。");
     const persisted = this.deps.modelKey?.(sessionId);
     const modelKey = options?.modelKey ?? persisted;
     if (!modelKey || !parseExternalRuntimeModelKey(modelKey))
@@ -177,7 +178,10 @@ export class MobileExternalRuntimeCommands {
       const assertCurrent = () => {
         options?.assertSubmissionCurrent?.();
         this.assertSelection(viewer, device, selection);
-        if (this.deps.service() !== service || this.deps.owner(sessionId) !== selection.owner)
+        if (
+          this.deps.control()?.epoch !== control.epoch ||
+          this.deps.owner(sessionId) !== selection.owner
+        )
           throw new Error("External runtime owner changed while starting");
       };
       // startRuntime establishes an owner once. Subsequent checks use the returned owner;
@@ -195,7 +199,7 @@ export class MobileExternalRuntimeCommands {
             options?.assertSubmissionCurrent?.();
             this.assertSelection(viewer, device, selection);
             if (
-              this.deps.service() !== service ||
+              this.deps.control()?.epoch !== control.epoch ||
               (oldOwner !== undefined &&
                 this.deps.owner(sessionId) !== undefined &&
                 this.deps.owner(sessionId) !== oldOwner)
@@ -214,7 +218,8 @@ export class MobileExternalRuntimeCommands {
         throw error;
       }
       this.assertSelection(viewer, device, selection);
-      if (this.deps.service() !== service) throw new Error("External runtime service changed");
+      if (this.deps.control()?.epoch !== control.epoch)
+        throw new Error("External runtime service changed");
       const authority = await this.deps.authority(sessionId);
       this.assertSelection(viewer, device, selection);
       selection.authority = authority;
@@ -422,9 +427,9 @@ export class MobileExternalRuntimeCommands {
       selection.owner === undefined
     )
       throw new Error("External command selection unavailable");
-    const service = this.deps.service();
-    const runtime = service?.get(sessionId);
-    if (!service || !runtime)
+    const control = this.deps.control();
+    const runtime = this.deps.mirror.runtimeEpoch(sessionId);
+    if (!control || runtime === undefined)
       throw new Error("Start this external runtime in its Desktop owner first");
     const current = await this.deps.authority(sessionId);
     if (
@@ -432,12 +437,12 @@ export class MobileExternalRuntimeCommands {
       !this.deps.authenticated(viewer, device) ||
       current.stamp !== selection.authority.stamp ||
       this.deps.owner(sessionId) !== selection.owner ||
-      this.deps.service() !== service ||
-      service.get(sessionId) !== runtime ||
-      service.getCwd(sessionId, selection.owner) !== current.cwd
+      this.deps.control()?.epoch !== control.epoch ||
+      this.deps.mirror.runtimeEpoch(sessionId) !== runtime ||
+      this.deps.mirror.getCwd(sessionId, selection.owner) !== current.cwd
     )
       throw new Error("External command authority changed");
-    return { selection, service, runtime, owner: selection.owner, authority: current };
+    return { selection, control, runtime, owner: selection.owner, authority: current };
   }
 
   async prepare(
@@ -485,7 +490,7 @@ export class MobileExternalRuntimeCommands {
             message: "External input was not accepted before the queue deadline",
           });
         }, 5_000);
-        const task = captured.service.send(
+        const task = captured.control.send(
           sessionId,
           {
             text: String(request.params.task ?? ""),
@@ -510,7 +515,7 @@ export class MobileExternalRuntimeCommands {
               const current = await this.authorize(viewer, device, sessionId);
               if (
                 expired ||
-                current.service !== captured.service ||
+                current.control.epoch !== captured.control.epoch ||
                 current.runtime !== captured.runtime ||
                 current.owner !== captured.owner ||
                 current.selection !== captured.selection
@@ -541,8 +546,8 @@ export class MobileExternalRuntimeCommands {
                 this.selections.get(viewer) !== captured.selection ||
                 !this.deps.authenticated(viewer, device) ||
                 this.deps.owner(sessionId) !== captured.owner ||
-                this.deps.service() !== captured.service ||
-                captured.service.get(sessionId) !== captured.runtime
+                this.deps.control()?.epoch !== captured.control.epoch ||
+                this.deps.mirror.runtimeEpoch(sessionId) !== captured.runtime
               )
                 throw new Error("External queued submission was revoked");
             },
@@ -631,12 +636,12 @@ export class MobileExternalRuntimeCommands {
     sessionId: string,
   ): Promise<void> {
     const captured = await this.authorize(viewer, device, sessionId);
-    const run = captured.service.captureActiveRun(sessionId, captured.owner);
+    const run = this.deps.mirror.captureActiveRun(sessionId, captured.owner);
     if (!run) return;
     const final = await this.authorize(viewer, device, sessionId);
     if (final.selection !== captured.selection || final.runtime !== captured.runtime)
       throw new Error("External cancel authority changed");
     final.authority.assertCurrent();
-    await captured.service.interrupt(sessionId, captured.owner, run);
+    await captured.control.interrupt(sessionId, captured.owner, run);
   }
 }

@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import type { BrowserWindow } from "electron";
 import type {
-  ExternalRuntimeService,
-  ExternalRuntimeStartRequest,
-} from "../external-runtime-service.js";
+  ExternalRuntimeControl,
+  ExternalRuntimeControlStartRequest,
+} from "../external-runtime-control.js";
 import { startMobileExternalRuntime } from "./start-external-runtime.js";
 
 function harness() {
@@ -11,21 +11,22 @@ function harness() {
   let running = false,
     authorized = true,
     closed = false;
-  const starts: ExternalRuntimeStartRequest[] = [];
+  const starts: ExternalRuntimeControlStartRequest[] = [];
   const windows = [11, 22].map(
     (id) => ({ webContents: { id }, isDestroyed: () => closed }) as BrowserWindow,
   );
   let duringHistory = () => {};
   const bridge = { panelOwnerWebContentsId: () => owner, isSessionRunning: () => running };
+  const mirror = { hasSession: () => false };
   const service = {
-    get: () => undefined,
-    ensureContinuation: async (request: ExternalRuntimeStartRequest) => {
-      request.assertStartAuthority?.();
+    epoch: 1,
+    ensureContinuation: async (request: ExternalRuntimeControlStartRequest) => {
+      await request.authorize?.();
       starts.push(request);
-      owner = request.ownerWindow?.webContents.id;
+      owner = request.ownerWebContentsId;
       return {};
     },
-  } as unknown as ExternalRuntimeService;
+  } as unknown as ExternalRuntimeControl;
   const request = {
     sessionId: "mobile-new",
     cwd: "/project",
@@ -37,7 +38,8 @@ function harness() {
   const start = (ownerId?: number) =>
     startMobileExternalRuntime(
       {
-        service: () => service,
+        control: () => service,
+        mirror,
         bridge: () => bridge,
         windows: () => windows,
         history: async () => {
@@ -86,7 +88,7 @@ test("mobile runtime startup pins a Main-selected Desktop owner and passes canon
   expect(f.starts).toHaveLength(1);
   expect(f.starts[0]?.kind).toBe("codex");
   expect(f.starts[0]?.model).toBe("test-model");
-  expect(f.starts[0]?.ownerWindow?.webContents.id).toBe(11);
+  expect(f.starts[0]?.ownerWebContentsId).toBe(11);
   expect(f.starts[0]?.permissionMode).toBeUndefined();
   expect(f.starts[0]?.initialContext).toContain("continue my earlier work");
 });
@@ -95,7 +97,7 @@ test("an existing owner is preserved instead of borrowing the first Desktop wind
   const f = harness();
   f.setOwner(22);
   await f.start(22);
-  expect(f.starts[0]?.ownerWindow?.webContents.id).toBe(22);
+  expect(f.starts[0]?.ownerWebContentsId).toBe(22);
 });
 
 for (const scenario of [

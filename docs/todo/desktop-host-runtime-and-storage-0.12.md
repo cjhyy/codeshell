@@ -21,7 +21,7 @@
 
 核对这些路径的主要入口如下。
 
-- 原生流式入口、输出身份与外部 owner 路由。[AgentBridge](../../packages/desktop/src/main/agent-bridge.ts#L577) · [输出发布器](../../packages/core/src/session/output-publisher.ts#L113) · [外部短批](../../packages/desktop/src/main/external-runtime-delta-buffer.ts#L17) · [外部输出投递](../../packages/desktop/src/main/owned-external-stream.ts#L27)
+- 原生流式入口、输出身份与外部 owner 路由。[AgentBridge](../../packages/desktop/src/main/agent-bridge.ts#L577) · [输出发布器](../../packages/core/src/session/output-publisher.ts#L113) · [外部增量合并](../../packages/core/src/session/output-delta-journal.ts) · [外部输出投递](../../packages/desktop/src/main/owned-external-stream.ts#L27)
 - 任务刷新、首屏与不可变游标。[刷新调度](../../packages/desktop/src/main/task-inbox/task-inbox-service.ts#L45) · [全来源核对](../../packages/desktop/src/main/task-inbox/task-inbox-projector.ts#L69) · [公开 IPC](../../packages/desktop/src/main/task-inbox/task-inbox-ipc.ts#L78) · [页面取数](../../packages/desktop/src/renderer/task-inbox/useTaskInboxSnapshot.ts#L45)
 - 列表、渲染和调度入口。[会话文件服务](../../packages/server/src/sessions-service.ts) · [Hub 兼容测试](../../packages/server/src/hub/session-files.integration.test.ts) · [消息视图](../../packages/desktop/src/renderer/MessageStream.tsx) · [bucket 持久化](../../packages/desktop/src/renderer/app/useTranscriptBuckets.ts) · [TUI 调度](../../packages/tui/src/cli/commands/repl.ts#L290) · [Core TCP 调度](../../packages/core/src/cli/agent-server-tcp.ts#L180)
 
@@ -56,7 +56,7 @@ flowchart LR
 
 Renderer 继续使用 `window.codeshell.*`。preload 按方法注册查询、命令和订阅所用的通道，保留调用签名、取消订阅及错误语义。域内可先迁读、后迁控制。Panel、云端工作台和浏览器 guest 沿用受限桥接。Panel 的业务规则仍由独立 Panel 包负责。CLI/TUI/serve 保留各自部署方式，公共协议和纯 Node 服务可复用。[现有平台分工](../architecture/16-platform-consolidation.md) · [Host 接入批次](platform-first-version-plan.md)
 
-**一批输出如何抵达窗口。** 对有持久 journal 的可恢复事件，原生 worker 先按现有协议提交输出，再上报各帧的 cursor。外部 adapter 的 recorder 在其 I/O 线程上完成同样的提交。Host 给每个会话维护有界的有序队列，把需要读盘的绑定或覆盖检查交给 I/O 线程。校验完成后按序更新快照，向有权接收的窗口发送一批事件。会话目录被替换、journal 身份改变、cursor 缺口或历史覆盖不完整时，沿用现有拒绝或标记缺口的规则。第一版可保留原有逐帧校验并移出调度线程。在同批验证能通过身份、替换、乱序和回放用例之后再合并物理读。取消请求走控制队列，最终状态仍按原事件顺序展示。[原生批量提交](../../packages/core/src/engine/run-stream.ts) · [外部批量提交测试](../../packages/desktop/src/main/external-runtime-delta-buffer.test.ts) · [现有快照](../../packages/desktop/src/main/SessionSnapshotStore.ts)
+**一批输出如何抵达窗口。** 对有持久 journal 的可恢复事件，原生 worker 先按现有协议提交输出，再上报各帧的 cursor。外部 adapter 的 recorder 在其 I/O 线程上完成同样的提交。Host 给每个会话维护有界的有序队列，把需要读盘的绑定或覆盖检查交给 I/O 线程。校验完成后按序更新快照，向有权接收的窗口发送一批事件。会话目录被替换、journal 身份改变、cursor 缺口或历史覆盖不完整时，沿用现有拒绝或标记缺口的规则。第一版可保留原有逐帧校验并移出调度线程。在同批验证能通过身份、替换、乱序和回放用例之后再合并物理读。取消请求走控制队列，最终状态仍按原事件顺序展示。[原生批量提交](../../packages/core/src/engine/run-stream.ts) · [外部批量提交测试](../../packages/desktop/src/main/external-runtime-state.test.ts) · [现有快照](../../packages/desktop/src/main/SessionSnapshotStore.ts)
 
 ## 2 窗口授权与断线恢复
 

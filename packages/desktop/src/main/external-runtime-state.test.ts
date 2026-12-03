@@ -10,8 +10,18 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readOutputJournal, readOutputJournalLegacyBase } from "@cjhyy/code-shell-core/internal";
-import { MemoryManager, SessionManager, UsageLedger, sessionsRoot } from "@cjhyy/code-shell-core";
+import {
+  readOutputJournal,
+  readOutputJournalLegacyBase,
+  SessionOutputJournal,
+} from "@cjhyy/code-shell-core/internal";
+import {
+  MemoryManager,
+  SessionManager,
+  UsageLedger,
+  sessionsRoot,
+  type StreamEvent,
+} from "@cjhyy/code-shell-core";
 import { ExternalRuntimeMemory } from "./external-runtime-memory.js";
 import { captureExternalRuntimeUsage } from "./external-runtime-usage.js";
 import {
@@ -321,10 +331,22 @@ describe("external runtime durable state", () => {
       model: "gpt-test",
       runtimeSessionId: "thread-123",
     });
-    expect(readExternalRuntimeBinding("external-binding-test")).toMatchObject({
-      version: 1,
-      runtimeSessionId: "thread-123",
+    const first = readExternalRuntimeBinding("external-binding-test")!;
+    expect(first).toMatchObject({ version: 1, runtimeSessionId: "thread-123" });
+    // Cached reads hand out copies; a caller's edit cannot leak into the cache.
+    first.runtimeSessionId = "mutated";
+    expect(readExternalRuntimeBinding("external-binding-test")?.runtimeSessionId).toBe(
+      "thread-123",
+    );
+    writeExternalRuntimeBinding("external-binding-test", {
+      kind: "codex",
+      cwd: "/tmp/project",
+      model: "gpt-test",
+      runtimeSessionId: "thread-456",
     });
+    expect(readExternalRuntimeBinding("external-binding-test")?.runtimeSessionId).toBe(
+      "thread-456",
+    );
     removeExternalRuntimeBinding("external-binding-test");
     expect(readExternalRuntimeBinding("external-binding-test")).toBeUndefined();
   });
@@ -1262,5 +1284,75 @@ describe("external CLI usage receipts", () => {
     expect(f.summary()).toMatchObject({ requests: 1, totalTokens: 10 });
     expect(() => capture()(undefined, "completed")).toThrow("identity conflict");
     expect(() => capture(join(testHome, "other-root"))).toThrow("accounting owner");
+  });
+});
+
+describe("external runtime live deltas", () => {
+  function liveRecorder(id: string) {
+    const recorder = new ExternalRuntimeSessionRecorder(id, "/tmp/project", "fixture", "codex");
+    const published: StreamEvent[] = [];
+    const failures: unknown[] = [];
+    recorder.setLiveOutput({
+      publish: (event) => published.push(event),
+      failed: (error) => failures.push(error),
+    });
+    recorder.beginTurn({ text: "synthetic input" });
+    return { recorder, published, failures };
+  }
+
+  test("deltas publish live without cursors and commit as one run with the next durable event", () => {
+    const f = liveRecorder("live-deltas");
+    const append = spyOn(SessionOutputJournal.prototype, "appendBatch");
+    try {
+      for (let i = 0; i < 130; i++)
+        expect(f.recorder.onEvent({ type: "text_delta", text: `${i},` })).toBeUndefined();
+      expect(append).not.toHaveBeenCalled();
+      expect(f.published).toHaveLength(130);
+      expect(f.published.every((event) => event.outputCursor === undefined)).toBe(true);
+      const terminal = f.recorder.onEvent({ type: "turn_complete", reason: "completed" });
+      expect(terminal?.outputCursor).toBeString();
+      expect(append.mock.calls.map(([events]) => events.map((event) => event.type))).toEqual([
+        ["text_delta", "turn_complete"],
+      ]);
+    } finally {
+      append.mockRestore();
+    }
+    const text = Array.from({ length: 130 }, (_, i) => `${i},`).join("");
+    const frames = readOutputJournal(sessionsRoot(), "live-deltas").frames;
+    expect(
+      frames.filter((frame) => frame.event?.type === "text_delta").map((frame) => frame.event),
+    ).toEqual([expect.objectContaining({ text })]);
+    expect(f.recorder.finishIfMissing().text).toBe(text);
+  });
+
+  test("an explicit flush commits pending text and announces its cursor", () => {
+    const f = liveRecorder("live-flush");
+    f.recorder.onEvent({ type: "thinking_delta", text: "reason" });
+    f.recorder.flushDeltas();
+    const checkpoint = f.published.at(-1)!;
+    expect(checkpoint).toMatchObject({ type: "output_checkpoint" });
+    const page = readOutputJournal(sessionsRoot(), "live-flush", {
+      after: undefined,
+      through: checkpoint.outputCursor,
+    });
+    expect(page.frames.at(-1)?.event).toMatchObject({ type: "thinking_delta", text: "reason" });
+    f.recorder.flushDeltas(); // nothing pending: no second checkpoint
+    expect(f.published.filter((event) => event.type === "output_checkpoint")).toHaveLength(1);
+    expect(f.failures).toEqual([]);
+  });
+
+  test("a failed timer commit reports through the live failure fence", async () => {
+    const f = liveRecorder("live-failure");
+    const append = spyOn(SessionOutputJournal.prototype, "appendBatch").mockImplementation(() => {
+      throw new Error("synthetic journal failure");
+    });
+    try {
+      f.recorder.onEvent({ type: "text_delta", text: "uncommitted" });
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+      expect(f.failures).toHaveLength(1);
+      expect(f.published.some((event) => event.type === "output_checkpoint")).toBe(false);
+    } finally {
+      append.mockRestore();
+    }
   });
 });
