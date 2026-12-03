@@ -14,13 +14,12 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { nanoid } from "nanoid";
 import type {
-  ContentBlock,
   SessionForkLineage,
   SessionState,
   TranscriptEvent,
   TranscriptEventType,
 } from "../types.js";
-import { Transcript } from "./transcript.js";
+import { Transcript, normalizeExternalToolRounds } from "./transcript.js";
 import { SessionError } from "../exceptions.js";
 import { isSessionWorkspace } from "./session-state-shape.js";
 
@@ -94,6 +93,10 @@ export function cleanupStaleForkStaging(sessionsDir: string): void {
   }
 }
 
+function hasExternalToolHistory(provider: string): boolean {
+  return provider === "codex" || provider === "claude-code";
+}
+
 export function freezeForkSnapshot(
   sourceSessionId: string,
   sourceState: SessionState,
@@ -149,77 +152,14 @@ export function freezeForkSnapshot(
   try {
     validateForkToolPairs(copiedEvents);
   } catch (error) {
-    if (
-      !(error instanceof SessionError) ||
-      (sourceState.provider !== "codex" && sourceState.provider !== "claude-code")
-    ) {
+    if (!(error instanceof SessionError) || !hasExternalToolHistory(sourceState.provider)) {
       throw error;
     }
-    replayEvents = normalizeExternalForkToolRounds(copiedEvents);
+    replayEvents = normalizeExternalToolRounds(copiedEvents);
     if (!replayEvents) throw error;
     validateForkToolPairs(replayEvents);
   }
   return { sourceState: structuredClone(sourceState), copiedEvents, replayEvents };
-}
-
-/**
- * External runtimes persist tool events as they arrive, including results
- * that arrive after a later assistant message. Core replay needs the entire
- * result batch immediately after its assistant message. Move the matching
- * tool events in the child only, within the same conversation turn.
- */
-function normalizeExternalForkToolRounds(
-  events: readonly TranscriptEvent[],
-): TranscriptEvent[] | undefined {
-  const batches = new Map<TranscriptEvent, string[]>();
-  const uses = new Map<string, TranscriptEvent>();
-  const results = new Map<string, TranscriptEvent>();
-  const pending = new Set<string>();
-  for (const event of events) {
-    if (event.type === "tool_use" || event.type === "tool_result") {
-      const id = event.data.toolCallId;
-      if (typeof id !== "string" || !id) return undefined;
-      if (event.type === "tool_use") {
-        if (uses.has(id)) return undefined;
-        uses.set(id, event);
-      } else {
-        if (!uses.has(id) || !pending.delete(id)) return undefined;
-        results.set(id, event);
-      }
-    } else if (event.type === "message" && event.data.role === "assistant") {
-      const content = event.data.content;
-      if (!Array.isArray(content)) continue;
-      const ids: string[] = [];
-      for (const block of content as ContentBlock[]) {
-        if (block.type !== "tool_use") continue;
-        if (!block.id || pending.has(block.id) || results.has(block.id)) return undefined;
-        ids.push(block.id);
-        pending.add(block.id);
-      }
-      if (ids.length > 0) batches.set(event, ids);
-    } else if (
-      pending.size > 0 &&
-      (event.type === "message" ||
-        event.type === "turn_boundary" ||
-        event.type === "summary" ||
-        event.type === "context_transfer" ||
-        event.type === "context_checkpoint" ||
-        event.type === "range_archive")
-    ) {
-      return undefined;
-    }
-  }
-  if (pending.size > 0 || uses.size !== results.size) return undefined;
-
-  const normalized: TranscriptEvent[] = [];
-  for (const event of events) {
-    if (event.type === "tool_use" || event.type === "tool_result") continue;
-    normalized.push(event);
-    const ids = batches.get(event);
-    if (!ids) continue;
-    for (const id of ids) normalized.push(uses.get(id)!, results.get(id)!);
-  }
-  return normalized;
 }
 
 /** Compaction bookkeeping rewrites what precedes it; a hand-picked copy must not carry it. */
@@ -238,12 +178,16 @@ const SELECTION_DROPPED_TYPES: ReadonlySet<TranscriptEventType> = new Set([
 export function selectForkRanges(
   events: readonly TranscriptEvent[],
   ranges: ReadonlyArray<{ fromEventId: string; toEventId: string }>,
+  provider: string,
 ): { events: TranscriptEvent[]; sourceEventCount: number } {
   const selected: TranscriptEvent[] = [];
   let sourceEventCount = 0;
   let previousEnd = -1;
   for (const range of ranges) {
-    const kept = new Set(Transcript.selectContextRange(events, range).events.map((e) => e.id));
+    const { events: kept } = Transcript.selectContextRange(events, range, {
+      includeTurnBoundaries: true,
+      normalizeExternalToolOrder: hasExternalToolHistory(provider),
+    });
     const from = events.findIndex((event) => event.id === range.fromEventId);
     const to = events.findIndex((event) => event.id === range.toEventId);
     if (from <= previousEnd) {
@@ -269,12 +213,10 @@ export function selectForkRanges(
       });
     }
     previousEnd = to;
-    for (const event of events.slice(from, to + 1)) {
+    for (const event of kept) {
       if (SELECTION_DROPPED_TYPES.has(event.type)) continue;
-      if (kept.has(event.id) || event.type === "turn_boundary") {
-        selected.push(event);
-        sourceEventCount += 1;
-      }
+      selected.push(event);
+      sourceEventCount += 1;
     }
   }
   if (sourceEventCount === 0) throw new SessionError("Invalid selection: nothing to copy");

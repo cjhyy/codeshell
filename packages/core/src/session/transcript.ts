@@ -1212,6 +1212,7 @@ export class Transcript {
   static selectContextRange(
     events: readonly TranscriptEvent[],
     range: ContextEventRange,
+    options: { includeTurnBoundaries?: boolean; normalizeExternalToolOrder?: boolean } = {},
   ): SelectedContextRange {
     const fromMatches = events
       .map((event, index) => (event.id === range.fromEventId ? index : -1))
@@ -1233,14 +1234,19 @@ export class Transcript {
     // A hand-picked range carries the conversation, not the engine's context.
     const selected = frozen.filter(
       (event) =>
-        CONTEXT_EVENT_TYPES.has(event.type) &&
-        !isContextMessageEvent(event) &&
-        !isDisplayOnlyMessageEvent(event),
+        (options.includeTurnBoundaries && event.type === "turn_boundary") ||
+        (CONTEXT_EVENT_TYPES.has(event.type) &&
+          !isContextMessageEvent(event) &&
+          !isDisplayOnlyMessageEvent(event)),
     );
-    validateSelectedToolPairs(selected);
+    const replay = options.normalizeExternalToolOrder
+      ? normalizeExternalToolRounds(selected)
+      : selected;
+    if (!replay) throw new Error("Context range contains an incomplete or mismatched tool round");
+    validateSelectedToolPairs(replay);
     return {
-      events: selected,
-      messages: Transcript.eventsToMessages(selected) as Message[],
+      events: replay,
+      messages: Transcript.eventsToMessages(replay) as Message[],
       sourceEventCount: frozen.length,
     };
   }
@@ -1444,6 +1450,72 @@ function isEngineResultReceipt(value: unknown): value is EngineResult {
     typeof usage?.completionTokens === "number" &&
     typeof usage?.totalTokens === "number"
   );
+}
+
+/**
+ * External runtimes persist tool events as they arrive, including results
+ * that arrive after a later assistant message. Core replay needs the entire
+ * result batch immediately after its assistant message. Move the matching
+ * tool events in the child only, within the same conversation turn.
+ */
+export function normalizeExternalToolRounds(
+  events: readonly TranscriptEvent[],
+): TranscriptEvent[] | undefined {
+  const batches = new Map<TranscriptEvent, string[]>();
+  const uses = new Map<string, TranscriptEvent>();
+  const results = new Map<string, TranscriptEvent>();
+  const pending = new Set<string>();
+  for (const event of events) {
+    if (event.type === "tool_use" || event.type === "tool_result") {
+      const id = event.data.toolCallId;
+      if (typeof id !== "string" || !id) return undefined;
+      if (event.type === "tool_use") {
+        if (uses.has(id)) return undefined;
+        uses.set(id, event);
+      } else {
+        if (!uses.has(id) || !pending.delete(id)) return undefined;
+        results.set(id, event);
+      }
+    } else if (event.type === "message" && event.data.role === "assistant") {
+      const content = event.data.content;
+      if (!Array.isArray(content)) continue;
+      const ids: string[] = [];
+      for (const block of content as ContentBlock[]) {
+        if (block.type !== "tool_use") continue;
+        if (
+          typeof block.id !== "string" ||
+          !block.id ||
+          pending.has(block.id) ||
+          results.has(block.id)
+        )
+          return undefined;
+        ids.push(block.id);
+        pending.add(block.id);
+      }
+      if (ids.length > 0) batches.set(event, ids);
+    } else if (
+      (pending.size > 0 || uses.size !== results.size) &&
+      (event.type === "message" ||
+        event.type === "turn_boundary" ||
+        event.type === "summary" ||
+        event.type === "context_transfer" ||
+        event.type === "context_checkpoint" ||
+        event.type === "range_archive")
+    ) {
+      return undefined;
+    }
+  }
+  if (pending.size > 0 || uses.size !== results.size) return undefined;
+
+  const normalized: TranscriptEvent[] = [];
+  for (const event of events) {
+    if (event.type === "tool_use" || event.type === "tool_result") continue;
+    normalized.push(event);
+    const ids = batches.get(event);
+    if (!ids) continue;
+    for (const id of ids) normalized.push(uses.get(id)!, results.get(id)!);
+  }
+  return normalized;
 }
 
 function validateSelectedToolPairs(events: readonly TranscriptEvent[]): void {

@@ -1922,7 +1922,11 @@ export class SessionManager {
       throw new SessionError("Selection fork requires at least one source event range");
     }
     const source = this.resume(sourceSessionId);
-    const selected = selectForkRanges(this.readSourceEvents(sourceSessionId), options.ranges);
+    const selected = selectForkRanges(
+      this.readSourceEvents(sourceSessionId),
+      options.ranges,
+      source.state.provider,
+    );
     const targetSessionId = options.targetSessionId ?? nanoid(16);
     const createdAt = Date.now();
     const lineage: SessionForkLineage = {
