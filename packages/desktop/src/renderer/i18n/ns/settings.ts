@@ -62,7 +62,7 @@ export const settingsNs = {
         inputTitle: "电脑输入控制",
         inputRunning:
           "AI 可以发送键盘和鼠标输入。你正在操作时，会前置应用或移动指针的输入会自动等待。",
-        inputStopped: "已停止：AI 不会再发送任何键盘或鼠标输入，直到你点继续。",
+        inputStopped: "新输入已暂停，点击“继续”后恢复。已提交给驱动的操作可能继续到结束。",
         inputForegroundHeld: "Mimi 聊天打开期间，会前置应用或移动指针的输入暂停。",
         inputUserActive: "检测到你正在使用键盘或鼠标。",
         inputStop: "停止电脑操作",
@@ -1308,7 +1308,8 @@ export const settingsNs = {
         inputTitle: "Computer input control",
         inputRunning:
           "The AI may send keyboard and mouse input. While you are using the computer, input that brings an app forward or moves the pointer waits.",
-        inputStopped: "Stopped: the AI sends no keyboard or mouse input until you resume.",
+        inputStopped:
+          "New input is paused until you resume. Actions already sent to the driver may finish.",
         inputForegroundHeld:
           "While the Mimi chat is open, input that brings an app forward or moves the pointer is paused.",
         inputUserActive: "You are using the keyboard or mouse.",

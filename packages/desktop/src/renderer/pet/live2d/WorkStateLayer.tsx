@@ -36,7 +36,7 @@ const ELEMENT_ACTIONS = new Set(["click", "type", "key", "scroll", "drag"]);
 export function baseWorkOverlays(
   state: Pick<MimiCompanionState, "stage" | "work" | "activity" | "target" | "visible">,
   label: (key: "held" | "background" | "step", count?: number) => string,
-  options: { highlights?: boolean } = {},
+  options: { highlights?: boolean; approaching?: boolean } = {},
 ): WorkOverlay[] {
   const work = state.work;
   const { activity } = state;
@@ -78,7 +78,7 @@ export function baseWorkOverlays(
     if (activity.action === "type")
       overlays.push({ id: `focus-${activity.id}`, kind: "focus-glow", rect: element, tone });
   }
-  if (live && activity.action === "click" && state.target)
+  if (live && !options.approaching && activity.action === "click" && state.target)
     overlays.push({ id: `ripple-${activity.id}`, kind: "ripple", point: state.target, tone });
   if (activity.action === "complete" && frame)
     overlays.push({ id: "check", kind: "check", rect: frame, tone: "done" });
@@ -96,8 +96,10 @@ function box(rect: MimiCompanionRect): React.CSSProperties {
 /** Draws overlays with transform/opacity only; never intercepts the pointer. */
 export function WorkStateLayer(props: {
   state: MimiCompanionState;
+  lockRef?: React.Ref<HTMLDivElement>;
   extra?: readonly WorkOverlay[];
   highlights?: boolean;
+  approaching?: boolean;
 }) {
   const { t } = useT();
   const label = (key: "held" | "background" | "step", count?: number) =>
@@ -107,7 +109,10 @@ export function WorkStateLayer(props: {
         ? t("pet.companion.windowOutOfSight")
         : t("pet.companion.stepCount", { count: count ?? 0 });
   const overlays = [
-    ...baseWorkOverlays(props.state, label, { highlights: props.highlights }),
+    ...baseWorkOverlays(props.state, label, {
+      highlights: props.highlights,
+      approaching: props.approaching,
+    }),
     ...(props.highlights === false ? [] : (props.extra ?? [])),
   ];
   if (!overlays.length) return null;
@@ -117,6 +122,8 @@ export function WorkStateLayer(props: {
         <div
           key={overlay.id}
           className={`mimi-work__${overlay.kind}`}
+          ref={overlay.kind === "lock-on" ? props.lockRef : undefined}
+          data-activity-id={overlay.kind === "lock-on" ? props.state.activity.id : undefined}
           data-tone={overlay.tone}
           style={
             overlay.rect

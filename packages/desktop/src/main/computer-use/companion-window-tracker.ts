@@ -169,6 +169,7 @@ export class CompanionWindowTracker {
   private timer?: ReturnType<typeof setTimeout>;
   private inFlight?: Promise<DriverWindow[] | undefined>;
   private lastWatch = Number.NEGATIVE_INFINITY;
+  private typingCueActive = false;
   private closed = false;
   private readonly now: () => number;
 
@@ -190,13 +191,29 @@ export class CompanionWindowTracker {
         this.reported.delete(oldest);
       }
     }
-    if (!this.timer) this.schedule();
+    this.schedule();
   }
 
-  /** The last known visibility of a window, if it has been read recently. */
+  /** Track layout more closely while an anchored edit is active. */
+  setTypingCueActive(active: boolean): void {
+    if (this.closed || active === this.typingCueActive) return;
+    this.typingCueActive = active;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.schedule();
+  }
+
+  /** Last observed visibility, including while the polling loop is idle. */
   visibility(target: WindowTarget): WindowChange | undefined {
     if (target.windowId === undefined) return undefined;
     return this.reported.get(`${target.pid}:${target.windowId}`);
+  }
+
+  /** A window can be covered or uncovered between polls. Refresh it before
+   * presenting an input cue and keep the last verdict if the read fails. */
+  async inputVisibility(target: WindowTarget): Promise<WindowChange | undefined> {
+    await this.windows(0);
+    return this.visibility(target);
   }
 
   /** Windows no older than `maxAgeMs`, reading again when needed. */
@@ -260,13 +277,18 @@ export class CompanionWindowTracker {
   }
 
   private schedule(): void {
-    if (this.closed) return;
-    this.timer = setTimeout(() => {
-      this.timer = undefined;
-      if (this.closed) return;
-      if (this.now() - this.lastWatch > (this.options.idleMs ?? 5_000)) return;
-      void this.read().finally(() => this.schedule());
-    }, this.options.intervalMs ?? 200);
+    if (this.closed || this.timer) return;
+    const interval = this.options.intervalMs ?? 200;
+    this.timer = setTimeout(
+      () => {
+        this.timer = undefined;
+        if (this.closed) return;
+        if (!this.typingCueActive && this.now() - this.lastWatch > (this.options.idleMs ?? 5_000))
+          return;
+        void this.read().finally(() => this.schedule());
+      },
+      this.typingCueActive ? Math.min(interval, 100) : interval,
+    );
     this.timer.unref?.();
   }
 }

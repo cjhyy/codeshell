@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { CuaActivityTracker, cuaElementKind } from "./cua-activity.js";
+import {
+  CuaActivityTracker,
+  cuaElementKind,
+  hasInputTargetCue,
+  targetCueTimeoutMs,
+} from "./cua-activity.js";
 import {
   CompanionWindowTracker,
   frontWindow,
@@ -20,6 +25,52 @@ const response = (id: string | number, structuredContent: unknown = {}) => ({
   jsonrpc: "2.0",
   id,
   result: { structuredContent, content: [] },
+});
+
+test("a visible scroll only waits for its short paint cue when the target is known", () => {
+  const cue = {
+    phase: "start",
+    action: "scroll",
+    windowId: 20,
+    capture: false,
+    target: { x: 90, y: 80 },
+  } as const;
+  expect(hasInputTargetCue(cue)).toBe(true);
+  expect(targetCueTimeoutMs(cue.action)).toBeLessThan(targetCueTimeoutMs("click"));
+  expect(hasInputTargetCue({ ...cue, target: undefined })).toBe(false);
+  expect(hasInputTargetCue({ ...cue, visibility: "hidden" })).toBe(false);
+  expect(hasInputTargetCue({ ...cue, phase: "end" })).toBe(false);
+});
+
+test("a window drag with observed pixel geometry can wait at its starting point", () => {
+  const tracker = new CuaActivityTracker("drag");
+  observe(tracker);
+  const drag = tracker.begin(
+    request(2, "drag", {
+      pid: 10,
+      window_id: 20,
+      from_x: 40,
+      from_y: 50,
+      to_x: 150,
+      to_y: 60,
+    }),
+  )!;
+  expect(drag.target).toEqual({ x: 180, y: 300 });
+  expect(hasInputTargetCue(drag)).toBe(true);
+});
+
+test("a key waits for a painted cue only at an observed element", () => {
+  const tracker = new CuaActivityTracker("key");
+  const window = { pid: 10, window_id: 20 };
+  observe(tracker);
+  const anchored = tracker.begin(
+    request(2, "press_key", { ...window, key: "right", element_token: "s12345678:1" }),
+  )!;
+  expect(anchored.targetSource).toBe("element");
+  expect(hasInputTargetCue(anchored)).toBe(true);
+  expect(hasInputTargetCue({ ...anchored, visibility: "hidden" })).toBe(false);
+  const shortcut = tracker.begin(request(3, "press_key", { ...window, key: "escape" }))!;
+  expect(hasInputTargetCue(shortcut)).toBe(false);
 });
 
 function observe(tracker: CuaActivityTracker, id: string | number = 1, overrides = {}) {
@@ -48,6 +99,144 @@ function observe(tracker: CuaActivityTracker, id: string | number = 1, overrides
 }
 
 describe("CuaActivityTracker", () => {
+  test("a thin AX frame cannot place a click cue, but a fresh visible frame can", () => {
+    const tracker = new CuaActivityTracker("clipped");
+    const target = { pid: 10, window_id: 20 };
+    const args = { element_token: "s12345678:1" };
+    observe(tracker, 1, {
+      elements: [{ ...args, role: "AXCheckBox", frame: { x: 180, y: 280, w: 13, h: 1 } }],
+    });
+    const direct = tracker.begin(request(2, "click", { ...target, ...args }))!;
+    expect(direct).toMatchObject({ action: "working", element: "button" });
+    expect(direct.target).toBeUndefined();
+    expect(direct.avoidRect).toBeUndefined();
+    expect(hasInputTargetCue(direct)).toBe(false);
+
+    tracker.finish(response(2));
+    observe(tracker, 3, {
+      elements: [{ ...args, role: "AXCheckBox", frame: { x: 180, y: 280, w: 13, h: 14 } }],
+    });
+    const visible = tracker.begin(request(4, "click", { ...target, ...args }))!;
+    expect(visible).toMatchObject({ action: "click", target: { x: 186.5, y: 287 } });
+    expect(hasInputTargetCue(visible)).toBe(true);
+  });
+
+  test("popup options use the menu click cue for direct and one-step batch writes", () => {
+    const tracker = new CuaActivityTracker("select");
+    const target = { pid: 10, window_id: 20 };
+    const args = { element_token: "s12345678:1", value: "Two" };
+    observe(tracker, 1, {
+      elements: [
+        {
+          ...args,
+          role: "AXPopUpButton",
+          frame: { x: 200, y: 300, w: 60, h: 24 },
+        },
+      ],
+    });
+    const direct = tracker.begin(request(2, "set_value", { ...target, ...args }));
+    const expected = { action: "click", element: "menu", target: { x: 230, y: 312 } };
+    expect(direct).toMatchObject(expected);
+    tracker.finish(response(2));
+    observe(tracker, 3, {
+      elements: [
+        {
+          element_token: args.element_token,
+          role: "AXPopUpButton",
+          frame: { x: 200, y: 300, w: 60, h: 24 },
+        },
+      ],
+    });
+    expect(
+      tracker.begin(request(4, "run_steps", { ...target, steps: [{ set_value: args }] })),
+    ).toMatchObject(expected);
+  });
+
+  test.each(["direct", "one-step batch"])(
+    "a %s write respects observed field writability",
+    (mode) => {
+      for (const [enabled, valueSettable] of [
+        [false, undefined],
+        [true, false],
+        [true, true],
+        [true, undefined],
+        [undefined, undefined],
+      ] as const) {
+        const tracker = new CuaActivityTracker("value-write");
+        observe(tracker, 1, {
+          elements: [
+            {
+              element_token: "s12345678:1",
+              enabled,
+              value_settable: valueSettable,
+              role: "AXTextField",
+              frame: { x: 200, y: 300, w: 60, h: 24 },
+            },
+          ],
+        });
+        const target = { pid: 10, window_id: 20 };
+        const set_value = { element_token: "s12345678:1", value: "typed" };
+        const event = tracker.begin(
+          mode === "direct"
+            ? request(2, "set_value", { ...target, ...set_value })
+            : request(2, "run_steps", { ...target, steps: [{ set_value }] }),
+        )!;
+        const blocked = enabled === false || valueSettable === false;
+        expect(hasInputTargetCue(event)).toBe(!blocked);
+        expect(event.action).toBe(blocked ? "observe" : "type");
+        if (blocked) {
+          expect(event.target).toBeUndefined();
+          expect(event.avoidRect).toBeUndefined();
+        }
+        expect(tracker.finish(response(2))?.phase).toBe("end");
+        const following = tracker.begin(request(3, "set_value", { ...target, ...set_value }));
+        expect(following?.target).toBeUndefined();
+      }
+    },
+  );
+
+  test.each([false, true, undefined])(
+    "a directly targeted click uses the observed enabled state (%s)",
+    (enabled) => {
+      const tracker = new CuaActivityTracker("click");
+      observe(tracker, 1, {
+        elements: [
+          {
+            element_token: "s12345678:1",
+            role: "AXButton",
+            enabled,
+            value_settable: false,
+            frame: { x: 200, y: 300, w: 60, h: 24 },
+          },
+        ],
+      });
+      const event = tracker.begin(
+        request(2, "click", { pid: 10, window_id: 20, element_token: "s12345678:1" }),
+      )!;
+      expect(event.action).toBe(enabled === false ? "observe" : "click");
+      expect(event.lane).toBe("background");
+      expect(event.target).toEqual(enabled === false ? undefined : { x: 230, y: 312 });
+      expect(hasInputTargetCue(event)).toBe(enabled !== false);
+    },
+  );
+
+  test("known slider assignments use a neutral cue for direct calls", () => {
+    const tracker = new CuaActivityTracker("slider");
+    const target = { pid: 10, window_id: 20 };
+    const value = "8";
+    const frame = { x: 200, y: 300, w: 60, h: 24 };
+    observe(tracker, 1, {
+      elements: [{ element_token: "s12345678:1", role: "AXSlider", frame }],
+    });
+    const expected = { action: "working", element: "slider", target: { x: 230, y: 312 } };
+    const direct = tracker.begin(
+      request(2, "set_value", { ...target, element_token: "s12345678:1", value }),
+    )!;
+    expect(direct).toMatchObject(expected);
+    expect(hasInputTargetCue(direct)).toBe(false);
+    tracker.finish(response(2));
+  });
+
   test("reserves a code editor's enclosing region without moving its native AX target", () => {
     const tracker = new CuaActivityTracker("proxy");
     observe(tracker, 1, {
@@ -263,6 +452,43 @@ describe("CuaActivityTracker", () => {
     ).toBeUndefined();
   });
 
+  test("explicit macOS window zooms stay visible; ambiguous captures keep the barrier", () => {
+    const tracker = new CuaActivityTracker("proxy");
+    const zoom = { window_id: 41, x1: 10, y1: 10, x2: 30, y2: 30 };
+    expect(tracker.begin(request(1, "zoom", zoom))).toMatchObject({
+      action: "observe",
+      capture: process.platform !== "darwin",
+    });
+    expect(tracker.begin(request(2, "zoom", { pid: 6 }))?.capture).toBe(true);
+    expect(tracker.begin(request(3, "zoom", { ...zoom, scope: "desktop" }))?.capture).toBe(true);
+    expect(
+      tracker.begin(request(4, "zoom", { ...zoom, target: { kind: "desktop" } }))?.capture,
+    ).toBe(true);
+  });
+
+  test("keeps exact window verification visible for metadata and macOS window images", () => {
+    const tracker = new CuaActivityTracker("proxy");
+    const verify = { pid: 6, window_id: 41, expect: [{ window: { exists: true } }] };
+    expect(tracker.begin(request(1, "verify_state", verify))).toMatchObject({
+      action: "observe",
+      capture: false,
+    });
+    expect(
+      tracker.begin(request(2, "verify_state", { ...verify, include_screenshot: false }))?.capture,
+    ).toBe(false);
+    expect(
+      tracker.begin(request(3, "verify_state", { ...verify, include_screenshot: true }))?.capture,
+    ).toBe(process.platform !== "darwin");
+    expect(tracker.begin(request(4, "verify_state", { window_id: 41 }))?.capture).toBe(true);
+    expect(tracker.begin(request(5, "verify_state", { pid: 6 }))?.capture).toBe(true);
+    expect(
+      tracker.begin(request(6, "verify_state", { ...verify, scope: "desktop" }))?.capture,
+    ).toBe(true);
+    expect(
+      tracker.begin(request(7, "verify_state", { ...verify, include_screenshot: "true" }))?.capture,
+    ).toBe(true);
+  });
+
   test("never projects content and conservatively hides for unknown or composite invocations", () => {
     const tracker = new CuaActivityTracker("proxy");
     for (const [i, name] of ["page", "run_script", "browser_click", "future_tool"].entries()) {
@@ -298,7 +524,7 @@ describe("CuaActivityTracker", () => {
     const batch = { steps: [{ click: { element_token: "s00000001:1" } }] };
     const plain = tracker.begin(request(12, "run_steps", batch));
     expect(plain).toMatchObject({
-      action: "working",
+      action: "click",
       capture: false,
       lane: "background",
       batch: { total: 1 },
@@ -308,6 +534,20 @@ describe("CuaActivityTracker", () => {
         ?.capture,
     ).toBe(false);
     expect(tracker.begin(request(14, "run_steps", { ...batch, observe: {} }))?.capture).toBe(false);
+    expect(
+      tracker.begin(
+        request(15, "run_steps", {
+          steps: [{ tool: "set_value", args: { value: "example" } }],
+        }),
+      )?.action,
+    ).toBe("type");
+    expect(
+      tracker.begin(
+        request(16, "run_steps", {
+          steps: [{ ...batch.steps[0], wait_for: { name: "pending" } }],
+        }),
+      )?.action,
+    ).toBe("working");
   });
 
   test("correlates numeric and string RPC ids separately and ignores notifications", () => {
@@ -592,6 +832,34 @@ describe("CompanionWindowTracker", () => {
     expect(windowVisibility(half, { pid: 10, windowId: 1 }).visibility).toBe("visible");
   });
 
+  test("input cues see both cover and uncover before the next poll", async () => {
+    const target = { pid: 10, windowId: 1 };
+    const form = row(1, 1, [0, 0, 100, 100]);
+    const cover = row(2, 2, [0, 0, 100, 100]);
+    let listing = parseDriverWindows([form]);
+    let reads = 0;
+    const tracker = new CompanionWindowTracker({
+      query: async () => {
+        reads++;
+        return listing;
+      },
+      onChange() {},
+    });
+    try {
+      tracker.watch(target);
+      await tracker.windows(0);
+      listing = parseDriverWindows([form, cover]);
+      expect((await tracker.inputVisibility(target))?.visibility).toBe("hidden");
+      listing = undefined;
+      expect((await tracker.inputVisibility(target))?.visibility).toBe("hidden");
+      listing = parseDriverWindows([form]);
+      expect((await tracker.inputVisibility(target))?.visibility).toBe("visible");
+      expect(reads).toBe(4);
+    } finally {
+      tracker.close();
+    }
+  });
+
   test("polls while input flows, reports only changes, then goes idle", async () => {
     let clock = 0;
     let listing: DriverWindow[] = parseDriverWindows([row(1, 1, [0, 0, 100, 100])])!;
@@ -623,6 +891,39 @@ describe("CompanionWindowTracker", () => {
     expect(queries - before).toBeLessThanOrEqual(1);
     tracker.close();
     expect(await tracker.windows(0)).toBeUndefined();
+  });
+
+  test("an anchored edit brings forward polling and can end after the idle deadline", async () => {
+    let clock = 0;
+    let reads = 0;
+    let observed!: (change: WindowChange) => void;
+    const updated = new Promise<WindowChange>((resolve) => (observed = resolve));
+    const tracker = new CompanionWindowTracker({
+      query: async () => {
+        reads++;
+        return parseDriverWindows([row(1, 1, [0, 0, 80, 100])]);
+      },
+      onChange: observed,
+      intervalMs: 5_000,
+      idleMs: 1_000,
+      now: () => clock,
+    });
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      tracker.watch({ pid: 10, windowId: 1 });
+      clock = 2_000;
+      tracker.setTypingCueActive(true);
+      const timeoutResult = new Promise<undefined>((resolve) => {
+        timeout = setTimeout(resolve, 1_500);
+      });
+      expect(await Promise.race([updated, timeoutResult])).toMatchObject({ frame: { width: 80 } });
+      tracker.setTypingCueActive(false);
+      await new Promise((resolve) => setTimeout(resolve, 135));
+      expect(reads).toBe(1);
+    } finally {
+      clearTimeout(timeout);
+      tracker.close();
+    }
   });
 
   test("an inconclusive window read cannot release a confirmed hold", async () => {

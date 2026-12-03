@@ -72,6 +72,7 @@ beforeEach(() => {
       return () => {};
     },
     ready() {},
+    targetPainted() {},
     interaction: (phase) => interactions.push(phase),
     move: (position) => moves.push(position),
     openChat: async () => {
@@ -442,6 +443,8 @@ describe("pointer on the character", () => {
         String(props(node).className).startsWith("mimi-pose-body"),
       );
       expect(outline).toBeDefined();
+      const image = elements(container).find((node) => props(node).className === "mimi-pose");
+      expect(image?.parentNode).toBe(outline?.parentNode);
       // The image rectangle itself never takes the pointer once there is an outline.
       expect(props(poseBody)["data-hit"]).toBeUndefined();
       expect(props(outline).style.clipPath).toStartWith("polygon(");
@@ -509,6 +512,110 @@ describe("work state overlays", () => {
   });
 });
 
+test("a covered edit resumes its keyboard only while the same edit is active", async () => {
+  await mount();
+  const edit: MimiCompanionState = {
+    ...state,
+    activity: { id: "edit", action: "type", phase: "start", startedAt: Date.now() },
+  };
+  const covered: MimiCompanionState = { ...edit, work: { visibility: "hidden" } };
+  const hasKeyboard = () =>
+    elements(container).some((node) => props(node).className?.startsWith("mimi-keyboard"));
+
+  await act(async () => receiveState(edit));
+  expect(hasKeyboard()).toBe(true);
+  await act(async () => receiveState(covered));
+  expect(hasKeyboard()).toBe(false);
+  await act(async () => receiveState(edit));
+  expect(hasKeyboard()).toBe(true);
+
+  await act(async () => receiveState(covered));
+  await act(async () => receiveState({ ...edit, activity: { ...edit.activity, phase: "end" } }));
+  expect(hasKeyboard()).toBe(false);
+  await act(async () => receiveState({ ...edit, activity: { ...edit.activity, id: "next-edit" } }));
+  expect(hasKeyboard()).toBe(true);
+});
+
+test.each([
+  ["type", false],
+  ["type", true],
+  ["click", false],
+  ["click", true],
+] as const)("a %s cue only lingers after success (failed: %s)", async (action, failed) => {
+  await mount();
+  const input: MimiCompanionState = {
+    ...state,
+    activity: { id: "input", action, phase: "start", startedAt: Date.now() },
+  };
+  const cueShown = () => elements(container).some((node) => props(node)["data-action"] === action);
+  await act(async () => receiveState(input));
+  expect(cueShown()).toBe(true);
+  await act(async () =>
+    receiveState({
+      ...input,
+      activity: { ...input.activity, phase: "end", ...(failed ? { failed: true } : {}) },
+    }),
+  );
+  expect(cueShown()).toBe(!failed);
+});
+
+test("a scroll without a target shows its direction on the character", async () => {
+  await mount();
+  const scrolling: MimiCompanionState = {
+    ...state,
+    appearance: "maki-sprite",
+    activity: {
+      id: "wheel",
+      action: "scroll",
+      scrollDirection: "up",
+      phase: "start",
+      startedAt: Date.now(),
+    },
+  };
+  const badge = () => elements(container).find((node) => props(node).role === "status");
+  const marker = () =>
+    elements(container).some((node) => props(node).className === "mimi-target mimi-target--scroll");
+  await act(async () => receiveState(scrolling));
+  expect(props(badge())["data-scroll-direction"]).toBe("up");
+
+  const targeted = { ...scrolling, target: { x: 200, y: 300 } };
+  await act(async () => receiveState(targeted));
+  expect(props(badge())["data-scroll-direction"]).toBeUndefined();
+  expect(marker()).toBe(true);
+
+  await act(async () => receiveState({ ...targeted, preferences: { highlights: false } }));
+  expect(props(badge())["data-scroll-direction"]).toBeUndefined();
+  expect(marker()).toBe(false);
+  expect(elements(container).some((node) => props(node)["data-action"] === "scroll")).toBe(true);
+
+  await act(async () => receiveState(targeted));
+  expect(marker()).toBe(true);
+});
+
+test("stopping control clears the gesture before the tool finishes", async () => {
+  await mount();
+  const edit: MimiCompanionState = {
+    ...state,
+    activity: { id: "edit", action: "type", phase: "start", startedAt: Date.now() },
+  };
+  const hasKeyboard = () =>
+    elements(container).some((node) => props(node).className?.startsWith("mimi-keyboard"));
+
+  await act(async () => receiveState(edit));
+  expect(hasKeyboard()).toBe(true);
+  await act(async () =>
+    receiveState({ ...edit, control: { stopped: true, foregroundHeld: false, userActive: false } }),
+  );
+  const status = elements(container).find((node) => props(node).role === "status");
+  expect(props(status)["data-notice"]).toBe("true");
+  expect(hasKeyboard()).toBe(false);
+
+  await act(async () => receiveState(edit));
+  expect(hasKeyboard()).toBe(false);
+  await act(async () => receiveState({ ...edit, activity: { ...edit.activity, id: "next-edit" } }));
+  expect(hasKeyboard()).toBe(true);
+});
+
 describe("motion loop in a half-browser environment", () => {
   test("frames without cancelAnimationFrame never start the engine loop", async () => {
     const { useCompanionMotion } = await import("./useCompanionMotion");
@@ -532,6 +639,7 @@ describe("motion loop in a half-browser environment", () => {
           reducedMotion: false,
           dragging: false,
           root: ref,
+          lock: ref,
           pose: ref,
           effects: ref,
         });
@@ -544,4 +652,50 @@ describe("motion loop in a half-browser environment", () => {
       if (hadCancel) g.cancelAnimationFrame = savedCancel;
     }
   });
+});
+
+test("a painted click outline can release input while the character is still traveling", async () => {
+  const frames = new Map<number, FrameRequestCallback>();
+  let frameId = 0;
+  let now = 0;
+  const painted: string[] = [];
+  replace(globalThis, "requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frames.set(++frameId, callback);
+    return frameId;
+  });
+  replace(globalThis, "cancelAnimationFrame", (id: number) => frames.delete(id));
+  replace(performance, "now", () => now);
+  replace(window, "setInterval", setInterval);
+  replace(window, "clearInterval", clearInterval);
+  replace(window, "matchMedia", () => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  replace(window.mimiCompanion, "targetPainted", (id: string) => painted.push(id));
+  const step = () =>
+    act(async () => {
+      now += 1000 / 60;
+      const callbacks = [...frames.values()];
+      frames.clear();
+      callbacks.forEach((callback) => callback(now));
+    });
+  await mount();
+  const input: MimiCompanionState = {
+    ...state,
+    position: { x: 980, y: 210 },
+    target: { x: 1110, y: 280 },
+    stage: { element: { x: 1080, y: 265, width: 60, height: 30 } },
+    activity: { id: "known-click", action: "click", phase: "start", startedAt: Date.now() },
+  };
+  await act(async () => receiveState(input));
+  await step();
+  expect(painted).toEqual([]);
+  await step();
+  expect(painted).toEqual(["known-click"]);
+  const character = elements(container).find((node) => props(node)["data-segment"] === "travel");
+  expect(character).toBeDefined();
+  expect(props(character)["data-gesture-id"]).toBeUndefined();
+  await step();
+  expect(painted).toEqual(["known-click"]);
 });

@@ -1,4 +1,4 @@
-import { companionSize } from "../../shared/mimi-companion.js";
+import { companionSize, companionWidth } from "../../shared/mimi-companion.js";
 
 export interface CompanionDisplayBounds {
   x: number;
@@ -19,7 +19,7 @@ export function companionPlacement(
   obstructed?: boolean;
 } {
   const height = companionSize(size);
-  const width = height * 0.7;
+  const width = companionWidth(height);
   const local = target ? { x: target.x - display.x, y: target.y - display.y } : undefined;
   const clamp = (value: number, max: number) => Math.max(12, Math.min(Math.max(12, max), value));
   // Keep the character beside the target. The actor never covers the input point.

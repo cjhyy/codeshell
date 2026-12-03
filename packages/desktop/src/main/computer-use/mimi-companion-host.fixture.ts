@@ -101,7 +101,10 @@ class FakeWindow extends EventEmitter {
   }
   setFocusable() {}
   setAlwaysOnTop() {}
-  moveTop() {}
+  raises = 0;
+  moveTop() {
+    this.raises++;
+  }
   workspaces: unknown[] = [];
   setVisibleOnAllWorkspaces(...args: unknown[]) {
     this.workspaces.push(args);
@@ -268,13 +271,50 @@ try {
       assert(win.destroyed);
       break;
     }
+    case "covered-cue-releases-input": {
+      const win = await present();
+      const op = {
+        id: "covered-input",
+        phase: "start",
+        action: "type",
+        capture: false,
+        pid: 3,
+        windowId: 4,
+        targetSource: "element",
+        target: { x: 380, y: 300 },
+        avoidRect: { x: 300, y: 280, width: 160, height: 40 },
+        element: "text",
+      } as const;
+      const receipt = bus.publish(op);
+      await tick();
+      assert.equal(latestState(win).activity.id, op.id);
+      bus.publishNotice({ kind: "window", pid: 3, windowId: 4, visibility: "hidden" });
+      assert.equal(latestState(win).work.visibility, "hidden");
+      assert.equal(await Promise.race([receipt, tick().then(() => "still waiting")]), undefined);
+      bus.publishNotice({
+        kind: "window",
+        pid: 3,
+        windowId: 4,
+        visibility: "visible",
+        frame: { x: 100, y: 100, width: 800, height: 600 },
+      });
+      const next = bus.publish({ ...op, id: "visible-input" });
+      await tick();
+      // A late frame from the covered operation cannot release the new cue.
+      ipcMain.emit("mimiCompanion:targetPainted", event(win), op.id);
+      assert.equal(await Promise.race([next, tick().then(() => "still waiting")]), "still waiting");
+      ipcMain.emit("mimiCompanion:targetPainted", event(win), "visible-input");
+      assert.equal(await Promise.race([next, tick().then(() => "still waiting")]), undefined);
+      break;
+    }
     case "close-cleans-listeners": {
       const win = await present();
       await host.startPreview();
       assert.equal(busSubscriptions, 1);
       assert.equal(gateListeners.size, 1);
       assert.equal(handlers.size, 5);
-      assert.equal(ipcMain.eventNames().length, 8);
+      assert.equal(ipcMain.eventNames().length, 9);
+      assert.equal(ipcMain.listenerCount("mimiCompanion:targetPainted"), 1);
       assert.equal(screen.listenerCount("display-removed"), 1);
       assert.equal(app.listenerCount("browser-window-focus"), 1);
       await host.close();
@@ -293,6 +333,8 @@ try {
     }
     case "chat-and-badge-beside-character": {
       const win = await present();
+      const originalShows = win.shows;
+      const originalRaises = win.raises;
       const drawn = latestState(win);
       const origin = drawn.windowOrigin ?? { x: 0, y: 0 };
       // Clicking her hands the chat where she stands, so it opens beside her.
@@ -315,6 +357,8 @@ try {
       assert.equal(activityCalls.length, 1, "only her own overlay opens the work list");
       host.setAttention({ running: 0, needsAction: 0, unread: 0 });
       assert.equal(latestState(win).attention, undefined, "nothing to show hides the badge");
+      assert.equal(win.shows, originalShows, "badge updates must not re-show a visible panel");
+      assert.equal(win.raises, originalRaises, "badge updates must not reorder native windows");
       break;
     }
     case "menu-resize-and-dock-reach-presence": {

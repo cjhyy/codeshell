@@ -1,7 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import type { MimiCompanionApi, MimiCompanionState } from "../../../shared/mimi-companion";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  companionWidth,
+  type MimiCompanionApi,
+  type MimiCompanionState,
+} from "../../../shared/mimi-companion";
 import { effectAction, SPRITE_EFFECTS, type CharacterRenderer } from "./character-renderer";
-import { companionLocomotion } from "./companion-locomotion";
 import { companionActionLabel, companionYields } from "./companion-pose";
 import { companionCueDuration } from "./sprite-animation";
 import { CompanionBadge, CompanionHandoff } from "./CompanionBubbles";
@@ -31,16 +34,22 @@ export const CHARACTER_RENDERERS: Record<MimiCompanionState["appearance"], Chara
     label: "Shiro 姿势集",
     Actor: PoseActor,
     effects: SPRITE_EFFECTS,
-    pace: "fly",
   },
   "maki-sprite": {
     id: "maki-sprite",
     label: "Maki 姿势集",
     Actor: PoseActor,
     effects: SPRITE_EFFECTS,
-    pace: "fly",
   },
 };
+
+const scrollArrows = { up: "↑", down: "↓", left: "←", right: "→" } as const;
+const scrollPose = {
+  up: { peak: "translateY(-8px) scaleY(1.05)", held: "translateY(-2px)" },
+  down: { peak: "translateY(8px) scaleY(0.95)", held: "translateY(2px)" },
+  left: { peak: "translateX(-7px) rotate(-9deg)", held: "translateX(-2px) rotate(-2deg)" },
+  right: { peak: "translateX(7px) rotate(9deg)", held: "translateX(2px) rotate(2deg)" },
+} as const;
 
 export function MimiCompanionWindow() {
   const [state, setState] = useState<MimiCompanionState | null>(null);
@@ -52,20 +61,24 @@ export function MimiCompanionWindow() {
   /** The activity whose move just made contact; shows the impact burst. */
   const [impact, setImpact] = useState<string | null>(null);
   const impactTimer = useRef<number | undefined>(undefined);
-  const lastPosition = useRef<{ x: number; y: number } | undefined>(undefined);
   const rootRef = useRef<HTMLDivElement>(null);
+  const lockRef = useRef<HTMLDivElement>(null);
   const poseRef = useRef<HTMLDivElement>(null);
+  const scrollPoseRef = useRef<HTMLDivElement>(null);
+  const previousScrollPose = useRef("none");
   const effectsRef = useRef<HTMLDivElement>(null);
   const [cueActivity, setCueActivity] = useState<MimiCompanionState["activity"] | null>(null);
   const currentCue = useRef<MimiCompanionState["activity"] | null>(null);
   const cueTimer = useRef<number | undefined>(undefined);
-  /** The one-shot gesture whose budget waits on the character's arrival. */
-  const oneShot = useRef<string | undefined>(undefined);
+  const pausedCue = useRef<string | undefined>(undefined);
   const seenActivities = useRef(new Set<string>());
   const [reducedMotion, setReducedMotion] = useState(
     () => window.matchMedia("(prefers-reduced-motion: reduce)").matches,
   );
   const visible = Boolean(state && (state.enabled || state.preview) && state.visible);
+  const inputStopped = state?.control?.stopped === true;
+  const failedCue = state?.activity.phase === "end" && state.activity.failed === true;
+  const workPaused = Boolean(state?.work?.visibility || state?.work?.held);
   const {
     hovered,
     held,
@@ -91,6 +104,7 @@ export function MimiCompanionWindow() {
     reducedMotion,
     dragging: !!dragPosition,
     root: rootRef,
+    lock: lockRef,
     pose: poseRef,
     effects: effectsRef,
   });
@@ -146,9 +160,23 @@ export function MimiCompanionWindow() {
       setCueActivity(activity);
       cueTimer.current = duration === undefined ? undefined : window.setTimeout(stop, duration);
     };
-    if (humanActive || !visible) {
+    if (humanActive || !visible || inputStopped || failedCue) {
+      pausedCue.current = undefined;
       remember();
       stop();
+      return;
+    }
+    if (workPaused) {
+      pausedCue.current = activity.id;
+      stop();
+      return;
+    }
+    const resumed = pausedCue.current === activity.id;
+    pausedCue.current = undefined;
+    // A covered operation can end and clear its visibility notice together.
+    // Only resume the gesture if that operation is still in progress.
+    if (resumed && activity.phase === "end") {
+      remember();
       return;
     }
     // Looping effects (typing, scrolling, dragging…) last as long as their
@@ -176,7 +204,7 @@ export function MimiCompanionWindow() {
       return;
     }
     stop();
-    if (seenActivities.current.has(activity.id)) return;
+    if (!resumed && seenActivities.current.has(activity.id)) return;
     remember();
     if (activity.action === "type" || (sustained && activity.phase === "start")) {
       // Fast input can begin/end within one React render; its real completion
@@ -184,53 +212,50 @@ export function MimiCompanionWindow() {
       play(activity.phase === "end" ? tail : undefined);
       return;
     }
-    // Runs before the travel effect below, so lastPosition is still the origin.
-    const trip = companionLocomotion(lastPosition.current, state.position, {
-      reducedMotion,
-      immediate: Boolean(state.avoidInput) || !visible,
-      pace: CHARACTER_RENDERERS[state.appearance]?.pace,
-    });
-    const arrival = trip.kind === "none" ? 0 : trip.duration;
-    const remaining =
-      companionCueDuration(state) + arrival - Math.max(0, Date.now() - activity.startedAt);
-    oneShot.current = activity.id;
-    if (remaining > 0) play(remaining);
-  }, [state?.activity.id, state?.activity.action, state?.activity.phase, humanActive, visible]);
-
-  // The motion engine moves her (director → composer → compositor). Pointer
-  // targets arrive after their gesture began (the native cursor update): the
-  // one-shot gesture plays where she arrives, not before.
-  useEffect(() => {
-    if (!state) return;
-    const from = lastPosition.current;
-    lastPosition.current = state.position;
-    if (dragPosition) return;
-    const trip = companionLocomotion(from, state.position, {
-      reducedMotion,
-      immediate: Boolean(state.avoidInput) || !visible,
-      pace: CHARACTER_RENDERERS[state.appearance]?.pace,
-    });
-    const activity = state.activity;
-    if (
-      trip.kind !== "none" &&
-      activity.phase === "start" &&
-      oneShot.current === activity.id &&
-      !humanActive &&
-      visible
-    ) {
-      window.clearTimeout(cueTimer.current);
-      currentCue.current = activity;
-      setCueActivity(activity);
-      cueTimer.current = window.setTimeout(
-        () => {
-          cueTimer.current = undefined;
-          currentCue.current = null;
-          setCueActivity(null);
-        },
-        trip.duration + companionCueDuration(state),
-      );
+    if (activity.action === "click" || activity.action === "observe") {
+      play();
+      return;
     }
-  }, [state?.position.x, state?.position.y]);
+    const remaining = companionCueDuration(state) - Math.max(0, Date.now() - activity.startedAt);
+    if (remaining > 0) play(remaining);
+  }, [
+    state?.activity.id,
+    state?.activity.action,
+    state?.activity.phase,
+    humanActive,
+    visible,
+    inputStopped,
+    workPaused,
+    failedCue,
+  ]);
+
+  // A click can finish after the paint timeout while the actor is still
+  // traveling to it. The cue gets its full visible beat on arrival.
+  const waitingForGesture = Boolean(
+    state?.target &&
+    motion.operationId !== state.activity.id &&
+    (state.activity.phase === "start" ||
+      (state.activity.action === "click" && motion.travelingTo === state.activity.id)),
+  );
+  useEffect(() => {
+    if (
+      !state ||
+      !cueActivity ||
+      waitingForGesture ||
+      (cueActivity.action !== "click" && cueActivity.action !== "observe")
+    )
+      return;
+    const id = cueActivity.id;
+    const timer = window.setTimeout(
+      () => {
+        if (currentCue.current?.id !== id) return;
+        currentCue.current = null;
+        setCueActivity(null);
+      },
+      companionCueDuration({ ...state, activity: cueActivity }),
+    );
+    return () => window.clearTimeout(timer);
+  }, [cueActivity?.id, cueActivity?.action, waitingForGesture]);
 
   const ready = useCallback(() => {
     setError(null);
@@ -240,10 +265,39 @@ export function MimiCompanionWindow() {
     setError(message);
     window.mimiCompanion.ready({ error: message });
   }, []);
+  const canShowCue = visible && !humanActive && !inputStopped && !workPaused && !failedCue;
+  const scrollGestureId =
+    cueActivity?.action === "scroll" && canShowCue ? cueActivity.id : undefined;
+  const scrollDirection = cueActivity?.scrollDirection;
+  const scrollPhase = cueActivity?.phase;
+  useLayoutEffect(() => {
+    const node = scrollPoseRef.current;
+    if (!scrollGestureId || reducedMotion || !node?.animate) {
+      previousScrollPose.current = "none";
+      return;
+    }
+    const from = { transform: previousScrollPose.current };
+    const lean = scrollDirection
+      ? scrollPose[scrollDirection]
+      : { peak: "scaleY(0.96)", held: "scaleY(0.99)" };
+    const animation =
+      scrollPhase === "end"
+        ? node.animate([from, { transform: "none" }], { duration: 150, easing: "ease-out" })
+        : node.animate([from, { transform: lean.peak, offset: 0.28 }, { transform: lean.held }], {
+            duration: 300,
+            easing: "ease-out",
+            fill: "forwards",
+          });
+    return () => {
+      previousScrollPose.current = getComputedStyle(node).transform;
+      animation.cancel();
+    };
+  }, [scrollGestureId, scrollDirection, scrollPhase, reducedMotion]);
   if (!state) return null;
   const { Actor, effects } =
     CHARACTER_RENDERERS[state.appearance] ?? CHARACTER_RENDERERS["mimi-sprite"];
-  const cueActive = Boolean(cueActivity && !humanActive && visible);
+  const highlights = state.preferences?.highlights !== false;
+  const cueActive = Boolean(cueActivity && canShowCue);
   // Waiting for the user, a refusal, or a window out of sight speaks first.
   const workNotice = state.work?.held
     ? t("pet.companion.heldForUser")
@@ -259,9 +313,45 @@ export function MimiCompanionWindow() {
           activity: { ...cueActivity, action: effectAction(effects, cueActivity.action) },
         }
       : state;
-  const typing = cueActive && ["type", "key"].includes(presented.activity.action);
-  const targetEffect = cueActive && ["click", "scroll", "drag"].includes(presented.activity.action);
+  const scrollStatusDirection =
+    cueActive &&
+    !state.target &&
+    !error &&
+    !workNotice &&
+    highlights &&
+    presented.activity.action === "scroll"
+      ? presented.activity.scrollDirection
+      : undefined;
+  // Show the lock immediately. Hands, keys and the tap ring belong to the
+  // operation once the director reaches its perform segment.
+  const approaching =
+    waitingForGesture &&
+    (state.activity.action === "click" ||
+      state.activity.action === "type" ||
+      state.activity.action === "key" ||
+      state.activity.action === "drag");
+  const gestureActive = cueActive && !approaching;
+  const typing = gestureActive && ["type", "key"].includes(presented.activity.action);
+  const typingFinished = typing && presented.activity.phase === "end";
+  const targetEffect =
+    highlights && gestureActive && ["click", "scroll", "drag"].includes(presented.activity.action);
   const position = dragPosition ?? motion.position() ?? state.position;
+  // Anchor this short extension to the actual rim, independent of the
+  // character's typing bounce. Her legs remain outside the editable area.
+  const field =
+    state.perch === "on-field" &&
+    motion.segment !== "travel" &&
+    !humanActive &&
+    !inputStopped &&
+    !state.pinned &&
+    !state.work?.visibility &&
+    !state.work?.held &&
+    highlights
+      ? state.stage?.element
+      : undefined;
+  const width = companionWidth(state.size);
+  const seatX = state.position.x + width / 2;
+  const fieldEdge = field && (seatX < field.x ? field.x : field.x + field.width);
   const yielding = companionYields(state, humanActive);
   // The docked widget's work badge, carried over her head: what needs the
   // human first, then finished work not yet seen, else a quiet "busy" dot.
@@ -274,11 +364,24 @@ export function MimiCompanionWindow() {
       aria-hidden={!visible}
       style={{ visibility: visible ? "visible" : "hidden" }}
     >
-      {!humanActive && (
+      {!humanActive && !inputStopped && (
         <WorkStateLayer
           state={state}
+          lockRef={lockRef}
           extra={motion.overlays}
-          highlights={state.preferences?.highlights !== false}
+          highlights={highlights}
+          approaching={approaching}
+        />
+      )}
+      {field && fieldEdge !== undefined && Math.abs(fieldEdge - seatX) < state.size && (
+        <span
+          className="mimi-field-seat"
+          aria-hidden="true"
+          style={{
+            left: Math.min(fieldEdge, seatX),
+            width: Math.abs(fieldEdge - seatX),
+            top: field.y,
+          }}
         />
       )}
       <div ref={effectsRef} className="mimi-fx-layer" aria-hidden="true" />
@@ -286,9 +389,24 @@ export function MimiCompanionWindow() {
         <div
           key={state.activity.id}
           className={`mimi-target mimi-target--${state.activity.action}`}
+          data-phase={presented.activity.phase}
           style={{ left: state.target.x, top: state.target.y }}
         >
-          {state.activity.action === "scroll" && <span>↕</span>}
+          {presented.activity.action === "scroll" && (
+            <span>
+              {presented.activity.scrollDirection
+                ? scrollArrows[presented.activity.scrollDirection]
+                : "↕"}
+            </span>
+          )}
+          {presented.activity.action === "click" &&
+            presented.activity.clickVariant === "double" && (
+              <span className="mimi-target__second-tap" aria-hidden="true" />
+            )}
+          {presented.activity.action === "click" &&
+            presented.activity.clickVariant === "context" && (
+              <span className="mimi-target__menu" aria-hidden="true" />
+            )}
           {impact === state.activity.id && <span className="mimi-impact" />}
         </div>
       )}
@@ -296,15 +414,18 @@ export function MimiCompanionWindow() {
         ref={rootRef}
         className={`mimi-companion${held ? " mimi-companion--held" : ""}${hovered || held ? " mimi-companion--hover" : ""}${yielding ? " mimi-companion--yield" : ""}`}
         data-appearance={state.appearance}
+        data-pose-actor={Actor === PoseActor || undefined}
         data-action={cueActive ? presented.activity.action : "idle"}
+        data-gesture-id={gestureActive && !typingFinished ? presented.activity.id : undefined}
         data-perch={state.perch ?? "beside-target"}
         data-segment={motion.segment}
         style={{
-          width: Math.round(state.size * 0.7),
+          width: Math.round(width),
           height: state.size,
           // The engine writes this every frame; a render repeats its last value.
           transform: `translate3d(${position.x}px, ${position.y}px, 0)`,
-          transition: held || reducedMotion ? "none" : "width 180ms, height 180ms",
+          transition:
+            held || reducedMotion || state.avoidInput ? "none" : "width 180ms, height 180ms",
         }}
       >
         <button
@@ -317,26 +438,32 @@ export function MimiCompanionWindow() {
           {...bodyProps}
         >
           <div ref={poseRef} className="mimi-companion__pose">
-            <Actor
-              state={presented}
-              reducedMotion={reducedMotion}
-              moving={moving ?? motion.facing}
-              cueActive={cueActive}
-              pose={motion.pose}
-              onReady={ready}
-              onError={failed}
-              onContact={() => {
-                setImpact(presented.activity.id);
-                window.clearTimeout(impactTimer.current);
-                impactTimer.current = window.setTimeout(() => setImpact(null), 320);
-              }}
-            />
+            <div
+              ref={scrollPoseRef}
+              className="mimi-companion__scroll-pose"
+              data-scroll-id={scrollGestureId}
+            >
+              <Actor
+                state={presented}
+                reducedMotion={reducedMotion}
+                moving={moving ?? motion.facing}
+                cueActive={gestureActive && !typingFinished}
+                pose={motion.pose}
+                onReady={ready}
+                onError={failed}
+                onContact={() => {
+                  setImpact(presented.activity.id);
+                  window.clearTimeout(impactTimer.current);
+                  impactTimer.current = window.setTimeout(() => setImpact(null), 320);
+                }}
+              />
+            </div>
           </div>
         </button>
         {/* Sitting on the field, the paws already type; the field is the keyboard. */}
         {typing && state.perch !== "on-field" && (
           <div
-            className={`mimi-keyboard${presented.activity.phase === "end" ? " mimi-keyboard--settling" : ""}`}
+            className={`mimi-keyboard${typingFinished ? " mimi-keyboard--settling" : ""}`}
             aria-label={t("pet.companion.cueLabel")}
           >
             {Array.from({ length: 12 }, (_, index) => (
@@ -347,22 +474,24 @@ export function MimiCompanionWindow() {
         {state.preview && (
           <div className="mimi-companion__preview">{t("pet.companion.preview")}</div>
         )}
-        {(error || cueActive || state.control?.stopped || workNotice) && (
+        {(error || cueActive || inputStopped || workNotice) && (
           <div
             className="mimi-companion__activity"
             role="status"
-            data-notice={error || state.control?.stopped || workNotice ? "true" : undefined}
+            data-notice={error || inputStopped || workNotice ? "true" : undefined}
+            data-scroll-direction={scrollStatusDirection}
+            data-phase={scrollStatusDirection ? presented.activity.phase : undefined}
           >
             {error ??
-              (state.control?.stopped && !cueActive
-                ? t("pet.companion.computerStopped")
-                : undefined) ??
+              (inputStopped ? t("pet.companion.computerStopped") : undefined) ??
               workNotice ??
               (presented.activity.action === "type"
                 ? presented.activity.phase === "start"
                   ? t("pet.companion.typing")
                   : t("pet.companion.typed")
-                : companionActionLabel(presented))}
+                : scrollStatusDirection
+                  ? `${scrollArrows[scrollStatusDirection]} ${companionActionLabel(presented)}`
+                  : companionActionLabel(presented))}
           </div>
         )}
         {showAttention && attention && (

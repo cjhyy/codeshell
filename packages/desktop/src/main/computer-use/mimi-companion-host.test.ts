@@ -11,6 +11,7 @@ const scenarios = [
   "close-cleans-listeners",
   "drag-releases-native-mouse",
   "capture-while-human-active",
+  "covered-cue-releases-input",
   "busy-preview-rejects",
   "chat-and-badge-beside-character",
   "handoff-only-across-apps",

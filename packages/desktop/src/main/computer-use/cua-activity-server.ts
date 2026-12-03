@@ -4,7 +4,12 @@ import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { MimiCompanionAction } from "../../shared/mimi-companion.js";
+import {
+  isMimiScrollDirection,
+  type MimiClickVariant,
+  type MimiCompanionAction,
+  type MimiScrollDirection,
+} from "../../shared/mimi-companion.js";
 import {
   CUA_ELEMENT_KINDS,
   parseCuaAvoidRect,
@@ -17,6 +22,8 @@ import type { InputGateState, InputLane, InputRefusalReason } from "./input-gate
 export interface CompanionOperation {
   id: string;
   action: MimiCompanionAction;
+  clickVariant?: MimiClickVariant;
+  scrollDirection?: MimiScrollDirection;
   phase: "start" | "update" | "end";
   target?: { x: number; y: number };
   targetSource?: "native-cursor" | "element" | "pixel";
@@ -144,6 +151,14 @@ export function parseCompanionOperation(value: unknown): CompanionOperation | nu
   return {
     id: input.id,
     action: input.action as MimiCompanionAction,
+    ...(start &&
+    input.action === "click" &&
+    (input.clickVariant === "double" || input.clickVariant === "context")
+      ? { clickVariant: input.clickVariant }
+      : {}),
+    ...(start && input.action === "scroll" && isMimiScrollDirection(input.scrollDirection)
+      ? { scrollDirection: input.scrollDirection }
+      : {}),
     phase: input.phase,
     capture: input.capture,
     ...(target ? { target } : {}),

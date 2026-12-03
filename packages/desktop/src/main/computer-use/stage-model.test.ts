@@ -138,7 +138,7 @@ describe("stagePlacement on element surfaces", () => {
     return result.position.y + screen.y + size - companionFeetOffset(size);
   };
 
-  test("sits on a text field's right corner while text goes in", () => {
+  test("sits just beyond the right edge, clear of right-aligned and long text", () => {
     const field = { x: 420, y: 454, width: 760, height: 35 };
     const result = stagePlacement(screen, 320, {
       target: { x: 800, y: 471 },
@@ -149,11 +149,20 @@ describe("stagePlacement on element surfaces", () => {
     expect(result.size).toBe(working);
     // Feet on the field's top edge; the body above the field, never inside it.
     expect(Math.abs(feet(result) - field.y)).toBeLessThanOrEqual(1);
-    // Riding the field's right corner: most of the body hangs past the field's
-    // end, so it covers little of the field's neighbours above it.
-    const overField = field.x + field.width - result.position.x;
-    expect(overField).toBeGreaterThan(0);
-    expect(overField).toBeLessThanOrEqual(working * 0.7 * 0.4);
+    expect(result.position.x + screen.x).toBeGreaterThan(field.x + field.width);
+  });
+
+  test("at the window's right edge the seated pose clears the field on the left", () => {
+    const field = { x: page.x + page.width - 462, y: 454, width: 460, height: 42 };
+    const result = stagePlacement(screen, 320, {
+      target: { x: field.x + field.width / 2, y: field.y + 21 },
+      window: page,
+      avoidRect: field,
+      surface: { kind: "text", frame: field },
+    });
+    expect(result.perch).toBe("on-field");
+    expect(result.position.x + screen.x + working * 0.7).toBeLessThan(field.x);
+    expect(Math.abs(feet(result) - field.y)).toBeLessThanOrEqual(1);
   });
 
   test("stands beside a button with its feet on the button's baseline", () => {

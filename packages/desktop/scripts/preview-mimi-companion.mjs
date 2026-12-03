@@ -31,6 +31,7 @@ let state = { enabled: true, visible: true, appearance: "mimi-sprite", size: 320
   position: { x: 620, y: 230 }, windowOrigin: { x: 1440, y: -100 }, target: { x: 520, y: 333 },
   activity: { id: "preview-0", action: "idle", phase: "start", startedAt: Date.now() }, preview: true };
 window.previewReceipts = [];
+window.previewCues = [];
 window.previewInteractions = [];
 window.previewMoves = [];
 window.previewChats = 0;
@@ -40,6 +41,15 @@ window.mimiCompanion = {
   getState: async () => state,
   onState: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
   ready: (result) => window.previewReceipts.push(result || { ready: true }),
+  targetPainted: (id) => {
+    const outline = document.querySelector(".mimi-work__lock-on");
+    const actor = document.querySelector(".mimi-companion");
+    window.previewCues.push({
+      id,
+      outline: outline?.getAttribute("data-activity-id") === id,
+      gesture: actor?.getAttribute("data-gesture-id") === id,
+    });
+  },
   interaction: (phase) => window.previewInteractions.push(phase),
   move: (position) => { window.previewMoves.push(position); window.preview({ position: { x: position.x - state.windowOrigin.x, y: position.y - state.windowOrigin.y }, pinned: true }); },
   openChat: async () => { window.previewChats++; },
@@ -152,20 +162,35 @@ if (!process.argv.includes("--serve")) {
       typingPosition,
       "typing does not bounce the whole character",
     );
-    await page.evaluate(() => window.preview({ avoidInput: true }));
-    assert.equal(
-      await page
-        .locator(".mimi-companion")
-        .evaluate((element) => getComputedStyle(element).transitionDuration),
-      "0s",
-      "field avoidance relocates immediately instead of easing through the input",
-    );
-    await page.evaluate(() => window.preview({ avoidInput: false }));
+    const cleared = await page.evaluate(async () => {
+      const actor = document.querySelector(".mimi-companion");
+      const previous = actor.getBoundingClientRect();
+      const destination = { x: previous.x - 260, y: previous.y };
+      window.preview({
+        avoidInput: true,
+        position: destination,
+        stage: { element: { x: previous.x + 5, y: previous.y + 20, width: 160, height: 35 } },
+      });
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const actual = actor.getBoundingClientRect();
+      return Math.hypot(actual.x - destination.x, actual.y - destination.y);
+    });
+    assert.ok(cleared <= 1, "the actor clears a newly covered field within two frames");
+    await page.evaluate(() => window.preview({ avoidInput: false, stage: undefined }));
     await page.evaluate(
       (activity) => window.preview({ activity: { ...activity, phase: "end" } }),
       typingActivity,
     );
     await page.waitForSelector(".mimi-keyboard--settling");
+    assert.equal(
+      await page
+        .locator(".mimi-keyboard i")
+        .first()
+        .evaluate((key) => getComputedStyle(key).animationName),
+      "none",
+      "the last key is released as soon as text entry ends",
+    );
+    assert.equal(await page.locator('[data-animation="typing"]').count(), 0);
     await page.waitForTimeout(600);
     assert.equal(await page.locator(".mimi-keyboard").count(), 1, "completion has a readable tail");
     await page.evaluate(
@@ -283,6 +308,10 @@ if (!process.argv.includes("--serve")) {
     assert.equal(await page.evaluate(() => window.previewChats), 1, "click opens chat once");
     assert.equal(await page.evaluate(() => window.previewMoves.length), 0);
     const box = await body.boundingBox();
+    const dragOrigin = await page.evaluate(async () => {
+      const { position, windowOrigin } = await window.mimiCompanion.getState();
+      return { x: position.x + windowOrigin.x, y: position.y + windowOrigin.y };
+    });
     const x = box.x + box.width / 2;
     const y = box.y + box.height / 2;
     await page.mouse.move(x, y);
@@ -304,7 +333,7 @@ if (!process.argv.includes("--serve")) {
     assert.equal(await page.evaluate(() => window.previewChats), 2, "drag must not open chat");
     assert.deepEqual(
       await page.evaluate(() => window.previewMoves.at(-1)),
-      { x: 1990, y: 95 },
+      { x: dragOrigin.x - 70, y: dragOrigin.y - 35 },
       "drag sends global logical coordinates including window origin",
     );
     await body.focus();
@@ -382,6 +411,38 @@ if (!process.argv.includes("--serve")) {
       await page.locator(".mimi-scene").evaluate((element) => getComputedStyle(element).visibility),
       "hidden",
     );
+    for (const reducedMotion of ["no-preference", "reduce"]) {
+      await page.emulateMedia({ reducedMotion });
+      const id = "landing-" + reducedMotion;
+      await page.evaluate(
+        ({ id, x }) =>
+          window.preview({
+            visible: true,
+            enabled: true,
+            pinned: false,
+            position: { x, y: 160 },
+            avoidInput: true,
+            stage: { element: { x: x + 105, y: 285, width: 42, height: 16 } },
+            target: { x: x + 110, y: 290 },
+            activity: { id, action: "click", phase: "start", startedAt: Date.now() },
+          }),
+        { id, x: reducedMotion === "reduce" ? 650 : 100 },
+      );
+      await page.waitForFunction(
+        (id) => window.previewCues.some((event) => event.id === id),
+        id,
+      );
+      const cues = await page.evaluate(
+        (id) => window.previewCues.filter((event) => event.id === id),
+        id,
+      );
+      assert.equal(cues.length, 1);
+      assert.ok(cues[0].outline || cues[0].gesture, "a visible click cue releases input");
+      await page.waitForFunction(
+        (id) => document.querySelector(".mimi-companion")?.getAttribute("data-gesture-id") === id,
+        id,
+      );
+    }
     assert.deepEqual(errors, []);
     console.log(
       "PASS: one-shot cues, static idle, human priority, click/drag separation, global drag coordinates, keyboard/menu, reduced motion, hide.",

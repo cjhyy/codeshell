@@ -1,4 +1,11 @@
 /** Presentation only. Neither this state nor the companion renderer can issue computer input. */
+export type MimiScrollDirection = "up" | "down" | "left" | "right";
+export type MimiClickVariant = "double" | "context";
+
+export function isMimiScrollDirection(value: unknown): value is MimiScrollDirection {
+  return value === "up" || value === "down" || value === "left" || value === "right";
+}
+
 export type MimiCompanionAction =
   | "idle"
   | "observe"
@@ -29,6 +36,7 @@ export type MimiCompanionElement =
   | "menu"
   | "list"
   | "scroll"
+  | "slider"
   | "other";
 
 /** Why the execution side refused input (see input-gate-policy). */
@@ -100,6 +108,10 @@ export interface MimiCompanionState {
   activity: {
     id: string;
     action: MimiCompanionAction;
+    clickVariant?: MimiClickVariant;
+    scrollDirection?: MimiScrollDirection;
+    /** The driver reported the click or edit failed. */
+    failed?: true;
     phase: "start" | "end";
     startedAt: number;
   };
@@ -128,6 +140,7 @@ export interface MimiCompanionApi {
   getState(): Promise<MimiCompanionState>;
   onState(listener: (state: MimiCompanionState) => void): () => void;
   ready(result?: { error?: string }): void;
+  targetPainted(id: string): void;
   interaction(phase: "hover" | "leave" | "begin" | "end"): void;
   move(position: { x: number; y: number }): void;
   openChat(): Promise<void>;
@@ -187,10 +200,15 @@ export const COMPANION_SPRITE_BOTTOM = 25;
 /** Atlas cells are 192x208 with the feet on y=203. */
 export const COMPANION_CELL = { width: 192, height: 208, feetY: 203 } as const;
 
+/** Width of the character's layout box in DIP, shared by placement and rendering. */
+export function companionWidth(height: number): number {
+  return height * 0.7;
+}
+
 /** Distance from the bottom of a character box `height` tall to the feet:
  * the sprite is 70% of the box wide, so the cell's own margin scales with it. */
 export function companionFeetOffset(height: number): number {
-  const sprite = (height * 0.7 * COMPANION_CELL.height) / COMPANION_CELL.width;
+  const sprite = (companionWidth(height) * COMPANION_CELL.height) / COMPANION_CELL.width;
   return (
     COMPANION_SPRITE_BOTTOM +
     (sprite * (COMPANION_CELL.height - COMPANION_CELL.feetY)) / COMPANION_CELL.height

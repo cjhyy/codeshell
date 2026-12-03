@@ -1,4 +1,9 @@
 import {
+  isMimiScrollDirection,
+  type MimiClickVariant,
+  type MimiScrollDirection,
+} from "../../shared/mimi-companion.js";
+import {
   batchSteps,
   inputLane,
   parseSessionLineage,
@@ -19,7 +24,15 @@ export type CuaActivityAction =
   | "error";
 
 /** What kind of control an action lands on. A category only: never its label or value. */
-export type CuaElementKind = "text" | "button" | "link" | "menu" | "list" | "scroll" | "other";
+export type CuaElementKind =
+  | "text"
+  | "button"
+  | "link"
+  | "menu"
+  | "list"
+  | "scroll"
+  | "slider"
+  | "other";
 export const CUA_ELEMENT_KINDS: ReadonlySet<string> = new Set<CuaElementKind>([
   "text",
   "button",
@@ -27,6 +40,7 @@ export const CUA_ELEMENT_KINDS: ReadonlySet<string> = new Set<CuaElementKind>([
   "menu",
   "list",
   "scroll",
+  "slider",
   "other",
 ]);
 
@@ -38,8 +52,14 @@ export function cuaElementKind(role: unknown): CuaElementKind {
   if (/link/i.test(value)) return "link";
   if (/menu/i.test(value)) return "menu";
   if (/list|table|outline|row|cell/i.test(value)) return "list";
+  if (/^(AX)?Slider$/i.test(value)) return "slider";
   if (/scroll/i.test(value)) return "scroll";
   return "other";
+}
+
+/** The native control used for a single-choice HTML select and AppKit popups. */
+function isPopUpButton(role: unknown): boolean {
+  return typeof role === "string" && /^(AX)?PopUpButton$/i.test(role);
 }
 
 export interface CuaActivityEvent {
@@ -62,6 +82,8 @@ export interface CuaActivityEvent {
   lane?: InputLane;
   id: string;
   action: CuaActivityAction;
+  clickVariant?: MimiClickVariant;
+  scrollDirection?: MimiScrollDirection;
   phase: "start" | "update" | "end";
   target?: { x: number; y: number };
   /** Where `target` came from: the element's AX frame, the pixel the call names
@@ -71,6 +93,35 @@ export interface CuaActivityEvent {
   avoidRect?: CuaAvoidRect;
   capture: boolean;
   failed?: boolean;
+}
+
+// Bounds the default trip, including a frame to paint the landing.
+export function targetCueTimeoutMs(action: string): number {
+  // Scrolling can start with a body gesture while the character is in motion.
+  return action === "scroll" ? 120 : 900;
+}
+
+/** A known window target can be highlighted before the driver changes it. */
+export function hasInputTargetCue(
+  event: Pick<
+    CuaActivityEvent,
+    "phase" | "windowId" | "visibility" | "target" | "targetSource" | "capture"
+  > & {
+    action: string;
+  },
+): boolean {
+  return (
+    event.phase === "start" &&
+    !!event.windowId &&
+    !!event.target &&
+    !event.visibility &&
+    !event.capture &&
+    (event.action === "click" ||
+      event.action === "type" ||
+      event.action === "scroll" ||
+      event.action === "drag" ||
+      (event.action === "key" && event.targetSource === "element"))
+  );
 }
 
 export interface CuaAvoidRect {
@@ -85,7 +136,11 @@ interface ElementGeometry {
   x: number;
   y: number;
   avoidRect?: CuaAvoidRect;
+  thinFrame?: true;
   kind: CuaElementKind;
+  popUpButton?: true;
+  disabled?: true;
+  valueSettable?: boolean;
 }
 
 type RecordValue = Record<string, unknown>;
@@ -176,17 +231,35 @@ function windowIdentity(args: RecordValue): { pid?: number; windowId?: number } 
   return { pid: integer(args.pid), windowId: integer(args.window_id) };
 }
 
-function classify(name: string, args: RecordValue): Pick<CuaActivityEvent, "action" | "capture"> {
+function namesNativeWindow(args: RecordValue): boolean {
+  return Boolean(integer(args.window_id)) && args.scope === undefined && args.target === undefined;
+}
+
+function classify(
+  name: string,
+  args: RecordValue,
+): Pick<CuaActivityEvent, "action" | "capture" | "clickVariant" | "scrollDirection"> {
   switch (name) {
     case "click":
     case "double_click":
-    case "right_click":
-      return { action: "click", capture: typeof args.debug_image_out === "string" };
+    case "right_click": {
+      const context = name === "right_click" || (name === "click" && args.button === "right");
+      const double = name === "double_click" || (name === "click" && args.count === 2);
+      return {
+        action: "click",
+        capture: typeof args.debug_image_out === "string",
+        ...(context ? { clickVariant: "context" } : double ? { clickVariant: "double" } : {}),
+      };
+    }
     case "type_text":
     case "set_value":
       return { action: "type", capture: false };
     case "scroll":
-      return { action: "scroll", capture: false };
+      return {
+        action: "scroll",
+        capture: false,
+        ...(isMimiScrollDirection(args.direction) ? { scrollDirection: args.direction } : {}),
+      };
     case "drag":
       return { action: "drag", capture: false };
     case "press_key":
@@ -206,15 +279,45 @@ function classify(name: string, args: RecordValue): Pick<CuaActivityEvent, "acti
     case "get_screen_size":
     case "check_permissions":
       return { action: "observe", capture: false };
+    case "zoom": {
+      // The pinned macOS driver crops a capture of the specified native
+      // window. Windows can fall back to capturing a region of the screen.
+      const windowZoom = process.platform === "darwin" && namesNativeWindow(args);
+      return { action: "observe", capture: !windowZoom };
+    }
+    case "verify_state": {
+      // The verifier polls window metadata and AX without pixels. Its optional
+      // macOS image is a get_window_state read of the same exact window.
+      const screenshot = args.include_screenshot;
+      const windowRead =
+        namesNativeWindow(args) &&
+        Boolean(integer(args.pid)) &&
+        (screenshot === undefined ||
+          screenshot === false ||
+          (screenshot === true && process.platform === "darwin"));
+      return { action: "observe", capture: !windowRead };
+    }
     case "get_desktop_state":
-    case "zoom":
-    case "verify_state":
       return { action: "observe", capture: true };
     default:
       // Browser actions, scripts, batches, recording and future tools may capture
       // internally. Keep our overlay hidden for the entire opaque invocation.
       return { action: "working", capture: true };
   }
+}
+
+// The native driver still decides whether to dispatch the action.
+function skipElementCue(tool: string, disabled?: boolean, valueSettable?: boolean): boolean {
+  return (
+    (disabled === true && (tool === "click" || tool === "set_value")) ||
+    (tool === "set_value" && valueSettable === false)
+  );
+}
+
+// Chromium can report a clipped edge of an offscreen AX control as a
+// one-point strip. It is still actionable, but cannot locate a click cue.
+function isThinElementFrame(width: number, height: number): boolean {
+  return width <= 1 || height <= 1;
 }
 
 /** Stores only bounded geometry and request identities, never text or image data. */
@@ -240,8 +343,18 @@ export class CuaActivityTracker {
     const args = record(params.arguments) ?? {};
     const name = params.name;
     const identity = windowIdentity(args);
-    const classified = classify(name, args);
     const steps = name === "run_steps" ? batchSteps(args) : undefined;
+    // A one-action batch without a precondition starts the same gesture as a
+    // direct call. A wait or mixed batch cannot vouch for a step in advance.
+    const onlyStep =
+      steps?.length === 1 &&
+      Array.isArray(args.steps) &&
+      args.steps.length === 1 &&
+      !record(args.steps[0])?.wait_for
+        ? steps[0]
+        : undefined;
+    const tool = onlyStep?.name ?? name;
+    const classified = classify(tool, onlyStep?.args ?? args);
     // A batch is shown at its first step whose landing point is known (element
     // or pixel); later steps follow the native cursor.
     let subject = args;
@@ -265,19 +378,26 @@ export class CuaActivityTracker {
     }
     const element = classified.capture ? undefined : this.element(subject);
     if (!steps && identity.pid !== undefined) identity.windowId ??= element?.windowId;
-    const avoidRect = element?.avoidRect;
+    const skipCue = skipElementCue(tool, element?.disabled, element?.valueSettable);
+    const selecting = tool === "set_value" && element?.popUpButton === true;
+    const adjusting = tool === "set_value" && element?.kind === "slider";
+    const action = selecting ? "click" : classified.action;
+    const unplacedClick = action === "click" && element?.thinFrame;
+    if (skipCue || unplacedClick) target = undefined;
+    const avoidRect = skipCue || unplacedClick ? undefined : element?.avoidRect;
     const frame = classified.capture ? undefined : this.frame(identity);
     const lineage = parseSessionLineage(record(params._meta)?.[SESSION_META_KEY]);
     const event: CuaActivityEvent = {
       id: `${this.prefix}:${++this.sequence}`,
       ...classified,
+      action: skipCue ? "observe" : adjusting || unplacedClick ? "working" : action,
       lane: inputLane(name, args),
       ...(lineage.length ? { sessionId: lineage[lineage.length - 1] } : {}),
       phase: "start",
       ...(identity.pid !== undefined ? { pid: identity.pid } : {}),
       ...(identity.windowId !== undefined ? { windowId: identity.windowId } : {}),
       ...(frame ? { window: { ...frame } } : {}),
-      ...(element ? { element: element.kind } : {}),
+      ...(element && !skipCue ? { element: selecting ? "menu" : element.kind } : {}),
       ...(target ? { target } : {}),
       // A token names a row of the snapshot the driver still holds (a superseded
       // token is refused), so its frame is where the action lands. A pixel is
@@ -310,7 +430,7 @@ export class CuaActivityTracker {
     this.pending.delete(key);
     const result = record(response.result);
     const failed = response.error !== undefined || result?.isError === true;
-    if (failed || pending.event.action !== "observe") {
+    if (failed || pending.event.action !== "observe" || pending.event.lane !== "read") {
       // A mutation can move a window or invalidate an element's placement. Require
       // another observed snapshot rather than inventing a path from old geometry.
       // The tokens are kept aside: a diff read of the same snapshot lists only
@@ -555,6 +675,7 @@ export class CuaActivityTracker {
         windowId,
         x: frame.x + frame.w / 2,
         y: frame.y + frame.h / 2,
+        ...(isThinElementFrame(frame.w, frame.h) ? { thinFrame: true } : {}),
         avoidRect: parseCuaAvoidRect({
           x: inputFrame.x,
           y: inputFrame.y,
@@ -562,6 +683,11 @@ export class CuaActivityTracker {
           height: inputFrame.h,
         }),
         kind: cuaElementKind(element.role),
+        ...(isPopUpButton(element.role) ? { popUpButton: true } : {}),
+        ...(element.enabled === false ? { disabled: true } : {}),
+        ...(typeof element.value_settable === "boolean"
+          ? { valueSettable: element.value_settable }
+          : {}),
       });
     }
     this.windows.set(key, geometry);

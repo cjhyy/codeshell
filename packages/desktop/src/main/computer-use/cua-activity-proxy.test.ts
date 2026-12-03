@@ -27,7 +27,11 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
 
-async function activityServer(ack = true, gate: InputGateState | null = OPEN, gateDelayMs = 0) {
+async function activityServer(
+  ack: boolean | ((event: any, socket: Socket) => void) = true,
+  gate: InputGateState | null = OPEN,
+  gateDelayMs = 0,
+) {
   const folder = mkdtempSync(join(tmpdir(), "cua-act-"));
   const path = join(folder, "a.sock");
   const events: any[] = [];
@@ -58,7 +62,8 @@ async function activityServer(ack = true, gate: InputGateState | null = OPEN, ga
           continue;
         }
         events.push(event);
-        if (ack)
+        if (typeof ack === "function") ack(event, socket);
+        else if (ack)
           socket.write(`${JSON.stringify({ id: event.id, phase: event.phase, ok: true })}\n`);
       }
     });
@@ -629,8 +634,111 @@ describe("CUA activity proxy", () => {
     expect(Date.now() - at).toBeLessThan(5_000);
   }, 10_000);
 
-  test("input is forwarded without waiting for presentation acknowledgements", async () => {
-    // A host that never acknowledges anything must not slow non-capture input.
+  test.each([false, true])(
+    "a grounded click observes the target cue before delivery (stopped=%s)",
+    async (stopped) => {
+      let paintedAt = 0;
+      const server = await activityServer((event, socket) => {
+        const acknowledge = () =>
+          socket.write(JSON.stringify({ id: event.id, phase: event.phase, ok: true }) + "\n");
+        if (event.action !== "click" || event.phase !== "start") {
+          acknowledge();
+          return;
+        }
+        setTimeout(() => {
+          if (socket.destroyed) return;
+          paintedAt = Date.now();
+          if (stopped)
+            socket.write(
+              JSON.stringify({
+                type: "gate",
+                gate: { ...OPEN, version: 2, holdAll: "user-stop" },
+              }) + "\n",
+            );
+          acknowledge();
+        }, 45);
+      });
+      const geometry = {
+        pid: 10,
+        window_id: 20,
+        window_bounds: { x: 0, y: 0, width: 600, height: 400 },
+        elements: [
+          { element_token: "s12345678:1", role: "AXButton", frame: { x: 80, y: 60, w: 40, h: 20 } },
+        ],
+      };
+      const driver = `#!/usr/bin/env node\nrequire("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+      const request = JSON.parse(line);
+      const structuredContent = request.params.name === "get_window_state" ? ${JSON.stringify(geometry)} : { dispatchedAt: Date.now() };
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { content: [], structuredContent } }) + "\\n");
+    });\n`;
+      const [, click] = await runProxy(
+        server,
+        [
+          call(1, "get_window_state", { pid: 10, window_id: 20, include_screenshot: false }),
+          call(2, "click", { pid: 10, window_id: 20, element_token: "s12345678:1" }),
+        ],
+        driver,
+      );
+      expect(paintedAt).toBeGreaterThan(0);
+      expect(
+        server.events.filter((event) => event.action === "click").map((event) => event.phase),
+      ).toEqual(["start", "end"]);
+      if (stopped) {
+        expect(click.result.structuredContent.reason).toBe("user-stop");
+        expect(server.events.at(-1)?.failed).toBe(true);
+      } else {
+        expect(click.result.structuredContent.dispatchedAt).toBeGreaterThanOrEqual(paintedAt);
+      }
+    },
+    10_000,
+  );
+
+  test("a painted text field still receives one complete stock-driver write", async () => {
+    const server = await activityServer((event, socket) =>
+      socket.write(JSON.stringify({ id: event.id, phase: event.phase, ok: true }) + "\n"),
+    );
+    const field = {
+      pid: 10,
+      window_id: 20,
+      element_token: "s12345678:1",
+    };
+    const geometry = {
+      ...field,
+      elements: [
+        {
+          role: "AXTextField",
+          element_token: field.element_token,
+          frame: { x: 80, y: 60, w: 80, h: 20 },
+        },
+      ],
+    };
+    const driver = `#!/usr/bin/env node\nconst edits = [];
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const request = JSON.parse(line);
+  const { name, arguments: args } = request.params;
+  if (name === "set_value") edits.push(args);
+  const structuredContent = name === "get_window_state" ? ${JSON.stringify(geometry)} : { edits };
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id,
+    result: { content: [], structuredContent } }) + "\\n");
+});\n`;
+    const value = "A好👩🏽‍💻 é";
+    const args = { ...field, value };
+    const [, edit] = await runProxy(
+      server,
+      [
+        call(1, "get_window_state", { pid: field.pid, window_id: field.window_id }),
+        call(2, "set_value", args),
+      ],
+      driver,
+    );
+    expect(edit.result.structuredContent.edits).toEqual([args]);
+    expect(
+      server.events.filter((event) => event.action === "type").map((event) => event.phase),
+    ).toEqual(["start", "end"]);
+  });
+
+  test("input without a known target is forwarded without waiting for presentation acknowledgements", async () => {
+    // A host that never acknowledges anything must not slow unlocated input.
     const server = await activityServer(false);
     const driver = join(server.folder, "timed-driver");
     writeFileSync(

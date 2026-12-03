@@ -10,9 +10,8 @@
  * accessibility tree did not exist yet) is read once more, privately, and the
  * second answer replaces the first. Read path only; input is never repeated.
  *
- * Presentation: activity events are emitted after forwarding and never delay
- * input. The one exception is a screen capture, which waits (bounded) for the
- * host to hide the character so it cannot appear in the model's screenshot.
+ * Presentation: a screen capture waits for hiding; a click or edit with a
+ * known target gives the character a bounded opportunity to show that target.
  *
  * Build as a separate Node entry; it owns only the MCP client, never the daemon. */
 import { spawn } from "node:child_process";
@@ -28,7 +27,12 @@ import {
   withReadBudget,
   type GeometryPath,
 } from "./web-perception.js";
-import { CuaActivityTracker, type CuaActivityEvent } from "./cua-activity.js";
+import {
+  CuaActivityTracker,
+  hasInputTargetCue,
+  targetCueTimeoutMs,
+  type CuaActivityEvent,
+} from "./cua-activity.js";
 import {
   callDriverSide,
   CompanionWindowTracker,
@@ -129,11 +133,11 @@ export class CuaActivityChannel {
     if (socket && !socket.destroyed) socket.write(line);
   }
 
-  /** Event that needs the host's acknowledgement (screen-capture hiding). */
-  async send(event: CuaActivityEvent): Promise<boolean> {
+  /** The host can acknowledge hiding for capture or painting a known target. */
+  async send(event: CuaActivityEvent, timeoutMs = this.timeoutMs): Promise<boolean> {
     const line = this.line(event);
     if (!line || this.acknowledgements.size >= MAX_ACKS) return false;
-    const deadline = Date.now() + Math.min(ACK_TIMEOUT_MS, Math.max(1, this.timeoutMs));
+    const deadline = Date.now() + Math.max(1, timeoutMs);
     const socket = await this.connect();
     if (!socket || socket.destroyed || Date.now() >= deadline) return false;
     return new Promise<boolean>((resolve) => {
@@ -160,15 +164,17 @@ export class CuaActivityChannel {
     id: string,
     target: NonNullable<ReturnType<typeof applicationTarget>>,
     session: string,
-  ): Promise<boolean> {
+  ): Promise<(() => boolean) | undefined> {
     const socket = this.socket;
-    if (!socket || socket.destroyed || !this.gate()?.appGrants) return false;
-    return new Promise<boolean>((resolve) => {
+    if (!socket || socket.destroyed || !this.gate()?.appGrants) return;
+    const stillAllowed = () =>
+      this.socket === socket && !socket.destroyed && !!this.gate()?.appGrants;
+    return new Promise((resolve) => {
       const key = id + ":authorize";
       const finish = (ok: boolean) => {
         clearTimeout(timer);
         this.acknowledgements.delete(key);
-        resolve(ok && this.socket === socket && !socket.destroyed);
+        resolve(ok && stillAllowed() ? stillAllowed : undefined);
       };
       const timer = setTimeout(() => {
         socket.destroy();
@@ -453,9 +459,10 @@ export function annotateToolList(message: unknown): JsonRecord | undefined {
   const tools = offered.map((tool) => {
     const item = record(tool);
     if (!item || typeof item.name !== "string") return tool;
-    const note = INPUT_POLICY_NOTES[item.name];
-    const base = typeof item.description === "string" ? item.description : item.name;
-    if (base.includes(REFUSAL_POLICY_NOTE)) return tool;
+    const name = item.name;
+    const note = INPUT_POLICY_NOTES[name];
+    const base = typeof item.description === "string" ? item.description : name;
+    if (base.includes(REFUSAL_POLICY_NOTE)) return item;
     changed = true;
     return {
       ...item,
@@ -513,7 +520,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   // their caller and `exited` reports the exit. Without a listener the
   // stream's `error` event would also be thrown as uncaught.
   child.stdin.on("error", () => {});
-  // One ordered presentation lane. Nothing on the input path awaits it.
+  // Keep target cues ordered with the preceding action's final position.
   let emitting = Promise.resolve();
   const enqueue = (work: () => Promise<unknown> | unknown): void => {
     emitting = emitting.then(work).then(
@@ -545,6 +552,16 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         }),
       ),
   });
+  const updateCueVisibility = async (event: CuaActivityEvent, refresh: boolean) => {
+    if (event.pid === undefined || event.windowId === undefined) return;
+    const target = { pid: event.pid, windowId: event.windowId };
+    const change = refresh ? await windows.inputVisibility(target) : windows.visibility(target);
+    const visibility = change?.visibility;
+    event.visibility = visibility === "hidden" || visibility === "closed" ? visibility : undefined;
+    // AX-only snapshots contain global element frames without the matching
+    // window bounds. Save a reference before the first move notification.
+    event.window ??= change?.frame;
+  };
   const holdLimit = pinnedSession === undefined ? HOLD_MAX_MS : EXTERNAL_HOLD_MAX_MS;
   const holdForUser = (call: { sessionIds: string[] }, target: WindowTarget) =>
     holdWhileUserInTarget({
@@ -561,9 +578,30 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   let turnId: unknown;
   let turnDone = Promise.resolve();
   let completeTurn: (() => void) | undefined;
-  let appOperation: string | undefined;
+  let appOperation: { id: string; stillAllowed(): boolean } | undefined;
+  const beforeInput = async (
+    call: ToolCall,
+    cue: CuaActivityEvent,
+  ): Promise<JsonRecord | undefined> => {
+    const userYielded =
+      cue.pid === undefined ||
+      !channel.gate()?.userActive ||
+      (await holdForUser(call, { pid: cue.pid, windowId: cue.windowId }));
+    const decision = gateDecision(channel.gate(), call);
+    const reason = !decision.allow
+      ? decision.reason
+      : appOperation && !appOperation.stillAllowed()
+        ? "app-permission"
+        : !userYielded
+          ? "user-in-target"
+          : undefined;
+    if (!reason) return;
+    await channel.notice({ kind: "refused", reason, pid: cue.pid });
+    return refusalResponse(call.id, { allow: false, lane: decision.lane, reason });
+  };
   const releaseTurn = (): void => {
-    if (appOperation) channel.releaseApp(appOperation);
+    windows.setTypingCueActive(false);
+    if (appOperation) channel.releaseApp(appOperation.id);
     appOperation = undefined;
     completeTurn?.();
     completeTurn = undefined;
@@ -699,13 +737,9 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         event = tracker.begin(message);
         const appId = event?.pid !== undefined ? appByPid.get(event.pid) : undefined;
         if (event && appId) event.appId = appId;
-        const seen =
-          event?.pid !== undefined && event.windowId !== undefined
-            ? windows.visibility({ pid: event.pid, windowId: event.windowId })?.visibility
-            : undefined;
-        if (event && (seen === "hidden" || seen === "closed")) event.visibility = seen;
-        // Screen capture is the only synchronous step: the character must be
-        // hidden before the driver captures pixels for the model.
+        if (event)
+          await updateCueVisibility(event, event.action !== "scroll" && hasInputTargetCue(event));
+        // The character must be hidden before the driver captures desktop pixels.
         if (event?.capture) {
           await channel.send(event);
           delivered.add(event.id);
@@ -717,14 +751,11 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         if (target !== null && (requiresAppGrants || current?.appGrants || !current)) {
           const id = randomUUID();
           const session = call.sessionIds.at(-1);
-          if (
-            !target ||
-            !session ||
-            !current?.appGrants ||
-            !(await channel.authorize(id, target, session)) ||
-            !channel.gate()?.appGrants ||
-            !gateDecision(channel.gate(), call).allow
-          ) {
+          const stillAllowed =
+            target && session && current?.appGrants
+              ? await channel.authorize(id, target, session)
+              : undefined;
+          if (!stillAllowed?.() || !gateDecision(channel.gate(), call).allow) {
             channel.releaseApp(id);
             const end = tracker.finish({ id: call.id, error: { code: -32000 } });
             if (end && delivered.delete(end.id)) await channel.post(end);
@@ -743,7 +774,22 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
             );
             continue;
           }
-          appOperation = id;
+          appOperation = { id, stillAllowed };
+        }
+        if (event && hasInputTargetCue(event)) {
+          const cue = event;
+          if (cue.action === "type") windows.setTypingCueActive(true);
+          delivered.add(cue.id);
+          enqueue(() => channel.send(cue, targetCueTimeoutMs(cue.action) + 50));
+          await emitting;
+          const refusal = await beforeInput(call, cue);
+          if (refusal) {
+            releaseTurn();
+            const end = tracker.finish(refusal);
+            if (end && delivered.delete(end.id)) await channel.post(end);
+            await write(process.stdout, line(refusal));
+            continue;
+          }
         }
       }
       if (
@@ -760,8 +806,10 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       if (observing) {
         if (event && !event.capture) {
           const started = event;
-          delivered.add(started.id);
-          enqueue(() => channel.post(started));
+          if (!delivered.has(started.id)) {
+            delivered.add(started.id);
+            enqueue(() => channel.post(started));
+          }
           cursor.track(started, message);
         }
         void cursor.observeForwarded(message);

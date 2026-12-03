@@ -9,6 +9,7 @@ const api: MimiCompanionApi = {
     return () => ipcRenderer.removeListener("mimiCompanion:state", receive);
   },
   ready: (result) => ipcRenderer.send("mimiCompanion:ready", result),
+  targetPainted: (id) => ipcRenderer.send("mimiCompanion:targetPainted", id),
   interaction: (phase) => ipcRenderer.send("mimiCompanion:interaction", phase),
   move: (position) => ipcRenderer.send("mimiCompanion:move", position),
   openChat: () => ipcRenderer.invoke("mimiCompanion:chat"),

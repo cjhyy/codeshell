@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createConnection } from "node:net";
+import { CuaActivityTracker } from "./cua-activity.js";
 import {
   createCuaActivityServer,
   parseCompanionNotice,
@@ -7,6 +8,43 @@ import {
   type CompanionNotice,
   type CompanionOperation,
 } from "./cua-activity-server";
+
+test("a scroll carries its four possible directions through the activity channel", () => {
+  const tracker = new CuaActivityTracker("scroll");
+  for (const direction of ["up", "down", "left", "right"]) {
+    const event = tracker.begin({
+      id: direction,
+      method: "tools/call",
+      params: { name: "scroll", arguments: { direction } },
+    });
+    expect(parseCompanionOperation(event)?.scrollDirection).toBe(direction);
+    expect(parseCompanionOperation({ ...event, action: "click" })).not.toHaveProperty(
+      "scrollDirection",
+    );
+    expect(
+      parseCompanionOperation({ ...event, scrollDirection: "arbitrary text" }),
+    ).not.toHaveProperty("scrollDirection");
+  }
+});
+
+test("only click starts carry the allowed click variants", () => {
+  const tracker = new CuaActivityTracker("clicks");
+  for (const [id, name, args, variant] of [
+    ["simple", "click", {}, undefined],
+    ["double", "double_click", {}, "double"],
+    ["pair", "click", { count: 2 }, "double"],
+    ["menu", "right_click", {}, "context"],
+    ["right", "click", { button: "right" }, "context"],
+  ] as const) {
+    const event = tracker.begin({ id, method: "tools/call", params: { name, arguments: args } });
+    expect(parseCompanionOperation(event)?.clickVariant).toBe(variant);
+    expect(parseCompanionOperation({ ...event, phase: "end" })?.clickVariant).toBeUndefined();
+    expect(parseCompanionOperation({ ...event, action: "scroll" })?.clickVariant).toBeUndefined();
+    expect(
+      parseCompanionOperation({ ...event, clickVariant: "arbitrary text" })?.clickVariant,
+    ).toBeUndefined();
+  }
+});
 
 test("activity payload contains only bounded presentation metadata", () => {
   const value = parseCompanionOperation({

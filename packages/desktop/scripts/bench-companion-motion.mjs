@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld("mimiCompanion", {
   })),
   onState: (l) => { listeners.add(l); return () => listeners.delete(l); },
   ready: (r) => ipcRenderer.send("bench:ready", r ?? {}),
+  targetPainted() {},
   interaction() {}, move() {}, openChat: async () => {}, openActivity: async () => {},
   handoff: async () => {}, resumeFollowing() {}, presence() {}, resize() {},
   stopComputer() {}, resumeComputer() {},
@@ -159,15 +160,15 @@ const SAMPLER = `(() => {
       segment: body?.getAttribute("data-segment") ?? "none",
       overlays: document.querySelectorAll(".mimi-work > div").length,
     });
-    requestAnimationFrame(tick);
+    window.__benchFrame = requestAnimationFrame(tick);
   };
-  requestAnimationFrame(tick);
+  window.__benchFrame = requestAnimationFrame(tick);
   return 0;
 })()`;
 
 const quantile = (values, q) => {
-  if (!values.length) return NaN;
-  const sorted = [...values].sort((a, b) => a - b);
+  const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
+  if (!sorted.length) return NaN;
   return sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
 };
 
@@ -197,7 +198,9 @@ async function runOnce(browser, run) {
   }
   await new Promise((ok) => setTimeout(ok, Math.max(0, t0 + durationMs - Date.now())));
   clearInterval(cpuTimer);
-  const samples = await browser.webContents.executeJavaScript("window.__bench.splice(0)");
+  const samples = await browser.webContents.executeJavaScript(
+    "cancelAnimationFrame(window.__benchFrame); window.__bench.splice(0)",
+  );
   // Several callbacks can share one frame; count distinct frames only.
   const intervals = samples
     .slice(1)
@@ -206,8 +209,10 @@ async function runOnce(browser, run) {
   const moved = (mark) => {
     const start = marks.find((m) => m.mark === mark);
     const before = samples.filter((s) => s.t <= start.at).at(-1);
+    const next = marks[marks.indexOf(start) + 1];
     const first = samples.find(
-      (s) => s.t > start.at && before && Math.hypot(s.x - before.x, s.y - before.y) > 1,
+      (s) =>
+        s.t > start.at && s.t < next.at && before && Math.hypot(s.x - before.x, s.y - before.y) > 1,
     );
     return first ? first.t - start.at : NaN;
   };

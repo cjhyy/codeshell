@@ -80,13 +80,21 @@ export function PoseActor(props: CharacterActorProps) {
     cueActive &&
     rule &&
     props.pose &&
+    state.perch !== "on-field" &&
     PRESS_POSES.has(rule) &&
     PRESS_POSES.has(props.pose) &&
     poses?.library.poses[props.pose]
       ? props.pose
       : rule;
   // Her own flourishes replace only the plain standing pose.
-  const behavior = useBehaviorPose(props, !cueActive && !moving && picked === "stand");
+  const behavior = useBehaviorPose(
+    props,
+    state.visible &&
+      Boolean(state.enabled || state.preview) &&
+      !cueActive &&
+      !moving &&
+      picked === "stand",
+  );
   const name = behavior ?? picked;
   const pose = name ? poses?.library.poses[name] : undefined;
   const [sfx, setSfx] = useState<{ id: string; text: string } | null>(null);
@@ -142,10 +150,7 @@ export function PoseActor(props: CharacterActorProps) {
   const layout = poseLayout(poses.library, pose, state, poseFacesLeft(state, moving), striking);
   const outline = poseHitClipPath(pose);
   const typing =
-    !reducedMotion &&
-    !moving &&
-    cueActive &&
-    (state.activity.action === "type" || state.activity.action === "key");
+    !moving && cueActive && (state.activity.action === "type" || state.activity.action === "key");
   return (
     <div
       className="mimi-pose-stage"
@@ -172,40 +177,39 @@ export function PoseActor(props: CharacterActorProps) {
           } as React.CSSProperties
         }
       >
-        <img
+        <div
           key={reducedMotion ? name : beat}
-          className={`mimi-pose${reducedMotion ? "" : " mimi-pose--pop"}`}
-          src={poses.urls[name]}
-          alt=""
-          draggable={false}
+          className={`mimi-pose-image${reducedMotion ? "" : " mimi-pose-image--pop"}`}
           style={{ transformOrigin: layout.origin }}
-        />
-        {outline && (
-          // Only the drawn figure takes the pointer, her head included, in
-          // every state but a strike: the pose pinned onto the control being
-          // clicked must not take that control's click.
-          <span
-            className="mimi-pose-hit"
-            data-hit={!striking || undefined}
-            style={{ clipPath: outline, transformOrigin: layout.origin }}
-          />
-        )}
+        >
+          <img className="mimi-pose" src={poses.urls[name]} alt="" draggable={false} />
+          {outline && (
+            // Share the image's arrival transform. A strike leaves the
+            // control underneath the pose available to the pointer.
+            <span
+              className="mimi-pose-hit"
+              data-hit={!striking || undefined}
+              style={{ clipPath: outline }}
+            />
+          )}
+        </div>
       </div>
-      {typing && (
-        // Keycaps popping off the keyboard while text is going in.
+      {typing && state.perch === "on-field" && (
+        // A small keyboard that stays under the hands. The stage already
+        // shows the click location and the field's own text progress.
         <span
           className="mimi-typing"
           aria-hidden="true"
           style={{
             left: layout.left + layout.width * 0.5,
-            // About where the lap keyboard sits in the seated typing pose.
-            bottom: layout.bottom + layout.height * 0.4,
+            bottom: layout.bottom + layout.height * 0.35,
+            width: layout.width * 0.52,
+            height: layout.height * 0.075,
           }}
         >
-          <i />
-          <i />
-          <i />
-          <i />
+          {Array.from({ length: 12 }, (_, index) => (
+            <i key={index} style={{ animationDelay: `${-index * 83}ms` }} />
+          ))}
         </span>
       )}
       {sfx?.id === beat && (
