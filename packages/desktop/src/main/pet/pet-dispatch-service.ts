@@ -28,7 +28,7 @@ import type {
   PetOutboundTargetOption,
 } from "@cjhyy/code-shell-pet";
 import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
-import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
+import type { HostWorkerRequestOptions } from "../worker-steer-readiness.js";
 import type { PetHostActionReceiptStore } from "./pet-host-action-receipts.js";
 import type { PetPersonalization } from "../../shared/pet-settings.js";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
@@ -317,12 +317,7 @@ export interface PetDispatchOptions {
     requestWorker(
       method: string,
       params: Record<string, unknown>,
-      options: {
-        settleOnExit?: boolean;
-        failFast?: boolean;
-        waitForRunCompletion?: boolean;
-        meta: WorkerFrameMeta;
-      },
+      options: HostWorkerRequestOptions,
     ): Promise<{ ok: true; result: unknown } | { ok: false; message: string; code?: number }>;
     /** Optional live stream tap used to confirm that a queued steer was actually consumed. */
     subscribeOutbound?(
@@ -683,17 +678,21 @@ export class PetDispatchService {
     command: Extract<PetDispatchCommand, { type: "chat" }>,
     params: Record<string, unknown>,
   ) {
-    return this.turns.runChat(command.clientMessageId, () =>
+    return this.turns.runChat(command.clientMessageId, (ready) =>
       noticeGate.withNoticeTurn(
         this.options.noticeTurns,
         params,
-        () => this.requestRoutedRun(params, "pet-dispatch"),
+        () => this.requestRoutedRun(params, "pet-dispatch", ready),
         () => noticeGate.isNoticeOwnerTurn(command, this.options.noticeTurns),
       ),
     );
   }
 
-  private async requestRoutedRun(params: Record<string, unknown>, producer: string) {
+  private async requestRoutedRun(
+    params: Record<string, unknown>,
+    producer: string,
+    onSteerReady?: () => void,
+  ) {
     // Internal reports/closures intentionally omit a per-turn model. Resolve
     // their manager setting here as well, so they never fall back to an API.
     const { model: suppliedModel, ...runParams } = params;
@@ -724,6 +723,7 @@ export class PetDispatchService {
       }
     }
     return this.options.worker.requestWorker("agent/run", routedParams, {
+      ...(onSteerReady ? { onSteerReady } : {}),
       waitForRunCompletion: true,
       // An exited worker cannot answer this turn. Release the chat and its
       // queued inputs immediately instead of waiting for the RPC timeout.

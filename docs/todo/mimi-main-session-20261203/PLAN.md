@@ -200,6 +200,15 @@ a、b 合为一个 PR，可直接实施。c 单独一个 PR，设计说明由用
 
 `PetStateProvider.tsx` 已订阅 `steer_injected`，reducer 按消息 ID 清除 pending，`PetStateProvider.reload.test.tsx` 已覆盖重载。分别复现主页面和独立宠物窗口：leader 尚未结束时，事件一到就应显示已合并；仅排队的输入仍显示排队。复用现有事件，按复现结果修展示或订阅。验收包括重载后保持状态、重复事件只显示一个气泡。
 
+2026-12-03 联验：在隔离的 Electron 应用中从独立宠物窗口提交首条消息，从主页面追加第二条。复现时，两个窗口收到同一个 run 的插话，均未显示“已合并”。原生 worker 用会话、run 请求和首条消息标识回执就绪。界面按当前 run 和追加消息自身的标识确认消费。两窗均在首轮结束前显示一次“已合并”，重载后仍各保留一个气泡。
+
+从仓库根目录执行工作区和 Desktop 构建后，可复跑真实 stdio worker 与双窗口验收。两项使用隔离测试目录和本地模型服务。
+
+```sh
+node scripts/run-isolated-node-smoke.mjs --test packages/desktop/scripts/mimi-worker-steer.test.mjs
+node scripts/run-isolated-node-smoke.mjs --private-keyring packages/desktop/scripts/e2e-mimi-steer-windows.mjs
+```
+
 ### 6c. 派活立刻启动
 
 动手前在本目录写 `immediate-launch-design.md`，经用户确认后再实现。设计至少回答四件事：

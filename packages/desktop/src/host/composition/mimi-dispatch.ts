@@ -66,6 +66,7 @@ export class HostedMimiDispatch {
       return;
     }
     const scope = new AsyncLocalStorage<{ signal: AbortSignal; admitted: boolean }>();
+    const steerReceipts = new Map<string, () => void>();
     const gates = new Map<string, { token: string; current?: () => Promise<boolean> }>();
     let service: PetDispatchService | undefined;
     const admission = (effect = false) => {
@@ -94,7 +95,17 @@ export class HostedMimiDispatch {
         throw Error("Invalid Mimi configuration");
       const stores = mimiTurnStores((cmd) => this.turnStorage(cmd, admission()));
       const worker: PetDispatchOptions["worker"] = {
-        requestWorker: (...args) => native("worker", args[0] !== "agent/goalGet")(...args),
+        requestWorker: async (method, params, { onSteerReady, ...options }) => {
+          const send = native("worker", method !== "agent/goalGet");
+          if (!onSteerReady || method !== "agent/run") return send(method, params, options);
+          const token = randomUUID();
+          steerReceipts.set(token, onSteerReady);
+          try {
+            return await send(method, params, options, token);
+          } finally {
+            steerReceipts.delete(token);
+          }
+        },
         subscribeOutbound: (listener) => {
           this.stream = listener;
           return () => {
@@ -306,10 +317,17 @@ export class HostedMimiDispatch {
       },
       () => {
         gates.clear();
+        steerReceipts.clear();
         if (this.peer === peer) {
           this.peer = undefined;
           this.stream = undefined;
         }
+      },
+      (method, token) => {
+        if (method !== "steerReady" || typeof token !== "string") return;
+        const ready = steerReceipts.get(token);
+        steerReceipts.delete(token);
+        ready?.();
       },
     );
     this.peer = peer;

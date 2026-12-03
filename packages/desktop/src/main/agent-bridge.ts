@@ -57,6 +57,7 @@ import {
   MainOutputPublisher,
   type MainOutputSource,
 } from "./main-output-publisher.js";
+import { WorkerSteerReadiness, type HostWorkerRequestOptions } from "./worker-steer-readiness.js";
 import { WorkerRunOwnership } from "./worker-run-ownership.js";
 import { createRequire } from "node:module";
 import { resolveNoRepoCwd } from "./no-repo-cwd.js";
@@ -290,6 +291,7 @@ export class AgentBridge implements PetStateBridge {
     this.externalGoalRpcHandler = handler;
   }
 
+  private readonly steerReadiness = new WorkerSteerReadiness();
   private readonly webConfiguration = new WebConfigurationGate();
   /** Transport-agnostic worker driver (spawn / framing / correlation). */
   private readonly core: DesktopWorkerDriver;
@@ -641,6 +643,7 @@ export class AgentBridge implements PetStateBridge {
     const message = parsedLine.message as
       | { method?: unknown; params?: unknown; id?: unknown }
       | undefined;
+    if (this.steerReadiness.consume(message)) return;
     if (consumeWorkerPerfLine(message)) return;
     if (message?.method === "host/backgroundWorkChanged") {
       if (message.id === undefined && isBackgroundWorkChange(message.params))
@@ -2008,35 +2011,18 @@ export class AgentBridge implements PetStateBridge {
   requestWorker(
     method: string,
     params: Record<string, unknown>,
-    options: {
-      settleOnExit?: boolean;
-      failFast?: boolean;
-      waitForRunCompletion?: boolean;
-      meta: WorkerFrameMeta;
-    },
+    options: HostWorkerRequestOptions,
   ): Promise<{ ok: true; result: unknown } | { ok: false; message: string; code?: number }>;
   requestWorker(
     method: string,
     params: Record<string, unknown>,
     timeoutMs: number,
-    options: {
-      settleOnExit?: boolean;
-      failFast?: boolean;
-      waitForRunCompletion?: boolean;
-      meta: WorkerFrameMeta;
-    },
+    options: HostWorkerRequestOptions,
   ): Promise<{ ok: true; result: unknown } | { ok: false; message: string; code?: number }>;
   async requestWorker(
     method: string,
     params: Record<string, unknown>,
-    timeoutOrOptions:
-      | number
-      | {
-          settleOnExit?: boolean;
-          failFast?: boolean;
-          waitForRunCompletion?: boolean;
-          meta: WorkerFrameMeta;
-        },
+    timeoutOrOptions: number | HostWorkerRequestOptions,
     /**
      * Opt-in lifecycle tracking for host-owned requests:
      *   settleOnExit — worker exit settles the correlation immediately;
@@ -2045,19 +2031,16 @@ export class AgentBridge implements PetStateBridge {
      *     after runAccepted it waits for the real result or worker exit.
      * Default OFF so existing callers keep the old inject-then-wait semantics.
      */
-    maybeOptions?: {
-      settleOnExit?: boolean;
-      failFast?: boolean;
-      waitForRunCompletion?: boolean;
-      meta: WorkerFrameMeta;
-    },
+    maybeOptions?: HostWorkerRequestOptions,
   ): Promise<{ ok: true; result: unknown } | { ok: false; message: string; code?: number }> {
     const timeoutMs = typeof timeoutOrOptions === "number" ? timeoutOrOptions : 120_000;
     const options = typeof timeoutOrOptions === "number" ? maybeOptions! : timeoutOrOptions;
     const privateMigration =
-      method === Methods.MigrateSessionMainRoot || method === Methods.CompleteSessionMainRootMigration;
+      method === Methods.MigrateSessionMainRoot ||
+      method === Methods.CompleteSessionMainRootMigration;
     const id =
-      (privateMigration ? rootMigrationRequestPrefix : "desktop-pet-host-") + ++this.petHostRequestId;
+      (privateMigration ? rootMigrationRequestPrefix : "desktop-pet-host-") +
+      (options.onSteerReady ? randomUUID() : ++this.petHostRequestId);
     // Ordinary requests use consume: false — the response line still flows to renderer + taps, like
     // any other worker output. failFast defaults unset — a dropped send waits out
     // the timeout, matching the old inject-then-wait semantics.
@@ -2068,16 +2051,23 @@ export class AgentBridge implements PetStateBridge {
     // ("Mimi 正在整理…" forever; WeChat messages never answered).
     const ensureWorker = method === "agent/run";
     const cwd = typeof params.cwd === "string" ? params.cwd : undefined;
-    const outcome = await this.core.request(method, params, {
+    const outcome = await this.steerReadiness.request(
       id,
-      timeoutMs,
-      meta: options.meta,
-      ...(privateMigration ? { consume: true, settleOnExit: true, failFast: true } : {}),
-      ...(options.settleOnExit ? { settleOnExit: true } : {}),
-      ...(options.failFast ? { failFast: true } : {}),
-      ...(options.waitForRunCompletion ? { waitForRunCompletion: true } : {}),
-      ...(ensureWorker ? { ensureWorker: true, ...(cwd ? { ensureWorkerCwd: cwd } : {}) } : {}),
-    });
+      method,
+      params,
+      options.onSteerReady,
+      (input) =>
+        this.core.request(method, input, {
+          id,
+          timeoutMs,
+          meta: options.meta,
+          ...(privateMigration ? { consume: true, settleOnExit: true, failFast: true } : {}),
+          ...(options.settleOnExit ? { settleOnExit: true } : {}),
+          ...(options.failFast ? { failFast: true } : {}),
+          ...(options.waitForRunCompletion ? { waitForRunCompletion: true } : {}),
+          ...(ensureWorker ? { ensureWorker: true, ...(cwd ? { ensureWorkerCwd: cwd } : {}) } : {}),
+        }),
+    );
     if (method === "agent/run") {
       if (
         outcome.status === "sendFailed" ||
@@ -2686,7 +2676,11 @@ export class AgentBridge implements PetStateBridge {
     sessionId: string,
     project: SessionProjectBinding,
     mainRoot: string,
-    authority: { workspaceContext: WorkspaceContext; projectTrusted: boolean; commitTicket?: string },
+    authority: {
+      workspaceContext: WorkspaceContext;
+      projectTrusted: boolean;
+      commitTicket?: string;
+    },
   ): Promise<MigrateSessionMainRootResult> {
     if (!this.core.canSend()) {
       // Starting a worker with no resident Engine lets it mint the same

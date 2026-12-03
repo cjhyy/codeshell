@@ -124,6 +124,8 @@ export {
 } from "../composition/behavior-profiles.js";
 
 export interface EngineRunOptions {
+  /** The top-level loop now accepts steering for this exact run. */
+  onSteerReady?: () => void;
   /** Host-resolved configured text connection, immutable for this run. */
   configuredModel?: import("../engine/configured-text-model.js").ConfiguredTextModelIntent;
   cwd?: string;

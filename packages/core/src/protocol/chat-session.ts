@@ -29,6 +29,7 @@ export interface PendingApprovalEntry {
 }
 
 export interface TurnOpts {
+  onSteerReady?: () => void;
   /** Host-resolved configured text connection, immutable for this run. */
   configuredModel?: import("../engine/configured-text-model.js").ConfiguredTextModelIntent;
   /** Working directory override for this turn. If omitted, Engine uses its
@@ -583,6 +584,7 @@ export class ChatSession {
         displayText: next.opts.displayText,
         signal: this.controller.signal,
         onStream: stream,
+        onSteerReady: next.opts.onSteerReady,
         goal: next.opts.goal,
         goalContinuation: next.opts.goalContinuation,
         disableGoal: next.opts.disableGoal,
