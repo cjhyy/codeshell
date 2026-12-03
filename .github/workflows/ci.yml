@@ -428,6 +428,7 @@ jobs:
           packages/core/src/engine/prompt-cache-diagnostics.key.test.ts
           packages/core/src/engine/prompt-cache-route.test.ts
           packages/core/src/engine/prompt-prefix-heads.test.ts
+          packages/core/src/engine/request-context-sizes.test.ts
           packages/core/src/engine/rollover-context.test.ts
           packages/core/src/engine/run-context-ledger-mcp-health.test.ts
           packages/core/src/engine/run-context-ledger-scope.test.ts

@@ -155,7 +155,7 @@ export function createRunContextLedger(args: {
       const event = transcript.appendMessage("user", emission.text, {
         contextLedger: { kind: emission.kind, state: serializeLedgerState(state), ...revocation },
       });
-      markContextMessage(message, { kind: "ledger", eventId: event.id });
+      markContextMessage(message, { kind: "ledger", eventId: event.id, emission: emission.kind });
       messages.push(message);
       chain = {
         state,
