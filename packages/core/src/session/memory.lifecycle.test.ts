@@ -225,78 +225,107 @@ describe("recordRecall", () => {
   });
 });
 
-describe("pruneByRecall (recall TTL)", () => {
-  it("prunes only project-type entries not read within ttlDays", () => {
+describe("automatic dream memory probation", () => {
+  const now = Date.parse("2026-12-03T00:00:00Z");
+  const day = 86400000;
+  it("hides an unread entry at day 14, preserves direct reads, and trashes only after day 60", () => {
     withBase((base) => {
-      const mm = new MemoryManager({ baseDir: base });
-      const now = new Date("2026-06-25T00:00:00.000Z");
-      const old = new Date(now.getTime() - 40 * DAY).toISOString();
-      const recent = new Date(now.getTime() - 2 * DAY).toISOString();
-      mm.save({
-        name: "stale-project",
-        description: "d",
+      const dream = new MemoryManager({ baseDir: base, scope: "dream" });
+      const seed = {
+        name: "auto-entry",
+        description: "description",
+        content: "remembered body",
+        origin: "auto",
         type: "project",
-        content: "c",
-        lastUsed: old,
-      });
-      mm.save({
-        name: "fresh-project",
-        description: "d",
-        type: "project",
-        content: "c",
-        lastUsed: recent,
-      });
-      mm.save({ name: "old-user", description: "d", type: "user", content: "c", lastUsed: old }); // stable type exempt
-      mm.save({
-        name: "old-pinned",
-        description: "d",
-        type: "project",
-        content: "c",
-        lastUsed: old,
-        pinned: true,
-      }); // pinned exempt
-
-      const pruned = mm.pruneByRecall(30, now);
-      expect(pruned).toEqual(["stale-project"]);
-      const names = mm
-        .loadAll()
-        .map((x) => x.name)
-        .sort();
-      expect(names).toEqual(["fresh-project", "old-pinned", "old-user"]);
+        createdAt: new Date(now).toISOString(),
+      } as const;
+      const file = dream.save(seed);
+      const displayed = (time: number) =>
+        injectionText({ baseDir: base, now: time }).includes("auto-entry");
+      expect(displayed(now + 14 * day - 1)).toBe(true);
+      expect(displayed(now + 14 * day)).toBe(false);
+      expect(dream.loadAll().map((entry) => entry.name)).toContain(seed.name);
+      expect(dream.pruneExpiredAutomaticMemories(now + 60 * day)).toEqual([]);
+      const read = dream.find(file)!;
+      expect(dream.recordRecall(read, new Date(now + 60 * day))).toBe(true);
+      expect(displayed(now + 90 * day)).toBe(true);
+      expect(dream.pruneExpiredAutomaticMemories(now + 90 * day)).toEqual([]);
+      const other = dream.save({ ...seed, name: "second" });
+      expect(dream.pruneExpiredAutomaticMemories(now + 60 * day + 1)).toEqual(["second"]);
+      expect(dream.find(other)).toBeUndefined();
+      const trash = join(base, "memory-trash");
+      expect(
+        readdirSync(trash).some((stamp) => existsSync(join(trash, stamp, "dream", other))),
+      ).toBe(true);
+      expect(dream.find(file)?.content).toBe(seed.content);
+      expect(dream.pruneExpiredAutomaticMemories(now + 90 * day)).toEqual([]);
     });
   });
-
-  it("ttlDays<=0 disables the sweep", () => {
+  it("keeps user, manual, consolidated, pinned and previously read entries across every layer", () => {
     withBase((base) => {
-      const mm = new MemoryManager({ baseDir: base });
-      mm.save({
-        name: "x",
+      const projectDir = "/project/memory";
+      const profileDir = join(base, "portable");
+      const seed = {
         description: "d",
-        type: "project",
+        type: "feedback",
         content: "c",
-        lastUsed: "2000-01-01T00:00:00.000Z",
-      });
-      expect(mm.pruneByRecall(0)).toEqual([]);
-      expect(mm.pruneByRecall(-5)).toEqual([]);
-      expect(mm.loadAll()).toHaveLength(1);
+        createdAt: "2000-01-01T00:00:00Z",
+      } as const;
+      for (const [location, config] of [
+        ["project", { baseDir: base, projectDir }],
+        ["global", { baseDir: base }],
+        ["profile", { baseDir: profileDir }],
+      ] as const) {
+        const dream = new MemoryManager({ ...config, scope: "dream" });
+        const user = new MemoryManager(config);
+        user.save({ ...seed, name: location + "-promoted", origin: "auto" });
+        dream.save({ ...seed, name: location + "-manual", origin: "manual" });
+        dream.save({ ...seed, name: location + "-consolidated", origin: "dream" });
+        dream.save({ ...seed, name: location + "-pinned", origin: "auto", pinned: true });
+        dream.save({ ...seed, name: location + "-legacy-read", origin: "auto", usageCount: 1 });
+        dream.save({ ...seed, name: location + "-unknown", origin: "auto", createdAt: "invalid" });
+        dream.save({ ...seed, name: location + "-expired", origin: "auto" });
+        dream.save({
+          ...seed,
+          name: location + "-legacy-time",
+          origin: "auto",
+          lastUsed: "2000-02-02T00:00:00Z",
+        });
+        const index = injectionText({ baseDir: base, projectDir, profileDir, now });
+        for (const key of [
+          "promoted",
+          "manual",
+          "consolidated",
+          "pinned",
+          "legacy-read",
+          "unknown",
+        ])
+          expect(index).toContain(location + "-" + key);
+        expect(index).toContain(location + "-legacy-time");
+        expect(index).not.toContain(location + "-expired");
+        expect(dream.pruneExpiredAutomaticMemories(now)).toEqual([location + "-expired"]);
+        expect(user.pruneExpiredAutomaticMemories(now)).toEqual([]);
+      }
     });
   });
-
-  it("keeps an entry with unparseable lastUsed (never prune on missing data)", () => {
+  it("a stale read handle cannot restore a trashed memory", () => {
     withBase((base) => {
-      const { writeFileSync, mkdirSync } = require("node:fs");
-      const dir = join(base, "memory", "user");
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(
-        join(dir, "bad.md"),
-        `---\nname: bad\ndescription: d\ntype: project\nlastUsed: not-a-date\nusageCount: 0\n---\n\nbody\n`,
-        "utf-8",
-      );
-      const mm = new MemoryManager({ baseDir: base });
-      // mtime is "now" so even with the bad lastUsed the created/mtime fallback keeps it;
-      // explicit assertion: pruning a far cutoff must not drop it on unparseable data.
-      const pruned = mm.pruneByRecall(0.0001, new Date());
-      expect(pruned).not.toContain("bad");
+      const dream = new MemoryManager({ baseDir: base, scope: "dream" });
+      dream.save({
+        id: "expired",
+        name: "expired",
+        type: "user",
+        content: "c",
+        description: "d",
+        origin: "auto",
+        createdAt: "2000-01-01T00:00:00Z",
+      });
+      const read = dream.findById("expired")!;
+      expect(
+        new MemoryManager({ baseDir: base, scope: "dream" }).pruneExpiredAutomaticMemories(now),
+      ).toEqual(["expired"]);
+      expect(dream.recordRecall(read)).toBe(false);
+      expect(dream.findById("expired")).toBeUndefined();
     });
   });
 });
