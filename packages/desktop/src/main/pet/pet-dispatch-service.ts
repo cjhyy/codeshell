@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
+import { PetImmediateTurn } from "./pet-immediate-turn.js";
 import { petChatRouteKey, PetManagerTurnScheduler } from "./pet-manager-turn-scheduler.js";
 import type {
   PetNavigationRequest,
@@ -389,7 +390,8 @@ export interface PetDispatchOptions {
    * proactive message). Optional: when absent, behaviour is the pre-existing at-least-once
    * one.
    */
-  hostActionReceipts?: Pick<PetHostActionReceiptStore, "claim" | "record">;
+  hostActionReceipts?: Pick<PetHostActionReceiptStore, "claim" | "record"> &
+    Partial<Pick<PetHostActionReceiptStore, "delegationReceipts">>;
   /** Mimi's own recent briefs / heartbeat for the conversation a chat turn answers. */
   recentProactive?: PetRecentProactiveSource;
   /** Whose turn it is, for Mimi's notice tools (shown and readable only in the owner's). */
@@ -653,6 +655,7 @@ export class PetDispatchService {
   /** Mimi's last durable lists; internal turns resend them to the ledger unchanged. */
   private lastLedgerContext?: string;
   private readonly turns: PetManagerTurnScheduler;
+  private immediateTurn?: PetImmediateTurn;
   private readonly closureInbox: PetClosureInbox;
 
   constructor(private readonly options: PetDispatchOptions) {
@@ -803,6 +806,11 @@ export class PetDispatchService {
       // Mimi chat, completion receipts, or Session reports.
       return undefined;
     }
+  }
+
+  async requestImmediateDelegation(sessionId: string, args: Record<string, unknown>) {
+    if (!this.immediateTurn) throw Error("No active Mimi delegation turn");
+    return this.immediateTurn.request(sessionId, args);
   }
 
   async getSessionId(): Promise<string> {
@@ -1510,6 +1518,75 @@ export class PetDispatchService {
         timer.done();
         const activeChat = this.turns.current;
         await command.pendingNotices?.started();
+        const receipts = this.options.hostActionReceipts;
+        const readTask = this.options.longTasks?.get;
+        const immediate =
+          activeChat?.executor === "native" &&
+          command.clientMessageId &&
+          !command.hostWake &&
+          !receipt &&
+          !command.source?.unstableMessageId &&
+          receipts?.delegationReceipts &&
+          readTask &&
+          this.options.startWorkSession
+            ? await PetImmediateTurn.open({
+                sessionId: metadata.petSessionId,
+                messageId: command.clientMessageId,
+                route: activeChat.routeKey,
+                cwd: this.options.hostCwd,
+                target: currentCompletionTarget,
+                workspaces: workspacePathById,
+                reusable: reusableSessionById,
+                disclosed: petReusableSessions,
+                receipts: {
+                  claim: receipts.claim.bind(receipts),
+                  record: receipts.record.bind(receipts),
+                  delegationReceipts: receipts.delegationReceipts.bind(receipts),
+                },
+                readTask: (id) => readTask.call(this.options.longTasks, id),
+                start: (request) => this.options.startWorkSession!(request),
+                current: () =>
+                  this.turns.current === activeChat &&
+                  activeChat.workerRunPending &&
+                  !activeChat.stopRequested,
+                attachments: async () => {
+                  const live = this.options.attachmentContext
+                    ? await this.options.attachmentContext.list(attachmentScope)
+                    : recentInputAttachments;
+                  const authorized = new Set(recentInputAttachments.map((item) => item.id));
+                  return [
+                    ...live.filter((item) => authorized.has(item.id)),
+                    ...activeChat.inputAttachments,
+                  ];
+                },
+                refreshWorkspace: async (path) =>
+                  (await this.options.listWorkspaces?.())?.some(
+                    (workspace) => workspace.path === path,
+                  ) ?? false,
+                refreshSession: async (selector, original) => {
+                  const [candidates, snapshot] = await Promise.all([
+                    this.options.listReusableSessions?.(),
+                    this.options.aggregator.getSnapshot(),
+                  ]);
+                  const current =
+                    candidates?.find((row) => row.sessionId === original.sessionId) ??
+                    (await this.options.resolveReusableSessionBySelector?.(selector));
+                  const row = snapshot.sessions.find(
+                    (candidate) => candidate.agentSessionId === original.sessionId,
+                  );
+                  return (
+                    current?.sessionId === original.sessionId &&
+                    current.workspacePath === original.workspacePath &&
+                    current.title === original.title &&
+                    !row?.external &&
+                    row?.runState !== "running" &&
+                    row?.runState !== "queued" &&
+                    !row?.pendingDecisionCount
+                  );
+                },
+              })
+            : undefined;
+        this.immediateTurn = immediate;
         const response = await this.requestChatRun(command, {
           sessionId: metadata.petSessionId,
           task: command.message.trim(),
@@ -1523,6 +1600,7 @@ export class PetDispatchService {
           profileParams: {
             runtimeContext,
             ledgerContext,
+            ...(immediate && { immediateDelegationToken: immediate.token }),
             ...(receipt && { closureReceiptKey: receipt.claim.key, closureCanContinue }),
             workspaces: petWorkspaces,
             reusableSessions: petReusableSessions,
@@ -1563,6 +1641,7 @@ export class PetDispatchService {
               }
             : {}),
         }).finally(() => {
+          if (this.immediateTurn === immediate) this.immediateTurn = undefined;
           if (activeChat?.newContextSucceeded) {
             this.options.segmentController?.requestRolloverBoundary?.();
           }
@@ -1654,7 +1733,8 @@ export class PetDispatchService {
               : undefined,
           };
         }
-        let delegations: PetStartedDelegation[] = [];
+        const immediatelyStarted = (await immediate?.outcomes()) ?? [];
+        let delegations: PetStartedDelegation[] = immediatelyStarted;
         if (
           command.hostWake &&
           (resolvedDelegations.length > 1 ||
@@ -1740,7 +1820,7 @@ export class PetDispatchService {
                 return this.options.startWorkSession!(request);
               }),
             );
-            delegations = outcomes.flatMap((outcome, index) => {
+            delegations = immediatelyStarted.concat(outcomes.flatMap((outcome, index) => {
               const request = requests[index]!;
               if (outcome.status === "rejected") return [];
               return [
@@ -1756,7 +1836,7 @@ export class PetDispatchService {
                   reusedSession: Boolean(request.targetSessionId),
                 },
               ];
-            });
+            }));
             const failures = outcomes.filter(
               (outcome): outcome is PromiseRejectedResult => outcome.status === "rejected",
             );
@@ -1800,7 +1880,7 @@ export class PetDispatchService {
           const receiptRuntimeContext = stringifyBoundedPetWorld({
             delegationLaunchReceipt: {
               error: delegationError.slice(0, 2_000),
-              requestedCount: resolvedDelegations.length,
+              requestedCount: immediatelyStarted.length + resolvedDelegations.length,
               startedCount: delegations.length,
               started: delegations.map((started) => ({
                 objective: started.task.slice(0, 500),
@@ -1936,7 +2016,7 @@ export class PetDispatchService {
         const authoritativeReply = incompleteReply
           ? formatDelegationLaunchReply(
               delegations,
-              resolvedDelegations.length,
+              immediatelyStarted.length + resolvedDelegations.length,
               Boolean(command.source?.target),
             ) || incompleteReply
           : undefined;

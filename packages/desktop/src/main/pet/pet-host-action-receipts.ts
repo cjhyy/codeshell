@@ -148,6 +148,27 @@ export class PetHostActionReceiptStore {
     return this.entries.get(receiptKey(petSessionId, clientMessageId, actionIndex));
   }
 
+  /** Read the Host-generated invocation ids for one manager turn, including lost replies. */
+  async delegationReceipts(
+    sessionId: string,
+    turn: string,
+  ): Promise<Array<{ id: string; receipt: PetHostActionReceipt }>> {
+    if (!/^mimi-launch-v1:[a-f0-9]{64}:$/u.test(turn)) throw Error("Invalid Mimi launch turn");
+    await this.load();
+    const prefix = sessionId + "\0" + turn;
+    const rows: Array<{ id: string; receipt: PetHostActionReceipt }> = [];
+    for (const [key, receipt] of this.entries) {
+      if (
+        !key.startsWith(prefix) ||
+        !key.endsWith("\0" + "0") ||
+        !receipt.kind.startsWith("launch:")
+      )
+        continue;
+      rows.push({ id: key.slice(sessionId.length + 1, -2), receipt });
+    }
+    return rows;
+  }
+
   /**
    * Atomically reserve one action before its external side effect starts.
    * A surviving claim means the previous process may already have performed

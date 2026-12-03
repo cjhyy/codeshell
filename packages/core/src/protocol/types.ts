@@ -380,6 +380,8 @@ export interface CancelParams {
   reason?: string;
   /** Cancel only the matching active input; preserve other queued turns. */
   expectedClientMessageId?: string;
+  /** If supplied, also require this exact physical run. */
+  expectedRunId?: string;
 }
 
 /** Close (destroy) a session. */
@@ -445,6 +447,8 @@ export interface SteerParams {
   text: string;
   /** Identity of the active input to steer, distinct from this new input. */
   expectedClientMessageId?: string;
+  /** If supplied, also require this exact physical run. */
+  expectedRunId?: string;
   /** Structured input attachments that should ride with this queued steer. */
   attachments?: InputAttachmentMeta[];
   /** Stable host-side id for this queued draft. Rides through to the

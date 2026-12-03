@@ -1,3 +1,4 @@
+import { immediateReceipt, type ImmediateDelegationRequest } from "./immediate-delegation.js";
 import type {
   ToolContext,
   ToolDefinition,
@@ -141,9 +142,10 @@ type DelegateWorkOutcome = { text: string; repliedAfterChange: boolean };
 export async function delegateWorkTool(
   args: Record<string, unknown>,
   ctx?: ToolContext,
+  hostRequest?: ImmediateDelegationRequest,
 ): Promise<string> {
   const replyCommittedBefore = ctx?.runYield?.peek?.("reply_committed") === true;
-  const outcome = await runDelegateWork(args, ctx);
+  const outcome = await runDelegateWork(args, ctx, hostRequest);
   const services = ctx?.runScopedServices as Partial<PetRunScopedServices> | undefined;
   const failed = outcome.text.startsWith("Error:");
   if (failed && services) recordDelegationFailure(services, ctx?.modelStep);
@@ -240,6 +242,7 @@ async function commitReply(
 async function runDelegateWork(
   args: Record<string, unknown>,
   ctx?: ToolContext,
+  hostRequest?: ImmediateDelegationRequest,
 ): Promise<DelegateWorkOutcome> {
   const fail = (text: string): DelegateWorkOutcome => ({ text, repliedAfterChange: false });
   const services = ctx?.runScopedServices as Partial<PetRunScopedServices> | undefined;
@@ -266,6 +269,13 @@ async function runDelegateWork(
   ) {
     return fail("Error: this host cannot change pending delegations.");
   }
+  if (
+    services.immediateDelegationToken &&
+    (replaceIndex !== undefined || cancelIndex !== undefined)
+  )
+    return fail(
+      "Error: this turn launches work immediately. A pending index cannot change a launched task; use its current Work selector.",
+    );
   const reply = typeof args.reply === "string" ? args.reply.trim() : undefined;
   if (args.reply !== undefined && reply === undefined)
     return fail("Error: reply must be a string.");
@@ -401,6 +411,44 @@ async function runDelegateWork(
     reusableSessions,
   );
   if (!normalized.ok) return fail(`Error: ${normalized.error}`);
+  if (services.immediateDelegationToken && replaceIndex === undefined) {
+    const request = services.immediateDelegationRequest ?? hostRequest;
+    if (!request || !ctx?.sessionId || !ctx.toolCallId)
+      return fail(
+        "Error: Missing manager launch identity. Reconcile the original task before continuing.",
+      );
+    try {
+      const answer = await request(ctx.sessionId, {
+        token: services.immediateDelegationToken,
+        callId: ctx.toolCallId,
+        delegation: normalized.delegation,
+      });
+      const receipt = immediateReceipt(answer);
+      if (!receipt) {
+        const detail =
+          answer &&
+          typeof answer === "object" &&
+          "error" in answer &&
+          typeof answer.error === "string"
+            ? answer.error
+            : "Host launch receipt unavailable; check the task ledger.";
+        return fail("Error: " + detail);
+      }
+      services.recordImmediateDelegation?.(ctx.toolCallId);
+      const replied = await commitReply(reply, routed, ctx);
+      return {
+        text: JSON.stringify({
+          status: "accepted",
+          launchStatus: receipt.status,
+          work: receipt,
+          ...replied.fields,
+        }),
+        repliedAfterChange: replied.recorded,
+      };
+    } catch (error) {
+      return fail("Error: " + (error instanceof Error ? error.message : String(error)));
+    }
+  }
   const decision =
     replaceIndex !== undefined
       ? services.changePetWorkDelegations!({

@@ -47,8 +47,10 @@ interface SteerHost extends RunControlHost {
 export function handleCancelRequest(req: RpcRequest, host: CancelHost): void {
   const params = (req.params ?? {}) as unknown as import("./types.js").CancelParams;
 
-  if (params.expectedClientMessageId !== undefined) {
+  if (params.expectedClientMessageId !== undefined || params.expectedRunId !== undefined) {
     if (
+      (params.expectedRunId !== undefined &&
+        (typeof params.expectedRunId !== "string" || !params.expectedRunId.trim())) ||
       typeof params.expectedClientMessageId !== "string" ||
       !params.expectedClientMessageId.trim() ||
       typeof params.sessionId !== "string" ||
@@ -74,7 +76,8 @@ export function handleCancelRequest(req: RpcRequest, host: CancelHost): void {
       return;
     }
     const session = host.chatManager.get(params.sessionId);
-    const stopped = session?.cancelActiveTurn(params.expectedClientMessageId) ?? false;
+    const stopped =
+      session?.cancelActiveTurn(params.expectedClientMessageId, params.expectedRunId) ?? false;
     if (stopped && session) host.cancelSessionApprovals(session);
     // A late Stop is scoped to its original turn. It must neither cancel a
     // newer start reservation nor drain queued closure/report turns.
@@ -136,8 +139,10 @@ export function handleSteerRequest(req: RpcRequest, host: SteerHost): void {
     );
     return;
   }
-  if (params.expectedClientMessageId !== undefined) {
+  if (params.expectedClientMessageId !== undefined || params.expectedRunId !== undefined) {
     if (
+      (params.expectedRunId !== undefined &&
+        (typeof params.expectedRunId !== "string" || !params.expectedRunId.trim())) ||
       typeof params.expectedClientMessageId !== "string" ||
       !params.expectedClientMessageId.trim()
     ) {
@@ -151,7 +156,7 @@ export function handleSteerRequest(req: RpcRequest, host: SteerHost): void {
       return;
     }
     const session = host.chatManager?.get(params.sessionId);
-    if (!session?.matchesActiveTurn(params.expectedClientMessageId)) {
+    if (!session?.matchesActiveTurn(params.expectedClientMessageId, params.expectedRunId)) {
       host.transport.send(
         createResponse(req.id, {
           ok: true,

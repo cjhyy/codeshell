@@ -267,6 +267,8 @@ export class HostedMimiDispatch {
         return scope.run({ signal, admitted: false }, () => {
           signal.throwIfAborted();
           switch (method) {
+            case "requestImmediateDelegation":
+              return manager.requestImmediateDelegation(args[0], args[1]);
             case "getSessionId":
               return manager.getSessionId();
             case "wakeFollowUp":

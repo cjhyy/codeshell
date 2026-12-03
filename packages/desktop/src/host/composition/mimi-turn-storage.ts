@@ -17,18 +17,52 @@ export function storedMimiTurns(dir: string) {
     renameSync(from, to);
   };
   const receipts = new PetHostActionReceiptStore(join(dir, "host-action-receipts.json"), replace);
+  // Launch receipts must outlive the bounded rolling log of ordinary actions.
+  // Share a file owner only while reads/writes overlap, then release it.
+  const activeLedgers = new Map<string, { store: PetHostActionReceiptStore; users: number }>();
+  async function usingLedger<T>(
+    id: string,
+    kind: string,
+    operation: (store: PetHostActionReceiptStore) => Promise<T>,
+  ): Promise<T> {
+    const turn = /^(?:mimi-launch-v1):([a-f0-9]{64}):(?:[a-f0-9]{64})?$/u.exec(id);
+    if (!turn || !(kind.startsWith("launch:") || kind.startsWith("control:")))
+      return operation(receipts);
+    const key = turn[1]!;
+    let entry = activeLedgers.get(key);
+    if (!entry) {
+      entry = {
+        store: new PetHostActionReceiptStore(
+          join(dir, "delegation-receipts", key + ".json"),
+          replace,
+        ),
+        users: 0,
+      };
+      activeLedgers.set(key, entry);
+    }
+    entry.users++;
+    try {
+      return await operation(entry.store);
+    } finally {
+      if (--entry.users === 0) activeLedgers.delete(key);
+    }
+  }
   const attachments = new PetChatAttachmentContext(dir, replace);
   const contexts = new PetContextLinkStore(join(dir, "context-links.json"), replace);
   const reports = new PetReportReceiptStore(join(dir, "report-receipts.json"), Date.now, replace);
   return async ({ cmd, permit }: { cmd: MimiTurnStorageCommand; permit: Int32Array }) =>
     grants.run(permit, async () => {
       switch (cmd.action) {
+        case "delegationReceipts":
+          return usingLedger(cmd.args[1], "launch:", (ledger) =>
+            ledger.delegationReceipts(...cmd.args),
+          );
         case "loadReceipts":
           return receipts.load();
         case "claim":
-          return receipts.claim(...cmd.args);
+          return usingLedger(cmd.args[1], cmd.args[3], (ledger) => ledger.claim(...cmd.args));
         case "complete":
-          return receipts.record(...cmd.args);
+          return usingLedger(cmd.args[1], cmd.args[3].kind, (ledger) => ledger.record(...cmd.args));
         case "rememberAttachments":
           return attachments.remember(...cmd.args);
         case "attachments":

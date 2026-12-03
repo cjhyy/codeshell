@@ -1,0 +1,110 @@
+import { expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createPetLongTask, type PetLongTask } from "@cjhyy/code-shell-pet";
+import { PetHostActionReceiptStore } from "./pet-host-action-receipts.js";
+import { PetImmediateTurn } from "./pet-immediate-turn.js";
+import {
+  petDelegationTaskId,
+  petDelegationClientMessageId,
+  petDelegationSessionId,
+} from "./pet-work-delegation-host.js";
+import type { PetAutoDelegation } from "./pet-dispatch-service.js";
+
+test("manager retries recover exact launches, journal refusals and keep later calls independent", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "mimi-immediate-"));
+  const tasks = new Map<string, PetLongTask>();
+  const starts: string[] = [];
+  let current = true;
+  const filename = join(directory, "receipts.json");
+  const setup = () =>
+    PetImmediateTurn.open({
+      sessionId: "manager",
+      messageId: "desktop-input",
+      route: "desktop",
+      cwd: "/manager",
+      workspaces: new Map([["one", "/one"]]),
+      disclosed: [],
+      reusable: new Map(),
+      current: () => current,
+      attachments: async () => [],
+      refreshWorkspace: async () => true,
+      refreshSession: async () => false,
+      receipts: new PetHostActionReceiptStore(filename),
+      readTask: async (id) => tasks.get(id),
+      start: async (request: PetAutoDelegation) => {
+        const id = request.clientMessageId;
+        const task = {
+          ...createPetLongTask({
+            id: petDelegationTaskId(id),
+            originClientMessageId: id,
+            requestClientMessageId: request.requestClientMessageId,
+            objective: request.task,
+            workspacePath: request.workspacePath,
+            clientMessageId: petDelegationClientMessageId(id),
+            sessionId: petDelegationSessionId(id),
+            at: 1,
+          }),
+          status: "running" as const,
+          startedAt: 2,
+          runId: "run-" + id,
+        };
+        tasks.set(task.id, task);
+        starts.push(id);
+        return { taskId: task.id, sessionId: task.sessionId, cwd: "/one" };
+      },
+    });
+  try {
+    const turn = await setup();
+    const first = {
+      token: turn.token,
+      callId: "first",
+      delegation: { workspaceId: "one", objective: "review the document" },
+    };
+    await expect(turn.request("other", first)).rejects.toThrow("different turn");
+    const [a, b] = await Promise.all([
+      turn.request("manager", first),
+      turn.request("manager", first),
+    ]);
+    expect(a).toEqual(b);
+    const second = await turn.request("manager", { ...first, callId: "second" });
+    expect(second.taskId).not.toBe(a.taskId);
+    const bad = {
+      ...first,
+      callId: "refused",
+      delegation: { workspaceId: "unlisted", objective: "check" },
+    };
+    await expect(turn.request("manager", bad)).rejects.toThrow("target");
+    const recovered = await setup();
+    expect((await recovered.outcomes()).map((task) => task.taskId)).toEqual([
+      a.taskId,
+      second.taskId,
+    ]);
+    await expect(recovered.request("manager", { ...bad, token: recovered.token })).rejects.toThrow(
+      "target",
+    );
+    await expect(
+      recovered.request("manager", {
+        ...first,
+        token: recovered.token,
+        delegation: bad.delegation,
+      }),
+    ).rejects.toThrow("different arguments");
+    expect((await recovered.request("manager", { ...first, token: recovered.token })).taskId).toBe(
+      a.taskId,
+    );
+    await expect(
+      recovered.request("manager", {
+        ...first,
+        token: recovered.token,
+        callId: "missing-original-id",
+      }),
+    ).rejects.toThrow("dispatch history");
+    current = false;
+    await expect(turn.request("manager", first)).rejects.toThrow("no longer owns");
+    expect(starts).toHaveLength(2);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

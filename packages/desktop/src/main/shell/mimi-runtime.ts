@@ -1,3 +1,4 @@
+import { PET_IMMEDIATE_DELEGATION } from "@cjhyy/code-shell-pet/protocol";
 import { nativeMimiProactiveState } from "../desktop-host/mimi-proactive-client.js";
 import { nativeMimiConversationRoutes } from "../desktop-host/mimi-conversation-routes-client.js";
 import { mimiWindowIpc, trustedMimiWindows } from "./mimi-windows.js";
@@ -423,6 +424,12 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       longTaskCoordinator,
       sessionBridge,
     });
+    const manager = petDispatchService;
+    subscriptions.push(
+      bridge.setHostActionHandler(PET_IMMEDIATE_DELEGATION, (id, args) =>
+        manager.requestImmediateDelegation(id, args),
+      ),
+    );
     unsubscribePetReportStream = subscribeMimiReports({
       bridge,
       longTaskStore,

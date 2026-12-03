@@ -277,7 +277,7 @@ type PetLongTaskTransitionInput =
       summary?: string;
       artifacts?: PetLongTaskArtifact[];
     }
-  | { kind: "failed"; at: number; error: string; summary?: string }
+  | { kind: "failed"; at: number; error: string; summary?: string; refusedBeforeAdmission?: true }
   | { kind: "cancelled"; at: number; reason?: string }
   | {
       kind: "closure-decided";
@@ -943,6 +943,9 @@ export function transitionPetLongTask(
         status: "failed",
         phase: "finalizing",
         completedAt: transition.at,
+        ...(transition.refusedBeforeAdmission &&
+          !current.startedAt &&
+          !current.runId && { closureRecordedAt: transition.at }),
         summary: bounded(transition.summary, MAX_PET_LONG_TASK_SUMMARY_LENGTH) ?? current.summary,
         waitingFor: undefined,
         nextAction: "Inspect the failure, then retry or cancel",

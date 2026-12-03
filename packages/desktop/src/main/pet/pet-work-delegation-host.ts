@@ -39,6 +39,10 @@ function delegationKey(clientMessageId: string): string {
   return createHash("sha256").update(clientMessageId).digest("hex").slice(0, 24);
 }
 
+export function petDelegationTaskId(clientMessageId: string): string {
+  return `pet-task-${delegationKey(clientMessageId)}`;
+}
+
 export function petDelegationSessionId(clientMessageId: string): string {
   return `pet-work-${delegationKey(clientMessageId)}`;
 }

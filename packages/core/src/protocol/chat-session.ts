@@ -121,6 +121,8 @@ export function withRunTrigger(
 }
 
 interface QueuedTurn {
+  /** Physical run observed for this queue entry, even when a submit id is replayed. */
+  runId?: string;
   task: string;
   opts: TurnOpts;
   resolve: (r: EngineResult) => void;
@@ -337,13 +339,16 @@ export class ChatSession {
   }
 
   /** Check the queue's actual owner, rather than a persisted previous run. */
-  matchesActiveTurn(clientMessageId: string): boolean {
-    return Boolean(this.active && this.active.opts.clientMessageId === clientMessageId);
+  matchesActiveTurn(clientMessageId: string, expectedRunId?: string): boolean {
+    return (
+      this.active?.opts.clientMessageId === clientMessageId &&
+      (expectedRunId === undefined || this.active.runId === expectedRunId)
+    );
   }
 
   /** Stop this exact turn while preserving unrelated queued work. */
-  cancelActiveTurn(clientMessageId: string): boolean {
-    if (!this.matchesActiveTurn(clientMessageId)) return false;
+  cancelActiveTurn(clientMessageId: string, expectedRunId?: string): boolean {
+    if (!this.matchesActiveTurn(clientMessageId, expectedRunId)) return false;
     this.cancellationGeneration += 1;
     this.cancelledActive = true;
     this.cancelledSinceLastTurn = true;
@@ -555,8 +560,13 @@ export class ChatSession {
       const trigger = next.opts.trigger;
       const stream = (raw: StreamEvent): void => {
         const event = withRunTrigger(raw, trigger);
-        if (event.type === "session_started") {
+        if (
+          event.type === "session_started" &&
+          event.sessionId === this.id &&
+          !("agentId" in event && event.agentId !== undefined)
+        ) {
           runId = event.runId;
+          next.runId = runId;
           clientMessageId = event.clientMessageId;
         }
         onStream?.(

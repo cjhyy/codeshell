@@ -1,3 +1,4 @@
+import { PET_IMMEDIATE_DELEGATION } from "./immediate-delegation.js";
 /**
  * The Pet domain packaged as a self-contained core extension module.
  *
@@ -376,7 +377,13 @@ function buildPetParts(): PetParts {
           // A reply committed earlier in the batch may describe this call.
           runsAfterCommittedReply: true,
         },
-        execute: delegateWorkTool,
+        execute: (args, ctx) =>
+          delegateWorkTool(args, ctx, async (sessionId, input) => {
+            const host = hostFor(sessionId);
+            if (!host?.requestHostAction || ctx?.isSubAgent)
+              throw new Error("Manager launch Host unavailable");
+            return host.requestHostAction(sessionId, PET_IMMEDIATE_DELEGATION, { ...input });
+          }),
         exposure: {
           // HARNESS_TAGS preset tags + explicit allow rule + pet-profile
           // availability. The definition is static: Workspaces and reusable

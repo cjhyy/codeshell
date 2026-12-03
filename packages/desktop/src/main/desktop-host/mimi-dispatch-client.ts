@@ -211,6 +211,11 @@ export class NativeMimiDispatch implements MimiDispatchService {
       this.notices.delete(token);
     }
   }
+  requestImmediateDelegation(
+    ...args: Parameters<MimiDispatchService["requestImmediateDelegation"]>
+  ) {
+    return this.invoke("requestImmediateDelegation", args);
+  }
   getSessionId() {
     return this.invoke("getSessionId", []);
   }

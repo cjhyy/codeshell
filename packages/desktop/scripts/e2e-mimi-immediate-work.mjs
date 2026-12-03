@@ -1,0 +1,158 @@
+/* Real Electron, native manager worker and a delegated Work Session using a local model. */
+/* global window */
+import assert from "node:assert/strict";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
+import {
+  findCodeShellWindow,
+  launchCodeShellElectron,
+  makeIsolatedElectronHome,
+  seedOfflinePluginBootstrap,
+} from "./electron-harness.mjs";
+import { startMockProviderServer } from "./mock-provider-server.mjs";
+
+assert.equal(process.env.CODE_SHELL_TEST_HOME, join(process.env.HOME, ".code-shell"));
+const appDir = fileURLToPath(new URL("..", import.meta.url));
+const isolated = await makeIsolatedElectronHome("mimi-immediate-work-");
+const message = "MI7_LOCAL_INPUT: delegate the fixture document check";
+const objective = "MI7_WORK_OBJECTIVE: check the fixture document and report its title";
+const clientMessageId = "mi7-local-manager-input";
+const toolResult = Promise.withResolvers();
+const workEntered = Promise.withResolvers();
+const releaseManager = Promise.withResolvers();
+const releaseWork = Promise.withResolvers();
+let workRequests = 0;
+let model, app;
+let timer;
+try {
+  model = await startMockProviderServer({
+    scriptResponse: async (body) => {
+      const messages = body.messages ?? [];
+      const latestTool = messages.findLast(
+        (row) => row.role === "tool" && row.tool_call_id === "mimi-stable-call",
+      );
+      if (latestTool && body.tools?.some((tool) => tool.function?.name === "DelegateWork")) {
+        toolResult.resolve(latestTool.content);
+        await releaseManager.promise;
+        return { text: "I started the document check." };
+      }
+      if (
+        messages.some((row) => row.role === "user" && row.content === message) &&
+        body.tools?.some((tool) => tool.function?.name === "DelegateWork")
+      ) {
+        return {
+          toolCall: {
+            id: "mimi-stable-call",
+            toolName: "DelegateWork",
+            args: { workspace_id: "no-workspace", objective },
+          },
+        };
+      }
+      if (
+        messages.some(
+          (row) =>
+            row.role === "user" &&
+            typeof row.content === "string" &&
+            row.content.startsWith("[Delegated by Mimi]") &&
+            row.content.includes(objective),
+        ) &&
+        !body.tools?.some((tool) => tool.function?.name === "DelegateWork")
+      ) {
+        workRequests++;
+        workEntered.resolve();
+        await releaseWork.promise;
+      }
+      return { text: "Local fixture finished." };
+    },
+  });
+  await seedOfflinePluginBootstrap(isolated.codeShellHome);
+  await writeFile(
+    join(isolated.codeShellHome, "settings.json"),
+    JSON.stringify({
+      credentials: [
+        { id: "local", catalogId: "deepseek", apiKey: "fixture", baseUrl: model.baseUrl },
+      ],
+      modelConnections: [
+        {
+          id: "local",
+          credentialId: "local",
+          catalogId: "deepseek",
+          model: "deepseek-v4-flash",
+          tag: "text",
+        },
+      ],
+      defaults: { text: "local" },
+    }),
+    { mode: 0o600 },
+  );
+  const fixture = await prepareConfinedElectronFixture({ appDir, isolated, origin: model.origin });
+  app = await launchCodeShellElectron({
+    appDir,
+    ...isolated,
+    env: fixture.env,
+    mainEntry: fixture.mainEntry,
+  });
+  const win = await findCodeShellWindow(app);
+  const dispatch = () =>
+    win.evaluate(
+      ({ message, clientMessageId }) =>
+        window.codeshell.pet.dispatch({ type: "chat", message, clientMessageId }),
+      { message, clientMessageId },
+    );
+  const manager = dispatch();
+  await fixture.assertWorker(app);
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(
+      () => reject(Error("No immediate delegation observed before manager response")),
+      30000,
+    );
+  });
+  const raw = await Promise.race([
+    toolResult.promise,
+    deadline,
+    manager.then((response) => {
+      throw Error("Manager settled before tool receipt: " + JSON.stringify(response).slice(-1500));
+    }),
+  ]);
+  const receipt = JSON.parse(raw);
+  assert.equal(receipt.status, "accepted", raw);
+  assert.ok(receipt.work?.selector, raw);
+  await Promise.race([workEntered.promise, deadline]);
+  const taskFile = join(isolated.userDataDir, "pet", "long-tasks.json");
+  const readRows = async () =>
+    JSON.parse(await readFile(taskFile, "utf8")).tasks.filter(
+      (task) => task.requestClientMessageId === clientMessageId,
+    );
+  const [task] = await readRows();
+  assert.equal(task?.id, receipt.work.taskId);
+  assert.equal(task.sessionId, receipt.work.sessionId);
+  assert.equal(task.status, "running");
+  releaseManager.resolve();
+  assert.equal((await manager).delegation?.taskId, task.id);
+  assert.equal((await dispatch()).delegation?.taskId, task.id);
+  assert.equal(workRequests, 1);
+  assert.equal((await readRows()).length, 1);
+  console.log(
+    "PASS: real Work Session began before Mimi's reply; the same manager input replayed its original task.",
+  );
+} catch (error) {
+  console.error(
+    "Local task ledger",
+    await readFile(join(isolated.userDataDir, "pet", "long-tasks.json"), "utf8").catch(
+      () => "(empty)",
+    ),
+  );
+  throw error;
+} finally {
+  clearTimeout(timer);
+  releaseManager.resolve();
+  releaseWork.resolve();
+  try {
+    await app?.close();
+  } finally {
+    await model?.close();
+    await isolated.cleanup();
+  }
+}

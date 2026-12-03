@@ -69,3 +69,11 @@ export {
   type PetTerminalStatus,
   type PetWorkerState,
 } from "./types.js";
+
+export {
+  PET_IMMEDIATE_DELEGATION,
+  immediateReceipt,
+  type ImmediateDelegationInput,
+  type ImmediateDelegationReceipt,
+  type ImmediateDelegationRequest,
+} from "./immediate-delegation.js";

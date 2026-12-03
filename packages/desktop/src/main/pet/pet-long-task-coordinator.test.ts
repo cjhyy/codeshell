@@ -408,6 +408,21 @@ describe("PetLongTaskCoordinator", () => {
       h.coordinator.stop();
     },
   );
+  test("an immediate pre-admission refusal can be answered and cleared without scheduling a closure", async () => {
+    const h = await harness();
+    const input = {
+      clientMessageId: "mimi-launch-v1:fixture",
+      task: "Check the source",
+      workspacePath: null,
+      executionBackend: "codex" as const,
+    };
+    await expect(h.coordinator.startDelegation(input)).rejects.toThrow("not supported");
+    const [task] = h.store.getSnapshot().tasks;
+    expect(task).toMatchObject({ status: "failed", closureRecordedAt: expect.any(Number) });
+    expect(h.closed).toEqual([]);
+    await h.store.removeTerminal(task!.id);
+    h.coordinator.stop();
+  });
   test("replaying an unaccepted missing-Session launch does not claim continuation succeeded", async () => {
     const h = await harness();
     const created = await h.store.create({

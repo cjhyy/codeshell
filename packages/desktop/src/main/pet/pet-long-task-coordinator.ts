@@ -19,6 +19,7 @@ import {
 import type { PetAutoDelegation } from "./pet-dispatch-service.js";
 import type { PetWorkDelegationLaunch } from "./pet-work-delegation-host.js";
 import {
+  petDelegationTaskId,
   petDelegationClientMessageId,
   petDelegationSessionId,
 } from "./pet-work-delegation-host.js";
@@ -80,10 +81,6 @@ export interface PetSessionWatchInput {
 export interface PetSessionWatchResult {
   task: PetLongTask;
   alreadyWatching: boolean;
-}
-
-function taskIdFor(clientMessageId: string): string {
-  return `pet-task-${createHash("sha256").update(clientMessageId).digest("hex").slice(0, 24)}`;
 }
 
 function watchTaskIdFor(clientMessageId: string, sessionId: string): string {
@@ -374,7 +371,7 @@ export class PetLongTaskCoordinator {
     const sessionId =
       delegation.targetSessionId ?? petDelegationSessionId(delegation.clientMessageId);
     const { task, created } = await this.options.store.claimCreation({
-      id: taskIdFor(delegation.clientMessageId),
+      id: petDelegationTaskId(delegation.clientMessageId),
       originClientMessageId: delegation.clientMessageId,
       launchDigest: digest,
       executionBackend: delegation.executionBackend === "codex" ? "codex" : undefined,
@@ -401,6 +398,9 @@ export class PetLongTaskCoordinator {
     } catch (error) {
       const failed = await this.options.store.transition(task.id, {
         kind: "failed",
+        ...(delegation.clientMessageId.startsWith("mimi-launch-v1:") && {
+          refusedBeforeAdmission: true as const,
+        }),
         at: this.now(),
         error: error instanceof Error ? error.message : String(error),
       });
@@ -1300,6 +1300,10 @@ export class PetLongTaskCoordinator {
 
   private async notifyClosed(task: PetLongTask): Promise<void> {
     if (!isTerminal(task)) return;
+    // Immediate pre-admission refusals are answered by the manager tool.
+    // Acquiring that same manager slot here would deadlock the original turn.
+    if (task.status === "failed" && task.attempt === 1 && task.launchDigest && task.originClientMessageId.startsWith("mimi-launch-v1:") &&
+        !task.startedAt && !task.runId) return;
     if (this.startupClosures) {
       this.startupClosures.set(task.id, petLongTaskClosureKey(task));
       return;
