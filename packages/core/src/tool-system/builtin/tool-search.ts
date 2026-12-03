@@ -244,7 +244,7 @@ function isVisible(tool: RegisteredTool, ctx: ToolContext): boolean {
   if (ctx.allowedToolNames && !ctx.allowedToolNames.has(tool.name)) return false;
   if (ctx.planMode && !PLAN_MODE_ALLOWED_TOOLS.has(tool.name)) return false;
   if (tool.source !== "mcp") {
-    if (isBuiltinBrowserTool(tool) && !ctx.browser) return false;
+    if (isBuiltinBrowserTool(tool) && !ctx.browser && !ctx.delegatedBrowserAvailable) return false;
     const guard = ctx.toolRegistry!.getAvailabilityGuard(tool.name);
     return !guard || !ctx.toolVisibility || guard(ctx.toolVisibility);
   }

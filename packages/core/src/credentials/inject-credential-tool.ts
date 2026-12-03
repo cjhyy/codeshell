@@ -74,7 +74,7 @@ const INJECTED_NOTE =
 
 /** 内存会话 allow 集(每 Engine 一份,与 UseCredential 分开:注入是独立动作)。 */
 const injectSessionAllowByEngine = new Map<string, SessionCredentialAllow>();
-function sessionAllowFor(ctx?: ToolContext): SessionCredentialAllow {
+function sessionAllowFor(ctx?: Pick<ToolContext, "sessionId">): SessionCredentialAllow {
   // 同 UseCredential:无 sessionId 时绝不共享全局桶,返回一次性 Set,避免跨上下文串台。
   if (!ctx?.sessionId) return new Set();
   const key = ctx.sessionId;
@@ -116,7 +116,10 @@ export function isInjectCredentialAvailable(cwd: string, settingsScope?: Setting
 
 export async function injectCredentialTool(
   args: Record<string, unknown>,
-  ctx?: ToolContext,
+  ctx?: Pick<
+    ToolContext,
+    "cwd" | "settingsScope" | "sessionId" | "signal" | "askUser" | "injectCredentialToBrowser"
+  >,
 ): Promise<string> {
   const cwd = ctx?.cwd ?? process.cwd();
   const scope = credentialScope(ctx?.settingsScope);

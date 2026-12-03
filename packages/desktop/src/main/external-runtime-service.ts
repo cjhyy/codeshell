@@ -23,6 +23,7 @@ import { ExternalRuntimeViews, observedLifecycle } from "./external-runtime-view
 import { ExternalRuntimeProfileControl } from "./external-runtime-profile-control.js";
 import {
   createExternalRuntimeToolSurface,
+  externalToolHostContext,
   externalRuntimePermissionPolicy,
 } from "./external-runtime-tool-profile.js";
 import {
@@ -45,11 +46,14 @@ import type {
 import {
   type GoalConfig,
   type PermissionMode,
-  type SessionProjectBinding,
   type StreamEvent,
   type TerminalReason,
 } from "@cjhyy/code-shell-core";
-import { isFeatureEnabled, type ToolVisibilityInputs } from "@cjhyy/code-shell-core/extension";
+import {
+  isFeatureEnabled,
+  type ToolContext,
+  type ToolVisibilityInputs,
+} from "@cjhyy/code-shell-core/extension";
 import {
   canonicalKey,
   needsIndependentOutput,
@@ -57,7 +61,10 @@ import {
   BackgroundContinuationController,
   type BackgroundResultDelivery,
 } from "@cjhyy/code-shell-core/internal";
-import { getTrustCachedSync } from "./trust-store.js";
+import {
+  ExternalRuntimeAuthorities,
+  type ExternalRuntimeAuthority,
+} from "./external-runtime-authority.js";
 import { dlog } from "./desktop-logger.js";
 import { createCodexLaunchResolver, type CodexLaunch } from "./external-runtime-launch.js";
 import {
@@ -171,19 +178,6 @@ export interface ExternalRuntimeStartRequest {
   startAuthority?: string;
 }
 
-interface ExternalRuntimeAuthority {
-  key: string;
-  cwdKey: string;
-  mainRoot: string;
-  mainRootKey: string;
-  projectTrusted: boolean;
-  projectBinding?: SessionProjectBinding;
-  permissionMode: PermissionMode;
-  planMode: boolean;
-  epoch: number;
-  mainRootEpoch: number;
-}
-
 /**
  * Owns the live external-runtime sessions for this Desktop process.
  *
@@ -283,7 +277,7 @@ export class ExternalRuntimeService {
     { ownerWebContentsId?: number; cwd: string; authority: ExternalRuntimeAuthority }
   >();
   /** Fences starts already awaiting executable/environment preparation at revocation. */
-  private readonly workspaceRevocationEpochs = new Map<string, number>();
+  private readonly authorities: ExternalRuntimeAuthorities;
   private backgroundWorkUnsubscribe?: () => void;
   private readonly prepareCodexLaunch: (cwd: string) => Promise<CodexLaunch>;
   private readonly goals: ExternalRuntimeGoals;
@@ -296,6 +290,7 @@ export class ExternalRuntimeService {
   private runtimeEpochs = 0;
 
   constructor(private readonly deps: ExternalRuntimeServiceDeps) {
+    this.authorities = new ExternalRuntimeAuthorities(deps.readMainAuthority);
     this.goals = new ExternalRuntimeGoals((sessionId, event) => {
       this.views.refreshGoal(sessionId, () => this.goals.get(sessionId));
       const owned = this.goalEventScopes.get(sessionId);
@@ -572,34 +567,12 @@ export class ExternalRuntimeService {
   private readonly configurationKey = (request: ExternalRuntimeStartRequest) =>
     externalRuntimeConfigurationKey(request, this.areHostToolsEnabled());
 
-  private captureAuthority(
-    request: Pick<ExternalRuntimeStartRequest, "cwd" | "mainRoot" | "permissionMode" | "planMode">,
-  ): ExternalRuntimeAuthority {
-    const cwdKey = canonicalKey(request.cwd);
-    const mainRoot = request.mainRoot ?? request.cwd;
-    const mainRootKey = canonicalKey(mainRoot);
-    const binding = this.deps.resolveProjectBinding(mainRoot);
-    const projectBinding = binding
-      ? { projectId: binding.projectId, mainRootId: binding.mainRootId }
-      : undefined;
-    const values = {
-      cwdKey,
-      mainRoot,
-      mainRootKey,
-      projectBinding,
-      projectTrusted: (this.deps.projectTrust ?? getTrustCachedSync)(mainRoot) === "trusted",
-      permissionMode: request.permissionMode ?? "default",
-      planMode: request.planMode === true,
-      hostToolsEnabled: this.areHostToolsEnabled(),
-      epoch: this.workspaceRevocationEpochs.get(cwdKey) ?? 0,
-      mainRootEpoch: this.workspaceRevocationEpochs.get(mainRootKey) ?? 0,
-    };
-    return { ...values, key: JSON.stringify(values) };
-  }
-
   private authorityStillCurrent(cwd: string, authority: ExternalRuntimeAuthority): boolean {
     try {
-      return this.captureAuthority({ cwd, ...authority }).key === authority.key;
+      return (
+        this.authorities.capture({ cwd, ...authority }, this.areHostToolsEnabled()).key ===
+        authority.key
+      );
     } catch {
       return false;
     }
@@ -854,7 +827,7 @@ export class ExternalRuntimeService {
 
     let authority: ExternalRuntimeAuthority;
     try {
-      authority = this.captureAuthority(request);
+      authority = this.authorities.capture(request, this.areHostToolsEnabled());
     } catch (error) {
       await this.stopExclusive(request.sessionId);
       throw error;
@@ -884,15 +857,12 @@ export class ExternalRuntimeService {
       throw new Error(`external runtime owner window closed while preparing: ${request.sessionId}`);
     }
 
-    if (
-      (this.workspaceRevocationEpochs.get(authority.cwdKey) ?? 0) !== authority.epoch ||
-      (this.workspaceRevocationEpochs.get(authority.mainRootKey) ?? 0) !== authority.mainRootEpoch
-    ) {
+    if (this.authorities.wasRevoked(authority)) {
       await this.stopExclusive(request.sessionId);
       throw new Error("Project trust was revoked while preparing the external runtime");
     }
     try {
-      authority = this.captureAuthority(request);
+      authority = this.authorities.capture(request, this.areHostToolsEnabled());
     } catch (error) {
       await this.stopExclusive(request.sessionId);
       throw error;
@@ -912,9 +882,8 @@ export class ExternalRuntimeService {
       throw new Error("External runtime authority changed while replacing its provider");
     }
 
-    // Trust is resolved HERE, from the store Desktop owns. `permissions` is the
-    // first DANGEROUS_PROJECT_FIELD, so an untrusted project's rules must be
-    // stripped — and the layers below deliberately have no default for this.
+    // Main supplies the trust decision for this project root. An untrusted
+    // project cannot supply permission rules to the runtime.
     const projectTrusted = authority.projectTrusted;
 
     const { registry, exposure, mimiTools, goalToolsAvailable, presetRules } =
@@ -923,6 +892,26 @@ export class ExternalRuntimeService {
         hostToolsEnabled: this.areHostToolsEnabled(),
         planMode: request.planMode === true,
         sessionId: request.sessionId,
+        mainToolBindings: () => ({
+          cwd: request.cwd,
+          sessionId: request.sessionId,
+          settingsScope: "full",
+          panels: contextOverrides.panels,
+          browser: contextOverrides.browser,
+          injectCredentialToBrowser: contextOverrides.injectCredentialToBrowser,
+          askUser: contextOverrides.askUser,
+        }),
+        captureMainToolAuthority: () => {
+          const entry = this.sessions.get(request.sessionId);
+          const turn = entry?.providerTurn;
+          return () =>
+            !!turn &&
+            entry?.lifecycle === lifecycle &&
+            entry.providerTurn === turn &&
+            lifecycle.active &&
+            lifecycle.turnActive &&
+            this.authorityStillCurrent(request.cwd, authority);
+        },
         mimiHost: () => this.deps.mimiTools?.(),
         readGoal: () => this.goals.read(request.sessionId),
         assertActive: () => {
@@ -1164,12 +1153,16 @@ export class ExternalRuntimeService {
       externalRuntimeBackgroundDelivery: this.deps.backgroundWork !== undefined,
       ...(this.deps.requestApproval
         ? {
-            askUser: async (question: string, options?: Record<string, unknown>) => {
+            askUser: async (
+              question: string,
+              options?: Parameters<NonNullable<ToolContext["askUser"]>>[1],
+            ) => {
               if (!lifecycle.active || !this.authorityStillCurrent(request.cwd, authority))
                 throw new Error("External runtime authority was revoked");
               const decision = await this.deps.requestApproval!(
                 request.sessionId,
-                askUserApprovalRequest(question, options),
+                askUserApprovalRequest(question, { ...options }),
+                ...(options?.signal ? [{ signal: options.signal }] : []),
               );
               return (
                 decision.answer ?? decision.reason ?? (decision.approved ? "approved" : "denied")
@@ -1271,7 +1264,9 @@ export class ExternalRuntimeService {
               },
             }
           : {}),
-        contextOverrides: contextOverrides as never,
+        contextOverrides: toolProfile
+          ? contextOverrides
+          : externalToolHostContext(contextOverrides),
         captureRunContext: () => {
           const entry = this.sessions.get(request.sessionId);
           if (entry?.operations !== operations || !lifecycle.active || !lifecycle.turnActive)
@@ -2296,11 +2291,7 @@ export class ExternalRuntimeService {
 
   /** Persisted project-trust revocation, including starts still in preflight. */
   async revokeProjectTrust(cwd: string): Promise<void> {
-    const cwdKey = canonicalKey(cwd);
-    this.workspaceRevocationEpochs.set(
-      cwdKey,
-      (this.workspaceRevocationEpochs.get(cwdKey) ?? 0) + 1,
-    );
+    const cwdKey = this.authorities.revoke(cwd);
     const ids = [
       ...new Map<string, { authority: ExternalRuntimeAuthority }>([
         ...this.retainedBackgroundOwners,

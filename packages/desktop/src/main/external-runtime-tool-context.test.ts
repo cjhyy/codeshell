@@ -1,9 +1,19 @@
+import {
+  createExternalMainToolDispatch,
+  delegateExternalMainTools,
+} from "./external-runtime-interactive-tools.js";
+
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SessionManager } from "@cjhyy/code-shell-core";
-import type { ToolContext } from "@cjhyy/code-shell-core/extension";
+import {
+  BUILTIN_TOOLS,
+  SessionManager,
+  ToolRegistry,
+  createFakeToolContext,
+} from "@cjhyy/code-shell-core";
+import type { BuiltinTool, ToolContext } from "@cjhyy/code-shell-core/extension";
 import {
   externalRuntimeToolContextForSession,
   externalRuntimeWorkspaceForSession,
@@ -122,4 +132,155 @@ test("legacy mounted Sessions retain project roots and unbound Sessions receive 
   expect(externalRuntimeWorkspaceForSession("unbound", fixture).roots).toEqual([
     { id: "legacy-root", path: unbound, role: "primary" },
   ]);
+});
+
+const panel = BUILTIN_TOOLS.find((tool) => tool.definition.name === "Panel")!;
+const main = { sessionId: "main-session", cwd: "/main", settingsScope: "full" as const };
+const request = { name: "Panel", args: {}, modelSupportsVision: false };
+
+test("the external catalog delegates only the six interactive tools and retains their exposure", () => {
+  const delegated = delegateExternalMainTools(BUILTIN_TOOLS, async () => ({ ok: true }));
+  const changed: string[] = [];
+  for (const [index, original] of BUILTIN_TOOLS.entries()) {
+    const actual = delegated[index]!;
+    if (actual === original) continue;
+    changed.push(actual.definition.name);
+    expect(actual.definition).toBe(original.definition);
+    expect(actual.exposure).toBe(original.exposure);
+  }
+  expect(changed.sort()).toEqual([
+    "InjectCredential",
+    "Panel",
+    "browser_act",
+    "browser_inspect",
+    "browser_navigate",
+    "browser_observe",
+  ]);
+});
+
+test("a registry call keeps wire data, session capabilities and live progress separate", async () => {
+  let send: ToolContext["streamCallback"];
+  const progress: string[] = [];
+  const args = { action: "invoke", sessionId: "input-session", cwd: "/input" };
+  const handler: BuiltinTool = {
+    ...panel,
+    async executeOnInteractiveHost(input, ctx) {
+      expect(input).toEqual(args);
+      expect(ctx).toMatchObject({ ...main, modelSupportsVision: true });
+      expect(ctx).not.toHaveProperty("toolRegistry");
+      send = ctx.streamCallback;
+      send?.({ type: "text_delta", text: "here" });
+      return {
+        ok: true,
+        contentBlocks: [
+          { type: "image", source: { type: "base64", media_type: "image/png", data: "QUJD" } },
+        ],
+      };
+    },
+  };
+  const dispatch = createExternalMainToolDispatch(
+    [handler],
+    () => main,
+    () => () => true,
+  );
+  const registry = new ToolRegistry({
+    toolCatalog: delegateExternalMainTools([handler], (wire, call) => {
+      expect(wire).toEqual({ name: "Panel", args, modelSupportsVision: true });
+      expect(call.signal).toBeInstanceOf(AbortSignal);
+      return dispatch(wire, call);
+    }),
+  });
+  const ctx = createFakeToolContext(registry, {
+    sessionId: "provider-session",
+    cwd: "/provider",
+    overrides: {
+      modelSupportsVision: true,
+      streamCallback: (event) => {
+        if (event.type === "text_delta") progress.push(event.text);
+      },
+    },
+  });
+  const result = await registry.executeTool("Panel", args, { ctx });
+  expect(result).toMatchObject({ isError: false, contentBlocks: [{ type: "image" }] });
+  send?.({ type: "text_delta", text: "late" });
+  expect(progress).toEqual(["here"]);
+  await expect(dispatch({ ...request, name: "Read" }, {})).rejects.toThrow(/not registered/);
+});
+
+test("revocation drops queued progress, prevents injection and rejects an in-flight result", async () => {
+  let active = true;
+  let effects = 0;
+  let events = 0;
+  let resume!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  let captured: Parameters<NonNullable<BuiltinTool["executeOnInteractiveHost"]>>[1] | undefined;
+  const dispatch = createExternalMainToolDispatch(
+    [
+      {
+        ...panel,
+        async executeOnInteractiveHost(_, ctx) {
+          captured = ctx;
+          await wait;
+          return { ok: true, result: "stale" };
+        },
+      },
+    ],
+    () => ({
+      ...main,
+      injectCredentialToBrowser: async () => {
+        effects++;
+        return { ok: true, count: 1 };
+      },
+    }),
+    () => () => active,
+  );
+  const result = dispatch(request, {
+    streamCallback: () => {
+      events++;
+    },
+  });
+  expect(captured).toBeDefined();
+  active = false;
+  captured!.streamCallback?.({ type: "text_delta", text: "stale" });
+  expect(() => captured!.injectCredentialToBrowser!("id")).toThrow(/revoked/);
+  resume();
+  await expect(result).rejects.toThrow(/revoked/);
+  expect([effects, events]).toEqual([0, 0]);
+  await expect(
+    dispatch(request, { signal: AbortSignal.abort(new Error("cancelled")) }),
+  ).rejects.toThrow("cancelled");
+});
+
+test("a Main-owned question pauses the real registry clock and uses the bound approval backend", async () => {
+  let seen = 0;
+  const handler: BuiltinTool = {
+    ...panel,
+    async executeOnInteractiveHost(_, ctx) {
+      return { ok: true, result: await ctx.askUser!("Approve?") };
+    },
+  };
+  const dispatch = createExternalMainToolDispatch(
+    [handler],
+    () => ({
+      ...main,
+      askUser: async (_, options) => {
+        seen++;
+        await Bun.sleep(90);
+        options?.signal?.throwIfAborted();
+        return "main answer";
+      },
+    }),
+    () => () => true,
+  );
+  const registry = new ToolRegistry({
+    toolCatalog: delegateExternalMainTools([handler], dispatch),
+  });
+  const ctx = createFakeToolContext(registry);
+  expect(await registry.executeTool("Panel", {}, { ctx, timeoutMs: 30 })).toMatchObject({
+    isError: false,
+    result: "main answer",
+  });
+  expect(seen).toBe(1);
 });

@@ -232,9 +232,28 @@ export function toToolExecutionResult(value: unknown): ToolExecutionResult {
 
 export type BuiltinToolGuard = (ctx: ToolVisibilityContext) => boolean;
 
+/** Local capabilities required by tools whose effects belong to an interactive host. */
+type InteractiveHostContext = Pick<
+  import("../context.js").ToolContext,
+  | "cwd"
+  | "sessionId"
+  | "settingsScope"
+  | "signal"
+  | "modelSupportsVision"
+  | "panels"
+  | "browser"
+  | "askUser"
+  | "injectCredentialToBrowser"
+  | "streamCallback"
+>;
+
 export interface BuiltinTool {
   definition: RegisteredTool;
   execute: BuiltinToolFn;
+  executeOnInteractiveHost?: (
+    args: Record<string, unknown>,
+    context: InteractiveHostContext,
+  ) => Promise<ToolExecutionResult>;
   exposure: BuiltinToolExposure;
 }
 
@@ -278,10 +297,23 @@ function allow(tool: string): PermissionRule[] {
   return [{ tool, decision: "allow" }];
 }
 
+function interactiveTool(
+  execute: (args: Record<string, unknown>, context?: InteractiveHostContext) => Promise<unknown>,
+) {
+  return {
+    execute,
+    executeOnInteractiveHost: async (
+      args: Record<string, unknown>,
+      context: InteractiveHostContext,
+    ) => toToolExecutionResult(await execute(args, context)),
+  };
+}
+
 /** One authoritative contribution record per builtin: schema, handler and product exposure. */
 const BUILTIN_CONTRIBUTIONS: Array<{
   definition: RegisteredTool;
   execute: BuiltinToolImplementation;
+  executeOnInteractiveHost?: BuiltinTool["executeOnInteractiveHost"];
   exposure: BuiltinToolExposure;
 }> = [
   {
@@ -1141,7 +1173,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
       isConcurrencySafe: false,
       timeoutMs: 30_000, // wait/observe can sit through a load; RPC headroom
     },
-    execute: browserObserveTool,
+    ...interactiveTool(browserObserveTool),
     exposure: expose(GENERAL_TAGS, {
       external: {
         kind: "host-loopback",
@@ -1162,7 +1194,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
       isConcurrencySafe: false,
       timeoutMs: 90_000, // wait accepts up to 60s; include connection/RPC headroom
     },
-    execute: browserActTool,
+    ...interactiveTool(browserActTool),
     exposure: expose(GENERAL_TAGS, {
       external: {
         kind: "host-loopback",
@@ -1183,7 +1215,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
       isReadOnly: false,
       isConcurrencySafe: false,
     },
-    execute: browserNavigateTool,
+    ...interactiveTool(browserNavigateTool),
     exposure: expose(GENERAL_TAGS, {
       external: {
         kind: "host-loopback",
@@ -1205,7 +1237,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
       isConcurrencySafe: false,
       timeoutMs: 15_000,
     },
-    execute: browserInspectTool,
+    ...interactiveTool(browserInspectTool),
     exposure: expose(GENERAL_TAGS, {
       external: {
         kind: "host-loopback",
@@ -1228,7 +1260,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
       isReadOnly: false,
       isConcurrencySafe: false,
     },
-    execute: panelTool,
+    ...interactiveTool(panelTool),
     exposure: expose(GENERAL_TAGS, {
       external: {
         kind: "host-loopback",
@@ -1337,7 +1369,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
       isReadOnly: false,
       isConcurrencySafe: false,
     },
-    execute: injectCredentialTool,
+    ...interactiveTool(injectCredentialTool),
     exposure: expose(GENERAL_TAGS, {
       external: {
         kind: "host-loopback",
@@ -1351,9 +1383,8 @@ const BUILTIN_CONTRIBUTIONS: Array<{
 ];
 
 export const BUILTIN_TOOLS: BuiltinTool[] = BUILTIN_CONTRIBUTIONS.map(
-  ({ definition, execute, exposure }) => ({
-    definition,
-    exposure,
+  ({ execute, ...contribution }) => ({
+    ...contribution,
     execute: async (args, ctx) => toToolExecutionResult(await execute(args, ctx)),
   }),
 );

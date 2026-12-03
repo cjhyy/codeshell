@@ -139,14 +139,16 @@ export async function run(root: string, port: number) {
   const service = new ExternalRuntimeService({
     featureFlags: () => ({ external_agent_runtime: true, external_host_tools: true }),
     mainCallbacks: authorities,
-    projectTrust: () => "trusted",
     registerSession: (id, _cwd, ownerId) => {
       if (ownerId !== undefined) owners.set(id, ownerId);
     },
     releaseSession: (id) => {
       owners.delete(id);
     },
-    resolveProjectBinding: () => ({ projectId: project.id, mainRootId: project.roots[0]!.id }),
+    readMainAuthority: () => ({
+      projectTrusted: true,
+      projectBinding: { projectId: project.id, mainRootId: project.roots[0]!.id },
+    }),
     prepareCodexLaunch: async () => ({ command: join(root, "bin/codex"), env: process.env }),
     emit: (id, event) => {
       const entry = publishOwnedExternalStream(snapshots, windows, owners.get(id), id, event);

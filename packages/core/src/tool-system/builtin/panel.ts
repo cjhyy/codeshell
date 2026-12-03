@@ -266,7 +266,7 @@ function imageResult(value: unknown): PanelToolImageResult | typeof INVALID_PANE
 
 export async function panelTool(
   args: Record<string, unknown>,
-  ctx?: ToolContext,
+  ctx?: Pick<ToolContext, "panels">,
 ): Promise<string | PanelToolImageResult> {
   const bridge = ctx?.panels;
   if (!bridge) return NO_PANEL_HOST;
