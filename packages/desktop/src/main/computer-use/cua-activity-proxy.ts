@@ -804,8 +804,10 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           const cue = event;
           if (cue.action === "type") windows.setTypingCueActive(true);
           delivered.add(cue.id);
-          enqueue(() => channel.send(cue, targetCueTimeoutMs(cue.action) + 50));
+          // Complete earlier operation events first. While the renderer paints,
+          // the window tracker must still be able to report a move or cover.
           await emitting;
+          await channel.send(cue, targetCueTimeoutMs(cue.action) + 50);
         }
         // Recheck after any asynchronous window read, approval or presentation
         // wait. A newly covered window may no longer have a cue to acknowledge.

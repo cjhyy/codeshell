@@ -31,6 +31,7 @@ async function activityServer(
   ack: boolean | ((event: any, socket: Socket) => void) = true,
   gate: InputGateState | null = OPEN,
   gateDelayMs = 0,
+  onNotice?: (notice: any, socket: Socket) => void,
 ) {
   const folder = mkdtempSync(join(tmpdir(), "cua-act-"));
   const path = join(folder, "a.sock");
@@ -59,6 +60,7 @@ async function activityServer(
         }
         if (event.type === "notice") {
           notices.push(event.notice);
+          onNotice?.(event.notice, socket);
           continue;
         }
         events.push(event);
@@ -768,6 +770,63 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
       }
     },
   );
+
+  test("a window can be covered while an input is waiting for its painted cue", async () => {
+    const target = { pid: 10, window_id: 20 };
+    const bounds = { x: 20, y: 30, width: 300, height: 200 };
+    let pending: string | undefined;
+    const host = await activityServer(
+      (event, socket) => {
+        if (event.action === "type" && event.phase === "start") pending = event.id;
+        else socket.write(JSON.stringify({ id: event.id, phase: event.phase, ok: true }) + "\n");
+      },
+      OPEN,
+      0,
+      (notice, socket) => {
+        if (notice.visibility !== "hidden" || !pending) return;
+        socket.write(
+          JSON.stringify({ type: "gate", gate: { ...OPEN, version: 2, holdAll: "user-stop" } }) +
+            "\n",
+        );
+        socket.write(JSON.stringify({ id: pending, phase: "start", ok: true }) + "\n");
+      },
+    );
+    const path = join(host.folder, "driver.sock");
+    const side = createServer((socket) =>
+      socket.once("data", () => {
+        const windows = [{ ...target, bounds, z_index: 1 }];
+        if (pending) windows.push({ pid: 30, window_id: 40, bounds, z_index: 2 });
+        socket.end(JSON.stringify({ ok: true, result: { structuredContent: { windows } } }) + "\n");
+      }),
+    );
+    await new Promise<void>((resolve) => side.listen(path, resolve));
+    cleanups.push(() => side.close());
+    const element_token = "s12345678:1";
+    const geometry = {
+      ...target,
+      window_bounds: bounds,
+      elements: [{ element_token, role: "AXTextField", frame: { x: 50, y: 50, w: 90, h: 20 } }],
+    };
+    const driver = `#!/usr/bin/env node
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const request = JSON.parse(line);
+  const structuredContent = request.params.name === "get_window_state" ? ${JSON.stringify(geometry)} : { dispatched: true };
+  console.log(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { content: [], structuredContent } }));
+});`;
+    const [, edit] = await runProxy(
+      host,
+      [
+        call(1, "get_window_state", target),
+        call(2, "set_value", { ...target, element_token, value: "test" }),
+      ],
+      driver,
+      {},
+      path,
+    );
+    expect(host.notices.some((notice) => notice.visibility === "hidden")).toBe(true);
+    expect(edit.result.structuredContent).toMatchObject({ reason: "user-stop" });
+    expect(host.events.at(-1)).toMatchObject({ id: pending, phase: "end", failed: true });
+  });
 
   test.each(["set_value", "type_text"] as const)(
     "an observed field receives the complete stock %s request once",
