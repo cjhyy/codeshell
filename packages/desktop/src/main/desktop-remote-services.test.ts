@@ -3,9 +3,10 @@ import { randomUUID, randomBytes } from "node:crypto";
 import { MessageChannel } from "node:worker_threads";
 import { CloudAccountStore } from "@cjhyy/code-shell-server/account";
 import { fixtureCipher } from "../../../server/src/account/__fixtures__/native-account-fixture-store.js";
+import { NativeCloudAccount } from "./desktop-host/cloud-client.js";
 import { NativeRemoteClient } from "./desktop-host/remote-client.js";
 import { bindRemoteServices } from "../host/remote/service.js";
-import { nodePrivatePort } from "../host/native-peer.js";
+import { nodePrivatePort, PrivateHostPeer } from "../host/native-peer.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -177,5 +178,53 @@ test("remote composition scopes IPC and reads the computer directory without loc
     remote.disconnect();
     await host?.close();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("cold Cloud discovery waits for the private Host port and skips a cancelled request", async () => {
+  const ready = Promise.withResolvers<void>();
+  const { port1, port2 } = new MessageChannel();
+  const calls: unknown[] = [];
+  const capabilities = { registrationAllowed: false, githubEnabled: false, features: {} };
+  const host = new PrivateHostPeer(nodePrivatePort(port2), async (_method, input) => {
+    calls.push(input);
+    return capabilities;
+  });
+  const main = new PrivateHostPeer(nodePrivatePort(port1), async () => {
+    throw Error("Unexpected native callback during anonymous discovery");
+  });
+  const unexpected = () => {
+    throw Error("Unexpected credential or account access");
+  };
+  let bound = false;
+  const client = new NativeCloudAccount(
+    () => {
+      if (!bound) throw Error("Desktop Host unavailable");
+      return main;
+    },
+    {
+      openExternal: unexpected,
+      changed: () => {},
+      custody: { checkKeyring: unexpected, readSaved: unexpected, seal: unexpected },
+    },
+    () => ready.promise,
+  );
+  try {
+    const origin = "https://account.fixture.invalid";
+    const stale = new AbortController();
+    const cancelled = client.capabilities(origin, stale.signal);
+    const first = client.capabilities(origin);
+    const results = Promise.allSettled([cancelled, first]);
+    stale.abort();
+    bound = true;
+    ready.resolve();
+    const [aborted, discovery] = await results;
+    expect(aborted.status).toBe("rejected");
+    expect(discovery).toEqual({ status: "fulfilled", value: capabilities });
+    expect(calls).toEqual([expect.objectContaining({ action: { op: "capabilities", origin } })]);
+  } finally {
+    client.dispose();
+    main.close();
+    host.close();
   }
 });
