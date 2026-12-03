@@ -136,9 +136,11 @@ export function parseCompanionOperation(value: unknown): CompanionOperation | nu
       return null;
     target = { x: point.x, y: point.y };
   }
+  const dragDestination =
+    input.phase === "update" && input.action === "drag" && input.targetSource === "pixel";
   if (
     input.phase === "update" &&
-    (!target || input.capture || input.targetSource !== "native-cursor")
+    (!target || input.capture || (!dragDestination && input.targetSource !== "native-cursor"))
   )
     return null;
   const avoidRect = parseCuaAvoidRect(input.avoidRect);
@@ -148,8 +150,8 @@ export function parseCompanionOperation(value: unknown): CompanionOperation | nu
     input.batch && typeof input.batch === "object"
       ? (input.batch as { total?: unknown }).total
       : undefined;
-  const frame = start ? parseCuaAvoidRect(input.window) : undefined;
-  if (start && input.window !== undefined && !frame) return null;
+  const frame = start || dragDestination ? parseCuaAvoidRect(input.window) : undefined;
+  if ((dragDestination || (start && input.window !== undefined)) && !frame) return null;
   return {
     id: input.id,
     action: input.action as MimiCompanionAction,
@@ -169,8 +171,8 @@ export function parseCompanionOperation(value: unknown): CompanionOperation | nu
     ...(target ? { target } : {}),
     ...(avoidRect ? { avoidRect } : {}),
     ...(input.targetSource === "native-cursor" ||
-    ((input.targetSource === "element" || input.targetSource === "pixel") &&
-      input.phase === "start")
+    (input.targetSource === "element" && start) ||
+    (input.targetSource === "pixel" && (start || dragDestination))
       ? { targetSource: input.targetSource }
       : {}),
     ...(input.failed === true ? { failed: true } : {}),

@@ -167,6 +167,7 @@ interface Geometry {
 
 interface Pending {
   event: CuaActivityEvent;
+  dragDestination?: { target: { x: number; y: number }; window: CuaAvoidRect };
   name: string;
   pid?: number;
   windowId?: number;
@@ -373,7 +374,15 @@ export class CuaActivityTracker {
           inputLane(first.name, subject) !== "read" &&
           !["app", "window", "role", "name", "nth"].some((key) => subject[key] !== undefined)));
     const element = placeable ? this.element(subject) : undefined;
-    let target = placeable ? this.target(subject, first?.name ?? name, element) : undefined;
+    const drag = (first?.name ?? name) === "drag";
+    let target = placeable
+      ? this.target(
+          subject,
+          drag ? subject.from_x : subject.x,
+          drag ? subject.from_y : subject.y,
+          element,
+        )
+      : undefined;
     identity.pid ??= element?.pid;
     identity.windowId ??= element?.windowId;
     const skipCue = skipElementCue(tool, element?.disabled, element?.valueSettable);
@@ -407,8 +416,13 @@ export class CuaActivityTracker {
       ...(steps ? { batch: { total: steps.length } } : {}),
       ...(avoidRect ? { avoidRect: { ...avoidRect } } : {}),
     };
+    const destination =
+      event.action === "drag" && event.targetSource === "pixel" && frame && identity.windowId
+        ? this.target(subject, subject.to_x, subject.to_y)
+        : undefined;
     this.pending.set(key, {
       event,
+      ...(destination && frame ? { dragDestination: { target: destination, window: frame } } : {}),
       name,
       ...identity,
       displayOnly: args.display_only === true,
@@ -418,6 +432,23 @@ export class CuaActivityTracker {
         (steps?.some((step) => SHIFTING_TOOLS.has(step.name)) ?? false),
     });
     return event;
+  }
+
+  /** The driver has received this drag. Its commanded drop point comes from
+   * the same screenshot as the pickup; the page still verifies the drop. */
+  dispatchedDrag(id: string | number): CuaActivityEvent | undefined {
+    const key = rpcId(id);
+    const pending = key && this.pending.get(key);
+    if (!pending || !pending.dragDestination || !pending.event.target || pending.event.visibility)
+      return;
+    return {
+      ...pending.dragDestination,
+      id: pending.event.id,
+      action: "drag",
+      phase: "update",
+      capture: false,
+      targetSource: "pixel",
+    };
   }
 
   finish(message: unknown): CuaActivityEvent | undefined {
@@ -481,7 +512,8 @@ export class CuaActivityTracker {
 
   private target(
     args: RecordValue,
-    name: string,
+    x: unknown,
+    y: unknown,
     element?: ElementGeometry,
   ): CuaActivityEvent["target"] {
     if (typeof args.element_token === "string")
@@ -496,8 +528,6 @@ export class CuaActivityTracker {
     else if (identity.pid !== undefined && identity.windowId !== undefined) {
       geometry = this.windows.get(`${identity.pid}:${identity.windowId}`);
     }
-    const x = name === "drag" ? args.from_x : args.x;
-    const y = name === "drag" ? args.from_y : args.y;
     if (!this.fresh(geometry) || !geometry.bounds || !finite(x) || !finite(y)) return;
     if (typeof args.capture_id === "string" && args.capture_id !== geometry.captureId) return;
     if (!positive(geometry.imageWidth) || !positive(geometry.imageHeight)) return;

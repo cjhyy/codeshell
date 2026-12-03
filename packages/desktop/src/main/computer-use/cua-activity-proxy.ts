@@ -848,6 +848,10 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
             delivered.add(started.id);
             enqueue(() => channel.post(started));
           }
+          if (started.action === "drag" && call) {
+            const drop = tracker.dispatchedDrag(call.id);
+            if (drop) enqueue(() => channel.post(drop));
+          }
           cursor.track(started, message);
         }
         void cursor.observeForwarded(message);

@@ -297,21 +297,34 @@ export class CompanionChoreographer {
     const previous = this.active.get(event.id);
     if (!previous || previous.capture || !event.target) return;
     if (this.visibilityOf(previous)) return;
-    this.active.set(event.id, { ...previous, target: event.target, avoidRect: event.avoidRect });
+    let nextTarget = event.target;
+    if (event.targetSource === "pixel") {
+      // A hidden or resized pickup loses its geometry. Do not revive it with
+      // the old drop point. A translated window preserves the same gesture.
+      if (previous.action !== "drag" || !previous.target || !previous.window || !event.window)
+        return;
+      const target = translatedPoint(
+        event.target,
+        windowTranslation(event.window, previous.window),
+      );
+      if (!target) return;
+      nextTarget = target;
+    }
+    this.active.set(event.id, { ...previous, target: nextTarget, avoidRect: event.avoidRect });
     if (this.host.suppressed() || this.current.id !== event.id) return;
-    // Native cursor snapshots refine the existing operation's target; they
+    // Native cursor samples and a dispatched drag's destination refine the target; they
     // must not replay its gesture or release a capture held by another call.
     const { target, avoidRect } = this.placed;
     const retainedInput =
       event.action === "key" &&
       target &&
       avoidRect &&
-      target.x === event.target.x &&
-      target.y === event.target.y
+      target.x === nextTarget.x &&
+      target.y === nextTarget.y
         ? avoidRect
         : undefined;
     this.place(
-      event.target,
+      nextTarget,
       event.avoidRect ?? retainedInput,
       {
         window: previous.window,

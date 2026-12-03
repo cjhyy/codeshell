@@ -352,8 +352,15 @@ test("start events carry window id, pixel source, batch size and hidden visibili
     undefined,
     undefined,
   ]);
-  // A pixel never refines an update: only the native cursor does.
+  // Only a dispatched drag can update a pixel target, in its observed window.
   expect(parseCompanionOperation({ ...start, phase: "update" })).toBeNull();
+  const drop = { ...start, action: "drag", phase: "update" };
+  expect(parseCompanionOperation(drop)).toBeNull();
+  const window = { x: -100, y: 40, width: 800, height: 600 };
+  expect(parseCompanionOperation({ ...drop, window })).toMatchObject({
+    window,
+    targetSource: "pixel",
+  });
 });
 
 test("notices are bounded, need authentication and reach onNotice", async () => {

@@ -58,6 +58,15 @@ test("a window drag with observed pixel geometry can wait at its starting point"
   )!;
   expect(drag.target).toEqual({ x: 180, y: 300 });
   expect(hasInputTargetCue(drag)).toBe(true);
+  expect(tracker.dispatchedDrag(2)).toMatchObject({
+    id: drag.id,
+    phase: "update",
+    targetSource: "pixel",
+    target: { x: 400, y: 320 },
+    window: { x: 100, y: 200, width: 800, height: 600 },
+  });
+  tracker.finish(response(2, {}));
+  expect(tracker.dispatchedDrag(2)).toBeUndefined();
 });
 
 test("a key waits for a painted cue only at an observed element", () => {

@@ -459,6 +459,33 @@ describe("CompanionChoreographer", () => {
     ]);
   });
 
+  test("the dispatched drop follows a translated pickup but not a resized one", async () => {
+    const f = fixture();
+    const owner = { pid: 3, windowId: 4 };
+    const window = { x: -500, y: 0, width: 400, height: 400 };
+    const drag = {
+      id: "drop",
+      action: "drag" as const,
+      targetSource: "pixel" as const,
+      window,
+      ...owner,
+    };
+    await f.choreographer.receive(op({ ...drag, target: { x: -450, y: 10 } }));
+    const moved = { ...window, x: -420, y: 40 };
+    f.choreographer.notice({ ...owner, kind: "window", visibility: "moved", frame: moved });
+    const update = op({ ...drag, phase: "update", target: { x: -450, y: 90 } });
+    await f.choreographer.receive(update);
+    expect(f.placed.at(-1)?.[0]).toEqual({ x: -370, y: 130 });
+    f.choreographer.notice({
+      ...owner,
+      kind: "window",
+      visibility: "moved",
+      frame: { ...moved, width: 360 },
+    });
+    await f.choreographer.receive(update);
+    expect(f.placed.at(-1)?.[0]).toBeUndefined();
+  });
+
   test("a drag that returns to view waits for a fresh cursor sample", async () => {
     const f = fixture();
     const owner = { pid: 3, windowId: 4 };
