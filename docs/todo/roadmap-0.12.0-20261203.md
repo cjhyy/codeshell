@@ -376,7 +376,7 @@
   - 删掉没有生产引用的 `shared/tab-control.ts`、`tab-control-shared.ts`、`browser-source.ts`，以及只有测试会装的钩子。
   - `prompt/sections/browser.md` 还写着 Dedicated Playwright。
   - 第 8 章还写着三档授权。
-- **CT-2（待 CI）**：[内置浏览器输入让位与全局停止 #572](https://github.com/cjhyy/codeshell/pull/572)。macOS Electron 中，三次 CDP 点击和字符输入均未重置系统空闲时间。原生 Engine（本地模型夹具）、脚本 Codex 和脚本 Claude CLI 均在真实工作台验证了聚焦面板让位、恢复后仅点击一次，以及全局停止后按钮启用仍为零点击。三条入口使用可控活动读数与虚拟快捷键。101 项定向测试通过。
+- **CT-2（已合入）**：[内置浏览器输入让位与全局停止 #572](https://github.com/cjhyy/codeshell/pull/572)。macOS Electron 中，三次 CDP 点击和字符输入均未重置系统空闲时间。原生 Engine（本地模型夹具）、脚本 Codex 和脚本 Claude CLI 均在真实工作台验证了聚焦面板让位、恢复后仅点击一次，以及全局停止后按钮启用仍为零点击。三条入口使用可控活动读数与虚拟快捷键。101 项定向测试通过。
   - 用户在面板标签页里打字时，模型的输入要等待。
   - ⌘⇧Esc 对浏览器也生效。
   - 浏览器活动进同一条活动总线。
@@ -457,7 +457,7 @@ M0–M2 已合入（#431）。
 | EX-4 | Codex 无工具辅助推理：等上游提供“禁用全部工具”的入口；先查新版 Codex 是否已经有了 | M    | 上游    |
 | EX-5 | 2026-09 复审留下的 7 条，逐条修或关                                               | M    |         |
 
-- **EX-2（待 CI）**：[外部会话修复 #575](https://github.com/cjhyy/codeshell/pull/575)。macOS Electron 重启后能识别已答问题；Chrome 子框架暂停时仍能读取主页面和正常框架；等待条能分别打开两个同名任务。
+- **EX-2（已合入）**：[外部会话修复 #575](https://github.com/cjhyy/codeshell/pull/575)。macOS Electron 重启后能识别已答问题；Chrome 子框架暂停时仍能读取主页面和正常框架；等待条能分别打开两个同名任务。
 - **EX-2 原始范围**：
   - 已回答问题的记录现在只在内存里，要持久化；
   - 处理 `child frame did not respond`；
@@ -543,7 +543,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 
 - **WE-1**：前端要加能力探测：services 的开关没开时，登录后默认页现在会报“无法连接”。另外补流式、附件、停止。
 - **WE-2**：要补的功能：代码高亮、斜杠 / @ / ↑ 历史、停靠面板、设置分区和全局快捷键、删除会话、首页深色。加不加新依赖要先定；首页深色需要设计稿。
-- **WE-2（代码高亮与输入历史，待 CI）**：[工作台输入 #595](https://github.com/cjhyy/codeshell/pull/595)。回答结束后才按需载入语法库，代码原文可复制。↑/↓ 只调出本会话的完整输入，编辑中的草稿与输入法组合保留。复用仓库锁定的语法库版本，45 项定向测试、7 项浏览器验收及 10 个 npm 包检查通过。
+- **WE-2（代码高亮与输入历史已合入）**：[工作台输入 #595](https://github.com/cjhyy/codeshell/pull/595)。回答结束后才按需载入语法库，代码原文可复制。↑/↓ 只调出本会话的完整输入，编辑中的草稿与输入法组合保留。复用仓库锁定的语法库版本，45 项定向测试、7 项浏览器验收及 10 个 npm 包检查通过。
 - **WE-2（工作台命令与设置，待 CI）**：[工作台快捷键 #596](https://github.com/cjhyy/codeshell/pull/596)。⌘/Ctrl + K 搜索命令，P 搜索会话，B 切换侧栏，1–9 切换会话。外观与快捷键设置支持直接打开，返回后保留草稿。68 项定向测试通过。Chromium 验证了 9 个输入导航场景，设置页覆盖 8 种布局、11 项行为。
 - **WE-2（技能提及，待 CI）**：[网页技能提及 #597](https://github.com/cjhyy/codeshell/pull/597)。Web 与桌面复用同一个提及解析器。真实浏览器验证当前工作区已启用技能、句中光标、键盘和点击补全、输入法及实际发送的任务文本。28 个定向测试、Web 和 Desktop 类型检查、10 个包及 60 个类型入口已通过。
 - **WE-2（项目文件提及，待 CI）**：已登录的 Chromium 在真实 Hub 工作区按文件名和目录找到带空格的路径。匿名请求返回 401。已验证输入法、插入位置和实际发送文本；斜杠命令另行验收。[项目文件提及 #605](https://github.com/cjhyy/codeshell/pull/605)
@@ -647,16 +647,17 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 
 - **RL-1**：
   - macOS：Developer ID 已启用。rc.6 的 Intel 和 Apple Silicon 应用均已通过深度签名校验、Developer ID 身份校验、公证票据和 Gatekeeper 检查。该次运行只构建候选包，发布步骤已跳过。[签名构建回执](https://github.com/cjhyy/codeshell/actions/runs/47282808981)
-  - macOS 换签：已核对公开的 0.10.1 与 rc.5 Apple Silicon 安装包，两者均要求原自签名证书。使用原始应用检查 rc.6 时，0.10.1 返回手动安装；公开版 rc.5 下载完成，点击安装后报签名错误。首次运行已记录这两个状态，界面与手动替换正在复验。相同 Developer ID 的 rc.5 重建包已由 Squirrel 原地升级至 rc.6，目标文件 SHA-256 完全一致，保留原用户配置标记。[签名版应用内升级](https://github.com/cjhyy/codeshell/actions/runs/47331674690) · [原包验收 #633](https://github.com/cjhyy/codeshell/pull/633)
+  - macOS 换签：已核对公开的 0.10.1 与 rc.5 Apple Silicon 安装包，两者均要求原自签名证书。使用原始应用检查 rc.6 时，0.10.1 返回手动安装；公开版 rc.5 下载完成，点击安装后报签名错误。已在原版 rc.5 的工作台看到“失败”和原生签名错误；手动替换、重开与目标包 SHA-256 核对通过。[公开 rc.5 完整回执](https://github.com/cjhyy/codeshell/actions/runs/47347860811)。0.10.1 的界面与替换仍在复验。相同 Developer ID 的 rc.5 重建包已由 Squirrel 原地升级至 rc.6，目标文件 SHA-256 完全一致，保留原用户配置标记。[签名版应用内升级](https://github.com/cjhyy/codeshell/actions/runs/47331674690) · [原包验收 #633](https://github.com/cjhyy/codeshell/pull/633)
   - 签名主体变了，系统里的辅助功能、录屏授权要重新给（包括 CodeShell Computer Use.app），和 RL-4 的升级提示一起做。
   - Windows 不签名（D22），发布说明里的 SmartScreen 提示保留。
   - [发布保护与官网下载说明 #634](https://github.com/cjhyy/codeshell/pull/634)：标签构建缺少 Developer ID 时终止，恢复发版校验原构建公证步骤。普通发版和恢复发版共用标签中的安装说明。官网已在 1440、390 像素宽的 Chromium 中验证可展开升级步骤并访问正确的下载地址；30 项签名与恢复回归通过。
 - **RL-3（已合入）**：[Dockerfile CI #569](https://github.com/cjhyy/codeshell/pull/569) 构建正式运行镜像后，用默认入口启动并读取 Hub 健康响应、Web 首页与入口脚本。本机现有候选镜像已通过启动验证。
-- **RL-4（待 CI）**：[电脑操作升级提示 #568](https://github.com/cjhyy/codeshell/pull/568)。两个真实 macOS Electron 进程先后打开同一旧配置，验证仅逐应用授权时保持关闭、读取提示不会改配置、选择保持关闭后重启仍有效。
+- **RL-4（已合入）**：[电脑操作升级提示 #568](https://github.com/cjhyy/codeshell/pull/568)。两个真实 macOS Electron 进程先后打开同一旧配置，验证仅逐应用授权时保持关闭、读取提示不会改配置、选择保持关闭后重启仍有效。
 - **RL-5（阶段证据）**：[多平台文件行号验收 #535](https://github.com/cjhyy/codeshell/pull/535) 已合入。提交 `4379848fe` 的[五项验收](https://github.com/cjhyy/codeshell/actions/runs/47180869076) 全绿，覆盖 macOS、Windows、Linux 原生界面、独立安装的 Windows NSIS 和 Web。正式候选仍须复跑，另按许可条件验收 macOS 录屏。
 - **RL-5**：这个检查只能手动触发，最后一次全绿是在 rc.1 之前。还要补上 rc.1 时放行的录屏权限缺口。
 - **RL-9（发布依赖）**：Dependabot 告警已在仓库开启。发布与恢复发布均按原始提交检查锁文件，高危或严重告警会阻止发布。初次执行检查了四份锁文件：手机为零，根锁有 42 条高危公告，桌面 Core 与实验室锁各有 1 条。发布回归 37 项通过。升级飞书及 Discord SDK 后，生产锁中的 Axios 12 条和 Undici 5 条高危公告已消除，两个已编译适配器在本地完成鉴权或取频道并发出测试消息，39 项回归通过。[发布门禁 #623](https://github.com/cjhyy/codeshell/pull/623) · [网关修复 #625](https://github.com/cjhyy/codeshell/pull/625)
 - **RL-9（正式包校验依赖，待 CI）**：已升级 Core 和实验室直接使用的 Zod，并重新生成桌面冻结依赖。两份正式包依赖清单均通过高危审计；对照旧版，13 组设置解析结果一致，37 个编辑器设置键均保留。两组回归共 246 项、12 个工作区类型检查通过。10 个发布 tarball 和 60 个类型入口通过独立安装验收。[配置校验 #626](https://github.com/cjhyy/codeshell/pull/626)
+- **RL-9（模型客户端，待 CI）**：升级 OpenAI SDK 并移除其嵌套的 Zod 3。用编译后的 Core 在 Node.js 20.10.0 和 26 上访问本地 HTTP 服务，普通与流式回复均返回预期文本、函数参数和缓存用量。121 项定向测试、10 个发布包与 60 个类型入口通过。[模型客户端 #635](https://github.com/cjhyy/codeshell/pull/635)
 - **RL-9（桌面内置浏览器，待 CI）**：升级 Puppeteer 后，根锁文件中 basic-ftp 和 extract-zip 的 3 条高危公告已消除。真实 Electron 验证两个独立目标、跨进程 iframe、截图、DevTools 接管和恢复，释放后监听器为零。79 项回归通过，包含真实 Chrome 和已退役扩展的历史用例。[浏览器依赖 #628](https://github.com/cjhyy/codeshell/pull/628)
 - **RL-9（桌面打包工具，待 CI）**：tar 的 19 条高危公告已消除。实际 electron-builder 生成并回读 macOS 和 Linux 目录布局的 gzip 包；Node 22 与 26 均通过 node-gyp 下载、校验及安装测试头文件。52 项定向回归与 10 个独立发布包通过。Windows 导入库已加入原生 CI。[打包依赖 #632](https://github.com/cjhyy/codeshell/pull/632)
 - **RL-9（代码扫描，待 CI）**：默认 Swift 扫描无法自动构建两个独立可执行文件。改为显式编译原生辅助程序和窗口探针，本机已生成两个 arm64 Mach-O；同一工作流还扫描 Actions、JavaScript/TypeScript、Python 和 Ruby。Swift 在线编译与扫描已通过，其他四种语言仍在排队。[CodeQL #624](https://github.com/cjhyy/codeshell/pull/624)
