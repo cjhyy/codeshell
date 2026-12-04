@@ -3,6 +3,25 @@ import { parseMobileClientEvent } from "./mobile-client-event-validator.js";
 import { MAX_MOBILE_ATTACHMENTS, MAX_MOBILE_IMAGE_BYTES } from "./mobile-limits.js";
 
 describe("parseMobileClientEvent", () => {
+  test("room approval catalog and scoped detail requests", () => {
+    expect(
+      parseMobileClientEvent({ type: "room.list", includePendingApprovals: true }),
+    ).toBeDefined();
+    expect(
+      parseMobileClientEvent({ type: "room.list", includePendingApprovals: 1 }),
+    ).toBeUndefined();
+    const inspect = {
+      type: "ccRoom.inspectApproval",
+      roomId: "room",
+      requestId: "request",
+      readId: "view-1",
+    };
+    expect(parseMobileClientEvent(inspect)).toEqual(inspect);
+    for (const field of ["roomId", "requestId", "readId"]) {
+      expect(parseMobileClientEvent({ ...inspect, [field]: "" })).toBeUndefined();
+    }
+  });
+
   test("subagent reads carry a request id and bounded Session ids", () => {
     const list = { type: "session.subagents", requestId: "r1", sessionId: "s1" };
     expect(parseMobileClientEvent(list)).toEqual(list);

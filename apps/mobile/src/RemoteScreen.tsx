@@ -18,6 +18,7 @@ import { useRemoteApp, type RemoteApp } from "@codeshell/web/hooks/useRemoteApp"
 import type { MobileSessionMeta } from "@cjhyy/code-shell-core";
 import { ChatItemView } from "./ChatItemView";
 import { ApprovalCard } from "./ApprovalCard";
+import { RoomApprovalInbox } from "./RoomApprovalInbox";
 import { MobileMessageDraft } from "./message-draft";
 import { colors, ui } from "./theme";
 
@@ -231,6 +232,7 @@ function SessionList({ app, onOpen }: { app: RemoteApp; onOpen: (id?: string) =>
       </Pressable>
       <FlatList
         data={app.sessions}
+        ListHeaderComponent={<RoomApprovalInbox app={app} />}
         keyExtractor={(s) => s.id}
         renderItem={renderItem}
         refreshControl={

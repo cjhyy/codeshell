@@ -76,6 +76,15 @@ if (process.argv[3] === "utility") {
         isRunning: () => active,
         send(value) {
           text("send " + value);
+          if (value === "needs-review") {
+            emit({
+              type: "approval_request",
+              toolName: "Read",
+              requestId: "offline-card",
+              input: { file_path: "private-test-path" },
+            });
+            return active;
+          }
           if (value === "crash-during-write") process.kill(process.pid, "SIGKILL");
           if (value !== "keep-busy")
             setTimeout(() => emit({ type: "turn_end", reason: "complete" }), 15);
@@ -192,6 +201,52 @@ if (process.argv[3] === "utility") {
     assert.ok(
       output.some((e) => e.type === "room.list.ok" && e.rooms.some((r) => r.id === room.id)),
     );
+    // Desktop is already waiting in a room that this phone has never opened.
+    rooms.left("view");
+    valid = false;
+    await rooms.desktop(sender, { op: "send", roomId: room.id, text: "needs-review" });
+    await until(() =>
+      output.some((e) => e.type === "ccRoom.approvalRequest" && e.req.requestId === "offline-card"),
+    );
+    const catalog = async () => {
+      const start = output.length;
+      await phone({ type: "room.list", includePendingApprovals: true });
+      const event = output
+        .slice(start)
+        .find(
+          (e) =>
+            e.type === "room.list.ok" && e.rooms.some((r) => r.pendingApprovalIds !== undefined),
+        );
+      assert.ok(event?.type === "room.list.ok");
+      assert.ok(!JSON.stringify(event).includes("private-test-path"));
+      return event.rooms.find((r) => r.id === room.id)?.pendingApprovalIds;
+    };
+    valid = true;
+    assert.deepEqual(await catalog(), ["offline-card"]);
+    const inspect = async (roomId: string) => {
+      const start = output.length;
+      await phone({
+        type: "ccRoom.inspectApproval",
+        roomId,
+        requestId: "offline-card",
+        readId: "review-1",
+      });
+      const event = output.slice(start).find((e) => e.type === "ccRoom.inspectedApproval");
+      assert.ok(event?.type === "ccRoom.inspectedApproval");
+      assert.equal(event.roomId, roomId);
+      assert.equal(event.readId, "review-1");
+      return event.req;
+    };
+    assert.deepEqual((await inspect(room.id))?.input, { file_path: "private-test-path" });
+    assert.equal(await inspect("different-room"), undefined);
+    await rooms.desktop(sender, {
+      op: "respond",
+      roomId: room.id,
+      requestId: "offline-card",
+      decision: { behavior: "deny", message: "skip" },
+    });
+    assert.deepEqual(await catalog(), []);
+    assert.equal(await inspect(room.id), undefined);
     const packet = { type: "room.send", roomId: room.id, clientMessageId: "once", text: "first" };
     await phone(packet);
     await phone(packet);

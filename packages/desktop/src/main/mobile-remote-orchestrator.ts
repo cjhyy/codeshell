@@ -108,7 +108,7 @@ export interface MobileRemoteOrchestratorDeps {
   pendingApprovals: MobileApprovalAccess;
   roomManager?: RoomManager;
   roomHistory?: OrchestratorCtx["roomHistory"];
-  approvalBridge?: Pick<ApprovalBridge, "respond" | "pendingRequests">;
+  approvalBridge?: Pick<ApprovalBridge, "respond" | "pendingRequests" | "pendingToolIdsByRoom">;
   transcriptSubscriptions?: TranscriptSubscriptionManager;
   /** The agent worker bridge; null until the first window creates it. */
   getBridge: () => AgentBridge | null;

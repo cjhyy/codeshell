@@ -13,6 +13,7 @@ export type MobileRoomContext = Pick<
   OrchestratorCtx,
   | "roomManager"
   | "roomModes"
+  | "approvalBridge"
   | "roomHistory"
   | "roomToPublic"
   | "sendProjectList"
@@ -49,10 +50,23 @@ export async function handleRoomEvent(
   };
   try {
     if (event.type === "room.list") {
-      ctx.remote.broadcast({
-        type: "room.list.ok",
-        rooms: ctx.roomManager.listRooms().map((room) => ctx.roomToPublic(room)),
-      });
+      const rooms = ctx.roomManager.listRooms().map((room) => ctx.roomToPublic(room));
+      if (
+        event.includePendingApprovals &&
+        ctx.approvalBridge &&
+        (event.viewerId || event.deviceId)
+      ) {
+        const pending = ctx.approvalBridge.pendingToolIdsByRoom();
+        reply({
+          type: "room.list.ok",
+          rooms: rooms.map((room) => ({
+            ...room,
+            pendingApprovalIds: room.open ? (pending.get(room.id) ?? []) : [],
+          })),
+        });
+      } else {
+        ctx.remote.broadcast({ type: "room.list.ok", rooms });
+      }
       return;
     }
     if (event.type === "room.projects") {

@@ -34,6 +34,7 @@ type Effects = {
 };
 const allowedReplies = new Set([
   "ccRoom.approvalRequest",
+  "ccRoom.inspectedApproval",
   "ccRoom.listSessions.ok",
   "ccRoom.opened",
   "ccRoom.probe.ok",
