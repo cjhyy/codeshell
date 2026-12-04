@@ -1,6 +1,11 @@
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { lock } from "../utils/lockfile.js";
 import { describe, expect, test } from "bun:test";
 import type { TranscriptEvent } from "../types.js";
 import {
+  withMemoryClosureLease,
   MemoryClosureScheduler,
   closureGate,
   closureTranscript,
@@ -394,4 +399,27 @@ describe("MemoryClosureScheduler", () => {
     expect(ran).toEqual([]);
     expect(scheduler.hasPending("s1")).toBe(false);
   });
+});
+
+test("updating Session state inside a closure preserves both leases", async () => {
+  const root = await mkdtemp(join(tmpdir(), "memory-closure-state-"));
+  try {
+    const dir = join(root, "reader");
+    await mkdir(dir);
+    const state = join(dir, "state.json");
+    await writeFile(state, "{}");
+    const ran = await withMemoryClosureLease(root, "reader", async (assertOwned) => {
+      const release = await lock(state);
+      try {
+        expect(await withMemoryClosureLease(root, "reader", async () => {})).toBe(false);
+        assertOwned();
+      } finally {
+        await release();
+      }
+    });
+    expect(ran).toBe(true);
+    expect(await withMemoryClosureLease(root, "reader", async () => {})).toBe(true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
