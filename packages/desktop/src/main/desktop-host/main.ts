@@ -342,6 +342,10 @@ export function createDesktopHost(
     mimiRules: mimiRules.rules,
     mimiTasks,
     automationListeners: supervisor.automationListeners,
+    onTaskRefreshDue(listener: () => void) {
+      supervisor.taskRefreshDue = listener;
+      return () => { if (supervisor.taskRefreshDue === listener) supervisor.taskRefreshDue = undefined; };
+    },
     automation,
     catalogListeners: supervisor.catalogListeners,
     knownGitRoots: supervisor.knownGitRoots,

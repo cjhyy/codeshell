@@ -756,7 +756,6 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
           dlog("main", "automation.session.broadcast.failed", { error: String(error) }),
         );
       markSessionTaskDirty(meta.sessionId);
-      taskInboxService.markDirty("automation", meta.cronJobId);
     };
     const onAutomationNotice = (
       notice: import("../host/composition/automation-run.js").AutomationRunNotice,
@@ -776,7 +775,6 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
         desktopNotifications.notifyMissingAutomationResumeTarget(desktopNotifier, job),
     });
     const schedulerReady = cron.start({
-      dirty: (id) => taskInboxService.markDirty("automation", id),
       execute: async (job, signal) => {
         await initialWindowReady;
         signal.throwIfAborted();
@@ -797,7 +795,6 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
             if (jobId === event.job.id) taskInboxAutomationSessions.delete(sessionId);
           }
         }
-        taskInboxService.markDirty("automation", event.job.id);
         const notification = automationLifecycleNotification(event);
         if (!notification) return;
         await publishGatewayControlEvent(notification);

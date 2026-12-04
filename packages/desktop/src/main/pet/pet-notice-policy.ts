@@ -50,6 +50,7 @@ export interface RouteNotice {
   ownerTimed?: boolean;
   dedupeKey: string;
   attention: NoticeAttention;
+  importance?: boolean;
   channel: NoticeChannel;
   /** Only the all-sessions system rule matched: notify only while the owner is away. */
   requiresAway?: boolean;
@@ -112,6 +113,8 @@ export function isSnoozed(state: Pick<RouteState, "now" | "snoozedUntil">): bool
 export type RouteReason =
   | "duplicate"
   | "muted"
+  | "unimportant"
+  | "importance-unknown"
   | "digest-attention"
   | "p0-cap"
   | "quiet-hours"
@@ -223,13 +226,21 @@ function usable(state: RouteState, channel: string | undefined): channel is stri
  *
  * Nothing is ever lost to throttling: over-cap and quiet-hours notices go to
  * the digest. Quiet-hours exemption depends only on the notice type (P0),
- * never on its text. `important` attention routes like `always`; any model
- * judgement about importance happens upstream.
+ * never on its text. Session-rule importance is judged before the routing lock.
  */
 export function route(notice: RouteNotice, state: RouteState): RouteDecision {
   if (state.seenDedupeKeys.has(notice.dedupeKey)) return { outlet: "drop", reason: "duplicate" };
   if (notice.attention === "muted") return { outlet: "record", reason: "muted" };
   if (notice.attention === "digest") return { outlet: "digest", reason: "digest-attention" };
+  if (
+    notice.attention === "important" &&
+    notice.priority !== "P0" &&
+    !notice.immediate &&
+    !notice.ownerTimed
+  ) {
+    if (notice.importance === false) return { outlet: "record", reason: "unimportant" };
+    if (notice.importance === undefined) return { outlet: "digest", reason: "importance-unknown" };
+  }
   // The owner's own "not now" outranks the moment they once chose for a follow-up.
   if (notice.priority !== "P0" && !notice.immediate && isSnoozed(state))
     return { outlet: "digest", reason: "snoozed" };

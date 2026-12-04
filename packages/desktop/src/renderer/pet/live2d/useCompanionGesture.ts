@@ -1,3 +1,4 @@
+import { companionPointerRegions } from "./companion-pointer-regions.js";
 import type React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { MimiCompanionApi, MimiCompanionState } from "../../../shared/mimi-companion";
@@ -51,6 +52,30 @@ export function useCompanionGesture(options: {
     if (phase !== "end") mouseActive.current = phase !== "leave";
     window.mimiCompanion.interaction(phase);
   }, []);
+
+  useEffect(() => {
+    const send = window.mimiCompanion.pointerRegions;
+    if (!send) return;
+    if (!visible) {
+      send([]);
+      return;
+    }
+    let previous: string | undefined;
+    const report = () => {
+      const regions = companionPointerRegions(document);
+      const signature = JSON.stringify(regions);
+      if (signature !== previous) {
+        previous = signature;
+        send(regions);
+      }
+    };
+    report();
+    const timer = window.setInterval(report, 125);
+    return () => {
+      window.clearInterval(timer);
+      send([]);
+    };
+  }, [visible]);
 
   const openChat = useCallback(() => {
     onChat.current("start");

@@ -189,6 +189,7 @@ export function createMimiPresenceShell(deps: {
         openExternal: (url) => shell.openExternal(url),
         isMainWindow: isMainWindowSender,
         // The docked inline chat is a Mimi chat too: it may hold foreground input.
+        isCompanionBubble: (sender) => Boolean(mimiBubble?.surface.owns(sender.id)),
         isCompanionChatSurface: (sender) =>
           isMainWindowSender(sender) ||
           Boolean(petWidgetSurface?.owns(sender.id) || mimiBubble?.surface.owns(sender.id)),

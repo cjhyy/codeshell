@@ -84,7 +84,7 @@ export const bashToolDef: ToolDefinition = {
           "UI, or do independent work; it does not automatically pause the turn. wait_for_exit: " +
           "pause this turn until the finite command exits and its completion notification wakes " +
           "you. Never use wait_for_exit for a dev server, watcher, tunnel, or GUI that stays open. " +
-          "Omitting this retains wait_for_exit for compatibility with existing callers.",
+          "Required when run_in_background is true.",
       },
     },
     required: ["command"],
@@ -144,16 +144,14 @@ export async function bashTool(
 
   // Process lifetime and turn continuation are separate: a service must leave
   // the model free to check readiness and use it while it is still running.
-  // Preserve the historical exit-wait boundary for callers that omit the mode.
   if (args.run_in_background === true) {
-    const backgroundBehavior = args.background_behavior ?? "wait_for_exit";
-    // Only an explicit declaration marks finite work a Goal may wait on; the
-    // legacy omitted default is too often a dev server to park on its exit.
-    const backgroundResult = runInBackground(
-      command,
-      ctx,
-      args.background_behavior === "wait_for_exit",
-    );
+    const backgroundBehavior = args.background_behavior;
+    if (backgroundBehavior === undefined) {
+      return fail(
+        "background_behavior is required for a background launch. Choose 'continue' or 'wait_for_exit'.",
+      );
+    }
+    const backgroundResult = runInBackground(command, ctx, backgroundBehavior === "wait_for_exit");
     if (backgroundResult.startsWith("Error:")) return fail(backgroundResult);
     if (backgroundBehavior === "wait_for_exit") {
       ctx?.runYield?.request("background_notification");

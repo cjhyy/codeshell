@@ -194,22 +194,23 @@ try {
     bootstrap,
     `const { app, MessageChannelMain, utilityProcess, ipcMain } = require("electron");
 // Keep unrelated workbench hydration out of the Goal RPC's disk-read receipt.
-const { AsyncLocalStorage } = require("node:async_hooks");
-const goalScope = new AsyncLocalStorage();
-const projectScope = new AsyncLocalStorage();
-globalThis.projectReceipt = { requests: 0, reads: 0 };
+const goalScope = new (require("node:async_hooks").AsyncLocalStorage)();
 const goalIds = new Set(${JSON.stringify(coldGoals)});
 const fs = require("node:fs");
 const goalFiles = new Set(${JSON.stringify(coldStateFiles)});
 globalThis.goalReceipt = { requests: 0, reads: 0 };
 globalThis.coldSessionReads = 0;
+const projectScope = new (require("node:async_hooks").AsyncLocalStorage)();
+globalThis.projectReceipt = { requests: 0, reads: 0 };
+function observeColdRead(path) {
+  if (!goalFiles.has(String(path))) return;
+  globalThis.coldSessionReads++;
+  if (goalScope.getStore()) globalThis.goalReceipt.reads++;
+  if (projectScope.getStore()) globalThis.projectReceipt.reads++;
+}
 const readAsync = fs.promises.readFile;
 fs.promises.readFile = function (path, ...args) {
-  if (goalFiles.has(String(path))) {
-    globalThis.coldSessionReads++;
-    if (projectScope.getStore()) globalThis.projectReceipt.reads++;
-    if (goalScope.getStore()) globalThis.goalReceipt.reads++;
-  }
+  observeColdRead(path);
   return readAsync.call(this, path, ...args);
 };
 app.whenReady().then(() => {
@@ -230,24 +231,21 @@ app.whenReady().then(() => {
 });
 const read = fs.readFileSync;
 fs.readFileSync = function (path, ...args) {
-  if (goalFiles.has(String(path))) {
-    globalThis.coldSessionReads++;
-    if (projectScope.getStore()) globalThis.projectReceipt.reads++;
-    if (goalScope.getStore()) globalThis.goalReceipt.reads++;
-  }
+  observeColdRead(path);
   return read.call(this, path, ...args);
 };
 // Exercise the registered compatibility handlers with this fixture's real frames.
 const register = ipcMain.handle;
 const terminals = new Map();
 ipcMain.handle = function (name, handler) {
+  if (["pty:start", "pty:write", "pty:resize", "pty:kill"].includes(name)) terminals.set(name, handler);
   if (name === "projectRegistry:resolveForCwdBatch") {
-    return register.call(this, name, function (...args) {
+    return register.call(this, name, (event, paths, ...rest) => {
+      if (!paths.includes(${JSON.stringify(legacyProject)})) return handler(event, paths, ...rest);
       globalThis.projectReceipt.requests++;
-      return projectScope.run(true, () => handler.apply(this, args));
+      return projectScope.run(true, () => handler(event, paths, ...rest));
     });
   }
-  if (["pty:start", "pty:write", "pty:resize", "pty:kill"].includes(name)) terminals.set(name, handler);
   return register.call(this, name, handler);
 };
 globalThis.smokeTerminalFallback = (win, method, args) =>
@@ -313,15 +311,12 @@ utilityProcess.fork = function (...args) {
   await assert.rejects(stat(staleDirectory), { code: "ENOENT" });
   await fixture.assertWorker(application, { requireWorker: false });
   await observeHost(first);
-  const requestsBeforeResolve = await application.evaluate(() => globalThis.projectReceipt.requests);
   const [known, legacy, missing] = await first.evaluate((paths) =>
     window.codeshell.projectRegistry.resolveForCwdBatch(paths, "disk-rebuild"), [mount, legacyProject, unregistered]);
   assert.equal(known.projectId, "host-smoke-project");
   assert.ok(legacy?.projectId, "A persisted legacy session restores its project");
   assert.equal(missing, null, "An unregistered directory without a session has no authority");
-  const projectReceipt = await application.evaluate(() => globalThis.projectReceipt);
-  assert.ok(projectReceipt.requests > requestsBeforeResolve, "The real project resolution handler ran");
-  assert.equal(projectReceipt.reads, 0,
+  assert.deepEqual(await application.evaluate(() => globalThis.projectReceipt), { requests: 1, reads: 0 },
     "Rebuilding project ownership must not scan the session catalog in Main");
   const goals = await first.evaluate(
     (ids) => Promise.all(ids.map((id) => window.codeshell.goalGet(id))),

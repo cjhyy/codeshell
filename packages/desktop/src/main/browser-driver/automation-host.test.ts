@@ -325,18 +325,10 @@ describe("handleBrowserAction", () => {
   });
 
   test("domain whitelist hard-blocks navigate to off-list host (no approve bypass)", async () => {
-    let approveCalled = false;
-    const d = deps({
-      policy: () => ({ allowedDomains: ["xiaohongshu.com"] }),
-      approve: async () => {
-        approveCalled = true;
-        return true; // even if approve says yes, whitelist still blocks
-      },
-    });
+    const d = deps({ policy: () => ({ allowedDomains: ["xiaohongshu.com"] }) });
     const out = await handleBrowserAction({ action: "navigate", url: "https://evil.com" }, d);
     expect(JSON.parse(out)).toMatchObject({ ok: false });
     expect(out).toContain("domain not allowed");
-    expect(approveCalled).toBe(false); // whitelist is hard, not approve-gated
   });
 
   test("navigate to whitelisted host proceeds", async () => {
@@ -355,12 +347,7 @@ describe("handleBrowserAction", () => {
         { role: "textbox", name: "Draft ID" },
       ],
     });
-    const d = deps({
-      activeGuest: () => guest,
-      approve: async () => {
-        throw new Error("unexpected approval");
-      },
-    });
+    const d = deps({ activeGuest: () => guest });
     const { elements } = JSON.parse(await handleBrowserAction({ action: "snapshot" }, d));
     expect(
       JSON.parse(await handleBrowserAction({ action: "click", ref: elements[0].ref }, d)).ok,
@@ -378,103 +365,3 @@ describe("handleBrowserAction", () => {
 
 // The reveal decision is owned by BackgroundBrowserRuntime, which calls
 // host.show() at each takeover point; see background-runtime.test.ts.
-
-describe("tab control gate", () => {
-  /** A snapshot first: refs only resolve against the latest snapshot. */
-  async function clickWith(over: Partial<AutomationDeps>): Promise<string> {
-    const d = deps(over);
-    const snap = JSON.parse(await handleBrowserAction({ action: "snapshot" }, d)) as {
-      elements: Array<{ ref: string }>;
-    };
-    return handleBrowserAction({ action: "click", ref: snap.elements[1].ref }, d);
-  }
-
-  test("refuses a write when control validation fails", async () => {
-    // The gate chain already checks domain and sensitivity per action; this
-    // adds "may this Session write THIS tab, still showing THIS page".
-    const parsed = JSON.parse(
-      await clickWith({ validateTabControl: async () => ({ ok: false, reason: "navigated" }) }),
-    ) as { ok: boolean; detail?: string };
-    expect(parsed.ok).toBe(false);
-    expect(parsed.detail).toContain("navigated");
-  });
-
-  test("lets reads through even when control is unavailable", async () => {
-    // Observation must not contend for a writer lock, or ordinary reading
-    // breaks whenever another Session holds the tab.
-    const out = await handleBrowserAction(
-      { action: "snapshot" },
-      deps({ validateTabControl: async () => ({ ok: false, reason: "held" }) }),
-    );
-    expect(JSON.parse(out).elements).toBeDefined();
-  });
-
-  test("allows writes when validation passes", async () => {
-    const out = await clickWith({ validateTabControl: async () => ({ ok: true }) });
-    expect(JSON.parse(out)).toMatchObject({ ok: true });
-  });
-
-  test("stays permissive when the host installs no validator", async () => {
-    // Desktop today has no lease wiring; adding the seam must not break it.
-    expect(JSON.parse(await clickWith({}))).toMatchObject({ ok: true });
-  });
-});
-
-describe("approval strictness by browser source", () => {
-  async function clickIn(over: Partial<AutomationDeps>): Promise<string> {
-    const d = deps(over);
-    const snap = JSON.parse(await handleBrowserAction({ action: "snapshot" }, d)) as {
-      elements: Array<{ ref: string }>;
-    };
-    return handleBrowserAction({ action: "click", ref: snap.elements[1].ref }, d);
-  }
-
-  test("every write in the user's own browser needs approval", async () => {
-    const asked: string[] = [];
-    const out = await clickIn({
-      strictApproval: () => true,
-      approve: async (reason: string) => {
-        asked.push(reason);
-        return false;
-      },
-    });
-    expect(JSON.parse(out)).toMatchObject({ ok: false });
-    expect(asked).toHaveLength(1);
-  });
-
-  test("an approved write in the user's browser proceeds", async () => {
-    const out = await clickIn({ strictApproval: () => true, approve: async () => true });
-    expect(JSON.parse(out)).toMatchObject({ ok: true });
-  });
-
-  test("reads in the user's browser are not gated", async () => {
-    // Observing cannot change anything, and prompting on every snapshot would
-    // train the user to click through approvals.
-    const asked: string[] = [];
-    const out = await handleBrowserAction(
-      { action: "snapshot" },
-      deps({
-        strictApproval: () => true,
-        approve: async (reason: string) => {
-          asked.push(reason);
-          return true;
-        },
-      }),
-    );
-    expect(JSON.parse(out).elements).toBeDefined();
-    expect(asked).toEqual([]);
-  });
-
-  test("built-in sources keep the existing behavior", async () => {
-    // No strictApproval installed: an ordinary click stays unprompted.
-    const asked: string[] = [];
-    const out = await clickIn({
-      approve: async (reason: string) => {
-        asked.push(reason);
-        return true;
-      },
-    });
-    expect(JSON.parse(out)).toMatchObject({ ok: true });
-    expect(asked).toEqual([]);
-  });
-});

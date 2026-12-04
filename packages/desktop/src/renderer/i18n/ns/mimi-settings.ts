@@ -72,6 +72,7 @@ export const mimiSettings = {
         },
         source: {
           owner: "自己设的",
+          binding: "会话绑定",
           delegation: "派活自动",
           watch: "IM 里在看",
           "follow-up": "你让 Mimi 记的",
@@ -86,6 +87,8 @@ export const mimiSettings = {
         },
         when: {
           session: "{events}时提醒",
+          bound: "原聊天继续这个会话，并接收回复",
+          notifyOnly: "会话结果将发回原聊天",
           goal: "目标整体完成后",
           allSessions: "不在电脑前时，任何会话{events}",
           daily: "每天 {time}",
@@ -255,6 +258,7 @@ export const mimiSettings = {
           heartbeat: "Heartbeat",
         },
         source: {
+          binding: "Linked conversation",
           owner: "Set by you",
           delegation: "From delegation",
           watch: "Watched from IM",
@@ -270,6 +274,8 @@ export const mimiSettings = {
         },
         when: {
           session: "Notifies on: {events}",
+          bound: "The original chat continues this session and receives its replies",
+          notifyOnly: "Returns the session result to the original chat",
           goal: "after the whole goal",
           allSessions: "While you are away, any Session: {events}",
           daily: "Every day at {time}",

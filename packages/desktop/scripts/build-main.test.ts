@@ -15,6 +15,7 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
       "activity-history-worker",
       "cua-activity-proxy",
       "desktop-host",
+      "dream-worker",
       "index",
       "link-provider-module",
       "marketplace-worker",

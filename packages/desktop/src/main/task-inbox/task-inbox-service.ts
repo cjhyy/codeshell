@@ -20,6 +20,7 @@ import type {
 export function createTaskInboxService(options: {
   filePath: string;
   command?: TaskInboxStorageCommand;
+  onRefreshDue?: (listener: () => void) => () => void;
   readers: TaskInboxSourceReader[];
   adapters: TaskInboxActionAdapter[];
   enabled?: () => boolean;
