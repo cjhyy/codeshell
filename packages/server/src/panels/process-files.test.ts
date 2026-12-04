@@ -380,7 +380,13 @@ describe("Panel process directory downloads", () => {
 
   test("revocation stops a partial download after its first chunk and denies resumed requests", async () => {
     const f = await fixture();
-    await writeFile(join(f.root, "stream.mp4"), Buffer.alloc(512 * 1024, 0x61));
+    // A sparse file larger than the socket buffers keeps a real HTTP range
+    // backpressured while the reader waits for the next renewal.
+    const size = 64 * 1024 * 1024;
+    const file = await open(join(f.root, "stream.mp4"), "w");
+    try { await file.truncate(size); } finally { await file.close(); }
+    let observedRenewal!: () => void;
+    const revoked = new Promise<void>((resolve) => { observedRenewal = resolve; });
     let acknowledgeFirstChunk!: () => void;
     const firstChunkReceived = new Promise<void>((resolve) => {
       acknowledgeFirstChunk = resolve;
@@ -390,17 +396,19 @@ describe("Panel process directory downloads", () => {
       if (response.headersSent && ++streamingChecks > 1) {
         await firstChunkReceived;
         f.state.allowed = false;
+        observedRenewal();
       }
     };
     let receivedBytes = 0;
     let interrupted = false;
     try {
-      const response = await f.request("?file=stream.mp4", "GET", { Range: "bytes=65536-458751" });
+      const response = await f.request("?file=stream.mp4", "GET", { Range: "bytes=65536-" });
       expect(response.status).toBe(206);
       const reader = response.body!.getReader();
       const first = await reader.read();
       receivedBytes += first.value?.byteLength ?? 0;
       acknowledgeFirstChunk();
+      await revoked;
       try {
         for (;;) {
           const next = await reader.read();
@@ -414,7 +422,7 @@ describe("Panel process directory downloads", () => {
       acknowledgeFirstChunk();
     }
     expect(receivedBytes).toBeGreaterThan(0);
-    expect(receivedBytes).toBeLessThan(458751 - 65536 + 1);
+    expect(receivedBytes).toBeLessThan(size - 65536);
     expect(streamingChecks).toBeGreaterThan(1);
     expect(interrupted).toBe(true);
     for (const range of ["bytes=131072-", "bytes=999999-"]) {

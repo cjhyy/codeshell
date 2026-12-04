@@ -93,6 +93,7 @@ test("file and SQLite pages preserve all fields, scope and raw offset semantics 
     status: "completed",
     lastCompletionKind: "goal_control_stop",
   });
+  persist("filtered", t - 505, { ...base, status: "completed", lastModelStop: "filtered" });
   persist("z-hidden", t - 1000, { ...base, kind: "pet" });
   const queries: DiskSessionListOptions[] = [
     { limit: 7 },
@@ -101,6 +102,7 @@ test("file and SQLite pages preserve all fields, scope and raw offset semantics 
     { limit: 4, parentSessionId: "A-child-owner" },
     { limit: 4, cwds: [] },
     { limit: 1, sessionId: "last" },
+    { limit: 1, sessionId: "filtered" },
     { limit: 0 },
     { limit: 1, sessionId: "qchat-hidden" },
   ];

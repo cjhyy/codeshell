@@ -147,6 +147,23 @@ describe("open items on routed notices", () => {
     { type: "turn_complete", reason: "completed", runId: "run-1", ...extra },
   ];
 
+  test("a provider stop delivers the blocked reason without a budget continuation action", async () => {
+    current = harness();
+    await current.handler(SID, upsertArgs({ channel: "wechat", events: ["blocked"] }));
+    env.clock = NOW + 1_000;
+    for (const event of run({
+      text: "",
+      outcome: { didWork: true, backgroundPending: true, modelStop: "filtered" },
+    }))
+      current.observeSessionEvent(SID, event);
+    await settle(() => current!.ownerSends.length > 0);
+    await current.idle();
+    expect(current.ownerSends.map((send) => send.text)).toEqual([
+      "「修登录」本轮受阻：模型提供方过滤了这次回复。",
+    ]);
+    expect(await current.wiring.router.openActionItems("wechat")).toHaveLength(0);
+  });
+
   test("a limit stop tells the owner how to continue", async () => {
     current = harness();
     await current.handler(SID, upsertArgs({ channel: "wechat", events: ["blocked"] }));

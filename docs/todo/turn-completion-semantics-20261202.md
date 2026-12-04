@@ -154,6 +154,8 @@ TG-3 已实现。线程等待信号只用于展示；输入和审批仍由已有
 
 ### P5 停止原因：拒答 / 内容过滤可见
 
+TG-4 已实现。桌面、手机网页和终端显示提供方的停止原因。Mimi 在会话提醒中报告本轮受阻，委派账本保留中断原因；重复提交可取回原始回执。
+
 - `stop-reason.ts` 新增 `classifyStop(stopReason) → "truncated" | "refused" | "filtered" | "normal"`。Anthropic 的 `refusal` 和 OpenAI 的 `content_filter` 写进 `turn_complete.outcome.modelStop`，`reason` 仍为 `completed`，避免改动 `TerminalReason` 的所有消费方。
 - `session-outcome.ts` 遇到 `modelStop` 时不报 done，报 blocked（新增 reason `model_refused`）。
 
