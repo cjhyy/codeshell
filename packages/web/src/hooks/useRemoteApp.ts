@@ -56,7 +56,11 @@ import {
   type RoomHistoryWindow,
 } from "./roomHistoryPaging.js";
 import type { RoomAttention } from "./roomAttention.js";
-import { useRemoteSubagents, useSubagentNavigation, type RemoteSubagents } from "./useRemoteSubagents.js";
+import {
+  useRemoteSubagents,
+  useSubagentNavigation,
+  type RemoteSubagents,
+} from "./useRemoteSubagents.js";
 import {
   prepareMobileAttachments,
   type MobileComposerAttachment,
@@ -133,6 +137,14 @@ export interface PendingApproval {
 }
 
 export interface RemoteApp {
+  reauthenticate?: () => void;
+  mobilePush?: {
+    enabled: boolean;
+    update(
+      registration: { platform: "ios" | "android"; token: string } | null,
+      refresh?: true,
+    ): Promise<boolean>;
+  };
   status: ConnStatus;
   accessRequired?: boolean;
   accountAccessRequired?: boolean;
@@ -425,6 +437,31 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       ) => boolean)
     | null
   >(null);
+  const [pushEnabled, setPushEnabled] = useState<boolean>();
+  const pushRequest = useRef<{ id: string; finish: (ok: boolean) => void } | undefined>(undefined);
+  const updatePush = useCallback(
+    (
+      registration: { platform: "ios" | "android"; token: string } | null,
+      refresh?: true,
+    ): Promise<boolean> => {
+      pushRequest.current?.finish(false);
+      const id =
+        globalThis.crypto?.randomUUID?.() ??
+        `push-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      return new Promise((resolve) => {
+        const finish = (ok: boolean) => {
+          clearTimeout(timer);
+          if (pushRequest.current?.id === id) pushRequest.current = undefined;
+          resolve(ok);
+        };
+        const timer = setTimeout(() => finish(false), 15000);
+        pushRequest.current = { id, finish };
+        if (!sendRef.current?.({ type: "push.set", requestId: id, registration, refresh }))
+          finish(false);
+      });
+    },
+    [],
+  );
   const connectionGenerationRef = useRef(0);
   /** Image PUTs in flight; a lost connection aborts them so sending recovers. */
   const uploadAbortsRef = useRef(new Set<AbortController>());
@@ -1108,6 +1145,13 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const onServerEvent = useCallback(
     (event: MobileServerEvent) => {
       streamBatcher.flush();
+      if (event.type === "push.state") {
+        if (pushRequest.current?.id === event.requestId) {
+          if (event.state !== "failed") setPushEnabled(event.state === "enabled");
+          pushRequest.current.finish(event.state !== "failed");
+        }
+        return;
+      }
       if (terminal.accept(event)) return;
       const unsent = unsentCreatedSessionRef.current;
       const source = unsent ?? replacementSourceRef.current;
@@ -1147,6 +1191,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       }
       if (goalControls.handle(event)) return;
       if (event.type === "auth.ok") {
+        pushRequest.current?.finish(false);
+        setPushEnabled(event.capabilities?.mobilePush?.enabled);
         if (optionsRef.current.sessionCatalog === "all") {
           const identity = event.device?.id;
           if (sessionCatalogIdentityRef.current !== identity) clearSessionCatalog();
@@ -2332,6 +2378,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     onRawLine,
     onResyncNeeded: requestActiveResync,
   });
+  useEffect(
+    () => () => {
+      pushRequest.current?.finish(false);
+    },
+    [socket.connectionGeneration],
+  );
   sendRef.current = socket.send;
   connectionGenerationRef.current = socket.connectionGeneration;
   useEffect(
@@ -3395,6 +3447,11 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     resumeTurnQueue,
     clearTurnQueue,
     status: socket.status,
+    reauthenticate: socket.reauthenticate,
+    mobilePush:
+      socket.status === "online" && pushEnabled !== undefined
+        ? { enabled: pushEnabled, update: updatePush }
+        : undefined,
     emptySessionReplacement,
     retryEmptySessionReplacement,
     accessRequired: socket.accessRequired,

@@ -230,6 +230,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
         revoke: (deliveryKey) => imGatewayService.revoke(deliveryKey),
         state: (deliveryKey) => imGatewayService.deliveryState(deliveryKey),
       },
+      notifyPhone: (kind, id) => options.mobileRemote.notifyPairedPhones(kind, id),
       notifyDesktop: async (input) => options.notifier()?.notify(input),
       readSettings: () => new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user"),
       presence: {
