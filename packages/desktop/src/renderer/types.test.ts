@@ -2568,3 +2568,20 @@ describe("goal waits and goal time (reducer)", () => {
     expect(s.activeGoal).toBeNull();
   });
 });
+
+test("a refusal adds one provider status on live delivery and replay", () => {
+  const stopped = {
+    type: "turn_complete",
+    runId: "r",
+    reason: "completed",
+    outcome: { didWork: false, backgroundPending: false, modelStop: "refused" },
+  } as const;
+  const s = applyStreamEvent(
+    applyStreamEvent(appendUserMessage(INITIAL_STATE, "Question"), stopped),
+    stopped,
+  );
+  expect(s.messages.filter((item) => item.kind === "system")).toEqual([
+    expect.objectContaining({ text: "模型拒绝了这次请求。" }),
+  ]);
+  expect(s.messages[0]).toMatchObject({ turnTiming: { completed: true, completedCleanly: false } });
+});

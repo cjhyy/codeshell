@@ -1,3 +1,4 @@
+import { judgeNoticeImportance } from "./pet-notice-importance.js";
 import type { PetAttentionEvent, PetPeek } from "./pet-notice-types.js";
 import { MimiAttentionTracker } from "../../host/composition/mimi-attention-tracker.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -269,6 +270,7 @@ function harness(
     ledger?: PetNoticeLedger;
     clock?: FakeClock;
     failLedger?: "record" | "claim";
+    judgeImportance?: (notice: NoticeSubmission) => Promise<boolean | undefined>;
     media?: PetNoticeMediaStore;
   } = {},
 ): Harness {
@@ -303,6 +305,7 @@ function harness(
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
     ledger: ledgerPort,
+    judgeImportance: options.judgeImportance,
     presence: { isPresent: () => state.present },
     settings: () => state.settings,
     imChannels: () => state.channels,
@@ -369,6 +372,69 @@ function only<T>(values: T[]): T {
 }
 
 describe("PetNoticeRouter.submit", () => {
+  test("two copies share one judgement, leave urgent decisions free and preserve the recorded decision on replay", async () => {
+    let release!: (value: boolean) => void;
+    let started!: () => void;
+    const judging = new Promise<void>((done) => {
+      started = done;
+    });
+    let calls = 0;
+    const h = harness({
+      judgeImportance: async () => {
+        calls++;
+        started();
+        return new Promise<boolean>((done) => {
+          release = done;
+        });
+      },
+    });
+    const update = notice({ attention: "important" });
+    const first = h.router.submit(update);
+    const duplicate = h.router.submit(update);
+    await judging;
+    const urgent = await h.router.submit(notice({ priority: "P0", attention: "important" }));
+    expect(urgent.outlet).toBe("im");
+    release(false);
+    expect((await Promise.all([first, duplicate])).map((d) => d.reason).sort()).toEqual([
+      "duplicate",
+      "unimportant",
+    ]);
+    expect((await h.router.submit(update)).reason).toBe("duplicate");
+    expect(calls).toBe(1);
+    expect(h.im).toHaveLength(1);
+    h.router.dispose();
+  });
+
+  test("importance accepts only a boolean and sends bounded facts to the selected model", async () => {
+    const input = notice({
+      facts: { title: "测试", summary: "x".repeat(2000) },
+      target: {
+        kind: "route",
+        route: {
+          kind: "im-gateway",
+          channel: "wechat",
+          target: "private_target",
+          senderId: "private_sender",
+        },
+      },
+    });
+    let captured = "";
+    expect(
+      await judgeNoticeImportance(input, [
+        async ({ user }) => {
+          captured = user;
+          return '{"important":false}';
+        },
+      ]),
+    ).toBe(false);
+    expect(JSON.parse(captured).summary.length).toBeLessThanOrEqual(600);
+    expect(captured).not.toContain("private_target");
+    expect(await judgeNoticeImportance(input, [async () => '{"important":"yes"}'])).toBeUndefined();
+    expect(
+      await judgeNoticeImportance(input, [async () => '{"important":true,"channel":"other"}']),
+    ).toBeUndefined();
+  });
+
   test("present + auto shows only the desktop", async () => {
     const h = harness();
     h.state.present = true;

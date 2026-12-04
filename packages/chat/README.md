@@ -47,27 +47,26 @@ const telegram = await createChannelAdapterAsync({
 ```
 
 旧的同步 `createChannelAdapter()` 继续兼容，但返回的是首次 `run`、`send` 或 webhook 请求时
-才加载具体平台的轻量代理。内置 CLI 和 Desktop 已使用异步入口，因此启动阶段会直接报告所选
+才加载具体平台的轻量代理。Desktop 使用异步入口，因此启动阶段会直接报告所选
 adapter 的模块加载或构造错误。
 
 当前各平台 SDK 仍是默认依赖：动态加载减少的是未启用平台的模块求值、副作用和启动开销，
 不是安装体积。暂不改成 peer/optional dependency，是为了保证标准 `bun add
-@cjhyy/code-shell-chat` 和内置 CLI 安装后仍可直接启用任一支持渠道；后续若拆独立 adapter
+@cjhyy/code-shell-chat` 安装后仍可直接启用任一支持渠道；后续若拆独立 adapter
 包，需要同时提供安装检测和明确的按渠道安装指引。
 
 ## CodeShell integration
 
-包内置了可选的 `@cjhyy/code-shell-chat/codeshell` integration 和 `code-shell-chat` CLI。
+包内置了可选的 `@cjhyy/code-shell-chat/codeshell` 集成入口。
 在 CodeShell Desktop 中可直接进入「凭证 → Link → CodeShell Chat Gateway」查看全部支持渠道、
 逐渠道连接状态和接入说明，一键打开可用平台的官方配置后台，启动/停止 gateway、编辑配置，
-或扫码连接个人微信；卡片还会显示本次桌面运行中最近的收发消息。无需再单独打开终端运行 CLI。
+或扫码连接个人微信；卡片还会显示本次桌面运行中最近的收发消息。
 钉钉渠道提供独立的结构化向导：填写应用凭据后可建立临时 Stream 连接，通过向机器人发送
 测试消息自动发现 `conversationId` 和 `senderStaffId`，勾选后保存白名单并启动。Desktop 会把
 Client Secret 放入 CodeShell 安全凭据库（系统支持时使用系统加密），`config.json` 只保留
 Client ID 和白名单；旧版配置中的
-明文 Secret 会在首次使用新向导保存时迁移。独立 CLI 继续支持配置文件或
-`CODE_SHELL_DINGTALK_CLIENT_SECRET` 环境变量。
-CLI 会把普通文字和附件转到桌面端的 Mimi Pet 长期会话。Mimi 先通过只读 `Gateway` 工具发现
+明文 Secret 会在首次使用新向导保存时迁移。
+网关会把普通文字和附件转到桌面端的 Mimi Pet 长期会话。Mimi 先通过只读 `Gateway` 工具发现
 本进程已启用的渠道及某一渠道的精确能力，需要回复时再用 `GatewayReply` 把结果送回原 IM
 会话。
 不同渠道继续共享 Mimi 的长期上下文，但每条入站消息会标明来源渠道，当前消息来源也会进入
@@ -82,9 +81,8 @@ pairing + passcode，并把 10 分钟一次性配对入口作为按钮回到原�
 校验并发送项目、no-repo 或用户 Downloads 目录中的本地图片、文件、音频或视频；任务
 产物记录本身不会触发回传。
 
-CLI 不直接拥有 `cloudflared` 或 mobile WebSocket host。Electron main 仍是生命周期唯一
-owner，并通过 `~/.code-shell/im-gateway/desktop-control.json`（`0600`）提供随机 bearer token
-保护的 loopback control API。CLI 与 Desktop 使用同一个原子进程锁，不能同时消费平台更新。
+Electron main 管理 `cloudflared` 和 mobile WebSocket host，并通过 `~/.code-shell/im-gateway/desktop-control.json`（`0600`）提供随机 bearer token
+保护的 loopback control API。实例锁确保同一份配置只有一个消费者。
 
 ## 支持的渠道
 
@@ -169,16 +167,10 @@ Pet 使用分层、原子化工具：
 中途失败时从未发送的分片续传，不会重新运行 Pet 或重复已经送达的前半段。需要多次
 平台 API 调用的文字+媒体组合也会记录已完成子步骤，同一进程内重试时从失败子项继续。
 
-个人微信使用腾讯 ClawBot 公开的 iLink Bot 协议，不接逆向 Web 协议。首次使用先执行：
-
-```bash
-code-shell-chat wechat login
-```
-
-终端会显示二维码，用手机微信扫码并确认。token 保存在 owner-only 凭据文件中，不写入
-gateway 配置。登录命令会自动增加 `wechat.accountId`，扫码者默认成为唯一允许的用户。
+个人微信使用腾讯 ClawBot 公开的 iLink Bot 协议，不接逆向 Web 协议。首次使用时，在桌面端「凭证 → Link → CodeShell Chat Gateway」选择个人微信，用手机微信扫码确认。
+登录信息保存在凭据文件中，网关配置记录账号和白名单。
 `@cjhyy/code-shell-chat/wechat` 同时导出 `loginWechatWithQr`、`WechatAdapter`、
-`sendWechatDirect` 和 `FileWechatCredentialStore`，第三方应用可以完全不使用 CodeShell CLI。
+`sendWechatDirect` 和 `FileWechatCredentialStore`，供第三方应用嵌入。
 `sendWechatDirect` 是供定时任务和通知 worker 使用的独立入口：同一进程里若已有相同账号与
 凭据的长轮询 adapter，它会排队复用该实例；否则才创建一次性 adapter。同一账号只允许
 一个 live adapter；所有 adapter 实例的发送、限流冷却和生命周期请求共用账号级串行边界。
@@ -186,9 +178,7 @@ gateway 配置。登录命令会自动增加 `wechat.accountId`，扫码者默�
 扫码流程也把游标和上下文视为凭据会话状态：token 或服务地址变化时清空旧状态；凭据未变时保留
 有效状态，而一次用户主动发起且平台确认成功的登录（含“已绑定”确认）可以修复损坏或不安全的
 状态文件。普通启动仍然失败关闭。
-Desktop 宿主包装还会在整个直发期间持有与 CLI 共用的 Gateway 单实例锁；若锁已由 CLI 持有，通知会
-留给 CLI 的事件 watcher，不会再开一条短连接。这样可避免并行连接得到 HTTP 成功却没有在微信
-客户端显示。返回值区分
+Desktop 直发期间持有 Gateway 单实例锁。已有消费者持锁时，通知交给其事件监听器。返回值区分
 `status: "accepted"`、`terminalDeliveryConfirmed: false` 和 `viaLiveAdapter`，调用方不得把它
 渲染成“已送达”。
 
@@ -245,7 +235,7 @@ watcher 在下一次请求带回持久游标后，Desktop 才原子删除已确�
 协议实现对齐
 [Tencent/openclaw-weixin](https://github.com/Tencent/openclaw-weixin) 2.4.x 的公开文档。
 
-## CodeShell CLI 配置
+## CodeShell Desktop 网关配置
 
 创建 `~/.code-shell/im-gateway/config.json` 并设置为 `0600`。只需保留实际启用的平台：
 Desktop 的「编辑配置」会生成包含所有渠道的模板；在模板里把要使用的渠道设为
@@ -351,7 +341,10 @@ Desktop 的「编辑配置」会生成包含所有渠道的模板；在模板里
 
 可序列化的文字入站会先原子写入 `~/.code-shell/im-gateway/inbox.json`，webhook 平台随后才会
 收到确认；同一账号的相同平台 message ID 会持久去重。处理采用有界队列、全局并发和 per-target
-串行，暂时失败按指数退避重试。附件字节先写入 inbox 旁的 spool 再确认；spool 本地写入失败时
+串行，暂时失败按指数退避重试，默认最多投递 12 次。路由已移除时，第一次失败即进入死信。
+持久化网关将死信保存在同一份 inbox 文件的 `deadLetters` 数组中，记录账号、原消息、失败时间、次数和原因。
+已缓存的附件保留在 spool 中，未能缓存的附件标记为 `attachmentsUnavailable`。死信按时间保留最近 256 条，元数据上限 8 MiB、附件上限 512 MiB，超出时淘汰最早记录。
+本地健康探针的 `inbox.deadLetters` 可查看条数。附件字节先写入 inbox 旁的 spool 再确认；spool 本地写入失败时
 拒绝确认，交由平台重投。超出 spool 上限或下载失败的媒体保留在内存队列，仍受平台重投策略约束。
 `notifications.targets` 最多 32 个，只能引用已启用渠道且必须同时位于该渠道 target 白名单。Desktop 主动
 通知游标会按事件流实例原子写入 `~/.code-shell/im-gateway/desktop-events.json`（可用
@@ -381,12 +374,11 @@ Cloudflare quick tunnel 指向 mobile host、URL 也会变化，不能当作这�
 - Teams 使用官方 Bot Framework SDK 校验 bearer JWT 和 channel identity；
 - request body 默认最多 1 MiB，且 webhook server 有请求超时。
 
-本地探针为 `GET /healthz` 与 `GET /readyz`；探针不会由生成的公网 ingress 暴露。生成固定
-HTTPS 反向代理配置：
+本地探针为 `GET /healthz` 与 `GET /readyz`；探针不会由生成的公网 ingress 暴露。应用可以从 SDK 生成固定 HTTPS 反向代理配置。
 
-```bash
-code-shell-chat ingress print --host chat.example.com --format caddy
-# 或 --format nginx；upstream 只允许 loopback host:port
+```ts
+import { renderWebhookIngress } from "@cjhyy/code-shell-chat";
+console.log(renderWebhookIngress({ publicHost: "chat.example.com", format: "caddy" }));
 ```
 
 ## 平台侧最低要求
@@ -398,39 +390,12 @@ code-shell-chat ingress print --host chat.example.com --format caddy
 - 飞书需开启机器人能力、订阅 `im.message.receive_v1`，选择长连接接收事件；
 - 钉钉应用机器人选择 Stream 模式；
 - 企业微信使用智能机器人长连接的 bot ID + secret；
-- 个人微信需先运行 `code-shell-chat wechat login`，支持二维码确认和手机数字验证；
+- 个人微信需先在桌面端 Chat Gateway 设置中扫码连接，支持二维码确认和手机数字验证；
 - Telegram 不得同时配置 webhook，因为 webhook 与 `getUpdates` 互斥；
 - WhatsApp 自由格式回复受 Cloud API 的 customer-care window 约束。
 
-## 运行
+## 从独立 CLI 迁移到 Desktop
 
-桌面端需要先设置 mobile remote 访问口令。macOS 默认用 `open -a code-shell` 拉起离线桌面端；
-其他安装方式可覆盖 `desktop.command` 和 `desktop.args`。
+0.12.0 起由 Desktop 管理 CodeShell 的 IM 网关。若以前安装过常驻服务，升级前使用旧版的 `code-shell-chat service uninstall` 注销服务。若以前在终端前台运行，先结束该进程。
 
-```bash
-bun run --filter '@cjhyy/code-shell-chat' build
-node packages/chat/dist/cli.js
-```
-
-也可以直接开发运行：
-
-```bash
-bun run --filter '@cjhyy/code-shell-chat' dev
-```
-
-安装为当前用户的常驻服务（macOS launchd、Linux systemd user、Windows Task Scheduler）：
-
-```bash
-code-shell-chat service install
-code-shell-chat service status
-code-shell-chat service uninstall
-```
-
-服务定义不写入 secret，只引用 owner-only 配置；运行时单实例锁会阻止 Desktop 与 daemon 双开。
-
-真实平台发布前运行凭据 canary。命令会生成随机 nonce；在每个启用 channel 的白名单会话中发送
-提示的 `/canary <nonce>`，只有真实入站、验签/鉴权、allowlist 和真实回发全部成功才会通过：
-
-```bash
-code-shell-chat canary --timeout-ms 600000
-```
+打开 Desktop 的「凭证 → Link → CodeShell Chat Gateway」，核对原有账号、配置和白名单后启动网关。保留现有的配置目录、凭据、inbox 与事件游标，以便继续处理已接收的消息。第三方宿主可继续使用包的 SDK 和各渠道子入口。

@@ -152,6 +152,8 @@ TG-3 已实现。线程等待信号只用于展示；输入和审批仍由已有
 
 ### P5 停止原因：拒答 / 内容过滤可见
 
+TG-4 已实现。桌面、手机网页和终端显示提供方的停止原因。Mimi 在会话提醒中报告本轮受阻，委派账本保留中断原因；重复提交可取回原始回执。
+
 - `stop-reason.ts` 新增 `classifyStop(stopReason) → "truncated" | "refused" | "filtered" | "normal"`。Anthropic 的 `refusal` 和 OpenAI 的 `content_filter` 写进 `turn_complete.outcome.modelStop`，`reason` 仍为 `completed`，避免改动 `TerminalReason` 的所有消费方。
 - `session-outcome.ts` 遇到 `modelStop` 时不报 done，报 blocked（新增 reason `model_refused`）。
 
@@ -184,7 +186,7 @@ TG-3 已实现。线程等待信号只用于展示；输入和审批仍由已有
 
 ## 6. 待决问题
 
-- **Q1**：`background_behavior` 省略时怎么办？推荐 A。
+- **Q1（D9 已定，TG-5 已实现）**：后台 Bash 必须显式选择 `continue` 或 `wait_for_exit`。省略时引擎在本轮将参数错误返回给模型，进程和等待记录都不会创建。
   A. 改为必填，省略直接报错（推荐）；
   B. 省略一律按服务处理，不挂起；
   C. 保持现状（挂起，但登记表当服务），只补文档。

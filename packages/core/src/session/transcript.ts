@@ -13,6 +13,7 @@ import {
   openSync,
   readFileSync,
   readSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname } from "node:path";
@@ -54,6 +55,8 @@ import {
   readAppendEvents,
   withVerifiedAppend,
 } from "./transcript-append.js";
+
+import { parseTranscriptLines, type TranscriptRunCache } from "./transcript-run-cache.js";
 
 const openedTranscript = Symbol("opened transcript");
 
@@ -356,7 +359,7 @@ export class Transcript {
     mkdirSync(dirname(filePath), { recursive: true });
     if (!existsSync(filePath)) {
       writeFileSync(filePath, "", { encoding: "utf-8", mode: 0o600 });
-    } else if (process.platform !== "win32") {
+    } else if (process.platform !== "win32" && (statSync(filePath).mode & 0o7777) !== 0o600) {
       // Tighten transcripts created by older releases on first use.
       chmodSync(filePath, 0o600);
     }
@@ -1254,21 +1257,11 @@ export class Transcript {
     };
   }
 
-  static loadFromFile(filePath: string): Transcript {
+  static loadFromFile(filePath: string, runCache?: TranscriptRunCache): Transcript {
     const transcript = new Transcript(filePath);
     if (!existsSync(filePath)) return transcript;
-
-    const content = readFileSync(filePath, "utf-8");
-    const lines = content.split("\n").filter((l) => l.trim());
-
-    const events: TranscriptEvent[] = [];
-    for (const line of lines) {
-      try {
-        events.push(JSON.parse(line) as TranscriptEvent);
-      } catch {
-        // Skip malformed lines
-      }
-    }
+    const events =
+      runCache?.read(filePath) ?? parseTranscriptLines(readFileSync(filePath, "utf-8"));
     transcript.loadEvents(events);
 
     // Repair pairing on load
@@ -1445,6 +1438,9 @@ function isEngineResultReceipt(value: unknown): value is EngineResult {
       result.completionKind === "background_wait" ||
       result.completionKind === "goal_control_stop" ||
       result.completionKind === "limit_stop") &&
+    (result.modelStop === undefined ||
+      result.modelStop === "refused" ||
+      result.modelStop === "filtered") &&
     typeof result.sessionId === "string" &&
     typeof result.turnCount === "number" &&
     Number.isSafeInteger(result.turnCount) &&

@@ -33,7 +33,7 @@ describe("Bash honors ctx.shellEnv (localEnvironment.env)", () => {
   test("background Bash passes the same Host protocol to its process manager", async () => {
     let received: Record<string, string> | undefined;
     const out = await bashTool(
-      { command: "echo protocol", run_in_background: true },
+      { command: "echo protocol", run_in_background: true, background_behavior: "continue" },
       ctx({
         sessionId: "workspace-protocol-test",
         shellEnv: { CODESHELL_WORKSPACE_WRITE_PROTOCOL: "unsupported" },

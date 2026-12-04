@@ -39,6 +39,7 @@ import type { SessionOutcome } from "./session-outcome.js";
 
 /** What `wirePetNotices` needs from main: stores' home, projection, gateway, Electron seams. */
 export interface PetNoticeWiringDeps {
+  judgeImportance?: (notice: NoticeSubmission) => Promise<boolean | undefined>;
   /** Electron `app.getPath("userData")`; stores live under `<userData>/pet/`. */
   userDataDir: string;
   rules: PetRuleAccess;

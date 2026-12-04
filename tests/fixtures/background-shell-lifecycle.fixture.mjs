@@ -196,7 +196,7 @@ async function run(name, body) {
 async function bash(manager, fixture, signal) {
   assert.equal(shuttingDown, false, "Fixture shutdown forbids new work");
   return await bashTool(
-    { command: "fixture command", run_in_background: true },
+    { command: "fixture command", run_in_background: true, background_behavior: "continue" },
     {
       cwd: home,
       sessionId: "fixture-session",

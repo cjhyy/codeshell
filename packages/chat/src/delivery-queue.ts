@@ -19,6 +19,8 @@ export interface DeliveryQueueConfig {
    * Defaults to {@link DEFAULT_RETRY_HOLD_ATTEMPTS}.
    */
   retryHoldAttempts?: number;
+  /** Total delivery attempts before the record moves to the dead-letter archive. */
+  maxAttempts?: number;
   /**
    * Directory for spooled attachment bytes. Defaults to `<path>.attachments`.
    *
@@ -57,9 +59,19 @@ interface DeliveryRecord {
   spooled?: SpooledAttachment[];
 }
 
+type StoredDelivery = Omit<DeliveryRecord, "persistent">;
+
+interface DeadLetter extends StoredDelivery {
+  reason: "unroutable" | "attempts-exhausted";
+  failedAt: number;
+  /** The platform attachment could not be spooled on admission. */
+  attachmentsUnavailable?: true;
+}
+
 interface DeliveryStateFile {
   version: 1;
-  pending: Array<Omit<DeliveryRecord, "persistent">>;
+  pending: StoredDelivery[];
+  deadLetters?: DeadLetter[];
   completed: Record<string, number>;
 }
 
@@ -73,6 +85,9 @@ interface DeliveryPreparation {
 /** With default backoff (1s doubling to 30s) this holds a target for about two minutes. */
 export const DEFAULT_RETRY_HOLD_ATTEMPTS = 8;
 const MAX_DELIVERY_STATE_BYTES = 64 * 1024 * 1024;
+const MAX_DEAD_LETTERS = 256;
+const MAX_ARCHIVE_METADATA_BYTES = 8 * 1024 * 1024;
+const MAX_ARCHIVE_SPOOL_BYTES = 512 * 1024 * 1024;
 const MAX_COMPLETED_KEYS = 100_000;
 const MAX_SPOOLED_ATTACHMENTS = 32;
 const MAX_SPOOL_SCAN_ENTRIES = 100_000;
@@ -83,6 +98,7 @@ export interface DeliveryQueueStatus {
   pending: number;
   inFlight: number;
   delayed: number;
+  deadLetters: number;
 }
 
 export class DeliveryBackpressureError extends Error {
@@ -95,7 +111,7 @@ export class DeliveryBackpressureError extends Error {
 /**
  * Thrown by the deliver callback when a record can never be routed (e.g. a
  * persisted message references an adapter that no longer exists after a config
- * change). The queue drops such records instead of retrying them forever.
+ * change). The queue archives such records on the first failed attempt.
  */
 export class UnroutableDeliveryError extends Error {
   constructor(message: string) {
@@ -115,6 +131,7 @@ export class DeliveryQueue {
   private readonly preparing = new Map<string, DeliveryPreparation>();
   /** Same-target inputs enter the queue in arrival order, even when media loads slowly. */
   private readonly preparationByTarget = new Map<string, Promise<void>>();
+  private readonly deadLetters: DeadLetter[] = [];
   private readonly completed = new Map<string, number>();
   private readonly inFlight = new Set<string>();
   private readonly targetInFlight = new Map<string, number>();
@@ -124,7 +141,7 @@ export class DeliveryQueue {
   /** Terminal records whose spool may be deleted after a successful state retry. */
   private readonly persistRetryCleanups = new Map<
     string,
-    { entry: DeliveryRecord; message: ChannelMessage }
+    { entry: Pick<DeliveryRecord, "spooled">; message: ChannelMessage }
   >();
   private stopped = true;
 
@@ -132,7 +149,14 @@ export class DeliveryQueue {
     private readonly config: DeliveryQueueConfig,
     private readonly deliver: (adapterId: string, message: ChannelMessage) => Promise<void>,
     private readonly onError: (error: unknown, message: ChannelMessage) => void,
-  ) {}
+  ) {
+    if (
+      config.maxAttempts !== undefined &&
+      (!Number.isSafeInteger(config.maxAttempts) || config.maxAttempts < 1)
+    ) {
+      throw new Error("Chat Gateway maxAttempts must be a positive integer");
+    }
+  }
 
   async start(): Promise<void> {
     this.stopped = false;
@@ -172,6 +196,7 @@ export class DeliveryQueue {
     const now = Date.now();
     return {
       pending: this.pending.length,
+      deadLetters: this.deadLetters.length,
       inFlight: this.inFlight.size,
       delayed: this.pending.filter((entry) => entry.nextAttemptAt > now).length,
     };
@@ -188,6 +213,8 @@ export class DeliveryQueue {
       legacyAdapterId && legacyDedupeKey && `${legacyAdapterId}\0${legacyDedupeKey}`,
       legacyAdapterId && deliveryDedupeKey(legacyAdapterId, message),
     ].filter((key): key is string => key !== undefined));
+    const matchesDedupeKey = (entry: { dedupeKey?: string }) =>
+      entry.dedupeKey !== undefined && compatibleKeys.has(entry.dedupeKey);
     const id = randomUUID();
     const target = targetKey(message);
     let previousPreparation: Promise<void> | undefined;
@@ -201,9 +228,8 @@ export class DeliveryQueue {
       if (
         dedupeKey &&
         ([...compatibleKeys].some((key) => this.completed.has(key)) ||
-          this.pending.some(
-            (entry) => entry.dedupeKey !== undefined && compatibleKeys.has(entry.dedupeKey),
-          ))
+          this.pending.some(matchesDedupeKey) ||
+          this.deadLetters.some(matchesDedupeKey))
       ) {
         return false;
       }
@@ -285,17 +311,7 @@ export class DeliveryQueue {
     } catch (error) {
       acceptance!.reject(error);
       this.preparing.delete(id);
-      await this.discardSpool(
-        record ?? {
-          id,
-          adapterId,
-          message,
-          attempts: 0,
-          nextAttemptAt: 0,
-          persistent: false,
-          ...(spooled ? { spooled } : {}),
-        },
-      );
+      await this.discardSpool(record ?? { spooled });
       throw error;
     } finally {
       // Same-target successors wait on this preparation. Even on failure,
@@ -350,15 +366,24 @@ export class DeliveryQueue {
   }
 
   private async process(entry: DeliveryRecord): Promise<void> {
+    let failed = false;
     let error: unknown;
     try {
       await this.deliver(entry.adapterId, entry.message);
     } catch (caught) {
+      failed = true;
       error = caught;
       this.onError(caught, entry.message);
     }
 
-    const terminal = error === undefined || error instanceof UnroutableDeliveryError;
+    const attempts = Math.min(Number.MAX_SAFE_INTEGER, entry.attempts + 1);
+    const reason =
+      error instanceof UnroutableDeliveryError
+        ? "unroutable"
+        : failed && attempts >= (this.config.maxAttempts ?? 12)
+          ? "attempts-exhausted"
+          : undefined;
+    const terminal = !failed || reason !== undefined;
     try {
       await this.withMutation(async () => {
         this.inFlight.delete(entry.id);
@@ -372,14 +397,17 @@ export class DeliveryQueue {
         if (this.stopped) return;
 
         if (terminal) {
-          // Success, or a permanently unroutable record: drop it so a message
-          // that can never be delivered does not retry (and re-log) forever.
           const index = this.pending.findIndex((candidate) => candidate.id === entry.id);
           if (index >= 0) this.pending.splice(index, 1);
-          if (error === undefined && entry.dedupeKey)
-            this.completed.set(entry.dedupeKey, Date.now());
+          if (reason) {
+            this.archive(entry, attempts, reason);
+          } else {
+            if (entry.dedupeKey) this.completed.set(entry.dedupeKey, Date.now());
+            if (entry.spooled?.length)
+              this.persistRetryCleanups.set(entry.id, { entry, message: entry.message });
+          }
         } else {
-          entry.attempts = Math.min(Number.MAX_SAFE_INTEGER, entry.attempts + 1);
+          entry.attempts = attempts;
           entry.nextAttemptAt =
             Date.now() +
             Math.min(
@@ -391,18 +419,69 @@ export class DeliveryQueue {
         // Persist the terminal removal BEFORE deleting attachment bytes. If the
         // state write fails, the durable record still has everything needed for
         // at-least-once recovery after a crash.
-        if (entry.persistent) await this.persist();
-        if (terminal) await this.discardSpool(entry);
+        if (entry.persistent || reason) await this.persist();
       });
     } catch (persistError) {
       this.onError(persistError, entry.message);
-      this.schedulePersistRetry(entry.message, terminal ? entry : undefined);
+      this.schedulePersistRetry(entry.message);
     }
     this.pump();
   }
 
-  private schedulePersistRetry(message: ChannelMessage, cleanup?: DeliveryRecord): void {
-    if (cleanup) this.persistRetryCleanups.set(cleanup.id, { entry: cleanup, message });
+  private archive(entry: DeliveryRecord, attempts: number, reason: DeadLetter["reason"]): void {
+    const { channel, target, senderId, text, messageId, threadId, isDirectMessage } = entry.message;
+    // Non-durable messages can contain arbitrary adapter metadata. Only retain
+    // routing fields and bounded text when no serialized copy was accepted.
+    const message = entry.persistent
+      ? storedDelivery(entry).message
+      : {
+          channel,
+          target,
+          senderId,
+          text: text.slice(0, 262144),
+          messageId,
+          threadId,
+          isDirectMessage,
+        };
+    this.deadLetters.push({
+      id: entry.id,
+      adapterId: entry.adapterId,
+      dedupeKey: deliveryDedupeKey(entry.adapterId, message),
+      message,
+      attempts,
+      nextAttemptAt: 0,
+      reason,
+      failedAt: Date.now(),
+      ...(entry.spooled ? { spooled: entry.spooled } : {}),
+      ...(entry.message.attachments?.length && !entry.spooled
+        ? { attachmentsUnavailable: true }
+        : {}),
+    });
+    this.trimArchive();
+  }
+
+  private trimArchive(): void {
+    let metadataBytes = 2;
+    let spoolBytes = 0;
+    for (let i = this.deadLetters.length - 1; i >= 0; i--) {
+      const letter = this.deadLetters[i];
+      metadataBytes += Buffer.byteLength(JSON.stringify(letter)) + 1;
+      spoolBytes += letter.spooled?.reduce((total, file) => total + file.size, 0) ?? 0;
+      if (
+        this.deadLetters.length - i > MAX_DEAD_LETTERS ||
+        metadataBytes > MAX_ARCHIVE_METADATA_BYTES ||
+        spoolBytes > MAX_ARCHIVE_SPOOL_BYTES
+      ) {
+        for (const entry of this.deadLetters.splice(0, i + 1)) {
+          if (entry.spooled?.length)
+            this.persistRetryCleanups.set(entry.id, { entry, message: entry.message });
+        }
+        break;
+      }
+    }
+  }
+
+  private schedulePersistRetry(message: ChannelMessage): void {
     if (this.stopped || !this.config.path || this.persistRetryTimer) return;
     const delay = Math.max(10, Math.min(this.config.retryBaseMs, this.config.retryMaxMs));
     this.persistRetryTimer = setTimeout(() => {
@@ -411,10 +490,6 @@ export class DeliveryQueue {
       void this.withMutation(async () => {
         if (this.stopped) return;
         await this.persist();
-        for (const [id, pendingCleanup] of this.persistRetryCleanups) {
-          await this.discardSpool(pendingCleanup.entry);
-          this.persistRetryCleanups.delete(id);
-        }
       }).catch((error) => {
         const relatedMessage = this.persistRetryCleanups.values().next().value?.message ?? message;
         this.onError(error, relatedMessage);
@@ -529,7 +604,7 @@ export class DeliveryQueue {
     const dir = this.spoolDir();
     if (!dir) return;
     const referenced = new Set<string>();
-    for (const entry of this.pending) {
+    for (const entry of [...this.pending, ...this.deadLetters]) {
       for (const attachment of entry.spooled ?? []) referenced.add(attachment.file);
     }
     let files: Dirent[];
@@ -554,7 +629,7 @@ export class DeliveryQueue {
   }
 
   /** Delete a record's spooled files once it will never be delivered again. */
-  private async discardSpool(entry: DeliveryRecord): Promise<void> {
+  private async discardSpool(entry: Pick<DeliveryRecord, "spooled">): Promise<void> {
     const dir = this.spoolDir();
     if (!entry.spooled?.length || !dir) return;
     try {
@@ -584,7 +659,7 @@ export class DeliveryQueue {
       const parsed = JSON.parse(
         await readBoundedRegularFile(
           this.config.path,
-          MAX_DELIVERY_STATE_BYTES,
+          MAX_DELIVERY_STATE_BYTES + MAX_ARCHIVE_METADATA_BYTES + 32,
           "Chat Gateway inbox",
         ),
       ) as DeliveryStateFile;
@@ -592,6 +667,7 @@ export class DeliveryQueue {
         parsed.version !== 1 ||
         !Array.isArray(parsed.pending) ||
         parsed.pending.length > this.config.maxPending ||
+        (parsed.deadLetters !== undefined && !Array.isArray(parsed.deadLetters)) ||
         !parsed.completed ||
         typeof parsed.completed !== "object" ||
         Array.isArray(parsed.completed)
@@ -620,6 +696,16 @@ export class DeliveryQueue {
           nextAttemptAt: Date.now(),
         });
       }
+      for (const letter of parsed.deadLetters ?? []) {
+        if (
+          validStoredEntry(letter, this.config.maxSpooledAttachmentBytes ?? 16 * 1024 * 1024) &&
+          (letter.reason === "attempts-exhausted" || letter.reason === "unroutable") &&
+          Number.isSafeInteger(letter.failedAt) &&
+          letter.failedAt >= 0
+        )
+          this.deadLetters.push(letter);
+      }
+      this.trimArchive();
       const completed = Object.entries(parsed.completed);
       // Older writers could exceed the key cap. The byte-bounded file is still
       // readable: retain the newest completion keys below instead of refusing startup.
@@ -647,22 +733,20 @@ export class DeliveryQueue {
     this.pruneCompleted();
     const state: DeliveryStateFile = {
       version: 1,
-      pending: this.pending
-        .filter((entry) => entry.persistent)
-        .map(({ persistent: _persistent, ...entry }) => {
-          // Never write live attachments: JSON drops their `load()`, leaving a
-          // record that claims attachments it cannot produce — and whose
-          // presence would stop the loader from rehydrating from the spool.
-          // `entry.spooled` is the durable representation.
-          if (!entry.message.attachments?.length) return entry;
-          const { attachments: _attachments, ...message } = entry.message;
-          return { ...entry, message };
-        }),
+      pending: this.pending.filter((entry) => entry.persistent).map(storedDelivery),
       completed: Object.fromEntries(this.completed),
     };
+    if (this.deadLetters.length) state.deadLetters = this.deadLetters;
     const serialized = `${JSON.stringify(state)}\n`;
-    if (Buffer.byteLength(serialized, "utf8") > MAX_DELIVERY_STATE_BYTES) {
-      throw new DeliveryBackpressureError(this.config.maxPending);
+    // Existing installations retain the full active-inbox allowance. Only
+    // count the separately bounded archive when a large snapshot needs it.
+    const bytes = Buffer.byteLength(serialized);
+    if (bytes > MAX_DELIVERY_STATE_BYTES) {
+      const archiveBytes = state.deadLetters
+        ? Buffer.byteLength(JSON.stringify(state.deadLetters)) + ',"deadLetters":'.length
+        : 0;
+      if (bytes - archiveBytes > MAX_DELIVERY_STATE_BYTES)
+        throw new DeliveryBackpressureError(this.config.maxPending);
     }
     const parent = dirname(path);
     await ensureRealDirectory(parent);
@@ -675,6 +759,17 @@ export class DeliveryQueue {
     } catch (error) {
       await rm(temporary, { force: true }).catch(() => undefined);
       throw error;
+    }
+    for (const [id, cleanup] of this.persistRetryCleanups) {
+      // The rename already committed. Cleanup failure must never roll back an
+      // accepted enqueue; the startup sweep also handles interrupted cleanup.
+      try {
+        await this.discardSpool(cleanup.entry);
+        this.persistRetryCleanups.delete(id);
+      } catch (error) {
+        this.onError(error, cleanup.message);
+        this.schedulePersistRetry(cleanup.message);
+      }
     }
   }
 
@@ -732,6 +827,11 @@ function legacyDeliveryDedupeKey(message: ChannelMessage): string | undefined {
 
 function targetKey(message: ChannelMessage): string {
   return `${message.channel}\0${message.target}`;
+}
+
+function storedDelivery({ persistent: _persistent, ...entry }: DeliveryRecord): StoredDelivery {
+  const { attachments: _attachments, ...message } = entry.message;
+  return { ...entry, message };
 }
 
 function serializableMessage(

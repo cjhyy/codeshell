@@ -47,8 +47,7 @@ const MAX_GATEWAY_CONFIG_BYTES = 4 * 1024 * 1024;
 
 /**
  * Complete the personal-WeChat QR flow and persist both the owner-only token
- * and the matching CodeShell gateway configuration. Shared by the CLI and the
- * Desktop Link page so both entry points produce exactly the same files.
+ * and the matching CodeShell gateway configuration. Used by the Desktop Link page and SDK callers.
  */
 export async function loginCodeShellWechat(
   options: CodeShellWechatLoginOptions = {},

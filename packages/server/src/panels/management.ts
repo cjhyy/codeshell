@@ -33,7 +33,7 @@ import {
   type PanelAppPreview,
   type PanelAppSourceInput,
 } from "@cjhyy/code-shell-core";
-import { mutateJsonFile } from "@cjhyy/code-shell-core/internal";
+import { inspectRuntimePanelApp, mutateJsonFile } from "@cjhyy/code-shell-core/internal";
 import { parseGithubUrl } from "@cjhyy/code-shell-core/internal/skills";
 import type {
   ManagedPanel,
@@ -329,8 +329,12 @@ export function createPanelManagement(options: PanelManagementOptions) {
     );
   }
 
-  function revision(app: InstalledPanelApp, digest: string, project?: Record<string, unknown>) {
-    const current = policy(project);
+  function revision(
+    app: InstalledPanelApp,
+    digest: string,
+    project?: Record<string, unknown>,
+    current = policy(project),
+  ) {
     return createHash("sha256")
       .update(
         JSON.stringify({
@@ -456,7 +460,7 @@ export function createPanelManagement(options: PanelManagementOptions) {
       const support = compatibility(app);
       panels.push({
         ...publicApp,
-        revision: revision(app, digest, project),
+        revision: revision(app, digest, project, current),
         bound: current.boundApps.has(app.id),
         globalDisabled: current.globalDisabledApps.has(app.id),
         enabled:
@@ -491,6 +495,54 @@ export function createPanelManagement(options: PanelManagementOptions) {
       workspace,
       hasProject,
       canRestorePackages: !!options.projectPackages && hasProject,
+    };
+  }
+
+  const runtimeRevisions = new Map<string, { key: string; revision: string }>();
+
+  async function runtimePanel(id: string) {
+    assertSafePanelAppId(id);
+    options.assertBinding?.();
+    // Read the effective pin on both sides of the asynchronous package inspection.
+    // An update in a different process may supersede a project's stored pin.
+    const selected = options.projectPackages
+      ? currentPanelAppPackagePins(projectSettings())[id]
+      : undefined;
+    const value = await inspectRuntimePanelApp(id, selected);
+    options.assertBinding?.();
+    if (!value) return;
+    const project = projectSettings();
+    const actual = options.projectPackages ? currentPanelAppPackagePins(project)[id] : undefined;
+    if (actual?.packageDigest !== selected?.packageDigest || actual?.version !== selected?.version)
+      throw new PanelManagementError(409, "conflict", "项目面板版本已改变，请重新打开。");
+    const current = policy(project);
+    const bound = current.boundApps.has(id);
+    const disabled = current.globalDisabledApps.has(id);
+    const { app, digest } = value;
+    // The review digest covers the manifest and payload. Include registry provenance and
+    // the raw pin as well, so this revision is identical to the management UI's revision.
+    const key = JSON.stringify([
+      digest,
+      app.packageDigest,
+      app.installPath,
+      app.source,
+      app.installedAt,
+      app.lastUpdated,
+      bound,
+      disabled,
+      options.projectPackages && selectedPin(id, project),
+    ]);
+    let cached = runtimeRevisions.get(id);
+    if (cached?.key !== key) {
+      cached = { key, revision: revision(app, digest, project, current) };
+      if (!runtimeRevisions.has(id) && runtimeRevisions.size >= 32)
+        runtimeRevisions.delete(runtimeRevisions.keys().next().value!);
+      runtimeRevisions.set(id, cached);
+    }
+    return {
+      app,
+      revision: cached.revision,
+      enabled: current.hasProject && bound && !disabled && compatibility(app).supported,
     };
   }
 
@@ -802,6 +854,7 @@ export function createPanelManagement(options: PanelManagementOptions) {
 
   return {
     snapshot,
+    runtimePanel,
     async packageHistory(
       context: PanelOperationContext,
       id: unknown,

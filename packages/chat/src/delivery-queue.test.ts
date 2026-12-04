@@ -10,6 +10,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -162,7 +163,7 @@ describe("durable delivery queue", () => {
     blocker.resolve(undefined);
   });
 
-  test("drops an unroutable record instead of retrying it forever", async () => {
+  test("archives an unroutable record after one attempt", async () => {
     const path = inboxPath();
     let attempts = 0;
     const errors: unknown[] = [];
@@ -185,6 +186,10 @@ describe("durable delivery queue", () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(attempts).toBe(1);
     expect(errors).toHaveLength(1);
+    expect(JSON.parse(readFileSync(path, "utf8")).deadLetters[0]).toMatchObject({
+      reason: "unroutable",
+      attempts: 1,
+    });
     expect(queue.status().pending).toBe(0);
     queue.stop();
   });
@@ -391,6 +396,139 @@ describe("attachment durability", () => {
         load: async () => Uint8Array.from(bytes),
       },
     ],
+  });
+
+  test("archives an exhausted delivery and its bytes across restart, with account-scoped dedupe", async () => {
+    const path = inboxPath();
+    const delivered: string[] = [];
+    const message = withAttachment("shared-id", [3, 5]);
+    const first = new DeliveryQueue(
+      { ...config(path), maxAttempts: 2 },
+      async (_account, msg) => {
+        delivered.push(msg.text);
+        if (msg.messageId === message.messageId)
+          throw new Error("upstream error with private data");
+      },
+      () => {},
+    );
+    await first.start();
+    try {
+      await first.enqueue("line@one", message);
+      await first.enqueue("line@one", incoming("next", "healthy message"));
+      await waitUntil(() => persistedPending(path) === 0);
+      expect(delivered).toEqual([message.text, message.text, "healthy message"]);
+      const serialized = readFileSync(path, "utf8");
+      expect(serialized).not.toContain("upstream error");
+      const [dead] = JSON.parse(serialized).deadLetters;
+      expect(dead).toMatchObject({
+        adapterId: "line@one",
+        reason: "attempts-exhausted",
+        attempts: 2,
+        message: { messageId: "shared-id" },
+      });
+      expect([...readFileSync(join(path + ".attachments", dead.spooled[0].file))]).toEqual([3, 5]);
+    } finally {
+      await first.stop();
+    }
+    const accounts: string[] = [];
+    const recovered = new DeliveryQueue(
+      config(path),
+      async (adapter) => void accounts.push(adapter),
+      () => {},
+    );
+    await recovered.start();
+    try {
+      expect(recovered.status().deadLetters).toBe(1);
+      expect(await recovered.enqueue("line@one", message)).toBe("duplicate");
+      expect(await recovered.enqueue("line@two", message)).toBe("queued");
+      // The queue commits the terminal state before unlinking delivered bytes.
+      await waitUntil(
+        () => persistedPending(path) === 0 && readdirSync(path + ".attachments").length === 1,
+      );
+      expect(accounts).toEqual(["line@two"]);
+      const [dead] = JSON.parse(readFileSync(path, "utf8")).deadLetters;
+      expect(readdirSync(path + ".attachments")).toEqual([dead.spooled[0].file]);
+    } finally {
+      await recovered.stop();
+    }
+  });
+
+  test("an archived legacy account key survives migration to a stable adapter identity", async () => {
+    const path = inboxPath();
+    const message = incoming("archived-id", "retained");
+    const legacyAccount = "line:0";
+    mkdirSync(dirname(path), { recursive: true });
+    const dead = {
+      id: randomUUID(),
+      adapterId: legacyAccount,
+      message,
+      attempts: 2,
+      nextAttemptAt: 0,
+      failedAt: Date.now(),
+      reason: "attempts-exhausted",
+      dedupeKey: [legacyAccount, message.channel, message.target, message.senderId, message.messageId]
+        .join("\0"),
+    };
+    writeFileSync(
+      path,
+      JSON.stringify({ version: 1, pending: [], completed: {}, deadLetters: [dead] }),
+    );
+    const delivered: string[] = [];
+    const queue = new DeliveryQueue(
+      config(path),
+      async (adapter) => void delivered.push(adapter),
+      () => {},
+    );
+    await queue.start();
+    try {
+      expect(queue.status().deadLetters).toBe(1);
+      expect(await queue.enqueue("line@stable", message, legacyAccount)).toBe("duplicate");
+      expect(await queue.enqueue("line@other", message)).toBe("queued");
+      await waitUntil(() => persistedPending(path) === 0);
+      expect(delivered).toEqual(["line@other"]);
+    } finally {
+      await queue.stop();
+    }
+  });
+
+  test("archive rotation releases only the oldest letter's spooled bytes", async () => {
+    const path = inboxPath();
+    mkdirSync(path + ".attachments", { recursive: true });
+    const deadLetters = Array.from({ length: 256 }, (_, i) => {
+      const id = randomUUID();
+      return {
+        id,
+        adapterId: "line:0",
+        message: incoming(String(i), "old"),
+        attempts: 1,
+        nextAttemptAt: 0,
+        failedAt: i,
+        reason: "unroutable",
+        ...(i < 2 ? { spooled: [{ id: "image", kind: "image", size: 1, file: id + ".0" }] } : {}),
+      };
+    });
+    const spool = (i: number) => join(path + ".attachments", deadLetters[i].id + ".0");
+    for (const i of [0, 1]) writeFileSync(spool(i), Buffer.from([i]));
+    writeFileSync(path, JSON.stringify({ version: 1, pending: [], completed: {}, deadLetters }));
+    const queue = new DeliveryQueue(
+      { ...config(path), maxAttempts: 1 },
+      async () => {
+        throw new Error("terminal");
+      },
+      () => {},
+    );
+    await queue.start();
+    try {
+      await queue.enqueue("line:0", incoming("new", "new"));
+      await waitUntil(() => !existsSync(spool(0)));
+      expect(existsSync(spool(1))).toBe(true);
+      const saved = JSON.parse(readFileSync(path, "utf8")).deadLetters;
+      expect(saved).toHaveLength(256);
+      expect(saved[0].id).toBe(deadLetters[1].id);
+      expect(saved.at(-1).message.messageId).toBe("new");
+    } finally {
+      await queue.stop();
+    }
   });
 
   test("a message with attachments is persisted, not memory-only", async () => {

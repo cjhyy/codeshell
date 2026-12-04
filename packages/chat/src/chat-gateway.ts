@@ -251,7 +251,7 @@ export class ChatGateway {
           : "degraded",
       startedAt: this.startedAt,
       adapters,
-      inbox: this.queue?.status() ?? { pending: 0, inFlight: 0, delayed: 0 },
+      inbox: this.queue?.status() ?? { pending: 0, inFlight: 0, delayed: 0, deadLetters: 0 },
     };
   }
 

@@ -3,6 +3,7 @@
  */
 
 import { z } from "zod";
+import { normalizeDnsDomain } from "../utils/dns-domain.js";
 import { WorkspaceSourceBindingSchema } from "../utils/source-bindings.js";
 import { PanelAppPackagePinsSchema } from "../utils/panel-app-schema.js";
 import {
@@ -196,6 +197,12 @@ export const SettingsSchema = z
             mergeWindowSec: z.number().int().min(0).max(3_600).optional().catch(undefined),
             /** Seconds of system idle after which the owner counts as away. */
             presenceIdleSec: z.number().int().min(30).max(1_800).optional().catch(undefined),
+            /** User-owned DNS domains and their subdomains for explicitly opened notice links. */
+            openHosts: z
+              .array(z.string().refine((s) => !!normalizeDnsDomain(s)))
+              .max(32)
+              .optional()
+              .catch(undefined),
             /** Where a desktop-started delegation's result goes when no rule names a channel. */
             delegatedFromDesktop: z.enum(["auto", "desktop"]).optional().catch(undefined),
             /** Morning brief and evening wrap-up (system rules; both off by default). */

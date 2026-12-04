@@ -110,6 +110,7 @@ export async function initializeDesktopComputerUse(options: {
   onCompanionMoved?(near: MimiCompanionRect): void;
   /** Mimi chat surfaces (main-window Mimi page, docked inline chat). */
   isCompanionChatSurface?: ComputerUseSettingsDependencies["isMainWindow"];
+  isCompanionBubble?: ComputerUseSettingsDependencies["isMainWindow"];
   /** Hooks into the single Mimi presence owner (Desktop main). */
   companionPresence?: MimiCompanionPresenceHooks;
   /** Legacy computerUse:setCompanion/previewCompanion, routed through that owner. */
@@ -194,6 +195,7 @@ export async function initializeDesktopComputerUse(options: {
       devUrl: options.env.VITE_DEV_URL,
       isMainWindow: options.isMainWindow,
       isChatSurface: options.isCompanionChatSurface,
+      isBubbleSurface: options.isCompanionBubble,
       presence: options.companionPresence,
       log: options.log,
       openChat: options.openCompanionChat,

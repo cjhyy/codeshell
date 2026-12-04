@@ -1,3 +1,4 @@
+import { createPetLongTask, parsePetLongTask } from "@cjhyy/code-shell-pet";
 import { describe, expect, test } from "bun:test";
 import type { FollowUpRule } from "./pet-follow-up-rules.js";
 import type { NoticeRecord } from "./pet-notice-ledger.js";
@@ -60,6 +61,33 @@ function resume(occurrence: number, sourceSessionId = "s9"): FollowUpRule {
 }
 
 describe("heartbeatPrecheck", () => {
+  test("a running attempt crosses twice its persisted estimate once", () => {
+    const task = createPetLongTask({
+      id: "t1",
+      originClientMessageId: "m1",
+      sessionId: "s1",
+      objective: "核对计划",
+      workspacePath: null,
+      at: SINCE,
+      estimatedMinutes: 10,
+    });
+    const restored = parsePetLongTask({ ...task, startedAt: NOW - 20 * MIN, status: "running" })!;
+    expect(restored.estimatedMinutes).toBe(10);
+    expect(heartbeatPrecheck(inputs({ tasks: [restored] }))).toEqual([]);
+    const overdue = inputs({ now: NOW + 1, tasks: [restored] });
+    const [fact] = heartbeatPrecheck(overdue);
+    expect(fact).toMatchObject({ type: "task-overdue", at: NOW, sessionId: "s1" });
+    expect(heartbeatPrecheck({ ...overdue, seen: new Set([fact!.key]) })).toEqual([]);
+    expect(
+      heartbeatPrecheck({
+        ...overdue,
+        tasks: [
+          { ...restored, status: "completed" },
+          { ...restored, estimatedMinutes: undefined },
+        ],
+      }),
+    ).toEqual([]);
+  });
   test("time passing alone is no fact", () => {
     expect(heartbeatPrecheck(inputs())).toEqual([]);
   });

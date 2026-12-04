@@ -394,6 +394,7 @@ export interface PetNoticeRouterOptions extends Pick<
   /** Defaults to "present" (desktop) when absent. */
   presence?: { isPresent(): boolean };
   settings?: () => NoticeRouterSettings;
+  judgeImportance?: (notice: NoticeSubmission) => Promise<boolean | undefined>;
   /** Bound IM channels in display order. */
   imChannels?: () => Readonly<Record<string, ImReadiness>>;
   lastInboundChannel?: () => string | undefined;

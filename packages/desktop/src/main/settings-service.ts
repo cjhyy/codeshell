@@ -14,6 +14,7 @@ import * as syncFs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
 import { randomUUID } from "node:crypto";
+import { SettingsSchema } from "@cjhyy/code-shell-core";
 import { acquireFileLock } from "@cjhyy/code-shell-core/internal";
 import { normalizeWorktreeBranchPrefix } from "@cjhyy/code-shell-capability-coding";
 
@@ -136,6 +137,14 @@ export async function writeSettings(
 ): Promise<void> {
   if (!isPlainRecord(patch)) throw new Error("settings patch must be a plain object");
   assertSafePatch(patch);
+  const notifications = isPlainRecord(patch.pet) ? patch.pet.notifications : undefined;
+  if (isPlainRecord(notifications) && notifications.openHosts != null) {
+    const parsed = SettingsSchema.shape.pet
+      .removeDefault()
+      .shape.notifications.safeParse({ openHosts: notifications.openHosts });
+    if (!parsed.success || !parsed.data?.openHosts)
+      throw new Error("Enter at most 32 valid company domains, such as git.example.com.");
+  }
   const p = resolveSettingsPath(scope, projectPath);
   // Serialize per file. Tail off the previous write (ignoring its rejection so
   // one failure doesn't poison the chain) before doing our read-modify-write.

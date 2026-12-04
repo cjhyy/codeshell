@@ -67,9 +67,6 @@
       "import": "./dist/teams.js"
     }
   },
-  "bin": {
-    "code-shell-chat": "./dist/cli.js"
-  },
   "files": [
     "dist",
     "README.md",
@@ -79,7 +76,6 @@
     "build": "bun run clean && tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "bun test src",
-    "dev": "bun run src/cli.ts",
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\""
   },
   "publishConfig": {
@@ -112,8 +108,9 @@
     "botbuilder": "4.23.3",
     "dingtalk-stream": "2.1.6-beta.1",
     "discord.js": "14.26.5",
+    "ipaddr.js": "2.5.0",
     "qrcode": "1.5.4",
-    "qrcode-terminal": "0.12.0",
+    "undici": "6.29.1",
     "ws": "8.23.0"
   },
   "devDependencies": {

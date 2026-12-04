@@ -10,6 +10,7 @@ import { sessionFileOperations } from "../../host/composition/session-files.js";
 import { goalRecoveryOperations } from "../../host/composition/goal-recovery.js";
 import { hostedMimiRuleScheduler } from "../../host/composition/mimi-rule-scheduler.js";
 import type { MimiRuleReply } from "../../shared/mimi-rules.js";
+import { HostDreamJobs } from "../../host/composition/dream-jobs.js";
 import { hostRuntimePath } from "../../host/runtime-path.js";
 import { hostedMimiAttention } from "../../host/composition/mimi-attention.js";
 import { HostedMimiProjection } from "../../host/composition/mimi-projection.js";
@@ -83,6 +84,7 @@ import {
   openStateStorage,
 } from "@cjhyy/code-shell-core/internal/storage";
 import { taskHostReads } from "../task-inbox/task-host-reads.js";
+import { taskRefreshEvents } from "../../host/composition/task-refresh-events.js";
 import { isPrivateTaskCommand } from "../task-inbox/private-task-command.js";
 import { ExternalProjectTrust } from "../../host/composition/external-project-trust.js";
 import { OutputHistoryFence } from "../../shared/output-history-fence.js";
@@ -115,15 +117,25 @@ registerOpenRouterCatalogCache(join(codeShellHome(), "cache", "openrouter-models
 const parent = process.parentPort;
 const versionRequestId = "host:app-version";
 const schedulerPorts = new MessageChannel();
+const taskRefreshPorts = new MessageChannel();
+taskRefreshPorts.port1.on("message", (event) => {
+  if (event === "due") parent.postMessage({ type: "task-refresh-due" });
+});
+taskRefreshPorts.port1.unref();
+const taskChanges = taskRefreshEvents(taskRefreshPorts.port1);
 const storage = openStateStorage(sessionsRoot(), {
-  workerConfig: { taskInboxDirectory: process.argv[2], schedulerPort: schedulerPorts.port2 },
-  workerPorts: [schedulerPorts.port2],
+  workerConfig: {
+    taskInboxDirectory: process.argv[2],
+    schedulerPort: schedulerPorts.port2,
+    taskRefreshPort: taskRefreshPorts.port2,
+  },
+  workerPorts: [schedulerPorts.port2, taskRefreshPorts.port2],
   workerUrl: new URL("./session-index-worker.mjs", import.meta.url),
   readerUrl: new URL("./storage-reader.mjs", import.meta.url),
 });
-const catalogFiles = catalogOperations(storage, (snapshot) =>
-  parent.postMessage({ type: "session-catalog-changed", snapshot }),
-);
+const catalogChanged = (snapshot: import("../../shared/session-catalog.js").SessionCatalogSnapshot) =>
+  parent.postMessage({ type: "session-catalog-changed", snapshot });
+const catalogFiles = catalogOperations(storage, catalogChanged);
 const transcripts = new SessionTranscriptCache(
   {},
   (options) =>
@@ -154,8 +166,10 @@ const automation = new HostAutomationRuns({
       });
   },
   drain: () => output.drain(),
-});
-const scheduler = new HostScheduler(schedulerPorts.port1, automation);
+}, new URL("./automation-worker.mjs", import.meta.url));
+const scheduler = new HostScheduler(schedulerPorts.port1, automation, undefined, (id) =>
+  taskChanges.mark(["automation"], id),
+);
 const ruleScheduler = hostedMimiRuleScheduler({
   petDir: join(dirname(process.argv[2]), "pet"),
   rule: (call) => mimiBusiness("mimi/rules", call) as Promise<MimiRuleReply>,
@@ -184,7 +198,10 @@ const projection = new HostedMimiProjection({
     return stored;
   },
   external: (input) => historyWorker.mimiExternalActivity(input),
-  publish: (update) => parent.postMessage({type:"mimi-projection",update}),
+  publish: (update) => {
+    taskChanges.projection(update);
+    parent.postMessage({ type: "mimi-projection", update });
+  },
   report: (operation,error) => console.warn("[Desktop Host] Mimi projection",operation,error),
 });
 const attention = hostedMimiAttention(projection, async (call, permit) => {
@@ -203,9 +220,14 @@ void backfillUsageIndex(storage).catch((error) =>
 const roomReads = ccRoomReads(historyWorker);
 const runtimeCatalog = externalRuntimeCatalogOperations();
 const mediaProtocol = hostedMediaProtocol();
-const mimiTasks = new HostedMimiTasks(join(dirname(process.argv[2]), "pet"), {
-  getSnapshot: () => projection.snapshot(), subscribe: (listener) => projection.state.subscribe(listener),
-});
+const mimiTasks = new HostedMimiTasks(
+  join(dirname(process.argv[2]), "pet"),
+  {
+    getSnapshot: () => projection.snapshot(),
+    subscribe: (listener) => projection.state.subscribe(listener),
+  },
+  () => taskChanges.mark(["mimi-delegation"]),
+);
 // Generated only when the workbench asks; charged to Mimi's own session.
 const recentSummary = createMimiRecentSummary({
   cwd: resolveNoRepoCwd,
@@ -225,6 +247,7 @@ const segments = hostedMimiSegments(storage, historyWorker, (domain) =>
 const pluginCommandsChanged=(requestId:string)=>parent.postMessage({
   type:"settings-committed",requestId,effects:{panelApps:false,git:false,pet:false,externalVisibility:false,pluginCommands:true}
 });
+const dreams = new HostDreamJobs(new URL("./dream-worker.mjs", import.meta.url));
 const skills=hostedSkills(new URL("./skill-worker.mjs",import.meta.url),pluginCommandsChanged);
 const marketplace=hostedMarketplace(new URL("./marketplace-worker.mjs",import.meta.url),jobs=>parent.postMessage({type:"plugin-jobs",jobs}),pluginCommandsChanged);
 async function mimiBusiness(
@@ -331,6 +354,12 @@ const business = new HostBusinessCalls({
     const db=await storage;grant.assertCurrent();
     const reply=await db.request<import("../../shared/mimi-conversation-routes.js").MimiRouteReply>("mimi/conversationRoutes",{call,permit:grant.permit});
     if(!reply)throw Error("Mimi conversation routes unavailable");
+    if (
+      (reply.value &&
+        (call.method === "upsert" || call.method === "leave" || call.method === "suspend")) ||
+      (call.method === "expireStaleBoundRoutes" && Array.isArray(reply.value) && reply.value.length)
+    )
+      parent.postMessage({ type: "mimi-rules-changed" });
     return reply;
   },
   "mimi/noticeLedger":async(call,grant)=>{
@@ -390,13 +419,14 @@ const business = new HostBusinessCalls({
   ...operations.methods,
   ...goalRecoveryOperations(storage),
   ...catalogEdits(storage),
-  ...memoryOperations(storage),
+  ...memoryOperations(storage, dreams),
   ...projectTrustOperations(storage, externalTrust),
   "transcripts/context": transcriptContextOperation(storage),
   ...sessionFileOperations(
     storage,
     (id) => index.changed(id),
     () => output.drain(),
+    catalogChanged,
   ),
   ...projectRegistryOperations(storage, (requestId, projects) =>
     parent.postMessage({ type: "project-registry-committed", requestId, projects }),
@@ -437,6 +467,10 @@ const output = new HostOutput(
     for (const { envelope } of frames) {
       server?.notifySession(envelope.sessionId, "agent/streamEvent", { ...envelope });
       mimiDispatch.observe(envelope);
+      taskChanges.sessionEvent(
+        envelope.sessionId,
+        (envelope.event as { type?: unknown } | undefined)?.type,
+      );
     }
     worker?.publish(frames);
   },
@@ -488,7 +522,8 @@ parent.on("message", ({ data, ports }) => {
     else {
       const connection = serveExternalRuntimeControl(electronPrivatePort(ports[0]), callbacks =>
       createHostedExternalRuntime(runtimeScopes, callbacks, output, failSessionOutput, historyFence,
-        () => new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user").featureFlags ?? {}),
+        () => new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user").featureFlags ?? {},
+        (input) => historyWorker.externalMemoryIndex(input)),
       runtimeScopes, {
         list: async () => listBackgroundWorkForUI("task-inbox", {scope: "all"}).filter(entry => entry.canCancel),
         cancel: cancelBackgroundWorkForUI,
@@ -568,6 +603,7 @@ parent.on("message", ({ data, ports }) => {
 
   if (isDesktopHostControl(data) && data.type === "shutdown") {
     stopping = true;
+    taskRefreshPorts.port1.close();
     const closingRuntime = (runtimeControl?.close() ?? Promise.resolve()).finally(() => runtimePorts.close());
     ruleScheduler.coordinator.stop();
     closeRemoteTerminals?.();
@@ -584,6 +620,7 @@ parent.on("message", ({ data, ports }) => {
         index.close(),
         historyWorker.close(),
         skills.close(),
+        dreams.close(),
         mimiDispatch.close(),
         followUps.close(),
         mimiTasks.close(),
