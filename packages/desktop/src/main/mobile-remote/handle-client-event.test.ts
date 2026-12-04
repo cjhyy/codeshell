@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
 import type { AgentBridge } from "../agent-bridge.js";
 import { SessionSnapshotStore } from "../SessionSnapshotStore.js";
+import { ExternalRuntimeMirror } from "../external-runtime-control.js";
 import { prepareAgentRunMetadata } from "../agent-run-metadata.js";
 import type { SessionCwdIndexEntry } from "../session-cwd-index.js";
 import { MobileExternalRuntimeCommands } from "./external-runtime-commands.js";
@@ -383,48 +384,93 @@ test("ambiguous Mobile admission emits chat.uncertain instead of a definite erro
   expect(harness.preparedRuns).toHaveLength(0);
 });
 
-test("actual Mobile dispatcher preserves the selected native producer and rejects an unselected explicit Session", async () => {
-  const harness = createHarness({
-    requestedWorkspaceRoot: "/worktree",
-    lookupSession: () => ({
+test.each([true, false])(
+  "a native Session accepts a follow-up after its first turn is saved (creation grant retained=%s)",
+  async (retained) => {
+    const harness = createHarness({
+      requestedWorkspaceRoot: "/worktree",
+      lookupSession: () => ({
+        sessionId: "session-1",
+        cwd: "/primary",
+        workspaceRoot: "/worktree",
+        status: "confirmed",
+      }),
+    });
+    let saved = false;
+    harness.ctx.externalCommands = new MobileExternalRuntimeCommands({
+      authenticated: (viewer, device) => viewer === "tab" && device === "phone-1",
+      authority: async () => {
+        if (!saved) throw new Error("Session is not on disk yet");
+        return { stamp: "native-incarnation", cwd: "/worktree", assertCurrent() {} };
+      },
+      owner: () => undefined,
+      control: () => ({
+        epoch: 1,
+        isEnabled: () => true,
+        send: async () => {
+          throw new Error("unexpected external send");
+        },
+        interrupt: async () => {
+          throw new Error("unexpected external interrupt");
+        },
+      }),
+      mirror: new ExternalRuntimeMirror(),
+      startRuntime: async () => {
+        throw new Error("unexpected external startup");
+      },
+      isExternal: () => false,
+      exists: () => saved,
+      attachmentPath: async (path) => path,
+    });
+    (harness.ctx.remote as any).sendToViewer = (_viewer: string, event: Record<string, unknown>) =>
+      harness.replies.push(event);
+    const event = {
+      type: "chat.send" as const,
+      viewerId: "tab",
+      deviceId: "phone-1",
       sessionId: "session-1",
-      cwd: "/primary",
-      workspaceRoot: "/worktree",
-      status: "confirmed",
-    }),
-  });
-  harness.ctx.externalCommands = new MobileExternalRuntimeCommands({
-    authenticated: (viewer, device) => viewer === "tab" && device === "phone-1",
-    authority: async () => ({ stamp: "native-incarnation", cwd: "/worktree", assertCurrent() {} }),
-    owner: () => undefined,
-    service: () => null,
-    isExternal: () => false,
-    exists: () => true,
-    attachmentPath: async (path) => path,
-  });
-  (harness.ctx.remote as any).sendToViewer = (_viewer: string, event: Record<string, unknown>) =>
-    harness.replies.push(event);
-  const event = {
-    type: "chat.send" as const,
-    viewerId: "tab",
-    deviceId: "phone-1",
-    sessionId: "session-1",
-    text: "continue",
-  };
-  await handleClientEvent(harness.ctx, event);
-  expect(harness.preparedRuns).toHaveLength(0);
-  expect(harness.replies.some((item) => item.type === "error")).toBe(true);
-  await handleClientEvent(harness.ctx, {
-    type: "session.select",
-    viewerId: "tab",
-    deviceId: "phone-1",
-    sessionId: "session-1",
-  });
-  await handleClientEvent(harness.ctx, event);
-  expect(harness.preparedRuns).toHaveLength(1);
-  expect(harness.preparedRuns[0]?.cwd).toBe("/worktree");
-  expect(harness.replies.some((item) => item.type === "chat.accepted")).toBe(true);
-});
+      text: "continue",
+    };
+    await handleClientEvent(harness.ctx, event);
+    expect(harness.preparedRuns).toHaveLength(0);
+    expect(harness.replies.some((item) => item.type === "error")).toBe(true);
+    // Older clients could cancel the creation grant while leaving the previous chat.
+    if (retained) {
+      harness.ctx.externalCommands.created("tab", "phone-1", event.sessionId, {
+        stamp: "new-chat",
+        cwd: "/worktree",
+        assertCurrent() {},
+      });
+    }
+    // The worker acknowledges a Host-minted native first turn before writing state.json.
+    harness.ctx.deviceState("phone-1").sessionId = event.sessionId;
+    await handleClientEvent(harness.ctx, { ...event, text: "first", clientMessageId: "first" });
+    expect(harness.replies.at(-1)).toMatchObject({
+      type: "chat.accepted",
+      clientMessageId: "first",
+    });
+    saved = true;
+    if (!retained) {
+      // An early lookup cannot grant commands on a later Session without a new selection.
+      await handleClientEvent(harness.ctx, event);
+      expect(harness.preparedRuns).toHaveLength(1);
+      expect(harness.replies.at(-1)?.type).toBe("error");
+      await handleClientEvent(harness.ctx, {
+        type: "session.select",
+        viewerId: "tab",
+        deviceId: "phone-1",
+        sessionId: "session-1",
+      });
+    }
+    await handleClientEvent(harness.ctx, { ...event, clientMessageId: "second" });
+    expect(harness.replies.at(-1)).toMatchObject({
+      type: "chat.accepted",
+      clientMessageId: "second",
+    });
+    expect(harness.preparedRuns.map((run) => run.task)).toEqual(["first", "continue"]);
+    expect(harness.preparedRuns[1]?.cwd).toBe("/worktree");
+  },
+);
 
 describe("mobile existing-session workspace authorization", () => {
   test("continues a worktree Session using its resolved workspace root", async () => {

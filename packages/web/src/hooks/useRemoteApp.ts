@@ -3064,7 +3064,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         setNotice(t("mobile.notice.createOffline"));
         return false;
       }
-      outputClient.cancel();
+      // session.create already retires the Host read. A later cancel can revoke
+      // the command grant for the newly created chat.
+      outputClient.cancel(false);
       conversationRevisionRef.current += 1;
       unsentCreatedSessionRef.current = null;
       replacementSourceRef.current = null;
