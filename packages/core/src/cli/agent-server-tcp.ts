@@ -181,6 +181,7 @@ const automationRunManager = createRunManager({
   approvalBackend: new HeadlessApprovalBackend("approve-read-only"),
 });
 const automation = startAutomation({
+  clock: { host: "serve" },
   store: new CronStore(defaultCronStorePath(dataRoot)),
   runManager: automationRunManager,
 });

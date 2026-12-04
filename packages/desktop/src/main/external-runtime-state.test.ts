@@ -70,13 +70,10 @@ describe("external runtime durable state", () => {
     sessions.updateSessionState("memory-snapshot", { costState: state.costState });
     recorder.beginTurn({ text: "new user correction" });
     expect(() => snapshot.assertCurrent()).toThrow();
-    expect(snapshot.readMessages().map((message) => message.content)).toEqual([
-      "old user intent",
-      "old completed outcome",
-    ]);
-    expect(snapshot.readMessages().map((message) => message.content)).not.toContain(
-      "new user correction",
-    );
+    const messages = snapshot.events
+      .filter((event) => event.type === "message")
+      .map((event) => event.data.content);
+    expect(messages).toEqual(["old user intent", "old completed outcome"]);
   });
 
   test("ephemeral external sessions do not expose a durable memory snapshot", () => {
@@ -146,18 +143,20 @@ describe("external runtime durable state", () => {
     const input = recorder.memorySnapshot()!;
     let calls = 0;
     const memory = new ExternalRuntimeMemory({
-      idleDelayMs: 0,
+      closureIdleMs: 0,
       storageDir: sessionsRoot(),
-      // The CLI route this guards runs only with segment closure turned off.
-      featureFlags: () => ({ memory_segment_closure: false }),
-      readSettings: () => ({ memories: {} }) as never,
-      infer: async () => {
+      readSettings: () => ({
+        defaults: {auxText: "aux"}, modelConnections: [{id:"aux",tag:"text",catalogId:"openai",model:"fixture",credentialId:"key"}],
+        credentials: [{id:"key",catalogId:"openai",apiKey:"fixture-key"}],
+      }) as never,
+      createClient: (async () => ({createMessage: async () => {
         calls++;
         const state = sessions.readSessionState("late-memory-owner")!;
         sessions.updateSessionState("late-memory-owner", {
           costState: { ...state.costState, accountingSessionId: "replacement-owner" },
         });
         return {
+          toolCalls: [],
           text: JSON.stringify([
             {
               type: "project",
@@ -168,7 +167,7 @@ describe("external runtime durable state", () => {
             },
           ]),
         };
-      },
+      }})) as any,
       onError() {},
     });
     memory.schedule({ ...input, kind: "claude-code", model: "captured" });

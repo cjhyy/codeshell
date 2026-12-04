@@ -166,6 +166,25 @@ describe("native plugins in a worker", () => {
     });
   });
 
+  test("the first session waits for setup and an external install is found at the next session open", async () => {
+    await install("first");
+    plugins = await startWorkerNativePlugins({
+      hostKind: "desktop",
+      modules: [],
+      deferInitial: true,
+    });
+    await plugins.beforeSession();
+    const initial = plugins.currentComposition();
+    expect(initial.modules.filter((module) => module.source === "plugin")).toHaveLength(1);
+    await install("second");
+    await plugins.beforeSession();
+    const next = plugins.currentComposition();
+    expect(next.digest).not.toBe(initial.digest);
+    expect(next.modules.filter((module) => module.source === "plugin")).toHaveLength(2);
+    await plugins.beforeSession();
+    expect(plugins.currentComposition()).toBe(next);
+  });
+
   test("an approved plugin joins the composition and can be inspected, restarted and read", async () => {
     await install("demo");
     plugins = await startWorkerNativePlugins({ hostKind: "desktop", modules: [hostModule] });

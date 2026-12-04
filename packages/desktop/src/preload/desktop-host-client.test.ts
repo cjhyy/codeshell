@@ -390,6 +390,36 @@ test("long runs have no clock timeout and reject on disconnect without IPC retry
   await expect(client.agentCommand("agent/run", {}, 0, "again", ipc)).rejects.toThrow("-32011");
 });
 
+test("workbench settings use one document-bound write and never replay a missing receipt", async () => {
+  const { client } = clientWithStatus();
+  let fallbackCalls = 0;
+  const legacy = async () => {
+    fallbackCalls++;
+  };
+  const input = {
+    scope: "project" as const,
+    target: { projectId: "fixture" },
+    patch: { theme: "dark" },
+  };
+  await attach(client);
+  await client.patchSettings(input, legacy);
+  const host = await attach(client, {
+    ...capabilities,
+    methods: [...capabilities.methods, "settings/patch"],
+  });
+  const first = client.patchSettings(input, legacy);
+  const sent = await nextRequest(host);
+  expect([sent.method, sent.params]).toEqual(["settings/patch", input]);
+  host.postMessage({ jsonrpc: "2.0", id: sent.id, result: null });
+  await first;
+  const second = client.patchSettings(input, legacy);
+  await nextRequest(host);
+  client.disconnect("reconnecting");
+  await expect(second).rejects.toThrow("delivery is unknown");
+  await expect(client.patchSettings(input, legacy)).rejects.toThrow("-32011");
+  expect(fallbackCalls).toBe(1);
+});
+
 test("external turns use the bound document across a long turn and never replay on disconnect", async () => {
   const { client } = clientWithStatus(15);
   let fallbacks = 0;

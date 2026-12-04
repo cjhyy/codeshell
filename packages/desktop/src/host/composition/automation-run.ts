@@ -1,19 +1,12 @@
+import { Worker, MessageChannel } from "node:worker_threads";
+import type { CronJob, CronRunResult } from "@cjhyy/code-shell-core/internal";
+import { isOperationLedgerRequest } from "@cjhyy/code-shell-core/internal/operations";
 import {
-  resolveWritePolicy,
-  type CronJob,
-  type CronRunner,
-  type CronRunResult,
-} from "@cjhyy/code-shell-core/internal";
-import {
-  buildDesktopAutomationRunner,
+  resolveDesktopAutomationWorkspace,
   type AutomationSessionMeta,
 } from "../../main/automation-host.js";
-import type { EngineConfig } from "@cjhyy/code-shell-core";
-import type { BrowserActionRequest } from "../../main/browser-driver/automation-host.js";
-import type { CronPeer } from "../automation/peer.js";
-import type { BrowserRuntimeLike } from "../../main/browser-runtime/configured-runtime.js";
-import { browserActionBridge } from "../../shared/browser-action-bridge.js";
-import type { HostRunOperations } from "./run-operations.js";
+import { CronPeer, nodeCronPort } from "../automation/peer.js";
+import type { HostRunOperations, OperationCap } from "./run-operations.js";
 
 export type AutomationRunNotice =
   | { type: "session"; meta: AutomationSessionMeta }
@@ -27,117 +20,193 @@ interface AutomationRunServices {
   drain(): Promise<void>;
 }
 
-/** Only the native scheduler can submit a persisted job. The utility derives its
- * execution policy from the job and publishes output directly to the durable stream. */
+/** A scheduler admission owns one disposable Engine, its stream and its native leases. */
 export class HostAutomationRuns {
   private readonly running = new Map<string, Promise<CronRunResult>>();
-  constructor(private readonly services: AutomationRunServices) {}
+  private readonly shutdown = new AbortController();
+  // Each Engine loads the full tool catalog. Extra simultaneous deadlines stay
+  // admitted by the scheduler and wait without creating additional threads.
+  private freeWorkers = 4;
+  private readonly waiting = new Set<() => void>();
 
-  private runner(
-    runtime: Pick<BrowserRuntimeLike, "acquire">,
-    credentialForWorkspace?: (cwd: string) => EngineConfig["injectCredentialToBrowser"],
-  ): CronRunner {
-    const services = this.services;
-    return buildDesktopAutomationRunner(
-      (sessionId, event) => {
-        services.publish(sessionId, event);
-        if ((event as { type?: string })?.type === "run_result")
-          services.notice({ type: "ended", sessionId });
-      },
-      (meta) => {
-        services.share(meta.sessionId, true);
-        services.notice({ type: "session", meta });
-      },
-      runtime,
-      async (id) => {
-        try {
-          await services.drain();
-        } finally {
-          services.share(id, false);
-        }
-      },
-      services.operations,
-      credentialForWorkspace,
-    );
+  constructor(
+    private readonly services: AutomationRunServices,
+    private readonly workerUrl: URL,
+  ) {}
+
+  async run(job: CronJob, searchPath: string, source: AbortSignal, native: Pick<CronPeer, "call">) {
+    const signal = AbortSignal.any([source, this.shutdown.signal]);
+    signal.throwIfAborted();
+    if (job.resumeSessionId) throw new Error("A continuation requires the active session");
+    if (this.running.has(job.id)) throw new Error("The automation is already running");
+    const run = this.runInSlot(job, searchPath, signal, native);
+    this.running.set(job.id, run);
+    try {
+      return await run;
+    } finally {
+      this.running.delete(job.id);
+    }
   }
 
-  async run(
+  private async runInSlot(
     job: CronJob,
     searchPath: string,
     signal: AbortSignal,
     native: Pick<CronPeer, "call">,
-  ): Promise<CronRunResult> {
-    signal.throwIfAborted();
-    if (job.resumeSessionId) throw new Error("A continuation requires the active session");
-    if (this.running.has(job.id)) throw new Error("The automation is already running");
-    // Includes the login-shell and managed helper paths installed after utility startup.
-    process.env.PATH = searchPath;
+  ) {
+    if (this.freeWorkers > 0) this.freeWorkers--;
+    else
+      await new Promise<void>((resolve, reject) => {
+        const grant = () => {
+          signal.removeEventListener("abort", abort);
+          resolve();
+        };
+        const abort = () => {
+          this.waiting.delete(grant);
+          reject(signal.reason);
+        };
+        this.waiting.add(grant);
+        signal.addEventListener("abort", abort, { once: true });
+      });
+    try {
+      signal.throwIfAborted();
+      return await this.execute(job, searchPath, signal, native);
+    } finally {
+      const next = this.waiting.values().next().value;
+      if (next) {
+        this.waiting.delete(next);
+        next();
+      } else this.freeWorkers++;
+    }
+  }
+
+  private async execute(
+    job: CronJob,
+    searchPath: string,
+    signal: AbortSignal,
+    native: Pick<CronPeer, "call">,
+  ) {
+    const { port1, port2 } = new MessageChannel();
+    let worker: Worker;
+    try {
+      worker = new Worker(this.workerUrl, {
+        workerData: { port: port2 },
+        transferList: [port2],
+        env: { ...process.env, PATH: searchPath },
+      });
+    } catch (error) {
+      port1.close();
+      port2.close();
+      throw error;
+    }
+    const services = this.services;
+    let meta: AutomationSessionMeta | undefined;
+    let ended = false;
+    let cap: OperationCap | undefined;
     let token: Promise<string> | undefined;
     const runToken = () => {
       signal.throwIfAborted();
       return (token ??= native.call<string>("browser/open", job.id, signal));
     };
-    let needsHuman = false;
-    const isolated: Pick<BrowserRuntimeLike, "acquire"> = {
-      acquire: async ({ ownerId, profileId, visibility }) => ({
-        ownerId,
-        profileId,
-        visibility,
-        backendKind: "in-app",
-        canReveal: false,
-        bridge: browserActionBridge(async <T>(request: BrowserActionRequest): Promise<T> => {
-          signal.throwIfAborted();
-          if (needsHuman) throw new Error("Automation blocked awaiting human input");
-          const response = await native.call<T>(
-            "browser/action",
-            { token: await runToken(), request },
-            signal,
+    const peer = new CronPeer(
+      nodeCronPort(port1),
+      async (method, input, requestSignal) => {
+        const active = AbortSignal.any([signal, requestSignal]);
+        active.throwIfAborted();
+        if (method === "operation" && cap && isOperationLedgerRequest(input)) return cap.run(input);
+        if (!meta) throw new Error("Automation session unavailable");
+        if (method === "browser/action") {
+          return native.call(method, { token: await runToken(), request: input }, active);
+        }
+        if (method === "browser/credential") {
+          const workspace = await resolveDesktopAutomationWorkspace(job);
+          if (!workspace || workspace.cwd !== meta.cwd)
+            throw new Error("Automation workspace changed");
+          const { id, scope, approval } = input as Record<string, unknown>;
+          return native.call(
+            method,
+            { token: await runToken(), cwd: workspace.cwd, id, scope, approval },
+            active,
           );
-          if (response && typeof response === "object") {
-            const state = response as { code?: string; needsHuman?: string };
-            needsHuman = !!state.needsHuman || state.code === "NEEDS_HUMAN";
+        }
+        throw new Error("Unknown automation worker request");
+      },
+      undefined,
+      (method, input) => {
+        if (method === "session") {
+          const value = input as AutomationSessionMeta;
+          if (meta || value.cronJobId !== job.id || !value.sessionId) return;
+          meta = value;
+          services.share(value.sessionId, true);
+          services.notice({ type: "session", meta: value });
+        }
+        if (method !== "output") return;
+        const { sessionId, event } = input as {
+          sessionId: string;
+          event: { type?: string; runId?: string };
+        };
+        if (sessionId !== (meta?.sessionId ?? job.id)) return;
+        if (
+          !cap &&
+          meta &&
+          event?.type === "session_started" &&
+          typeof event.runId === "string" &&
+          !signal.aborted
+        ) {
+          try {
+            cap = services.operations.open(sessionId, event.runId, () => !signal.aborted);
+          } catch {
+            // Keep ordinary text available when ledger authority has already expired.
           }
-          return response;
-        }),
-        show: async () => {
-          throw new Error("Automation requires human input");
-        },
-        hide: () => {},
-        release: () => {},
-      }),
-    };
-    const execute = this.runner(
-      isolated,
-      (cwd) =>
-        async (id, scope = "full", approval) =>
-          native.call(
-            "browser/credential",
-            { token: await runToken(), cwd, id, scope, approval },
-            signal,
-          ),
+        }
+        services.publish(sessionId, event);
+        if (event?.type === "run_result") {
+          ended = true;
+          services.notice({ type: "ended", sessionId });
+        }
+      },
     );
-    const result = execute({
-      job,
-      prompt: job.prompt,
-      ...resolveWritePolicy(job.permissionLevel),
-      signal,
+    let termination: NodeJS.Timeout | undefined;
+    let workerError: Error | undefined;
+    const stop = () => {
+      cap?.close();
+      termination = setTimeout(() => void worker.terminate(), 1500);
+      termination.unref();
+    };
+    worker.once("error", (error) => {
+      workerError = error;
+      peer.close();
     });
-    this.running.set(job.id, result);
+    worker.once("exit", () => peer.close());
+    signal.addEventListener("abort", stop, { once: true });
     try {
-      const outcome = await result;
-      return needsHuman
-        ? { text: "Automation blocked awaiting human input", reason: "needs-human" }
-        : outcome;
+      return await peer.call<CronRunResult>("execute", job, signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      throw workerError ?? error;
     } finally {
+      signal.removeEventListener("abort", stop);
+      if (termination) clearTimeout(termination);
+      cap?.close();
+      peer.close();
       try {
-        if (token) await native.call("browser/close", await token);
+        await worker.terminate();
+        await services.drain();
       } finally {
-        this.running.delete(job.id);
+        if (meta) {
+          if (!ended) services.notice({ type: "ended", sessionId: meta.sessionId });
+          services.share(meta.sessionId, false);
+        }
+        if (token) {
+          const id = await token.catch(() => undefined);
+          if (id) await native.call("browser/close", id);
+        }
       }
     }
   }
 
   async close(): Promise<void> {
+    this.shutdown.abort();
     await Promise.allSettled(this.running.values());
   }
 }

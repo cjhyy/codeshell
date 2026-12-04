@@ -27,7 +27,6 @@ import type {
 import {
   QueuedLocalMessages,
   activeTurnQueueTarget,
-  admittedOwnIntents,
   applyTurnQueueState,
   turnQueueKey,
   type TurnQueueStates,
@@ -57,7 +56,7 @@ import {
   type RoomHistoryWindow,
 } from "./roomHistoryPaging.js";
 import type { RoomAttention } from "./roomAttention.js";
-import { useRemoteSubagents, type RemoteSubagents } from "./useRemoteSubagents.js";
+import { useRemoteSubagents, useSubagentNavigation, type RemoteSubagents } from "./useRemoteSubagents.js";
 import {
   prepareMobileAttachments,
   type MobileComposerAttachment,
@@ -167,7 +166,7 @@ export interface RemoteApp {
   approvals: PendingApproval[];
   /** CLI rooms not being viewed that have unread output or pending approvals. */
   roomAttention?: RoomAttention[];
-  /** Read-only subagent list/detail (Desktop's subagent panel data). */
+  /** Child Sessions and controls for the selected live native child. */
   subagents?: RemoteSubagents;
   permissionMode: PermissionMode;
   runtimeModels?: MobileRuntimeModel[];
@@ -384,7 +383,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       [],
     ),
   );
-  const { observe: observeSubagents, close: closeSubagents } = subagents;
+  const observeSubagents = subagents.observe;
   const approvalsRef = useRef(approvals);
   approvalsRef.current = approvals;
   const submittingAsyncApprovalsRef = useRef(new Set<string>());
@@ -1250,9 +1249,13 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
               });
             }
           }
-          if (event.clientMessageId && !waiter) {
-            // A turn this tab queued earlier has now been admitted by the Host.
-            const queued = queuedLocalMessagesRef.current.take(event.clientMessageId);
+          if (event.clientMessageId && event.sessionId && !waiter) {
+            const queued = queuedLocalMessagesRef.current.takeAccepted(
+              event.clientMessageId,
+              event.sessionId,
+              preparedMessagesRef.current,
+              uncertainMessageSessionsRef.current,
+            );
             if (
               queued?.target.kind === "session" &&
               !activeRoomIdRef.current &&
@@ -1316,6 +1319,11 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         }
         case "room.accepted": {
           const waiter = messageAckWaitersRef.current.get(event.clientMessageId);
+          if (
+            !waiter &&
+            preparedMessagesRef.current.get(event.clientMessageId)?.roomId === event.roomId
+          )
+            preparedMessagesRef.current.delete(event.clientMessageId);
           settleMessageAck(
             event.clientMessageId,
             waiter && waiter.connectionGeneration !== connectionGenerationRef.current
@@ -1339,21 +1347,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           const { type: _type, ...state } = event;
           const applied = applyTurnQueueState(turnQueuesRef.current, state);
           if (applied.states !== turnQueuesRef.current) {
-            // An admission whose chat.queued was lost (e.g. across a reconnect)
-            // is proven by this authoritative list: release the unconfirmed
-            // intent so the composer is usable, and keep its bubble for the run.
-            for (const clientMessageId of admittedOwnIntents(state)) {
-              const prepared = preparedMessagesRef.current.get(clientMessageId);
-              if (!prepared || messageAckWaitersRef.current.has(clientMessageId)) continue;
-              const entry = state.entries.find((item) => item.clientMessageId === clientMessageId)!;
-              queuedLocalMessagesRef.current.remember(clientMessageId, {
-                text: entry.text,
-                attachments: entry.attachments,
-                target: state.target,
-              });
-              preparedMessagesRef.current.delete(clientMessageId);
-              uncertainMessageSessionsRef.current.delete(clientMessageId);
-            }
+            queuedLocalMessagesRef.current.observeOwnedEntries(
+              state,
+              preparedMessagesRef.current,
+              uncertainMessageSessionsRef.current,
+              messageAckWaitersRef.current,
+            );
             // Only a current snapshot may retire this tab's pending bubbles.
             queuedLocalMessagesRef.current.retain(state);
             turnQueuesRef.current = applied.states;
@@ -3279,8 +3278,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   // There is no rendered room list; this lookup is internal.
   const activeRoom = useMemo(() => rooms.find((r) => r.id === activeRoomId), [rooms, activeRoomId]);
   useEffect(() => viewing(activeRoomId), [viewing, activeRoomId]);
-  // A subagent view belongs to the conversation it was opened from.
-  useEffect(() => closeSubagents(), [closeSubagents, activeSessionId, activeRoomId]);
+  useSubagentNavigation(subagents, socket, activeSessionId, activeRoomId);
   const activeCwd = activeRoom?.cwd || activeSessionCwd;
   const refreshRuntimeModels = useCallback(() => {
     if (socket.status !== "online") return;

@@ -324,6 +324,18 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
         boundedString(event.sessionId, MAX_ID_LENGTH) &&
         (event.cursor === undefined || boundedString(event.cursor, 512));
       break;
+    case "session.subagentControl":
+      valid =
+        boundedString(event.requestId, MAX_ID_LENGTH) &&
+        boundedString(event.parentSessionId, MAX_ID_LENGTH) &&
+        boundedString(event.sessionId, MAX_ID_LENGTH) &&
+        typeof event.attempt === "string" &&
+        /^[a-f0-9-]{36}$/.test(event.attempt) &&
+        ((event.action === "stop" && event.prompt === undefined) ||
+          (event.action === "guide" &&
+            boundedString(event.prompt, 8000) &&
+            (event.prompt as string).trim().length > 0));
+      break;
     case "session.subagentTranscript":
       valid =
         boundedString(event.requestId, MAX_ID_LENGTH) &&

@@ -6,6 +6,7 @@ import {
   type TurnQueueDispatchResult,
   type TurnQueueEntry,
   type TurnQueueGate,
+  type MobileTurnQueueDeps,
   type TurnQueueSubmission,
 } from "./turn-queue.js";
 import type { MobileTurnQueueTarget } from "./types.js";
@@ -14,7 +15,9 @@ type Payload = { text: string };
 const session: MobileTurnQueueTarget = { kind: "session", sessionId: "s-1" };
 const room: MobileTurnQueueTarget = { kind: "room", roomId: "r-1" };
 
-function fixture(options: { settleMs?: number } = {}) {
+function fixture(
+  options: Pick<MobileTurnQueueDeps<Payload>, "settleMs" | "evidence" | "reconciled"> = {},
+) {
   let clock = 1_000;
   const busy = new Set<string>();
   const dispatched: string[] = [];
@@ -39,6 +42,8 @@ function fixture(options: { settleMs?: number } = {}) {
     discard: (entry) => discarded.push(entry.payload.text),
     intervalMs: 0,
     settleMs: options.settleMs ?? 0,
+    evidence: options.evidence,
+    reconciled: options.reconciled,
     now: () => clock,
   });
   const submit = (
@@ -82,6 +87,82 @@ const texts = (queue: MobileTurnQueue<Payload>, target = session) =>
   queue.snapshot(target).entries.map((entry) => entry.text);
 
 describe("MobileTurnQueue", () => {
+  test("a terminal before a lost receipt leaves an absent input as an owner-resendable draft", async () => {
+    let sentAt = 0;
+    const f = fixture({
+      evidence: async (entry, start, terminal) => {
+        expect(entry.deviceId).toBe("phone");
+        sentAt = start;
+        return terminal ? "absent" : "unknown";
+      },
+    });
+    f.setDispatch(async () => {
+      f.queue.terminal(session);
+      return { ok: false, uncertain: true, message: "lost" };
+    });
+    f.submit("first", {
+      attachments: [{ name: "page.png", mime: "image/png", size: 2 }],
+      uploadIds: ["page"],
+    });
+    await f.queue.pump(session);
+    await f.queue.pump(session);
+    const [draft] = f.queue.snapshot(session).entries;
+    expect(draft).toMatchObject({
+      status: "draft",
+      text: "first",
+      attachments: [{ name: "page.png" }],
+    });
+    expect(sentAt).toBe(1000);
+    expect(f.dispatched).toEqual(["first"]);
+    expect(f.queue.retry(session, draft!.id, "another phone").ok).toBe(false);
+    f.setDispatch(async () => ({ ok: true }));
+    expect(f.queue.retry(session, draft!.id, "phone").ok).toBe(true);
+    await Promise.resolve();
+    expect(f.dispatched).toEqual(["first", "first"]);
+    expect(f.discarded).toEqual([]);
+  });
+
+  test("a confirmed original settles once and a removed entry cannot be revived by an old proof", async () => {
+    const proof = Promise.withResolvers<"delivered">();
+    const confirmed: string[] = [];
+    const f = fixture({
+      evidence: () => proof.promise,
+      reconciled: (entry) => {
+        confirmed.push(entry.clientMessageId);
+      },
+    });
+    f.setDispatch(async () => ({ ok: false, uncertain: true, message: "lost" }));
+    f.submit("one");
+    await f.queue.pump(session);
+    const checking = f.queue.pump(session);
+    proof.resolve("delivered");
+    await checking;
+    expect(f.queue.lookup(session, "phone", "cm-one")).toMatchObject({
+      kind: "settled",
+      outcome: "dispatched",
+    });
+    expect(confirmed).toEqual(["cm-one"]);
+    const delayed = Promise.withResolvers<"absent">();
+    const g = fixture({
+      evidence: () => delayed.promise,
+      reconciled: () => {
+        throw Error("retired input");
+      },
+    });
+    g.setDispatch(async () => ({ ok: false, uncertain: true, message: "lost" }));
+    g.submit("removed");
+    await g.queue.pump(session);
+    const pending = g.queue.pump(session);
+    g.queue.cancel(session, g.queue.snapshot(session).entries[0]!.id);
+    delayed.resolve("absent");
+    await pending;
+    expect(g.queue.snapshot(session).entries).toEqual([]);
+    expect(g.queue.lookup(session, "phone", "cm-removed")).toMatchObject({
+      kind: "settled",
+      outcome: "cancelled",
+    });
+  });
+
   test("holds turns while busy and runs them FIFO, one per idle boundary", async () => {
     const f = fixture();
     f.busy.add(turnQueueTargetKey(session));

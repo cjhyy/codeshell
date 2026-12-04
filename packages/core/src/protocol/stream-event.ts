@@ -15,7 +15,14 @@ export type StreamEventMetadata = {
 export type RuntimeThreadObservation =
   | {
       type: "runtime_thread_status";
+      provider?: "claude-code";
       status: "waiting_approval" | "waiting_input" | "active" | "system_error";
+    }
+  | {
+      type: "runtime_background_tasks";
+      tasks: { id: string; kind: "shell" | "subagent" | "other" }[];
+      waiting: boolean;
+      hasMore: boolean;
     }
   | {
       type: "runtime_background_terminals";

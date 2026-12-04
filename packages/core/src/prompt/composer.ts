@@ -18,6 +18,7 @@ import {
 } from "../tool-system/builtin/skill-prompt.js";
 import {
   contextListSection,
+  renderContextSnapshot,
   type ContextListParts,
   type ContextSection,
 } from "../context/context-ledger.js";
@@ -148,6 +149,13 @@ type NormalizedComposerOptions = Omit<ComposerOptions, "workspace"> & {
 };
 
 export class PromptComposer {
+  /** Startup snapshot for hosts that send one instruction block for the lifetime of a session. */
+  static memoryIndexSnapshot(
+    options: Parameters<typeof MemoryManager.buildInjectionIndexParts>[0],
+  ): string | null {
+    const parts = MemoryManager.buildInjectionIndexParts(options);
+    return parts ? renderContextSnapshot([contextListSection("memory", parts)]) : null;
+  }
   private sectionCache = new SectionCache();
   private cachedInstructions: string | null = null;
   private readonly options: NormalizedComposerOptions;

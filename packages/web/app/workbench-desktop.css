@@ -498,6 +498,28 @@ button.subagent-row {
   overflow-x: hidden;
   overflow-y: auto;
 }
+.subagent-controls,
+.subagent-controls form,
+.subagent-controls label {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.subagent-controls form,
+.subagent-controls label,
+.subagent-controls textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+.subagent-controls textarea {
+  padding: 8px;
+  background: var(--panel);
+  color: inherit;
+  font: inherit;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
 .subagent-list h3 {
   margin: 8px 0 4px;
   color: var(--muted);

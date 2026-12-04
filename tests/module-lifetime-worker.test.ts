@@ -15,7 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { confinedWorkerEnvironment } from "../scripts/runtime-cost-smoke-isolation.mjs";
 import { installPluginFromPath } from "../packages/core/src/plugins/installer/install.ts";
-import { approvePlugin } from "../packages/core/src/plugins/native/approval.ts";
+import { approvePlugin, revokePlugin } from "../packages/core/src/plugins/native/approval.ts";
 import { removeNativeSnapshot } from "../packages/core/src/plugins/native/snapshot.ts";
 
 describe("built stdio worker module lifetime", () => {
@@ -295,8 +295,8 @@ describe("built stdio worker native plugins", () => {
       };
       let pluginPid: number | undefined;
       try {
-        const status = await query("native_plugins_status");
         const tools = await query("tools");
+        const status = await query("native_plugins_status");
         const names = tools.result.data.map((tool: { name: string }) => tool.name);
         if (requested) {
           expect(status.error).toBeUndefined();
@@ -315,6 +315,18 @@ describe("built stdio worker native plugins", () => {
           expect(record).toMatchObject({ pid: pluginPid, owner: worker.pid });
           expect(record.token).toMatch(/^[a-f0-9-]{36}$/);
           expect(records[0]).toBe(`${pluginPid}-${record.token}.json`);
+
+          // A cached global tools Engine must observe registry changes even before a chat opens.
+          process.env.HOME = home;
+          try {
+            revokePlugin("demo");
+          } finally {
+            if (previousHome === undefined) delete process.env.HOME;
+            else process.env.HOME = previousHome;
+          }
+          const revoked = await query("tools");
+          expect(revoked.result.data.map((tool: { name: string }) => tool.name))
+            .not.toContain("plugin__demo__lookup");
         } else {
           expect(status.error?.message).toContain("Unknown query type");
           expect(names).not.toContain("plugin__demo__lookup");

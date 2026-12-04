@@ -348,8 +348,8 @@ export class PluginProcess {
 
   /**
    * Stop the plugin's background effects while the process keeps serving.
-   * Resolves once their cleanups have run, the process has exited, or the
-   * plugin took longer than it is given to clean up.
+   * If cleanup times out, wait for the old process to exit before the next
+   * generation starts its effects.
    */
   stopBackground(timeoutMs = EFFECT_CLEANUP_MS): Promise<void> {
     if (!this.ready || this.exitReason || !this.child?.connected) return Promise.resolve();
@@ -359,7 +359,10 @@ export class PluginProcess {
         this.backgroundStops.delete(done);
         resolve();
       };
-      const timer = setTimeout(done, timeoutMs);
+      const timer = setTimeout(() => {
+        this.backgroundStops.delete(done);
+        void this.stop().then(resolve);
+      }, timeoutMs);
       this.backgroundStops.add(done);
       this.post({ t: "background", run: false });
     });

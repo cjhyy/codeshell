@@ -190,7 +190,6 @@ test("a changed login partition remounts only the guest and retains the current 
       registerBrowserSessionBucket: (input: { partition: string }) => registrations.push(input),
       registerBrowserGuest: (g: { guestId: number; partition: string }) => guests.push(g),
       getBuiltInBrowserRuntimeHandoff: async () => ({ granted: false, sessionId: "session" }),
-      getChromeBrowserRuntimeStatus: async () => ({ connected: false, sessionId: "session" }),
     },
   });
   const renderPanel = async (partition: string) => {
@@ -266,7 +265,6 @@ test("the panel registers its tab without prompting for a grant", async () => {
       registerBrowserSessionBucket() {},
       registerBrowserGuest: ({ guestId }: { guestId: number }) => guests.push(guestId),
       getBuiltInBrowserRuntimeHandoff: async () => ({ granted: false, sessionId: "session" }),
-      getChromeBrowserRuntimeStatus: async () => ({ connected: false, sessionId: "session" }),
     },
   });
   await act(async () => {
@@ -307,7 +305,6 @@ test("a local .html page opens as a browser tab in the preview partition, named 
       registerBrowserSessionBucket: (input: { partition: string }) => registrations.push(input),
       registerBrowserGuest: (g: { guestId: number; partition: string }) => guests.push(g),
       getBuiltInBrowserRuntimeHandoff: async () => ({ granted: false, sessionId: "session" }),
-      getChromeBrowserRuntimeStatus: async () => ({ connected: false, sessionId: "session" }),
       probeLocalhostPorts: async () => [],
       readLocalFilePreview: async (path: string, options?: { html?: boolean }) => {
         minted.push(path);
