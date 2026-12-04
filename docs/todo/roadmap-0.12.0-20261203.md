@@ -335,6 +335,7 @@
 | CT-4 | Codex 会话的图片附件被发了两次：图片只按原生图像发一次，PDF 保留路径                                          | S    |      |
 | CT-5 | 删掉 Chrome 扩展和它的原生通信代码（D12）；playwright-core 旧任务迁移器留到 0.13                              | S–M  |      |
 
+- **CT-4（已实现）**：前台会话和 DriveAgent 向 Codex 派活时，图片只通过原生图片输入发送一次，PDF 和其他文档保留路径。154 项定向测试通过。[合入记录 #533](https://github.com/cjhyy/codeshell/pull/533)
 - **CT-1**：
   - 删掉没有生产引用的 `shared/tab-control.ts`、`tab-control-shared.ts`、`browser-source.ts`，以及只有测试会装的钩子。
   - `prompt/sections/browser.md` 还写着 Dedicated Playwright。

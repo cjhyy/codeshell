@@ -2,38 +2,22 @@ import {
   ExternalRuntimeApprovals,
   type ExternalApprovalEvent,
 } from "./external-runtime-approvals.js";
-import { ExternalRuntimeMemory } from "./external-runtime-memory.js";
-import {
-  ExternalRuntimeService,
-  type ExternalRuntimeServiceDeps,
-} from "./external-runtime-service.js";
-import {
-  ExternalRuntimeMirror,
-  inProcessControl,
-  type ExternalRuntimeControl,
-} from "./external-runtime-control.js";
-import { ExternalRuntimeMainCallbacks } from "./external-runtime-main-callbacks.js";
+import { ExternalRuntimeMirror, type ExternalRuntimeControl } from "./external-runtime-control.js";
 import { dlog } from "./desktop-logger.js";
 import type { DesktopModule } from "./desktop-shutdown.js";
 import { installBrowserHostHooks } from "./browser-runtime/host-hooks.js";
 
 export interface ExternalRuntimeModuleOptions {
-  hosted?(
+  hosted(
     epoch: number,
     mirror: ExternalRuntimeMirror,
     approvals: ExternalRuntimeApprovals,
     disconnected: () => void,
   ): { control: ExternalRuntimeControl; close(): void };
-  memoryInference?: NonNullable<ConstructorParameters<typeof ExternalRuntimeMemory>[0]>["infer"];
   approvals: ConstructorParameters<typeof ExternalRuntimeApprovals>[0];
-  service: Omit<
-    ExternalRuntimeServiceDeps,
-    "memory" | "requestApproval" | "cancelApprovals" | "mainCallbacks"
-  >;
 }
 
 interface ExternalRuntimeModule extends DesktopModule {
-  readonly service: ExternalRuntimeService | null;
   /** Async operations; null until started. Its `epoch` changes on every start. */
   readonly control: ExternalRuntimeControl | null;
   /** Synchronous state Main reads; one instance for the module's lifetime. */
@@ -53,20 +37,15 @@ interface ExternalRuntimeModule extends DesktopModule {
 export function createExternalRuntimeModule(
   options: () => ExternalRuntimeModuleOptions,
 ): ExternalRuntimeModule {
-  let service: ExternalRuntimeService | null = null;
   let control: ExternalRuntimeControl | null = null;
-  let unsubscribeViews: (() => void) | undefined;
   let connectHosted: (() => void) | undefined;
-  let hosted: ReturnType<NonNullable<ExternalRuntimeModuleOptions["hosted"]>> | undefined;
+  let hosted: ReturnType<ExternalRuntimeModuleOptions["hosted"]> | undefined;
   let epoch = 0;
   const mirror = new ExternalRuntimeMirror();
   let approvals: ExternalRuntimeApprovals | null = null;
   const approvalListeners = new Set<(event: ExternalApprovalEvent) => void>();
   return {
     name: "external-runtime",
-    get service() {
-      return service;
-    },
     get control() {
       if (!control) connectHosted?.();
       return control;
@@ -101,49 +80,23 @@ export function createExternalRuntimeModule(
       installBrowserHostHooks({
         ownerWebContentsId: deps.approvals.ownerWebContentsId,
       });
-      if (deps.hosted) {
-        const open = deps.hosted;
-        connectHosted = () => {
-          const connectionEpoch = ++epoch;
-          hosted = open(connectionEpoch, mirror, runtimeApprovals, () => {
-            if (epoch !== connectionEpoch) return;
-            control = null;
-            hosted = undefined;
-          });
-          control = hosted.control;
-        };
-        return;
-      }
-      const callbacks = new ExternalRuntimeMainCallbacks();
-      service = new ExternalRuntimeService({
-        ...deps.service,
-        mainCallbacks: callbacks,
-        memory: new ExternalRuntimeMemory({
-          infer: deps.memoryInference,
-          featureFlags: deps.service.featureFlags,
-        }),
-        requestApproval: (sessionId, request, approvalOptions) =>
-          runtimeApprovals.request(sessionId, request, approvalOptions),
-        cancelApprovals: (sessionId) => runtimeApprovals.cancelSession(sessionId),
-      });
-      unsubscribeViews = service.subscribeViews((sessionId, view) => mirror.apply(sessionId, view));
-      control = inProcessControl(service, ++epoch, mirror, callbacks);
+      connectHosted = () => {
+        const connectionEpoch = ++epoch;
+        hosted = deps.hosted(connectionEpoch, mirror, runtimeApprovals, () => {
+          if (epoch !== connectionEpoch) return;
+          control = null;
+          hosted = undefined;
+        });
+        control = hosted.control;
+      };
     },
     dispose() {
-      // Stop captured children before clearing the publicly reachable service, as Main did.
-      // The service retains its approval callbacks until its sessions finish closing.
       connectHosted = undefined;
+      ++epoch;
       const connection = hosted;
       hosted = undefined;
-      const shutdown = connection
-        ? connection.control.stopAll().finally(() => connection.close())
-        : service?.stopAll();
-      service = null;
       control = null;
-      // Main stops seeing the runtimes as soon as the service is unreachable,
-      // as when `service` itself went null.
-      unsubscribeViews?.();
-      unsubscribeViews = undefined;
+      const shutdown = connection?.control.stopAll().finally(() => connection.close());
       mirror.clear();
       installBrowserHostHooks(undefined);
       return shutdown;

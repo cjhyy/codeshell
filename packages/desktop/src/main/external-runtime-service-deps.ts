@@ -7,7 +7,7 @@ import type { NotificationResultClaim } from "@cjhyy/code-shell-core/internal";
 import type { CodexLaunch } from "./external-runtime-launch.js";
 import type { ExternalRuntimeMemory } from "./external-runtime-memory.js";
 import type { ExternalRuntimeMimiHost } from "./external-runtime-mimi-tools.js";
-import type { writeExternalRuntimeBinding } from "./external-runtime-state.js";
+import type { writeExternalRuntimeBinding } from "./external-runtime-binding.js";
 
 /**
  * Main-process delivery path for notificationQueue work launched by an external
@@ -94,9 +94,11 @@ export interface ExternalRuntimeServiceDeps {
   memory?: Pick<ExternalRuntimeMemory, "schedule" | "cancel" | "dispose">;
 }
 
-
 /** Host and native composition supply the authority belonging to the process that owns the Session. */
-export interface ExternalRuntimeLifecycleDeps extends Omit<ExternalRuntimeServiceDeps, "registerSession" | "releaseSession" | "userTurnStarted" | "userTurnInterrupted"> {
+export interface ExternalRuntimeLifecycleDeps extends Omit<
+  ExternalRuntimeServiceDeps,
+  "registerSession" | "releaseSession" | "userTurnStarted" | "userTurnInterrupted"
+> {
   registerSession(sessionId: string, cwd: string, owner?: number): void | Promise<void>;
   releaseSession(sessionId: string): void | Promise<void>;
   userTurnStarted?(sessionId: string): void | Promise<void>;

@@ -1,8 +1,8 @@
 /** Figma-owned routing metadata. Host credentials and MCP lifecycle stay outside this package. */
 export const FIGMA_MCP_SERVER_URL = "https://mcp.figma.com/mcp";
 export const FIGMA_MCP_SCOPE = "mcp:connect";
-/** User-requested registration name verified against the official endpoint. */
-export const FIGMA_MCP_REGISTRATION_CLIENT_NAME = "Codex";
+/** The name shown when Figma registers this application for OAuth. */
+export const FIGMA_MCP_REGISTRATION_CLIENT_NAME = "CodeShell";
 
 export const FIGMA_MCP_TOOL_IDS = [
   "get_metadata",

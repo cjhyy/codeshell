@@ -188,7 +188,16 @@ export function PoseActor(props: CharacterActorProps) {
             className="mimi-pose-hit"
             data-hit={!striking || undefined}
             style={{ clipPath: outline, transformOrigin: layout.origin }}
-          />
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+              width="100%"
+              height="100%"
+              style={{ display: "block", pointerEvents: "none" }}
+            />
+          </span>
         )}
       </div>
       {typing && (

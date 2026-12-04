@@ -143,6 +143,7 @@ export class CodexEventTranslator {
   private readonly threadId: string;
   private readonly codeshellServer: string;
   private turnNumber = 0;
+  private threadStatus?: Extract<StreamEvent, { type: "runtime_thread_status" }>["status"];
   private activeTurnId: string | undefined;
   private usageTurnId: string | undefined;
   private cumulativeUsage: TurnTokenUsage = {};
@@ -196,6 +197,8 @@ export class CodexEventTranslator {
       case "item/reasoning/summaryTextDelta":
       case "item/reasoning/textDelta":
         return this.onReasoningDelta(params);
+      case "thread/status/changed":
+        return threadId === this.threadId ? this.onThreadStatus(params) : [];
       case "thread/tokenUsage/updated":
         return this.onTokenUsage(params);
       case "item/started":
@@ -206,6 +209,23 @@ export class CodexEventTranslator {
         // Rate limits, plan updates and MCP status are not chat events.
         return [];
     }
+  }
+
+  private onThreadStatus(params: Record<string, unknown>): StreamEvent[] {
+    const raw = asRecord(params.status);
+    if (!this.activeTurnId || !raw || this.isStale(str(params.turnId))) return [];
+    let next: typeof this.threadStatus;
+    if (raw.type === "systemError") next = "system_error";
+    else if (raw.type === "active" && Array.isArray(raw.activeFlags)) {
+      if (raw.activeFlags.includes("waitingOnApproval")) next = "waiting_approval";
+      else if (raw.activeFlags.includes("waitingOnUserInput")) next = "waiting_input";
+      else if (raw.activeFlags.length === 0) next = "active";
+    }
+    if (!next || next === this.threadStatus) return [];
+    const previous = this.threadStatus;
+    this.threadStatus = next;
+    if (!previous && next === "active") return [];
+    return [{ type: "runtime_thread_status", status: next }];
   }
 
   /** True when an event belongs to a turn that has already finished. */
@@ -237,6 +257,7 @@ export class CodexEventTranslator {
     if (turnId && this.finishedTurns.has(turnId)) return [];
     if (turnId && turnId === this.activeTurnId) return [];
     this.activeTurnId = turnId;
+    this.threadStatus = undefined;
     // Usage may arrive before turn/started. Keep the counts already attributed
     // to this turn, and reset only when a different user turn begins.
     if (!turnId || turnId !== this.usageTurnId) this.resetTurnUsage(turnId);

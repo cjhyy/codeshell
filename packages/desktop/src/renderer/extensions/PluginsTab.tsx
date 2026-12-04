@@ -1,3 +1,4 @@
+import { PluginHookDiagnostics } from "./PluginHookDiagnostics";
 import { useEffect, useState } from "react";
 import type {
   LocalPluginPreview,
@@ -165,10 +166,12 @@ export function PluginsTab({
       setBusy(null);
     }
   };
+  const [hookWarnings, setHookWarnings] = useState<LocalPluginPreview["hookDiagnostics"]>();
   const update = async (p: PluginSummary) => {
     setBusy(p.installKey);
     try {
       const r = await window.codeshell.updatePlugin(p.installKey);
+      setHookWarnings(r.hookDiagnostics);
       setReloadKey((k) => k + 1);
       onChanged();
       // Hot-reload: skills/commands are disk-scanned live (next turn picks them
@@ -195,13 +198,19 @@ export function PluginsTab({
     setBusy("__all__");
     try {
       const labelByInstallKey = new Map(targets.map((p) => [p.installKey, p.name]));
+      const collected: NonNullable<LocalPluginPreview["hookDiagnostics"]> = [];
       const outcomes = await runBatchUpdate(
         targets.map((p) => p.installKey),
         (installKey) => labelByInstallKey.get(installKey) ?? installKey,
-        (installKey) => window.codeshell.updatePlugin(installKey),
+        async (installKey) => {
+          const result = await window.codeshell.updatePlugin(installKey);
+          if (result.hookDiagnostics) collected.push(...result.hookDiagnostics);
+          return result;
+        },
       );
       setReloadKey((k) => k + 1);
       onChanged();
+      setHookWarnings(collected);
       if (outcomes.some((o) => o.updated)) signalHotReload();
       const s = summarizeBatch(outcomes);
       toast({ message: s.message, variant: s.ok ? "success" : undefined });
@@ -279,6 +288,7 @@ export function PluginsTab({
         return;
       }
       setLocalReview(null);
+      setHookWarnings(res.hookDiagnostics);
       // Hot-reload hooks/MCP into running sessions. Skills and commands are
       // disk-scanned on demand; the list refresh below makes the UI immediate.
       signalHotReload();
@@ -328,6 +338,7 @@ export function PluginsTab({
           {t("ext.plugins.localInstallTitle")}
         </div>
         <div className="text-xs text-muted-foreground">{t("ext.plugins.localInstallDesc")}</div>
+        <PluginHookDiagnostics items={hookWarnings} />
         {localError && <div className="mt-1 text-xs text-status-err">{localError}</div>}
       </div>
       <Button

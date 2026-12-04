@@ -9,19 +9,35 @@ import { createExternalMainToolDispatch } from "../external-runtime-interactive-
 import type { ExternalRuntimeModuleOptions } from "../external-runtime-module.js";
 import { notifyRunInterrupted, notifyRunStopRequested } from "../run-stop-signals.js";
 
+export type ExternalRuntimeNativeServices = Pick<
+  import("../external-runtime-service-deps.js").ExternalRuntimeServiceDeps,
+  | "featureFlags"
+  | "ownerAlive"
+  | "registerSession"
+  | "releaseSession"
+  | "readMainAuthority"
+  | "sessionStateChanged"
+  | "toolContextOverrides"
+  | "userTurnInterrupted"
+  | "userTurnStarted"
+  | "mimiTools"
+>;
+
 /** Only Main can bind interactive tool handlers and the originally admitted window. */
 export function bindHostedExternalRuntime(
   host: Pick<
     ReturnType<typeof createDesktopHost>,
-    "openExternalRuntimeControlPort" | "openExternalRuntimePort"
+    "openExternalRuntimeControlPort" | "openExternalRuntimePort" | "callBusiness"
   >,
-  service: ExternalRuntimeModuleOptions["service"],
+  service: ExternalRuntimeNativeServices,
   browserAvailable: (sessionId: string) => boolean,
+  goalRead: (sessionId: string) => void,
 ): NonNullable<ExternalRuntimeModuleOptions["hosted"]> {
   return (epoch, mirror, approvals, disconnected) => {
     const lifetime = new AbortController();
     const connection = connectExternalRuntimeControl(
       host.openExternalRuntimeControlPort(lifetime.signal),
+      host.callBusiness,
       epoch,
       () => isFeatureEnabled(service.featureFlags(), "external_agent_runtime"),
       mirror,
@@ -109,6 +125,7 @@ export function bindHostedExternalRuntime(
         );
       },
       service.sessionStateChanged,
+      goalRead,
     );
     return connection;
   };

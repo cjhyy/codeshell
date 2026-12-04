@@ -74,6 +74,15 @@ test("private control accepts exactly one Main-issued authority id", () => {
     sessionId: "owned",
     mainRoot: "/owned",
   };
+  const released = {
+    type: "owner",
+    sessionId: "owned",
+    webContentsId: null,
+    externalRelease: true,
+  };
+  expect(isDesktopHostControl(released)).toBe(true);
+  expect(isDesktopHostControl({ ...released, externalRelease: "yes" })).toBe(false);
+  expect(isDesktopHostControl({ ...released, webContentsId: 7 })).toBe(false);
   expect(isDesktopHostControl(msg)).toBe(true);
   expect(isDesktopHostControl({ type: "external-runtime-control-port" })).toBe(true);
   expect(isDesktopHostControl({ type: "external-runtime-control-port", sessionId: "other" })).toBe(

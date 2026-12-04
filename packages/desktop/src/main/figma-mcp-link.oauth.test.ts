@@ -55,6 +55,7 @@ test("default trusted Figma profile completes SDK OAuth, account verification, L
   let registered: Record<string, unknown> | undefined;
   let authorization: URL | undefined;
   let browserOpened = 0;
+  let rejectRegistration = false;
   let tokenSequence = 0;
   let initializeName: unknown;
   const fixtureFetch = (async (input, init) => {
@@ -80,8 +81,10 @@ test("default trusted Figma profile completes SDK OAuth, account verification, L
       });
     if (url.href === `${issuer}/v1/oauth/mcp/register`) {
       registered = (await request.json()) as Record<string, unknown>;
-      expect(registered.client_name).toBe("Codex");
+      expect(registered.client_name).toBe("CodeShell");
       expect(registered.scope).toBe("mcp:connect");
+      if (rejectRegistration)
+        return Response.json({ error: "invalid_client_metadata" }, { status: 400 });
       return Response.json({ ...registered, client_id: "fixture-client" }, { status: 201 });
     }
     if (url.href === `${issuer}/v1/oauth/token`) {
@@ -202,6 +205,25 @@ test("default trusted Figma profile completes SDK OAuth, account verification, L
       "fixture-refresh-2",
     );
     expect(calls.filter((value) => value.includes("/v1/oauth/mcp/register"))).toHaveLength(1);
+    const current = store.resolve(saved.id)!;
+    const legacy = parseOAuthCredentialSecret(current.secret!);
+    expect(legacy.clientRegistration?.clientName).toBe("CodeShell");
+    delete legacy.clientRegistration!.clientName;
+    store.save("user", { ...current, secret: JSON.stringify(legacy) });
+    const before = calls.length;
+    await expect(
+      restarted.resolveAccessToken(saved.id, { serverUrl: "https://MCP.FIGMA.COM:443/mcp" }),
+    ).rejects.toThrow(/requires login/);
+    expect(calls).toHaveLength(before);
+    rejectRegistration = true;
+    await expect(
+      restarted.login({ source: "catalog", profileId: "figma-mcp", credentialId: saved.id }),
+    ).rejects.toThrow();
+    expect(calls.filter((value) => value.includes("/v1/oauth/mcp/register"))).toHaveLength(2);
+    expect(browserOpened).toBe(1);
+    expect(parseOAuthCredentialSecret(store.resolve(saved.id)!.secret!).refreshToken).toBe(
+      "fixture-refresh-2",
+    );
   } finally {
     service.close();
     allowed.clear();
