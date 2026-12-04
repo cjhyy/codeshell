@@ -15,7 +15,6 @@ export interface NativeAutomationServices {
   ): ReturnType<PetRuleSchedulerDeps["fire"]>;
   online?(): void;
   deliver(notice: CronNotice): Promise<void>;
-  dirty(id: string): void;
 }
 
 export class NativeAutomationClient {
@@ -78,9 +77,6 @@ export class NativeAutomationClient {
             return services.deliver(input as CronNotice);
           case "authorize":
             return this.grants.get(String(input))?.() ?? false;
-          case "started":
-          case "definition":
-            return services.dirty(String(input));
           case "online":
             this.online?.resolve();
             services.online?.();

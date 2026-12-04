@@ -1,3 +1,4 @@
+import { TaskRefreshSchedule } from "./task-refresh-schedule.js";
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -12,6 +13,7 @@ import {
   parseTaskInboxRecord,
   type TaskInboxRecordV1,
   type TaskInboxSourceError,
+  type TaskSource,
 } from "./task-inbox-types.js";
 import {
   checkedBatches,
@@ -153,7 +155,10 @@ function taskMirrorDirectory(ctx: StorageWorkerContext, base: string): string {
 }
 
 const legacyLimit = 2000;
-export function createTaskInboxStorageHandlers(): StorageWorkerHandlers {
+export function createTaskInboxStorageHandlers(
+  notifyRefresh: () => void = () => {},
+): StorageWorkerHandlers & { mark(source: TaskSource, id?: string): void } {
+  const refresh = new TaskRefreshSchedule(notifyRefresh);
   let dir: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let latest: StorageWorkerContext | undefined;
@@ -350,7 +355,7 @@ export function createTaskInboxStorageHandlers(): StorageWorkerHandlers {
         throw new Error("Unknown task storage command");
     }
   }
-  return {
+  const handlers: StorageWorkerHandlers = {
     initialize(ctx) {
       try {
         initialize(ctx);
@@ -436,7 +441,25 @@ export function createTaskInboxStorageHandlers(): StorageWorkerHandlers {
       return reply.value;
     },
     close(ctx) {
+      refresh.close();
       flush(ctx);
+    },
+  };
+  return {
+    ...handlers,
+    mark: (source, id) => refresh.mark(source, id),
+    handle(ctx, command, payload) {
+      if (command !== "tasks/refresh") return handlers.handle!(ctx, command, payload);
+      if (!initialized) throw Error("Desktop task storage is uninitialized");
+      let current: TaskRows | undefined;
+      const rows = () =>
+        (current ??= ctx.db
+          ? new SqlTaskRows(ctx.db)
+          : withMirror(ctx, (mirror) => ({ result: fallbackRows(mirror) })));
+      return refresh.handle(payload, rows, (sources, sessions) => {
+        if (sessions !== undefined) handlers.handle!(ctx, "tasks/observeSessions", { sessions });
+        return handlers.handle!(ctx, "tasks/reconcile", { sources });
+      });
     },
   };
 }

@@ -423,9 +423,13 @@ try {
       permissionLevel: "read-only",
     }),
   );
-  const schedule = await row(
-    (record) => record.source === "automation" && record.sourceId === job.id,
+  // get() reads the Main mirror without requesting a reconciliation. The Host
+  // must invalidate the source, schedule a read, and publish the completed row.
+  const schedule = await until(
+    () => win.evaluate((id) => window.codeshell.taskInbox.get("automation:" + id), job.id),
+    "The Host did not push the new scheduled task into the task center",
   );
+  console.log("PASS: the storage-thread scheduler published the new task without a list refresh");
   assert.equal(schedule.status, "queued");
   assert.equal(schedule.sessionId, undefined);
   await win.evaluate((id) => window.codeshell.pauseAutomation(id), job.id);
