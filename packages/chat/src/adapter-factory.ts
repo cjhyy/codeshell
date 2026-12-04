@@ -38,7 +38,7 @@ const ADAPTER_DEPENDENCY_HINTS: Partial<Record<ChannelName, string>> = {
   dingtalk: "dingtalk-stream",
   wecom: "@wecom/aibot-node-sdk",
   mattermost: "ws",
-  teams: "botbuilder",
+  teams: "@microsoft/teams.apps and @microsoft/teams.api",
 };
 
 export class ChannelAdapterLoadError extends Error {
