@@ -33,6 +33,7 @@ export type WorkbenchIconName =
   | "chat"
   | "history"
   | "skills"
+  | "search"
   | "settings"
   | "folder"
   | "terminal"
@@ -44,6 +45,12 @@ export type WorkbenchIconName =
 
 export function WorkbenchIcon({ name }: { name: WorkbenchIconName }) {
   const paths: Record<WorkbenchIconName, React.ReactNode> = {
+    search: (
+      <>
+        <circle cx="10.5" cy="10.5" r="6.5" />
+        <path d="m16 16 4.5 4.5" />
+      </>
+    ),
     computer: (
       <>
         <rect x="3" y="4" width="18" height="13" rx="2" />

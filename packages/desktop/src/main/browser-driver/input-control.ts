@@ -1,0 +1,101 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import type { MimiCompanionAction } from "../../shared/mimi-companion.js";
+import type { DesktopInputControl } from "../computer-use/computer-use-control.js";
+import type { BrowserActionRequest } from "./automation-host.js";
+
+let installed: DesktopInputControl | undefined;
+const requests = new AsyncLocalStorage<{ sessionId?: string; signal: AbortSignal }>();
+const actions: Partial<Record<BrowserActionRequest["action"], MimiCompanionAction>> = {
+  click: "click",
+  type: "type",
+  insertText: "type",
+  pressKey: "key",
+  scroll: "scroll",
+  hover: "working",
+  selectOption: "click",
+  upload: "working",
+  download: "click",
+  navigate: "working",
+};
+const stopped = "Browser input stopped. Resume input in CodeShell to start another action.";
+
+export function installBrowserInputControl(control: DesktopInputControl | undefined): void {
+  installed = control;
+}
+
+export function browserInputSignal(): AbortSignal | undefined {
+  return requests.getStore()?.signal;
+}
+
+/** A pending input retains its stop generation across target acquisition and driver waits. */
+export async function runBrowserInput(
+  sessionId: string | undefined,
+  action: BrowserActionRequest["action"],
+  run: (signal?: AbortSignal) => Promise<string>,
+): Promise<string> {
+  const control = installed;
+  const presentation = actions[action];
+  if (!control || !presentation) return run();
+  const abort = new AbortController();
+  const cancel = () => abort.abort(new Error(stopped));
+  const unsubscribe = control.gate.subscribe((state) => {
+    if (state.holdAll) cancel();
+  });
+  const release = control.retainBrowserInput();
+  const event = { id: randomUUID(), sessionId, action: presentation, capture: false };
+  let started = false;
+  let failed = true;
+  try {
+    if (control.gate.status().stopped) cancel();
+    abort.signal.throwIfAborted();
+    started = true;
+    void control.bus.publish({ ...event, phase: "start" });
+    const result = await requests.run({ sessionId, signal: abort.signal }, () => run(abort.signal));
+    abort.signal.throwIfAborted();
+    failed = false;
+    try {
+      failed = JSON.parse(result)?.ok === false;
+    } catch {
+      /* An unrecognized reply cannot confirm success. */
+      failed = true;
+    }
+    return result;
+  } catch (error) {
+    if (!abort.signal.aborted) throw error;
+    return JSON.stringify({ ok: false, code: "BLOCKED", retryable: false, detail: stopped });
+  } finally {
+    unsubscribe();
+    release();
+    if (started) void control.bus.publish({ ...event, phase: "end", failed });
+  }
+}
+
+/** Recheck the actual focused guest immediately before a write; CDP input leaves system idle intact. */
+export async function waitForBrowserInput(
+  focusedPanel: () => boolean,
+  signal: AbortSignal,
+): Promise<void> {
+  const control = installed;
+  if (!control) {
+    signal.throwIfAborted();
+    return;
+  }
+  const sessionId = requests.getStore()?.sessionId;
+  let held = false;
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      control.sampleActivity();
+      const state = control.gate.snapshot();
+      if (state.holdAll) throw new Error(stopped);
+      if (state.noYield || !state.userActive || !focusedPanel()) return;
+      if (!held) control.bus.publishNotice({ kind: "held", reason: "user-in-target", sessionId });
+      held = true;
+      await delay(100, undefined, { signal });
+    }
+  } finally {
+    if (held) control.bus.publishNotice({ kind: "released", reason: "user-in-target", sessionId });
+  }
+}

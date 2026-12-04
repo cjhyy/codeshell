@@ -44,6 +44,8 @@ import {
   addGoalProgress,
   armGoalLifecycle,
   carryGoalProgress,
+  goalQuestionWasClosed,
+  rememberClosedGoalQuestion,
   createGoalLifecycle,
   deriveLegacyGoalId,
   goalConfigFromLifecycle,
@@ -1243,6 +1245,39 @@ export class SessionManager {
     return this.mergeSessionState(sessionId, () => partial, expectedRunId);
   }
 
+  /** Give a pre-ledger Session its first accounting reference without replacing a newer owner. */
+  initializeUsageReference(
+    sessionId: string,
+    costState: Record<string, unknown>,
+    assertCurrent: () => void,
+  ): void {
+    this.mergeSessionState(
+      sessionId,
+      (state) => state.costState === undefined ? { costState } : undefined,
+      undefined,
+      assertCurrent,
+    );
+  }
+
+  /** A detached extractor can only advance the cursor it actually consumed. */
+  commitMemoryCursor(
+    sessionId: string,
+    previous: SessionState["memoryCursor"],
+    cursor: NonNullable<SessionState["memoryCursor"]>,
+    assertCurrent: () => void,
+  ): void {
+    this.mergeSessionState(
+      sessionId,
+      (state) => {
+        if (state.memoryCursor?.eventId !== previous?.eventId || state.memoryCursor?.at !== previous?.at)
+          throw new SessionError("Memory cursor changed during extraction");
+        return { memoryCursor: cursor };
+      },
+      undefined,
+      assertCurrent,
+    );
+  }
+
   /** Compute an owned run's patch from the latest state on every CAS attempt. */
   updateSessionRunState(
     sessionId: string,
@@ -1612,6 +1647,13 @@ export class SessionManager {
     return false;
   }
 
+  goalQuestionWasClosed(sessionId: string, goal: GoalConfig, question: string): boolean {
+    const lifecycle = this.readSessionState(sessionId)?.goalLifecycle;
+    return (
+      !!lifecycle && lifecycle.goalId === goal.goalId && goalQuestionWasClosed(lifecycle, question)
+    );
+  }
+
   /**
    * Record (or, with an empty `detail`, clear) the question the user has not
    * answered yet, on the expected concrete Goal version while it is active or
@@ -1639,7 +1681,16 @@ export class SessionManager {
         rebaseLiveState(state, latest);
         return false;
       }
-      latest.goalLifecycle = withGoalWaitDetail(lifecycle, detail);
+      if (
+        detail.question &&
+        !detail.question.answer &&
+        goalQuestionWasClosed(lifecycle, detail.question.text)
+      )
+        return false;
+      const closedText =
+        expectedOpenText ?? (lifecycle.question?.answer ? lifecycle.question.text : undefined);
+      const next = withGoalWaitDetail(lifecycle, detail);
+      latest.goalLifecycle = closedText ? rememberClosedGoalQuestion(next, closedText) : next;
       hydrateGoalLifecycle(latest);
       const result = this.saveStateAttempt(latest);
       if (result.ok) {

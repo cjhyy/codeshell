@@ -122,10 +122,12 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
     this.peer.notify("input/accepted", token);
   }
   capabilities() {
-    return this.peer.call<{ notify: boolean; report: boolean; browser: boolean }>(
-      "session/capabilities",
-      null,
-    );
+    return this.peer.call<{
+      notify: boolean;
+      report: boolean;
+      readNotice?: boolean;
+      browser: boolean;
+    }>("session/capabilities", null);
   }
   userStarted() {
     return this.peer.call<void>("user/started", null);
@@ -243,6 +245,8 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
         );
       },
       cancelApprovals: () => this.peer.call<void>("approval/cancel", { turn }),
+      readNotice: (action: string, args: Record<string, unknown>) =>
+        this.peer.call<unknown>("mimi/readNotice", { turn, data: { action, args } }, trust.signal),
       upsertRule: (args: Record<string, unknown>) =>
         this.peer.call<unknown>("mimi/rule", { turn, data: args }, trust.signal),
       report: (event: Omit<PetReportToMimiEvent, "sessionId">) =>

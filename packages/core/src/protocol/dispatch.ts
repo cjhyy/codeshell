@@ -2,6 +2,7 @@
 import { isConfiguredTextModelIntent } from "../engine/configured-text-model.js";
 import type { ExtensionQueryHandler } from "../tool-system/capability-module.js";
 import type { Transport } from "./transport.js";
+import { handleSubagentControl } from "./subagent-control.js";
 import { initializeResult } from "./initialize.js";
 import { handleBackgroundWork, handleBackgroundWorkCancel } from "./background-work-rpc.js";
 import { runDiagnosticInputError, isValidRunAttachment } from "./run-input.js";
@@ -55,6 +56,7 @@ export function createProtocolDispatcher(options: {
     transport.send(createResponse(req.id, initializeResult()));
   });
   routes.set(Methods.BackgroundWork, (req) => handleBackgroundWork(req, transport));
+  routes.set(Methods.SubagentControl, (req) => handleSubagentControl(req, transport));
   routes.set(Methods.BackgroundWorkCancel, (req) => handleBackgroundWorkCancel(req, transport));
 
   return (req) => {

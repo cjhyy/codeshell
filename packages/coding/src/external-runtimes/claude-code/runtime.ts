@@ -17,6 +17,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { StreamEvent } from "@cjhyy/code-shell-core/extension";
+import { ClaudeBackgroundTasks } from "./background-tasks.js";
 import { ClaudeEventTranslator } from "./event-translator.js";
 import {
   claudeBridgeArgs,
@@ -74,23 +75,9 @@ export interface ClaudeRuntimeOptions {
    * Defaults to {@link DEFAULT_INTERRUPT_GRACE_MS}.
    */
   interruptGraceMs?: number;
-  /**
-   * How long a process must stay silent after a `result` before it counts as
-   * only lingering. Defaults to {@link DEFAULT_IDLE_GRACE_MS}.
-   */
-  idleGraceMs?: number;
-  /** Clock for the idle grace period. Defaults to `Date.now`; tests inject one. */
-  now?: () => number;
   log?: (event: string, data: Record<string, unknown>) => void;
 }
 
-/**
- * Silence after a `result` before the process counts as only lingering. The
- * CLI may still have the submitted message queued behind a `result` it emitted
- * for something else, and starts on it without a line on stdout until the
- * model's stream opens; ending the process in that gap would drop the message.
- */
-export const DEFAULT_IDLE_GRACE_MS = 10_000;
 /** SIGTERM grace before escalating to SIGKILL. */
 export const DEFAULT_INTERRUPT_GRACE_MS = 3_000;
 /**
@@ -125,18 +112,12 @@ interface ActiveTurn {
    * runs, working again when that shell completes. Publishing the first
    * `result` as the end of the turn dropped everything that followed.
    */
-  held?: StreamEvent[];
-  /** When `held` arrived. */
-  heldAt?: number;
-  /**
-   * The model or a tool produced output in this process. A `result` with none
-   * before it answers a queued notification, never the submitted message, so
-   * the process is not lingering yet.
-   */
-  worked?: boolean;
-  /** End the process as soon as it only lingers after a `result`. */
+  held?: { events: StreamEvent[]; notificationOnly: boolean };
+  background: ClaudeBackgroundTasks;
+  /** Once an input waits for an agent, let its final model continuation run through idle. */
+  waitForAgent?: boolean;
   releaseWhenIdle?: boolean;
-  idleTimer?: ReturnType<typeof setTimeout>;
+  sawSessionState?: boolean;
 }
 
 function settlesWithin(promise: Promise<void>, ms: number): Promise<boolean> {
@@ -250,6 +231,7 @@ export class ClaudeCodeRuntime {
       });
     }
     let terminalSeen = false;
+    let waitingForAction = false;
     const turnNumber = ++this.turnCount;
     const translator = new ClaudeEventTranslator({
       sessionId: this.options.businessSessionId,
@@ -335,28 +317,48 @@ export class ClaudeCodeRuntime {
       this.emit(event.type === "stream_request_start" ? { ...event, turnNumber } : event, onEvent);
     };
     lines.on("line", (line) => {
-      const { type, idle, events } = this.onLine(line, translator);
-      if (idle) {
+      if (terminalSeen) return;
+      const { type, state, system, events, notificationOnly } = this.onLine(line, translator);
+      if (state) active.sawSessionState = true;
+      if (state === "requires_action" && !waitingForAction) {
+        waitingForAction = true;
+        publish({
+          type: "runtime_thread_status",
+          provider: "claude-code",
+          status: "waiting_input",
+        });
+      } else if (state === "running" && waitingForAction) {
+        waitingForAction = false;
+        publish({ type: "runtime_thread_status", provider: "claude-code", status: "active" });
+      }
+      if (system && active.background.observe(system)) {
+        if (active.background.needsContinuation) active.waitForAgent = true;
+        const update = active.background.display(!!active.held);
+        if (update) publish(update);
+        this.releaseWhenReady(active);
+        return;
+      }
+      if (state === "idle") {
         // The CLI's authoritative turn-over signal: no further `result` and no
         // background wake follow, so the held result is final. The process is
         // still settled on `exit` (it flushes before quitting).
-        for (const event of active.held ?? []) publish(event);
+        for (const event of active.held?.events ?? []) publish(event);
         active.held = undefined;
-        clearTimeout(active.idleTimer);
         return;
       }
       if (events.some((event) => event.type === "turn_complete")) {
-        active.held = events;
-        active.heldAt = this.now();
-        if (active.releaseWhenIdle) this.releaseOnceIdle(active);
+        active.held = { events, notificationOnly: notificationOnly === true };
+        const update = active.background.display(true);
+        if (update) publish(update);
+        this.releaseWhenReady(active);
         return;
       }
       const activity = type === "stream_event" || type === "assistant" || type === "user";
-      if (activity) active.worked = true;
       // Model or tool activity after a `result`: that result was not the end.
       if (active.held && activity) {
         active.held = undefined;
-        clearTimeout(active.idleTimer);
+        const update = active.background.display(false);
+        if (update) publish(update);
         translator.reopenTurn();
         this.log("claude.result_superseded", {});
       }
@@ -377,6 +379,7 @@ export class ClaudeCodeRuntime {
       child,
       settled,
       interrupted: false,
+      background: new ClaudeBackgroundTasks(),
       finish: (code, error) => {
         if (finished) return;
         finished = true;
@@ -385,8 +388,8 @@ export class ClaudeCodeRuntime {
         // system-prompt file.
         cleanupTurnFiles();
         if (this.active === active) this.active = undefined;
-        clearTimeout(active.idleTimer);
-        for (const event of active.held ?? []) publish(event);
+        if (!active.sawSessionState) this.log("claude.session_state_unavailable", {});
+        for (const event of active.held?.events ?? []) publish(event);
         active.held = undefined;
         if (!terminalSeen) {
           if (active.interrupted) {
@@ -427,7 +430,13 @@ export class ClaudeCodeRuntime {
   private onLine(
     line: string,
     translator: ClaudeEventTranslator,
-  ): { type?: unknown; idle?: boolean; events: StreamEvent[] } {
+  ): {
+    type?: unknown;
+    state?: string;
+    system?: Record<string, unknown>;
+    notificationOnly?: boolean;
+    events: StreamEvent[];
+  } {
     if (!line.trim()) return { events: [] };
     let parsed: unknown;
     try {
@@ -460,10 +469,14 @@ export class ClaudeCodeRuntime {
     const record = parsed as Record<string, unknown> | null;
     if (
       record?.type === "system" &&
-      record.subtype === "session_state_changed" &&
-      record.state === "idle"
+      record.parent_tool_use_id == null &&
+      (record.session_id === undefined ||
+        (translator.runtimeSessionId && record.session_id === translator.runtimeSessionId))
     ) {
-      return { type: "system", idle: true, events: [] };
+      if (record.subtype === "session_state_changed" && typeof record.state === "string")
+        return { type: "system", state: record.state, events: [] };
+      if (record.subtype === "background_tasks_changed" || record.subtype === "task_started")
+        return { type: "system", system: record, events: [] };
     }
     const events = translator.translate(parsed);
     if (!this.claudeSessionId && translator.runtimeSessionId) {
@@ -473,61 +486,38 @@ export class ClaudeCodeRuntime {
         runtimeSessionIdPrefix: this.claudeSessionId.slice(0, 8),
       });
     }
-    return { type: (parsed as { type?: unknown } | null)?.type, events };
+    const usage = record?.usage as Record<string, unknown> | undefined;
+    // A resumed CLI may drain a queued task notification before reading our input.
+    const notificationOnly =
+      record?.type === "result" &&
+      record.subtype === "success" &&
+      usage?.input_tokens === 0 &&
+      usage.output_tokens === 0 &&
+      !usage.cache_read_input_tokens &&
+      !usage.cache_creation_input_tokens;
+    return { type: record?.type, events, notificationOnly };
   }
 
-  private now(): number {
-    return (this.options.now ?? Date.now)();
+  private canRelease(active: ActiveTurn): boolean {
+    return (
+      !!active.held &&
+      !active.held.notificationOnly &&
+      active.background.shellOnly &&
+      !active.waitForAgent
+    );
   }
 
-  /** Milliseconds until `active` counts as only lingering; undefined while it works. */
-  private idleIn(active: ActiveTurn): number | undefined {
-    if (!active.held || !active.worked) return undefined;
-    const grace = this.options.idleGraceMs ?? DEFAULT_IDLE_GRACE_MS;
-    return Math.max(0, (active.heldAt ?? 0) + grace - this.now());
+  private releaseWhenReady(active: ActiveTurn): void {
+    if (active.releaseWhenIdle && this.canRelease(active))
+      active.stopping ??= this.terminate(active);
   }
 
-  /**
-   * The one place a sticky release is decided: end the process if it is idle
-   * now, otherwise check again when it could be. Called on a held `result`, on
-   * the request itself, and from its own timer — which re-arms rather than
-   * gives up when it fires before the clock says the grace has passed (timers
-   * and the wall clock disagree by a millisecond or more, more on a loaded
-   * machine). Giving up there lost the request: the lingering process was never
-   * ended and the queued message never ran.
-   */
-  private releaseOnceIdle(active: ActiveTurn): void {
-    clearTimeout(active.idleTimer);
-    active.idleTimer = undefined;
-    if (this.active !== active || active.stopping) return;
-    const wait = this.idleIn(active);
-    if (wait === undefined) return;
-    if (wait === 0) {
-      active.stopping = this.terminate(active);
-      return;
-    }
-    active.idleTimer = setTimeout(() => this.releaseOnceIdle(active), wait);
-    active.idleTimer.unref?.();
-  }
-
-  /**
-   * End a process that has delivered its `result` and only lingers for a
-   * background shell, so the next submission does not wait behind it. The turn
-   * settles as the completed turn it was. A working turn is left alone; with
-   * `sticky` it is ended as soon as it reaches that idle state. Background
-   * shells of the process end with it, and the CLI reports them as stopped on
-   * the next resume.
-   */
+  /** A shell-only CLI after its result can yield to queued input. A subagent owns its process through its final reply. */
   async releaseIdle(sticky = false): Promise<boolean> {
     const active = this.active;
     if (!active) return false;
-    if (this.idleIn(active) !== 0) {
-      if (sticky) {
-        active.releaseWhenIdle = true;
-        this.releaseOnceIdle(active);
-      }
-      return false;
-    }
+    if (sticky) active.releaseWhenIdle = true;
+    if (!this.canRelease(active)) return false;
     active.stopping ??= this.terminate(active);
     await active.stopping;
     return true;

@@ -1,3 +1,5 @@
+import { browserInputSignal, waitForBrowserInput } from "./input-control.js";
+import { guestRecordForId } from "./active-guest.js";
 import type { WebContents } from "electron";
 import { randomUUID } from "node:crypto";
 import type {
@@ -201,6 +203,12 @@ export function getElectronBrowser(wc: WebContents): Promise<PuppeteerBrowserDri
       throw new Error("Single-target browser connection returned an invalid page set");
     target.driver = new PuppeteerBrowserDriver(pages[0], {
       documentNamespace: `electron:${randomUUID()}`,
+      inputSignal: browserInputSignal,
+      beforeInput: (signal) =>
+        waitForBrowserInput(
+          () => !wc.isDestroyed() && wc.isFocused() && !!guestRecordForId(wc.id),
+          signal,
+        ),
       chooseUploadFile: async (origin, signal) => {
         const { dialog } = await import("electron");
         signal.throwIfAborted();

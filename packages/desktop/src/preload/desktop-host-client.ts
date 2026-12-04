@@ -1,3 +1,4 @@
+import type { ShellBusinessOperations } from "../shared/shell-business-contracts";
 import type { ExternalWorkbenchMethod } from "../shared/external-runtime-rpc";
 import type { TerminalCommands, TerminalEvents } from "../shared/pty.js";
 import type { DesktopAgentMethod } from "../shared/desktop-agent-methods";
@@ -279,7 +280,11 @@ export class DesktopHostClient {
     const error = rpcError(code, `Desktop Host ${status}: connection closed`);
     for (const request of this.pending.values()) {
       clearTimeout(request.timeout);
-      request.reject(error);
+      request.reject(
+        request.method === "settings/patch"
+          ? rpcError(code, "Settings delivery is unknown. Reconnect and read settings again.")
+          : error,
+      );
     }
     this.pending.clear();
     this.activeReads = 0;
@@ -415,7 +420,7 @@ export class DesktopHostClient {
   }
 
   private async workbenchPort(
-    method: "agent/subscribe" | "agent/pendingApprovals" | DesktopAgentMethod | ExternalWorkbenchMethod,
+    method: "agent/subscribe" | "agent/pendingApprovals" | DesktopAgentMethod | ExternalWorkbenchMethod | "settings/patch",
   ): Promise<MessagePort | undefined> {
     // Historical v1 Main handlers are a compatibility path for a Host that
     // never offered this capability. Once negotiated, keep its document grant.
@@ -424,6 +429,17 @@ export class DesktopHostClient {
     if (this.negotiatedMethods.has(method))
       throw rpcError(DesktopHostErrors.reconnecting, `Desktop Host ${this.status}`);
     return undefined;
+  }
+
+  async patchSettings(input: ShellBusinessOperations["settings/patch"]["input"], legacy: () => Promise<void>): Promise<void> {
+    const port = await this.workbenchPort("settings/patch");
+    if (!port) return legacy();
+    if (port !== this.port) throw rpcError(DesktopHostErrors.revoked, "Settings were not sent: document changed");
+    const response = await this.exchange(port, "settings/patch", input, 0);
+    if (response.error) {
+      const { code, message } = response.error;
+      throw rpcError(code, code === DesktopHostErrors.revoked ? "Settings delivery is unknown. Read settings again." : message);
+    }
   }
 
   async externalRuntime<T>(

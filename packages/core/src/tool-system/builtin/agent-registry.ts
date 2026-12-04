@@ -52,6 +52,7 @@ export interface ChildWriterLease {
 export interface RouteDirectionRequest {
   callerSessionId: string;
   callerIsSubAgent: boolean;
+  source?: "user";
   agentId: string;
   prompt: string;
   delivery: DirectionDelivery;
@@ -295,11 +296,14 @@ class AsyncAgentRegistry {
     }
     return entry.liveControl.routeDirection({
       kind: "direction",
-      from: { sessionId: request.callerSessionId, authority: "agent" },
+      from: { sessionId: request.callerSessionId, authority: request.source ?? "agent" },
       to: target,
       delivery: request.delivery,
       runtimeGeneration: entry.runtimeGeneration,
-      payload: { prompt: request.prompt, origin: "agent_send_input" },
+      payload: {
+        prompt: request.prompt,
+        origin: request.source === "user" ? "user_direction" : "agent_send_input",
+      },
     });
   }
 
