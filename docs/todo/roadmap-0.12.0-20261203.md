@@ -643,9 +643,13 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 - **FE-6（浏览器恢复和长程回放，待 CI）**：两次连续超时后只重连原标签一次，不重放已经发送的动作；再次超时产生带 Run 范围的阻塞结果。86 项定向测试通过。在三个新启动的 Engine 中回放 24 次，结果始终是未验证，实际写请求总数为一次。真实账号和多模型评测仍待验收。 [重连 #647](https://github.com/cjhyy/codeshell/pull/647) · [长程回放 #648](https://github.com/cjhyy/codeshell/pull/648)
 - **FE-6（飞书表格与评测入口，待 CI 和真实飞书工作簿）**：审批后按授权范围更新单元格或追加单行，独立回读成功才标记已验证。空回读、错误范围和回包丢失的合成测试不会重发，共 120 项测试和 55 个接口契约通过。通用评测入口可生成这次离线回放的 JSON 与 Markdown 报告。[飞书表格 #649](https://github.com/cjhyy/codeshell/pull/649) · [回放报告 #648](https://github.com/cjhyy/codeshell/pull/648)
 - **FE-8**：P3 剩下的部分和 P4。`core/src/links/` 里还留着 figma、cli、verified-write 的旧实现。另外要做在线清理。
+- **FE-8（部分实现，待 CI）**：Figma、GitHub、Slack 的参数与结果规则，以及五家 CLI 的动作映射与账号校验已迁入 Link 共享包；Core 保留授权和进程执行。Host 在线清理入口可先停用、等待现有任务结束、保留未知写入并复核授权后删除旧记录，57 项用例覆盖故障和重试。默认桌面宿主的跨进程收口仍待接通。[共享规则 #652](https://github.com/cjhyy/codeshell/pull/652) · [CLI #653](https://github.com/cjhyy/codeshell/pull/653) · [清理 #654](https://github.com/cjhyy/codeshell/pull/654) GitHub 创建 Issue 的写后回读现在复用同一份仓库身份校验；同标题的外部仓库结果不能验真或触发重发。127 项定向测试通过。[写后验证 #657](https://github.com/cjhyy/codeshell/pull/657)
+- **FE-2 与 FE-11（方案已提交）**：独立只读审查、结构化发现与修复复核已明确权限边界。原生 Responses 按 D14 立项为显式协议选项，先实现本地回放切片。[方案 #658](https://github.com/cjhyy/codeshell/pull/658)
+- **FE-11（MCP 表单，待 CI）**：显式启用后，每轮用独立连接向原会话提交表单。答复按 MCP schema 校验，停止会话会撤回表单。两个并行的本地 MCP 进程验证了归属和非法答复，100 项定向测试通过。URL 模式及其他协议项仍待实现。[MCP 表单 #659](https://github.com/cjhyy/codeshell/pull/659)
 - **FE-12（代码已提交，待 CI）**：原生子 Agent 可从父会话当前提交建立独立 worktree，原路径和分支写入会话记录。编译后的 Engine 使用本地脚本模型发起子任务和续跑，文件改动只写入子工作树。工作树被移除或分支不符时恢复失败。64 项定向测试、12 个工作区类型检查和 10 个发布包验证通过。[原生子 Agent 工作树 #651](https://github.com/cjhyy/codeshell/pull/651)
 - **FE-13（已验收，待 CI）**：在真实 Electron 工作台手动压缩时继续输入并排队，压缩完成后原会话只收到一次后续消息。压缩失败和切换会话的队列回归通过。压缩期间可见进行状态，已完成边界收为一行；另有 Chromium 的 11 个输入场景及发布包验证。[压缩时排队 #642](https://github.com/cjhyy/codeshell/pull/642)
 
+- **FE-14（代码已提交，待 CI）**：原生 Agent 与后台 DriveAgent 在交付时固定 Git base/head，父会话可通过授权仓库打开同一提交范围。历史复现共 7,076 个文件，隐藏 6,676 个历史证据删除项后显示全部 400 个其余改动。真实 Electron 通过预加载接口和 Host 返回固定范围，拒绝越权交付引用，原有 11 项 Diff 操作通过。已覆盖候选目录移除、分支后续推进、末次提交仅含文档、外部会话拒绝及未提交范围提示。[原生任务范围 #655](https://github.com/cjhyy/codeshell/pull/655) · [DriveAgent 任务范围 #656](https://github.com/cjhyy/codeshell/pull/656)
 - **FE-15（已验收，待 CI）**：执行观测可以直接打开只写了生命周期事件的执行，查看取消、耗时和实际时间线。四条旧格式记录在相同时间戳下逐页可读，模型请求和会话计数均为零。真实 macOS Electron 验证从界面经 Host 和 worker 读盘；Chromium 在中英文、三种宽度通过。另有 76 项定向测试、12 个工作区类型检查及 10 个发布包通过。[执行观测 #638](https://github.com/cjhyy/codeshell/pull/638)
 - **FE-16**：`/voice`、`/hooks` 还是占位；vim-mode 等模块没人引用；`run --effort` 这个参数没人读；`/review` 等命令的流式条目要定稿。
 - **FE-16（命令行推理强度，待 CI）**：已编译的命令行向本地模型服务发出四次请求，覆盖显式参数、已保存的模型偏好、目录默认值和顶层参数。17 项定向测试通过。语音、钩子、vim-mode 与流式 review 仍待核对。[命令行参数 #606](https://github.com/cjhyy/codeshell/pull/606)
