@@ -11,7 +11,13 @@ export type WorkbenchView =
   | "panels"
   | "terminal"
   | "settings";
-export type WorkspaceSettingsSection = "overview" | "models" | "skills" | "mcp";
+export type WorkspaceSettingsSection =
+  | "overview"
+  | "models"
+  | "skills"
+  | "mcp"
+  | "appearance"
+  | "shortcuts";
 export type WebsiteRoute =
   | { kind: "workbench" }
   | { kind: "account"; section: AccountSection }
@@ -154,7 +160,7 @@ export function parseWorkbenchLocation(url: URL): {
     )
       ? (view as WorkbenchView)
       : "chat",
-    section: ["models", "skills", "mcp"].includes(section ?? "")
+    section: ["models", "skills", "mcp", "appearance", "shortcuts"].includes(section ?? "")
       ? (section as WorkspaceSettingsSection)
       : "overview",
   };
