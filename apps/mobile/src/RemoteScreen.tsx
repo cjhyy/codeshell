@@ -17,6 +17,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRemoteApp, type RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import type { MobileSessionMeta } from "@cjhyy/code-shell-core";
 import { ChatItemView } from "./ChatItemView";
+import { SubagentScreen } from "./SubagentScreen";
 import { ApprovalCard } from "./ApprovalCard";
 import { MobileMessageDraft } from "./message-draft";
 import { colors, ui } from "./theme";
@@ -106,7 +107,10 @@ export function RemoteScreen({
         app={app}
         origin={origin}
         view={view}
-        onBack={() => setSelection(undefined)}
+        onBack={() => {
+          app.subagents?.close();
+          setSelection(undefined);
+        }}
         onLogout={logout}
         onSwitchHost={() => onDisconnect()}
       />
@@ -120,6 +124,14 @@ export function RemoteScreen({
               setSelection({ id, creationFailures: app.sessionCreationFailures ?? 0 });
             }
           }}
+        />
+      ) : app.subagents?.view?.kind === "session" ? (
+        <SubagentScreen
+          agents={app.subagents}
+          view={app.subagents.view}
+          parentItems={app.chat.items}
+          activeSessionId={app.activeSessionId}
+          online={app.status === "online"}
         />
       ) : sessionId && sessionId === app.activeSessionId && draft ? (
         <ChatView
@@ -174,6 +186,20 @@ function Header({
           </Text>
         </View>
       </View>
+      {online &&
+      view === "chat" &&
+      app.activeSessionId &&
+      !app.activeRoomId &&
+      app.subagents &&
+      !app.subagents.view ? (
+        <Pressable
+          onPress={() => app.subagents?.open(app.activeSessionId!)}
+          hitSlop={8}
+          accessibilityRole="button"
+        >
+          <Text style={styles.headerAction}>子代理</Text>
+        </Pressable>
+      ) : null}
       {!online ? (
         <View style={ui.row}>
           <Pressable onPress={onSwitchHost} hitSlop={6} accessibilityRole="button">

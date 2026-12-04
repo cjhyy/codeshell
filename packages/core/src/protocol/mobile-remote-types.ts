@@ -231,6 +231,13 @@ export type MobileClientEvent =
       parentSessionId: string;
       sessionId: string;
     }
+  | ({
+      type: "session.subagentControl";
+      requestId: string;
+      parentSessionId: string;
+      sessionId: string;
+      attempt: string;
+    } & ({ action: "stop" } | { action: "guide"; prompt: string }))
   | {
       type: "session.sync";
       sessionId: string;
@@ -611,9 +618,17 @@ export type MobileServerEvent =
       requestId: string;
       parentSessionId: string;
       sessionId: string;
+      control?: MobileSubagentControl;
       /** Same envelopes as session.history.ok. */
       events: unknown[];
       error?: string;
+    }
+  | {
+      type: "session.subagentControl.ok";
+      requestId: string;
+      parentSessionId: string;
+      sessionId: string;
+      status: "stopping" | "queued" | "stale" | "unknown";
     }
   | {
       type: "session.snapshot";
@@ -798,6 +813,12 @@ export type MobileServerEvent =
       code: "disabled" | "not_found" | "failed";
       message: string;
     };
+
+/** One live child attempt; consumed by a stop or direction. */
+export interface MobileSubagentControl {
+  attempt: string;
+  canGuide: boolean;
+}
 
 /** A child Session (subagent) as Desktop's subagent list shows it. */
 export interface MobileSubagentSummary {
