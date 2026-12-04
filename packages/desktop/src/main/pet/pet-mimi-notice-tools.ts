@@ -83,22 +83,22 @@ export function wireMimiNoticeTools(deps: MimiNoticeToolsDeps) {
       await assertOwner();
       return value;
     };
-  const removers = [
-    deps.bridge.setHostActionHandler(
+  const readers = new Map<string, HostActionHandler>([
+    [
       PET_DELEGATED_TASKS_QUERY_ACTION,
       onlyMimi(async (args) => {
         const query = parsePetDelegatedTasksQuery(args);
         if (!query) throw new Error("Invalid delegated task query");
         return deps.queryTasks(query);
       }),
-    ),
-    deps.bridge.setHostActionHandler(PET_NOTICES_QUERY_ACTION, onlyMimi(reads.noticesQuery)),
-    deps.bridge.setHostActionHandler(PET_TRIGGERS_QUERY_ACTION, onlyMimi(reads.triggersQuery)),
-    deps.bridge.setHostActionHandler(
-      PET_NOTIFICATION_SETTINGS_QUERY_ACTION,
-      onlyMimi(reads.settingsQuery),
-    ),
-  ];
+    ],
+    [PET_NOTICES_QUERY_ACTION, onlyMimi(reads.noticesQuery)],
+    [PET_TRIGGERS_QUERY_ACTION, onlyMimi(reads.triggersQuery)],
+    [PET_NOTIFICATION_SETTINGS_QUERY_ACTION, onlyMimi(reads.settingsQuery)],
+  ]);
+  const removers = [...readers].map(([action, handler]) =>
+    deps.bridge.setHostActionHandler(action, handler),
+  );
   const hostActions: Record<string, PetHostActionExecutor> = {
     noticeTriggerMutation: changes.noticeTriggerMutation,
     notificationSettingsMutation: changes.notificationSettingsMutation,
@@ -106,6 +106,11 @@ export function wireMimiNoticeTools(deps: MimiNoticeToolsDeps) {
   return {
     hostActions,
     recentProactive: reads.recentProactive,
+    async readNotice(sessionId: string, action: string, args: Record<string, unknown>) {
+      const read = readers.get(action);
+      if (!read) throw new Error("Unknown Mimi notice read");
+      return read(sessionId, args);
+    },
     /** For the dispatcher (`noticeTurns`): whose turn is running. */
     turnGate,
     dispose() {
