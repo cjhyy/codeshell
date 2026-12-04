@@ -395,6 +395,8 @@
 - **CT-6（待 CI 和真实模型验收）**：真实 Electron 从普通点击启动 4 MiB 限速下载。停止本轮并关闭后台标签后，下载在 48.6 秒完成，文件哈希与源内容一致，原会话收到路径。另一会话不能读取或取消；用户取消和删除会话均清理未完成文件。204 项定向测试、49 项驱动回归通过。[长下载 #641](https://github.com/cjhyy/codeshell/pull/641)
 
 - **CT-9（待 CI 与真实模型）**：原生会话、Codex 和 Claude Code 共用浏览器与桌面的确认说明。229 项原生及外部会话回归通过。[操作确认说明 #639](https://github.com/cjhyy/codeshell/pull/639)
+- **CT-10（已验收，待 CI）**：在真实 Electron 的面板和弹出窗口分别点击、输入，四张截图均确认指针对准目标，独立网页截图中没有指针。宿主与网页采用不同缩放，用户叫停后指针立即隐藏。组件和驱动覆盖隐藏标签、导航、会话归属和坐标换算。[面板操作指针 #643](https://github.com/cjhyy/codeshell/pull/643)
+
 - **CT-11（待 CI 与真实模型）**：macOS Electron 的后台和面板各实测四类弹窗。alert、confirm 可通过当前弹窗编号处理；prompt、beforeunload 在本运行时没有保留可操作的弹窗。触发弹窗的点击只执行一次，后台窗口恢复隐藏，八种情况之后均可重新读取和点击。199 项工具和宿主测试、41 项驱动回归通过。[网页弹窗 #640](https://github.com/cjhyy/codeshell/pull/640)
 
 ### 5.3 原生插件（PL）
@@ -635,6 +637,8 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 - **FE-6（写后验证，待 CI）**：四次相同工具调用经编译后的 Node SDK 和回环 HTTP 只产生一次写入、两次回查。结果不匹配时整轮保留未验证状态；并发重试不会增加读取，鉴权失败的原错误可在下一轮重新验证。156 项定向回归通过。[回查预算 #630](https://github.com/cjhyy/codeshell/pull/630)
 - **FE-6**：`OperationErrorBudget` 接到生产路径（现在没有调用方）；其他 provider 的写后验证；长程回放；通用评测层。
 - **FE-8**：P3 剩下的部分和 P4。`core/src/links/` 里还留着 figma、cli、verified-write 的旧实现。另外要做在线清理。
+- **FE-13（已验收，待 CI）**：在真实 Electron 工作台手动压缩时继续输入并排队，压缩完成后原会话只收到一次后续消息。压缩失败和切换会话的队列回归通过。压缩期间可见进行状态，已完成边界收为一行；另有 Chromium 的 11 个输入场景及发布包验证。[压缩时排队 #642](https://github.com/cjhyy/codeshell/pull/642)
+
 - **FE-15（已验收，待 CI）**：执行观测可以直接打开只写了生命周期事件的执行，查看取消、耗时和实际时间线。四条旧格式记录在相同时间戳下逐页可读，模型请求和会话计数均为零。真实 macOS Electron 验证从界面经 Host 和 worker 读盘；Chromium 在中英文、三种宽度通过。另有 76 项定向测试、12 个工作区类型检查及 10 个发布包通过。[执行观测 #638](https://github.com/cjhyy/codeshell/pull/638)
 - **FE-16**：`/voice`、`/hooks` 还是占位；vim-mode 等模块没人引用；`run --effort` 这个参数没人读；`/review` 等命令的流式条目要定稿。
 - **FE-16（命令行推理强度，待 CI）**：已编译的命令行向本地模型服务发出四次请求，覆盖显式参数、已保存的模型偏好、目录默认值和顶层参数。17 项定向测试通过。语音、钩子、vim-mode 与流式 review 仍待核对。[命令行参数 #606](https://github.com/cjhyy/codeshell/pull/606)
