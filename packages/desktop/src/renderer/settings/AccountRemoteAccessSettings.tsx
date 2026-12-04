@@ -17,6 +17,7 @@ export function AccountRemoteAccessSettings({
   const feature = useAccountFeature("devices.directory");
   const relay = window.codeshell.mobileRemote?.relay;
   const [status, setStatus] = useState<DesktopRelayStatus>();
+  const [passcode, setPasscode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const active = useRef(false);
@@ -115,6 +116,45 @@ export function AccountRemoteAccessSettings({
         >
           {t("settingsX.cloudAccount.remoteAccessRetry")}
         </Button>
+      )}
+      {enabled && status?.state === "ready" && relay?.configureComputerPasscode && (
+        <div className="space-y-2">
+          <label className="block text-sm">
+            电脑访问口令
+            <input
+              type="password"
+              aria-label="电脑访问口令"
+              autoComplete="new-password"
+              maxLength={128}
+              value={passcode}
+              onChange={(e) => setPasscode(e.target.value)}
+              placeholder="设置至少 6 位的独立口令"
+              className="mt-1 block w-full rounded-md border bg-background px-3 py-2"
+            />
+          </label>
+          <p className="text-xs text-muted-foreground">
+            允许同一账号的手机凭口令连接这台电脑。本次中继断开后自动关闭。
+          </p>
+          <Button
+            disabled={busy || pending || passcode.length < 6}
+            onClick={() => {
+              const value = passcode;
+              setPasscode("");
+              void perform(() => relay.configureComputerPasscode!(value));
+            }}
+          >
+            {status.computerPasscodeEnabled ? "更换口令" : "开启口令访问"}
+          </Button>
+          {status.computerPasscodeEnabled && (
+            <Button
+              variant="outline"
+              disabled={busy || pending}
+              onClick={() => void perform(() => relay.configureComputerPasscode!(null))}
+            >
+              关闭口令访问
+            </Button>
+          )}
+        </div>
       )}
       {error && <p role="alert">{error}</p>}
     </section>

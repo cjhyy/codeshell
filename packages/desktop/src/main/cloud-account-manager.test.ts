@@ -821,6 +821,14 @@ test("password login keeps tokens in main and activates the signed-in computer c
   await expect(ctx.manager.getCredential(origin, randomUUID())).rejects.toThrow("登录");
   expect(ctx.requests).toHaveLength(before);
 });
+test("existing account login submits a short password verbatim; registration still rejects it", async () => {
+  const ctx = setup(undefined, async () => grant());
+  const input = { origin, username: "alice", password: " Old! " };
+  await expect(ctx.manager.signIn("register", input)).rejects.toThrow("12");
+  expect(ctx.requests).toHaveLength(0);
+  await ctx.manager.signIn("login", input);
+  expect(ctx.requests[0]?.body).toMatchObject({ password: input.password });
+});
 test("keyring preflight rejects login before sending the password", async () => {
   const ctx = setup();
   ctx.unavailable();

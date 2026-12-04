@@ -368,7 +368,6 @@ function PasskeySettingsContent() {
                   type="password"
                   value={password}
                   autoComplete="current-password"
-                  minLength={12}
                   maxLength={1024}
                   disabled={busy}
                   required

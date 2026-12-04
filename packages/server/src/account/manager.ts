@@ -514,12 +514,14 @@ export class CloudAccountManager {
       !/^[a-z0-9][a-z0-9._-]{2,63}$/i.test(input.username.trim()) ||
       input.username.length > 128 ||
       typeof input.password !== "string" ||
-      input.password.length < 12 ||
+      input.password.length < (kind === "register" ? 12 : 1) ||
       input.password.length > 1024 ||
       (input.deviceName !== undefined &&
         (typeof input.deviceName !== "string" || input.deviceName.length > 100))
     )
-      throw new Error("请填写账号名称和至少 12 位密码。");
+      throw new Error(
+        kind === "register" ? "请填写账号名称和至少 12 位密码。" : "请填写账号名称和原密码。",
+      );
     if (!authorized()) throw new Error("云账号操作已取消。");
     const { generation, signal } = await this.prepare(input.origin, authorized);
     try {

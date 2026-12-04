@@ -1,17 +1,25 @@
 import { useRef, useState } from "react";
 import { Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
+import { AccountScreen } from "./AccountScreen";
 import { parseHostInput, type HostTarget } from "./host-target";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { colors, ui } from "./theme";
 
 export function ConnectScreen({
+  initialDirect,
   initialError,
+  lastOrigin,
   onConnect,
 }: {
+  initialDirect?: boolean;
   initialError?: string;
+  lastOrigin?: string;
   onConnect: (target: HostTarget) => void;
 }) {
+  const [mode, setMode] = useState<"direct" | "account">(
+    initialDirect || initialError ? "direct" : "account",
+  );
   const [text, setText] = useState("");
   const [error, setError] = useState(initialError);
   const scanningActive = useRef(false);
@@ -56,6 +64,17 @@ export function ConnectScreen({
     </Pressable>
   );
 
+  if (mode === "account")
+    return (
+      <AccountScreen
+        lastOrigin={lastOrigin}
+        onReconnect={() => {
+          if (lastOrigin) onConnect({ origin: lastOrigin });
+        }}
+        onBack={() => setMode("direct")}
+      />
+    );
+
   if (scanning) {
     return (
       <View style={ui.screen}>
@@ -87,7 +106,7 @@ export function ConnectScreen({
         <Text style={styles.brand}>CodeShell</Text>
         <Text style={[ui.title, { marginBottom: 8 }]}>连接自己的电脑</Text>
         <Text style={[ui.muted, { marginBottom: 24 }]}>
-          手机与电脑连接同一 Wi-Fi，在桌面端打开「手机遥控」，选择局域网并生成配对码。
+          在电脑端打开「手机遥控」并生成配对码。同一网络可选局域网，跨网可选 Cloudflare 隧道。
         </Text>
 
         <Pressable
@@ -99,6 +118,16 @@ export function ConnectScreen({
         >
           <Text style={ui.buttonText}>扫码配对</Text>
         </Pressable>
+
+        {lastOrigin && (
+          <Pressable
+            accessibilityRole="button"
+            style={[ui.ghostButton, { marginTop: 12 }]}
+            onPress={() => submit(lastOrigin)}
+          >
+            <Text style={ui.ghostText}>上次的电脑 · {lastOrigin}</Text>
+          </Pressable>
+        )}
 
         <Text style={[ui.muted, { marginTop: 28, marginBottom: 8 }]}>
           或粘贴配对链接 / 电脑地址
@@ -129,21 +158,13 @@ export function ConnectScreen({
             {error}
           </Text>
         ) : null}
-        <View style={styles.remote}>
-          <Text style={ui.title}>电脑在其他网络？</Text>
-          <Text style={ui.muted}>在浏览器登录同一账号，用 Passkey 连接已开启中继的电脑。</Text>
-          <Pressable
-            style={ui.ghostButton}
-            accessibilityRole="link"
-            onPress={() =>
-              void Linking.openURL("https://codeshell.site/app?target=choose").catch(() =>
-                setError("无法打开浏览器，请访问 codeshell.site/app。"),
-              )
-            }
-          >
-            <Text style={ui.ghostText}>在浏览器打开电脑列表</Text>
-          </Pressable>
-        </View>
+        <Pressable
+          accessibilityRole="button"
+          style={[ui.ghostButton, { marginTop: 16 }]}
+          onPress={() => setMode("account")}
+        >
+          <Text style={ui.ghostText}>账号登录 / 云端聊天</Text>
+        </Pressable>
         {helpLink}
       </ScrollView>
     </SafeAreaView>
@@ -152,13 +173,6 @@ export function ConnectScreen({
 
 const styles = StyleSheet.create({
   container: { flexGrow: 1, padding: 24, justifyContent: "center" },
-  remote: {
-    marginTop: 26,
-    paddingTop: 18,
-    gap: 10,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
-  },
   brand: { color: colors.text, fontSize: 30, fontWeight: "700", marginBottom: 6 },
   error: { color: colors.err, marginTop: 16, fontSize: 14, lineHeight: 20 },
   scanFooter: {

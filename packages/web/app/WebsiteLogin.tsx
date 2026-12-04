@@ -57,7 +57,11 @@ export function WebsiteLogin({
       setValidation("用户名须为 3–64 位字母、数字、点、下划线或连字符。");
       return;
     }
-    if (password.length < 12 || password.length > 1024) {
+    if (!password) {
+      setValidation("请输入账号密码。");
+      return;
+    }
+    if (register && (password.length < 12 || password.length > 1024)) {
       setValidation("密码须为 12–1024 个字符。");
       return;
     }

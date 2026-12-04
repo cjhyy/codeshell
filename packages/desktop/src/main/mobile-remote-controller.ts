@@ -1,3 +1,4 @@
+import { randomBytes, scrypt } from "node:crypto";
 import { hostname } from "node:os";
 import type {
   AccountRelayBinding,
@@ -59,6 +60,9 @@ export class MobileRemoteController {
   private availabilityMessage?: string;
   private autoRetry?: ReturnType<typeof setTimeout>;
   private accountEnrollment?: { origin: string; accountId: string };
+  private passcodeLease?: string;
+  private passcodeVersion?: string;
+  private configuringPasscode = false;
   private pairingIssued: number[] = [];
   private readonly gateway: MobileGateway;
   constructor(
@@ -133,6 +137,7 @@ export class MobileRemoteController {
     return {
       state: this.state,
       registered: !!data,
+      computerPasscodeEnabled: !!this.passcodeVersion,
       ...(this.availabilityMessage ? { message: this.availabilityMessage } : {}),
       ...(data
         ? {
@@ -160,6 +165,8 @@ export class MobileRemoteController {
     }
   }
   private invalidate() {
+    this.passcodeVersion = undefined;
+    this.passcodeLease = undefined;
     this.generation++;
     this.operation.abort();
     this.operation = new AbortController();
@@ -422,6 +429,58 @@ export class MobileRemoteController {
     if (this.registration?.hostId !== saved.hostId) throw new Error("本机设备授权已更换。");
     return { sourceHostId: saved.hostId, sourceDeviceCredential };
   }
+  async configureComputerPasscode(passcode: string | null, document?: AbortSignal) {
+    const leaseId = this.passcodeLease,
+      registration = this.registration;
+    if (this.configuringPasscode || this.state !== "ready" || !registration?.accountId || !leaseId)
+      throw new Error("请先开启并连接这台电脑的账号远程访问。");
+    if (
+      passcode !== null &&
+      (typeof passcode !== "string" || passcode.length < 6 || passcode.length > 128)
+    )
+      throw new Error("电脑访问口令需要 6 至 128 个字符。");
+    const signal = document
+      ? AbortSignal.any([this.operation.signal, document])
+      : this.operation.signal;
+    this.configuringPasscode = true;
+    this.passcodeVersion = undefined;
+    try {
+      const version = randomBytes(16).toString("hex"),
+        salt = randomBytes(16).toString("hex");
+      const hash =
+        passcode === null
+          ? null
+          : await new Promise<Buffer>((resolve, reject) =>
+              scrypt(
+                passcode,
+                salt,
+                32,
+                { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 },
+                (error, digest) => (error ? reject(error) : resolve(digest)),
+              ),
+            );
+      const token = await this.accountDeviceCredential(signal);
+      signal.throwIfAborted();
+      if (this.passcodeLease !== leaseId) throw new Error("电脑已重新连接，请重试。");
+      const result = await (this.deps.accountRequest ?? createCloudAccountTransport())({
+        origin: registration.relayOrigin,
+        path: "/api/v1/remote-hosts/computer-passcode",
+        token,
+        body: hash
+          ? { leaseId, enabled: true, version, salt, hash: hash.toString("hex") }
+          : { leaseId, enabled: false },
+        signal,
+      });
+      signal.throwIfAborted();
+      if (this.passcodeLease !== leaseId || (result as { ok?: boolean })?.ok !== true)
+        throw new Error("电脑口令尚未生效，请重试。");
+      this.passcodeVersion = hash ? version : undefined;
+      return this.passcodeVersion ?? null;
+    } finally {
+      this.configuringPasscode = false;
+      this.publish(this.state);
+    }
+  }
   private accountAccess(): AccountRelayAccessProvider | undefined {
     const registration = this.registration;
     if (!registration?.accountId) return;
@@ -431,6 +490,8 @@ export class MobileRemoteController {
       accountId: registration.accountId,
       accountOrigin: registration.relayOrigin,
       listProjects: this.deps.listProjects ?? (async () => []),
+      acceptsComputerPasscode: (version) =>
+        version === this.passcodeVersion && this.state === "ready",
       redeem: async (handoff) => {
         try {
           const signal = this.operation.signal;
@@ -464,6 +525,13 @@ export class MobileRemoteController {
               binding?.environmentId === registration.environmentId &&
               binding?.accountId === registration.accountId,
           });
+          if (
+            binding?.authorizationKind === "computer-passcode" &&
+            (!this.passcodeVersion ||
+              this.passcodeVersion !== binding.passcodeVersion ||
+              this.passcodeLease !== binding.leaseId)
+          )
+            throw new Error("电脑口令授权已结束。");
           return value as AccountRelayBinding;
         } catch (error) {
           dlog("main", "mobile.account_relay.redeem_failed", {
@@ -580,8 +648,10 @@ export class MobileRemoteController {
           : {}),
         ...(this.registration?.accountId ? { issuePairing: () => this.issueAccountPairing() } : {}),
         localHost: this.gateway.relayTarget(),
-        onState: (state) => {
+        onState: (state, leaseId) => {
           if (generation !== this.generation || state === "closed") return;
+          if (this.passcodeLease !== leaseId || state !== "ready") this.passcodeVersion = undefined;
+          this.passcodeLease = state === "ready" ? leaseId : undefined;
           this.publish(state);
           if (state === "ready") finish();
           if (state === "unauthorized") {

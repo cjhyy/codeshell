@@ -37,6 +37,7 @@ export class NativeMobile {
     origin?: string;
     target?: RelayLocalTarget;
     access?: AccessIdentity;
+    passcodeVersion?: string;
   };
   private gatewayQueue: Promise<void> = Promise.resolve();
   private shutdown?: Promise<void>;
@@ -67,12 +68,27 @@ export class NativeMobile {
     return { ...this.saved };
   }
   changed(status: DesktopRelayStatus) {
+    if (this.active && (!status.computerPasscodeEnabled || status.state !== "ready"))
+      this.active.passcodeVersion = undefined;
     this.saved = status;
     try {
       this.deps.changed(this.relayStatus());
     } catch {
       // A closing window must not interrupt gateway retirement.
     }
+  }
+  async configureComputerPasscode(passcode: string | null, document?: AbortSignal) {
+    const active = this.active;
+    if (!active || active.mode !== "relay" || !this.ownedAccount(active.access))
+      throw Error("请先开启账号远程访问。");
+    active.passcodeVersion = undefined;
+    const version = await this.call<string | null>(
+      { op: "computerPasscode", passcode },
+      () => this.active === active && this.ownedAccount(active.access),
+      document,
+    );
+    if (this.active === active && typeof version === "string" && /^[0-9a-f]{32}$/.test(version))
+      active.passcodeVersion = version;
   }
   async connect() {
     await this.call<DesktopRelayStatus>({ op: "initialize" });
@@ -194,6 +210,10 @@ export class NativeMobile {
           accountId: access.accountId,
           accountOrigin: access.accountOrigin,
           listProjects: this.deps.listProjects ?? (async () => []),
+          acceptsComputerPasscode: (version) =>
+            this.active === active &&
+            this.ownedAccount(active.access) &&
+            active.passcodeVersion === version,
           redeem: (handoff) => {
             if (this.active !== active || !this.ownedAccount(active.access))
               throw Error("设备中继授权已结束。");

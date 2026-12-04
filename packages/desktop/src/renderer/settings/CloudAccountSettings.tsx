@@ -207,7 +207,7 @@ export function CloudAccountSettings({
   };
   const validUsername = /^[a-z0-9][a-z0-9._-]{2,63}$/i.test(username.trim());
   const canSubmit =
-    !!origin.trim() && validUsername && password.length >= 12 && password.length <= 1024;
+    !!origin.trim() && validUsername && password.length > 0 && password.length <= 1024;
   const signIn = () => {
     if (pending || busyRef.current || !canSubmit) return;
     const input = { origin: origin.trim().replace(/\/$/, ""), username: username.trim(), password };
@@ -563,7 +563,6 @@ export function CloudAccountSettings({
                     value={password}
                     onChange={(event) => setPassword(event.target.value)}
                     required
-                    minLength={12}
                     maxLength={1024}
                     disabled={pending}
                     autoComplete="current-password"

@@ -27,7 +27,8 @@ function requestToken(request: IncomingMessage): string | undefined {
 }
 
 export interface AccountRelayBinding {
-  authorizationKind: "passkey-remote";
+  authorizationKind: "passkey-remote" | "computer-passcode";
+  passcodeVersion?: string;
   sourceKind: "browser" | "device";
   sourceHostId?: string;
   authorizationId: string;
@@ -53,6 +54,7 @@ export interface AccountRelayAccessProvider {
   accountOrigin?: string;
   redeem: (handoff: string) => Promise<AccountRelayBinding>;
   listProjects: () => Promise<AccountRelayProject[]>;
+  acceptsComputerPasscode?: (version: string) => boolean;
 }
 
 interface AccountPrincipal {
@@ -62,6 +64,7 @@ interface AccountPrincipal {
   secretHash: string;
   expiresAt: number;
   tokens: Set<string>;
+  passcodeVersion?: string;
 }
 
 interface AccountAccess {
@@ -158,6 +161,8 @@ export class AccountRelayAccessGate {
   private principalCurrent(principal: AccountPrincipal): boolean {
     return (
       this.provider === principal.provider &&
+      (!principal.passcodeVersion ||
+        principal.provider.acceptsComputerPasscode?.(principal.passcodeVersion) === true) &&
       this.principals.get(principal.key) === principal &&
       principal.expiresAt > Date.now() &&
       this.devices.isEphemeralDevice(principal.deviceId)
@@ -186,7 +191,14 @@ export class AccountRelayAccessGate {
         this.generation !== generation ||
         !binding ||
         typeof binding !== "object" ||
-        binding.authorizationKind !== "passkey-remote" ||
+        (binding.authorizationKind !== "passkey-remote" &&
+          !(
+            binding.authorizationKind === "computer-passcode" &&
+            binding.sourceKind === "browser" &&
+            typeof binding.passcodeVersion === "string" &&
+            /^[0-9a-f]{32}$/.test(binding.passcodeVersion) &&
+            provider.acceptsComputerPasscode?.(binding.passcodeVersion) === true
+          )) ||
         !["browser", "device"].includes(binding.sourceKind) ||
         (binding.sourceKind === "device" &&
           (typeof binding.sourceHostId !== "string" ||
@@ -231,6 +243,8 @@ export class AccountRelayAccessGate {
         binding.environmentId,
         binding.sourceKind,
         binding.sourceHostId ?? null,
+        binding.authorizationKind,
+        binding.passcodeVersion ?? null,
       ]);
       let principal = this.principals.get(key);
       if (
@@ -255,6 +269,8 @@ export class AccountRelayAccessGate {
           secretHash,
           expiresAt,
           tokens: new Set(),
+          passcodeVersion:
+            binding.authorizationKind === "computer-passcode" ? binding.passcodeVersion : undefined,
         };
         this.principals.set(key, principal);
       } else {

@@ -41,6 +41,9 @@ export interface AccountOverview {
 }
 
 const messages: Record<string, string> = {
+  computer_passcode_incorrect: "电脑口令不正确，请重新输入。",
+  computer_passcode_off: "这台电脑还没有开启口令访问，或中继刚刚重连。",
+  computer_passcode_wait: "尝试过于频繁，请稍后重试。",
   invalid_credentials: "用户名或密码不正确。",
   invalid_username: "用户名须为 3–64 位字母、数字、点、下划线或连字符。",
   username_unavailable: "这个用户名已被使用，请换一个。",
@@ -116,6 +119,12 @@ export class AccountWebError extends Error {
 export function accountError(value: unknown, status: number, path: string): AccountWebError {
   const body = value as { error?: unknown; reason?: unknown } | undefined;
   const code = typeof body?.error === "string" ? body.error : undefined;
+  if (path === "/login" && code === "invalid_password")
+    return new AccountWebError(
+      "账号服务拒绝了这个密码的长度。请确认使用的是该账号的原密码。",
+      status,
+      code,
+    );
   if (path === "/passkeys/bootstrap/password" && code === "invalid_credentials")
     return new AccountWebError("当前账号密码不正确，请重新输入。", status, code);
   if (path.startsWith("/passkeys/") && code === "invalid_session")
@@ -278,7 +287,10 @@ export class AccountWebClient {
   private requests = new Set<AbortController>();
   private rootId?: string;
   onSessionLost?: () => void;
-  constructor(private readonly fetcher: typeof fetch = globalThis.fetch.bind(globalThis)) {}
+  constructor(
+    private readonly fetcher: typeof fetch = globalThis.fetch.bind(globalThis),
+    private readonly lockCookies: typeof withAccountCookieLock = withAccountCookieLock,
+  ) {}
   setCsrf(value: string): void {
     this.csrfToken = value;
   }
@@ -348,7 +360,7 @@ export class AccountWebClient {
       value.accessTokenExpiresAt <= Date.now()
     )
       throw new AccountWebError("登录授权结果无效，请重新发起。");
-    return withAccountCookieLock(async () => {
+    return this.lockCookies(async () => {
       if (!live()) {
         await this.revokeTransient(value);
         throw new AccountWebError("账号状态已改变。");
@@ -411,7 +423,7 @@ export class AccountWebClient {
     });
   }
   async restoreSession(renewWindowMs = 5000): Promise<AccountWebSession> {
-    return withAccountCookieLock(async () => {
+    return this.lockCookies(async () => {
       let next = parseAccountSession(await this.request("/session"));
       if (
         next.refreshRequired ||
@@ -426,7 +438,7 @@ export class AccountWebClient {
   }
   async logoutSession(): Promise<AccountWebSession> {
     const expectedRoot = this.rootId;
-    return withAccountCookieLock(async () => {
+    return this.lockCookies(async () => {
       let next = parseAccountSession(await this.request("/session"));
       if (next.refreshRequired) {
         if (next.csrfToken !== this.csrfToken)
@@ -493,7 +505,7 @@ export class AccountWebClient {
       throw new AccountWebError("页面验证尚未完成，请刷新后重试。");
     if (method === "DELETE" && /^\/sessions\/[0-9a-f-]{36}$/.test(path)) {
       const expectedRoot = this.rootId;
-      return withAccountCookieLock(async () => {
+      return this.lockCookies(async () => {
         const next = parseAccountSession(await this.request("/session"));
         if (!next.authenticated || next.session?.id !== expectedRoot)
           throw new AccountWebError("账号状态已改变，请刷新后重试。");
@@ -505,7 +517,11 @@ export class AccountWebClient {
     const requestRoot = this.rootId;
     const controller = new AbortController();
     this.requests.add(controller);
-    const timeout = AbortSignal.timeout(path === "/github/poll" ? 20000 : 10000);
+    // A cloud model turn can run for 45 seconds on the account service.
+    const cloudTurn = method === "POST" && /^\/chat\/(dialogs|tasks)\/[a-f0-9-]{36}$/.test(path);
+    const timeout = AbortSignal.timeout(
+      cloudTurn ? 55000 : path === "/github/poll" ? 20000 : 10000,
+    );
     try {
       const response = await this.fetcher(ACCOUNT_WEB_PREFIX + path, {
         method,
@@ -538,7 +554,10 @@ export class AccountWebClient {
         const remoteAccessBusinessFailure =
           /^\/remote-access\/(?:request(?:\?|$)|approve$|deny$)/.test(path) &&
           value?.error === "remote_access_expired";
-        const businessFailure = passkeyBusinessFailure || remoteAccessBusinessFailure;
+        const computerPasscodeFailure =
+          path.endsWith("/passcode-access") && value?.error === "computer_passcode_incorrect";
+        const businessFailure =
+          passkeyBusinessFailure || remoteAccessBusinessFailure || computerPasscodeFailure;
         let sessionLost = response.status === 401 && !businessFailure;
         let retry = false;
         if (

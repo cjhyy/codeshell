@@ -1,22 +1,23 @@
 # CodeShell Mobile (React Native)
 
-Native phone client for CodeShell's Desktop remote control. It reuses the
+Native phone client for CodeShell cloud chat and Desktop remote control. It reuses the
 browser client's protocol and sync logic directly from `packages/web/src`
 (`useRemoteApp`, `useRemoteSocket`, stream reducers) through the
 `RemotePlatform` seam in `packages/web/src/lib/platform.ts`; only the UI and
 the platform glue (`src/platform.ts`) live here.
 
-Version 1.0.1. LAN pairing, session list, history, new chat,
+Users can sign in with an existing website or Desktop account, register when enabled, and use the account's cloud chat and model settings without a computer. The computer list opens from cloud chat. Desktop connections support LAN and HTTPS tunnel pairing, session list, history, new chat,
 streamed replies, tool cards, approvals / AskUser options, stop, reconnect and
 resume after restart. Not yet: attachments, Markdown rendering, multi-question
-forms, in-app account relay, push notifications, Panels. The connection screen can open the account workbench in the system browser for Passkey-based relay.
+forms, push notifications, Panels. The in-app account relay supports an owner-enabled computer passcode for the current connection. iPhone users can also select native Passkey verification.
 
 ## Layout
 
-- `App.tsx` — boots, hydrates the stored Host, switches between connect and remote screens
+- `App.tsx` — boots, hydrates the stored Host, opens the account screen and manages direct Host connections
 - `src/platform.ts` — `RemotePlatform` for React Native: Host origin, pairing token,
   AppState/NetInfo lifecycle, SecureStore-backed device secret (per Host), fetch
-- `src/ConnectScreen.tsx` — QR scan / paste pairing link
+- `src/AccountScreen.tsx`, `src/CloudChatScreen.tsx` — account login and registration, cloud chat, model settings and computer list
+- `src/ConnectScreen.tsx`, `src/HostAccessScreen.tsx` — QR scan / paste pairing link, Host health check and HTTPS tunnel passcode
 - `src/RemoteScreen.tsx`, `src/ChatItemView.tsx`, `src/ApprovalCard.tsx` — UI
 - `metro.config.js` — resolves `@codeshell/web/*` to `packages/web/src`, maps `.js`
   imports to TS sources, and forces bare imports (React) to this app's `node_modules`
@@ -39,7 +40,7 @@ npx expo start                   # scan the Expo QR with Expo Go on the phone
 npx expo start --web             # or try it in a desktop browser
 ```
 
-In the app, scan the pairing QR shown by Desktop, or paste the pairing link the
+To connect directly, choose 直连电脑 and scan the pairing QR shown by Desktop, or paste the pairing link the
 dev Host prints. For LAN HTTP pairing the phone and computer must be on the same network.
 Public direct Hosts require HTTPS. Existing users should scan once after upgrading to
 1.0.1 because older pairing keys did not uniquely identify the Host. The app only
@@ -62,6 +63,6 @@ for the protocol types used by the typecheck.
 
 ## Release checks
 
-Use `npm ci`, run the typecheck, then `npx expo export --platform ios --platform android` for the release bundles. Inspect the generated native permissions with `npx expo config --type introspect`. For an installable build use the existing bundle identifiers in app.json and the publisher's signing account. On a phone, check local-network permission, QR scanning, manual entry after denying camera, relaunch after pairing, switching an offline Host, and opening the account workbench in the system browser. Signing and store submission are separate from the bundle export.
+Use `npm ci`, run the typecheck, then `npx expo export --platform ios --platform android` for the release bundles. Inspect the generated native permissions with `npx expo config --type introspect`. For an installable build use the existing bundle identifiers in app.json and the publisher's signing account. On a phone, check local-network permission, QR scanning, manual entry after denying camera, relaunch after pairing, switching an offline Host, and opening a registered computer inside the app. Signing and store submission are separate from the bundle export.
 
-The 1.0.1 candidate uses build 3 on both platforms. Generate the Android and iOS projects with `npx expo prebuild --no-install` in a clean checkout. The production Android manifest removes microphone, shared storage, system overlay and vibration permissions. iOS declares camera and local network usage. For review, pair with a Desktop Host on the same Wi-Fi using its one-time QR code or pairing link. Account-based remote access opens the official workbench in the system browser and requires a registered computer and a Passkey.
+The 1.0.1 candidate uses iOS build 7 and Android version code 3. Generate the Android and iOS projects with `npx expo prebuild --no-install` in a clean checkout. The production Android manifest removes microphone, shared storage, system overlay and vibration permissions. iOS declares camera and local network usage. For review, pair with a Desktop Host on the same Wi-Fi using its one-time QR code or pairing link. To test account-based remote access, sign both devices into the same account, enable remote access on the computer, and set a computer passcode. Select that computer from the phone and enter its passcode.
