@@ -618,6 +618,7 @@ describe("Goal notices a restart lost", () => {
     expect(goalNotices()).toEqual([]);
 
     await relaunch();
+    await settle(() => goalNotices().some((notice) => notice.delivery?.status === "accepted"));
     expect(current.ownerSends).toHaveLength(1);
     expect(goalNotices()).toMatchObject([
       { kind: "session.paused", priority: "P1", delivery: { status: "accepted" } },
