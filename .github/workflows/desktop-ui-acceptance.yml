@@ -13,12 +13,17 @@ on:
           - all
           - web
           - published-plugins
+          - published-updates
           - native
       release_tag:
-        description: "Published release to verify when suite is published-plugins"
+        description: "Published release to verify (or target release for published-updates)"
         required: false
         type: string
         default: v0.12.0-rc.5
+      source_tag:
+        description: "Installed source release for published-updates"
+        type: string
+        default: v0.12.0-rc.4
   push:
     branches:
       - "codex/desktop/release-ui-acceptance-*"
@@ -228,6 +233,51 @@ jobs:
             ${{ runner.temp }}/native-plugin-acceptance/asset.json
             ${{ runner.temp }}/native-plugin-acceptance/receipt.json
           retention-days: 14
+
+  published-updates:
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'published-updates'
+    name: published in-app update (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.22.1"
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y xvfb libfuse2t64
+      - name: apply a verified published update through the stock workbench
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_TAG: ${{ inputs.source_tag }}
+          TARGET_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          script=packages/desktop/scripts/accept-published-update.mjs
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a node "$script" "$SOURCE_TAG" "$TARGET_TAG"
+          else
+            node "$script" "$SOURCE_TAG" "$TARGET_TAG"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: published-update-${{ matrix.os }}
+          path: ${{ runner.temp }}/published-update-receipt.json
+          if-no-files-found: error
+
 
   native-ui:
     if: github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'native'
