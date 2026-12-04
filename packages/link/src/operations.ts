@@ -161,8 +161,58 @@ const sourcePagination = {
 };
 const content = { kind: "application/json", coverage: "selected-resource" as const };
 
+const feishuTarget = { spreadsheet_token: text(128), range: text(128) };
+const feishuResource = inputResource("spreadsheets", ["spreadsheet_token"]);
+const cell: LinkValueSchema = {
+  anyOf: [text(4096, 0), { type: "number" }, flag, { type: "null" }],
+};
+const feishuCells = list(cell, 512);
+const feishuRows = output({ range: text(128), values: list(feishuCells, 512) }, [
+  "range",
+  "values",
+]);
+const feishuReceipt = output({ range: text(128) }, ["range"]);
+
 /** Reviewed v1 contracts. Discovery can select these operations, never add executable code. */
 export const LINK_OPERATION_CONTRACTS: readonly LinkOperationContract[] = [
+  operation(
+    "feishu",
+    "resolve_table",
+    object({ spreadsheet_token: feishuTarget.spreadsheet_token }, ["spreadsheet_token"]),
+    listOutput("sheets"),
+    feishuResource,
+  ),
+  operation(
+    "feishu",
+    "read_rows",
+    object(feishuTarget, ["spreadsheet_token", "range"]),
+    feishuRows,
+    feishuResource,
+  ),
+  operation(
+    "feishu",
+    "verify_row",
+    object(feishuTarget, ["spreadsheet_token", "range"]),
+    feishuRows,
+    feishuResource,
+  ),
+  operation(
+    "feishu",
+    "update_cell",
+    object({ ...feishuTarget, value: cell }, ["spreadsheet_token", "range", "value"]),
+    feishuReceipt,
+    feishuResource,
+    { effect: "write" },
+  ),
+  operation(
+    "feishu",
+    "append_row",
+    object({ ...feishuTarget, values: feishuCells }, ["spreadsheet_token", "range", "values"]),
+    feishuReceipt,
+    feishuResource,
+    { effect: "write" },
+  ),
+
   operation(
     "github",
     "list_repositories",

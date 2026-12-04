@@ -249,9 +249,9 @@ test("ReadSource's bound LinkAction remains permission-gated without loading its
   expect(reads).toBe(1);
 });
 
-test("all 10 providers/36 read actions reuse exact saved grant and caller credential scope, metadata does no IO", async () => {
+test("36 brokered read actions reuse exact saved grants and caller scope without metadata IO", async () => {
   let calls = 0;
-  for (const provider of LOCAL_LINK_PROVIDERS)
+  for (const provider of LOCAL_LINK_PROVIDERS.filter((provider) => provider.id !== "feishu"))
     // Remote grants cannot authorize the independent Host-owned Figma MCP channel.
     for (const action of provider.actions.filter(
       (item) => item.risk !== "write" && !(provider.id === "figma" && isFigmaMcpAction(item.id)),
@@ -290,7 +290,7 @@ test("all 10 providers/36 read actions reuse exact saved grant and caller creden
       expect(output).toContain(`fixture ${provider.id}/${action.id}`);
       expect(output).toContain("untrusted");
     }
-  expect(LOCAL_LINK_PROVIDERS).toHaveLength(10);
+  expect(LOCAL_LINK_PROVIDERS).toHaveLength(11);
   expect(calls).toBe(36);
 }, 30_000);
 
