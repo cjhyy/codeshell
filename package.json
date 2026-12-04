@@ -54,6 +54,7 @@
     "test:collection-documents": "node scripts/run-isolated-node-smoke.mjs scripts/smoke-collection-crossfile-query.mjs",
     "test:github-issue-state": "node scripts/run-isolated-node-smoke.mjs scripts/smoke-github-issue-state.mjs",
     "test:github-star": "node scripts/run-isolated-node-smoke.mjs scripts/smoke-github-star.mjs",
+    "test:host-storage-crashes": "node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/smoke-host-storage-crashes.mjs",
     "test:operation-retention": "node scripts/run-isolated-node-smoke.mjs scripts/smoke-operation-retention.mjs && node scripts/run-isolated-node-smoke.mjs scripts/smoke-verified-link-write.mjs --retention",
     "test:mobile-external-output-journal": "node scripts/run-mobile-external-output-smoke.mjs",
     "test:account-relay-device-dispatch": "node scripts/test-account-relay-device-dispatch.mjs",

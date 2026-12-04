@@ -133,9 +133,9 @@ const storage = openStateStorage(sessionsRoot(), {
   workerUrl: new URL("./session-index-worker.mjs", import.meta.url),
   readerUrl: new URL("./storage-reader.mjs", import.meta.url),
 });
-const catalogFiles = catalogOperations(storage, (snapshot) =>
-  parent.postMessage({ type: "session-catalog-changed", snapshot }),
-);
+const catalogChanged = (snapshot: import("../../shared/session-catalog.js").SessionCatalogSnapshot) =>
+  parent.postMessage({ type: "session-catalog-changed", snapshot });
+const catalogFiles = catalogOperations(storage, catalogChanged);
 const transcripts = new SessionTranscriptCache(
   {},
   (options) =>
@@ -426,6 +426,7 @@ const business = new HostBusinessCalls({
     storage,
     (id) => index.changed(id),
     () => output.drain(),
+    catalogChanged,
   ),
   ...projectRegistryOperations(storage, (requestId, projects) =>
     parent.postMessage({ type: "project-registry-committed", requestId, projects }),
@@ -521,7 +522,8 @@ parent.on("message", ({ data, ports }) => {
     else {
       const connection = serveExternalRuntimeControl(electronPrivatePort(ports[0]), callbacks =>
       createHostedExternalRuntime(runtimeScopes, callbacks, output, failSessionOutput, historyFence,
-        () => new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user").featureFlags ?? {}),
+        () => new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user").featureFlags ?? {},
+        (input) => historyWorker.externalMemoryIndex(input)),
       runtimeScopes, {
         list: async () => listBackgroundWorkForUI("task-inbox", {scope: "all"}).filter(entry => entry.canCancel),
         cancel: cancelBackgroundWorkForUI,
