@@ -93,6 +93,17 @@ const server = createServer((request, response) => {
       `<!doctype html><html lang="zh-CN"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>${styles}</style><div id="root"></div><script>${scripts}</script></html>`,
     );
   }
+  if (url.pathname === "/api/v1/files/mentions") {
+    if (url.searchParams.get("workspace") !== "/owned") return json({}, 403);
+    const term = url.searchParams.get("q");
+    if (term === "lag")
+      return setTimeout(() => json({ files: [{ path: "stale.txt", kind: "file" }] }), 300);
+    const files =
+      term === "diagram" || term === "docs/"
+        ? [{ path: "docs/Diagram review.md", kind: "file" }]
+        : [];
+    return json({ files, truncated: false });
+  }
   if (url.pathname === "/api/v1/environment") return json({}, 404);
   if (url.pathname === "/api/v1/configuration")
     return json({
@@ -284,7 +295,7 @@ try {
   assert.equal(await input.inputValue(), "Owned draft survives settings");
   await input.fill("");
   reports.push("appearance-and-shortcut-settings-return-to-draft");
-  const mentions = page.getByRole("listbox", { name: "提及技能" });
+  const mentions = page.getByRole("listbox", { name: "提及技能或项目文件" });
   await input.fill("contact user@notes");
   assert.equal(await mentions.count(), 0);
   await input.fill("Start @no tail");
@@ -310,6 +321,22 @@ try {
   assert.equal(calls.filter((call) => call.method === "agent/run").length, 0);
   await input.fill("");
   reports.push("scoped-enabled-skill-mentions-respect-caret-and-send");
+  const slow = page.waitForRequest((req) => new URL(req.url()).searchParams.get("q") === "lag");
+  await input.fill("@lag");
+  await slow;
+  await input.press("Escape");
+  await input.fill("clarified draft");
+  await input.waitFor({ state: "visible" });
+  await input.fill("查看 @diagram");
+  const file = mentions.getByRole("option", { name: "@docs/Diagram review.md 文件", exact: true });
+  await file.waitFor();
+  await input.press("Tab");
+  assert.equal(await input.inputValue(), "查看 @docs/Diagram review.md ");
+  assert.equal(calls.filter((call) => call.method === "agent/run").length, 0);
+  await input.fill("@docs/");
+  await file.click();
+  assert.equal(await input.inputValue(), "@docs/Diagram review.md ");
+  reports.push("project-files-use-scoped-search-and-preserve-path-with-spaces");
   // Pasted files become attachments; pasted text stays text.
   await input.evaluate((node) => {
     const data = new DataTransfer();
@@ -343,7 +370,7 @@ try {
   reports.push("drop-file-attaches");
 
   // An IME confirmation (Safari: keyCode 229, isComposing false) must not send.
-  await input.fill("中文输入 @no");
+  await input.fill("中文输入 @docs/Diagram review.md @no");
   await mentions.waitFor();
   await input.evaluate((node) => {
     const init = { key: "Enter", keyCode: 229, bubbles: true, cancelable: true };
@@ -351,16 +378,16 @@ try {
   });
   await page.waitForTimeout(100);
   assert.equal(calls.filter((call) => call.method === "agent/run").length, 0);
-  assert.equal(await input.inputValue(), "中文输入 @no");
+  assert.equal(await input.inputValue(), "中文输入 @docs/Diagram review.md @no");
   await input.press("Tab");
-  assert.equal(await input.inputValue(), "中文输入 @notes ");
+  assert.equal(await input.inputValue(), "中文输入 @docs/Diagram review.md @notes ");
   await input.press("Enter");
   await until(
     () => calls.some((call) => call.method === "agent/run"),
     "a plain Enter must still send",
   );
   const run = calls.find((call) => call.method === "agent/run").params;
-  assert.equal(run.task, "中文输入 @notes");
+  assert.equal(run.task, "中文输入 @docs/Diagram review.md @notes");
   assert.equal(run.uploadIds.length, 2);
   reports.push("ime-enter-guard-and-send-with-attachments");
 

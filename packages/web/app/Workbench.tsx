@@ -1559,7 +1559,12 @@ export function Workbench({
                     ? configuration.skills
                     : undefined
                 }
-                onPickSkill={(next) => {
+                workspace={
+                  hub && workspaceCwd && configuration?.workspace.path === workspaceCwd
+                    ? { workspace: workspaceCwd, projectId: getApiProject() }
+                    : undefined
+                }
+                onPickMention={(next) => {
                   composerHistory.reset();
                   controller.setDraft(next);
                 }}
