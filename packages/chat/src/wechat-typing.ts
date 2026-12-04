@@ -79,3 +79,39 @@ export class WechatTyping {
     return next;
   }
 }
+
+/** Bind the recipient-scoped ticket lifecycle to the current adapter's iLink transport. */
+export function createWechatTyping(adapter: {
+  context(target: string): Promise<string | undefined>;
+  stale(): boolean;
+  post(
+    endpoint: string,
+    body: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<{ typing_ticket?: unknown }>;
+  failed(): void;
+}): WechatTyping {
+  return new WechatTyping({
+    async ticket(target, signal) {
+      const context = await adapter.context(target);
+      if (adapter.stale() || signal.aborted) throw Error("stale typing request");
+      const { typing_ticket: ticket } = await adapter.post(
+        "ilink/bot/getconfig",
+        { ilink_user_id: target, ...(context && { context_token: context }) },
+        signal,
+      );
+      if (typeof ticket !== "string" || !ticket || ticket.length > 4096)
+        throw Error("no typing ticket");
+      return ticket;
+    },
+    async send(target, ticket, on, signal) {
+      if (adapter.stale() || signal?.aborted) return;
+      await adapter.post(
+        "ilink/bot/sendtyping",
+        { ilink_user_id: target, typing_ticket: ticket, status: on ? 1 : 2 },
+        signal,
+      );
+    },
+    failed: adapter.failed,
+  });
+}

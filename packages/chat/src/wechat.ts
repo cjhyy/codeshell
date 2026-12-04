@@ -1,4 +1,4 @@
-import { WechatTyping } from "./wechat-typing.js";
+import { createWechatTyping, type WechatTyping } from "./wechat-typing.js";
 import type { ChannelRunLifecycle } from "./channel.js";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import type {
@@ -233,44 +233,21 @@ export class WechatAdapter implements ChannelAdapter {
     this.log = options.log ?? (() => undefined);
     this.stateStore = options.stateStore;
     this.now = options.now ?? Date.now;
-    this.typing = new WechatTyping({
-      ticket: async (target, signal) => {
+    this.typing = createWechatTyping({
+      context: async (target) => {
         await this.ensureState();
-        if (this.staleCredential || signal.aborted) throw Error("stale typing request");
-        const context = this.state.contextTokens?.[target];
-        const config = await this.post<BasicResponse & { typing_ticket?: string }>(
-          "ilink/bot/getconfig",
-          {
-            ilink_user_id: target,
-            ...(context && { context_token: context }),
-            base_info: this.baseInfo(),
-          },
-          4_000,
-          signal,
-        );
-        if (
-          wechatResponseFailed(config) ||
-          typeof config.typing_ticket !== "string" ||
-          !config.typing_ticket ||
-          config.typing_ticket.length > 4096
-        )
-          throw Error("no typing ticket");
-        return config.typing_ticket;
+        return this.state.contextTokens?.[target];
       },
-      send: async (target, ticket, on, signal) => {
-        if (this.staleCredential || signal?.aborted) return;
-        const response = await this.post<BasicResponse>(
-          "ilink/bot/sendtyping",
-          {
-            ilink_user_id: target,
-            typing_ticket: ticket,
-            status: on ? 1 : 2,
-            base_info: this.baseInfo(),
-          },
+      stale: () => this.staleCredential,
+      post: async (endpoint, body, signal) => {
+        const response = await this.post<BasicResponse & { typing_ticket?: unknown }>(
+          endpoint,
+          { ...body, base_info: this.baseInfo() },
           4_000,
           signal,
         );
         if (wechatResponseFailed(response)) throw Error("typing request rejected");
+        return response;
       },
       failed: () => this.log("微信输入状态暂不可用"),
     });
