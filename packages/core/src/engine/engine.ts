@@ -1737,6 +1737,7 @@ export class Engine {
         userMessageContent,
         cwd,
         sessionKind,
+        transcriptReplay: profile?.transcriptReplay,
         sessionWorkspaceProfile,
         projectBinding: authoritativeWorkspaceContext
           ? {
@@ -1951,7 +1952,9 @@ export class Engine {
         // the archived view rather than waiting until the following turn.
         messages =
           this.compactedMessagesBySession.get(session.state.sessionId) ??
-          this.sessionManager.resumeForRun(session.state.sessionId).transcript.toMessages();
+          this.sessionManager
+            .resumeForRun(session.state.sessionId, profile?.transcriptReplay)
+            .transcript.toMessages();
         const archived = { before, after: estimateTokens(messages) };
         if (archived.before > archived.after) {
           options.onStream?.({
