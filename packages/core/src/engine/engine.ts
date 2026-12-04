@@ -134,7 +134,6 @@ import { userHome } from "../utils/paths.js";
 import { getCredentialAccess } from "../credentials/access.js";
 import type { CapabilityOverride, CapabilityOverrides } from "../settings/schema.js";
 import {
-  isFeatureEnabled,
   resolveFeatureFlags,
   type FeatureFlagName,
   type FeatureFlagOverrides,
@@ -2111,16 +2110,14 @@ export class Engine {
               foldRunUsage({ promptTokens: 0, completionTokens: 0, totalTokens: 0 }, getRunUsage());
             this.runningSession.ownCacheUsage = accounting.getRunCacheUsage;
           }
-          if (this.memorySegmentClosureEnabled()) {
-            this.memorySegments.runStarted({
-              session,
-              runId,
-              cwd,
-              primaryClient: llmClient,
-              recordBilledUsage: recordExternalBilledUsage,
-              memoryDisabled: profile?.disableMemoryPipeline === true,
-            });
-          }
+          this.memorySegments.runStarted({
+            session,
+            runId,
+            cwd,
+            primaryClient: llmClient,
+            recordBilledUsage: recordExternalBilledUsage,
+            memoryDisabled: profile?.disableMemoryPipeline === true,
+          });
 
           // Run start → first model step: session claim, context, hooks, prompt
           // and the initial cost-state checkpoint. One line per run.
@@ -2270,7 +2267,13 @@ export class Engine {
       auxSummaryClient,
       recordExternalBilledUsage,
       runMemoryPipeline: (transcript, sessionId, runCwd, client, record) =>
-        this.runMemoryPipeline(transcript, sessionId, runCwd, client, record),
+        this.memorySegments.runEnded({
+          transcript,
+          sessionId,
+          cwd: runCwd,
+          primaryClient: client,
+          recordBilledUsage: record,
+        }),
       updatePersistedSessionState: (s, patch) =>
         this.updatePersistedSessionState(s, patch, sourceRunId),
       persistFinalRunState: (state) => this.persistFinalRunState(state),
@@ -3786,39 +3789,6 @@ export class Engine {
     fallback: Awaited<ReturnType<typeof createLLMClient>>,
   ): Promise<Awaited<ReturnType<typeof createLLMClient>>> {
     return this.auxiliaryPipeline.resolveAuxClient(fallback);
-  }
-
-  /**
-   * A run ended with memory allowed. With segment closure on, extraction waits
-   * for the work segment to end (memory-segments.ts); with it off, the whole
-   * transcript window is re-read after every run.
-   */
-  private async runMemoryPipeline(
-    transcript: import("../session/transcript.js").Transcript,
-    sessionId: string,
-    cwd: string,
-    primaryClient: Awaited<ReturnType<typeof createLLMClient>>,
-    recordBilledUsage?: (usage: TokenUsage) => void,
-  ): Promise<void> {
-    const args = { transcript, sessionId, cwd, primaryClient, recordBilledUsage };
-    if (this.memorySegmentClosureEnabled()) return this.memorySegments.runEnded(args);
-    return this.auxiliaryPipeline.runMemoryPipeline(
-      transcript,
-      sessionId,
-      cwd,
-      primaryClient,
-      recordBilledUsage,
-    );
-  }
-
-  /** Read for unattended Engines too, so turning the flag off restores every legacy path. */
-  private memorySegmentClosureEnabled(): boolean {
-    try {
-      const settings = this.getSettingsManager().get() as { featureFlags?: FeatureFlagOverrides };
-      return isFeatureEnabled(settings.featureFlags, "memory_segment_closure");
-    } catch {
-      return isFeatureEnabled(undefined, "memory_segment_closure");
-    }
   }
 
   getToolRegistry(): ToolRegistry {
