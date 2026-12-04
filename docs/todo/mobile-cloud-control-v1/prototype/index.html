@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#142839" />
+    <title>CodeShell · 工作台评审原型</title>
+    <script>
+      if (location.protocol !== "file:") document.write('<base href="/">');
+    </script>
+    <link rel="stylesheet" href="workspace.css" />
+  </head>
+  <body>
+    <header class="review">
+      <span class="review-label"
+        ><b class="sample-dot"></b>交互原型 <span class="muted">/ 示例数据</span></span
+      >
+      <div class="review-tools">
+        <button id="size-toggle" type="button" aria-pressed="false">手机预览</button>
+        <label for="role">评审身份</label>
+        <select id="role">
+          <option value="admin">管理员</option>
+          <option value="member">普通账号</option>
+        </select>
+      </div>
+    </header>
+    <div id="frame"><div id="app"></div></div>
+    <dialog id="sheet" aria-labelledby="sheet-title"></dialog>
+    <div id="announcement" role="status" aria-live="polite"></div>
+    <script src="workspace.js"></script>
+  </body>
+</html>
