@@ -105,8 +105,7 @@ Same requirements as 0.12.0-rc.1.
   turn, reads only what was said since it last ran, and skips stretches in
   which nobody typed anything (background-task notices, automatic
   continuation, sub-agents, scheduled automations). The per-turn session
-  summary is gone. Set `featureFlags.memory_segment_closure` to `false` to go
-  back to extraction after every turn.
+  summary is gone.
 - Claude Code and Codex sessions extract memories only with the background-task
   model you selected, never with the session's own model. With none selected
   they are not extracted, and Settings > Memory says so.
