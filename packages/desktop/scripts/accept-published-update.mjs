@@ -335,11 +335,13 @@ try {
         cached,
         "-ExpectedSha256",
         assets.get(name(target)).digest,
+        "-ExistingDirectory",
+        installation,
       ],
       { timeout: 85_000 },
     );
-    receipt.windowsInstallMode = stdout.trim();
-    console.log("Published update install scope:", receipt.windowsInstallMode);
+    receipt.windowsInstallMode = JSON.parse(stdout.trim());
+    console.log("Published update install scope:", JSON.stringify(receipt.windowsInstallMode));
   }
   let previousSize = 0,
     previousMtime = 0;
