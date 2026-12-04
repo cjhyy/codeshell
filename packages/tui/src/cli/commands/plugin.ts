@@ -6,6 +6,8 @@ import {
   initNativePlugin,
   validateAuthorPlugin,
   replayAuthorPluginHook,
+} from "@cjhyy/code-shell-core/internal/plugin-authoring";
+import {
   pluginHookDiagnostics,
   installPluginFromPath,
   installPluginFromNpm,

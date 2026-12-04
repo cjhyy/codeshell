@@ -22,12 +22,7 @@ import { CONTRACTS } from "./contracts.js";
 // index.internal.ts. Host-assembly surfaces (installer/marketplace/onboarding/
 // updater) moved here in 0.8.
 const expectedRuntimeExportsByPartition = {
-  pluginAuthoring: [
-    "developAuthorPlugin",
-    "initNativePlugin",
-    "validateAuthorPlugin",
-    "replayAuthorPluginHook",
-  ],
+  pluginAuthoring: [],
   externalFileProvenance: ["sanitizeExternalChangedFilesProvenance", "sanitizeGitBlobRef"],
   configuredTextModels: [
     "configuredTextModelSnapshot",
@@ -540,6 +535,15 @@ const sourcePublicRuntimeContract = [
 ] as const;
 
 describe("core public/internal export contract", () => {
+  it("keeps plugin authoring on its CLI tooling entry", async () => {
+    const authoring = await import("@cjhyy/code-shell-core/internal/plugin-authoring");
+    expect(Object.keys(authoring).sort()).toEqual([
+      "developAuthorPlugin",
+      "initNativePlugin",
+      "replayAuthorPluginHook",
+      "validateAuthorPlugin",
+    ]);
+  });
   it("keeps the stable public API without host process state", () => {
     expect(publicApi.Engine).toBeDefined();
     expect(publicApi.createServer).toBeDefined();
