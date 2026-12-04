@@ -2,7 +2,6 @@
 /* global window */
 import assert from "node:assert/strict";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
-import { setTimeout as delay } from "node:timers/promises";
 import { startMockProviderServer } from "./mock-provider-server.mjs";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
 import { join } from "node:path";

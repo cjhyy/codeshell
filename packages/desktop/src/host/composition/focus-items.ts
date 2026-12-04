@@ -99,8 +99,8 @@ export function storeFocusItems(
   } finally {
     try {
       unlinkSync(temporary);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    } catch {
+      /* A temporary-file cleanup failure cannot replace the storage result. */
     }
   }
   return { status: "saved", item };
