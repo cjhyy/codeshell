@@ -169,7 +169,11 @@ for (const unreadable of [false, true]) {
             ],
       );
       for (let attempt = 0; attempt < 3; attempt++)
-        expect(controller.relayStatus()).toEqual({ state: "unregistered", registered: false });
+        expect(controller.relayStatus()).toEqual({
+          state: "unregistered",
+          registered: false,
+          computerPasscodeEnabled: false,
+        });
       expect(loads).toBe(1);
       await controller.dispose();
     },
@@ -415,6 +419,7 @@ test("Desktop login binds automatically after network recovery but requires sepa
   let starts = 0;
   let configured: any;
   let connectorOptions: any;
+  let configuredVersion: string | undefined;
   let connectorStarts = 0;
   let connectorCloses = 0;
   let capabilityRequests = 0;
@@ -480,6 +485,19 @@ test("Desktop login binds automatically after network recovery but requires sepa
     account,
     accountRequest: async (input) => {
       expect(input.origin).toBe(identity.origin);
+      if (input.path === "/api/v1/remote-hosts/computer-passcode") {
+        const body = input.body as { version: string; resumeOnReconnect: boolean };
+        expect(body.resumeOnReconnect).toBe(true);
+        configuredVersion = body.version;
+        return { ok: true };
+      }
+      if (input.path === "/api/v1/remote-hosts/computer-passcode/status") {
+        return {
+          enabled:
+            connectorStarts === 1 &&
+            (input.body as { version: string }).version === configuredVersion,
+        };
+      }
       if (input.path === "/api/v1/account/refresh")
         return {
           kind: "device",
@@ -512,7 +530,7 @@ test("Desktop login binds automatically after network recovery but requires sepa
       return {
         start: () => {
           connectorStarts++;
-          options.onState?.("ready");
+          options.onState?.("ready", "initial-lease");
         },
         close: async () => {
           connectorCloses++;
@@ -556,6 +574,13 @@ test("Desktop login binds automatically after network recovery but requires sepa
     expect(await configured.listProjects()).toEqual([
       { id: "actual-project", name: "My project", path: "/target/project" },
     ]);
+    const version = await controller.configureComputerPasscode("fixture passcode");
+    expect(version).toBe(configuredVersion);
+    connectorOptions.onState("disconnected");
+    expect(configured.acceptsComputerPasscode(version)).toBe(false);
+    connectorOptions.onState("ready", "replacement-lease");
+    expect(controller.relayStatus().computerPasscodeEnabled).toBe(true);
+    expect(configured.acceptsComputerPasscode(version)).toBe(true);
     const provider = configured;
     const capabilityCount = capabilityRequests;
     const oldCredential = saved!.credential;
@@ -581,6 +606,9 @@ test("Desktop login binds automatically after network recovery but requires sepa
     // authority. Real Host shutdown revokes its target before this recovery.
     active = undefined;
     await controller.activateAccountRelay(identity, () => true);
+    // The new connector has a different continuity proof. Wait for the directory status reply.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(controller.relayStatus().computerPasscodeEnabled).toBe(false);
     expect(starts).toBe(2);
     expect(connectorStarts).toBe(2);
     expect(connectorCloses).toBeGreaterThan(0);
