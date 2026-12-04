@@ -79,6 +79,10 @@ export interface ShellBusinessOperations extends CookieFileOperations, AgentDefi
   };
   "external-runtime/models": { input: { searchPath: string }; result: ExternalRuntimeModelEntry[] };
   "panels/taskModels": { input: { cwd: string; trustedAtDispatch: boolean }; result: import("@cjhyy/code-shell-server/panels").PanelAgentTaskModelCatalog };
+  "transcripts/mobileInput": {
+    input: { sessionId: string; clientMessageId: string; sentAt: number; contentStamp: string };
+    result: "delivered" | "absent" | "unknown";
+  };
   "transcripts/context": { input: { sessionId: string; kind: "handoff" | "lastUserMessage" }; result: string | undefined };
   "transcripts/read": Operation<SessionCatalogApi["readTranscript"]>;
   "transcripts/write": Operation<SessionCatalogApi["writeTranscript"]>;

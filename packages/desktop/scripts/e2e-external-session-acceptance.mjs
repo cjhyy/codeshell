@@ -9,6 +9,8 @@
  * are scripted stand-ins placed first on PATH. Screenshots are written when
  * CODESHELL_ACCEPTANCE_SCREENSHOT_DIR is set. Pass --browser-only to run the
  * browser scenarios without starting the independent Goal and worker scenarios.
+ * --input-priority, --codex-input-priority and --native-input-priority run the
+ * focused guest input and global stop checks through the selected runtime.
  */
 /* global document, window */
 import { createServer } from "node:http";
@@ -28,6 +30,7 @@ import {
   seedOfflinePluginBootstrap,
   waitForAsyncFunction,
 } from "./electron-harness.mjs";
+import { nativeBrowserInputFixture } from "./native-browser-input-fixture.mjs";
 import { installExternalCliFixture } from "./external-cli-fixture.mjs";
 
 process.env[ACCEPTANCE_MOCK_KEYCHAIN_ENV] = "1";
@@ -39,8 +42,13 @@ const projectPath = join(isolated.home, "acceptance-project");
 const partitions = join(isolated.userDataDir, "Partitions");
 const orphan = "browser%3Ap%3Aexternal-runtime%3Aacceptance-orphan";
 const kept = ["browser%3Ap%3Aacceptance-kept-project", "acceptance-unrelated"];
-const modelKey = "claude-code/sonnet";
-let app, win, cli, page, identityProvider;
+const codexPriority = process.argv.includes("--codex-input-priority");
+const nativePriority = process.argv.includes("--native-input-priority");
+const inputPriority = process.argv.includes("--input-priority") || codexPriority || nativePriority;
+const modelKey = nativePriority
+  ? "local-mock"
+  : codexPriority ? "codex/gpt-5.6-sol" : "claude-code/sonnet";
+let app, win, cli, page, identityProvider, native;
 
 async function screenshot(name) {
   if (!screenshotDir) return;
@@ -58,6 +66,7 @@ async function launch() {
     env: {
       PATH: cli.bin + ":" + process.env.PATH,
       CODE_SHELL_EXTERNAL_CLI_DIR: cli.bin,
+      ...(inputPriority && {CODESHELL_E2E_STOP_SHORTCUT:"virtual"}),
     },
   });
   win = await findCodeShellWindow(app);
@@ -153,17 +162,32 @@ async function waitForTurns(count, { timeout = 40_000, until, approve = true } =
     await new Promise((done) => setTimeout(done, 100));
   }
   const record = (await cli.invocations())[count - 1];
-  await verifyExternalParent(record);
+  if (!nativePriority) await verifyExternalParent(record);
   return record;
 }
 
 async function runScenarios() {
-  cli = await installExternalCliFixture(join(isolated.home, "external-cli"));
+  const fixture = await installExternalCliFixture(join(isolated.home, "external-cli"));
+  cli = codexPriority ? {
+    ...fixture,
+    script: fixture.scriptCodex,
+    invocations: async () => (await fixture.codexEvents()).filter(row => row.event === "scripted-turn"),
+  } : fixture;
+  if (nativePriority) {
+    native = await nativeBrowserInputFixture();
+    cli = {...cli,script:native.script,invocations:native.invocations};
+  }
   await mkdir(projectPath, { recursive: true });
   await mkdir(isolated.codeShellHome, { recursive: true });
   await writeFile(
     join(isolated.codeShellHome, "settings.json"),
-    JSON.stringify({ autoUpdates: false, featureFlags: { computer_use_cua_global: false } }),
+    JSON.stringify({ autoUpdates:false,featureFlags:{computer_use_cua_global:false},
+      ...(nativePriority && {
+        credentials:[{id:"local-mock",catalogId:"deepseek",apiKey:"synthetic",baseUrl:native.model.baseUrl}],
+        modelConnections:[{id:"local-mock",catalogId:"deepseek",tag:"text",model:"deepseek-v4-flash",credentialId:"local-mock"}],
+        defaults:{text:"local-mock"},
+      }),
+    }),
   );
   await seedOfflinePluginBootstrap(isolated.codeShellHome);
   for (const name of [orphan, ...kept]) {
@@ -180,7 +204,12 @@ async function runScenarios() {
   identityProvider.listen(0, "127.0.0.1");
   await once(identityProvider, "listening");
   const providerOrigin = "http://127.0.0.1:" + identityProvider.address().port;
+  const panelReady = Promise.withResolvers();
   page = createServer((request, response) => {
+    if (inputPriority && request.url === "/wait-for-panel-focus") {
+      void panelReady.promise.then(() => response.writeHead(204).end());
+      return;
+    }
     if (request.url === "/report.txt") {
       response.writeHead(200, {
         "content-type": "text/plain",
@@ -202,7 +231,7 @@ async function runScenarios() {
       <button id="filter" onclick="this.hidden=true; document.querySelector('#record').hidden=false; document.querySelector('#state').textContent='Filter removed'">Remove filter</button>
       <button hidden id="record" onclick="document.querySelector('#details').hidden=false; document.querySelector('#state').textContent+='; record expanded'">Expand first record</button>
       <section hidden id="details"><h2>First record title</h2><label>Draft ID <input oninput="document.querySelector('output').textContent=this.value"></label></section>
-      <output></output><p id="state">Filtered</p><button onclick="document.querySelector('#submits').textContent='Submissions: 1'">Submit draft</button>
+      <script>window.submitCount=0</script><output></output><p id="state">Filtered</p><button onclick="document.querySelector('#submits').textContent='Submissions: '+(++window.submitCount)">Submit draft</button>
       <label>Attach report<input type="file" onchange="this.files[0].text().then(value => document.querySelector('#received').textContent=this.files[0].name + ' contains ' + value)"></label><p id="received"></p>
       <a href="/report.txt" download>Download report</a><p id="submits">Submissions: 0</p>`,
     );
@@ -233,6 +262,51 @@ async function runScenarios() {
   await screenshot("01-project-registered.png");
   await selectModel();
 
+  if (process.argv.includes("--background-queue")) {
+    const gate = join(isolated.home, "release-claude-subagent");
+    await cli.script([
+      { backgroundGate: gate, text: "original agent completed" },
+      { text: "follow-up delivered" },
+    ]);
+    await send("start the original fixture");
+    await win.getByText("Claude Code 正在等待后台任务（1 个子代理）。").first().waitFor();
+    await send("follow up while the original agent runs");
+    await win
+      .locator("[data-queued-input-card]")
+      .getByText("follow up while the original agent runs")
+      .first()
+      .waitFor();
+    const pid = Number(await readFile(gate + ".pid", "utf8"));
+    assert(Number.isInteger(pid) && pid > 1, "Expected a live CLI process");
+    process.kill(pid, 0);
+    assert(
+      (await cli.invocations()).length === 0,
+      "Second user input must wait for the original CLI",
+    );
+    await writeFile(gate, "continue");
+    await waitForTurns(2, { approve: false });
+    await win.getByText("follow-up delivered", { exact: true }).first().waitFor();
+    const turns = await cli.invocations();
+    assert(
+      turns.length === 2 &&
+        turns[0].pid === pid &&
+        turns[1].pid !== pid &&
+        turns[0].prompt.includes("start the original fixture") &&
+        turns[1].prompt.includes("follow up while the original agent runs") &&
+        turns[1].resumed,
+      "Expected two ordered turns of the same Claude conversation",
+    );
+    assert(
+      (await win.getByText("original agent completed", { exact: true }).count()) > 0,
+      "Original reply missing",
+    );
+    assert(!errors.length, "Renderer reported an error");
+    console.log(
+      "acceptance: real workbench queued a second message through the Claude subagent result; one resumed turn",
+    );
+    return;
+  }
+
   // --- Browser: the user opens a page in the panel of a brand-new conversation,
   // before its first message. The tab lives in the project's partition.
   const pageUrl = `http://127.0.0.1:${page.address().port}/`;
@@ -247,7 +321,9 @@ async function runScenarios() {
   // The src attribute updates before Electron attaches its guest to this panel.
   // Drive the first turn after the actual page is available to the user.
   await win.waitForFunction((url) => {
-    const guest = document.querySelector('[data-panel-id="browser"][data-panel-active="true"] webview');
+    const guest = document.querySelector(
+      '[data-panel-id="browser"][data-panel-active="true"] webview',
+    );
     try {
       return guest?.getURL().startsWith(url) && !guest.isLoadingMainFrame();
     } catch {
@@ -339,6 +415,98 @@ async function runScenarios() {
     "An external-runtime partition was created",
   );
   console.log("acceptance: panel tab listed and driven by id, without a grant or a prompt");
+
+  if (inputPriority) {
+    const click = [
+      { name: "browser_observe", arguments: {} },
+      {
+        name: "browser_act",
+        arguments: { action: "click" },
+        refFrom: { call: 0, name: "Submit draft" },
+      },
+    ];
+    const panel = (source) =>
+      app.evaluate(
+        ({ webContents }, { id, source }) => webContents.fromId(id).executeJavaScript(source),
+        { id: Number(panelTabId), source },
+      );
+    await app.evaluate(({ powerMonitor }) => {
+      globalThis.fixtureIdleSeconds = 0;
+      powerMonitor.getSystemIdleTime = () => globalThis.fixtureIdleSeconds;
+    });
+    async function waitForBrowserShortcut() {
+      const deadline = Date.now() + 15_000;
+      while (
+        !(await app.evaluate(() => typeof globalThis.__codeshellE2eStopShortcut === "function"))
+      ) {
+        if (Date.now() > deadline) throw new Error("Browser never registered its input shortcut");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    }
+    await cli.script([{ waitFor: new URL("/wait-for-panel-focus", pageUrl).href, tools: click, text: "first input complete" }]);
+    await send("click the submit button in the selected panel tab");
+    await app.evaluate(({ app, BrowserWindow }) => {
+      app.focus({ steal: true });
+      BrowserWindow.getAllWindows().find(window => window.isVisible() && !window.isDestroyed())?.focus();
+    });
+    await win
+      .locator("webview")
+      .first()
+      .evaluate((view) => view.focus());
+    await app.evaluate(({ webContents }, id) => webContents.fromId(id).focus(), Number(panelTabId));
+    await app.evaluate(async ({ webContents }, id) => {
+      const guest = webContents.fromId(id);
+      await guest.executeJavaScript(
+        'const field=document.createElement("input");field.id="human-note";document.body.prepend(field);field.focus()',
+      );
+      if (!guest.isFocused()) throw new Error("The fixture panel did not receive keyboard focus");
+      guest.sendInputEvent({ type: "char", keyCode: "h" });
+    }, Number(panelTabId));
+    panelReady.resolve();
+    await waitForBrowserShortcut();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert(
+      (await panel('document.querySelector("#human-note").value')) === "h",
+      "Target did not receive user typing",
+    );
+    assert(
+      (await panel('document.querySelector("#submits").textContent')) === "Submissions: 0",
+      "Browser interrupted the user's focused panel input",
+    );
+    await app.evaluate(() => {
+      globalThis.fixtureIdleSeconds = 5;
+    });
+    await waitForTurns(3, { approve: false });
+    assert(
+      (await panel('document.querySelector("#submits").textContent')) === "Submissions: 1",
+      "Input did not resume in the same tab",
+    );
+    await win.getByText("first input complete", { exact: true }).first().waitFor();
+
+    await panel(
+      'window.submitCount=0;document.querySelector("#submits").textContent="Submissions: 0";Array.from(document.querySelectorAll("button")).find(b=>b.textContent==="Submit draft").disabled=true',
+    );
+    await cli.script([{ tools: click, text: "stopped input returned" }]);
+    await send("click the disabled submit button when it is ready");
+    await waitForBrowserShortcut();
+    await app.evaluate(() => globalThis.__codeshellE2eStopShortcut());
+    await panel(
+      'Array.from(document.querySelectorAll("button")).find(b=>b.textContent==="Submit draft").disabled=false',
+    );
+    const interrupted = await waitForTurns(4, { approve: false });
+    assert(
+      interrupted.tools.at(-1).body.includes("BLOCKED") ||
+        /stopped/i.test(interrupted.tools.at(-1).body),
+      "CLI did not receive an explicit stop",
+    );
+    assert(
+      (await panel('document.querySelector("#submits").textContent')) === "Submissions: 0",
+      "A stopped click executed after enabling the button",
+    );
+    assert(!errors.length, "Renderer failed during browser input arbitration");
+    console.log(`acceptance: ${modelKey} focused panel yielded to user input; global stop cancelled the waiting click`);
+    return;
+  }
 
   // --- "Allow for this session" on a Host tool is remembered for the session.
   // Developer inspection is a Host tool that still asks.
@@ -594,6 +762,31 @@ async function runScenarios() {
   );
   await screenshot("08-goal-stopped-after-restart.png");
 
+  if (process.argv.includes("--question-history")) {
+    turns = (await cli.invocations()).length;
+    await selectModel();
+    await cli.script([
+      ask(scriptedQuestions[0], "checking an earlier preference"),
+      ask(scriptedQuestions[2], "checking earlier consent"),
+    ]);
+    await send("Recheck the decisions from before this restart");
+    for (const count of [turns + 1, turns + 2]) {
+      const repeated = await waitForTurns(count);
+      assert(
+        repeated.tools[0]?.body.includes("Do not ask it again"),
+        "A previously answered question reopened after restart",
+      );
+    }
+    assert(
+      !(await win.locator("[data-goal-reply]").isVisible()),
+      "Rechecking an answered question displayed its banner",
+    );
+    console.log(
+      "acceptance: restarted external Goal retained both the earlier preference and consent question receipts",
+    );
+    return;
+  }
+
   // A message resumes a Goal that a limit stopped; the bar shows it running.
   turns = (await cli.invocations()).length;
   await selectModel();
@@ -733,7 +926,7 @@ async function runScenarios() {
         (event) => event.event === "scripted-turn" && event.prompt.includes(prompt),
       );
       if (record) {
-        await verifyExternalParent(record);
+        if (!nativePriority) await verifyExternalParent(record);
         return record;
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -853,6 +1046,7 @@ try {
   throw error;
 } finally {
   await app?.close().catch(() => undefined);
+  await native?.model.close();
   await new Promise((done) => (page ? page.close(done) : done()));
   if (identityProvider) await new Promise((done) => identityProvider.close(done));
   await isolated.cleanup();

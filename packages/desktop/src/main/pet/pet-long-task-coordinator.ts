@@ -688,7 +688,18 @@ export class PetLongTaskCoordinator {
       return;
     }
     switch (event.type) {
+      case "runtime_background_tasks":
+        if (event.waiting && task.phase !== "waiting-user" && !isWaitingForBackgroundResult(task))
+          await transition({
+            kind: "waiting-worker",
+            at,
+            waitingFor: interruptReasonForCompletionKind("background_wait"),
+          });
+        else if (event.waiting === false && isWaitingForBackgroundResult(task))
+          await transition({ kind: "resumed", at, message: "Claude Code resumed the turn" });
+        return;
       case "runtime_thread_status": {
+        const provider = event.provider === "claude-code" ? "Claude Code" : "Codex";
         const wait =
           event.status === "waiting_approval"
             ? "approval"
@@ -706,13 +717,17 @@ export class PetLongTaskCoordinator {
             runtimeWait: wait,
             waitingFor:
               wait === "approval"
-                ? "Codex is waiting for approval"
-                : "Codex is waiting for user input",
+                ? `${provider} is waiting for approval`
+                : `${provider} is waiting for user input`,
           });
         } else if (task.runtimeWait && event.status === "active") {
-          await transition({ kind: "resumed", at, message: "Codex resumed the turn" });
+          await transition({ kind: "resumed", at, message: `${provider} resumed the turn` });
         } else if (event.status === "system_error") {
-          await transition({ kind: "checkpoint", at, summary: "Codex reported a thread error" });
+          await transition({
+            kind: "checkpoint",
+            at,
+            summary: `${provider} reported a thread error`,
+          });
         }
         return;
       }

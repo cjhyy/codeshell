@@ -765,6 +765,7 @@ export const Methods = {
   BackgroundWork: "agent/backgroundWork",
   /** Host-authorized cancellation, scoped to a source Session and attempt. */
   BackgroundWorkCancel: "agent/backgroundWorkCancel",
+  SubagentControl: "agent/subagentControl",
   /** Read-only bounded Pet projection plus the ordered-delta cursor. */
   GetPetProjectionSnapshot: "agent/getPetProjectionSnapshot",
   /** Discover enabled plugin slash commands without exposing their source bodies or file paths. */

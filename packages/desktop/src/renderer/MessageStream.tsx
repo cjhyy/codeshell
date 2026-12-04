@@ -532,7 +532,14 @@ export function MessageStream({
             />
           );
         case "goal_progress":
-          return <GoalProgressView key={m.id} message={m} onExtend={onExtendGoal} />;
+          return (
+            <GoalProgressView
+              key={m.id}
+              message={m}
+              sessionId={localRuntime ? engineSessionId : undefined}
+              onExtend={onExtendGoal}
+            />
+          );
         case "ask_user":
           // Unanswered questions are pinned above the composer (ChatView); the
           // stream keeps the answer at its user echo when that echo is present.

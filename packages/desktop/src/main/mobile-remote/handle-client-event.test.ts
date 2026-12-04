@@ -1386,8 +1386,40 @@ describe("remote subagent reads", () => {
     } as unknown as OrchestratorCtx;
     const send = (event: Record<string, unknown>) =>
       handleClientEvent(ctx, { ...event, deviceId: "phone", viewerId: "tab" } as never);
-    return { authorized, listed, viewer, send };
+    return { authorized, listed, viewer, send, deps };
   }
+
+  test("commands recheck direct ancestry after asynchronous authority validation", async () => {
+    const h = subagentHarness();
+    let calls = 0;
+    const control = async () => {
+      calls++;
+      return { status: "stopping" as const };
+    };
+    Object.assign(h.deps, { control });
+    const event = {
+      type: "session.subagentControl",
+      requestId: "cmd",
+      action: "stop",
+      parentSessionId: "child",
+      sessionId: "grandchild",
+      attempt: "fixture",
+    };
+    await h.send(event);
+    expect(h.authorized).toEqual(["top"]);
+    expect(h.viewer[0]).toMatchObject({ status: "stopping" });
+    await h.send({ ...event, parentSessionId: "top" });
+    expect(h.viewer[1]).toMatchObject({ status: "stale" });
+    let moved = false;
+    const original = h.deps.parentOf;
+    h.deps.authorizeSession = async () => {
+      moved = true;
+    };
+    h.deps.parentOf = (id) => (moved && id === "grandchild" ? "other" : original(id));
+    await h.send(event);
+    expect(h.viewer[2]).toMatchObject({ status: "stale" });
+    expect(calls).toBe(1);
+  });
 
   test("lists only direct children of a readable Session, one bounded page", async () => {
     const h = subagentHarness();

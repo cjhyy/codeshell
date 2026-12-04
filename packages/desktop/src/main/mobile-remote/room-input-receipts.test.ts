@@ -1,3 +1,4 @@
+import { roomInputEvidence, roomInputReceipt, submitRoomInputOnce } from "./room-input-receipts.js";
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -103,6 +104,25 @@ test.each([false, true])(
       manager.close(room.id);
       restarted = open();
       ctx.roomManager = restarted;
+      const matching = roomInputReceipt(event, "intent", "phone");
+      const absent = roomInputReceipt(event, "other", "phone");
+      expect(await roomInputEvidence(restarted, room.id, matching, true)).toBe("delivered");
+      expect(await roomInputEvidence(restarted, room.id, absent, false)).toBe("unknown");
+      expect(await roomInputEvidence(restarted, room.id, absent, true)).toBe("absent");
+      expect(
+        await roomInputEvidence(
+          restarted,
+          room.id,
+          roomInputReceipt(event, "intent", "second-device"),
+          true,
+        ),
+      ).toBe("absent");
+      const pending = Promise.withResolvers<boolean>();
+      const reservation = submitRoomInputOnce(restarted, room.id, absent, () => pending.promise);
+      expect(await roomInputEvidence(restarted, room.id, absent, true)).toBe("unknown");
+      pending.resolve(false);
+      await reservation;
+      expect(await roomInputEvidence(restarted, room.id, absent, true)).toBe("absent");
       await handleRoomEvent(ctx, event);
       expect(replies.at(-1).type).toBe("room.accepted");
       expect(inputs).toHaveLength(1);

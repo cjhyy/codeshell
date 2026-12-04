@@ -44,6 +44,13 @@ beforeEach(() => {
   service = new ExternalRuntimeService({
     featureFlags: () => flags,
     immediateDelegation: (id, input) => immediate(id, input),
+    mimiTools: () => ({
+      readNotice: async (id, action) => {
+        expect(id).toBe("pet-external");
+        expect(action).toBe("pet.notices.query");
+        return { notices: [{ title: "fixture notice" }] };
+      },
+    }),
     mainCallbacks: authorities,
     registerSession: () => {},
     releaseSession: () => {},
@@ -200,6 +207,42 @@ describe("actual external Mimi runtime composition", () => {
       ]);
     },
   );
+
+  test.each(["codex/gpt-6.1-sol", "claude-code/sonnet"])(
+    "%s reads owner notices and defers changes to the dispatcher",
+    async (model) => {
+      body = async (host) => {
+        const names = host.listTools().map((tool) => tool.name);
+        expect(names).toEqual(
+          expect.arrayContaining([
+            "Notices",
+            "Triggers",
+            "ManageTrigger",
+            "DelegatedTasks",
+            "NotificationSettings",
+          ]),
+        );
+        expect(names).not.toContain("RequestMimiDelivery");
+        const notices = await host.execute({ id: "read", name: "Notices", input: { limit: 2 } });
+        expect(notices.isError).not.toBe(true);
+        expect(JSON.stringify(notices)).toContain("fixture notice");
+        const change = await host.execute({
+          id: "change",
+          name: "NotificationSettings",
+          input: { action: "update", snooze: { minutes: 30 } },
+        });
+        expect(change.isError).not.toBe(true);
+      };
+      const input = params(undefined, model);
+      input.profileParams.hostActions.push("noticeTriggerMutation", "notificationSettingsMutation");
+      const result = await adapter.run(input);
+      if (!result.ok) throw new Error(result.message);
+      expect(result.result.extensions?.pet).toMatchObject({
+        hostActions: [{ kind: "notificationSettingsMutation" }],
+      });
+    },
+  );
+
   test("each turn captures its own services; restarts replay durable results without another provider call", async () => {
     let revision = 0;
     body = async (host) => {

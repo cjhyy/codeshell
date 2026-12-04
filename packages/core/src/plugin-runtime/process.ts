@@ -87,6 +87,8 @@ export interface PluginProcessSpec {
 export type PluginExitReason = "requested" | "setup" | "unresponsive" | "crashed";
 
 export interface PluginProcessOptions {
+  /** Foreground plugin-author host only. Receives the same lines as the plugin log. */
+  developmentLog?: (line: string) => void;
   /** Overridable for tests; defaults to the compiled entry next to this file. */
   entry?: string;
   setupTimeoutMs?: number;
@@ -186,7 +188,10 @@ export class PluginProcess {
     const token = randomUUID();
     const child = fork(this.options.entry ?? defaultEntry(), [`${PROCESS_MARKER}${token}`], {
       execPath: process.execPath,
-      execArgv: process.versions.bun ? ["--smol"] : ["--max-old-space-size=256"],
+      execArgv: [
+        ...(process.versions.bun ? ["--smol"] : ["--max-old-space-size=256"]),
+        ...(this.options.developmentLog ? ["--inspect=127.0.0.1:0"] : []),
+      ],
       cwd: spec.dataDir,
       env: {
         ...buildSandboxEnv(),
@@ -224,12 +229,16 @@ export class PluginProcess {
     }
     child.stdout?.on("data", (chunk: Buffer) => this.writeLog("stdout", chunk.toString("utf8")));
     child.stderr?.on("data", (chunk: Buffer) => this.writeLog("stderr", chunk.toString("utf8")));
-    let pipesClosed = false;
+    // Disconnecting a fork's IPC channel can suppress ChildProcess "close"
+    // after its exit. The plugin log depends only on stdout and stderr draining.
+    const pipes = [child.stdout, child.stderr].filter((pipe) => pipe !== null);
+    let remainingPipes = pipes.length;
     let afterPipesClose: (() => void) | undefined;
-    child.once("close", () => {
-      pipesClosed = true;
-      afterPipesClose?.();
-    });
+    for (const pipe of pipes) {
+      finished(pipe, { readable: true, writable: false }, () => {
+        if (--remainingPipes === 0) afterPipesClose?.();
+      });
+    }
     this.exited = new Promise<void>((resolve) => {
       child.once("exit", (code, signal) => {
         this.onExit(child, code, signal);
@@ -242,7 +251,7 @@ export class PluginProcess {
           this.closeLog(code, signal);
         };
         const timer = setTimeout(closeLog, LOG_DRAIN_MS);
-        if (pipesClosed) closeLog();
+        if (remainingPipes === 0) closeLog();
         else afterPipesClose = closeLog;
       });
     });
@@ -550,8 +559,9 @@ export class PluginProcess {
   }
 
   private writeLog(level: string, text: string): void {
-    if (!this.log) return;
     const line = `${new Date().toISOString()} [${level}] ${text.replace(/\s+$/, "")}\n`;
+    this.options.developmentLog?.(line);
+    if (!this.log) return;
     this.logBytes += Buffer.byteLength(line);
     if (this.logBytes > MAX_LOG_BYTES) {
       // Keep one previous file; a chatty plugin must not fill the disk.

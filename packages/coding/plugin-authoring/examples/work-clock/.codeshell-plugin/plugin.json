@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 2,
+  "apiVersion": 1,
+  "main": "plugin.mjs",
+  "contributes": {
+    "tools": [
+      "uptime"
+    ],
+    "background": true
+  }
+}

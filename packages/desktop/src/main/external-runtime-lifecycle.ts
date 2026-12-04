@@ -895,7 +895,7 @@ export class ExternalRuntimeLifecycle {
     // project cannot supply permission rules to the runtime.
     const projectTrusted = authority.projectTrusted;
 
-    const { registry, exposure, mimiTools, goalToolsAvailable, presetRules } =
+    const { registry, exposure, mimiTools, managerReadNotice, goalToolsAvailable, presetRules } =
       createExternalRuntimeToolSurface({
         toolProfile: toolProfile,
         hostToolsEnabled: this.areHostToolsEnabled(),
@@ -1321,7 +1321,14 @@ export class ExternalRuntimeLifecycle {
           if (!run || !physicalTurn || !turnSignal) return undefined;
           return {
             ...run,
-            ...(toolProfile ? { runScopedServices: toolProfile.services() } : {}),
+            ...(toolProfile
+              ? {
+                  runScopedServices: {
+                    ...toolProfile.services(),
+                    ...(managerReadNotice && { petReadNotices: managerReadNotice }),
+                  },
+                }
+              : {}),
             ...(entry.profileControl ? { runYield: entry.profileControl.runYield } : {}),
             signal: AbortSignal.any([run.signal, turnSignal]),
             runToolWithTrace: (toolCallId, operation) => {

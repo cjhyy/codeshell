@@ -81,3 +81,51 @@ test("editing the draft while a receipt is pending starts a distinct intent", as
     refresh,
   );
 });
+
+test("hand off the original composer to its own Host draft without clearing newer edits", async () => {
+  const draft = new MobileMessageDraft();
+  const uncertain = async () => {
+    draft.edit("my message");
+    await draft.send(
+      async (input) => {
+        input.onUncertain?.("pending");
+        return false;
+      },
+      "A",
+      refresh,
+    );
+  };
+  const row = {
+    id: "entry",
+    clientMessageId: "pending",
+    text: "my message",
+    attachments: [],
+    status: "draft" as const,
+    createdAt: 1,
+    ownDevice: true,
+  };
+  const app = {
+    activeSessionId: "A",
+    chat: { items: [] } as Parameters<typeof draft.reconcile>[0]["chat"],
+    turnQueue: {
+      target: { kind: "session" as const, sessionId: "A" },
+      epoch: "h",
+      revision: 1,
+      entries: [row],
+    },
+  };
+  await uncertain();
+  expect(draft.reconcile({ ...app, activeSessionId: "B" }, "A")).toBe(false);
+  expect(
+    draft.reconcile(
+      { ...app, turnQueue: { ...app.turnQueue, entries: [{ ...row, status: "uncertain" }] } },
+      "A",
+    ),
+  ).toBe(false);
+  expect(draft.reconcile(app, "A")).toBe(true);
+  expect(draft.text).toBe("");
+  await uncertain();
+  draft.edit("new message");
+  expect(draft.reconcile(app, "A")).toBe(false);
+  expect(draft.text).toBe("new message");
+});

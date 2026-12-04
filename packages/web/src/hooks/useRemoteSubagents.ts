@@ -3,6 +3,7 @@ import type {
   MobileClientEvent,
   MobileServerEvent,
   MobileSubagentSummary,
+  MobileSubagentControl,
 } from "@cjhyy/code-shell-core";
 import {
   initialChatState,
@@ -13,7 +14,7 @@ import {
 import { remotePlatform } from "../lib/platform.js";
 
 /**
- * Read-only subagent views for the remote Workbench, using the data Desktop's
+ * Subagent views and live controls for the remote Workbench, using the data Desktop's
  * subagent panel reads: the Host's child-Session catalog and one child's
  * folded transcript. Native Sessions only; CLI rooms keep no child transcript
  * (Desktop shows their Agent/Task request card), see roomAgentItems.
@@ -101,6 +102,9 @@ export interface SubagentView {
   transcript?: ChatState;
   transcriptLoading: boolean;
   transcriptError?: string;
+  control?: MobileSubagentControl;
+  pendingControl?: string;
+  controlNotice?: string;
 }
 
 export interface RoomAgentView {
@@ -212,11 +216,98 @@ export function useRemoteSubagents(send: (event: MobileClientEvent) => boolean) 
     if (current.selectedId) requestTranscript(current.parentSessionId, current.selectedId);
   }, [requestList, requestTranscript]);
 
+  const act = useCallback(
+    (attempt: string, action: "stop" | "guide", prompt = "") => {
+      const current = viewRef.current;
+      if (
+        current?.kind !== "session" ||
+        !current.selectedId ||
+        current.pendingControl ||
+        !current.control ||
+        current.control.attempt !== attempt ||
+        (action === "guide" &&
+          (!current.control.canGuide || !prompt.trim() || prompt.length > 8000))
+      )
+        return false;
+      const requestId = `sub-control-${++requests.current.seq}`;
+      requests.current.transcript = "";
+      setView({
+        ...current,
+        control: undefined,
+        pendingControl: requestId,
+        controlNotice: "正在等候桌面确认…",
+      });
+      const sent = send({
+        type: "session.subagentControl",
+        requestId,
+        parentSessionId: current.parentSessionId,
+        sessionId: current.selectedId,
+        attempt,
+        ...(action === "guide" ? { action, prompt: prompt.trim() } : { action }),
+      });
+      if (
+        !sent &&
+        viewRef.current?.kind === "session" &&
+        viewRef.current.pendingControl === requestId
+      ) {
+        setView({ ...current, control: undefined, controlNotice: "连接已断开，操作未发出。" });
+      }
+      return sent;
+    },
+    [send, setView],
+  );
+
+  const connectionChanged = useCallback(
+    (online: boolean) => {
+      const current = viewRef.current;
+      if (current?.kind !== "session") return;
+      if (online) {
+        refresh();
+      } else {
+        requests.current.transcript = "";
+        requests.current.list = "";
+        setView({
+          ...current,
+          control: undefined,
+          pendingControl: undefined,
+          listLoading: false,
+          transcriptLoading: false,
+          controlNotice: current.pendingControl
+            ? "连接已断开，操作结果未知。请先查看子代理记录。"
+            : current.controlNotice,
+        });
+      }
+    },
+    [setView, refresh],
+  );
+
   /** Apply a Host reply; replies for an older request are ignored. */
   const observe = useCallback(
     (event: MobileServerEvent) => {
       const current = viewRef.current;
       if (current?.kind !== "session") return;
+      if (event.type === "session.subagentControl.ok") {
+        if (
+          event.requestId !== current.pendingControl ||
+          event.parentSessionId !== current.parentSessionId ||
+          event.sessionId !== current.selectedId
+        )
+          return;
+        const notices = {
+          queued: "引导已提交，子代理会在下一个安全点读取。",
+          stopping: "已请求停止子代理。",
+          stale: "子代理运行或授权已变更，请查看最新记录。",
+          unknown: "尚未确认操作结果，请先查看子代理记录。",
+        };
+        setView({
+          ...current,
+          pendingControl: undefined,
+          control: undefined,
+          controlNotice: notices[event.status],
+        });
+        requestTranscript(current.parentSessionId, event.sessionId);
+        return;
+      }
       if (event.type === "session.subagents.ok") {
         if (event.requestId !== requests.current.list) return;
         if (event.sessionId !== current.parentSessionId) return;
@@ -236,21 +327,42 @@ export function useRemoteSubagents(send: (event: MobileClientEvent) => boolean) 
       }
       if (event.type === "session.subagentTranscript.ok") {
         if (event.requestId !== requests.current.transcript) return;
-        if (event.sessionId !== current.selectedId) return;
+        if (
+          event.sessionId !== current.selectedId ||
+          event.parentSessionId !== current.parentSessionId
+        )
+          return;
         setView({
           ...current,
           transcriptLoading: false,
           transcriptError: event.error,
+          control: current.pendingControl || event.error ? undefined : event.control,
           ...(event.error
             ? {}
             : { transcript: event.events.reduce(reduceScopedStream, initialChatState()) }),
         });
       }
     },
-    [requestList, setView],
+    [requestList, requestTranscript, setView],
   );
 
   const sessionView = view?.kind === "session" ? view : undefined;
+  const pending = sessionView?.pendingControl;
+  useEffect(() => {
+    if (!pending) return;
+    const timeout = setTimeout(() => {
+      const current = viewRef.current;
+      if (current?.kind !== "session" || current.pendingControl !== pending) return;
+      setView({
+        ...current,
+        control: undefined,
+        pendingControl: undefined,
+        controlNotice: "尚未确认操作结果，请先查看子代理记录。",
+      });
+      refresh();
+    }, 12000);
+    return () => clearTimeout(timeout);
+  }, [pending, refresh, setView]);
   const running = sessionView
     ? sessionView.selectedId
       ? sessionView.catalog.find((child) => child.sessionId === sessionView.selectedId)?.status ===
@@ -266,10 +378,35 @@ export function useRemoteSubagents(send: (event: MobileClientEvent) => boolean) 
     return () => clearInterval(timer);
   }, [running, refresh]);
 
-  return { view, open, select, openRoomAgent, back, close, refresh, observe };
+  return {
+    view,
+    open,
+    select,
+    openRoomAgent,
+    back,
+    close,
+    refresh,
+    observe,
+    act,
+    connectionChanged,
+  };
 }
 
 export type RemoteSubagents = ReturnType<typeof useRemoteSubagents>;
+
+/** A child view follows its parent conversation and the authenticated connection. */
+export function useSubagentNavigation(
+  { close, connectionChanged }: RemoteSubagents,
+  { status, connectionGeneration }: { status: string; connectionGeneration: number },
+  activeSessionId?: string,
+  activeRoomId?: string,
+) {
+  useEffect(() => close(), [close, activeSessionId, activeRoomId]);
+  useEffect(
+    () => connectionChanged(status === "online"),
+    [connectionChanged, status, connectionGeneration],
+  );
+}
 
 /** Rows of the parent feed shown as subagents (used to merge with the catalog). */
 export function subagentRows(items: readonly ChatItem[]): SubagentRow[] {

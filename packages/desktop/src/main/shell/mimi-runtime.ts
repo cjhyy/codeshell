@@ -77,6 +77,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
   // IM delivery shares the same completed initialization boundary as Pet IPC.
   let petRuntimeReady = false;
   let petHostActionReceiptService: PetHostActionReceiptRecorder | null = null;
+  let readNotice: ReturnType<typeof wireMimiNoticeTools>["readNotice"] | undefined;
   let petNotices: PetNoticeWiring | null = null;
   let petWorkInboxStore: ReturnType<typeof nativeMimiRecords>["workInbox"] | null = null;
   let petImDecisions: PetImDecisions | null = null;
@@ -279,6 +280,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       isOwnerConversation: (channel, target) =>
         imGatewayService.isOwnerConversation(channel, target),
     });
+    readNotice = mimiNoticeTools.readNotice;
     const petWorkInbox = mimiRecords.workInbox;
     petWorkInboxStore = petWorkInbox;
     const turnStores = mimiTurnStores((command) =>
@@ -561,6 +563,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     });
     const disposePetIpcRoutes = disposePetIpc;
     disposePetIpc = () => {
+      readNotice = undefined;
       mimiNoticeTools.dispose();
       disposePetIpcRoutes();
     };
@@ -610,6 +613,9 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     },
     get dispatcher() {
       return petDispatchService;
+    },
+    get readNotice() {
+      return readNotice;
     },
     get notices() {
       return petNotices;

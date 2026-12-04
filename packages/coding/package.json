@@ -34,7 +34,7 @@
   "scripts": {
     "build": "bun run clean && tsc -p tsconfig.json && bun run copy-assets",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "copy-assets": "node ../../scripts/copy-assets.mjs dist/prompt src/prompt/*.md && node ../../scripts/copy-assets.mjs dist/tools/apply-patch src/tools/apply-patch/NOTICE.md src/tools/apply-patch/LICENSE-codex",
+    "copy-assets": "node ../../scripts/copy-assets.mjs dist/prompt src/prompt/*.md && node ../../scripts/copy-assets.mjs dist/tools/apply-patch src/tools/apply-patch/NOTICE.md src/tools/apply-patch/LICENSE-codex && node ../../scripts/copy-assets.mjs dist plugin-authoring && bun build plugin-authoring/examples/publish-policy/entry.ts plugin-authoring/examples/work-clock/entry.ts --target=node --format=esm --outdir=dist/plugin-authoring/examples --root=plugin-authoring/examples --entry-naming=[dir]/plugin.mjs",
     "dev": "bun run copy-assets && tsc -p tsconfig.json --watch --preserveWatchOutput",
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\""
   },
