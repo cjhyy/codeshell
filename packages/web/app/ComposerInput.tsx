@@ -1,6 +1,8 @@
 import React from "react";
 import { detectMention, filterMentionSkills } from "../src/lib/composer-mention.js";
 import { isImeComposing } from "./composer-input.js";
+import { useFileMentions } from "./useFileMentions.js";
+import type { ApiScope } from "./api-context.js";
 import type { HubSkill } from "./configuration.js";
 
 type Props = React.TextareaHTMLAttributes<HTMLTextAreaElement> & {
@@ -8,14 +10,16 @@ type Props = React.TextareaHTMLAttributes<HTMLTextAreaElement> & {
   scope: string;
   value: string;
   skills?: readonly HubSkill[];
-  onPickSkill(value: string): void;
+  workspace?: ApiScope;
+  onPickMention(value: string): void;
 };
 
 export function ComposerInput({
   inputRef,
   scope,
   skills,
-  onPickSkill,
+  onPickMention,
+  workspace,
   value,
   onKeyDown,
   onChange,
@@ -29,16 +33,19 @@ export function ComposerInput({
   const range =
     cursor?.scope === scope && cursor.text === value ? detectMention(value, cursor.at) : null;
   const query = range?.query;
-  const options = React.useMemo(
-    () =>
-      query !== undefined && skills
-        ? filterMentionSkills(
-            skills.filter((skill) => skill.enabled),
-            query,
-          )
-        : [],
-    [skills, query],
-  );
+  const files = useFileMentions(scope, workspace, query);
+  const options = React.useMemo(() => {
+    const enabled = skills?.filter((skill) => skill.enabled) ?? [];
+    const found = query !== undefined ? filterMentionSkills(enabled, query) : [];
+    return [
+      ...found.map((skill) => ({ type: "skill", name: skill.name, hint: skill.description ?? "" })),
+      ...(files?.files ?? []).map((entry) => ({
+        type: entry.kind,
+        name: entry.path,
+        hint: entry.kind === "directory" ? "目录" : "文件",
+      })),
+    ];
+  }, [skills, query, files]);
   const index = Math.min(selected, options.length - 1);
 
   React.useEffect(() => {
@@ -48,7 +55,7 @@ export function ComposerInput({
 
   function track(input: HTMLTextAreaElement) {
     if (
-      !skills?.length ||
+      (!skills?.length && !workspace) ||
       composing.current ||
       input.selectionStart !== input.selectionEnd ||
       !detectMention(input.value, input.selectionStart)
@@ -63,7 +70,7 @@ export function ComposerInput({
     }
   }
 
-  function pick(skill: HubSkill) {
+  function pick(item: (typeof options)[number]) {
     const input = inputRef.current;
     if (
       !input ||
@@ -74,11 +81,11 @@ export function ComposerInput({
       input.selectionEnd !== cursor.at
     )
       return;
-    const insert = "@" + skill.name + " ";
+    const insert = "@" + item.name + " ";
     const text = value.slice(0, range.start) + insert + value.slice(cursor.at);
     pendingCaret.current = { scope, text, at: range.start + insert.length };
     setCursor(undefined);
-    onPickSkill(text);
+    onPickMention(text);
   }
 
   React.useLayoutEffect(() => {
@@ -99,7 +106,7 @@ export function ComposerInput({
         {...props}
         ref={inputRef}
         value={value}
-        aria-autocomplete={skills ? "list" : undefined}
+        aria-autocomplete={skills || workspace ? "list" : undefined}
         aria-controls={options.length ? list : undefined}
         aria-activedescendant={index >= 0 ? list + "-" + index : undefined}
         onChange={(event) => {
@@ -118,6 +125,11 @@ export function ComposerInput({
         }}
         onKeyDown={(event) => {
           if (composing.current || isImeComposing(event)) return;
+          if (range && event.key === "Escape") {
+            event.preventDefault();
+            setCursor(undefined);
+            return;
+          }
           if (index >= 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
             if (event.key === "ArrowDown" || event.key === "ArrowUp") {
               event.preventDefault();
@@ -131,30 +143,27 @@ export function ComposerInput({
               pick(options[index]!);
               return;
             }
-            if (event.key === "Escape") {
-              event.preventDefault();
-              setCursor(undefined);
-              return;
-            }
           }
           onKeyDown?.(event);
         }}
       />
+      {files?.error && <span role="status">{files.error}</span>}
+      {files?.truncated && <span role="status">输入更完整的文件名或目录可缩小范围。</span>}
       {options.length > 0 && (
-        <div id={list} role="listbox" aria-label="提及技能" className="composer-mentions">
-          {options.map((skill, i) => (
+        <div id={list} role="listbox" aria-label="提及技能或项目文件" className="composer-mentions">
+          {options.map((item, i) => (
             <button
-              key={skill.name}
+              key={item.type + ":" + item.name}
               type="button"
               role="option"
               aria-selected={i === index}
               id={list + "-" + i}
               tabIndex={-1}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => pick(skill)}
+              onClick={() => pick(item)}
             >
-              <strong>@{skill.name}</strong>
-              {skill.description && <span>{skill.description}</span>}
+              <strong>@{item.name}</strong>
+              {item.hint && <span>{item.hint}</span>}
             </button>
           ))}
         </div>
