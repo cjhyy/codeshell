@@ -1,0 +1,512 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { AccountWebError, type AccountWebSession } from "@codeshell/account-ui/account-api";
+import {
+  parseWebsiteComputers,
+  websiteComputerClaim,
+  type WebsiteComputer,
+} from "@codeshell/account-ui/website-devices";
+import { ACCOUNT_ORIGIN, mobileAccountClient, registrationPolicy } from "./account-client";
+import { claimComputer, createFirstPasskey } from "./computer-passkey";
+import { claimNativeRelay } from "./relay-session";
+import { relayFetch } from "./platform";
+import type { HostTarget } from "./host-target";
+
+import { colors, ui } from "./theme";
+
+export function AccountScreen({
+  onBack,
+  lastOrigin,
+  onReconnect,
+  onConnect,
+}: {
+  onBack: () => void;
+  lastOrigin?: string;
+  onReconnect: () => void;
+  onConnect: (target: HostTarget) => void;
+}) {
+  const [api] = useState(mobileAccountClient);
+  const [session, setSession] = useState<AccountWebSession>();
+  const [policy, setPolicy] = useState<{ allowed: boolean; invitation: boolean }>();
+
+  const [register, setRegister] = useState(false);
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [invite, setInvite] = useState("");
+  const [hosts, setHosts] = useState<WebsiteComputer[]>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+
+  const [passcodeHost, setPasscodeHost] = useState<WebsiteComputer>();
+  const [hostCode, setHostCode] = useState("");
+  const [enrolling, setEnrolling] = useState<WebsiteComputer>();
+  const [currentPassword, setCurrentPassword] = useState("");
+  const computerRequest = useRef<AbortController | null>(null);
+  async function connectComputer(
+    host: WebsiteComputer,
+    method: "passkey" | "create" | "code" = "passkey",
+  ) {
+    if (computerRequest.current || !host.online) return;
+    const operation = new AbortController();
+    computerRequest.current = operation;
+    setBusy(true);
+    setError("");
+    try {
+      if (method === "create") {
+        const original = currentPassword;
+        setCurrentPassword("");
+        await createFirstPasskey(api, original, operation.signal);
+        setEnrolling(undefined);
+      }
+      let uri: string;
+      if (method === "code") {
+        const passcode = hostCode;
+        setHostCode("");
+        uri = websiteComputerClaim(
+          await api.request(
+            "/remote-hosts/" + host.hostId + "/passcode-access",
+            "POST",
+            { passcode },
+            operation.signal,
+          ),
+          host,
+        );
+        setPasscodeHost(undefined);
+      } else uri = await claimComputer(api, host, operation.signal);
+      operation.signal.throwIfAborted();
+      const target = await claimNativeRelay(
+        host,
+        uri,
+        relayFetch(host.publicOrigin),
+        operation.signal,
+      );
+      operation.signal.throwIfAborted();
+      onConnect(target);
+    } catch (cause) {
+      if (!operation.signal.aborted) {
+        if (cause instanceof AccountWebError && cause.code === "passkey_not_configured")
+          setEnrolling(host);
+        else setError(cause instanceof Error ? cause.message : "无法打开这台电脑。");
+      }
+    } finally {
+      if (computerRequest.current === operation) {
+        computerRequest.current = null;
+        if (live.current) setBusy(false);
+      }
+    }
+  }
+  const live = useRef(false);
+  const working = useRef(false);
+
+  useEffect(() => {
+    live.current = true;
+    const abort = new AbortController();
+    const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(10000)]);
+    api.onSessionLost = () => {
+      if (!abort.signal.aborted) {
+        const signedOut = { authenticated: false, cloudTarget: null };
+        api.setSession(signedOut);
+        setSession(signedOut);
+        computerRequest.current?.abort();
+        setEnrolling(undefined);
+        setPasscodeHost(undefined);
+        setCurrentPassword("");
+        setHostCode("");
+        setHosts(undefined);
+        setError("登录已过期，请重新登录。");
+      }
+    };
+    void registrationPolicy(signal)
+      .then((value) => {
+        if (!abort.signal.aborted) setPolicy(value);
+      })
+      .catch(() => {
+        if (!abort.signal.aborted) setPolicy(undefined);
+      });
+    void api
+      .restoreSession()
+      .then((value) => {
+        if (!abort.signal.aborted) {
+          api.setSession(value);
+          setSession(value);
+        }
+      })
+      .catch((cause) => {
+        if (abort.signal.aborted) return;
+        if (cause instanceof AccountWebError && cause.status === 401) {
+          const signedOut = { authenticated: false, cloudTarget: null };
+          api.setSession(signedOut);
+          setSession(signedOut);
+        } else setError("暂时无法读取登录状态，请检查网络后重试。");
+      });
+    return () => {
+      live.current = false;
+      computerRequest.current?.abort();
+      abort.abort();
+      api.onSessionLost = undefined;
+      api.invalidate();
+    };
+  }, [api, attempt]);
+
+  useEffect(() => {
+    if (!session?.authenticated) return;
+    const abort = new AbortController();
+    setHosts(undefined);
+    void api
+      .request("/remote-hosts", "GET", undefined, abort.signal)
+      .then((value) => {
+        if (!abort.signal.aborted)
+          setHosts(parseWebsiteComputers(value, ACCOUNT_ORIGIN).filter((h) => !h.revoked));
+      })
+      .catch((cause) => {
+        if (!abort.signal.aborted)
+          setError(cause instanceof Error ? cause.message : "无法读取电脑列表。");
+      });
+    return () => abort.abort();
+  }, [api, session]);
+
+  async function submit() {
+    if (working.current || !session) return;
+    if (!username.trim() || !password) {
+      setError(register ? "请输入新用户名和密码。" : "请输入账号用户名和原密码。");
+      return;
+    }
+    if (register && !/^[a-z0-9][a-z0-9._-]{2,63}$/i.test(username.trim())) {
+      setError("新用户名须为 3–64 位字母、数字、点、下划线或连字符。");
+      return;
+    }
+    if (register && password.length < 12) {
+      setError("注册新账号时，请设置至少 12 位的密码。");
+      return;
+    }
+    if (
+      register &&
+      (!policy?.allowed || (policy.invitation && !/^CS-[A-Za-z0-9_-]{22}$/.test(invite.trim())))
+    ) {
+      setError("请确认已开放注册，并填写完整的邀请码。");
+      return;
+    }
+    working.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const grant = await api.nativeRequest(register ? "/register" : "/login", {
+        username: username.trim().toLowerCase(),
+        password,
+        deviceName: "CodeShell 手机",
+        ...(register && policy?.invitation ? { inviteCode: invite.trim() } : {}),
+      });
+      let next: AccountWebSession;
+      try {
+        next = await api.exchangeGrant(grant, () => live.current);
+      } catch (cause) {
+        await api.revokeTransient(grant);
+        throw cause;
+      }
+      if (live.current) {
+        setPassword("");
+        setInvite("");
+        setSession(next);
+      }
+    } catch (cause) {
+      if (live.current) setError(cause instanceof Error ? cause.message : "登录失败，请重试。");
+    } finally {
+      working.current = false;
+      if (live.current) setBusy(false);
+    }
+  }
+  async function logout() {
+    if (working.current) return;
+    working.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await api.logoutSession();
+      if (live.current) {
+        api.setSession(next);
+        setSession(next);
+        setHosts(undefined);
+        setRegister(false);
+      }
+    } catch (cause) {
+      if (live.current) setError(cause instanceof Error ? cause.message : "退出未成功，请重试。");
+    } finally {
+      working.current = false;
+      if (live.current) setBusy(false);
+    }
+  }
+  const refresh = () => {
+    setError("");
+    setAttempt((n) => n + 1);
+  };
+  return (
+    <View style={ui.screen}>
+      <SafeAreaView style={ui.screen}>
+        <KeyboardAvoidingView
+          style={{ flex: 1 }}
+          behavior={Platform.OS === "ios" ? "padding" : undefined}
+        >
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{
+              flexGrow: 1,
+              justifyContent: session?.authenticated ? "flex-start" : "center",
+              padding: 24,
+              gap: 14,
+            }}
+          >
+            <Text style={ui.title}>
+              {session?.authenticated ? "我的电脑" : register ? "注册 CodeShell 账号" : "账号登录"}
+            </Text>
+            {session?.authenticated ? (
+              <>
+                <Text style={ui.muted}>
+                  {session.account?.displayName || session.account?.username}
+                </Text>
+                {lastOrigin && (
+                  <Pressable
+                    accessibilityRole="button"
+                    style={ui.ghostButton}
+                    onPress={onReconnect}
+                    disabled={busy}
+                  >
+                    <Text style={ui.text}>连接上次的电脑</Text>
+                    <Text style={ui.muted}>{lastOrigin}</Text>
+                  </Pressable>
+                )}
+                {hosts?.length === 0 && (
+                  <Text style={ui.muted}>
+                    还没有登记在线电脑。打开电脑端的「允许远程访问这台电脑」，或使用下方的扫码直连。
+                  </Text>
+                )}
+                {!hosts && !error && <ActivityIndicator color={colors.accent} />}
+                {hosts?.map((host) => (
+                  <View
+                    key={host.hostId}
+                    style={{
+                      padding: 14,
+                      gap: 10,
+                      backgroundColor: colors.panel,
+                      borderRadius: 14,
+                    }}
+                  >
+                    <Text style={ui.title}>{host.name}</Text>
+                    <Text style={ui.muted}>{host.online ? "在线" : "离线"}</Text>
+                    {host.online && !host.passcodeAvailable && (
+                      <Text style={ui.muted}>
+                        在电脑端的「账号远程访问」开启口令后，就能用电脑口令连接。
+                      </Text>
+                    )}
+                    {host.online && host.passcodeAvailable && (
+                      <Pressable
+                        accessibilityRole="button"
+                        disabled={busy}
+                        style={ui.button}
+                        onPress={() => {
+                          setEnrolling(undefined);
+                          setCurrentPassword("");
+                          setPasscodeHost(host);
+                          setHostCode("");
+                          setError("");
+                        }}
+                      >
+                        <Text style={ui.buttonText}>用电脑口令连接</Text>
+                      </Pressable>
+                    )}
+                    {passcodeHost?.hostId === host.hostId &&
+                      host.online &&
+                      host.passcodeAvailable && (
+                        <View style={{ gap: 8 }}>
+                          <TextInput
+                            accessibilityLabel="电脑访问口令"
+                            secureTextEntry
+                            autoCorrect={false}
+                            autoCapitalize="none"
+                            placeholder="输入电脑主人设置的口令"
+                            placeholderTextColor={colors.muted}
+                            maxLength={128}
+                            style={ui.input}
+                            value={hostCode}
+                            onChangeText={setHostCode}
+                            onSubmitEditing={() => {
+                              if (hostCode.length >= 6) void connectComputer(host, "code");
+                            }}
+                          />
+                          <Pressable
+                            accessibilityRole="button"
+                            disabled={busy || hostCode.length < 6}
+                            onPress={() => void connectComputer(host, "code")}
+                            style={ui.button}
+                          >
+                            <Text style={ui.buttonText}>{busy ? "正在连接…" : "连接这台电脑"}</Text>
+                          </Pressable>
+                        </View>
+                      )}
+                    {host.online && (
+                      <Pressable
+                        accessibilityRole="button"
+                        disabled={busy}
+                        style={ui.ghostButton}
+                        onPress={() => void connectComputer(host)}
+                      >
+                        <Text style={ui.ghostText}>使用通行密钥连接</Text>
+                      </Pressable>
+                    )}
+                    {enrolling?.hostId === host.hostId && (
+                      <View style={{ gap: 9 }}>
+                        <Text style={ui.text}>
+                          首次使用通行密钥，请用账号原密码确认，然后在 iPhone 上创建。
+                        </Text>
+                        <TextInput
+                          accessibilityLabel="账号原密码"
+                          style={ui.input}
+                          placeholderTextColor={colors.muted}
+                          placeholder="账号原密码"
+                          autoComplete="current-password"
+                          autoCorrect={false}
+                          secureTextEntry
+                          value={currentPassword}
+                          onChangeText={setCurrentPassword}
+                          maxLength={1024}
+                        />
+                        <Pressable
+                          accessibilityRole="button"
+                          disabled={!currentPassword || busy}
+                          style={ui.button}
+                          onPress={() => void connectComputer(host, "create")}
+                        >
+                          <Text style={ui.buttonText}>创建通行密钥并连接</Text>
+                        </Pressable>
+                      </View>
+                    )}
+                  </View>
+                ))}
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={busy}
+                  style={ui.ghostButton}
+                  onPress={refresh}
+                >
+                  <Text style={ui.ghostText}>刷新电脑列表</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={busy}
+                  style={ui.ghostButton}
+                  onPress={() => void logout()}
+                >
+                  <Text style={ui.ghostText}>退出账号</Text>
+                </Pressable>
+              </>
+            ) : !session ? (
+              <>
+                {error ? (
+                  <Pressable style={ui.ghostButton} onPress={refresh}>
+                    <Text style={ui.ghostText}>重试</Text>
+                  </Pressable>
+                ) : (
+                  <ActivityIndicator color={colors.accent} />
+                )}
+              </>
+            ) : (
+              <>
+                <TextInput
+                  style={ui.input}
+                  accessibilityLabel="用户名"
+                  placeholder="用户名"
+                  placeholderTextColor={colors.muted}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  autoComplete="username"
+                  value={username}
+                  maxLength={64}
+                  onChangeText={setUsername}
+                />
+                <TextInput
+                  style={ui.input}
+                  accessibilityLabel="密码"
+                  placeholder={register ? "设置密码（至少 12 位）" : "密码"}
+                  placeholderTextColor={colors.muted}
+                  secureTextEntry
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  autoComplete={register ? "new-password" : "current-password"}
+                  value={password}
+                  maxLength={1024}
+                  onChangeText={setPassword}
+                />
+                {register && policy?.invitation && (
+                  <TextInput
+                    style={ui.input}
+                    accessibilityLabel="邀请码"
+                    placeholder="邀请码（CS-…）"
+                    placeholderTextColor={colors.muted}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    maxLength={32}
+                    value={invite}
+                    onChangeText={setInvite}
+                  />
+                )}
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={busy}
+                  style={ui.button}
+                  onPress={() => void submit()}
+                >
+                  <Text style={ui.buttonText}>
+                    {busy ? "正在提交…" : register ? "创建账号" : "登录"}
+                  </Text>
+                </Pressable>
+                {!policy && (
+                  <Pressable disabled={busy} onPress={refresh}>
+                    <Text style={ui.muted}>重新检查注册方式</Text>
+                  </Pressable>
+                )}
+                {policy?.allowed && (
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={busy}
+                    style={ui.ghostButton}
+                    onPress={() => {
+                      setRegister(!register);
+                      setPassword("");
+                      setInvite("");
+                      setError("");
+                    }}
+                  >
+                    <Text style={ui.ghostText}>{register ? "使用已有账号登录" : "注册新账号"}</Text>
+                  </Pressable>
+                )}
+              </>
+            )}
+            {!!error && (
+              <Text accessibilityRole="alert" style={{ color: colors.err }}>
+                {error}
+              </Text>
+            )}
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy}
+              style={ui.ghostButton}
+              onPress={onBack}
+            >
+              <Text style={ui.ghostText}>直连电脑 · 扫码或粘贴链接</Text>
+            </Pressable>
+          </ScrollView>
+        </KeyboardAvoidingView>
+      </SafeAreaView>
+    </View>
+  );
+}

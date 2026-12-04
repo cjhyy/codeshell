@@ -7,9 +7,13 @@ import { colors, ui } from "./theme";
 
 export function ConnectScreen({
   initialError,
+  onAccount,
+  lastOrigin,
   onConnect,
 }: {
   initialError?: string;
+  onAccount: () => void;
+  lastOrigin?: string;
   onConnect: (target: HostTarget) => void;
 }) {
   const [text, setText] = useState("");
@@ -85,11 +89,21 @@ export function ConnectScreen({
     <SafeAreaView style={ui.screen}>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.container}>
         <Text style={styles.brand}>CodeShell</Text>
-        <Text style={[ui.title, { marginBottom: 8 }]}>连接自己的电脑</Text>
+        <Text style={[ui.title, { marginBottom: 8 }]}>我的电脑</Text>
         <Text style={[ui.muted, { marginBottom: 24 }]}>
           手机与电脑连接同一 Wi-Fi，在桌面端打开「手机遥控」，选择局域网并生成配对码。
         </Text>
 
+        {lastOrigin && (
+          <Pressable
+            style={[ui.ghostButton, { marginBottom: 12 }]}
+            onPress={() => onConnect({ origin: lastOrigin })}
+            accessibilityRole="button"
+          >
+            <Text style={ui.text}>打开上次直连的电脑</Text>
+            <Text style={ui.muted}>{new URL(lastOrigin).host}</Text>
+          </Pressable>
+        )}
         <Pressable
           style={ui.button}
           onPress={() =>
@@ -130,18 +144,10 @@ export function ConnectScreen({
           </Text>
         ) : null}
         <View style={styles.remote}>
-          <Text style={ui.title}>电脑在其他网络？</Text>
-          <Text style={ui.muted}>在浏览器登录同一账号，用 Passkey 连接已开启中继的电脑。</Text>
-          <Pressable
-            style={ui.ghostButton}
-            accessibilityRole="link"
-            onPress={() =>
-              void Linking.openURL("https://codeshell.site/app?target=choose").catch(() =>
-                setError("无法打开浏览器，请访问 codeshell.site/app。"),
-              )
-            }
-          >
-            <Text style={ui.ghostText}>在浏览器打开电脑列表</Text>
+          <Text style={ui.title}>账号里的电脑</Text>
+          <Text style={ui.muted}>选择已开启账号中继的电脑，验证后继续工作。</Text>
+          <Pressable style={ui.ghostButton} accessibilityRole="button" onPress={onAccount}>
+            <Text style={ui.ghostText}>从账号选择电脑</Text>
           </Pressable>
         </View>
         {helpLink}

@@ -1,3 +1,4 @@
+import { remotePlatform } from "./platform.js";
 import { deviceStore } from "./storage.js";
 import { generateSecret } from "./deviceCredential.js";
 
@@ -35,7 +36,12 @@ export async function loadAccountRelayCredential(
   signal: AbortSignal,
   options: { renew?: boolean; expectedAccount?: boolean } = {},
 ): Promise<AccountRelayCredential | undefined> {
-  const result = await accountRelayBootstrap(signal, options.renew, options.expectedAccount);
+  const result = await accountRelayBootstrap(
+    signal,
+    options.renew,
+    options.expectedAccount || remotePlatform().requireAccountRelay === true,
+    remotePlatform().requireAccountRelay ? remotePlatform().fetch : fetch,
+  );
   if (result.kind === "ready") return result.credential;
   if (result.kind === "legacy") return;
   if (result.kind === "expired")
@@ -48,8 +54,9 @@ export async function loadAccountRelayCredential(
 
 export async function endAccountRelaySession(): Promise<void> {
   account = undefined;
+  const request = remotePlatform().requireAccountRelay ? remotePlatform().fetch : fetch;
   try {
-    await fetch("/api/v1/relay/session/logout", {
+    await request("/api/v1/relay/session/logout", {
       method: "POST",
       credentials: "same-origin",
       cache: "no-store",
@@ -59,7 +66,7 @@ export async function endAccountRelaySession(): Promise<void> {
   } catch {
     // The computer may be offline. Its outer session must still be ended.
   }
-  const response = await fetch("/__relay/logout", {
+  const response = await request("/__relay/logout", {
     method: "POST",
     credentials: "same-origin",
     cache: "no-store",

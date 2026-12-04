@@ -97,6 +97,7 @@ test("mobile session pages retain older project sessions and reply only to the r
       seed(`selected-${index}`, project, 10_000 + index, index % 2 ? "codex" : "claude-code");
     const indexedQueries: Parameters<typeof listDiskSessions>[0][] = [];
     const ctx = {
+      pendingApprovals: { pendingSessions: (ids: string[]) => ids.slice(0, 1) },
       listDiskSessions: (options: Parameters<typeof listDiskSessions>[0]) => {
         indexedQueries.push(options);
         return listDiskSessions(options);
@@ -125,6 +126,8 @@ test("mobile session pages retain older project sessions and reply only to the r
     expect(first.viewer).toBe("viewer-a");
     expect(first.event.requestId).toBe("first");
     expect(first.event.sessions).toHaveLength(100);
+    expect(first.event.sessions[0].awaitingApproval).toBe(true);
+    expect(first.event.sessions[1].awaitingApproval).toBeUndefined();
     expect(first.event.sessions[0]).toMatchObject({
       cwd: project,
       provider: "claude-code",

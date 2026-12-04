@@ -66,6 +66,22 @@ addSession("整理发布清单", "/Users/dev/projects/codeshell", 95, [
   ["列一下这次发版要做的事", "1. 更新版本号\n2. 重新生成锁文件\n3. 跑完整测试\n4. 打 tag"],
 ]);
 
+// A completed text tool makes the collapsed transcript usable in the simulator.
+const release = sessions.get("dev-2")!;
+release.history.push(
+  line(release.id, {
+    type: "tool_use_start",
+    toolCall: { id: "dev-read-checklist", toolName: "Read", args: { file_path: "CHANGELOG.md" } },
+  }),
+  line(release.id, {
+    type: "tool_result",
+    result: {
+      id: "dev-read-checklist",
+      result: "发布日期待确认。版本号、变更记录和测试报告已整理。",
+    },
+  }),
+  line(release.id, { type: "turn_complete", reason: "completed" }),
+);
 const projects = [...new Set([...sessions.values()].map((session) => session.cwd))].map((path) => ({
   id: path.split("/").pop()!,
   name: path.split("/").pop()!,
@@ -73,6 +89,10 @@ const projects = [...new Set([...sessions.values()].map((session) => session.cwd
 }));
 
 const manager = new RemoteHostManager({
+  describeHost: async () => ({
+    name: "CodeShell 演示电脑",
+    environmentId: "9ac69522-6502-450e-bd71-eac4fa803608",
+  }),
   devices: new TrustedDeviceStore(join(stateDir, "devices.json")),
   onClientEvent: (raw, ws) => handle(raw as Event, ws as unknown as Ws),
 });
@@ -87,7 +107,14 @@ function emit(session: Session, event: Record<string, unknown>) {
   manager.broadcastRaw(JSON.stringify(payload));
 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const pendingApprovals = new Map<string, (approved: boolean) => void>();
+const pendingApprovals = new Map<
+  string,
+  {
+    sessionId: string;
+    message: string;
+    resolve: (approved: boolean) => void;
+  }
+>();
 const selectedByViewer = new Map<string, string>();
 
 function sessionList() {
@@ -98,6 +125,7 @@ function sessionList() {
       title,
       cwd,
       updatedAt,
+      awaitingApproval: [...pendingApprovals.values()].some((p) => p.sessionId === id),
       origin: "desktop" as const,
       model: "dev-model",
     }));
@@ -123,23 +151,24 @@ async function runTurn(session: Session, text: string) {
       const requestId = `approval-${Date.now()}`;
       const args = { command: "git status --short", description: "查看工作区状态" };
       emit(session, { type: "tool_use_start", toolCall: { id: toolId, toolName: "Bash", args } });
-      const decision = new Promise<boolean>((resolve) => pendingApprovals.set(requestId, resolve));
-      manager.broadcastRaw(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          method: "agent/approvalRequest",
-          params: {
-            requestId,
-            sessionId: session.id,
-            request: {
-              toolName: "Bash",
-              description: "运行 shell 命令",
-              args,
-              riskLevel: "medium",
-            },
+      const message = JSON.stringify({
+        jsonrpc: "2.0",
+        method: "agent/approvalRequest",
+        params: {
+          requestId,
+          sessionId: session.id,
+          request: {
+            toolName: "Bash",
+            description: "运行 shell 命令",
+            args,
+            riskLevel: "medium",
           },
-        }),
+        },
+      });
+      const decision = new Promise<boolean>((resolve) =>
+        pendingApprovals.set(requestId, { sessionId: session.id, message, resolve }),
       );
+      manager.broadcastRaw(message);
       const approved = await decision;
       manager.broadcastRaw(
         JSON.stringify({
@@ -187,6 +216,9 @@ function handle(event: Event, ws: Ws) {
       });
     case "session.select": {
       selectedByViewer.set(viewer, String(event.sessionId));
+      for (const pending of pendingApprovals.values()) {
+        if (pending.sessionId === event.sessionId) ws.send(pending.message);
+      }
       return reply(ws, { type: "permission.mode", sessionId: event.sessionId, mode: "default" });
     }
     case "session.history": {
@@ -248,9 +280,10 @@ function handle(event: Event, ws: Ws) {
       return;
     }
     case "approval.respond": {
-      const resolve = pendingApprovals.get(String(event.approvalId));
+      const pending = pendingApprovals.get(String(event.approvalId));
+      if (!pending || pending.sessionId !== event.sessionId) return;
       pendingApprovals.delete(String(event.approvalId));
-      resolve?.(event.decision === "approve");
+      pending.resolve(event.decision === "approve");
       return;
     }
     case "run.stop": {

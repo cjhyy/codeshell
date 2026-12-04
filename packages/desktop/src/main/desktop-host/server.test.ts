@@ -379,6 +379,7 @@ test("approval snapshots are scoped to the document's current sessions and worke
   request("mine");
   const { HostBusinessCalls } = await import("../../host/composition/business-calls.js");
   const native = new HostBusinessCalls(state.native);
+  expect(await native.run("phone", "approvals/pendingSessions", { sessionIds: ["theirs", "mine"] })).toEqual(["mine"]);
   expect(await native.run("read", "approvals/replay", { scope: "window", owner: 2 })).toEqual([]);
   await expect(
     native.run("deny", "approvals/resolve", { owner: 2, sessionId: "mine", requestId: "r" }),

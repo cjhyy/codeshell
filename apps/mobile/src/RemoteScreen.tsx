@@ -1,11 +1,16 @@
+import Feather from "@expo/vector-icons/Feather";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { type HostTarget } from "./host-target";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  AppState,
   BackHandler,
   FlatList,
   KeyboardAvoidingView,
   Platform,
   Pressable,
+  ScrollView,
   RefreshControl,
   StyleSheet,
   Text,
@@ -19,7 +24,7 @@ import { useRemoteApp, type RemoteApp } from "@codeshell/web/hooks/useRemoteApp"
 import type { MobileProjectMeta, MobileSessionMeta } from "@cjhyy/code-shell-core";
 import { projectForCwd } from "@codeshell/web/lib/format";
 import { remotePlatform } from "@codeshell/web/lib/platform";
-import { HostHome, ProjectList, TerminalList, useTerminalList } from "./HostHome";
+import { HostHome, Row, ProjectList, TerminalList, useTerminalList } from "./HostHome";
 import { ChatItemView } from "./ChatItemView";
 import { SubagentScreen } from "./SubagentScreen";
 import { ApprovalCard } from "./ApprovalCard";
@@ -48,14 +53,16 @@ function projectName(cwd: string | null | undefined): string {
 }
 
 type Page =
-  | { kind: "home" | "sessions" | "projects" | "terminals" }
+  | { kind: "home" | "sessions" | "projects" | "terminals" | "more" }
   | { kind: "project"; key: string };
 
 export function RemoteScreen({
-  origin,
+  target,
+  onSwitchHost,
   onDisconnect,
 }: {
-  origin: string;
+  target: HostTarget;
+  onSwitchHost: () => void;
   onDisconnect: (reason?: string) => void;
 }) {
   const app = useRemoteApp();
@@ -64,9 +71,31 @@ export function RemoteScreen({
   const drafts = useRef(new Map<string, MobileMessageDraft>());
   const [, refreshDraft] = useReducer((revision: number) => revision + 1, 0);
   const [page, setPage] = useState<Page>({ kind: "home" });
-  const [lastSession, setLastSession] = useState(() =>
-    remotePlatform().storage()?.getItem("cs.lastSession"),
-  );
+  const { origin } = target;
+  const environmentId = target.relay?.environmentId ?? app.hostIdentity?.environmentId;
+  const deviceName = target.relay?.name ?? app.hostIdentity?.name ?? new URL(origin).host;
+  const [lastSession, setLastSession] = useState<{ id: string; title?: string } | null>(() => {
+    const id = remotePlatform().storage()?.getItem("cs.lastSession");
+    return id ? { id } : null;
+  });
+  const lastOpenRevision = useRef(0);
+  const sessionKey = environmentId ? "app.lastSession." + environmentId : undefined;
+  useEffect(() => {
+    if (!sessionKey) return;
+    const revision = lastOpenRevision.current;
+    let active = true;
+    void AsyncStorage.getItem(sessionKey)
+      .then((value) => {
+        if (active && revision === lastOpenRevision.current && value) {
+          const item = JSON.parse(value);
+          if (typeof item?.id === "string" && typeof item?.title === "string") setLastSession(item);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [sessionKey]);
   const terminals = useTerminalList(app.terminal, app.status);
   const project =
     page.kind === "project" ? app.projects.find((p) => (p.id ?? p.path) === page.key) : undefined;
@@ -90,20 +119,27 @@ export function RemoteScreen({
     }
   }, [selection, sessionId, app.activeSessionId, app.sessionCreationFailures]);
 
+  const selectedTitle = app.sessions.find((s) => s.id === selection?.id)?.title ?? app.chat.title;
   useEffect(() => {
-    if (selection?.id && selection.id === app.activeSessionId) {
+    if (selection?.id && selection.id === app.activeSessionId && app.status === "online") {
+      lastOpenRevision.current += 1;
+      const remembered = { id: selection.id, title: selectedTitle || "未命名会话" };
       remotePlatform().storage()?.setItem("cs.lastSession", selection.id);
-      setLastSession(selection.id);
+      setLastSession(remembered);
+      if (sessionKey)
+        void AsyncStorage.setItem(sessionKey, JSON.stringify(remembered)).catch(() => {});
     }
-  }, [selection?.id, app.activeSessionId]);
-
+  }, [selection?.id, app.activeSessionId, app.status, selectedTitle, sessionKey]);
   const back = useCallback(() => {
-    if (selection) { app.subagents?.close(); setSelection(undefined); }
-    else if (page.kind === "home") return false;
+    if (selection) {
+      app.subagents?.close();
+      setSelection(undefined);
+    } else if (page.kind === "home") return false;
     else if (page.kind === "project") {
       setPage({ kind: "projects" });
       app.refreshSessions([]);
-    } else setPage({ kind: "home" });
+    } else if (page.kind === "terminals") setPage({ kind: "more" });
+    else setPage({ kind: "home" });
     return true;
   }, [selection, page.kind, app.refreshSessions, app.subagents]);
 
@@ -129,16 +165,53 @@ export function RemoteScreen({
   };
 
   useEffect(() => {
-    if (app.status === "online") app.refreshSessions();
+    if (app.status === "online" && view !== "home") app.refreshSessions();
     // Mirrors the web client: pull the catalog whenever the socket comes online.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [app.status]);
 
-  const logout = () => {
-    app.logout();
-    onDisconnect();
+  useEffect(() => {
+    if (view !== "home" || app.status !== "online") return;
+    const refresh = () => {
+      if (AppState.currentState !== "background" && AppState.currentState !== "inactive")
+        app.refreshSessions([]);
+    };
+    refresh();
+    const timer = setInterval(refresh, 15000);
+    return () => clearInterval(timer);
+  }, [view, app.status, app.refreshSessions]);
+  const leaving = useRef(false);
+  const [endingRelay, setEndingRelay] = useState(false);
+  const logout = async () => {
+    if (leaving.current) return;
+    leaving.current = true;
+    if (target.relay) setEndingRelay(true);
+    try {
+      if ((await app.logout()) !== false) onDisconnect();
+    } finally {
+      leaving.current = false;
+      setEndingRelay(false);
+    }
   };
+  const chooseComputer = target.relay ? logout : onSwitchHost;
 
+  if (target.relay && (app.accountAccessRequired || app.status === "unpaired")) {
+    return (
+      <View style={[ui.screen, styles.center]}>
+        <Text style={ui.title}>请重新验证这台电脑</Text>
+        <Text style={[ui.muted, styles.centerText]}>
+          {endingRelay ? "正在结束授权…" : app.logoutError || deviceName + " 的授权已结束。"}
+        </Text>
+        <Pressable
+          style={ui.button}
+          disabled={endingRelay}
+          onPress={app.logoutError ? logout : onSwitchHost}
+        >
+          <Text style={ui.buttonText}>{app.logoutError ? "重试退出" : "返回我的电脑"}</Text>
+        </Pressable>
+      </View>
+    );
+  }
   if (app.status === "unpaired") {
     return (
       <View style={[ui.screen, styles.center, { paddingTop: insets.top }]}>
@@ -158,22 +231,46 @@ export function RemoteScreen({
     <View style={[ui.screen, { paddingTop: insets.top }]}>
       <Header
         app={app}
-        origin={origin}
+        deviceName={deviceName}
         view={view}
         projectName={project?.name}
         onBack={back}
-        onLogout={logout}
-        onSwitchHost={() => onDisconnect()}
+        onSwitchHost={chooseComputer}
       />
       {app.notice ? <Text style={styles.notice}>{app.notice}</Text> : null}
       {view === "home" ? (
         <HostHome
           app={app}
           lastSession={lastSession}
-          terminals={terminals}
           onOpenSession={openSession}
-          onPage={(kind) => setPage({ kind })}
+          onOpenProject={openProject}
+          onProjects={() => setPage({ kind: "projects" })}
         />
+      ) : view === "more" ? (
+        <ScrollView contentContainerStyle={{ padding: 18, gap: 12 }}>
+          <Text style={styles.sectionTitle}>更多</Text>
+          <Text style={ui.muted}>连接详情</Text>
+          <Text style={ui.text}>
+            {deviceName} · {target.relay ? "账号中继" : "扫码 / 直连"}
+          </Text>
+          <Text style={ui.muted} selectable>
+            {origin}
+          </Text>
+          {terminals && (
+            <Row
+              icon="terminal"
+              title="运行中的终端"
+              detail={terminals.length + " 个终端"}
+              onPress={() => setPage({ kind: "terminals" })}
+            />
+          )}
+          <Row icon="monitor" title="切换电脑" onPress={chooseComputer} />
+          <Row
+            icon="log-out"
+            title={target.relay ? "结束本次授权" : "断开并忘记这台电脑"}
+            onPress={logout}
+          />
+        </ScrollView>
       ) : view === "projects" ? (
         <ProjectList
           projects={app.projects}
@@ -209,88 +306,102 @@ export function RemoteScreen({
       ) : (
         <ActivityIndicator accessibilityLabel="正在打开会话" color={colors.muted} />
       )}
+      {view !== "chat" && (
+        <View style={[styles.tabs, { paddingBottom: Math.max(6, insets.bottom) }]}>
+          {(["home", "sessions", "more"] as const).map((kind, index) => {
+            const active =
+              kind ===
+              (view === "terminals"
+                ? "more"
+                : view === "sessions"
+                  ? "sessions"
+                  : view === "more"
+                    ? "more"
+                    : "home");
+            const label = ["工作台", "历史", "更多"][index];
+            return (
+              <Pressable
+                key={kind}
+                style={styles.tab}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                accessibilityLabel={label}
+                onPress={() => {
+                  if (page.kind === "project") app.refreshSessions([]);
+                  setPage({ kind });
+                }}
+              >
+                <Feather
+                  name={
+                    kind === "home" ? "home" : kind === "sessions" ? "clock" : "more-horizontal"
+                  }
+                  size={21}
+                  color={active ? colors.accent : colors.muted}
+                />
+                <Text style={{ fontSize: 12, color: active ? colors.accent : colors.muted }}>
+                  {label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
     </View>
   );
 }
 
 function Header({
   app,
-  origin,
+  deviceName,
   view,
   projectName,
   onBack,
-  onLogout,
   onSwitchHost,
 }: {
   app: RemoteApp;
-  origin: string;
+  deviceName: string;
   view: Page["kind"] | "chat";
   projectName?: string;
   onBack: () => void;
-  onLogout: () => void;
   onSwitchHost: () => void;
 }) {
-  const online = app.status === "online";
-  const active = app.sessions.find((s) => s.id === app.activeSessionId);
-  const title = {
-    home: "这台电脑",
-    sessions: "全部会话",
-    projects: "项目",
-    project: projectName ?? "项目会话",
-    terminals: "运行中的终端",
-    chat: app.chat.title || active?.title || "新对话",
-  }[view];
+  const top = view === "home" || view === "sessions" || view === "more";
+  const title =
+    view === "chat"
+      ? app.chat.title || app.sessions.find((s) => s.id === app.activeSessionId)?.title || "新对话"
+      : view === "project"
+        ? projectName || "项目会话"
+        : view === "projects"
+          ? "项目"
+          : "运行中的终端";
   return (
     <View style={styles.header}>
-      {view !== "home" ? (
-        <Pressable
-          onPress={onBack}
-          hitSlop={12}
-          accessibilityRole="button"
-          accessibilityLabel="返回上一级"
-        >
-          <Text style={styles.headerAction}>‹ 返回</Text>
-        </Pressable>
-      ) : null}
-      <View style={{ flex: 1, marginHorizontal: 8 }}>
-        <Text style={ui.title} numberOfLines={1}>
-          {title}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={top ? "切换电脑，" + deviceName : "返回上一级，" + title}
+        onPress={top ? onSwitchHost : onBack}
+        style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8, minHeight: 36 }}
+      >
+        <Feather name={top ? "monitor" : "chevron-left"} size={20} color={colors.text} />
+        <Text style={[ui.title, { flexShrink: 1 }]} numberOfLines={1}>
+          {top ? deviceName : title}
         </Text>
-        <View style={ui.row}>
-          <View style={[styles.dot, { backgroundColor: online ? colors.ok : colors.warn }]} />
-          <Text style={ui.muted} numberOfLines={1}>
-            {STATUS_LABEL[app.status]} · {origin.replace(/^https?:\/\//, "")}
-          </Text>
-        </View>
+        {top && <Feather name="chevron-down" size={15} color={colors.muted} />}
+      </Pressable>
+      <View style={ui.row}>
+        <View
+          style={[
+            styles.dot,
+            { backgroundColor: app.status === "online" ? colors.ok : colors.warn },
+          ]}
+        />
+        <Text style={ui.muted}>{STATUS_LABEL[app.status]}</Text>
       </View>
-      {online &&
-      view === "chat" &&
-      app.activeSessionId &&
-      !app.activeRoomId &&
-      app.subagents &&
-      !app.subagents.view ? (
-        <Pressable
-          onPress={() => app.subagents?.open(app.activeSessionId!)}
-          hitSlop={8}
-          accessibilityRole="button"
-        >
-          <Text style={styles.headerAction}>子代理</Text>
+      {app.status === "offline" && (
+        <Pressable onPress={app.reconnectNow} hitSlop={8}>
+          <Text style={styles.headerAction}> 重连</Text>
         </Pressable>
-      ) : null}
-      {!online ? (
-        <View style={ui.row}>
-          <Pressable onPress={onSwitchHost} hitSlop={6} accessibilityRole="button">
-            <Text style={[styles.headerAction, { marginRight: 12 }]}>换电脑</Text>
-          </Pressable>
-          <Pressable onPress={app.reconnectNow} hitSlop={12}>
-            <Text style={styles.headerAction}>重连</Text>
-          </Pressable>
-        </View>
-      ) : view === "home" ? (
-        <Pressable onPress={onLogout} hitSlop={12} accessibilityLabel="断开并忘记这台电脑">
-          <Text style={[styles.headerAction, { color: colors.muted }]}>断开</Text>
-        </Pressable>
-      ) : null}
+      )}
     </View>
   );
 }
@@ -339,6 +450,7 @@ function SessionList({
 
   return (
     <View style={{ flex: 1 }}>
+      {!scoped && <Text style={[styles.sectionTitle, { margin: 16, marginBottom: 0 }]}>历史</Text>}
       <Pressable style={[ui.button, { margin: 12 }]} onPress={() => onOpen()} disabled={!canCreate}>
         <Text style={ui.buttonText}>{scoped ? "在此项目中新建会话" : "新对话"}</Text>
       </Pressable>
@@ -425,7 +537,7 @@ function ChatView({
         style={{ flex: 1 }}
         data={app.chat.items}
         keyExtractor={(item) => item.id}
-        renderItem={({ item }) => <ChatItemView item={item} />}
+        renderItem={({ item }) => <ChatItemView item={item} load={app.loadHistoryDetail} />}
         onScroll={onScroll}
         scrollEventThrottle={64}
         onContentSizeChange={() => {
@@ -519,6 +631,15 @@ function ChatView({
 }
 
 const styles = StyleSheet.create({
+  sectionTitle: { fontSize: 28, color: colors.text, fontWeight: "700" },
+  tabs: {
+    flexDirection: "row",
+    paddingTop: 6,
+    backgroundColor: colors.panel,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+  },
+  tab: { flex: 1, alignItems: "center", justifyContent: "center", gap: 2, minHeight: 44 },
   center: { alignItems: "center", justifyContent: "center", paddingHorizontal: 28 },
   centerText: { textAlign: "center", marginVertical: 20, lineHeight: 20 },
   header: {

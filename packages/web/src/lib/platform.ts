@@ -32,6 +32,9 @@ export interface RemotePlatform {
   hostOrigin(): string;
   /** Whether the account-relay cookie bootstrap applies (browser on https). */
   accountRelay(): boolean;
+  /** A selected account computer must never enter durable pairing. */
+  requireAccountRelay?: boolean;
+  openSocket?(url: string): WebSocket;
   storage(): RemoteKeyValueStore | undefined;
   isHidden(): boolean;
   subscribeLifecycle(handlers: RemoteLifecycleHandlers): () => void;

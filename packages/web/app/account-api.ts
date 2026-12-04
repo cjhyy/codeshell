@@ -278,7 +278,10 @@ export class AccountWebClient {
   private requests = new Set<AbortController>();
   private rootId?: string;
   onSessionLost?: () => void;
-  constructor(private readonly fetcher: typeof fetch = globalThis.fetch.bind(globalThis)) {}
+  constructor(
+    private readonly fetcher: typeof fetch = globalThis.fetch.bind(globalThis),
+    private readonly lockCookies: typeof withAccountCookieLock = withAccountCookieLock,
+  ) {}
   setCsrf(value: string): void {
     this.csrfToken = value;
   }
@@ -348,7 +351,7 @@ export class AccountWebClient {
       value.accessTokenExpiresAt <= Date.now()
     )
       throw new AccountWebError("登录授权结果无效，请重新发起。");
-    return withAccountCookieLock(async () => {
+    return this.lockCookies(async () => {
       if (!live()) {
         await this.revokeTransient(value);
         throw new AccountWebError("账号状态已改变。");
@@ -411,7 +414,7 @@ export class AccountWebClient {
     });
   }
   async restoreSession(renewWindowMs = 5000): Promise<AccountWebSession> {
-    return withAccountCookieLock(async () => {
+    return this.lockCookies(async () => {
       let next = parseAccountSession(await this.request("/session"));
       if (
         next.refreshRequired ||
@@ -426,7 +429,7 @@ export class AccountWebClient {
   }
   async logoutSession(): Promise<AccountWebSession> {
     const expectedRoot = this.rootId;
-    return withAccountCookieLock(async () => {
+    return this.lockCookies(async () => {
       let next = parseAccountSession(await this.request("/session"));
       if (next.refreshRequired) {
         if (next.csrfToken !== this.csrfToken)
@@ -493,7 +496,7 @@ export class AccountWebClient {
       throw new AccountWebError("页面验证尚未完成，请刷新后重试。");
     if (method === "DELETE" && /^\/sessions\/[0-9a-f-]{36}$/.test(path)) {
       const expectedRoot = this.rootId;
-      return withAccountCookieLock(async () => {
+      return this.lockCookies(async () => {
         const next = parseAccountSession(await this.request("/session"));
         if (!next.authenticated || next.session?.id !== expectedRoot)
           throw new AccountWebError("账号状态已改变，请刷新后重试。");

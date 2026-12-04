@@ -6,10 +6,13 @@ browser client's protocol and sync logic directly from `packages/web/src`
 `RemotePlatform` seam in `packages/web/src/lib/platform.ts`; only the UI and
 the platform glue (`src/platform.ts`) live here.
 
-Version 1.0.1. LAN pairing, session list, history, new chat,
-streamed replies, tool cards, approvals / AskUser options, stop, reconnect and
-resume after restart. Not yet: attachments, Markdown rendering, multi-question
-forms, in-app account relay, push notifications, Panels. The connection screen can open the account workbench in the system browser for Passkey-based relay.
+LAN QR pairing and account relay both open the native computer workbench. Resume
+the last conversation on that computer, open waiting approvals, or browse projects
+and history. Tool rows expand on demand to show their original arguments and output.
+Account relay uses the account directory and a short-lived grant for the selected
+computer. System Passkey verification requires a native build with the associated
+domain configured. Expo Go supports the LAN demo. A computer that enables the
+account access passcode also offers that verification method in the app.
 
 ## Layout
 

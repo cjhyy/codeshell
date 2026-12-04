@@ -16,7 +16,10 @@
           "NSAllowsLocalNetworking": true
         },
         "NSLocalNetworkUsageDescription": "连接同一局域网内电脑上的 CodeShell"
-      }
+      },
+      "associatedDomains": [
+        "webcredentials:codeshell.site"
+      ]
     },
     "android": {
       "adaptiveIcon": {

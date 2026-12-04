@@ -11,6 +11,7 @@
  * presents the first computer's device secret.
  */
 import { hostStorageKey, parseHostInput, type HostTarget } from "./host-target";
+import { fetch as nativeFetch } from "expo/fetch";
 import { AppState, Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import NetInfo from "@react-native-community/netinfo";
@@ -30,6 +31,12 @@ const SECRET_KEYS = new Set(["cs.deviceSecret"]);
 const HOST_KEYS = ["cs.deviceId", "cs.deviceSecret", "cs.deviceName", "cs.lastSession"] as const;
 const LAST_HOST_KEY = "app.lastHost";
 
+// React Native supports a third WebSocket argument, absent from the DOM declarations.
+const NativeSocket = WebSocket as unknown as new (
+  url: string,
+  protocols: undefined,
+  options: { headers: Record<string, string> },
+) => WebSocket;
 const secureStoreUsable = Platform.OS !== "web";
 
 async function readPersisted(key: string): Promise<string | null> {
@@ -78,6 +85,26 @@ class HydratedStore implements RemoteKeyValueStore {
   }
 }
 
+/** Keep account/Host cookies on the chosen HTTPS origin, including redirects. */
+export function relayFetch(origin: string): typeof fetch {
+  return async (input, init) => {
+    if (typeof input !== "string" || !input.startsWith("/") || input.startsWith("//"))
+      throw new Error("电脑请求地址无效。");
+    const url = new URL(input, origin);
+    if (url.origin !== origin || url.protocol !== "https:") throw new Error("电脑请求地址无效。");
+    const headers = new Headers(init?.headers);
+    headers.set("Origin", origin);
+    return nativeFetch(url.href, {
+      method: init?.method,
+      body: init?.body,
+      headers,
+      signal: init?.signal,
+      credentials: "include",
+      redirect: "error",
+    }) as unknown as Promise<Response>;
+  };
+}
+
 export async function loadLastHost(): Promise<string | null> {
   const saved = await AsyncStorage.getItem(LAST_HOST_KEY);
   return saved ? (parseHostInput(saved)?.origin ?? null) : null;
@@ -91,13 +118,21 @@ export async function forgetLastHost(): Promise<void> {
 export async function installHostPlatform(target: HostTarget): Promise<void> {
   const store = new HydratedStore(target.origin);
   await store.hydrate();
-  await AsyncStorage.setItem(LAST_HOST_KEY, target.origin);
+  if (!target.relay) await AsyncStorage.setItem(LAST_HOST_KEY, target.origin);
   let pairingToken = target.pairingToken ?? null;
 
   const platform: RemotePlatform = {
     hostOrigin: () => target.origin,
-    // The account relay bootstrap is cookie/page based; the app pairs directly.
-    accountRelay: () => false,
+    accountRelay: () => !!target.relay,
+    requireAccountRelay: !!target.relay,
+    ...(target.relay
+      ? {
+          openSocket: (url: string) =>
+            new NativeSocket(url, undefined, {
+              headers: { Origin: target.origin },
+            }),
+        }
+      : {}),
     storage: () => store,
     isHidden: () => AppState.currentState === "background",
     subscribeLifecycle(handlers) {
@@ -124,8 +159,9 @@ export async function installHostPlatform(target: HostTarget): Promise<void> {
     clearPairingToken: () => {
       pairingToken = null;
     },
-    fetch: (input, init) =>
-      globalThis.fetch(typeof input === "string" ? hostUrl(input) : input, init),
+    fetch: target.relay
+      ? relayFetch(target.origin)
+      : (input, init) => globalThis.fetch(typeof input === "string" ? hostUrl(input) : input, init),
     describeDevice: () =>
       [Device.modelName ?? Device.osName ?? "Phone", "CodeShell App"].filter(Boolean).join(" · "),
     legacyPlatform: () => "",

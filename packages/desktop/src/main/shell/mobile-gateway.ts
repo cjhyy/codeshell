@@ -1,4 +1,7 @@
 import { app, BrowserWindow, ipcMain, safeStorage, shell } from "electron";
+import { hostname } from "node:os";
+import { environmentIdentity } from "@cjhyy/code-shell-server/remote-relay";
+import { codeShellHome } from "@cjhyy/code-shell-core";
 import { resolve } from "node:path";
 import {
   AccessPasscode,
@@ -77,6 +80,10 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     rootDir: resolve(data, "mobile-remote", "uploads"),
   });
   const mobileRemote = new RemoteHostManager({
+    describeHost: async () => ({
+      environmentId: await environmentIdentity(resolve(codeShellHome(), "desktop")),
+      name: hostname(),
+    }),
     accountRelayRecoveryPage,
     nativeModelSelection: true,
     ccRoomModelSelection: true,

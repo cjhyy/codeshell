@@ -32,13 +32,14 @@ export interface RemoteSocket {
   accountAccessRequired?: boolean;
   accountEntryUrl?: string;
   logoutError?: string;
+  hostIdentity?: { name: string; environmentId: string };
   deviceName: string;
   /** Monotonic id of the currently authenticated socket. */
   connectionGeneration: number;
   /** Send only on an authenticated socket, optionally requiring the captured generation. */
   send: (event: MobileClientEvent, expectedGeneration?: number) => boolean;
   /** Manually drop credentials and return to the pairing screen. */
-  logout: () => void;
+  logout: () => void | Promise<boolean>;
   /** Skip the backoff wait and reconnect now (the "立即重连" action). No-op once stopped. */
   reconnectNow: () => void;
 }
@@ -63,6 +64,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
   const [logoutError, setLogoutError] = useState<string>();
   const accountLogoutPending = useRef(false);
   const logoutGeneration = useRef(0);
+  const [hostIdentity, setHostIdentity] = useState<RemoteSocket["hostIdentity"]>();
   const [deviceName, setDeviceName] = useState<string>("");
   const [connectionGeneration, setConnectionGeneration] = useState(0);
   const wsRef = useRef<WebSocket | null>(null);
@@ -98,15 +100,22 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
   const logout = useCallback(() => {
     setLogoutError(undefined);
     const generation = ++logoutGeneration.current;
-    if (hasAccountRelayCredential() || accountLogoutPending.current) {
+    let ended: Promise<boolean> | undefined;
+    if (
+      remotePlatform().requireAccountRelay ||
+      hasAccountRelayCredential() ||
+      accountLogoutPending.current
+    ) {
       accountLogoutPending.current = true;
-      void endAccountRelaySession().then(
+      ended = endAccountRelaySession().then(
         () => {
           if (logoutGeneration.current === generation) accountLogoutPending.current = false;
+          return true;
         },
         () => {
           if (logoutGeneration.current === generation)
             setLogoutError("当前连接已停止，但未能确认服务器退出，请重试退出。");
+          return false;
         },
       );
     } else deviceStore.clearId();
@@ -116,6 +125,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
     remotePlatform().clearPairingToken();
     statusRef.current = "unpaired";
     setStatus("unpaired");
+    return ended;
   }, []);
 
   useEffect(() => {
@@ -221,7 +231,8 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
       // A proactive renewal keeps the old socket usable until its replacement
       // credential is ready. Reconnection then uses the existing read-only resync.
       if (wsRef.current) retire(wsRef.current, false);
-      const ws = new WebSocket(hostWebSocketUrl());
+      const url = hostWebSocketUrl();
+      const ws = remotePlatform().openSocket?.(url) ?? new WebSocket(url);
       let pairingFallback: { token: string; name: string; secretHash: string } | undefined;
       const clearPairingUrl = () => remotePlatform().clearPairingToken();
       wsRef.current = ws;
@@ -301,6 +312,16 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
           return;
         }
         if (obj.type === "auth.ok") {
+          const host = (msg as Extract<MobileServerEvent, { type: "auth.ok" }>).host;
+          setHostIdentity(
+            host &&
+              typeof host.name === "string" &&
+              host.name.length <= 255 &&
+              typeof host.environmentId === "string" &&
+              /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(host.environmentId)
+              ? host
+              : undefined,
+          );
           pairingFallback = undefined;
           clearPairingUrl();
           socketHealth.connected();
@@ -449,6 +470,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
     accountEntryUrl,
     logoutError,
     deviceName,
+    hostIdentity,
     connectionGeneration,
     send,
     logout,

@@ -1,75 +1,189 @@
-import { memo, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import Feather from "@expo/vector-icons/Feather";
+import type { MobileHistoryDetail } from "@cjhyy/code-shell-core";
 import type { ChatItem } from "@codeshell/web/lib/streamReducer";
 import { colors, ui } from "./theme";
 
-const TOOL_RESULT_PREVIEW = 600;
+type Loader = (reference: string) => Promise<MobileHistoryDetail>;
 
-function summarizeArgs(args: Record<string, unknown> | undefined): string {
-  if (!args) return "";
-  for (const key of ["command", "file_path", "path", "pattern", "url", "query", "description"]) {
-    const value = args[key];
-    if (typeof value === "string" && value) return value;
-  }
-  const text = JSON.stringify(args);
-  return text.length > 160 ? `${text.slice(0, 160)}…` : text;
+function Detail({
+  reference,
+  load,
+  children,
+}: {
+  reference?: string;
+  load?: Loader;
+  children: (value?: MobileHistoryDetail) => React.ReactNode;
+}) {
+  const [detail, setDetail] = useState<MobileHistoryDetail>();
+  const [error, setError] = useState("");
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    if (!reference) return;
+    let active = true;
+    setDetail(undefined);
+    setError("");
+    void Promise.resolve()
+      .then(() => {
+        if (!active) return;
+        if (!load) throw new Error("当前连接无法读取详情。");
+        return load(reference);
+      })
+      .then(
+        (v) => {
+          if (active && v) setDetail(v);
+        },
+        (e) => {
+          if (active) setError(e instanceof Error ? e.message : "读取详情失败。");
+        },
+      );
+    return () => {
+      active = false;
+    };
+  }, [reference, load, attempt]);
+  if (!reference || detail) return <>{children(detail)}</>;
+  if (error)
+    return (
+      <View>
+        <Text style={ui.muted}>{error}</Text>
+        <Pressable accessibilityRole="button" onPress={() => retry((n) => n + 1)}>
+          <Text style={styles.action}>重试读取详情</Text>
+        </Pressable>
+      </View>
+    );
+  return (
+    <Text style={ui.muted} accessibilityLiveRegion="polite">
+      正在读取详情…
+    </Text>
+  );
 }
 
-function ToolCard({ item }: { item: Extract<ChatItem, { kind: "tool" }> }) {
-  const [open, setOpen] = useState(false);
-  const detail = item.summary || summarizeArgs(item.args);
-  const status = !item.done ? "运行中" : item.error ? "失败" : "完成";
-  const statusColor = !item.done ? colors.warn : item.error ? colors.err : colors.ok;
-  const result = item.result ?? "";
+function LongText({ text, code = false }: { text: string; code?: boolean }) {
+  const [length, setLength] = useState(4800);
   return (
-    <Pressable
-      style={styles.tool}
-      onPress={() => setOpen((v) => !v)}
-      accessibilityRole="button"
-      accessibilityLabel={`工具 ${item.name} ${status}`}
-    >
-      <View style={ui.row}>
-        <Text style={styles.toolName} numberOfLines={1}>
+    <>
+      <Text selectable style={code ? styles.toolResult : ui.text}>
+        {text.slice(0, length)}
+      </Text>
+      {text.length > length && (
+        <Pressable accessibilityRole="button" onPress={() => setLength((n) => n + 4800)}>
+          <Text style={styles.action}>显示更多</Text>
+        </Pressable>
+      )}
+    </>
+  );
+}
+
+function ToolCard({ item, load }: { item: Extract<ChatItem, { kind: "tool" }>; load?: Loader }) {
+  const [open, setOpen] = useState(false);
+  const status = !item.done ? "运行中" : item.error ? "失败" : "完成";
+  const summary =
+    item.summary ||
+    ["command", "file_path", "path", "pattern", "url", "query", "description"]
+      .map((k) => item.args?.[k])
+      .find((v) => typeof v === "string");
+  return (
+    <View style={styles.tool}>
+      <Pressable
+        style={[ui.row, { minHeight: 38, gap: 7 }]}
+        accessibilityRole="button"
+        accessibilityLabel={item.name + "，" + status + "，" + (open ? "收起详情" : "展开详情")}
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen((v) => !v)}
+      >
+        <Feather name="tool" size={14} color={colors.muted} />
+        <Text numberOfLines={1} style={[ui.muted, { fontWeight: "600" }]}>
           {item.name}
         </Text>
-        <Text style={[styles.toolStatus, { color: statusColor }]}>{status}</Text>
-      </View>
-      {detail ? (
-        <Text style={ui.muted} numberOfLines={open ? undefined : 2}>
-          {detail}
+        <Text numberOfLines={1} style={[ui.muted, { flex: 1 }]}>
+          {typeof summary === "string" ? summary : ""}
         </Text>
-      ) : null}
-      {open && result ? (
-        <Text style={styles.toolResult} selectable>
-          {result.length > TOOL_RESULT_PREVIEW * 10
-            ? `${result.slice(0, TOOL_RESULT_PREVIEW * 10)}\n…`
-            : result}
+        <Text style={{ color: item.error ? colors.err : colors.muted, fontSize: 12 }}>
+          {status}
         </Text>
-      ) : null}
-    </Pressable>
+        <Feather name={open ? "chevron-up" : "chevron-down"} size={14} color={colors.muted} />
+      </Pressable>
+      {open && (
+        <Detail key={item.detailRef ?? "inline"} reference={item.detailRef} load={load}>
+          {(detail) => {
+            const args = detail ? detail.args : item.args;
+            const result = detail ? detail.result : item.result;
+            return (
+              <View style={{ gap: 6, paddingBottom: 8 }}>
+                {args && Object.keys(args).length > 0 && (
+                  <>
+                    <Text style={ui.muted}>参数</Text>
+                    <LongText text={JSON.stringify(args, null, 2)} code />
+                  </>
+                )}
+                <Text style={ui.muted}>结果</Text>
+                <LongText code text={result || (item.done ? "无文本输出" : "等待工具返回…")} />
+              </View>
+            );
+          }}
+        </Detail>
+      )}
+    </View>
   );
 }
 
-function Reasoning({ text }: { text: string }) {
+function CollapsedText({
+  text,
+  reference,
+  load,
+  reasoning = false,
+}: {
+  text: string;
+  reference?: string;
+  load?: Loader;
+  reasoning?: boolean;
+}) {
   const [open, setOpen] = useState(false);
-  return (
-    <Pressable onPress={() => setOpen((v) => !v)} style={styles.reasoning}>
-      <Text style={ui.muted} numberOfLines={open ? undefined : 1}>
-        {open ? text : `思考：${text.replace(/\s+/g, " ")}`}
+  if (!reference && !reasoning)
+    return (
+      <Text style={ui.text} selectable>
+        {text}
       </Text>
-    </Pressable>
+    );
+  return (
+    <View>
+      {!reasoning && !open && (
+        <Text style={ui.text} selectable>
+          {text}
+        </Text>
+      )}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen((v) => !v)}
+      >
+        <Text style={styles.action} numberOfLines={1}>
+          {open ? "收起" : reasoning ? "思考 · " + text : "查看完整消息"}
+        </Text>
+      </Pressable>
+      {open && (
+        <Detail key={reference ?? "inline"} reference={reference} load={load}>
+          {(d) => <LongText text={(reasoning ? d?.reasoning : d?.text) ?? text} />}
+        </Detail>
+      )}
+    </View>
   );
 }
 
-export const ChatItemView = memo(function ChatItemView({ item }: { item: ChatItem }) {
+export const ChatItemView = memo(function ChatItemView({
+  item,
+  load,
+}: {
+  item: ChatItem;
+  load?: Loader;
+}) {
   switch (item.kind) {
     case "user":
       return (
         <View style={styles.userWrap}>
           <View style={styles.userBubble}>
-            <Text style={ui.text} selectable>
-              {item.text}
-            </Text>
+            <CollapsedText text={item.text} reference={item.textDetailRef} load={load} />
             {item.attachments?.length ? (
               <Text style={ui.muted}>{`📎 ${item.attachments.length} 个附件`}</Text>
             ) : null}
@@ -77,22 +191,27 @@ export const ChatItemView = memo(function ChatItemView({ item }: { item: ChatIte
         </View>
       );
     case "assistant":
-      if (!item.text && !item.reasoning) {
+      if (!item.text && !item.reasoning && !item.textDetailRef && !item.reasoningDetailRef) {
         return item.done ? null : <Text style={[ui.muted, styles.block]}>…</Text>;
       }
       return (
         <View style={styles.block}>
           {item.agentId ? <Text style={styles.agentTag}>子任务</Text> : null}
-          {item.reasoning ? <Reasoning text={item.reasoning} /> : null}
-          {item.text ? (
-            <Text style={ui.text} selectable>
-              {item.text}
-            </Text>
+          {item.reasoning || item.reasoningDetailRef ? (
+            <CollapsedText
+              reasoning
+              text={item.reasoning}
+              reference={item.reasoningDetailRef}
+              load={load}
+            />
+          ) : null}
+          {item.text || item.textDetailRef ? (
+            <CollapsedText text={item.text} reference={item.textDetailRef} load={load} />
           ) : null}
         </View>
       );
     case "tool":
-      return <ToolCard item={item} />;
+      return <ToolCard item={item} load={load} />;
     case "subagent":
       return (
         <View style={styles.tool}>
@@ -120,6 +239,7 @@ export const ChatItemView = memo(function ChatItemView({ item }: { item: ChatIte
 });
 
 const styles = StyleSheet.create({
+  action: { color: colors.accent, fontSize: 13, paddingVertical: 8 },
   block: { paddingHorizontal: 14, paddingVertical: 6 },
   userWrap: { alignItems: "flex-end", paddingHorizontal: 12, paddingVertical: 6 },
   userBubble: {
@@ -132,7 +252,7 @@ const styles = StyleSheet.create({
   tool: {
     marginHorizontal: 12,
     marginVertical: 4,
-    padding: 10,
+    paddingHorizontal: 10,
     borderRadius: 10,
     backgroundColor: colors.panel,
     borderWidth: StyleSheet.hairlineWidth,

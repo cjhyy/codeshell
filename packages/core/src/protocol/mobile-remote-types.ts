@@ -452,6 +452,7 @@ export type MobileServerEvent =
     }
   | {
       type: "auth.ok";
+      host?: { environmentId: string; name: string };
       device: TrustedDevicePublic;
       capabilities?: {
         nativeModelSelection?: 1;
@@ -862,6 +863,8 @@ export interface RoomPublic {
 
 /** A desktop session the phone can see + drive (from listDiskSessions). */
 export interface MobileSessionMeta {
+  /** The full approval is replayed by the Host on session selection. */
+  awaitingApproval?: boolean;
   id: string;
   title: string;
   cwd: string;

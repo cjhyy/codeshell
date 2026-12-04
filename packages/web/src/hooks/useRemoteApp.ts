@@ -56,7 +56,11 @@ import {
   type RoomHistoryWindow,
 } from "./roomHistoryPaging.js";
 import type { RoomAttention } from "./roomAttention.js";
-import { useRemoteSubagents, useSubagentNavigation, type RemoteSubagents } from "./useRemoteSubagents.js";
+import {
+  useRemoteSubagents,
+  useSubagentNavigation,
+  type RemoteSubagents,
+} from "./useRemoteSubagents.js";
 import {
   prepareMobileAttachments,
   type MobileComposerAttachment,
@@ -138,6 +142,7 @@ export interface RemoteApp {
   accountAccessRequired?: boolean;
   accountEntryUrl?: string;
   logoutError?: string;
+  hostIdentity?: { name: string; environmentId: string };
   deviceName: string;
   chat: ChatState;
   sessions: MobileSessionMeta[];
@@ -200,7 +205,7 @@ export interface RemoteApp {
     sessionId: string,
     acceptance: OutputHistoryRecoveryAcceptance,
   ) => Promise<OutputHistoryRecoveryResult>;
-  logout: () => void;
+  logout: () => void | Promise<boolean>;
   /** Reconnect immediately instead of waiting for the next backoff retry. */
   reconnectNow: () => void;
   // actions
@@ -3402,6 +3407,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     accountEntryUrl: socket.accountEntryUrl,
     logoutError: socket.logoutError,
     deviceName: socket.deviceName,
+    hostIdentity: socket.hostIdentity,
     chat,
     sessions,
     sessionsHasMore,

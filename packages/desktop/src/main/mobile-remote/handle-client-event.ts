@@ -104,7 +104,7 @@ export interface OrchestratorCtx {
   roomManager?: RoomManager;
   roomHistory?: import("../../shared/room-history.js").RoomHistoryAccess;
   approvalBridge?: Pick<ApprovalBridge, "respond" | "pendingRequests">;
-  pendingApprovals: Pick<MobileApprovalAccess, "find">;
+  pendingApprovals: Pick<MobileApprovalAccess, "find" | "pendingSessions">;
   transcriptSubscriptions?: TranscriptSubscriptionManager;
   getBridge: () => AgentBridge | null;
   mobileSessionCwds: Map<string, string | null>;
@@ -997,6 +997,9 @@ export async function handleClientEvent(
       cursor: event.cursor,
       cwds: event.cwds,
     });
+    const awaitingApproval = new Set(
+      await ctx.pendingApprovals?.pendingSessions?.(sessions.map((s) => s.id)),
+    );
     for (const s of sessions) ctx.mobileSessionCwds.set(s.id, s.cwd || null);
     const activeSessionId = st.selectedSessionId ?? implicitSessionId;
     const replyPage = (page: MobileServerEvent) =>
@@ -1015,6 +1018,7 @@ export async function handleClientEvent(
                 cwd: s.cwd,
                 updatedAt: s.updatedAt,
                 origin: s.origin,
+                ...(awaitingApproval.has(s.id) ? { awaitingApproval: true } : {}),
                 ...(s.model ? { model: s.model } : {}),
                 ...(s.provider ? { provider: s.provider } : {}),
               },
