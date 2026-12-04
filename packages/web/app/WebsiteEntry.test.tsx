@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { ensureMiniDom, flushMicrotasks } from "../src/test-utils/renderHook.js";
+import { ensureMiniDom, flushMicrotasks, waitForRender } from "../src/test-utils/renderHook.js";
 import { WebsiteEntry } from "./WebsiteShell.js";
 
 const originalFetch = globalThis.fetch;
@@ -234,6 +234,7 @@ test("the official homepage renders independently of unavailable Account and Clo
 
 test("the signed-in public workbench opens ordinary chat without a project runtime", async () => {
   const view = await mount("https://codeshell.site/app", "cloud", { role: "member" });
+  await waitForRender("account chat", () => view.calls.includes("/api/v1/account/web/chat"));
   expect(view.calls).toContain("/api/v1/account/web/chat");
   expect(view.calls).not.toContain("/api/v1/account/web/cloud-tickets");
   expect(view.calls).not.toContain("/api/v1/projects");
@@ -267,6 +268,7 @@ test("account settings remain available without creating a Cloud session", async
     role: "member",
     cloudOffline: true,
   });
+  await waitForRender("account overview", () => view.calls.includes("/api/v1/account/web/overview"));
   expect(text(view.container)).toContain("账号资料");
   expect(view.calls).toContain("/api/v1/account/web/overview");
   expect(view.calls.some((path) => path.startsWith("/api/v1/cloud-browser/"))).toBe(false);

@@ -489,6 +489,17 @@ export function ensureMiniDom(): void {
   installed = true;
 }
 
+/** Let React commit an asynchronously imported page before inspecting its content or effects. */
+export async function waitForRender(label: string, ready: () => boolean): Promise<void> {
+  const deadline = Date.now() + 3_000;
+  while (!ready()) {
+    if (Date.now() >= deadline) throw new Error("Timed out waiting for " + label);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+  }
+}
+
 export async function flushMicrotasks(): Promise<void> {
   await Promise.resolve();
   await Promise.resolve();
