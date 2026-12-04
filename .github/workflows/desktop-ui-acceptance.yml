@@ -12,7 +12,13 @@ on:
         options:
           - all
           - web
+          - published-plugins
           - native
+      release_tag:
+        description: "Published release to verify when suite is published-plugins"
+        required: false
+        type: string
+        default: v0.12.0-rc.5
   push:
     branches:
       - "codex/desktop/release-ui-acceptance-*"
@@ -146,6 +152,82 @@ jobs:
             ${{ env.ACCEPTANCE_ROOT }}/subagent-state-failure-retention/browser.*.log
           if-no-files-found: error
           retention-days: 7
+
+  published-plugins:
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'published-plugins'
+    name: released native plugin runtime (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.22.1"
+          package-manager-cache: false
+      - name: download and verify the release asset
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
+          version="${RELEASE_TAG#v}"
+          asset="code-shell-${version}.AppImage"
+          if [[ "$RUNNER_OS" == Windows ]]; then asset="code-shell-Setup-${version}.exe"; fi
+          root="$RUNNER_TEMP/native-plugin-acceptance"
+          mkdir "$root"
+          gh release view "$RELEASE_TAG" --json assets > "$root/assets.json"
+          gh release download "$RELEASE_TAG" --pattern "$asset" --dir "$root"
+          node - "$root" "$asset" "$RELEASE_TAG" <<'NODE'
+          const assert = require('node:assert/strict');
+          const { readFileSync, writeFileSync, createReadStream } = require('node:fs');
+          const { join } = require('node:path');
+          const { createHash } = require('node:crypto');
+          const [root, name, tag] = process.argv.slice(2);
+          const asset = JSON.parse(readFileSync(join(root, 'assets.json'))).assets.find(a => a.name === name);
+          assert.match(asset.digest, /^sha256:[a-f0-9]{64}$/);
+          (async () => {
+            const hash = createHash('sha256');
+            for await (const chunk of createReadStream(join(root, name))) hash.update(chunk);
+            assert.equal('sha256:' + hash.digest('hex'), asset.digest);
+            writeFileSync(join(root, 'asset.json'), JSON.stringify({ tag, name, digest: asset.digest, version: tag.slice(1) }));
+          })().catch(error => { console.error(error); process.exitCode = 1; });
+          NODE
+      - name: exercise the packaged runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          script="$GITHUB_WORKSPACE/packages/desktop/scripts/smoke-packaged-native-plugin.mjs"
+          cd "$RUNNER_TEMP/native-plugin-acceptance"
+          name=$(node -p "require('./asset.json').name")
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            7z x -y -onsis "$name" > extract.log
+            archive=$(find nsis -type f -name 'app-64.7z')
+            test -f "$archive"
+            7z x -y -opackage "$archive" >> extract.log
+            package=package
+          else
+            chmod u+x "$name"
+            "./$name" --appimage-extract > extract.log
+            package=squashfs-root
+          fi
+          node "$script" --app "$package" receipt.json
+          node -e "require('node:assert/strict').equal(require('./receipt.json').appVersion, require('./asset.json').version)"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: published-native-plugin-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/native-plugin-acceptance/asset.json
+            ${{ runner.temp }}/native-plugin-acceptance/receipt.json
+          retention-days: 14
 
   native-ui:
     if: github.event_name != 'workflow_dispatch' || inputs.suite != 'web'
@@ -395,6 +477,11 @@ jobs:
             test "$(stat -c '%u %a' "$sandbox")" = '0 4755'
           done < "$ACCEPTANCE_ROOT/sandbox-paths.txt"
 
+      - name: exercise native plugin subprocesses from the packaged archive
+        timeout-minutes: 3
+        run: |
+          node packages/desktop/scripts/smoke-packaged-native-plugin.mjs --build-receipt "$ACCEPTANCE_ROOT/package/build-receipt.json" "$ACCEPTANCE_ROOT/packaged-native-plugin.json"
+
       - name: measure ten packaged cold starts to first contentful paint
         if: runner.os == 'Windows' || runner.os == 'Linux'
         timeout-minutes: 15
@@ -522,6 +609,7 @@ jobs:
             ${{ env.ACCEPTANCE_ROOT }}/package/electron-builder.local.json
             ${{ env.ACCEPTANCE_ROOT }}/package/build.log
             ${{ env.ACCEPTANCE_ROOT }}/process-metadata/report.json
+            ${{ env.ACCEPTANCE_ROOT }}/packaged-native-plugin.json
             ${{ env.ACCEPTANCE_ROOT }}/packaged-cold-start.json
             ${{ env.ACCEPTANCE_ROOT }}/packaged-cold-start.log
             ${{ env.ACCEPTANCE_ROOT }}/startup.log
@@ -651,6 +739,7 @@ jobs:
             ${{ env.ACCEPTANCE_ROOT }}/package/electron-builder.local.json
             ${{ env.ACCEPTANCE_ROOT }}/package/build.log
             ${{ env.ACCEPTANCE_ROOT }}/process-metadata/report.json
+            ${{ env.ACCEPTANCE_ROOT }}/packaged-native-plugin.json
             ${{ env.ACCEPTANCE_ROOT }}/packaged-cold-start.json
             ${{ env.ACCEPTANCE_ROOT }}/packaged-cold-start.log
             ${{ env.ACCEPTANCE_ROOT }}/startup.log
