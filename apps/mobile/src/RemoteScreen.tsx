@@ -21,6 +21,7 @@ import { projectForCwd } from "@codeshell/web/lib/format";
 import { remotePlatform } from "@codeshell/web/lib/platform";
 import { HostHome, ProjectList, TerminalList, useTerminalList } from "./HostHome";
 import { ChatItemView } from "./ChatItemView";
+import { SubagentScreen } from "./SubagentScreen";
 import { ApprovalCard } from "./ApprovalCard";
 import { MobileMessageDraft } from "./message-draft";
 import { colors, ui } from "./theme";
@@ -97,14 +98,14 @@ export function RemoteScreen({
   }, [selection?.id, app.activeSessionId]);
 
   const back = useCallback(() => {
-    if (selection) setSelection(undefined);
+    if (selection) { app.subagents?.close(); setSelection(undefined); }
     else if (page.kind === "home") return false;
     else if (page.kind === "project") {
       setPage({ kind: "projects" });
       app.refreshSessions([]);
     } else setPage({ kind: "home" });
     return true;
-  }, [selection, page.kind, app.refreshSessions]);
+  }, [selection, page.kind, app.refreshSessions, app.subagents]);
 
   useEffect(() => {
     const listener = BackHandler.addEventListener("hardwareBackPress", back);
@@ -188,6 +189,14 @@ export function RemoteScreen({
           scoped={view === "project"}
           onOpen={(id) => openSession(id, project)}
         />
+      ) : app.subagents?.view?.kind === "session" ? (
+        <SubagentScreen
+          agents={app.subagents}
+          view={app.subagents.view}
+          parentItems={app.chat.items}
+          activeSessionId={app.activeSessionId}
+          online={app.status === "online"}
+        />
       ) : sessionId && sessionId === app.activeSessionId && draft ? (
         <ChatView
           key={sessionId}
@@ -254,6 +263,20 @@ function Header({
           </Text>
         </View>
       </View>
+      {online &&
+      view === "chat" &&
+      app.activeSessionId &&
+      !app.activeRoomId &&
+      app.subagents &&
+      !app.subagents.view ? (
+        <Pressable
+          onPress={() => app.subagents?.open(app.activeSessionId!)}
+          hitSlop={8}
+          accessibilityRole="button"
+        >
+          <Text style={styles.headerAction}>子代理</Text>
+        </Pressable>
+      ) : null}
       {!online ? (
         <View style={ui.row}>
           <Pressable onPress={onSwitchHost} hitSlop={6} accessibilityRole="button">
@@ -366,6 +389,10 @@ function ChatView({
     (a) => !a.sessionId || !app.activeSessionId || a.sessionId === app.activeSessionId,
   );
 
+  useEffect(() => {
+    if (composer.reconcile(app, sessionId)) refreshDraft();
+  }, [composer, app.chat, app.turnQueue, app.activeSessionId, sessionId, refreshDraft, sending]);
+
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     atBottom.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 80;
@@ -427,6 +454,31 @@ function ChatView({
       {approvals.map((approval) => (
         <ApprovalCard key={approval.requestId} approval={approval} respond={app.respondApproval} />
       ))}
+      {app.turnQueue?.target.kind === "session" &&
+        app.turnQueue.target.sessionId === sessionId &&
+        app.turnQueue.entries
+          .filter(
+            (entry) =>
+              entry.ownDevice && (entry.status === "draft" || entry.status === "uncertain"),
+          )
+          .map((entry) => (
+            <View key={entry.id} style={{ paddingHorizontal: 12, paddingVertical: 6 }}>
+              <Text style={ui.muted} numberOfLines={2}>
+                {entry.status === "draft" ? "待重发的草稿" : "等待核对送达记录"} ·{" "}
+                {entry.text || "图片"}
+              </Text>
+              {entry.status === "draft" && (
+                <Pressable
+                  accessibilityRole="button"
+                  style={ui.ghostButton}
+                  disabled={app.status !== "online"}
+                  onPress={() => app.retryQueuedTurn?.(entry.id)}
+                >
+                  <Text style={ui.ghostText}>重新发送</Text>
+                </Pressable>
+              )}
+            </View>
+          ))}
       <View style={[styles.composer, { paddingBottom: Math.max(bottomInset, 8) }]}>
         <TextInput
           style={[ui.input, styles.composerInput]}

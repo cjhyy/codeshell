@@ -1,3 +1,4 @@
+import { DeferredMemoryRecovery } from "../../host/composition/startup-memory-host.js";
 import { externalRuntimeWorkbench } from "../../host/composition/external-runtime-workbench.js";
 import { listBackgroundWorkForUI, cancelBackgroundWorkForUI, observeBackgroundWorkChange } from "@cjhyy/code-shell-core/internal";
 import { HostedExternalRuntimeScopes } from "../../host/composition/external-runtime-scopes.js";
@@ -70,6 +71,7 @@ import { projectRegistryOperations } from "../../host/composition/project-regist
 import { projectTrustOperations } from "../../host/composition/project-trust.js";
 import { catalogOperations } from "../../host/composition/session-catalog.js";
 import { businessRead, noBusinessArguments } from "./business-read.js";
+import { workbenchSettings } from "../../host/composition/workbench-settings.js";
 import { settingsOperations } from "../../host/composition/settings.js";
 import { scopedConfigurationReads } from "./scoped-configuration-reads.js";
 import { configurationReads } from "./configuration-reads.js";
@@ -247,6 +249,7 @@ const segments = hostedMimiSegments(storage, historyWorker, (domain) =>
 const pluginCommandsChanged=(requestId:string)=>parent.postMessage({
   type:"settings-committed",requestId,effects:{panelApps:false,git:false,pet:false,externalVisibility:false,pluginCommands:true}
 });
+const startupMemory = new DeferredMemoryRecovery(new URL("./startup-memory-worker.mjs", import.meta.url));
 const dreams = new HostDreamJobs(new URL("./dream-worker.mjs", import.meta.url));
 const skills=hostedSkills(new URL("./skill-worker.mjs",import.meta.url),pluginCommandsChanged);
 const marketplace=hostedMarketplace(new URL("./marketplace-worker.mjs",import.meta.url),jobs=>parent.postMessage({type:"plugin-jobs",jobs}),pluginCommandsChanged);
@@ -331,6 +334,15 @@ const callExternalRuntime: import("../../shared/external-runtime-rpc.js").CallEx
   if (!runtimeControl) throw Error("External runtime unavailable");
   return runtimeControl.call(route, input, signal);
 };
+const directSettings = workbenchSettings(
+  storage,
+  (options) => catalog.list(options),
+  (context) => {
+    if (!server) throw new Error("Desktop Host unavailable");
+    return server.reserveDocumentCommit(context.identity, context);
+  },
+  (requestId, effects) => parent.postMessage({ type: "settings-committed", requestId, effects }),
+);
 const business = new HostBusinessCalls({
   ...startupOperations,
   ...cookieFileOperations(storage),
@@ -421,6 +433,8 @@ const business = new HostBusinessCalls({
   ...catalogEdits(storage),
   ...memoryOperations(storage, dreams),
   ...projectTrustOperations(storage, externalTrust),
+  "transcripts/mobileInput": async (input) =>
+    (await (await storage).request<"delivered" | "absent" | "unknown">("transcripts/mobileInput", input)) ?? "unknown",
   "transcripts/context": transcriptContextOperation(storage),
   ...sessionFileOperations(
     storage,
@@ -609,6 +623,7 @@ parent.on("message", ({ data, ports }) => {
     closeRemoteTerminals?.();
     terminals.close();
     runKeys.close();
+    directSettings.close();
     runOperations.close();
     attention.close();
     business.close();
@@ -621,6 +636,7 @@ parent.on("message", ({ data, ports }) => {
         historyWorker.close(),
         skills.close(),
         dreams.close(),
+        startupMemory.close(),
         mimiDispatch.close(),
         followUps.close(),
         mimiTasks.close(),
@@ -658,6 +674,7 @@ parent.on("message", ({ data, ports }) => {
       new Map([
         ...desktopHostMethods((options) => catalog.list(options)),
         ...taskHostReads(storage),
+        ["settings/patch", directSettings.method],
         ...externalRuntimeWorkbench(
           (request, current) => {
             if (!worker) throw Error("External runtime admission unavailable");
@@ -766,10 +783,11 @@ parent.on("message", ({ data, ports }) => {
       },
     );
     parent.postMessage({ type: "ready" });
+    startupMemory.schedule();
     return;
   }
 
-  if (runKeys.receive(data)) return;
+  if (runKeys.receive(data) || directSettings.receive(data)) return;
   if (
     isRpcRequest(data) &&
     data.method === "host/readOperationWrappedKey" &&

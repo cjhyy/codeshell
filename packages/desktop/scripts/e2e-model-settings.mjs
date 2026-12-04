@@ -174,7 +174,7 @@ async function installFixture() {
           return scope === "user" ? structuredClone(fixture.settings) : {};
         },
       );
-      handle("settings:set", async (_event, scope, patch) => {
+      const patchUserSettings = async (scope, patch) => {
         const connectionWrite =
           Array.isArray(patch.modelConnections) &&
           patch.modelConnections.every((entry) =>
@@ -201,7 +201,9 @@ async function installFixture() {
         }
         fixture.settingsCommits++;
         fixture.settings = { ...fixture.settings, ...structuredClone(patch) };
-      });
+        return null;
+      };
+      read("settings/patch", "settings:set", ({ scope, patch }) => [scope, patch], patchUserSettings);
       read(
         "settings/project",
         "settings:getConfiguration",

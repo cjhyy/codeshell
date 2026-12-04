@@ -1019,12 +1019,15 @@ contextBridge.exposeInMainWorld("codeshell", {
   /** Authoritative no-repo conversation cwd (~/.code-shell/no-repo) from main.
    *  Renderer must use this, never recompute homedir() itself. */
   noRepoCwd: (): Promise<string> => ipcRenderer.invoke("no-repo:cwd"),
-  updateSettings: (scope: "user", patch: Record<string, unknown>) =>
-    ipcRenderer.invoke("settings:set", scope, patch),
-  updateConfigurationSettings: (
-    target: RendererConfigurationTarget,
-    patch: Record<string, unknown>,
-  ) => ipcRenderer.invoke("settings:setConfiguration", target, patch),
+  updateSettings: async (scope: "user", patch: Record<string, unknown>) => {
+    if (scope !== "user") throw new Error("settings:set is user-scoped");
+    const legacy = () => ipcRenderer.invoke("settings:set", scope, patch);
+    return configurationHost ? configurationHost.patchSettings({ scope, patch }, legacy) : legacy();
+  },
+  updateConfigurationSettings: (target: RendererConfigurationTarget, patch: Record<string, unknown>) => {
+    const legacy = () => ipcRenderer.invoke("settings:setConfiguration", target, patch);
+    return configurationHost ? configurationHost.patchSettings({ scope: "project", target, patch }, legacy) : legacy();
+  },
   setSessionArchived: (id: string, archived: boolean) =>
     ipcRenderer.invoke("sessions:setArchived", id, archived),
   deleteSession: (id: string) => ipcRenderer.invoke("sessions:delete", id),
