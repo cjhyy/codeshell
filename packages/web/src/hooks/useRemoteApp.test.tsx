@@ -1147,6 +1147,27 @@ describe("useRemoteApp session switching recovery", () => {
     }
   });
 
+  test("reselecting or creating a chat retires the old read without revoking the new selection", async () => {
+    const { hook, sent } = await connected(true);
+    try {
+      await act(async () => {
+        hook.result.current.selectSession("previous");
+        hook.result.current.selectSession("previous");
+        hook.result.current.newSession({ projectId: null });
+        await flushMicrotasks();
+      });
+      expect(
+        sent()
+          .map((event) => event.type)
+          .filter((type) =>
+            ["session.select", "session.create", "session.recovery.cancel"].includes(type),
+          ),
+      ).toEqual(["session.select", "session.select", "session.create"]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("foreground keeps a confirmed unsent draft empty until a real send attempt needs reconciliation", async () => {
     const { hook, ws, sent } = await connected(true);
     const now = spyOn(Date, "now").mockReturnValue(1000);
