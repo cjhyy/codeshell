@@ -20,8 +20,14 @@ export class HostScheduler {
     port: MessagePort,
     private readonly engines: Pick<HostAutomationRuns, "run">,
     private readonly startRetryDelays: readonly number[] = [500, 2000, 5000],
+    markChanged?: (id: string) => void,
   ) {
     this.storage = new CronPeer(nodeCronPort(port), async (method, input, signal) => {
+      if (method === "definition" || method === "started") {
+        markChanged?.(String(input));
+        return;
+      }
+      if (method === "deliver") markChanged?.((input as CronNotice).job.id);
       const native = this.native;
       if (!native) throw Error("Native automation services unavailable");
       if (method === "execute") {
@@ -51,13 +57,7 @@ export class HostScheduler {
           return;
         }
       }
-      if (
-        method === "deliver" ||
-        method === "authorize" ||
-        method === "definition" ||
-        method === "started"
-      )
-        return native.call(method, input, signal);
+      if (method === "deliver" || method === "authorize") return native.call(method, input, signal);
       throw Error("Unknown scheduler request");
     });
   }

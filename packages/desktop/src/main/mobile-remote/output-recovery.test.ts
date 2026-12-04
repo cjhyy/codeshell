@@ -699,6 +699,20 @@ const flushMirror = async () => {
   for (let i = 0; i < 12; i++) await Promise.resolve();
 };
 
+test("a hosted cursor is recovered only by viewers selected when its frame was published", async () => {
+  const f = mirrorFixture();
+  await f.select("already-connected");
+  await f.select("new-tab");
+  f.replies.length = 0;
+  const entry = f.snapshots.append("external", { type: "text_delta", text: "selected" });
+  f.service.mirrorHint(
+    { sessionId: "external", seq: entry.seq, epoch: f.snapshots.epoch, ownerWebContentsId: 77 },
+    new Set(["already-connected"]),
+  );
+  await flushMirror();
+  expect(f.replies.map((row) => row.viewer)).toEqual(["already-connected"]);
+});
+
 test("owned mirror targets exact selected viewers, preserving Main seq/epoch and never repeating native frames", async () => {
   const f = mirrorFixture();
   await f.select();

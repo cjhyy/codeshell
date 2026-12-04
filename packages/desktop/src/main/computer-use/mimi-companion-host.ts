@@ -14,6 +14,11 @@ import { CompanionChoreographer, type CompanionPlacementScene } from "./companio
 import type { AppProfileIndex } from "./app-profiles.js";
 import { clearsFieldAtOnce, stagePlacement } from "./stage-model.js";
 import { windowAtPoint } from "./window-at-point.js";
+import {
+  hitsMimiRegion,
+  validPointerRegions,
+  type MimiPointerRegions,
+} from "../../shared/mimi-pointer-regions.js";
 import { petWidgetAlwaysOnTopLevel } from "../pet/pet-widget-geometry.js";
 import { movingAnchorForFeet, movingFeet } from "../pet/mimi-presence-state.js";
 import type { ComputerActivityBus } from "./computer-activity-bus.js";
@@ -50,6 +55,8 @@ export interface MimiCompanionHostOptions {
   isMainWindow(sender: WebContents): boolean;
   /** Mimi chat surfaces allowed to hold foreground input (defaults to main windows). */
   isChatSurface?(sender: WebContents): boolean;
+  /** Native bubble focus can precede its renderer chat-state message. */
+  isBubbleSurface?(sender: WebContents): boolean;
   presence?: MimiCompanionPresenceHooks;
   /**
    * Open the Mimi chat; `prompt` is placed in the composer and sent only with
@@ -82,6 +89,22 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
   let anchor: { x: number; y: number } | undefined;
   let pinned = false;
   let humanActive = false;
+  const ozone =
+    process.platform === "linux" ? app.commandLine?.getSwitchValue("ozone-platform") : undefined;
+  const nativePointer =
+    process.platform !== "linux" ||
+    !(
+      ozone === "wayland" ||
+      (ozone !== "x11" &&
+        (process.env.XDG_SESSION_TYPE === "wayland" || process.env.WAYLAND_DISPLAY))
+    );
+  let regions: MimiPointerRegions | undefined;
+  let pointerTimer: NodeJS.Timeout | undefined;
+  function stopPointerSampling() {
+    clearInterval(pointerTimer);
+    pointerTimer = undefined;
+    regions = undefined;
+  }
   let chatting = false;
   const chatSurfaces = new Set<WebContents>();
   let dragging = false;
@@ -268,13 +291,24 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       window.setOpacity(0);
     } else if (presenting && next.visible && ready && !error) {
       window.setOpacity(1);
-      window.showInactive();
+      if (!window.isVisible()) window.showInactive();
       elevate(window);
     } else window.hide();
   }
 
+  function chatInFront(): boolean {
+    const focused = BrowserWindow.getFocusedWindow();
+    return chatting || Boolean(focused && options.isBubbleSurface?.(focused.webContents));
+  }
+
   function elevate(win: BrowserWindow) {
     if (win.isDestroyed()) return;
+    if (chatInFront()) {
+      // The focused bubble is floating to leave room for the IME. Leave
+      // both the bubble and candidate window above the companion overlay.
+      win.setAlwaysOnTop(false);
+      return;
+    }
     win.setAlwaysOnTop(true, petWidgetAlwaysOnTopLevel(process.platform));
     try {
       win.moveTop();
@@ -348,7 +382,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       win.on("show", () => elevate(win));
       win.on("blur", () => elevate(win));
       win.on("always-on-top-changed", (_event, isAlwaysOnTop) => {
-        if (!isAlwaysOnTop && !disposed) setImmediate(() => elevate(win));
+        if (!isAlwaysOnTop && !disposed && !chatInFront()) setImmediate(() => elevate(win));
       });
       win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       win.webContents.on("will-navigate", (event) => event.preventDefault());
@@ -361,6 +395,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       });
       win.on("closed", () => {
         if (window === win) {
+          stopPointerSampling();
           window = undefined;
           ready = false;
         }
@@ -463,7 +498,10 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     }
     const focused = BrowserWindow.getFocusedWindow();
     const next = !!focused && chatSurfaces.has(focused.webContents);
-    if (chatting === next) return;
+    if (chatting === next) {
+      if (window?.isVisible()) elevate(window);
+      return;
+    }
     chatting = next;
     if (chatRelease) clearTimeout(chatRelease);
     chatRelease = undefined;
@@ -497,12 +535,8 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
   const onChatWindowFocus = () => setImmediate(syncChatFocus);
   app.on("browser-window-focus", onChatWindowFocus);
   app.on("browser-window-blur", onChatWindowFocus);
-  const onInteraction = (event: Electron.IpcMainEvent, phase: unknown) => {
-    if (
-      !ownOverlay(event.sender, event.senderFrame) ||
-      !["hover", "leave", "begin", "end"].includes(String(phase))
-    )
-      return;
+  function applyInteraction(phase: "hover" | "leave" | "begin" | "end") {
+    if ((phase === "hover" && humanActive) || (phase === "leave" && !humanActive)) return;
     if (phase === "hover" || phase === "begin") {
       if (!anchor) {
         const current = state();
@@ -537,6 +571,49 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       window?.setFocusable(false);
     }
     publish();
+  }
+  function samplePointer(): boolean {
+    if (
+      !regions ||
+      !window ||
+      window.isDestroyed() ||
+      !presenting ||
+      !ready ||
+      error ||
+      disposed ||
+      !window.isVisible() ||
+      choreographer.capturing
+    )
+      return false;
+    if (dragging) return true;
+    try {
+      const at = screen.getCursorScreenPoint();
+      const origin = window.getContentBounds();
+      const zoom = window.webContents.getZoomFactor();
+      const hit = hitsMimiRegion(regions, (at.x - origin.x) / zoom, (at.y - origin.y) / zoom);
+      applyInteraction(hit ? "hover" : "leave");
+      return true;
+    } catch {
+      // Some compositors cannot expose a global cursor. Forwarded events still work there.
+      return false;
+    }
+  }
+  const onInteraction = (event: Electron.IpcMainEvent, phase: unknown, value?: unknown) => {
+    if (!ownOverlay(event.sender, event.senderFrame)) return;
+    if (phase === "regions") {
+      if (!nativePointer || !validPointerRegions(value)) return;
+      regions = value;
+      if (value.length && !pointerTimer) pointerTimer = setInterval(samplePointer, 100).unref();
+      if (!value.length) {
+        clearInterval(pointerTimer);
+        pointerTimer = undefined;
+      }
+      samplePointer();
+      return;
+    }
+    if (phase !== "hover" && phase !== "leave" && phase !== "begin" && phase !== "end") return;
+    if ((phase === "hover" || phase === "leave") && samplePointer()) return;
+    applyInteraction(phase);
   };
   const onMove = (event: Electron.IpcMainEvent, point: unknown) => {
     if (!ownOverlay(event.sender, event.senderFrame) || !dragging || !validPoint(point)) return;
@@ -715,6 +792,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
 
   /** Synchronously hide and drop the window. Execution activity keeps flowing. */
   function withdraw(): void {
+    stopPointerSampling();
     presenting = false;
     creationEpoch++;
     creating = undefined;
@@ -920,6 +998,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     },
     async close() {
       disposed = true;
+      stopPointerSampling();
       presenting = false;
       cancelPreview();
       syncCapture();

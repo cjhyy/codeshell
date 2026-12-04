@@ -223,8 +223,7 @@ export function buildPetWidgetActivity(
       longTask?.status === "completed" ||
       longTask?.status === "failed" ||
       longTask?.status === "cancelled";
-    const staleBackgroundWait =
-      session.completionKind === "background_wait" || session.summary === "等待后台结果";
+    const staleBackgroundWait = session.completionKind === "background_wait";
     // The durable task journal is authoritative once it is at least as new as
     // both the Session projection and its pending-decision projection. This
     // prevents a missed/late Session delta from leaving a completed task stuck

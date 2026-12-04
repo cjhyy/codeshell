@@ -82,6 +82,16 @@ export function projectMimiTaskEvent(value: unknown): MimiTaskEvent | undefined 
     case "turn_complete":
       if (typeof event.text === "string") input.summary = extractText(event);
       break;
+    case "runtime_thread_status":
+      if (
+        event.status !== "waiting_approval" &&
+        event.status !== "waiting_input" &&
+        event.status !== "active" &&
+        event.status !== "system_error"
+      )
+        return;
+      input.status = event.status;
+      break;
     case "goal_progress":
       if (typeof event.status === "string") input.status = event.status;
       if (typeof event.gaps === "string") input.gaps = event.gaps;

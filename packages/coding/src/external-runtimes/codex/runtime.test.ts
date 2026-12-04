@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { CodexRuntime, type CodexRuntimeHooks, type CodexRuntimeOptions } from "./runtime.js";
 import type { StreamEvent } from "@cjhyy/code-shell-core/extension";
 import type { McpBridgeHandle } from "../shared/mcp-bridge.js";
@@ -272,6 +272,82 @@ setOnLine((m) => {
     expect(reported.resolvedModel).toBe("first-model");
     expect(unknown.resolvedModel).toBeUndefined();
     expect(requested.resolvedModel).toBe("requested-model");
+  });
+
+  test.each([true, false])(
+    "queries display-only terminals only with experimental capability %s",
+    async (experimentalApi) => {
+      const events: StreamEvent[] = [];
+      const callsFile = join(
+        mkdtempSync(join(tmpdir(), "codex-terminal-report-")),
+        "methods.jsonl",
+      );
+      const script = HAPPY_PATH.replace(
+        "setOnLine((m) => {",
+        `
+      const { appendFileSync } = require("node:fs");
+      setOnLine((m) => {
+        appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify([m.method, m.params]) + "\\n");
+        if (m.method === "thread/backgroundTerminals/list")
+          return send({ id: m.id, result: { data: [
+            { processId: "shell-1", osPid: 12, command: "demo --private-content", cwd: "/private/cwd" },
+            { processId: "invalid\\nrow", osPid: 1 },
+          ], nextCursor: null } });
+    `,
+      );
+      try {
+        const runtime = makeRuntime(script, (event) => events.push(event), { experimentalApi });
+        await runtime.start();
+        await (
+          await runtime.send({ text: "hello" })
+        ).done;
+        const requests = (await Bun.file(callsFile).text())
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        expect(
+          requests.find(([name]) => name === "initialize")[1].capabilities.experimentalApi,
+        ).toBe(experimentalApi);
+        expect(requests.filter(([name]) => name === "thread/backgroundTerminals/list")).toEqual(
+          experimentalApi
+            ? [["thread/backgroundTerminals/list", { threadId: "thread-fake-1", limit: 16 }]]
+            : [],
+        );
+        expect(events.filter((event) => event.type === "runtime_background_terminals")).toEqual(
+          experimentalApi
+            ? [
+                {
+                  type: "runtime_background_terminals",
+                  terminals: [{ processId: "shell-1", pid: 12 }],
+                  hasMore: false,
+                },
+              ]
+            : [],
+        );
+        expect(events.at(-1)).toEqual({ type: "turn_complete", reason: "completed" });
+      } finally {
+        rmSync(dirname(callsFile), { recursive: true, force: true });
+      }
+    },
+  );
+
+  test("transport exit during the optional terminal lookup preserves the completed turn", async () => {
+    const events: StreamEvent[] = [];
+    const runtime = makeRuntime(
+      HAPPY_PATH.replace(
+        'if (m.method === "initialize")',
+        'if (m.method === "thread/backgroundTerminals/list") return process.exit(0);\n  if (m.method === "initialize")',
+      ),
+      (event) => events.push(event),
+    );
+    await runtime.start();
+    await (
+      await runtime.send({ text: "hello" })
+    ).done;
+    expect(events.filter((event) => event.type === "turn_complete")).toEqual([
+      { type: "turn_complete", reason: "completed" },
+    ]);
+    expect(events.some((event) => event.type === "error")).toBe(false);
   });
 
   test("starts a thread and reports the runtime session id", async () => {

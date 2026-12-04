@@ -25,6 +25,17 @@ describe("settings-service", () => {
     }
   }
 
+  it("refuses a malformed company domain before overwriting a working list", async () => {
+    await withCwd(async (cwd) => {
+      const patch = (openHosts: string[]) => ({ pet: { notifications: { openHosts } } });
+      await writeSettings("project", patch(["git.example.com"]), cwd);
+      await expect(writeSettings("project", patch(["github.io"]), cwd)).rejects.toThrow("domains");
+      expect(await readSettings("project", cwd)).toEqual(patch(["git.example.com"]));
+      await writeSettings("project", patch([]), cwd);
+      expect(await readSettings("project", cwd)).toEqual(patch([]));
+    });
+  });
+
   it("degrades a corrupt settings.json to null and backs it up", async () => {
     await withCwd(async (cwd) => {
       const p = resolveSettingsPath("project", cwd);

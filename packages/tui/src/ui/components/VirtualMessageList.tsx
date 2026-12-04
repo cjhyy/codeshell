@@ -29,7 +29,7 @@ import { useVirtualScroll } from "../hooks/useVirtualScroll.js";
 import { useFullscreenMode } from "../fullscreen-mode.js";
 import { computeSliceStart, type AnchorRef } from "../slice-anchor.js";
 
-interface VirtualMessageListProps {
+export interface VirtualMessageListProps {
   entries: ChatEntry[];
   renderEntry: (entry: ChatEntry, key: string, expanded: boolean) => ReactNode;
   /** Terminal width — threaded into MessageRow so width changes invalidate memo. */
