@@ -1250,20 +1250,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             }
           }
           if (event.clientMessageId && event.sessionId && !waiter) {
-            const prepared = preparedMessagesRef.current.get(event.clientMessageId);
-            if (
-              prepared &&
-              !prepared.roomId &&
-              (prepared.sessionId ??
-                uncertainMessageSessionsRef.current.get(event.clientMessageId)) === event.sessionId
-            ) {
-              preparedMessagesRef.current.delete(event.clientMessageId);
-              uncertainMessageSessionsRef.current.delete(event.clientMessageId);
-            }
-            const queued = queuedLocalMessagesRef.current.take(event.clientMessageId, {
-              kind: "session",
-              sessionId: event.sessionId,
-            });
+            const queued = queuedLocalMessagesRef.current.takeAccepted(
+              event.clientMessageId,
+              event.sessionId,
+              preparedMessagesRef.current,
+              uncertainMessageSessionsRef.current,
+            );
             if (
               queued?.target.kind === "session" &&
               !activeRoomIdRef.current &&
@@ -1355,36 +1347,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           const { type: _type, ...state } = event;
           const applied = applyTurnQueueState(turnQueuesRef.current, state);
           if (applied.states !== turnQueuesRef.current) {
-            for (const entry of state.entries) {
-              if (!entry.ownDevice) continue;
-              const id = entry.clientMessageId;
-              const prepared = preparedMessagesRef.current.get(id);
-              const ownsPrepared =
-                prepared &&
-                (state.target.kind === "room"
-                  ? prepared.roomId === state.target.roomId
-                  : !prepared.roomId &&
-                    (prepared.sessionId ?? uncertainMessageSessionsRef.current.get(id)) ===
-                      state.target.sessionId);
-              // Queue ownership can outlive a tab. Retain the text for a future physical receipt.
-              if (
-                state.target.kind === "session" &&
-                (ownsPrepared || entry.status === "uncertain" || entry.status === "draft")
-              )
-                queuedLocalMessagesRef.current.remember(id, {
-                  text: entry.text,
-                  attachments: entry.attachments,
-                  target: state.target,
-                });
-              if (
-                !ownsPrepared ||
-                entry.status === "uncertain" ||
-                messageAckWaitersRef.current.has(id)
-              )
-                continue;
-              preparedMessagesRef.current.delete(id);
-              uncertainMessageSessionsRef.current.delete(id);
-            }
+            queuedLocalMessagesRef.current.observeOwnedEntries(
+              state,
+              preparedMessagesRef.current,
+              uncertainMessageSessionsRef.current,
+              messageAckWaitersRef.current,
+            );
             // Only a current snapshot may retire this tab's pending bubbles.
             queuedLocalMessagesRef.current.retain(state);
             turnQueuesRef.current = applied.states;
