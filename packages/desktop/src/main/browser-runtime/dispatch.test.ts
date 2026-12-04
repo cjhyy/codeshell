@@ -3,6 +3,7 @@ import type { BrowserBridge } from "@cjhyy/code-shell-core";
 import type { BrowserRuntimeLike } from "./runtime.js";
 import {
   beginBrowserRunForSession,
+  forgetBrowserRun,
   beginBrowserRunForStartedRun,
   cancelBrowserActionsForStoppedRun,
   interactiveBrowserRuntimeOwner,
@@ -767,4 +768,50 @@ describe("the panel tabs of a Session's browser", () => {
       releaseChildBrowserRuntime("tabs-parent", child, runtime);
     }
   });
+});
+
+test("an owned runtime reconnects once without replay and a newly started Run has its own allowance", async () => {
+  const session = "owned-browser-timeout-test";
+  let inputs = 0;
+  let reconnected = 0;
+  const bridge = runtimeDispatchTestBridge({
+    click: async () => {
+      inputs++;
+      return { ok: false, code: "TIMEOUT" };
+    },
+    recoverTransport: async () => {
+      reconnected++;
+      return true;
+    },
+  });
+  const runtime: BrowserRuntimeLike = {
+    async acquire(options) {
+      return {
+        ...options,
+        backendKind: "in-app",
+        bridge,
+        canReveal: true,
+        show: async () => {},
+        hide() {},
+        release() {},
+      };
+    },
+    close() {},
+    closeAll() {},
+  };
+  const click = () =>
+    dispatchInteractiveBrowserRuntimeAction(session, { action: "click", ref: "old-ref" }, runtime);
+  try {
+    expect(JSON.parse(await click()).code).toBe("TIMEOUT");
+    expect(JSON.parse(await click()).detail).toContain("Take a fresh snapshot");
+    expect(JSON.parse(await click()).blocker).toMatchObject({ scope: "run" });
+    expect(JSON.parse(await click()).blocker).toMatchObject({ scope: "run" });
+    expect(inputs).toBe(3);
+    expect(reconnected).toBe(1);
+    beginBrowserRunForSession(session, runtime);
+    expect(JSON.parse(await click()).code).toBe("TIMEOUT");
+    expect(inputs).toBe(4);
+  } finally {
+    forgetBrowserRun(session);
+  }
 });

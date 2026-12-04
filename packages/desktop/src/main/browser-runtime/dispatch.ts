@@ -1,3 +1,4 @@
+import { BrowserTimeoutRecovery } from "./timeout-recovery.js";
 /** Runtime-only dispatch for interactive engine sessions. */
 
 import { browserActionBridge } from "../../shared/browser-action-bridge.js";
@@ -91,6 +92,13 @@ export function releaseChildBrowserRuntime(
 
 // The object captured by an in-flight call stays aborted when the next run starts.
 const browserRuns = new Map<string, AbortController>();
+const timeoutRecovery = new WeakMap<
+  AbortSignal,
+  {
+    targets: Map<string, BrowserTimeoutRecovery>;
+    end: AbortController;
+  }
+>();
 
 function browserRun(sessionId: string): AbortController {
   let run = browserRuns.get(sessionId);
@@ -170,7 +178,12 @@ export function beginBrowserRunForSession(
   sessionId: string,
   runtime: Pick<BrowserRuntimeLike, "beginRun"> = browserRuntime,
 ): void {
-  if (browserRuns.get(sessionId)?.signal.aborted) browserRuns.delete(sessionId);
+  const existing = browserRuns.get(sessionId)?.signal;
+  if (existing) {
+    timeoutRecovery.get(existing)?.end.abort();
+    timeoutRecovery.delete(existing);
+    if (existing.aborted) browserRuns.delete(sessionId);
+  }
   runtime.beginRun?.(interactiveBrowserRuntimeOwner(sessionId));
   // A panel tab the user stopped (or closed) blocks only the request that saw it.
   builtInTabClaimBackend.beginRun(sessionId);
@@ -352,6 +365,13 @@ export async function dispatchInteractiveBrowserRuntimeAction(
   panel: SessionPanelTabs = sessionPanelTabs,
 ): Promise<string> {
   const { signal } = browserRun(sessionId);
+  let recoveryRun = timeoutRecovery.get(signal);
+  if (!recoveryRun) {
+    recoveryRun = { targets: new Map(), end: new AbortController() };
+    timeoutRecovery.set(signal, recoveryRun);
+  }
+  const recoverySignal = AbortSignal.any([signal, recoveryRun.end.signal]);
+
   if (signal.aborted) return stopped(request);
   const ownerId = child ? childOwner(sessionId, child) : interactiveBrowserRuntimeOwner(sessionId);
   const lifetime = child ? activeChildOwners.get(ownerId) : undefined;
@@ -433,7 +453,13 @@ export async function dispatchInteractiveBrowserRuntimeAction(
         detail: "child browser run has ended",
       });
     }
-    const resultJson = await dispatchBrowserBridgeAction(request, lease.bridge);
+    const targets = recoveryRun.targets;
+    let recovery = targets.get(ownerId);
+    if (!recovery) targets.set(ownerId, (recovery = new BrowserTimeoutRecovery()));
+    const resultJson = await recovery.run(request.action, lease.bridge, recoverySignal, () =>
+      dispatchBrowserBridgeAction(request, lease.bridge),
+    );
+
     // Switching to the Session's own tab leaves the panel tab only once the
     // runtime has accepted the id, so a wrong id does not drop the selection.
     if (leavePanel && succeeded(resultJson)) builtInTabClaimBackend.clearSession(sessionId);
