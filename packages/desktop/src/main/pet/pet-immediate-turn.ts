@@ -32,7 +32,10 @@ import {
   petDelegationSessionId,
 } from "./pet-work-delegation-host.js";
 
-type Receipts = Pick<PetHostActionReceiptStore, "claim" | "record" | "delegationReceipts">;
+type Receipts = Pick<
+  PetHostActionReceiptStore,
+  "claim" | "record" | "prepareDelegation" | "delegationReceipts"
+>;
 type Candidate = PetReusableSessionCandidate & { workspaceId: string };
 interface Turn {
   sessionId: string;
@@ -167,12 +170,18 @@ export class PetImmediateTurn {
     raw: unknown,
   ): Promise<ImmediateDelegationReceipt> {
     const { turn } = this;
-    const claim = await turn.receipts.claim(turn.sessionId, id, 0, kind);
-    if (!claim.claimed && claim.receipt.kind !== kind)
-      throw Error("Mimi invocation already has different arguments");
-    if (!claim.claimed && claim.receipt.phase === "completed" && !claim.receipt.ok)
-      throw Error(claim.receipt.error);
+    const original = await turn.receipts.prepareDelegation(turn.sessionId, id, kind);
+    if (original.kind !== kind) throw Error("Mimi invocation already has different arguments");
+    if (original.phase === "completed" && !original.ok) throw Error(original.error);
     let submitted = false;
+    const claimStart = async () => (await turn.receipts.claim(turn.sessionId, id, 0, kind)).claimed;
+    const refuse = (error: unknown) =>
+      turn.receipts.record(turn.sessionId, id, 0, {
+        kind,
+        ok: false,
+        error: String(error instanceof Error ? error.message : error).slice(0, 2000),
+        completedAt: Date.now(),
+      });
     try {
       const entry = parsePetWorkDelegation(raw);
       if (
@@ -192,52 +201,59 @@ export class PetImmediateTurn {
         : undefined;
       if (entry.reusableSessionId && (!reusable || reusable.workspaceId !== entry.workspaceId))
         throw Error("Reusable Session is unavailable");
-      const selected = selectPetChatAttachments(await turn.attachments(), entry.objective);
-      if (claim.claimed) {
+      if (original.phase === "prepared") {
         if (reusable && !(await turn.refreshSession(entry.reusableSessionId!, reusable)))
           throw Error("Reusable Session is no longer available for delegation");
+        const selected = selectPetChatAttachments(await turn.attachments(), entry.objective);
         this.assertCurrent();
-        submitted = true;
-        await turn.start({
-          clientMessageId: id,
-          requestClientMessageId: turn.messageId,
-          workspacePath,
-          task: entry.objective,
-          ...(reusable && { targetSessionId: reusable.sessionId }),
-          ...(selected.length && {
-            inputAttachments: { cwd: turn.cwd, sessionId: turn.sessionId, attachments: selected },
-          }),
-          ...(turn.target && { completionTarget: turn.target }),
-        });
+        if (await claimStart()) {
+          this.assertCurrent();
+          submitted = true;
+          await turn.start({
+            clientMessageId: id,
+            requestClientMessageId: turn.messageId,
+            workspacePath,
+            task: entry.objective,
+            ...(reusable && { targetSessionId: reusable.sessionId }),
+            ...(selected.length && {
+              inputAttachments: { cwd: turn.cwd, sessionId: turn.sessionId, attachments: selected },
+            }),
+            ...(turn.target && { completionTarget: turn.target }),
+          });
+        }
       }
     } catch (error) {
-      if (claim.claimed) {
-        // Once submitted, only the task ledger can distinguish refusal from a lost response.
-        const task = submitted ? await turn.readTask(petDelegationTaskId(id)) : undefined;
-        if (!submitted || (task?.status === "failed" && !task.startedAt && !task.runId)) {
-          await turn.receipts.record(turn.sessionId, id, 0, {
-            kind,
-            ok: false,
-            error: String(error instanceof Error ? error.message : error).slice(0, 2000),
-            completedAt: Date.now(),
-          });
-          throw error;
-        }
-        if (!task?.startedAt && !task?.runId)
-          throw Error(
-            "The original launch is awaiting confirmation. Check its task ledger before taking further action.",
-            { cause: error },
-          );
-      } else throw error;
+      if (!submitted) {
+        this.assertCurrent();
+        if (original.phase === "prepared" && (await claimStart())) await refuse(error);
+        throw error;
+      }
+      // The target may already have admitted the original input before its reply was lost.
+      const task = await turn.readTask(petDelegationTaskId(id));
+      if (!task?.startedAt && !task?.runId && task?.status !== "failed")
+        throw Error(
+          "The original launch is awaiting confirmation. Check its task ledger before taking further action.",
+          { cause: error },
+        );
     }
     const task = await turn.readTask(petDelegationTaskId(id));
+    if (
+      task?.originClientMessageId === id &&
+      task.status === "failed" &&
+      !task.startedAt &&
+      !task.runId
+    ) {
+      const reason = task.lastError ?? "The original delegation was not accepted";
+      await refuse(reason);
+      throw Error(reason);
+    }
     if (
       !task?.clientMessageId ||
       task.originClientMessageId !== id ||
       (!task.startedAt && !task.runId)
     )
       throw Error("The original launch is awaiting confirmation");
-    if (claim.claimed || claim.receipt.phase === "claimed")
+    if (original.phase !== "completed")
       await turn.receipts.record(turn.sessionId, id, 0, {
         kind,
         ok: true,

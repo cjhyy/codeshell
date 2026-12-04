@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -173,3 +175,32 @@ test("manager retries recover exact launches, journal refusals and keep later ca
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test.each(["registered", "claimed", "admitted", "recorded"])(
+  "recovers the original delegation after process exit at %s",
+  async (boundary) => {
+    const directory = await mkdtemp(join(tmpdir(), "mimi-delegation-restart-"));
+    const fixture = fileURLToPath(
+      new URL("../../../scripts/fixtures/mimi-delegation-restart.ts", import.meta.url),
+    );
+    try {
+      for (const [mode, expected] of [
+        ["terminate", 86],
+        ["replay", 0],
+      ] as const) {
+        const child = spawnSync(process.execPath, [fixture, directory, boundary, mode], {
+          encoding: "utf8",
+          timeout: 10000,
+        });
+        if (child.error) throw child.error;
+        expect({ status: child.status, error: child.stderr }).toEqual({
+          status: expected,
+          error: "",
+        });
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+  25000,
+);

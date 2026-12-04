@@ -53,6 +53,8 @@ export function storedMimiTurns(dir: string) {
   return async ({ cmd, permit }: { cmd: MimiTurnStorageCommand; permit: Int32Array }) =>
     grants.run(permit, async () => {
       switch (cmd.action) {
+        case "prepareDelegation":
+          return usingLedger(cmd.args[1], cmd.args[2], (ledger) => ledger.prepareDelegation(...cmd.args));
         case "delegationReceipts":
           return usingLedger(cmd.args[1], "launch:", (ledger) =>
             ledger.delegationReceipts(...cmd.args),

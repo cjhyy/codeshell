@@ -396,7 +396,7 @@ export interface PetDispatchOptions {
    * one.
    */
   hostActionReceipts?: Pick<PetHostActionReceiptStore, "claim" | "record"> &
-    Partial<Pick<PetHostActionReceiptStore, "delegationReceipts">>;
+    Partial<Pick<PetHostActionReceiptStore, "delegationReceipts" | "prepareDelegation">>;
   /** Mimi's own recent briefs / heartbeat for the conversation a chat turn answers. */
   recentProactive?: PetRecentProactiveSource;
   /** Whose turn it is, for Mimi's notice tools (shown and readable only in the owner's). */
@@ -1541,7 +1541,8 @@ export class PetDispatchService {
           !command.hostWake &&
           !receipt &&
           !command.source?.unstableMessageId &&
-          receipts?.delegationReceipts &&
+          receipts?.prepareDelegation &&
+          receipts.delegationReceipts &&
           readTask &&
           this.options.startWorkSession
             ? await PetImmediateTurn.open({
@@ -1555,6 +1556,7 @@ export class PetDispatchService {
                 reusable: reusableSessionById,
                 disclosed: petReusableSessions,
                 receipts: {
+                  prepareDelegation: receipts.prepareDelegation.bind(receipts),
                   claim: receipts.claim.bind(receipts),
                   record: receipts.record.bind(receipts),
                   delegationReceipts: receipts.delegationReceipts.bind(receipts),

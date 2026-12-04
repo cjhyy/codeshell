@@ -40,7 +40,7 @@ export interface PetHostActionReceipt {
   kind: string;
   ok: boolean;
   /** A claimed action may have run; it must never be executed again blindly. */
-  phase?: "claimed" | "completed";
+  phase?: "prepared" | "claimed" | "completed";
   /** Mirrors PetHostActionExecution.result so a receipt replays as-is. */
   result?: Record<string, unknown>;
   error?: string;
@@ -169,6 +169,28 @@ export class PetHostActionReceiptStore {
     return rows;
   }
 
+  /** Persist a delegation identity before it is eligible to contact the target. */
+  prepareDelegation(sessionId: string, id: string, kind: string): Promise<PetHostActionReceipt> {
+    if (
+      !/^mimi-launch-v1:[a-f0-9]{64}:[a-f0-9]{64}$/u.test(id) ||
+      !/^launch:[a-f0-9]{64}$/u.test(kind)
+    )
+      throw Error("Invalid Mimi delegation identity");
+    const key = receiptKey(sessionId, id, 0);
+    return this.mutate((entries) => {
+      const previous = entries.get(key);
+      if (previous) return previous;
+      const prepared: PetHostActionReceipt = {
+        kind,
+        ok: false,
+        phase: "prepared",
+        completedAt: Date.now(),
+      };
+      entries.set(key, prepared);
+      return prepared;
+    });
+  }
+
   /**
    * Atomically reserve one action before its external side effect starts.
    * A surviving claim means the previous process may already have performed
@@ -192,7 +214,8 @@ export class PetHostActionReceiptStore {
     }
     return await this.mutate((entries) => {
       const receipt = entries.get(key);
-      if (receipt) return { claimed: false, receipt };
+      if (receipt && !(receipt.phase === "prepared" && receipt.kind === kind))
+        return { claimed: false, receipt };
       entries.set(key, {
         kind,
         ok: false,
@@ -224,7 +247,7 @@ export class PetHostActionReceiptStore {
         // deleting it would permit an unsafe replay. Bound only completed
         // history and tolerate a larger file if many uncertain claims exist.
         const completed = [...entries.entries()]
-          .filter(([, value]) => value.phase !== "claimed")
+          .filter(([, value]) => value.phase === undefined || value.phase === "completed")
           .sort((left, right) => left[1].completedAt - right[1].completedAt);
         for (const [key] of completed.slice(0, entries.size - MAX_RECEIPTS)) {
           entries.delete(key);
@@ -306,7 +329,10 @@ function isReceipt(value: unknown): value is PetHostActionReceipt {
     receipt.kind.length <= MAX_RECEIPT_KIND_LENGTH &&
     !/[\u0000-\u001f\u007f]/u.test(receipt.kind) &&
     typeof receipt.ok === "boolean" &&
-    (receipt.phase === undefined || receipt.phase === "claimed" || receipt.phase === "completed") &&
+    (receipt.phase === undefined ||
+      receipt.phase === "prepared" ||
+      receipt.phase === "claimed" ||
+      receipt.phase === "completed") &&
     (receipt.result === undefined ||
       (Boolean(receipt.result) &&
         typeof receipt.result === "object" &&
