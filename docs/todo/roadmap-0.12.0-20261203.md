@@ -539,6 +539,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 - **WE-2（工作台命令与设置，待 CI）**：[工作台快捷键 #596](https://github.com/cjhyy/codeshell/pull/596)。⌘/Ctrl + K 搜索命令，P 搜索会话，B 切换侧栏，1–9 切换会话。外观与快捷键设置支持直接打开，返回后保留草稿。68 项定向测试通过。Chromium 验证了 9 个输入导航场景，设置页覆盖 8 种布局、11 项行为。
 - **WE-2（技能提及，待 CI）**：[网页技能提及 #597](https://github.com/cjhyy/codeshell/pull/597)。Web 与桌面复用同一个提及解析器。真实浏览器验证当前工作区已启用技能、句中光标、键盘和点击补全、输入法及实际发送的任务文本。28 个定向测试、Web 和 Desktop 类型检查、10 个包及 60 个类型入口已通过。项目文件提及和斜杠命令仍待实现。
 - **WE-3（账号与 Web 外观，待 CI）**：网页可选同步到账号或仅此设备。使用独立 HTTPS 实例、两个浏览器和原生接口完成 49 次账号请求，验证双向更新、退出换号和并发写入。过期版本实际返回 412，采用远端值后两端一致。网页 75 项定向与架构测试通过。服务全量测试 887 项通过、1 项跳过，旧版数据库备份恢复兼容检查通过。语言与桌面消费仍待完成。[账号服务 #85](https://github.com/cjhyy/codeshell-services/pull/85) · [网页 #601](https://github.com/cjhyy/codeshell/pull/601)
+- **WE-3（网页语言与面板，待 CI）**：账号资料、偏好、导航和外观菜单可随账号或本机使用中英文。两个独立浏览器与原生账号接口完成 58 次 HTTPS 请求，验证语言同步、仅此设备、清除语言后保留主题。已打开面板会收到新的语言与主题，原目录选择和同一面板实例均保留；三个尺寸的 Chromium 回归通过。桌面账号同步和其余网页文案仍待接入。[网页语言 #602](https://github.com/cjhyy/codeshell/pull/602)
 - **WE-4**：固定一个候选版本测端到端延迟；Linux、Windows 正式包；反向代理；Web 拆包（vite 现在没拆）。
 - **WE-4（拆包与本机反代已验，待 CI）**：[Web 拆包 #593](https://github.com/cjhyy/codeshell/pull/593)。提交 `85c157225` 的首屏 JavaScript 从 gzip 378,385 字节降至 105,183 字节，CSS 从 27,802 降至 13,370 字节。Chromium 在实际 Hub 登录后遇到旧工作台资源 404，可手动刷新并恢复原账号；聊天时未加载终端。以 1,000 个历史目录、每条 16 KiB 附加状态预热后各测五轮，登录并读完历史首页的中位数为直连 101.75 ms、本机 Caddy HTTPS 99.90 ms。两条路径都完成了已认证 WebSocket 握手并返回相同的深页数据。正式 Linux、Windows 包与实体手机弱网仍待验收。
 - **WE-4（安装包验收）**：[跨平台检查 #594](https://github.com/cjhyy/codeshell/pull/594)。Linux arm64 从隔离 npm 安装目录实际启动 `85c157225` 的 Hub，核对四个分包，完成登录、深页历史与 WebSocket 握手。预热后一组五次登录至首页的中位数为 63.02 ms。Windows Server 2022 与 Ubuntu 24.04 x64 已在同一提交 `847424a21` 通过[安装包验收](https://github.com/cjhyy/codeshell/actions/runs/47278106327)。每台均安装 10 个 tarball，登录并读取首页的中位数分别为 128.02 ms、110.06 ms，深页分别为 71.35 ms、20.75 ms。Linux arm64 另已从该功能提交的根 Dockerfile 构建并验证默认入口。最终候选与实体手机弱网仍须复跑。
@@ -662,7 +663,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 - R03：弹窗导航守卫、openExternal 校验。
 
 **原生插件**
-- 已在已发布的 `0.12.0-rc.5` 上验证 macOS arm64 与 Ubuntu x64。用包内 Electron、app.asar 和默认插件进程入口，连续中断三个进程触发熔断，再验证重启、撤权、重新批准和五个进程退出。Windows 首跑停在临时目录的长短名比对，已修正并发起复测。最终候选需复跑。[验收脚本 #599](https://github.com/cjhyy/codeshell/pull/599) · [Linux 实测](https://github.com/cjhyy/codeshell/actions/runs/47282873095/job/144872473587) · [Windows 复测](https://github.com/cjhyy/codeshell/actions/runs/47286192021)
+- 已在已发布的 `0.12.0-rc.5` 上验证 macOS arm64、Windows x64 和 Ubuntu x64。三平台均使用包内 Electron、app.asar 和默认插件进程入口，连续三次异常退出触发熔断，重启、撤权与重新批准生效，五个子进程全部退出。Windows NSIS 与 Linux AppImage 均已核对发布资产 SHA-256，并保存包内 app.asar 摘要。最终候选需复跑。[验收脚本 #599](https://github.com/cjhyy/codeshell/pull/599) · [Windows 实测](https://github.com/cjhyy/codeshell/actions/runs/47286192021/job/144883335069) · [Linux 实测](https://github.com/cjhyy/codeshell/actions/runs/47282873095/job/144872473587)
 
 - 杀进程与熔断、撤销后重新批准。
 - 打包应用里插件进程能起来。
