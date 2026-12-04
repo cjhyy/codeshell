@@ -147,7 +147,12 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
   private cancelWaits = new AbortController();
   private tail: Promise<unknown> = Promise.resolve();
   private inspector?: ReturnType<typeof createPuppeteerInspector>;
-  private readonly onDocumentChange = () => this.resetRefs();
+  /** A timed-out frame may still be running its protocol request. Wait for it to settle before another read. */
+  private readonly childReads = new WeakMap<Frame, object>();
+  private readonly onDocumentChange = (frame: Frame) => {
+    this.childReads.delete(frame);
+    this.resetRefs();
+  };
   private readonly onClose = () => this.dispose();
   private readonly onAbort = () => this.dispose();
 
@@ -967,8 +972,8 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
     const deadline = Date.now() + OBSERVATION_BUDGET_MS;
     const values: T[] = [];
     const warnings: string[] = [];
-    const frames = this.page.frames();
     const mainFrame = this.page.mainFrame();
+    const frames = [mainFrame, ...this.page.frames().filter((frame) => frame !== mainFrame)];
     for (const [index, frame] of frames.entries()) {
       if (stop?.()) break;
       const isMain = frame === mainFrame;
@@ -981,43 +986,53 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
         isMain ? MAIN_FRAME_BUDGET_MS : CHILD_FRAME_BUDGET_MS,
         deadline - Date.now(),
       );
-      const frameDeadline = Date.now() + budget;
       const label = isMain ? "main frame" : `child frame ${index}`;
       try {
-        if (!isMain) {
-          // Inspect the iframe element in its parent, without waiting for a
-          // hidden child's own execution context. Keep offscreen visible
-          // frames eligible: they may contain the next part of a document.
-          const visible = await observeWithin(
-            (async () => {
-              const element = await frame.frameElement();
-              if (!element) return false;
-              try {
-                return await element.evaluate((node) => {
-                  const rect = node.getBoundingClientRect();
-                  const style = getComputedStyle(node);
-                  return (
-                    rect.width > 0 &&
-                    rect.height > 0 &&
-                    style.display !== "none" &&
-                    style.visibility !== "hidden"
-                  );
-                });
-              } finally {
-                await element.dispose();
-              }
-            })(),
-            budget,
-            `${label} visibility`,
-          );
-          if (!visible) continue;
+        let value: T;
+        if (isMain) {
+          value = await observeWithin(read(frame), budget, label, disposeLate);
+        } else {
+          if (this.childReads.has(frame)) {
+            warnings.push(`${label} has not finished its earlier observation`);
+            continue;
+          }
+          const token = {};
+          let expired = false;
+          this.childReads.set(frame, token);
+          const pending = (async () => {
+            const element = await frame.frameElement();
+            if (!element) return undefined;
+            let visible: boolean;
+            try {
+              visible = await element.evaluate((node) => {
+                const rect = node.getBoundingClientRect();
+                const style = getComputedStyle(node);
+                return (
+                  rect.width > 0 &&
+                  rect.height > 0 &&
+                  style.display !== "none" &&
+                  style.visibility !== "hidden"
+                );
+              });
+            } finally {
+              await element.dispose();
+            }
+            if (!visible || expired || this.disposed || this.childReads.get(frame) !== token)
+              return undefined;
+            return { value: await read(frame) };
+          })();
+          const clear = () => {
+            if (this.childReads.get(frame) === token) this.childReads.delete(frame);
+          };
+          void pending.then(clear, clear);
+          const observed = await observeWithin(pending, budget, label, (late) => {
+            if (late) disposeLate?.(late.value);
+          }).finally(() => {
+            expired = true;
+          });
+          if (!observed) continue;
+          value = observed.value;
         }
-        const value = await observeWithin(
-          read(frame),
-          Math.min(frameDeadline, deadline) - Date.now(),
-          label,
-          disposeLate,
-        );
         try {
           this.checkActive();
           accept?.(value, frame);
