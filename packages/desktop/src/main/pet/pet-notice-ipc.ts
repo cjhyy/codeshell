@@ -53,6 +53,7 @@ export interface PetNoticeControls {
 }
 
 export interface PetNoticeControlsDeps {
+  bindings?: NoticeRuleUpdaterDeps["bindings"];
   notices: Pick<
     PetNoticeWiring,
     | "ruleStore"
@@ -206,6 +207,7 @@ export function createPetNoticeControls(deps: PetNoticeControlsDeps): PetNoticeC
   };
 
   const listSource: NoticeRuleUpdaterDeps = {
+    bindings: deps.bindings,
     rules: store,
     settings: () => notices.settingsView(),
     channels,

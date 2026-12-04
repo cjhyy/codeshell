@@ -41,10 +41,7 @@ export function workspaceIdForBucket(bucket: string): string {
 /**
  * Session ↔ workspace bindings.
  *
- * Kept as a plain in-memory registry with no persistence and no Electron
- * types: the desktop holds one instance, and a server would hold its own (see
- * §7.2 — only TabControl actually needs shared storage, because only it must
- * be mutually exclusive across processes).
+ * Each host keeps its own in-memory registry of project browser bindings.
  */
 export class BrowserWorkspaceRegistry {
   private readonly bySession = new Map<string, SessionBrowserBinding>();

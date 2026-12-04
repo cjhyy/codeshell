@@ -264,35 +264,35 @@ export async function scanSessionDirectories(
 
 /** Only filesystem custody. Core retains activity ordering, filters, cursor and tail previews. */
 export function sessionListStorage(root: string) {
+  const readCandidate = (id: string, directoryChecked: boolean) => {
+    if (id.startsWith(".pending-") || id.startsWith("qchat-")) return;
+    try {
+      assertSessionFileId(id);
+      if (!directoryChecked) directory(fs.lstatSync(join(root, id)));
+      const state = ordinary(fs.lstatSync(join(root, id, "state.json")), 1024 * 1024);
+      let transcript: fs.Stats | undefined;
+      try {
+        transcript = ordinary(
+          fs.lstatSync(join(root, id, "transcript.jsonl")),
+          Number.MAX_SAFE_INTEGER,
+        );
+      } catch (error) {
+        if (!["ENOENT", "EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? ""))
+          throw error;
+      }
+      return {
+        dir: id,
+        lastActiveAt: transcript?.mtimeMs ?? state.mtimeMs,
+        transcriptExists: !!transcript,
+      };
+    } catch {
+      return;
+    }
+  };
   return {
+    candidate: (id: string) => readCandidate(id, false),
     candidates: () =>
-      scanSessionDirectoriesSync(root).flatMap(({ id }) => {
-        if (id.startsWith(".pending-") || id.startsWith("qchat-")) return [];
-        try {
-          const state = ordinary(fs.lstatSync(join(root, id, "state.json")), 1024 * 1024);
-          let transcript: fs.Stats | undefined;
-          try {
-            transcript = ordinary(
-              fs.lstatSync(join(root, id, "transcript.jsonl")),
-              Number.MAX_SAFE_INTEGER,
-            );
-          } catch (error) {
-            if (
-              !["ENOENT", "EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")
-            )
-              throw error;
-          }
-          return [
-            {
-              dir: id,
-              lastActiveAt: transcript?.mtimeMs ?? state.mtimeMs,
-              transcriptExists: !!transcript,
-            },
-          ];
-        } catch {
-          return [];
-        }
-      }),
+      scanSessionDirectoriesSync(root).flatMap(({ id }) => readCandidate(id, true) ?? []),
     readState: (id: string, maximumBytes: number) =>
       readSessionListStateSync(root, id, maximumBytes),
   };

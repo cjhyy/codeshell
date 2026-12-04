@@ -80,7 +80,7 @@ async function seedFixture() {
   );
   await writeFile(
     join(isolated.codeShellHome, "settings.json"),
-    `${JSON.stringify({ autoUpdates: false, featureFlags: { computer_use_cua: true } }, null, 2)}\n`,
+    `${JSON.stringify({ autoUpdates: false, featureFlags: { computer_use_cua: true, optimization_lab: false } }, null, 2)}\n`,
     { mode: 0o600 },
   );
   await writeFile(
@@ -160,6 +160,29 @@ async function openSettings(win) {
   await win
     .getByRole("navigation", { name: /设置导航|Settings navigation/i })
     .waitFor({ state: "visible", timeout: 20_000 });
+}
+
+async function checkNativePluginSwitch(win, scope) {
+  const nav = win.getByRole("navigation", { name: /设置导航|Settings navigation/i });
+  await nav.getByRole("button", { name: /^(扩展|Extensions)$/i }).click();
+  const name = /运行已授权的原生插件|Run approved native plugins/i;
+  const toggle = win.getByRole("switch", { name });
+  if (scope === "project") {
+    assert((await toggle.count()) === 0, "Project settings exposed the user-wide native plugin switch");
+    return;
+  }
+  for (const enabled of [false, true]) {
+    await win.getByRole("switch", { name, checked: !enabled }).waitFor();
+    await toggle.click();
+    await win.getByRole("switch", { name, checked: enabled }).waitFor();
+    const saved = JSON.parse(await readFile(join(isolated.codeShellHome, "settings.json"), "utf8"));
+    assert(saved.featureFlags.native_plugins === enabled, "Native plugin choice was not persisted");
+    assert(saved.featureFlags.optimization_lab === false, "Changing native plugins lost another feature flag");
+    if (!enabled) {
+      const status = await win.evaluate(() => window.codeshell.nativePluginRuntime("status"));
+      assert(status.kind === "off", "Native plugin status did not read the saved user switch");
+    }
+  }
 }
 
 async function openProjectSettings(win) {
@@ -601,13 +624,15 @@ require("node:module").syncBuiltinESMExports();
   await assertNoHorizontalOverflow(win, "global capability overview");
   await screenshot(win, "settings-capabilities.png");
 
+  await checkNativePluginSwitch(win, "user");
   await checkDataSourceAdds(app, win);
   await checkShortcuts(win);
 
   await win.getByRole("button", { name: /外观|Appearance/i }).click();
   await win.getByRole("heading", { name: /外观|Appearance/i }).waitFor({ state: "visible" });
   await openProjectSettings(win);
-  // Project navigation above remembered its data-sources module for this visit.
+  await checkNativePluginSwitch(win, "project");
+  // Open the overview explicitly after visiting the project extension settings.
   await win
     .getByRole("navigation", { name: /设置导航|Settings navigation/i })
     .getByRole("button", { name: /项目概览|Project overview/i, exact: true })

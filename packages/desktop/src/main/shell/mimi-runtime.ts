@@ -30,6 +30,8 @@ import { hostedExternalGoalNoticeSource } from "../pet/pet-notice-goal-reconcile
 import { createPetNoticeControls, type PetNoticeControls } from "../pet/pet-notice-ipc.js";
 import { wireMimiNoticeTools } from "../pet/pet-mimi-notice-tools.js";
 import { createPetFollowUpRules } from "../pet/pet-follow-up-rules.js";
+import { judgeNoticeImportance } from "../pet/pet-notice-importance.js";
+import { createReplyModels } from "../pet/pet-notice-reply-models.js";
 import { wirePetProactive } from "../pet/pet-proactive-wiring.js";
 import { nativeMimiWorkMemory } from "../desktop-host/mimi-work-client.js";
 import {
@@ -195,7 +197,24 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
         desktopHost.setStreamView(mimiSessionId, true);
       })
       .catch(() => undefined);
+    const noticeModelCwd = resolveNoRepoCwd();
+    const externalNoticeModel = createPetExternalReplyModel({
+      service: () => externalRuntime.control,
+      cwd: noticeModelCwd,
+    });
     const notices = wirePetNotices({
+      judgeImportance: (notice) =>
+        judgeNoticeImportance(notice, () =>
+          createReplyModels(noticeModelCwd, {
+            maxTokens: 80,
+            external: externalNoticeModel,
+            accounting: {
+              sessionsRootDir: sessionsRoot(),
+              sessionId: () => mimiSessionId,
+              purpose: "pet_notice_importance",
+            },
+          }),
+        ),
       rules: desktopHost.mimiRules,
       ledger: nativeMimiNoticeLedger(desktopHost.callBusiness),
       userDataDir: app.getPath("userData"),
@@ -339,10 +358,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
         sessionId: () => mimiSessionId,
         purpose: "pet_brief",
       },
-      externalReplyModel: createPetExternalReplyModel({
-        service: () => externalRuntime.control,
-        cwd: resolveNoRepoCwd(),
-      }),
+      externalReplyModel: externalNoticeModel,
       tasks: async () => (await longTaskStore.getSnapshot()).tasks,
       projection: () => aggregator.getSnapshot(),
       log: (event, data) => dlog("main", event, data),
@@ -467,6 +483,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       dispatcher: petDispatchService,
       attention: notices.attention,
       notices: (petNoticeControls = createPetNoticeControls({
+        bindings: async () => (await sessionBridge?.routes.all()) ?? [],
         notices,
         ownerChannels: () => imGatewayService.ownerChannels(),
         goals: sessionStore,

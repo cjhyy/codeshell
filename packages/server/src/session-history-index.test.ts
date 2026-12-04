@@ -133,7 +133,8 @@ describe("reconcileSessionIndex", () => {
        status TEXT, completion_kind TEXT, archived_at REAL, created_at REAL, updated_at REAL,
        last_activity_at REAL, external_kind TEXT,
        state_mtime_ns TEXT, state_size INTEGER, external_mtime_ns TEXT, external_size INTEGER,
-       indexed_at REAL NOT NULL DEFAULT 0, dir_mtime REAL NOT NULL DEFAULT 0, metadata_json TEXT)`);
+       indexed_at REAL NOT NULL DEFAULT 0, dir_mtime REAL NOT NULL DEFAULT 0, metadata_json TEXT,
+       hub_activity_at REAL, hub_has_transcript INTEGER)`);
     const db = {
       all: (sql: string, params: any[] = []) => raw.query(sql).all(...params),
       get: (sql: string, params: any[] = []) => raw.query(sql).get(...params) ?? undefined,
