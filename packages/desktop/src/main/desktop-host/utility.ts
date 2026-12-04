@@ -39,6 +39,7 @@ import { hostedActivityHistory } from "../../host/composition/activity-history.j
 import { backfillUsageIndex } from "../../host/composition/usage-index.js";
 import { ActivityHistoryWorker } from "../activity-history-worker-client.js";
 import { memoryReads } from "./memory-reads.js";
+import { workbenchMemoryEdits } from "../../host/composition/workbench-memory-edits.js";
 import { memoryOperations } from "../../host/composition/memory.js";
 import { bindImGateway } from "../../host/im/gateway.js";
 import { bindRemoteServices } from "../../host/remote/service.js";
@@ -333,9 +334,9 @@ const callExternalRuntime: import("../../shared/external-runtime-rpc.js").CallEx
   if (!runtimeControl) throw Error("External runtime unavailable");
   return runtimeControl.call(route, input, signal);
 };
-const reserveWorkbenchCommit = (context: import("./authority.js").HostRequestContext) => {
+const reserveWorkbenchCommit = (context: import("./authority.js").HostRequestContext, abort?: () => void) => {
   if (!server) throw new Error("Desktop Host unavailable");
-  return server.reserveDocumentCommit(context.identity, context);
+  return server.reserveDocumentCommit(context.identity, context, abort);
 };
 const directSettings = workbenchSettings(
   storage,
@@ -343,6 +344,7 @@ const directSettings = workbenchSettings(
   reserveWorkbenchCommit,
   (requestId, effects) => parent.postMessage({ type: "settings-committed", requestId, effects }),
 );
+const memory = memoryOperations(storage, dreams);
 const business = new HostBusinessCalls({
   ...startupOperations,
   ...cookieFileOperations(storage),
@@ -431,7 +433,7 @@ const business = new HostBusinessCalls({
   ...operations.methods,
   ...goalRecoveryOperations(storage),
   ...catalogEdits(storage),
-  ...memoryOperations(storage, dreams),
+  ...memory,
   ...projectTrustOperations(storage, externalTrust),
   "transcripts/context": transcriptContextOperation(storage),
   ...sessionFileOperations(
@@ -670,6 +672,7 @@ parent.on("message", ({ data, ports }) => {
         ...desktopHostMethods((options) => catalog.list(options)),
         ...taskHostReads(storage),
         ["settings/patch", directSettings.method],
+        ...workbenchMemoryEdits(memory, reserveWorkbenchCommit),
         ...workbenchCatalogEdits(storage, (options) => catalog.list(options), reserveWorkbenchCommit),
         ...externalRuntimeWorkbench(
           (request, current) => {

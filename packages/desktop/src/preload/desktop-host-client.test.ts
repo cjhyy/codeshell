@@ -429,21 +429,21 @@ test("catalog edits distinguish unsent writes and unknown delivery without repla
   };
   const input = { id: "fixture" };
   await attach(client);
-  await client.editCatalog("models/deleteEntry", input, legacy);
+  await client.writeWorkbench("models/deleteEntry", input, legacy);
   const host = await attach(client, {
     ...capabilities,
     methods: [...capabilities.methods, "models/deleteEntry"],
   });
-  const dispatched = client.editCatalog("models/deleteEntry", input, legacy);
+  const dispatched = client.writeWorkbench("models/deleteEntry", input, legacy);
   const request = await nextRequest(host);
   expect([request.method, request.params]).toEqual(["models/deleteEntry", input]);
   host.postMessage({ jsonrpc: "2.0", id: request.id, result: { ok: false, error: "not found" } });
   expect(await dispatched).toEqual({ ok: false, error: "not found" });
-  const pending = client.editCatalog("models/deleteEntry", input, legacy);
+  const pending = client.writeWorkbench("models/deleteEntry", input, legacy);
   await nextRequest(host);
   client.disconnect("reconnecting");
   await expect(pending).rejects.toThrow("delivery is unknown");
-  await expect(client.editCatalog("models/deleteEntry", input, legacy)).rejects.toThrow(
+  await expect(client.writeWorkbench("models/deleteEntry", input, legacy)).rejects.toThrow(
     "was not sent",
   );
   expect(calls).toBe(1);

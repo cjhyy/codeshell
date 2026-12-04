@@ -1,4 +1,4 @@
-import type { CatalogEdits, StoredCatalogEdit } from "../shared/catalog-edits.js";
+import type { WorkbenchEdits, WorkbenchEdit } from "../shared/workbench-edits.js";
 import { createCcRoomReads } from "./cc-room-reads.js";
 import { createConfigurationReads } from "./configuration-reads.js";
 import { DesktopHostIpc } from "../shared/desktop-host-protocol";
@@ -567,12 +567,12 @@ function externalRequest<T>(
 }
 
 const configurationHost = desktopHostRoutes.configuration === "host" ? desktopHost : undefined;
-function editCatalog<K extends StoredCatalogEdit>(
+function writeWorkbench<K extends WorkbenchEdit>(
   method: K,
-  input: CatalogEdits[K]["input"],
-  legacy: () => Promise<CatalogEdits[K]["result"]>,
+  input: WorkbenchEdits[K]["input"],
+  legacy: () => Promise<WorkbenchEdits[K]["result"]>,
 ) {
-  return configurationHost ? configurationHost.editCatalog(method, input, legacy) : legacy();
+  return configurationHost ? configurationHost.writeWorkbench(method, input, legacy) : legacy();
 }
 
 function routeTerminal<K extends keyof TerminalCommands>(
@@ -1015,16 +1015,17 @@ contextBridge.exposeInMainWorld("codeshell", {
   undoTurn: (sessionId: string) => ipcRenderer.invoke("files:undoTurn", sessionId),
   redoTurn: (sessionId: string) => ipcRenderer.invoke("files:redoTurn", sessionId),
   saveMemory: (input: Parameters<CodeshellApi["saveMemory"]>[0]) =>
-    ipcRenderer.invoke("memory:save", input),
-  deleteMemory: (level: string, scope: string, name: string, cwd?: string, profileName?: string) =>
-    ipcRenderer.invoke("memory:delete", level, scope, name, cwd, profileName),
+    writeWorkbench("memory/save", input, () => ipcRenderer.invoke("memory:save", input)),
+  deleteMemory: (level: import("./types").MemoryLevel, scope: import("./types").MemoryScope, name: string, cwd?: string, profileName?: string) =>
+    writeWorkbench("memory/delete", { level, scope, name, cwd, profileName }, () => ipcRenderer.invoke("memory:delete", level, scope, name, cwd, profileName)),
   // 审批门 (pending global memories)
-  approvePendingMemory: (name: string) => ipcRenderer.invoke("memory:pending:approve", name),
-  demotePendingMemory: (name: string) => ipcRenderer.invoke("memory:pending:demote", name),
-  rejectPendingMemory: (name: string) => ipcRenderer.invoke("memory:pending:reject", name),
+  approvePendingMemory: (name: string) => writeWorkbench("memory/approve", { name }, () => ipcRenderer.invoke("memory:pending:approve", name)),
+  demotePendingMemory: (name: string) => writeWorkbench("memory/demote", { name }, () => ipcRenderer.invoke("memory:pending:demote", name)),
+  rejectPendingMemory: (name: string) => writeWorkbench("memory/reject", { name }, () => ipcRenderer.invoke("memory:pending:reject", name)),
   promoteMemoryToGlobal: (cwd: string, name: string) =>
-    ipcRenderer.invoke("memory:promote", cwd, name),
-  runDream: (level: string, cwd?: string) => ipcRenderer.invoke("memory:dream", level, cwd),
+    writeWorkbench("memory/promote", { cwd, name }, () => ipcRenderer.invoke("memory:promote", cwd, name)),
+  runDream: (level: "user" | "project", cwd?: string) =>
+    writeWorkbench("memory/dream", { level, cwd }, () => ipcRenderer.invoke("memory:dream", level, cwd)),
   /** Authoritative no-repo conversation cwd (~/.code-shell/no-repo) from main.
    *  Renderer must use this, never recompute homedir() itself. */
   noRepoCwd: (): Promise<string> => ipcRenderer.invoke("no-repo:cwd"),
@@ -1151,16 +1152,16 @@ contextBridge.exposeInMainWorld("codeshell", {
     const scope = opts?.scope ?? "user";
     const legacy = () => ipcRenderer.invoke("capabilities:setEnabled", target, id, on, opts);
     if (scope === "user" && target === null)
-      return editCatalog("capabilities/setEnabled", { scope, target, id, on: Boolean(on) }, legacy);
+      return writeWorkbench("capabilities/setEnabled", { scope, target, id, on: Boolean(on) }, legacy);
     if (scope === "project" && target)
-      return editCatalog("capabilities/setEnabled", { scope, target, id, on: Boolean(on) }, legacy);
+      return writeWorkbench("capabilities/setEnabled", { scope, target, id, on: Boolean(on) }, legacy);
     return Promise.reject(new Error("Invalid capability scope or target"));
   },
   setCapabilityOverride: (
     target: RendererConfigurationTarget,
     id: string,
     state: "inherit" | "on" | "off",
-  ) => editCatalog("capabilities/setOverride", { target, id, state }, () => ipcRenderer.invoke("capabilities:setOverride", target, id, state)),
+  ) => writeWorkbench("capabilities/setOverride", { target, id, state }, () => ipcRenderer.invoke("capabilities:setOverride", target, id, state)),
   linkedFileSources: {
     snapshot: (projectId: string) => ipcRenderer.invoke("sources:linkedFiles:snapshot", projectId),
     add: (
@@ -1183,18 +1184,18 @@ contextBridge.exposeInMainWorld("codeshell", {
       ipcRenderer.invoke("sources:collections:delete", id, revision),
   },
   saveSourceCatalog: (definition: import("@cjhyy/code-shell-core").SourceDefinition) =>
-    editCatalog("sources/save", { definition }, () => ipcRenderer.invoke("sources:catalogSave", definition)),
-  deleteSourceCatalog: (id: string) => editCatalog("sources/delete", { id }, () => ipcRenderer.invoke("sources:catalogDelete", id)),
+    writeWorkbench("sources/save", { definition }, () => ipcRenderer.invoke("sources:catalogSave", definition)),
+  deleteSourceCatalog: (id: string) => writeWorkbench("sources/delete", { id }, () => ipcRenderer.invoke("sources:catalogDelete", id)),
   bindProjectSource: (
     projectId: string,
     binding: import("@cjhyy/code-shell-core").WorkspaceSourceBinding,
-  ) => editCatalog("sources/bind", { projectId, binding }, () => ipcRenderer.invoke("sources:bindProject", projectId, binding)),
+  ) => writeWorkbench("sources/bind", { projectId, binding }, () => ipcRenderer.invoke("sources:bindProject", projectId, binding)),
   unbindProjectSource: (projectId: string, sourceId: string) =>
-    editCatalog("sources/unbind", { projectId, sourceId }, () => ipcRenderer.invoke("sources:unbindProject", projectId, sourceId)),
+    writeWorkbench("sources/unbind", { projectId, sourceId }, () => ipcRenderer.invoke("sources:unbindProject", projectId, sourceId)),
   pickAndUploadProjectSources: (projectId: string) =>
     ipcRenderer.invoke("sources:pickAndUploadProject", projectId),
   deleteProjectUpload: (projectId: string, name: string) =>
-    editCatalog("sources/deleteUpload", { projectId, name }, () => ipcRenderer.invoke("sources:deleteProjectUpload", projectId, name)),
+    writeWorkbench("sources/deleteUpload", { projectId, name }, () => ipcRenderer.invoke("sources:deleteProjectUpload", projectId, name)),
   activateProfile: (target: RendererConfigurationTarget, name: string) =>
     ipcRenderer.invoke("profiles:activate", target, name),
   deactivateProfile: (target: RendererConfigurationTarget) =>
@@ -1401,8 +1402,8 @@ contextBridge.exposeInMainWorld("codeshell", {
   invalidateMcpProbeCache: (name?: string) => ipcRenderer.invoke("mcp:invalidate", name),
   probeSearch: (input: unknown) => ipcRenderer.invoke("search:probe", input),
   probeImage: (input: unknown) => ipcRenderer.invoke("image:probe", input),
-  saveCatalogEntry: (entry: unknown) => editCatalog("models/saveEntry", { entry }, () => ipcRenderer.invoke("catalog:save", entry)),
-  deleteCatalogEntry: (id: string) => editCatalog("models/deleteEntry", { id }, () => ipcRenderer.invoke("catalog:delete", id)),
+  saveCatalogEntry: (entry: unknown) => writeWorkbench("models/saveEntry", { entry }, () => ipcRenderer.invoke("catalog:save", entry)),
+  deleteCatalogEntry: (id: string) => writeWorkbench("models/deleteEntry", { id }, () => ipcRenderer.invoke("catalog:delete", id)),
   setTrust: (path: string, level: "trusted" | "untrusted") =>
     ipcRenderer.invoke("trust:set", path, level),
   notify: (opts: { title: string; body?: string; subtitle?: string }) =>

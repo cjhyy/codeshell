@@ -57,7 +57,7 @@ interface Connection {
   port: HostPort;
   authority: HostPortAuthority;
   initialized: boolean;
-  commits: Map<Int32Array, HostRequestContext | undefined>;
+  commits: Map<Int32Array, { guard?: HostRequestContext; abort?: () => void }>;
   pending: Map<RpcRequest["id"], PendingRequest & { guard: HostRequestContext }>;
   compatibilityReads: Set<PendingRequest>;
   nextPressureLogAt: number;
@@ -249,7 +249,7 @@ export class DesktopHostServer {
 
   /** A trusted Host handler reserves a one-shot write for its bound document.
    * The storage thread acquires it inside the transaction, after lock acquisition. */
-  reserveDocumentCommit(identity: DesktopHostIdentity, guard?: HostRequestContext) {
+  reserveDocumentCommit(identity: DesktopHostIdentity, guard?: HostRequestContext, abort?: () => void) {
     const conn = this.windows.get(identity.webContentsId);
     const bound = conn?.authority.identity;
     if (
@@ -262,7 +262,7 @@ export class DesktopHostServer {
       throw new HostRevokedError();
     const permit = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
     guard?.assertCurrent();
-    conn.commits.set(permit, guard);
+    conn.commits.set(permit, { guard, abort });
     return { permit, release: () => conn.commits.delete(permit) };
   }
 
@@ -389,7 +389,10 @@ export class DesktopHostServer {
     this.windows.delete(id);
     connection.authority.revoke();
     this.changed?.();
-    for (const permit of connection.commits.keys()) Atomics.compareExchange(permit, 0, 0, -1);
+    for (const [permit, lease] of connection.commits) {
+      Atomics.compareExchange(permit, 0, 0, -1);
+      lease.abort?.();
+    }
     connection.commits.clear();
     try {
       for (const id of connection.pending.keys()) {
@@ -412,12 +415,13 @@ export class DesktopHostServer {
   private rejectRevoked(): void {
     this.changed?.();
     for (const connection of this.windows.values()) {
-      for (const [permit, guard] of connection.commits) {
+      for (const [permit, { guard, abort }] of connection.commits) {
         try {
           guard?.assertCurrent();
         } catch {
           Atomics.compareExchange(permit, 0, 0, -1);
           connection.commits.delete(permit);
+          abort?.();
         }
       }
       for (const [id, { guard }] of connection.pending) {

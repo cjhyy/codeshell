@@ -17,6 +17,9 @@ import {
 } from "./server.js";
 
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
+import { workbenchMemoryEdits } from "../../host/composition/workbench-memory-edits.js";
+import { memoryOperations } from "../../host/composition/memory.js";
+import type { HostDreamJobs } from "../../host/composition/dream-jobs.js";
 import { workbenchCatalogEdits } from "../../host/composition/workbench-catalog-edits.js";
 import { workbenchSettings } from "../../host/composition/workbench-settings.js";
 import { claimBusinessCommit } from "../../host/composition/business-calls.js";
@@ -757,4 +760,49 @@ test("catalog grants exclude native pickers and revoke uncommitted document and 
   gates.shift()!();
   await tick();
   expect(commits).toEqual(["models/saveEntry"]);
+});
+
+test("memory writes revoke their storage permit and cancel the queued Dream when its document leaves", async () => {
+  const stored: string[] = [];
+  const writing = Promise.withResolvers<void>();
+  const db = {
+    async request(name: string, { permit }: { permit: Int32Array }) {
+      await writing.promise;
+      claimBusinessCommit(permit);
+      stored.push(name);
+      return { result: true };
+    },
+  } as unknown as StateStorage;
+  const entered = Promise.withResolvers<AbortSignal>();
+  const dreams = {
+    run(_input: unknown, { signal }: { signal: AbortSignal }) {
+      entered.resolve(signal);
+      return new Promise((_resolve, reject) =>
+        signal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true }),
+      );
+    },
+  } as unknown as HostDreamJobs;
+  const methods = new Map<string, DesktopHostMethod>();
+  const server = new DesktopHostServer("test", methods);
+  for (const [name, route] of workbenchMemoryEdits(
+    memoryOperations(Promise.resolve(db), dreams),
+    (ctx, abort) => server.reserveDocumentCommit(ctx.identity, ctx, abort),
+  ))
+    methods.set(name, route);
+  const port = connect(server, frame(4));
+  expect(methods.has("memory/discardProfilePromotion")).toBe(false);
+  port.request(1, "memory/delete", { owner: 7 });
+  port.request(2, "memory/dream", { level: "system" });
+  await tick();
+  expect(port.responses(1)[0]?.error?.code).toBe(-32602);
+  expect(port.responses(2)[0]?.error).toBeDefined();
+  port.request(3, "memory/dream", { level: "user" });
+  const signal = await entered.promise;
+  port.request(4, "memory/reject", { name: "owned-pending" });
+  await tick();
+  connect(server, frame(4, 2));
+  expect(signal.aborted).toBe(true);
+  writing.resolve();
+  await tick();
+  expect(stored).toEqual([]);
 });
