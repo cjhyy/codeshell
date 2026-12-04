@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import puppeteer from "puppeteer-core/lib/esm/puppeteer/puppeteer-core.js";
-import type { Browser, Page } from "puppeteer-core/lib/esm/puppeteer/puppeteer-core-browser.js";
+import puppeteer from "puppeteer-core";
+import type { Browser, Page } from "puppeteer-core/lib/puppeteer/puppeteer-core-browser.js";
 import { PuppeteerBrowserDriver } from "./puppeteer-browser-driver.js";
 import { encodeReadCursor, hashText, normalizePageText, parseReadCursor } from "./page-utils.js";
 

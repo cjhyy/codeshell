@@ -1,5 +1,5 @@
 import { expect, mock, test } from "bun:test";
-import type { Page } from "puppeteer-core/lib/esm/puppeteer/puppeteer-core-browser.js";
+import type { Page } from "puppeteer-core/lib/puppeteer/puppeteer-core-browser.js";
 import { PuppeteerBrowserDriver } from "./puppeteer-browser-driver.js";
 
 /** One disabled button whose readiness wait resolves only once `enable()` runs. */
