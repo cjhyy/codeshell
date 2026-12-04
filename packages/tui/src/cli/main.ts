@@ -4,7 +4,8 @@
  * code-shell — general orchestration framework with a terminal coding preset
  */
 
-import { Command } from "commander";
+import { Command, Option } from "commander";
+import { EFFORT_LEVELS, type EffortLevel } from "./commands/run-llm-config.js";
 import { positiveIntOption } from "./parse-int-option.js";
 import { runCommand } from "./commands/run.js";
 import { replCommand } from "./commands/repl.js";
@@ -69,7 +70,12 @@ function addCommonOptions(cmd: Command): Command {
       )
       .option("-o, --output <format>", "Output format (text, json, jsonl, stream-json)", "text")
       .option("--max-turns <n>", "Maximum turns", positiveIntOption("--max-turns"), 100)
-      .option("--effort <level>", "Reasoning effort (low, medium, high, max)", "high")
+      .addOption(
+        new Option(
+          "--effort <level>",
+          "Reasoning effort (run defaults to the model setting; interactive defaults to high)",
+        ).choices([...EFFORT_LEVELS]),
+      )
   );
 }
 
@@ -213,7 +219,7 @@ function resolveOpts(opts: Record<string, unknown>) {
     // commander's argParser already converted --max-turns to a number.
     maxTurns: opts.maxTurns as number | undefined,
     resume: opts.resume as string | undefined,
-    effort: opts.effort as "low" | "medium" | "high" | "max" | undefined,
+    effort: opts.effort as EffortLevel | undefined,
     outputLastMessage: opts.outputLastMessage as string | undefined,
   };
 }
