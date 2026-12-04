@@ -609,6 +609,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 - **FE-8**：P3 剩下的部分和 P4。`core/src/links/` 里还留着 figma、cli、verified-write 的旧实现。另外要做在线清理。
 - **FE-16**：`/voice`、`/hooks` 还是占位；vim-mode 等模块没人引用；`run --effort` 这个参数没人读；`/review` 等命令的流式条目要定稿。
 - **FE-16（命令行推理强度，待 CI）**：已编译的命令行向本地模型服务发出四次请求，覆盖显式参数、已保存的模型偏好、目录默认值和顶层参数。17 项定向测试通过。语音、钩子、vim-mode 与流式 review 仍待核对。[命令行参数 #606](https://github.com/cjhyy/codeshell/pull/606)
+- **FE-16（终端钩子与语音，待 CI）**：真实终端分别列出工作区与当前会话的钩子，三次查询没有额外模型请求。语音使用合成 PCM 与回环转写服务，在草稿中验证了保留先前输入、光标位置、手动发送、录音中取消及上传后取消。物理麦克风和系统授权弹窗待真机验收。[钩子 #608](https://github.com/cjhyy/codeshell/pull/608) · [听写 #609](https://github.com/cjhyy/codeshell/pull/609)
 
 ## 七、阶段 4：发版
 
@@ -627,7 +628,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 | RL-9  | 依赖与安全扫描                                                                  | S    |                  |
 | RL-10 | 发布 0.12.0，然后清理 `TODO.md` 和本路线图                                      | S    | 以上全部         |
 
-**RL-6（候选包验收中）**：Windows 的 rc.4 已经在应用内发现并下载 rc.5，安装后原路径的内容未在时限内匹配目标哈希。Linux 的两次启动验收分别停在 Chromium 沙箱及运行器的沙箱助手权限检查。已发起新一轮验收，Windows 使用安装器的标准产品目录，Ubuntu 22.04 和 24.04 使用发布 AppImage 自带的运行方式。0.10.1 到正式版的升级仍须等正式资产就绪。[升级验收 #603](https://github.com/cjhyy/codeshell/pull/603) · [首次运行](https://github.com/cjhyy/codeshell/actions/runs/47289570856) · [沙箱复测](https://github.com/cjhyy/codeshell/actions/runs/47295108215) · [三运行器复测](https://github.com/cjhyy/codeshell/actions/runs/47299363030)
+**RL-6（候选包验收中）**：Windows 的 rc.4 已经在应用内发现并下载 rc.5，安装后原路径的内容未在时限内匹配目标哈希。Linux 的两次启动验收分别停在 Chromium 沙箱及运行器的沙箱助手权限检查。Ubuntu 22.04 已通过：rc.4 以原生 FUSE 启动，应用内发现、下载并安装 rc.5，目标 AppImage 哈希匹配且用户目录标记保留。使用本地更新源和原始发布资产。Windows 标准安装目录与 Ubuntu 24.04 仍待复测结果。0.10.1 到正式版的升级仍须等正式资产就绪。[升级验收 #603](https://github.com/cjhyy/codeshell/pull/603) · [首次运行](https://github.com/cjhyy/codeshell/actions/runs/47289570856) · [沙箱复测](https://github.com/cjhyy/codeshell/actions/runs/47295108215) · [三运行器复测](https://github.com/cjhyy/codeshell/actions/runs/47299363030)
 
 - **RL-1**：
   - macOS：Developer ID 批下来后换 `release.yml` 的签名密钥，加公证。
