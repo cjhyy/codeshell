@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, safeStorage, shell } from "electron";
+import { app, BrowserWindow, ipcMain, powerSaveBlocker, safeStorage, shell } from "electron";
 import { resolve } from "node:path";
 import {
   AccessPasscode,
@@ -30,6 +30,7 @@ import { bindNativeRooms } from "../mobile-remote/native-rooms.js";
 import { resolveMobileStaticRoot } from "../mobile-remote/mobile-static-root.js";
 import { startMobileExternalRuntime } from "../mobile-remote/start-external-runtime.js";
 import { NativeRemoteTerminals } from "../mobile-remote/native-terminals.js";
+import { bindMobileKeepAwake } from "../mobile-remote/keep-awake.js";
 import { RemoteTerminalPolicy } from "../mobile-remote/remote-terminal-policy.js";
 import { registerRoomsIpc } from "../rooms-ipc.js";
 import { registerMobileRemoteIpc } from "../mobile-remote-ipc.js";
@@ -192,6 +193,9 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
       });
     }
   });
+  const releaseMobileKeepAwake = bindMobileKeepAwake(mobileRemote, powerSaveBlocker, (error) =>
+    dlog("main", "mobileRemote.keep_awake.failed", { error: String(error) }),
+  );
   // Push the live online-device set to every renderer whenever a phone connects
   // or disconnects, so the trusted-device list can show per-device online lamps.
   mobileRemote.on("online-change", (ids: string[]) => {
@@ -277,6 +281,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
       });
     },
     async stop() {
+      releaseMobileKeepAwake();
       await Promise.allSettled([
         mobileRemoteController.dispose(),
         cloudManagementManager.dispose(),
