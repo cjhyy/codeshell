@@ -131,7 +131,11 @@ sockets.on("connection", (socket) => {
         type: "session_detail",
         data: {
           state: {},
-          transcript: [{ message: { role: "assistant", content: reply } }],
+          transcript: [
+            { message: { role: "user", content: "Owned earlier draft" } },
+            { message: { role: "assistant", content: reply } },
+            { message: { role: "user", content: "Owned later draft" } },
+          ],
           running: false,
         },
       });
@@ -209,6 +213,24 @@ try {
   reports.push("enter-answers-question");
 
   const input = page.getByRole("textbox", { name: "任务内容", exact: true });
+  const code = page.locator(".message-code-block pre code");
+  await code.locator(".hljs-keyword").first().waitFor();
+  assert.equal(await code.textContent(), "export const ready = true;\n");
+  reports.push("settled-code-highlighting-preserves-source");
+
+  await input.press("ArrowUp");
+  assert.equal(await input.inputValue(), "Owned later draft");
+  await input.press("ArrowUp");
+  assert.equal(await input.inputValue(), "Owned earlier draft");
+  await input.press("ArrowDown");
+  await input.press("ArrowDown");
+  assert.equal(await input.inputValue(), "");
+  await input.fill("unsent");
+  await input.press("ArrowUp");
+  assert.equal(await input.inputValue(), "unsent");
+  await input.fill("");
+  assert.equal(calls.filter((call) => call.method === "agent/run").length, 0);
+  reports.push("user-input-history-and-editable-draft");
   // Pasted files become attachments; pasted text stays text.
   await input.evaluate((node) => {
     const data = new DataTransfer();

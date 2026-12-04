@@ -33,7 +33,12 @@ import { TurnQueueList } from "./TurnQueueList.js";
 import { WebsiteSetupSteps } from "./WebsiteSetupSteps.js";
 import { ProjectSessionNavigation } from "./ProjectSessionNavigation.js";
 import { SessionLoadingState } from "./SessionLoadingState.js";
-import { ConnectionBanner, submitsOnEnter, useComposerFileTransfer } from "./composer-input.js";
+import {
+  ConnectionBanner,
+  submitsOnEnter,
+  useComposerFileTransfer,
+  useComposerHistory,
+} from "./composer-input.js";
 import type { SessionSummary } from "./protocol.js";
 import { sessionStatusLabel, WorkbenchIcon } from "./workbench-icons.js";
 import { ThemeToggle } from "./ThemeToggle.js";
@@ -141,6 +146,12 @@ export function Workbench({
     refreshConfiguration,
     session,
   } = controller;
+  const composerHistory = useComposerHistory(
+    JSON.stringify([controller.workspaceKey, activeId]),
+    !controller.loading && (!chat.sessionId || chat.sessionId === activeId) ? chat.items : [],
+    draft,
+    controller.setDraft,
+  );
   const navigationSessions = controller.navigationSessions ?? sessions;
   const sessionSidebar = useSessionSidebar(controller.workspaceKey, sessions, navigationSessions);
   const hub = controller.workspaceApi;
@@ -599,7 +610,10 @@ export function Workbench({
     linkedSession?.preview ||
     (openedPanel?.sessionId ? openedPanel.sessionTitle : "未关联对话");
   const send = () => {
-    if (controller.send()) latest.resume();
+    if (controller.send()) {
+      composerHistory.reset();
+      latest.resume();
+    }
   };
   const stop = controller.stop;
   const approvals = controller.approvals.filter((a) => !a.sessionId || a.sessionId === activeId);
@@ -1530,10 +1544,12 @@ export function Workbench({
                         : "描述你的任务，或提出一个问题…"
                 }
                 onChange={(event) => {
+                  composerHistory.reset();
                   controller.setDraft(event.target.value);
                 }}
                 onPaste={fileTransfer.onPaste}
                 onKeyDown={(event) => {
+                  composerHistory.onKeyDown(event);
                   if (submitsOnEnter(event, window.matchMedia("(max-width: 760px)").matches)) {
                     event.preventDefault();
                     send();
