@@ -68,8 +68,6 @@ export class NativeMobile {
     return { ...this.saved };
   }
   changed(status: DesktopRelayStatus) {
-    if (this.active && (!status.computerPasscodeEnabled || status.state !== "ready"))
-      this.active.passcodeVersion = undefined;
     this.saved = status;
     try {
       this.deps.changed(this.relayStatus());
@@ -213,6 +211,8 @@ export class NativeMobile {
           acceptsComputerPasscode: (version) =>
             this.active === active &&
             this.ownedAccount(active.access) &&
+            this.saved.state === "ready" &&
+            this.saved.computerPasscodeEnabled === true &&
             active.passcodeVersion === version,
           redeem: (handoff) => {
             if (this.active !== active || !this.ownedAccount(active.access))

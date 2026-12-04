@@ -137,7 +137,7 @@ export class MobileRemoteController {
     return {
       state: this.state,
       registered: !!data,
-      computerPasscodeEnabled: !!this.passcodeVersion,
+      computerPasscodeEnabled: !!this.passcodeVersion && this.state === "ready",
       ...(this.availabilityMessage ? { message: this.availabilityMessage } : {}),
       ...(data
         ? {
@@ -467,7 +467,14 @@ export class MobileRemoteController {
         path: "/api/v1/remote-hosts/computer-passcode",
         token,
         body: hash
-          ? { leaseId, enabled: true, version, salt, hash: hash.toString("hex") }
+          ? {
+              leaseId,
+              enabled: true,
+              resumeOnReconnect: true,
+              version,
+              salt,
+              hash: hash.toString("hex"),
+            }
           : { leaseId, enabled: false },
         signal,
       });
@@ -479,6 +486,31 @@ export class MobileRemoteController {
     } finally {
       this.configuringPasscode = false;
       this.publish(this.state);
+    }
+  }
+  private async checkRestoredPasscode(leaseId: string, version: string, signal: AbortSignal) {
+    const registration = this.registration;
+    if (!registration?.accountId) return;
+    try {
+      const token = await this.accountDeviceCredential(signal);
+      const result = await (this.deps.accountRequest ?? createCloudAccountTransport())({
+        origin: registration.relayOrigin,
+        path: "/api/v1/remote-hosts/computer-passcode/status",
+        token,
+        body: { leaseId, version },
+        signal,
+      });
+      if (
+        !signal.aborted &&
+        this.passcodeLease === leaseId &&
+        this.passcodeVersion === version &&
+        (result as { enabled?: boolean })?.enabled === false
+      ) {
+        this.passcodeVersion = undefined;
+        this.publish(this.state);
+      }
+    } catch {
+      /* A transient directory failure does not change the owner's choice. */
     }
   }
   private accountAccess(): AccountRelayAccessProvider | undefined {
@@ -650,10 +682,14 @@ export class MobileRemoteController {
         localHost: this.gateway.relayTarget(),
         onState: (state, leaseId) => {
           if (generation !== this.generation || state === "closed") return;
-          if (this.passcodeLease !== leaseId || state !== "ready") this.passcodeVersion = undefined;
+          if (state === "unauthorized") this.passcodeVersion = undefined;
           this.passcodeLease = state === "ready" ? leaseId : undefined;
           this.publish(state);
-          if (state === "ready") finish();
+          if (state === "ready") {
+            finish();
+            if (leaseId && this.passcodeVersion)
+              void this.checkRestoredPasscode(leaseId, this.passcodeVersion, signal);
+          }
           if (state === "unauthorized") {
             this.registration = undefined;
             try {

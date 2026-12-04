@@ -133,7 +133,8 @@ export function AccountRemoteAccessSettings({
             />
           </label>
           <p className="text-xs text-muted-foreground">
-            允许同一账号的手机凭口令连接这台电脑。本次中继断开后自动关闭。
+            允许同一账号的手机凭口令连接这台电脑。网络重连后可继续使用。退出 CodeShell
+            或关闭远程访问后需重新开启。
           </p>
           <Button
             disabled={busy || pending || passcode.length < 6}
