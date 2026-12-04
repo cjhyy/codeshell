@@ -1324,6 +1324,12 @@ export interface CodeshellApi
   /** Token unique to this window's renderer process (for window-unique ids). */
   windowToken: string;
   /** Start (or reattach) the pty for sessionId. */
+  ptyRemoteList(cwd?: string): Promise<import("../shared/pty.js").SharedTerminalEntry[]>;
+  ptyRemoteAttach(
+    opts: import("../shared/pty.js").TerminalCommands["pty/remoteAttach"]["input"],
+  ): Promise<import("../shared/pty.js").TerminalCommands["pty/remoteAttach"]["result"]>;
+  ptyRemoteDetach(sessionId: string): Promise<void>;
+  onPtyRemoteCatalogChanged(cb: () => void): () => void;
   ptyStart(opts: import("../shared/pty.js").PtyStartRequest): Promise<PtyStartResult>;
   /** Send user keystrokes to the shell. */
   ptyWrite(sessionId: string, data: string, reply?: boolean): Promise<void>;

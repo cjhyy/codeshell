@@ -16,7 +16,19 @@ export interface PtyKillRequest {
   probe?: boolean;
 }
 
+export interface SharedTerminalEntry {
+  id: string;
+  startedAt: number;
+  live: boolean;
+}
+
 export interface TerminalCommands {
+  "pty/remoteList": { input: { cwd?: string }; result: SharedTerminalEntry[] };
+  "pty/remoteAttach": {
+    input: { sessionId: string; remoteId: string; cwd?: string; cols: number; rows: number };
+    result: { ok: true; live: boolean } | { ok: false; detail: string };
+  };
+  "pty/remoteDetach": { input: { sessionId: string }; result: void };
   "pty/start": {
     input: PtyStartRequest;
     result: { ok: true; pid: number } | { ok: false; detail: string };
@@ -26,6 +38,7 @@ export interface TerminalCommands {
   "pty/kill": { input: PtyKillRequest; result: { busy: string | null } };
 }
 export interface TerminalEvents {
+  "pty/remoteCatalogChanged": Record<string, never>;
   "pty/data": { sessionId: string; data: string; replay?: boolean };
   "pty/remoteViewers": { sessionId: string; count: number };
   "pty/exit": { sessionId: string; exitCode: number; signal?: number };
@@ -33,7 +46,13 @@ export interface TerminalEvents {
 
 export function isTerminalCommand(value: unknown): value is keyof TerminalCommands {
   return (
-    value === "pty/start" || value === "pty/write" || value === "pty/resize" || value === "pty/kill"
+    value === "pty/remoteList" ||
+    value === "pty/remoteAttach" ||
+    value === "pty/remoteDetach" ||
+    value === "pty/start" ||
+    value === "pty/write" ||
+    value === "pty/resize" ||
+    value === "pty/kill"
   );
 }
 export interface NativeTerminalCommand {

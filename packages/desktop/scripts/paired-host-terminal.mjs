@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 
 /** Pair one synthetic device with the fixture's loopback-only Desktop gateway. */
-export async function verifyPairedHostTerminal(page, terminalId, pid) {
+export async function verifyPairedHostTerminal(page, terminalId, pid, { projectId, cwd }) {
   const pairing = await page.evaluate(() => window.codeshell.mobileRemote.start({ mode: "lan" }));
   const url = new URL(pairing.pairingUrl);
   assert.equal(url.hostname, "127.0.0.1");
@@ -56,15 +56,76 @@ export async function verifyPairedHostTerminal(page, terminalId, pid) {
     assert.equal(opened.terminal.pid, pid);
     assert.match(opened.replay, /HOST_TERMINAL_READY/);
     await page.waitForFunction(() => window.hostRemoteViewers.at(-1) === 1);
-    send({ type: "terminal.input", terminalId, data: "node -p \"['PAIRED_SHELL','ECHO'].join('_')\"\r" });
-    await page.waitForFunction(() =>
-      window.hostTerminalText.includes("PAIRED_SHELL_ECHO"),
-    );
+    send({
+      type: "terminal.input",
+      terminalId,
+      data: "node -p \"['PAIRED_SHELL','ECHO'].join('_')\"\r",
+    });
+    await page.waitForFunction(() => window.hostTerminalText.includes("PAIRED_SHELL_ECHO"));
     let output = "";
     while (!output.includes("PAIRED_SHELL_ECHO"))
       output += (await receive("terminal.data", (event) => event.terminalId === terminalId)).data;
+    send({ type: "terminal.open", projectId, requestId: "new-on-phone", cols: 80, rows: 24 });
+    const phoneShell = (
+      await receive("terminal.opened", (event) => event.requestId === "new-on-phone")
+    ).terminal;
+    assert.equal(phoneShell.origin, "remote");
+    const handle = "term:shared:desktop-smoke";
+    const entries = await page.evaluate((path) => window.codeshell.ptyRemoteList(path), cwd);
+    assert.ok(entries.some((entry) => entry.id === phoneShell.id && entry.live));
+    const attached = await page.evaluate(
+      ({ cwd, handle, remoteId }) => {
+        window.phoneShellText = "";
+        window.codeshell.onPtyData((event) => {
+          if (event.sessionId === handle) window.phoneShellText += event.data;
+        });
+        return window.codeshell.ptyRemoteAttach({
+          sessionId: handle,
+          remoteId,
+          cwd,
+          cols: 80,
+          rows: 24,
+        });
+      },
+      { cwd, handle, remoteId: phoneShell.id },
+    );
+    assert.deepEqual(attached, { ok: true, live: true });
+    await page.evaluate(
+      (id) =>
+        window.codeshell.ptyWrite(id, "node -p \"['PHONE_ORIGIN','SCROLLBACK'].join('_')\"\r"),
+      handle,
+    );
+    let remoteOutput = "";
+    while (!remoteOutput.includes("PHONE_ORIGIN_SCROLLBACK"))
+      remoteOutput += (
+        await receive("terminal.data", (event) => event.terminalId === phoneShell.id)
+      ).data;
+    await page.waitForFunction(() => window.phoneShellText.includes("PHONE_ORIGIN_SCROLLBACK"));
+    await page.evaluate((id) => window.codeshell.ptyRemoteDetach(id), handle);
     await page.evaluate(() => window.codeshell.mobileRemote.setTerminalAccess(false));
     await receive("terminal.list.ok", (event) => !event.enabled);
+    const archive = await page.evaluate(
+      async ({ cwd, handle, remoteId }) => {
+        const entries = await window.codeshell.ptyRemoteList(cwd);
+        window.phoneShellText = "";
+        const result = await window.codeshell.ptyRemoteAttach({
+          sessionId: handle,
+          remoteId,
+          cwd,
+          cols: 80,
+          rows: 24,
+        });
+        return {
+          ended: entries.some((entry) => entry.id === remoteId && !entry.live),
+          result,
+          text: window.phoneShellText,
+        };
+      },
+      { cwd, handle, remoteId: phoneShell.id },
+    );
+    assert.ok(archive.ended);
+    assert.deepEqual(archive.result, { ok: true, live: false });
+    assert.ok(archive.text.includes("PHONE_ORIGIN_SCROLLBACK"));
     await page.waitForFunction(() => window.hostRemoteViewers.at(-1) === 0);
     send({ type: "terminal.open", terminalId, requestId: "after-revoke", cols: 80, rows: 24 });
     assert.equal(
@@ -72,8 +133,9 @@ export async function verifyPairedHostTerminal(page, terminalId, pid) {
       "disabled",
     );
     console.log(
-      "Paired loopback device verified the Desktop shell PID, replay, two-way output and access revocation.",
+      "Paired loopback device verified Desktop and phone-created shells, shared output, archived scrollback and access revocation.",
     );
+    return phoneShell.id;
   } finally {
     socket.close();
     await page.evaluate(() => window.codeshell.mobileRemote.stop());
