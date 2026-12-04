@@ -49,6 +49,8 @@ export interface PlatformScripts {
 export interface CreateWorktreeOptions {
   prefix?: string;
   signal?: AbortSignal;
+  /** Create only the Git checkout, without shared dependencies or ignored files. */
+  checkoutOnly?: boolean;
   /** `head`, `fresh` (local origin/HEAD), or an explicit git ref. */
   baseRef?: string;
   /** Extra gitignore-style patterns, combined with a root `.worktreeinclude`. */
@@ -193,11 +195,13 @@ async function createWorktreeLocked(
     );
     throwIfAborted(opts.signal);
 
-    // Symlink large directories to avoid disk bloat.
-    symlinkLargeDirectories(gitRoot, worktreePath);
-    throwIfAborted(opts.signal);
-
-    const includedFiles = copyWorktreeIncludes(gitRoot, worktreePath, opts.include);
+    let includedFiles: string[] = [];
+    if (!opts.checkoutOnly) {
+      // Symlink large directories to avoid disk bloat.
+      symlinkLargeDirectories(gitRoot, worktreePath);
+      throwIfAborted(opts.signal);
+      includedFiles = copyWorktreeIncludes(gitRoot, worktreePath, opts.include);
+    }
     throwIfAborted(opts.signal);
 
     return {

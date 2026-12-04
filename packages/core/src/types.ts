@@ -7,6 +7,13 @@ import type { TurnDiffSnapshot } from "./session/turn-diff-types.js";
 export type { TurnDiffFile, TurnDiffSnapshot } from "./session/turn-diff-types.js";
 import type { GoalConfig, GoalLifecycleV1, GoalTerminal } from "./goal/lifecycle.js";
 
+export interface SubAgentWorktree {
+  root: string;
+  repositoryRoot: string;
+  branch: string;
+  baseRef: string;
+}
+
 /** Trusted lifecycle metadata; never accepted from an Agent tool's model input. */
 export interface SubAgentContinuation {
   version: 1;
@@ -23,6 +30,7 @@ export interface SubAgentContinuation {
   mcpAllowlist?: string[];
   appendSystemPrompt?: string;
   readOnlySession: boolean;
+  worktree?: SubAgentWorktree;
 }
 
 // ─── Content & Messages ───────────────────────────────────────────
