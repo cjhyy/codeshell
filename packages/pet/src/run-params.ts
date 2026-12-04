@@ -540,6 +540,12 @@ export function validatePetRunParams(params: Record<string, unknown>): string | 
     return "profileParams must be an object";
   }
   const profileParams = params.profileParams as Record<string, unknown> | undefined;
+  if (
+    profileParams?.stableContext !== undefined &&
+    (typeof profileParams.stableContext !== "string" || profileParams.stableContext.length > 16_000)
+  ) {
+    return "profileParams.stableContext must be a string of at most 16,000 characters";
+  }
   const hasCanonicalRuntimeContext =
     profileParams !== undefined &&
     Object.prototype.hasOwnProperty.call(profileParams, "runtimeContext");

@@ -333,6 +333,7 @@ const expectedRuntimeExportsByPartition = {
     "computeEffectiveDisabledLists",
   ],
   hostAssembly: [
+    "composeRunSystemPrompt",
     "validatePluginComposerSvg",
     "pluginHookDiagnostics",
     "installPluginFromPath",
@@ -403,6 +404,7 @@ const hostOnlySamples = [
   ...expectedRuntimeExportsByPartition.linkHostServices,
   ...expectedRuntimeExportsByPartition.sessionUsageAccounting,
   ...expectedRuntimeExportsByPartition.sessionContextPrivacy,
+  "composeRunSystemPrompt",
   "acquireWorkspaceWriteLock",
   "backupOutputJournal",
   "restoreOutputJournalBackup",

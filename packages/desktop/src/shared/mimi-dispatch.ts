@@ -25,6 +25,7 @@ export type NativeMimiServices = Required<
   >
 > & {
   hostCwd: string;
+  appearance?(): string;
   remoteContext(): ReturnType<
     typeof import("../main/pet/pet-memory-host.js").petRemoteMemoryContext
   >;
