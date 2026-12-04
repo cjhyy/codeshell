@@ -191,6 +191,17 @@ describe("ChatView embedded question region", () => {
 });
 
 describe("ChatView queued follow-ups", () => {
+  test("keeps the real composer editable while a compaction status and queue action are visible", () => {
+    const html = renderComposer("main", "default", [{ kind: "user", id: "u1", text: "hello" }], {
+      compacting: true, onQueueInput: () => undefined,
+    });
+    expect(html.match(/<textarea\b[^>]*>/)?.[0]).toBeDefined();
+    expect(html.match(/<textarea\b[^>]*>/)![0]).not.toMatch(/\sdisabled(?:=|\s|>)/);
+    expect(html).toContain('role="status"');
+    expect(html).toContain("正在压缩上下文");
+    expect(html).toContain('aria-label="加入发送队列"');
+  });
+
   const queued = (items: unknown[], busy = true) =>
     renderComposer("main", "default", [{ kind: "user", id: "u1", text: "Running turn" }], {
       busy,

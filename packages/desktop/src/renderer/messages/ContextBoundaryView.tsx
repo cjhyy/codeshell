@@ -97,23 +97,16 @@ function ContextBoundaryViewImpl({
       </details>
     );
   }
+  const detail = compactBoundaryDetail(message, t, lang);
   return (
-    <div className="my-3 flex items-center gap-3 px-4 text-xs text-muted-foreground">
-      <div className="h-px min-w-6 flex-1 bg-border" />
-      <div className="inline-flex max-w-full items-center gap-2 rounded-md border border-border bg-muted/30 px-3 py-2 shadow-sm">
-        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-background text-muted-foreground">
-          <Archive size={14} />
-        </span>
-        <span className="min-w-0">
-          <span className="block truncate text-sm font-medium text-foreground">
-            {t("chat.compact.boundaryTitle")}
-          </span>
-          <span className="block truncate tabular-nums">
-            {compactBoundaryDetail(message, t, lang)}
-          </span>
-        </span>
-      </div>
-      <div className="h-px min-w-6 flex-1 bg-border" />
+    <div className="my-3 flex min-w-0 items-center justify-center gap-2 px-4 text-xs text-muted-foreground">
+      <span aria-hidden="true" className="h-px min-w-3 flex-1 bg-border" />
+      <Archive size={13} className="shrink-0" aria-hidden="true" />
+      <span className="shrink-0">{t("chat.compact.boundaryTitle")}</span>
+      <span className="min-w-0 truncate tabular-nums" title={detail}>
+        {detail}
+      </span>
+      <span aria-hidden="true" className="h-px min-w-3 flex-1 bg-border" />
     </div>
   );
 }
