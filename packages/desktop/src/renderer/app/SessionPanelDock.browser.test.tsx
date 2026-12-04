@@ -143,9 +143,6 @@ beforeEach(() => {
       },
       getBuiltInBrowserRuntimeHandoff: async (id: string) =>
         grants.get(id) ?? { sessionId: id, granted: false },
-      getChromeBrowserRuntimeStatus: async () => {
-        throw Error("unavailable");
-      },
     },
   });
   container = document.createElement("div") as unknown as HTMLElement;

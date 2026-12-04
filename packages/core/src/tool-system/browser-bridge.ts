@@ -6,8 +6,8 @@
  * Spec: docs/superpowers/specs/2026-06-16-browser-automation-mvp.md
  *
  * The core tools only know this interface. Desktop can implement it with a
- * Playwright-owned context, Electron `webContents.debugger`, or an authorized
- * Chrome-extension CDP transport. Keeping it driver-agnostic lets those targets
+ * provider-owned context or Electron `webContents.debugger`. Keeping it
+ * driver-agnostic lets those targets
  * swap without touching the tools. Undefined on ToolContext means the current
  * host did not provide browser automation, so tools degrade with a clear error.
  */

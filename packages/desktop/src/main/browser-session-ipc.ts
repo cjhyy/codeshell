@@ -1,5 +1,4 @@
-import { app, BrowserWindow, ipcMain } from "electron";
-import { join } from "node:path";
+import { BrowserWindow, ipcMain } from "electron";
 import { AgentBridge } from "./agent-bridge.js";
 import { requireRendererProjectPath } from "./renderer-project-path.js";
 import { migrateCredentialStore } from "./credential-migration.js";
@@ -20,9 +19,7 @@ import {
 } from "./browser-driver/active-guest.js";
 import {
   builtInBrowserHandoffGrants,
-  chromeExtensionRuntimeService,
   cancelBrowserRunForSession,
-  type ChromeNativeRegistrationResult,
 } from "./browser-runtime/index.js";
 import { dlog } from "./desktop-logger.js";
 import {
@@ -40,7 +37,6 @@ import { assertDesktopSessionId } from "./session-validation.js";
 export interface BrowserSessionIpcDeps {
   mainWindows: Set<BrowserWindow>;
   bridge: () => AgentBridge | null;
-  chromeNativeRegistration: () => ChromeNativeRegistrationResult | undefined;
 }
 
 /** Renderer browser-session ownership, built-in/Chrome runtime grants and cookie credential capture routes. */
@@ -191,48 +187,6 @@ export function registerBrowserSessionIpc(deps: BrowserSessionIpcDeps) {
     const { sessionId } = await prepareRendererBrowserSession(event, rawSessionId);
     return builtInBrowserHandoffGrants.status(sessionId);
   });
-
-  ipcMain.handle(
-    "browser-runtime:chrome-begin-pairing",
-    async (event, payload: { sessionId?: unknown; label?: unknown }) => {
-      const sessionId = assertRendererSessionAccess(payload?.sessionId, event.sender.id);
-      await prepareRendererBrowserSession(event, sessionId);
-      if (
-        payload?.label !== undefined &&
-        (typeof payload.label !== "string" ||
-          payload.label.length > 200 ||
-          payload.label.includes("\0"))
-      ) {
-        throw new Error("Chrome pairing label is invalid");
-      }
-      return chromeExtensionRuntimeService.beginPairing(
-        sessionId,
-        typeof payload.label === "string" ? payload.label : undefined,
-      );
-    },
-  );
-
-  ipcMain.handle("browser-runtime:chrome-status", async (event, rawSessionId: unknown) => {
-    const { sessionId } = await prepareRendererBrowserSession(event, rawSessionId);
-    return chromeExtensionRuntimeService.status(sessionId);
-  });
-
-  ipcMain.handle("browser-runtime:chrome-revoke", async (event, rawSessionId: unknown) => {
-    const sessionId = assertRendererSessionAccess(rawSessionId, event.sender.id);
-    await prepareRendererBrowserSession(event, sessionId);
-    return chromeExtensionRuntimeService.revoke(sessionId);
-  });
-
-  ipcMain.handle("browser-runtime:chrome-installation", () => ({
-    ...(deps.chromeNativeRegistration() ?? {
-      installed: false,
-      manifestPaths: [],
-      extensionPath: app.isPackaged
-        ? join(process.resourcesPath, "packages", "desktop", "resources", "chrome-extension")
-        : join(app.getAppPath(), "resources", "chrome-extension"),
-      detail: "Chrome bridge is still starting",
-    }),
-  }));
 
   ipcMain.handle("credentials:cookieDomains", async (event, bucket?: string) =>
     listCookieDomains(requireRendererBrowserPartition(bucket, event.sender.id)),

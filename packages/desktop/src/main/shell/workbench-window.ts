@@ -1,7 +1,3 @@
-import {
-  nativeMessagingOriginFromArgv,
-  runChromeNativeMessagingHost,
-} from "../browser-runtime/index.js";
 import { registerPanelAppSchemePrivileges } from "../panel-app-protocol.js";
 import {
   acquireDesktopInstanceLock,
@@ -23,19 +19,15 @@ import { mainWindowTitleBarOptions } from "../window-titlebar.js";
 import { loadWindowState, saveWindowState } from "../window-state-store.js";
 import { dlog } from "../desktop-logger.js";
 
-/** Register schemes before Electron becomes ready, including in Chrome's native-messaging process. */
-export function prepareNativeInstance(): boolean {
-  const chromeNativeMessagingOrigin = nativeMessagingOriginFromArgv(process.argv);
-  if (chromeNativeMessagingOrigin) {
-    void runChromeNativeMessagingHost(chromeNativeMessagingOrigin)
-      .then(() => app.exit(0))
-      .catch((error) => {
-        process.stderr.write(`[codeshell chrome native host] ${String(error)}\n`);
-        app.exit(1);
-      });
+/** Configure the desktop before Electron becomes ready. */
+export function prepareNativeInstance(): void {
+  // Previously installed Chrome manifests can still invoke the application after an update.
+  if (process.argv.includes("--codeshell-native-messaging-host") ||
+      process.argv.includes("chrome-extension://lfibcnkpbhakjhfpjkmknhilbhldgflh/")) {
+    app.exit(0);
+    return;
   }
 
-  // Electron accepts privileged custom schemes in one pre-ready registration.
   // The request handlers are installed later on their respective sessions.
   registerPanelAppSchemePrivileges();
 
@@ -49,16 +41,14 @@ export function prepareNativeInstance(): boolean {
     systemPreferences.registerDefaults({ AppleShowScrollBars: "WhenScrolling" });
   }
   if (process.platform === "win32") app.setAppUserModelId("com.cjhyy.codeshell");
-  return Boolean(chromeNativeMessagingOrigin);
 }
 
 export function bindWorkbenchInstance(
-  chromeNativeMessaging: boolean,
   mainWindows: Set<BrowserWindow>,
   preferredMainWindow: () => BrowserWindow | null,
   createWindow: () => Promise<BrowserWindow>,
 ) {
-  const ownsDesktopInstance = chromeNativeMessaging ? false : acquireDesktopInstanceLock(app);
+  const ownsDesktopInstance = acquireDesktopInstanceLock(app);
   const restoreMainWindow = createMainWindowRestorer(preferredMainWindow, async () => {
     await app.whenReady();
     return createWindow();

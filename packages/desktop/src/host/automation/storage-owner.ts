@@ -47,6 +47,20 @@ export function attachCronStorage(
   let started = false,
     stopped = false;
   let retry: NodeJS.Timeout | undefined;
+  let recoveryRetry: NodeJS.Timeout | undefined;
+  function recover() {
+    if (stopped || !scheduler.isTimerOwner()) return;
+    let busy = false;
+    const records = receipts.recover((jobId, id) => {
+      const free = store.recoverTrigger(jobId, id);
+      if (!free && !active.has(jobId)) busy = true;
+      return free;
+    });
+    for (const row of records) pending.set(row.id, row.notice);
+    flush();
+    clearTimeout(recoveryRetry);
+    if (busy) recoveryRetry = setTimeout(recover, 1000).unref();
+  }
   function flush() {
     if (stopped) return;
     for (const [id, notice] of pending) {
@@ -70,13 +84,12 @@ export function attachCronStorage(
   }
   function start() {
     if (started) return true;
-    for (const row of receipts.recover()) pending.set(row.id, row.notice);
     setAutomationScheduler(scheduler);
     scheduler.setDefinitionListener((id) => {
       void peer.call("definition", id).catch(() => {});
     });
-    scheduler.setExecutor(async (job, signal) => {
-      const id = receipts.claim(job);
+    scheduler.setExecutor(async (job, signal, triggerId) => {
+      const id = receipts.claim(job, triggerId);
       active.set(job.id, id);
       void peer.call("started", job.id).catch(() => {});
       const { createdAt, resumeSessionId, projectId, rootId, cwd } = job;
@@ -105,7 +118,7 @@ export function attachCronStorage(
       pending.set(id, notice);
       flush();
     });
-    scheduler.loadJobs();
+    scheduler.startShared({ host: "desktop", onElected: recover });
     started = true;
     flush();
     return true;
@@ -184,6 +197,7 @@ export function attachCronStorage(
   async function stop() {
     stopped = true;
     clearTimeout(retry);
+    clearTimeout(recoveryRetry);
     scheduler.setExecutionEnabled(false);
     await Promise.allSettled([...active.keys()].map((id) => scheduler.abort(id)));
     setAutomationScheduler(null);

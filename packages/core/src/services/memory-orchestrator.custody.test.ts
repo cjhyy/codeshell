@@ -51,6 +51,7 @@ function seedMemory() {
     name: candidate.name,
     description: candidate.description,
     content: "original verified body",
+    createdAt: "2000-01-01T00:00:00Z",
     origin: "auto",
   });
   return manager;
@@ -140,7 +141,7 @@ describe("MemoryOrchestrator background custody", () => {
     },
   );
 
-  test("a late dream completion cannot reset cadence or continue into TTL mutations", async () => {
+  test("a late dream completion cannot reset cadence or continue into probation cleanup", async () => {
     const manager = seedMemory();
     const beforeMemory = manager.loadAll();
     for (let index = 0; index < 5; index++) recordSession(baseDir);
@@ -152,7 +153,6 @@ describe("MemoryOrchestrator background custody", () => {
       memoryManager: manager,
       assertCurrent,
       autoExtract: false,
-      recallTtlDays: 1,
       callLLM: async () => {
         throw new Error("No auxiliary model request expected");
       },
