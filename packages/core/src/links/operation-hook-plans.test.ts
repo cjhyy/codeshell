@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { beforeAll as installHostFixture } from "bun:test";
 import { installTestLinkProviders } from "../../../../tests/helpers/link-providers.js";
 installHostFixture(installTestLinkProviders);
@@ -520,7 +521,6 @@ describe("finite native Hook plans", () => {
   });
 
   test("present unresolved higher config cannot select a lower resource plan, while closed inline stays ordinary", async () => {
-    const priorHome = process.env.HOME;
     const privateHome = join(root, "fallback-home"),
       project = join(root, "fallback-project");
     mkdirSync(join(privateHome, ".code-shell"), { recursive: true });
@@ -531,7 +531,7 @@ describe("finite native Hook plans", () => {
       JSON.stringify({ hooks: [{ event: "pre_tool_use", command: literal }] }),
     );
     const context = { cwd: project, settingsScope: "full" as const, profileName: null };
-    process.env.HOME = privateHome;
+    const restoreHome = setTestHome(privateHome);
     const select = () => {
       const settings = new SettingsManager(project, "full", true);
       settings.load(undefined, { persistMigrations: false, hookOrigins: true });
@@ -574,7 +574,7 @@ describe("finite native Hook plans", () => {
     } finally {
       await finite?.dispose();
       await inline?.dispose();
-      process.env.HOME = priorHome;
+      restoreHome();
     }
   });
 

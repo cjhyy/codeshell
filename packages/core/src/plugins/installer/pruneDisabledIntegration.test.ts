@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../../../tests/helpers/test-home.js";
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import {
   mkdtempSync,
@@ -32,12 +33,12 @@ function readSettings(home: string): {
 }
 
 describe("uninstall prunes orphaned settings entries", () => {
-  let home: string, src: string, prev: string | undefined;
+  let home: string, src: string, restoreHome: () => void;
   beforeEach(() => {
-    prev = process.env.HOME;
+
     home = mkdtempSync(join(tmpdir(), "cs-prune-home-"));
     src = mkdtempSync(join(tmpdir(), "cs-prune-src-"));
-    process.env.HOME = home;
+    restoreHome = setTestHome(home);
     mkdirSync(join(src, "skills", "s"), { recursive: true });
     writeFileSync(
       join(src, "skills", "s", "SKILL.md"),
@@ -45,7 +46,7 @@ describe("uninstall prunes orphaned settings entries", () => {
     );
   });
   afterEach(() => {
-    process.env.HOME = prev;
+    restoreHome();
     rmSync(home, { recursive: true, force: true });
     rmSync(src, { recursive: true, force: true });
   });

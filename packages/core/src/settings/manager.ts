@@ -16,7 +16,7 @@ import {
   realpathSync,
 } from "node:fs";
 import { join, dirname, extname } from "node:path";
-import { userHome } from "../utils/paths.js";
+import { codeShellHome } from "../utils/paths.js";
 import { parse as parseYaml } from "yaml";
 import { validateSettings, type ValidatedSettings } from "./schema.js";
 import { migrateModels } from "../migrate-models.js";
@@ -148,13 +148,11 @@ export function setDottedSetting(
 
 /**
  * The fixed cwd used for "no-repo" pure-chat conversations (a chat not bound to
- * any code project). Same location as desktop's `resolveNoRepoCwd`
- * (`join(homedir(), ".code-shell", "no-repo")`), but built from {@link userHome}
- * so tests can isolate it by overriding `$HOME`. The engine compares
+ * any code project). Desktop uses the same active CodeShell home. The engine compares
  * `config.cwd === noRepoDir()` to flip skill/plugin filtering to whitelist mode.
  */
 export function noRepoDir(): string {
-  return join(userHome(), ".code-shell", "no-repo");
+  return join(codeShellHome(), "no-repo");
 }
 
 export type SettingsSourceName = "managed" | "user" | "project" | "local" | "flag";
@@ -235,17 +233,16 @@ export class SettingsManager {
     /**
      * Override the user-level config directory (the `~/.code-shell` layer:
      * settings.managed.json / settings.json live directly inside it). When
-     * absent the manager keeps today's behavior — `join(userHome(),
-     * ".code-shell")` resolved per call so `$HOME` overrides still work.
+     * absent, resolve the active CodeShell home for each operation.
      * Injection point for identity-scoped server deployments (a per-user
      * worker passes `<dataRoot>` here instead of relocating `$HOME`).
      */
     private readonly userConfigDirOverride?: string,
   ) {}
 
-  /** User-layer config dir: explicit override wins, else `~/.code-shell`. */
+  /** User-layer config dir: explicit identity directory wins, then the active CodeShell home. */
   private userConfigDir(): string {
-    return this.userConfigDirOverride ?? join(userHome(), ".code-shell");
+    return this.userConfigDirOverride ?? codeShellHome();
   }
 
   /**
@@ -1056,7 +1053,7 @@ function settingsCandidatePaths(jsonPath: string): string[] {
  * by identity so swapping one for a link is also a miss.
  */
 export function fullSettingsInputs(cwd: string): StampInput[] {
-  const userDir = join(userHome(), ".code-shell");
+  const userDir = codeShellHome();
   const projectDir = join(cwd, ".code-shell");
   return [
     { directory: userDir },

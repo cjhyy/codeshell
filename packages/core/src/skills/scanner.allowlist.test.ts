@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -50,15 +51,14 @@ function writePanelAppSkill(home: string): void {
 describe("scanSkills skillAllowlist (sub-agent isolation)", () => {
   let cwd: string;
   let home: string;
-  let prevHome: string | undefined;
+  let restoreHome: () => void;
 
   beforeEach(() => {
     cwd = mkdtempSync(join(tmpdir(), "cs-skills-cwd-"));
     // Point HOME at an empty dir so user-level skills don't bleed into the
     // assertions (scanner reads $HOME/.code-shell/skills).
     home = mkdtempSync(join(tmpdir(), "cs-skills-home-"));
-    prevHome = process.env.HOME;
-    process.env.HOME = home;
+    restoreHome = setTestHome(home);
     writeSkill(cwd, "alpha");
     writeSkill(cwd, "beta");
     writeSkill(cwd, "gamma");
@@ -66,8 +66,7 @@ describe("scanSkills skillAllowlist (sub-agent isolation)", () => {
   });
 
   afterEach(() => {
-    if (prevHome === undefined) delete process.env.HOME;
-    else process.env.HOME = prevHome;
+    restoreHome();
     invalidateSkillCache();
     rmSync(cwd, { recursive: true, force: true });
     rmSync(home, { recursive: true, force: true });

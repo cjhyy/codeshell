@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../../../tests/helpers/test-home.js";
 import { afterEach, beforeEach, describe, test, expect } from "bun:test";
 import {
   chmodSync,
@@ -59,18 +60,17 @@ describe("pruneDisabledEntriesForPlugin", () => {
 
 describe("pruneDisabledSettingsForPlugin", () => {
   let home: string;
-  let previousHome: string | undefined;
+  let restoreHome: () => void;
   let path: string;
   beforeEach(() => {
-    previousHome = process.env.HOME;
+
     home = mkdtempSync(join(tmpdir(), "cs-prune-settings-"));
-    process.env.HOME = home;
+    restoreHome = setTestHome(home);
     mkdirSync(join(home, ".code-shell"));
     path = join(home, ".code-shell", "settings.json");
   });
   afterEach(() => {
-    if (previousHome === undefined) delete process.env.HOME;
-    else process.env.HOME = previousHome;
+    restoreHome();
     rmSync(home, { recursive: true, force: true });
   });
 

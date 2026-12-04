@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -30,7 +31,7 @@ describe("SessionToolHost live capability policy", () => {
   let root: string;
   let cwd: string;
   let home: string;
-  let previousHome: string | undefined;
+  let restoreHome: () => void;
   let hosts: SessionToolHost[];
   let calls: string[];
   let registry: ToolRegistry;
@@ -128,8 +129,7 @@ describe("SessionToolHost live capability policy", () => {
     home = join(root, "home");
     mkdirSync(cwd, { recursive: true });
     mkdirSync(home, { recursive: true });
-    previousHome = process.env.HOME;
-    process.env.HOME = home;
+    restoreHome = setTestHome(home);
     hosts = [];
     calls = [];
     registry = new ToolRegistry({ builtinTools: ["Skill", "ToolSearch"] });
@@ -140,8 +140,7 @@ describe("SessionToolHost live capability policy", () => {
 
   afterEach(async () => {
     await Promise.all(hosts.map((host) => host.dispose()));
-    if (previousHome === undefined) delete process.env.HOME;
-    else process.env.HOME = previousHome;
+    restoreHome();
     invalidateSkillCache();
     rmSync(root, { recursive: true, force: true });
   });

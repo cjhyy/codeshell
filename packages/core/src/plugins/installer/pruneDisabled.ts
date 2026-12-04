@@ -10,18 +10,8 @@
  */
 
 import { join } from "node:path";
-import { homedir } from "node:os";
+import { codeShellHome } from "../../utils/paths.js";
 import { mutateJsonFile } from "../../utils/file-mutex.js";
-
-/**
- * Resolve the user's home dir, preferring `process.env.HOME` so HOME-isolated
- * tests (and runtime overrides) take effect — same contract as
- * SettingsManager.userHome and installer/paths.ts, without dragging in the
- * settings module's heavier transitive deps.
- */
-function userHome(): string {
-  return process.env.HOME ?? homedir();
-}
 
 export interface PrunableSettings {
   disabledSkills?: string[];
@@ -45,8 +35,7 @@ export function pruneDisabledEntriesForPlugin<T extends PrunableSettings>(
 }
 
 /**
- * Read the user settings.json (under {@link userHome}, so HOME-isolated tests
- * are honored), prune the plugin's orphaned disable entries, and write back —
+ * Read settings.json under the active CodeShell home, prune the plugin's orphaned disable entries, and write back —
  * only when something actually changed. Never throws: a missing/corrupt file or
  * any IO error is swallowed (uninstall already succeeded; settings cleanup is
  * best-effort). The read and atomic rewrite share SettingsManager's directory
@@ -54,7 +43,7 @@ export function pruneDisabledEntriesForPlugin<T extends PrunableSettings>(
  */
 export function pruneDisabledSettingsForPlugin(pluginName: string): void {
   try {
-    const path = join(userHome(), ".code-shell", "settings.json");
+    const path = join(codeShellHome(), "settings.json");
     mutateJsonFile<PrunableSettings | undefined>(path, {
       parse: (raw) => {
         if (raw === undefined) return undefined;
