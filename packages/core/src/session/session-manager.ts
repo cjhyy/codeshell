@@ -31,6 +31,7 @@ import type {
   SessionForkLineage,
   SessionState,
   SubAgentContinuation,
+  SubAgentDelivery,
   SessionKind,
   SessionWorkspace,
   TokenUsage,
@@ -700,6 +701,47 @@ export class SessionManager {
     } catch {
       return undefined;
     }
+  }
+
+  recordSubAgentDelivery(
+    sessionId: string,
+    parentSessionId: string,
+    worktree: NonNullable<SubAgentContinuation["worktree"]>,
+    snapshot: SubAgentDelivery,
+  ): void {
+    this.mergeSessionState(sessionId, (state) => {
+      const continuation = parseSubAgentContinuation(state.subAgentContinuation, parentSessionId);
+      if (
+        state.parentSessionId !== parentSessionId ||
+        !isDeepStrictEqual(continuation?.worktree, worktree)
+      ) {
+        throw new SessionError("Sub-agent delivery lost its worktree binding");
+      }
+      const previous = Array.isArray(state.subAgentDeliveries) ? state.subAgentDeliveries : [];
+      return { subAgentDeliveries: [...previous.slice(-63), snapshot] };
+    });
+  }
+
+  readSubAgentDelivery(parentSessionId: string, sessionId: string, deliveryId: string) {
+    const state = this.peekSessionState(sessionId);
+    if (!state || state.parentSessionId !== parentSessionId) return undefined;
+    const worktree = parseSubAgentContinuation(
+      state.subAgentContinuation,
+      parentSessionId,
+    )?.worktree;
+    const delivery = Array.isArray(state.subAgentDeliveries)
+      ? state.subAgentDeliveries.find((entry) => entry?.id === deliveryId)
+      : undefined;
+    if (
+      !worktree ||
+      !delivery ||
+      typeof delivery.headRef !== "string" ||
+      !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(delivery.headRef) ||
+      typeof delivery.hasUncommittedChanges !== "boolean"
+    ) {
+      return undefined;
+    }
+    return { ...worktree, ...delivery };
   }
 
   /**

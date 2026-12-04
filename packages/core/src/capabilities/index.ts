@@ -133,6 +133,11 @@ export interface SessionWorkspaceCapability {
       worktree: import("../types.js").SubAgentWorktree,
       signal?: AbortSignal,
     ): Promise<boolean>;
+    captureDelivery?(
+      cwd: string,
+      worktree: import("../types.js").SubAgentWorktree,
+      signal: AbortSignal,
+    ): Promise<Omit<import("../types.js").SubAgentDelivery, "id"> | undefined>;
   };
 }
 

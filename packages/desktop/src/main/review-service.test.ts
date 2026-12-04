@@ -94,6 +94,82 @@ function workspace(
   };
 }
 
+test("a task delivery reads the fixed child range through the authorized parent repository", async () => {
+  const root = repo("parent");
+  git(root, ["restore", "."]);
+  const archive = "docs/audit-fixture/evidence";
+  mkdirSync(join(root, archive), { recursive: true });
+  for (let i = 0; i < 24; i++) writeFileSync(join(root, archive, `old-${i}.json`), "{}\n");
+  writeFileSync(join(root, archive, "continued.json"), "keep this file\n");
+  writeFileSync(join(root, archive, "moved.txt"), "this archived evidence was moved\n");
+  git(root, ["add", "."]);
+  git(root, ["commit", "-qm", "baseline fixtures"]);
+  const baseRef = git(root, ["rev-parse", "HEAD"]);
+  const child = join(fixtureRoot, "delivery-worktree");
+  git(root, ["worktree", "add", "-qb", "fixture-delivery", child]);
+  writeFileSync(join(child, "src/shared.ts"), "export const deliveredChange = true;\n");
+  git(child, ["commit", "-qam", "implementation"]);
+  for (let i = 0; i < 24; i++) rmSync(join(child, archive, `old-${i}.json`));
+  writeFileSync(join(child, archive, "continued.json"), "keep this changed file\n");
+  git(child, ["mv", join(archive, "moved.txt"), "retained-evidence.txt"]);
+  writeFileSync(join(child, "README.md"), "last commit includes docs\n");
+  git(child, ["add", "."]);
+  git(child, ["commit", "-qm", "delivery docs and archive"]);
+  const headRef = git(child, ["rev-parse", "HEAD"]);
+  // Refresh must keep the chosen delivery after the child branch advances.
+  writeFileSync(join(child, "src/latest.ts"), "export const futureChange = true;\n");
+  git(child, ["add", "."]);
+  git(child, ["commit", "-qm", "future changes"]);
+  expect(git(root, ["status", "--porcelain"])).toBe("");
+
+  const id = "A".repeat(21);
+  const selection = { kind: "delivery", childSessionId: "child", deliveryId: id } as const;
+  const readDelivery = (sessionId: string, childId: string, deliveryId: string) =>
+    sessionId === "parent" && childId === "child" && deliveryId === id
+      ? {
+          id,
+          root: child,
+          branch: "fixture-delivery",
+          repositoryRoot: root,
+          baseRef,
+          headRef,
+          hasUncommittedChanges: false,
+        }
+      : undefined;
+  const options = {
+    resolveWorkspace: async () => workspace([{ id: "root", path: root }]),
+    readDelivery,
+  };
+  const service = new ReviewService(options);
+  const filtered = (await service.getDiff("parent", selection)).repositories[0]!;
+  expect(filtered.delivery).toMatchObject({
+    worktree: child,
+    baseRef,
+    headRef,
+    totalFiles: 28,
+    omittedArchivedEvidence: 24,
+  });
+  expect(filtered.diff).toContain("deliveredChange");
+  expect(filtered.diff).toContain("last commit includes docs");
+  expect(filtered.diff).toContain("keep this changed file");
+  expect(filtered.diff).toContain("rename to retained-evidence.txt");
+  expect(filtered.diff).not.toContain("old-");
+  expect(filtered.diff).not.toContain("futureChange");
+  const reopened = new ReviewService(options);
+  const full = await reopened.getDiff("parent", { ...selection, includeArchivedEvidence: true });
+  expect(full.repositories[0]?.delivery?.omittedArchivedEvidence).toBe(0);
+  expect(full.repositories[0]?.diff).toContain("old-0.json");
+  expect(full.repositories[0]?.diff).not.toContain("futureChange");
+  await expect(reopened.getDiff("other", selection)).rejects.toThrow("does not belong");
+  const foreign = new ReviewService({
+    ...options,
+    resolveWorkspace: async () => workspace([{ id: "other", path: repo("unrelated") }]),
+  });
+  await expect(foreign.getDiff("parent", selection)).rejects.toThrow(
+    "outside the Session workspace",
+  );
+});
+
 describe("ReviewService multi-repository aggregation", () => {
   test("availability discovers secondary repositories without reading their changed files", async () => {
     let present = true;

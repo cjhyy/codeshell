@@ -183,6 +183,7 @@ describe("Engine workspace cwd resolution", () => {
     const parent = createEngine();
     const restarted = createEngine();
     let agentId: string | undefined;
+    let deliveryId: string | undefined;
     try {
       scenarios.set(model, {
         calls: 0,
@@ -207,12 +208,21 @@ describe("Engine workspace cwd resolution", () => {
         sessionId: "parent-isolate",
         onStream: (event) => {
           if (event.type === "agent_start") agentId = event.agentId;
+          if (event.type === "agent_end") deliveryId = event.delivery?.id;
         },
       });
       expect(agentId).toBeDefined();
+      expect(deliveryId).toBeDefined();
       await parent.dispose();
       const worktree = restarted.getSessionManager().getSessionWorkspace(agentId!)!;
       expect(worktree.kind).toBe("worktree");
+      expect(
+        restarted.getSessionManager().readSubAgentDelivery("parent-isolate", agentId!, deliveryId!),
+      ).toMatchObject({
+        root: worktree.root,
+        headRef: git(repo, ["rev-parse", "HEAD"]),
+        hasUncommittedChanges: true,
+      });
       expect(readFileSync(join(worktree.root, "f.txt"), "utf8")).toBe("child");
       expect(readFileSync(join(repo, "f.txt"), "utf8")).toBe("x\n");
 

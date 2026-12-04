@@ -14,6 +14,12 @@ export interface SubAgentWorktree {
   baseRef: string;
 }
 
+export interface SubAgentDelivery {
+  id: string;
+  headRef: string;
+  hasUncommittedChanges: boolean;
+}
+
 /** Trusted lifecycle metadata; never accepted from an Agent tool's model input. */
 export interface SubAgentContinuation {
   version: 1;
@@ -505,6 +511,7 @@ export interface SessionState {
   parentSessionId?: string | null;
   /** Frozen, trusted sub-agent spawn scope used for continuation after restart. */
   subAgentContinuation?: SubAgentContinuation;
+  subAgentDeliveries?: SubAgentDelivery[];
   /**
    * Durable archival timestamp (ms). Absent = not archived. Generic session
    * lifecycle marker: list surfaces filter it out by default. Set/cleared via
@@ -1017,6 +1024,7 @@ type StreamEventPayload =
       text?: string;
       error?: string;
       agentType?: string;
+      delivery?: { childSessionId: string; id: string };
     }
   | {
       // Periodic liveness ping for backgrounded agents (B). The worker emits

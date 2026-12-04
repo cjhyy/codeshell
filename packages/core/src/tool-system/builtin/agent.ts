@@ -372,7 +372,7 @@ async function runSubAgent(
   // that no longer exists. The child Engine is a fresh instance; plan-mode
   // isolation between parent and child is enforced via separate Engine
   // instances (finalized in T6).
-  const { text, usage } = await spawner.spawn({ ...opts, streamOverride });
+  const { text, usage, deliveryId, sessionId } = await spawner.spawn({ ...opts, streamOverride });
   if (usage) opts.recordBilledUsage?.(usage);
   const output = text || "Agent completed but produced no text output.";
   const worktree = opts.continuation?.worktree;
@@ -386,6 +386,7 @@ async function runSubAgent(
     description,
     text: finalText,
     agentType,
+    ...(deliveryId ? { delivery: { childSessionId: sessionId, id: deliveryId } } : {}),
   });
   emitSubAgentHook(opts.hooks, "subagent_finish", { agentId, description, text: finalText });
   return finalText;
