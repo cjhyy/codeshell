@@ -7,11 +7,14 @@ import { createReadStream, createWriteStream } from "node:fs";
 import {
   chmod,
   copyFile,
+  lstat,
   mkdir,
   mkdtemp,
   readFile,
   realpath,
+  rename,
   stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -20,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
+import { hashAppImage } from "./build-local-appimage.mjs";
 import { seedOfflinePluginBootstrap } from "./electron-harness.mjs";
 import {
   assertHostedWindowsNsis,
@@ -123,6 +127,46 @@ async function windowsInstallationSnapshot() {
   );
   return JSON.parse(stdout.replace(/^\uFEFF/, ""));
 }
+/** Hosted Ubuntu restricts unprivileged user namespaces. Use its installed Chromium
+ * sandbox in the private extract-and-run cache. The two release images keep their exact bytes. */
+async function prepareLinuxRuntime(versions) {
+  const helper = "/opt/google/chrome/chrome-sandbox";
+  assert.equal(await realpath(helper), helper);
+  const info = await lstat(helper);
+  assert.ok(
+    info.isFile() && info.uid === 0 && info.gid === 0 && (info.mode & 0o7777) === 0o4755,
+    "Hosted Chromium sandbox must be owned and installed by the system",
+  );
+  const cache = join(root, "appimage-runtime");
+  await mkdir(cache, { mode: 0o700 });
+  const cleanEnv = { PATH: "/usr/bin:/bin", HOME: root, TMPDIR: cache, LC_ALL: "C" };
+  for (const version of versions) {
+    const image = assets.get(name(version));
+    const digest = await hashAppImage(image.file);
+    assert.equal(digest.sha256, image.digest);
+    const fixture = await mkdtemp(join(root, "extract-"));
+    await chmod(image.file, 0o755);
+    await run(image.file, ["--appimage-extract"], {
+      cwd: fixture,
+      env: cleanEnv,
+      maxBuffer: 32 * 1024 * 1024,
+      timeout: 150_000,
+    });
+    const payload = join(fixture, "squashfs-root");
+    assert.equal(await realpath(payload), payload);
+    const stockHelper = join(payload, "chrome-sandbox");
+    const stock = await lstat(stockHelper);
+    assert.ok(stock.isFile() && stock.uid === process.getuid() && stock.nlink === 1);
+    assert.equal(await realpath(stockHelper), stockHelper);
+    await rename(stockHelper, join(fixture, "released-chrome-sandbox"));
+    await symlink(helper, stockHelper);
+    await chmod(payload, 0o700);
+    await rename(payload, join(cache, "appimage_extracted_" + digest.runtimeCacheMD5));
+  }
+  receipt.linuxSandbox = { helper, sha256: await hash(helper), scope: "private runtime cache" };
+  return { APPIMAGE_EXTRACT_AND_RUN: "1", NO_CLEANUP: "1", TMPDIR: cache, TEMP: cache, TMP: cache };
+}
+let linuxRuntime = {};
 function environmentForApp(home, origin) {
   const env = { ...process.env };
   for (const key of Object.keys(env))
@@ -137,7 +181,7 @@ function environmentForApp(home, origin) {
     XDG_CONFIG_HOME: join(home, "config"),
     XDG_CACHE_HOME: join(home, "cache"),
     XDG_DATA_HOME: join(home, "data"),
-    ...(windows ? {} : { APPIMAGE_EXTRACT_AND_RUN: "1" }),
+    ...linuxRuntime,
   };
 }
 const server = createServer((req, res) => {
@@ -226,6 +270,8 @@ try {
     ]);
     targetProof = await hash(join(verified, "resources", "app.asar"));
   } else {
+    receipt.phase = "prepare-appimage-cache";
+    linuxRuntime = await prepareLinuxRuntime([source, target]);
     await mkdir(installation);
     executable = join(installation, "code-shell.AppImage");
     await copyFile(assets.get(name(source)).file, executable);
