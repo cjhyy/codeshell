@@ -28,6 +28,21 @@ describe("workspace archive release helpers", () => {
     ).toEqual(["engine-1", "ui-2"]);
   });
 
+  test("an unbound draft archives locally even if its UI id resembles a real session", async () => {
+    const draft = { ...summary("new-draft"), pendingFirstRun: true };
+    const reject = async () => {
+      throw Error("Unexpected disk operation for a draft");
+    };
+    const api = {
+      releaseSessionWorkspace: reject,
+      releaseManySessionWorkspaces: reject,
+      setSessionArchived: reject,
+    };
+    expect(engineSessionIdsForWorkspaceRelease([draft])).toEqual([]);
+    await releaseWorkspaceForArchive(draft, true, api);
+    await releaseWorkspacesForArchiveMany([draft], api);
+  });
+
   test("single archive releases before marking archived", async () => {
     const calls: string[] = [];
     await releaseWorkspaceForArchive(summary("ui-1", "engine-1"), true, {
