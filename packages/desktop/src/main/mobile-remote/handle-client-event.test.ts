@@ -488,7 +488,9 @@ describe("mobile existing-session workspace authorization", () => {
 
     expect(harness.preparedRuns).toHaveLength(1);
     expect(harness.preparedRuns[0]?.cwd).toBe("/worktree");
-    expect(harness.metas).toEqual([{ origin: "mobile", producer: "mobile-chat" }]);
+    expect(harness.metas).toEqual([
+      { origin: "mobile", producer: "mobile-chat", mirrorMobileChat: true },
+    ]);
     expect(harness.replies.some((event) => event.type === "chat.accepted")).toBe(true);
   });
 

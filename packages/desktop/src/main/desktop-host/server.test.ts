@@ -436,6 +436,59 @@ test("unowned disk-history reads are withdrawn on ownership changes even after r
   fresh.release?.();
 });
 
+test("only the admitted phone request mirrors committed output from an unowned session", async () => {
+  const { server, a, b } = fixture();
+  server.setOwner(sessionId, null);
+  const start = a.messages.length;
+  const input = {
+    type: "session_user_message" as const,
+    text: "follow up",
+    clientMessageId: "phone-message",
+  };
+  const release = server.observeMobileRun("phone-rpc", sessionId, input);
+  const push = (
+    type: string,
+    requestId = "phone-rpc",
+    id = sessionId,
+    origin: "worker" | "owned" = "worker",
+  ) =>
+    server.notifyOutput({
+      origin,
+      requestId,
+      envelope: { sessionId: id, event: { type }, seq: 9, epoch: "epoch" },
+    });
+  push("hidden", "other-rpc");
+  push("hidden", "phone-rpc", "other-session");
+  push("hidden", "phone-rpc", sessionId, "owned");
+  expect(a.messages).toHaveLength(start);
+  for (const type of ["session_started", "text_delta", "turn_complete"]) push(type);
+  expect(a.messages.slice(start).map((frame) => (frame as RpcNotification).params?.event)).toEqual([
+    input,
+    { type: "session_started" },
+    { type: "text_delta" },
+    { type: "turn_complete" },
+  ]);
+  expect(b.messages.slice(-4)).toEqual(a.messages.slice(-4));
+  b.request(82, "session/use", { sessionId });
+  await tick();
+  expect(b.responses(82)[0]?.error?.code).toBe(revoked);
+  release();
+  push("after-release");
+  expect(a.messages).toHaveLength(start + 4);
+  for (const transition of ["owner", "deleting"]) {
+    server.observeMobileRun("phone-rpc", sessionId, input);
+    if (transition === "owner") {
+      server.setOwner(sessionId, 1);
+      server.setOwner(sessionId, null);
+    } else {
+      server.setDeleting(sessionId, true);
+      server.setDeleting(sessionId, false);
+    }
+    push("after-revocation");
+    expect(a.messages).toHaveLength(start + 4);
+  }
+});
+
 test("only trusted, live shared views receive root-owned output and they never gain a session mutation grant", async () => {
   const { server, a, b } = fixture();
   server.setStreamView(sessionId, true);

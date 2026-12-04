@@ -67,6 +67,10 @@ export class HostSessionAuthority {
     else this.sessions.set(sessionId, { owner, deleting });
   }
 
+  isUnowned(sessionId: string): boolean {
+    return !this.sessions.has(sessionId);
+  }
+
   owner(sessionId: string) {
     return this.sessions.get(sessionId)?.owner ?? null;
   }
