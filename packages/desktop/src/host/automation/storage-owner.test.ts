@@ -117,3 +117,26 @@ test("recover a claimed one-shot without rerunning it, retry completed delivery,
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("a Host crash after journal settlement preserves its completed delivery", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "cron-delivery-recover-"));
+  try {
+    const store = new CronStore(join(dir, "cron.json"));
+    store.save([job]);
+    const started = store.claimTrigger(undefined, job, null, () => {})!;
+    const receipts = new CronExecutionReceipts(join(dir, "deliveries.json"), store);
+    try {
+      receipts.claim(job, started.trigger.id);
+      expect(receipts.recover((j, id) => store.recoverTrigger(j, id))).toHaveLength(0);
+      store.finishTrigger(started.trigger, "completed");
+    } finally {
+      started.execution.close();
+    }
+    const records = receipts.recover((j, id) => store.recoverTrigger(j, id));
+    expect(records).toHaveLength(1);
+    expect(records[0].notice).toMatchObject({ type: "job_end", triggerId: started.trigger.id });
+    expect(store.load()[0].enabled).toBe(true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -91,10 +91,6 @@ for the current source paths, permissions, rollout requirements and Chrome smoke
 - Production snapshot refs retain exact `ElementHandle`s across both Puppeteer
   and Playwright. Replaced nodes, navigation and reconnect invalidate old refs;
   the selector-based historical probe is not the production ref implementation.
-- Chrome extension 0.2.0 runs official `ExtensionTransport` inside its service
-  worker. Native Messaging protocol 2 carries high-level actions with tab/grant
-  identity, not `cdp.command` or a custom raw-event proxy. It has a separate real
-  native-host smoke covering two tabs, OOPIFs, revocation and disconnect.
 - Electron screenshots still use the existing target's `capturePage`; ownership,
   permissions, diagnostic bounds and content-progress interpretation remain host
   responsibilities.

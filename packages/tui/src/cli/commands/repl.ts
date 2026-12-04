@@ -288,7 +288,6 @@ export async function replCommand(options: ReplOptions): Promise<void> {
   // bindCronToEngine hands us permissionMode "default" + a read-only
   // approval backend, which we apply to a fresh Engine per fired job.
   cronScheduler.setStore(new CronStore());
-  cronScheduler.loadJobs();
   bindCronToEngine(cronScheduler, async (req): Promise<CronRunResult> => {
     const cronEngine = new Engine({
       llm: resolvedLlmConfig,
@@ -315,6 +314,8 @@ export async function replCommand(options: ReplOptions): Promise<void> {
     }
   });
 
+  cronScheduler.startShared({ host: "tui", accepts: (job) => !job.cwd || job.cwd === cwd });
+
   // Fixed sessionId — every user message in this REPL session routes to the
   // same engine. Use the --resume id when provided so conversation history
   // is correctly continued.
@@ -336,6 +337,7 @@ export async function replCommand(options: ReplOptions): Promise<void> {
     // process.exit(0) inside startInkRepl): any code AFTER this await is
     // unreachable because the REPL exits the process itself.
     onExit: async () => {
+      cronScheduler.stopAll();
       try {
         await server.close();
       } finally {

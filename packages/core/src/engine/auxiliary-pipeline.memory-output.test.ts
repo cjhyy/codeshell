@@ -8,7 +8,7 @@ import { MemoryManager } from "../session/memory.js";
 import type { SettingsManager } from "../settings/manager.js";
 import type { ToolContext } from "../tool-system/context.js";
 import type { ToolRegistry } from "../tool-system/registry.js";
-import type { Transcript } from "../session/transcript.js";
+import { Transcript } from "../session/transcript.js";
 import type { LLMResponse, TokenUsage, TranscriptEvent } from "../types.js";
 import type { MemoryCursor } from "../services/memory-closure.js";
 import { AuxiliaryPipeline, type EngineLlmClient } from "./auxiliary-pipeline.js";
@@ -54,20 +54,26 @@ function setup(autoExtract: boolean, respond: (options: CreateMessageOptions) =>
     toolRegistry: () => ({}) as ToolRegistry,
     toolContext: () => ({}) as ToolContext,
   });
-  const transcript = {
-    toMessages: () =>
-      Array.from({ length: 8 }, (_, index) => ({
-        role: index % 2 ? "assistant" : "user",
-        content: `message ${index}`,
-      })),
-  } as unknown as Transcript;
+  const transcript = Transcript.inMemory(sessionId);
+  for (let index = 0; index < 8; index++) {
+    transcript.appendMessage(index % 2 ? "assistant" : "user", `message ${index}`);
+  }
   return {
     calls,
     billed,
     run: () =>
-      pipeline.runMemoryPipeline(transcript, sessionId, root, client, (value) =>
-        billed.push(value),
-      ),
+      pipeline.runMemoryClosure({
+        events: transcript.getEvents(),
+        sessionId: sessionId,
+        cwd: root,
+        primaryClient: client,
+        trigger: "run-end",
+        readCursor: () => undefined,
+        writeCursor: () => {},
+        recordBilledUsage: (value) => {
+          billed.push(value);
+        },
+      }),
   };
 }
 

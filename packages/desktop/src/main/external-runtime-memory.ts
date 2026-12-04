@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import {
   SettingsManager,
@@ -15,29 +15,14 @@ import {
   MemoryOrchestrator,
   auxCachedRequest,
   planMemoryClosure,
-  recordExternalModelTrace,
   recordModelTraceEvent,
   withModelTraceContext,
   type MemoryOrchestratorOptions,
 } from "@cjhyy/code-shell-core/internal";
-import { isFeatureEnabled, type FeatureFlagOverrides } from "@cjhyy/code-shell-core/extension";
-import {
-  runClaudeTextInference,
-  type ExternalRuntimeKind,
-} from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import type { ExternalRuntimeKind } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { dlog } from "./desktop-logger.js";
 
 type Settings = ReturnType<SettingsManager["get"]>;
-export type ExternalMemoryTextRequest = {
-  cwd?: string;
-  systemPrompt: string;
-  userMessage: string;
-  model?: string;
-  maxTokens?: number;
-  signal?: AbortSignal;
-};
-type TextResponse = Awaited<ReturnType<typeof runClaudeTextInference>>;
-
 /** A frozen, durable completion; its guard never borrows a later foreground run. */
 export interface ExternalMemorySnapshot {
   sessionId: string;
@@ -45,8 +30,6 @@ export interface ExternalMemorySnapshot {
   cwd: string;
   kind: ExternalRuntimeKind;
   model?: string;
-  /** Materialized only by legacy whole-window maintenance. */
-  readMessages(): ReadonlyArray<{ role: string; content: string }>;
   /** The transcript's raw events at the same moment; read by a segment closure. */
   events: ReadonlyArray<TranscriptEvent>;
   assertCurrent(): void;
@@ -59,15 +42,6 @@ type ExternalMemoryCachePlan = NonNullable<
 /** External-runtime memory calls are cached apart from core's own memory calls. */
 export const EXTERNAL_MEMORY_CACHE_PURPOSE_PREFIX = "external-runtime-";
 const MAINTENANCE_TIMEOUT_MS = 180_000;
-/**
- * With segment closure turned off, maintenance re-reads the whole transcript
- * window, so it at least waits until the session has been quiet this long; any
- * newer turn restarts the wait.
- */
-const DEFAULT_IDLE_DELAY_MS = 5 * 60_000;
-/** Skip a rerun until the transcript has grown by this many messages. */
-const DEFAULT_MIN_NEW_MESSAGES = 8;
-
 /** Release the queue on cancellation even if an injected transport settles late. */
 function untilAborted<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
   signal.throwIfAborted();
@@ -101,10 +75,10 @@ function memorySettingsFingerprint(settings: Settings): string {
 export function resolveExternalMemoryModel(
   settings: Settings,
 ):
-  | { kind: "current-runtime" }
+  | { kind: "none" }
   | { kind: "api"; config: NonNullable<ReturnType<typeof resolveLLMConfigForTag>> } {
   const key = settings.memories?.extractionModel || settings.defaults?.auxText;
-  if (!key) return { kind: "current-runtime" };
+  if (!key) return { kind: "none" };
   const connections = settings.modelConnections?.filter((entry) => entry.id === key) ?? [];
   const config = resolveLLMConfigForTag(
     { ...settings, modelConnections: connections, defaults: { ...settings.defaults, text: key } },
@@ -120,15 +94,12 @@ export class ExternalRuntimeMemory {
   private readonly jobs = new Map<string, MemoryJob>();
   /** Debounced snapshots waiting for the session to go quiet. */
   private readonly pending = new Map<string, ReturnType<typeof setTimeout>>();
-  /** Transcript length of each session's last completed maintenance in this process. */
-  private readonly processed = new Map<string, number>();
   private readonly inFlight = new Set<Promise<void>>();
 
   constructor(
     private readonly deps: {
       readSettings?: (cwd: string) => Settings;
       createClient?: typeof createLLMClient;
-      infer?: (request: ExternalMemoryTextRequest) => Promise<TextResponse>;
       storageDir?: string;
       /** Test/host seam; the real pipeline still owns all persistence guards. */
       run?: (
@@ -137,44 +108,14 @@ export class ExternalRuntimeMemory {
         assertCurrent: () => void,
       ) => Promise<void>;
       onError?: (snapshot: ExternalMemorySnapshot, error: unknown) => void;
-      /** Quiet period before maintenance starts; 0 starts immediately. */
-      idleDelayMs?: number;
-      minNewMessages?: number;
-      /** `settings.featureFlags`; absent leaves every flag at its default. */
-      featureFlags?: () => FeatureFlagOverrides | undefined;
       /** Quiet period before a work segment closes; 0 closes immediately. */
       closureIdleMs?: number;
     } = {},
   ) {}
 
-  /**
-   * Segment closure (the default): a session's memories are read once its work
-   * segment ends, from what follows the session's memory cursor, and only with
-   * a model the user picked. Off restores maintenance over the whole window.
-   */
-  private closureEnabled(): boolean {
-    return isFeatureEnabled(this.deps.featureFlags?.(), "memory_segment_closure");
-  }
-
   schedule(snapshot: ExternalMemorySnapshot): void {
-    const closure = this.closureEnabled();
-    if (!closure) {
-      const length = snapshot.readMessages().length;
-      if (length < 8) return;
-      const last = this.processed.get(snapshot.sessionId);
-      // A shorter transcript was rewritten (compaction/restore): treat it as new.
-      if (
-        last !== undefined &&
-        length >= last &&
-        length - last < (this.deps.minNewMessages ?? DEFAULT_MIN_NEW_MESSAGES)
-      )
-        return;
-    }
     this.clearPending(snapshot.sessionId);
-    // A closure decides what is worth reading when it runs, from the cursor.
-    const delay = closure
-      ? (this.deps.closureIdleMs ?? MEMORY_CLOSURE_IDLE_MS)
-      : (this.deps.idleDelayMs ?? DEFAULT_IDLE_DELAY_MS);
+    const delay = this.deps.closureIdleMs ?? MEMORY_CLOSURE_IDLE_MS;
     if (delay <= 0) return this.start(snapshot);
     // A session closed during the wait fails its snapshot guard and is skipped;
     // the next completed turn after it resumes schedules the full transcript.
@@ -216,11 +157,10 @@ export class ExternalRuntimeMemory {
         timer.unref?.();
         try {
           assertCurrent();
-          const closure = this.closureEnabled();
           const operation = Promise.resolve().then(() =>
             this.deps.run
               ? this.deps.run(snapshot, abort.signal, assertCurrent)
-              : this.run(snapshot, abort.signal, assertCurrent, closure),
+              : this.run(snapshot, abort.signal, assertCurrent),
           );
           this.inFlight.add(operation);
           void operation.then(
@@ -228,8 +168,6 @@ export class ExternalRuntimeMemory {
             () => this.inFlight.delete(operation),
           );
           await untilAborted(abort.signal, () => operation);
-          if (closure) this.processed.delete(snapshot.sessionId);
-          else this.processed.set(snapshot.sessionId, snapshot.readMessages().length);
         } catch (error) {
           if (!abort.signal.aborted) {
             withModelTraceContext(
@@ -306,7 +244,6 @@ export class ExternalRuntimeMemory {
     snapshot: ExternalMemorySnapshot,
     signal: AbortSignal,
     assertOwner: () => void,
-    closure: boolean,
   ): Promise<void> {
     const readSettings =
       this.deps.readSettings ?? ((cwd: string) => new SettingsManager(cwd, "full").get());
@@ -319,7 +256,7 @@ export class ExternalRuntimeMemory {
     };
     assertCurrent();
     const selected = resolveExternalMemoryModel(settings);
-    if (closure && selected.kind === "current-runtime") {
+    if (selected.kind === "none") {
       // Only a model the user picked reads an external session for memories;
       // the session's own model is never borrowed for it. The cursor stays
       // put, so the stretch is read once a model is selected.
@@ -329,20 +266,15 @@ export class ExternalRuntimeMemory {
       });
       return;
     }
-    if (selected.kind === "current-runtime" && snapshot.kind === "codex") {
-      throw new Error(
-        "Codex CLI does not expose a verified tool-free memory request. Select an API background or extraction model explicitly; the current API default was not used.",
-      );
-    }
     const storage = this.deps.storageDir ?? sessionsRoot();
     const ledger = new UsageLedger({ sessionsRoot: storage });
     const sessions = new SessionManager(storage);
     const state = sessions.readSessionState(snapshot.sessionId);
     if (!state || !ledger.adoptSession(snapshot.sessionId, state.costState, storage))
       throw new Error("Memory accounting owner is unavailable");
-    const plan = closure ? planMemoryClosure(snapshot.events, state.memoryCursor) : undefined;
-    const window = plan?.window;
-    if (plan && !plan.run) {
+    const plan = planMemoryClosure(snapshot.events, state.memoryCursor);
+    const window = plan.window;
+    if (!plan.run) {
       dlog("external-runtime", "memory.closure", {
         sessionId: snapshot.sessionId,
         skipped: plan.reason,
@@ -351,14 +283,11 @@ export class ExternalRuntimeMemory {
       });
       return;
     }
-    const transcript = plan?.run ? plan.transcript : [...snapshot.readMessages()];
-    const client =
-      selected.kind === "api"
-        ? await (this.deps.createClient ?? createLLMClient)(selected.config, {
-            retryMaxAttempts: 1,
-            timeout: 60_000,
-          })
-        : undefined;
+    const transcript = plan.transcript;
+    const client = await (this.deps.createClient ?? createLLMClient)(selected.config, {
+      retryMaxAttempts: 1,
+      timeout: 60_000,
+    });
     assertCurrent();
     const callLLM = async (
       systemPrompt: string,
@@ -366,98 +295,32 @@ export class ExternalRuntimeMemory {
       options?: { maxTokens: number; cache?: ExternalMemoryCachePlan },
     ) => {
       assertCurrent();
-      if (client) {
-        const response = await client.createMessage({
-          systemPrompt,
-          // Same segmented, cacheable request as core's memory pipeline, in a
-          // scope of its own: this session's main conversation and core's own
-          // memory calls never share these prefixes.
-          ...auxCachedRequest({
-            client,
-            sessionId: snapshot.sessionId,
-            prompt: userMessage,
-            plan: options?.cache && {
-              ...options.cache,
-              purpose: `${EXTERNAL_MEMORY_CACHE_PURPOSE_PREFIX}${options.cache.purpose}`,
-            },
-          }),
-          tools: [],
-          maxTokens: options?.maxTokens ?? 1024,
-          signal,
-          billingEnabled: true,
-          requestVisible: false,
-          usagePurpose: "aux_summary",
-          reasoning: { mode: "off" },
-        });
-        assertCurrent();
-        if (response.stopReason === "length" || response.stopReason === "max_tokens")
-          throw new Error("Memory response exceeded its output token budget");
-        return response.text;
-      }
-      const startedAt = Date.now();
-      const common = {
-        sessionId: snapshot.sessionId,
-        runId: snapshot.runId,
-        traceId: snapshot.runId,
-        workspacePath: snapshot.cwd,
-        provider: "claude",
-        model: snapshot.model ?? "CLI default",
-        source: "desktop-memory",
-        purpose: "aux_summary",
-        startedAt,
-        coverage: "external-cli-input" as const,
-      };
-      const trace = recordExternalModelTrace({
-        ...common,
-        status: "running",
-        input: { systemPrompt, messages: [{ role: "user", content: userMessage }], tools: [] },
+      const response = await client.createMessage({
+        systemPrompt,
+        // Same segmented, cacheable request as core's memory pipeline, in a
+        // scope of its own: this session's main conversation and core's own
+        // memory calls never share these prefixes.
+        ...auxCachedRequest({
+          client,
+          sessionId: snapshot.sessionId,
+          prompt: userMessage,
+          plan: options?.cache && {
+            ...options.cache,
+            purpose: `${EXTERNAL_MEMORY_CACHE_PURPOSE_PREFIX}${options.cache.purpose}`,
+          },
+        }),
+        tools: [],
+        maxTokens: options?.maxTokens ?? 1024,
+        signal,
+        billingEnabled: true,
+        requestVisible: false,
+        usagePurpose: "aux_summary",
+        reasoning: { mode: "off" },
       });
-      const requestId = randomUUID();
-      const owner = ledger.owner(snapshot.sessionId, snapshot.runId, [], "aux_summary", storage);
-      const receiptInput = {
-        source: "external-cli-memory",
-        requestId,
-        provider: "claude",
-        model: snapshot.model ?? "CLI default",
-      };
-      let billed = false;
-      try {
-        const response = await (this.deps.infer ?? runClaudeTextInference)({
-          cwd: snapshot.cwd,
-          systemPrompt,
-          userMessage,
-          model: snapshot.model,
-          maxTokens: options?.maxTokens ?? 1024,
-          signal,
-        });
-        ledger.recordExternal(owner, { ...receiptInput, usage: response.usage });
-        billed = true;
-        assertCurrent();
-        if (response.stopReason === "length" || response.stopReason === "max_tokens")
-          throw new Error("Memory response exceeded its output token budget");
-        if (trace)
-          recordExternalModelTrace({
-            ...common,
-            id: trace.id,
-            status: "completed",
-            endedAt: Date.now(),
-            output: { text: response.text, stopReason: response.stopReason },
-            usage: response.usage,
-          });
-        ledger.noteHistoricalGap(snapshot.sessionId, storage);
-        return response.text;
-      } catch (error) {
-        if (!billed) ledger.finish(ledger.recordExternal(owner, receiptInput), "failed");
-        if (trace)
-          recordExternalModelTrace({
-            ...common,
-            id: trace.id,
-            status: signal.aborted ? "cancelled" : "failed",
-            endedAt: Date.now(),
-            error: error instanceof Error ? error.message : String(error),
-          });
-        throw error;
-      }
+      assertCurrent();
+      if (response.stopReason === "length" || response.stopReason === "max_tokens")
+        throw new Error("Memory response exceeded its output token budget");
+      return response.text;
     };
     const result = await withModelTraceContext(
       {
@@ -484,7 +347,6 @@ export class ExternalRuntimeMemory {
             }).run(transcript, snapshot.sessionId),
         ),
     );
-    if (!window) return;
     // A failed extraction keeps the cursor, so the next closure reads the same stretch.
     if (result.completed && window.through) {
       assertCurrent();

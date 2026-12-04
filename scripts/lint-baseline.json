@@ -11,7 +11,6 @@
     "packages/core/src/runtime/safe-spawn.ts | prefer-const | useConst": 1,
     "packages/core/src/runtime/spawn-common.ts | no-constant-binary-expression | constantShortCircuit": 2,
     "packages/core/src/services/diagnostics.ts | @typescript-eslint/no-unused-vars | unusedVar": 1,
-    "packages/core/src/session/memory.lifecycle.test.ts | @typescript-eslint/no-require-imports | noRequireImports": 1,
     "packages/core/src/settings/manager.test.ts | @typescript-eslint/no-require-imports | noRequireImports": 1,
     "packages/core/src/tool-system/builtin/edit.ts | @typescript-eslint/no-unused-vars | unusedVar": 1,
     "packages/core/src/tool-system/builtin/generate-image.ts | no-useless-assignment | unnecessaryAssignment": 1,

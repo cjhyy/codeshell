@@ -91,8 +91,7 @@
         "notApplicableReason": "当前只登记确定性故障与仓库回归入口；不以模型评分判断进程、身份、缓存或权限正确性。"
       },
       "repositoryRegression": [
-        "packages/desktop/scripts/puppeteer-extension-csp.test.ts",
-        "packages/desktop/scripts/smoke-chrome-extension.ts"
+        "packages/desktop/scripts/puppeteer-extension-csp.test.ts"
       ],
       "provenance": {
         "fixCommits": ["12639f0bc63710ffa89e362a62c99bfe8e2f4d11"],

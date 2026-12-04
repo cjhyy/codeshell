@@ -69,7 +69,7 @@ see [`docs/todo/`](../todo/README.md).
 | 05  | [core: Entries, Settings, Composition, Runtime](05-core-runtime-settings-composition.md) | Package entries, `settings/` `credentials/` `composition/` `preset/` `profile/` `panel-apps/` `runtime/`   |
 | 06  | [Capability Packages](06-capability-packages.md)                                         | coding, pet, host, link, optimization-lab, browser-devtools                                    |
 | 07  | [TUI](07-tui.md)                                                                         | `packages/tui` and the root meta package                                                                   |
-| 08  | [Desktop Main Process](08-desktop-main.md)                                               | Electron main / preload / shared / browser-library / chrome-extension                                      |
+| 08  | [Desktop Main Process](08-desktop-main.md)                                               | Electron main / preload / shared / browser-library                                      |
 | 09  | [Desktop Renderer, Mobile, Web](09-desktop-renderer-mobile-web.md)                       | Renderer UI, mobile entry, `packages/web`                                                                  |
 | 10  | [Server & Chat](10-server-chat.md)                                                       | `packages/server` (HTTP+WS, pairing, relay, panels) and `packages/chat` (IM gateway)                       |
 | 11  | [Feature Inventory](11-feature-inventory.md)                                             | Flat breadth map — 179 capabilities across desktop main / renderer / TUI                                   |
