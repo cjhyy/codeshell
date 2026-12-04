@@ -623,3 +623,5 @@ export {
   type PluginHookDiagnostic,
   type PluginHookDiagnostics,
 } from "./plugins/pluginHookIntegrity.js";
+
+export { inspectRuntimePanelApp } from "./panel-apps/installer.js";

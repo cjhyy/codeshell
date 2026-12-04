@@ -863,6 +863,10 @@ export async function resolvePanelAppPackage(
   id: string,
   packageDigest: string,
 ): Promise<InstalledPanelApp> {
+  return (await inspectRetainedPanelApp(id, packageDigest)).app;
+}
+
+async function inspectRetainedPanelApp(id: string, packageDigest: string) {
   const target = panelAppPackageDir(id, packageDigest);
   await checkedPackageParents(id);
   const info = await lstat(target);
@@ -880,7 +884,10 @@ export async function resolvePanelAppPackage(
   const record = InstalledPanelAppRecordSchema.parse(rawRecord);
   if (schemaVersion !== 1 || record.id !== id || record.version !== inspected.manifest.version)
     throw new PanelAppInstallError("Retained Panel App package metadata does not match");
-  return { ...installedPanelApp(inspected.manifest, record), installPath: target, packageDigest };
+  return {
+    app: { ...installedPanelApp(inspected.manifest, record), installPath: target, packageDigest },
+    digest: inspected.digest,
+  };
 }
 
 /** Inventory verified retained bytes; registry membership remains installation authority. */
@@ -1242,19 +1249,48 @@ function installedPanelApp(
   };
 }
 
+async function inspectCatalogPanelApp(record: InstalledPanelAppRecord) {
+  const root = await realpath(panelAppInstallDir(record.id));
+  const inspected = await inspectInstalledPanelAppSource(root);
+  if (inspected.manifest.id !== record.id) return;
+  return {
+    app: {
+      ...installedPanelApp(inspected.manifest, record),
+      packageDigest: inspected.packageDigest,
+    },
+    digest: inspected.digest,
+  };
+}
+
+/** Host runtime read. Registry membership and package selection remain live. The verified
+ * descriptor and its review digest come from the same cached physical inspection. */
+export async function inspectRuntimePanelApp(
+  id: string,
+  pin?: { version: string; packageDigest: string },
+) {
+  assertSafePanelAppId(id);
+  const record = (await readInstalledPanelAppsRegistry({ strict: true })).find(
+    (entry) => entry.id === id,
+  );
+  if (!record) return;
+  if (pin) {
+    const value = await inspectRetainedPanelApp(id, pin.packageDigest);
+    return value.app.version === pin.version ? value : undefined;
+  }
+  const dir = await lstat(panelAppInstallDir(id));
+  if (!dir.isDirectory() || dir.isSymbolicLink())
+    throw new PanelAppInstallError("Panel App must be an ordinary directory");
+  return inspectCatalogPanelApp(record);
+}
+
 export async function listInstalledPanelApps(appId?: string): Promise<InstalledPanelApp[]> {
   if (appId !== undefined) assertSafePanelAppId(appId);
   const output: InstalledPanelApp[] = [];
   for (const record of await readInstalledPanelAppsRegistry({ strict: true })) {
     if (appId !== undefined && record.id !== appId) continue;
     try {
-      const root = await realpath(panelAppInstallDir(record.id));
-      const inspected = await inspectInstalledPanelAppSource(root);
-      if (inspected.manifest.id !== record.id) continue;
-      output.push({
-        ...installedPanelApp(inspected.manifest, record),
-        packageDigest: inspected.packageDigest,
-      });
+      const value = await inspectCatalogPanelApp(record);
+      if (value) output.push(value.app);
     } catch (error) {
       // One corrupt/missing app must not hide the rest of the catalog. Storage
       // failures, however, must not publish a false removal of a live app.

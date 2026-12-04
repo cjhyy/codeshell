@@ -161,14 +161,15 @@ test("UPDATE and DELETE only touch IDs in the injected root", async () =>
     );
   }));
 
-test("dream cadence, callback and TTL share explicit storage", async () =>
+test("dream cadence, callback and probation maintenance share explicit storage", async () =>
   isolated(async ({ custom, ambient, projectDir }) => {
     for (const baseDir of [custom, ambient]) {
       for (const project of [projectDir, undefined]) {
-        manager(baseDir, project).save({
+        manager(baseDir, project, "dream").save({
           ...candidate,
           id: "old-project",
-          lastUsedAt: "2000-01-01T00:00:00.000Z",
+          origin: "auto",
+          createdAt: "2000-01-01T00:00:00.000Z",
         });
       }
       writeFileSync(
@@ -181,7 +182,6 @@ test("dream cadence, callback and TTL share explicit storage", async () =>
     await new MemoryOrchestrator({
       memoryManager: manager(custom, projectDir),
       autoExtract: false,
-      recallTtlDays: 30,
       callLLM: async () => {
         throw new Error("No auxiliary model request expected");
       },
@@ -201,8 +201,8 @@ test("dream cadence, callback and TTL share explicit storage", async () =>
     expect(sessionsSinceLastDream(custom)).toBe(0);
     expect(sessionsSinceLastDream(ambient)).toBe(99);
     for (const project of [projectDir, undefined]) {
-      expect(manager(custom, project).findById("old-project")).toBeUndefined();
-      expect(manager(ambient, project).findById("old-project")).toBeDefined();
+      expect(manager(custom, project, "dream").findById("old-project")).toBeUndefined();
+      expect(manager(ambient, project, "dream").findById("old-project")).toBeDefined();
     }
   }));
 

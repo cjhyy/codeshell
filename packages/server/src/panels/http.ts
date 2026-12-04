@@ -38,6 +38,7 @@ export function createPanelHttp(
     ...options,
     projectPackages,
     snapshot: management.service.snapshot,
+    runtimePanel: management.service.runtimePanel,
     createAgentTasks: (hooks) =>
       createPanelAgentTaskHost({ ...options.agentTaskOptions, ...hooks }),
   });

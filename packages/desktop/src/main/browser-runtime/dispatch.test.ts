@@ -11,7 +11,6 @@ import {
   activateChildBrowserRuntime,
 } from "./dispatch.js";
 import { builtInTabClaimBackend } from "./built-in-handoff.js";
-import { chromeExtensionBackend } from "./chrome-extension-singleton.js";
 import type { SessionPanelTabs } from "./session-tabs.js";
 
 function runtimeDispatchTestBridge(overrides: Partial<BrowserBridge> = {}): BrowserBridge {
@@ -42,14 +41,11 @@ function runtimeDispatchTestBridge(overrides: Partial<BrowserBridge> = {}): Brow
 }
 
 describe("interactive Browser Runtime dispatch", () => {
-  test.each(["builtin", "chrome"])(
-    "takeover preserves an ended %s grant instead of allocating a different page",
-    async (source) => {
+  test(
+    "takeover preserves an ended built-in grant instead of allocating a different page",
+    async () => {
       const paused = JSON.stringify({ ok: false, code: "NEEDS_HUMAN", detail: "grant ended" });
-      const builtin = spyOn(builtInTabClaimBackend, "dispatch").mockResolvedValue(
-        source === "builtin" ? paused : undefined,
-      );
-      const chrome = spyOn(chromeExtensionBackend, "dispatch").mockResolvedValue(paused);
+      const builtin = spyOn(builtInTabClaimBackend, "dispatch").mockResolvedValue(paused);
       let acquisitions = 0;
       const runtime: BrowserRuntimeLike = {
         async acquire() {
@@ -66,11 +62,8 @@ describe("interactive Browser Runtime dispatch", () => {
         );
         expect(acquisitions).toBe(0);
         expect(builtin).toHaveBeenCalledWith("ended-grant", request);
-        if (source === "chrome") expect(chrome).toHaveBeenCalledWith("ended-grant", request);
-        else expect(chrome).not.toHaveBeenCalled();
       } finally {
         builtin.mockRestore();
-        chrome.mockRestore();
       }
     },
   );

@@ -19,12 +19,16 @@ export function createHostedExternalRuntime(
   failOutput: (error: unknown) => void,
   history: OutputHistoryFence,
   featureFlags: () => FeatureFlagOverrides,
+  readMemoryIndex: NonNullable<
+    import("../../main/external-runtime-service-deps.js").ExternalRuntimeServiceDeps["readMemoryIndex"]
+  >,
 ) {
   return new ExternalRuntimeLifecycle(
     {
       featureFlags,
+      readMemoryIndex,
       mainCallbacks: callbacks,
-      memory: new ExternalRuntimeMemory({ featureFlags }),
+      memory: new ExternalRuntimeMemory(),
       backgroundWork: createExternalRuntimeBackgroundWork(),
       captureHistoryWrite: (id) => history.capture(id),
       beforeInterrupt: callbacks.beforeInterrupt,
