@@ -11,14 +11,24 @@ type Props = React.TextareaHTMLAttributes<HTMLTextAreaElement> & {
   value: string;
   skills?: readonly HubSkill[];
   workspace?: ApiScope;
-  onPickMention(value: string): void;
+  compact?: boolean;
+  onComplete(value: string): void;
 };
+
+function completionAt(text: string, at: number, mentions: boolean, compact: boolean) {
+  if (compact && at === text.length && /^\/[a-z]*$/.test(text) && "/compact".startsWith(text)) {
+    return { start: 0, query: text.slice(1), prefix: "/" as const };
+  }
+  const found = mentions && detectMention(text, at);
+  return found ? { ...found, prefix: "@" as const } : null;
+}
 
 export function ComposerInput({
   inputRef,
   scope,
   skills,
-  onPickMention,
+  onComplete,
+  compact = false,
   workspace,
   value,
   onKeyDown,
@@ -30,11 +40,16 @@ export function ComposerInput({
   const [selected, setSelected] = React.useState(0);
   const composing = React.useRef(false);
   const pendingCaret = React.useRef<{ scope: string; text: string; at: number } | null>(null);
+  const canMention = !!skills?.length || !!workspace;
   const range =
-    cursor?.scope === scope && cursor.text === value ? detectMention(value, cursor.at) : null;
-  const query = range?.query;
+    cursor?.scope === scope && cursor.text === value
+      ? completionAt(value, cursor.at, canMention, compact)
+      : null;
+  const slash = range?.prefix === "/";
+  const query = range?.prefix === "@" ? range.query : undefined;
   const files = useFileMentions(scope, workspace, query);
   const options = React.useMemo(() => {
+    if (slash) return [{ type: "command", name: "compact", hint: "压缩当前会话上下文" }];
     const enabled = skills?.filter((skill) => skill.enabled) ?? [];
     const found = query !== undefined ? filterMentionSkills(enabled, query) : [];
     return [
@@ -45,7 +60,7 @@ export function ComposerInput({
         hint: entry.kind === "directory" ? "目录" : "文件",
       })),
     ];
-  }, [skills, query, files]);
+  }, [skills, query, files, slash]);
   const index = Math.min(selected, options.length - 1);
 
   React.useEffect(() => {
@@ -53,29 +68,26 @@ export function ComposerInput({
       document.getElementById(list + "-" + index)?.scrollIntoView({ block: "nearest" });
   }, [index, list]);
 
-  const canMention = !!skills?.length || !!workspace;
   // A newly authenticated Hub can resolve its workspace after the user has started typing.
   React.useLayoutEffect(() => {
     const input = inputRef.current;
     if (
-      !canMention ||
       !input ||
       document.activeElement !== input ||
       composing.current ||
       input.selectionStart !== input.selectionEnd ||
-      !detectMention(input.value, input.selectionStart)
+      !completionAt(input.value, input.selectionStart, canMention, compact)
     )
       return;
     setSelected(0);
     setCursor({ scope, text: input.value, at: input.selectionStart });
-  }, [scope, canMention, inputRef]);
+  }, [scope, canMention, compact, inputRef]);
 
   function track(input: HTMLTextAreaElement) {
     if (
-      !canMention ||
       composing.current ||
       input.selectionStart !== input.selectionEnd ||
-      !detectMention(input.value, input.selectionStart)
+      !completionAt(input.value, input.selectionStart, canMention, compact)
     ) {
       setCursor(undefined);
       return;
@@ -98,11 +110,11 @@ export function ComposerInput({
       input.selectionEnd !== cursor.at
     )
       return;
-    const insert = "@" + item.name + " ";
+    const insert = range.prefix + item.name + (slash ? "" : " ");
     const text = value.slice(0, range.start) + insert + value.slice(cursor.at);
     pendingCaret.current = { scope, text, at: range.start + insert.length };
     setCursor(undefined);
-    onPickMention(text);
+    onComplete(text);
   }
 
   React.useLayoutEffect(() => {
@@ -123,7 +135,7 @@ export function ComposerInput({
         {...props}
         ref={inputRef}
         value={value}
-        aria-autocomplete={skills || workspace ? "list" : undefined}
+        aria-autocomplete={skills || workspace || compact ? "list" : undefined}
         aria-controls={options.length ? list : undefined}
         aria-activedescendant={index >= 0 ? list + "-" + index : undefined}
         onChange={(event) => {
@@ -155,7 +167,10 @@ export function ComposerInput({
               );
               return;
             }
-            if (event.key === "Enter" || event.key === "Tab") {
+            if (
+              event.key === "Tab" ||
+              (event.key === "Enter" && !(slash && value === "/compact"))
+            ) {
               event.preventDefault();
               pick(options[index]!);
               return;
@@ -167,7 +182,12 @@ export function ComposerInput({
       {files?.error && <span role="status">{files.error}</span>}
       {files?.truncated && <span role="status">输入更完整的文件名或目录可缩小范围。</span>}
       {options.length > 0 && (
-        <div id={list} role="listbox" aria-label="提及技能或项目文件" className="composer-mentions">
+        <div
+          id={list}
+          role="listbox"
+          aria-label={slash ? "斜杠命令" : "提及技能或项目文件"}
+          className="composer-mentions"
+        >
           {options.map((item, i) => (
             <button
               key={item.type + ":" + item.name}
@@ -179,7 +199,10 @@ export function ComposerInput({
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => pick(item)}
             >
-              <strong>@{item.name}</strong>
+              <strong>
+                {range?.prefix}
+                {item.name}
+              </strong>
               {item.hint && <span>{item.hint}</span>}
             </button>
           ))}

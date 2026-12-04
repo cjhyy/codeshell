@@ -20,6 +20,7 @@ import { RemoteTerminal } from "./RemoteTerminal.js";
 import { PanelSessionBar } from "./PanelSessionBar.js";
 import type { ManagedPanel } from "../src/panels.js";
 import { OutputHistoryRecoveryExit } from "../src/components/OutputHistoryRecovery.js";
+import { isCompactInvocation } from "./useSessionCompaction.js";
 import { ComposerInput } from "./ComposerInput.js";
 import { connectionModelLabel } from "./configuration.js";
 import { MessageContent } from "./MessageContent.js";
@@ -575,6 +576,11 @@ export function Workbench({
     linkedSession?.preview ||
     (openedPanel?.sessionId ? openedPanel.sessionTitle : "未关联对话");
   const send = () => {
+    if (controller.compaction && isCompactInvocation(draft)) {
+      controller.compaction.submit();
+      composerHistory.reset();
+      return;
+    }
     if (controller.send()) {
       composerHistory.reset();
       latest.resume();
@@ -593,6 +599,7 @@ export function Workbench({
     uploading ||
     controller.uncertain ||
     !!controller.sendBlockedReason ||
+    !!controller.compaction?.pending ||
     controller.readOnly;
   const draftEmpty = !draft.trim() && !files.length;
   const sendDisabled = sendBlocked || draftEmpty;
@@ -1564,7 +1571,8 @@ export function Workbench({
                     ? { workspace: workspaceCwd, projectId: getApiProject() }
                     : undefined
                 }
-                onPickMention={(next) => {
+                compact={controller.compaction?.available && !files.length}
+                onComplete={(next) => {
                   composerHistory.reset();
                   controller.setDraft(next);
                 }}
@@ -1701,6 +1709,9 @@ export function Workbench({
                               ? "有可稍后回答的问题"
                               : "")}
                 </span>
+                {controller.compaction?.message && (
+                  <span role="status">{controller.compaction.message}</span>
+                )}
                 <span className="composer-submit-group">
                   {queueing ? (
                     <button
