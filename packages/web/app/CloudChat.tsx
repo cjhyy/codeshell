@@ -406,11 +406,11 @@ export function CloudChat({
           ) : undefined,
           composerControls: (
             <button
-              className="model-button"
+              className="model-button cloud-model-button"
               ref={modelButton}
               onClick={() => modelDialog.current?.showModal()}
             >
-              {model?.model ?? "连接模型"}
+              <span>{model?.model ?? "连接模型"}</span>
             </button>
           ),
           error,

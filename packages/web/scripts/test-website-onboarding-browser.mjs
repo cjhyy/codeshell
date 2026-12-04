@@ -375,6 +375,11 @@ try {
     await shot(page, `${prefix}-02-register`);
     await page.getByRole("button", { name: "创建账号", exact: true }).click();
     await page.getByLabel("任务内容", { exact: true }).waitFor();
+    const modelLabel = page.getByRole("button", { name: "连接模型", exact: true }).locator("span");
+    assert.ok(
+      await modelLabel.evaluate((node) => node.clientWidth >= node.scrollWidth),
+      "the model connection label fits on one line",
+    );
     await shot(page, `${prefix}-workspace-free`);
     await page.getByLabel("任务内容", { exact: true }).fill("先问一个普通问题");
     assert.equal(new URL(page.url()).searchParams.has("target"), false);
