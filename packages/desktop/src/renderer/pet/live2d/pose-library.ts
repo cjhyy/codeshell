@@ -1,4 +1,8 @@
-import { companionFeetOffset, type MimiCompanionState } from "../../../shared/mimi-companion";
+import {
+  companionFeetOffset,
+  companionWidth,
+  type MimiCompanionState,
+} from "../../../shared/mimi-companion";
 import { packFacesLeft } from "./character-pack";
 
 /**
@@ -197,7 +201,8 @@ export function posePick(
     case "key":
       return ledge ? (has("sit-ledge") ?? has("stand")) : (has("point") ?? has("stand"));
     case "click":
-      if (state.perch === "on-field") return has("sit-ledge") ?? has("stomp");
+      // Point into the field from its rim, then sit down when typing starts.
+      if (state.perch === "on-field") return has("point") ?? has("sit-ledge") ?? has("stand");
       if (state.element === "link") return has("point") ?? has("stand");
       if (state.element === "button") return has("kick") ?? has("stomp");
       return has("stomp") ?? has("point");
@@ -246,7 +251,7 @@ export function poseLayout(
   const at =
     contact && state.target
       ? { x: state.target.x - state.position.x, y: state.target.y - state.position.y }
-      : { x: (size * 0.7) / 2, y: size - companionFeetOffset(size) };
+      : { x: companionWidth(size) / 2, y: size - companionFeetOffset(size) };
   return {
     width: pose.width * k,
     height: pose.height * k,
