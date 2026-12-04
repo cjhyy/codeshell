@@ -21,6 +21,7 @@ import type {
   SessionWorkspace,
   TaskInfo,
   TokenUsage,
+  TurnOutcome,
 } from "../types.js";
 import { createHash } from "node:crypto";
 import { currentUsageOwner } from "../cost-ledger/context.js";
@@ -1443,6 +1444,7 @@ export class Engine {
         } else {
           running.state.status = options?.signal?.aborted ? "aborted_streaming" : "model_error";
           delete running.state.lastCompletionKind;
+          delete running.state.lastModelStop;
           this.persistFinalRunState(running.state);
         }
       }
@@ -1640,6 +1642,7 @@ export class Engine {
     const userOnStream = options?.onStream;
     const clientMessageId = options?.clientMessageId;
     // Only a top-level run reports an outcome; a sub-agent is its parent's tool call.
+    let modelStop: TurnOutcome["modelStop"];
     const turnOutcome =
       this.config.isSubAgent === true
         ? undefined
@@ -1656,7 +1659,7 @@ export class Engine {
       prepareEvent: (event) => {
         event = runTiming.prepareEvent(event);
         event = this.goalControl.meter?.decorate(event) ?? event;
-        event = turnOutcome?.prepareEvent(event) ?? event;
+        event = turnOutcome?.prepareEvent(event, modelStop) ?? event;
         return event.type === "session_started"
           ? { ...event, runId, previousRunId, clientMessageId }
           : event;
@@ -2162,6 +2165,7 @@ export class Engine {
               !this.getGoal(session.state.sessionId),
             () => hasWakeBearingWork(session.state.sessionId),
           );
+          modelStop = result.modelStop;
           const finalized = await this.finalizeRun({
             session,
             result,
@@ -4115,6 +4119,7 @@ export class Engine {
     return {
       status: state.status,
       lastCompletionKind: state.lastCompletionKind,
+      lastModelStop: state.lastModelStop,
       turnCount: state.turnCount,
       turnSeq: state.turnSeq,
       tokenUsage: usage,

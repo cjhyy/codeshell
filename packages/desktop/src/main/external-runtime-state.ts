@@ -297,6 +297,7 @@ export class ExternalRuntimeSessionRecorder {
       model: this.model,
       provider: this.provider,
       lastCompletionKind: undefined,
+      lastModelStop: undefined,
       ...(!state.summary && input.text.trim()
         ? { summary: input.text.trim().replace(/\s+/g, " ").slice(0, 200) }
         : {}),
