@@ -20,6 +20,7 @@ import { RemoteTerminal } from "./RemoteTerminal.js";
 import { PanelSessionBar } from "./PanelSessionBar.js";
 import type { ManagedPanel } from "../src/panels.js";
 import { OutputHistoryRecoveryExit } from "../src/components/OutputHistoryRecovery.js";
+import { ComposerInput } from "./ComposerInput.js";
 import { connectionModelLabel } from "./configuration.js";
 import { MessageContent } from "./MessageContent.js";
 import { SubagentRowButton } from "./SubagentView.js";
@@ -1594,8 +1595,18 @@ export function Workbench({
                   {uploading && controller.host === "hub" ? <span>正在上传…</span> : null}
                 </div>
               ) : null}
-              <textarea
-                ref={textareaRef}
+              <ComposerInput
+                inputRef={textareaRef}
+                scope={JSON.stringify([controller.workspaceKey, activeId])}
+                skills={
+                  hub && workspaceCwd && configuration?.workspace.path === workspaceCwd
+                    ? configuration.skills
+                    : undefined
+                }
+                onPickSkill={(next) => {
+                  composerHistory.reset();
+                  controller.setDraft(next);
+                }}
                 aria-label="任务内容"
                 value={draft}
                 disabled={controller.readOnly}

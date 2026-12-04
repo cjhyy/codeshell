@@ -66,3 +66,10 @@ export { OutputHistoryRecovery } from "./components/OutputHistoryRecovery.js";
 export * from "./account/features.js";
 
 export { normalizeCloudDisplayName, normalizeCloudUsername } from "./account/profile.js";
+
+export {
+  detectMention,
+  filterMentionSkills,
+  type MentionRange,
+  type MentionSkillSearchItem,
+} from "./lib/composer-mention.js";
