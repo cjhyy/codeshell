@@ -84,6 +84,10 @@ test("an explicit wait_for_exit shell is running work; a service is not", async 
   });
   expect(delivery.hasRunning("sess-shell")).toBe(true);
   expect(delivery.hasRunning("sess-other")).toBe(false);
+  expect(delivery.listRunning?.("sess-shell")).toEqual([
+    { kind: "shell", id: finite.ok && finite.shellId, label: "sleep 30" },
+  ]);
+  expect(delivery.listRunning?.("sess-other")).toEqual([]);
   if (finite.ok) await shells.kill(finite.shellId, "sess-shell");
   expect(delivery.hasRunning("sess-shell")).toBe(false);
 });

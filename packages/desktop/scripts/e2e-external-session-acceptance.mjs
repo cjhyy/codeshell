@@ -292,7 +292,9 @@ async function runScenarios() {
   // The src attribute updates before Electron attaches its guest to this panel.
   // Drive the first turn after the actual page is available to the user.
   await win.waitForFunction((url) => {
-    const guest = document.querySelector('[data-panel-id="browser"][data-panel-active="true"] webview');
+    const guest = document.querySelector(
+      '[data-panel-id="browser"][data-panel-active="true"] webview',
+    );
     try {
       return guest?.getURL().startsWith(url) && !guest.isLoadingMainFrame();
     } catch {
@@ -638,6 +640,31 @@ async function runScenarios() {
     "After a restart the stopped Goal lost its reason",
   );
   await screenshot("08-goal-stopped-after-restart.png");
+
+  if (process.argv.includes("--question-history")) {
+    turns = (await cli.invocations()).length;
+    await selectModel();
+    await cli.script([
+      ask(scriptedQuestions[0], "checking an earlier preference"),
+      ask(scriptedQuestions[2], "checking earlier consent"),
+    ]);
+    await send("Recheck the decisions from before this restart");
+    for (const count of [turns + 1, turns + 2]) {
+      const repeated = await waitForTurns(count);
+      assert(
+        repeated.tools[0]?.body.includes("Do not ask it again"),
+        "A previously answered question reopened after restart",
+      );
+    }
+    assert(
+      !(await win.locator("[data-goal-reply]").isVisible()),
+      "Rechecking an answered question displayed its banner",
+    );
+    console.log(
+      "acceptance: restarted external Goal retained both the earlier preference and consent question receipts",
+    );
+    return;
+  }
 
   // A message resumes a Goal that a limit stopped; the bar shows it running.
   turns = (await cli.invocations()).length;

@@ -22,7 +22,7 @@ export interface ExternalRuntimeBackgroundWorkDelivery {
   /** Finite work that will publish a completion notification for this Session. */
   hasRunning(sessionId: string): boolean;
   /** Display labels of that running work, for the Goal's waiting marker. */
-  listRunning?(sessionId: string): Array<{ kind: string; label: string }>;
+  listRunning?(sessionId: string): Array<{ kind: string; label: string; id?: string }>;
   /** Abort jobs and clear queued results when their owning Session closes. */
   dropSession(sessionId: string): void;
 }
