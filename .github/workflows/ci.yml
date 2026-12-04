@@ -652,6 +652,8 @@ jobs:
         run: |
           bun run build
           bun run --cwd packages/desktop build
+      - name: Recover after source write, legacy projection, in-flight transaction and quarantine
+        run: bun run test:host-storage-crashes
       # The managed Cloud window exercises the production Chromium sandbox.
       # Configure only the locked Electron package's SUID helper on this runner.
       - name: Configure Electron sandbox helper
