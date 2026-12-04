@@ -315,6 +315,32 @@ try {
       if (!/closed|destroyed/i.test(err.message)) throw err;
     });
   await until(() => child.exitCode !== null || child.signalCode, "original app exit");
+  if (windows) {
+    // The stock updater opens the assisted NSIS wizard after the user clicks Install.
+    // The released installer can ask for the scope again even for an existing HKCU install.
+    const cached = join(
+      initial.knownFolders.local,
+      NSIS_IDENTITY.cacheDirectory,
+      "pending",
+      name(target),
+    );
+    const { stdout } = await run(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-File",
+        join(here, "windows-update-install-mode.ps1"),
+        "-InstallerPath",
+        cached,
+        "-ExpectedSha256",
+        assets.get(name(target)).digest,
+      ],
+      { timeout: 85_000 },
+    );
+    receipt.windowsInstallMode = stdout.trim();
+    console.log("Published update install scope:", receipt.windowsInstallMode);
+  }
   let previousSize = 0,
     previousMtime = 0;
   await until(
