@@ -392,6 +392,9 @@
 
 - **CT-6 到 CT-11（2026-12-04 新增）**：对照 Codex 26.1123 内置浏览器找出的差距，方案见 [内置浏览器：对照 Codex 的改进项](builtin-browser-codex-learnings-20261204.md)。CT-3 建议排在 CT-7 之后，复用接管卡。
 
+- **CT-9（待 CI 与真实模型）**：原生会话、Codex 和 Claude Code 共用浏览器与桌面的确认说明。229 项原生及外部会话回归通过。[操作确认说明 #639](https://github.com/cjhyy/codeshell/pull/639)
+- **CT-11（待 CI 与真实模型）**：macOS Electron 的后台和面板各实测四类弹窗。alert、confirm 可通过当前弹窗编号处理；prompt、beforeunload 在本运行时没有保留可操作的弹窗。触发弹窗的点击只执行一次，后台窗口恢复隐藏，八种情况之后均可重新读取和点击。199 项工具和宿主测试、41 项驱动回归通过。[网页弹窗 #640](https://github.com/cjhyy/codeshell/pull/640)
+
 ### 5.3 原生插件（PL）
 
 P1 前半、N1、方案 A、默认开启都已合入（#434、#436、#438、#441、#446）。
