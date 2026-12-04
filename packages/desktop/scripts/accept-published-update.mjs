@@ -7,14 +7,11 @@ import { createReadStream, createWriteStream } from "node:fs";
 import {
   chmod,
   copyFile,
-  lstat,
   mkdir,
   mkdtemp,
   readFile,
   realpath,
-  rename,
   stat,
-  symlink,
   writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -23,7 +20,6 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
-import { hashAppImage } from "./build-local-appimage.mjs";
 import { seedOfflinePluginBootstrap } from "./electron-harness.mjs";
 import {
   assertHostedWindowsNsis,
@@ -66,6 +62,11 @@ const receipt = {
   requests,
 };
 const receiptPath = join(process.env.RUNNER_TEMP, "published-update-receipt.json");
+async function checkpoint(phase) {
+  receipt.phase = phase;
+  await writeFile(receiptPath, JSON.stringify(receipt, null, 2));
+  console.log("Published update phase: " + phase);
+}
 async function hash(file) {
   const digest = createHash("sha256");
   for await (const chunk of createReadStream(file)) digest.update(chunk);
@@ -127,46 +128,6 @@ async function windowsInstallationSnapshot() {
   );
   return JSON.parse(stdout.replace(/^\uFEFF/, ""));
 }
-/** Hosted Ubuntu restricts unprivileged user namespaces. Use its installed Chromium
- * sandbox in the private extract-and-run cache. The two release images keep their exact bytes. */
-async function prepareLinuxRuntime(versions) {
-  const helper = "/opt/google/chrome/chrome-sandbox";
-  assert.equal(await realpath(helper), helper);
-  const info = await lstat(helper);
-  assert.ok(
-    info.isFile() && info.uid === 0 && info.gid === 0 && (info.mode & 0o7777) === 0o4755,
-    "Hosted Chromium sandbox must be owned and installed by the system",
-  );
-  const cache = join(root, "appimage-runtime");
-  await mkdir(cache, { mode: 0o700 });
-  const cleanEnv = { PATH: "/usr/bin:/bin", HOME: root, TMPDIR: cache, LC_ALL: "C" };
-  for (const version of versions) {
-    const image = assets.get(name(version));
-    const digest = await hashAppImage(image.file);
-    assert.equal(digest.sha256, image.digest);
-    const fixture = await mkdtemp(join(root, "extract-"));
-    await chmod(image.file, 0o755);
-    await run(image.file, ["--appimage-extract"], {
-      cwd: fixture,
-      env: cleanEnv,
-      maxBuffer: 32 * 1024 * 1024,
-      timeout: 150_000,
-    });
-    const payload = join(fixture, "squashfs-root");
-    assert.equal(await realpath(payload), payload);
-    const stockHelper = join(payload, "chrome-sandbox");
-    const stock = await lstat(stockHelper);
-    assert.ok(stock.isFile() && stock.uid === process.getuid() && stock.nlink === 1);
-    assert.equal(await realpath(stockHelper), stockHelper);
-    await rename(stockHelper, join(fixture, "released-chrome-sandbox"));
-    await symlink(helper, stockHelper);
-    await chmod(payload, 0o700);
-    await rename(payload, join(cache, "appimage_extracted_" + digest.runtimeCacheMD5));
-  }
-  receipt.linuxSandbox = { helper, sha256: await hash(helper), scope: "private runtime cache" };
-  return { APPIMAGE_EXTRACT_AND_RUN: "1", NO_CLEANUP: "1", TMPDIR: cache, TEMP: cache, TMP: cache };
-}
-let linuxRuntime = {};
 function environmentForApp(home, origin) {
   const env = { ...process.env };
   for (const key of Object.keys(env))
@@ -181,7 +142,7 @@ function environmentForApp(home, origin) {
     XDG_CONFIG_HOME: join(home, "config"),
     XDG_CACHE_HOME: join(home, "cache"),
     XDG_DATA_HOME: join(home, "data"),
-    ...linuxRuntime,
+    ...(receipt.linuxRuntime === "extract-and-run" ? { APPIMAGE_EXTRACT_AND_RUN: "1" } : {}),
   };
 }
 const server = createServer((req, res) => {
@@ -218,6 +179,7 @@ const server = createServer((req, res) => {
 });
 let child, browser, appLog;
 try {
+  await checkpoint("download");
   await download(
     sourceTag,
     [name(source), ...(windows ? [name(source) + ".blockmap"] : [])],
@@ -233,8 +195,8 @@ try {
       .split(/\r?\n/)
       .includes("version: " + target),
   );
-  receipt.phase = "install-source";
-  const installation = join(root, "app"),
+  await checkpoint("install-source");
+  const installation = join(root, windows ? NSIS_IDENTITY.product : "app"),
     home = join(root, "home"),
     profile = join(home, "electron-profile");
   await mkdir(profile, { recursive: true });
@@ -270,8 +232,10 @@ try {
     ]);
     targetProof = await hash(join(verified, "resources", "app.asar"));
   } else {
-    receipt.phase = "prepare-appimage-cache";
-    linuxRuntime = await prepareLinuxRuntime([source, target]);
+    // Prefer the published image's normal FUSE entry point. On hosts without
+    // the device, use the AppImage runtime's own unprivileged extraction mode.
+    const fuse = await stat("/dev/fuse").catch(() => null);
+    receipt.linuxRuntime = fuse?.isCharacterDevice() ? "fuse" : "extract-and-run";
     await mkdir(installation);
     executable = join(installation, "code-shell.AppImage");
     await copyFile(assets.get(name(source)).file, executable);
@@ -285,7 +249,7 @@ try {
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const origin = "http://127.0.0.1:" + server.address().port;
   const env = environmentForApp(home, origin);
-  receipt.phase = "start-source";
+  await checkpoint("start-source");
   appLog = createWriteStream(join(root, "app.log"), { flags: "wx" });
   child = spawn(
     executable,
@@ -335,16 +299,16 @@ try {
       timeout,
     );
   }
-  receipt.phase = "check";
+  await checkpoint("check");
   await page.evaluate(() => window.codeshell.checkForUpdate());
   assert.equal((await waitStatus("available")).version, target);
-  receipt.phase = "download-target";
+  await checkpoint("download-target");
   await page.evaluate(() => window.codeshell.downloadUpdate());
   assert.equal((await waitStatus("downloaded", 240_000)).version, target);
   assert.ok(
     requests.some((r) => r.name === manifest) && requests.some((r) => r.name === name(target)),
   );
-  receipt.phase = "install-target";
+  await checkpoint("install-target");
   await page
     .evaluate(() => window.codeshell.installUpdate())
     .catch((err) => {
@@ -358,9 +322,12 @@ try {
       const file = await stat(installedProof).catch(() => null);
       if (!file || !file.size || (file.size === previousSize && file.mtimeMs === previousMtime))
         return false;
+      const digest = await hash(installedProof).catch(() => null);
+      if (!digest) return false; // The installer may hold an exclusive Windows file handle.
       previousSize = file.size;
       previousMtime = file.mtimeMs;
-      return (await hash(installedProof).catch(() => "")) === targetProof;
+      receipt.observedInstalledSha256 = digest;
+      return digest === targetProof;
     },
     "installed target digest",
     180_000,
@@ -379,16 +346,39 @@ try {
     await readFile(marker, "utf8"),
     "owned profile survives " + source + " to " + target,
   );
-  receipt.phase = "installed";
+  await checkpoint("installed");
   receipt.status = "passed";
 } catch (error) {
   receipt.failure = String(error.message ?? error).slice(0, 420);
+  if (windows && receipt.phase === "install-target") {
+    try {
+      const snapshot = await windowsInstallationSnapshot();
+      const locations = snapshot.registry.filter((r) => r.present && r.values?.InstallLocation);
+      receipt.windowsInstallState = {
+        versions: [...new Set(snapshot.registry.flatMap((r) => r.values?.DisplayVersion ?? []))],
+        location: locations.map((r) => {
+          const path = r.values.InstallLocation.toLowerCase();
+          const expected = join(root, NSIS_IDENTITY.product).toLowerCase();
+          return path === expected
+            ? "expected"
+            : path.startsWith(expected + "\\")
+              ? "nested"
+              : "other";
+        }),
+        productProcesses: snapshot.processes.length,
+      };
+    } catch (cause) {
+      receipt.windowsObservationError = String(cause.message ?? cause).slice(0, 180);
+    }
+  }
   // Capture only launch diagnostics needed to differentiate FUSE/sandbox/startup errors.
   const diagnostic = await readFile(join(root, "app.log"), "utf8").catch(() => "");
   receipt.runtimeErrors = diagnostic
     .split(/\r?\n/)
     .filter((x) =>
-      /fuse|sandbox|zygote|No usable|not permitted|display server|failed to open/i.test(x),
+      /fuse|sandbox_helper|setuid sandbox|suid sandbox|zygote|No usable|not permitted|display server|failed to open|shared libraries|dlopen/i.test(
+        x,
+      ),
     )
     .slice(-10)
     .map((x) => x.slice(0, 250));
@@ -396,6 +386,11 @@ try {
 } finally {
   if (browser?.isConnected()) await browser.close().catch(() => {});
   if (child && child.exitCode === null && !child.signalCode) child.kill();
+  // A relaunched installed app or its updater may inherit the old stdout handles.
+  // Closing our pipe ends lets this verifier finish after saving its evidence.
+  child?.stdout?.destroy();
+  child?.stderr?.destroy();
+  child?.unref();
   appLog?.end();
   server.closeAllConnections();
   if (server.listening) await new Promise((r) => server.close(r));

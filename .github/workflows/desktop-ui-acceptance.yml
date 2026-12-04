@@ -242,7 +242,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022]
+        os: [ubuntu-22.04, ubuntu-24.04, windows-2022]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -256,7 +256,13 @@ jobs:
           bun-version: 1.4.5
       - run: bun install --frozen-lockfile --ignore-scripts
       - if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y xvfb libfuse2t64
+        shell: bash
+        run: |
+          source /etc/os-release
+          fuse=libfuse2
+          if [[ "$VERSION_ID" == 24.04 ]]; then fuse=libfuse2t64; fi
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb "$fuse"
       - name: apply a verified published update through the stock workbench
         shell: bash
         env:
