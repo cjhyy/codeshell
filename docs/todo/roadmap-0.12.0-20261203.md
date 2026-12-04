@@ -195,6 +195,7 @@
 | IN-15 | 测试分片改成按目录自动分批（D20）                           | M    |              |
 
 - **IN-1**：当前红在 Electron E2E 的 Cloud 选择器用例，main 上是通过的；手机构建重跑已经绿了。集成分支保留了各 PR 的原始提交，合并后 13 个单独的 PR 应该会自动标成已合并，没标的手动关掉；然后删掉对应的分支和工作树。
+- **IN-3（原厂驱动，待 CI）**：Mimi 动画分支已接上主分支的悬停和输入焦点修复。真实 macOS Electron 三次启动通过 11 项检查，包括输入时气泡层级、关闭后恢复、冷重启位置和隐藏状态。目标输入等待绘制的 180 ms 上限已写入驱动边界文档。[动画与输入 #512](https://github.com/cjhyy/codeshell/pull/512)
 - **IN-3**：推送分支、开 PR、过 CI。`docs/mimi-cua-companion.md` 的 Boundaries 一节要改：目标输入现在会等提示画出来，最多 180 ms。`mimi-action-timing` 的内容已经全部在集成分支里，可以删。
 - **IN-4**：先 rebase 到最新 main（#496、#500 改过同样 4 个文件），再推送、开 PR。
 - **IN-7**：[独立截图流程 #510](https://github.com/cjhyy/codeshell/pull/510) 与 [iOS 配对修复 #525](https://github.com/cjhyy/codeshell/pull/525) 已合入。已逐张核对并在仓库外归档连接、会话列表、对话三个画面。[Android 运行](https://github.com/cjhyy/codeshell/actions/runs/47100331400) 产出 3 张，[iOS 运行](https://github.com/cjhyy/codeshell/actions/runs/47130185144) 产出 iPhone、iPad 各 3 张。
@@ -220,6 +221,7 @@
   - `release-checklist-beta.md` 停在 0.7.0-beta.1，还引用已经删掉的 cdp 包。
   - `docs/todo` 下已经完结的方案移到 `docs/archive/`（D20）。
 - **IN-11（部分已合入）**：[桌面关闭回执 #541](https://github.com/cjhyy/codeshell/pull/541) 已合入，覆盖等待保存时窗口关闭，3 次 macOS 生产 Electron 启动、重载和退出通过。runner 的其他独立不稳定项仍按下表核对。
+- **IN-11（网关附件回收测试，待 CI）**：已复现同一条消息处理结束、附件还在回收时的间歇性失败。测试现在等待回收结束，并核对留下的文件属于死信。27 项队列用例连续跑过八次。[附件回收 #619](https://github.com/cjhyy/codeshell/pull/619)
 - **IN-11**：每项先在 runner 上复现再修。
   - Hub 部署冒烟出现 `lock_conflict`
   - desktop UI (web) 的 “Owned revoked” 超时
@@ -433,7 +435,7 @@ M0–M2 已合入（#431）。
 | TG-7 | 冷 worker 上 Goal 控制的接受、过期、撤销协议；先出设计                                     | L    |      |
 
 - **TG-5（已合入）** 后台 Bash 调用必须指定等待方式。真实 Windows 测试和其余 13 个必需检查均已通过。[合入记录 #543](https://github.com/cjhyy/codeshell/pull/543)
-- **TG-2（待 CI）**：macOS 工作台用脚本 Claude CLI 验证第二条输入等到原子代理和最终回复结束后才发送，原会话仅恢复一次。185 项定向测试通过。[Claude 后台任务排队 #571](https://github.com/cjhyy/codeshell/pull/571)
+- **TG-2（已合入）**：macOS 工作台用脚本 Claude CLI 验证第二条输入等到原子代理和最终回复结束后才发送，原会话仅恢复一次。185 项定向测试通过。[Claude 后台任务排队 #571](https://github.com/cjhyy/codeshell/pull/571)
 - **TG-3（已合入）**：[Codex 线程状态 #546](https://github.com/cjhyy/codeshell/pull/546)。已在真实 Codex app-server 核验线程状态，等待、线程错误和后台终端的语义传递到客户端和 Mimi。
 
 **TG-1（已合入）**：[后台等待结构字段 #544](https://github.com/cjhyy/codeshell/pull/544)。Mimi 与桌面使用运行状态区分后台等待，用户对话中提到等待的文字也能正常显示。
