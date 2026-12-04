@@ -853,3 +853,25 @@ test("runtime statuses display pauses and attached terminals never hold the run 
     "Codex 后台终端：run-1（PID 12） 等",
   ]);
 });
+
+
+test("Claude background work keeps the run live and an action hint names the provider", () => {
+  const background = feed([
+    ev({ type: "stream_request_start", turnNumber: 1 }),
+    ev({
+      type: "runtime_background_tasks",
+      waiting: true,
+      hasMore: false,
+      tasks: [{ id: "a", kind: "subagent" }],
+    }),
+  ]);
+  expect(background.run).toBe("running");
+  expect(background.items.at(-1)).toMatchObject({
+    text: "Claude Code 正在等待后台任务（1 个子代理）。",
+  });
+  const waiting = feed([
+    ev({ type: "runtime_thread_status", provider: "claude-code", status: "waiting_input" }),
+  ]);
+  expect(waiting.run).toBe("waiting");
+  expect(waiting.items.at(-1)).toMatchObject({ text: "Claude Code 正在等你输入。" });
+});

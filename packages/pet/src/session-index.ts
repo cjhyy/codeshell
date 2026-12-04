@@ -363,19 +363,39 @@ export class SessionIndex {
           completionKind: undefined,
           terminal: undefined,
         };
+      case "runtime_background_tasks":
+        if (current.terminal || current.phase === "waiting-decision") return next;
+        if (event.waiting)
+          return {
+            ...next,
+            runState: "running",
+            phase: "tool",
+            summary: "等待 Claude Code 后台任务",
+            completionKind: "background_wait",
+          };
+        return current.completionKind === "background_wait"
+          ? {
+              ...next,
+              runState: "running",
+              phase: "model",
+              summary: "模型处理中",
+              completionKind: undefined,
+            }
+          : next;
       case "runtime_thread_status": {
+        const provider = event.provider === "claude-code" ? "Claude Code" : "Codex";
         const wait = event.status === "waiting_approval" || event.status === "waiting_input";
         return {
           ...next,
           phase: wait ? "waiting-decision" : "model",
           summary:
             event.status === "waiting_approval"
-              ? "Codex 等待审批"
+              ? `${provider} 等待审批`
               : event.status === "waiting_input"
-                ? "Codex 等待输入"
+                ? `${provider} 等待输入`
                 : event.status === "system_error"
-                  ? "Codex 线程出错"
-                  : "Codex 已继续运行",
+                  ? `${provider} 线程出错`
+                  : `${provider} 已继续运行`,
         };
       }
       case "context_compact":

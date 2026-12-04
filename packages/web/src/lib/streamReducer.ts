@@ -166,13 +166,31 @@ export function runStateForReason(reason: string): RunState {
 
 /** User-facing observations from an external thread. No action or wake is implied. */
 export function runtimeObservationText(event: Record<string, unknown>): string | undefined {
+  if (event.type === "runtime_background_tasks") {
+    if (!Array.isArray(event.tasks) || typeof event.waiting !== "boolean") return;
+    if (!event.waiting) return;
+    const agents = event.tasks.filter((task) => task?.kind === "subagent").length;
+    const shells = event.tasks.filter((task) => task?.kind === "shell").length;
+    const details = [agents && `${agents} 个子代理`, shells && `${shells} 个后台命令`]
+      .filter(Boolean)
+      .join("、");
+    return details
+      ? `Claude Code 正在等待后台任务（${details}）。`
+      : "Claude Code 正在等待后台任务。";
+  }
   if (event.type === "runtime_thread_status") {
+    const provider = event.provider === "claude-code" ? "Claude Code" : "Codex";
     switch (event.status) {
-      case "waiting_approval": return "Codex 正在等你审批。";
-      case "waiting_input": return "Codex 正在等你输入。";
-      case "system_error": return "Codex 报告了线程错误。";
-      case "active": return "Codex 已继续运行。";
-      default: return;
+      case "waiting_approval":
+        return `${provider} 正在等你审批。`;
+      case "waiting_input":
+        return `${provider} 正在等你输入。`;
+      case "system_error":
+        return `${provider} 报告了线程错误。`;
+      case "active":
+        return `${provider} 已继续运行。`;
+      default:
+        return;
     }
   }
   if (event.type !== "runtime_background_terminals" || !Array.isArray(event.terminals)) return;
@@ -520,6 +538,7 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
     }
 
     case "runtime_thread_status":
+    case "runtime_background_tasks":
     case "runtime_background_terminals": {
       if (event.agentId) return s;
       const text = runtimeObservationText(event);

@@ -48,7 +48,7 @@ const resolveToken = (call, results) => {
 
 const claudeSource = ({ queueFile, logFile, computerLogFile }) => `#!${process.execPath}
 import { spawn } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 ${resolveTokenSource}
 const args = process.argv.slice(2);
@@ -203,10 +203,24 @@ process.stdin.on("end", async () => {
       if (step.holdMs) await new Promise((done) => setTimeout(done, step.holdMs));
       computerServer.close();
     }
+    if (step.backgroundGate) {
+      const system = (subtype, fields) => send({ type: "system", subtype, session_id: "acceptance-fixture-session", ...fields });
+      system("background_tasks_changed", { tasks: [{ task_id: "original-agent", task_type: "local_agent" }] });
+      send({ type: "result", subtype: "success", is_error: false, usage: { input_tokens: 5, output_tokens: 2 } });
+      writeFileSync(step.backgroundGate + ".pid", String(process.pid));
+      const deadline = Date.now() + 30000;
+      while (!existsSync(step.backgroundGate)) {
+        if (Date.now() > deadline) throw new Error("Background fixture release timed out");
+        await new Promise(done => setTimeout(done, 20));
+      }
+      system("background_tasks_changed", { tasks: [] });
+    }
     const text = step.text ?? "fixture reply";
     send({ type: "stream_event", event: { type: "message_start", message: { usage: { input_tokens: 1, output_tokens: 1 } } } });
     send({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
     send({ type: "result", subtype: "success", is_error: false, result: text, usage: { input_tokens: 1, output_tokens: 1 } });
+    if (step.backgroundGate)
+      send({ type: "system", subtype: "session_state_changed", session_id: "acceptance-fixture-session", state: "idle" });
   } catch (error) {
     record.error = String(error?.stack ?? error);
     send({ type: "result", subtype: "error_during_execution", is_error: true, result: record.error });
