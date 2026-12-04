@@ -220,6 +220,7 @@
   - `11-feature-inventory.md` 的核对日期，现在还是 07-06。
   - `release-checklist-beta.md` 停在 0.7.0-beta.1，还引用已经删掉的 cdp 包。
   - `docs/todo` 下已经完结的方案移到 `docs/archive/`（D20）。
+- **IN-11（CI 排队，待集成）**：已核对并取消 9 个 PR 上 32 次排队中的旧提交检查。新增 PR 并发分组，后续只运行同一 PR 的最新提交；每个主线提交仍有独立的发布依据。10 个 job 的定义和触发事件保持一致，actionlint 通过。[CI 并发 #629](https://github.com/cjhyy/codeshell/pull/629)
 - **IN-11（部分已合入）**：[桌面关闭回执 #541](https://github.com/cjhyy/codeshell/pull/541) 已合入，覆盖等待保存时窗口关闭，3 次 macOS 生产 Electron 启动、重载和退出通过。runner 的其他独立不稳定项仍按下表核对。
 - **IN-11（网关附件回收测试，待 CI）**：已复现同一条消息处理结束、附件还在回收时的间歇性失败。测试现在等待回收结束，并核对留下的文件属于死信。27 项队列用例连续跑过八次。[附件回收 #619](https://github.com/cjhyy/codeshell/pull/619)
 - **IN-11**：每项先在 runner 上复现再修。
@@ -608,6 +609,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
   - 选择修复、重新审查的闭环；
   - 大范围的分批审查。
 - **FE-3**：B 批和 TG 线有重叠，要合在一起做。
+- **FE-4、FE-10（平台对表与手机在线，待 CI）**：已按 D19 对齐 8b、9–14 和 S2/S3，第 10 项由 HO-7 承接，手机复用 RN/Expo。真实 macOS 工作台在回环设备配对后申请系统防休眠，最后一个连接断开时网关仍运行、系统断言已释放。两次桌面验收通过，包含双窗口与 Host 重启。59 项定向回归通过；跨网真机、推送与一次性容器仍待验收。[平台及在线连接 #631](https://github.com/cjhyy/codeshell/pull/631)
 - **FE-5（用户配置目录，待 CI）**：桌面设置、浏览器策略、终端登录和会话使用同一份 `CODE_SHELL_HOME` 配置；未指定时仍使用原目录。本地两组定向测试分别通过 555 项和 156 项。两个独立的 Node 进程验证了登录、登出和切换配置，另一份配置逐字节一致。[配置目录 #616](https://github.com/cjhyy/codeshell/pull/616)
 - **FE-5（扩展会话与桌面能力清单，待 CI）**：扩展会话重启后保留原类型，缺少所属扩展时停止恢复。34,604,163 字节的真实记录中，模型重放读取 4 个事件，完整历史保留 7 个，模型输入一致，磁盘哈希未变。另用 macOS 工作台和独立执行进程对照工具名，编程预设 69 个、Mimi 预设 24 个，两个清单分别完全一致，核验期间模型请求为零。会话相关 107 项和能力清单相关 43 项回归通过。设置 schema 与覆盖规则中的 pet 字面量仍待迁移。[会话类型 #617](https://github.com/cjhyy/codeshell/pull/617) · [能力清单 #618](https://github.com/cjhyy/codeshell/pull/618)
 - **FE-5（项目能力覆盖，待 CI）**：Core 现按项目与本地配置逐项合并宿主能力，可移植 Profile 无法打开项目专有选项。两个独立的 Node 进程验证了三层设置的冷读顺序，原有两份配置的 SHA-256 未变；110 项回归通过。全局 Mimi 设置 schema 仍待迁移。[项目能力覆盖 #622](https://github.com/cjhyy/codeshell/pull/622)
@@ -615,6 +617,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
   - 18 条上行依赖、2 个依赖环；
   - 拆 `engine.ts`（4979/5000 行）、`agent-bridge.ts`（3000/3000）、`core/src/types.ts`（1500/1500）；
   - D20 定下的三条：路径根统一认 `CODE_SHELL_HOME`（现在 settings 认 `HOME`）；清理 core 里 4 处 pet 字面量；核对主进程和 worker 的能力组合，不一致就修。
+- **FE-6（写后验证，待 CI）**：四次相同工具调用经编译后的 Node SDK 和回环 HTTP 只产生一次写入、两次回查。结果不匹配时整轮保留未验证状态；并发重试不会增加读取，鉴权失败的原错误可在下一轮重新验证。156 项定向回归通过。[回查预算 #630](https://github.com/cjhyy/codeshell/pull/630)
 - **FE-6**：`OperationErrorBudget` 接到生产路径（现在没有调用方）；其他 provider 的写后验证；长程回放；通用评测层。
 - **FE-8**：P3 剩下的部分和 P4。`core/src/links/` 里还留着 figma、cli、verified-write 的旧实现。另外要做在线清理。
 - **FE-16**：`/voice`、`/hooks` 还是占位；vim-mode 等模块没人引用；`run --effort` 这个参数没人读；`/review` 等命令的流式条目要定稿。
@@ -653,7 +656,8 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 - **RL-5**：这个检查只能手动触发，最后一次全绿是在 rc.1 之前。还要补上 rc.1 时放行的录屏权限缺口。
 - **RL-9（发布依赖）**：Dependabot 告警已在仓库开启。发布与恢复发布均按原始提交检查锁文件，高危或严重告警会阻止发布。初次执行检查了四份锁文件：手机为零，根锁有 42 条高危公告，桌面 Core 与实验室锁各有 1 条。发布回归 37 项通过。升级飞书及 Discord SDK 后，生产锁中的 Axios 12 条和 Undici 5 条高危公告已消除，两个已编译适配器在本地完成鉴权或取频道并发出测试消息，39 项回归通过。[发布门禁 #623](https://github.com/cjhyy/codeshell/pull/623) · [网关修复 #625](https://github.com/cjhyy/codeshell/pull/625)
 - **RL-9（正式包校验依赖，待 CI）**：已升级 Core 和实验室直接使用的 Zod，并重新生成桌面冻结依赖。两份正式包依赖清单均通过高危审计；对照旧版，13 组设置解析结果一致，37 个编辑器设置键均保留。两组回归共 246 项、12 个工作区类型检查通过。10 个发布 tarball 和 60 个类型入口通过独立安装验收。[配置校验 #626](https://github.com/cjhyy/codeshell/pull/626)
-- **RL-9（代码扫描，待 CI）**：默认 Swift 扫描无法自动构建两个独立可执行文件。改为显式编译原生辅助程序和窗口探针，本机已生成两个 arm64 Mach-O；同一工作流还扫描 Actions、JavaScript/TypeScript、Python 和 Ruby。五种语言的线上结果待核对。[CodeQL #624](https://github.com/cjhyy/codeshell/pull/624)
+- **RL-9（桌面内置浏览器，待 CI）**：升级 Puppeteer 后，根锁文件中 basic-ftp 和 extract-zip 的 3 条高危公告已消除。真实 Electron 验证两个独立目标、跨进程 iframe、截图、DevTools 接管和恢复，释放后监听器为零。79 项回归通过，包含真实 Chrome 和已退役扩展的历史用例。[浏览器依赖 #628](https://github.com/cjhyy/codeshell/pull/628)
+- **RL-9（代码扫描，待 CI）**：默认 Swift 扫描无法自动构建两个独立可执行文件。改为显式编译原生辅助程序和窗口探针，本机已生成两个 arm64 Mach-O；同一工作流还扫描 Actions、JavaScript/TypeScript、Python 和 Ruby。Swift 在线编译与扫描已通过，其他四种语言仍在排队。[CodeQL #624](https://github.com/cjhyy/codeshell/pull/624)
 
 ### 7.2 正式候选包验收清单
 
