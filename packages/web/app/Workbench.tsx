@@ -10,7 +10,7 @@ import { HubSessions, useHistoryActionFocus } from "./HubSessions.js";
 import { HubLinks } from "./HubLinks.js";
 import { HubPanels } from "./HubPanels.js";
 import { PanelHost } from "./PanelHost.js";
-import { RemoteTerminal } from "./RemoteTerminal.js";
+import { loadPage } from "./deferred-page.js";
 import { PanelSessionBar } from "./PanelSessionBar.js";
 import type { ManagedPanel } from "../src/panels.js";
 import { OutputHistoryRecoveryExit } from "../src/components/OutputHistoryRecovery.js";
@@ -92,6 +92,8 @@ export function submitWorkbenchPanelPrompt(
   }
   return { accepted: true };
 }
+
+const RemoteTerminal = loadPage(() => import("./RemoteTerminal.js").then(module => module.RemoteTerminal));
 
 export function Workbench({
   controller,

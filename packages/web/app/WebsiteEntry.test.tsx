@@ -251,6 +251,10 @@ test("the official administrator landing page works with Cloud unavailable and n
     role: "admin",
     cloudOffline: true,
   });
+  // The admin route requests its summary only after its module loads.
+  const deadline = Date.now() + 3000;
+  while (!view.calls.includes("/api/v1/account/web/admin/summary") && Date.now() < deadline)
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
   expect(text(view.container)).toContain("管理后台");
   expect(text(view.container)).toContain("账号管理");
   expect(view.calls).toContain("/api/v1/account/web/admin/summary");
