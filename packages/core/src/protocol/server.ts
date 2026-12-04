@@ -3143,7 +3143,7 @@ export class AgentServer {
       !this.legacyEngine &&
       this.chatManager?.hasDynamicComposition &&
       !params.sessionId &&
-      (params.type === "tools" || !builtinQueryHandlers.has(params.type))
+      (params.type === "tools" || params.type === "hooks" || !builtinQueryHandlers.has(params.type))
     ) {
       return this.chatManager.withQueryComposition(
         () => this.detachedQueryEngine()!,
