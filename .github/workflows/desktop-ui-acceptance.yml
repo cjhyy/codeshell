@@ -28,7 +28,7 @@ permissions:
 
 jobs:
   web-ui:
-    if: github.event_name != 'workflow_dispatch' || inputs.suite != 'native'
+    if: github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'web'
     name: browser authentication, background work and offline UI
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -230,7 +230,7 @@ jobs:
           retention-days: 14
 
   native-ui:
-    if: github.event_name != 'workflow_dispatch' || inputs.suite != 'web'
+    if: github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'native'
     name: native UI (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.timeout }}
@@ -930,7 +930,7 @@ jobs:
   # Independent disposable VM: source-UI failures never bypass or block this
   # installer scope. The original matrix remains required and unchanged.
   windows-nsis-ui:
-    if: github.event_name != 'workflow_dispatch' || inputs.suite != 'web'
+    if: github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'native'
     name: independent Windows NSIS installation UI
     runs-on: windows-2022
     timeout-minutes: 65
