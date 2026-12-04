@@ -41,6 +41,7 @@ interface CommandInputProps {
    *  (e.g. the AgentDock) owns the keyboard. The text input still renders;
    *  only the useInput body short-circuits. */
   disabled?: boolean;
+  dictationRevision?: number;
 }
 
 const MAX_VISIBLE = 8;
@@ -53,6 +54,7 @@ export function CommandInput({
   placeholder,
   onArrowOut,
   disabled,
+  dictationRevision = 0,
 }: CommandInputProps) {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const historyRef = useRef(createHistoryNavigator());
@@ -236,7 +238,7 @@ export function CommandInput({
             placeholder={placeholder ?? "Ask anything… (/ for commands, ↑ for history)"}
             focus={!disabled}
             hint={inlineHint}
-            cursorResetCounter={cursorResetCounter}
+            cursorResetCounter={cursorResetCounter + dictationRevision}
           />
         </Box>
       </Box>
