@@ -12,6 +12,7 @@
  *
  * Everything here reads structured event fields. Nothing parses message text.
  */
+import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { lock } from "../utils/lockfile.js";
 import { assertSafeSessionId } from "../session/session-paths.js";
@@ -247,7 +248,11 @@ export async function withMemoryClosureLease(
   let compromised: Error | undefined;
   let release: () => Promise<void>;
   try {
-    release = await lock(join(dir, "state.json"), {
+    await access(join(dir, "state.json"));
+    // proper-lockfile keys local ownership by resource, independently of the
+    // lock directory. SessionManager may update state.json inside this lease.
+    release = await lock(join(dir, ".memory-closure"), {
+      realpath: false,
       lockfilePath: join(dir, ".memory-closure.lock"),
       stale: 60_000,
       retries: 0,
