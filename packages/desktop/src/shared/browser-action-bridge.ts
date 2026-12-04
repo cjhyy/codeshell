@@ -6,7 +6,10 @@ export function browserActionBridge(
   call: <T>(request: BrowserActionRequest) => Promise<T>,
 ): BrowserBridge {
   return {
-    requestHumanTakeover: () => call({ action: "requestTakeover" }),
+    requestHumanTakeover: (takeoverId, reason) =>
+      call({ action: "requestTakeover", takeoverId, reason }),
+    takeoverStatus: (takeoverId, timeoutMs, cancelTakeover) =>
+      call({ action: "takeoverStatus", takeoverId, timeoutMs, cancelTakeover }),
     resumeControl: () => call({ action: "resumeControl" }),
     requestPanelAccess: () => call({ action: "requestPanelAccess" }),
     inspect: (inspect) => call({ action: "inspect", inspect }),

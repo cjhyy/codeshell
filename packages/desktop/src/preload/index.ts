@@ -290,6 +290,13 @@ ipcRenderer.on(
   },
 );
 
+ipcRenderer.on(
+  "browser:reveal-guest",
+  (_event, payload: { sessionId: string; bucket: string; guestId: number }) => {
+    window.dispatchEvent(new CustomEvent("codeshell:reveal-browser-guest", { detail: payload }));
+  },
+);
+
 ipcRenderer.on("agent:streamEvent", (_e: IpcRendererEvent, env: unknown) => {
   const envelope = normalizeStreamEnvelope(env);
   if (envelope) streamListeners.forEach((cb) => cb(envelope as StreamEventEnvelope));
@@ -1739,6 +1746,8 @@ contextBridge.exposeInMainWorld("codeshell", {
   }) => ipcRenderer.send("browser:guest-attached", payload),
   revokeBuiltInBrowserFromRuntime: (sessionId: string) =>
     ipcRenderer.invoke("browser-runtime:revoke-built-in", sessionId),
+  browserTakeover: (sessionId: string, id: string, action: "status" | "open" | "return") =>
+    ipcRenderer.invoke("browser-runtime:takeover", sessionId, id, action),
   getBuiltInBrowserRuntimeHandoff: (sessionId: string) =>
     ipcRenderer.invoke("browser-runtime:handoff-status", sessionId),
   /** From a popout: ask the owner (main window) to remove an anchor by id. */

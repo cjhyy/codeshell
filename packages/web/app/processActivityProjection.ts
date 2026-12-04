@@ -88,7 +88,11 @@ export function projectProcessActivity(
   };
   items.forEach((item, index) => {
     const eligible =
-      (item.kind === "assistant" || (item.kind === "tool" && !item.error)) &&
+      (item.kind === "assistant" ||
+        (item.kind === "tool" &&
+          !item.error &&
+          !item.browserTakeover &&
+          !(item.name === "browser_act" && item.args?.action === "request_takeover"))) &&
       item.id &&
       counts.get(item.id) === 1;
     if (!eligible) {

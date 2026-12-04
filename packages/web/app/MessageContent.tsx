@@ -1,3 +1,8 @@
+import {
+  readBrowserTakeover,
+  takeoverReasons,
+  takeoverStates,
+} from "../src/lib/browser-takeover.js";
 import React from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -369,6 +374,22 @@ export const ToolMessage = React.memo(function ToolMessage({
   onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = React.useState(false);
+  const handoff =
+    item.browserTakeover ??
+    (item.name === "browser_act" &&
+    item.args?.action === "request_takeover" &&
+    typeof item.result === "string"
+      ? readBrowserTakeover(item.result)
+      : undefined);
+  if (handoff)
+    return (
+      <section className="message-tool-card" aria-label="浏览器接管">
+        <strong>{takeoverReasons[handoff.reason]}</strong> ·{" "}
+        {handoff.state === "waiting" ? "请在桌面查看或交还" : takeoverStates[handoff.state]}
+        <div>{handoff.title}</div>
+        <div className="message-tool-summary">{handoff.url}</div>
+      </section>
+    );
   const summary = toolDisplaySummary(item);
   const status = item.done ? (item.error ? "失败" : "已完成") : running ? "执行中" : "未完成";
   return (

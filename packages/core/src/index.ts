@@ -851,6 +851,8 @@ export {
 } from "./tool-system/browser-bridge.js";
 export type {
   BrowserBridge,
+  BrowserTakeoverReason,
+  BrowserTakeoverReceipt,
   BrowserElement,
   BrowserIdentity,
   BrowserPageDialog,

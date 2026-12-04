@@ -1579,6 +1579,13 @@ export interface CodeshellApi
     active?: boolean;
   }): void;
   revokeBuiltInBrowserFromRuntime(sessionId: string): Promise<BrowserRuntimeHandoffStatus>;
+  browserTakeover(
+    sessionId: string,
+    id: string,
+    action: "status" | "open" | "return",
+  ): Promise<
+    (import("@cjhyy/code-shell-core").BrowserTakeoverReceipt & { preview?: string }) | null
+  >;
   getBuiltInBrowserRuntimeHandoff(sessionId: string): Promise<BrowserRuntimeHandoffStatus>;
   /** From a popout: ask the owner (main window) to remove an anchor by id. */
   sendBrowserAnchorRemove(anchorId: string): void;

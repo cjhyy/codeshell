@@ -6,11 +6,14 @@ import electron from "electron";
 
 const home = mkdtempSync(join(tmpdir(), "cs-browser-smoke-"));
 try {
-  if (process.argv.includes("--panel-pointer")) {
+  if (process.argv.includes("--panel-pointer") || process.argv.includes("--takeover-card")) {
+    const fixture = process.argv.includes("--takeover-card")
+      ? "takeover-card-fixture"
+      : "panel-pointer-fixture";
     const { build } = await import("esbuild");
     await build({
-      entryPoints: ["scripts/panel-pointer-fixture.tsx"],
-      outfile: join(home, "panel-pointer-fixture.js"),
+      entryPoints: [`scripts/${fixture}.tsx`],
+      outfile: join(home, fixture + ".js"),
       bundle: true,
       platform: "browser",
       define: { "process.env.NODE_ENV": '"production"' },
