@@ -1,3 +1,4 @@
+import type { WorkbenchRoomReads } from "./workbench-rooms.js";
 import type { MarketplaceReads } from "./plugin-library.js";
 import type { ProfileLibraryReads } from "./profile-library.js";
 import type { ActivityReads } from "./activity-history-contracts.js";
@@ -9,7 +10,7 @@ import type { ConfigurationReadContracts } from "./configuration-read-contracts.
 /** The workbench port advertises each supported read separately. Add a fixed
  * business method here and register its parser/implementation in the Host. */
 export interface DesktopBusinessReads
-  extends MarketplaceReads, ProfileLibraryReads, ActivityReads, CcRoomReads, MemoryReads, ConfigurationReadContracts, WorkspaceReadContracts {
+  extends WorkbenchRoomReads, MarketplaceReads, ProfileLibraryReads, ActivityReads, CcRoomReads, MemoryReads, ConfigurationReadContracts, WorkspaceReadContracts {
   "external/available": {
     params: Record<string, never>;
     result: import("./shell-business-contracts.js").ShellBusinessOperations["external-runtime/available"]["result"];

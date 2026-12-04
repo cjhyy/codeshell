@@ -35,6 +35,7 @@ import { mimiWorkView, type MimiWorkSnapshot } from "../../shared/mimi-work-memo
 import { ccRoomReads } from "../../host/composition/cc-room-reads.js";
 import { hostedMediaProtocol } from "../../host/composition/media-protocol.js";
 import { attachmentOperations } from "../../host/composition/attachments.js";
+import { workbenchRoomMethods } from "../../host/rooms/workbench-methods.js";
 import { hostedActivityHistory } from "../../host/composition/activity-history.js";
 import { backfillUsageIndex } from "../../host/composition/usage-index.js";
 import { ActivityHistoryWorker } from "../activity-history-worker-client.js";
@@ -733,6 +734,10 @@ parent.on("message", ({ data, ports }) => {
         ),
         ...terminals.methods,
         ...roomReads.methods,
+        ...workbenchRoomMethods(() => {
+          if (!remote) throw Error("Room Host unavailable");
+          return remote.roomService();
+        }),
         ...configurationReads,
         ...memoryReads,
         ...activities.reads,

@@ -17,6 +17,7 @@ import {
 } from "./server.js";
 
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
+import { workbenchRoomMethods } from "../../host/rooms/workbench-methods.js";
 import { workbenchMemoryPromotion } from "../../host/composition/workbench-memory-promotion.js";
 import { workbenchMemoryEdits } from "../../host/composition/workbench-memory-edits.js";
 import { memoryOperations } from "../../host/composition/memory.js";
@@ -866,4 +867,45 @@ test("a profile memory confirmation belongs to one workbench document and one pr
   expect(commits).toHaveLength(1);
   expect(new Set(cleared).size).toBe(2);
   expect(typeof commits[0]).toBe("string");
+});
+
+test("Room routes reject private authority fields and revoke a pending action with its workbench document", async () => {
+  const waiting = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<AbortSignal>();
+  const accepted: string[] = [];
+  const rooms: ReturnType<Parameters<typeof workbenchRoomMethods>[0]> = {
+    async workbench(call, document, signal) {
+      entered.resolve(signal);
+      await waiting.promise;
+      document.assertCurrent();
+      accepted.push(call.op);
+      return false;
+    },
+    history: {
+      getMessages: async () => [],
+      getHistoryPage: async () => {
+        throw Error("unexpected unvalidated page");
+      },
+    },
+  };
+  const server = new DesktopHostServer("test", new Map(workbenchRoomMethods(() => rooms)));
+  const port = connect(server, frame(5));
+  const roomId = "room_fixture_1";
+  port.request(1, "rooms/messages", { roomId, rootIdentity: "foreign" });
+  port.request(2, "rooms/historyPage", { roomId, request: { sinceSeq: 0, cursor: "frozen" } });
+  port.request(3, "rooms/send", { roomId, text: "message", owner: 6 });
+  port.request(4, "rooms/respond", {
+    roomId,
+    requestId: "approval",
+    decision: { behavior: "other" },
+  });
+  await tick();
+  for (const id of [1, 2, 3, 4]) expect(port.responses(id)[0]?.error?.code).toBe(-32602);
+  port.request(5, "rooms/send", { roomId, text: "pending" });
+  const signal = await entered.promise;
+  connect(server, frame(5, 2));
+  expect(signal.aborted).toBe(true);
+  waiting.resolve();
+  await tick();
+  expect(accepted).toEqual([]);
 });
