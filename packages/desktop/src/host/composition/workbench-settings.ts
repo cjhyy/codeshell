@@ -1,3 +1,4 @@
+import { panelBindingPatchError } from "../../main/renderer-settings-edits.js";
 import { randomUUID } from "node:crypto";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import { HostRevokedError, type HostRequestContext } from "../../main/desktop-host/authority.js";
@@ -17,6 +18,8 @@ function parsePatch(params: unknown): SettingsPatch {
   if (!args.patch || typeof args.patch !== "object" || Array.isArray(args.patch))
     throw new InvalidParams("Expected a settings patch");
   const patch = args.patch as Record<string, unknown>;
+  const bindingError = panelBindingPatchError(patch);
+  if (bindingError) throw new InvalidParams(bindingError);
   if (args.scope === "user" && !Object.hasOwn(args, "target")) return { scope: "user", patch };
   if (args.scope === "project")
     return { scope: "project", target: parseConfigurationTarget(args.target), patch };

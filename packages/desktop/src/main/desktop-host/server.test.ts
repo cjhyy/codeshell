@@ -657,6 +657,17 @@ test("workbench settings commit under their document and session grant and await
   for (const id of [1, 2, 3]) expect(port.responses(id)[0]?.error?.code).toBe(-32602);
   expect(captured).toHaveLength(0);
 
+  for (const [index, key] of ["panelAppBindings", "panelAppPins", "panelAppOverrides"].entries()) {
+    const id = 100 + index;
+    port.request(id, "settings/patch", { scope: "user", patch: { [key]: {} } });
+    await tick();
+    expect(port.responses(id)[0]?.error).toMatchObject({
+      code: -32602,
+      message: "Panel project bindings must use the reviewed project binding API",
+    });
+  }
+  expect(captured).toHaveLength(0);
+
   port.request(4, "settings/patch", project);
   await tick();
   server.setOwner(sessionId, 10);

@@ -194,7 +194,10 @@ try {
     bootstrap,
     `const { app, MessageChannelMain, utilityProcess, ipcMain } = require("electron");
 // Keep unrelated workbench hydration out of the Goal RPC's disk-read receipt.
-const goalScope = new (require("node:async_hooks").AsyncLocalStorage)();
+const { AsyncLocalStorage } = require("node:async_hooks");
+const goalScope = new AsyncLocalStorage();
+const projectScope = new AsyncLocalStorage();
+globalThis.projectReceipt = { requests: 0, reads: 0 };
 const goalIds = new Set(${JSON.stringify(coldGoals)});
 const fs = require("node:fs");
 const goalFiles = new Set(${JSON.stringify(coldStateFiles)});
@@ -202,7 +205,11 @@ globalThis.goalReceipt = { requests: 0, reads: 0 };
 globalThis.coldSessionReads = 0;
 const readAsync = fs.promises.readFile;
 fs.promises.readFile = function (path, ...args) {
-  if (goalFiles.has(String(path))) globalThis.coldSessionReads++;
+  if (goalFiles.has(String(path))) {
+    globalThis.coldSessionReads++;
+    if (projectScope.getStore()) globalThis.projectReceipt.reads++;
+    if (goalScope.getStore()) globalThis.goalReceipt.reads++;
+  }
   return readAsync.call(this, path, ...args);
 };
 app.whenReady().then(() => {
@@ -225,6 +232,7 @@ const read = fs.readFileSync;
 fs.readFileSync = function (path, ...args) {
   if (goalFiles.has(String(path))) {
     globalThis.coldSessionReads++;
+    if (projectScope.getStore()) globalThis.projectReceipt.reads++;
     if (goalScope.getStore()) globalThis.goalReceipt.reads++;
   }
   return read.call(this, path, ...args);
@@ -233,6 +241,12 @@ fs.readFileSync = function (path, ...args) {
 const register = ipcMain.handle;
 const terminals = new Map();
 ipcMain.handle = function (name, handler) {
+  if (name === "projectRegistry:resolveForCwdBatch") {
+    return register.call(this, name, function (...args) {
+      globalThis.projectReceipt.requests++;
+      return projectScope.run(true, () => handler.apply(this, args));
+    });
+  }
   if (["pty:start", "pty:write", "pty:resize", "pty:kill"].includes(name)) terminals.set(name, handler);
   return register.call(this, name, handler);
 };
@@ -299,13 +313,15 @@ utilityProcess.fork = function (...args) {
   await assert.rejects(stat(staleDirectory), { code: "ENOENT" });
   await fixture.assertWorker(application, { requireWorker: false });
   await observeHost(first);
-  const readsBeforeResolve = await application.evaluate(() => globalThis.coldSessionReads);
+  const requestsBeforeResolve = await application.evaluate(() => globalThis.projectReceipt.requests);
   const [known, legacy, missing] = await first.evaluate((paths) =>
     window.codeshell.projectRegistry.resolveForCwdBatch(paths, "disk-rebuild"), [mount, legacyProject, unregistered]);
   assert.equal(known.projectId, "host-smoke-project");
   assert.ok(legacy?.projectId, "A persisted legacy session restores its project");
   assert.equal(missing, null, "An unregistered directory without a session has no authority");
-  assert.equal(await application.evaluate(() => globalThis.coldSessionReads), readsBeforeResolve,
+  const projectReceipt = await application.evaluate(() => globalThis.projectReceipt);
+  assert.ok(projectReceipt.requests > requestsBeforeResolve, "The real project resolution handler ran");
+  assert.equal(projectReceipt.reads, 0,
     "Rebuilding project ownership must not scan the session catalog in Main");
   const goals = await first.evaluate(
     (ids) => Promise.all(ids.map((id) => window.codeshell.goalGet(id))),
