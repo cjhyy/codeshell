@@ -68,6 +68,38 @@ describe("ChatSessionManager serialized lifecycle", () => {
     expect(closed).toBe(true);
   });
 
+  it("adopts the latest composition before the next idle turn while pending approvals and quick chats keep theirs", async () => {
+    const outdated = new Set<Engine>();
+    const manager = new ChatSessionManager({
+      runtime: {} as never,
+      isEngineOutdated: (engine) => outdated.has(engine),
+      engineFactory: () =>
+        createFakeEngine({
+          dispose: undefined,
+          getSessionManager: undefined,
+          prepareSessionCloseFinalization: undefined,
+          restoreSessionModel: undefined,
+          isHeadless: () => false,
+        }),
+    });
+    try {
+      const idle = await manager.getOrCreate("idle", {});
+      const waiting = await manager.getOrCreate("waiting", {});
+      const quick = await manager.getOrCreate("qchat-live", {});
+      for (const session of [idle, waiting, quick]) outdated.add(session.engine);
+      waiting.pendingApprovals.set("decision", {} as never);
+      expect((await manager.getOrCreate("idle", {})).engine).not.toBe(idle.engine);
+      manager.sweepIdle();
+      expect(await manager.getOrCreate("waiting", {})).toBe(waiting);
+      expect(manager.get("qchat-live")).toBe(quick);
+      waiting.pendingApprovals.clear();
+      manager.sweepIdle();
+      expect((await manager.getOrCreate("waiting", {})).engine).not.toBe(waiting.engine);
+    } finally {
+      await manager.closeAllAsync();
+    }
+  });
+
   it("keeps process-local Quick Chat alive until its owner explicitly closes it", async () => {
     let engines = 0;
     const manager = new ChatSessionManager({

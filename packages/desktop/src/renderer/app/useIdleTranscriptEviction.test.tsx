@@ -3,6 +3,7 @@ import { act, useReducer, useRef, useState } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { INITIAL_STATE, type MessagesReducerState } from "../types";
 import { transcriptsReducer, type TranscriptsMap } from "../transcriptsReducer";
+import { subscribeSessionPersistenceFlush } from "../sessionPersistence";
 import type { SessionIndex } from "../transcripts";
 import { useIdleTranscriptEviction } from "./useIdleTranscriptEviction";
 
@@ -112,6 +113,10 @@ describe("idle transcript retention", () => {
   });
 
   test("waits for durable acknowledgement before keeping ten idle buckets plus the active one", async () => {
+    const scopes: (string | undefined)[] = [];
+    const stop = subscribeSessionPersistenceFlush((scope) => {
+      scopes.push(scope?.bucket);
+    });
     hook = await renderHook(useHarness);
     expect(written).toEqual(["s0"]);
     expect(Object.keys(hook.result.current.transcripts)).toHaveLength(13);
@@ -119,6 +124,8 @@ describe("idle transcript retention", () => {
       acknowledgement.resolve();
       await flushMicrotasks();
     });
+    stop();
+    expect(scopes).toEqual(["project::s0", "project::s1"]);
     expect(written).toEqual(["s0", "s1"]);
     expect(Object.keys(hook.result.current.transcripts)).toHaveLength(11);
     expect(hook.result.current.transcripts["project::s12"]).toBeDefined();

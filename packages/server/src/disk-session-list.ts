@@ -24,6 +24,7 @@ export interface DiskSessionMeta {
   status?: "active" | "paused" | "completed" | "failed" | "cancelled";
   /** Exceptional completed-run boundary; absent means a normal final answer. */
   completionKind?: TurnCompletionKind;
+  modelStop?: "refused" | "filtered";
   /** Durable archival timestamp; absent = not archived. */
   archivedAt?: number;
   /** Workspace profile/digital human bound to this Session. */
@@ -157,6 +158,10 @@ export function projectDiskSessionState(
       state.lastCompletionKind === "goal_control_stop" ||
       state.lastCompletionKind === "limit_stop")
       ? { completionKind: state.lastCompletionKind }
+      : {}),
+    ...(state.status === "completed" &&
+    (state.lastModelStop === "refused" || state.lastModelStop === "filtered")
+      ? { modelStop: state.lastModelStop }
       : {}),
     ...(archivedAt !== undefined ? { archivedAt } : {}),
     ...(typeof state.workspaceProfile === "string" && state.workspaceProfile

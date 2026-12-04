@@ -50,6 +50,7 @@ export function createRunFailureHandler(
     if (err instanceof GoalContinuationHeld) {
       args.session.state.status = "aborted_streaming";
       delete args.session.state.lastCompletionKind;
+      delete args.session.state.lastModelStop;
       args.persistFinalRunState(args.session.state);
       args.options?.onStream?.({
         type: "turn_complete",
@@ -123,7 +124,7 @@ export async function drainHeadlessBackgroundAgents(args: {
   for (;;) {
     // A one-shot run can also ask a user question. Keep background results in
     // the mailbox for their answer instead of entering a new summarize turn.
-    if (goalBlocksAutomaticContinuation(session.state.goalLifecycle)) break;
+    if (result.modelStop || goalBlocksAutomaticContinuation(session.state.goalLifecycle)) break;
     while (!aborted && asyncAgentRegistry.hasRunningForSession(sid)) {
       aborted = await args.waitForBackgroundAgentChange(sid, args.signal);
       if (goalBlocksAutomaticContinuation(session.state.goalLifecycle)) break;
@@ -404,6 +405,9 @@ export async function finalizeRunSuccess(args: {
   } else {
     delete session.state.lastCompletionKind;
   }
+  if (result.reason === "completed" && result.modelStop)
+    session.state.lastModelStop = result.modelStop;
+  else delete session.state.lastModelStop;
   if (result.reason === "completed") {
     session.state.completedSnapshotVersion = 1;
     if (!transcriptFlushFailed) {
@@ -476,6 +480,7 @@ export async function finalizeRunSuccess(args: {
     text: result.text,
     reason: result.reason,
     ...(result.completionKind ? { completionKind: result.completionKind } : {}),
+    ...(result.reason === "completed" && result.modelStop ? { modelStop: result.modelStop } : {}),
     goalTermination: firstGoalTermination,
     sessionId: session.state.sessionId,
     turnCount,
@@ -507,6 +512,7 @@ export function buildRunFailureResult(args: {
   const error = formatFriendlyError(err);
   session.state.status = reason;
   delete session.state.lastCompletionKind;
+  delete session.state.lastModelStop;
   args.persistFinalRunState(session.state);
   session.transcript.appendError(error, { phase: "initialization" });
   logger.error("engine.run_lifecycle_failed", {

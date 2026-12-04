@@ -53,6 +53,10 @@ export interface SessionSummary {
   cronJobId?: string;
 }
 
+export function diskIdForCatalogRow(row: SessionSummary): string | undefined {
+  return row.engineSessionId ?? (row.pendingFirstRun ? undefined : row.id);
+}
+
 export interface SessionIndex {
   /** Sessions ordered most-recently-updated first. */
   sessions: SessionSummary[];
