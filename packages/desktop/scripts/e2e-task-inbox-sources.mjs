@@ -105,6 +105,23 @@ async function seedAuthority() {
       transcript.appendMessage("assistant", childResult);
     }
   }
+  // Overflow the completed group with older, real persisted child sessions.
+  // The workbench should receive their count without receiving their whole history.
+  for (let n = 0; n < 72; n++) {
+    const id = "inbox-page-history-" + n;
+    const dir = join(isolated.codeShellHome, "sessions", id);
+    await json(join(dir, "state.json"), {
+      sessionId: id,
+      parentSessionId: ids.done,
+      origin: "subagent",
+      cwd: project,
+      title: "Earlier background result " + n,
+      startedAt: now - 86_400_000 - n,
+      status: "completed",
+      messages: [],
+    });
+    await writeFile(join(dir, "transcript.jsonl"), "");
+  }
   await json(join(isolated.codeShellHome, "sessions", ids.external, "external-runtime.json"), {
     version: 1,
     kind: "codex",
@@ -309,6 +326,20 @@ try {
       ? value
       : undefined;
   }, "Durable task sources were not reconciled");
+  const firstPage = await until(async () => {
+    const page = await win.evaluate(() => window.codeshell.taskInbox.list({ groupHead: 50 }));
+    return page.groupCounts?.done >= 72 ? page : undefined;
+  }, "Expected at least 72 durable completed background records");
+  const groupSizes = Object.values(firstPage.groupCounts);
+  assert.equal(
+    firstPage.records.length,
+    groupSizes.reduce((sum, n) => sum + Math.min(50, n), 0),
+  );
+  assert(firstPage.records.length < groupSizes.reduce((a, b) => a + b, 0));
+  console.log("Task inbox Host first page:", {
+    rows: firstPage.records.length,
+    groupCounts: firstPage.groupCounts,
+  });
   // The IPC fallback returns the same records. Complete both reads while Main
   // is blocked to demonstrate that this workbench is using its negotiated port.
   const nativeWindow = await app.browserWindow(win);

@@ -40,6 +40,7 @@
     "test:evals": "node scripts/run-bun-test-shard.mjs tests/harness-evals-*.test.ts",
     "test:package-release": "bun run scripts/package-release-smoke.ts",
     "test:watch": "node scripts/run-bun-test-watch.mjs",
+    "bench:host-index": "node scripts/run-isolated-node-smoke.mjs --private-keyring packages/desktop/scripts/benchmark-host-index.mjs",
     "bench:host-stream": "node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/benchmark-host-stream.mjs",
     "bench:render": "bun run bench/render-tail.bench.ts && bun run bench/render-streaming.bench.ts && bun run bench/render-spinner.bench.ts && bun run bench/render-wheel.bench.ts",
     "typecheck": "bun run build && bun run typecheck:workspaces",
