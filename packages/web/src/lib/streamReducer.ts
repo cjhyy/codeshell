@@ -341,7 +341,8 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
         summary: call.summary,
         done: orphan ? true : false,
         result: orphan?.result,
-        ...(call.toolName === "browser_act" && orphan?.result?.startsWith("Browser handoff: ")
+        ...((call.toolName === "browser_act" || call.toolName === "browser_observe") &&
+        orphan?.result?.startsWith("Browser handoff: ")
           ? { browserTakeover: readBrowserTakeover(orphan.result) }
           : {}),
         error: orphan?.error,
@@ -416,7 +417,8 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
           i.kind === "tool" && i.id === result.id
             ? {
                 ...i,
-                ...(i.name === "browser_act" && result.result?.startsWith("Browser handoff: ")
+                ...((i.name === "browser_act" || i.name === "browser_observe") &&
+                result.result?.startsWith("Browser handoff: ")
                   ? { browserTakeover: readBrowserTakeover(result.result) }
                   : {}),
                 done: true,

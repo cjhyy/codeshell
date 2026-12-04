@@ -282,6 +282,7 @@ export async function startMockProviderServer(options = {}) {
       }
       if (req.method === "GET" && url.pathname === "/fixture") {
         const html =
+          options.fixtureHtml ??
           "<!doctype html><html><body><main id=mock-provider-fixture>CodeShell smoke fixture</main></body></html>";
         res.writeHead(200, {
           "content-type": "text/html; charset=utf-8",

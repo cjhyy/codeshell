@@ -103,6 +103,7 @@ import {
 } from "../goal/lifecycle.js";
 
 export interface TurnLoopConfig {
+  pendingHostInput?: import("./run-types.js").EngineRunOptions["pendingHostInput"];
   maxTurns: number;
   maxToolCallsPerTurn: number;
   tokenBudget?: number;
@@ -1184,6 +1185,24 @@ export class TurnLoop {
         if (this.config.signal?.aborted) {
           this.markStopped();
           return { text: finalText, reason: "aborted_streaming", messages };
+        }
+
+        const hostInput = this.config.pendingHostInput?.(this.config.signal);
+        if (hostInput) {
+          const received = await hostInput;
+          if (this.config.signal?.aborted || "cancelled" in received) {
+            this.markStopped();
+            return {
+              text: finalText,
+              reason: "aborted_streaming",
+              messages: this.redactConsumedSensitiveToolResults(messages),
+            };
+          }
+          messages.push({ role: "user", content: received.input });
+          this.deps.transcript.appendMessage("user", received.input, {
+            injected: true,
+            source: "host-input",
+          });
         }
 
         // Step-gap steering: messages the host queued via Engine.enqueueSteer

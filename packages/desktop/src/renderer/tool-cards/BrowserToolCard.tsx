@@ -23,7 +23,9 @@ export function BrowserToolCard({ message, onSelect, selected, turnEpoch, sessio
     `data:${images[index]!.mediaType};base64,${images[index]!.data}`;
 
   const handoff =
-    args.action === "request_takeover" ? readBrowserTakeover(message.result) : undefined;
+    message.toolName === "browser_observe" || args.action === "request_takeover"
+      ? readBrowserTakeover(message.result)
+      : undefined;
   if (handoff)
     return (
       <BrowserTakeoverCard

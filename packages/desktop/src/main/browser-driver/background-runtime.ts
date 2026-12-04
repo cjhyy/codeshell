@@ -95,6 +95,7 @@ interface BackgroundTarget {
 interface RuntimeEntry {
   unattended: boolean;
   popupNeedsHuman?: boolean;
+  humanOperating?: boolean;
   ownerId: string;
   partition: string;
   initialUrl: string;
@@ -231,6 +232,7 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
         // Cancel in-flight waits before waiting for the operation queue.
         this.pauseTarget(entry!);
         const target = await this.enqueue(entry!, () => this.ensureTarget(entry!));
+        entry!.humanOperating = true;
         this.revealTargetForHuman(target);
       },
       hide: () => {
@@ -368,6 +370,8 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
               target.driver = await this.deps.resumeDriver(target.host.webContents);
               checkEpoch(epoch);
               entry.controlPaused = false;
+              entry.popupNeedsHuman = false;
+              entry.humanOperating = false;
               return {
                 ok: true,
                 code: "OK",
@@ -690,6 +694,7 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
         title: entry.title,
         show: false,
         backgroundThrottling: false,
+        humanOperating: () => entry.humanOperating === true,
         onUnattendedPopup: entry.unattended
           ? () => {
               entry.popupNeedsHuman = true;
@@ -724,6 +729,8 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
             entry.target = undefined;
             entry.recovery = "closed";
             entry.reopenable = false;
+            entry.humanOperating = false;
+            entry.popupNeedsHuman = false;
             // The old page's human takeover ends with that page. Only explicit
             // navigation in a later run may reopen it; queued actions and resumes
             // still belong to the closed target and must not regain control.

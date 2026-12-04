@@ -63,6 +63,25 @@ export function notifyMissingAutomationResumeTarget(
   );
 }
 
+export function notifyAutomationBrowserHandoff(
+  notifier: DesktopNotificationSink | null,
+  sessionId: string,
+  id: string,
+): Promise<void> {
+  return deliver(
+    notifier,
+    {
+      key: "automation-browser-" + id,
+      title: "定时任务等你操作浏览器",
+      body: "请在任务窗口完成手动步骤，然后在对话中点击「完成，交还」。",
+      urgent: true,
+      sessionId,
+    },
+    "desktop_notification.automation_handoff.failed",
+    { sessionId },
+  );
+}
+
 export function notifyMissedAutomation(
   notifier: DesktopNotificationSink | null,
   notification: GatewayControlEventInput,

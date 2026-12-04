@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import type { CronJob, CronJobLifecycleEvent } from "@cjhyy/code-shell-core/internal";
 
 import {
+  notifyAutomationBrowserHandoff,
   notifyBackgroundResult,
   notifyMissingAutomationResumeTarget,
   notifyMissedAutomation,
@@ -52,6 +53,17 @@ function notifyResult(
 }
 
 describe("desktop notification routes", () => {
+  it("opens the original scheduled session from its urgent browser handoff notice", async () => {
+    const { sink, calls } = fixture();
+    await notifyAutomationBrowserHandoff(sink, "scheduled-session", "receipt");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      key: "automation-browser-receipt",
+      sessionId: "scheduled-session",
+      urgent: true,
+    });
+  });
+
   it("marks a missing automation resume target urgent", async () => {
     const { sink, calls } = fixture();
     await notifyMissingAutomationResumeTarget(sink, cronJob());

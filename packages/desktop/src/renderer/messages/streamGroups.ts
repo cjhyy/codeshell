@@ -194,6 +194,7 @@ const BROWSER_RUNTIME_TOOL_NAMES = new Set(["browser_observe", "browser_act", "b
 export function shouldHideBrowserRuntimeTool(message: ToolMessage): boolean {
   const name = message.toolName.toLowerCase();
   if (!BROWSER_RUNTIME_TOOL_NAMES.has(name)) return false;
+  if (message.result?.startsWith("Browser handoff: ")) return false;
   const visibility = message.uiVisibility ?? "milestones";
   if (visibility === "full") return false;
   if (visibility === "hidden") return true;

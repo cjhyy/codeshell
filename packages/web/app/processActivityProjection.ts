@@ -92,6 +92,7 @@ export function projectProcessActivity(
         (item.kind === "tool" &&
           !item.error &&
           !item.browserTakeover &&
+          !(item.name === "browser_observe" && item.result?.startsWith("Browser handoff: ")) &&
           !(item.name === "browser_act" && item.args?.action === "request_takeover"))) &&
       item.id &&
       counts.get(item.id) === 1;

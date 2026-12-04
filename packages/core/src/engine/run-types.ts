@@ -126,6 +126,11 @@ export {
 } from "../composition/behavior-profiles.js";
 
 export interface EngineRunOptions {
+  /** A trusted host may park between model rounds while the user owns a resource.
+   * The tool result has already been recorded and its execution timer has ended. */
+  pendingHostInput?: (
+    signal?: AbortSignal,
+  ) => Promise<{ input: string } | { cancelled: true }> | undefined;
   /** The top-level loop now accepts steering for this exact run. */
   onSteerReady?: () => void;
   /** Host-resolved configured text connection, immutable for this run. */

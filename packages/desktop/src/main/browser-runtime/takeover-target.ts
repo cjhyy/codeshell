@@ -5,7 +5,7 @@ import { builtInTabClaimBackend } from "./built-in-handoff.js";
 import type { BrowserRuntimeLike } from "./runtime.js";
 import type { TakeoverTarget } from "./takeover.js";
 
-function captureTarget(
+export function captureTakeoverTarget(
   contents: WebContents,
   show: TakeoverTarget["show"],
   resume: TakeoverTarget["resume"],
@@ -86,7 +86,7 @@ export async function openTakeoverTarget(
       await dispatch("resumeControl");
       return (await dispatch("snapshot")) as BrowserSnapshot;
     };
-    return captureTarget(record.guest, show, resume, () => {});
+    return captureTakeoverTarget(record.guest, show, resume, () => {});
   }
   // Never fall through from a revoked panel selection to a new background window.
   if (!child && builtInTabClaimBackend.selectionEnded(sessionId))
@@ -103,7 +103,7 @@ export async function openTakeoverTarget(
     signal.throwIfAborted();
     const target = lease.takeoverContents?.();
     if (!target || target.isDestroyed()) throw new Error("The browser window closed.");
-    return captureTarget(
+    return captureTakeoverTarget(
       target,
       async () => {
         const { BrowserWindow } = await import("electron");
