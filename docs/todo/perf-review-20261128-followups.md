@@ -6,7 +6,7 @@
 
 1. **流式下载逐块重新授权**（server）
    - `panels/resources/http.ts:65`（每 1 MiB 块跑一次完整面板快照授权）、`process-files.ts:329`、`hub/files.ts:303`（每 64 KB 块同步读 auth store + sha256）。
-   - 已有 250 ms 定时器会在撤权时销毁流。去掉逐块检查 = 撤权后最多多发 ~250 ms 数据。这是安全边界取舍，需要拍板。
+   - 0.12.0 的 D11 已确认约 250 ms 撤权窗口。面板资源、进程文件和 Hub 文件下载共用定时核验，核验待决时暂停交付新数据。
 2. **面板授权每次重建完整快照**（server `panels/runtime.ts:1247`、`management.ts:418-490`）
    - 工具任务的 200 ms reconcile + 1 s authorize 每秒约 7 次快照，每次 ~5 个新 `SettingsManager` + 三次包目录遍历。
    - #50 已合入桌面侧的修复。Server 仍需对照自己的授权快照与包目录访问进行优化，按路线图 PF 线验收。

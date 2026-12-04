@@ -3030,6 +3030,34 @@ test("resource URLs cannot cross owners, projects, permissions, closed grants or
   ).toBe(403);
 });
 
+function slowResourceReads() {
+  const original = PanelResourceService.prototype.openRead;
+  return spyOn(PanelResourceService.prototype, "openRead").mockImplementation(
+    async function (scope, id, options) {
+      const result = await original.call(this, scope, id, options);
+      if (result.body) {
+        const source = result.body;
+        result.body = Readable.from(
+          (async function* () {
+            try {
+              for await (const chunk of source) {
+                for (let offset = 0; offset < chunk.length; offset += 32768) {
+                  await new Promise((resolve) => setTimeout(resolve, 30));
+                  yield chunk.subarray(offset, offset + 32768);
+                }
+              }
+            } finally {
+              source.destroy();
+            }
+          })(),
+          { objectMode: false },
+        );
+      }
+      return result;
+    },
+  );
+}
+
 test("bulk HTTP reads amortize full checks but still revoke a replaced physical project root", async () => {
   const f = await fixture({
     permissions: ["resources", "context.workspace"],
@@ -3058,9 +3086,9 @@ test("bulk HTTP reads amortize full checks but still revoke a replaced physical 
   expect(completed.status).toBe(200);
   expect(Buffer.from(await completed.arrayBuffer())).toEqual(data);
   expect(f.state.snapshotAppIds.length - checksBefore).toBeLessThan(40);
-  // Keep the source backpressured long enough to replace the mount between
-  // two verified blocks; no content or permission decision is stubbed.
-  f.state.beforeSnapshot = () => new Promise((resolve) => setTimeout(resolve, 5));
+  // Pace actual bytes across a renewal, independent of authorization latency.
+  const slow = slowResourceReads();
+  cleanups.push(async () => { slow.mockRestore(); });
   const response = await read();
   const reader = response.body!.getReader();
   let received = (await reader.read()).value!.length;
@@ -3086,31 +3114,7 @@ test("closing one resource reader interrupts its stream even while another grant
   await writeFile(file, Buffer.alloc(4 * 1024 * 1024, 42));
   const asset = await f.service.library.importFile({ appId: f.app.id, projectPath: f.cwd }, file);
   const otherGrant = await f.prepare();
-  const original = PanelResourceService.prototype.openRead;
-  const slow = spyOn(PanelResourceService.prototype, "openRead").mockImplementation(
-    async function (scope, id, options) {
-      const result = await original.call(this, scope, id, options);
-      if (result.body) {
-        const source = result.body;
-        result.body = Readable.from(
-          (async function* () {
-            try {
-              for await (const chunk of source) {
-                for (let offset = 0; offset < chunk.length; offset += 32768) {
-                  await new Promise((resolve) => setTimeout(resolve, 30));
-                  yield chunk.subarray(offset, offset + 32768);
-                }
-              }
-            } finally {
-              source.destroy();
-            }
-          })(),
-          { objectMode: false },
-        );
-      }
-      return result;
-    },
-  );
+  const slow = slowResourceReads();
   try {
     const response = await fetch(
       `${f.url}/api/v1/panels/runtime/${f.grant.instanceId}/resources/${asset.id}`,
