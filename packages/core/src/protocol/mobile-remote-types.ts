@@ -406,6 +406,7 @@ export type MobileTurnQueueEntryStatus =
   | "dispatching"
   | "waiting"
   | "failed"
+  | "draft"
   | "uncertain";
 
 export interface MobileTurnQueueEntry {

@@ -215,6 +215,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
   const mobileOrchestrator: MobileRemoteOrchestrator = new MobileRemoteOrchestrator({
     readColdGoal: (sessionId) => desktopHost.callBusiness("goals/read", {sessionId}),
     readCcRoom: desktopHost.callBusiness,
+    readMobileInput: (input) => desktopHost.callBusiness("transcripts/mobileInput", input),
     roomHistory,
     listDiskSessions: options.listDiskSessions,
     remote: mobileRemote,

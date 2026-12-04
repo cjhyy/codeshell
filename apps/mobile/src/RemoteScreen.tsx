@@ -302,6 +302,10 @@ function ChatView({
     (a) => !a.sessionId || !app.activeSessionId || a.sessionId === app.activeSessionId,
   );
 
+  useEffect(() => {
+    if (composer.reconcile(app, sessionId)) refreshDraft();
+  }, [composer, app.chat, app.turnQueue, app.activeSessionId, sessionId, refreshDraft, sending]);
+
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     atBottom.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 80;
@@ -363,6 +367,31 @@ function ChatView({
       {approvals.map((approval) => (
         <ApprovalCard key={approval.requestId} approval={approval} respond={app.respondApproval} />
       ))}
+      {app.turnQueue?.target.kind === "session" &&
+        app.turnQueue.target.sessionId === sessionId &&
+        app.turnQueue.entries
+          .filter(
+            (entry) =>
+              entry.ownDevice && (entry.status === "draft" || entry.status === "uncertain"),
+          )
+          .map((entry) => (
+            <View key={entry.id} style={{ paddingHorizontal: 12, paddingVertical: 6 }}>
+              <Text style={ui.muted} numberOfLines={2}>
+                {entry.status === "draft" ? "待重发的草稿" : "等待核对送达记录"} ·{" "}
+                {entry.text || "图片"}
+              </Text>
+              {entry.status === "draft" && (
+                <Pressable
+                  accessibilityRole="button"
+                  style={ui.ghostButton}
+                  disabled={app.status !== "online"}
+                  onPress={() => app.retryQueuedTurn?.(entry.id)}
+                >
+                  <Text style={ui.ghostText}>重新发送</Text>
+                </Pressable>
+              )}
+            </View>
+          ))}
       <View style={[styles.composer, { paddingBottom: Math.max(bottomInset, 8) }]}>
         <TextInput
           style={[ui.input, styles.composerInput]}

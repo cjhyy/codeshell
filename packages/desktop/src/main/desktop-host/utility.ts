@@ -421,6 +421,8 @@ const business = new HostBusinessCalls({
   ...catalogEdits(storage),
   ...memoryOperations(storage, dreams),
   ...projectTrustOperations(storage, externalTrust),
+  "transcripts/mobileInput": async (input) =>
+    (await (await storage).request<"delivered" | "absent" | "unknown">("transcripts/mobileInput", input)) ?? "unknown",
   "transcripts/context": transcriptContextOperation(storage),
   ...sessionFileOperations(
     storage,

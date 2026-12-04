@@ -1,5 +1,6 @@
 import { runCookieFileWork } from "../../host/composition/cookie-files.js";
 import { commitLinkedFileSources, type LinkedFileWork } from "../../host/composition/linked-file-sources.js";
+import { readMobileInputEvidence } from "../../host/composition/mobile-input-evidence.js";
 import { readTranscriptContext } from "../../host/composition/transcript-context.js";
 import { storedAttentionReceipts } from "../../host/composition/mimi-attention-receipts.js";
 import {storedMimiProactiveState} from "../../host/composition/mimi-proactive-state.js";
@@ -95,6 +96,8 @@ await serveSessionIndexWorker({
     if (command === "cookies/materialize" || command === "cookies/inspect" || command === "cookies/sweep")
       return runCookieFileWork(command, payload as Parameters<typeof runCookieFileWork>[1]);
     if (command === "sources/addLinkedFiles") return commitLinkedFileSources(payload as LinkedFileWork);
+    if (command === "transcripts/mobileInput")
+      return readMobileInputEvidence(ctx.sessionsRoot, payload as Parameters<typeof readMobileInputEvidence>[1]);
     if (command === "transcripts/context")
       return readTranscriptContext(ctx.sessionsRoot, payload as Parameters<typeof readTranscriptContext>[1]);
     if (command === "usage/reconcile" || command === "usage/summary")
