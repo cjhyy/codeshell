@@ -664,6 +664,9 @@ jobs:
           test "$(stat -c '%u %a' "$electron_sandbox")" = '0 4755'
       - name: verify compiled sandbox preload dependencies
         run: node packages/desktop/scripts/check-sandbox-preloads.mjs
+      - name: recover idle session memory across competing Host workers
+        timeout-minutes: 2
+        run: node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/smoke-startup-memory.mjs
       - name: exercise worker, Desktop Web Panel task and CUA proxy with Electron Node
         timeout-minutes: 3
         run: xvfb-run -a node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/smoke-electron-runtime.mjs

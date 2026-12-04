@@ -1,26 +1,23 @@
-import { createHash } from "node:crypto";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import {
-  SettingsManager,
-  SessionManager,
-  UsageLedger,
-  createLLMClient,
-  resolveLLMConfigForTag,
+  type SettingsManager,
+  type createLLMClient,
   sessionsRoot,
-  withUsageOwner,
   type TranscriptEvent,
 } from "@cjhyy/code-shell-core";
 import {
   MEMORY_CLOSURE_IDLE_MS,
-  MemoryOrchestrator,
-  auxCachedRequest,
-  planMemoryClosure,
   recordModelTraceEvent,
   withModelTraceContext,
-  type MemoryOrchestratorOptions,
 } from "@cjhyy/code-shell-core/internal";
 import type { ExternalRuntimeKind } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { dlog } from "./desktop-logger.js";
+
+import { runDetachedMemoryClosure } from "./detached-memory-closure.js";
+export {
+  resolveExternalMemoryModel,
+  EXTERNAL_MEMORY_CACHE_PURPOSE_PREFIX,
+} from "./detached-memory-closure.js";
 
 type Settings = ReturnType<SettingsManager["get"]>;
 /** A frozen, durable completion; its guard never borrows a later foreground run. */
@@ -36,11 +33,6 @@ export interface ExternalMemorySnapshot {
 }
 
 type MemoryJob = { abort: AbortController; done: Promise<void> };
-type ExternalMemoryCachePlan = NonNullable<
-  Parameters<MemoryOrchestratorOptions["callLLM"]>[2]
->["cache"];
-/** External-runtime memory calls are cached apart from core's own memory calls. */
-export const EXTERNAL_MEMORY_CACHE_PURPOSE_PREFIX = "external-runtime-";
 const MAINTENANCE_TIMEOUT_MS = 180_000;
 /** Release the queue on cancellation even if an injected transport settles late. */
 function untilAborted<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
@@ -56,37 +48,6 @@ function untilAborted<T>(signal: AbortSignal, operation: () => Promise<T>): Prom
       .then(resolve, reject)
       .finally(() => signal.removeEventListener("abort", onAbort));
   });
-}
-
-function memorySettingsFingerprint(settings: Settings): string {
-  return createHash("sha256")
-    .update(
-      JSON.stringify({
-        memories: settings.memories,
-        auxiliary: settings.defaults?.auxText,
-        connections: settings.modelConnections,
-        credentials: settings.credentials,
-      }),
-    )
-    .digest("hex");
-}
-
-/** Unlike the bootstrap resolver, an explicit override must never pick another account. */
-export function resolveExternalMemoryModel(
-  settings: Settings,
-):
-  | { kind: "none" }
-  | { kind: "api"; config: NonNullable<ReturnType<typeof resolveLLMConfigForTag>> } {
-  const key = settings.memories?.extractionModel || settings.defaults?.auxText;
-  if (!key) return { kind: "none" };
-  const connections = settings.modelConnections?.filter((entry) => entry.id === key) ?? [];
-  const config = resolveLLMConfigForTag(
-    { ...settings, modelConnections: connections, defaults: { ...settings.defaults, text: key } },
-    "text",
-    key,
-  );
-  if (!config) throw new Error(`Memory model connection is unavailable: ${key}`);
-  return { kind: "api", config };
 }
 
 /** Per-session latest-snapshot queue, separate from the foreground runtime and tool lease. */
@@ -160,7 +121,11 @@ export class ExternalRuntimeMemory {
           const operation = Promise.resolve().then(() =>
             this.deps.run
               ? this.deps.run(snapshot, abort.signal, assertCurrent)
-              : this.run(snapshot, abort.signal, assertCurrent),
+              : runDetachedMemoryClosure(
+                  { ...snapshot, assertCurrent },
+                  abort.signal,
+                  this.deps,
+                ).then(() => {}),
           );
           this.inFlight.add(operation);
           void operation.then(
@@ -238,130 +203,5 @@ export class ExternalRuntimeMemory {
     } finally {
       clearTimeout(timer);
     }
-  }
-
-  private async run(
-    snapshot: ExternalMemorySnapshot,
-    signal: AbortSignal,
-    assertOwner: () => void,
-  ): Promise<void> {
-    const readSettings =
-      this.deps.readSettings ?? ((cwd: string) => new SettingsManager(cwd, "full").get());
-    const settings = readSettings(snapshot.cwd);
-    const fingerprint = memorySettingsFingerprint(settings);
-    const assertCurrent = () => {
-      assertOwner();
-      if (memorySettingsFingerprint(readSettings(snapshot.cwd)) !== fingerprint)
-        throw new Error("Memory model settings changed");
-    };
-    assertCurrent();
-    const selected = resolveExternalMemoryModel(settings);
-    if (selected.kind === "none") {
-      // Only a model the user picked reads an external session for memories;
-      // the session's own model is never borrowed for it. The cursor stays
-      // put, so the stretch is read once a model is selected.
-      dlog("external-runtime", "memory.closure", {
-        sessionId: snapshot.sessionId,
-        skipped: "no-model",
-      });
-      return;
-    }
-    const storage = this.deps.storageDir ?? sessionsRoot();
-    const ledger = new UsageLedger({ sessionsRoot: storage });
-    const sessions = new SessionManager(storage);
-    const state = sessions.readSessionState(snapshot.sessionId);
-    if (!state || !ledger.adoptSession(snapshot.sessionId, state.costState, storage))
-      throw new Error("Memory accounting owner is unavailable");
-    const plan = planMemoryClosure(snapshot.events, state.memoryCursor);
-    const window = plan.window;
-    if (!plan.run) {
-      dlog("external-runtime", "memory.closure", {
-        sessionId: snapshot.sessionId,
-        skipped: plan.reason,
-        freshCount: plan.window.fresh.length,
-        humanCount: plan.window.humanCount,
-      });
-      return;
-    }
-    const transcript = plan.transcript;
-    const client = await (this.deps.createClient ?? createLLMClient)(selected.config, {
-      retryMaxAttempts: 1,
-      timeout: 60_000,
-    });
-    assertCurrent();
-    const callLLM = async (
-      systemPrompt: string,
-      userMessage: string,
-      options?: { maxTokens: number; cache?: ExternalMemoryCachePlan },
-    ) => {
-      assertCurrent();
-      const response = await client.createMessage({
-        systemPrompt,
-        // Same segmented, cacheable request as core's memory pipeline, in a
-        // scope of its own: this session's main conversation and core's own
-        // memory calls never share these prefixes.
-        ...auxCachedRequest({
-          client,
-          sessionId: snapshot.sessionId,
-          prompt: userMessage,
-          plan: options?.cache && {
-            ...options.cache,
-            purpose: `${EXTERNAL_MEMORY_CACHE_PURPOSE_PREFIX}${options.cache.purpose}`,
-          },
-        }),
-        tools: [],
-        maxTokens: options?.maxTokens ?? 1024,
-        signal,
-        billingEnabled: true,
-        requestVisible: false,
-        usagePurpose: "aux_summary",
-        reasoning: { mode: "off" },
-      });
-      assertCurrent();
-      if (response.stopReason === "length" || response.stopReason === "max_tokens")
-        throw new Error("Memory response exceeded its output token budget");
-      return response.text;
-    };
-    const result = await withModelTraceContext(
-      {
-        storageDir: join(storage, ".model-traces"),
-        sessionId: snapshot.sessionId,
-        runId: snapshot.runId,
-        parentSessionId: undefined,
-        workspacePath: snapshot.cwd,
-        source: "desktop-memory",
-        purpose: "aux_summary",
-        ephemeral: false,
-      },
-      () =>
-        withUsageOwner(
-          ledger.owner(snapshot.sessionId, snapshot.runId, [], "aux_summary", storage),
-          () =>
-            new MemoryOrchestrator({
-              projectDir: snapshot.cwd,
-              baseDir: dirname(storage),
-              autoExtract: settings.memories?.autoExtract,
-              maxCount: settings.memories?.maxCount,
-              assertCurrent,
-              callLLM,
-            }).run(transcript, snapshot.sessionId),
-        ),
-    );
-    // A failed extraction keeps the cursor, so the next closure reads the same stretch.
-    if (result.completed && window.through) {
-      assertCurrent();
-      sessions.updateSessionState(snapshot.sessionId, {
-        memoryCursor: { v: 1, ...window.through, closedAt: Date.now() },
-      });
-    }
-    dlog("external-runtime", "memory.closure", {
-      sessionId: snapshot.sessionId,
-      anchor: window.anchor,
-      freshCount: window.fresh.length,
-      humanCount: window.humanCount,
-      extracted: result.extracted,
-      changed: result.changed,
-      completed: result.completed,
-    });
   }
 }

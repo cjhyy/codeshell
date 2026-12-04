@@ -1,3 +1,4 @@
+import { DeferredMemoryRecovery } from "../../host/composition/startup-memory-host.js";
 import { externalRuntimeWorkbench } from "../../host/composition/external-runtime-workbench.js";
 import { listBackgroundWorkForUI, cancelBackgroundWorkForUI, observeBackgroundWorkChange } from "@cjhyy/code-shell-core/internal";
 import { HostedExternalRuntimeScopes } from "../../host/composition/external-runtime-scopes.js";
@@ -247,6 +248,7 @@ const segments = hostedMimiSegments(storage, historyWorker, (domain) =>
 const pluginCommandsChanged=(requestId:string)=>parent.postMessage({
   type:"settings-committed",requestId,effects:{panelApps:false,git:false,pet:false,externalVisibility:false,pluginCommands:true}
 });
+const startupMemory = new DeferredMemoryRecovery(new URL("./startup-memory-worker.mjs", import.meta.url));
 const dreams = new HostDreamJobs(new URL("./dream-worker.mjs", import.meta.url));
 const skills=hostedSkills(new URL("./skill-worker.mjs",import.meta.url),pluginCommandsChanged);
 const marketplace=hostedMarketplace(new URL("./marketplace-worker.mjs",import.meta.url),jobs=>parent.postMessage({type:"plugin-jobs",jobs}),pluginCommandsChanged);
@@ -619,6 +621,7 @@ parent.on("message", ({ data, ports }) => {
         historyWorker.close(),
         skills.close(),
         dreams.close(),
+        startupMemory.close(),
         mimiDispatch.close(),
         followUps.close(),
         mimiTasks.close(),
@@ -764,6 +767,7 @@ parent.on("message", ({ data, ports }) => {
       },
     );
     parent.postMessage({ type: "ready" });
+    startupMemory.schedule();
     return;
   }
 

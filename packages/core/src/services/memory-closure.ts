@@ -12,6 +12,10 @@
  *
  * Everything here reads structured event fields. Nothing parses message text.
  */
+import { join } from "node:path";
+import { lock } from "../utils/lockfile.js";
+import { assertSafeSessionId } from "../session/session-paths.js";
+
 import type { ContentBlock, TranscriptEvent } from "../types.js";
 import { isContextMessageEvent, isDisplayOnlyMessageEvent } from "../session/context-messages.js";
 import { Transcript } from "../session/transcript.js";
@@ -230,6 +234,42 @@ export function planMemoryClosure(
   return decision.run
     ? { run: true, window, transcript: closureTranscript(window) }
     : { run: false, window, reason: decision.reason };
+}
+
+/** One extractor per durable session. This lock never prevents a user message or transcript append. */
+export async function withMemoryClosureLease(
+  sessionsDir: string,
+  sessionId: string,
+  operation: (assertOwned: () => void) => Promise<void>,
+): Promise<boolean> {
+  assertSafeSessionId(sessionId);
+  const dir = join(sessionsDir, sessionId);
+  let compromised: Error | undefined;
+  let release: () => Promise<void>;
+  try {
+    release = await lock(join(dir, "state.json"), {
+      lockfilePath: join(dir, ".memory-closure.lock"),
+      stale: 60_000,
+      retries: 0,
+      onCompromised: (error) => {
+        compromised = error;
+      },
+    });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ELOCKED" || code === "ENOENT") return false;
+    throw error;
+  }
+  const assertOwned = () => {
+    if (compromised) throw compromised;
+  };
+  try {
+    await operation(assertOwned);
+    assertOwned();
+    return true;
+  } finally {
+    if (!compromised) await release();
+  }
 }
 
 type ClosureTask = () => Promise<void>;

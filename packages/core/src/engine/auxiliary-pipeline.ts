@@ -41,6 +41,7 @@ export interface MemoryClosureInput {
   cwd: string;
   primaryClient: EngineLlmClient;
   recordBilledUsage?: (usage: TokenUsage) => void;
+  assertCurrent?: () => void;
   readCursor: () => MemoryCursor | undefined;
   writeCursor: (cursor: MemoryCursor) => void;
   /** Why it runs now: straight after a run, after the quiet period, or on resume. */
@@ -220,8 +221,10 @@ export class AuxiliaryPipeline {
         sessionId,
         input.cwd,
         input.recordBilledUsage,
+        input.assertCurrent,
       ).run(plan.transcript, sessionId);
       if (result.completed && window.through) {
+        input.assertCurrent?.();
         input.writeCursor({ v: 1, ...window.through, closedAt: Date.now() });
       }
       logger.info("memory.closure", {
@@ -243,9 +246,11 @@ export class AuxiliaryPipeline {
     sessionId: string,
     cwd: string,
     recordBilledUsage?: (usage: TokenUsage) => void,
+    assertCurrent?: () => void,
   ): MemoryOrchestrator {
     const memories = this.readMemoriesConfig();
     return new MemoryOrchestrator({
+      assertCurrent,
       callLLM: async (systemPrompt, userMessage, options) => {
         const response = await llmClient.createMessage({
           systemPrompt,

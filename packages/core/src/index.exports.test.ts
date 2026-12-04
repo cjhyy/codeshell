@@ -136,6 +136,7 @@ const expectedRuntimeExportsByPartition = {
     "MemoryOrchestrator",
     "MEMORY_CLOSURE_IDLE_MS",
     "planMemoryClosure",
+    "withMemoryClosureLease",
     "auxCachedRequest",
     "isEphemeralSessionState",
     "sanitizeContent",
