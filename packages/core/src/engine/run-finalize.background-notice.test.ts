@@ -185,7 +185,15 @@ test("memory extraction does not read the background notice as user input", asyn
     toolRegistry: () => ({}) as ToolRegistry,
     toolContext: () => ({}) as ToolContext,
   });
-  await pipeline.runMemoryPipeline(transcript, "background-notice-memory", root, client);
+  await pipeline.runMemoryClosure({
+    events: transcript.getEvents(),
+    sessionId: "background-notice-memory",
+    cwd: root,
+    primaryClient: client,
+    trigger: "run-end",
+    readCursor: () => undefined,
+    writeCursor: () => {},
+  });
   expect(calls.length).toBeGreaterThan(0);
   const sent = JSON.stringify(calls);
   expect(sent).toContain("summarized");

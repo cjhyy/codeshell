@@ -44,7 +44,6 @@ import { isExternalHttpUrl } from "../browser/externalUrl";
 import { ContextMenu } from "../ui/ContextMenu";
 import { copyText } from "../lib/clipboard";
 import { useToast } from "../ui/ToastProvider";
-import type { ChromeBrowserRuntimeStatus } from "../../preload/types";
 import { useBrowserSessionTarget } from "../browser/useBrowserSessionTarget";
 import { isLocalPageUrl, localHtmlPathFromUrl, pageAddress } from "../browser/localPage";
 import { HTML_PREVIEW_PARTITION } from "../../shared/html-preview";
@@ -260,27 +259,6 @@ export function BrowserPanel({
     revoke: revokeRuntimeTarget,
   } = useBrowserSessionTarget(engineSessionId, bucket, partition, visible);
   const [readyGuests, setReadyGuests] = useState<Record<string, number>>({});
-  const chromeScope = useMemo(
-    () => ({ engineSessionId, bucket, partition }),
-    [engineSessionId, bucket, partition],
-  );
-  const currentChromeScope = useRef<typeof chromeScope | null>(chromeScope);
-  currentChromeScope.current = chromeScope;
-  const [chromeState, setChromeState] = useState<{
-    scope: typeof chromeScope;
-    status: ChromeBrowserRuntimeStatus;
-  }>({
-    scope: chromeScope,
-    status: { sessionId: engineSessionId ?? "", connected: false },
-  });
-  const chromeRuntime =
-    chromeState.scope === chromeScope
-      ? chromeState.status
-      : { sessionId: engineSessionId ?? "", connected: false };
-  const [chromePending, setChromePending] = useState<typeof chromeScope | null>(null);
-  const chromeBusy = chromePending === chromeScope;
-  const [chromeExtensionPath, setChromeExtensionPath] = useState<string | undefined>();
-
   const handleGuestDomReady = useCallback((id: string, guestId: number) => {
     setReadyGuests((previous) =>
       previous[id] === guestId ? previous : { ...previous, [id]: guestId },
@@ -295,84 +273,6 @@ export function BrowserPanel({
     });
   }, []);
   const activeGuestId = readyGuests[activeId];
-  useEffect(() => {
-    let cancelled = false;
-    currentChromeScope.current = chromeScope;
-    if (!engineSessionId) {
-      setChromeState({ scope: chromeScope, status: { sessionId: "", connected: false } });
-      return;
-    }
-    const refresh = () => {
-      void window.codeshell
-        .getChromeBrowserRuntimeStatus(engineSessionId)
-        .then((chrome) => {
-          if (!cancelled && chrome.sessionId === engineSessionId)
-            setChromeState({ scope: chromeScope, status: chrome });
-        })
-        .catch(() => {
-          if (!cancelled)
-            setChromeState({
-              scope: chromeScope,
-              status: { sessionId: engineSessionId, connected: false },
-            });
-        });
-    };
-    refresh();
-    // Hidden panels stay mounted per Session; only the visible one needs a
-    // live connection pill.
-    const timer = setInterval(refresh, visible ? 2_000 : 15_000);
-    return () => {
-      cancelled = true;
-      if (currentChromeScope.current === chromeScope) currentChromeScope.current = null;
-      clearInterval(timer);
-    };
-  }, [engineSessionId, chromeScope, visible]);
-
-  const toggleChromeRuntime = useCallback(async (): Promise<void> => {
-    if (!engineSessionId || chromeBusy) return;
-    setChromePending(chromeScope);
-    try {
-      if (chromeRuntime.granted || chromeRuntime.pairing) {
-        const status = await window.codeshell.revokeChromeBrowserRuntime(engineSessionId);
-        if (currentChromeScope.current !== chromeScope) return;
-        setChromeState({ scope: chromeScope, status });
-        toast({ message: t("panels.browser.chromeRevoked"), variant: "success" });
-        return;
-      }
-      const [status, installation] = await Promise.all([
-        window.codeshell.beginChromeBrowserRuntimePairing({ sessionId: engineSessionId }),
-        window.codeshell.getChromeBrowserRuntimeInstallation(),
-      ]);
-      if (currentChromeScope.current !== chromeScope) return;
-      setChromeState({ scope: chromeScope, status });
-      setChromeExtensionPath(installation.extensionPath);
-      toast({
-        message: t("panels.browser.chromePairingStarted", {
-          code: status.pairing?.code ?? "—",
-        }),
-        variant: "success",
-      });
-    } catch (error) {
-      if (currentChromeScope.current !== chromeScope) return;
-      toast({
-        message: `${t("panels.browser.chromeFailed")}: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-        variant: "error",
-      });
-    } finally {
-      setChromePending((pending) => (pending === chromeScope ? null : pending));
-    }
-  }, [
-    chromeScope,
-    chromeBusy,
-    chromeRuntime.granted,
-    chromeRuntime.pairing,
-    engineSessionId,
-    t,
-    toast,
-  ]);
-
   const markers = useMemo(() => browserMarkersFrom(anchors ?? []), [anchors]);
   // Markers belong to a page; hide them when not on that URL.
   const visibleMarkers = useMemo(() => visibleMarkersOn(markers, address), [markers, address]);
@@ -586,48 +486,6 @@ export function BrowserPanel({
           className="shrink-0 border-b border-border px-3 py-2 text-xs text-destructive"
         >
           {t("panels.browser.handoffFailed")}: {handoffError}
-        </div>
-      )}
-
-      {chromeRuntime.error && (
-        <div
-          role="alert"
-          className="shrink-0 border-b border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-foreground"
-        >
-          {t("panels.browser.chromeFailed")}: {chromeRuntime.error}
-        </div>
-      )}
-
-      {(chromeRuntime.pairing || chromeRuntime.granted) && (
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-blue-500/30 bg-blue-500/10 px-3 py-1 text-xs text-foreground">
-          <span>
-            {chromeRuntime.granted
-              ? t("panels.browser.chromeActive", { title: chromeRuntime.granted.title || "Chrome" })
-              : t("panels.browser.chromePairing", { code: chromeRuntime.pairing?.code ?? "—" })}
-          </span>
-          <div className="flex items-center gap-1">
-            {chromeRuntime.pairing && chromeExtensionPath && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-6 px-2 text-xs"
-                onClick={() => void window.codeshell.revealInFinder(chromeExtensionPath)}
-              >
-                {t("panels.browser.openChromeExtensionFolder")}
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-6 px-2 text-xs"
-              disabled={chromeBusy}
-              onClick={() => void toggleChromeRuntime()}
-            >
-              {t("panels.browser.revokeChromeRuntime")}
-            </Button>
-          </div>
         </div>
       )}
 

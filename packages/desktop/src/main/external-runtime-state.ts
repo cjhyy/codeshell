@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import {
   SessionManager,
-  Transcript,
   sessionsRoot,
   type ContentBlock,
   type SessionProjectBinding,
@@ -22,7 +21,6 @@ import {
   createRunTiming,
   normalizeCumulativeUsageCounters,
   isEphemeralSessionState,
-  sanitizeContent,
 } from "@cjhyy/code-shell-core/internal";
 import type { ExternalMemorySnapshot } from "./external-runtime-memory.js";
 import { captureExternalRuntimeUsage } from "./external-runtime-usage.js";
@@ -297,6 +295,7 @@ export class ExternalRuntimeSessionRecorder {
       model: this.model,
       provider: this.provider,
       lastCompletionKind: undefined,
+      lastModelStop: undefined,
       ...(!state.summary && input.text.trim()
         ? { summary: input.text.trim().replace(/\s+/g, " ").slice(0, 200) }
         : {}),
@@ -392,29 +391,11 @@ export class ExternalRuntimeSessionRecorder {
       ]);
     const capturedSource = sourceKey(state);
     const events = Object.freeze(this.transcript.getEvents());
-    let messages: ReturnType<ExternalMemorySnapshot["readMessages"]> | undefined;
     return Object.freeze({
       sessionId: this.sessionId,
       runId,
       cwd: this.cwd,
       events,
-      readMessages: () => {
-        // Replay the captured boundary even if the recorder has since advanced.
-        // Include the same checkpoint/archive and engine-context rules as a live replay.
-        messages ??= Object.freeze(
-          Transcript.fromMemoryEvents(runId, events)
-            .toConversationMessages()
-            .filter((message) => message.role === "user" || message.role === "assistant")
-            .map((message) => {
-              const content = sanitizeContent(message.content);
-              return Object.freeze({
-                role: message.role,
-                content: typeof content === "string" ? content : JSON.stringify(content),
-              });
-            }),
-        );
-        return messages;
-      },
       assertCurrent: () => {
         this.assertOwner();
         const current = this.manager.readSessionState(this.sessionId);

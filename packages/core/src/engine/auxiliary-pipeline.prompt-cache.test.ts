@@ -1,3 +1,4 @@
+import type { MemoryCursor } from "../services/memory-closure.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +9,7 @@ import { MemoryManager } from "../session/memory.js";
 import type { SettingsManager } from "../settings/manager.js";
 import type { ToolContext } from "../tool-system/context.js";
 import type { ToolRegistry } from "../tool-system/registry.js";
-import type { Transcript } from "../session/transcript.js";
+import { Transcript } from "../session/transcript.js";
 import type { TokenUsage } from "../types.js";
 import { AuxiliaryPipeline, type EngineLlmClient } from "./auxiliary-pipeline.js";
 import { auxPromptCacheScope } from "../llm/aux-prompt-cache.js";
@@ -41,7 +42,7 @@ const text = (options: CreateMessageOptions) =>
 
 function turn(index: number) {
   return {
-    role: index % 2 ? "assistant" : "user",
+    role: index % 2 ? ("assistant" as const) : ("user" as const),
     content: `TURN_${index} ${"x".repeat(900)}`,
   };
 }
@@ -74,14 +75,31 @@ function setup(cacheStrategy = "openai-hybrid", extracted: unknown[] = []) {
     toolRegistry: () => ({}) as ToolRegistry,
     toolContext: () => ({}) as ToolContext,
   });
-  let length = 14;
-  const transcript = {
-    toMessages: () => Array.from({ length }, (_, index) => turn(index)),
-  } as unknown as Transcript;
+  const transcript = Transcript.inMemory(sessionId);
+  let length = 0;
+  const grow = (count: number) => {
+    for (let offset = 0; offset < count; offset++) {
+      const { role, content } = turn(length++);
+      transcript.appendMessage(role, content);
+    }
+  };
+  grow(14);
+  let cursor: MemoryCursor | undefined;
   return {
     calls,
-    grow: (by: number) => (length += by),
-    run: () => pipeline.runMemoryPipeline(transcript, sessionId, root, client),
+    grow,
+    run: () =>
+      pipeline.runMemoryClosure({
+        events: transcript.getEvents(),
+        sessionId: sessionId,
+        cwd: root,
+        primaryClient: client,
+        trigger: "run-end",
+        readCursor: () => cursor,
+        writeCursor: (value) => {
+          cursor = value;
+        },
+      }),
   };
 }
 
@@ -133,7 +151,7 @@ describe("memory pipeline prompt cache", () => {
     },
   );
 
-  test("the next run re-sends the previous run's stable messages unchanged", async () => {
+  test("the next segment keeps the session cache scope and extracts only fresh turns", async () => {
     const fixture = setup();
     await fixture.run();
     // The store changes between runs, as it does after every real extraction.
@@ -147,22 +165,13 @@ describe("memory pipeline prompt cache", () => {
     await fixture.run();
 
     expect(fixture.calls).toHaveLength(2);
-    const firstRun = fixture.calls[0]!;
-    const stableCount = firstRun.promptCache!.stablePrefixMessageCount!;
-    for (const after of fixture.calls.slice(1)) {
-      expect(after.systemPrompt).toBe(firstRun.systemPrompt);
-      // Every stable message of the previous run, including the end of its
-      // transcript, is a leading message of this run's requests.
-      expect(text(after).slice(0, stableCount)).toEqual(text(firstRun).slice(0, stableCount));
-      expect(after.promptCache?.scopeId).toBe(sharedScope);
-      expect(after.promptCache!.stablePrefixMessageCount!).toBeGreaterThan(stableCount);
-
-      // Estimate of the reusable share: stable characters of the previous
-      // request over all characters of this one.
-      const reusable = text(firstRun).slice(0, stableCount).join("").length;
-      const total = text(after).join("").length;
-      expect(reusable / total).toBeGreaterThan(0.6);
-    }
+    const next = fixture.calls[1]!;
+    expect(next.systemPrompt).toBe(fixture.calls[0]!.systemPrompt);
+    expect(next.promptCache?.scopeId).toBe(sharedScope);
+    const settled = text(next).slice(0, next.promptCache!.stablePrefixMessageCount).join("");
+    expect(settled).not.toContain("TURN_0 ");
+    expect(settled).toContain("TURN_14 ");
+    expect(settled).toContain("TURN_17 ");
     expect(text(fixture.calls[1]!).at(-1)).toContain("added between runs");
     expect(text(fixture.calls[1]!).slice(0, -1).join("")).not.toContain("added between runs");
   });

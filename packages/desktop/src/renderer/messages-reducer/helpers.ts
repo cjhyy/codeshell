@@ -170,7 +170,7 @@ export function withTurnTiming(
           ? Math.max(0, completedAt - startedAt)
           : undefined),
       completed: true,
-      completedCleanly: event.reason === "completed",
+      completedCleanly: event.reason === "completed" && !event.outcome?.modelStop,
     };
   }
   const next = messages.slice();

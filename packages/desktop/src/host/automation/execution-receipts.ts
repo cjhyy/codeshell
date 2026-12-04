@@ -79,8 +79,8 @@ export class CronExecutionReceipts {
       mutation: fn,
     }) as R;
   }
-  claim(job: CronJob): string {
-    const id = randomUUID();
+  claim(job: CronJob, triggerId?: string): string {
+    const id = triggerId ?? randomUUID();
     return this.change((rows) => {
       if (rows.length >= LIMIT)
         throw Error("Pending automation notifications must be delivered before starting more jobs");
@@ -99,7 +99,7 @@ export class CronExecutionReceipts {
             state: "running",
             startedAt: Date.now(),
             once: job.once === true,
-            notice: noticeFor({ type: "job_start", job }),
+            notice: noticeFor({ type: "job_start", job, triggerId: id }),
           },
         ],
         result: id,
@@ -144,23 +144,34 @@ export class CronExecutionReceipts {
       };
     });
   }
-  /** Call only after the former utility has exited. A recorded claim is never
-   * used to run the effect again; it remains inspectable as interrupted. */
-  recover(): Receipt[] {
+  /** Close orphaned deliveries under the job lease. A terminal journal row
+   * may already be durable when Desktop dies before finishing its notice. */
+  recover(outcomeFor: CronStore["recoverTrigger"] = () => "unknown"): Receipt[] {
     const receipts = this.change((rows) => {
       let changed = false;
-      for (const r of rows)
-        if (r.state === "running") {
-          r.state = "pending";
-          r.interrupted = true;
-          r.notice = {
-            ...r.notice,
+      for (const r of rows) {
+        if (r.state !== "running") continue;
+        const outcome = outcomeFor(r.notice.job.id, r.id);
+        if (!outcome) continue;
+        r.state = "pending";
+        if (outcome === "unknown") r.interrupted = true;
+        const terminal = {
+          completed: { type: "job_end" },
+          cancelled: { type: "job_cancelled" },
+          stopped: { type: "job_stopped" },
+          failed: { type: "job_error", error: "Automation execution failed" },
+          unknown: {
             type: "job_error",
             error: "Automation Host stopped before recording the outcome",
-          };
-          changed = true;
-        }
-      return { ...(changed && { value: rows }), result: rows };
+          },
+        } as const;
+        r.notice = { ...r.notice, triggerId: r.id, ...terminal[outcome] };
+        changed = true;
+      }
+      return {
+        ...(changed && { value: rows }),
+        result: rows.filter((row) => row.state === "pending"),
+      };
     });
     if (receipts.length)
       this.store.mutate((jobs) => {

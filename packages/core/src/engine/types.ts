@@ -18,6 +18,7 @@ import type {
   TerminalReason,
   TokenUsage,
   TurnCompletionKind,
+  TurnOutcome,
 } from "../types.js";
 import type { AgentPresetName } from "../preset/index.js";
 import type { GoalConfig, GoalTerminationReason } from "../goal/lifecycle.js";
@@ -259,6 +260,7 @@ export interface EngineResult {
   text: string;
   reason: TerminalReason;
   completionKind?: TurnCompletionKind;
+  modelStop?: TurnOutcome["modelStop"];
   /** Startup refused this synthetic input before provider dispatch. Only an edit
    * of this same active Goal permits one fresh queued attempt. */
   goalContinuationHeld?: { retryGoalId?: string };

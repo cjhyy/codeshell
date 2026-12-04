@@ -88,7 +88,7 @@ desktop 里实际的 import 次数（`grep` 统计）：core `.` 209 处、`/int
 | [05 core：入口、设置、组合、运行时](05-core-runtime-settings-composition.md) | 入口 / `settings/` `credentials/` `composition/` `preset/` `panel-apps/` …     |
 | [06 能力包](06-capability-packages.md)                                       | coding / pet / host / link / optimization-lab / browser-devtools |
 | [07 TUI](07-tui.md)                                                          | `packages/tui` + meta 包                                                       |
-| [08 Desktop 主进程](08-desktop-main.md)                                      | main / preload / shared / browser-library / chrome-extension                   |
+| [08 Desktop 主进程](08-desktop-main.md)                                      | main / preload / shared / browser-library                   |
 | [09 Desktop 渲染层、手机端、web](09-desktop-renderer-mobile-web.md)          | renderer / mobile / `packages/web`                                             |
 | [10 server 与 chat](10-server-chat.md)                                       | `packages/server` `packages/chat`                                              |
 

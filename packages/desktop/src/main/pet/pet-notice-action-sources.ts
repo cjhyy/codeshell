@@ -60,6 +60,7 @@ export function createNoticeActionSources(deps: NoticeActionSourcesDeps): Notice
         case "session.blocked":
         case "session.paused": {
           const reason = context?.reason ?? "user";
+          if (reason === "model_refused") return undefined;
           const task = await deps.activeTask(sessionId);
           return {
             ...base(sessionId),
