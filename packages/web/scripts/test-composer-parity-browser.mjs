@@ -77,6 +77,7 @@ const calls = [];
 const blocked = [];
 const errors = [];
 let uploaded = 0;
+let finishCompact;
 const send = (socket, id, result, error) => {
   if (socket.readyState === WebSocket.OPEN)
     socket.send(JSON.stringify({ jsonrpc: "2.0", id, ...(error ? { error } : { result }) }));
@@ -139,6 +140,11 @@ sockets.on("connection", (socket) => {
     const request = JSON.parse(String(raw));
     calls.push(request);
     const { id, method, params } = request;
+    if (method === "agent/query" && params.type === "compact") {
+      finishCompact = () =>
+        send(socket, id, { type: "compact", data: { before: 400, after: 180 } });
+      return;
+    }
     if (method === "agent/query" && params.type === "sessions")
       return send(socket, id, { type: "sessions", data: [session] });
     if (method === "agent/query" && params.type === "session_detail")
@@ -228,6 +234,34 @@ try {
   reports.push("enter-answers-question");
 
   const input = page.getByRole("textbox", { name: "任务内容", exact: true });
+  await input.fill("/com");
+  const slash = page.getByRole("listbox", { name: "斜杠命令" });
+  await slash.getByRole("option", { name: "/compact 压缩当前会话上下文" }).waitFor();
+  await input.press("Tab");
+  assert.equal(await input.inputValue(), "/compact");
+  assert.equal(finishCompact, undefined);
+  await input.press("Enter");
+  await until(() => !!finishCompact, "compact request");
+  const request = calls.filter((call) => call.params?.type === "compact");
+  assert.equal(request.length, 1);
+  assert.deepEqual(request[0].params, { type: "compact", sessionId: "first" });
+  await input.fill("new draft while compacting");
+  await input.press("Enter");
+  assert.equal(calls.filter((call) => call.method === "agent/run").length, 0);
+  finishCompact();
+  await page
+    .getByText("会话已压缩，估算上下文从 400 减至 180 个 token。", { exact: true })
+    .waitFor();
+  assert.equal(await input.inputValue(), "new draft while compacting");
+  await input.fill("/compact extra");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await page
+    .getByText("请单独输入 /compact，并保留附件供下一条消息使用。", { exact: true })
+    .waitFor();
+  assert.equal(await input.inputValue(), "/compact extra");
+  assert.equal(calls.filter((call) => call.params?.type === "compact").length, 1);
+  await input.fill("");
+  reports.push("slash-compacts-selected-session-and-preserves-new-draft");
   const code = page.locator(".message-code-block pre code");
   await code.locator(".hljs-keyword").first().waitFor();
   assert.equal(await code.textContent(), "export const ready = true;\n");
