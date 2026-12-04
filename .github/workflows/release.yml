@@ -86,7 +86,7 @@ jobs:
   npm-publish:
     name: publish npm packages
     # Only on a tag push — a workflow_dispatch run must not publish to npm.
-    if: startsWith(github.ref, 'refs/tags/')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     # Publishing is irreversible, so wait for the package smoke AND all three
     # native installer builds. This prevents a half-release where npm is live
     # but the GitHub desktop release cannot be produced.
@@ -220,6 +220,10 @@ jobs:
           set -euo pipefail
           # A partial Developer ID configuration must not silently produce a local build.
           if [[ -z "$MAC_CSC_LINK$MAC_CSC_KEY_PASSWORD$MAC_CSC_NAME$MAC_APPLE_ID$MAC_APPLE_APP_SPECIFIC_PASSWORD$MAC_APPLE_TEAM_ID" ]]; then
+            if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+              echo "::error::Tagged macOS packages require Developer ID signing and notarization."
+              exit 1
+            fi
             exit 0
           fi
           for name in MAC_CSC_LINK MAC_CSC_KEY_PASSWORD MAC_APPLE_ID MAC_APPLE_APP_SPECIFIC_PASSWORD MAC_APPLE_TEAM_ID; do
@@ -424,12 +428,19 @@ jobs:
     name: publish GitHub Release
     # Only when triggered by a tag push — workflow_dispatch runs leave artifacts
     # in the Actions tab without cutting a Release.
-    if: startsWith(github.ref, 'refs/tags/')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     needs: [package, npm-publish]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - name: read installation notes from the release tag
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /docs/release-install-notes.md
+
       - name: download all artifacts
         uses: actions/download-artifact@v8
         with:
@@ -452,21 +463,11 @@ jobs:
           PRERELEASE=()
           case "$TAG" in *-*) PRERELEASE=(--prerelease) ;; esac
 
-          cat > /tmp/release-notes.md <<'NOTES'
-          macOS 版要求 macOS 13.5 或更新版本。使用 macOS 12 或 13.0–13.4 的用户请留在 0.11。
-          退出 0.11 前，请先发送或另存输入框里需要保留的文字。重启会清空未发送的文字。
-          如提示手动更新，请下载对应架构的 DMG 并覆盖 Applications 内的旧版。用同一账户启动即可读取已保存的会话和设置。
-          后续相同签名的版本可使用应用内更新。0.12 正式发布后，rc 用户可从 GitHub 的 Latest Release 手动安装正式版以切回正式通道。
-
-          Windows 安装包为 NSIS x64。若 SmartScreen 提示，请核对下载来源。
-          Linux 版提供 x64 AppImage。
-          NOTES
-
           # Create the release if absent (idempotent across re-runs).
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" \
               --title "$TAG" \
-              --notes-file /tmp/release-notes.md \
+              --notes-file docs/release-install-notes.md \
               "${PRERELEASE[@]}"
           fi
 
