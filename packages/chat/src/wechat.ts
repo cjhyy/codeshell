@@ -1,3 +1,4 @@
+import { WechatTyping } from "./wechat-typing.js";
 import type { ChannelRunLifecycle } from "./channel.js";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import type {
@@ -201,6 +202,7 @@ export class WechatAdapter implements ChannelAdapter {
   private readonly botAgent: string;
   private state: WechatAdapterState = { contextTokens: {} };
   private stateReady?: Promise<void>;
+  private readonly typing: WechatTyping;
   private stateWrite: Promise<void> = Promise.resolve();
   /** Set once the state file is owned by a newer QR binding; never cleared. */
   private staleCredential = false;
@@ -231,6 +233,47 @@ export class WechatAdapter implements ChannelAdapter {
     this.log = options.log ?? (() => undefined);
     this.stateStore = options.stateStore;
     this.now = options.now ?? Date.now;
+    this.typing = new WechatTyping({
+      ticket: async (target, signal) => {
+        await this.ensureState();
+        if (this.staleCredential || signal.aborted) throw Error("stale typing request");
+        const context = this.state.contextTokens?.[target];
+        const config = await this.post<BasicResponse & { typing_ticket?: string }>(
+          "ilink/bot/getconfig",
+          {
+            ilink_user_id: target,
+            ...(context && { context_token: context }),
+            base_info: this.baseInfo(),
+          },
+          4_000,
+          signal,
+        );
+        if (
+          wechatResponseFailed(config) ||
+          typeof config.typing_ticket !== "string" ||
+          !config.typing_ticket ||
+          config.typing_ticket.length > 4096
+        )
+          throw Error("no typing ticket");
+        return config.typing_ticket;
+      },
+      send: async (target, ticket, on, signal) => {
+        if (this.staleCredential || signal?.aborted) return;
+        const response = await this.post<BasicResponse>(
+          "ilink/bot/sendtyping",
+          {
+            ilink_user_id: target,
+            typing_ticket: ticket,
+            status: on ? 1 : 2,
+            base_info: this.baseInfo(),
+          },
+          4_000,
+          signal,
+        );
+        if (wechatResponseFailed(response)) throw Error("typing request rejected");
+      },
+      failed: () => this.log("微信输入状态暂不可用"),
+    });
     this.maxMessageAgeMs = options.maxMessageAgeMs ?? DEFAULT_MESSAGE_AGE_MS;
     this.rateLimitRetries = boundedInteger(
       options.rateLimitRetries,
@@ -351,9 +394,14 @@ export class WechatAdapter implements ChannelAdapter {
       if (liveWechatAdapters.get(this.accountKey)?.adapter === this) {
         liveWechatAdapters.delete(this.accountKey);
       }
+      await this.typing.close();
       await this.outboundQueue.catch(() => undefined);
       await withWechatAccountSendLock(this.accountKey, () => this.notifyLifecycle("notifystop"));
     }
+  }
+
+  setTyping(target: string, on: boolean): Promise<void> {
+    return this.typing.set(target, on);
   }
 
   send(target: string, message: OutgoingMessage, options?: ChannelSendOptions): Promise<void> {

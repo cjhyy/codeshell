@@ -304,6 +304,7 @@ const mimiDispatch = new HostedMimiDispatch(
     },
   },
   {
+    admitTyping: (id, origin) => im?.admitTyping(id, origin),
     render: (input) => historyWorker.mimiReply("mimi/renderReply", input),
     receipt: { record: recordMimiReceipt },
   },

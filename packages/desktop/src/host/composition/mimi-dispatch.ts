@@ -39,7 +39,10 @@ export class HostedMimiDispatch {
     private readonly listSessions: ListSessions,
     private readonly tasks: HostedMimiTasks,
     private readonly projection: PetDispatchOptions["aggregator"],
-    private readonly replies: Pick<Parameters<typeof runMimiGatewayTurn>[1], "render" | "receipt">,
+    private readonly replies: Pick<
+      Parameters<typeof runMimiGatewayTurn>[1],
+      "render" | "receipt" | "admitTyping"
+    >,
     private readonly runTask: (command: MimiTaskCommand, signal?: AbortSignal) => Promise<unknown>,
     private readonly runRecord: (command: MimiRecordCall, signal?: AbortSignal) => Promise<unknown>,
     private readonly turnStorage: (

@@ -205,6 +205,7 @@ export interface PetChatControlAttachment {
 }
 
 export interface PetChatControlRequest {
+  typingRequestId?: string;
   message: string;
   attachments?: PetChatControlAttachment[];
   origin?: {
@@ -1678,6 +1679,11 @@ function parsePetChatRequest(value: unknown): PetChatControlRequest {
   if (
     typeof record.message !== "string" ||
     record.message.length > 100_000 ||
+    (record.typingRequestId !== undefined &&
+      (typeof record.typingRequestId !== "string" ||
+        !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(
+          record.typingRequestId,
+        ))) ||
     (record.attachments !== undefined && !Array.isArray(record.attachments))
   ) {
     throw new GatewayControlRequestError("invalid Mimi Pet request");
@@ -1709,6 +1715,7 @@ function parsePetChatRequest(value: unknown): PetChatControlRequest {
   const origin = parseOrigin(record.origin);
   return {
     message: record.message,
+    ...(typeof record.typingRequestId === "string" && { typingRequestId: record.typingRequestId }),
     ...(parsedAttachments.length > 0 ? { attachments: parsedAttachments } : {}),
     ...(origin ? { origin } : {}),
   };
