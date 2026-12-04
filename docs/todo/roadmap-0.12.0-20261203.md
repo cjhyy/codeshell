@@ -160,7 +160,7 @@
 
 **2026-12-03 已定：**
 
-- D22 正在办：macOS 改用 Developer ID，已经提交，在等苹果审核。Windows 不签名，维持现状。
+- D22：macOS 改用 Developer ID 和公证；12 月 4 日已通过 rc.6 双架构签名构建（见 RL-1）。Windows 维持未签名分发。
 - D23、D25 不处理。
 - D26 暂缓，P1.4 恢复演练移出本版。
 - D24、D27 按建议。
@@ -278,7 +278,7 @@
   - 定时任务的 Engine 和 Dream 移进独立 worker，Host 只做准入、调度、取消、归档。
   - Desktop、TUI、Hub、serve 共用一份定时任务文件，要选出唯一一个活着的调度者，并持久记录每次触发的标识。
   - 任务投影的调度和标脏从主进程移到 Host。
-- **HO-8（设置写入待 CI）**：[工作台直连设置写入 #564](https://github.com/cjhyy/codeshell/pull/564)。真实 macOS Electron 移除两个旧 IPC 处理器后，两次并发用户写入和一次项目写入均保存至各自文件；96 项回归通过。 已恢复项目绑定专用入口的校验提示，另有 45 项回归和两窗口 Host 重启冒烟通过。
+- **HO-8（设置写入已合入）**：[工作台直连设置写入 #564](https://github.com/cjhyy/codeshell/pull/564)。真实 macOS Electron 移除两个旧 IPC 处理器后，两次并发用户写入和一次项目写入均保存至各自文件；96 项回归通过。 已恢复项目绑定专用入口的校验提示，另有 45 项回归和两窗口 Host 重启冒烟通过。
 - **HO-8（目录编辑，待 CI）**：真实 macOS Electron 移除九个旧 IPC 处理器后，完成能力开关与项目覆盖、模型目录增删、数据源保存、绑定、解绑、删除及项目上传删除。存储在线程内领取当前文档的一次性许可，断线后区分未发送与结果未知。124 项回归与两套桌面端到端测试通过。[目录编辑 #612](https://github.com/cjhyy/codeshell/pull/612)
 - **HO-8（记忆编辑与 Profile 提升，待 CI）**：工作台的保存、删除、审批、项目提升与手动 Dream 已接入 Host，93 项回归和 7 个真实 Electron 场景通过。Profile 提升的预览与确认也已直连，确认绑定原文档且只可用一次。移除两个旧 IPC 处理器后，真实 Electron 完成四次预览、两次确认，并在另一项目读到两份已确认的记忆。来源文件与 Profile 设置均保持原值，79 项回归通过。[记忆编辑 #613](https://github.com/cjhyy/codeshell/pull/613) · [Profile 提升 #614](https://github.com/cjhyy/codeshell/pull/614)
 - **HO-8（Room 常用操作，待 CI）**：真实 macOS Electron 移除九个旧 IPC 入口后，工作台创建的房间写入磁盘，能列出房间、读取设置，也能按序号或冻结游标翻页。仅观察房间在两个发送入口都拒绝输入且历史不变。打开、发送和审批回复绑定当前文档，57 项回归通过。关联会话、订阅恢复与原生确认仍待迁移。[Room 直连 #615](https://github.com/cjhyy/codeshell/pull/615)
@@ -397,7 +397,7 @@ P1 前半、N1、方案 A、默认开启都已合入（#434、#436、#438、#441
 | PL-5 | 设置里加插件开关（现在只能改 settings.json）；第 06、16 章补上原生插件（D13）         | S–M  |      |
 
 - **PL-2（已合入）**：[原生插件组合换代 #565](https://github.com/cjhyy/codeshell/pull/565)。真实 Node worker 验证同一进程内安装、撤权、重新批准。同一进程的三个真实会话分别验证新会话、空闲会话和忙会话在轮次边界切换插件工具。77 项运行时、会话与架构测试及 58 项兼容测试通过。
-- **PL-4（待集成）**：[插件作者工具 #576](https://github.com/cjhyy/codeshell/pull/576)，基于 PL-2。四个 CLI 命令、写作技能与两个打包示例已通过真实 Node 验收。开发预览只在临时配置中批准选定目录，本机一次改动从保存到后台逻辑换代为 399 ms。
+- **PL-4（已合入）**：[插件作者工具 #576](https://github.com/cjhyy/codeshell/pull/576)，基于 PL-2。四个 CLI 命令、写作技能与两个打包示例已通过真实 Node 验收。开发预览只在临时配置中批准选定目录，本机一次改动从保存到后台逻辑换代为 399 ms。
 
 - **PL-5（已合入）**：[原生插件全局开关 #563](https://github.com/cjhyy/codeshell/pull/563)。已在真实 macOS Electron 界面验证开关持久化、关闭后的运行时状态与项目作用域。架构第 06、16 章已更新，Windows 正式候选验收仍保留。
 - **PL-1（已实现）**：插件安装、更新和桌面详情会列出 hook 缺少的文件、未识别的事件或类型及跳过原因。已用隔离目录中的 CLI 实测安装与更新，156 项测试通过。[合入记录 #534](https://github.com/cjhyy/codeshell/pull/534)
@@ -419,7 +419,7 @@ M0–M2 已合入（#431）。
 
 **ME-2（已合入主线）**：[外部会话启动索引 #556](https://github.com/cjhyy/codeshell/pull/556) 基于 ME-1。Codex 和 Claude Code 启动时使用一次与原生相同的记忆索引，工作线程检查了正文、其他工作区与试用期外条目的边界。同步最新 Host 后，230 项外部运行时与存储工作线程测试通过。
 
-**ME-3（待集成）**：[启动补提取 #573](https://github.com/cjhyy/codeshell/pull/573)。三个真实工作线程处理同一份磁盘会话，首次补提取产生一次本地模型调用和一条辅助用量记录，并发线程与再次启动均未重复提取。提取期间修改的会话标题得以保留。已验证旧会话首次建立用量归属，以及近七天、半小时静默、最多五次尝试和工作区信任边界。128 项定向测试通过。
+**ME-3（已合入）**：[启动补提取 #573](https://github.com/cjhyy/codeshell/pull/573)。三个真实工作线程处理同一份磁盘会话，首次补提取产生一次本地模型调用和一条辅助用量记录，并发线程与再次启动均未重复提取。提取期间修改的会话标题得以保留。已验证旧会话首次建立用量归属，以及近七天、半小时静默、最多五次尝试和工作区信任边界。128 项定向测试通过。
 
 **ME-4（已合入）**：[分段记忆收尾 #558](https://github.com/cjhyy/codeshell/pull/558)。已复查 11 月 27 日至 12 月 3 日的七天日志，提交移除旧开关。可对应的 6 个原生会话有 7 次完成、1 次未完成及 1 次跳过，外部运行时缺少配置了辅助模型的实际样本。
 
@@ -526,7 +526,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 
 - **MO-4（待 CI）**：[桌面接入手机终端与历史 #591](https://github.com/cjhyy/codeshell/pull/591)。macOS 实际 Electron、配对回环连接和 PTY 验证了同一项目内的双向输入、权限撤销，以及完整重启后的只读历史。70 项相关测试通过。两个工作台的整体验收使用测试钥匙串通过。
 
-- **MO-5（原生会话，待 CI）**：[手机引导和停止子代理 #592](https://github.com/cjhyy/codeshell/pull/592)。实际 Electron、Host、worker 和配对回环连接中，子代理收到一次用户引导，重复请求失效，停止该子代理后父会话正常完成。390px 的手机生产页面验证了查看子任务、引导、停止和返回父会话。外部 CLI 的子任务仍按其运行时提供的数据展示。
+- **MO-5（原生会话已合入）**：[手机引导和停止子代理 #592](https://github.com/cjhyy/codeshell/pull/592)。实际 Electron、Host、worker 和配对回环连接中，子代理收到一次用户引导，重复请求失效，停止该子代理后父会话正常完成。390px 的手机生产页面验证了查看子任务、引导、停止和返回父会话。外部 CLI 的子任务仍按其运行时提供的数据展示。
 
 - **MO-6（待 CI）**：[重连后恢复未打开房间的审批 #590](https://github.com/cjhyy/codeshell/pull/590)。212 项相关测试通过。真实 Host 子进程验证离线期间的新审批、按房间读取详情及在桌面处理后消失。手机宽度的生产页面验证重连、多问题一次提交与拒绝，全程未启动 CLI。
 
@@ -577,7 +577,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 | OT-1 | IM 网关的三处缺陷；下线独立 CLI 模式（D16）                                                                   | M    |      |
 | OT-2 | 手机队列里“不确定送达”的条目：轮次结束时按会话记录核对，在记录里的标成已送达，不在的退回草稿、一键重发（D17） | S    |      |
 
-**OT-2（待 CI）**：[手机送达核对 #567](https://github.com/cjhyy/codeshell/pull/567) 已提审。本地 119 项定向测试和 Chrome 队列验收通过。已确认送达的输入结算一次；完整记录确认缺失后，仅由原设备手动重发保留的草稿。
+**OT-2（已合入）**：[手机送达核对 #567](https://github.com/cjhyy/codeshell/pull/567)。本地 119 项定向测试和 Chrome 队列验收通过。已确认送达的输入结算一次；完整记录确认缺失后，仅由原设备手动重发保留的草稿。
 
 **OT-1（已合入）**：[网关收件箱、钉钉与媒体下载 #582](https://github.com/cjhyy/codeshell/pull/582)。默认尝试 12 次后将原消息和已缓存附件转入死信，不可路由的消息第一次失败即转入。钉钉机器人仅在接收成功后确认。公开附件的每次新连接核对 DNS 返回的全部地址，自托管下载已在 Node 和 Bun 实测。独立 CLI 已从打包清单移除。119 项网关测试、33 项桌面集成和服务测试、10 个发布包与 60 个类型入口通过本地验证。
 
@@ -646,10 +646,11 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 **RL-6（候选包升级）**：Windows Server 2022 和 Ubuntu 22.04 已通过 rc.4 → rc.5 应用内升级。验收使用原始发布资产和本地更新源。Windows 在隔离目录中安装旧版，应用内下载新包，在 NSIS 向导确认当前用户安装。原安装目录的 `app.asar` 哈希与 rc.5 发布包一致；Ubuntu 以原生 FUSE 启动，更新后的 AppImage 哈希与 rc.5 一致。两端的用户目录标记均保留。Ubuntu 24.04 的原始 rc.4 在 Chromium SUID 沙箱启动检查处退出；0.10.1 → 正式版需等正式资产就绪。[Windows 成功回执](https://github.com/cjhyy/codeshell/actions/runs/47310890117) · [Windows 早期超时](https://github.com/cjhyy/codeshell/actions/runs/47306341860) · [Ubuntu 分版本验收](https://github.com/cjhyy/codeshell/actions/runs/47299363030) · [升级验收 #603](https://github.com/cjhyy/codeshell/pull/603)
 
 - **RL-1**：
-  - macOS：Developer ID 批下来后换 `release.yml` 的签名密钥，加公证。
-  - macOS 老用户这次要手动装：Squirrel 要求新包满足已装版本的签名要求，而自签名版的要求钉死了那张自签名证书；更新守卫也把自签名版当成能自动更新，不会提前提示。要先在 0.10.1 和 rc 包上看一次更新失败时的界面，发布说明和官网写明这次要手动下载；能的话先发一个过渡版，让它提前提示手动安装。
+  - macOS：Developer ID 已启用。rc.6 的 Intel 和 Apple Silicon 应用均已通过深度签名校验、Developer ID 身份校验、公证票据和 Gatekeeper 检查。该次运行只构建候选包，发布步骤已跳过。[签名构建回执](https://github.com/cjhyy/codeshell/actions/runs/47282808981)
+  - macOS 换签：已核对公开的 0.10.1 与 rc.5 Apple Silicon 安装包，两者均要求原自签名证书。使用原始应用检查 rc.6 时，0.10.1 返回手动安装；公开版 rc.5 下载完成，点击安装后报签名错误。首次运行已记录这两个状态，界面与手动替换正在复验。相同 Developer ID 的 rc.5 重建包已由 Squirrel 原地升级至 rc.6，目标文件 SHA-256 完全一致，保留原用户配置标记。[签名版应用内升级](https://github.com/cjhyy/codeshell/actions/runs/47331674690) · [原包验收 #633](https://github.com/cjhyy/codeshell/pull/633)
   - 签名主体变了，系统里的辅助功能、录屏授权要重新给（包括 CodeShell Computer Use.app），和 RL-4 的升级提示一起做。
   - Windows 不签名（D22），发布说明里的 SmartScreen 提示保留。
+  - [发布保护与官网下载说明 #634](https://github.com/cjhyy/codeshell/pull/634)：标签构建缺少 Developer ID 时终止，恢复发版校验原构建公证步骤。普通发版和恢复发版共用标签中的安装说明。官网已在 1440、390 像素宽的 Chromium 中验证可展开升级步骤并访问正确的下载地址；30 项签名与恢复回归通过。
 - **RL-3（已合入）**：[Dockerfile CI #569](https://github.com/cjhyy/codeshell/pull/569) 构建正式运行镜像后，用默认入口启动并读取 Hub 健康响应、Web 首页与入口脚本。本机现有候选镜像已通过启动验证。
 - **RL-4（待 CI）**：[电脑操作升级提示 #568](https://github.com/cjhyy/codeshell/pull/568)。两个真实 macOS Electron 进程先后打开同一旧配置，验证仅逐应用授权时保持关闭、读取提示不会改配置、选择保持关闭后重启仍有效。
 - **RL-5（阶段证据）**：[多平台文件行号验收 #535](https://github.com/cjhyy/codeshell/pull/535) 已合入。提交 `4379848fe` 的[五项验收](https://github.com/cjhyy/codeshell/actions/runs/47180869076) 全绿，覆盖 macOS、Windows、Linux 原生界面、独立安装的 Windows NSIS 和 Web。正式候选仍须复跑，另按许可条件验收 macOS 录屏。
@@ -657,6 +658,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 - **RL-9（发布依赖）**：Dependabot 告警已在仓库开启。发布与恢复发布均按原始提交检查锁文件，高危或严重告警会阻止发布。初次执行检查了四份锁文件：手机为零，根锁有 42 条高危公告，桌面 Core 与实验室锁各有 1 条。发布回归 37 项通过。升级飞书及 Discord SDK 后，生产锁中的 Axios 12 条和 Undici 5 条高危公告已消除，两个已编译适配器在本地完成鉴权或取频道并发出测试消息，39 项回归通过。[发布门禁 #623](https://github.com/cjhyy/codeshell/pull/623) · [网关修复 #625](https://github.com/cjhyy/codeshell/pull/625)
 - **RL-9（正式包校验依赖，待 CI）**：已升级 Core 和实验室直接使用的 Zod，并重新生成桌面冻结依赖。两份正式包依赖清单均通过高危审计；对照旧版，13 组设置解析结果一致，37 个编辑器设置键均保留。两组回归共 246 项、12 个工作区类型检查通过。10 个发布 tarball 和 60 个类型入口通过独立安装验收。[配置校验 #626](https://github.com/cjhyy/codeshell/pull/626)
 - **RL-9（桌面内置浏览器，待 CI）**：升级 Puppeteer 后，根锁文件中 basic-ftp 和 extract-zip 的 3 条高危公告已消除。真实 Electron 验证两个独立目标、跨进程 iframe、截图、DevTools 接管和恢复，释放后监听器为零。79 项回归通过，包含真实 Chrome 和已退役扩展的历史用例。[浏览器依赖 #628](https://github.com/cjhyy/codeshell/pull/628)
+- **RL-9（桌面打包工具，待 CI）**：tar 的 19 条高危公告已消除。实际 electron-builder 生成并回读 macOS 和 Linux 目录布局的 gzip 包；Node 22 与 26 均通过 node-gyp 下载、校验及安装测试头文件。52 项定向回归与 10 个独立发布包通过。Windows 导入库已加入原生 CI。[打包依赖 #632](https://github.com/cjhyy/codeshell/pull/632)
 - **RL-9（代码扫描，待 CI）**：默认 Swift 扫描无法自动构建两个独立可执行文件。改为显式编译原生辅助程序和窗口探针，本机已生成两个 arm64 Mach-O；同一工作流还扫描 Actions、JavaScript/TypeScript、Python 和 Ruby。Swift 在线编译与扫描已通过，其他四种语言仍在排队。[CodeQL #624](https://github.com/cjhyy/codeshell/pull/624)
 
 ### 7.2 正式候选包验收清单
@@ -744,7 +746,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
   - iOS 真机、Android 真机
   - 外接显示器（热拔插用）
 - **账号和证书**：
-  - Apple Developer ID（已提交，等苹果审核）、Google Play 开发者账号
+  - Apple Developer ID 已启用并通过签名构建；手机发行仍需对应的商店账号和发行凭据，包括 Google Play 开发者账号。
   - APNs、FCM 推送证书
   - 微信测试号
   - GitHub、Figma 账号（其余 Link provider 的真账号按 D21 继续暂停，不用准备）
