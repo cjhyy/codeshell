@@ -32,6 +32,9 @@ process.stdin.on("data", (chunk) => {
     if (!line.trim()) continue;
     let msg;
     try { msg = JSON.parse(line); } catch { continue; }
+    if (process.env.CODE_SHELL_NOTIFY_SESSION_INDEX === "1") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "host/sessionIndexChanged", params: { ids: ["private-session"] } }) + "\\n");
+    }
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "test/received", params: { method: msg.method } }) + "\\n");
     if (msg.id !== undefined) {
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { echo: msg.params ?? null, dataRoot: process.env.CODE_SHELL_DATA_ROOT } }) + "\\n");
@@ -368,10 +371,14 @@ describe("headless serve — WS pipe", () => {
   test("request frames round-trip through the worker; responses come back", async () => {
     const server = await boot();
     const ws = await openWs(server, { "x-access-passcode": PASSCODE });
+    const observed: string[] = [];
+    ws.on("message", (line) => observed.push(JSON.parse(line.toString()).method));
     ws.send(
       JSON.stringify({ jsonrpc: "2.0", id: "r1", method: "agent/run", params: { task: "hi" } }),
     );
     const reply = await nextMessage(ws, (m) => m.id === "r1");
+    expect(observed).toContain("test/received");
+    expect(observed).not.toContain("host/sessionIndexChanged");
     expect(reply.result).toEqual({
       echo: { task: "hi", cwd: dir },
       dataRoot: expect.stringContaining("runtime-"),

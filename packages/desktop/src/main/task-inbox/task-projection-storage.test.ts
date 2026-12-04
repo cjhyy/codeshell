@@ -2,6 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { rejects } from "node:assert/strict";
 import { mkdtemp, mkdir, readFile, rename, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { MessageChannel, type MessagePort } from "node:worker_threads";
+import type { TaskRefreshClaim } from "./task-refresh-schedule.js";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { openStateStorage, type StateStorage } from "@cjhyy/code-shell-core/internal/storage";
@@ -41,7 +43,8 @@ async function fixture() {
     entry,
     `import {serveStorageWorker} from ${JSON.stringify(core)};
     import {createTaskInboxStorageHandlers} from ${JSON.stringify(handler)};
-    await serveStorageWorker(createTaskInboxStorageHandlers());`,
+    import {workerData} from "node:worker_threads";
+    await serveStorageWorker(createTaskInboxStorageHandlers(() => workerData.config.notify?.postMessage(Date.now())));`,
   );
   const reader = join(d, "reader.mjs");
   await writeFile(
@@ -50,10 +53,11 @@ async function fixture() {
     import {taskReads} from ${JSON.stringify(new URL("./task-reads.ts", import.meta.url).href)};
     await serveStorageReader(taskReads);`,
   );
-  const open = async (sessionsRoot = root, readerUrl?: URL) => {
+  const open = async (sessionsRoot = root, readerUrl?: URL, notify?: MessagePort) => {
     const s = await openStateStorage(sessionsRoot, {
       workerUrl: pathToFileURL(entry),
-      workerConfig: { taskInboxDirectory: dir },
+      workerConfig: { taskInboxDirectory: dir, notify },
+      workerPorts: notify ? [notify] : undefined,
       readerUrl,
     });
     stores.push(s);
@@ -453,4 +457,53 @@ test("task reads run on the read thread and an unchanged header copies nothing b
   });
   expect(next?.key).not.toBe(first!.key);
   expect(next?.snapshot?.records.map((r) => r.sessionId).sort()).toEqual(["one", "three", "two"]);
+});
+
+test("the writer schedules dirty keys during a stalled Main, retries intervening edits and fences old batches", async () => {
+  const f = await fixture();
+  const { port1, port2 } = new MessageChannel();
+  const s = await f.open(f.root, undefined, port2);
+  const cmd = <T>(payload: unknown) => s.request<T>("tasks/refresh", payload);
+  try {
+    const initial = (await cmd<TaskRefreshClaim>({ type: "claim", sources: ["session"] }))!;
+    await cmd({
+      type: "commit",
+      token: initial.token,
+      sources: [{ source: "session", complete: true, records: [task("one")] }],
+    });
+    const due = new Promise<number>((resolve, reject) => {
+      const deadline = setTimeout(() => reject(Error("Missing Host refresh notification")), 5000);
+      port1.once("message", (at: number) => {
+        clearTimeout(deadline);
+        resolve(at);
+      });
+    });
+    await cmd({ type: "dirty", source: "session", id: "one" });
+    const start = Date.now();
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1900);
+    const end = Date.now();
+    const fired = await due;
+    expect(fired).toBeGreaterThan(start);
+    expect(fired).toBeLessThan(end);
+    const first = (await cmd<TaskRefreshClaim>({ type: "claim", sources: ["session"] }))!;
+    expect(first.sources).toEqual([{ source: "session", keys: [["one", ["session:one"]]] }]);
+    await cmd({ type: "dirty", source: "session", id: "two" });
+    expect(await cmd({ type: "claim", sources: ["session"] })).toBe(false);
+    await cmd({ type: "retry", token: first.token });
+    const next = (await cmd<TaskRefreshClaim>({ type: "claim", sources: ["session"] }))!;
+    expect(next.sources[0].keys?.map(([id]) => id).sort()).toEqual(["one", "two"]);
+    await s.close();
+    const replacement = await f.open();
+    await rejects(
+      replacement.request("tasks/refresh", { type: "commit", token: next.token, sources: [] }),
+      /expired Host/,
+    );
+    const restored = await replacement.request<TaskRefreshClaim>("tasks/refresh", {
+      type: "claim",
+      sources: ["session"],
+    });
+    expect(restored?.sources).toEqual([{ source: "session", keys: null }]);
+  } finally {
+    port1.close();
+  }
 });

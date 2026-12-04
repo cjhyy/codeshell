@@ -453,6 +453,7 @@ try {
           disableHooks: true,
           disableSessionTitle: true,
           disableMemoryContext: true,
+          disableMemoryPipeline: true,
           disableMcp: true,
         },
         {
@@ -461,15 +462,13 @@ try {
           disableHooks: true,
           disableSessionTitle: true,
           disableMemoryContext: true,
+          disableMemoryPipeline: true,
           disableMcp: true,
         },
       ],
     },
   });
   const client = createClient({ transport: clientTransport });
-  // This ordinary-Session fixture disables the unrelated background memory pipeline.
-  // The isolated helper above exercises the production ephemeral no-memory lifecycle.
-  handle.engine.runMemoryPipeline = async () => {};
   let ownershipHandle;
   let ownershipClient;
   let ownershipBinding;
@@ -510,13 +509,13 @@ try {
             disableHooks: true,
             disableSessionTitle: true,
             disableMemoryContext: true,
+            disableMemoryPipeline: true,
             disableMcp: true,
           },
         ],
       },
     });
     ownershipClient = createClient({ transport: ownershipClientTransport });
-    ownershipHandle.engine.runMemoryPipeline = async () => {};
     await ownershipClient.run("USER_NEW_OWNER", {
       sessionId: "ownership",
       behaviorMode: "fixture",

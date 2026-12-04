@@ -130,6 +130,9 @@ test("replies independently to two accounts with the same platform message ID", 
     await waitUntil(() => calls === 2 && gateway.healthSnapshot().inbox.inFlight === 2);
     release({ text: "answer" });
     await waitUntil(() => gateway.healthSnapshot().inbox.pending === 0);
+    // The projection removes the last item before its atomic write finishes.
+    ac.abort();
+    await run;
     const completed = Object.keys(JSON.parse(readFileSync(path, "utf8")).completed).length;
     expect(sends).toEqual([1, 1]);
     expect(completed).toBe(2);
@@ -160,7 +163,7 @@ const incoming = (id: string) => ({
   messageId: id,
   text: "hello",
 });
-test("durable retries beyond 10000 survive restart", async () => {
+test("an upgraded inbox archives a legacy delivery already beyond the retry limit", async () => {
   const root = mkdtempSync(join(tmpdir(), "chat-retry-fixed-"));
   const path = join(root, "inbox.json");
   let first: DeliveryQueue | undefined, second: DeliveryQueue | undefined;
@@ -189,7 +192,9 @@ test("durable retries beyond 10000 survive restart", async () => {
       () => {},
     );
     await first.start();
-    await waitUntil(() => JSON.parse(readFileSync(path, "utf8")).pending[0]?.attempts === 10001);
+    await waitUntil(
+      () => JSON.parse(readFileSync(path, "utf8")).deadLetters?.[0]?.attempts === 10001,
+    );
     await first.stop();
     second = new DeliveryQueue(
       { ...queueConfig(path), maxConcurrent: 0 },
@@ -197,7 +202,7 @@ test("durable retries beyond 10000 survive restart", async () => {
       () => {},
     );
     await second.start();
-    expect(second.status().pending).toBe(1);
+    expect(second.status()).toMatchObject({ pending: 0, deadLetters: 1 });
   } finally {
     await first?.stop();
     await second?.stop();

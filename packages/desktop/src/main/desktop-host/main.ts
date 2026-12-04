@@ -1,9 +1,9 @@
+import { NativeExternalRuntimePorts, type ExternalRuntimePortBinding } from "./external-runtime-authority-port.js";
 import { nativeMimiRules } from "./mimi-rules-client.js";
 import { NativeMimiAttention } from "./mimi-attention-client.js";
 import { NativeMimiProjection } from "./mimi-projection-client.js";
 import { NativeMimiDispatch } from "./mimi-dispatch-client.js";
 import { NativeMimiTasks } from "./mimi-task-client.js";
-import { ExternalProviderPorts, externalProviderFactories, inferExternalMemory } from "./native-external-provider.js";
 import { electronPrivatePort } from "../../host/native-peer.js";
 import { NativeImGateway } from "./im-gateway-client.js";
 import type { TerminalCommands } from "../../shared/pty.js";
@@ -11,7 +11,7 @@ import { NativeRemoteClient } from "./remote-client.js";
 import type { NativeRemoteTerminals } from "../mobile-remote/native-terminals.js";
 import { NativeAutomationClient } from "./main-automation.js";
 import type { PreparedOperationKey } from "../../host/composition/operation-key.js";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { documentLifetimes } from "./document-lifetime.js";
 import type { OperationCommand } from "./private-operations.js";
 import type { CredentialFileCommand } from "@cjhyy/code-shell-core/internal/storage";
@@ -49,11 +49,12 @@ export function createDesktopHost(
   settingsCommitted?: (effects: SettingsChange) => Promise<void>,
 ) {
   let nativePath: Promise<void> | undefined;
-  const providerPorts = new ExternalProviderPorts();
+  const runtimePorts = new NativeExternalRuntimePorts();
   const remote = new NativeRemoteClient((signal) => supervisor.waitUntilReady(signal));
   const im = new NativeImGateway((signal) => supervisor.waitUntilReady(signal));
   let terminals: NativeRemoteTerminals | undefined;
   let worker: DesktopHostWorkerClient | undefined;
+  let externalAdmission: DesktopHostWorkerClient["externalAdmission"];
   const supervisor: DesktopHostSupervisor = new DesktopHostSupervisor(
     () => {
       const args = [join(app.getPath("userData"), "task-inbox")];
@@ -99,7 +100,7 @@ export function createDesktopHost(
         }
         bindTerminals();
       } else {
-        providerPorts.disconnect();
+        runtimePorts.disconnect();
         worker?.disconnect();
         automation.disconnect();
         mimiTasks.disconnect();
@@ -252,20 +253,12 @@ export function createDesktopHost(
   }
   let changes: ReturnType<typeof createSessionIndexChanges> | undefined;
   const connect = (event: IpcMainEvent) => workbenches.connect(event);
-  const openExternalProvider = async (signal?: AbortSignal) => {
-    await nativePath;
-    signal?.throwIfAborted();
-    await supervisor.waitUntilReady(signal);
-    const { port1, port2 } = new MessageChannelMain();
-    if (!supervisor.post({ type: "external-provider-port" }, [port2])) {
-      port1.close();
-      port2.close();
-      throw Error("External provider Host unavailable");
-    }
-    return providerPorts.bind(electronPrivatePort(port1));
-  };
   return {
     callBusiness: supervisor.callBusiness.bind(supervisor),
+    setExternalAdmission(handler: NonNullable<DesktopHostWorkerClient["externalAdmission"]>) {
+      externalAdmission = handler;
+      if (worker) worker.externalAdmission = handler;
+    },
     async turnHistory(event: Pick<IpcMainEvent, "sender" | "senderFrame">,
       sessionId: string, action: "state" | "undo" | "redo") {
       const document = documentSignal(event);
@@ -277,6 +270,7 @@ export function createDesktopHost(
         lease.release();
       }
     },
+    confirmRecoveryHold: supervisor.confirmRecoveryHold.bind(supervisor),
     generationSignal: supervisor.generationSignal.bind(supervisor),
     async workbenchTerminal(
       event: Pick<IpcMainEvent, "sender" | "senderFrame">,
@@ -303,14 +297,55 @@ export function createDesktopHost(
     im,
     setRemoteTerminals(client: NativeRemoteTerminals) { terminals = client; },
     mimiRecordListeners: supervisor.mimiRecordListeners,
-    externalProviders: externalProviderFactories(openExternalProvider),
-    inferExternalMemory: inferExternalMemory(openExternalProvider),
+    openExternalRuntimeControlPort(signal: AbortSignal) {
+      const { port1, port2 } = new MessageChannelMain();
+      // Calls may queue on port1 while the supervisor is starting this utility.
+      void supervisor.waitUntilReady(signal).then(() => {
+        signal.throwIfAborted();
+        if (!supervisor.post({ type: "external-runtime-control-port" }, [port2]))
+          throw Error("Desktop Host external runtime control unavailable");
+      }).catch(() => port2.close());
+      return electronPrivatePort(port1);
+    },
+    async openExternalRuntimePort(binding: ExternalRuntimePortBinding, signal?: AbortSignal, candidate = false) {
+      await supervisor.waitUntilReady(signal);
+      signal?.throwIfAborted();
+      binding.assertCurrent();
+      const id = randomUUID();
+      const { port1, port2 } = new MessageChannelMain();
+      let server: ReturnType<typeof runtimePorts.open> | undefined;
+      try {
+        server = runtimePorts.open(binding, electronPrivatePort(port1), candidate);
+        if (!supervisor.post({ type: "external-runtime-port", id, sessionId: binding.sessionId, mainRoot: binding.mainRoot }, [port2])) {
+          throw Error("Desktop Host external runtime authority unavailable");
+        }
+        // Parent messages and the global lifecycle control use separate channels.
+        // The start must wait until this exact candidate has a Host-side reader.
+        if (candidate) {
+          const close = server.close;
+          signal?.addEventListener("abort", close, { once: true, signal: server.retired });
+          signal?.throwIfAborted();
+          await server.waitUntilBound(signal);
+        }
+        signal?.throwIfAborted();
+        return { id, ...server };
+      } catch (error) {
+        if (server) server.close();
+        else port1.close();
+        port2.close();
+        throw error;
+      }
+    },
     mimiDispatch,
     mimiAttention,
     mimiProjection,
     mimiRules: mimiRules.rules,
     mimiTasks,
     automationListeners: supervisor.automationListeners,
+    onTaskRefreshDue(listener: () => void) {
+      supervisor.taskRefreshDue = listener;
+      return () => { if (supervisor.taskRefreshDue === listener) supervisor.taskRefreshDue = undefined; };
+    },
     automation,
     catalogListeners: supervisor.catalogListeners,
     knownGitRoots: supervisor.knownGitRoots,
@@ -370,6 +405,7 @@ export function createDesktopHost(
           return true;
         },
       );
+      worker.externalAdmission = externalAdmission;
       bindWorker();
       return worker;
     },
@@ -451,14 +487,15 @@ export function createDesktopHost(
     },
     setStreamView: (sessionId: string, enabled: boolean) =>
       supervisor.setStreamView(sessionId, enabled),
-    setOwner: (sessionId: string, owner: number | null) => supervisor.setOwner(sessionId, owner),
+    setOwner: (sessionId: string, owner: number | null, externalRelease?: boolean) =>
+      supervisor.setOwner(sessionId, owner, externalRelease),
     setDeleting: (sessionId: string, deleting: boolean) =>
       supervisor.setDeleting(sessionId, deleting),
     dispose() {
       mimiDispatch.disconnect();
       mimiAttention.stop();
       mimiTasks.stop();
-      providerPorts.disconnect();
+      runtimePorts.disconnect();
       terminals?.disconnect();
       changes?.close();
       changes = undefined;

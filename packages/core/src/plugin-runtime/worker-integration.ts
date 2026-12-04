@@ -11,8 +11,9 @@
  * contribute protocol surface.
  */
 
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
-import type { AgentModule, PluginAgentModule } from "../composition/types.js";
+import { closeSync, fstatSync, lstatSync, openSync, readSync } from "node:fs";
+import type { AgentModule, PluginAgentModule, ResolvedComposition } from "../composition/types.js";
+import { installedPluginsPath } from "../plugins/installedPlugins.js";
 import { logger } from "../logging/logger.js";
 import {
   NATIVE_PLUGINS_LOG_QUERY,
@@ -122,7 +123,16 @@ export interface WorkerNativePlugins {
   readonly modules: AgentModule[];
   /** One module per loaded plugin, for `compileComposition`. */
   readonly pluginModules: PluginAgentModule[];
-  bindSessions(sessions: NativePluginSessions): void;
+  currentComposition(): ResolvedComposition;
+  beforeSession(): Promise<void> | void;
+  collectRetired(): void;
+  bindSessions(
+    sessions: NativePluginSessions,
+    generations?: {
+      resident(): ResolvedComposition[];
+      changed(): void;
+    },
+  ): void;
   /** The install registry or the settings may have changed. Never throws. */
   refresh(): void;
   status(): NativePluginStatus[];
@@ -130,6 +140,7 @@ export interface WorkerNativePlugins {
 }
 
 export interface WorkerNativePluginsOptions {
+  deferInitial?: boolean;
   hostKind: string;
   /** The host's own modules; the plugin modules have to compile next to them. */
   modules: readonly AgentModule[];
@@ -146,6 +157,16 @@ export async function startWorkerNativePlugins(
   options: WorkerNativePluginsOptions,
 ): Promise<WorkerNativePlugins> {
   let sessions: NativePluginSessions | undefined;
+  let generations: Parameters<WorkerNativePlugins["bindSessions"]>[1];
+  function registryStamp(): string {
+    try {
+      const file = lstatSync(installedPluginsPath(), { bigint: true });
+      return [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join("/");
+    } catch {
+      return "unavailable";
+    }
+  }
+  let stamp = registryStamp();
 
   const installKeyOf = (params: Readonly<Record<string, unknown>>): string => {
     const installKey = params.installKey;
@@ -179,36 +200,53 @@ export async function startWorkerNativePlugins(
   // The queries above only run once the worker serves requests.
   const runtime = new NativePluginRuntime({
     hostKind: options.hostKind,
+    liveGenerations: process.env.CODE_SHELL_NATIVE_PLUGIN_GENERATIONS !== "0",
     baseModules: modules,
+    residentCompositions: () => generations?.resident() ?? [],
+    onCompositionChanged: () => generations?.changed(),
     disabledPlugins: (sessionId) => sessions?.disabledPlugins(sessionId) ?? [],
     sessionCwd: (sessionId) => sessions?.cwd(sessionId),
     log: (event, fields) => logger.info(event, fields),
     ...(options.setupTimeoutMs !== undefined ? { setupTimeoutMs: options.setupTimeoutMs } : {}),
     ...(options.pingTimeoutMs !== undefined ? { pingTimeoutMs: options.pingTimeoutMs } : {}),
   });
-  try {
-    await runtime.start();
-  } catch (error) {
-    // The worker has to come up without plugins rather than not at all.
-    logger.warn("native_plugin.start_failed", {
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-
-  return {
-    modules,
-    pluginModules: runtime.pluginModules(),
-    bindSessions(next) {
-      sessions = next;
-    },
-    refresh() {
-      sessions?.forget?.();
-      runtime.refresh().catch((error: unknown) => {
+  let pending: Promise<void> | undefined;
+  function track(operation: Promise<void>) {
+    const next = operation
+      .catch((error: unknown) => {
         logger.warn("native_plugin.refresh_failed", {
           error: error instanceof Error ? error.message : String(error),
         });
+      })
+      .finally(() => {
+        if (pending === next) pending = undefined;
       });
+    pending = next;
+    return next;
+  }
+  function refresh() {
+    sessions?.forget?.();
+    stamp = registryStamp();
+    return track(runtime.refresh());
+  }
+  const ready = track(runtime.start());
+  if (!options.deferInitial) await ready;
+  return {
+    modules,
+    get pluginModules() {
+      return runtime.pluginModules();
     },
+    currentComposition: () => runtime.currentComposition(),
+    collectRetired: () => runtime.collectRetired(),
+    beforeSession() {
+      if (registryStamp() !== stamp) return refresh();
+      return pending;
+    },
+    bindSessions(next, lifecycle) {
+      sessions = next;
+      generations = lifecycle;
+    },
+    refresh,
     status: () => runtime.status(),
     close: () => runtime.close(),
   };

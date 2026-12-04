@@ -41,7 +41,7 @@ describe("AgentServer archive_range query", () => {
           getSessionManager: () => ({ readSessionMainRoot: () => "/project/from/disk" }),
           archiveTurnRange: (sessionId: string, range: { start: number; end: number }) => {
             archiveCalls.push({ sessionId, range });
-            return { before: 128_000, after: 40_000 };
+            return { before: 128_000, after: 40_000, persisted: false };
           },
         }),
     });
@@ -60,7 +60,7 @@ describe("AgentServer archive_range query", () => {
     expect(archiveCalls).toEqual([{ sessionId: "s-archive", range: { start: 2, end: 10 } }]);
     expect(last(t.sent).result).toEqual({
       type: "archive_range",
-      data: { before: 128_000, after: 40_000 },
+      data: { before: 128_000, after: 40_000, persisted: false },
     });
     // The "range" strategy must survive to the wire, not degrade to "compacted".
     expect(streamEvents(t.sent)).toEqual([
@@ -90,7 +90,7 @@ describe("AgentServer archive_range query", () => {
           isHeadless: () => true,
           sessionExistsOnDisk: (sessionId: string) => sessionId === "s-noop",
           getSessionManager: () => ({ readSessionMainRoot: () => "/project/from/disk" }),
-          archiveTurnRange: () => ({ before: 40, after: 40 }),
+          archiveTurnRange: () => ({ before: 40, after: 40, persisted: false }),
         }),
     });
     const t = makeTransport();
@@ -107,7 +107,7 @@ describe("AgentServer archive_range query", () => {
 
     expect(last(t.sent).result).toEqual({
       type: "archive_range",
-      data: { before: 40, after: 40 },
+      data: { before: 40, after: 40, persisted: false },
     });
     expect(streamEvents(t.sent)).toEqual([]);
   });

@@ -1,3 +1,4 @@
+import type { ExternalWorkbenchMethod } from "../shared/external-runtime-rpc";
 import type { TerminalCommands, TerminalEvents } from "../shared/pty.js";
 import type { DesktopAgentMethod } from "../shared/desktop-agent-methods";
 import {
@@ -413,8 +414,8 @@ export class DesktopHostClient {
     };
   }
 
-  private async agentPort(
-    method: "agent/subscribe" | "agent/pendingApprovals" | DesktopAgentMethod,
+  private async workbenchPort(
+    method: "agent/subscribe" | "agent/pendingApprovals" | DesktopAgentMethod | ExternalWorkbenchMethod,
   ): Promise<MessagePort | undefined> {
     // Historical v1 Main handlers are a compatibility path for a Host that
     // never offered this capability. Once negotiated, keep its document grant.
@@ -425,6 +426,15 @@ export class DesktopHostClient {
     return undefined;
   }
 
+  async externalRuntime<T>(
+    method: ExternalWorkbenchMethod,
+    params: Record<string, unknown>,
+    legacy: () => Promise<T>,
+  ): Promise<T> {
+    const port = await this.workbenchPort(method);
+    return port ? (await this.request(port, method, params, 0)) as T : legacy();
+  }
+
   async agentCommand(
     method: DesktopAgentMethod,
     params: Record<string, unknown> | undefined,
@@ -432,7 +442,7 @@ export class DesktopHostClient {
     responseId: string,
     sendIpc: () => Promise<AgentResponse>,
   ): Promise<AgentResponse> {
-    const port = await this.agentPort(method);
+    const port = await this.workbenchPort(method);
     if (!port) return sendIpc();
     const response = await this.exchange(port, method, params, timeoutMs);
     const error = response.error;
@@ -449,7 +459,7 @@ export class DesktopHostClient {
     sinceSeq: number | undefined,
     readIpc: () => Promise<SessionSnapshot>,
   ) {
-    const port = await this.agentPort("agent/subscribe");
+    const port = await this.workbenchPort("agent/subscribe");
     if (!port) return readIpc();
     return (await this.request(port, "agent/subscribe", {
       sessionId,
@@ -460,7 +470,7 @@ export class DesktopHostClient {
   async pendingApprovals(
     readIpc: () => Promise<ApprovalRequestEnvelope[]>,
   ): Promise<ApprovalRequestEnvelope[]> {
-    const port = await this.agentPort("agent/pendingApprovals");
+    const port = await this.workbenchPort("agent/pendingApprovals");
     if (!port) return readIpc();
     const generation = ++this.approvalRead;
     const previous = this.approvals;

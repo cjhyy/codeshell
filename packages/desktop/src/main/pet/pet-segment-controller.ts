@@ -1,3 +1,4 @@
+import type { ArchiveAnchors, ArchiveRangeResult } from "@cjhyy/code-shell-core/internal";
 import { randomUUID } from "node:crypto";
 import {
   buildCarryoverBrief,
@@ -32,8 +33,8 @@ export interface PetSegmentControllerOptions {
   archiveRange: (
     sessionId: string,
     range: { start: number; end: number },
-    anchors?: PetArchiveAnchors,
-  ) => Promise<{ before: number; after: number }>;
+    anchors?: ArchiveAnchors,
+  ) => Promise<ArchiveRangeResult>;
   /**
    * Optional journal/memory sink for a settled segment. The dispatcher invokes
    * it after the boundary turn finishes, when both transcript anchors exist.
@@ -69,13 +70,6 @@ export const PET_SEGMENT_DAILY_MIN_IDLE_MS = 30 * 60 * 1000;
 export const PET_MANUAL_CLEAR_ARCHIVE_SUMMARY =
   "The user explicitly cleared the previous Mimi conversation. Treat the next message as a fresh topic. Do not infer or continue details from the cleared conversation.";
 
-/** Anchors forwarded to the archive_range worker query for a persisted marker. */
-export interface PetArchiveAnchors {
-  toClientMessageId: string;
-  fromClientMessageId?: string;
-  segmentId?: string;
-}
-
 /**
  * Derive the anchors forwarded with the archive_range worker query so the
  * boundary persists as a range_archive event, from a just-closed segment.
@@ -85,7 +79,7 @@ export interface PetArchiveAnchors {
  * the caller must degrade to an in-memory-only archive (undefined anchors,
  * same as pre-anchors behavior).
  */
-export function buildArchiveAnchors(closed: PetSegmentClosed): PetArchiveAnchors | undefined {
+export function buildArchiveAnchors(closed: PetSegmentClosed): ArchiveAnchors | undefined {
   if (!closed.nextBoundaryMessageId) return undefined;
   return {
     toClientMessageId: closed.nextBoundaryMessageId,

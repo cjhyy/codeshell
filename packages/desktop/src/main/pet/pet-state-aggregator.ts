@@ -5,6 +5,7 @@ import type {
   PetSessionProjection,
 } from "@cjhyy/code-shell-pet";
 import path from "node:path";
+import { modelStopNotice } from "../../shared/model-stop.js";
 import type { DiskSessionMeta } from "@cjhyy/code-shell-server/storage";
 import { isDesktopSessionId, type ListSessions } from "../../shared/disk-session-query.js";
 
@@ -159,7 +160,11 @@ function terminalFromDisk(
 }
 
 function diskProjection(session: DiskSessionMeta, observedAt: number): DesktopPetSession {
-  const terminal = terminalFromDisk(session.status, session.updatedAt, session.completionKind);
+  const terminal = terminalFromDisk(
+    session.modelStop ? "failed" : session.status,
+    session.updatedAt,
+    session.completionKind,
+  );
   return {
     agentSessionId: session.engineSessionId,
     runId: session.runId,
@@ -172,13 +177,14 @@ function diskProjection(session: DiskSessionMeta, observedAt: number): DesktopPe
     pendingDecisionCount: 0,
     completionKind: session.completionKind,
     summary:
-      session.completionKind === "background_wait"
+      modelStopNotice(session.modelStop) ??
+      (session.completionKind === "background_wait"
         ? "等待后台结果"
         : session.completionKind === "goal_control_stop"
           ? "Goal 已停止"
           : session.completionKind === "limit_stop"
             ? "已到运行限制"
-            : undefined,
+            : undefined),
     terminal: terminal
       ? { ...terminal, runId: session.runId, clientMessageId: session.clientMessageId }
       : undefined,
@@ -672,8 +678,7 @@ export class PetStateAggregator {
 
   private withDurableOverlay(session: DesktopPetSession): DesktopPetSession {
     const durable = this.diskSessions.get(session.agentSessionId);
-    const staleBackgroundWait =
-      session.completionKind === "background_wait" || session.summary === "等待后台结果";
+    const staleBackgroundWait = session.completionKind === "background_wait";
     const reconciledCompletionKind =
       (!session.runId ||
         (durable?.runId === session.runId &&

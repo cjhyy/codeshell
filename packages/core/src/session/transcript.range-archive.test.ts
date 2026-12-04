@@ -64,6 +64,20 @@ describe("Transcript range_archive", () => {
     expect(texts.some((x) => x.includes("话题B第一句"))).toBe(true);
   });
 
+  it("keeps an unwritten range marker out of replay and the deduplication index", () => {
+    const transcript = new Transcript(join(dir, "t.jsonl"), () => {
+      throw Error("disk full");
+    });
+    expect(
+      transcript.appendRangeArchive({
+        summary: "old work",
+        toClientMessageId: "m3",
+        segmentId: "s",
+      }),
+    ).toBeUndefined();
+    expect(transcript.getEvents("range_archive")).toEqual([]);
+  });
+
   it("is idempotent on segmentId", () => {
     const t = new Transcript(join(dir, "t.jsonl"));
     seed(t);

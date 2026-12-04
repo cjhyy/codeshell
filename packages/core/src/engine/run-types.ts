@@ -23,6 +23,8 @@ export type RunBehaviorMode = string;
  * ExtensionModule.behaviorProfiles.
  */
 export interface RunBehaviorProfile {
+  /** Profile-owned diagnostic event emitted for foreground provider dispatches when locally enabled. */
+  contextSizeEvent?: string;
   id: string;
   /** Default context policy; explicit Engine/settings choices take precedence. */
   contextStrategy?: "summary" | "notes";
@@ -124,6 +126,8 @@ export {
 } from "../composition/behavior-profiles.js";
 
 export interface EngineRunOptions {
+  /** The top-level loop now accepts steering for this exact run. */
+  onSteerReady?: () => void;
   /** Host-resolved configured text connection, immutable for this run. */
   configuredModel?: import("../engine/configured-text-model.js").ConfiguredTextModelIntent;
   cwd?: string;

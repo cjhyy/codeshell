@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { isConversationSessionRouteExpired, type ConversationSessionRoute } from "@cjhyy/code-shell-pet";
 import type {
   PetNoticeChannel,
   PetNoticeRuleAction,
@@ -294,6 +296,7 @@ export function noticeRuleSummaries(source: NoticeRuleListSource): PetNoticeRule
 export type NotificationSettingsWrite = (notifications: Record<string, unknown>) => Promise<void>;
 
 export interface NoticeRuleUpdaterDeps extends Omit<NoticeRuleListSource, "rules"> {
+  bindings?: () => Promise<readonly ConversationSessionRoute[]>;
   rules: Pick<
     import("../../shared/mimi-rules.js").PetRuleAccess,
     "list" | "systemRule" | "get" | "update" | "setSystemRule"
@@ -307,11 +310,39 @@ export interface NoticeRuleUpdaterDeps extends Omit<NoticeRuleListSource, "rules
 export async function readNoticeRuleSummaries(
   source: NoticeRuleUpdaterDeps,
 ): Promise<PetNoticeRuleSummary[]> {
-  const [all, system] = await Promise.all([
+  const [all, system, bindings] = await Promise.all([
     source.rules.list(),
     source.rules.systemRule("all-sessions"),
+    source.bindings?.() ?? [],
   ]);
-  return noticeRuleSummaries({ ...source, rules: { list: () => all, systemRule: () => system } });
+  const rules = noticeRuleSummaries({
+    ...source,
+    rules: { list: () => all, systemRule: () => system },
+  });
+  const now = (source.now ?? Date.now)();
+  const channels = new Map(source.channels().map((channel) => [channel.id, channel.label]));
+  const rows = bindings.map(
+    (route): PetNoticeRuleSummary => ({
+      id: `binding-${createHash("sha256").update(route.id).digest("hex").slice(0, 32)}`,
+      version: route.revision,
+      kind: "binding",
+      source: "binding",
+      // Suspension and expiry release inbound messages. The original chat still receives the result.
+      state: "active",
+      bindingMode:
+        route.status === "active" &&
+        route.mode === "bound" &&
+        !isConversationSessionRouteExpired(route, now)
+          ? "bound"
+          : "notify",
+      sessionId: route.sessionId,
+      sessionTitle: source.sessionTitle(route.sessionId) ?? route.sessionTitle,
+      target: { kind: "channel", label: channels.get(route.channel) ?? route.channel },
+      actions: [],
+      updatedAt: route.updatedAt,
+    }),
+  );
+  return [...rules, ...rows.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))];
 }
 
 const STATE_FOR: Record<PetNoticeRuleAction, NoticeRule["state"]> = {

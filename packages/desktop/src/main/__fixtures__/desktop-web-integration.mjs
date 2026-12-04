@@ -49,7 +49,6 @@ mock.module(join(main, "desktop-logger.ts"), () => ({ dlog: () => {} }));
 mock.module(join(main, "browser-runtime/index.ts"), () => ({
   browserRuntime: {},
   builtInBrowserHandoffGrants: {},
-  chromeExtensionRuntimeService: {},
   annotateBrowserRuntimeStreamEvent: (event) => event,
   beginBrowserRunForStartedRun: () => false,
   cancelBrowserActionsForStoppedRun: () => false,

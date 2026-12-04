@@ -4,6 +4,7 @@
  * string the slash command can pass to ctx.addStatus.
  */
 
+import { formatHookDiagnostic } from "../plugin-hook-diagnostics.js";
 import { SettingsManager } from "@cjhyy/code-shell-core";
 import {
   approvePlugin,
@@ -217,6 +218,7 @@ export async function runPluginCommand(
       `  version: ${r.entry.version}`,
       `  path:    ${r.entry.installPath}`,
     ];
+    for (const item of r.hookDiagnostics ?? []) lines.push(`  ${formatHookDiagnostic(item)}`);
     if (r.varRewrite.filesRewritten > 0) {
       // Tell the user we modified plugin files in place so a later diff
       // against upstream doesn't look like a mystery.
@@ -401,8 +403,11 @@ export async function runPluginCommand(
   if (sub === "hooks") {
     const op = args[1] ?? "list";
     if (op === "list") {
-      const hooks = listPluginHooks();
-      if (hooks.length === 0) return "No installed plugin hooks.";
+      const warnings: string[] = [];
+      const hooks = listPluginHooks([], (installKey, items) => {
+        for (const item of items) warnings.push(`  ${installKey}  ${formatHookDiagnostic(item)}`);
+      });
+      if (hooks.length === 0 && warnings.length === 0) return "No installed plugin hooks.";
       const lines = [`Plugin hooks (${hooks.length}):`];
       let previousKey: string | null = null;
       for (const hook of hooks) {
@@ -412,7 +417,7 @@ export async function runPluginCommand(
         }
         lines.push(`    ${hook.rawEvent} -> ${hook.command}`);
       }
-      return lines.join("\n");
+      return [...lines, ...warnings].join("\n");
     }
     if (op === "diff") {
       const target = args[2];

@@ -1,12 +1,13 @@
 import type { ExternalRuntimeMainCallbackPort } from "./external-runtime-main-callbacks.js";
 import type { startExternalRuntimeSession } from "@cjhyy/code-shell-capability-coding/external-runtimes";
-import type { SessionProjectBinding, StreamEvent } from "@cjhyy/code-shell-core";
+import type { ExternalRuntimeMainAuthority } from "./external-runtime-authority.js";
+import type { StreamEvent } from "@cjhyy/code-shell-core";
 import type { FeatureFlagOverrides, ToolContext } from "@cjhyy/code-shell-core/extension";
 import type { NotificationResultClaim } from "@cjhyy/code-shell-core/internal";
 import type { CodexLaunch } from "./external-runtime-launch.js";
 import type { ExternalRuntimeMemory } from "./external-runtime-memory.js";
 import type { ExternalRuntimeMimiHost } from "./external-runtime-mimi-tools.js";
-import type { writeExternalRuntimeBinding } from "./external-runtime-state.js";
+import type { writeExternalRuntimeBinding } from "./external-runtime-binding.js";
 
 /**
  * Main-process delivery path for notificationQueue work launched by an external
@@ -26,7 +27,13 @@ export interface ExternalRuntimeBackgroundWorkDelivery {
   dropSession(sessionId: string): void;
 }
 
+export interface ExternalMemoryIndexInput {
+  projectDir: string;
+  profileDir?: string;
+}
+
 export interface ExternalRuntimeServiceDeps {
+  readMemoryIndex?(input: ExternalMemoryIndexInput): Promise<string | null>;
   /** Resolved feature flags for this workspace. */
   featureFlags: () => FeatureFlagOverrides;
   /** Main callbacks that start requests and submissions name by token. */
@@ -45,13 +52,11 @@ export interface ExternalRuntimeServiceDeps {
   /** Undo registerSession (AgentBridge.releaseExternalSession). */
   releaseSession: (sessionId: string) => void;
   /** Forward translated events to the renderer. */
-  emit: (sessionId: string, event: StreamEvent) => void;
+  emit: (sessionId: string, event: StreamEvent, queuedAtTerminal?: number) => void;
   /** Resolve stable project authority from Desktop's main-owned registry. */
-  resolveProjectBinding: (cwd: string) => SessionProjectBinding | undefined;
+  readMainAuthority: (mainRoot: string, sessionId?: string) => ExternalRuntimeMainAuthority;
   /** Keep renderer-side Stop routing in sync even when main starts the runtime. */
   sessionStateChanged?: (sessionId: string, active: boolean, ownerWebContentsId?: number) => void;
-  /** Injectable for deterministic tests; production reads the fail-closed sync cache. */
-  projectTrust?: (cwd: string) => "trusted" | "untrusted" | "unknown";
   /** Host seams the exposed tools need (panels, browser, …). */
   toolContextOverrides?: (sessionId: string) => Partial<ToolContext>;
   /**
@@ -93,4 +98,19 @@ export interface ExternalRuntimeServiceDeps {
   providerFactories?: Parameters<typeof startExternalRuntimeSession>[0]["providerFactories"];
   /** Separate background maintenance; never lends the foreground CLI or tool lease. */
   memory?: Pick<ExternalRuntimeMemory, "schedule" | "cancel" | "dispose">;
+}
+
+/** Host and native composition supply the authority belonging to the process that owns the Session. */
+export interface ExternalRuntimeLifecycleDeps extends Omit<
+  ExternalRuntimeServiceDeps,
+  "registerSession" | "releaseSession" | "userTurnStarted" | "userTurnInterrupted"
+> {
+  registerSession(sessionId: string, cwd: string, owner?: number): void | Promise<void>;
+  releaseSession(sessionId: string): void | Promise<void>;
+  userTurnStarted?(sessionId: string): void | Promise<void>;
+  beforeInterrupt(sessionId: string, keepGoal: boolean): void | Promise<void>;
+  captureHistoryWrite(sessionId: string): () => void;
+  /** Acquire native effects for exactly one physical provider round. */
+  openProviderTurn?(sessionId: string, signal: AbortSignal): Promise<() => Promise<void>>;
+  createMainToolDispatch: typeof import("./external-runtime-interactive-tools.js").createExternalMainToolDispatch;
 }

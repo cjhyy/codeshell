@@ -176,7 +176,7 @@ const desktopHost = createDesktopHost(
 setDesktopCredentialFiles(desktopHost.credentialCommand, desktopHost.callBusiness);
 const { listDiskSessions, automation: cron } = desktopHost;
 const mimiRuntime = createMimiRuntimeShell(desktopHost);
-const chromeNativeMessaging = prepareNativeInstance();
+prepareNativeInstance();
 const mainWindows = new Set<BrowserWindow>();
 registerNotificationFallback(
   ipcMain,
@@ -225,12 +225,15 @@ const mimiShell = createMimiPresenceShell({
   navigation: appRendererNavigation,
   mainWindows,
   petIpcReady,
-  attach: (win) => bridge?.attachPetWindow(win),
+  attach: (win) =>
+    bridge?.attachPetWindow(
+      win,
+      () => trustedMimiWindows([win], appRendererNavigation).length === 1,
+    ),
   openOverview: openPetOverviewFromWidget,
   cwd: resolveNoRepoCwd,
 });
 const { ownsDesktopInstance, restoreMainWindow } = bindWorkbenchInstance(
-  chromeNativeMessaging,
   mainWindows,
   preferredMainWindow,
   createWindow,
@@ -257,6 +260,7 @@ const externalRuntime = createNativeExternalRuntime({
     markSessionTaskDirty(sessionId);
   },
   continued: (id) => userContinuedTask(id),
+  goalRead: (id) => void mimiRuntime.notices?.reconcileGoalNotices(id),
   notices: () => mimiRuntime.notices,
 });
 const desktopModules = createDesktopModuleRegistry([externalRuntime]);
@@ -523,7 +527,7 @@ async function createWindow(): Promise<BrowserWindow> {
     // only layer that knows the owning window, whether the project is trusted,
     // and which feature flags are on. The layers below deliberately refuse to
     // default any of it.
-    bridge.setMobileOutputOnline(mobileRemote.onlineDeviceIds().length > 0);
+    bridge.mobileOutput.setViewers(mobileRemote.onlineViewerIds());
     observeWorkerTasks(bridge);
     const externalBridge = bridge;
     desktopModules.start();
@@ -546,13 +550,27 @@ async function createWindow(): Promise<BrowserWindow> {
       }),
     );
 
-    bridge.subscribeOwnedExternalStream((entry) => {
-      mobileOrchestrator.mirrorOwnedExternalStream(entry);
+    bridge.mobileOutput.setMobileSink((output, viewers) => {
+      if (output.type === "stream") {
+        const { sessionId, seq, epoch, event } = output;
+        mobileRemote.sendRawToViewers(
+          viewers,
+          JSON.stringify({ type: "session.stream", sessionId, seq, epoch, event }),
+        );
+      } else if (output.type === "raw") {
+        mobileRemote.sendRawToViewers(viewers, output.line);
+      } else {
+        mobileOrchestrator.mirrorExternalOutputHint(output, viewers);
+      }
+    });
+    bridge.subscribeOwnedExternalStream((entry, hosted) => {
+      if (!hosted) mobileOrchestrator.mirrorOwnedExternalStream(entry);
     });
 
     // Mirror every worker→renderer line onto any connected mobile clients, so
     // the phone sees the same stream (messages, tool summaries, approvals).
-    bridge.subscribeOutbound((line, snapshotEntry) => {
+    bridge.subscribeOutbound((line, snapshotEntry, hosted) => {
+      if (hosted) return;
       if (snapshotEntry) {
         mobileRemote.broadcast({
           type: "session.stream",
@@ -737,7 +755,6 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
           dlog("main", "automation.session.broadcast.failed", { error: String(error) }),
         );
       markSessionTaskDirty(meta.sessionId);
-      taskInboxService.markDirty("automation", meta.cronJobId);
     };
     const onAutomationNotice = (
       notice: import("../host/composition/automation-run.js").AutomationRunNotice,
@@ -757,7 +774,6 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
         desktopNotifications.notifyMissingAutomationResumeTarget(desktopNotifier, job),
     });
     const schedulerReady = cron.start({
-      dirty: (id) => taskInboxService.markDirty("automation", id),
       execute: async (job, signal) => {
         await initialWindowReady;
         signal.throwIfAborted();
@@ -778,7 +794,6 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
             if (jobId === event.job.id) taskInboxAutomationSessions.delete(sessionId);
           }
         }
-        taskInboxService.markDirty("automation", event.job.id);
         const notification = automationLifecycleNotification(event);
         if (!notification) return;
         await publishGatewayControlEvent(notification);
@@ -909,7 +924,6 @@ const { assertRendererSessionAccess, deletingBrowserSessions, rendererBrowserSes
   registerBrowserSessionIpc({
     mainWindows,
     bridge: () => bridge,
-    chromeNativeRegistration: nativeStartup.chromeRegistration,
   });
 const deleteDesktopSession = registerSessionLifecycle({
   desktopHost,
@@ -1044,12 +1058,16 @@ registerWindowTitleBarIpc({ ipcMain, platform: process.platform, windows: () => 
 
 mimiShell.registerIpc();
 
-const { externalRuntimeModelService } = registerExternalRuntimeIpc({
-  callBusiness: desktopHost.callBusiness,
-  externalRuntimeControl: () => externalRuntime.control,
-  externalRuntimeMirror: externalRuntime.mirror,
-  externalRuntimeApprovals: () => externalRuntime.approvals,
-});
+const { externalRuntimeModelService, runWorkbench: runExternalWorkbench } =
+  registerExternalRuntimeIpc({
+    callBusiness: desktopHost.callBusiness,
+    externalRuntimeControl: () => externalRuntime.control,
+    externalRuntimeMirror: externalRuntime.mirror,
+    externalRuntimeApprovals: () => externalRuntime.approvals,
+  });
+desktopHost.setExternalAdmission((request, check) =>
+  runExternalWorkbench(request.method, request.params, request.identity.webContentsId, check),
+);
 const { sweepStaleWorktrees } = registerGitReviewIpc({
   knownGitRoots,
   business: desktopHost.callBusiness,
@@ -1141,6 +1159,7 @@ const {
 });
 let closeActivityHistory: (() => Promise<void>) | undefined;
 registerDesktopOutputHistoryHost({
+  confirmRecoveryHold: desktopHost.confirmRecoveryHold,
   activityHost: desktopHost,
   ipcMain,
   windows: () => [...mainWindows],
@@ -1175,7 +1194,7 @@ taskInboxDisposers.push(
     bridge: () => bridge,
   }),
 );
-backgroundWork.registerBackgroundWorkIpc(ipcMain, mainWindows, () => bridge);
+backgroundWork.registerBackgroundWorkIpc(ipcMain, mainWindows, () => bridge, { hosted: () => externalRuntime.control?.hostedBackground });
 registerNativePluginIpc(ipcMain, mainWindows, () => bridge, resolveNoRepoCwd);
 const operationScope = {
   host: desktopHost,

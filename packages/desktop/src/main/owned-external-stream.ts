@@ -8,7 +8,7 @@ export interface OwnedExternalStreamEntry extends SnapshotEntry {
 
 /** Committed external-runtime events, with or without an owner window (AgentBridge). */
 export interface ExternalSessionStreamListener {
-  event(sessionId: string, event: unknown): void;
+  event(sessionId: string, event: unknown, queuedAtTerminal?: number): void;
   /** The Session's runtime was released: a run it left open will never close. */
   released(sessionId: string): void;
 }

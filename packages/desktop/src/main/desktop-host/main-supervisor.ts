@@ -42,7 +42,9 @@ export class DesktopHostSupervisor {
   private disposePromise?: Promise<void>;
   private cancelTimer?: () => void;
   private readonly restartTimes: number[] = [];
+  private readonly recoveryHolds = new Map<string, string>();
   private readonly readyWaiters = new Set<() => void>();
+  taskRefreshDue?: () => void;
   mimiRulesChanged?: () => void;
   mimiAttentionEvent?: (event: import('../../shared/mimi-attention.js').PetAttentionEvent) => void;
   mimiProjectionUpdate?: (
@@ -167,6 +169,8 @@ export class DesktopHostSupervisor {
         });
       } else if (message?.type === "mimi-rules-changed" && this.ready) {
         this.mimiRulesChanged?.();
+      } else if (message?.type === "task-refresh-due" && this.ready) {
+        this.taskRefreshDue?.();
       } else if (message?.type === "mimi-attention" && this.ready) {
         this.mimiAttentionEvent?.(message.event);
       } else if (message?.type === "mimi-projection" && this.ready) {
@@ -208,6 +212,9 @@ export class DesktopHostSupervisor {
         this.clearTimer();
         this.ready = true;
         // The ordered control pipe delivers authority state to a fresh host before any ports.
+        for (const [sessionId, token] of this.recoveryHolds) {
+          if (!this.post({ type: "output-recovery-fence", sessionId, token, held: true })) return;
+        }
         for (const [sessionId, webContentsId] of this.owners) {
           if (!this.post({ type: "owner", sessionId, webContentsId })) return;
         }
@@ -280,6 +287,28 @@ export class DesktopHostSupervisor {
     return result as T;
   }
 
+  async confirmRecoveryHold(sessionId: string, token: string): Promise<() => void> {
+    if (this.recoveryHolds.has(sessionId)) throw Error("Output recovery already in progress");
+    this.recoveryHolds.set(sessionId, token);
+    const release = () => {
+      if (this.recoveryHolds.get(sessionId) !== token) return;
+      this.recoveryHolds.delete(sessionId);
+      // send() retires a live utility that missed an authority change. Reconnect
+      // replays only outstanding holds before exposing any ports.
+      this.post({ type: "output-recovery-fence", sessionId, token, held: false });
+    };
+    try {
+      await this.waitUntilReady();
+      if (!this.post({ type: "output-recovery-fence", sessionId, token, held: true }) ||
+          await this.request("host/checkOutputRecoveryFence", { sessionId, token }) !== true)
+        throw Error("Host could not confirm the output recovery fence");
+      return release;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
   async waitUntilReady(signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
     if (this.stopped) throw new Error("Desktop Host is unavailable");
@@ -316,6 +345,8 @@ export class DesktopHostSupervisor {
     if (!this.ready || this.stopped) await this.waitUntilReady(signal);
     // Model-backed work owns its cancellation and can outlast a normal data read.
     const waitsForRun =
+      method === "external-runtime/session" ||
+      method === "external-runtime/goal" ||
       (method === "mimi/tasks" &&
         [
           "start",
@@ -474,13 +505,18 @@ export class DesktopHostSupervisor {
     this.generation.abort();
   }
 
-  setOwner(sessionId: string, webContentsId: number | null): void {
+  setOwner(sessionId: string, webContentsId: number | null, externalRelease = false): void {
     if ((this.owners.get(sessionId) ?? null) === webContentsId) return;
     this.invalidateGoalOwners(sessionId, webContentsId);
     this.invalidateReviews(sessionId);
     if (webContentsId === null) this.owners.delete(sessionId);
     else this.owners.set(sessionId, webContentsId);
-    this.post({ type: "owner", sessionId, webContentsId });
+    this.post({
+      type: "owner",
+      sessionId,
+      webContentsId,
+      ...(externalRelease && webContentsId === null ? { externalRelease: true as const } : {}),
+    });
   }
 
   setStreamView(sessionId: string, enabled: boolean): void {

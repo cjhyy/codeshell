@@ -43,6 +43,7 @@ import { ComputerUseSettings } from "./ComputerUseSettings";
 import { MimiSettingsEntry } from "./MimiSettingsEntry";
 import type { MimiSettingsSection } from "../pet/settings/mimiSettingsSections";
 import { CloudAccountSettings } from "./CloudAccountSettings";
+import { NativePluginSettings } from "./NativePluginSettings";
 import { ExtensionsPage } from "../extensions/ExtensionsPage";
 import { ProjectInstructionsSection } from "../project-config/ProjectInstructionsSection";
 import { ProjectOverviewSection } from "./ProjectOverviewSection";
@@ -944,6 +945,7 @@ export function SettingsPage({
               {active === "conversation" && <ConversationSettingsSection />}
               {active === "context" && <ContextSettingsSection />}
               {active === "mobile-remote" && <MobileRemoteSection />}
+              {active === "plugins-skills" && scope === "user" && <NativePluginSettings />}
               {active === "plugins-skills" && (
                 // Settings and the standalone sidebar entry share one complete
                 // manager. Neither path should add a second discovery click.

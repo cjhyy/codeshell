@@ -250,6 +250,7 @@ export {
 export { backgroundJobRegistry } from "./tool-system/builtin/background-jobs.js";
 export {
   observeBackgroundWorkChange,
+  reportBackgroundWorkChange,
   isBackgroundWorkChange,
   type BackgroundWorkChange,
   cancelBackgroundWorkForUI,
@@ -369,6 +370,8 @@ export type {
   ApprovalRequest,
   ApprovalResult,
   ApprovalScope,
+  ArchiveAnchors,
+  ArchiveRangeResult,
   BackgroundAgentCompletedEvent,
   TaskInfo,
 } from "./types.js";
@@ -613,3 +616,11 @@ export {
   sanitizeExternalChangedFilesProvenance,
   sanitizeGitBlobRef,
 } from "./session/external-file-provenance.js";
+
+export {
+  pluginHookDiagnostics,
+  type PluginHookDiagnostic,
+  type PluginHookDiagnostics,
+} from "./plugins/pluginHookIntegrity.js";
+
+export { inspectRuntimePanelApp } from "./panel-apps/installer.js";

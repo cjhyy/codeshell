@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { measureRequestContext } from "./request-context-sizes.js";
 import { Engine } from "./engine.js";
 import { LLMClientBase } from "../llm/client-base.js";
 import { registerProvider } from "../llm/client-factory.js";
@@ -27,6 +28,7 @@ type Scenario = {
   stablePrefix: (number | undefined)[];
   responses: LLMResponse[];
   summaries: number;
+  samples?: ReturnType<typeof measureRequestContext>[];
 };
 const scenarios = new Map<string, Scenario>();
 
@@ -42,6 +44,14 @@ class FakeLedgerClient extends LLMClientBase {
       this.recordUsage(response.usage!, options);
       return response;
     }
+    scenario.samples?.push(
+      measureRequestContext(
+        options.systemPrompt,
+        options.tools ?? [],
+        options.messages,
+        () => false,
+      ),
+    );
     scenario.requests.push(JSON.parse(JSON.stringify(options.messages)) as Message[]);
     scenario.stablePrefix.push(options.promptCache?.stablePrefixMessageCount);
     const response =
@@ -240,12 +250,14 @@ describe("Engine context ledger", () => {
 
   it("keeps every request a prefix of the next across runs and only appends what changed", async () => {
     const sessionId = "s-ledger-prefix";
-    const { requests } = scenario([
+    const state = scenario([
       toolStep("t1"),
       stop("first done"),
       stop("second done"),
       stop("third done"),
     ]);
+    const { requests } = state;
+    state.samples = [];
     const engine = newEngine();
 
     await engine.run("first task", { sessionId, cwd: repo });
@@ -262,6 +274,12 @@ describe("Engine context ledger", () => {
 
     expect(requests).toHaveLength(4);
     expectAppendOnly(requests);
+
+    expect(state.samples.map((s) => s.sync)).toEqual(["snapshot", "none", "update", "none"]);
+    expect(state.samples[2]!.added.memory).toBeGreaterThan(0);
+    expect(state.samples[2]!.added["@update-preamble"]).toBeGreaterThan(0);
+    expect(state.samples[3]!.newLedger).toBe(0);
+    expect(state.samples[3]!.sizes.ledger).toBeGreaterThan(0);
 
     // Run 2: the previous reply, the new task, and one update with only m4.
     const run2 = added(requests, 2);
@@ -436,6 +454,7 @@ describe("Engine context ledger", () => {
       toolStep(`t${i}`, `${i < 5 ? early : "recent payload ".repeat(10)}${i}`, i < 9 ? 2000 : 5000),
     );
     const state = scenario([...steps, stop("done after compaction"), stop("next run done")]);
+    state.samples = [];
     const engine = newEngine({ maxContextTokens: 10_000 });
 
     await engine.run("force summary compaction", { sessionId, cwd: repo });
@@ -455,6 +474,9 @@ describe("Engine context ledger", () => {
       // The rewrite dropped the context; the very next request carries it
       // again, once, as a full snapshot at the tail.
       const request = requests[index]!;
+      const sample = state.samples[index]!;
+      expect(sample.sync).toBe("snapshot");
+      expect(sample.newLedger).toBe(sample.sizes.ledger);
       expect(withContext(request)).toHaveLength(1);
       expect(withContext(request)[0]).toBe(request.at(-1)!);
       expect(textOf(request.at(-1)!)).not.toContain(LEDGER_UPDATE_PREAMBLE);

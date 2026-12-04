@@ -22,6 +22,7 @@ interface Lease {
 export class ExternalRuntimeWorkspaceLeases {
   private readonly leases = new Map<string, Lease>();
   private next = 0;
+  private closed = false;
 
   constructor(private readonly withWorkspaceMutation: WithWorkspaceMutation) {}
 
@@ -29,32 +30,39 @@ export class ExternalRuntimeWorkspaceLeases {
     sessionId: string,
     callerWebContentsId?: number,
   ): Promise<{ lease: string; runtime: boolean }> {
+    if (this.closed) return Promise.reject(new Error("workspace mutation lease expired"));
     const lease = `workspace-${++this.next}`;
-    return new Promise((resolve, reject) => {
-      let begun = false;
-      let end!: () => void;
-      const ended = new Promise<void>((release) => (end = release));
-      const settled = this.withWorkspaceMutation(
-        sessionId,
-        async (beforePersist) => {
-          begun = true;
-          this.leases.set(lease, { ...(beforePersist ? { beforePersist } : {}), end, settled });
-          resolve({ lease, runtime: beforePersist !== undefined });
-          await ended;
-        },
-        callerWebContentsId,
-      ).then(
-        () => undefined,
-        (error: unknown) => {
-          if (!begun) reject(error);
-        },
-      );
-    });
+    const ready = Promise.withResolvers<{ lease: string; runtime: boolean }>();
+    const ended = Promise.withResolvers<void>();
+    // Register before queuing. Disconnect can retire a lease that is still waiting for its slot.
+    const held: Lease = { end: ended.resolve, settled: Promise.resolve() };
+    this.leases.set(lease, held);
+    held.settled = this.withWorkspaceMutation(
+      sessionId,
+      async (beforePersist) => {
+        if (this.closed) throw new Error("workspace mutation lease expired");
+        held.beforePersist = beforePersist;
+        ready.resolve({ lease, runtime: beforePersist !== undefined });
+        await ended.promise;
+      },
+      callerWebContentsId,
+    )
+      .catch(ready.reject)
+      .finally(() => this.leases.delete(lease));
+    return ready.promise;
+  }
+
+  /** The peer can disappear without sending end, including while a second begin is queued. */
+  async close(): Promise<void> {
+    this.closed = true;
+    const held = [...this.leases.values()];
+    for (const entry of held) entry.end();
+    await Promise.all(held.map((entry) => entry.settled));
   }
 
   async beforePersist(lease: string): Promise<void> {
     const held = this.leases.get(lease);
-    if (!held) throw new Error("workspace mutation lease expired");
+    if (this.closed || !held) throw new Error("workspace mutation lease expired");
     await held.beforePersist?.();
   }
 

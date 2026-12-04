@@ -378,11 +378,12 @@ describe("Settings executable Hook RAW provenance", () => {
       const fs = require('node:fs');
       const state = new Int32Array(workerData.shared);
       const fd = fs.openSync(workerData.path, 'r+');
-      Atomics.store(state, 0, 1);
       while (Atomics.load(state, 0) !== 2) {
         fs.ftruncateSync(fd, workerData.size - 4096);
         fs.writeSync(fd, Buffer.alloc(4096, 0x20), 0, 4096, workerData.size - 4096);
         Atomics.add(state, 1, 1);
+        // Publish readiness only after the first complete mutation.
+        Atomics.compareExchange(state, 0, 0, 1);
       }
       fs.closeSync(fd);
     `,

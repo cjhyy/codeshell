@@ -60,7 +60,7 @@ export class ChannelAdapterLoadError extends Error {
 }
 
 /**
- * Load and construct exactly one configured adapter. CLI and host applications
+ * Load and construct exactly one configured adapter. Desktop and other host applications
  * should prefer this entry so constructor/configuration failures happen during
  * startup instead of on the first message.
  */

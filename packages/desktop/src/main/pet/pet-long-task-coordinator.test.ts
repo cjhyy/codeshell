@@ -1464,6 +1464,53 @@ describe("PetLongTaskCoordinator", () => {
     expect(h.closed).toEqual([{ id: launch.taskId, status: "completed" }]);
   });
 
+  test("an empty provider refusal interrupts delegated work and retains its reason", async () => {
+    const h = await harness();
+    const launch = await h.coordinator.startDelegation({
+      clientMessageId: "message-provider-stop",
+      task: "Summarize the report",
+      workspacePath: "/work/app",
+    });
+    h.tick(2_000);
+    await h.stream(launch.sessionId, {
+      type: "turn_complete",
+      reason: "completed",
+      text: "",
+      outcome: { didWork: false, backgroundPending: false, modelStop: "refused" },
+    });
+    expect(h.store.get(launch.taskId)).toMatchObject({
+      status: "interrupted",
+      waitingFor: "The model declined the work session request",
+    });
+    expect(h.closed).toEqual([]);
+  });
+
+  test("a Codex wait is visible and clears only after the same delegated run resumes", async () => {
+    const h = await harness();
+    const launch = await h.coordinator.startDelegation({
+      clientMessageId: "codex-status",
+      task: "Read notes",
+      workspacePath: "/work/app",
+    });
+    await h.stream(launch.sessionId, { type: "runtime_thread_status", status: "waiting_input" });
+    expect(h.store.get(launch.taskId)).toMatchObject({
+      status: "waiting",
+      phase: "waiting-user",
+      runtimeWait: "input",
+    });
+    await h.stream(launch.sessionId, {
+      type: "runtime_background_terminals",
+      terminals: [{ processId: "term" }],
+      hasMore: false,
+    });
+    expect(h.store.get(launch.taskId)?.status).toBe("waiting");
+    await h.stream(launch.sessionId, { type: "runtime_thread_status", status: "active" });
+    expect(h.store.get(launch.taskId)).toMatchObject({ status: "running", phase: "executing" });
+    expect(h.store.get(launch.taskId)?.runtimeWait).toBeUndefined();
+    await h.stream(launch.sessionId, { type: "turn_complete", reason: "completed", text: "Read." });
+    expect(h.store.get(launch.taskId)?.status).toBe("completed");
+  });
+
   test("does not report a run-limit stop as ordinary completion", async () => {
     const h = await harness();
     const launch = await h.coordinator.startDelegation({

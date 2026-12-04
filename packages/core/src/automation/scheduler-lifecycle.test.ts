@@ -11,7 +11,6 @@ test("new jobs never reuse a deleted identity or its memory/profile", async () =
   const file = join(dir, "cron.json");
   const first = new CronScheduler(new CronStore(file));
   const second = new CronScheduler(new CronStore(file));
-  first.setExecutionEnabled(false);
   second.setExecutionEnabled(false);
   try {
     const original = first.create("project A private report", "1h", "summarize project A", {
@@ -19,7 +18,7 @@ test("new jobs never reuse a deleted identity or its memory/profile", async () =
       once: true,
     });
     first.setExecutor(async () => {});
-    first.runNow(original.id);
+    expect(first.runNow(original.id)).toBe(true);
     await Promise.resolve();
     expect(first.get(original.id)).toBeUndefined();
     first.stopAll();

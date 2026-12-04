@@ -30,7 +30,7 @@ extended through actual Desktop/WS/CLI, browser and file-transfer boundaries.
   raw originals and provider context, backs up projections, requires an explicit
   historical-gap acknowledgement, and retires old cursors, approvals and queued
   sends. It executes no model or tool. Unsupported or unexplained mismatches stay
-  blocked. The recovery follow-up is in progress and is **not installed yet**.
+  blocked. This was the installation state on October 29. Subsequent mobile recovery work reached rc.5; the 0.12 final candidate still requires physical-device and weak-network verification.
 - The follow-up also journals future external background/cold-Goal notifications
   and starts the worker before the fixed archive-marker migration query. The
   previous cold-start path silently dropped that query and waited 120 seconds.

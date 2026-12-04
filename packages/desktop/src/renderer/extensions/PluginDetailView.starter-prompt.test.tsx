@@ -214,6 +214,32 @@ describe("PluginDetailView native plugins", () => {
     return container;
   }
 
+  test("shows why plugin hooks were skipped, including plugins with no runnable hooks", async () => {
+    const plugin = detail({ state: "pending" });
+    const container = await render({
+      getPluginDetail: async () => ({
+        ...plugin,
+        content: {
+          ...plugin.content,
+          hookDiagnostics: [
+            { rawEvent: "Stop", reason: "missing-file", path: "scripts/save.js" },
+            { rawEvent: "FutureEvent", reason: "unsupported-event" },
+            { rawEvent: "Stop", reason: "unsupported-type", hookType: "prompt" },
+          ],
+        },
+      }),
+    });
+    const text = textOf(container);
+    for (const value of [
+      "脚本缺失",
+      "scripts/save.js",
+      "FutureEvent",
+      "不支持此 hook 事件",
+      "prompt",
+    ])
+      expect(text).toContain(value);
+  });
+
   test("a plugin waiting for approval shows what it declares and one approval, and runs nothing", async () => {
     const nativePluginRuntime = mock(async () => ({ kind: "loaded", plugins: [] }));
     const container = await render({

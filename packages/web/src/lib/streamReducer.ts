@@ -164,6 +164,27 @@ export function runStateForReason(reason: string): RunState {
   }
 }
 
+/** User-facing observations from an external thread. No action or wake is implied. */
+export function runtimeObservationText(event: Record<string, unknown>): string | undefined {
+  if (event.type === "runtime_thread_status") {
+    switch (event.status) {
+      case "waiting_approval": return "Codex 正在等你审批。";
+      case "waiting_input": return "Codex 正在等你输入。";
+      case "system_error": return "Codex 报告了线程错误。";
+      case "active": return "Codex 已继续运行。";
+      default: return;
+    }
+  }
+  if (event.type !== "runtime_background_terminals" || !Array.isArray(event.terminals)) return;
+  const labels = event.terminals.slice(0, 16).flatMap((item: unknown) => {
+    if (!item || typeof item !== "object" || !("processId" in item) || typeof item.processId !== "string" ||
+      !/^[a-zA-Z0-9._:-]{1,128}$/.test(item.processId)) return [];
+    return ["pid" in item && typeof item.pid === "number" && Number.isSafeInteger(item.pid) && item.pid > 0
+      ? `${item.processId}（PID ${item.pid}）` : item.processId];
+  });
+  return labels.length ? `Codex 后台终端：${labels.join("、")}${event.hasMore === true ? " 等" : ""}` : undefined;
+}
+
 /** Unwrap an incoming line into the inner StreamEvent, or null if it isn't an
  *  agent/streamEvent envelope. Accepts both the JSON-RPC notification shape
  *  ({method, params:{event, sessionId}}) and a bare event (replay convenience). */
@@ -498,6 +519,22 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
       return { ...s, liveByAgent: rest, items };
     }
 
+    case "runtime_thread_status":
+    case "runtime_background_terminals": {
+      if (event.agentId) return s;
+      const text = runtimeObservationText(event);
+      if (!text) return s;
+      const [id, next] = freshId("runtime");
+      const run =
+        event.type === "runtime_thread_status" &&
+        (event.status === "waiting_approval" || event.status === "waiting_input")
+          ? "waiting"
+          : event.type === "runtime_thread_status" && event.status === "active"
+            ? "running"
+            : s.run;
+      return { ...next, run, items: [...s.items, { kind: "system", id, text }] };
+    }
+
     case "turn_complete": {
       const reason = (event.reason as string) ?? "completed";
       const key = agentKey(event);
@@ -510,6 +547,15 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
       // state — the parent turn is still running (mirrors renderer App.tsx).
       if (event.agentId) {
         return { ...s, liveByAgent: rest, items };
+      }
+      const outcome = event.outcome as { modelStop?: unknown } | undefined;
+      const stop = reason === "completed" && outcome?.modelStop;
+      if (stop === "refused" || stop === "filtered") {
+        const text = stop === "refused" ? "模型拒绝了这次请求。" : "模型提供方过滤了这次回复。";
+        const [fallbackId, next] = freshId("model-stop");
+        const id = typeof event.runId === "string" ? `model-stop-${event.runId}` : fallbackId;
+        if (!items.some((item) => item.id === id)) items.push({ kind: "system", id, text });
+        return { ...next, liveByAgent: rest, items, run: "idle" };
       }
       return { ...s, liveByAgent: rest, items, run: runStateForReason(reason) };
     }

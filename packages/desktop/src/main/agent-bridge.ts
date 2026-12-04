@@ -1,3 +1,4 @@
+import { OutputAudienceConnections } from "./output-audience-connections.js";
 import { isRootMigrationReply, rootMigrationRequestPrefix } from "../shared/project-migration.js";
 import {
   handleRendererCommand,
@@ -57,6 +58,7 @@ import {
   MainOutputPublisher,
   type MainOutputSource,
 } from "./main-output-publisher.js";
+import { WorkerSteerReadiness, type HostWorkerRequestOptions } from "./worker-steer-readiness.js";
 import { WorkerRunOwnership } from "./worker-run-ownership.js";
 import { createRequire } from "node:module";
 import { resolveNoRepoCwd } from "./no-repo-cwd.js";
@@ -93,7 +95,6 @@ import { HostActionHandlers, type HostActionHandler } from "./host-action-dispat
 import {
   browserRuntime,
   builtInBrowserHandoffGrants,
-  chromeExtensionRuntimeService,
   annotateBrowserRuntimeStreamEvent,
   beginBrowserRunForStartedRun,
   cancelBrowserActionsForStoppedRun,
@@ -290,6 +291,7 @@ export class AgentBridge implements PetStateBridge {
     this.externalGoalRpcHandler = handler;
   }
 
+  private readonly steerReadiness = new WorkerSteerReadiness();
   private readonly webConfiguration = new WebConfigurationGate();
   /** Transport-agnostic worker driver (spawn / framing / correlation). */
   private readonly core: DesktopWorkerDriver;
@@ -340,24 +342,21 @@ export class AgentBridge implements PetStateBridge {
     report: (event, details) => dlog("bridge", event, details),
   };
   private forwardedStreamEvents = 0;
-  private mobileReceivesDeltas = false;
+  private readonly audiences = new OutputAudienceConnections(
+    (bindings) => this.core.hostedOutput?.setOutputAudiences(bindings),
+    (id) => this.panelOwnerWebContentsId(id),
+  );
+  readonly mobileOutput: Pick<OutputAudienceConnections, "setViewers" | "setMobileSink"> = this.audiences;
   private deltaReaders = new Map<string, number>();
   private mimiSessionId?: string;
   private petWindows = new Set<BrowserWindow>();
 
   private updateDeltaInterest(): void {
-    this.core.hostedOutput?.setDeltaInterest(this.mobileReceivesDeltas, [
-      ...this.deltaReaders.keys(),
-      ...(this.mimiSessionId && this.petWindows.size ? [this.mimiSessionId] : []),
-    ]);
-  }
-  setMobileOutputOnline(online: boolean): void {
-    this.mobileReceivesDeltas = online;
-    this.updateDeltaInterest();
+    this.core.hostedOutput?.setDeltaInterest(false, [...this.deltaReaders.keys()]);
   }
   setMimiSession(id: string): void {
     this.mimiSessionId = id;
-    this.updateDeltaInterest();
+    this.audiences.setMimiSession(id);
   }
   ownsMimiDocument(ownerId: number, sessionId: string) {
     return (
@@ -366,13 +365,12 @@ export class AgentBridge implements PetStateBridge {
     );
   }
 
-  attachPetWindow(window: BrowserWindow): void {
+  attachPetWindow(window: BrowserWindow, authorized: () => boolean): void {
     this.attachWindow(window);
     this.petWindows.add(window);
-    this.updateDeltaInterest();
+    this.audiences.attach(window, authorized);
     window.once("closed", () => {
       this.petWindows.delete(window);
-      this.updateDeltaInterest();
     });
   }
 
@@ -383,11 +381,11 @@ export class AgentBridge implements PetStateBridge {
    * the renderer's single run/permission path rather than a second runtime.
    */
   private readonly outboundTaps = new Set<
-    (line: string, snapshotEntry?: SnapshotEntry & { sessionId: string; epoch: string }) => void
+    (line: string, snapshotEntry?: SnapshotEntry & { sessionId: string; epoch: string }, hosted?: boolean) => void
   >();
   // Kept separate from worker taps: native streams, RPC replies and approvals
   // must not be duplicated or impersonated by an in-Main producer.
-  private readonly ownedExternalTaps = new Set<(entry: OwnedExternalStreamEntry) => void>();
+  private readonly ownedExternalTaps = new Set<(entry: OwnedExternalStreamEntry, hosted?: boolean) => void>();
   /** Every committed external-runtime event, owner window or not (Mimi notices). */
   private readonly externalSessionTaps = new Set<ExternalSessionStreamListener>();
   private readonly ownedExternalOutputSources = new Map<string, MainOutputSource>();
@@ -482,7 +480,7 @@ export class AgentBridge implements PetStateBridge {
       sessionId: string,
       webContentsId: number,
     ) => void,
-    onSessionPanelOwnerChanged?: (sessionId: string, webContentsId: number | null) => void,
+    onSessionPanelOwnerChanged?: (sessionId: string, webContentsId: number | null, externalRelease?: boolean) => void,
     private readonly onSessionsChanged?: (ids: string[]) => void,
     private readonly onUserRunAccepted?: (id: string) => void,
     createDriver: (options: WorkerBridgeCoreOptions) => DesktopWorkerDriver = (options) =>
@@ -576,6 +574,7 @@ export class AgentBridge implements PetStateBridge {
       },
     });
     this.core.subscribeLines((line) => this.handleWorkerLine(line));
+    this.core.hostedOutput?.onAudienceOutput((outputs) => this.audiences.deliver(outputs));
     this.core.hostedOutput?.onOutput((frame) => this.observeHostedOutput(frame));
     this.core.hostedOutput?.setIngress({
       prepare: (request, current) => this.admitWorkbenchCommand(request, current),
@@ -641,6 +640,7 @@ export class AgentBridge implements PetStateBridge {
     const message = parsedLine.message as
       | { method?: unknown; params?: unknown; id?: unknown }
       | undefined;
+    if (this.steerReadiness.consume(message)) return;
     if (consumeWorkerPerfLine(message)) return;
     if (message?.method === "host/backgroundWorkChanged") {
       if (message.id === undefined && isBackgroundWorkChange(message.params))
@@ -708,13 +708,8 @@ export class AgentBridge implements PetStateBridge {
     if (!this.core.hostedOutput) this.snapshots.onWorkerExit(ids);
   }
 
-  private observeHostedOutput({ origin, envelope, line }: OutputPublication): void {
+  private observeHostedOutput({ origin, envelope, line, queuedAtTerminal }: OutputPublication): void {
     const { sessionId, event, seq, epoch } = envelope;
-    if (sessionId === this.mimiSessionId) {
-      for (const window of this.petWindows) {
-        if (!window.isDestroyed()) window.webContents.send("agent:streamEvent", envelope);
-      }
-    }
     if (origin === "worker") {
       if (!line) return;
       const parsed = parseWorkerLine(line);
@@ -724,7 +719,7 @@ export class AgentBridge implements PetStateBridge {
       const entry = seq !== undefined && epoch ? { sessionId, event, seq, epoch } : undefined;
       for (const tap of this.outboundTaps) {
         try {
-          tap(line, entry);
+          tap(line, entry, true);
         } catch {
           /* read-only observer */
         }
@@ -734,22 +729,23 @@ export class AgentBridge implements PetStateBridge {
     this.workerRuns.observeExternal(sessionId, event);
     observeComputerUseRunEvent(sessionId, event);
     if (origin !== "owned" || seq === undefined || !epoch) return;
-    const ownerWebContentsId = this.panelOwnerWebContentsId(sessionId);
     for (const listener of this.externalSessionTaps) {
       try {
-        listener.event(sessionId, event);
+        listener.event(sessionId, event, queuedAtTerminal);
       } catch {
         /* read-only observer */
       }
     }
-    if (ownerWebContentsId !== undefined)
+    const ownerWebContentsId = this.panelOwnerWebContentsId(sessionId);
+    if (ownerWebContentsId !== undefined) {
       for (const tap of this.ownedExternalTaps) {
         try {
-          tap({ sessionId, event, seq, epoch, ownerWebContentsId });
+          tap({ sessionId, event, seq, epoch, ownerWebContentsId }, true);
         } catch {
           /* read-only observer */
         }
       }
+    }
   }
 
   /** Lazily build the disk-backed SessionManager used for no-worker fallbacks. */
@@ -2008,35 +2004,18 @@ export class AgentBridge implements PetStateBridge {
   requestWorker(
     method: string,
     params: Record<string, unknown>,
-    options: {
-      settleOnExit?: boolean;
-      failFast?: boolean;
-      waitForRunCompletion?: boolean;
-      meta: WorkerFrameMeta;
-    },
+    options: HostWorkerRequestOptions,
   ): Promise<{ ok: true; result: unknown } | { ok: false; message: string; code?: number }>;
   requestWorker(
     method: string,
     params: Record<string, unknown>,
     timeoutMs: number,
-    options: {
-      settleOnExit?: boolean;
-      failFast?: boolean;
-      waitForRunCompletion?: boolean;
-      meta: WorkerFrameMeta;
-    },
+    options: HostWorkerRequestOptions,
   ): Promise<{ ok: true; result: unknown } | { ok: false; message: string; code?: number }>;
   async requestWorker(
     method: string,
     params: Record<string, unknown>,
-    timeoutOrOptions:
-      | number
-      | {
-          settleOnExit?: boolean;
-          failFast?: boolean;
-          waitForRunCompletion?: boolean;
-          meta: WorkerFrameMeta;
-        },
+    timeoutOrOptions: number | HostWorkerRequestOptions,
     /**
      * Opt-in lifecycle tracking for host-owned requests:
      *   settleOnExit — worker exit settles the correlation immediately;
@@ -2045,19 +2024,16 @@ export class AgentBridge implements PetStateBridge {
      *     after runAccepted it waits for the real result or worker exit.
      * Default OFF so existing callers keep the old inject-then-wait semantics.
      */
-    maybeOptions?: {
-      settleOnExit?: boolean;
-      failFast?: boolean;
-      waitForRunCompletion?: boolean;
-      meta: WorkerFrameMeta;
-    },
+    maybeOptions?: HostWorkerRequestOptions,
   ): Promise<{ ok: true; result: unknown } | { ok: false; message: string; code?: number }> {
     const timeoutMs = typeof timeoutOrOptions === "number" ? timeoutOrOptions : 120_000;
     const options = typeof timeoutOrOptions === "number" ? maybeOptions! : timeoutOrOptions;
     const privateMigration =
-      method === Methods.MigrateSessionMainRoot || method === Methods.CompleteSessionMainRootMigration;
+      method === Methods.MigrateSessionMainRoot ||
+      method === Methods.CompleteSessionMainRootMigration;
     const id =
-      (privateMigration ? rootMigrationRequestPrefix : "desktop-pet-host-") + ++this.petHostRequestId;
+      (privateMigration ? rootMigrationRequestPrefix : "desktop-pet-host-") +
+      (options.onSteerReady ? randomUUID() : ++this.petHostRequestId);
     // Ordinary requests use consume: false — the response line still flows to renderer + taps, like
     // any other worker output. failFast defaults unset — a dropped send waits out
     // the timeout, matching the old inject-then-wait semantics.
@@ -2068,16 +2044,23 @@ export class AgentBridge implements PetStateBridge {
     // ("Mimi 正在整理…" forever; WeChat messages never answered).
     const ensureWorker = method === "agent/run";
     const cwd = typeof params.cwd === "string" ? params.cwd : undefined;
-    const outcome = await this.core.request(method, params, {
+    const outcome = await this.steerReadiness.request(
       id,
-      timeoutMs,
-      meta: options.meta,
-      ...(privateMigration ? { consume: true, settleOnExit: true, failFast: true } : {}),
-      ...(options.settleOnExit ? { settleOnExit: true } : {}),
-      ...(options.failFast ? { failFast: true } : {}),
-      ...(options.waitForRunCompletion ? { waitForRunCompletion: true } : {}),
-      ...(ensureWorker ? { ensureWorker: true, ...(cwd ? { ensureWorkerCwd: cwd } : {}) } : {}),
-    });
+      method,
+      params,
+      options.onSteerReady,
+      (input) =>
+        this.core.request(method, input, {
+          id,
+          timeoutMs,
+          meta: options.meta,
+          ...(privateMigration ? { consume: true, settleOnExit: true, failFast: true } : {}),
+          ...(options.settleOnExit ? { settleOnExit: true } : {}),
+          ...(options.failFast ? { failFast: true } : {}),
+          ...(options.waitForRunCompletion ? { waitForRunCompletion: true } : {}),
+          ...(ensureWorker ? { ensureWorker: true, ...(cwd ? { ensureWorkerCwd: cwd } : {}) } : {}),
+        }),
+    );
     if (method === "agent/run") {
       if (
         outcome.status === "sendFailed" ||
@@ -2212,13 +2195,12 @@ export class AgentBridge implements PetStateBridge {
   }
 
   /** Release a runtime's authority without deleting its business Session output. */
-  private releaseSessionResources(sessionId: string): void {
+  private releaseSessionResources(sessionId: string, externalRelease = false): void {
     forgetHostSessionMaps(this.sessionCwd, this.hostReservations, sessionId);
     getSessionCwdIndex().forget(sessionId);
-    this.panelHostWindowRoutes.forgetSession(sessionId);
+    this.panelHostWindowRoutes.forgetSession(sessionId, externalRelease);
     browserRuntime.close(interactiveBrowserRuntimeOwner(sessionId));
     builtInBrowserHandoffGrants.clearSession(sessionId);
-    chromeExtensionRuntimeService.forgetSession(sessionId);
     forgetSessionBucket(sessionId);
   }
 
@@ -2380,7 +2362,7 @@ export class AgentBridge implements PetStateBridge {
    * make the renderer discard new output as already applied.
    */
   releaseExternalSession(sessionId: string): void {
-    this.releaseSessionResources(sessionId);
+    this.releaseSessionResources(sessionId, true);
     for (const listener of this.externalSessionTaps) {
       try {
         listener.released(sessionId);
@@ -2550,6 +2532,7 @@ export class AgentBridge implements PetStateBridge {
     tap: (
       line: string,
       snapshotEntry?: SnapshotEntry & { sessionId: string; epoch: string },
+      hosted?: boolean,
     ) => void,
     deltaSession?: string,
   ): () => void {
@@ -2577,7 +2560,7 @@ export class AgentBridge implements PetStateBridge {
   }
 
   /** Observe the same committed snapshot entry delivered to its Desktop owner. */
-  subscribeOwnedExternalStream(tap: (entry: OwnedExternalStreamEntry) => void): () => void {
+  subscribeOwnedExternalStream(tap: (entry: OwnedExternalStreamEntry, hosted?: boolean) => void): () => void {
     this.ownedExternalTaps.add(tap);
     return () => this.ownedExternalTaps.delete(tap);
   }
@@ -2686,7 +2669,11 @@ export class AgentBridge implements PetStateBridge {
     sessionId: string,
     project: SessionProjectBinding,
     mainRoot: string,
-    authority: { workspaceContext: WorkspaceContext; projectTrusted: boolean; commitTicket?: string },
+    authority: {
+      workspaceContext: WorkspaceContext;
+      projectTrusted: boolean;
+      commitTicket?: string;
+    },
   ): Promise<MigrateSessionMainRootResult> {
     if (!this.core.canSend()) {
       // Starting a worker with no resident Engine lets it mint the same
@@ -2874,9 +2861,9 @@ export class AgentBridge implements PetStateBridge {
   }
 
   /** External interactive streams retain their exact owning window. */
-  ingestOwnedExternalEvent(sessionId: string, event: unknown): void {
+  ingestOwnedExternalEvent(sessionId: string, event: unknown, queuedAtTerminal?: number): void {
     if (this.core.hostedOutput) {
-      this.submitOutput({ type: "publish", sessionId, event, owned: true });
+      this.submitOutput({ type: "publish", sessionId, event, owned: true, queuedAtTerminal });
       return;
     }
     try {
@@ -2897,7 +2884,7 @@ export class AgentBridge implements PetStateBridge {
         // provider/tool work. It is now safe to bind without a legacy cutover.
         this.bindOwnedExternalOutputSource(sessionId);
       }
-      this.publishOwnedExternalEvent(sessionId, event);
+      this.publishOwnedExternalEvent(sessionId, event, queuedAtTerminal);
     } catch (error) {
       if ((error as { coverageIncomplete?: boolean }).coverageIncomplete)
         this.publishOwnedExternalEvent(sessionId, {
@@ -2922,7 +2909,7 @@ export class AgentBridge implements PetStateBridge {
     );
   }
 
-  private publishOwnedExternalEvent(sessionId: string, event: unknown): boolean {
+  private publishOwnedExternalEvent(sessionId: string, event: unknown, queuedAtTerminal?: number): boolean {
     this.workerRuns.observeExternal(sessionId, event);
     observeComputerUseRunEvent(sessionId, event);
     const entry = publishOwnedExternalStream(
@@ -2934,7 +2921,7 @@ export class AgentBridge implements PetStateBridge {
     );
     for (const listener of entry ? this.externalSessionTaps : []) {
       try {
-        listener.event(sessionId, entry!.event);
+        listener.event(sessionId, entry!.event, queuedAtTerminal);
       } catch {
         // Read-only observers cannot turn a committed output into a retry.
       }

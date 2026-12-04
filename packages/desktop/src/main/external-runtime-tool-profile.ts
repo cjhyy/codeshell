@@ -19,6 +19,11 @@ import {
   type ExternalRuntimeMimiHost,
 } from "./external-runtime-mimi-tools.js";
 
+import {
+  type createExternalMainToolDispatch,
+  delegateExternalMainTools,
+} from "./external-runtime-interactive-tools.js";
+
 /** Main-owned restriction for a capability's external runtime. Never accepted over IPC. */
 export interface ExternalRuntimeToolProfile {
   id: string;
@@ -35,12 +40,21 @@ export interface ExternalRuntimeToolProfile {
   maxToolCalls?: number;
 }
 
+/** External sessions discover the browser from a capability bit. The bridges stay in Main. */
+export function externalToolHostContext(context: Partial<ToolContext>): Partial<ToolContext> {
+  const { browser, panels: _panels, injectCredentialToBrowser: _inject, ...host } = context;
+  return { ...host, delegatedBrowserAvailable: !!browser || context.delegatedBrowserAvailable === true };
+}
+
 /** Compose one capability's catalog, reviewed exposure and matching tool grants together. */
 export function createExternalRuntimeToolSurface(options: {
   toolProfile?: ExternalRuntimeToolProfile;
   hostToolsEnabled: boolean;
   planMode: boolean;
   sessionId: string;
+  createMainToolDispatch: typeof createExternalMainToolDispatch;
+  mainToolBindings: Parameters<typeof createExternalMainToolDispatch>[1];
+  captureMainToolAuthority(): () => boolean;
   mimiHost(): ExternalRuntimeMimiHost | undefined;
   readGoal(): GoalConfig | undefined;
   assertActive(): void;
@@ -56,8 +70,18 @@ export function createExternalRuntimeToolSurface(options: {
   // The registry contains the full catalog. SessionToolHost intersects it
   // with the reviewed exposure policy and the current capability settings;
   // registration alone never grants external access.
+  const catalog = toolProfile?.catalog ?? [...BUILTIN_TOOLS, ...CODING_TOOLS];
   const registry = new ToolRegistry({
-    toolCatalog: toolProfile?.catalog ?? [...BUILTIN_TOOLS, ...CODING_TOOLS],
+    toolCatalog: toolProfile
+      ? catalog
+      : delegateExternalMainTools(
+          catalog,
+          options.createMainToolDispatch(
+            catalog,
+            options.mainToolBindings,
+            options.captureMainToolAuthority,
+          ),
+        ),
   });
   // Plan mode blocks them (not in PLAN_MODE_ALLOWED_TOOLS), so neither tools nor guidance.
   // Known limitation: read once per start, so a runtime started before Main's

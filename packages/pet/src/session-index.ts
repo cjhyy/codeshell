@@ -363,6 +363,21 @@ export class SessionIndex {
           completionKind: undefined,
           terminal: undefined,
         };
+      case "runtime_thread_status": {
+        const wait = event.status === "waiting_approval" || event.status === "waiting_input";
+        return {
+          ...next,
+          phase: wait ? "waiting-decision" : "model",
+          summary:
+            event.status === "waiting_approval"
+              ? "Codex 等待审批"
+              : event.status === "waiting_input"
+                ? "Codex 等待输入"
+                : event.status === "system_error"
+                  ? "Codex 线程出错"
+                  : "Codex 已继续运行",
+        };
+      }
       case "context_compact":
         return {
           ...next,
@@ -390,7 +405,8 @@ export class SessionIndex {
             terminal: undefined,
           };
         }
-        const status = terminalStatus(event.reason);
+        const modelStop = event.reason === "completed" ? event.outcome?.modelStop : undefined;
+        const status = modelStop ? "failed" : terminalStatus(event.reason);
         return {
           ...next,
           runState: current.queueDepth > 0 ? "queued" : "terminal",
@@ -398,11 +414,15 @@ export class SessionIndex {
           summary:
             current.queueDepth > 0
               ? "队列中"
-              : status === "completed"
-                ? "本轮已完成"
-                : event.reason === "max_turns"
-                  ? "预算已用尽，任务未完成"
-                  : "运行已结束",
+              : modelStop === "filtered"
+                ? "本轮受阻：模型提供方过滤了这次回复"
+                : modelStop === "refused"
+                  ? "本轮受阻：模型拒绝了这次请求"
+                  : status === "completed"
+                    ? "本轮已完成"
+                    : event.reason === "max_turns"
+                      ? "预算已用尽，任务未完成"
+                      : "运行已结束",
           completionKind: undefined,
           terminal:
             current.queueDepth > 0

@@ -19,7 +19,9 @@ export type PluginAutomationTemplateDescriptor = PluginAutomationTemplate & {
   revision: string;
 };
 
-export interface PluginContentInventory {
+import type { PluginHookDiagnostic, PluginHookDiagnostics } from "./pluginHookIntegrity.js";
+
+export interface PluginContentInventory extends PluginHookDiagnostics {
   /** skills/<name>/SKILL.md — name + frontmatter description when present. */
   skills: { name: string; description?: string }[];
   /** commands/<name>.md */
@@ -117,9 +119,13 @@ export function describePluginContent(
       return [];
     }
   })();
+  const hookDiagnostics: PluginHookDiagnostic[] = [];
   const hooks: PluginHookEntry[] = (() => {
     try {
-      return listPluginHooks().filter(
+      return listPluginHooks([], (key, items, name) => {
+        if (installKey !== undefined ? key === installKey : name === pluginName)
+          hookDiagnostics.push(...items);
+      }).filter(
         (h) => h.plugin === pluginName && (installKey === undefined || h.installKey === installKey),
       );
     } catch {
@@ -140,6 +146,7 @@ export function describePluginContent(
     commands: listMdNames(installPath, "commands"),
     agents: listMdNames(installPath, "agents"),
     hooks,
+    ...(hookDiagnostics.length ? { hookDiagnostics } : {}),
     ...(hookReview ? { hookReview } : {}),
     mcpServers,
     automationTemplates: (manifest?.automations?.templates ?? []).map((template) => ({

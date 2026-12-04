@@ -40,6 +40,7 @@ export interface PetNotificationSettingsView {
   heartbeat?: { enabled: boolean; activeHours: { start: string; end: string } };
   /** Fixed local times the digest goes out at, sorted; empty: as soon as allowed. */
   digestSlots?: string[];
+  openHosts?: string[];
   /**
    * The owner's temporary snooze end (epoch ms), as stored: until then only
    * decisions are pushed. Absent: none; a past instant no longer applies.
@@ -81,6 +82,7 @@ export interface PetNoticesState {
 
 /** What kind of trigger a rule is, as the rule list groups it. */
 export type PetNoticeRuleKind =
+  | "binding"
   | "session"
   | "all-sessions"
   | "schedule"
@@ -93,7 +95,13 @@ export type PetNoticeRuleKind =
  * delegation, an IM chat watching the Session, an owner-asked follow-up, or
  * Mimi's own system rule.
  */
-export type PetNoticeRuleSource = "owner" | "delegation" | "watch" | "follow-up" | "system";
+export type PetNoticeRuleSource =
+  | "owner"
+  | "delegation"
+  | "watch"
+  | "binding"
+  | "follow-up"
+  | "system";
 
 export type PetNoticeRuleState = "active" | "paused" | "spent" | "completed" | "cancelled";
 
@@ -130,6 +138,7 @@ export interface PetNoticeRuleSummary {
   kind: PetNoticeRuleKind;
   state: PetNoticeRuleState;
   source: PetNoticeRuleSource;
+  bindingMode?: "bound" | "notify";
   /** The watched Session (Session rules), or the one a follow-up continues. */
   sessionId?: string;
   sessionTitle?: string;

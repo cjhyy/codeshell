@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { WorkerSteerReadiness } from "./worker-steer-readiness";
 import { WorkerRunOwnership } from "./worker-run-ownership";
 import { SessionSnapshotStore } from "./SessionSnapshotStore";
 
@@ -121,4 +122,53 @@ test("worker exit leaves transferred external and independent Main snapshot live
   expect(snapshots.get("native").topLevelRunning).toBe(false);
   for (const sessionId of ["main", "external", "transferred"])
     expect(snapshots.get(sessionId).topLevelRunning).toBe(true);
+});
+
+test("steer readiness only wakes the matching live run and consumes duplicate and late receipts", async () => {
+  const readiness = new WorkerSteerReadiness();
+  const run = { sessionId: "session", clientMessageId: "leader" };
+  const observed: string[] = [];
+  let finish!: () => void;
+  const receipt = { method: "agent/steerReady", params: { ...run, requestId: "request" } };
+  const first = readiness.request(
+    "request",
+    "agent/run",
+    run,
+    () => observed.push("ready"),
+    (input) => {
+      expect(input).toEqual({ ...run, notifySteerReady: true });
+      return new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    },
+  );
+  for (const mismatch of [
+    { requestId: "old" },
+    { sessionId: "other" },
+    { clientMessageId: "old" },
+  ]) {
+    expect(readiness.consume({ ...receipt, params: { ...receipt.params, ...mismatch } })).toBe(
+      true,
+    );
+  }
+  expect(readiness.consume({ ...receipt, id: "inbound-request" })).toBe(true);
+  expect(observed).toEqual([]);
+  readiness.consume(receipt);
+  readiness.consume(receipt);
+  finish();
+  await first;
+  expect(observed).toEqual(["ready"]);
+  await expect(
+    readiness.request(
+      "failed",
+      "agent/run",
+      run,
+      () => observed.push("stale"),
+      async () => {
+        throw Error("failed");
+      },
+    ),
+  ).rejects.toThrow("failed");
+  readiness.consume({ ...receipt, params: { ...run, requestId: "failed" } });
+  expect(observed).toEqual(["ready"]);
 });

@@ -8,6 +8,7 @@ import {
   type OutputHistoryRecoveryAuthorization,
   type OutputHistoryRecoveryCaller,
 } from "./session-output-history-recovery.js";
+import { acquireHostedOutputHistoryRecovery } from "./session-output-history-lease.js";
 import { registerSessionOutputHistoryIpc } from "./session-output-history-ipc.js";
 import { assertDesktopSessionId } from "./session-validation.js";
 
@@ -97,6 +98,7 @@ export function registerDesktopOutputHistoryHost(deps: {
   windows: () => BrowserWindow[];
   historyWindows: () => BrowserWindow[];
   archive?: Parameters<typeof registerActivityHistoryIpc>[2];
+  confirmRecoveryHold: (sessionId: string, token: string) => Promise<() => void>;
   activityHost: Parameters<typeof registerActivityHistoryIpc>[3];
   bridge: () => AgentBridge | null;
   external: () => ExternalRuntimeControl | null;
@@ -107,6 +109,7 @@ export function registerDesktopOutputHistoryHost(deps: {
   const service = new SessionOutputHistoryRecovery({
     bridge: deps.bridge,
     external: deps.external,
+    acquireFence: (sessionId) => acquireHostedOutputHistoryRecovery(sessionId, deps.confirmRecoveryHold),
     authorize: (sessionId, caller) =>
       caller.kind === "desktop"
         ? desktop(sessionId, caller)

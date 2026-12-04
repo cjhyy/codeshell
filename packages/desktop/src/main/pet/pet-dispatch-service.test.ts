@@ -1994,6 +1994,79 @@ describe("PetDispatchService", () => {
     ]);
   });
 
+  test.each([true, false])(
+    "launches only final pending work and commits one WeChat reply (final items present: %s)",
+    async (retained) => {
+      const starts: Array<{ task: string; workspacePath: string | null }> = [];
+      const replies: string[] = [];
+      const text = retained ? "下载和安装说明都已安排。" : "这几项都撤回了。";
+      const service = new PetDispatchService({
+        metadata: { ensure: async () => ({ petSessionId: "pet-launch-replay" }) },
+        aggregator: {
+          getSnapshot: () => snapshot,
+          resolveNavigation: async () => ({ status: "not-found" }),
+        },
+        hostCwd: "/safe/pet",
+        listWorkspaces: async () => [
+          { path: "/work/video", name: "Video" },
+          { path: "/work/docs", name: "Docs" },
+        ],
+        worker: {
+          requestWorker: async (_method, params) => {
+            const workspaces = params.petWorkspaces as Array<{ name: string; id: string }>;
+            const workspace = (name: string) => workspaces.find((entry) => entry.name === name)!.id;
+            const stale = { workspaceId: workspace("Video"), objective: "已经撤回的旧任务" };
+            return {
+              ok: true,
+              result: {
+                reason: "completed",
+                petWorkDelegation: stale,
+                extensions: {
+                  pet: {
+                    workDelegation: stale,
+                    workDelegations: retained
+                      ? [
+                          { workspaceId: workspace("Video"), objective: "下载视频" },
+                          { workspaceId: workspace("Docs"), objective: "改 README 安装步骤" },
+                        ]
+                      : [],
+                    hostActions: [{ kind: "gatewayReply", payload: { text } }],
+                  },
+                },
+              },
+            };
+          },
+        },
+        startWorkSession: async (request) => {
+          starts.push({ task: request.task, workspacePath: request.workspacePath });
+          return { sessionId: "started-" + starts.length, cwd: request.workspacePath! };
+        },
+        hostActions: {
+          gatewayReply: async (payload) => {
+            replies.push(payload.text);
+            return { text: payload.text };
+          },
+        },
+      });
+      const result = await service.dispatch({
+        type: "chat",
+        message: "按最后确认的任务办理",
+        clientMessageId: "final-pending",
+        source: { ...imSource("owner"), isDirectMessage: true },
+      });
+      expect(result.ok).toBe(true);
+      expect(starts).toEqual(
+        retained
+          ? [
+              { task: "下载视频", workspacePath: "/work/video" },
+              { task: "改 README 安装步骤", workspacePath: "/work/docs" },
+            ]
+          : [],
+      );
+      expect(replies).toEqual([text]);
+    },
+  );
+
   test("keeps every actual started session in the bounded partial-launch receipt", async () => {
     let receiptWorld: Record<string, any> = {};
     let runtimeLength = 0;
@@ -3718,7 +3791,8 @@ describe("PetDispatchService", () => {
           outbound = listener;
           return () => undefined;
         },
-        requestWorker: async (method, params) => {
+        requestWorker: async (method, params, lifecycle) => {
+          if (method === "agent/run") lifecycle.onSteerReady?.();
           calls.push(method);
           if (method === "agent/run") {
             runStarted.resolve();
@@ -3774,6 +3848,7 @@ describe("PetDispatchService", () => {
   /** Fake worker for turns whose follow-ups arrive while Mimi prepares or runs. */
   function mergeHarness(
     options: {
+      register?: (ready: () => void) => void;
       listWorkspaces?: (read: number) => Promise<never[]>;
       /** Return false to reject this agent/steer attempt (1-based). */
       acceptSteer?: (attempt: number) => boolean;
@@ -3805,9 +3880,13 @@ describe("PetDispatchService", () => {
           outbound = listener;
           return () => undefined;
         },
-        requestWorker: async (method, params) => {
+        requestWorker: async (method, params, lifecycle) => {
           calls.push(method);
           if (method === "agent/run") {
+            if (lifecycle.onSteerReady) {
+              if (options.register) options.register(lifecycle.onSteerReady);
+              else lifecycle.onSteerReady();
+            }
             runs += 1;
             return runs === 1
               ? firstRun.promise
@@ -3955,20 +4034,39 @@ describe("PetDispatchService", () => {
     expect(h.calls).toEqual(["agent/run", "agent/run"]);
   });
 
-  test("retries a steer the worker rejects until it has registered the run", async () => {
-    const h = mergeHarness({ acceptSteer: (attempt) => attempt > 2 });
+  test("holds the follower until the exact worker loop is registered and steers once", async () => {
+    const admitted = deferred<() => void>();
+    const h = mergeHarness({ register: (ready) => admitted.resolve(ready) });
     const leader = h.send("first", "wechat-1");
-    await h.settle();
+    const ready = await admitted.promise;
     const follower = h.send("second", "wechat-2");
-    await h.waitForSteers(3);
+    await h.settle();
+    expect(h.calls).toEqual(["agent/run"]);
+    ready();
+    ready();
+    await h.waitForSteers(1);
     h.firstRun.resolve({ ok: true, result: { text: "one reply" } });
     expect(await follower).toMatchObject({ inputDisposition: "steered", suppressReply: true });
     expect(await leader).toMatchObject({ inputDisposition: "turn" });
-    expect(h.calls).toEqual(["agent/run", "agent/steer", "agent/steer", "agent/steer"]);
-    expect(h.steers.every((steer) => steer.expectedClientMessageId === "wechat-1")).toBe(true);
+    expect(h.calls).toEqual(["agent/run", "agent/steer"]);
+    expect(h.steers).toEqual([{ id: "wechat-2", expectedClientMessageId: "wechat-1" }]);
   });
 
-  test("a follower retrying a rejected steer falls back when the run finishes", async () => {
+  test("a late registration receipt cannot admit input against the successor run", async () => {
+    const registrations: Array<() => void> = [];
+    const h = mergeHarness({ register: (ready) => registrations.push(ready) });
+    const leader = h.send("first", "wechat-1");
+    await h.settle();
+    const follower = h.send("second", "wechat-2");
+    await h.settle();
+    h.firstRun.resolve({ ok: true, result: { text: "finished before registration" } });
+    await leader;
+    registrations[0]!();
+    expect(await follower).toMatchObject({ inputDisposition: "turn" });
+    expect(h.calls).toEqual(["agent/run", "agent/run"]);
+  });
+
+  test("a follower whose single steer was rejected falls back when the run finishes", async () => {
     const h = mergeHarness({ acceptSteer: () => false });
     const leader = h.send("first", "wechat-1");
     await h.settle();
@@ -4216,7 +4314,8 @@ describe("PetDispatchService", () => {
         resolveNavigation: async () => ({ status: "not-found" }),
       },
       worker: {
-        requestWorker: async (method) => {
+        requestWorker: async (method, _params, lifecycle) => {
+          if (method === "agent/run") lifecycle.onSteerReady?.();
           calls.push(method);
           if (method === "agent/steer") {
             steerRequested.resolve(undefined);
@@ -4339,7 +4438,8 @@ test("background completion and user chat share admission without cross-run stee
       resolveNavigation: async () => ({ status: "not-found" }),
     },
     worker: {
-      requestWorker: async (method, params) => {
+      requestWorker: async (method, params, lifecycle) => {
+        if (method === "agent/run") lifecycle.onSteerReady?.();
         if (method === "agent/steer") {
           calls.push("steer");
           steerTargets.push(String(params.expectedClientMessageId));
@@ -4487,7 +4587,8 @@ test("unused steers are revoked before the read-only delegation receipt starts",
       resolveNavigation: async () => ({ status: "not-found" }),
     },
     worker: {
-      requestWorker: async (method, params) => {
+      requestWorker: async (method, params, lifecycle) => {
+        if (method === "agent/run") lifecycle.onSteerReady?.();
         if (method === "agent/steer") {
           calls.push("steer");
           steerAccepted.resolve(undefined);

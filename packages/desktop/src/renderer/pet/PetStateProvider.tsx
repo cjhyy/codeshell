@@ -435,11 +435,19 @@ export function PetStateProvider({
             runId: event.runId,
             clientMessageId: event.clientMessageId,
           };
-        } else if (
-          identity.runId &&
-          (event.runId !== identity.runId || event.clientMessageId !== identity.clientMessageId)
-        )
-          return;
+        } else if (identity.runId) {
+          // An injected message belongs to the leader run, but carries the follower's input id.
+          const follower =
+            event.type === "steer_injected" &&
+            !!event.id &&
+            event.id === event.clientMessageId &&
+            event.sessionId === envelope.sessionId;
+          if (
+            event.runId !== identity.runId ||
+            (!follower && event.clientMessageId !== identity.clientMessageId)
+          )
+            return;
+        }
       }
       if (!child && event.type === "session_started" && event.clientMessageId) {
         startedInputIds.add(event.clientMessageId);

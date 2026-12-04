@@ -14,11 +14,14 @@ function rootIsDirectory(root: string): boolean {
   }
 }
 
+export type HubSessionCandidate = { dir: string; lastActiveAt: number; transcriptExists: boolean };
+
 type ListOptions = Parameters<typeof listDiskSessions>[0];
 const ext = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
 const sibling = (name: string) => new URL(`./${name}${ext}`, import.meta.url);
 
 export interface SessionIndex {
+  hubCandidates(): Promise<HubSessionCandidate[] | undefined>;
   history(): Promise<DesktopSessionSummary[]>;
   list(options: ListOptions): ReturnType<typeof listDiskSessions>;
   changed(id: string): Promise<void>;
@@ -141,6 +144,38 @@ export function createSessionIndex(
   }, 60_000);
   timer.unref();
   return {
+    async hubCandidates() {
+      // Serve the first page from files while the initial SQLite scan runs.
+      if (closed || !usable) return;
+      const db = await storage;
+      if (closed || !usable || db.mode !== "sqlite" || dirty.size || !rootIsDirectory(sessionsRoot))
+        return;
+      const queryRevision = revision;
+      try {
+        const rows =
+          await db.query<Array<{ dir: string; lastActiveAt: number; hasTranscript: number }>>(
+            "sessions/hubCandidates",
+          );
+        if (!rows || closed || !usable || dirty.size || revision !== queryRevision) return;
+        return rows.map((row) => {
+          assertSessionFileId(row.dir);
+          if (
+            row.dir.startsWith(".pending-") ||
+            row.dir.startsWith("qchat-") ||
+            !Number.isFinite(row.lastActiveAt) ||
+            (row.hasTranscript !== 0 && row.hasTranscript !== 1)
+          )
+            throw Error("Invalid session list candidate");
+          return {
+            dir: row.dir,
+            lastActiveAt: row.lastActiveAt,
+            transcriptExists: row.hasTranscript === 1,
+          };
+        });
+      } catch {
+        return;
+      }
+    },
     async history() {
       const db = await storage;
       await initial;

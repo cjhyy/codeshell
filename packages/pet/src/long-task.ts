@@ -7,7 +7,7 @@
  * semantics without teaching core about Pet.
  */
 
-import type { PetWorkExecutionBackend } from "./delegation.js";
+import { isPetEstimateMinutes, type PetWorkExecutionBackend } from "./delegation.js";
 
 export const PET_LONG_TASK_SCHEMA_VERSION = 1 as const;
 export const MAX_PET_LONG_TASK_EVENTS = 120;
@@ -84,6 +84,8 @@ export type PetLongTaskEventKind =
 export interface PetLongTaskEvent {
   id: string;
   sequence: number;
+  /** Older coordinators persisted a background yield as an interruption. */
+  completionKind?: "background_wait";
   kind: PetLongTaskEventKind;
   at: number;
   message?: string;
@@ -97,6 +99,7 @@ export interface PetLongTaskEvent {
 }
 
 export interface PetLongTask {
+  estimatedMinutes?: number;
   schemaVersion: typeof PET_LONG_TASK_SCHEMA_VERSION;
   id: string;
   originClientMessageId: string;
@@ -133,6 +136,8 @@ export interface PetLongTask {
   /** Latest assistant-authored result/checkpoint, kept separate from UI progress text. */
   resultSummary?: string;
   summary?: string;
+  /** A provider observation, independent of an actionable Host decision. */
+  runtimeWait?: "approval" | "input";
   waitingFor?: string;
   nextAction?: string;
   lastError?: string;
@@ -179,6 +184,7 @@ export type PetLongTaskControlResult =
   | { ok: false; code: "not-found" | "invalid-state" | "worker-error"; message: string };
 
 export interface CreatePetLongTaskInput {
+  estimatedMinutes?: number;
   id: string;
   originClientMessageId: string;
   /** Common user turn when one request creates separate launch identities. */
@@ -215,7 +221,13 @@ type PetLongTaskTransitionInput =
     }
   | { kind: "started"; at: number; message?: string }
   | { kind: "progress"; at: number; phase: PetLongTaskPhase; summary: string }
-  | { kind: "waiting"; at: number; waitingFor: string; message?: string }
+  | {
+      kind: "waiting";
+      at: number;
+      waitingFor: string;
+      message?: string;
+      runtimeWait?: "approval" | "input";
+    }
   | { kind: "waiting-worker"; at: number; waitingFor: string; message?: string }
   | { kind: "paused"; at: number; reason?: string }
   | { kind: "resumed"; at: number; message?: string }
@@ -441,6 +453,9 @@ export function createPetLongTask(input: CreatePetLongTaskInput): PetLongTask {
     objective,
     workspacePath: workspacePath ?? null,
     sessionId,
+    ...(isPetEstimateMinutes(input.estimatedMinutes)
+      ? { estimatedMinutes: input.estimatedMinutes }
+      : {}),
     ...(input.executionBackend === "codex" ? { executionBackend: "codex" as const } : {}),
     verificationMode: input.verificationMode === "goal" ? "goal" : "turn",
     ...(completionTarget ? { completionTarget } : {}),
@@ -640,6 +655,7 @@ export function transitionPetLongTask(
         status: "waiting",
         phase: "waiting-user",
         waitingFor: bounded(transition.waitingFor, 500),
+        runtimeWait: transition.runtimeWait,
         nextAction: "Open the work session and resolve the pending decision",
       });
       event = {
@@ -977,6 +993,7 @@ export function transitionPetLongTask(
     runId: next.runId,
     clientMessageId: next.clientMessageId,
   });
+  if (next.status !== "waiting" || next.phase !== "waiting-user") delete next.runtimeWait;
   return next;
 }
 
@@ -1040,6 +1057,13 @@ function parseEvent(value: unknown): PetLongTaskEvent | null {
   return {
     id: event.id.slice(0, 256),
     sequence: event.sequence,
+    ...(event.kind === "interrupted" &&
+    (event.completionKind === "background_wait" ||
+      (event.completionKind === undefined &&
+        event.message ===
+          "The work session yielded until its background result notification arrives"))
+      ? { completionKind: "background_wait" as const }
+      : {}),
     kind: event.kind,
     at: event.at,
     ...(typeof event.attempt === "number" &&
@@ -1193,6 +1217,11 @@ export function parsePetLongTask(value: unknown): PetLongTask | null {
       : 0;
   const closureDecision = parseClosureDecision(record.closureDecision);
   return {
+    ...(record.status === "waiting" &&
+    record.phase === "waiting-user" &&
+    (record.runtimeWait === "approval" || record.runtimeWait === "input")
+      ? { runtimeWait: record.runtimeWait }
+      : {}),
     schemaVersion: PET_LONG_TASK_SCHEMA_VERSION,
     id: record.id.slice(0, 128),
     originClientMessageId: record.originClientMessageId.slice(0, 256),
@@ -1203,6 +1232,9 @@ export function parsePetLongTask(value: unknown): PetLongTask | null {
     workspacePath:
       typeof record.workspacePath === "string" ? record.workspacePath.slice(0, 4_096) : null,
     sessionId: record.sessionId.slice(0, 256),
+    ...(isPetEstimateMinutes(record.estimatedMinutes)
+      ? { estimatedMinutes: record.estimatedMinutes }
+      : {}),
     ...(record.executionBackend === "codex" ? { executionBackend: "codex" as const } : {}),
     // Rows written before verificationMode existed were all launched with a
     // forced Goal. Preserve that meaning while new rows default to turn mode.

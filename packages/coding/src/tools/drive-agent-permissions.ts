@@ -367,18 +367,23 @@ export async function prepareDriveRunPermissions(options: {
   mode: PermissionMode;
   title: string;
   requestApproval?: DriveApprovalRequester;
+  openApprovalScope?: ToolContext["openDelegatedApprovalScope"];
   stop: () => void;
   startPrompt?: typeof startDrivePermissionPrompt;
 }): Promise<DriveRunPermissions> {
   const { mode } = options;
   const codex = options.cli === "codex";
+  const scope = options.requestApproval && mode !== "bypassPermissions"
+    ? await options.openApprovalScope?.(options.requestApproval)
+    : undefined;
+  const requestApproval = scope?.request ?? options.requestApproval;
   const gate =
     mode !== "bypassPermissions"
       ? createDrivePermissionGate({
           title: options.title,
           mode,
           ...(codex ? { agent: "Codex" as const } : {}),
-          ...(options.requestApproval ? { requestApproval: options.requestApproval } : {}),
+          ...(requestApproval ? { requestApproval } : {}),
           onBlocked: () => options.stop(),
         })
       : undefined;
@@ -475,6 +480,7 @@ export async function prepareDriveRunPermissions(options: {
     },
     outcome,
     close: async () => {
+      scope?.close();
       gate?.setListener(undefined);
       // However the run ended, a prompt it left behind must not outlive it.
       gate?.withdrawPending();

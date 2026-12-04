@@ -2,6 +2,7 @@
  * Core type definitions for the code-shell orchestration framework.
  */
 
+import type { RuntimeThreadObservation, StreamEventMetadata } from "./protocol/stream-event.js";
 import type { TurnDiffSnapshot } from "./session/turn-diff-types.js";
 export type { TurnDiffFile, TurnDiffSnapshot } from "./session/turn-diff-types.js";
 import type { GoalConfig, GoalLifecycleV1, GoalTerminal } from "./goal/lifecycle.js";
@@ -204,6 +205,19 @@ export interface RegisteredTool {
 }
 
 // ─── Transcript Events ────────────────────────────────────────────
+
+export interface ArchiveAnchors {
+  toClientMessageId: string;
+  fromClientMessageId?: string;
+  segmentId?: string;
+}
+
+export interface ArchiveRangeResult {
+  before: number;
+  after: number;
+  /** This call wrote a new range marker to a persistent transcript. */
+  persisted: boolean;
+}
 
 export type TranscriptEventType =
   | "model_request_boundary"
@@ -408,6 +422,7 @@ export interface SessionState {
    * Absent means `status === "completed"` is an ordinary final answer.
    */
   lastCompletionKind?: TurnCompletionKind;
+  lastModelStop?: TurnOutcome["modelStop"];
   /** Time of the most recent run or status transition; metadata edits keep it stable. */
   runActivityAt?: number;
   /** Current run's durable user-message identity; optional on historical state. */
@@ -720,6 +735,8 @@ export type SessionRunTrigger = "user" | "host_message" | "background_wake";
  * the event stream when it is absent.
  */
 export interface TurnOutcome {
+  /** The provider ended this reply with an explicit policy stop. */
+  modelStop?: "refused" | "filtered";
   /**
    * The run called at least one tool that is real work (not one declared
    * `bookkeeping`), or was started by a background wake.
@@ -742,18 +759,7 @@ export interface TurnOutcome {
   trigger?: SessionRunTrigger;
 }
 
-export type StreamEvent = {
-  /** Source wall-clock time (Unix milliseconds), retained across durable replay. */
-  timestamp?: number;
-  /** Transcript user-message event id that opened this run; scoped to the session. */
-  runId?: string;
-  clientMessageId?: string;
-  /** Opaque Session-owned output cursor, independent of Host transport epochs. */
-  outputCursor?: string;
-  /** Original child cursor when a parent journals a forwarded mirror. */
-  outputOriginCursor?: string;
-  outputRecovery?: "incomplete";
-} & StreamEventPayload;
+export type StreamEvent = StreamEventMetadata & StreamEventPayload;
 
 type UserMessageDisplayPayload = {
   /** Journal replay projection. Image bytes remain in the canonical input. */
@@ -969,6 +975,7 @@ type StreamEventPayload =
   | { type: "goal_cleared"; goalId?: string; revision?: number }
   | { type: "error"; error: string; agentId?: string }
   | { type: "tombstone"; messageId: string; agentId?: string }
+  | RuntimeThreadObservation
   | { type: "task_update"; tasks: TaskInfo[]; agentId?: string }
   // 记忆被召回(用户拍板可见性):MemoryRead 命中一条记忆时发出,渲染端显示
   // 「📖 读取了记忆 X」,让用户肉眼看到持久记忆真的被用上了。usageCount 记账

@@ -18,6 +18,44 @@ on:
 # Anything that goes red here blocks merges to main.
 
 jobs:
+  docker-runtime:
+    name: Docker runtime image
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the root Dockerfile
+        run: docker build --tag codeshell-runtime:ci .
+      - name: Start the shipped Hub and load its web app
+        run: |
+          container=$(docker run --detach --network none --health-interval=2s --health-start-period=2s codeshell-runtime:ci)
+          trap 'docker rm --force --volumes "$container" >/dev/null' EXIT
+          for attempt in {1..30}; do
+            state=$(docker inspect --format '{{.State.Status}} {{.State.Health.Status}}' "$container")
+            case "$state" in
+              'running healthy') break ;;
+              'running starting') sleep 2 ;;
+              *) echo "Hub failed to start ($state)" >&2; exit 1 ;;
+            esac
+          done
+          test "$state" = 'running healthy'
+          docker exec -i "$container" node --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          const base = "http://127.0.0.1:8790";
+          const get = path => fetch(new URL(path, base), { signal: AbortSignal.timeout(5000) });
+          const health = await (await get("/health")).json();
+          assert.equal(health.status, "ok");
+          assert.equal(health.mode, "hub");
+          const shell = await get("/");
+          assert.equal(shell.status, 200);
+          const html = await shell.text();
+          const script = html.match(/<script [^>]*src="(\/assets\/[^"]+\.js)"/)?.[1];
+          assert.ok(script, "Expected the bundled web app's entry script");
+          const asset = await get(script);
+          assert.equal(asset.status, 200);
+          assert.match(asset.headers.get("content-type") ?? "", /javascript/);
+          JS
+
   guards:
     name: guards (engine-bypass + lint)
     runs-on: ubuntu-latest
@@ -428,6 +466,7 @@ jobs:
           packages/core/src/engine/prompt-cache-diagnostics.key.test.ts
           packages/core/src/engine/prompt-cache-route.test.ts
           packages/core/src/engine/prompt-prefix-heads.test.ts
+          packages/core/src/engine/request-context-sizes.test.ts
           packages/core/src/engine/rollover-context.test.ts
           packages/core/src/engine/run-context-ledger-mcp-health.test.ts
           packages/core/src/engine/run-context-ledger-scope.test.ts
@@ -462,6 +501,9 @@ jobs:
       - name: Compiled reviewed Profile static plugin export
         if: matrix.shard == 'rest'
         run: node scripts/run-isolated-node-smoke.mjs scripts/smoke-profile-plugin-export.mjs
+      - name: Node and Bun shared scheduler election and crash recovery
+        if: matrix.shard == 'core-engine'
+        run: node scripts/run-isolated-node-smoke.mjs scripts/smoke-shared-cron-owner.mjs
       - name: compiled SDK verified Link write lifecycle
         if: matrix.shard == 'core-engine'
         run: node scripts/run-isolated-node-smoke.mjs scripts/smoke-verified-link-write.mjs
@@ -651,6 +693,8 @@ jobs:
         run: |
           bun run build
           bun run --cwd packages/desktop build
+      - name: Recover after source write, legacy projection, in-flight transaction and quarantine
+        run: bun run test:host-storage-crashes
       # The managed Cloud window exercises the production Chromium sandbox.
       # Configure only the locked Electron package's SUID helper on this runner.
       - name: Configure Electron sandbox helper
@@ -689,6 +733,8 @@ jobs:
       - name: direct worker streaming and approval recovery in a reloaded workbench
         timeout-minutes: 4
         run: xvfb-run -a node scripts/run-isolated-node-smoke.mjs --private-keyring packages/desktop/scripts/e2e-desktop-host-stream.mjs
+      - name: Task center refresh and recovery in real Electron
+        run: xvfb-run -a node scripts/run-isolated-node-smoke.mjs --private-keyring packages/desktop/scripts/e2e-task-inbox-sources.mjs
       - name: Scheduled Host Engine streams while Main is busy
         timeout-minutes: 4
         run: xvfb-run -a node scripts/run-isolated-node-smoke.mjs --private-keyring packages/desktop/scripts/e2e-hosted-automation.mjs

@@ -13,6 +13,27 @@ const catalog = [
 ];
 
 describe("SessionIndex", () => {
+  test("the live projection reports a provider stop as blocked after work finished", () => {
+    const index = new SessionIndex();
+    index.replaceCatalog({ owner: "local-user", sessions: catalog, observedAt: 100 });
+    index.applyStreamEvent({
+      sessionId: "work-a",
+      generation: 1,
+      version: 1,
+      observedAt: 101,
+      event: {
+        type: "turn_complete",
+        reason: "completed",
+        outcome: { didWork: true, backgroundPending: false, modelStop: "filtered" },
+      },
+    });
+    expect(index.get("work-a")).toMatchObject({
+      runState: "terminal",
+      terminal: { status: "failed" },
+      summary: "本轮受阻：模型提供方过滤了这次回复",
+    });
+  });
+
   test("budget exhaustion is visibly incomplete even when final text claims completion", () => {
     const index = new SessionIndex();
     index.replaceCatalog({ owner: "local-user", sessions: catalog, observedAt: 100 });

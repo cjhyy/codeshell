@@ -1,6 +1,8 @@
+import { formatHookDiagnostic } from "./plugin-hook-diagnostics.js";
 import { Command } from "commander";
 import { PluginInstallError } from "@cjhyy/code-shell-core";
 import {
+  pluginHookDiagnostics,
   installPluginFromPath,
   installPluginFromNpm,
   installPluginFromSource,
@@ -37,6 +39,8 @@ export function createPluginCommand(): Command {
           console.log(
             `Installed '${result.name}' v${result.resolution.resolvedVersion} from public npm → ${result.dir}`,
           );
+          for (const item of pluginHookDiagnostics(result.dir).hookDiagnostics ?? [])
+            console.warn(formatHookDiagnostic(item));
           return;
         }
         const dir =
@@ -44,6 +48,8 @@ export function createPluginCommand(): Command {
             ? await installPluginFromPath(parsed.path, name, ts)
             : await installPluginFromSource(parsed, name, ts);
         console.log(`Installed '${name}' → ${dir}`);
+        for (const item of pluginHookDiagnostics(dir).hookDiagnostics ?? [])
+          console.warn(formatHookDiagnostic(item));
       });
     });
 
@@ -70,6 +76,7 @@ export function createPluginCommand(): Command {
       await runGuarded(`update`, async () => {
         const r = await updatePluginByName(name, new Date().toISOString(), Boolean(opts.force));
         console.log(r.updated ? `Updated '${name}'` : `'${name}': ${r.reason}`);
+        for (const item of r.hookDiagnostics ?? []) console.warn(formatHookDiagnostic(item));
       });
     });
 

@@ -1,3 +1,5 @@
+import { TranscriptRunCache } from "./transcript-run-cache.js";
+import { setTimeout as waitForRunStateLock } from "node:timers/promises";
 import { claimRootMigration } from "../storage/root-migration-permit.js";
 import type { Dirent } from "node:fs";
 /**
@@ -118,6 +120,7 @@ export type SessionStateFieldPatch = Readonly<
 const RUN_FINAL_STATE_FIELDS = [
   "status",
   "lastCompletionKind",
+  "lastModelStop",
   "turnCount",
   "turnSeq",
   "tokenUsage",
@@ -212,8 +215,10 @@ export type SessionWorkspaceResumeResolution =
       reason: "worktree_missing_branch_exists" | "workspace_capability_unavailable";
     };
 
+class SessionRunStateBusy extends SessionError {}
 export class SessionManager {
   private readonly sessionsDir: string;
+  private readonly runTranscriptCache = new TranscriptRunCache();
   private readonly registeredCloseEpochs = new Map<string, number>();
 
   private readonly workspaceCapability?: SessionWorkspaceCapability;
@@ -1128,6 +1133,12 @@ export class SessionManager {
     return this.resumeWithTranscriptMode(sessionId, true);
   }
 
+  /** Prepare only this manager's previously loaded, full-length native replay. */
+  prepareNextRun(sessionId: string): void {
+    assertSafeSessionId(sessionId);
+    this.runTranscriptCache.prepareNextRun(join(this.sessionsDir, sessionId, "transcript.jsonl"));
+  }
+
   private resumeWithTranscriptMode(sessionId: string, contextOnly: boolean): SessionBundle {
     assertSafeSessionId(sessionId);
     const processLocal = this.processLocalBundle(sessionId);
@@ -1136,6 +1147,7 @@ export class SessionManager {
       state.kind = normalizedSessionKind(state.kind);
       state.status = "active";
       delete state.lastCompletionKind;
+      delete state.lastModelStop;
       Object.assign(state, normalizeCumulativeUsageCounters(state, state.tokenUsage));
       return { state, transcript: processLocal.transcript };
     }
@@ -1172,10 +1184,14 @@ export class SessionManager {
     const transcript =
       contextOnly && state.kind === "pet"
         ? Transcript.loadContextFromFile(transcriptFile)
-        : Transcript.loadFromFile(transcriptFile);
+        : Transcript.loadFromFile(
+            transcriptFile,
+            contextOnly ? this.runTranscriptCache : undefined,
+          );
 
     state.status = "active";
     delete state.lastCompletionKind;
+    delete state.lastModelStop;
     Object.assign(state, normalizeCumulativeUsageCounters(state, state.tokenUsage));
 
     return { state, transcript };
@@ -1286,6 +1302,7 @@ export class SessionManager {
     runId: string,
     clientMessageId?: string,
     actualModel?: { model: string; provider: string; modelConnectionId?: string },
+    generation?: number,
   ): string | undefined {
     assertSafeSessionId(state.sessionId);
     for (let attempt = 0; attempt <= SESSION_STATE_LOCK_RETRY_DELAYS_MS.length; attempt++) {
@@ -1297,13 +1314,19 @@ export class SessionManager {
         clientMessageId,
         status: "active" as const,
         lastCompletionKind: undefined,
+        lastModelStop: undefined,
         turnSeq: (latest.turnSeq ?? 0) + 1,
       } satisfies SessionStateFieldPatch;
       Object.assign(latest, runFields);
-      const result = this.saveStateAttempt(latest);
+      const result = this.saveStateAttempt(latest, generation);
       if (result.ok) {
         Object.assign(state, runFields, { stateRevision: latest.stateRevision });
         return previousRunId;
+      }
+      if (result.reason === "lock_conflict") {
+        throw new SessionRunStateBusy(
+          `Could not start session run for ${state.sessionId}: lock_conflict`,
+        );
       }
       if (result.reason !== "revision_conflict") {
         throw new SessionError(
@@ -1314,6 +1337,39 @@ export class SessionManager {
       // recompute both that identity and the turn sequence on the next attempt.
     }
     throw new SessionError(`Session state revision conflict for ${state.sessionId}`);
+  }
+
+  /** Wait only for the final state claim. The transcript input has already been recorded once. */
+  async startSessionRunWhenAvailable(
+    state: SessionState,
+    runId: string,
+    clientMessageId: string | undefined,
+    actualModel: { model: string; provider: string; modelConnectionId?: string },
+    options: { signal?: AbortSignal; assertCurrent?: () => void },
+  ): Promise<string | undefined> {
+    const generation =
+      this.registeredCloseEpochs.get(state.sessionId) ??
+      currentSessionCloseEpochs.get(this.generationKey(state.sessionId)) ??
+      0;
+    for (let attempt = 0; ; attempt++) {
+      // The uncontended first claim establishes the run whose initialization
+      // publishes a durable cancellation terminal even for a pre-aborted call.
+      // Later attempts must never claim on behalf of a cancelled waiter.
+      if (attempt > 0) options.signal?.throwIfAborted();
+      options.assertCurrent?.();
+      try {
+        return this.startSessionRun(state, runId, clientMessageId, actualModel, generation);
+      } catch (error) {
+        const delay = SESSION_STATE_LOCK_RETRY_DELAYS_MS[attempt];
+        if (!(error instanceof SessionRunStateBusy) || delay === undefined) throw error;
+        try {
+          await waitForRunStateLock(delay, undefined, { signal: options.signal });
+        } catch (waitError) {
+          options.signal?.throwIfAborted();
+          throw waitError;
+        }
+      }
+    }
   }
 
   /**

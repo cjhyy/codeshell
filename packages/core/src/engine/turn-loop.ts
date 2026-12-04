@@ -23,6 +23,7 @@ import type {
   TokenUsage,
   ContextUsageAnchor,
   TurnCompletionKind,
+  TurnOutcome,
 } from "../types.js";
 import type { SteerItem } from "./steer-queue.js";
 import type { DirectionEnvelope } from "../tool-system/builtin/agent-notifications.js";
@@ -30,6 +31,7 @@ import { buildAgentDirectionMessage } from "../tool-system/builtin/agent-notific
 import type { LiveChildState } from "../tool-system/builtin/agent-registry.js";
 import { newTurnId } from "./turn-state.js";
 import { outputUserMessage } from "./run-output-user-message.js";
+import { measureRequestContext } from "./request-context-sizes.js";
 import { ModelFacade, type ModelCallRecordingOptions } from "./model-facade.js";
 import { formatFriendlyError } from "./friendly-error.js";
 import { ToolExecutor } from "../tool-system/executor.js";
@@ -53,7 +55,7 @@ import { StreamingToolQueue } from "./streaming-tool-queue.js";
 import { resolveStablePrefixMessageCount } from "./stable-prefix.js";
 import { estimateTokens } from "../context/compaction.js";
 import { ImageHistoryWindow } from "../context/image-history-window.js";
-import { isTruncatedStop } from "../llm/stop-reason.js";
+import { classifyStop, isTruncatedStop } from "../llm/stop-reason.js";
 import { isAbortError } from "../llm/client-base.js";
 import { crossedReactiveThreshold } from "./reactive-threshold.js";
 import { COMPLETE_GOAL_TOOL_NAME } from "../tool-system/builtin/complete-goal.js";
@@ -172,6 +174,7 @@ export interface CtxOverheadStore {
 }
 
 export interface TurnLoopDeps {
+  contextSizeDiagnostic?: { event: string; runId?: string };
   model: ModelFacade;
   toolExecutor: ToolExecutor;
   contextManager: ContextManager;
@@ -288,6 +291,7 @@ export interface TurnLoopResult {
   goalTerminationRound?: number;
   /** Exceptional completed-run boundary; absent means an ordinary final answer. */
   completionKind?: TurnCompletionKind;
+  modelStop?: TurnOutcome["modelStop"];
 }
 
 /**
@@ -896,9 +900,29 @@ export class TurnLoop {
   private modelCallRecordingOptions(
     messages: Message[],
     assistantMessageId: string = randomUUID(),
+    foreground = true,
   ): ModelCallRecordingOptions {
     notePromptRequest(this.deps.sessionId, messages);
+    const diagnostic = this.deps.contextSizeDiagnostic;
     return {
+      ...(foreground &&
+        diagnostic && {
+          observeDispatch: (requestId, system, tools, sent) => {
+            try {
+              const sample = measureRequestContext(system, tools, sent, (m) =>
+                this.volatileContextMessages.has(m),
+              );
+              this.currentTurnLog.info(diagnostic.event, {
+                runId: diagnostic.runId,
+                step: this.turnCount,
+                requestId,
+                ...sample,
+              });
+            } catch {
+              // An optional measurement cannot change the pending model request.
+            }
+          },
+        }),
       requestBoundary: { step: this.turnCount, assistantMessageId },
       ...(this.sensitiveToolResultRedactions.size > 0
         ? { sensitiveToolResultRedactions: new Map(this.sensitiveToolResultRedactions) }
@@ -1638,8 +1662,10 @@ export class TurnLoop {
           };
         }
 
-        // Post-check: tool calls?
-        if (response.toolCalls.length === 0) {
+        const stop = classifyStop(response.stopReason);
+        const modelStop = stop === "refused" || stop === "filtered" ? stop : undefined;
+        if (modelStop) finalText = response.text;
+        if (response.toolCalls.length === 0 || modelStop) {
           // No tool use — final answer
           this.config.onStream?.({
             type: "assistant_message",
@@ -1655,6 +1681,15 @@ export class TurnLoop {
             content: assistantHistoryContent(response, [], finalText),
           });
           this.finalizeModelTurn();
+          // Leave unconsumed steers in the host queue for a separate user submission.
+          if (modelStop) {
+            return {
+              text: finalText,
+              reason: "completed",
+              modelStop,
+              messages: this.redactConsumedSensitiveToolResults(messages),
+            };
+          }
           if (await this.consumeQueuedSteer(messages, "finalize_backfill")) {
             continue;
           }
@@ -2365,7 +2400,7 @@ export class TurnLoop {
         [], // No tools available for summary turn
         this.config.onStream,
         this.config.signal,
-        this.modelCallRecordingOptions(summaryMessages),
+        this.modelCallRecordingOptions(summaryMessages, undefined, false),
       );
       if (summaryResponse.usage?.promptTokens !== undefined) {
         this.recordResponseUsage(summaryResponse.usage, "primary", false);

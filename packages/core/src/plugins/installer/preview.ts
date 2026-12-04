@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 
 import { parseFrontmatter } from "../../utils/frontmatter.js";
 import { readInstalledPlugins } from "../installedPlugins.js";
-import { inspectPluginHooks } from "../pluginHookIntegrity.js";
+import { inspectPluginHooks, type PluginHookDiagnostics } from "../pluginHookIntegrity.js";
 import {
   deriveName,
   installLocalPlugin,
@@ -102,7 +102,7 @@ export interface LocalPluginInterfacePreview {
   shortDescription?: string;
 }
 
-export interface LocalPluginPreview {
+export interface LocalPluginPreview extends PluginHookDiagnostics {
   agents: string[];
   alreadyInstalled: boolean;
   commands: string[];
@@ -194,8 +194,7 @@ async function listSkills(root: string): Promise<Array<{ description?: string; n
   return output;
 }
 
-function listHooks(projectionRoot: string): LocalPluginHookPreview[] {
-  const snapshot = inspectPluginHooks(projectionRoot);
+function listHooks(snapshot: ReturnType<typeof inspectPluginHooks>): LocalPluginHookPreview[] {
   if (snapshot.state === "invalid") {
     throw new PluginInstallError(`invalid plugin hooks: ${snapshot.error ?? "unknown error"}`);
   }
@@ -404,7 +403,8 @@ export async function previewLocalPlugin(
       const skills = await listSkills(join(projectionRoot, "skills"));
       const commands = await listMarkdownNames(join(projectionRoot, "commands"), false);
       const agents = await listMarkdownNames(join(projectionRoot, "agents"), true);
-      const hooks = listHooks(projectionRoot);
+      const snapshot = inspectPluginHooks(projectionRoot);
+      const hooks = listHooks(snapshot);
       const mcpServers = await listMcp(projectionRoot, name, projected.format);
       const automationTemplates = (projected.canonicalManifest.automations?.templates ?? []).map(
         (template) => {
@@ -438,6 +438,7 @@ export async function previewLocalPlugin(
         commands,
         agents,
         hooks,
+        ...(snapshot.diagnostics ? { hookDiagnostics: snapshot.diagnostics } : {}),
         mcpServers,
         automationTemplates,
         interface: metadata,
@@ -461,7 +462,7 @@ export async function installReviewedLocalPlugin(
   expectedReviewToken: string,
   installedAt: string,
   options?: InstallLocalOptions,
-): Promise<{ dir: string; name: string }> {
+): Promise<{ dir: string; name: string } & PluginHookDiagnostics> {
   if (!/^[a-f0-9]{64}$/.test(expectedReviewToken)) {
     throw new PluginInstallError("local plugin review token is invalid");
   }
@@ -478,7 +479,7 @@ export async function installReviewedLocalPlugin(
       // Install the reviewed snapshot's bytes, but record the durable
       // directory the user chose (as a direct install would) so later updates
       // do not point at the snapshot deleted below.
-      return await installLocalPlugin(
+      const installed = await installLocalPlugin(
         { kind: "dir", path: snapshotRoot },
         installedAt,
         snapshotPreview.name,
@@ -487,6 +488,12 @@ export async function installReviewedLocalPlugin(
           ? { ...options, source: sourceRoot, keepApprovals: true }
           : { ...options, keepApprovals: false },
       );
+      return {
+        ...installed,
+        ...(snapshotPreview.hookDiagnostics && {
+          hookDiagnostics: snapshotPreview.hookDiagnostics,
+        }),
+      };
     } finally {
       await rm(snapshotContainer, { recursive: true, force: true });
     }

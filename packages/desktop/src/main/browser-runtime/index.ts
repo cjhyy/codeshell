@@ -21,27 +21,6 @@ export {
   builtInBrowserHandoffGrants,
   parseBuiltInBrowserGrantLifetime,
 } from "./built-in-handoff.js";
-export {
-  ChromeExtensionBackend,
-  ChromeExtensionRuntimeService,
-} from "./chrome-extension-runtime.js";
-export type { ChromeExtensionRuntimeStatus } from "./chrome-extension-runtime.js";
-export {
-  chromeExtensionBackend,
-  chromeExtensionRuntimeService,
-} from "./chrome-extension-singleton.js";
-export {
-  installChromeNativeMessagingHost,
-  chromeExtensionPath,
-} from "./chrome-native-registration.js";
-export type { ChromeNativeRegistrationResult } from "./chrome-native-registration.js";
-export {
-  CODESHELL_CHROME_EXTENSION_ID,
-  CODESHELL_CHROME_EXTENSION_ORIGIN,
-  CHROME_NATIVE_HOST_NAME,
-  nativeMessagingOriginFromArgv,
-  runChromeNativeMessagingHost,
-} from "./chrome-native-protocol.js";
 export type { BuiltInBrowserHandoffStatus, GrantBuiltInBrowserInput } from "./built-in-handoff.js";
 export {
   beginBrowserRunForSession,

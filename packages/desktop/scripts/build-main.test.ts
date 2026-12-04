@@ -13,8 +13,10 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
     const entries = options.entryPoints as Record<string, string>;
     expect(Object.keys(entries).sort()).toEqual([
       "activity-history-worker",
+      "automation-worker",
       "cua-activity-proxy",
       "desktop-host",
+      "dream-worker",
       "index",
       "link-provider-module",
       "marketplace-worker",
@@ -76,6 +78,18 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
           ),
       ),
     ).toEqual([]);
+    const mainSources = [...dependenciesOf(main!).visited].flatMap((path) =>
+      Object.keys(outputs.get(path)!.inputs),
+    );
+    // Main can read an external runtime binding. Only the utility can construct
+    // the session recorder, journal writer or the lifecycle that owns them.
+    expect(
+      mainSources.filter((path) =>
+        /\/(?:main\/external-runtime-(?:state|lifecycle|service)|host\/composition\/external-runtime-lifecycle)\.ts$/.test(
+          path,
+        ),
+      ),
+    ).toEqual([]);
     const externalsOf = (path: string) => dependenciesOf(path).external;
 
     const external = externalsOf(entry![0]);
@@ -93,6 +107,16 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
     const host = [...outputs.keys()].find((path) => path.endsWith("desktop-host.mjs"));
     expect(host).toBeDefined();
     expect(externalsOf(host!).has("electron")).toBe(false);
+    const hostSources = [...dependenciesOf(host!).visited].flatMap((path) =>
+      Object.keys(outputs.get(path)!.inputs),
+    );
+    expect(
+      hostSources.filter((source) =>
+        /\/main\/(?:computer-use\/|external-runtime-computer-use\.ts$|desktop-host\/native-external-provider\.ts$)/.test(
+          source,
+        ),
+      ),
+    ).toEqual([]);
     const proxy = [...outputs.keys()].find((path) => path.endsWith("cua-activity-proxy.mjs"));
     expect(proxy).toBeDefined();
     expect([...externalsOf(proxy!)].filter((specifier) => !isBuiltin(specifier))).toEqual([]);

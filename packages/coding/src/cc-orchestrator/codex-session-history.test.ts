@@ -303,6 +303,67 @@ describe("findCodexRolloutFile", () => {
     }
   });
 
+  it("reuses candidate paths and discovers a new resumed file immediately", () => {
+    const home = mkdtempSync(join(tmpdir(), "codex-rollout-cache-"));
+    const cwd = "/repo";
+    const id = "019e8971-b4ce-7582-9d44-bb3a9253c331";
+    const first = "rollout-first-" + id + ".jsonl";
+    writeRollout(home, "2026/06/24", first, [metaLine(id, cwd)]);
+    const original = join(home, "sessions/2026/06/24", first);
+    expect(findCodexRolloutFile(home, cwd, id)).toBe(original);
+    const directories = spyOn(fs, "readdirSync");
+    const opens = spyOn(fs, "openSync");
+    try {
+      expect(findCodexRolloutFile(home, cwd, id)).toBe(original);
+      expect(findCodexRolloutFile(home, "/foreign", id)).toBeUndefined();
+      expect(directories).not.toHaveBeenCalled();
+      expect(opens).not.toHaveBeenCalled();
+      writeRollout(home, "2026/07/01", "rollout-resume.jsonl", [metaLine(id, cwd)]);
+      const resumed = join(home, "sessions/2026/07/01/rollout-resume.jsonl");
+      utimesSync(resumed, new Date("2030-01-01"), new Date("2030-01-01"));
+      expect(findCodexRolloutFile(home, cwd, id)).toBe(resumed);
+      fs.unlinkSync(resumed);
+      expect(findCodexRolloutFile(home, cwd, id)).toBe(original);
+      fs.renameSync(original, original + ".moved");
+      expect(findCodexRolloutFile(home, cwd, id)).toBeUndefined();
+    } finally {
+      directories.mockRestore();
+      opens.mockRestore();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("streams split UTF-8 and an unterminated final line, keeping the requested window", () => {
+    const home = mkdtempSync(join(tmpdir(), "codex-rollout-lines-"));
+    const cwd = "/repo";
+    const id = "same-thread";
+    const filename = "rollout-stream.jsonl";
+    writeRollout(home, "2026/06/24", filename, [metaLine(id, cwd)]);
+    const file = join(home, "sessions/2026/06/24", filename);
+    // Position the first byte of the three-byte character at the end of a read.
+    const prefix = JSON.stringify(userItem("MARK")).split("MARK")[0];
+    const pad = "a".repeat(65535 - fs.statSync(file).size - Buffer.byteLength(prefix));
+    const text = pad + "界";
+    const lines = [
+      userItem(text),
+      ...Array.from({ length: 50 }, (_, i) => assistantItem("row " + i)),
+    ];
+    fs.appendFileSync(file, lines.map((line) => JSON.stringify(line)).join("\n"));
+    const wholeFile = spyOn(fs, "readFileSync");
+    try {
+      const first = readCodexRecentHistory(cwd, id, 1, home, 1);
+      expect(first.messages[0]?.text).toBe(text);
+      const page = readCodexRecentHistory(cwd, id, 3, home, 24);
+      expect(page.messages.map((m) => m.text)).toEqual(["row 20", "row 21", "row 22"]);
+      expect([page.startIndex, page.totalCount, page.hasMore]).toEqual([21, 51, true]);
+      expect(readCodexRecentHistory(cwd, id, 1, home).messages[0]?.text).toBe("row 49");
+      expect(wholeFile).not.toHaveBeenCalled();
+    } finally {
+      wholeFile.mockRestore();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("validates metadata and keeps newer renamed rollouts with canonical cwd matches", () => {
     const home = mkdtempSync(join(tmpdir(), "codex-home-"));
     const cwd = "/tmp/requested";

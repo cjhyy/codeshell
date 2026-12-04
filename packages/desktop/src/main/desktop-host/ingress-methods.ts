@@ -1,3 +1,4 @@
+import type { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import { randomUUID } from "node:crypto";
 import {
   desktopAgentMethods,
@@ -53,8 +54,13 @@ function scope(method: DesktopAgentMethod, p?: Record<string, unknown>): string 
  * session needs a visible disk row; fresh runs still pass native project
  * registration, Quick Chat ownership and the shared cwd/trust normalizer. */
 export function ingressMethods(
-  send: (request: WorkbenchRequest, current: () => void) => Promise<unknown>,
+  send: (
+    request: WorkbenchRequest,
+    current: () => void,
+    beforeDispatch: () => void,
+  ) => Promise<unknown>,
   cold: (id: string) => Promise<"visible" | "absent" | "hidden">,
+  fence?: OutputHistoryFence,
 ) {
   return new Map<string, DesktopHostMethod>(
     desktopAgentMethods.map((method) => [
@@ -64,6 +70,14 @@ export function ingressMethods(
         sessionId: (params) => scope(method, params),
         async run(ctx, params) {
           const id = scope(method, params);
+          const checkSource = id ? fence?.capture(id) : undefined;
+          const target = method === "agent/forkSession" ? params?.targetSessionId : undefined;
+          const checkTarget = typeof target === "string" ? fence?.capture(target) : undefined;
+          const assertCurrent = () => {
+            ctx.assertCurrent();
+            checkSource?.();
+            checkTarget?.();
+          };
           if (id && ctx.historical) {
             if (ownedOnly.has(method)) throw new HostRevokedError();
             const visibility = await cold(id);
@@ -76,10 +90,11 @@ export function ingressMethods(
               typeof params?.quickChatClaimId === "string";
             if (visibility !== "visible" && !newSession && !quickChat) throw new HostRevokedError();
           }
-          ctx.assertCurrent();
+          assertCurrent();
           return send(
             { id: "workbench:" + randomUUID(), identity: ctx.identity, method, params: params! },
             ctx.assertCurrent,
+            assertCurrent,
           );
         },
       },

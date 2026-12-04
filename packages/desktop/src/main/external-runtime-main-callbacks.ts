@@ -31,8 +31,10 @@ type Check = () => void | Promise<void>;
 /** Main-side token table behind `ExternalRuntimeMainCallbackPort`. */
 export class ExternalRuntimeMainCallbacks implements ExternalRuntimeMainCallbackPort {
   private readonly starts = new Map<string, Check>();
-  private readonly submissions = new Map<string, ExternalRuntimeSubmissionHooks>();
-  private next = 0;
+  private readonly submissions = new Map<
+    string,
+    { hooks: ExternalRuntimeSubmissionHooks; authorized: boolean; accepted: boolean }
+  >();
 
   /** Checks once in Main, then answers the runtime's callbacks until `start` settles. */
   async aroundStart<T>(
@@ -48,7 +50,9 @@ export class ExternalRuntimeMainCallbacks implements ExternalRuntimeMainCallback
     hooks: ExternalRuntimeSubmissionHooks | undefined,
     send: (submission: string | undefined) => Promise<T>,
   ): Promise<T> {
-    return hooks ? this.registered(this.submissions, hooks, send) : send(undefined);
+    return hooks
+      ? this.registered(this.submissions, { hooks, authorized: false, accepted: false }, send)
+      : send(undefined);
   }
 
   async authorizeStart(startAuthority: string): Promise<void> {
@@ -58,15 +62,19 @@ export class ExternalRuntimeMainCallbacks implements ExternalRuntimeMainCallback
   }
 
   async authorizeInput(submission: string): Promise<void> {
-    const hooks = this.submissions.get(submission);
-    if (!hooks) throw new Error("external runtime submission expired");
-    await hooks.beforeInput();
+    const entry = this.submissions.get(submission);
+    if (!entry) throw new Error("external runtime submission expired");
+    await entry.hooks.beforeInput();
     // Main's last synchronous fence; the runtime submits right after this returns.
-    hooks.assertInputOwner?.();
+    entry.hooks.assertInputOwner?.();
+    entry.authorized = true;
   }
 
   inputAccepted(submission: string): void {
-    this.submissions.get(submission)?.accepted();
+    const entry = this.submissions.get(submission);
+    if (!entry?.authorized || entry.accepted) return;
+    entry.accepted = true;
+    entry.hooks.accepted();
   }
 
   private async registered<V, T>(
@@ -74,7 +82,7 @@ export class ExternalRuntimeMainCallbacks implements ExternalRuntimeMainCallback
     value: V,
     run: (token: string) => Promise<T>,
   ): Promise<T> {
-    const token = `main-${++this.next}`;
+    const token = crypto.randomUUID();
     table.set(token, value);
     try {
       return await run(token);

@@ -64,7 +64,7 @@ const LEGACY_MAX_LINES: Record<string, number> = {
   "packages/desktop/src/renderer/i18n/ns/extensions.ts": 3_000,
   "packages/server/src/panels/runtime.ts": 3_000,
   "packages/core/src/session/session-manager.ts": 2_500,
-  "packages/desktop/src/main/external-runtime-service.ts": 2_500,
+  "packages/desktop/src/main/external-runtime-lifecycle.ts": 2_500,
   "packages/tui/src/ui/App.tsx": 2_500,
   "packages/server/src/links/service.ts": 2_500,
   "packages/server/src/mobile-remote/room-manager.ts": 2_500,
@@ -517,7 +517,9 @@ describe("architecture growth budgets", () => {
       // segment with the same window, human-input gate and quiet period as Engine.
       // +2 Host-only Session usage storage: receipt folders (keep billed usage when
       // a Session is deleted, child rollup ids) and the state-database usage index.
-      "packages/core/src/index.internal.ts": 137,
+      // One read-only installed hook diagnostic surface for CLI and Desktop install results.
+      // One host-only verified runtime package descriptor and review digest for Server.
+      "packages/core/src/index.internal.ts": 139,
       "packages/coding/src/index.ts": 12,
       // +1 for conversation-session.ts, which re-exports the four modules
       // behind entering a Work Session from a chat (route record, IM list,

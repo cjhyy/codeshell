@@ -6,7 +6,7 @@ import {
 import type { DiskTaskSession } from "./task-session-observations.js";
 import type { TaskInboxSourceReader } from "./task-inbox-projector.js";
 import { listTaskInboxSnapshot } from "./task-inbox-store.js";
-import { hotTask } from "./task-projection-rows.js";
+import type { TaskRefreshClaim } from "./task-refresh-schedule.js";
 import type { ProjectionBatch, TaskChangeIntent } from "./task-projection.js";
 import {
   parseTaskInboxIntent,
@@ -23,6 +23,7 @@ import {
 export type TaskInboxStorageCommand = <T>(command: string, payload?: unknown) => Promise<T | null>;
 export interface HostedTaskInboxOptions {
   command: TaskInboxStorageCommand;
+  onRefreshDue?: (listener: () => void) => () => void;
   readers: TaskInboxSourceReader[];
   adapters: TaskInboxActionAdapter[];
   enabled?: () => boolean;
@@ -40,13 +41,11 @@ export function createHostedTaskInboxService(options: HostedTaskInboxOptions) {
   let current: TaskInboxSnapshot = { version: 0, errors: [], records: [] };
   const readers = new Map(options.readers.map((r) => [r.source, r]));
   const listeners = new Set<(snapshot: TaskInboxSnapshot) => void>();
-  const dirty = new Map<TaskSource, Set<string> | null>();
+  const sources = [...readers.keys()];
   let ready = false,
     closed = false;
   let tail: Promise<unknown> = Promise.resolve();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let hotTimer: ReturnType<typeof setInterval> | undefined;
-  let sweepTimer: ReturnType<typeof setInterval> | undefined;
+  let started = false;
   const enabled = () => !closed && (options.enabled?.() ?? true);
   function snapshot(visibility: TaskInboxVisibility = "visible") {
     const records = current.records.filter(
@@ -85,26 +84,21 @@ export function createHostedTaskInboxService(options: HostedTaskInboxOptions) {
   }
   async function refresh() {
     if (!enabled()) return;
-    const pending = ready ? new Map(dirty) : new Map([...readers.keys()].map((s) => [s, null]));
-    dirty.clear();
-    if (!pending.size) return;
-    const knownKeys = new Map<TaskSource, Map<string, string[]>>();
-    for (const record of current.records) {
-      const ids = pending.get(record.source);
-      if (!ids?.has(record.sourceId)) continue;
-      let group = knownKeys.get(record.source);
-      if (!group) knownKeys.set(record.source, (group = new Map()));
-      let keys = group.get(record.sourceId);
-      if (!keys) group.set(record.sourceId, (keys = []));
-      keys.push(record.taskKey);
+    const claim = await issue<TaskRefreshClaim | false>("tasks/refresh", {
+      type: "claim",
+      sources,
+    });
+    if (!claim) {
+      if (!ready) await publish();
+      return;
     }
     try {
       let diskSessions: DiskTaskSession[] | undefined;
       const perSource = await Promise.all(
-        [...pending].map(async ([source, ids]) => {
+        claim.sources.map(async ({ source, keys }) => {
           const reader = readers.get(source);
           if (!reader) return [];
-          if (!ids || !reader.readOne) {
+          if (!keys || !reader.readOne) {
             try {
               const [records, observed] = await Promise.all([
                 reader.read(),
@@ -117,11 +111,9 @@ export function createHostedTaskInboxService(options: HostedTaskInboxOptions) {
             }
           }
           const changes: ProjectionBatch[] = [];
-          const keys = [...ids];
           for (let from = 0; from < keys.length; from += 32) {
             const chunk = await Promise.all(
-              keys.slice(from, from + 32).map(async (id) => {
-                const old = knownKeys.get(source)?.get(id) ?? [];
+              keys.slice(from, from + 32).map(async ([id, old]) => {
                 try {
                   const records = await reader.readOne!(id);
                   if (records.some((r) => r.source !== source || r.sourceId !== id))
@@ -137,44 +129,29 @@ export function createHostedTaskInboxService(options: HostedTaskInboxOptions) {
           return changes;
         }),
       );
-      if (diskSessions) await issue("tasks/observeSessions", { sessions: diskSessions });
-      await ingest(perSource.flat());
+      const change = await issue<Change>("tasks/refresh", {
+        type: "commit",
+        token: claim.token,
+        sources: perSource.flat(),
+        sessions: diskSessions,
+      });
+      await publish(change.version);
     } catch (error) {
-      // Replay observations on the next connection; control commands are never replayed.
-      for (const [source, ids] of pending) {
-        if (!ids) dirty.set(source, null);
-        else for (const id of ids) remember(source, id);
-      }
+      ready = false;
+      await issue("tasks/refresh", { type: "retry", token: claim.token }).catch(() => {});
       throw error;
     }
   }
-  function remember(source: TaskSource, id: string) {
-    if (!readers.has(source) || dirty.get(source) === null) return;
-    let ids = dirty.get(source);
-    if (!ids) dirty.set(source, (ids = new Set()));
-    ids.add(id);
-  }
-  const quiet = (job: Promise<unknown>) => {
-    void job.catch((e) => options.onError?.(e));
-  };
-  const schedule = () => {
-    if (!enabled() || timer) return;
-    timer = setTimeout(() => {
-      timer = undefined;
-      quiet(queue(refresh));
-    }, 1_000);
-    timer.unref?.();
+  const quiet = (work: Promise<unknown>) => {
+    void work.catch((error) => options.onError?.(error));
   };
   function markDirty(source: TaskSource, id: string) {
-    if (enabled()) {
-      remember(source, id);
-      schedule();
-    }
+    if (enabled() && readers.has(source))
+      quiet(issue("tasks/refresh", { type: "dirty", source, id }));
   }
-  function markHot() {
-    for (const r of current.records) if (hotTask(r)) remember(r.source, r.sourceId);
-    schedule();
-  }
+  const releaseRefresh = options.onRefreshDue?.(() => {
+    if (enabled()) quiet(queue(refresh));
+  });
   const actions = createTaskInboxActions({
     adapters: options.adapters,
     onProjectionError: options.onError,
@@ -212,14 +189,11 @@ export function createHostedTaskInboxService(options: HostedTaskInboxOptions) {
     markDirty,
     hostRestarted() {
       ready = false;
-      schedule();
+      if (enabled()) quiet(queue(refresh));
     },
     scheduleRefresh(source?: TaskSource) {
       if (!enabled()) return;
-      if (source) {
-        dirty.set(source, null);
-        schedule();
-      } else markHot();
+      quiet(issue("tasks/refresh", source ? { type: "dirty", source } : { type: "hot" }));
     },
     applyIntent: (
       input: TaskInboxIntent,
@@ -258,23 +232,15 @@ export function createHostedTaskInboxService(options: HostedTaskInboxOptions) {
     act: (request: TaskInboxActionRequest, ctx: TaskExecutorContext) =>
       enabled() ? actions.act(request, ctx) : Promise.resolve({ status: "unavailable" as const }),
     start() {
-      if (hotTimer || closed) return;
-      quiet(queue(refresh));
-      hotTimer = setInterval(markHot, 60_000);
-      hotTimer.unref?.();
-      sweepTimer = setInterval(() => {
-        for (const source of readers.keys()) dirty.set(source, null);
-        schedule();
-      }, 600_000);
-      sweepTimer.unref?.();
+      if (started || closed) return;
+      started = true;
+      quiet(issue("tasks/refresh", { type: "activate", sources }).then(() => queue(refresh)));
     },
     dispose() {
       closed = true;
-      if (timer) clearTimeout(timer);
-      if (hotTimer) clearInterval(hotTimer);
-      if (sweepTimer) clearInterval(sweepTimer);
+      releaseRefresh?.();
+      quiet(issue("tasks/refresh", { type: "stop" }));
       listeners.clear();
-      dirty.clear();
     },
   };
 }

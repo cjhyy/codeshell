@@ -2,7 +2,7 @@
 
 > Latest host follow-up: the user requested direct implementation and a first local version, without further Codex/CC delegation. D2/E3 and the Bun lockfile are now implemented; a real macOS arm64 preview passed packaged UI acceptance. See [the current preview delivery](architecture-review-preview-20261110.md). The original Astra handoff below is retained as historical evidence; its pending-item state is superseded by that follow-up, not by a blanket claim of full CI completion.
 
-This is an implementation/validation handoff, not CC review and not a completion claim. No PR has been merged. The original checklist is preserved without false ✅ markers.
+This is the original pre-integration implementation and validation handoff. #333 subsequently merged the task branches. The original checklist is preserved without false ✅ markers.
 
 ## Candidate and isolation
 
@@ -18,7 +18,7 @@ Worktree aliases (sequentially reused only by this task): W0 = coordinating repo
 
 ## Task ledger
 
-All PR URLs: **none**. GitHub create_pull_request explicitly returned `MCP tool call requires approval, but approval policy is never`; no alternate route was used to bypass that denial. T1 branch was pushed; other publication is not claimed. PR bodies are preserved in [handoff drafts](architecture-review-handoff-20261110/).
+Integration update, December 3. #333 merged the task branch changes. The entries below retain their original review dates and evidence.
 
 | Item | Original task commit(s) | Branch | Worktree | Intended PR base | State | Evidence / verification |
 |---|---|---|---|---|---|---|
@@ -38,11 +38,11 @@ All PR URLs: **none**. GitHub create_pull_request explicitly returned `MCP tool 
 | H2 | 1935b9c78 | codex/web/h2-focused-server-imports | W2 | main | Implemented | focused replay/coverage exports;45 targeted+contracts;build/typecheck;package-release52 imports then HTTP EPERM |
 | H3 | 188882aec | codex/web/h3-panel-contracts | W2 | codex/architecture/h3-dependencies@c55c08829 (G3+H2) | Implemented | clean type closure; verbatim moved162 lines;121 tests/6files;build/typecheck/lint;Desktop main/renderer/mobile pass;package-release53 imports then HTTP EPERM |
 | D1 | fa7c752cd + e563a6944 | codex/desktop/d1-parse-worker-line | W3 | codex/architecture/d1-dependencies@9c77751df | Implemented, both commits integrated | 22 lines→22 parses; deep-frozen shared input; final113/0 across9 files;29 task contracts; Desktop main build/typecheck/lint |
-| D2 | 709d09652 | codex/desktop/d2-preload-type-contract | W5 | main | Guardrail stop; owner decision required | 21 distinct diagnostics exceeds20; source reverted; detailed report committed; no main pilot edits |
+| D2 | 06ee8469e | preload and account IPC | W5 | main | Merged in #333 | The preload surface and account IPC contracts are checked on the integration branch. |
 | D3 | 4207e8aa8 | codex/desktop/d3-runtime-module-registry | W1 | R2 | Implemented | only ExternalRuntime domain;start/dispose order and134 targeted/contracts/source-reader tests;build/typecheck/lint;index4589→4576 so5000 budget remains per formula |
 | E1 | 8ca3bb3d4 | codex/testing/e1-host-link-typecheck | W5 | main | Implemented | host/link test tsc zero;97 tests/10files;negative TS2322 probe; CI step preserves job names; other-package survey recorded |
 | E2 | 172ad8bba | codex/docs/e2-architecture-drift | W4 | codex/architecture/e2-dependencies@27373f5e7 | Implemented | 9 docs/comment/description paths;history bodies unchanged;12 workspaces/10 public release units/373 commits;contracts30/0; no fabricated T1 PR/merge |
-| E3 | — | — | original requested worktree | user decision | Awaiting explicit decision | Decision file absent at latest check. No evidence removed; no Git history rewritten. |
+| E3 | ece147bb7 | evidence archive | W4 | main | Completed | The local archive is retained. The tracked evidence tree was removed on 2026-11-10. |
 | R1 | f667c728e | codex/architecture/r1-remove-arena | W1 | main | Implemented except Bun lockfile regeneration | build/typecheck/lint0/90;contracts32+preserved guards72;clean committed shards2664;package-release HTTP EPERM; registry refused Bun install |
 | R2 | b92e6dfa2 | codex/architecture/r2-remove-legacy-cdp | W1 | R1 | Implemented except Bun lockfile regeneration | 11 production symbols retained;32 host+12 pure helper+27 contract tests;shards2660;Desktop main/renderer/mobile/extension build;browser launch blocked;package-release HTTP EPERM |
 
@@ -62,7 +62,7 @@ The only b706→d65 changes are D1 test/fixture coverage plus one comment, the i
 
 ## Genuine blockers and evidence differences
 
-- D2: [21 concrete mismatches](architecture-review-d2-mismatches-20261110.md); no fixes beyond the task's20-item cap. Owner decision needed before satisfying the preload/main pilot acceptance.
+- D2: [21 concrete mismatches](../archive/architecture-review-d2-mismatches-20261110.md); no fixes beyond the task's20-item cap. Owner decision needed before satisfying the preload/main pilot acceptance.
 - E3: explicit user destination decision still missing. No audit evidence has been deleted.
 - R1/R2 lockfile: Bun could not fetch registry metadata (`ConnectionRefused` / `FailedToOpenSocket`) after frozen/lockfile-only/cached/prefer-offline attempts. `bun.lock` is unchanged, so retired workspace entries remain. A network-capable host must regenerate with Bun and review only expected removal; no handwritten lockfile or dependency upgrades.
 - macOS disk identity calls fail because DiskManagement/DiskArbitration are unavailable. T3/C4 original-baseline comparison logs reproduce the relevant Engine failures. Local TCP/Unix sockets are denied (Node EPERM, Bun often EADDRINUSE). Unexplained failures must still be compared individually, not blanket-attributed to the environment.

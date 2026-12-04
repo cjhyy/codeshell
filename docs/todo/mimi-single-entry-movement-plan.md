@@ -1,6 +1,6 @@
 # Mimi 单入口 + 移动模式合并方案（2026-11-01）
 
-> 状态：**已按本文在任务分支 `codex/desktop/mimi-unified-presence-20261101` 的 worktree 中实施（2026-11-01；实施会话因工具权限未能提交，未合并）**。用户已授权实施，T0 各项按 §9.1 的“实施采用”决定执行，不再作为开工前的确认门槛。实施记录、测试与未验收项见 [§9](#9-实施记录2026-11-01)。§2–§3 仍是基线代码的现状核对，行号以基线为准。
+> 状态：已通过 #267 合入。第 9 节保留实施与验证历史；最终包的 Mimi 和多显示器验收见 0.12 路线图第 7.2 节。
 > 审查基线：`82c6f37ab6ef8dd29ee58aa7ca9a1daa0ea1d7c6`（`origin/main`，PR #266 合并提交，提交日期 2026-10-31）；审查日期 2026-11-01。
 > 代码证据全部通过 `git show 82c6f37ab:<path>` / `git grep -n <pattern> 82c6f37ab -- <path>` 读取，行号以该基线为准。
 > 关联：[全仓审查报告](repo-audit-20261101.md) · [Mimi CUA 角色原型说明](../mimi-cua-companion.md) · [数字人与 Pet 架构](../architecture/14-digital-human-and-pet.md) · [CUA 执行边界设计](../superpowers/specs/2026-10-28-mimi-cua-execution-boundary-design.md) · [舞台与应用档案设计](../superpowers/specs/2026-10-29-computer-use-stage-and-app-profiles-design.md) · [根 TODO](../../TODO.md)

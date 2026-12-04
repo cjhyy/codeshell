@@ -26,7 +26,11 @@ import {
   validateExternalHostMcpServers,
   type ExternalHostMcpServer,
 } from "../shared/host-mcp-servers.js";
-import { textWithAttachmentReferences, type ExternalRuntimeTurnInput } from "../turn-input.js";
+import {
+  isImageAttachment,
+  textWithAttachmentReferences,
+  type ExternalRuntimeTurnInput,
+} from "../turn-input.js";
 
 /** A thread/start or turn/start that hangs is worse than one that fails. */
 const CRITICAL_RPC_TIMEOUT_MS = 60_000;
@@ -64,6 +68,8 @@ export interface CodexRuntimeOptions {
   approvalPolicy?: string | { readonly granular: Readonly<Record<string, boolean>> };
   /** Host-only manager mode: expose the reviewed bridge without native execution tools. */
   disableNativeTools?: boolean;
+  /** Mirror the existing initialize capability when querying optional thread observations. */
+  experimentalApi?: boolean;
   client?: AppServerClientOptions;
   log?: (event: string, data: Record<string, unknown>) => void;
 }
@@ -158,6 +164,7 @@ interface ActiveTurn {
   pendingInterrupt?: DeferredInterrupt;
   /** The deferred Stop has been sent; it must not be sent a second time. */
   interruptSent: boolean;
+  completed?: Extract<StreamEvent, { type: "turn_complete" }>;
 }
 
 /** Patches remembered for their approval prompt; older ones are dropped first. */
@@ -342,7 +349,7 @@ export class CodexRuntime {
       "initialize",
       {
         clientInfo: { name: "codeshell", title: "CodeShell", version: "1" },
-        capabilities: { experimentalApi: true },
+        capabilities: { experimentalApi: this.options.experimentalApi ?? true },
       },
       CRITICAL_RPC_TIMEOUT_MS,
     );
@@ -496,6 +503,7 @@ export class CodexRuntime {
           `the runtime must be restarted`,
       );
     }
+    if (this.activeTurn?.completed) this.publishCompletedTurn(this.activeTurn);
     let resolveDone!: () => void;
     const done = new Promise<void>((resolve) => (resolveDone = resolve));
     const turn: ActiveTurn = {
@@ -506,23 +514,22 @@ export class CodexRuntime {
     };
     this.activeTurn = turn;
 
-    let text = textWithAttachmentReferences(input);
+    const attachments = (input.attachments ?? []).filter((attachment) => attachment.path.trim());
+    let text = textWithAttachmentReferences({
+      ...input,
+      attachments: attachments.filter((attachment) => !isImageAttachment(attachment)),
+    });
     if (this.firstTurn && !this.resumed && this.options.initialContext) {
       text = `${this.options.initialContext}\n\n<current_user_request>\n${text}\n</current_user_request>`;
     }
     this.firstTurn = false;
-    const imageInputs = (input.attachments ?? [])
-      .filter(
-        (attachment) =>
-          attachment.kind === "image" || attachment.mime?.toLowerCase().startsWith("image/"),
-      )
-      .map((attachment) => ({
-        type: "localImage" as const,
-        path: attachment.path,
-        ...(attachment.detail === "low" || attachment.detail === "high"
-          ? { detail: attachment.detail }
-          : {}),
-      }));
+    const imageInputs = attachments.filter(isImageAttachment).map((attachment) => ({
+      type: "localImage" as const,
+      path: attachment.path,
+      ...(attachment.detail === "low" || attachment.detail === "high"
+        ? { detail: attachment.detail }
+        : {}),
+    }));
     let response: { turn?: { id?: string } } | undefined;
     try {
       response = (await this.client.request(
@@ -587,6 +594,7 @@ export class CodexRuntime {
    */
   async interrupt(): Promise<void> {
     const turn = this.activeTurn;
+    if (turn?.completed) return;
     if (!this.threadId || !turn) return;
     if (turn.id) return this.requestInterrupt(turn.id);
     // Stop between sending turn/start and learning the turn id: Codex may
@@ -647,6 +655,7 @@ export class CodexRuntime {
   }
 
   async close(): Promise<void> {
+    if (this.activeTurn?.completed) this.publishCompletedTurn(this.activeTurn);
     // Settle any waiter first, so a close during a live turn cannot leave the
     // caller awaiting forever (§13.4).
     const turn = this.activeTurn;
@@ -674,6 +683,7 @@ export class CodexRuntime {
    * the rejected `send()` is its caller's terminal signal.
    */
   private onTransportClosed(reason: string): void {
+    if (this.activeTurn?.completed) this.publishCompletedTurn(this.activeTurn);
     const turn = this.activeTurn;
     if (!turn) return;
     this.activeTurn = undefined;
@@ -704,6 +714,17 @@ export class CodexRuntime {
         error: error instanceof Error ? error.name : "unknown",
       });
     }
+    if (method === "thread/status/changed" && this.threadId) {
+      const notification = objectOf(params);
+      if (
+        notification?.threadId === this.threadId &&
+        objectOf(notification?.status)?.type === "systemError"
+      )
+        this.log("runtime.thread_system_error", {
+          businessSessionId: this.options.businessSessionId,
+        });
+    }
+    if (this.activeTurn?.completed) return;
     const events = this.translator?.translate({ method, params }) ?? [];
     for (const event of events) {
       // A fresh turn announced while ours has no id yet IS ours: the translator
@@ -714,13 +735,45 @@ export class CodexRuntime {
         const turnId = notificationTurnId(params);
         if (turn && !turn.id && turnId) this.bindTurnId(turn, turnId);
       }
-      this.emitEvent(event);
-      if (event.type === "turn_complete") {
-        const turn = this.activeTurn;
-        this.activeTurn = undefined;
-        turn?.pendingInterrupt?.resolve();
-        turn?.resolve();
+      const turn = this.activeTurn;
+      if (event.type !== "turn_complete" || !turn) {
+        this.emitEvent(event);
+        continue;
       }
+      turn.completed = event;
+      turn.pendingInterrupt?.resolve();
+      if (method === "turn/completed" && this.options.experimentalApi !== false && this.threadId) {
+        void this.observeTerminals(turn, this.threadId);
+      } else this.publishCompletedTurn(turn);
+    }
+  }
+
+  private publishCompletedTurn(turn: ActiveTurn): void {
+    if (this.activeTurn !== turn || !turn.completed) return;
+    this.activeTurn = undefined;
+    this.emitEvent(turn.completed, turn.onEvent ?? this.hooks.onEvent);
+    turn.resolve();
+  }
+
+  private async observeTerminals(turn: ActiveTurn, threadId: string): Promise<void> {
+    try {
+      // One bounded page. Older servers may reject this experimental read; the
+      // original completion remains authoritative even when the request times out.
+      const result = objectOf(await this.client.request("thread/backgroundTerminals/list", { threadId, limit: 16 }, 400));
+      if (this.activeTurn !== turn || !Array.isArray(result?.data)) return;
+      const terminals = result.data.slice(0, 16).flatMap((row) => {
+        const terminal = objectOf(row);
+        if (typeof terminal?.processId !== "string" || !/^[a-zA-Z0-9._:-]{1,128}$/.test(terminal.processId)) return [];
+        const pid = terminal.osPid;
+        return [{ processId: terminal.processId,
+          ...(typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 ? { pid } : {}) }];
+      });
+      if (terminals.length) this.emitEvent({ type: "runtime_background_terminals", terminals,
+        hasMore: result.data.length > 16 || typeof result.nextCursor === "string" }, turn.onEvent ?? this.hooks.onEvent);
+    } catch {
+      this.log("runtime.background_terminals_unavailable", { businessSessionId: this.options.businessSessionId });
+    } finally {
+      this.publishCompletedTurn(turn);
     }
   }
 

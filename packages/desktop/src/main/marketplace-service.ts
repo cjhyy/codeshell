@@ -29,6 +29,7 @@ import {
   parseMarketplaceInput,
   deriveMarketplaceName,
   type LocalPluginPreview,
+  type PluginHookDiagnostics,
 } from "@cjhyy/code-shell-core/internal";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -104,7 +105,7 @@ export interface MarketplaceDetailDTO {
 
 export type PluginInstallJobStatus = "queued" | "installing" | "installed" | "failed";
 
-export interface PluginInstallJobDTO {
+export interface PluginInstallJobDTO extends PluginHookDiagnostics {
   id: string;
   pluginName: string;
   marketplaceName: string;
@@ -479,6 +480,7 @@ async function drainInstallQueue(): Promise<void> {
       installJobs.set(nextId, {
         ...installJobs.get(nextId)!,
         status: "installed",
+        ...(res.hookDiagnostics && { hookDiagnostics: res.hookDiagnostics }),
         finishedAt: Date.now(),
         error: undefined,
       });
@@ -633,7 +635,7 @@ export async function installLocalPluginForUi(
     overwrite?: boolean;
   },
   beforeCommit?: () => void,
-): Promise<{ ok: true; name: string } | LocalInstallError> {
+): Promise<({ ok: true; name: string } & PluginHookDiagnostics) | LocalInstallError> {
   if (
     !input ||
     (input.kind !== "dir" && input.kind !== "zip") ||
@@ -647,14 +649,14 @@ export async function installLocalPluginForUi(
     );
   }
   try {
-    const { name } = await installReviewedLocalPlugin(
+    const { name, hookDiagnostics } = await installReviewedLocalPlugin(
       { kind: input.kind, path: input.path },
       input.reviewToken,
       new Date().toISOString(),
       { overwrite: input.overwrite === true, beforeCommit },
     );
     invalidateSkillCache();
-    return { ok: true, name };
+    return { ok: true, name, ...(hookDiagnostics && { hookDiagnostics }) };
   } catch (e) {
     if (e instanceof LocalPluginReviewChangedError) {
       return { ok: false, previewChanged: true, error: e.message };

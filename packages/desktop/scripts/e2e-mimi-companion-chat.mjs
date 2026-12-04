@@ -253,14 +253,18 @@ try {
   });
   const fixture = await prepareConfinedElectronFixture({ appDir, isolated, origin: model.origin });
   await seedOfflinePluginBootstrap(isolated.codeShellHome);
-  const externalId = "mimi-external-fixture";
-  const rollout = join(isolated.home, ".codex", "sessions", "rollout-mimi-fixture.jsonl");
-  await mkdir(dirname(rollout), { recursive: true });
-  await writeFile(
-    rollout,
-    JSON.stringify({ type: "session_meta", payload: { id: externalId, cwd: isolated.home } }) +
-      "\n",
+  const externalId = "c1234567-0000-4000-8000-0123456789ab";
+  const today = new Date().toISOString().slice(0, 10);
+  const rollout = join(
+    isolated.home, ".codex", "sessions", ...today.split("-"),
+    `rollout-${today}T10-00-00-${externalId}.jsonl`,
   );
+  await mkdir(dirname(rollout), { recursive: true });
+  await writeFile(rollout, [
+    { type: "session_meta", payload: { id: externalId, cwd: isolated.home, originator: "codex_cli_rs" } },
+    { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Summarize the fixture" }] } },
+    { type: "event_msg", payload: { type: "task_started" } },
+  ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
   await put(join(isolated.codeShellHome, "settings.json"), {
     pet: { showExternalCodexSessions: true },
     autoUpdates: false,
@@ -334,11 +338,15 @@ try {
   );
   assert.equal(model.requests.filter(({ body }) => summaryRequest(body)).length, 1);
   const readExternal = async ({ id, state }) => {
-    const row = (await window.codeshell.pet.getSnapshot()).sessions.find(
-      (session) => session.agentSessionId === id,
-    );
-    return state === "absent" ? !row : row?.external?.cli === "codex" && row.runState === state;
+    const recent = await window.codeshell.pet.getRecentSessions({ sinceDays: 1 });
+    const row = recent.sessions.find((session) => session.sessionId === id && session.source === "codex");
+    if (state === "absent") return !recent.sources.codex.enabled && !row;
+    return row && (state === "running" ? row.status === "running" : row.status === undefined);
   };
+  assert(!(await main.evaluate(async (id) =>
+    (await window.codeshell.pet.getSnapshot()).sessions.some((row) => row.agentSessionId === id),
+    externalId,
+  )), "External CLI history is only read on demand");
   await waitForAsyncFunction(main, readExternal, { id: externalId, state: "running" });
   await appendFile(
     rollout,
@@ -350,7 +358,7 @@ try {
   );
   await waitForAsyncFunction(main, readExternal, { id: externalId, state: "absent" });
   receipt.checks.push(
-    "isolated Codex activity was discovered, tailed through completion, then removed when the user disabled its source",
+    "isolated Codex activity appears in on-demand recent history, reflects completion on refresh and disappears when disabled",
   );
   const dismissed = await main.evaluate(() =>
     window.codeshell.pet.updateDismissedWorkItemIds({ action: "add", ids: ["completed:fixture"] }),
@@ -784,6 +792,15 @@ try {
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
+  const bindingSummary = async () => main.evaluate(async () => {
+    const state = await window.codeshell.pet.getNoticesState();
+    return state.rules.find((row) => row.source === "binding" && row.sessionId === "mimi-follow-up-fixture");
+  });
+  const originalBinding = await bindingSummary();
+  assert.equal(originalBinding?.bindingMode, "bound");
+  assert.deepEqual(originalBinding.actions, []);
+  assert(!JSON.stringify(originalBinding).includes(binding.target));
+  assert(!JSON.stringify(originalBinding).includes(binding.senderId));
   const chosenRule = await main.evaluate(async () => {
     const pet = window.codeshell.pet;
     await pet.setSystemNoticeRule({ state: "active", channel: "desktop", events: ["failed"] });
@@ -970,6 +987,10 @@ try {
     kind: "not-bound",
   });
   assert.deepEqual(await storedBinding(), afterLeave);
+  const recoveredBinding = await bindingSummary();
+  assert.equal(recoveredBinding?.id, originalBinding.id);
+  assert.equal(recoveredBinding?.bindingMode, "notify");
+  receipt.checks.push("the rules list shows the linked session, its original-chat result subscription after leaving, and the same safe row after Host restart");
   receipt.checks.push(
     "a legacy private conversation leaves its bound session and stays unbound after Host replacement",
   );

@@ -2,8 +2,7 @@ import { constants, type Stats } from "node:fs";
 import { lstat, open, opendir, realpath, type FileHandle } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, isAbsolute, join, resolve } from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import { streamAuthorizedDownload } from "../http-authorized-download.js";
 import { rangeBounds } from "../http-byte-range.js";
 
 const MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024;
@@ -307,37 +306,7 @@ export async function handlePanelProcessDirectory(
       return;
     }
     const input = file.createReadStream({ autoClose: false, ...bounds });
-    let checking = false;
-    const timer = setInterval(() => {
-      if (checking) return;
-      checking = true;
-      void authorize()
-        .catch((cause) => {
-          input.destroy(cause);
-          response.destroy(cause);
-        })
-        .finally(() => {
-          checking = false;
-        });
-    }, 250);
-    timer.unref();
-    try {
-      await pipeline(
-        Readable.from(
-          (async function* () {
-            for await (const chunk of input) {
-              await authorize();
-              yield chunk;
-            }
-          })(),
-          { objectMode: false },
-        ),
-        response,
-      );
-    } finally {
-      clearInterval(timer);
-      input.destroy();
-    }
+    await streamAuthorizedDownload(input, response, authorize);
   } catch (cause) {
     if (response.headersSent || response.destroyed) {
       response.destroy();

@@ -124,6 +124,7 @@ const expectedRuntimeExportsByPartition = {
     "validateWorkspaceContext",
     "workspacePrimaryRoot",
   ],
+  panelRuntime: ["inspectRuntimePanelApp"],
   settingsRecovery: [
     "inspectProjectSettingsRecovery",
     "repairProjectSettings",
@@ -218,6 +219,7 @@ const expectedRuntimeExportsByPartition = {
     "listBackgroundWorkForUI",
     "isBackgroundWorkChange",
     "observeBackgroundWorkChange",
+    "reportBackgroundWorkChange",
     "cancelBackgroundWorkForUI",
     "findActiveBackgroundJobForExternalSession",
     "markBackgroundJobInterruptedForUI",
@@ -330,6 +332,7 @@ const expectedRuntimeExportsByPartition = {
   ],
   hostAssembly: [
     "validatePluginComposerSvg",
+    "pluginHookDiagnostics",
     "installPluginFromPath",
     "installPluginFromSource",
     "installPluginFromNpm",
@@ -388,6 +391,7 @@ const expectedRuntimeExports = Object.values(expectedRuntimeExportsByPartition).
 // (Representative sample across the removed @internal partitions.)
 const hostOnlySamples = [
   ...expectedRuntimeExportsByPartition.configuredTextModels,
+  ...expectedRuntimeExportsByPartition.panelRuntime,
   "USER_DECISION_TIMEOUT_MS",
   "McpProbeConnectionError",
   "createMcpProbeConnection",
@@ -438,6 +442,7 @@ const hostOnlySamples = [
   "listBackgroundWorkForUI",
   "isBackgroundWorkChange",
   "observeBackgroundWorkChange",
+  "reportBackgroundWorkChange",
   "cancelBackgroundWorkForUI",
   "findActiveBackgroundJobForExternalSession",
   "markBackgroundJobInterruptedForUI",
@@ -464,6 +469,7 @@ const hostOnlySamples = [
   "computeEffectiveDisabledLists",
   "installPluginFromPath",
   "validatePluginComposerSvg",
+  "pluginHookDiagnostics",
   "installPlugin",
   "previewLocalPlugin",
   "uninstallPluginByName",

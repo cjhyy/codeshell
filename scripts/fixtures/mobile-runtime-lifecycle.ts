@@ -11,10 +11,10 @@ import {
   TrustedDeviceStore,
   MobileUploadService,
 } from "@cjhyy/code-shell-server/mobile-remote";
+import { inProcessControl } from "../../packages/desktop/src/main/__fixtures__/in-process-external-runtime.js";
 import { ExternalRuntimeService } from "../../packages/desktop/src/main/external-runtime-service.js";
 import {
   ExternalRuntimeMirror,
-  inProcessControl,
 } from "../../packages/desktop/src/main/external-runtime-control.js";
 import { ExternalRuntimeMainCallbacks } from "../../packages/desktop/src/main/external-runtime-main-callbacks.js";
 import { ExternalRuntimeModelService } from "../../packages/desktop/src/main/external-runtime-model-service.js";
@@ -100,14 +100,16 @@ export async function runRuntimeLifecycle(root: string) {
   const service = new ExternalRuntimeService({
     featureFlags: () => ({ external_agent_runtime: true, external_host_tools: true }),
     mainCallbacks: authorities,
-    projectTrust: () => "trusted",
     registerSession: (id, _cwd, owner) => {
       if (owner !== undefined) owners.set(id, owner);
     },
     releaseSession: (id) => {
       owners.delete(id);
     },
-    resolveProjectBinding: () => ({ projectId: project.id, mainRootId: project.roots[0]!.id }),
+    readMainAuthority: () => ({
+      projectTrusted: true,
+      projectBinding: { projectId: project.id, mainRootId: project.roots[0]!.id },
+    }),
     prepareCodexLaunch: async () => ({ command: join(root, "bin/codex"), env: process.env }),
     requestApproval: (id, request) => approvals.request(id, request),
     cancelApprovals: (id) => approvals.cancelSession(id),
@@ -117,7 +119,7 @@ export async function runRuntimeLifecycle(root: string) {
     },
   });
   service.subscribeViews((id, view) => mirror.apply(id, view));
-  const control = inProcessControl(service, 1, mirror, authorities);
+  const control = inProcessControl(service, 1, authorities);
   let nativeStarts = 0;
   const bridge = {
     panelOwnerWebContentsId: (id: string) => owners.get(id),

@@ -363,27 +363,52 @@ ipcMain.on=(channel,listener)=>on(channel,channel!=="agent:msg"?listener:(event,
   const scopeMenu = win.locator(`[id=${JSON.stringify(scopeMenuId)}]`);
   await scopeMenu.getByRole("menuitem", { name: /^(已暂存|Staged)$/ }).click();
   await scopeMenu.waitFor({ state: "hidden" });
+  // The menu closes before the staged Git response replaces the working-tree panel.
   await review.getByText("new-normal", { exact: true }).waitFor();
-  report.cards = await review.locator("button[aria-expanded]").evaluateAll((buttons) =>
-    buttons.map((button) => ({
-      title: button.querySelector("span.truncate[title]")?.getAttribute("title"),
-      header: button.innerText,
-      rows: [...button.parentElement.querySelectorAll("tr")].map((row) =>
-        [...row.querySelectorAll("td")].map((cell) => cell.textContent),
+  const fileSection = (name) =>
+    review.locator("[data-diff-file]").filter({
+      has: win.locator(`[data-review-path][title=${JSON.stringify(name)}]`),
+    });
+  report.cards = [];
+  for (const name of [...Object.keys(files), modeFile, binaryFile]) {
+    const section = fileSection(name);
+    const toggle = section.getByRole("button", { expanded: false });
+    await section.evaluate((element) => element.scrollIntoView({ block: "nearest" }));
+    if (await toggle.count()) await toggle.click();
+    const heading = section.getByRole("button", { expanded: true });
+    const noText = section.locator("[data-diff-no-text]");
+    const rows = section.locator("[data-line][data-line-type]");
+    if ([modeFile, binaryFile, "new.txt"].includes(name)) await noText.waitFor();
+    else await rows.first().waitFor();
+    report.cards.push({
+      title: await section.locator("[data-review-path]").getAttribute("title"),
+      header: await heading.innerText(),
+      added: await heading.getByText(/^\+\d+$/).textContent(),
+      removed: await heading.getByText(/^−\d+$/).textContent(),
+      noText: await noText.isVisible(),
+      rows: await rows.evaluateAll((lines) =>
+        lines.map((line) => ({
+          type: line.dataset.lineType,
+          line: line.dataset.line,
+          alternate: line.dataset.altLine,
+          text: line.textContent,
+        })),
       ),
-    })),
-  );
+    });
+  }
   for (const [name, expected] of Object.entries(files)) {
     const card = report.cards.find((card) => card.title === name);
     const correct =
       !!card &&
       (name === "new.txt"
-        ? /重命名|Renamed/.test(
-            await review.locator('span[title="new.txt"]').locator("..").locator("..").innerHTML(),
-          )
-        : card.header.includes("+1 -1") &&
+        ? /重命名|Renamed/.test(card.header) && card.noText
+        : card.added === "+1" &&
+          card.removed === "−1" &&
           card.rows.some(
-            (cells) => cells[3] === expected.trimEnd().split("\n")[0] && cells[2] === "+",
+            (row) =>
+              row.type === "change-addition" &&
+              row.line === "1" &&
+              row.text === expected.trimEnd().split("\n")[0],
           ));
     operations.push({
       action: `Review staged ${name} preserves path and actual Git changes`,
@@ -397,13 +422,19 @@ ipcMain.on=(channel,listener)=>on(channel,channel!=="agent:msg"?listener:(event,
   if (
     sample &&
     !sample.rows.some(
-      (row) => row[0] === "1" && row[1] === "" && row[2] === "-" && row[3] === "-- before",
+      (row) => row.type === "change-deletion" && row.line === "1" && row.text === "-- before",
     )
   )
     failures.push({ message: "Header-like deleted content disappeared from Review" });
   if (
     sample &&
-    !sample.rows.some((row) => row[0] === "2" && row[1] === "2" && row[3] === "context")
+    !sample.rows.some(
+      (row) =>
+        row.type === "context" &&
+        row.line === "2" &&
+        row.alternate === "2" &&
+        row.text === "context",
+    )
   )
     failures.push({ message: "Header-like content shifted context line numbers" });
   await win.screenshot({ path: join(evidence, "review-staged.png") });
@@ -414,14 +445,10 @@ ipcMain.on=(channel,listener)=>on(channel,channel!=="agent:msg"?listener:(event,
     );
   });
   for (const name of ["normal.txt", "sample.txt", "中文.txt", "new.txt"]) {
-    if (!report.cards.some((card) => card.title === name)) continue;
     review = await openPanel("review");
-    const header = review
-      .locator("span.truncate[title]")
-      .filter({ hasText: name })
-      .locator("..")
-      .locator("..");
-    await header.getByRole("button", { name: /^(打开文件|Open file)$/ }).click();
+    await fileSection(name)
+      .getByRole("button", { name: /^(打开文件|Open file)$/ })
+      .click();
     const panel = win.locator('[data-panel-id="files"][data-panel-active="true"]');
     await panel.waitFor();
     const previewLines = [];
@@ -446,7 +473,12 @@ ipcMain.on=(channel,listener)=>on(channel,channel!=="agent:msg"?listener:(event,
   for (const name of [modeFile, binaryFile]) {
     const card = report.cards.find((card) => card.title === name);
     const correct =
-      !!card && card.header.includes(name) && card.header.includes("+0 -0") && !card.rows.length;
+      !!card &&
+      card.header.includes(name) &&
+      card.added === "+0" &&
+      card.removed === "−0" &&
+      card.noText &&
+      !card.rows.length;
     operations.push({
       action: `Review staged header-only ${name} preserves complete title and path`,
       correct,
@@ -456,11 +488,9 @@ ipcMain.on=(channel,listener)=>on(channel,channel!=="agent:msg"?listener:(event,
     if (!correct) failures.push({ message: `Header-only Review did not preserve ${name}` });
   }
   review = await openPanel("review");
-  const modeHeader = review
-    .locator('span.truncate[title="mode file.txt"]')
-    .locator("..")
-    .locator("..");
-  await modeHeader.getByRole("button", { name: /^(打开文件|Open file)$/ }).click();
+  await fileSection(modeFile)
+    .getByRole("button", { name: /^(打开文件|Open file)$/ })
+    .click();
   const modePanel = win.locator('[data-panel-id="files"][data-panel-active="true"]');
   await modePanel.waitFor();
   const modePreviewLines = [];

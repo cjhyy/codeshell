@@ -5,6 +5,7 @@ import {
   readSessionFileSync,
   readSessionListStateSync,
   scanSessionDirectoriesSync,
+  sessionListStorage,
 } from "@cjhyy/code-shell-host/session-files";
 import type { SqlValue, StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
 import { projectDiskSessionState } from "./disk-session-list.js";
@@ -16,9 +17,12 @@ interface Fingerprint {
   state_size: number | null;
   external_mtime_ns: string | null;
   external_size: number | null;
+  hub_activity_at: number | null;
+  hub_has_transcript: number | null;
 }
 
-const fields = "id, dir_mtime, state_mtime_ns, state_size, external_mtime_ns, external_size";
+const fields =
+  "id, dir_mtime, state_mtime_ns, state_size, external_mtime_ns, external_size, hub_activity_at, hub_has_transcript";
 const metadataColumns = [
   "cwd",
   "project_id",
@@ -95,9 +99,12 @@ const timeField = (value: unknown) =>
 function fingerprint(root: string, id: string, mtime: number): Fingerprint {
   const state = stamp(join(root, id, "state.json"));
   const external = stamp(join(root, id, "external-runtime.json"));
+  const candidate = sessionListStorage(root).candidate(id);
   return {
     id,
     dir_mtime: mtime,
+    hub_activity_at: candidate?.lastActiveAt ?? null,
+    hub_has_transcript: candidate ? Number(candidate.transcriptExists) : null,
     state_mtime_ns: state.ns,
     state_size: state.size,
     external_mtime_ns: external.ns,
@@ -111,7 +118,9 @@ const equal = (a: Fingerprint | undefined, b: Fingerprint) =>
   a.state_mtime_ns === b.state_mtime_ns &&
   a.state_size === b.state_size &&
   a.external_mtime_ns === b.external_mtime_ns &&
-  a.external_size === b.external_size;
+  a.external_size === b.external_size &&
+  a.hub_activity_at === b.hub_activity_at &&
+  a.hub_has_transcript === b.hub_has_transcript;
 
 function prepare(root: string, next: Fingerprint): SqlValue[] {
   const { id, dir_mtime: mtime } = next;
@@ -137,6 +146,8 @@ function prepare(root: string, next: Fingerprint): SqlValue[] {
     next.state_size,
     next.external_mtime_ns,
     next.external_size,
+    next.hub_activity_at,
+    next.hub_has_transcript,
     stringField(state.cwd),
     stringField(record(state.project).projectId),
     metadata?.title ?? stringField(state.title),

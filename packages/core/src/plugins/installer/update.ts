@@ -15,14 +15,18 @@ import {
   readInstalledPlugins,
   removeInstallEntries,
 } from "../installedPlugins.js";
-import { pluginHookInstallRecord } from "../pluginHookIntegrity.js";
+import {
+  pluginHookDiagnostics,
+  pluginHookInstallRecord,
+  type PluginHookDiagnostics,
+} from "../pluginHookIntegrity.js";
 import { pluginMcpInstallRecord } from "../pluginMcpIntegrity.js";
 import { pluginContentInstallRecord, type InstallRecordOptions } from "../pluginTreeDigest.js";
 import { pluginNativeInstallRecord } from "../native/approval.js";
 import { readPluginMcp } from "./loadPluginMcp.js";
 import { CodexPluginManifest, CSMeta, PluginInstallError } from "./types.js";
 
-export interface UpdateResult {
+export interface UpdateResult extends PluginHookDiagnostics {
   updated: boolean;
   reason: string;
 }
@@ -186,7 +190,11 @@ export async function updatePluginByName(
         () => installPluginFromSource(parsed, name, installedAt),
         options.beforeCommit,
       );
-      return { updated: true, reason: "reinstalled from git source" };
+      return {
+        updated: true,
+        reason: "reinstalled from git source",
+        ...pluginHookDiagnostics(dir),
+      };
     }
 
     if (!existsSync(meta.source)) {
@@ -214,6 +222,6 @@ export async function updatePluginByName(
       options.beforeCommit,
       { keepApprovals: true },
     );
-    return { updated: true, reason: "reinstalled" };
+    return { updated: true, reason: "reinstalled", ...pluginHookDiagnostics(dir) };
   });
 }
