@@ -23,6 +23,7 @@
   },
   "overrides": {
     "react": "19.2.6",
-    "proxy-addr": "2.0.8"
+    "proxy-addr": "2.0.8",
+    "tar": "8.1.2"
   }
 }
