@@ -53,4 +53,22 @@ async function validate(
   }
 }
 
-export const subAgentWorktree = { create, validate };
+async function captureDelivery(
+  cwd: string,
+  worktree: Awaited<ReturnType<typeof create>>,
+  signal: AbortSignal,
+) {
+  if (!(await validate(cwd, worktree, signal))) return undefined;
+  const headRef = (
+    await execGit(worktree.root, ["rev-parse", "--verify", "HEAD^{commit}"], 5000, signal)
+  ).trim();
+  const status = await execGit(
+    worktree.root,
+    ["--no-optional-locks", "status", "--porcelain=v1", "-z"],
+    10000,
+    signal,
+  );
+  return { headRef, hasUncommittedChanges: status.length > 0 };
+}
+
+export const subAgentWorktree = { create, validate, captureDelivery };

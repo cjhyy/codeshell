@@ -46,6 +46,8 @@ export interface StaleWorktreeCleanupResult {
   skipped: StaleWorktreeCleanupSkipped[];
 }
 
+const MAX_GIT_OUTPUT_BYTES = 32 * 1024 * 1024;
+
 async function gitRun(cwd: string, args: string[]): Promise<string> {
   // Status and diff are polled by multiple windows. An optional index refresh
   // can otherwise take index.lock while an actual stash or switch needs it.
@@ -53,7 +55,7 @@ async function gitRun(cwd: string, args: string[]): Promise<string> {
     args[0] === "status" || args[0] === "diff" ? ["--no-optional-locks", ...args] : args;
   const { stdout } = await execFileAsync("git", command, {
     cwd,
-    maxBuffer: 32 * 1024 * 1024, // 32 MB cap; diffs can be huge
+    maxBuffer: MAX_GIT_OUTPUT_BYTES,
     windowsHide: true,
   });
   return stdout;
@@ -680,6 +682,78 @@ export async function getGitRangeDiff(cwd: string, range: string, file?: string)
   ];
   if (file) args.push(file);
   return gitRun(cwd, args);
+}
+
+export async function getTaskGitRangeDiff(
+  cwd: string,
+  range: string,
+  includeArchivedEvidence: boolean,
+) {
+  const flags = ["--find-renames", "--no-ext-diff", "--no-textconv", "--no-relative"];
+  const changes = (await gitRun(cwd, ["diff", ...flags, "--name-status", "-z", range, "--"]))
+    .split("\0")
+    .slice(0, -1);
+  let totalFiles = 0;
+  let archivedEvidence = 0;
+  const deletions: string[] = [];
+  for (let index = 0; index < changes.length; ) {
+    const status = changes[index++]!;
+    const path = changes[index++]!;
+    totalFiles++;
+    if (status.startsWith("R") || status.startsWith("C")) index++;
+    if (status !== "D") continue;
+    if (/^docs\/audit-[^/]+\/evidence\//.test(path)) archivedEvidence++;
+    else deletions.push(path);
+  }
+  const diffArgs = [
+    "diff",
+    ...flags,
+    "--no-color",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "--unified=3",
+  ];
+  const omittedArchivedEvidence = includeArchivedEvidence ? 0 : archivedEvidence;
+  if (!omittedArchivedEvidence) {
+    return {
+      diff: await gitRun(cwd, [...diffArgs, range, "--"]),
+      totalFiles,
+      omittedArchivedEvidence,
+    };
+  }
+  const patches = [await gitRun(cwd, [...diffArgs, "--diff-filter=d", range, "--"])];
+  // Re-read only the exact deleted paths that passed rename detection above. Filtering
+  // paths before rename detection can wrongly turn a retained rename into a deletion.
+  let paths: string[] = [];
+  let bytes = 0;
+  let patchBytes = Buffer.byteLength(patches[0]!);
+  const appendDeletedPatch = async (paths: string[]) => {
+    const patch = await gitRun(cwd, [
+      "--literal-pathspecs",
+      ...diffArgs,
+      "--no-renames",
+      "--diff-filter=D",
+      range,
+      "--",
+      ...paths,
+    ]);
+    patchBytes += Buffer.byteLength(patch) + 1;
+    if (patchBytes > MAX_GIT_OUTPUT_BYTES)
+      throw new Error("Task diff exceeds the 32 MiB display limit");
+    patches.push(patch);
+  };
+  for (const path of deletions) {
+    const size = Buffer.byteLength(path) + 1;
+    if (paths.length && bytes + size > 16_000) {
+      await appendDeletedPatch(paths);
+      paths = [];
+      bytes = 0;
+    }
+    paths.push(path);
+    bytes += size;
+  }
+  if (paths.length) await appendDeletedPatch(paths);
+  return { diff: patches.filter(Boolean).join("\n"), totalFiles, omittedArchivedEvidence };
 }
 
 /** A selected commit's own patch, including a root commit's additions. The

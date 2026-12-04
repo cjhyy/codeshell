@@ -228,6 +228,7 @@ export interface SubAgentSpawnResult {
   sessionId: string;
   /** Complete billed usage returned by the child Engine run. */
   usage?: TokenUsage;
+  deliveryId?: string;
 }
 
 /**
