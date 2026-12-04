@@ -7089,6 +7089,65 @@ describe("remote subagents", () => {
     return { hook, ws, sent };
   }
 
+  test("child controls track the current attempt and wait for its own acknowledgement", async () => {
+    const { hook, ws, sent } = await parentWithChild();
+    try {
+      const agents = () => hook.result.current.subagents!;
+      await act(async () => {
+        agents().open("parent", "child");
+        await flushMicrotasks();
+      });
+      const tx = sent().findLast((event) => event.type === "session.subagentTranscript")!;
+      const attempt = "f5f38948-7855-47ac-9b65-a4d7b5c5f19d";
+      await act(async () => {
+        ws.message({
+          type: "session.subagentTranscript.ok",
+          parentSessionId: "parent",
+          sessionId: "child",
+          requestId: tx.requestId,
+          events: [],
+          control: { attempt, canGuide: true },
+        });
+        await flushMicrotasks();
+        expect(agents().act("other-attempt", "stop")).toBe(false);
+        expect(agents().act(attempt, "guide", "Use the index")).toBe(true);
+        expect(agents().act(attempt, "stop")).toBe(false);
+        await flushMicrotasks();
+      });
+      const actions = sent().filter((event) => event.type === "session.subagentControl");
+      expect(actions).toHaveLength(1);
+      expect(actions[0]).toMatchObject({
+        action: "guide",
+        attempt,
+        parentSessionId: "parent",
+        sessionId: "child",
+        prompt: "Use the index",
+      });
+      const receipt = {
+        type: "session.subagentControl.ok",
+        requestId: actions[0]!.requestId,
+        parentSessionId: "parent",
+        sessionId: "child",
+        status: "queued",
+      };
+      await act(async () => {
+        ws.message({ ...receipt, sessionId: "other" });
+        await flushMicrotasks();
+      });
+      expect(agents().view).toMatchObject({ pendingControl: actions[0]!.requestId });
+      await act(async () => {
+        ws.message(receipt);
+        await flushMicrotasks();
+      });
+      expect(agents().view).toMatchObject({
+        pendingControl: undefined,
+        controlNotice: expect.stringContaining("引导已提交"),
+      });
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("child output stays out of the parent feed; the row opens a read-only child view and back returns", async () => {
     const { hook, ws, sent } = await parentWithChild();
     try {

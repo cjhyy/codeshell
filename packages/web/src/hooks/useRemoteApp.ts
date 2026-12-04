@@ -57,7 +57,7 @@ import {
   type RoomHistoryWindow,
 } from "./roomHistoryPaging.js";
 import type { RoomAttention } from "./roomAttention.js";
-import { useRemoteSubagents, type RemoteSubagents } from "./useRemoteSubagents.js";
+import { useRemoteSubagents, useSubagentNavigation, type RemoteSubagents } from "./useRemoteSubagents.js";
 import {
   prepareMobileAttachments,
   type MobileComposerAttachment,
@@ -167,7 +167,7 @@ export interface RemoteApp {
   approvals: PendingApproval[];
   /** CLI rooms not being viewed that have unread output or pending approvals. */
   roomAttention?: RoomAttention[];
-  /** Read-only subagent list/detail (Desktop's subagent panel data). */
+  /** Child Sessions and controls for the selected live native child. */
   subagents?: RemoteSubagents;
   permissionMode: PermissionMode;
   runtimeModels?: MobileRuntimeModel[];
@@ -384,7 +384,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       [],
     ),
   );
-  const { observe: observeSubagents, close: closeSubagents } = subagents;
+  const observeSubagents = subagents.observe;
   const approvalsRef = useRef(approvals);
   approvalsRef.current = approvals;
   const submittingAsyncApprovalsRef = useRef(new Set<string>());
@@ -3279,8 +3279,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   // There is no rendered room list; this lookup is internal.
   const activeRoom = useMemo(() => rooms.find((r) => r.id === activeRoomId), [rooms, activeRoomId]);
   useEffect(() => viewing(activeRoomId), [viewing, activeRoomId]);
-  // A subagent view belongs to the conversation it was opened from.
-  useEffect(() => closeSubagents(), [closeSubagents, activeSessionId, activeRoomId]);
+  useSubagentNavigation(subagents, socket, activeSessionId, activeRoomId);
   const activeCwd = activeRoom?.cwd || activeSessionCwd;
   const refreshRuntimeModels = useCallback(() => {
     if (socket.status !== "online") return;

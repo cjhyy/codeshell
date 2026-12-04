@@ -93,6 +93,11 @@ export function prepareAgentRunMetadata(
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
     throw new AgentRunMetadataError("Agent ingress requires one JSON object frame");
+  if (
+    parsed.method === "agent/subagentControl" &&
+    !(meta.origin === "mobile" && meta.producer === "mobile-subagent")
+  )
+    throw new AgentRunMetadataError("Subagent control requires the selected mobile Session");
   if (parsed.method === "agent/backgroundWorkCancel" && meta.origin !== "host") {
     throw new AgentRunMetadataError("Background task controls require host authority");
   }
