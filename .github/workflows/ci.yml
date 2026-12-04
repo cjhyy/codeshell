@@ -446,6 +446,9 @@ jobs:
       - name: test core plugins in their own Bun process
         if: matrix.shard == 'core-rest'
         run: bun scripts/test-directory-batches.ts packages/core/src/plugins
+      - name: exercise the packaged native plugin author CLI
+        if: matrix.shard == 'core-rest'
+        run: node scripts/run-isolated-node-smoke.mjs scripts/smoke-native-plugin-authoring.mjs
       - name: test the native plugin runtime in its own Bun process
         if: matrix.shard == 'core-rest'
         run: node scripts/run-bun-test-shard.mjs --timeout 30000 packages/core/src/plugin-runtime

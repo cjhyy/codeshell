@@ -22,6 +22,12 @@ import { CONTRACTS } from "./contracts.js";
 // index.internal.ts. Host-assembly surfaces (installer/marketplace/onboarding/
 // updater) moved here in 0.8.
 const expectedRuntimeExportsByPartition = {
+  pluginAuthoring: [
+    "developAuthorPlugin",
+    "initNativePlugin",
+    "validateAuthorPlugin",
+    "replayAuthorPluginHook",
+  ],
   externalFileProvenance: ["sanitizeExternalChangedFilesProvenance", "sanitizeGitBlobRef"],
   configuredTextModels: [
     "configuredTextModelSnapshot",

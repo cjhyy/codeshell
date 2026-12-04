@@ -481,6 +481,12 @@ export {
   installPluginFromPath,
   type InstallPluginFromPathOptions,
 } from "./plugins/installer/install.js";
+export { developAuthorPlugin } from "./plugin-runtime/author-dev.js";
+export {
+  initNativePlugin,
+  validateAuthorPlugin,
+  replayAuthorPluginHook,
+} from "./plugin-runtime/author.js";
 export { installPluginFromSource } from "./plugins/installer/installFromSource.js";
 export {
   installPluginFromNpm,

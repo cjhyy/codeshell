@@ -2,6 +2,10 @@ import { formatHookDiagnostic } from "./plugin-hook-diagnostics.js";
 import { Command } from "commander";
 import { PluginInstallError } from "@cjhyy/code-shell-core";
 import {
+  developAuthorPlugin,
+  initNativePlugin,
+  validateAuthorPlugin,
+  replayAuthorPluginHook,
   pluginHookDiagnostics,
   installPluginFromPath,
   installPluginFromNpm,
@@ -14,6 +18,56 @@ import {
 
 export function createPluginCommand(): Command {
   const plugin = new Command("plugin").description("Manage plugins (CC + Codex formats)");
+
+  plugin
+    .command("init")
+    .description("Create a native plugin in an empty directory")
+    .argument("[directory]", "Plugin directory", ".")
+    .action((directory: string) =>
+      runGuarded("plugin init", async () => {
+        await initNativePlugin(directory);
+        console.log(`Created native plugin in ${directory}`);
+      }),
+    );
+  plugin
+    .command("dev")
+    .description("Watch a local plugin in a private preview host with a loopback inspector")
+    .argument("<directory>")
+    .action(async (directory: string) => {
+      const controller = new AbortController();
+      const stop = () => controller.abort();
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+      if (process.connected) process.once("disconnect", stop);
+      try {
+        await runGuarded("plugin dev", () => developAuthorPlugin(directory, controller.signal));
+      } finally {
+        process.removeListener("SIGINT", stop);
+        process.removeListener("SIGTERM", stop);
+        process.removeListener("disconnect", stop);
+      }
+    });
+  plugin
+    .command("validate")
+    .description("Run local plugin setup and check its declarations")
+    .argument("[directory]", "Plugin directory", ".")
+    .action((directory: string) =>
+      runGuarded("plugin validate", async () => {
+        await validateAuthorPlugin(directory);
+        console.log("Native plugin validated.");
+      }),
+    );
+  plugin
+    .command("test-hook")
+    .description("Replay a recorded JSON event in a local plugin process")
+    .argument("<directory>")
+    .argument("<recording>")
+    .action((directory: string, recording: string) =>
+      runGuarded("plugin test-hook", async () => {
+        const result = await replayAuthorPluginHook(directory, recording);
+        console.log(JSON.stringify(result ?? null, null, 2));
+      }),
+    );
 
   plugin
     .command("install")
