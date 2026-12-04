@@ -64,6 +64,7 @@ export async function runLongTaskClosureTurn(
   const gatewayReplyCapability: PetGatewayReplyCapability | undefined = task.completionTarget
     ? {
         button: task.completionTarget.replyButton ?? "link",
+        ...(task.completionTarget.channel === "wechat" && { textFormat: "plain" as const }),
         attachments: replyAttachmentKinds,
         maxTextLength: 8_000,
         maxAttachments: 4,
@@ -447,6 +448,7 @@ async function executeClosureGatewayReply(
   if (task.completionTarget?.kind !== "im-gateway") return [];
   const capability: PetGatewayReplyCapability = {
     button: task.completionTarget.replyButton ?? "link",
+    ...(task.completionTarget.channel === "wechat" && { textFormat: "plain" as const }),
     attachments: task.completionTarget.replyAttachmentKinds ?? [],
     maxTextLength: 8_000,
     maxAttachments: 4,

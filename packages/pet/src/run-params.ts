@@ -368,11 +368,15 @@ function parseGatewayReplyCapability(value: unknown): PetGatewayReplyCapability 
     Object.keys(value).some(
       (key) =>
         key !== "button" &&
+        key !== "textFormat" &&
         key !== "attachments" &&
         key !== "maxTextLength" &&
         key !== "maxAttachments" &&
         key !== "maxAttachmentBytes",
     ) ||
+    (value.textFormat !== undefined &&
+      value.textFormat !== "plain" &&
+      value.textFormat !== "markdown") ||
     (value.button !== "native" && value.button !== "link") ||
     !Array.isArray(value.attachments) ||
     value.attachments.length > 4 ||
@@ -394,6 +398,7 @@ function parseGatewayReplyCapability(value: unknown): PetGatewayReplyCapability 
   }
   return Object.freeze({
     button: value.button,
+    ...(value.textFormat && { textFormat: value.textFormat }),
     attachments: Object.freeze([...value.attachments]) as readonly (
       | "image"
       | "file"

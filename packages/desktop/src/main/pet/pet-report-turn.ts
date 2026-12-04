@@ -79,6 +79,7 @@ export async function runSessionReportTurn(
   const gatewayReplyCapability: PetGatewayReplyCapability | undefined = completionTarget
     ? {
         button: completionTarget.replyButton ?? "link",
+        ...(completionTarget.channel === "wechat" && { textFormat: "plain" as const }),
         attachments: completionTarget.replyAttachmentKinds ?? [],
         maxTextLength: 8_000,
         maxAttachments: 4,

@@ -1,3 +1,4 @@
+import { markdownToPlainText } from "./plain-text.js";
 import type { ChannelRunLifecycle } from "./channel.js";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import type {
@@ -373,9 +374,10 @@ export class WechatAdapter implements ChannelAdapter {
     callerClientId?: string,
   ): Promise<void> {
     await this.ensureState();
+    const body = message.textFormat === "plain" ? message.text : markdownToPlainText(message.text);
     const text = message.button
-      ? `${message.text}\n\n${message.button.text}: ${message.button.url}`
-      : message.text;
+      ? `${body}\n\n${markdownToPlainText(message.button.text)}: ${message.button.url}`
+      : body;
     const attachments = outgoingAttachments(message, this.capabilities.outbound.attachments);
     const textChunks = splitWechatText(text, this.capabilities.outbound.maxTextLength ?? 8_000);
     if (textChunks.length === 0 && attachments.length === 0) {
