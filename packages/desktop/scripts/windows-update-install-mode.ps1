@@ -12,8 +12,6 @@ $name = [IO.Path]::GetFileNameWithoutExtension($InstallerPath)
 if ($name -notmatch '^code-shell-Setup-\d+\.\d+\.\d+(?:-(?:rc|beta)\.\d+)?$') { throw 'Unexpected setup name' }
 $pending = Join-Path $env:LOCALAPPDATA '@cjhyycode-shell-desktop-updater\pending'
 if ([IO.Path]::GetFullPath($InstallerPath) -ine (Join-Path $pending ($name + '.exe'))) { throw 'Unexpected update cache' }
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
 # A modal NSIS dialog can be owned by the setup window while the main window
 # exposes no automation descendants. Enumerate only threads of this setup PID.
 Add-Type @'
@@ -53,17 +51,44 @@ public static class CodeShellSetupWindows {
     }, IntPtr.Zero);
     return result.ToArray();
   }
-  public static string Label(IntPtr h, int pid) {
-    if (!Owned(h,pid)) return "";
+  [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr h);
+  [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr h);
+  [DllImport("user32.dll", EntryPoint="GetWindowLongW")] private static extern int GetWindowStyle(IntPtr h, int index);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW")] private static extern IntPtr ButtonMessage(IntPtr h, uint message, UIntPtr w, IntPtr l, uint flags, uint timeout, out UIntPtr result);
+  public sealed class Control {
+    public IntPtr Handle;
+    public string Class, Text;
+    public int Id, ButtonType;
+    public bool Enabled;
+  }
+  public static Control Read(IntPtr h, int pid) {
+    if (!Owned(h,pid) || !IsWindowVisible(h)) return null;
     var cls = new StringBuilder(64);
     GetClassName(h,cls,cls.Capacity);
-    if (!String.Equals(cls.ToString(),"Static",StringComparison.OrdinalIgnoreCase) &&
-        !String.Equals(cls.ToString(),"Button",StringComparison.OrdinalIgnoreCase)) return "";
-    var label = new StringBuilder(256);
-    UIntPtr length;
-    // WM_GETTEXT, abort if hung. Only read standard visible setup labels.
-    SendMessageTimeout(h,13,(UIntPtr)(uint)label.Capacity,label,2,100,out length);
-    return label.ToString();
+    string name = cls.ToString(), text = "";
+    if (name == "#32770" || name == "Static" || name == "Button" || name == "Edit") {
+      var caption = new StringBuilder(512); UIntPtr length;
+      // WM_GETTEXT is marshalled by Windows for built-in controls.
+      if (SendMessageTimeout(h,13,(UIntPtr)(uint)caption.Capacity,caption,2,150,out length) != IntPtr.Zero)
+        text = caption.ToString();
+    }
+    return new Control { Handle=h, Class=name, Text=text, Id=GetDlgCtrlID(h),
+      ButtonType=GetWindowStyle(h,-16) & 15, Enabled=IsWindowEnabled(h) };
+  }
+  public static bool Selected(IntPtr radio, int pid) {
+    var c = Read(radio,pid); UIntPtr result;
+    return c != null && c.Class == "Button" && (c.ButtonType == 4 || c.ButtonType == 9) &&
+      ButtonMessage(radio,240,UIntPtr.Zero,IntPtr.Zero,2,250,out result) != IntPtr.Zero && result.ToUInt64()==1;
+  }
+  public static void Activate(IntPtr button, int pid, string expectedText, bool radio) {
+    var c=Read(button,pid);
+    if (c==null || !c.Enabled || c.Class!="Button" || c.Text!=expectedText ||
+      (radio ? (c.ButtonType!=4 && c.ButtonType!=9) : (c.Id!=1 || (c.ButtonType!=0 && c.ButtonType!=1))))
+      throw new InvalidOperationException("Verified setup button changed");
+    UIntPtr result;
+    // BM_CLICK on the revalidated control, without activating the desktop.
+    if (ButtonMessage(button,245,UIntPtr.Zero,IntPtr.Zero,2,2000,out result) == IntPtr.Zero)
+      throw new InvalidOperationException("Setup did not acknowledge the button");
   }
 }
 '@
@@ -94,66 +119,46 @@ while ($clock.Elapsed.TotalSeconds -lt 65) {
   $native = Get-CimInstance Win32_Process -Filter ("ProcessId = " + $setup.Id)
   if ($native.ExecutablePath -ine $InstallerPath -or $native.CommandLine -notmatch '(?:^|\s)--updated(?:\s|$)') { continue }
   foreach ($handle in [CodeShellSetupWindows]::Dialogs($setup)) {
-   try {
-    if (![CodeShellSetupWindows]::Owned($handle,$setup.Id)) { continue }
-    $root = [Windows.Automation.AutomationElement]::FromHandle($handle)
-    if ($root.Current.ProcessId -ne $setup.Id) { continue }
+    $dialog = [CodeShellSetupWindows]::Read($handle,$setup.Id)
+    if (!$dialog -or $dialog.Class -ne '#32770') { continue }
     $state = 'other-setup-page'
-    $controls = @($root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition))
-    $children = [CodeShellSetupWindows]::Children($handle,$setup.Id)
-    foreach ($childHandle in $children) {
-      $controls += [Windows.Automation.AutomationElement]::FromHandle($childHandle)
-    }
     $heading = $false; $directoryHeading = $false; $directoryMatches = $false
     $allUsers = $false; $radio = $null; $advance = $null
     $labels = [Collections.Generic.List[string]]::new()
-    foreach ($control in $controls) {
-      $item = $control.Current
-      if ($item.ProcessId -ne $setup.Id) { continue }
-      $caption = ([string]$item.Name).Replace('&','').Trim()
-      if (!$caption -and $item.NativeWindowHandle) {
-        $caption = [CodeShellSetupWindows]::Label([IntPtr]$item.NativeWindowHandle,$setup.Id).Replace('&','').Trim()
+    $children = [CodeShellSetupWindows]::Children($handle,$setup.Id)
+    foreach ($childHandle in $children) {
+      $item = [CodeShellSetupWindows]::Read($childHandle,$setup.Id)
+      if (!$item) { continue }
+      $caption = $item.Text.Replace('&','').Trim()
+      if ($labels.Count -lt 24 -and $item.Class -in @('Static','Button')) {
+        $labels.Add(("{0} {1} {2}" -f $item.Class, $item.Id, (Safe-SetupCaption $caption)))
       }
-      $kind = $item.ControlType.ProgrammaticName
-      if ($labels.Count -lt 24 -and $caption -and $kind -in @('ControlType.Button','ControlType.RadioButton','ControlType.Text')) {
-        $line = "{0} {1} {2} visible={3}" -f $kind, $item.AutomationId, (Safe-SetupCaption $caption), (!$item.IsOffscreen)
-        if (!$labels.Contains($line)) { $labels.Add($line) }
+      if ($item.Class -eq 'Static' -and $caption -ceq 'Choose Installation Options') { $heading = $true }
+      if ($item.Class -eq 'Static' -and $caption -ceq 'Choose Install Location') { $directoryHeading = $true }
+      if ($item.Class -eq 'Edit' -and $item.Text -ieq $ExistingDirectory) { $directoryMatches = $true }
+      if ($item.Class -eq 'Button' -and $item.ButtonType -in @(4,9)) {
+        if ($caption.StartsWith('Anyone who uses this computer')) { $allUsers = $true }
+        if ($item.Enabled -and $caption -ieq ("Only for me (" + $expectedAccount + ")")) { $radio = $item }
       }
-      if ($item.IsOffscreen) { continue }
-      if ($caption -ceq 'Choose Installation Options') { $heading = $true }
-      if ($caption -ceq 'Choose Install Location') { $directoryHeading = $true }
-      if ($item.ControlType -eq [Windows.Automation.ControlType]::RadioButton -and $caption.StartsWith('Anyone who uses this computer')) { $allUsers = $true }
-      if ($item.ControlType -eq [Windows.Automation.ControlType]::Edit) {
-        $value = $null
-        if ($control.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$value)) {
-          if ($value.Current.Value -ieq $ExistingDirectory) { $directoryMatches = $true }
-        }
-      }
-      if ($item.ControlType -eq [Windows.Automation.ControlType]::RadioButton -and
-          $caption -ieq ("Only for me (" + $expectedAccount + ")") -and $item.IsEnabled) { $radio = $control }
-      if ($item.ControlType -eq [Windows.Automation.ControlType]::Button -and $item.AutomationId -eq '1' -and
-          $caption -in @('Next >','Next','Install') -and $item.IsEnabled) { $advance = $control }
+      if ($item.Class -eq 'Button' -and $item.Id -eq 1 -and $item.ButtonType -in @(0,1) -and
+          $item.Enabled -and $caption -in @('Next >','Next','Install')) { $advance = $item }
     }
-    $title = Safe-SetupCaption $root.Current.Name
+    $title = Safe-SetupCaption $dialog.Text
     $signature = $title + '|' + $children.Count + '|' + ($labels -join '|')
     if ($pages.Count -lt 8 -and $seen.Add($signature)) {
       $pages.Add([ordered]@{ title=$title; nativeChildren=$children.Count; labels=$labels.ToArray() })
     }
-    if (!$advance) { continue }
+    if (!$advance -or $setup.HasExited) { continue }
     if (($heading -or $allUsers) -and $radio) {
       if (!$confirmed.Add('current-user')) { continue }
-      $selection = $radio.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
-      if (!$selection.Current.IsSelected) { $selection.Select() }
-      if (!$selection.Current.IsSelected) { throw 'Current-user scope not selected' }
+      if (![CodeShellSetupWindows]::Selected($radio.Handle,$setup.Id)) {
+        [CodeShellSetupWindows]::Activate($radio.Handle,$setup.Id,$radio.Text,$true)
+      }
+      if (![CodeShellSetupWindows]::Selected($radio.Handle,$setup.Id)) { throw 'Current-user scope not selected' }
     } elseif ($directoryHeading -and $directoryMatches) {
       if (!$confirmed.Add('existing-directory')) { continue }
     } else { continue }
-    if ($setup.HasExited -or ![CodeShellSetupWindows]::Owned($handle,$setup.Id) -or $root.Current.ProcessId -ne $setup.Id) { throw 'Setup changed before confirmation' }
-    $advance.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-  } catch [Windows.Automation.ElementNotAvailableException] {
-    # A successful page transition destroys its previous native controls.
-    continue
-   }
+    [CodeShellSetupWindows]::Activate($advance.Handle,$setup.Id,$advance.Text,$false)
   }
 }
 [Console]::Out.WriteLine(([ordered]@{ state=$state; confirmed=@($confirmed); pages=$pages.ToArray() } | ConvertTo-Json -Compress -Depth 5))
