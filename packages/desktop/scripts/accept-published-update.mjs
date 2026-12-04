@@ -27,7 +27,12 @@ import {
   unpackMacUpdate,
   verifyMacTarget,
 } from "./mac-update-acceptance.mjs";
-import { seedOfflinePluginBootstrap } from "./electron-harness.mjs";
+import {
+  chooseViewOnlyIfPrompted,
+  expandSidebar,
+  seedOfflinePluginBootstrap,
+  seedViewOnlyWorkbench,
+} from "./electron-harness.mjs";
 import {
   assertHostedWindowsNsis,
   assertInstalledRegistration,
@@ -202,7 +207,7 @@ const server = createServer((req, res) => {
   res.on("close", () => stream.destroy());
   stream.pipe(res);
 });
-let child, browser, appLog;
+let child, browser, appLog, workbench;
 try {
   await checkpoint("download");
   await download(
@@ -229,6 +234,7 @@ try {
   await mkdir(profile, { recursive: true });
   await mkdir(join(home, ".code-shell"), { recursive: true });
   await seedOfflinePluginBootstrap(join(home, ".code-shell"));
+  if (macos) await seedViewOnlyWorkbench({ codeShellHome: join(home, ".code-shell") });
   await writeFile(
     join(home, ".code-shell", "settings.json"),
     JSON.stringify({ autoUpdates: true }),
@@ -315,6 +321,7 @@ try {
   const page = await until(async () => {
     for (const page of browser.contexts().flatMap((c) => c.pages())) {
       if (!page.url().startsWith("file:")) continue;
+      if (macos && !(await page.locator('[data-sidebar-action="toggle"]').isVisible())) continue;
       if (
         await page
           .evaluate(() => typeof window.codeshell?.getAppVersion === "function")
@@ -323,7 +330,12 @@ try {
         return page;
     }
   }, "released workbench");
+  workbench = page;
   assert.equal(await page.evaluate(() => window.codeshell.getAppVersion()), source);
+  if (macos) {
+    await chooseViewOnlyIfPrompted(page);
+    await expandSidebar(page);
+  }
   async function waitStatus(kinds, timeout) {
     const accepted = Array.isArray(kinds) ? kinds : [kinds];
     return until(
@@ -383,7 +395,10 @@ try {
   const manual = await applyUpdate();
   if (manual) {
     assert.ok(incompatible);
-    const control = manual.kind === "error" ? page.getByRole("status") : page.getByRole("button");
+    const sidebar = page.locator("#codeshell-sidebar-navigation");
+    const control =
+      manual.kind === "error" ? sidebar.getByRole("status") : sidebar.getByRole("button");
+    receipt.macFallback = { state: manual.kind, updaterMessage: manual.message };
     const visible = await until(async () => {
       for (const el of await control.all()) {
         const title = await el.getAttribute("title");
@@ -393,7 +408,7 @@ try {
         }
       }
     }, "visible updater explanation");
-    receipt.macFallback = { state: manual.kind, ...visible };
+    Object.assign(receipt.macFallback, visible);
     await page.screenshot({ path: join(process.env.RUNNER_TEMP, "mac-update-ui.png") });
     assert.equal(await hash(installedProof), receipt.sourceInstalledSha256);
     await checkpoint("manual-replacement");
@@ -468,6 +483,25 @@ try {
   receipt.status = "passed";
 } catch (error) {
   receipt.failure = String(error.message ?? error).slice(0, 420);
+  if (macos && browser?.isConnected()) {
+    // Only stock windows in an isolated job with an empty profile and no credentials.
+    receipt.macWindows = [];
+    for (const tab of browser.contexts().flatMap((context) => context.pages())) {
+      if (!tab.url().startsWith("file:")) continue;
+      receipt.macWindows.push({
+        title: await tab.title().catch(() => ""),
+        text: (
+          await tab
+            .locator("body")
+            .innerText({ timeout: 1500 })
+            .catch(() => "")
+        ).slice(0, 1200),
+      });
+    }
+    await workbench
+      ?.screenshot({ path: join(process.env.RUNNER_TEMP, "mac-update-ui.png"), timeout: 5000 })
+      .catch(() => {});
+  }
   if (windows && receipt.phase === "install-target") {
     try {
       const snapshot = await windowsInstallationSnapshot();
