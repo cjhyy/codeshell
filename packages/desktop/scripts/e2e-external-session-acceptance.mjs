@@ -58,6 +58,7 @@ async function launch() {
     env: {
       PATH: cli.bin + ":" + process.env.PATH,
       CODE_SHELL_EXTERNAL_CLI_DIR: cli.bin,
+      ...(process.argv.includes("--input-priority") && {CODESHELL_E2E_STOP_SHORTCUT:"virtual"}),
     },
   });
   win = await findCodeShellWindow(app);
@@ -339,6 +340,94 @@ async function runScenarios() {
     "An external-runtime partition was created",
   );
   console.log("acceptance: panel tab listed and driven by id, without a grant or a prompt");
+
+  if (process.argv.includes("--input-priority")) {
+    const click = [
+      { name: "browser_observe", arguments: {} },
+      {
+        name: "browser_act",
+        arguments: { action: "click" },
+        refFrom: { call: 0, name: "Submit draft" },
+      },
+    ];
+    const panel = (source) =>
+      app.evaluate(
+        ({ webContents }, { id, source }) => webContents.fromId(id).executeJavaScript(source),
+        { id: Number(panelTabId), source },
+      );
+    await app.evaluate(({ powerMonitor }) => {
+      globalThis.fixtureIdleSeconds = 0;
+      powerMonitor.getSystemIdleTime = () => globalThis.fixtureIdleSeconds;
+    });
+    async function waitForBrowserShortcut() {
+      const deadline = Date.now() + 15_000;
+      while (
+        !(await app.evaluate(() => typeof globalThis.__codeshellE2eStopShortcut === "function"))
+      ) {
+        if (Date.now() > deadline) throw new Error("Browser never registered its input shortcut");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    }
+    await cli.script([{ delayMs: 800, tools: click, text: "first input complete" }]);
+    await send("click the submit button in the selected panel tab");
+    await win
+      .locator("webview")
+      .first()
+      .evaluate((view) => view.focus());
+    await app.evaluate(({ webContents }, id) => webContents.fromId(id).focus(), Number(panelTabId));
+    await waitForBrowserShortcut();
+    await app.evaluate(async ({ webContents }, id) => {
+      const guest = webContents.fromId(id);
+      await guest.executeJavaScript(
+        'const field=document.createElement("input");field.id="human-note";document.body.prepend(field);field.focus()',
+      );
+      guest.sendInputEvent({ type: "char", keyCode: "h" });
+    }, Number(panelTabId));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert(
+      (await panel('document.querySelector("#human-note").value')) === "h",
+      "Target did not receive user typing",
+    );
+    assert(
+      (await panel('document.querySelector("#submits").textContent')) === "Submissions: 0",
+      "Browser interrupted the user's focused panel input",
+    );
+    await app.evaluate(() => {
+      globalThis.fixtureIdleSeconds = 5;
+    });
+    await waitForTurns(3, { approve: false });
+    assert(
+      (await panel('document.querySelector("#submits").textContent')) === "Submissions: 1",
+      "Input did not resume in the same tab",
+    );
+    await win.getByText("first input complete", { exact: true }).first().waitFor();
+
+    await panel(
+      'document.querySelector("#submits").textContent="Submissions: 0";Array.from(document.querySelectorAll("button")).find(b=>b.textContent==="Submit draft").disabled=true',
+    );
+    await cli.script([{ tools: click, text: "stopped input returned" }]);
+    await send("click the disabled submit button when it is ready");
+    await waitForBrowserShortcut();
+    await app.evaluate(() => globalThis.__codeshellE2eStopShortcut());
+    await panel(
+      'Array.from(document.querySelectorAll("button")).find(b=>b.textContent==="Submit draft").disabled=false',
+    );
+    const interrupted = await waitForTurns(4, { approve: false });
+    assert(
+      interrupted.tools.at(-1).body.includes("BLOCKED") ||
+        /stopped/i.test(interrupted.tools.at(-1).body),
+      "CLI did not receive an explicit stop",
+    );
+    assert(
+      (await panel('document.querySelector("#submits").textContent')) === "Submissions: 0",
+      "A stopped click executed after enabling the button",
+    );
+    assert(!errors.length, "Renderer failed during browser input arbitration");
+    console.log(
+      "acceptance: focused panel yielded to user input; global stop cancelled the waiting click",
+    );
+    return;
+  }
 
   // --- "Allow for this session" on a Host tool is remembered for the session.
   // Developer inspection is a Host tool that still asks.

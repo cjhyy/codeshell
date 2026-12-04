@@ -1,3 +1,4 @@
+import { runBrowserInput } from "../browser-driver/input-control.js";
 /** Runtime-only dispatch for interactive engine sessions. */
 
 import { browserActionBridge } from "../../shared/browser-action-bridge.js";
@@ -354,7 +355,21 @@ export async function dispatchInteractiveBrowserRuntimeAction(
   child?: ChildBrowserHost,
   panel: SessionPanelTabs = sessionPanelTabs,
 ): Promise<string> {
-  const { signal } = browserRun(sessionId);
+  return runBrowserInput(sessionId, request.action, (globalStop) =>
+    dispatchWithInputControl(sessionId, request, runtime, child, panel, globalStop),
+  );
+}
+
+async function dispatchWithInputControl(
+  sessionId: string,
+  request: BrowserActionRequest,
+  runtime: BrowserRuntimeLike = browserRuntime,
+  child?: ChildBrowserHost,
+  panel: SessionPanelTabs = sessionPanelTabs,
+  globalStop?: AbortSignal,
+): Promise<string> {
+  const run = browserRun(sessionId).signal;
+  const signal = globalStop ? AbortSignal.any([run, globalStop]) : run;
   if (signal.aborted) return stopped(request);
   const ownerId = child ? childOwner(sessionId, child) : interactiveBrowserRuntimeOwner(sessionId);
   const lifetime = child ? activeChildOwners.get(ownerId) : undefined;

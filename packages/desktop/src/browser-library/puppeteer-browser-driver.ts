@@ -59,6 +59,9 @@ export interface PuppeteerScreenshotRequest {
 }
 
 export interface PuppeteerBrowserDriverOptions {
+  /** Host-provided priority policy for the current physical page input. */
+  beforeInput?: (signal: AbortSignal) => Promise<void>;
+  inputSignal?: () => AbortSignal | undefined;
   chooseUploadFile?: (origin: string, signal: AbortSignal) => Promise<string | undefined>;
   saveDownload?: (
     click: () => Promise<void>,
@@ -271,6 +274,8 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
       this.checkDocument(before);
       if (!(await checkInput())) throw new DriverError("STALE_SNAPSHOT", "File input changed");
       this.checkDocument(before);
+      await this.options.beforeInput?.(signal);
+      this.checkDocument(before);
       signal.throwIfAborted();
       await input.uploadFile(path);
     });
@@ -306,7 +311,8 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
   }
 
   private editText(ref: string, text: string, replace: boolean): Promise<BrowserResult> {
-    return this.actOnRef(ref, async (handle) => {
+    return this.actOnRef(ref, async (handle, signal) => {
+      const documentId = this.documentId();
       const editable = await handle.evaluate((element) => {
         if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
           return (
@@ -332,12 +338,15 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
         return element instanceof HTMLElement && element.isContentEditable;
       });
       if (!editable) throw new Error("the referenced element is not an editable text field");
-      await handle.focus();
       const nativeInput = await handle.evaluate(
         (element) =>
           element instanceof HTMLInputElement &&
           ["date", "datetime-local", "month", "time", "week"].includes(element.type),
       );
+      await this.options.beforeInput?.(signal);
+      this.checkDocument(documentId);
+      signal.throwIfAborted();
+      await handle.focus();
       if (nativeInput) {
         if (!replace) throw new Error("This control requires a whole field value");
         this.checkActive();
@@ -393,6 +402,8 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
       const before = this.documentId();
       try {
         this.checkActive();
+        await this.options.beforeInput?.(scope.signal);
+        this.checkDocument(before);
         scope.check();
         await this.page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
         this.checkActive();
@@ -470,7 +481,7 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
   }
 
   scroll(dir: "up" | "down", amount?: number): Promise<BrowserResult> {
-    return this.enqueue(async () => {
+    return this.enqueue(async (scope) => {
       const beforeDocument = this.documentId();
       try {
         this.checkActive();
@@ -480,6 +491,9 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
           1,
           Math.min(requested, Math.max(1, before.scroll.viewportHeight)),
         );
+        await this.options.beforeInput?.(scope.signal);
+        this.checkDocument(beforeDocument);
+        scope.check();
         await this.page.mouse.move(
           before.wheelPoint?.x ?? before.scroll.viewportWidth / 2,
           before.wheelPoint?.y ?? before.scroll.viewportHeight / 2,
@@ -767,6 +781,7 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
         scope.check();
         record = await this.resolve(ref);
         await this.ready(record.handle, scope.signal);
+        await this.options.beforeInput?.(scope.signal);
         this.checkDocument(before);
         // Readiness can take seconds. Recheck right before submitting input.
         scope.check();
@@ -787,6 +802,8 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
       const before = this.documentId();
       try {
         this.checkActive();
+        await this.options.beforeInput?.(scope.signal);
+        this.checkDocument(before);
         scope.check();
         await action();
         this.checkActive();
@@ -1129,6 +1146,7 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
       this.disposed ||
       this.page.isClosed() ||
       this.options.signal?.aborted ||
+      this.options.inputSignal?.()?.aborted ||
       this.options.isActive?.() === false
     ) {
       throw new DriverError(
@@ -1253,8 +1271,11 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
   }
   private enqueue<T>(action: (scope: ActionScope) => Promise<T>): Promise<T> {
     const generation = this.cancelGeneration;
-    const signal = AbortSignal.any([this.abort.signal, this.cancelWaits.signal]);
-    const cancelled = () => this.cancelGeneration !== generation;
+    const input = this.options.inputSignal?.();
+    const signals = [this.abort.signal, this.cancelWaits.signal];
+    if (input) signals.push(input);
+    const signal = AbortSignal.any(signals);
+    const cancelled = () => this.cancelGeneration !== generation || input?.aborted === true;
     const scope: ActionScope = {
       signal,
       cancelled,
