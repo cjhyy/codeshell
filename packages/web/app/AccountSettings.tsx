@@ -1,3 +1,4 @@
+import { AccountPreferencesSettings } from "./AccountPreferencesSettings.js";
 import React from "react";
 import { useAccountSession } from "./AccountSessionProvider.js";
 import {
@@ -128,6 +129,7 @@ export function AccountSettings({
               </div>
             </>
           ) : null}
+          {route.section === "profile" && <AccountPreferencesSettings />}
           {route.section === "security" ? <SecuritySettings overview={overview} /> : null}
           {route.section === "sessions" ? (
             <SessionSettings enabled={overview.capabilities.sessions} />
