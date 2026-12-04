@@ -77,6 +77,9 @@ jobs:
         with:
           bun-version: "1.4.5"
 
+      - name: audit release dependency lockfiles
+        run: bash scripts/audit-release-lockfiles.sh
+
       - name: install
         run: bun install --frozen-lockfile
 
