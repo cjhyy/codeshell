@@ -518,7 +518,8 @@ describe("architecture growth budgets", () => {
       // +2 Host-only Session usage storage: receipt folders (keep billed usage when
       // a Session is deleted, child rollup ids) and the state-database usage index.
       // One read-only installed hook diagnostic surface for CLI and Desktop install results.
-      "packages/core/src/index.internal.ts": 138,
+      // Native and external Mimi turns share the Host-only system-prompt composer.
+      "packages/core/src/index.internal.ts": 139,
       "packages/coding/src/index.ts": 12,
       // +1 for conversation-session.ts, which re-exports the four modules
       // behind entering a Work Session from a chat (route record, IM list,
@@ -531,7 +532,8 @@ describe("architecture growth budgets", () => {
       // delivery and authorization remain Host-owned, with no Core SDK growth.
       // Preserve the existing exports/subpaths and pin the actual 27 statements;
       // this adds no allowance for future compatibility-surface growth.
-      "packages/pet/src/index.ts": 27,
+      // The root re-exports the same character settings consumed by the protocol entry.
+      "packages/pet/src/index.ts": 28,
       // Desktop and Hub share the extracted desktop-web, links and panels
       // entry points (+3); their HTTP/service implementations remain in server
       // so Desktop adapters no longer own separate copies of those services.
