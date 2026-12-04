@@ -408,7 +408,7 @@ export function ProjectsGate({
         <h1>
           {firstWorkspace
             ? onSkipSetup
-              ? "按需使用云端"
+              ? "云端项目"
               : "为第一个想法，建一个工作区"
             : accountControl
               ? "云端项目"
@@ -417,7 +417,7 @@ export function ProjectsGate({
         <p>
           {firstWorkspace
             ? onSkipSetup
-              ? "创建云端项目是可选的，需要云端运行环境时再创建。你可以先连接电脑已有的项目，或管理账号与安全设置。"
+              ? "需要在云端保存项目文件或使用终端时，可以在这里创建项目。"
               : "账号已就绪。给工作区起个名字，我们会为你准备好独立的文件、对话和运行环境。"
             : "每个项目有独立的运行环境、文件、会话和配置。打开后继续你的工作。"}
         </p>
@@ -430,9 +430,8 @@ export function ProjectsGate({
                 disabled={!!busy}
                 onClick={onSkipSetup}
               >
-                暂不创建
+                直接聊天
               </button>
-              <span>返回云端或电脑选择</span>
             </div>
           ) : (
             <WebsiteSetupSteps current={2} />
@@ -478,7 +477,7 @@ export function ProjectsGate({
                   ＋
                 </span>
                 <div>
-                  <h2>{onSkipSetup ? "需要时，再创建云端项目" : "从一个小目标开始"}</h2>
+                  <h2>{onSkipSetup ? "创建云端项目" : "从一个小目标开始"}</h2>
                   <p>例如整理学习资料、规划一个产品，或完成一项日常任务。</p>
                 </div>
               </div>
@@ -517,7 +516,9 @@ export function ProjectsGate({
             </form>
             {firstWorkspace ? (
               <p className="project-first-next">
-                下一步：连接你选择的模型，然后开始第一段对话。模型服务和 API Key 由你自行提供。
+                {onSkipSetup
+                  ? "项目文件和模型配置保存在这个项目里。"
+                  : "下一步：连接你选择的模型，然后开始第一段对话。模型服务和 API Key 由你自行提供。"}
               </p>
             ) : null}
           </section>

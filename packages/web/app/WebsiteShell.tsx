@@ -511,7 +511,11 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
     ])
       next.searchParams.delete(selection);
     if (destination === "chat") next.searchParams.delete("target");
-    else next.searchParams.set("target", destination);
+    else
+      next.searchParams.set(
+        "target",
+        destination === "cloud" && publicWebsite ? "projects" : destination,
+      );
     if (destination === "chat" || destination === "tasks") {
       const id = lastConversation[destination];
       if (id) next.searchParams.set(destination === "tasks" ? "task" : "chat", id);
@@ -753,6 +757,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
             key={identity}
             allowLegacy={false}
             autoEnterSingle
+            onSkipSetup={publicWebsite ? () => selectDestination("chat") : undefined}
             startCreatedProject
             canRequest={() => account.workspaceActive(identity!)}
             onAuthLost={() => {

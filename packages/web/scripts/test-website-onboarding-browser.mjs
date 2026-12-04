@@ -435,8 +435,8 @@ try {
     );
     if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
     await page.getByRole("button", { name: "云端项目", exact: true }).click();
-    await page.getByRole("heading", { name: "为第一个想法，建一个工作区" }).waitFor();
-    assert.equal(new URL(page.url()).searchParams.get("target"), "cloud");
+    await page.getByRole("heading", { name: "云端项目", exact: true }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("target"), "projects");
     await page.getByLabel("工作区名称", { exact: true }).fill("我的第一个工作区");
     await shot(page, `${prefix}-03-project`);
     await page.getByRole("button", { name: "创建并打开", exact: true }).click();
@@ -495,7 +495,7 @@ try {
     await page
       .getByRole("navigation", { name: "官网导航" })
       .locator("..")
-      .getByRole("link", { name: "进入工作台", exact: true })
+      .getByRole("link", { name: "进入聊天", exact: true })
       .waitFor();
     assert.ok(
       !calls
@@ -505,7 +505,7 @@ try {
     await page
       .getByRole("navigation", { name: "官网导航" })
       .locator("..")
-      .getByRole("link", { name: "进入工作台", exact: true })
+      .getByRole("link", { name: "进入聊天", exact: true })
       .click();
     await page.getByLabel("任务内容", { exact: true }).waitFor();
     if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();

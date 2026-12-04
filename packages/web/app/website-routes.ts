@@ -39,7 +39,12 @@ export function websiteComputerTarget(url: URL): string | null | undefined {
 export function websiteCloudSelected(url: URL): boolean {
   if (websiteComputerTarget(url) !== undefined) return false;
   if (url.searchParams.get("target") === "choose") return false;
-  if (url.searchParams.get("target") === "cloud" || validProjectId(url.searchParams.get("project")))
+  const target = url.searchParams.get("target");
+  if (
+    target === "projects" ||
+    (target === "cloud" && !isPublicWebsiteOrigin(url)) ||
+    validProjectId(url.searchParams.get("project"))
+  )
     return true;
   return !isPublicWebsiteOrigin(url) && !["/app", "/app/"].includes(url.pathname);
 }
@@ -77,7 +82,13 @@ export function websiteRouteUrl(route: WebsiteRoute, current: URL): string {
   const query = new URLSearchParams();
   const computer = websiteComputerTarget(current);
   const target = current.searchParams.get("target");
-  if (target === "tasks" || target === "cloud" || target === "choose") query.set("target", target);
+  if (
+    target === "tasks" ||
+    target === "projects" ||
+    target === "choose" ||
+    (target === "cloud" && websiteCloudSelected(current))
+  )
+    query.set("target", target);
   if (computer !== undefined) {
     query.set("target", "choose");
     // Keep invalid selections visibly invalid, without copying untrusted input.
