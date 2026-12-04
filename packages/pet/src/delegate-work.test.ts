@@ -46,6 +46,27 @@ function context() {
 }
 
 describe("DelegateWork", () => {
+  test("a supplied duration estimate survives delegation and malformed estimates never launch", async () => {
+    for (const [minutes, accepted] of [
+      [12, true],
+      [0, false],
+      [1.5, false],
+      ["12", false],
+      [43201, false],
+    ] as const) {
+      const { ctx, recorded } = context();
+      await delegateWorkTool(
+        { workspace_id: "workspace-a", objective: "check the plan", estimated_minutes: minutes },
+        ctx,
+      );
+      expect(recorded).toEqual(
+        accepted
+          ? [{ workspaceId: "workspace-a", objective: "check the plan", estimatedMinutes: 12 }]
+          : [],
+      );
+    }
+  });
+
   test("keeps a static definition and records an exact structured selection", async () => {
     const { ctx, recorded } = context();
     const definition = delegateWorkToolDef;

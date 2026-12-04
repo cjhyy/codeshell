@@ -344,13 +344,39 @@ describe("PetStateAggregator", () => {
     });
   });
 
+  test("preserves active work whose ordinary summary mentions a background wait", async () => {
+    const bridge = new FakeBridge();
+    bridge.active = true;
+    bridge.snapshot = workerSnapshot(8, [
+      live("one", {
+        runState: "running",
+        summary: "等待后台结果",
+        lastActivityAt: 2_000,
+      }),
+    ]);
+    const catalog = pagedCatalog([disk("one", { status: "completed", updatedAt: 2_500 })]);
+    const aggregator = new PetStateAggregator({
+      bridge,
+      listDiskSessions: catalog.list,
+      now: () => 3_000,
+    });
+
+    await aggregator.start();
+
+    expect(aggregator.getSnapshot().sessions[0]).toMatchObject({
+      runState: "running",
+      summary: "等待后台结果",
+      terminal: undefined,
+    });
+  });
+
   test("replaces a stale background wait with the newer durable terminal state", async () => {
     const bridge = new FakeBridge();
     bridge.active = true;
     bridge.snapshot = workerSnapshot(8, [
       live("one", {
         runState: "idle",
-        summary: "等待后台结果",
+        summary: "Waiting for a tool",
         completionKind: "background_wait",
         lastActivityAt: 2_000,
       }),

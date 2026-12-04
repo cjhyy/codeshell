@@ -10,7 +10,7 @@ import type { createDesktopHost } from "../desktop-host/main.js";
 import type { hostCatalogClient } from "../desktop-host/catalog-client.js";
 import type { createExternalRuntimeModule } from "../external-runtime-module.js";
 import type { TaskInboxSourcesDeps } from "../task-inbox/task-inbox-sources.js";
-import { readExternalRuntimeBinding } from "../external-runtime-state.js";
+import { readExternalRuntimeBinding } from "../external-runtime-binding.js";
 import { taskInboxEnabled } from "../task-inbox/task-host-reads.js";
 import { dlog } from "../desktop-logger.js";
 import {
@@ -37,6 +37,7 @@ export function createDesktopTaskInbox({
     ReturnType<typeof createDesktopHost>,
     | "callBusiness"
     | "taskCommand"
+    | "onTaskRefreshDue"
     | "mimiTasks"
     | "listDiskSessions"
     | "automation"
@@ -150,12 +151,16 @@ export function createDesktopTaskInbox({
         await control.interrupt(id);
       },
     },
-    background: createTaskInboxBackgroundHost({ worker, hosted: () => externalRuntime.control?.hostedBackground }),
+    background: createTaskInboxBackgroundHost({
+      worker,
+      hosted: () => externalRuntime.control?.hostedBackground,
+    }),
   });
   const taskInboxService = createTaskInboxService({
     filePath: resolve(app.getPath("userData"), "task-inbox", "v1.json"),
     ...taskInboxSources,
     command: desktopHost.taskCommand,
+    onRefreshDue: desktopHost.onTaskRefreshDue,
     enabled: taskInboxEnabled,
     onError: (error) => dlog("main", "task-inbox.projection.failed", { error: String(error) }),
   });
@@ -168,7 +173,6 @@ export function createDesktopTaskInbox({
       (event) => appRendererNavigation.assertSender(event),
       desktopHost.withDocumentCaller,
     ),
-    sessionCatalogStore.onChanged(() => taskInboxService.scheduleRefresh("session")),
   );
 
   function observeWorkerTasks(bridge: AgentBridge) {
@@ -181,31 +185,6 @@ export function createDesktopTaskInbox({
     bridge.onWorkerBackgroundWorkChanged = (change) => markBackgroundChanged("worker", change);
     taskInboxDisposers.push(
       observeBackgroundWorkChange((change) => markBackgroundChanged("main", change)),
-    );
-    taskInboxDisposers.push(
-      bridge.subscribeOutbound((_line, entry) => {
-        const event = entry?.event as { type?: string } | undefined;
-        if (
-          event?.type &&
-          [
-            "session_started",
-            "run_result",
-            "approval_request",
-            "approval_resolved",
-            "ask_user",
-            "agent_started",
-            "agent_completed",
-            "background_task_started",
-            "background_task_completed",
-          ].includes(event.type)
-        ) {
-          if (entry) markSessionTaskDirty(entry.sessionId);
-          if (event.type.startsWith("background_task_")) {
-            taskInboxService.scheduleRefresh("background-shell");
-            taskInboxService.scheduleRefresh("background-job");
-          }
-        }
-      }),
     );
   }
   return {

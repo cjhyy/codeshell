@@ -465,13 +465,25 @@ try {
   recordCase(
     "Files real registered secondary-root selection reads its scoped files and switching back clears stale content",
   );
-  await files.getByRole("button", { name: "评论此行", exact: true }).first().click();
+  const sourceView = files.locator("[data-file-code-view]");
+  const firstLineNumber = sourceView.locator('[data-column-number="1"]');
+  async function selectFirstLine() {
+    await firstLineNumber.scrollIntoViewIfNeeded();
+    const bounds = await firstLineNumber.boundingBox();
+    assert.ok(bounds, "First line number must be visible");
+    // Pierre's hover comment button covers the right edge of the number cell.
+    await firstLineNumber.click({ position: { x: 3, y: bounds.height / 2 } });
+  }
+  const commentOnSelection = sourceView.locator("[data-file-comment-selected]");
+  await selectFirstLine();
+  await commentOnSelection.click();
   const fileComment = files.getByRole("textbox", { name: "本地评论 · alpha.txt:1", exact: true });
   await fileComment.fill("Canceled file comment");
   await fileComment.press("Escape");
   await fileComment.waitFor({ state: "hidden" });
   assert.equal(await win.evaluate(() => window.__panelOperationAnchors.length), 0);
-  await files.getByRole("button", { name: "评论此行", exact: true }).first().click();
+  if (!(await commentOnSelection.isEnabled())) await selectFirstLine();
+  await commentOnSelection.click();
   await fileComment.fill("Owned file line comment");
   await files.getByRole("button", { name: "添加到输入框", exact: true }).click();
   const fileAnchor = await win.evaluate(() => window.__panelOperationAnchors[0]);
@@ -800,6 +812,9 @@ try {
     .locator("..")
     .getByRole("button", { name: "关闭标签: 终端", exact: true })
     .click();
+  // The closing tab stays mounted during its exit animation. Wait for that
+  // particular terminal to retire before looking up or creating its successor.
+  await win.locator(`[id="${terminalLabel}"]`).waitFor({ state: "detached" });
   diagnostics.phase("panel-terminal-reopen");
   const replacement = await openPanel("terminal");
   await replacement.locator(".xterm-helper-textarea").focus();

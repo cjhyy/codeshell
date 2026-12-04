@@ -21,10 +21,8 @@ import { TaskList } from "./components/TaskList.js";
 import { SpinnerWithVerb } from "./components/SpinnerWithVerb.js";
 import { StatusLine } from "./components/StatusLine.js";
 import { FullscreenLayout, useUnseenDivider } from "./components/FullscreenLayout.js";
-import {
-  VirtualMessageList,
-  type VirtualMessageListHandle,
-} from "./components/VirtualMessageList.js";
+import type { VirtualMessageListHandle } from "./components/VirtualMessageList.js";
+import { ChatMessageList, isSelectableChatEntry } from "./components/ChatMessageList.js";
 import { FullscreenModeContext, INITIAL_FULLSCREEN_MODE } from "./fullscreen-mode.js";
 import { AgentClient } from "@cjhyy/code-shell-core";
 import { formatUsageCost } from "@cjhyy/code-shell-core";
@@ -188,10 +186,7 @@ export function App({
   );
   const [input, setInput] = useState(prefill ?? "");
   const [queuedInputs, setQueuedInputs] = useState<string[]>([]);
-  const chatLog = useSyncExternalStore(
-    chatStore.subscribe.bind(chatStore),
-    chatStore.getEntries.bind(chatStore),
-  );
+  const entryCount = useSyncExternalStore(chatStore.subscribe, chatStore.getEntryCount);
   const [tasks, setTasks] = useState<TaskInfo[]>([]);
   // TodoWrite replaces a complete snapshot. Keep child snapshots local to
   // this App/session, independently of the main list and its hide timer.
@@ -428,7 +423,7 @@ export function App({
     unseenCount,
     onScrollAway,
     onScrollToBottom: clearUnseen,
-  } = useUnseenDivider(chatLog.length);
+  } = useUnseenDivider(entryCount);
   // Imperative handle on VirtualMessageList so we can scroll the list to
   // the bottom when the user dismisses the "N new messages" pill or
   // submits a new turn.
@@ -1504,9 +1499,7 @@ export function App({
 
     // P1.8: Message selector in transcript mode
     if (screen === "transcript") {
-      const selectableEntries = chatLog.filter(
-        (e) => e.type === "user" || e.type === "assistant_text" || e.type === "tool_result",
-      );
+      const selectableEntries = chatStore.getEntries().filter(isSelectableChatEntry);
       if (key.upArrow) {
         setCursorIdx((prev) => {
           if (prev === null) return selectableEntries.length - 1;
@@ -2147,40 +2140,11 @@ export function App({
 
   const commandDefs = useMemo(() => commandRegistry.listCommands(), []);
 
-  // P1.8: Compute selectable entries for cursor highlighting
-  const selectableIds = useMemo(() => {
-    if (screen !== "transcript") return new Set<string>();
-    return new Set(
-      chatLog
-        .filter((e) => e.type === "user" || e.type === "assistant_text" || e.type === "tool_result")
-        .map((e) => e.id),
-    );
-  }, [screen, chatLog]);
-
-  const selectedEntryId = useMemo(() => {
-    if (cursorIdx === null || screen !== "transcript") return null;
-    const selectableList = chatLog.filter((e) => selectableIds.has(e.id));
-    return selectableList[cursorIdx]?.id ?? null;
-  }, [cursorIdx, screen, chatLog, selectableIds]);
-
-  const isTranscript = screen === "transcript";
-
-  // Id of the entry currently receiving stream deltas — drives MessageRow's
-  // isStreaming flag so that one row escapes memo while siblings bail.
-  // Computed from chatLog so it stays in sync without an extra subscription.
-  const streamingEntryId = useMemo(() => {
-    for (let i = chatLog.length - 1; i >= 0; i--) {
-      const e = chatLog[i]!;
-      if (e.type === "assistant_text" && e.streaming) return e.id;
-    }
-    return null;
-  }, [chatLog]);
-
-  const renderedEntries = (() => {
-    if (viewMode.kind === "main") return chatLog;
-    const agent = agentsSnapshot.find((a) => a.agentId === viewMode.agentId);
-    return (agent?.transcript ?? []) as typeof chatLog;
-  })();
+  const agentEntries =
+    viewMode.kind === "agent"
+      ? ((agentsSnapshot.find((agent) => agent.agentId === viewMode.agentId)?.transcript ??
+          []) as ChatEntry[])
+      : undefined;
   const renderedTasks = viewMode.kind === "main" ? tasks : (agentTasks.get(viewMode.agentId) ?? []);
 
   const scrollableContent = (
@@ -2197,14 +2161,13 @@ export function App({
           Cursor outline + isStreaming/expanded gating is handled inside
           VirtualMessageList; renderEntry stays cursor-agnostic so its
           closure identity doesn't matter for MessageRow memo. */}
-      <VirtualMessageList
+      <ChatMessageList
         ref={listRef}
-        entries={renderedEntries}
+        agentEntries={agentEntries}
         renderEntry={renderEntry}
         columns={process.stdout.columns ?? 80}
-        streamingEntryId={streamingEntryId}
-        selectedEntryId={selectedEntryId}
-        expanded={isTranscript}
+        cursorIndex={cursorIdx}
+        expanded={screen === "transcript"}
         dividerIndex={dividerIndex}
         unseenCount={unseenCount}
         onScrollAway={onScrollAway}

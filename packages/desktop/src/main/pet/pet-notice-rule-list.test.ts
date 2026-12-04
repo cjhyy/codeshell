@@ -6,6 +6,7 @@ import type { PetNotificationSettingsView } from "../../shared/pet-notices.js";
 import { petNotificationSettingsView } from "./pet-notice-settings.js";
 import {
   noticeRuleSummaries,
+  readNoticeRuleSummaries,
   updateNoticeRule,
   type NoticeRuleUpdaterDeps,
 } from "./pet-notice-rule-list.js";
@@ -132,6 +133,45 @@ async function followUp(store: PetRuleStore, id = FOLLOW_UP, cron = false) {
 }
 
 describe("rule summaries", () => {
+  test("authoritative bindings project safe rows and continue reporting results after inbound expiry", async () => {
+    const route = {
+      schemaVersion: 1 as const,
+      id: "route-1",
+      routeKey: "secret-key",
+      target: "secret-chat",
+      senderId: "secret-sender",
+      channel: "wechat",
+      sessionId: SID,
+      sessionTitle: "old",
+      mode: "bound" as const,
+      origin: "enter" as const,
+      status: "active" as const,
+      revision: 4,
+      createdAt: NOW,
+      updatedAt: NOW,
+      expiresAt: NOW + 10,
+    };
+    const { store, deps } = harness({ bindings: async () => [route] });
+    await store.load();
+    const rows = (await readNoticeRuleSummaries(deps)).filter((row) => row.source === "binding");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      bindingMode: "bound",
+      sessionTitle: "修登录",
+      target: { kind: "channel", label: "微信" },
+      actions: [],
+    });
+    expect(JSON.stringify(rows)).not.toContain("secret-");
+    clock = NOW + 10;
+    expect(
+      (await readNoticeRuleSummaries(deps)).find((row) => row.source === "binding")?.bindingMode,
+    ).toBe("notify");
+    expect(
+      (await updateNoticeRule(deps, { ruleId: rows[0]!.id, expectedVersion: 4, action: "cancel" }))
+        .ok,
+    ).toBe(false);
+  });
+
   test("Mimi's own rules are always listed, from the settings, before any is stored", async () => {
     const { store, deps } = harness();
     await store.load();

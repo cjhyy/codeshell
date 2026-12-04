@@ -133,6 +133,7 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
   private readonly resends = new Set<Promise<void>>();
   /** Records whose files are being frozen or submitted; the startup sweep keeps them. */
   private readonly freezing = new Set<string>();
+  private readonly judging = new Map<string, Promise<boolean | undefined>>();
   private decisionQueue: Promise<unknown> = Promise.resolve();
   private recovered?: Promise<void>;
   private disposed = false;
@@ -208,17 +209,50 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
     // Files are copied before the decision queue, so a slow copy never holds up another notice.
     const frozen = await this.freezeMedia(notice);
     const armed = this.items.arm(frozen.notice, body, frozen.id);
+    let judgement: Promise<boolean | undefined> | undefined;
     try {
+      if (
+        notice.attention === "important" &&
+        notice.priority !== "P0" &&
+        !isOwnerTimedKind(notice.kind) &&
+        !notice.reply &&
+        !notice.media &&
+        !notice.boundReplyDelivered
+      ) {
+        judgement = this.judging.get(notice.dedupeKey);
+        if (!judgement) {
+          judgement = this.judgeImportance(notice);
+          this.judging.set(notice.dedupeKey, judgement);
+        }
+      }
+      const importance = await judgement;
+      if (this.disposed) return { decision: DISPOSED };
       const plan = await this.serially(() =>
-        this.plan(armed.notice, armed.body, armed.id, armed.actions),
+        this.plan(armed.notice, armed.body, armed.id, armed.actions, importance),
       );
       const sent = await this.deliver(armed.notice, armed.body, plan, body);
       return { decision: plan.decision, ...(sent ? { sent } : {}) };
     } finally {
+      if (judgement && this.judging.get(notice.dedupeKey) === judgement)
+        this.judging.delete(notice.dedupeKey);
       if (frozen.id !== undefined) {
         this.freezing.delete(frozen.id);
         await this.releaseMediaIfDone(frozen.id);
       }
+    }
+  }
+
+  private async judgeImportance(notice: NoticeSubmission): Promise<boolean | undefined> {
+    try {
+      const ledger = this.options.ledger;
+      if (ledger) {
+        await ledger.load();
+        if ((await ledger.routingState(this.now(), notice.dedupeKey)).seen) return;
+      }
+      return await this.options.judgeImportance?.(notice);
+    } catch (error) {
+      this.log("pet.notice.importance_unavailable", { error: errorText(error) });
+      return undefined;
     }
   }
 
@@ -806,6 +840,7 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
     body: string,
     id?: string,
     actions?: NoticeActions,
+    importance?: boolean,
   ): Promise<NoticePlan> {
     const now = this.now();
     const ledger = this.options.ledger;
@@ -823,7 +858,7 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
         this.log("pet.notice.ledger_read_failed", { error: errorText(error) });
       }
     }
-    const { decision, alsoDesktop } = this.decide(notice, counts, seen, now);
+    const { decision, alsoDesktop } = this.decide(notice, counts, seen, now, importance);
     const plan: NoticePlan = { decision, alsoDesktop, ledgerFailed: true };
     if (!ledger || !ledgerReady) return plan;
 
@@ -893,6 +928,7 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
     counts: { sent: number; p0Sent: number },
     seen: DedupeLookup,
     now: number,
+    importance?: boolean,
   ): { decision: RouteDecision; alsoDesktop: boolean } {
     const settings = this.settings();
     const imReady: Record<string, ImReadiness> = { ...(this.options.imChannels?.() ?? {}) };
@@ -914,6 +950,7 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
         ...(isOwnerTimedKind(notice.kind) ? { ownerTimed: true } : {}),
         dedupeKey: notice.dedupeKey,
         attention: notice.attention,
+        importance: notice.boundReplyDelivered ? true : importance,
         channel,
         ...(notice.requiresAway ? { requiresAway: true } : {}),
         ...(immediate ? { immediate: true } : {}),

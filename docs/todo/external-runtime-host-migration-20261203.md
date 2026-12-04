@@ -39,8 +39,8 @@ Host 持有前台 CLI、会话记录器、Goal 和后台任务。输出在 Host 
 3. **端口**：新增 `external-runtime-port`（照 `mimi-dispatch-port` 用 `PrivateHostPeer`），主进程 authority server 与 Host client，用内存端口对测试。
 4. **fence 与信任**：输出历史 fence、项目信任缓存迁到 Host。
 5. **切换**：Host composition 构造 service（开关保护），主进程换代理，provider 端口删除。
-   桌面默认由 Host 启动前台 CLI、写会话记录并管理后台任务。排查回归时可用 `CODESHELL_EXTERNAL_RUNTIME_HOST=0` 重启，让旧版主进程 service 在本进程启动 CLI。此回退只用于阶段 5 的对照。阶段 6 会移除该入口。
-6. **收尾**：Goal RPC 与渲染层外部运行时方法改为 Host server 方法，删除主进程实现与开关。
+   阶段 5 的临时开关用于切换期间的对照。阶段 6 起，前台 CLI、会话记录和后台任务统一由 Host 管理。
+6. **收尾**：工作台通过文档绑定的 Host 端口启动、发送和停止外部会话。Host 执行活跃会话的 Goal RPC。启动时主进程核对项目和窗口授权，冷恢复仍会重新检查持久记录和项目。
 
 ## 风险与约束
 

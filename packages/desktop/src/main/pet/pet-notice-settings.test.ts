@@ -11,6 +11,23 @@ import {
 } from "../../shared/pet-notices.js";
 
 describe("parsePetNotificationSettings", () => {
+  test("company notice links admit only registrable hostnames in the saved user list", () => {
+    const setting = (openHosts: unknown) =>
+      petNotificationSettingsView({ pet: { notifications: { openHosts } } }).openHosts;
+    expect(setting(["GIT.Example.COM", "git.example.com"])).toEqual(["git.example.com"]);
+    for (const bad of [
+      "https://git.example.com",
+      "*.example.com",
+      "co.uk",
+      "github.io",
+      "127.0.0.1",
+      "example.com:443",
+      ".example.com",
+    ])
+      expect(setting([bad])).toBeUndefined();
+    expect(setting(Array.from({ length: 33 }, (_, i) => `git${i}.example.com`))).toBeUndefined();
+  });
+
   test("defaults until the settings schema exists", () => {
     expect(parsePetNotificationSettings({})).toEqual({
       quietHours: { start: "23:00", end: "08:30" },

@@ -6,6 +6,7 @@ import type {
 import {
   DELEGATE_WORK_TOOL_NAME,
   isPetWorkExecutionBackend,
+  isPetEstimateMinutes,
   normalizePetWorkDelegation,
   type PetSessionContinuationEvidence,
 } from "./delegation.js";
@@ -25,6 +26,7 @@ const SUPPORTED_DELEGATE_WORK_BACKENDS = ["codeshell"] as const;
 const DELEGATE_WORK_ARGUMENTS = [
   "workspace_id",
   "objective",
+  "estimated_minutes",
   "executor",
   "session_id",
   "session_continuation",
@@ -64,6 +66,13 @@ export const delegateWorkToolDef: ToolDefinition = {
         type: "string",
         description:
           "With cancel_pending_index, a short note of why the user withdrew it. Otherwise a faithful, self-contained objective for the Work Session. Preserve the user's inputs, permissions, and explicit constraints; do not invent new restrictions. For read-only web research, do not forbid saved authenticated access unless the user explicitly did so: prohibit new registration or asking the user to log in again while allowing a matching saved login through normal credential gates.",
+      },
+      estimated_minutes: {
+        type: "integer",
+        minimum: 1,
+        maximum: 43200,
+        description:
+          "Optional expected duration in minutes supplied in the request or work plan. Omit when unknown. Mimi can remind the owner after twice this duration.",
       },
       executor: {
         type: "string",
@@ -390,10 +399,14 @@ async function runDelegateWork(
           reason: evidenceRecord.reason,
         } as PetSessionContinuationEvidence)
       : { priorThread: "", reason: "" };
+  const estimatedMinutes = args.estimated_minutes;
+  if (estimatedMinutes !== undefined && !isPetEstimateMinutes(estimatedMinutes))
+    return fail("Error: estimated_minutes must be an integer between 1 and 43200.");
   const normalized = normalizePetWorkDelegation(
     {
       workspaceId,
       objective,
+      ...(estimatedMinutes !== undefined ? { estimatedMinutes } : {}),
       ...(executor === "codex" ? { executionBackend: "codex" as const } : {}),
       ...(reusableSession ? { reusableSessionId: reusableSession.id } : {}),
       ...(evidence !== undefined ? { continuationEvidence } : {}),

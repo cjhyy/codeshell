@@ -1,3 +1,4 @@
+import type { OwnedOutputHint } from "../../shared/output-audiences.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   readOutputJournal,
@@ -176,15 +177,24 @@ export class MobileOutputRecovery {
 
   /** A bounded notification, not another event queue or a worker broadcast. */
   mirrorOwned(entry: OwnedExternalStreamEntry): void {
-    if (!this.deps.owner || !this.deps.authenticated) return;
     const cursor = (entry.event as { outputCursor?: unknown } | null)?.outputCursor;
+    this.mirrorHint({
+      sessionId: entry.sessionId, seq: entry.seq, epoch: entry.epoch,
+      ownerWebContentsId: entry.ownerWebContentsId,
+      ...(typeof cursor === "string" && cursor.length <= 2048 && { outputCursor: cursor }),
+    });
+  }
+
+  mirrorHint(entry: OwnedOutputHint, viewers?: ReadonlySet<string>): void {
+    if (!this.deps.owner || !this.deps.authenticated) return;
     for (const binding of this.bindings.values()) {
-      if (binding.sessionId !== entry.sessionId) continue;
+      if (binding.sessionId !== entry.sessionId || (viewers && !viewers.has(binding.viewerId)))
+        continue;
       binding.pending = {
         seq: entry.seq,
         epoch: entry.epoch,
         ownerWebContentsId: entry.ownerWebContentsId,
-        ...(typeof cursor === "string" && cursor.length <= 2048 ? { outputCursor: cursor } : {}),
+        ...(entry.outputCursor !== undefined && { outputCursor: entry.outputCursor }),
       };
       if (binding.authority && !binding.mirroring) this.pendingMirrors.add(binding);
     }

@@ -11,7 +11,7 @@
     "kind": "self-contained",
     "status": "exposed",
     "reason": "Same argument as Read, and it is the tool where it matters most: the runtime's own shell runs under the runtime's approval policy, which the user did not configure and cannot see. Routing a shell call through ToolExecutor puts it under the user's own permission rules and the approval UI. Note this does NOT remove the runtime's own shell — it adds a governed alternative.",
-    "contractFingerprint": "d8bf6298adc991af06e4f35269985a71cb62134fbc173b0d25e880e1eb27a9b9"
+    "contractFingerprint": "c9ca9b5756420f7e8c6a9ecc70952974286400999c6dcf689a61549c79d8bf3d"
   },
   {
     "tool": "BashOutput",
@@ -50,7 +50,7 @@
     "status": "exposed",
     "requires": "mimi-host",
     "reason": "Adds, replaces or cancels this turn's pending delegations through the Host-owned per-turn Pet profile services. Workspace ids and reusable Session evidence are validated against that turn's bounded options; reporting a request does not launch work or grant a general execution tool.",
-    "contractFingerprint": "de72c8f14b18b1baea19da80b9665d4a1af163bf74ac4e3f9483e0e801a99d5c"
+    "contractFingerprint": "05e8fd8676552adc0e9138ba3f96415c9985f0b2e6879a400b7ec27aa16d8fd1"
   },
   {
     "tool": "DriveAgent",

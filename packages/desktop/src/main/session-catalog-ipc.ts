@@ -100,7 +100,9 @@ export function registerSessionCatalogIpc(
             (window) =>
               new Promise<void>((resolve, reject) => {
                 const requestId = randomUUID();
+                const closed = () => finish(true);
                 const finish = (ok: boolean) => {
+                  window.off("closed", closed);
                   clearTimeout(timer);
                   pendingFlushes.delete(requestId);
                   if (ok || window.isDestroyed()) resolve();
@@ -108,6 +110,9 @@ export function registerSessionCatalogIpc(
                 };
                 const timer = setTimeout(() => finish(false), 10_000);
                 pendingFlushes.set(requestId, { sender: window.webContents, finish });
+                // A retired window cannot acknowledge. Flush all writes that
+                // already reached Main and keep waiting for every live window.
+                window.once("closed", closed);
                 try {
                   window.webContents.send("sessionCatalog:flushRequested", requestId);
                 } catch {

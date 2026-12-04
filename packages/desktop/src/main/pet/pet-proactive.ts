@@ -226,6 +226,7 @@ export function createPetProactive(deps: PetProactiveDeps): PetProactive {
       now: at,
       since,
       seen: new Set(beat.seen),
+      tasks: await deps.tasks(),
       recent: await deps.ledger.changedSince(since),
       followUps: rules.filter(isFollowUpRule),
       sessions: deps.sessions(),
