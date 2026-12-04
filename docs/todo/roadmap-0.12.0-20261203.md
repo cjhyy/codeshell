@@ -331,7 +331,7 @@
 | MI-13 | 归档边界遗留三项                                                              | S    |                                    |
 | MI-14 | 侧栏和磁盘两套归档标志不同步：先出设计                                        | M    |                                    |
 
-- **MI-4** 真实 macOS 桌面验收中，用户消息在两条恢复的任务汇报之间得到回复；153 项定向测试通过，真实微信送达仍待验收。[用户消息优先 #515](https://github.com/cjhyy/codeshell/pull/515)
+- **MI-4** 真实 macOS 桌面验收中，用户消息在两条恢复的任务汇报之间得到回复；合并主线后复测，325 项定向测试与 12 个工作区类型检查均通过。真实微信送达仍待验收。[用户消息优先 #515](https://github.com/cjhyy/codeshell/pull/515)
 - **MI-7** [即时派活设计 #514](https://github.com/cjhyy/codeshell/pull/514) 已通过 14 项必需 CI 并合入主分支。实现已验证并发重试只启动一次、同编号更改参数被拒绝、启动回包丢失后按原消息核对。真实 macOS Electron 中让 Mimi 暂缓回复后，工作会话已经开始执行，再次投递同一输入只返回原任务。在原任务运行时追加的消息已由同一工作会话执行。外部运行时回归验证取消原输入后，已受理的下一条输入仍会执行；296 项定向测试通过。后续独立一轮的真实 Electron 验证中，用户可查询刚才派出的原任务。原生队列支持按版本修正和撤回，保留工作简报、附件和其余任务；这批变更另有 121 项测试通过，含架构预算检查。任务列表取消只影响原输入，139 项相关测试通过。四组独立进程退出再启动验证了登记、交接状态不明、目标已接收和已写回执；有证据时找回原任务，状态不明时不重复启动。[即时派活实现 #566](https://github.com/cjhyy/codeshell/pull/566)
 - **MI-7（预计时长）**：已接上用户优先队列和任务中心更新。真实 macOS Electron 上，Mimi 回复前启动的任务将模型提供的 12 分钟估时写入原任务账本，重投同一输入仍只有一次执行，后续查询和追加均指向原会话。两组隔离回归分别通过 150 项和 332 项。[即时派活 #566](https://github.com/cjhyy/codeshell/pull/566)
 - **MI-2**：补 PLAN 3.6 缺的测试：桌面层的启动用例、带插话的 Engine 回放、`verify-offline.py` 的三个新场景。
@@ -535,7 +535,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 
 **MO-1** 要补的功能：附件、Markdown、多问题表单、提问卡倒计时和“一直等”、记住授权范围、模型和权限切换、CC/Codex 会话、多语言、Panel。
 
-- **MO-3（设备订阅与推送网关，待 CI 和真机）**：配对设备可订阅和撤销，通知点击后须重新鉴权。已用真实 Host、WebSocket 与独立 HTTP 网关验证离线提醒、并发刷新和撤销，APNs/FCM 使用本地替身。Host 与手机相关测试 267 项通过，网关全套 889 项通过、1 项跳过。iOS 和 Android 生产 Hermes 包已生成，iOS 生产推送 entitlement 已核实。真实设备和供应商送达待验收。[手机与 Host #637](https://github.com/cjhyy/codeshell/pull/637) · [独立网关 #86](https://github.com/cjhyy/codeshell-services/pull/86)
+- **MO-3（设备订阅与推送网关，待 CI 和真机）**：配对设备可订阅和撤销，通知点击后须重新鉴权。已用真实 Host、WebSocket 与独立 HTTP 网关验证离线提醒、并发刷新和撤销，APNs/FCM 使用本地替身。Host 与手机相关测试 267 项通过，网关全套 889 项通过、1 项跳过。iOS 和 Android 生产 Hermes 包已生成，iOS 生产推送 entitlement 已核实，[iOS 与 Android 原生发布构建](https://github.com/cjhyy/codeshell/actions/runs/47356554312)均通过。真实设备和供应商送达待验收。[手机与 Host #637](https://github.com/cjhyy/codeshell/pull/637) · [独立网关 #86](https://github.com/cjhyy/codeshell-services/pull/86)
 
 - **MO-4（待 CI）**：[桌面接入手机终端与历史 #591](https://github.com/cjhyy/codeshell/pull/591)。macOS 实际 Electron、配对回环连接和 PTY 验证了同一项目内的双向输入、权限撤销，以及完整重启后的只读历史。70 项相关测试通过。两个工作台的整体验收使用测试钥匙串通过。
 
