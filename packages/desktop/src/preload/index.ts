@@ -1814,7 +1814,6 @@ contextBridge.exposeInMainWorld("codeshell", {
   rooms: {
     ...workbenchRooms.rooms,
     projects: () => ipcRenderer.invoke("rooms:projects"),
-    close: (roomId: string) => ipcRenderer.invoke("rooms:close", roomId),
     onMessage: (cb: Parameters<CodeshellApi["rooms"]["onMessage"]>[0]): (() => void) => {
       const h = (_e: IpcRendererEvent, env: Parameters<typeof cb>[0]) => cb(env);
       ipcRenderer.on("room:message", h);
@@ -1854,7 +1853,6 @@ contextBridge.exposeInMainWorld("codeshell", {
     ) => ipcRenderer.invoke("ccRoom:subscribeTranscript", roomId, cwd, sessionId, kind, limit),
     unsubscribeTranscript: (roomId: string) =>
       ipcRenderer.invoke("ccRoom:unsubscribeTranscript", roomId),
-    closeSession: (roomId: string) => ipcRenderer.invoke("ccRoom:closeSession", roomId),
     onTranscriptRecovery: (cb: (event: { roomId: string; message: string }) => void) => {
       const listener = (
         _event: Electron.IpcRendererEvent,

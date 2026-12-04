@@ -71,9 +71,11 @@ try {
       "rooms:list",
       "rooms:create",
       "rooms:open",
+      "rooms:close",
       "rooms:send",
       "rooms:history",
       "ccRoom:settingsState",
+      "ccRoom:closeSession",
       "ccRoom:send",
       "ccRoom:respondApproval",
       "ccRoom:roomHistory",
@@ -101,7 +103,10 @@ try {
         kind: "codex",
         permissionMode: "default",
       });
+      await rooms.close(created.id);
+      await ccRoom.closeSession(id);
       const list = await rooms.list();
+      const reopened = await rooms.open(id);
       return {
         observed,
         send,
@@ -113,7 +118,8 @@ try {
         last,
         settings,
         created,
-        list: list.map((room) => room.id),
+        list,
+        reopened,
       };
     },
     { id, cwd },
@@ -141,16 +147,17 @@ try {
   );
   assert.ok(
     result.settings.observing &&
-      result.list.includes(id) &&
-      result.list.includes(result.created.id),
+      result.list.some((room) => room.id === id && room.observing && !room.open) &&
+      result.list.some((room) => room.id === result.created.id && !room.open),
   );
+  assert.equal(result.reopened.status, "observing");
   const persisted = JSON.parse(await readFile(join(root, result.created.id, "room.json"), "utf8"));
   assert.equal(persisted.name, "Created in workbench");
   assert.equal(persisted.cwd, cwd);
   assert.equal(await readFile(historyFile, "utf8"), lines);
   await fixture.assertWorker(app, { requireWorker: false });
   console.log(
-    "PASS workbench Room routes: durable create, list, settings, two send entry points, open, approval and both history contracts with native handlers removed",
+    "PASS workbench Room routes: durable create, list, settings, two send entry points, open, close, session end, approval and both history contracts with native handlers removed",
   );
 } finally {
   try {

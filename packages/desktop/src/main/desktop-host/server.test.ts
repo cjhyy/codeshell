@@ -900,7 +900,10 @@ test("Room routes reject private authority fields and revoke a pending action wi
     decision: { behavior: "other" },
   });
   await tick();
-  for (const id of [1, 2, 3, 4]) expect(port.responses(id)[0]?.error?.code).toBe(-32602);
+  port.request(6, "rooms/close", { roomId, flow: "untrusted" });
+  port.request(7, "rooms/end", { roomId: "../other" });
+  await tick();
+  for (const id of [1, 2, 3, 4, 6, 7]) expect(port.responses(id)[0]?.error?.code).toBe(-32602);
   port.request(5, "rooms/send", { roomId, text: "pending" });
   const signal = await entered.promise;
   connect(server, frame(5, 2));
