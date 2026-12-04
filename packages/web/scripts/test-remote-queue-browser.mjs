@@ -230,6 +230,7 @@ try {
       ]);
       await page.evaluate(() => window.scene({ scene: "reconciled" }));
       const resend = page.getByRole("button", { name: "重新发送", exact: true });
+      await resend.first().waitFor({ state: "visible" });
       assert.equal(await resend.count(), 1);
       await resend.click();
       assert.deepEqual(await page.evaluate(() => window.actions.splice(0)), [["retry", "q1"]]);
