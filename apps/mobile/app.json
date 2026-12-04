@@ -8,7 +8,8 @@
     "userInterfaceStyle": "dark",
     "ios": {
       "supportsTablet": true,
-      "buildNumber": "3",
+      "buildNumber": "7",
+      "associatedDomains": ["webcredentials:codeshell.site"],
       "bundleIdentifier": "com.cjhyy.codeshell.mobile",
       "infoPlist": {
         "NSCameraUsageDescription": "扫描电脑上的配对二维码",
