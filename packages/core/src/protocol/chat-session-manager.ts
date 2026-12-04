@@ -555,6 +555,40 @@ export class ChatSessionManager {
     return this.factory(slice as EngineConfigSlice);
   }
 
+  get hasDynamicComposition(): boolean {
+    return this.baseOptions.isEngineOutdated !== undefined;
+  }
+
+  private readonly queryReaders = new Map<Engine, number>();
+
+  /** Global capability discovery observes the published generation without rebinding a running Session. */
+  async withQueryComposition<T>(
+    cached: () => Engine,
+    query: (engine: Engine) => Promise<T>,
+  ): Promise<T> {
+    await this.baseOptions.beforeSession?.();
+    const previous = cached();
+    const temporary = this.baseOptions.isEngineOutdated?.(previous) === true;
+    const engine = temporary ? this.createDetachedEngine() : previous;
+    const readers = this.queryReaders.get(engine) ?? 0;
+    this.queryReaders.set(engine, readers + 1);
+    if (!readers) this.baseOptions.onResidentEngine?.(engine, true);
+    try {
+      return await query(engine);
+    } finally {
+      const remaining = this.queryReaders.get(engine)! - 1;
+      if (remaining) this.queryReaders.set(engine, remaining);
+      else {
+        this.queryReaders.delete(engine);
+        try {
+          if (temporary) await engine.dispose();
+        } finally {
+          this.baseOptions.onResidentEngine?.(engine, false);
+        }
+      }
+    }
+  }
+
   /** Snapshot-safe, read-only source shared by query("sessions") and Pet projection. */
   getLiveSessionSnapshot(): LiveChatSessionSnapshot {
     const sessions: LiveChatSessionSnapshot["sessions"] = [];
