@@ -1940,6 +1940,7 @@ export class AgentServer {
           text: result.text,
           reason: result.reason,
           ...(result.completionKind ? { completionKind: result.completionKind } : {}),
+          ...(result.modelStop ? { modelStop: result.modelStop } : {}),
           sessionId: result.sessionId ?? sid,
           turnCount: result.turnCount,
           usage: result.usage,
@@ -2125,6 +2126,7 @@ export class AgentServer {
         text: result.text,
         reason: result.reason,
         ...(result.completionKind ? { completionKind: result.completionKind } : {}),
+        ...(result.modelStop ? { modelStop: result.modelStop } : {}),
         sessionId: result.sessionId,
         turnCount: result.turnCount,
         usage: result.usage,
@@ -3155,7 +3157,25 @@ export class AgentServer {
     const params = (req.params ?? {}) as unknown as QueryParams;
     // Global queries use a detached manager-owned engine; session queries still
     // resolve their exact owner through the unchanged resolver below.
-    const engine = this.legacyEngine ?? this.detachedQueryEngine();
+    if (
+      !this.legacyEngine &&
+      this.chatManager?.hasDynamicComposition &&
+      !params.sessionId &&
+      (params.type === "tools" || !builtinQueryHandlers.has(params.type))
+    ) {
+      return this.chatManager.withQueryComposition(
+        () => this.detachedQueryEngine()!,
+        (engine) => this.answerQuery(req, params, engine),
+      );
+    }
+    return this.answerQuery(req, params, this.legacyEngine ?? this.detachedQueryEngine());
+  }
+
+  private async answerQuery(
+    req: RpcRequest,
+    params: QueryParams,
+    engine: Engine | null,
+  ): Promise<void> {
     const handler = builtinQueryHandlers.get(params.type);
     if (handler) {
       const getChatManager = () => this.chatManager;

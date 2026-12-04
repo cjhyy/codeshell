@@ -119,6 +119,24 @@ describe("App sub-agent TodoWrite snapshots", () => {
     }
   });
 
+  test("reports an empty filtered reply in the mounted main feed", async () => {
+    const client = new FakeAgentClient();
+    const h = await mountApp(client);
+    try {
+      await settle(() => {
+        client.emit({ type: "session_started", sessionId: "session", promptTokens: 0 });
+        client.emit({
+          type: "turn_complete",
+          reason: "completed",
+          text: "",
+          outcome: { didWork: false, backgroundPending: false, modelStop: "filtered" },
+        });
+      });
+      expect(screen(h)).toContain("The provider filtered this reply.");
+    } finally {
+      await settle(() => h.unmount());
+    }
+  });
   test("routes live replacements and empty snapshots to only the selected owner", async () => {
     register("first-agent", 1);
     register("second-agent", 2);

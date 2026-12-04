@@ -51,6 +51,12 @@ function eventsText(rule: PetNoticeRuleSummary, t: TFunction): string {
 /** When it fires: events, a daily time, a window, or a schedule (Mimi's label or the instant). */
 export function ruleWhen(rule: PetNoticeRuleSummary, t: TFunction, lang: string): string {
   switch (rule.kind) {
+    case "binding":
+      return t(
+        rule.bindingMode === "bound"
+          ? "mimiSettings.rules.when.bound"
+          : "mimiSettings.rules.when.notifyOnly",
+      );
     case "session": {
       const text = t("mimiSettings.rules.when.session", { events: eventsText(rule, t) });
       return rule.scope === "goal"

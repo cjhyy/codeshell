@@ -104,7 +104,7 @@ try {
           toolCall: {
             id: "mimi-stable-call",
             toolName: "DelegateWork",
-            args: { workspace_id: "no-workspace", objective },
+            args: { workspace_id: "no-workspace", objective, estimated_minutes: 12 },
           },
         };
       }
@@ -191,6 +191,7 @@ try {
   assert.equal(task?.id, receipt.work.taskId);
   assert.equal(task.sessionId, receipt.work.sessionId);
   assert.equal(task.status, "running");
+  assert.equal(task.estimatedMinutes, 12);
   releaseManager.resolve();
   const appendRaw = await Promise.race([appendReceipt.promise, deadline]);
   assert.equal(JSON.parse(appendRaw).status, "queued", appendRaw);

@@ -124,6 +124,7 @@ const expectedRuntimeExportsByPartition = {
     "validateWorkspaceContext",
     "workspacePrimaryRoot",
   ],
+  panelRuntime: ["inspectRuntimePanelApp"],
   settingsRecovery: [
     "inspectProjectSettingsRecovery",
     "repairProjectSettings",
@@ -390,6 +391,7 @@ const expectedRuntimeExports = Object.values(expectedRuntimeExportsByPartition).
 // (Representative sample across the removed @internal partitions.)
 const hostOnlySamples = [
   ...expectedRuntimeExportsByPartition.configuredTextModels,
+  ...expectedRuntimeExportsByPartition.panelRuntime,
   "USER_DECISION_TIMEOUT_MS",
   "McpProbeConnectionError",
   "createMcpProbeConnection",

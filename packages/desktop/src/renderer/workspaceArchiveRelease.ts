@@ -15,6 +15,7 @@ export function engineSessionIdsForWorkspaceRelease(sessions: SessionSummary[]):
   const ids: string[] = [];
   const seen = new Set<string>();
   for (const session of sessions) {
+    if (session.pendingFirstRun && !session.engineSessionId) continue;
     const id = session.engineSessionId ?? session.id;
     if (!id || seen.has(id)) continue;
     seen.add(id);
@@ -28,7 +29,7 @@ export async function releaseWorkspaceForArchive(
   archived: boolean,
   api: WorkspaceReleaseApi,
 ): Promise<void> {
-  if (!session) return;
+  if (!session || (session.pendingFirstRun && !session.engineSessionId)) return;
   const id = session.engineSessionId ?? session.id;
   if (!id) return;
   if (archived) {

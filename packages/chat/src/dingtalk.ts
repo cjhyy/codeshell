@@ -79,11 +79,11 @@ export class DingTalkAdapter implements ChannelAdapter {
       if (!incoming) return;
       const message = JSON.parse(frame.data) as RobotTextMessage;
       this.responseUrls.set(incoming.target, message.sessionWebhook);
-      // dispatchSafely so a rejected delivery never escapes this stream
-      // callback as an unhandled rejection (which would crash the process);
-      // the SUCCESS ack below must still run so DingTalk stops redelivering.
-      await dispatchSafely(handler, incoming);
-      this.client.socketCallBackResponse(frame.headers.messageId, { status: "SUCCESS" });
+      const accepted = await dispatchSafely(handler, incoming);
+      // Robot frames are CALLBACKs. The SDK sends a 200 for any callback
+      // response, including a body that says LATER (an EVENT-only status).
+      if (accepted)
+        this.client.socketCallBackResponse(frame.headers.messageId, { status: "SUCCESS" });
     });
     try {
       await this.client.connect();

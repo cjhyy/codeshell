@@ -136,11 +136,18 @@ test("background Agent shells retain their original model trace owner after the 
     `import { writeSync } from 'node:fs'; const fd=Number(process.env.CODESHELL_MODEL_TRACE_FD); writeSync(fd, ${JSON.stringify(JSON.stringify(start) + "\n")}); setTimeout(()=>{writeSync(fd, ${JSON.stringify(JSON.stringify(done) + "\n")}); console.log('background-output');},20);`,
   );
   const result = await scope(() =>
-    bashTool({ command: `${quoted(process.execPath)} ${quoted(path)}`, run_in_background: true }, {
-      cwd: root,
-      sessionId: "native-session",
-      backgroundShells: manager,
-    } as ToolContext),
+    bashTool(
+      {
+        command: `${quoted(process.execPath)} ${quoted(path)}`,
+        run_in_background: true,
+        background_behavior: "continue",
+      },
+      {
+        cwd: root,
+        sessionId: "native-session",
+        backgroundShells: manager,
+      } as ToolContext,
+    ),
   );
   expect(result.ok).toBe(true);
   const deadline = Date.now() + 3000;

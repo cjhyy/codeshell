@@ -1,3 +1,4 @@
+import { TranscriptRunCache } from "./transcript-run-cache.js";
 import { setTimeout as waitForRunStateLock } from "node:timers/promises";
 import { claimRootMigration } from "../storage/root-migration-permit.js";
 import type { Dirent } from "node:fs";
@@ -119,6 +120,7 @@ export type SessionStateFieldPatch = Readonly<
 const RUN_FINAL_STATE_FIELDS = [
   "status",
   "lastCompletionKind",
+  "lastModelStop",
   "turnCount",
   "turnSeq",
   "tokenUsage",
@@ -216,6 +218,7 @@ export type SessionWorkspaceResumeResolution =
 class SessionRunStateBusy extends SessionError {}
 export class SessionManager {
   private readonly sessionsDir: string;
+  private readonly runTranscriptCache = new TranscriptRunCache();
   private readonly registeredCloseEpochs = new Map<string, number>();
 
   private readonly workspaceCapability?: SessionWorkspaceCapability;
@@ -1130,6 +1133,12 @@ export class SessionManager {
     return this.resumeWithTranscriptMode(sessionId, true);
   }
 
+  /** Prepare only this manager's previously loaded, full-length native replay. */
+  prepareNextRun(sessionId: string): void {
+    assertSafeSessionId(sessionId);
+    this.runTranscriptCache.prepareNextRun(join(this.sessionsDir, sessionId, "transcript.jsonl"));
+  }
+
   private resumeWithTranscriptMode(sessionId: string, contextOnly: boolean): SessionBundle {
     assertSafeSessionId(sessionId);
     const processLocal = this.processLocalBundle(sessionId);
@@ -1138,6 +1147,7 @@ export class SessionManager {
       state.kind = normalizedSessionKind(state.kind);
       state.status = "active";
       delete state.lastCompletionKind;
+      delete state.lastModelStop;
       Object.assign(state, normalizeCumulativeUsageCounters(state, state.tokenUsage));
       return { state, transcript: processLocal.transcript };
     }
@@ -1174,10 +1184,14 @@ export class SessionManager {
     const transcript =
       contextOnly && state.kind === "pet"
         ? Transcript.loadContextFromFile(transcriptFile)
-        : Transcript.loadFromFile(transcriptFile);
+        : Transcript.loadFromFile(
+            transcriptFile,
+            contextOnly ? this.runTranscriptCache : undefined,
+          );
 
     state.status = "active";
     delete state.lastCompletionKind;
+    delete state.lastModelStop;
     Object.assign(state, normalizeCumulativeUsageCounters(state, state.tokenUsage));
 
     return { state, transcript };
@@ -1300,6 +1314,7 @@ export class SessionManager {
         clientMessageId,
         status: "active" as const,
         lastCompletionKind: undefined,
+        lastModelStop: undefined,
         turnSeq: (latest.turnSeq ?? 0) + 1,
       } satisfies SessionStateFieldPatch;
       Object.assign(latest, runFields);

@@ -27,9 +27,15 @@ export interface ExternalRuntimeBackgroundWorkDelivery {
   dropSession(sessionId: string): void;
 }
 
+export interface ExternalMemoryIndexInput {
+  projectDir: string;
+  profileDir?: string;
+}
+
 export interface ExternalRuntimeServiceDeps {
   immediateDelegation?: import("@cjhyy/code-shell-pet/protocol").ImmediateDelegationRequest;
 
+  readMemoryIndex?(input: ExternalMemoryIndexInput): Promise<string | null>;
   /** Resolved feature flags for this workspace. */
   featureFlags: () => FeatureFlagOverrides;
   /** Main callbacks that start requests and submissions name by token. */

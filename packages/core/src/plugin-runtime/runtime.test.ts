@@ -87,9 +87,10 @@ describe("native plugin runtime", () => {
     return installed;
   }
 
-  async function start(): Promise<NativePluginRuntime> {
+  async function start(liveGenerations = true): Promise<NativePluginRuntime> {
     runtime = new NativePluginRuntime({
       hostKind: "desktop",
+      liveGenerations,
       baseModules: [],
       disabledPlugins: (sessionId) => disabled.get(sessionId) ?? [],
       sessionCwd: () => "/repo",
@@ -274,10 +275,25 @@ describe("native plugin runtime", () => {
     await start();
     expect((await hook("Write")).decision).toBe("deny");
 
+    const original = moduleOf();
     revokePlugin("demo");
     await runtime!.refresh();
-    expect(await hook("Write")).toEqual({});
-    expect(await tool()).toEqual({ ok: false, error: 'Plugin "demo" is no longer approved.' });
+    expect(runtime!.pluginModules()).toHaveLength(0);
+    expect(
+      await original.engine!.hooks![0]!.handler({
+        eventName: "pre_tool_use",
+        data: {
+          toolName: "Write",
+          args: {},
+          sessionId: "s-1",
+          preset: "general",
+          isSubAgent: false,
+        },
+      }),
+    ).toEqual({});
+    const oldTool = () =>
+      original.engine!.tools![0]!.tool.execute({}, { sessionId: "s-1", cwd: "/repo" } as never);
+    expect(await oldTool()).toEqual({ ok: false, error: 'Plugin "demo" is no longer approved.' });
     expect(state("demo@local")?.state).toBe("pending");
     expect(state("demo@local")?.pid).toBeUndefined();
 
@@ -285,6 +301,7 @@ describe("native plugin runtime", () => {
     await runtime!.refresh();
     expect((await hook("Write")).decision).toBe("deny");
     expect(state("demo@local")?.state).toBe("running");
+    expect(await oldTool()).toEqual({ ok: false, error: 'Plugin "demo" is no longer approved.' });
   });
 
   test("a local edit leaves the plugin running; restarting it runs the edited code in place", async () => {
@@ -308,7 +325,7 @@ describe("native plugin runtime", () => {
     expect(readdirSync(join(runtimeRoot, ".pids"))).toHaveLength(1);
   });
 
-  test("a local edit that declares something new is reported on restart; the old code serves on", async () => {
+  test("restarting a local edit publishes its new declarations", async () => {
     const installed = await install("demo");
     await start();
     writeFileSync(
@@ -319,10 +336,10 @@ describe("native plugin runtime", () => {
       ),
     );
     await runtime!.restart("demo@local");
-    expect(state("demo@local")).toMatchObject({ state: "restart-required" });
-    expect((await hook("Write")).messages).toEqual(["[demo] v1"]);
+    expect(state("demo@local")).toMatchObject({ state: "running" });
+    expect((await hook("Write")).messages).toEqual(["[demo] v2"]);
     await runtime!.refresh();
-    expect(state("demo@local")).toMatchObject({ state: "restart-required" });
+    expect(state("demo@local")).toMatchObject({ state: "running" });
   });
 
   test("a broken local edit is reported and the old code keeps serving", async () => {
@@ -393,41 +410,85 @@ describe("native plugin runtime", () => {
     expect(state("demo@local")).toMatchObject({ state: "running" });
   });
 
-  test("an update that declares something new waits for the next start", async () => {
+  test.each(["released", "deadline"] as const)(
+    "a changed declaration keeps its previous calls until %s",
+    async (end) => {
+      await install("demo");
+      await start();
+      const original = moduleOf();
+      const oldComposition = runtime!.currentComposition();
+      let residents = [oldComposition];
+      runtime!.options.residentCompositions = () => residents;
+      writeSource(
+        "demo",
+        source(
+          "v2",
+          `ctx.tools.register({ name: "extra", description: "New", inputSchema: {}, execute() { return "x"; } });`,
+        ),
+      );
+      await updatePluginByName("demo", "t2", true);
+      approvePlugin("demo");
+      await runtime!.refresh();
+
+      expect(state("demo@local")).toMatchObject({ state: "running" });
+      expect(runtime!.currentComposition().digest).not.toBe(oldComposition.digest);
+      expect(moduleOf()).not.toBe(original);
+      expect(
+        await original.engine!.tools![0]!.tool.execute({}, {
+          sessionId: "s-1",
+          cwd: "/repo",
+        } as never),
+      ).toEqual({ ok: true, result: "v1:s-1" });
+      expect((await hook("Write")).messages).toEqual(["[demo] v2"]);
+
+      // Further reloads report it without starting the new version again.
+      const log = join(runtimeRoot, ".logs", `${state("demo@local")!.moduleId}.log`);
+      const starts = () => readFileSync(log, "utf8").split("started pid").length;
+      const before = starts();
+      await runtime!.refresh();
+      await runtime!.refresh();
+      expect(state("demo@local")).toMatchObject({ state: "running" });
+      expect(starts()).toBe(before);
+      expect(state("demo@local")?.olderSessions).toBe(1);
+      if (end === "released") residents = [];
+      else clock = Date.now() + 31 * 60_000;
+      runtime!.sweepIdle();
+      const expired = await original.engine!.tools![0]!.tool.execute({}, {
+        sessionId: "s-1",
+        cwd: "/repo",
+      } as never);
+      expect(await tool()).toEqual({ ok: true, result: "v2:s-1" });
+      expect(expired).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("no longer available"),
+      });
+    },
+  );
+
+  test("the rollout switch keeps startup declarations and still withdraws approval immediately", async () => {
     await install("demo");
-    await start();
-    writeSource(
-      "demo",
-      source(
-        "v2",
-        `ctx.tools.register({ name: "extra", description: "New", inputSchema: {}, execute() { return "x"; } });`,
-      ),
-    );
-    await updatePluginByName("demo", "t2", true);
+    await start(false);
+    const original = runtime!.currentComposition();
+    await install("late");
+    await runtime!.refresh();
+    expect(state("late@local")?.state).toBe("restart-required");
+    revokePlugin("demo");
+    const revoked = runtime!.refresh();
+    expect((await tool()).ok).toBe(false);
+    await revoked;
     approvePlugin("demo");
     await runtime!.refresh();
-
-    expect(state("demo@local")).toMatchObject({ state: "restart-required" });
-    // The version this composition was built with keeps serving.
-    expect((await hook("Write")).messages).toEqual(["[demo] v1"]);
-
-    // Further reloads report it without starting the new version again.
-    const log = join(runtimeRoot, ".logs", `${state("demo@local")!.moduleId}.log`);
-    const starts = () => readFileSync(log, "utf8").split("started pid").length;
-    const before = starts();
-    await runtime!.refresh();
-    await runtime!.refresh();
-    expect(state("demo@local")).toMatchObject({ state: "restart-required" });
-    expect(starts()).toBe(before);
+    expect(await tool()).toEqual({ ok: true, result: "v1:s-1" });
+    expect(runtime!.currentComposition()).toBe(original);
   });
 
-  test("a plugin approved after the worker started is reported, not half-loaded", async () => {
+  test("a plugin approved after the worker started joins the next generation", async () => {
     await install("demo");
     await start();
     await install("late");
     await runtime!.refresh();
-    expect(state("late@local")).toMatchObject({ state: "restart-required" });
-    expect(runtime!.pluginModules()).toHaveLength(1);
+    expect(state("late@local")).toMatchObject({ state: "running" });
+    expect(runtime!.pluginModules()).toHaveLength(2);
   });
 
   test("an idle plugin gives its process back and gets one again on the next call", async () => {

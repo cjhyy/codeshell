@@ -260,6 +260,9 @@ export interface PanelRuntimeOptions {
   projectScope?: () => Promise<PanelProjectScopeBinding | undefined>;
   publicPathPrefix?: string;
   snapshot: (appId?: string) => Promise<PanelSnapshot>;
+  runtimePanel?: (
+    appId: string,
+  ) => Promise<{ app: InstalledPanelApp; revision: string; enabled: boolean } | undefined>;
   ownerId: (request: IncomingMessage) => Promise<string | undefined>;
   isAuthorized: (request: IncomingMessage) => Promise<boolean>;
   /** Host/test seam. HTTP callers never provide install paths or this catalog. */
@@ -672,19 +675,15 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
   async function installedToolApp(scope: ToolJobScope) {
     if (closed || scope.projectPath !== (options.bindingCwd ?? options.cwd))
       throw new PanelBridgeError("REVOKED", "Tool task workspace is unavailable");
-    const panel = (await snapshot(scope.appId)).panels.find(
-      (candidate) => candidate.id === scope.appId,
-    );
-    const app = (await installed(scope.appId)).find((candidate) => candidate.id === scope.appId);
+    const panel = await currentPanel(scope.appId, true);
     if (
       !panel?.enabled ||
       panel.revision !== scope.revision ||
-      (panel.packageDigest !== undefined && panel.packageDigest !== app?.packageDigest) ||
-      !app?.permissions.includes("process") ||
-      !app.permissions.includes("resources")
+      !panel.app?.permissions.includes("process") ||
+      !panel.app.permissions.includes("resources")
     )
       throw new PanelBridgeError("REVOKED", "Installed tool task is no longer authorized");
-    return app;
+    return panel.app;
   }
   const processes = new PanelAppProcessService({
     modelTraces,
@@ -751,9 +750,7 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
     rootDirectory: join(options.dataDir, "panel-app-media"),
     isScopeAuthorized: async (scope) => {
       if (scope.projectPath === (options.bindingCwd ?? options.cwd)) {
-        const panel = (await snapshot(scope.appId)).panels.find(
-          (candidate) => candidate.id === scope.appId,
-        );
+        const panel = await currentPanel(scope.appId);
         if (panel?.enabled && panel.permissions.includes("resources")) return true;
       }
       for (const grant of grants.values())
@@ -1015,6 +1012,23 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
       .catch(() => {});
     return pending;
   }
+  async function currentPanel(appId: string, needApp = false) {
+    if (options.runtimePanel) {
+      const panel = await options.runtimePanel(appId);
+      return panel && { ...panel, permissions: panel.app.permissions };
+    }
+    const panel = (await snapshot(appId)).panels.find((value) => value.id === appId);
+    if (!panel) return;
+    const app = needApp ? (await installed(appId)).find((value) => value.id === appId) : undefined;
+    if (needApp && (!app || (panel.packageDigest && panel.packageDigest !== app.packageDigest)))
+      return;
+    return {
+      app,
+      enabled: panel.enabled,
+      revision: panel.revision,
+      permissions: panel.permissions,
+    };
+  }
   function remove(grant: Grant) {
     if (grants.get(grant.id) !== grant) return;
     grant.lifetime.abort();
@@ -1257,9 +1271,7 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
     }
     try {
       grant.projectScope?.assertCurrent();
-      const panel = (await snapshot(grant.app.id)).panels.find(
-        (candidate) => candidate.id === grant.app.id,
-      );
+      const panel = await currentPanel(grant.app.id);
       const info = await lstat(grant.root);
       const ownerStillAuthorized = await options.isAuthorized(grant.request);
       const currentOwner = await options.ownerId(grant.request);

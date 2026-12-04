@@ -23,7 +23,9 @@ import { listTitles, setTitle } from "./session-titles-store.js";
 import { tailLog } from "./logs-service.js";
 import { listRunsForUi, getRunHistory } from "./run-history-service.js";
 import { parentPort, workerData } from "node:worker_threads";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { PromptComposer, SettingsManager } from "@cjhyy/code-shell-core";
+import type { ExternalMemoryIndexInput } from "./external-runtime-service-deps.js";
 import { ModelTraceStore } from "@cjhyy/code-shell-core/internal";
 import { createTraceHistoryService } from "./trace-history-service.js";
 import { readUsageHistory } from "./usage-history-service.js";
@@ -62,7 +64,11 @@ port.on("message", ({ id, method, input, permit }: ActivityHistoryWorkerRequest)
   tail = tail.then(async () => {
     try {
       let value: unknown;
-      if (method === "agents/list" || method === "agents/body")
+      if (method === "externalMemoryIndex") {
+        const {projectDir, profileDir} = input as ExternalMemoryIndexInput;
+        const maxAgeDays = new SettingsManager(projectDir, "full", true).get().memories?.maxAge;
+        value = PromptComposer.memoryIndexSnapshot({baseDir: dirname(options.sessionsDir), projectDir, profileDir, maxAgeDays});
+      } else if (method === "agents/list" || method === "agents/body")
         value = await readAgentDefinitions(method, input as AgentDefinitionReads[typeof method]["params"]);
       else if (isProfileWorkerRead(method)) value = await readProfileLibrary(method, input as ProfileWorkerReads[typeof method]["params"]);
       else if (method === "activity/searchTranscripts") {

@@ -58,14 +58,15 @@ function yieldingContext() {
 }
 
 describe("Bash run_in_background", () => {
-  test("an omitted behavior keeps the exit-wait boundary for existing callers", async () => {
+  test("an omitted background behavior returns a correctable error before spawning or yielding", async () => {
     const { context, pending } = yieldingContext();
     const out = await bashTool({ command: "sleep 100", run_in_background: true }, context);
-    expect(text(out)).toBeTypeOf("string");
-    expect(text(out)).toContain("shell_id:");
-    expect(text(out)).toMatch(/bg_/);
-    expect(mgr.listForSession("sessA")).toHaveLength(1);
-    expect(pending.has("background_notification")).toBe(true);
+    expect(out).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("background_behavior is required"),
+    });
+    expect(mgr.listForSession("sessA")).toHaveLength(0);
+    expect(pending.size).toBe(0);
   });
 
   test("continue keeps a background service running without yielding the turn", async () => {
@@ -93,13 +94,12 @@ describe("Bash run_in_background", () => {
 
   test("only an explicit wait_for_exit shell is finite work the session waits on", async () => {
     // External runtimes cannot yield a provider turn, so their Goal consults
-    // this instead of runYield. A service (continue) or a legacy omitted mode
+    // this instead of runYield. A service (continue)
     // must never park the Goal until a dev server exits.
     await bashTool(
       { command: "sleep 100", run_in_background: true, background_behavior: "continue" },
       ctx(),
     );
-    await bashTool({ command: "sleep 100", run_in_background: true }, ctx());
     expect(mgr.hasExitWaitForSession("sessA")).toBe(false);
     const out = await bashTool(
       { command: "sleep 100", run_in_background: true, background_behavior: "wait_for_exit" },
@@ -169,7 +169,10 @@ describe("Bash run_in_background", () => {
 
   test("automation context rejects run_in_background", async () => {
     const c = { ...ctx(), allowBackgroundShells: false } as unknown as ToolContext;
-    const out = await bashTool({ command: "sleep 100", run_in_background: true }, c);
+    const out = await bashTool(
+      { command: "sleep 100", run_in_background: true, background_behavior: "continue" },
+      c,
+    );
     expect(text(out)).toMatch(/not available|disabled|automation/i);
     expect(mgr.listForSession("sessA")).toHaveLength(0);
   });

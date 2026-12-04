@@ -12,7 +12,6 @@ import { loadBrowserAutomationPolicy } from "../browser-driver/load-policy.js";
 import { isDomainAllowed } from "../browser-driver/policy.js";
 import { browserRuntime, type BrowserRuntimeLike } from "./runtime.js";
 import { builtInTabClaimBackend } from "./built-in-handoff.js";
-import { chromeExtensionBackend } from "./chrome-extension-singleton.js";
 import { interactiveBrowserRuntimeOwner } from "./dispatch-owner.js";
 import { sessionPanelTabs, type SessionPanelTabs } from "./session-tabs.js";
 
@@ -335,8 +334,6 @@ async function routeAcrossSessionTabs(
   const handedOff = await builtInTabClaimBackend.dispatch(sessionId, request);
   if (handedOff !== undefined) return { done: handedOff };
   if (signal.aborted) return { done: stopped(request) };
-  const chrome = await chromeExtensionBackend.dispatch(sessionId, request);
-  if (chrome !== undefined) return { done: chrome };
   return { own: true };
 }
 

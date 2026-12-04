@@ -30,6 +30,7 @@ export class HostedMimiTasks {
     directory: string,
     projection: PetLongTaskCoordinatorOptions["projection"],
     externalWork?: PetLongTaskCoordinatorOptions["externalWork"],
+    onChanged?: () => void,
   ) {
     this.store = new PetLongTaskStore(
       join(directory, "long-tasks.json"),
@@ -42,6 +43,7 @@ export class HostedMimiTasks {
       },
     );
     this.store.subscribe(() => {
+      onChanged?.();
       if (this.notified || !this.peer) return;
       this.notified = true;
       void this.native("changed", null).catch(() => {});

@@ -307,9 +307,10 @@ describe("Engine memory closure after a run", () => {
     }
     // The pipeline is fire-and-forget; capture it so assertions are deterministic.
     const pending: Promise<void>[] = [];
-    const original = (engine as any).runMemoryPipeline.bind(engine);
-    (engine as any).runMemoryPipeline = (...args: unknown[]) => {
-      const promise = original(...args);
+    const segments = (engine as unknown as { memorySegments: MemorySegments }).memorySegments;
+    const original = segments.runEnded.bind(segments);
+    segments.runEnded = (input) => {
+      const promise = original(input);
       pending.push(promise);
       return promise;
     };
@@ -392,19 +393,6 @@ describe("Engine memory closure after a run", () => {
     const fixture = setup(name.replaceAll(" ", "-"), config);
     await fixture.run("task handed over by something that is not a person");
     expect(fixture.extractionPrompts).toHaveLength(0);
-    expect(fixture.manager.readSessionState(fixture.sessionId)!.memoryCursor).toBeUndefined();
-    await fixture.engine.dispose();
-  });
-
-  test("with the flag off every run re-reads the whole window and no cursor is kept", async () => {
-    const fixture = setup("legacy");
-    (fixture.engine as any).memorySegmentClosureEnabled = () => false;
-    await fixture.run("the newest question");
-    await fixture.run("a later question");
-
-    expect(fixture.extractionPrompts).toHaveLength(2);
-    expect(fixture.extractionPrompts[1]).toContain("[user]: earlier question 0");
-    expect(fixture.extractionPrompts[1]).not.toContain("[context]:");
     expect(fixture.manager.readSessionState(fixture.sessionId)!.memoryCursor).toBeUndefined();
     await fixture.engine.dispose();
   });

@@ -9,7 +9,7 @@
 
 import { isTerminalTaskStatus } from "./long-task-context.js";
 export { buildPetLongTaskContext, petLongTaskResumePrompt, type PetLongTaskContext } from "./long-task-context.js";
-import type { PetWorkExecutionBackend } from "./delegation.js";
+import { isPetEstimateMinutes, type PetWorkExecutionBackend } from "./delegation.js";
 
 export const PET_LONG_TASK_SCHEMA_VERSION = 1 as const;
 export const MAX_PET_LONG_TASK_EVENTS = 120;
@@ -103,6 +103,7 @@ export interface PetLongTaskEvent {
 }
 
 export interface PetLongTask {
+  estimatedMinutes?: number;
   schemaVersion: typeof PET_LONG_TASK_SCHEMA_VERSION;
   queuedInputVersion?: number;
   id: string;
@@ -201,6 +202,7 @@ export type PetLongTaskControlResult =
   | { ok: false; code: "not-found" | "invalid-state" | "worker-error"; message: string };
 
 export interface CreatePetLongTaskInput {
+  estimatedMinutes?: number;
   id: string;
   originClientMessageId: string;
   /** Canonical Host request digest for idempotent delegation launches. Older rows omit it. */
@@ -492,6 +494,9 @@ export function createPetLongTask(input: CreatePetLongTaskInput): PetLongTask {
     objective,
     workspacePath: workspacePath ?? null,
     sessionId,
+    ...(isPetEstimateMinutes(input.estimatedMinutes)
+      ? { estimatedMinutes: input.estimatedMinutes }
+      : {}),
     ...(input.executionBackend === "codex" ? { executionBackend: "codex" as const } : {}),
     verificationMode: input.verificationMode === "goal" ? "goal" : "turn",
     ...(completionTarget ? { completionTarget } : {}),
@@ -1390,6 +1395,9 @@ export function parsePetLongTask(value: unknown): PetLongTask | null {
     workspacePath:
       typeof record.workspacePath === "string" ? record.workspacePath.slice(0, 4_096) : null,
     sessionId: record.sessionId.slice(0, 256),
+    ...(isPetEstimateMinutes(record.estimatedMinutes)
+      ? { estimatedMinutes: record.estimatedMinutes }
+      : {}),
     ...(record.executionBackend === "codex" ? { executionBackend: "codex" as const } : {}),
     // Rows written before verificationMode existed were all launched with a
     // forced Goal. Preserve that meaning while new rows default to turn mode.

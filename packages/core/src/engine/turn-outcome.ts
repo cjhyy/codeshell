@@ -20,7 +20,7 @@ function isChildEvent(event: StreamEvent): boolean {
  * queued message re-drives it.
  */
 export function createTurnOutcomeTracker(isBookkeepingTool: (toolName: string) => boolean): {
-  prepareEvent(event: StreamEvent): StreamEvent;
+  prepareEvent(event: StreamEvent, modelStop?: TurnOutcome["modelStop"]): StreamEvent;
 } {
   let didWork = false;
   let waitingForUser = false;
@@ -55,7 +55,7 @@ export function createTurnOutcomeTracker(isBookkeepingTool: (toolName: string) =
   };
 
   return {
-    prepareEvent(event) {
+    prepareEvent(event, modelStop) {
       if (isChildEvent(event)) return event;
       switch (event.type) {
         case "tool_use_start":
@@ -68,7 +68,13 @@ export function createTurnOutcomeTracker(isBookkeepingTool: (toolName: string) =
           goal = "cleared";
           return event;
         case "turn_complete":
-          return { ...event, outcome: outcome(event) };
+          return {
+            ...event,
+            outcome: {
+              ...outcome(event),
+              ...(event.reason === "completed" && modelStop && { modelStop }),
+            },
+          };
         default:
           return event;
       }
@@ -101,11 +107,10 @@ export function withOutcomeTrigger(
  * parked, not done: that work will wake the Session again. Only wakes — a user
  * run is not held by work an earlier run started (its own answer is complete).
  */
-export function parkWakeOnRunningWork<R extends { reason: string; completionKind?: string }>(
-  result: R,
-  isWake: boolean,
-  hasRunningWork: () => boolean,
-): R {
-  if (!isWake || result.reason !== "completed" || result.completionKind) return result;
+export function parkWakeOnRunningWork<
+  R extends { reason: string; completionKind?: string; modelStop?: TurnOutcome["modelStop"] },
+>(result: R, isWake: boolean, hasRunningWork: () => boolean): R {
+  if (!isWake || result.reason !== "completed" || result.completionKind || result.modelStop)
+    return result;
   return hasRunningWork() ? { ...result, completionKind: "background_wait" } : result;
 }

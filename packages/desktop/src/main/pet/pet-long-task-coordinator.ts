@@ -380,6 +380,7 @@ export class PetLongTaskCoordinator {
       originClientMessageId: delegation.clientMessageId,
       launchDigest: digest,
       executionBackend: delegation.executionBackend === "codex" ? "codex" : undefined,
+      estimatedMinutes: delegation.estimatedMinutes,
       requestClientMessageId: delegation.requestClientMessageId,
       objective: delegation.originalObjective ?? delegation.goalObjective ?? delegation.task,
       workspacePath: delegation.workspacePath,
@@ -846,6 +847,17 @@ export class PetLongTaskCoordinator {
             kind: "waiting-worker",
             at,
             waitingFor: interruptReasonForCompletionKind("background_wait"),
+          });
+          return;
+        }
+        if (closing.kind === "blocked" && closing.reason === "model_refused") {
+          await transition({
+            kind: "interrupted",
+            at,
+            reason:
+              closing.modelStop === "filtered"
+                ? "The provider filtered the work session reply"
+                : "The model declined the work session request",
           });
           return;
         }

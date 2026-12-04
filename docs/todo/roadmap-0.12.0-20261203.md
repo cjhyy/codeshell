@@ -219,6 +219,7 @@
   - `11-feature-inventory.md` 的核对日期，现在还是 07-06。
   - `release-checklist-beta.md` 停在 0.7.0-beta.1，还引用已经删掉的 cdp 包。
   - `docs/todo` 下已经完结的方案移到 `docs/archive/`（D20）。
+- **IN-11（部分已合入）**：[桌面关闭回执 #541](https://github.com/cjhyy/codeshell/pull/541) 已合入，覆盖等待保存时窗口关闭，3 次 macOS 生产 Electron 启动、重载和退出通过。runner 的其他独立不稳定项仍按下表核对。
 - **IN-11**：每项先在 runner 上复现再修。
   - Hub 部署冒烟出现 `lock_conflict`
   - desktop UI (web) 的 “Owned revoked” 超时
@@ -258,18 +259,24 @@
   - service 保持在 2500 行以内，现在是 2445 行。
 - **HO-2**：照 `mimi-dispatch-port` 的做法用 `PrivateHostPeer`，主进程这边是授权服务端，Host 那边是客户端，用内存端口写测试。
 - **HO-3**：fence 是 `session-output-history-lease.ts`。迁过去以后原生入口也要走它。
+- **HO-4（已实现）**：[Host 生命周期 #527](https://github.com/cjhyy/codeshell/pull/527) 已合入。macOS 真实 Electron 验证了外部子进程归属、原窗口审批、后台任务取消和 Host 重启恢复；脚本化运行时覆盖 Claude 与 Codex。
 - **HO-4**：由 Host composition 构造 service（加开关保护），主进程换成代理，删掉 provider 端口。方案里列的风险都要处理：
   - 精确 owner 窗口要镜像；
   - 审批前先 `HostOutput.drain()`；
   - `queuedAtTerminal` 随 `turn_complete` 一起镜像；
   - Host 崩溃时主进程把会话标死、取消审批；
   - 电脑操控相关文件不能进 Host 的导入图。
+- **HO-5（已合入）**：[Host 的外部会话和 Goal 命令 #536](https://github.com/cjhyy/codeshell/pull/536)。
 - **HO-5**：Goal RPC 和渲染层的外部运行时方法改成 Host server 方法；删掉主进程里的实现和开关；补契约测试“主进程不得引入日志写入者和记录器”。
+- **HO-6（已合入）**：[Host 选择手机和 Mimi 的输出收件人 #539](https://github.com/cjhyy/codeshell/pull/539)。14 项必需 CI 均通过，主进程在实际发送前复核仍连接的接收端。
 - **HO-6**：现在的分发在 `agent-bridge.ts` 的 `observeHostedOutput` 里。改完后主进程只保留连接和授权。
+- **HO-7（待集成）**：[Dream #547](https://github.com/cjhyy/codeshell/pull/547) 已合入。[定时任务 worker #548](https://github.com/cjhyy/codeshell/pull/548) 已在含任务投影改动的分支上通过真实 macOS 验收：主进程阻塞期间定时任务仍有产出，崩溃恢复后没有重复请求。[共享调度 #549](https://github.com/cjhyy/codeshell/pull/549) 待 CI。[任务投影 #550](https://github.com/cjhyy/codeshell/pull/550) 已合入。共享调度已验证只保存定义的进程不能手动执行，启用执行的 Host 可以执行。正式验收用合并后的同一提交复测。
 - **HO-7**：
   - 定时任务的 Engine 和 Dream 移进独立 worker，Host 只做准入、调度、取消、归档。
   - Desktop、TUI、Hub、serve 共用一份定时任务文件，要选出唯一一个活着的调度者，并持久记录每次触发的标识。
   - 任务投影的调度和标脏从主进程移到 Host。
+- **HO-8（设置写入待 CI）**：[工作台直连设置写入 #564](https://github.com/cjhyy/codeshell/pull/564)。真实 macOS Electron 移除两个旧 IPC 处理器后，两次并发用户写入和一次项目写入均保存至各自文件；96 项回归通过。 已恢复项目绑定专用入口的校验提示，另有 45 项回归和两窗口 Host 重启冒烟通过。
+- **HO-8（会话列表待 CI）**：[Hub 和 serve 会话列表 #562](https://github.com/cjhyy/codeshell/pull/562)。已通过 99 项回归，实际 Node 工作线程复测了不同数据根中的同名会话。其余域迁移继续。
 - **HO-8**：
   - 约 240 处“窗口 → 主进程 → Host”的转发改成窗口直连。按域拆 PR：设置写入、目录编辑、记忆、技能和插件、Mimi、Room。
   - agent 命令的准入改成由 Host 持有授权快照。
@@ -277,6 +284,7 @@
   - 插件写入移进 Host。
   - serve 和 Hub 的会话列表接 SQLite 索引，保留扫目录的回退。
   - 这一项做完会腾出 IPC 预算，现在已经顶满。
+- **HO-9（冷启动基线）**：打包版本 0.12.0-rc.5、提交 `cf69cfbcf`。Windows x64 中位数 1789.5 ms、p95 1941 ms；Linux x64 中位数 2444 ms、p95 3315 ms。各 10 个新进程、新配置目录，包校验已预热系统文件缓存，从主进程创建量到首屏内容绘制。[两平台原始记录](https://github.com/cjhyy/codeshell/actions/runs/47141453492) 在同一次运行的各平台 artifact 中；冷启动步骤通过，后续独立验收步骤失败。正式候选包仍须复测。
 - **HO-9**：
   - 新脚本：输出过程中跨会话发送、任务中心第一页的记录数。
   - 收尾计划第 8 节剩下的场景：强杀 worker、四个崩溃注入点、热查询 p99（5000 条、写锁 5 秒两种情况）、Windows 和 Linux 冷启动。
@@ -310,10 +318,14 @@
 | MI-13 | 归档边界遗留三项                                                              | S    |                                    |
 | MI-14 | 侧栏和磁盘两套归档标志不同步：先出设计                                        | M    |                                    |
 
+- **MI-4** 真实 macOS 桌面验收中，用户消息在两条恢复的任务汇报之间得到回复；153 项定向测试通过，真实微信送达仍待验收。[用户消息优先 #515](https://github.com/cjhyy/codeshell/pull/515)
+- **MI-7** 已验证并发重试只启动一次、同编号更改参数被拒绝、启动回包丢失后按原消息核对。真实 macOS Electron 中让 Mimi 暂缓回复后，工作会话已经开始执行，再次投递同一输入只返回原任务。在原任务运行时追加的消息已由同一工作会话执行。外部运行时回归验证取消原输入后，已受理的下一条输入仍会执行；296 项定向测试通过。后续独立一轮的真实 Electron 验证中，用户可查询刚才派出的原任务。原生队列支持按版本修正和撤回，保留工作简报、附件和其余任务；这批变更另有 121 项测试通过，含架构预算检查。任务列表取消只影响原输入，139 项相关测试通过。四组独立进程退出再启动验证了登记、交接状态不明、目标已接收和已写回执；有证据时找回原任务，状态不明时不重复启动。[即时派活实现 #566](https://github.com/cjhyy/codeshell/pull/566)
 - **MI-2**：补 PLAN 3.6 缺的测试：桌面层的启动用例、带插话的 Engine 回放、`verify-offline.py` 的三个新场景。
+- **MI-5、MI-6（已实现）**：[插话与气泡 #529](https://github.com/cjhyy/codeshell/pull/529) 已合入。worker 确认可接收后消费一次；macOS 主窗口和独立 Mimi 窗口都显示“已合并”，重载后追加气泡各保留一条。
 - **MI-5**：宿主要等 worker 明确接收这一轮之后再提交 follower，然后删掉“每 50 ms 重试、最多 40 次”的轮询。
+- **MI-8、MI-9（已合入）**：[桌宠悬停与输入层级 #551](https://github.com/cjhyy/codeshell/pull/551) 的 14 个必需检查全部通过，已合入主分支。两次 macOS Electron 验收通过，覆盖人物渲染卡住时的光标采样、气泡打字和关闭后层级恢复。
 - **MI-9**：起因是聚焦时气泡降到 floating 层级，而 overlay 一直保持 screen-saver 层级并且 moveTop。
-- **MI-10**：
+- **MI-10**：[通知规则实现 #552](https://github.com/cjhyy/codeshell/pull/552) 已合入主分支。306 个定向用例通过，macOS 生产 Electron 的隔离网关验证了退出绑定与更换 Host 后的原聊天结果订阅。
   - `important` 被当成 `always` 处理；
   - 心跳缺“超出预估 2 倍”的提醒；
   - 企业域名白名单；
@@ -322,6 +334,8 @@
   - `archive_range` 的响应加 `persisted` 字段；
   - anchors 类型改由 core 导出，删掉桌面里的 `PetArchiveAnchors` 副本；
   - 迁移摘要加长度上限。
+
+- **MI-14（待 CI）**：[归档设计与实现 #570](https://github.com/cjhyy/codeshell/pull/570)。两个真实 macOS 工作台窗口收到同一归档和恢复结果；模拟磁盘已更新、目录未写完后重新启动，侧栏恢复为已提交状态。81 项归档、持久化及架构测试通过。
 
 ### 5.2 浏览器与电脑操控（CT）
 
@@ -336,15 +350,16 @@
 | CT-5 | 删掉 Chrome 扩展和它的原生通信代码（D12）；playwright-core 旧任务迁移器留到 0.13                              | S–M  |      |
 
 - **CT-4（已实现）**：前台会话和 DriveAgent 向 Codex 派活时，图片只通过原生图片输入发送一次，PDF 和其他文档保留路径。154 项定向测试通过。[合入记录 #533](https://github.com/cjhyy/codeshell/pull/533)
-- **CT-1**：
+- **CT-1**：[WP8 清理 #553](https://github.com/cjhyy/codeshell/pull/553) 已合入主分支。内置接手、调度与工作区 61 个用例及 11 个提示词用例通过。
   - 删掉没有生产引用的 `shared/tab-control.ts`、`tab-control-shared.ts`、`browser-source.ts`，以及只有测试会装的钩子。
   - `prompt/sections/browser.md` 还写着 Dedicated Playwright。
   - 第 8 章还写着三档授权。
-- **CT-2**：
+- **CT-2（待 CI）**：[内置浏览器输入让位与全局停止 #572](https://github.com/cjhyy/codeshell/pull/572)。macOS Electron 中，三次 CDP 点击和字符输入均未重置系统空闲时间。原生 Engine（本地模型夹具）、脚本 Codex 和脚本 Claude CLI 均在真实工作台验证了聚焦面板让位、恢复后仅点击一次，以及全局停止后按钮启用仍为零点击。三条入口使用可控活动读数与虚拟快捷键。101 项定向测试通过。
   - 用户在面板标签页里打字时，模型的输入要等待。
   - ⌘⇧Esc 对浏览器也生效。
   - 浏览器活动进同一条活动总线。
   - 动手前先验证：调试协议发出的输入不会重置系统空闲时间。
+- **CT-5（待 CI）**：[退役实现 #554](https://github.com/cjhyy/codeshell/pull/554) 删除扩展与通信宿主。两种旧参数在 macOS 生产 Electron 中均直接退出，196 项浏览器、打包及电脑操控定向用例通过。
 - **CT-5**：要删的有 `resources/chrome-extension/`、`src/chrome-extension/`、扩展的构建和冒烟脚本，以及 `main/browser-runtime/` 里的 `chrome-extension-*`、`chrome-native-*`。删之前确认电脑操控读 Chrome 不依赖它们。
 
 ### 5.3 原生插件（PL）
@@ -359,6 +374,10 @@ P1 前半、N1、方案 A、默认开启都已合入（#434、#436、#438、#441
 | PL-4 | 创作体验：`plugin init / validate / dev / test-hook`、`definePlugin` 示例、写作 skill | M    | PL-2 |
 | PL-5 | 设置里加插件开关（现在只能改 settings.json）；第 06、16 章补上原生插件（D13）         | S–M  |      |
 
+- **PL-2（待 CI）**：[原生插件组合换代 #565](https://github.com/cjhyy/codeshell/pull/565)。真实 Node worker 验证同一进程内安装、撤权、重新批准。同一进程的三个真实会话分别验证新会话、空闲会话和忙会话在轮次边界切换插件工具。77 项运行时、会话与架构测试及 58 项兼容测试通过。
+- **PL-5（待 CI）**：[原生插件全局开关 #563](https://github.com/cjhyy/codeshell/pull/563)。已在真实 macOS Electron 界面验证开关持久化、关闭后的运行时状态与项目作用域。架构第 06、16 章已更新，Windows 正式候选验收仍保留。
+- **PL-1（已实现）**：插件安装、更新和桌面详情会列出 hook 缺少的文件、未识别的事件或类型及跳过原因。已用隔离目录中的 CLI 实测安装与更新，156 项测试通过。[合入记录 #534](https://github.com/cjhyy/codeshell/pull/534)
+
 PL-3 和 0.12 的 Host 迁移改的是同一处代码，所以排在 HO-4 之后。
 
 ### 5.4 记忆（ME）
@@ -371,6 +390,14 @@ M0–M2 已合入（#431）。
 | ME-2 | M4：外部会话启动时注入记忆索引                                                                                          | S–M  | ME-1 |
 | ME-3 | 启动时补提取：用脱离 Engine 的执行器，扫近 7 天里游标落后的会话；不能在主线程同步读盘                                   | M    |      |
 | ME-4 | 看一周 `memory.closure` 日志后删掉开关                                                                                  | S    |      |
+
+**ME-1（待 CI）**：[自动记忆试用与回收 #555](https://github.com/cjhyy/codeshell/pull/555)。已覆盖 14 天、60 天的边界、读过和晋升的条目、历史读数、跨目录隔离与失效读取句柄。214 项记忆测试通过。
+
+**ME-2（待集成）**：[外部会话启动索引 #556](https://github.com/cjhyy/codeshell/pull/556) 基于 ME-1。Codex 和 Claude Code 启动时使用一次与原生相同的记忆索引，工作线程检查了正文、其他工作区与试用期外条目的边界。同步最新 Host 后，230 项外部运行时与存储工作线程测试通过。
+
+**ME-3（待集成）**：[启动补提取 #573](https://github.com/cjhyy/codeshell/pull/573)。三个真实工作线程处理同一份磁盘会话，首次补提取产生一次本地模型调用和一条辅助用量记录，并发线程与再次启动均未重复提取。提取期间修改的会话标题得以保留。已验证旧会话首次建立用量归属，以及近七天、半小时静默、最多五次尝试和工作区信任边界。128 项定向测试通过。
+
+**ME-4（待 CI）**：[分段记忆收尾 #558](https://github.com/cjhyy/codeshell/pull/558)。已复查 11 月 27 日至 12 月 3 日的七天日志，提交移除旧开关。可对应的 6 个原生会话有 7 次完成、1 次未完成及 1 次跳过，外部运行时缺少配置了辅助模型的实际样本。
 
 ### 5.5 轮次与 Goal（TG）
 
@@ -386,6 +413,12 @@ M0–M2 已合入（#431）。
 | TG-6 | 未消费的注入输入，要有统一的持久历史身份（transcript、缓存、日志、回执口径一致）；先出设计 | L    |      |
 | TG-7 | 冷 worker 上 Goal 控制的接受、过期、撤销协议；先出设计                                     | L    |      |
 
+- **TG-5（已合入）** 后台 Bash 调用必须指定等待方式。真实 Windows 测试和其余 13 个必需检查均已通过。[合入记录 #543](https://github.com/cjhyy/codeshell/pull/543)
+- **TG-2（待 CI）**：macOS 工作台用脚本 Claude CLI 验证第二条输入等到原子代理和最终回复结束后才发送，原会话仅恢复一次。185 项定向测试通过。[Claude 后台任务排队 #571](https://github.com/cjhyy/codeshell/pull/571)
+- **TG-3（已合入）**：[Codex 线程状态 #546](https://github.com/cjhyy/codeshell/pull/546)。已在真实 Codex app-server 核验线程状态，等待、线程错误和后台终端的语义传递到客户端和 Mimi。
+
+**TG-1（已合入）**：[后台等待结构字段 #544](https://github.com/cjhyy/codeshell/pull/544)。Mimi 与桌面使用运行状态区分后台等待，用户对话中提到等待的文字也能正常显示。
+
 **TG-2**：用后台任务列表的事件代替 10 秒宽限计时，结果汇入会话状态。等待判断要认得 CC、Codex 自己起的后台任务，这是 #444 留下的尾巴。
 
 ### 5.6 外部运行时（EX）
@@ -398,10 +431,12 @@ M0–M2 已合入（#431）。
 | EX-4 | Codex 无工具辅助推理：等上游提供“禁用全部工具”的入口；先查新版 Codex 是否已经有了 | M    | 上游    |
 | EX-5 | 2026-09 复审留下的 7 条，逐条修或关                                               | M    |         |
 
-- **EX-2**：
+- **EX-2（待 CI）**：[外部会话修复 #575](https://github.com/cjhyy/codeshell/pull/575)。macOS Electron 重启后能识别已答问题；Chrome 子框架暂停时仍能读取主页面和正常框架；等待条能分别打开两个同名任务。
+- **EX-2 原始范围**：
   - 已回答问题的记录现在只在内存里，要持久化；
   - 处理 `child frame did not respond`；
   - Goal 的等待条点开后直接跳到对应任务。
+- **EX-4（已复核，等上游）**：2026-12-04 检查本机 Codex CLI 0.172.0 和上游稳定版 0.173.0。用空配置和临时只读会话连接本机模型夹具，传入空的 `dynamicTools`，关闭 shell、图片和网页搜索。两个版本发出的模型请求均为 `tool_choice: auto`，仍列出五种内置工具。CLI 配置和 app-server 的 thread/start、turn/start 协议中尚未找到禁用全部工具的入口。Codex 辅助推理继续等待。[上游版本](https://github.com/openai/codex/releases/tag/rust-v0.173.0) · [app-server 协议](https://developers.openai.com/codex/app-server/)
 - **EX-3**：
   - 接入 CodeShell 的 MCP。`session-factory` 已经有 `mcpServers` 选项，service 没传进去。
   - 重建运行时时不丢后台任务。
@@ -429,11 +464,16 @@ M0–M2 已合入（#431）。
 | PF-10 | 原生工具引用扩面                                                                       | M    |      |
 | PF-11 | 回收 Bun 隔离                                                                          | M    |      |
 
+- **PF-1（待 CI）**：[面板运行时授权 #559](https://github.com/cjhyy/codeshell/pull/559)。相同面板交错读取各 48 次，中位时长由 7.51 ms 降到 2.73 ms，P95 由 13.90 ms 降到 5.25 ms。已验证解绑、全局禁用、卸载与回滚。
+- **PF-2（待 CI）**：[跨进程会话恢复缓存 #561](https://github.com/cjhyy/codeshell/pull/561)。同一份 12,001 条事件的原生会话各测 20 次，中位数由 9.79 ms 降至 6.54 ms，P95 由 15.03 ms 降至 9.61 ms。
+- **PF-6（已合入）**：[下载授权窗口 #560](https://github.com/cjhyy/codeshell/pull/560)。面板资源、进程文件和 Hub 下载在传输前与每 250 ms 续验，等待决定时暂停新的字节，已通过 152 项定向回归。
 - **PF-5**：
   - 导出带 `mode`、`exclusive` 参数的 `writeFileAtomic`，迁移约 45 份原子写实现；
   - 有界读取约 10 份；
   - 日志 stamp 函数；
   - `job-hunt-hq` 白名单改成面板自己声明，删掉没人引用的 `agent-server-tcp.ts`（D15）。
+- **PF-3（已实现）**：[Codex rollout 路径缓存与流式读取 #538](https://github.com/cjhyy/codeshell/pull/538) 已合入。1800 个无关文件、8 万条消息的本地样本中，100 次重复查询从 454 ms 降至 1 ms；读取 25 条消息的进程峰值 RSS 从 143600 KiB 降至 61504 KiB。
+- **PF-4（已实现）**：[TUI 流式订阅 #540](https://github.com/cjhyy/codeshell/pull/540) 已合入。12 个独立流式块到达时，消息列表更新，顶层组件对查询状态的读取次数没有增加。
 - **PF-8**：
   - 分段指纹和损失归因写进用量回执；
   - 重启后从落盘的上次请求时间推算缓存热度；
@@ -482,6 +522,8 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 | PA-5 | Figma 动态注册借用了别家客户端的名字，改成 CodeShell 自己的身份                         | S    |      |
 | PA-6 | Linux services 候选 workflow：09-27 之后没成功过，修好，或者裁掉已冻结的云端 Panel 组合 | M    | 跨仓 |
 
+**PA-5（已实现）**：[Figma 身份 #537](https://github.com/cjhyy/codeshell/pull/537) 已合入。动态注册使用 CodeShell 名称，升级时使沿用旧身份的注册失效。真实账号授权仍列入发版验收。
+
 **PA-3**：现在三边版本不一致：生产 Host 依赖私有包 0.11.0-rc.2，services 公开 pin 的是 0.10.1，桌面是 0.12.0-rc.5。
 
 ### 5.11 其他修复（OT）
@@ -490,6 +532,8 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 | ---- | ------------------------------------------------------------------------------------------------------------- | ---- | ---- |
 | OT-1 | IM 网关的三处缺陷；下线独立 CLI 模式（D16）                                                                   | M    |      |
 | OT-2 | 手机队列里“不确定送达”的条目：轮次结束时按会话记录核对，在记录里的标成已送达，不在的退回草稿、一键重发（D17） | S    |      |
+
+**OT-2（待 CI）**：[手机送达核对 #567](https://github.com/cjhyy/codeshell/pull/567) 已提审。本地 119 项定向测试和 Chrome 队列验收通过。已确认送达的输入结算一次；完整记录确认缺失后，仅由原设备手动重发保留的草稿。
 
 **OT-1**：入站消息无限重试，没有死信；钉钉吞掉异常仍回 SUCCESS；媒体下载的 SSRF 检查只看字面量。SSRF 这一条优先做。
 
@@ -549,6 +593,9 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
   - macOS 老用户这次要手动装：Squirrel 要求新包满足已装版本的签名要求，而自签名版的要求钉死了那张自签名证书；更新守卫也把自签名版当成能自动更新，不会提前提示。要先在 0.10.1 和 rc 包上看一次更新失败时的界面，发布说明和官网写明这次要手动下载；能的话先发一个过渡版，让它提前提示手动安装。
   - 签名主体变了，系统里的辅助功能、录屏授权要重新给（包括 CodeShell Computer Use.app），和 RL-4 的升级提示一起做。
   - Windows 不签名（D22），发布说明里的 SmartScreen 提示保留。
+- **RL-3（待 CI）**：[Dockerfile CI #569](https://github.com/cjhyy/codeshell/pull/569) 构建正式运行镜像后，用默认入口启动并读取 Hub 健康响应、Web 首页与入口脚本。本机现有候选镜像已通过启动验证。
+- **RL-4（待 CI）**：[电脑操作升级提示 #568](https://github.com/cjhyy/codeshell/pull/568)。两个真实 macOS Electron 进程先后打开同一旧配置，验证仅逐应用授权时保持关闭、读取提示不会改配置、选择保持关闭后重启仍有效。
+- **RL-5（阶段证据）**：[多平台文件行号验收 #535](https://github.com/cjhyy/codeshell/pull/535) 已合入。提交 `4379848fe` 的[五项验收](https://github.com/cjhyy/codeshell/actions/runs/47180869076) 全绿，覆盖 macOS、Windows、Linux 原生界面、独立安装的 Windows NSIS 和 Web。正式候选仍须复跑，另按许可条件验收 macOS 录屏。
 - **RL-5**：这个检查只能手动触发，最后一次全绿是在 rc.1 之前。还要补上 rc.1 时放行的录屏权限缺口。
 - **RL-9**：仓库现在没开 Dependabot 告警，没有 code scanning，也没有依赖审计门禁。
 

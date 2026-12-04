@@ -15,7 +15,6 @@ export function installNativeBridgeServices({ stubCredentials = false } = {}) {
     cancelBrowserRunForSession: () => false,
     browserRuntime: {},
     builtInBrowserHandoffGrants: {},
-    chromeExtensionRuntimeService: {},
     annotateBrowserRuntimeStreamEvent: (event) => event,
     beginBrowserRunForStartedRun: () => false,
     cancelBrowserActionsForStoppedRun: () => false,

@@ -173,7 +173,8 @@ export function parsePetWorkDelegation(value: unknown): PetWorkDelegation | null
     typeof record.workspaceId !== "string" ||
     !record.workspaceId.trim() ||
     typeof record.objective !== "string" ||
-    !record.objective.trim()
+    !record.objective.trim() ||
+    (record.estimatedMinutes !== undefined && typeof record.estimatedMinutes !== "number")
   ) {
     return null;
   }
@@ -192,6 +193,9 @@ export function parsePetWorkDelegation(value: unknown): PetWorkDelegation | null
   return {
     workspaceId: record.workspaceId.trim(),
     objective: record.objective.trim(),
+    ...(typeof record.estimatedMinutes === "number"
+      ? { estimatedMinutes: record.estimatedMinutes }
+      : {}),
     ...(record.executionBackend === "codex" ? { executionBackend: "codex" as const } : {}),
     ...(typeof record.reusableSessionId === "string"
       ? { reusableSessionId: record.reusableSessionId.trim() }

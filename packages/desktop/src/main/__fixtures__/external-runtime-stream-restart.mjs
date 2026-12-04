@@ -28,7 +28,6 @@ mock.module(join(main, "browser-runtime/index.ts"), () => ({
   cancelBrowserRunForSession: () => false,
   browserRuntime: { close: (owner) => released.push(["browser", owner]) },
   builtInBrowserHandoffGrants: { clearSession: (id) => released.push(["handoff", id]) },
-  chromeExtensionRuntimeService: { forgetSession: (id) => released.push(["extension", id]) },
   annotateBrowserRuntimeStreamEvent: (event) => event,
   beginBrowserRunForStartedRun: () => false,
   cancelBrowserActionsForStoppedRun: () => false,
@@ -155,7 +154,6 @@ assert.deepEqual(released, [
   ["cwd", sessionId],
   ["browser", sessionId],
   ["handoff", sessionId],
-  ["extension", sessionId],
 ]);
 
 bridge.registerExternalSession(sessionId, "/fixture/project", owner.webContents.id);

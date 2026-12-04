@@ -66,6 +66,9 @@ test("Web shares native job identity, definitions, pause and deletion through th
     s.setExecutor(async (job) => {
       executions.push(`${job.resumeSessionId}:${job.prompt}`);
     });
+    expect(await host.call(scope, "automations.runNow", { id: web.id })).toEqual({ ok: false });
+    expect(executions).toEqual([]);
+    s.setExecutionEnabled(true);
     expect(await host.call(scope, "automations.runNow", { id: web.id })).toEqual({ ok: true });
     await Promise.resolve();
     expect(executions).toEqual(["session-a:updated"]);

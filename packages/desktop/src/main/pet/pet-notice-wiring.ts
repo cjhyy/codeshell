@@ -112,6 +112,7 @@ export function wirePetNotices(deps: PetNoticeWiringDeps): PetNoticeWiring {
 
   const router = new PetNoticeRouter({
     now,
+    judgeImportance: deps.judgeImportance,
     ledger,
     presence,
     settings: () => {

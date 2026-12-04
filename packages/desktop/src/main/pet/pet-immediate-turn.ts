@@ -214,6 +214,7 @@ export class PetImmediateTurn {
             requestClientMessageId: turn.messageId,
             workspacePath,
             task: entry.objective,
+            ...(entry.estimatedMinutes !== undefined && { estimatedMinutes: entry.estimatedMinutes }),
             ...(reusable && { targetSessionId: reusable.sessionId }),
             ...(selected.length && {
               inputAttachments: { cwd: turn.cwd, sessionId: turn.sessionId, attachments: selected },

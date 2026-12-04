@@ -95,7 +95,6 @@ import { HostActionHandlers, type HostActionHandler } from "./host-action-dispat
 import {
   browserRuntime,
   builtInBrowserHandoffGrants,
-  chromeExtensionRuntimeService,
   annotateBrowserRuntimeStreamEvent,
   beginBrowserRunForStartedRun,
   cancelBrowserActionsForStoppedRun,
@@ -2207,7 +2206,6 @@ export class AgentBridge implements PetStateBridge {
     this.panelHostWindowRoutes.forgetSession(sessionId, externalRelease);
     browserRuntime.close(interactiveBrowserRuntimeOwner(sessionId));
     builtInBrowserHandoffGrants.clearSession(sessionId);
-    chromeExtensionRuntimeService.forgetSession(sessionId);
     forgetSessionBucket(sessionId);
   }
 

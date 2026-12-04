@@ -982,6 +982,18 @@ export class ExternalRuntimeLifecycle {
     const runtimeLabel = request.kind === "codex" ? "Codex" : "Claude Code";
     const sameCli = request.kind === "codex" ? "codex" : "claude";
     const otherRuntime = request.kind === "codex" ? "Claude" : "Codex";
+    const memoryIndex =
+      projectTrusted &&
+      !toolProfile?.disableMemory &&
+      this.areHostToolsEnabled() &&
+      exposure.toolNames.has("MemoryRead")
+        ? await this.deps
+            .readMemoryIndex?.({
+              projectDir: authority.mainRoot,
+              profileDir: profile.profileMemoryDir,
+            })
+            .catch(() => null)
+        : null;
     const developerInstructions = [
       externalSessionInstructions(request.kind, runtimeLabel, sameCli, otherRuntime),
       this.areHostToolsEnabled() && CONTROL_SURFACE_GUIDANCE,
@@ -993,6 +1005,7 @@ export class ExternalRuntimeLifecycle {
       externalMimiToolInstructions(mimiTools),
       nativeOffer?.instructions,
       externalRuntimeProfileInstructions(profile),
+      memoryIndex,
       request.developerInstructions,
       toolProfile?.instructions,
     ]

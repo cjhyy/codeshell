@@ -118,6 +118,10 @@ graph LR
 
 ---
 
+### 6.0.6 Desktop 加载原生插件
+
+Desktop 每次启动 agent worker 时读取用户级 `featureFlags.native_plugins`（默认开启）。用户可在全局设置的「扩展」中切换，重启应用后使用新值。启用时 worker 装配原生插件模块，按安装记录和授权加载已批准的插件。各插件在独立子进程中运行，`.codeshell-plugin/plugin.json` 的 `schemaVersion: 2`、`main` 和贡献声明决定该进程可注册的工具及 hook。详情页可查看运行状态、重启单个插件和读取日志。[Desktop 的 worker 配置](../../packages/desktop/src/main/capability-modules-env.ts) · [原生清单](../../packages/core/src/plugins/native/manifest.ts) · [运行时](../../packages/core/src/plugin-runtime/runtime.ts)
+
 ## 6.1 `packages/coding` — 编码 / git / LSP / worktree 能力包
 
 ### 6.1.1 定位与依赖

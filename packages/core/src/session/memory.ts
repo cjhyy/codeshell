@@ -72,8 +72,7 @@ export interface MemoryEntry {
   /**
    * Recall lifecycle (召回 TTL). `useCount` increments each time MemoryRead
    * hits this entry; `lastUsedAt` is the ISO timestamp of that last hit;
-   * `createdAt` is set on first save and preserved across UPDATE. Drives recall-based TTL:
-   * a `project`-type memory not read for N days is pruned. Stored in frontmatter
+   * `createdAt` starts the probation period for unread automatic dream entries. Stored in frontmatter
    * — no SQLite. Legacy `usageCount/lastUsed/created` fields are still read and
    * exposed through their old aliases for compatibility.
    */
@@ -112,6 +111,20 @@ function parseFrontmatterValue(raw: string): unknown {
   } catch {
     return raw;
   }
+}
+
+const MEMORY_DAY_MS = 24 * 60 * 60 * 1000;
+const AUTO_MEMORY_TRIAL_DAYS = 14;
+const AUTO_MEMORY_TRASH_DAYS = 60;
+
+/** Unknown dates and malformed read counts cannot establish expiry. */
+function unreadAutoMemoryAge(entry: MemoryEntry, now: number): number {
+  if (entry.scope !== "dream" || entry.origin !== "auto" || entry.pinned || entry.useCount !== 0)
+    return 0;
+  const created = Date.parse(entry.createdAt ?? "");
+  const lastUsed = Date.parse(entry.lastUsedAt ?? "");
+  // Older writers could persist a read timestamp without its counter.
+  return Number.isFinite(created) && lastUsed === created ? now - created : 0;
 }
 
 /**
@@ -178,13 +191,6 @@ export class MemoryManager {
   /** Scope-specific directory: <memoryRoot>/<scope>. */
   private readonly memoryDir: string;
   private readonly indexPath: string;
-  // Per-instance cache of {fileName -> {name, description}} so the
-  // index can be rewritten without re-reading every memory file
-  // every time a single entry is saved/deleted (the previous code
-  // path called loadAll() on every save, giving O(N²) total I/O).
-  // null = "not initialized yet, fall back to disk on next access."
-  private indexCache: Map<string, { name: string; description: string }> | null = null;
-
   constructor(options?: MemoryManagerOptions | string) {
     // Back-compat: old signature was `new MemoryManager(projectDir?: string)`.
     const opts: MemoryManagerOptions =
@@ -235,6 +241,10 @@ export class MemoryManager {
    * carrying an existing id update that file even when name changes.
    */
   save(entry: Omit<MemoryEntry, "fileName" | "scope">, opts: SaveMemoryOptions = {}): string {
+    return this.withWriteLock(() => this.saveLocked(entry, opts));
+  }
+
+  private saveLocked(entry: Omit<MemoryEntry, "fileName" | "scope">, opts: SaveMemoryOptions): string {
     const nowIso = new Date().toISOString();
     const inputId = entry.id;
     const syntheticLegacy = inputId ? this.parseSyntheticLegacyId(inputId) : null;
@@ -306,13 +316,7 @@ export class MemoryManager {
     this.beforeWrite?.();
     writeFileAtomic(filePath, content, 0o600);
 
-    // Incremental index update. Initialize the cache on first
-    // save by paying one loadAll() — every save after that just
-    // mutates the cache and rewrites MEMORY.md.
-    const cache = this.ensureIndexCache();
-    const meta = { name: entry.name, description: entry.description };
-    cache.set(fileName, meta);
-    this.writeIndex(cache, { kind: "save", fileName, meta });
+    this.writeIndex();
     return fileName;
   }
 
@@ -357,10 +361,12 @@ export class MemoryManager {
     nameOrFileOrId: string,
     allowedOrigins: readonly MemoryOrigin[],
   ): "deleted" | "not_found" | "protected" {
-    const entry = this.find(nameOrFileOrId);
-    if (!entry) return "not_found";
-    if (!this.isOwnedBy(entry, allowedOrigins)) return "protected";
-    return this.delete(entry.id ?? entry.fileName) ? "deleted" : "not_found";
+    return this.withWriteLock(() => {
+      const entry = this.find(nameOrFileOrId);
+      if (!entry) return "not_found";
+      if (!this.isOwnedBy(entry, allowedOrigins)) return "protected";
+      return this.deleteLocked(entry) ? "deleted" : "not_found";
+    });
   }
 
   /**
@@ -465,8 +471,8 @@ export class MemoryManager {
         // mtime best-effort; 0 = unknown (never filtered out by maxAge).
       }
 
-      // Lifecycle fields. Legacy files lack them → fall back to mtime so a TTL
-      // sweep treats them as "last used = file age" rather than "never used".
+      // Lifecycle fields. Legacy files lack them → fall back to mtime so older files
+      // have a usable creation timestamp even before lifecycle fields were recorded.
       const mtimeIso = mtimeMs > 0 ? new Date(mtimeMs).toISOString() : undefined;
       const createdAt = read("createdAt") ?? read("created") ?? mtimeIso;
       const updatedAt = read("updatedAt") ?? mtimeIso ?? createdAt;
@@ -528,21 +534,39 @@ export class MemoryManager {
    * can recover by moving it back; we never hard-delete from this code path.
    */
   delete(nameOrFile: string): boolean {
-    const entries = this.loadAll();
-    const entry = entries.find(
-      (e) => e.id === nameOrFile || e.name === nameOrFile || e.fileName === nameOrFile,
-    );
-    if (!entry) return false;
+    return this.withWriteLock(() => this.deleteLocked(this.find(nameOrFile)));
+  }
 
+  private deleteLocked(entry: MemoryEntry | undefined): boolean {
+    if (!entry || !this.moveToTrash(entry)) return false;
+    try {
+      this.writeIndex();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private moveToTrash(entry: MemoryEntry): boolean {
     this.beforeWrite?.();
     try {
-      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-      const trashDir = join(this.baseDir, "memory-trash", stamp, this.scope);
-      mkdirSync(trashDir, { recursive: true });
-      renameSync(join(this.memoryDir, entry.fileName), join(trashDir, entry.fileName));
-      const cache = this.ensureIndexCache();
-      cache.delete(entry.fileName);
-      this.writeIndex(cache, { kind: "delete", fileName: entry.fileName });
+      const trashRoot = join(this.baseDir, "memory-trash");
+      mkdirSync(trashRoot, { recursive: true });
+      // Different scopes and projects can retire the same filename in the same millisecond.
+      let time = Date.now();
+      let batch: string;
+      for (;;) {
+        batch = join(trashRoot, new Date(time++).toISOString().replace(/[:.]/g, "-"));
+        try {
+          mkdirSync(batch);
+          break;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        }
+      }
+      const destination = join(batch, this.scope);
+      mkdirSync(destination);
+      renameSync(join(this.memoryDir, entry.fileName), join(destination, entry.fileName));
       return true;
     } catch {
       return false;
@@ -552,64 +576,59 @@ export class MemoryManager {
   /**
    * Record a recall: a MemoryRead hit this entry. Bumps usageCount and sets
    * lastUsed=now, rewriting only the frontmatter (content untouched). This is
-   * the signal that drives recall-based TTL — a memory that keeps getting read
-   * never ages out. Idempotent-safe: missing entry → false, no throw.
+   * the signal that keeps an automatic entry after its trial period. Idempotent-safe: missing entry → false, no throw.
    */
   recordRecall(nameOrFile: string | MemoryEntry, now: Date = new Date()): boolean {
-    // A caller that already loaded the entry passes it to skip another scan.
-    const entry =
-      typeof nameOrFile === "string"
-        ? this.loadAll().find(
-            (e) => e.id === nameOrFile || e.name === nameOrFile || e.fileName === nameOrFile,
-          )
-        : nameOrFile;
-    if (!entry) return false;
     try {
-      this.save(
-        {
-          id: entry.id,
-          name: entry.name,
-          description: entry.description,
-          type: entry.type,
-          content: entry.content,
-          pinned: entry.pinned,
-          origin: entry.origin,
-          createdAt: entry.createdAt,
-          updatedAt: entry.updatedAt,
-          useCount: (entry.useCount ?? 0) + 1,
-          updateCount: entry.updateCount,
-          lastUsedAt: now.toISOString(),
-          originProject: entry.originProject,
-        },
-        { incrementUpdateCount: false },
-      );
-      return true;
+      return this.withWriteLock(() => {
+        const entry =
+          typeof nameOrFile === "string"
+            ? this.find(nameOrFile)
+            : nameOrFile.id
+              ? this.findById(nameOrFile.id)
+              : this.find(nameOrFile.fileName);
+        if (
+          !entry ||
+          (typeof nameOrFile !== "string" &&
+            (entry.fileName !== nameOrFile.fileName || entry.id !== nameOrFile.id))
+        )
+          return false;
+        this.saveLocked(
+          {
+            ...entry,
+            useCount: (entry.useCount || 0) + 1,
+            lastUsedAt: now.toISOString(),
+          },
+          { incrementUpdateCount: false },
+        );
+        return true;
+      });
     } catch {
       return false;
     }
   }
 
-  /**
-   * Recall-based TTL sweep. Soft-deletes `project`-type memories not read for
-   * more than `ttlDays` (by lastUsed). Stable types (user/feedback/reference)
-   * and pinned entries are NEVER pruned — only ephemeral project events age out.
-   * Returns the names pruned. ttlDays<=0 disables the sweep.
-   */
-  pruneByRecall(ttlDays: number, now: Date = new Date()): string[] {
-    if (!ttlDays || ttlDays <= 0) return [];
-    const cutoff = now.getTime() - ttlDays * 24 * 60 * 60 * 1000;
-    const pruned: string[] = [];
-    for (const e of this.loadAll()) {
-      if (e.type !== "project") continue; // stable types are exempt
-      if (e.pinned) continue; // pinned exempt
-      const lastUsedMs = e.lastUsedAt ? new Date(e.lastUsedAt).getTime() : NaN;
-      // Unknown lastUsed (unparseable) → keep, never prune on missing data.
-      if (!Number.isFinite(lastUsedMs)) continue;
-      if (lastUsedMs < cutoff) {
-        if (this.delete(e.name)) pruned.push(e.name);
+  /** Sweep only unread automatic dream entries after their retention period. */
+  pruneExpiredAutomaticMemories(now = Date.now()): string[] {
+    if (this.scope !== "dream") return [];
+    const expired = (entry: MemoryEntry) =>
+      unreadAutoMemoryAge(entry, now) > AUTO_MEMORY_TRASH_DAYS * MEMORY_DAY_MS;
+    const candidates = this.loadAll().filter(expired);
+    if (!candidates.length) return [];
+    return this.withWriteLock(() => {
+      const removed: string[] = [];
+      try {
+        for (const candidate of candidates) {
+          const current = this.loadFile(candidate.fileName);
+          if (current && current.id === candidate.id && expired(current) && this.moveToTrash(current)) {
+            removed.push(current.name);
+          }
+        }
+      } finally {
+        if (removed.length) this.writeIndex();
       }
-    }
-    return pruned;
+      return removed;
+    });
   }
 
   /**
@@ -787,11 +806,12 @@ export class MemoryManager {
       opts?.maxAgeDays,
       opts?.now,
     );
+    const now = opts?.now ?? Date.now();
     const dreamEntries = filterByAge(
       this.scope === "dream" ? this.loadAll() : this.loadScope("dream"),
       opts?.maxAgeDays,
-      opts?.now,
-    );
+      now,
+    ).filter((entry) => unreadAutoMemoryAge(entry, now) < AUTO_MEMORY_TRIAL_DAYS * MEMORY_DAY_MS);
 
     if (userEntries.length === 0 && dreamEntries.length === 0) return "";
 
@@ -882,12 +902,11 @@ export class MemoryManager {
       byCodeUnits(a.name, b.name) ||
       byCodeUnits(a.id ?? a.fileName, b.id ?? b.fileName);
 
+    const now = opts.now ?? Date.now();
     const collect = (mm: MemoryManager): MemoryEntry[] =>
-      filterByAge(
-        [...mm.loadScope("user"), ...mm.loadScope("dream")],
-        opts.maxAgeDays,
-        opts.now,
-      ).sort(pinnedFirst);
+      filterByAge([...mm.loadScope("user"), ...mm.loadScope("dream")], opts.maxAgeDays, now)
+        .filter((entry) => unreadAutoMemoryAge(entry, now) < AUTO_MEMORY_TRIAL_DAYS * MEMORY_DAY_MS)
+        .sort(pinnedFirst);
 
     let globalEntries = collect(global);
     if (opts.currentProjectOnly) {
@@ -1018,70 +1037,19 @@ export class MemoryManager {
     }
   }
 
-  /**
-   * Lazy-build the in-memory index from disk on first use, then
-   * keep it in sync incrementally via save/delete. Avoids the
-   * O(N²) re-read of every memory file on every save.
-   */
-  private ensureIndexCache(): Map<string, { name: string; description: string }> {
-    if (this.indexCache !== null) return this.indexCache;
-    const cache = new Map<string, { name: string; description: string }>();
-    for (const entry of this.loadAll()) {
-      cache.set(entry.fileName, { name: entry.name, description: entry.description });
-    }
-    this.indexCache = cache;
-    return cache;
-  }
-
-  /**
-   * Rewrite MEMORY.md from the CURRENT set of memory files on disk, under a
-   * cross-process lock.
-   *
-   * The in-memory `indexCache` is a per-instance optimisation, and several
-   * managers exist for the same directory (desktop main, agent worker, TUI, a
-   * second desktop instance). Writing the cache out verbatim meant a stale
-   * snapshot clobbered whatever another writer had added:
-   *
-   *   A saves a → B loads {a}, saves b → A still holds {a}, saves c
-   *   → files a, b, c all exist, but MEMORY.md lists only a and c.
-   *
-   * The individual `<name>.md` files are the source of truth; MEMORY.md is a
-   * derived index. So rather than trusting any cache, re-derive it from disk
-   * inside the lock. `pending` carries this writer's own change, which may not
-   * be visible on disk yet (a delete moves the file to trash first, a save
-   * writes it first) — it is applied on top of the freshly scanned set.
-   */
-  private writeIndex(
-    cache: Map<string, { name: string; description: string }>,
-    pending?:
-      | { kind: "save"; fileName: string; meta: { name: string; description: string } }
-      | { kind: "delete"; fileName: string },
-  ): void {
+  private withWriteLock<T>(operation: () => T): T {
     const release = acquireFileLock(this.indexPath);
     try {
-      // Re-scan under the lock: picks up entries written by other processes
-      // since this instance's cache was built.
-      const merged = new Map<string, { name: string; description: string }>();
-      for (const entry of this.loadAll()) {
-        merged.set(entry.fileName, { name: entry.name, description: entry.description });
-      }
-      if (pending?.kind === "save") merged.set(pending.fileName, pending.meta);
-      if (pending?.kind === "delete") merged.delete(pending.fileName);
-
-      // Keep this instance's cache consistent with what we are about to write,
-      // so the next incremental update starts from the merged truth.
-      cache.clear();
-      for (const [fileName, meta] of merged) cache.set(fileName, meta);
-
-      const lines: string[] = [];
-      for (const [fileName, meta] of merged) {
-        lines.push(`- [${meta.name}](${fileName}) — ${meta.description}`);
-      }
-      const content = lines.length > 0 ? lines.join("\n") + "\n" : "(no memories stored)\n";
-      writeFileAtomic(this.indexPath, content);
+      return operation();
     } finally {
       release();
     }
+  }
+
+  /** The caller holds the directory lock across the body change and index rebuild. */
+  private writeIndex(): void {
+    const lines = this.loadAll().map((entry) => `- [${entry.name}](${entry.fileName}) — ${entry.description}`);
+    writeFileAtomic(this.indexPath, lines.length ? lines.join("\n") + "\n" : "(no memories stored)\n");
   }
 
   private generateId(): string {

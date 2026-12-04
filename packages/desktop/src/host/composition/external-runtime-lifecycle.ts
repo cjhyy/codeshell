@@ -19,14 +19,18 @@ export function createHostedExternalRuntime(
   failOutput: (error: unknown) => void,
   history: OutputHistoryFence,
   featureFlags: () => FeatureFlagOverrides,
+  readMemoryIndex: NonNullable<
+    import("../../main/external-runtime-service-deps.js").ExternalRuntimeServiceDeps["readMemoryIndex"]
+  >,
   immediateDelegation?: import("@cjhyy/code-shell-pet/protocol").ImmediateDelegationRequest,
 ) {
   return new ExternalRuntimeLifecycle(
     {
       featureFlags,
       immediateDelegation,
+      readMemoryIndex,
       mainCallbacks: callbacks,
-      memory: new ExternalRuntimeMemory({ featureFlags }),
+      memory: new ExternalRuntimeMemory(),
       backgroundWork: createExternalRuntimeBackgroundWork(),
       captureHistoryWrite: (id) => history.capture(id),
       beforeInterrupt: callbacks.beforeInterrupt,

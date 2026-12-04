@@ -67,7 +67,6 @@ mock.module(join(main, "browser-runtime/index.ts"), () => ({
   cancelBrowserRunForSession: () => false,
   browserRuntime: {},
   builtInBrowserHandoffGrants: {},
-  chromeExtensionRuntimeService: {},
   annotateBrowserRuntimeStreamEvent: (event) => event,
   beginBrowserRunForStartedRun: () => false,
   cancelBrowserActionsForStoppedRun: () => false,
