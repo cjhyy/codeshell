@@ -80,7 +80,7 @@ async function seedFixture() {
   );
   await writeFile(
     join(isolated.codeShellHome, "settings.json"),
-    `${JSON.stringify({ autoUpdates: false }, null, 2)}\n`,
+    `${JSON.stringify({ autoUpdates: false, featureFlags: { computer_use_cua: true } }, null, 2)}\n`,
     { mode: 0o600 },
   );
   await writeFile(
@@ -549,6 +549,28 @@ require("node:module").syncBuiltinESMExports();
     .waitFor({ state: "visible", timeout: 10_000 });
   await assertNoHorizontalOverflow(win, "global settings");
   await screenshot(win, "settings-global.png");
+
+  if (process.platform === "darwin") {
+    await win.locator('[data-settings-module="computer-use"]:visible').click();
+    const keepOff = win.getByRole("button", { name: /保持关闭|Keep turned off/ });
+    await keepOff.waitFor({ state: "visible" });
+    const status = () => win.evaluate(() => window.codeshell.computerUse.status());
+    const before = await status();
+    assert(
+      before.needsUpgradeConsent && !before.enabled && !before.active,
+      "Legacy grants started computer use",
+    );
+    await keepOff.click();
+    await keepOff.waitFor({ state: "hidden" });
+    const flags = JSON.parse(
+      await readFile(join(isolated.codeShellHome, "settings.json"), "utf8"),
+    ).featureFlags;
+    assert(
+      flags.computer_use_cua_global === false && !("computer_use_cua" in flags),
+      "The upgrade choice was not persisted",
+    );
+    await win.locator('[data-settings-module="general"]:visible').click();
+  }
 
   const search = win.getByRole("searchbox", { name: /搜索设置|Search settings/i });
   await search.fill("MCP");

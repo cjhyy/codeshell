@@ -17,6 +17,7 @@ import {
   type ComputerUsePermissionsOptions,
 } from "./permissions.js";
 import {
+  computerUseConsent,
   registerComputerUseSettingsIpc,
   type ComputerUseSettingsDependencies,
 } from "./settings-ipc.js";
@@ -257,7 +258,7 @@ export async function initializeDesktopComputerUse(options: {
   registerComputerUseSettingsIpc({
     ipcMain: options.ipcMain,
     isMainWindow: options.isMainWindow,
-    getEnabled: () => readUserFeatureFlags(options.cwd()).computer_use_cua_global === true,
+    readConsent: () => computerUseConsent(readUserFeatureFlags(options.cwd())),
     saveEnabled: (enabled) => {
       const cwd = options.cwd();
       new SettingsManager(cwd, "full").mutateSettingsForScope("user", cwd, (current) => {
