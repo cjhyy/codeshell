@@ -1,3 +1,4 @@
+import type { FocusCommand, FocusReply, FocusUsage, FocusSummaryReply } from "../shared/focus-items.js";
 import type { IpcRenderer, IpcRendererEvent } from "electron";
 import type {
   TaskInboxRecordV1,
@@ -23,6 +24,13 @@ export type {
 } from "../main/task-inbox/task-inbox-types";
 
 export interface TaskInboxApi {
+  focusView?(id:string,visible:boolean):Promise<void>;
+  focusSummary?(id:string,automatic:boolean):Promise<FocusSummaryReply|null>;
+  focusUsage?(days:7|30|90): Promise<FocusUsage>;
+  onFocusChanged?(listener: () => void): () => void;
+  focusSource?(key: string): Promise<TaskInboxRecordV1 | null>;
+  focusSources?(query?: TaskInboxQuery): Promise<TaskInboxListResult>;
+  focus?(input: FocusCommand): Promise<FocusReply>;
   list(query?: TaskInboxQuery): Promise<TaskInboxListResult>;
   get(taskKey: string): Promise<TaskInboxRecordV1 | null>;
   act(input: {
@@ -48,6 +56,17 @@ export function createTaskInboxApi(
   const getIpc: TaskInboxApi["get"] = (taskKey) => ipc.invoke("taskInbox:get", taskKey);
   const { list, get } = reads;
   return {
+    focusView: (id,visible)=>ipc.invoke("taskInbox:focusView",{id,visible}),
+    focusSummary: (id,automatic)=>ipc.invoke("taskInbox:focusSummary",{id,automatic}),
+    focusUsage: days => ipc.invoke("taskInbox:focusUsage",days),
+    onFocusChanged: (listener) => {
+      const changed = () => listener();
+      ipc.on("taskInbox:focusChanged", changed);
+      return () => ipc.removeListener("taskInbox:focusChanged", changed);
+    },
+    focusSource: (key) => ipc.invoke("taskInbox:focusSource", key),
+    focusSources: (query) => ipc.invoke("taskInbox:focusSources", query),
+    focus: (input) => ipc.invoke("taskInbox:focus", input),
     list: list ? (query) => list(query, listIpc) : listIpc,
     get: get ? (key) => get(key, getIpc) : getIpc,
     intent: (input) => ipc.invoke("taskInbox:intent", input),

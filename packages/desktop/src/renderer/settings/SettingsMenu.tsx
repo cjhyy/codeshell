@@ -221,7 +221,8 @@ export function SettingsMenu({
                 onEscapeKeyDown={(event) => closeSubmenu(event, "activity")}
               >
                 {ACTIVITY_PAGES.filter(
-                  (entry) => entry.page !== "task_inbox" || taskInboxEnabled,
+                  (entry) =>
+                    !(entry.page === "task_inbox" || entry.page === "focus") || taskInboxEnabled,
                 ).map(({ page, label, Icon }) => (
                   <DropdownMenuItem
                     key={page}
