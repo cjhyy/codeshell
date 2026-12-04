@@ -27,6 +27,10 @@
       "types": "./dist/lib/transcriptReplay.d.ts",
       "import": "./dist/lib/transcriptReplay.js"
     },
+    "./composer-mention": {
+      "types": "./dist/lib/composer-mention.d.ts",
+      "import": "./dist/lib/composer-mention.js"
+    },
     "./output-coverage": {
       "types": "./dist/lib/outputCoverage.d.ts",
       "import": "./dist/lib/outputCoverage.js"
