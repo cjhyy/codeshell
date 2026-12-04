@@ -611,6 +611,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 - **FE-16（命令行推理强度，待 CI）**：已编译的命令行向本地模型服务发出四次请求，覆盖显式参数、已保存的模型偏好、目录默认值和顶层参数。17 项定向测试通过。语音、钩子、vim-mode 与流式 review 仍待核对。[命令行参数 #606](https://github.com/cjhyy/codeshell/pull/606)
 - **FE-16（终端钩子与语音，待 CI）**：真实终端分别列出工作区与当前会话的钩子，三次查询没有额外模型请求。语音使用合成 PCM 与回环转写服务，在草稿中验证了保留先前输入、光标位置、手动发送、录音中取消及上传后取消。物理麦克风和系统授权弹窗待真机验收。[钩子 #608](https://github.com/cjhyy/codeshell/pull/608) · [听写 #609](https://github.com/cjhyy/codeshell/pull/609)
 - **FE-16（Vim 输入，待 CI）**：在真实伪终端中从普通模式进入可视模式，删除和粘贴 emoji，编辑后的正文经显式 `:send` 送到回环模型。切回普通输入后可继续操作。[Vim 输入 #610](https://github.com/cjhyy/codeshell/pull/610)
+- **FE-16（命令流式输出，待 CI）**：编译后的终端在临时仓库执行 `/review --staged`，生成中的第一段已可见，结束后正文与命令各保留一份，下一轮普通输入正常。模型收到暂存区补丁，终端仅显示短命令。六个测试文件共 41 项通过。[流式命令 #611](https://github.com/cjhyy/codeshell/pull/611)
 
 ## 七、阶段 4：发版
 
