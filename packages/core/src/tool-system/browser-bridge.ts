@@ -105,7 +105,20 @@ export interface BrowserScrollState {
   atEnd: boolean;
 }
 
+export interface BrowserDownloadReceipt {
+  id: string;
+  filename: string;
+  state: "running" | "completed" | "cancelled" | "failed";
+  receivedBytes: number;
+  totalBytes?: number;
+  /** Present only once the completed file has been verified on disk. */
+  path?: string;
+}
+
 export interface BrowserResult {
+  download?: BrowserDownloadReceipt;
+  /** A click has finished while the host is still matching its download event. */
+  pendingDownload?: string;
   ok: boolean;
   /** Stable machine-readable outcome; detail remains for the model/user. */
   code?: BrowserResultCode;
@@ -258,11 +271,12 @@ export interface BrowserBridge {
   inspect?(options: BrowserInspectOptions): Promise<BrowserInspectResult>;
   respondToDialog?(ref: string, accept: boolean, text?: string): Promise<BrowserResult>;
   snapshot(): Promise<BrowserSnapshot>;
-  click(ref: string): Promise<BrowserResult>;
+  click(ref: string, downloadId?: string): Promise<BrowserResult>;
   type(ref: string, text: string): Promise<BrowserResult>;
   /** Insert literal text at the selection in the referenced editable field. */
   upload?(ref: string): Promise<BrowserResult>;
-  download?(ref: string): Promise<BrowserResult>;
+  download?(ref: string, downloadId?: string): Promise<BrowserResult>;
+  downloadStatus?(id: string, waitMs?: number, cancel?: boolean): Promise<BrowserResult>;
   insertText?(ref: string, text: string): Promise<BrowserResult>;
   /**
    * Load a URL in the session's current tab. `show: "panel"` asks the host to

@@ -248,7 +248,7 @@ export function getElectronBrowser(wc: WebContents): Promise<PuppeteerBrowserDri
         });
         return result.canceled ? undefined : result.filePaths[0];
       },
-      saveDownload: (click, signal, href) => saveBrowserDownload(wc, click, signal, href),
+      saveDownload: (click, signal, href, required) => saveBrowserDownload(wc, click, signal, href, required),
       captureScreenshot: (request) => captureElectronPage(wc, request),
       isActive: () => target.active,
     });
