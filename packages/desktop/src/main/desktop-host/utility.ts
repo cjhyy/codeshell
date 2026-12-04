@@ -70,6 +70,7 @@ import { projectRegistryOperations } from "../../host/composition/project-regist
 import { projectTrustOperations } from "../../host/composition/project-trust.js";
 import { catalogOperations } from "../../host/composition/session-catalog.js";
 import { businessRead, noBusinessArguments } from "./business-read.js";
+import { workbenchCatalogEdits } from "../../host/composition/workbench-catalog-edits.js";
 import { workbenchSettings } from "../../host/composition/workbench-settings.js";
 import { settingsOperations } from "../../host/composition/settings.js";
 import { scopedConfigurationReads } from "./scoped-configuration-reads.js";
@@ -332,13 +333,14 @@ const callExternalRuntime: import("../../shared/external-runtime-rpc.js").CallEx
   if (!runtimeControl) throw Error("External runtime unavailable");
   return runtimeControl.call(route, input, signal);
 };
+const reserveWorkbenchCommit = (context: import("./authority.js").HostRequestContext) => {
+  if (!server) throw new Error("Desktop Host unavailable");
+  return server.reserveDocumentCommit(context.identity, context);
+};
 const directSettings = workbenchSettings(
   storage,
   (options) => catalog.list(options),
-  (context) => {
-    if (!server) throw new Error("Desktop Host unavailable");
-    return server.reserveDocumentCommit(context.identity, context);
-  },
+  reserveWorkbenchCommit,
   (requestId, effects) => parent.postMessage({ type: "settings-committed", requestId, effects }),
 );
 const business = new HostBusinessCalls({
@@ -668,6 +670,7 @@ parent.on("message", ({ data, ports }) => {
         ...desktopHostMethods((options) => catalog.list(options)),
         ...taskHostReads(storage),
         ["settings/patch", directSettings.method],
+        ...workbenchCatalogEdits(storage, (options) => catalog.list(options), reserveWorkbenchCommit),
         ...externalRuntimeWorkbench(
           (request, current) => {
             if (!worker) throw Error("External runtime admission unavailable");
