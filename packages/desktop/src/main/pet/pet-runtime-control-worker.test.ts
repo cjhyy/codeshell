@@ -141,6 +141,16 @@ describe("Mimi runtime task controls", () => {
     expect(h.nativeCalls).toEqual([]);
   });
 
+  test("declines a scoped stop when Main cannot identify the owning external turn", async () => {
+    const h = harness();
+    h.setLive(true);
+    expect(
+      await h.request("agent/cancel", { expectedClientMessageId: "older", expectedRunId: "r1" }),
+    ).toEqual({ ok: true, result: { stopped: false } });
+    expect(h.stops).toEqual([]);
+    expect(h.nativeCalls).toEqual([]);
+  });
+
   test("reads, pauses, edits and clears the persisted external Goal", async () => {
     const h = harness();
     const initial = goals.get(sessionId);

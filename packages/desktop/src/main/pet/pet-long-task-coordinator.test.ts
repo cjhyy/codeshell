@@ -9,7 +9,7 @@ import type {
   DesktopPetProjectionSnapshot,
 } from "./pet-state-aggregator.js";
 import { createPetDeliveryResolver } from "./pet-delivery-plan.js";
-import { PetLongTaskCoordinator } from "./pet-long-task-coordinator.js";
+import { PetLongTaskCoordinator, type PetLongTaskWorker } from "./pet-long-task-coordinator.js";
 import { PetLongTaskStore } from "./pet-long-task-store.js";
 import type { NoticeRule } from "./pet-rule-store.js";
 import { PetSessionRuleWatcher, type NoticeDraft } from "./pet-session-rule-watcher.js";
@@ -73,7 +73,11 @@ function fakeProjection(snapshot = emptySnapshot()) {
 
 async function harness(
   snapshot = emptySnapshot(),
-  hooks: { onDelegationStarted?: (task: PetLongTask) => Promise<void>; uncertain?: boolean } = {},
+  hooks: {
+    onDelegationStarted?: (task: PetLongTask) => Promise<void>;
+    uncertain?: boolean;
+    worker?: PetLongTaskWorker;
+  } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "pet-long-task-coordinator-"));
   roots.push(root);
@@ -96,7 +100,7 @@ async function harness(
   const coordinator = new PetLongTaskCoordinator({
     store,
     projection,
-    worker: {
+    worker: hooks.worker ?? {
       hasLiveWorker: () => false,
       requestWorker: async (method, params) => {
         workerRequests.push({ method, params });
@@ -224,6 +228,54 @@ function waitForTaskStatus(
 }
 
 describe("PetLongTaskCoordinator", () => {
+  test.each(["pause", "cancel"] as const)(
+    "task list %s targets only the recorded immediate input",
+    async (action) => {
+      const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+      let accept = false;
+      const h = await harness(emptySnapshot(), {
+        worker: {
+          hasLiveWorker: () => true,
+          requestWorker: async (method, params) => {
+            calls.push({ method, params });
+            if (method !== "agent/cancel") throw Error("unexpected session control");
+            return { ok: true, result: { stopped: accept } };
+          },
+        },
+      });
+      const origin = "mimi-launch-v1:" + "a".repeat(64) + ":" + "b".repeat(64);
+      const launched = await h.coordinator.startDelegation({
+        clientMessageId: origin,
+        task: "Inspect a local note",
+        workspacePath: null,
+      });
+      const identity = h.identity(launched.sessionId);
+      const expected = {
+        sessionId: launched.sessionId,
+        expectedClientMessageId: identity.clientMessageId,
+        expectedRunId: identity.runId,
+      };
+      expect(await h.coordinator.control({ taskId: launched.taskId, action })).toMatchObject({
+        ok: false,
+        code: "invalid-state",
+      });
+      expect(h.store.get(launched.taskId)?.status).toBe("running");
+      accept = true;
+      expect(await h.coordinator.control({ taskId: launched.taskId, action })).toMatchObject({
+        ok: true,
+        task: { status: action === "pause" ? "paused" : "cancelled" },
+      });
+      if (action === "pause")
+        expect(
+          await h.coordinator.control({ taskId: launched.taskId, action: "cancel" }),
+        ).toMatchObject({ ok: true, task: { status: "cancelled" } });
+      expect(calls).toEqual([
+        { method: "agent/cancel", params: expected },
+        { method: "agent/cancel", params: expected },
+      ]);
+    },
+  );
+
   test("racing launch retries share their outcome and reject changed input before and after reload", async () => {
     const gate = Promise.withResolvers<void>();
     const entered = Promise.withResolvers<void>();

@@ -1,3 +1,4 @@
+import type { PetDispatchOptions } from "../pet/pet-dispatch-service.js";
 import { externalRuntimeWorkbench } from "../../host/composition/external-runtime-workbench.js";
 import { listBackgroundWorkForUI, cancelBackgroundWorkForUI, observeBackgroundWorkChange } from "@cjhyy/code-shell-core/internal";
 import { HostedExternalRuntimeScopes } from "../../host/composition/external-runtime-scopes.js";
@@ -203,9 +204,19 @@ void backfillUsageIndex(storage).catch((error) =>
 const roomReads = ccRoomReads(historyWorker);
 const runtimeCatalog = externalRuntimeCatalogOperations();
 const mediaProtocol = hostedMediaProtocol();
-const mimiTasks = new HostedMimiTasks(join(dirname(process.argv[2]), "pet"), {
-  getSnapshot: () => projection.snapshot(), subscribe: (listener) => projection.state.subscribe(listener),
-});
+const externalWork: NonNullable<PetDispatchOptions["externalWork"]> = {
+  workGeneration: (...args) => runtimeControl?.workGeneration(...args),
+  controlDelegatedWork: (...args) =>
+    runtimeControl?.controlDelegatedWork(...args) ?? Promise.resolve(false),
+};
+const mimiTasks = new HostedMimiTasks(
+  join(dirname(process.argv[2]), "pet"),
+  {
+    getSnapshot: () => projection.snapshot(),
+    subscribe: (listener) => projection.state.subscribe(listener),
+  },
+  externalWork,
+);
 // Generated only when the workbench asks; charged to Mimi's own session.
 const recentSummary = createMimiRecentSummary({
   cwd: resolveNoRepoCwd,
@@ -287,11 +298,7 @@ const mimiDispatch = new HostedMimiDispatch(
   (cmd, signal) => mimiBusiness("mimi/tasks", cmd, signal),
   (cmd, signal) => mimiBusiness("mimi/records", cmd, signal),
   (cmd, signal) => mimiBusiness("mimi/turnStorage", cmd, signal),
-  {
-    workGeneration: (...args) => runtimeControl?.workGeneration(...args),
-    controlDelegatedWork: (...args) =>
-      runtimeControl?.controlDelegatedWork(...args) ?? Promise.resolve(false),
-  },
+  externalWork,
 );
 let server: DesktopHostServer | undefined;
 const approvals = new HostApprovalState((id, owner) => server?.allows(id, owner) ?? false);

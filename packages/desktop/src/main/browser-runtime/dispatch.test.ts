@@ -347,6 +347,16 @@ test("Stop abandons the stopped session's in-flight browser actions, including i
   try {
     expect(
       cancelBrowserActionsForStoppedRun(
+        {
+          method: "agent/cancel",
+          params: { sessionId: "stopped", expectedClientMessageId: "old" },
+        },
+        runtime,
+      ),
+    ).toBe(false);
+    expect(cancelled).toEqual([]);
+    expect(
+      cancelBrowserActionsForStoppedRun(
         { method: "agent/cancel", params: { sessionId: "stopped" } },
         runtime,
       ),

@@ -1,3 +1,4 @@
+import { immediateWorkPrefix, stopImmediateTask } from "./pet-long-task-stop.js";
 import { canonicalJson } from "./bounded-json-store.js";
 import { createHash } from "node:crypto";
 import {
@@ -52,6 +53,7 @@ export interface PetLongTaskCoordinatorOptions {
     getSnapshot(): DesktopPetProjectionSnapshot | Promise<DesktopPetProjectionSnapshot>;
   };
   worker: PetLongTaskWorker;
+  externalWork?: Parameters<typeof stopImmediateTask>[1];
   launcher: { start(delegation: PetAutoDelegation): Promise<PetWorkDelegationLaunch> };
   now?: () => number;
   onTaskClosed?: (task: PetLongTask) => Promise<void>;
@@ -233,7 +235,10 @@ export class PetLongTaskCoordinator {
   private readonly lastProgressAt = new Map<string, number>();
   private readonly closedNotifications = new Map<string, Promise<void>>();
   private readonly workMemoryNotifications = new Map<string, Promise<void>>();
-  private readonly launches = new Map<string, { digest: string; result: Promise<PetLongTaskLaunch> }>();
+  private readonly launches = new Map<
+    string,
+    { digest: string; result: Promise<PetLongTaskLaunch> }
+  >();
   private readonly sessionEventQueues = new Map<string, Promise<void>>();
 
   constructor(private readonly options: PetLongTaskCoordinatorOptions) {
@@ -363,7 +368,7 @@ export class PetLongTaskCoordinator {
       return pending.result;
     }
     const result = this.launch(delegation, digest).finally(() => this.launches.delete(id));
-    this.launches.set(id, {digest, result});
+    this.launches.set(id, { digest, result });
     return result;
   }
 
@@ -398,7 +403,7 @@ export class PetLongTaskCoordinator {
     } catch (error) {
       const failed = await this.options.store.transition(task.id, {
         kind: "failed",
-        ...(delegation.clientMessageId.startsWith("mimi-launch-v1:") && {
+        ...(delegation.clientMessageId.startsWith(immediateWorkPrefix) && {
           refusedBeforeAdmission: true as const,
         }),
         at: this.now(),
@@ -547,6 +552,11 @@ export class PetLongTaskCoordinator {
     if (!task) {
       return { ok: false, code: "not-found", message: "The Pet task no longer exists" };
     }
+    if (
+      task.originClientMessageId.startsWith(immediateWorkPrefix) &&
+      (request.action === "cancel" || request.action === "pause")
+    )
+      return this.stopImmediate(task, request.action);
     switch (request.action) {
       case "pause":
         return this.pause(task);
@@ -1100,6 +1110,49 @@ export class PetLongTaskCoordinator {
     });
   }
 
+  private async stopImmediate(
+    task: PetLongTask,
+    action: "cancel" | "pause",
+  ): Promise<PetLongTaskControlResult> {
+    if (isTerminal(task) || (action === "pause" && task.status === "paused"))
+      return { ok: false, code: "invalid-state", message: "This task is already stopped" };
+    if (task.status !== "paused") {
+      try {
+        if (!(await stopImmediateTask(this.options.worker, this.options.externalWork, task)))
+          return {
+            ok: false,
+            code: "invalid-state",
+            message: "The original Work input is no longer active or queued",
+          };
+      } catch (error) {
+        return {
+          ok: false,
+          code: "worker-error",
+          message: error instanceof Error ? error.message : String(error),
+        };
+      }
+    }
+    const kind = action === "pause" ? "paused" : "cancelled";
+    const updated = await this.options.store.transition(task.id, {
+      kind,
+      at: this.now(),
+      reason: action === "pause" ? "Paused by user" : "Cancelled by user",
+      ...runFence(task),
+    });
+    if (
+      updated.status !== kind ||
+      updated.attempt !== task.attempt ||
+      updated.clientMessageId !== task.clientMessageId
+    )
+      return {
+        ok: false,
+        code: "invalid-state",
+        message: "The Work attempt changed before the task update",
+      };
+    if (kind === "cancelled") await this.notifyClosed(updated);
+    return { ok: true, task: updated };
+  }
+
   private async pause(task: PetLongTask): Promise<PetLongTaskControlResult> {
     if (!isControllable(task) || task.status === "paused") {
       return { ok: false, code: "invalid-state", message: "This task cannot be paused" };
@@ -1167,6 +1220,7 @@ export class PetLongTaskCoordinator {
     });
     try {
       if (
+        !resumed.originClientMessageId.startsWith(immediateWorkPrefix) &&
         (await this.options.worker.hasLiveWorker(resumed.sessionId)) &&
         (await this.resumePersistedGoal(resumed))
       ) {
@@ -1337,8 +1391,15 @@ export class PetLongTaskCoordinator {
     if (!isTerminal(task)) return;
     // Immediate pre-admission refusals are answered by the manager tool.
     // Acquiring that same manager slot here would deadlock the original turn.
-    if (task.status === "failed" && task.attempt === 1 && task.launchDigest && task.originClientMessageId.startsWith("mimi-launch-v1:") &&
-        !task.startedAt && !task.runId) return;
+    if (
+      task.status === "failed" &&
+      task.attempt === 1 &&
+      task.launchDigest &&
+      task.originClientMessageId.startsWith(immediateWorkPrefix) &&
+      !task.startedAt &&
+      !task.runId
+    )
+      return;
     if (this.startupClosures) {
       this.startupClosures.set(task.id, petLongTaskClosureKey(task));
       return;

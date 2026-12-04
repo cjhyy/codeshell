@@ -1,3 +1,4 @@
+import { immediateWorkPrefix } from "./pet-long-task-stop.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
   nativeWorkActions,
@@ -107,7 +108,7 @@ export class PetImmediateTurn {
   }
   private static prefix(turn: Pick<Turn, "sessionId" | "messageId" | "route">) {
     return (
-      "mimi-launch-v1:" + hash(JSON.stringify([turn.sessionId, turn.route, turn.messageId])) + ":"
+      immediateWorkPrefix + hash(JSON.stringify([turn.sessionId, turn.route, turn.messageId])) + ":"
     );
   }
   static async open(turn: Turn): Promise<PetImmediateTurn> {

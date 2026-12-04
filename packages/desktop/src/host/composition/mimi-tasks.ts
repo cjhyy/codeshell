@@ -28,7 +28,8 @@ export class HostedMimiTasks {
   private stopped = false;
   constructor(
     directory: string,
-    projection: import("../../main/pet/pet-long-task-coordinator.js").PetLongTaskCoordinatorOptions["projection"],
+    projection: PetLongTaskCoordinatorOptions["projection"],
+    externalWork?: PetLongTaskCoordinatorOptions["externalWork"],
   ) {
     this.store = new PetLongTaskStore(
       join(directory, "long-tasks.json"),
@@ -54,6 +55,7 @@ export class HostedMimiTasks {
     this.coordinator = new PetLongTaskCoordinator({
       store: this.store,
       projection,
+      externalWork,
       launcher: {
         start: async (input) => {
           try {

@@ -16,7 +16,8 @@ import {
   petPersonalizationFromSettings,
 } from "../../shared/pet-settings.js";
 import type { MimiRecordCall, MimiRecords } from "../../shared/mimi-records.js";
-import type { PetLongTaskControlResult } from "@cjhyy/code-shell-pet";
+import { immediateWorkPrefix } from "../../main/pet/pet-long-task-stop.js";
+import type { PetLongTask, PetLongTaskControlResult } from "@cjhyy/code-shell-pet";
 import {
   sessionModelKeyFromSettings,
   defaultSessionModelKeyFromSettings,
@@ -196,6 +197,11 @@ export class HostedMimiDispatch {
                 action !== "cancel")
             )
               throw Error("invalid long-task control request");
+            const target = await task<PetLongTask | undefined>({ method: "get", args: [taskId] });
+            if (target?.originClientMessageId.startsWith(immediateWorkPrefix))
+              throw Error(
+                "Use DelegateWork with this turn's authorized work selector to control the original input.",
+              );
             const controlled = await task<PetLongTaskControlResult>(
               { method: "control", args: [{ taskId, action }] },
               true,

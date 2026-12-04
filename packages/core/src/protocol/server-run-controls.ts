@@ -7,6 +7,7 @@ import type { Transport } from "./transport.js";
 import {
   ErrorCodes,
   createErrorResponse,
+  createNotification,
   createResponse,
   type RpcRequest,
   type SteerParams,
@@ -78,7 +79,16 @@ export function handleCancelRequest(req: RpcRequest, host: CancelHost): void {
     const session = host.chatManager.get(params.sessionId);
     const stopped =
       session?.cancelActiveTurn(params.expectedClientMessageId, params.expectedRunId) ?? false;
-    if (stopped && session) host.cancelSessionApprovals(session);
+    if (stopped && session) {
+      host.cancelSessionApprovals(session);
+      host.transport.send(
+        createNotification("host/scopedRunStopped", {
+          sessionId: params.sessionId,
+          clientMessageId: params.expectedClientMessageId,
+          runId: params.expectedRunId,
+        }),
+      );
+    }
     // A late Stop is scoped to its original turn. It must neither cancel a
     // newer start reservation nor drain queued closure/report turns.
     host.transport.send(createResponse(req.id, { ok: true, stopped }));

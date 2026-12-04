@@ -1,3 +1,4 @@
+import { isSessionWideStop } from "../run-stop-signals.js";
 /** Runtime-only dispatch for interactive engine sessions. */
 
 import { browserActionBridge } from "../../shared/browser-action-bridge.js";
@@ -126,7 +127,7 @@ export function cancelBrowserActionsForStoppedRun(
   message: { method?: unknown; params?: unknown },
   runtime: BrowserRuntimeLike = browserRuntime,
 ): boolean {
-  if (message.method !== "agent/cancel") return false;
+  if (!isSessionWideStop(message)) return false;
   const sessionId = (message.params as { sessionId?: unknown } | undefined)?.sessionId;
   if (typeof sessionId !== "string" || !sessionId) return false;
   cancelBrowserRunForSession(sessionId, runtime);

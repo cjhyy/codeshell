@@ -521,7 +521,18 @@ export function transitionPetLongTask(
   transition: PetLongTaskTransition,
 ): PetLongTask {
   if (transition.attempt !== undefined && transition.attempt !== current.attempt) return current;
-  if (current.status === "paused" && transition.runId !== undefined) return current;
+  if (
+    transition.kind === "cancelled" &&
+    transition.clientMessageId !== undefined &&
+    (current.status === "completed" || current.status === "failed")
+  )
+    return current;
+  if (
+    current.status === "paused" &&
+    transition.runId !== undefined &&
+    transition.kind !== "cancelled"
+  )
+    return current;
   if (
     transition.kind !== "run-bound" &&
     transition.kind !== "run-prepared" &&
