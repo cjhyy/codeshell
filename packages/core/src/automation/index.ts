@@ -14,11 +14,13 @@ import {
   type CronRunner,
   type RunSubmitter,
 } from "./runner.js";
+import type { SharedCronOptions } from "./shared-clock.js";
 import type { CronStore } from "./store.js";
 
 export interface StartAutomationDeps {
   /** Persistence backend (injected; module never picks a path itself). */
   store: CronStore;
+  clock?: SharedCronOptions;
   /**
    * Execution backend. Provide exactly one:
    *   - `runner`: a one-shot run callback (Phase 1 direct-Engine path).
@@ -52,7 +54,7 @@ export function startAutomation(deps: StartAutomationDeps): AutomationHandle {
     throw new Error("startAutomation requires either a runner or a runManager");
   }
   scheduler.setJobEventListener(deps.onJobEvent);
-  scheduler.loadJobs();
+  scheduler.startShared(deps.clock);
   return {
     scheduler,
     stop: () => scheduler.stopAll(),

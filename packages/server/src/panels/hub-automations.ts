@@ -120,7 +120,7 @@ export function createHubPanelAutomationHost(options: HubPanelAutomationOptions)
     if (resolve(state.cwd) !== cwd) throw Error("Automation task is outside this project");
   };
   scheduler.setJobEventListener((event) => options.onJobEvent?.(event));
-  scheduler.setExecutor(async (live, signal) => {
+  scheduler.setExecutor(async (live, signal, triggerId) => {
     active.add(live.id);
     const job = structuredClone(live);
     let releaseExecution: (() => void) | undefined;
@@ -168,7 +168,7 @@ export function createHubPanelAutomationHost(options: HubPanelAutomationOptions)
       if (current.lastExecution?.status === "running")
         throw Error("Previous automation outcome is unknown; restart to reconcile before retrying");
       const receipt: NonNullable<CronJob["lastExecution"]> = {
-        id: randomUUID(),
+        id: triggerId ?? randomUUID(),
         status: "running",
         startedAt: Date.now(),
       };
@@ -293,7 +293,7 @@ export function createHubPanelAutomationHost(options: HubPanelAutomationOptions)
         result: null,
       }));
     }
-    scheduler.loadJobs();
+    scheduler.startShared();
   } catch (error) {
     scheduler.stopAll();
     unlock();
