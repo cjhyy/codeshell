@@ -221,6 +221,8 @@ export interface PetNotificationsController {
   loadError: string;
   channels: PetNoticeChannel[];
   systemRuleOn: boolean;
+  openHosts: readonly string[];
+  saveOpenHosts(hosts: string[]): Promise<void>;
   systemPending: boolean;
   systemError: string;
   draft: PetNotificationsDraft | null;
@@ -395,6 +397,20 @@ export function usePetNotificationsController({
     loadState,
     loadError,
     channels: state?.channels ?? [],
+    openHosts: state?.settings.openHosts ?? [],
+    async saveOpenHosts(openHosts) {
+      const operation = notificationWrites.then(() =>
+        write("user", { pet: { notifications: { openHosts } } }),
+      );
+      notificationWrites = operation.catch(() => {});
+      await operation;
+      if (alive.current) {
+        setState((previous) =>
+          previous ? { ...previous, settings: { ...previous.settings, openHosts } } : previous,
+        );
+        reload();
+      }
+    },
     systemRuleOn: state?.systemRule.state === "active",
     systemPending,
     systemError,
@@ -487,6 +503,9 @@ export function PetNotificationsFields({
 }) {
   const { t } = useT();
   const advancedId = useId();
+  const [editedHosts, setEditedHosts] = useState<string>();
+  const [savingHosts, setSavingHosts] = useState(false);
+  const [hostsError, setHostsError] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(defaultAdvancedOpen);
   const { draft, loadState } = controller;
   const readiness: Record<PetNoticeChannelReadiness, string> = {
@@ -684,6 +703,56 @@ export function PetNotificationsFields({
         </Button>
         {advancedOpen && (
           <div id={advancedId} className="grid gap-4 border-t border-border/60 px-3 py-3">
+            <div className="grid gap-2">
+              <Label htmlFor="pet-notices-open-hosts">{t("pet.notices.openHostsLabel")}</Label>
+              <p className="text-xs text-muted-foreground">{t("pet.notices.openHostsHint")}</p>
+              <div className="flex gap-2">
+                <Input
+                  id="pet-notices-open-hosts"
+                  value={editedHosts ?? controller.openHosts.join(", ")}
+                  disabled={savingHosts}
+                  aria-invalid={Boolean(hostsError)}
+                  onChange={(e) => {
+                    setEditedHosts(e.target.value);
+                    setHostsError("");
+                  }}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={editedHosts === undefined || savingHosts}
+                  onClick={async () => {
+                    if (editedHosts === undefined) return;
+                    const hosts = [
+                      ...new Set(
+                        editedHosts
+                          .trim()
+                          .toLowerCase()
+                          .split(/[,，\s]+/u)
+                          .filter(Boolean),
+                      ),
+                    ];
+                    setSavingHosts(true);
+                    try {
+                      await controller.saveOpenHosts(hosts);
+                      setEditedHosts(undefined);
+                      setHostsError("");
+                    } catch (error) {
+                      setHostsError(errorText(error));
+                    } finally {
+                      setSavingHosts(false);
+                    }
+                  }}
+                >
+                  {t("pet.notices.saveHosts")}
+                </Button>
+              </div>
+              {hostsError && (
+                <p role="alert" className="text-xs text-status-err">
+                  {t("pet.notices.saveFailed", { error: hostsError })}
+                </p>
+              )}
+            </div>
             <LimitField
               id="pet-notices-max-p0-per-hour"
               field="maxP0PerHour"

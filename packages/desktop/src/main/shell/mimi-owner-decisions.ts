@@ -79,6 +79,7 @@ export function startMimiDecisions({
     // Owner replies are read by a model against the open items (no text patterns).
     ...createOwnerReplyHandling({
       router: notices.router,
+      openHosts: () => notices.settingsView().openHosts ?? [],
       cwd: resolveNoRepoCwd(),
       accounting: {
         sessionsRootDir: sessionsRoot(),

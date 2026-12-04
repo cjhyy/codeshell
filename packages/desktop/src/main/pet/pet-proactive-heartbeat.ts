@@ -1,3 +1,4 @@
+import type { PetLongTask } from "@cjhyy/code-shell-pet";
 import type { FollowUpRule } from "./pet-follow-up-rules.js";
 import { noticeLine } from "./pet-notice-compose.js";
 import { isPromptEnded, type NoticeRecord } from "./pet-notice-ledger.js";
@@ -27,8 +28,7 @@ import type { DesktopPetSession } from "./pet-state-aggregator.js";
  * - result-unviewed: a Session's result (done / failed notice) came in
  *   since the last heartbeat and the owner has not looked at that Session.
  *
- * Not implemented: "a long task running past twice its estimate" — long
- * tasks carry no estimate, so there is nothing to compare against.
+ * - task-overdue: a running attempt crossed twice its supplied estimate.
  */
 
 const FOLLOW_UP_WINDOW_MS = 2 * 60 * 60_000;
@@ -40,7 +40,11 @@ export const RECHECK_MIN = 10;
 /** Under the heartbeat's 2-hour look-back, so a recheck still sees what asked for it. */
 export const RECHECK_MAX = 90;
 
-export type HeartbeatFactType = "blocked-undelivered" | "follow-up-idle" | "result-unviewed";
+export type HeartbeatFactType =
+  | "blocked-undelivered"
+  | "follow-up-idle"
+  | "result-unviewed"
+  | "task-overdue";
 
 export interface HeartbeatFact {
   /** Stable identity: a fact is judged once. */
@@ -60,6 +64,7 @@ export interface HeartbeatInputs {
   seen: ReadonlySet<string>;
   /** Ledger records created, or whose delivery changed, since `since`. */
   recent: readonly NoticeRecord[];
+  tasks?: readonly PetLongTask[];
   followUps: readonly FollowUpRule[];
   sessions: readonly DesktopPetSession[];
   /** An active rule watches this Session. */
@@ -78,6 +83,20 @@ export function heartbeatPrecheck(input: HeartbeatInputs): HeartbeatFact[] {
   const add = (fact: HeartbeatFact) => {
     if (!seen.has(fact.key) && !facts.some((other) => other.key === fact.key)) facts.push(fact);
   };
+  for (const task of input.tasks ?? []) {
+    if (task.status !== "running" || !task.estimatedMinutes || task.startedAt === undefined)
+      continue;
+    const crossedAt = task.startedAt + task.estimatedMinutes * 2 * 60_000;
+    if (crossedAt < since || now <= crossedAt) continue;
+    add({
+      key: `overdue:${task.id}:${task.attempt}`,
+      type: "task-overdue",
+      title: noticeLine(task.objective, MAX_TITLE) ?? "进行中的任务",
+      detail: `仍在运行，已超过预估的 ${task.estimatedMinutes} 分钟的两倍`,
+      at: crossedAt,
+      sessionId: task.sessionId,
+    });
+  }
   const results = new Map<string, NoticeRecord>();
   for (const record of input.recent) {
     if (record.createdAt > now) continue;

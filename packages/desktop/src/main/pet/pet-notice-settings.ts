@@ -71,6 +71,9 @@ export function petNotificationSettingsView(userSettings: unknown): PetNotificat
       enabled: stored.heartbeat?.enabled === true,
       activeHours: { ...(stored.heartbeat?.activeHours ?? DEFAULT_ACTIVE_HOURS) },
     },
+    ...(stored.openHosts?.length
+      ? { openHosts: [...new Set(stored.openHosts.map((host) => host.toLowerCase()))] }
+      : {}),
     digestSlots: [...new Set(stored.digestSlots ?? [])].sort(),
     // As stored: past instants no longer apply, and the router ignores one over a day away.
     ...(stored.snoozeUntil !== undefined ? { snoozeUntil: stored.snoozeUntil } : {}),

@@ -354,6 +354,12 @@ const business = new HostBusinessCalls({
     const db=await storage;grant.assertCurrent();
     const reply=await db.request<import("../../shared/mimi-conversation-routes.js").MimiRouteReply>("mimi/conversationRoutes",{call,permit:grant.permit});
     if(!reply)throw Error("Mimi conversation routes unavailable");
+    if (
+      (reply.value &&
+        (call.method === "upsert" || call.method === "leave" || call.method === "suspend")) ||
+      (call.method === "expireStaleBoundRoutes" && Array.isArray(reply.value) && reply.value.length)
+    )
+      parent.postMessage({ type: "mimi-rules-changed" });
     return reply;
   },
   "mimi/noticeLedger":async(call,grant)=>{

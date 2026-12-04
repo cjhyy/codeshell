@@ -112,6 +112,34 @@ describe("PetNotificationsFields", () => {
     await hook.unmount();
   });
 
+  test("company domains save separately and a rejected list does not poison ordinary edits", async () => {
+    const { api } = fakeApi(noticesState());
+    const writes: Record<string, unknown>[] = [];
+    const hook = await renderHook(() =>
+      usePetNotificationsController({
+        api,
+        write: async (scope, patch) => {
+          expect(scope).toBe("user");
+          if (JSON.stringify(patch).includes("co.uk")) throw Error("invalid domain");
+          writes.push(patch);
+        },
+      }),
+    );
+    await settle();
+    await expect(hook.result.current.saveOpenHosts(["co.uk"])).rejects.toThrow("invalid domain");
+    await hook.result.current.saveOpenHosts(["git.example.com"]);
+    act(() => {
+      hook.result.current.update({ maxPerHour: "8" });
+      hook.result.current.flush();
+    });
+    await settle();
+    expect(writes).toEqual([
+      { pet: { notifications: { openHosts: ["git.example.com"] } } },
+      { pet: { notifications: { maxPerHour: 8 } } },
+    ]);
+    await hook.unmount();
+  });
+
   test("edits are written to user settings under pet.notifications", async () => {
     const { api } = fakeApi(noticesState());
     const writes: Array<{ scope: string; patch: Record<string, unknown> }> = [];

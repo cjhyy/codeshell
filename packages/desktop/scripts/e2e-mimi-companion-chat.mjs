@@ -792,6 +792,15 @@ try {
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
+  const bindingSummary = async () => main.evaluate(async () => {
+    const state = await window.codeshell.pet.getNoticesState();
+    return state.rules.find((row) => row.source === "binding" && row.sessionId === "mimi-follow-up-fixture");
+  });
+  const originalBinding = await bindingSummary();
+  assert.equal(originalBinding?.bindingMode, "bound");
+  assert.deepEqual(originalBinding.actions, []);
+  assert(!JSON.stringify(originalBinding).includes(binding.target));
+  assert(!JSON.stringify(originalBinding).includes(binding.senderId));
   const chosenRule = await main.evaluate(async () => {
     const pet = window.codeshell.pet;
     await pet.setSystemNoticeRule({ state: "active", channel: "desktop", events: ["failed"] });
@@ -978,6 +987,10 @@ try {
     kind: "not-bound",
   });
   assert.deepEqual(await storedBinding(), afterLeave);
+  const recoveredBinding = await bindingSummary();
+  assert.equal(recoveredBinding?.id, originalBinding.id);
+  assert.equal(recoveredBinding?.bindingMode, "notify");
+  receipt.checks.push("the rules list shows the linked session, its original-chat result subscription after leaving, and the same safe row after Host restart");
   receipt.checks.push(
     "a legacy private conversation leaves its bound session and stays unbound after Host replacement",
   );
