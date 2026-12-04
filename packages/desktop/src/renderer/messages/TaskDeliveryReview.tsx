@@ -7,16 +7,18 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import type { ReviewGitDiffRepository } from "../../shared/review";
+import type { ReviewGitDiffRepository, ReviewGitDiffRequest } from "../../shared/review";
 import { UnifiedDiffViewer } from "../diff/UnifiedDiffViewer";
 import { useT } from "../i18n/I18nProvider";
 
-interface Props {
+type Props = {
   parentSessionId: string;
-  delivery: { childSessionId: string; id: string };
-}
+} & (
+  | { delivery: { childSessionId: string; id: string }; job?: never }
+  | { delivery?: never; job: { id: string; startedAt: number } }
+);
 
-export function TaskDeliveryReview({ parentSessionId, delivery }: Props) {
+export function TaskDeliveryReview(props: Props) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
   return (
@@ -33,30 +35,37 @@ export function TaskDeliveryReview({ parentSessionId, delivery }: Props) {
         <DialogHeader>
           <DialogTitle>{t("msg.agent.reviewDeliveryRange")}</DialogTitle>
         </DialogHeader>
-        {open && <TaskDeliveryDiff parentSessionId={parentSessionId} delivery={delivery} />}
+        {open && <TaskDeliveryDiff {...props} />}
       </DialogContent>
     </Dialog>
   );
 }
 
-function TaskDeliveryDiff({ parentSessionId, delivery }: Props) {
+function TaskDeliveryDiff({ parentSessionId, delivery, job }: Props) {
   const { t } = useT();
   const [includeArchivedEvidence, setIncludeArchivedEvidence] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [repository, setRepository] = useState<ReviewGitDiffRepository>();
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(true);
+  const childSessionId = delivery?.childSessionId;
+  const deliveryId = delivery?.id;
+  const jobId = job?.id;
+  const startedAt = job?.startedAt;
   useEffect(() => {
     let current = true;
     setError(undefined);
     setLoading(true);
+    const scope: ReviewGitDiffRequest = jobId
+      ? { kind: "drive-delivery", jobId, startedAt: startedAt!, includeArchivedEvidence }
+      : {
+          kind: "delivery",
+          childSessionId: childSessionId!,
+          deliveryId: deliveryId!,
+          includeArchivedEvidence,
+        };
     void window.codeshell
-      .getReviewDiff(parentSessionId, {
-        kind: "delivery",
-        childSessionId: delivery.childSessionId,
-        deliveryId: delivery.id,
-        includeArchivedEvidence,
-      })
+      .getReviewDiff(parentSessionId, scope)
       .then((result) => {
         if (!current) return;
         const next = result.repositories[0];
@@ -72,7 +81,15 @@ function TaskDeliveryDiff({ parentSessionId, delivery }: Props) {
     return () => {
       current = false;
     };
-  }, [parentSessionId, delivery.childSessionId, delivery.id, includeArchivedEvidence, refresh]);
+  }, [
+    parentSessionId,
+    childSessionId,
+    deliveryId,
+    jobId,
+    startedAt,
+    includeArchivedEvidence,
+    refresh,
+  ]);
 
   const info = repository?.delivery;
   return (

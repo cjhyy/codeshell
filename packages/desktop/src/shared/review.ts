@@ -51,6 +51,12 @@ export type ReviewGitDiffRequest =
       childSessionId: string;
       deliveryId: string;
       includeArchivedEvidence?: boolean;
+    }
+  | {
+      kind: "drive-delivery";
+      jobId: string;
+      startedAt: number;
+      includeArchivedEvidence?: boolean;
     };
 
 export interface ReviewDeliveryDetails {
