@@ -431,10 +431,12 @@ M0–M2 已合入（#431）。
 | EX-4 | Codex 无工具辅助推理：等上游提供“禁用全部工具”的入口；先查新版 Codex 是否已经有了 | M    | 上游    |
 | EX-5 | 2026-09 复审留下的 7 条，逐条修或关                                               | M    |         |
 
-- **EX-2**：
+- **EX-2（待 CI）**：[外部会话修复 #575](https://github.com/cjhyy/codeshell/pull/575)。macOS Electron 重启后能识别已答问题；Chrome 子框架暂停时仍能读取主页面和正常框架；等待条能分别打开两个同名任务。
+- **EX-2 原始范围**：
   - 已回答问题的记录现在只在内存里，要持久化；
   - 处理 `child frame did not respond`；
   - Goal 的等待条点开后直接跳到对应任务。
+- **EX-4（已复核，等上游）**：2026-12-04 检查本机 Codex CLI 0.172.0 和上游稳定版 0.173.0。用空配置和临时只读会话连接本机模型夹具，传入空的 `dynamicTools`，关闭 shell、图片和网页搜索。两个版本发出的模型请求均为 `tool_choice: auto`，仍列出五种内置工具。CLI 配置和 app-server 的 thread/start、turn/start 协议中尚未找到禁用全部工具的入口。Codex 辅助推理继续等待。[上游版本](https://github.com/openai/codex/releases/tag/rust-v0.173.0) · [app-server 协议](https://developers.openai.com/codex/app-server/)
 - **EX-3**：
   - 接入 CodeShell 的 MCP。`session-factory` 已经有 `mcpServers` 选项，service 没传进去。
   - 重建运行时时不丢后台任务。
@@ -464,7 +466,7 @@ M0–M2 已合入（#431）。
 
 - **PF-1（待 CI）**：[面板运行时授权 #559](https://github.com/cjhyy/codeshell/pull/559)。相同面板交错读取各 48 次，中位时长由 7.51 ms 降到 2.73 ms，P95 由 13.90 ms 降到 5.25 ms。已验证解绑、全局禁用、卸载与回滚。
 - **PF-2（待 CI）**：[跨进程会话恢复缓存 #561](https://github.com/cjhyy/codeshell/pull/561)。同一份 12,001 条事件的原生会话各测 20 次，中位数由 9.79 ms 降至 6.54 ms，P95 由 15.03 ms 降至 9.61 ms。
-- **PF-6（待 CI）**：[下载授权窗口 #560](https://github.com/cjhyy/codeshell/pull/560)。面板资源、进程文件和 Hub 下载在传输前与每 250 ms 续验，等待决定时暂停新的字节，已通过 152 项定向回归。
+- **PF-6（已合入）**：[下载授权窗口 #560](https://github.com/cjhyy/codeshell/pull/560)。面板资源、进程文件和 Hub 下载在传输前与每 250 ms 续验，等待决定时暂停新的字节，已通过 152 项定向回归。
 - **PF-5**：
   - 导出带 `mode`、`exclusive` 参数的 `writeFileAtomic`，迁移约 45 份原子写实现；
   - 有界读取约 10 份；
