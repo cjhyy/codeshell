@@ -65,11 +65,10 @@ export function applyTurnQueueState(
 }
 
 /**
- * This device's intent ids the authoritative snapshot proves were admitted
- * and are not of unknown outcome. An "uncertain" entry proves nothing more
- * than the composer already knows, so it does not release that intent.
+ * An admitted turn or a retained retryable draft now belongs to the Host list.
+ * Both release the original composer. An uncertain turn still belongs to it.
  */
-export function admittedOwnIntents(state: MobileTurnQueueState): string[] {
+export function hostOwnedComposerIntents(state: MobileTurnQueueState): string[] {
   return state.entries
     .filter((entry) => entry.ownDevice && entry.status !== "uncertain")
     .map((entry) => entry.clientMessageId);
@@ -99,8 +98,9 @@ export class QueuedLocalMessages {
     }
   }
 
-  take(clientMessageId: string): QueuedLocalMessage | undefined {
+  take(clientMessageId: string, target: MobileTurnQueueTarget): QueuedLocalMessage | undefined {
     const message = this.messages.get(clientMessageId);
+    if (!message || turnQueueKey(message.target) !== turnQueueKey(target)) return undefined;
     this.messages.delete(clientMessageId);
     return message;
   }
