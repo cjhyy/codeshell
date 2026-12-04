@@ -630,6 +630,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 - **FE-6（写后验证，待 CI）**：四次相同工具调用经编译后的 Node SDK 和回环 HTTP 只产生一次写入、两次回查。结果不匹配时整轮保留未验证状态；并发重试不会增加读取，鉴权失败的原错误可在下一轮重新验证。156 项定向回归通过。[回查预算 #630](https://github.com/cjhyy/codeshell/pull/630)
 - **FE-6**：`OperationErrorBudget` 接到生产路径（现在没有调用方）；其他 provider 的写后验证；长程回放；通用评测层。
 - **FE-8**：P3 剩下的部分和 P4。`core/src/links/` 里还留着 figma、cli、verified-write 的旧实现。另外要做在线清理。
+- **FE-15（已验收，待 CI）**：执行观测可以直接打开只写了生命周期事件的执行，查看取消、耗时和实际时间线。四条旧格式记录在相同时间戳下逐页可读，模型请求和会话计数均为零。真实 macOS Electron 验证从界面经 Host 和 worker 读盘；Chromium 在中英文、三种宽度通过。另有 76 项定向测试、12 个工作区类型检查及 10 个发布包通过。[执行观测 #638](https://github.com/cjhyy/codeshell/pull/638)
 - **FE-16**：`/voice`、`/hooks` 还是占位；vim-mode 等模块没人引用；`run --effort` 这个参数没人读；`/review` 等命令的流式条目要定稿。
 - **FE-16（命令行推理强度，待 CI）**：已编译的命令行向本地模型服务发出四次请求，覆盖显式参数、已保存的模型偏好、目录默认值和顶层参数。17 项定向测试通过。语音、钩子、vim-mode 与流式 review 仍待核对。[命令行参数 #606](https://github.com/cjhyy/codeshell/pull/606)
 - **FE-16（终端钩子与语音，待 CI）**：真实终端分别列出工作区与当前会话的钩子，三次查询没有额外模型请求。语音使用合成 PCM 与回环转写服务，在草稿中验证了保留先前输入、光标位置、手动发送、录音中取消及上传后取消。物理麦克风和系统授权弹窗待真机验收。[钩子 #608](https://github.com/cjhyy/codeshell/pull/608) · [听写 #609](https://github.com/cjhyy/codeshell/pull/609)
