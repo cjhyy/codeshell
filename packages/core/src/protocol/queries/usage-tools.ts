@@ -72,3 +72,20 @@ export async function queryTools(
   context.send(createResponse(req.id, { type: "tools", data: tools }));
   return;
 }
+
+export async function queryHooks(
+  context: Pick<BuiltinQueryContext, "engine" | "resolveEngine" | "send">,
+  req: RpcRequest,
+  params: QueryParams,
+): Promise<void> {
+  const engine = await context.resolveEngine(req, params.sessionId, context.engine, "hooks");
+  if (!engine) return;
+  const hooks = Array.from(engine.getHookRegistry().listHooks(), ([event, names]) => ({
+    event,
+    // The internal name of a settings hook embeds the first 32 characters of its shell command.
+    handlers: names.map((name) =>
+      name.startsWith(`shell:${event}:`) ? "settings shell hook" : name,
+    ),
+  }));
+  context.send(createResponse(req.id, { type: "hooks", data: hooks }));
+}
