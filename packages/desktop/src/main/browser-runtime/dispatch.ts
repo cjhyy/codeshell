@@ -1,5 +1,5 @@
 import { withBrowserDownloads, releaseBrowserDownloads } from "../browser-driver/electron-download.js";
-import { runBrowserInput } from "../browser-driver/input-control.js";
+import { hideBrowserPanelPointer, runBrowserInput } from "../browser-driver/input-control.js";
 /** Runtime-only dispatch for interactive engine sessions. */
 
 import { browserActionBridge } from "../../shared/browser-action-bridge.js";
@@ -105,6 +105,7 @@ function browserRun(sessionId: string): AbortController {
 }
 
 export function forgetBrowserRun(sessionId: string): void {
+  hideBrowserPanelPointer(sessionId);
   browserRuns.get(sessionId)?.abort();
   browserRuns.delete(sessionId);
   releaseBrowserDownloads(interactiveBrowserRuntimeOwner(sessionId));
@@ -146,6 +147,7 @@ export function cancelBrowserRunForSession(
   sessionId: string,
   runtime: BrowserRuntimeLike = browserRuntime,
 ): void {
+  hideBrowserPanelPointer(sessionId);
   browserRun(sessionId).abort();
   builtInTabClaimBackend.revoke(sessionId);
   const ownerId = interactiveBrowserRuntimeOwner(sessionId);
@@ -363,6 +365,7 @@ export async function dispatchInteractiveBrowserRuntimeAction(
 ): Promise<string> {
   const owner = child ? childOwner(sessionId, child) : interactiveBrowserRuntimeOwner(sessionId);
   if (child && !activeChildOwners.has(owner)) return result(false, "TARGET_CLOSED", "child browser run has ended");
+  if (!child && request.action === "requestTakeover") hideBrowserPanelPointer(sessionId);
   return withBrowserDownloads(owner, request, () =>
     runBrowserInput(sessionId, request.action, (globalStop) =>
       dispatchWithInputControl(sessionId, request, runtime, child, panel, globalStop),

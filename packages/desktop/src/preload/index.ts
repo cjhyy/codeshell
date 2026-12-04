@@ -1703,6 +1703,11 @@ contextBridge.exposeInMainWorld("codeshell", {
   },
   /** A page link wanted a new window (target=_blank / window.open); main routes
    *  it here so the browser panel opens it as a new tab. Returns unsubscribe. */
+  onBrowserPanelPointer: (callback: (pointer: import("../shared/browser-panel-pointer.js").BrowserPanelPointer) => void) => {
+    const receive = (_event: unknown, pointer: Parameters<typeof callback>[0]) => callback(pointer);
+    ipcRenderer.on("browser:panelPointer", receive);
+    return () => ipcRenderer.removeListener("browser:panelPointer", receive);
+  },
   onBrowserOpenTab: (cb: (payload: { url: string; bucket?: string }) => void): (() => void) => {
     const h = (_e: IpcRendererEvent, payload: { url: string; bucket?: string }) => cb(payload);
     ipcRenderer.on("browser:open-tab", h);

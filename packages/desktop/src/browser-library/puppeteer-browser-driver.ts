@@ -68,6 +68,7 @@ export interface PuppeteerBrowserDriverOptions {
     answer(ref: string, accept: boolean, text?: string): Promise<BrowserResult>;
   };
   inputSignal?: () => AbortSignal | undefined;
+  onTextTarget?: (handle: ElementHandle<Element>) => Promise<void>;
   chooseUploadFile?: (origin: string, signal: AbortSignal) => Promise<string | undefined>;
   saveDownload?: (
     click: () => Promise<void>,
@@ -393,6 +394,15 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
       this.checkDocument(documentId);
       signal.throwIfAborted();
       await handle.focus();
+      if (this.options.onTextTarget) {
+        await this.options.onTextTarget(handle).catch(() => undefined);
+        await this.options.beforeInput?.(signal);
+        this.checkDocument(documentId);
+        signal.throwIfAborted();
+        if (!(await handle.evaluate((element) => element.matches(":focus, :focus-within"))))
+          throw new Error("The text field lost focus before input");
+      }
+      signal.throwIfAborted();
       if (nativeInput) {
         if (!replace) throw new Error("This control requires a whole field value");
         this.checkActive();

@@ -1,3 +1,4 @@
+import type { BrowserPanelPointer } from "../../shared/browser-panel-pointer.js";
 import type { CompanionNotice, CompanionOperation } from "./cua-activity-server.js";
 
 export type RunOutcome = "completed" | "failed" | "cancelled";
@@ -16,6 +17,23 @@ const MAX_TRACKED_SESSIONS = 32;
  * start was delivered is dropped whole; ends are never dropped otherwise. */
 export class ComputerActivityBus {
   private listener?: ComputerActivityListener;
+  private panelPointer?: (pointer: BrowserPanelPointer | undefined, sessionId?: string) => void;
+
+  observePanelPointer(listener: NonNullable<ComputerActivityBus["panelPointer"]>): () => void {
+    this.panelPointer = listener;
+    return () => {
+      if (this.panelPointer === listener) this.panelPointer = undefined;
+    };
+  }
+
+  publishPanelPointer(pointer?: BrowserPanelPointer, sessionId?: string): void {
+    try {
+      this.panelPointer?.(pointer, sessionId);
+    } catch {
+      /* Presentation cannot block input. */
+    }
+  }
+
   private readonly queue: Array<{ event: CompanionOperation; done?: () => void }> = [];
   private readonly delivered = new Set<string>();
   private readonly sessions = new Set<string>();
@@ -67,6 +85,8 @@ export class ComputerActivityBus {
 
   /** Gate holds/refusals and window changes: unordered, latest wins, never queued. */
   publishNotice(notice: CompanionNotice): void {
+    if (notice.kind === "held" || notice.kind === "refused")
+      this.publishPanelPointer(undefined, notice.sessionId);
     try {
       this.listener?.onNotice?.(notice);
     } catch {

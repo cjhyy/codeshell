@@ -1,3 +1,4 @@
+import { installPanelPointerPresentation } from "../browser-driver/panel-pointer.js";
 import { installBrowserInputControl } from "../browser-driver/input-control.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -55,6 +56,7 @@ let control: ComputerUseControl | undefined;
 let input: DesktopInputControl | undefined;
 let movingUnavailableReason: string | undefined = "电脑操作尚未初始化";
 let preferences: ComputerUsePreferencesStore | undefined;
+let disposePanelPointer: (() => void) | undefined;
 let unsubscribePreferences: (() => void) | undefined;
 
 /** The moving Mimi surface, when this platform and its execution gate allow one. */
@@ -79,6 +81,8 @@ export async function closeComputerUse(): Promise<void> {
   const previousInput = input;
   input = undefined;
   installBrowserInputControl(undefined);
+  disposePanelPointer?.();
+  disposePanelPointer = undefined;
   companion = undefined;
   control = undefined;
   movingUnavailableReason = "电脑操作已关闭";
@@ -149,6 +153,7 @@ export async function initializeDesktopComputerUse(options: {
     },
   });
   installBrowserInputControl(input);
+  disposePanelPointer = installPanelPointerPresentation(input.bus);
   if (options.platform === "darwin") {
     const helper = resolveComputerUseBundle({
       env: options.env,
