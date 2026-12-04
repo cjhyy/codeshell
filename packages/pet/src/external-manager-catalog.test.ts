@@ -20,15 +20,20 @@ const MANAGER_NAMES = [
   "ControlLongTask",
   "CurrentTime",
   "DelegateWork",
+  "DelegatedTasks",
   "FollowUps",
   "Gateway",
   "GatewayReply",
   "ManageFollowUp",
   "ManageSessions",
+  "ManageTrigger",
   "Memory",
   "MobileRemote",
+  "Notices",
+  "NotificationSettings",
   "SendMessage",
   "Sessions",
+  "Triggers",
   "WatchSession",
 ];
 
@@ -105,7 +110,14 @@ describe("reviewed external Mimi manager catalog", () => {
       expect(PET_ALLOWED_TOOL_NAMES.has(tool.definition.name)).toBe(true);
       const original = native.find((entry) => entry.definition.name === tool.definition.name)!;
       expect(tool.definition).toEqual(original.definition);
-      expect(tool.execute).toBe(original.execute);
+      // Notice readers bind a different transport for the native worker and
+      // for an external manager. Exercise those executors at the Host below.
+      if (
+        !["Notices", "DelegatedTasks", "Triggers", "NotificationSettings"].includes(
+          tool.definition.name,
+        )
+      )
+        expect(tool.execute).toBe(original.execute);
       expect(tool.exposure).toEqual(original.exposure);
       expect(tool.exposure.external).toMatchObject({
         status: "exposed",

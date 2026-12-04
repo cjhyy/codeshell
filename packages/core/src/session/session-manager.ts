@@ -44,6 +44,8 @@ import {
   addGoalProgress,
   armGoalLifecycle,
   carryGoalProgress,
+  goalQuestionWasClosed,
+  rememberClosedGoalQuestion,
   createGoalLifecycle,
   deriveLegacyGoalId,
   goalConfigFromLifecycle,
@@ -426,7 +428,7 @@ export class SessionManager {
     const sessionId = explicitSessionId ?? nanoid(16);
     const state: SessionState = {
       sessionId,
-      kind,
+      kind: normalizedSessionKind(kind),
       stateRevision: 0,
       cwd,
       workspace: { root: cwd, kind: "main" },
@@ -1121,16 +1123,15 @@ export class SessionManager {
   }
 
   resume(sessionId: string): SessionBundle {
-    return this.resumeWithTranscriptMode(sessionId, false);
+    return this.resumeWithTranscriptMode(sessionId, "audit");
   }
 
   /**
-   * Resume a model run with a bounded active replay for large Pet transcripts
-   * that already contain a full-history archive boundary. Audit/detail callers
-   * continue to use resume() and receive every persisted event.
+   * A behavior profile may replay the active context after a verified archive
+   * boundary. Audit and detail readers use resume() for the full event history.
    */
-  resumeForRun(sessionId: string): SessionBundle {
-    return this.resumeWithTranscriptMode(sessionId, true);
+  resumeForRun(sessionId: string, replay: "full" | "after-archive" = "full"): SessionBundle {
+    return this.resumeWithTranscriptMode(sessionId, replay);
   }
 
   /** Prepare only this manager's previously loaded, full-length native replay. */
@@ -1139,7 +1140,10 @@ export class SessionManager {
     this.runTranscriptCache.prepareNextRun(join(this.sessionsDir, sessionId, "transcript.jsonl"));
   }
 
-  private resumeWithTranscriptMode(sessionId: string, contextOnly: boolean): SessionBundle {
+  private resumeWithTranscriptMode(
+    sessionId: string,
+    replay: "audit" | "full" | "after-archive",
+  ): SessionBundle {
     assertSafeSessionId(sessionId);
     const processLocal = this.processLocalBundle(sessionId);
     if (processLocal) {
@@ -1182,11 +1186,11 @@ export class SessionManager {
     }
     state.kind = normalizedSessionKind(state.kind);
     const transcript =
-      contextOnly && state.kind === "pet"
+      replay === "after-archive"
         ? Transcript.loadContextFromFile(transcriptFile)
         : Transcript.loadFromFile(
             transcriptFile,
-            contextOnly ? this.runTranscriptCache : undefined,
+            replay === "full" ? this.runTranscriptCache : undefined,
           );
 
     state.status = "active";
@@ -1645,6 +1649,13 @@ export class SessionManager {
     return false;
   }
 
+  goalQuestionWasClosed(sessionId: string, goal: GoalConfig, question: string): boolean {
+    const lifecycle = this.readSessionState(sessionId)?.goalLifecycle;
+    return (
+      !!lifecycle && lifecycle.goalId === goal.goalId && goalQuestionWasClosed(lifecycle, question)
+    );
+  }
+
   /**
    * Record (or, with an empty `detail`, clear) the question the user has not
    * answered yet, on the expected concrete Goal version while it is active or
@@ -1672,7 +1683,16 @@ export class SessionManager {
         rebaseLiveState(state, latest);
         return false;
       }
-      latest.goalLifecycle = withGoalWaitDetail(lifecycle, detail);
+      if (
+        detail.question &&
+        !detail.question.answer &&
+        goalQuestionWasClosed(lifecycle, detail.question.text)
+      )
+        return false;
+      const closedText =
+        expectedOpenText ?? (lifecycle.question?.answer ? lifecycle.question.text : undefined);
+      const next = withGoalWaitDetail(lifecycle, detail);
+      latest.goalLifecycle = closedText ? rememberClosedGoalQuestion(next, closedText) : next;
       hydrateGoalLifecycle(latest);
       const result = this.saveStateAttempt(latest);
       if (result.ok) {

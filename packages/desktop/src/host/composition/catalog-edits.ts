@@ -1,20 +1,28 @@
 import { requireRendererProjectPrimary } from "../../main/renderer-project-path.js";
 import { stageSourceUploads, discardStagedUploads } from "../../main/sources-service.js";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
-import type { CatalogEdit, CatalogEdits } from "../../shared/catalog-edits.js";
+import type { CatalogEdit, CatalogEdits, StoredCatalogEdit } from "../../shared/catalog-edits.js";
 import type { BusinessGrant, BusinessMethods } from "./business-calls.js";
+export async function commitCatalogEdit<K extends StoredCatalogEdit>(
+  storage: Promise<StateStorage>,
+  name: K,
+  input: CatalogEdits[K]["input"],
+  grant: Pick<BusinessGrant, "permit" | "assertCurrent">,
+): Promise<CatalogEdits[K]["result"]> {
+  const db = await storage;
+  grant.assertCurrent();
+  const reply = await db.request<{ result: CatalogEdits[K]["result"] }>(name, {
+    input,
+    permit: grant.permit,
+  });
+  if (!reply) throw new Error("Catalog storage unavailable");
+  return reply.result;
+}
+
 export function catalogEdits(storage: Promise<StateStorage>) {
-  function route<K extends CatalogEdit>(name: K) {
-    return async (input: CatalogEdits[K]["input"], grant: BusinessGrant) => {
-      const db = await storage;
-      grant.assertCurrent();
-      const reply = await db.request<{ result: CatalogEdits[K]["result"] }>(name, {
-        input,
-        permit: grant.permit,
-      });
-      if (!reply) throw new Error("Catalog storage unavailable");
-      return reply.result;
-    };
+  function route<K extends StoredCatalogEdit>(name: K) {
+    return (input: CatalogEdits[K]["input"], grant: BusinessGrant) =>
+      commitCatalogEdit(storage, name, input, grant);
   }
   return {
     "capabilities/setEnabled": route("capabilities/setEnabled"),

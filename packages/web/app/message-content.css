@@ -108,6 +108,23 @@
   white-space: pre;
   tab-size: 2;
 }
+.message-code-block .hljs-comment,
+.message-code-block .hljs-quote {
+  color: var(--muted);
+  font-style: italic;
+}
+.message-code-block :is(.hljs-keyword, .hljs-selector-tag, .hljs-deletion, .hljs-literal) {
+  color: light-dark(#a62741, #ff9aa1);
+}
+.message-code-block :is(.hljs-string, .hljs-regexp, .hljs-addition, .hljs-attr) {
+  color: light-dark(#17664a, #86dab6);
+}
+.message-code-block :is(.hljs-number, .hljs-built_in, .hljs-variable, .hljs-symbol) {
+  color: light-dark(#155ca2, #89bfff);
+}
+.message-code-block :is(.hljs-title, .hljs-type, .hljs-section, .hljs-name) {
+  color: light-dark(#7441a0, #c9a5ff);
+}
 .message-code-block pre code {
   font-size: 12px;
 }

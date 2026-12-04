@@ -120,20 +120,38 @@ function nodeText(value: React.ReactNode): string {
   return "";
 }
 
+// Highlight only settled, labelled fences. The literal code remains visible while
+// grammars load, for oversized blocks and if this tab outlives its asset bundle.
+const HighlightCode = React.lazy(() =>
+  import("./code-highlight.js").catch(() => ({
+    default: ({ text }: { language: string; text: string }) => <code>{text}</code>,
+  })),
+);
+const maxHighlightLength = 32 * 1024;
+
 function CodeBlock({ children }: { children?: React.ReactNode }) {
   const code = React.Children.toArray(children).find((child) => React.isValidElement(child));
   const className = React.isValidElement<{ className?: string }>(code)
     ? (code.props.className ?? "")
     : "";
-  const language = className.match(/(?:^|\s)language-([\w+-]+)/)?.[1] ?? "代码";
-  const source = nodeText(children).replace(/\n$/, "");
+  const language = className.match(/(?:^|\s)language-([\w+-]+)/)?.[1];
+  const text = nodeText(children);
+  const source = text.replace(/\n$/, "");
   return (
     <div className="message-code-block">
       <div className="message-code-heading">
-        <span>{language}</span>
+        <span>{language ?? "代码"}</span>
         <MessageCopyButton text={source} label="复制代码" />
       </div>
-      <pre tabIndex={0}>{children}</pre>
+      <pre tabIndex={0}>
+        {language && text.length <= maxHighlightLength ? (
+          <React.Suspense fallback={children}>
+            <HighlightCode language={language.toLowerCase()} text={text} />
+          </React.Suspense>
+        ) : (
+          children
+        )}
+      </pre>
     </div>
   );
 }

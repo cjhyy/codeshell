@@ -6,6 +6,7 @@
  * consumers should import from `@cjhyy/code-shell-core` instead.
  */
 
+export { composeRunSystemPrompt } from "./engine/run-context.js";
 export {
   ModelTraceStore,
   DEFAULT_MODEL_TRACE_CONFIG,

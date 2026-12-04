@@ -147,7 +147,7 @@ export async function runLongTaskClosureTurn(
         (await host.options.longTasks?.context()) as PetLongTaskContext | undefined,
       ),
     };
-    const personalization = await host.currentPersonalization();
+    const stableContext = await host.currentVoiceContext();
     const contextInput = await host.prepareWorldContextInput(
       {
         message: task.objective,
@@ -163,7 +163,6 @@ export async function runLongTaskClosureTurn(
       generation: snapshot.generation,
       observedAt: snapshot.observedAt,
       workerState: snapshot.workerState,
-      ...(personalization ? { personalization } : {}),
       ...recall,
       contextAssociation: contextAssociationFor(contextInput),
       ...(task.completionTarget
@@ -223,6 +222,7 @@ export async function runLongTaskClosureTurn(
         petRuntimeContext: runtimeContext,
         petWorkspaces,
         profileParams: {
+          stableContext,
           runtimeContext,
           workspaces: petWorkspaces,
           reusableSessions: petReusableSessions,

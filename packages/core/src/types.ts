@@ -939,7 +939,7 @@ type StreamEventPayload =
       waiting?: {
         kind: "background_work";
         sinceMs: number;
-        tasks?: Array<{ kind: string; label: string }>;
+        tasks?: Array<{ kind: string; label: string; id?: string }>;
       };
       /**
        * Goal-level accounting as of `atMs`: `rounds` (= `round`) counts judged

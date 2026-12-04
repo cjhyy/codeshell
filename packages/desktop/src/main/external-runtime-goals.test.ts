@@ -841,6 +841,54 @@ describe("external Goal questions", () => {
     expect(ask(next, { question: "另一个新问题？" })).toMatchObject({ ok: true });
   });
 
+  test("closed questions survive several Host restarts, and a replacement goal can ask afresh", () => {
+    let run = goals.start(sessionId, "prepare release")!;
+    for (const question of ["Which track?", "Which date?"]) {
+      expect(ask(run, { question }).ok).toBe(true);
+      goals.userReplied(sessionId);
+      goals.end(run);
+      goals = new ExternalRuntimeGoals(
+        (_id, event) => events.push(event),
+        () => now,
+      );
+      run = goals.start(sessionId)!;
+    }
+    for (const text of ["  WHICH  TRACK?  ", "Which date?"]) {
+      expect(ask(run, { question: text })).toMatchObject({
+        ok: false,
+        message: expect.stringContaining("Do not ask it again"),
+      });
+    }
+    const saved = manager.readSessionState(sessionId)!.goalLifecycle!;
+    expect(saved.closedQuestionKeys).toHaveLength(2);
+    for (const key of saved.closedQuestionKeys!) expect(key).toMatch(/^[a-f0-9]{64}$/);
+    goals.end(run);
+    const replacement = goals.start(sessionId, "a separate release")!;
+    expect(ask(replacement, { question: "Which track?" }).ok).toBe(true);
+  });
+
+  test("keeps the latest eight distinct answered questions after a restart", () => {
+    let run = goals.start(sessionId, "prepare release")!;
+    for (let n = 0; n < 9; n++) {
+      expect(ask(run, { question: `Which date for track ${n}?` }).ok).toBe(true);
+      goals.userReplied(sessionId);
+      goals.end(run);
+      run = goals.start(sessionId)!;
+    }
+    goals.end(run);
+    goals = new ExternalRuntimeGoals(
+      (_id, event) => events.push(event),
+      () => now,
+    );
+    run = goals.start(sessionId)!;
+    const saved = manager.readSessionState(sessionId)!.goalLifecycle!;
+    expect(saved.closedQuestionKeys).toHaveLength(8);
+    for (let n = 1; n < 9; n++) {
+      expect(ask(run, { question: `Which date for track ${n}?` }).ok).toBe(false);
+    }
+    expect(ask(run, { question: "Which date for track 0?" }).ok).toBe(true);
+  });
+
   test("an unanswered question is kept; a different one does not replace it", () => {
     const first = goals.start(sessionId, "发布")!;
     expect(ask(first, { question: "发 rc 还是正式版？", options: ["rc", "正式版"] })).toMatchObject(
