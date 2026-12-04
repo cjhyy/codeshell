@@ -53,9 +53,26 @@ export function ComposerInput({
       document.getElementById(list + "-" + index)?.scrollIntoView({ block: "nearest" });
   }, [index, list]);
 
+  const canMention = !!skills?.length || !!workspace;
+  // A newly authenticated Hub can resolve its workspace after the user has started typing.
+  React.useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (
+      !canMention ||
+      !input ||
+      document.activeElement !== input ||
+      composing.current ||
+      input.selectionStart !== input.selectionEnd ||
+      !detectMention(input.value, input.selectionStart)
+    )
+      return;
+    setSelected(0);
+    setCursor({ scope, text: input.value, at: input.selectionStart });
+  }, [scope, canMention, inputRef]);
+
   function track(input: HTMLTextAreaElement) {
     if (
-      (!skills?.length && !workspace) ||
+      !canMention ||
       composing.current ||
       input.selectionStart !== input.selectionEnd ||
       !detectMention(input.value, input.selectionStart)
