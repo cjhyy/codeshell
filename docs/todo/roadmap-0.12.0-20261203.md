@@ -651,7 +651,8 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 - **RL-4（待 CI）**：[电脑操作升级提示 #568](https://github.com/cjhyy/codeshell/pull/568)。两个真实 macOS Electron 进程先后打开同一旧配置，验证仅逐应用授权时保持关闭、读取提示不会改配置、选择保持关闭后重启仍有效。
 - **RL-5（阶段证据）**：[多平台文件行号验收 #535](https://github.com/cjhyy/codeshell/pull/535) 已合入。提交 `4379848fe` 的[五项验收](https://github.com/cjhyy/codeshell/actions/runs/47180869076) 全绿，覆盖 macOS、Windows、Linux 原生界面、独立安装的 Windows NSIS 和 Web。正式候选仍须复跑，另按许可条件验收 macOS 录屏。
 - **RL-5**：这个检查只能手动触发，最后一次全绿是在 rc.1 之前。还要补上 rc.1 时放行的录屏权限缺口。
-- **RL-9**：仓库现在没开 Dependabot 告警，没有 code scanning，也没有依赖审计门禁。
+- **RL-9（发布依赖）**：Dependabot 告警已在仓库开启。发布与恢复发布均按原始提交检查锁文件，高危或严重告警会阻止发布。初次执行检查了四份锁文件：手机为零，根锁有 42 条高危公告，桌面 Core 与实验室锁各有 1 条。发布回归 37 项通过。升级飞书及 Discord SDK 后，生产锁中的 Axios 12 条和 Undici 5 条高危公告已消除，两个已编译适配器在本地完成鉴权或取频道并发出测试消息，39 项回归通过。[发布门禁 #623](https://github.com/cjhyy/codeshell/pull/623) · [网关修复 #625](https://github.com/cjhyy/codeshell/pull/625)
+- **RL-9（代码扫描，待 CI）**：默认 Swift 扫描无法自动构建两个独立可执行文件。改为显式编译原生辅助程序和窗口探针，本机已生成两个 arm64 Mach-O；同一工作流还扫描 Actions、JavaScript/TypeScript、Python 和 Ruby。五种语言的线上结果待核对。[CodeQL #624](https://github.com/cjhyy/codeshell/pull/624)
 
 ### 7.2 正式候选包验收清单
 
