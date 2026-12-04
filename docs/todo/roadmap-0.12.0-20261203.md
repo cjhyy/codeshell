@@ -332,7 +332,7 @@
 | MI-14 | 侧栏和磁盘两套归档标志不同步：先出设计                                        | M    |                                    |
 
 - **MI-4** 真实 macOS 桌面验收中，用户消息在两条恢复的任务汇报之间得到回复；合并主线后复测，325 项定向测试与 12 个工作区类型检查均通过。真实微信送达仍待验收。[用户消息优先 #515](https://github.com/cjhyy/codeshell/pull/515)
-- **MI-7** [即时派活设计 #514](https://github.com/cjhyy/codeshell/pull/514) 已通过 14 项必需 CI 并合入主分支。实现已验证并发重试只启动一次、同编号更改参数被拒绝、启动回包丢失后按原消息核对。真实 macOS Electron 中让 Mimi 暂缓回复后，工作会话已经开始执行，再次投递同一输入只返回原任务。在原任务运行时追加的消息已由同一工作会话执行。外部运行时回归验证取消原输入后，已受理的下一条输入仍会执行；296 项定向测试通过。后续独立一轮的真实 Electron 验证中，用户可查询刚才派出的原任务。原生队列支持按版本修正和撤回，保留工作简报、附件和其余任务；这批变更另有 121 项测试通过，含架构预算检查。任务列表取消只影响原输入，139 项相关测试通过。四组独立进程退出再启动验证了登记、交接状态不明、目标已接收和已写回执；有证据时找回原任务，状态不明时不重复启动。[即时派活实现 #566](https://github.com/cjhyy/codeshell/pull/566)
+- **MI-7** [即时派活设计 #514](https://github.com/cjhyy/codeshell/pull/514) 已通过 14 项必需 CI 并合入主分支。实现已验证并发重试只启动一次、同编号更改参数被拒绝、启动回包丢失后按原消息核对。真实 macOS Electron 中让 Mimi 暂缓回复后，工作会话已经开始执行，再次投递同一输入只返回原任务。在原任务运行时追加的消息已由同一工作会话执行。外部运行时回归验证取消原输入后，已受理的下一条输入仍会执行；296 项定向测试通过。后续独立一轮的真实 Electron 验证中，用户可查询刚才派出的原任务。原生队列支持按版本修正和撤回，保留工作简报、附件和其余任务；这批变更另有 121 项测试通过，含架构预算检查。任务列表取消只影响原输入，139 项相关测试通过。四组独立进程退出再启动验证了登记、交接状态不明、目标已接收和已写回执；有证据时找回原任务，状态不明时不重复启动。[即时派活实现 #566](https://github.com/cjhyy/codeshell/pull/566)。与 MI-4 新版本合并后，405 项定向用例通过，实际 Electron 重测启动、找回和追加均通过。
 - **MI-7（预计时长）**：已接上用户优先队列和任务中心更新。真实 macOS Electron 上，Mimi 回复前启动的任务将模型提供的 12 分钟估时写入原任务账本，重投同一输入仍只有一次执行，后续查询和追加均指向原会话。两组隔离回归分别通过 150 项和 332 项。[即时派活 #566](https://github.com/cjhyy/codeshell/pull/566)
 - **MI-2**：补 PLAN 3.6 缺的测试：桌面层的启动用例、带插话的 Engine 回放、`verify-offline.py` 的三个新场景。
 - **MI-5、MI-6（已实现）**：[插话与气泡 #529](https://github.com/cjhyy/codeshell/pull/529) 已合入。worker 确认可接收后消费一次；macOS 主窗口和独立 Mimi 窗口都显示“已合并”，重载后追加气泡各保留一条。
@@ -391,6 +391,8 @@
 - **CT-5**：要删的有 `resources/chrome-extension/`、`src/chrome-extension/`、扩展的构建和冒烟脚本，以及 `main/browser-runtime/` 里的 `chrome-extension-*`、`chrome-native-*`。删之前确认电脑操控读 Chrome 不依赖它们。
 
 - **CT-6 到 CT-11（2026-12-04 新增）**：对照 Codex 26.1123 内置浏览器找出的差距，方案见 [内置浏览器：对照 Codex 的改进项](builtin-browser-codex-learnings-20261204.md)。CT-3 建议排在 CT-7 之后，复用接管卡。
+
+- **CT-6（待 CI 和真实模型验收）**：真实 Electron 从普通点击启动 4 MiB 限速下载。停止本轮并关闭后台标签后，下载在 48.6 秒完成，文件哈希与源内容一致，原会话收到路径。另一会话不能读取或取消；用户取消和删除会话均清理未完成文件。204 项定向测试、49 项驱动回归通过。[长下载 #641](https://github.com/cjhyy/codeshell/pull/641)
 
 - **CT-9（待 CI 与真实模型）**：原生会话、Codex 和 Claude Code 共用浏览器与桌面的确认说明。229 项原生及外部会话回归通过。[操作确认说明 #639](https://github.com/cjhyy/codeshell/pull/639)
 - **CT-11（待 CI 与真实模型）**：macOS Electron 的后台和面板各实测四类弹窗。alert、confirm 可通过当前弹窗编号处理；prompt、beforeunload 在本运行时没有保留可操作的弹窗。触发弹窗的点击只执行一次，后台窗口恢复隐藏，八种情况之后均可重新读取和点击。199 项工具和宿主测试、41 项驱动回归通过。[网页弹窗 #640](https://github.com/cjhyy/codeshell/pull/640)
@@ -661,7 +663,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 
 - **RL-1**：
   - macOS：Developer ID 已启用。rc.6 的 Intel 和 Apple Silicon 应用均已通过深度签名校验、Developer ID 身份校验、公证票据和 Gatekeeper 检查。该次运行只构建候选包，发布步骤已跳过。[签名构建回执](https://github.com/cjhyy/codeshell/actions/runs/47282808981)
-  - macOS 换签：已核对公开的 0.10.1 与 rc.5 Apple Silicon 安装包，两者均要求原自签名证书。使用原始应用检查 rc.6 时，0.10.1 返回手动安装；公开版 rc.5 下载完成，点击安装后报签名错误。已在原版 rc.5 的工作台看到“失败”和原生签名错误；手动替换、重开与目标包 SHA-256 核对通过。[公开 rc.5 完整回执](https://github.com/cjhyy/codeshell/actions/runs/47347860811)。公开版 0.10.1 的工作台已显示「下载页」入口，手动替换重开后与目标包哈希一致。[公开 0.10.1 完整回执](https://github.com/cjhyy/codeshell/actions/runs/47347860064)。相同 Developer ID 的 rc.5 重建包已由 Squirrel 原地升级至 rc.6，目标文件 SHA-256 完全一致，保留原用户配置标记。[签名版应用内升级](https://github.com/cjhyy/codeshell/actions/runs/47331674690) · [原包验收 #633](https://github.com/cjhyy/codeshell/pull/633)
+  - macOS 换签：已核对公开的 0.10.1 与 rc.5 Apple Silicon 安装包，两者均要求原自签名证书。使用原始应用检查 rc.6 时，0.10.1 返回手动安装；公开版 rc.5 下载完成，点击安装后报签名错误。已在原版 rc.5 的工作台看到“失败”和原生签名错误；手动替换、重开与目标包 SHA-256 核对通过。[公开 rc.5 完整回执](https://github.com/cjhyy/codeshell/actions/runs/47347860811)。公开版 0.10.1 的工作台已显示「下载页」入口，手动替换重开后与目标包哈希一致。[公开 0.10.1 完整回执](https://github.com/cjhyy/codeshell/actions/runs/47347860064)。相同 Developer ID 的 rc.5 重建包已由 Squirrel 原地升级至 rc.6，目标文件 SHA-256 完全一致，保留原用户配置标记。[签名版应用内升级](https://github.com/cjhyy/codeshell/actions/runs/47331674690) · [同签名复测与安装后哈希](https://github.com/cjhyy/codeshell/actions/runs/47356307517) · [原包验收 #633](https://github.com/cjhyy/codeshell/pull/633)
   - 签名主体变了，系统里的辅助功能、录屏授权要重新给（包括 CodeShell Computer Use.app），和 RL-4 的升级提示一起做。
   - Windows 不签名（D22），发布说明里的 SmartScreen 提示保留。
   - [发布保护与官网下载说明 #634](https://github.com/cjhyy/codeshell/pull/634)：标签构建缺少 Developer ID 时终止，恢复发版校验原构建公证步骤。普通发版和恢复发版共用标签中的安装说明。官网已在 1440、390 像素宽的 Chromium 中验证可展开升级步骤并访问正确的下载地址；30 项签名与恢复回归通过。
