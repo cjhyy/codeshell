@@ -158,6 +158,7 @@ export type BackgroundWorkInfo =
       worktreePath?: string;
       worktreeBranch?: string;
       worktreeBaseRef?: string;
+      hasWorktreeDelivery?: true;
       worktreeCleanup?: "auto" | "keep" | "detach" | "discard";
       worktreeLifecycle?: "running" | "kept" | "detached" | "discarded" | "cleanup-failed";
     }>;
