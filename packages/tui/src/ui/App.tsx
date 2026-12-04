@@ -26,6 +26,7 @@ import { ChatMessageList, isSelectableChatEntry } from "./components/ChatMessage
 import { FullscreenModeContext, INITIAL_FULLSCREEN_MODE } from "./fullscreen-mode.js";
 import { AgentClient } from "@cjhyy/code-shell-core";
 import { formatUsageCost } from "@cjhyy/code-shell-core";
+import { useVoiceInput } from "./hooks/useVoiceInput.js";
 import { useSessionUsage } from "./hooks/useSessionUsage.js";
 import { useRunStart } from "./hooks/useRunStart.js";
 import { PermissionPrompt } from "./components/PermissionPrompt.js";
@@ -274,6 +275,12 @@ export function App({
   // handleStreamEvent is memoized without sessionId in its deps; reading from
   // a ref avoids re-creating the handler on every session change.
   const sidRef = useRef<string | undefined>(initialSessionId);
+  const { voiceInput, revision: dictationRevision } = useVoiceInput(
+    cwd,
+    sessionId,
+    sidRef,
+    setInput,
+  );
   const setSessionId = useCallback(
     (next: string) => {
       // The first authoritative id belongs to the already-rendered run.
@@ -1900,6 +1907,7 @@ export function App({
         sessionId,
         setSessionId,
         queryGuard,
+        voiceInput,
         addStatus,
         addMessage,
         setNextContext: (text: string) => {
@@ -2086,6 +2094,7 @@ export function App({
       sessionId,
       setSessionId,
       currentEffort,
+      voiceInput,
       tasks,
       clearTaskSnapshots,
       exit,
@@ -2258,6 +2267,7 @@ export function App({
         queuedInputs={queuedInputs}
         input={input}
         setInput={setInput}
+        dictationRevision={dictationRevision}
         handleSubmit={handleSubmit}
         commands={commandDefs}
         isRunning={isRunning}

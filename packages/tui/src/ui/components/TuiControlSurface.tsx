@@ -63,6 +63,7 @@ interface TuiControlSurfaceProps {
   queuedInputs: string[];
   input: string;
   setInput: Dispatch<SetStateAction<string>>;
+  dictationRevision?: number;
   handleSubmit: (input: string) => void;
   commands: CommandDef[];
   isRunning: boolean;
@@ -106,6 +107,7 @@ export const TuiControlSurface = memo(function TuiControlSurface(props: TuiContr
     queuedInputs,
     input,
     setInput,
+    dictationRevision,
     handleSubmit,
     commands,
     isRunning,
@@ -388,6 +390,7 @@ export const TuiControlSurface = memo(function TuiControlSurface(props: TuiContr
       <CommandInput
         value={input}
         onChange={setInput}
+        dictationRevision={dictationRevision}
         onSubmit={handleSubmit}
         commands={commands}
         placeholder={isRunning ? "Interrupt… (Ctrl+C to cancel)" : undefined}
