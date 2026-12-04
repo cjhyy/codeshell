@@ -10,6 +10,12 @@ on:
   # showed the tests were fine and the invocation size was not.
   workflow_dispatch:
 
+# Only the latest revision of a PR needs its required checks. Each main push
+# keeps its own run because release validation looks up the exact commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # Standard §S7 + Gate 4: the gates this workflow protects are
 #   - safety guards (engine-bypass scan, sandbox tests, SSRF tests)
 #   - correctness (chat-session isolation, cwd consistency)
