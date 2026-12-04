@@ -17,6 +17,7 @@ import {
 } from "./server.js";
 
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
+import { workbenchCatalogEdits } from "../../host/composition/workbench-catalog-edits.js";
 import { workbenchSettings } from "../../host/composition/workbench-settings.js";
 import { claimBusinessCommit } from "../../host/composition/business-calls.js";
 
@@ -697,4 +698,63 @@ test("workbench settings commit under their document and session grant and await
   expect(commits).toEqual([user]);
   expect(receipts).toHaveLength(1);
   service.close();
+});
+
+test("catalog grants exclude native pickers and revoke uncommitted document and session edits", async () => {
+  const commits: string[] = [];
+  const gates: Array<() => void> = [];
+  const db = {
+    async request(name: string, { permit }: { permit: Int32Array }) {
+      await new Promise<void>((resolve) => gates.push(resolve));
+      claimBusinessCommit(permit);
+      commits.push(name);
+      return { result: { ok: true } };
+    },
+  } as unknown as StateStorage;
+  const methods = new Map<string, DesktopHostMethod>();
+  const server = new DesktopHostServer("test", methods);
+  for (const [name, route] of workbenchCatalogEdits(
+    Promise.resolve(db),
+    async () => ({ sessions: [], nextCursor: null }),
+    (ctx) => server.reserveDocumentCommit(ctx.identity, ctx),
+  ))
+    methods.set(name, route);
+  const port = connect(server, frame(9));
+  expect(methods.has("sources/uploadPicked")).toBe(false);
+  port.request(1, "sources/bind", { projectId: "fixture", binding: {}, cwd: "/arbitrary" });
+  port.request(2, "capabilities/setOverride", {
+    target: { cwd: "/arbitrary" },
+    id: "task",
+    state: "on",
+  });
+  port.request(3, "capabilities/setEnabled", {
+    scope: "user",
+    target: { projectId: "fixture" },
+    id: "task",
+    on: true,
+  });
+  const scoped = { target: { sessionId }, id: "task", state: "off" };
+  port.request(4, "capabilities/setOverride", scoped);
+  await tick();
+  for (const id of [1, 2, 3]) expect(port.responses(id)[0]?.error?.code).toBe(-32602);
+  expect(port.responses(4)[0]?.error?.code).toBe(revoked);
+  expect(gates).toHaveLength(0);
+  server.setOwner(sessionId, 9);
+  port.request(5, "capabilities/setOverride", scoped);
+  await tick();
+  server.setOwner(sessionId, 10);
+  gates.shift()!();
+  await tick();
+  expect(port.responses(5)[0]?.error?.code).toBe(revoked);
+  port.request(6, "models/saveEntry", { entry: { id: "fixture" } });
+  await tick();
+  gates.shift()!();
+  await tick();
+  expect(port.responses(6)[0]?.result).toEqual({ ok: true });
+  port.request(7, "sources/delete", { id: "fixture" });
+  await tick();
+  connect(server, frame(9, 2));
+  gates.shift()!();
+  await tick();
+  expect(commits).toEqual(["models/saveEntry"]);
 });

@@ -1,3 +1,4 @@
+import type { CatalogEdits, StoredCatalogEdit } from "../shared/catalog-edits.js";
 import { createCcRoomReads } from "./cc-room-reads.js";
 import { createConfigurationReads } from "./configuration-reads.js";
 import { DesktopHostIpc } from "../shared/desktop-host-protocol";
@@ -566,6 +567,14 @@ function externalRequest<T>(
 }
 
 const configurationHost = desktopHostRoutes.configuration === "host" ? desktopHost : undefined;
+function editCatalog<K extends StoredCatalogEdit>(
+  method: K,
+  input: CatalogEdits[K]["input"],
+  legacy: () => Promise<CatalogEdits[K]["result"]>,
+) {
+  return configurationHost ? configurationHost.editCatalog(method, input, legacy) : legacy();
+}
+
 function routeTerminal<K extends keyof TerminalCommands>(
   method: K,
   params: TerminalCommands[K]["input"],
@@ -1138,12 +1147,20 @@ contextBridge.exposeInMainWorld("codeshell", {
     id: string,
     on: boolean,
     opts?: { scope?: "user" | "project" },
-  ) => ipcRenderer.invoke("capabilities:setEnabled", target, id, on, opts),
+  ) => {
+    const scope = opts?.scope ?? "user";
+    const legacy = () => ipcRenderer.invoke("capabilities:setEnabled", target, id, on, opts);
+    if (scope === "user" && target === null)
+      return editCatalog("capabilities/setEnabled", { scope, target, id, on: Boolean(on) }, legacy);
+    if (scope === "project" && target)
+      return editCatalog("capabilities/setEnabled", { scope, target, id, on: Boolean(on) }, legacy);
+    return Promise.reject(new Error("Invalid capability scope or target"));
+  },
   setCapabilityOverride: (
     target: RendererConfigurationTarget,
     id: string,
     state: "inherit" | "on" | "off",
-  ) => ipcRenderer.invoke("capabilities:setOverride", target, id, state),
+  ) => editCatalog("capabilities/setOverride", { target, id, state }, () => ipcRenderer.invoke("capabilities:setOverride", target, id, state)),
   linkedFileSources: {
     snapshot: (projectId: string) => ipcRenderer.invoke("sources:linkedFiles:snapshot", projectId),
     add: (
@@ -1166,18 +1183,18 @@ contextBridge.exposeInMainWorld("codeshell", {
       ipcRenderer.invoke("sources:collections:delete", id, revision),
   },
   saveSourceCatalog: (definition: import("@cjhyy/code-shell-core").SourceDefinition) =>
-    ipcRenderer.invoke("sources:catalogSave", definition),
-  deleteSourceCatalog: (id: string) => ipcRenderer.invoke("sources:catalogDelete", id),
+    editCatalog("sources/save", { definition }, () => ipcRenderer.invoke("sources:catalogSave", definition)),
+  deleteSourceCatalog: (id: string) => editCatalog("sources/delete", { id }, () => ipcRenderer.invoke("sources:catalogDelete", id)),
   bindProjectSource: (
     projectId: string,
     binding: import("@cjhyy/code-shell-core").WorkspaceSourceBinding,
-  ) => ipcRenderer.invoke("sources:bindProject", projectId, binding),
+  ) => editCatalog("sources/bind", { projectId, binding }, () => ipcRenderer.invoke("sources:bindProject", projectId, binding)),
   unbindProjectSource: (projectId: string, sourceId: string) =>
-    ipcRenderer.invoke("sources:unbindProject", projectId, sourceId),
+    editCatalog("sources/unbind", { projectId, sourceId }, () => ipcRenderer.invoke("sources:unbindProject", projectId, sourceId)),
   pickAndUploadProjectSources: (projectId: string) =>
     ipcRenderer.invoke("sources:pickAndUploadProject", projectId),
   deleteProjectUpload: (projectId: string, name: string) =>
-    ipcRenderer.invoke("sources:deleteProjectUpload", projectId, name),
+    editCatalog("sources/deleteUpload", { projectId, name }, () => ipcRenderer.invoke("sources:deleteProjectUpload", projectId, name)),
   activateProfile: (target: RendererConfigurationTarget, name: string) =>
     ipcRenderer.invoke("profiles:activate", target, name),
   deactivateProfile: (target: RendererConfigurationTarget) =>
@@ -1384,8 +1401,8 @@ contextBridge.exposeInMainWorld("codeshell", {
   invalidateMcpProbeCache: (name?: string) => ipcRenderer.invoke("mcp:invalidate", name),
   probeSearch: (input: unknown) => ipcRenderer.invoke("search:probe", input),
   probeImage: (input: unknown) => ipcRenderer.invoke("image:probe", input),
-  saveCatalogEntry: (entry: unknown) => ipcRenderer.invoke("catalog:save", entry),
-  deleteCatalogEntry: (id: string) => ipcRenderer.invoke("catalog:delete", id),
+  saveCatalogEntry: (entry: unknown) => editCatalog("models/saveEntry", { entry }, () => ipcRenderer.invoke("catalog:save", entry)),
+  deleteCatalogEntry: (id: string) => editCatalog("models/deleteEntry", { id }, () => ipcRenderer.invoke("catalog:delete", id)),
   setTrust: (path: string, level: "trusted" | "untrusted") =>
     ipcRenderer.invoke("trust:set", path, level),
   notify: (opts: { title: string; body?: string; subtitle?: string }) =>
