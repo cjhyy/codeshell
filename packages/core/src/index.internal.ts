@@ -8,6 +8,7 @@
 
 export {
   ModelTraceStore,
+  isExecutionEventQuery,
   DEFAULT_MODEL_TRACE_CONFIG,
   MODEL_TRACE_CALL_TYPES,
   isModelTraceCallType,
@@ -28,6 +29,9 @@ export {
   type ModelTraceListQuery,
   type ModelTracePage,
   type ModelTraceSessionSummary,
+  type ExecutionEventQuery,
+  type ExecutionEventSummary,
+  type ExecutionEventPage,
   type ModelTraceSessionPage,
   type ModelTraceEvent,
   type ModelTraceEventInput,

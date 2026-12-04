@@ -161,6 +161,22 @@ export interface ModelTraceEvent {
   error?: string;
   parentId?: string;
 }
+/** A missing traceId lists recorded lifecycle spans. An exact traceId opens its event timeline. */
+export interface ExecutionEventQuery {
+  withoutSession?: boolean;
+  traceId?: string;
+  sessionId?: string;
+  cursor?: string;
+  limit?: number;
+}
+export type ExecutionEventSummary = Pick<
+  ModelTraceEvent,
+  "id" | "traceId" | "runId" | "sessionId" | "kind" | "name" | "startedAt" | "endedAt" | "status"
+>;
+export interface ExecutionEventPage {
+  items: ExecutionEventSummary[];
+  nextCursor?: string;
+}
 export type ModelTraceEventInput = Omit<
   ModelTraceEvent,
   "id" | "traceId" | "inputState" | "outputState"

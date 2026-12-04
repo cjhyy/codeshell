@@ -187,6 +187,18 @@ try {
     output: { data: { mimeType: "audio/wav", bytes: 1234 } },
     attempts: [],
   });
+  traces.writeEvent({
+    id: "lifecycle-span",
+    traceId: "event-only-run",
+    sessionId,
+    kind: "lifecycle",
+    name: "execution",
+    status: "cancelled",
+    startedAt: now,
+    endedAt: now + 14,
+    inputState: "not-recorded",
+    outputState: "not-recorded",
+  });
   app = await launchCodeShellElectron({
     appDir,
     home: isolated.home,
@@ -253,6 +265,13 @@ try {
   await historyPage.getByRole("searchbox").fill("");
   await navigate("执行观测", "执行观测");
   const tracePage = win.locator("[data-model-traces-page]");
+  const lifecycle = tracePage.locator(".cs-execution-history");
+  await lifecycle.getByRole("button", { name: "执行生命周期" }).click();
+  await lifecycle.getByRole("button", { name: "execution · event-only-run" }).click();
+  await lifecycle.getByRole("heading", { name: "事件时间线 · event-only-run" }).waitFor();
+  await lifecycle.getByText(/cancelled · 14 ms/).waitFor();
+  await lifecycle.getByRole("button", { name: "返回执行列表" }).click();
+  await lifecycle.getByRole("button", { name: "执行生命周期" }).click();
   const traceSessions = await win.evaluate(() => window.codeshell.modelTraces.sessions());
   const conversation = traceSessions.items.find(
     (item) => item.sessionId === "activity-file-session",

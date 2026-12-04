@@ -5,7 +5,7 @@ type TraceHistory = ReturnType<typeof createTraceHistoryService>;
 type TraceHistoryApi = {
   [K in keyof TraceHistory]: (
     ...args: Parameters<TraceHistory[K]>
-  ) => ReturnType<TraceHistory[K]> | Promise<ReturnType<TraceHistory[K]>>;
+  ) => ReturnType<TraceHistory[K]> | Promise<Awaited<ReturnType<TraceHistory[K]>>>;
 };
 
 /** Raw prompts and capture policy are available only to native application main frames. */
@@ -30,6 +30,7 @@ export function registerModelTraceIpc(
   };
   handle("modelTraces:list", (service, query) => service.list(query));
   handle("modelTraces:sessions", (service, query) => service.sessions(query));
+  handle("modelTraces:executionEvents", (service, query) => service.executionEvents(query));
   handle("modelTraces:get", (service, id) => service.get(id));
   handle("modelTraces:getConfig", (service) => service.getConfig());
   handle("modelTraces:setConfig", (service, patch) => service.setConfig(patch));
