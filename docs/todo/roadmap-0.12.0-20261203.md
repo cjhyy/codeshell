@@ -388,7 +388,7 @@ P1 前半、N1、方案 A、默认开启都已合入（#434、#436、#438、#441
 | PL-4 | 创作体验：`plugin init / validate / dev / test-hook`、`definePlugin` 示例、写作 skill | M    | PL-2 |
 | PL-5 | 设置里加插件开关（现在只能改 settings.json）；第 06、16 章补上原生插件（D13）         | S–M  |      |
 
-- **PL-2（待 CI）**：[原生插件组合换代 #565](https://github.com/cjhyy/codeshell/pull/565)。真实 Node worker 验证同一进程内安装、撤权、重新批准。同一进程的三个真实会话分别验证新会话、空闲会话和忙会话在轮次边界切换插件工具。77 项运行时、会话与架构测试及 58 项兼容测试通过。
+- **PL-2（已合入）**：[原生插件组合换代 #565](https://github.com/cjhyy/codeshell/pull/565)。真实 Node worker 验证同一进程内安装、撤权、重新批准。同一进程的三个真实会话分别验证新会话、空闲会话和忙会话在轮次边界切换插件工具。77 项运行时、会话与架构测试及 58 项兼容测试通过。
 - **PL-4（待集成）**：[插件作者工具 #576](https://github.com/cjhyy/codeshell/pull/576)，基于 PL-2。四个 CLI 命令、写作技能与两个打包示例已通过真实 Node 验收。开发预览只在临时配置中批准选定目录，本机一次改动从保存到后台逻辑换代为 399 ms。
 
 - **PL-5（已合入）**：[原生插件全局开关 #563](https://github.com/cjhyy/codeshell/pull/563)。已在真实 macOS Electron 界面验证开关持久化、关闭后的运行时状态与项目作用域。架构第 06、16 章已更新，Windows 正式候选验收仍保留。
@@ -540,6 +540,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 - **WE-2（技能提及，待 CI）**：[网页技能提及 #597](https://github.com/cjhyy/codeshell/pull/597)。Web 与桌面复用同一个提及解析器。真实浏览器验证当前工作区已启用技能、句中光标、键盘和点击补全、输入法及实际发送的任务文本。28 个定向测试、Web 和 Desktop 类型检查、10 个包及 60 个类型入口已通过。项目文件提及和斜杠命令仍待实现。
 - **WE-3（账号与 Web 外观，待 CI）**：网页可选同步到账号或仅此设备。使用独立 HTTPS 实例、两个浏览器和原生接口完成 49 次账号请求，验证双向更新、退出换号和并发写入。过期版本实际返回 412，采用远端值后两端一致。网页 75 项定向与架构测试通过。服务全量测试 887 项通过、1 项跳过，旧版数据库备份恢复兼容检查通过。语言与桌面消费仍待完成。[账号服务 #85](https://github.com/cjhyy/codeshell-services/pull/85) · [网页 #601](https://github.com/cjhyy/codeshell/pull/601)
 - **WE-3（网页语言与面板，待 CI）**：账号资料、偏好、导航和外观菜单可随账号或本机使用中英文。两个独立浏览器与原生账号接口完成 58 次 HTTPS 请求，验证语言同步、仅此设备、清除语言后保留主题。已打开面板会收到新的语言与主题，原目录选择和同一面板实例均保留；三个尺寸的 Chromium 回归通过。桌面账号同步和其余网页文案仍待接入。[网页语言 #602](https://github.com/cjhyy/codeshell/pull/602)
+- **WE-3（桌面账号偏好，待 CI）**：两个实际 macOS Electron 工作台与独立浏览器窗口均跟随账号设置，退出后清除账号值。独立窗口只可读取主题与语言。两个 Chromium 会话及原生客户端共同完成 89 次隔离 HTTPS 请求，覆盖并发修改、设备覆盖和跨端还原。钥匙串使用验收替身。98 项定向测试、10 个发布包和 60 个类型入口通过；账号服务已合入，生产部署仍待验收。[桌面 #604](https://github.com/cjhyy/codeshell/pull/604) · [账号服务 #85](https://github.com/cjhyy/codeshell-services/pull/85)
 - **WE-4**：固定一个候选版本测端到端延迟；Linux、Windows 正式包；反向代理；Web 拆包（vite 现在没拆）。
 - **WE-4（拆包与本机反代已验，待 CI）**：[Web 拆包 #593](https://github.com/cjhyy/codeshell/pull/593)。提交 `85c157225` 的首屏 JavaScript 从 gzip 378,385 字节降至 105,183 字节，CSS 从 27,802 降至 13,370 字节。Chromium 在实际 Hub 登录后遇到旧工作台资源 404，可手动刷新并恢复原账号；聊天时未加载终端。以 1,000 个历史目录、每条 16 KiB 附加状态预热后各测五轮，登录并读完历史首页的中位数为直连 101.75 ms、本机 Caddy HTTPS 99.90 ms。两条路径都完成了已认证 WebSocket 握手并返回相同的深页数据。正式 Linux、Windows 包与实体手机弱网仍待验收。
 - **WE-4（安装包验收）**：[跨平台检查 #594](https://github.com/cjhyy/codeshell/pull/594)。Linux arm64 从隔离 npm 安装目录实际启动 `85c157225` 的 Hub，核对四个分包，完成登录、深页历史与 WebSocket 握手。预热后一组五次登录至首页的中位数为 63.02 ms。Windows Server 2022 与 Ubuntu 24.04 x64 已在同一提交 `847424a21` 通过[安装包验收](https://github.com/cjhyy/codeshell/actions/runs/47278106327)。每台均安装 10 个 tarball，登录并读取首页的中位数分别为 128.02 ms、110.06 ms，深页分别为 71.35 ms、20.75 ms。Linux arm64 另已从该功能提交的根 Dockerfile 构建并验证默认入口。最终候选与实体手机弱网仍须复跑。
@@ -622,6 +623,8 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 | RL-8  | 手机：发行签名、上传、商店资料和截图、送审；官网补下载入口                      | M    | 开发者账号、MO-7 |
 | RL-9  | 依赖与安全扫描                                                                  | S    |                  |
 | RL-10 | 发布 0.12.0，然后清理 `TODO.md` 和本路线图                                      | S    | 以上全部         |
+
+**RL-6（候选包验收已提交）**：Windows 和 Linux 将使用已发布的 rc.4，在应用内检查、下载并安装 rc.5，再核对目标安装内容与用户目录。当前运行尚未给出验收结果。0.10.1 升级到正式版须等正式资产就绪。[升级验收 #603](https://github.com/cjhyy/codeshell/pull/603) · [运行记录](https://github.com/cjhyy/codeshell/actions/runs/47289570856)
 
 - **RL-1**：
   - macOS：Developer ID 批下来后换 `release.yml` 的签名密钥，加公证。
