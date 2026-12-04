@@ -281,6 +281,7 @@
 - **HO-8（目录编辑，待 CI）**：真实 macOS Electron 移除九个旧 IPC 处理器后，完成能力开关与项目覆盖、模型目录增删、数据源保存、绑定、解绑、删除及项目上传删除。存储在线程内领取当前文档的一次性许可，断线后区分未发送与结果未知。124 项回归与两套桌面端到端测试通过。[目录编辑 #612](https://github.com/cjhyy/codeshell/pull/612)
 - **HO-8（记忆编辑与 Profile 提升，待 CI）**：工作台的保存、删除、审批、项目提升与手动 Dream 已接入 Host，93 项回归和 7 个真实 Electron 场景通过。Profile 提升的预览与确认也已直连，确认绑定原文档且只可用一次。移除两个旧 IPC 处理器后，真实 Electron 完成四次预览、两次确认，并在另一项目读到两份已确认的记忆。来源文件与 Profile 设置均保持原值，79 项回归通过。[记忆编辑 #613](https://github.com/cjhyy/codeshell/pull/613) · [Profile 提升 #614](https://github.com/cjhyy/codeshell/pull/614)
 - **HO-8（Room 常用操作，待 CI）**：真实 macOS Electron 移除九个旧 IPC 入口后，工作台创建的房间写入磁盘，能列出房间、读取设置，也能按序号或冻结游标翻页。仅观察房间在两个发送入口都拒绝输入且历史不变。打开、发送和审批回复绑定当前文档，57 项回归通过。关联会话、订阅恢复与原生确认仍待迁移。[Room 直连 #615](https://github.com/cjhyy/codeshell/pull/615)
+- **HO-8（关闭房间，待 CI）**：工作台关闭房间或结束会话后，Host 同时撤销各窗口对该房间的转录授权。真实 macOS Electron 移除 11 个旧入口后，两个关闭入口均可用，重新打开仅观察房间时历史文件逐字节一致。5 个测试文件共 50 项通过，包含 Host 进程重启和关闭期间仍在核对目录的订阅。[房间关闭 #621](https://github.com/cjhyy/codeshell/pull/621)
 - **HO-8（会话列表已合入）**：[Hub 和 serve 会话列表 #562](https://github.com/cjhyy/codeshell/pull/562)。已通过 99 项回归，实际 Node 工作线程复测了不同数据根中的同名会话。其余域迁移继续。
 - **HO-8**：
   - 约 240 处“窗口 → 主进程 → Host”的转发改成窗口直连。按域拆 PR：设置写入、目录编辑、记忆、技能和插件、Mimi、Room。
