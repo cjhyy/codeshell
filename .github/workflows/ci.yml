@@ -506,7 +506,7 @@ jobs:
         run: node scripts/run-isolated-node-smoke.mjs scripts/smoke-shared-cron-owner.mjs
       - name: compiled SDK verified Link write lifecycle
         if: matrix.shard == 'core-engine'
-        run: node scripts/run-isolated-node-smoke.mjs scripts/smoke-verified-link-write.mjs
+        run: node scripts/run-isolated-node-smoke.mjs scripts/smoke-verified-link-write.mjs --long-replay
       - name: compiled SDK GitHub Issue close/reopen lifecycle
         if: matrix.shard == 'core-engine'
         run: bun run test:github-issue-state
