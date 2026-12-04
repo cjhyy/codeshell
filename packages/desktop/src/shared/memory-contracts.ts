@@ -30,14 +30,14 @@ export interface MemoryOperations {
   "memory/reject": { input: { name: string }; result: boolean };
   "memory/promote": { input: { cwd: string; name: string }; result: string | null };
   "memory/previewProfilePromotion": {
-    input: { owner: number; value: PreviewProfileMemoryPromotionInput };
+    input: { owner: number | string; value: PreviewProfileMemoryPromotionInput };
     result: ProfileMemoryPromotionReview;
   };
   "memory/commitProfilePromotion": {
-    input: { owner: number; value: CommitProfileMemoryPromotionInput };
+    input: { owner: number | string; value: CommitProfileMemoryPromotionInput };
     result: ProfileMemoryPromotionResult;
   };
-  "memory/discardProfilePromotion": { input: { owner: number }; result: void };
+  "memory/discardProfilePromotion": { input: { owner: number | string }; result: void };
   "memory/dream": {
     input: { level: "user" | "project"; cwd?: string };
     result: { ran: boolean; summary: string };
