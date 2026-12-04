@@ -64,6 +64,7 @@ interface TuiControlSurfaceProps {
   input: string;
   setInput: Dispatch<SetStateAction<string>>;
   dictationRevision?: number;
+  vimEnabled?: boolean;
   handleSubmit: (input: string) => void;
   commands: CommandDef[];
   isRunning: boolean;
@@ -108,6 +109,7 @@ export const TuiControlSurface = memo(function TuiControlSurface(props: TuiContr
     input,
     setInput,
     dictationRevision,
+    vimEnabled,
     handleSubmit,
     commands,
     isRunning,
@@ -388,9 +390,12 @@ export const TuiControlSurface = memo(function TuiControlSurface(props: TuiContr
         </Box>
       )}
       <CommandInput
+        key={vimEnabled ? "vim:" + (sessionId ?? "") : "plain"}
+        running={isRunning}
         value={input}
         onChange={setInput}
         dictationRevision={dictationRevision}
+        vimEnabled={vimEnabled}
         onSubmit={handleSubmit}
         commands={commands}
         placeholder={isRunning ? "Interrupt… (Ctrl+C to cancel)" : undefined}
