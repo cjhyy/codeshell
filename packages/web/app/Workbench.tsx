@@ -4,6 +4,7 @@ import React from "react";
 import { Devices } from "./Devices.js";
 import { CloudAccountControls, type CloudAccountControlsProps } from "./CloudAccountControls.js";
 import { HubSettings, type HubSettingsSection } from "./HubSettings.js";
+import { CloudWorkbenchPage, type CloudProjectTool } from "./CloudWorkbenchPage.js";
 import { HubFiles } from "./HubFiles.js";
 import { HubModelTraces } from "./HubModelTraces.js";
 import { HubSessions, useHistoryActionFocus } from "./HubSessions.js";
@@ -96,6 +97,7 @@ export function submitWorkbenchPanelPrompt(
 export function Workbench({
   controller,
   onBackToProjects,
+  onAccountSettings,
   onCloudTasks,
   showConnectionStatus = true,
   onChat,
@@ -106,7 +108,8 @@ export function Workbench({
   renderAccountControl,
 }: {
   controller: WorkbenchController;
-  onBackToProjects?: () => void;
+  onBackToProjects?: (tool?: CloudProjectTool) => void;
+  onAccountSettings?: () => void;
   showConnectionStatus?: boolean;
   onCloudTasks?: () => void;
   onChat?: () => void;
@@ -177,7 +180,13 @@ export function Workbench({
     pending: pendingNavigation,
     guard: requestNavigation,
   } = navigation;
-  const view = plainChat ? "chat" : route.view;
+  const accountPage =
+    route.view === "settings" && route.section === "skills"
+      ? "skills"
+      : route.view === "files" || route.view === "panels" || route.view === "history"
+        ? route.view
+        : undefined;
+  const view = plainChat && !accountPage ? "chat" : route.view;
   const settingsSection = route.section ?? "overview";
   // A Panel belongs to the project and conversation selected when it was opened,
   // not whichever conversation the user happens to be reading now.
@@ -701,17 +710,15 @@ export function Workbench({
             <WorkbenchIcon name="brand" />
           </span>
           <strong>CodeShell</strong>
-          {!plainChat && (
-            <span className="hub-badge">
-              {cloudAccount
-                ? "Cloud"
-                : controller.host === "desktop"
-                  ? "Desktop"
-                  : hub
-                    ? "Hub"
-                    : "Web"}
-            </span>
-          )}
+          <span className="hub-badge">
+            {cloudAccount || plainChat
+              ? "Cloud"
+              : controller.host === "desktop"
+                ? "Desktop"
+                : hub
+                  ? "Hub"
+                  : "Web"}
+          </span>
           <button
             className="icon-button sidebar-close"
             aria-label="收起侧栏"
@@ -743,7 +750,7 @@ export function Workbench({
                 <span>返回聊天</span>
               </button>
             )}
-            {onBackToProjects ? (
+            {!plainChat && onBackToProjects ? (
               <button
                 className="nav-button"
                 title={projectName}
@@ -757,7 +764,7 @@ export function Workbench({
                 }}
               >
                 <WorkbenchIcon name="folder" />
-                <span>{plainChat ? "云端项目" : "返回项目列表"}</span>
+                <span>返回项目列表</span>
               </button>
             ) : null}
             {!plainChat && newSessionButton}
@@ -773,21 +780,19 @@ export function Workbench({
                 <span>我的电脑</span>
               </button>
             )}
-            {!plainChat && (
-              <button
-                className={`nav-button${view === "chat" ? " active" : ""}`}
-                onClick={() => {
-                  requestNavigation(() => {
-                    setView("chat");
-                    closeMobileSidebar();
-                  });
-                }}
-                aria-current={view === "chat" ? "page" : undefined}
-              >
-                <WorkbenchIcon name="chat" />
-                <span>对话</span>
-              </button>
-            )}
+            <button
+              className={`nav-button${view === "chat" ? " active" : ""}`}
+              onClick={() => {
+                requestNavigation(() => {
+                  setView("chat");
+                  closeMobileSidebar();
+                });
+              }}
+              aria-current={view === "chat" ? "page" : undefined}
+            >
+              <WorkbenchIcon name="chat" />
+              <span>对话</span>
+            </button>
             {controller.terminal ? (
               <button
                 className={`nav-button${view === "terminal" ? " active" : ""}`}
@@ -798,7 +803,7 @@ export function Workbench({
                 <span>终端</span>
               </button>
             ) : null}
-            {hub ? (
+            {hub || plainChat ? (
               <>
                 <button
                   className={`nav-button${view === "history" ? " active" : ""}`}
@@ -811,7 +816,7 @@ export function Workbench({
                   aria-current={view === "history" ? "page" : undefined}
                 >
                   <WorkbenchIcon name="history" />
-                  <span>历史对话</span>
+                  <span>{plainChat && taskMode ? "历史任务" : "历史对话"}</span>
                 </button>
                 <button
                   className={`nav-button${view === "files" ? " active" : ""}`}
@@ -841,7 +846,12 @@ export function Workbench({
                 </button>
                 <button
                   className={`nav-button${settingsNavActive ? " active" : ""}`}
-                  onClick={() => openSettings("overview")}
+                  onClick={() => {
+                    if (plainChat && onAccountSettings) {
+                      closeMobileSidebar();
+                      onAccountSettings();
+                    } else openSettings("overview");
+                  }}
                   aria-current={settingsNavActive ? "page" : undefined}
                 >
                   <WorkbenchIcon name="settings" />
@@ -850,8 +860,19 @@ export function Workbench({
               </>
             ) : null}
           </nav>
-          {plainChat ? null : <div className="rail-section-label">工作区</div>}
-          {plainChat ? null : hub ? (
+          {(!plainChat || onBackToProjects) && <div className="rail-section-label">工作区</div>}
+          {plainChat ? (
+            onBackToProjects && (
+              <button
+                className="workspace-button"
+                onClick={() => leaveWorkspace(() => onBackToProjects())}
+              >
+                <WorkbenchIcon name="folder" />
+                <span>云端项目</span>
+                <WorkbenchIcon name="chevron" />
+              </button>
+            )
+          ) : hub ? (
             <button
               className="workspace-button"
               title={workspaceCwd ?? undefined}
@@ -1752,6 +1773,17 @@ export function Workbench({
             onOpenSession={(id) => void openSession(id)}
           />
         ) : null}
+        {plainChat && accountPage && (
+          <CloudWorkbenchPage
+            page={accountPage}
+            controller={controller}
+            taskMode={taskMode}
+            onOpen={(id) => openSession(id)}
+            onProject={
+              onBackToProjects ? (tool) => leaveWorkspace(() => onBackToProjects(tool)) : undefined
+            }
+          />
+        )}
         {view === "history" && hub ? (
           <HubSessions
             key={`${controller.workspaceKey}:history`}

@@ -334,7 +334,19 @@ try {
       (call) => call.path.endsWith("/cloud-tickets") || call.path.startsWith("/api/v1/projects"),
     ),
   );
-  await deep.page.getByRole("button", { name: "云端项目", exact: true }).click();
+  await deep.page.getByRole("button", { name: "Skills", exact: true }).click();
+  await deep.page.getByRole("heading", { name: "Skills", exact: true }).waitFor();
+  assert.ok(
+    !deep.calls.some(
+      (call) => call.path.endsWith("/cloud-tickets") || call.path.startsWith("/api/v1/projects"),
+    ),
+  );
+  await deep.page.getByRole("button", { name: "打开云端项目", exact: true }).click();
+  await deep.page.getByRole("button", { name: "直接聊天", exact: true }).waitFor();
+  const projectTools = new URL(deep.page.url()).searchParams;
+  assert.equal(projectTools.get("target"), "projects");
+  assert.equal(projectTools.get("view"), "settings");
+  assert.equal(projectTools.get("section"), "skills");
   await deep.page.getByRole("button", { name: "直接聊天", exact: true }).click();
   await deep.page.getByLabel("任务内容", { exact: true }).waitFor();
   assert.ok(!deep.calls.some((call) => call.path === "/api/v1/projects" && call.method === "POST"));
