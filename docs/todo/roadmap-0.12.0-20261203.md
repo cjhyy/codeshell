@@ -293,7 +293,7 @@
   - 收尾计划第 8 节剩下的场景：强杀 worker、四个崩溃注入点、热查询 p99（5000 条、写锁 5 秒两种情况）、Windows 和 Linux 冷启动。
 - **HO-9（分项验收，待 CI）**：[Host 验收 #578](https://github.com/cjhyy/codeshell/pull/578)。真实工作台在 2,049 条夹具记录中首屏传 53 条，实际 Host 的 75 条后台任务首屏传 51 条。强杀原生 worker 后原轮失败，同一 Host 的替代 worker 完成一次新轮次。macOS 双窗已测 5,000 条会话和 5 秒写锁，同一提交 `337be573c` 完整复测三轮，其中一轮所有窗口和阶段均低于 2 ms，另两轮分别有空载 2.1 ms、写锁 2.6/2.8 ms 超限。三轮都在写锁释放前收到取消应答（2.8–4.7 ms），索引在解锁后 48–86 ms 追平。正式候选仍须复测。超过 5 秒的写锁释放后，索引维护会重读源文件。
 
-- **HO-9（跨会话发送，待 CI）**：[后台输出期间前台发送 #579](https://github.com/cjhyy/codeshell/pull/579)。回收空闲会话曾在一次前台发送中额外序列化后台会话 16,274 字节。缩小保存范围后，B 带 64、512 条历史持续输出，A 各发 20 次，后台序列化均为 0 字节。按键到绘制时间上界的 p95 为 15.4/14.5 ms，发送到执行者应答的 p95 为 246.5/214.6 ms。
+- **HO-9（跨会话发送，已合入）**：[后台输出期间前台发送 #579](https://github.com/cjhyy/codeshell/pull/579)。回收空闲会话曾在一次前台发送中额外序列化后台会话 16,274 字节。缩小保存范围后，B 带 64、512 条历史持续输出，A 各发 20 次，后台序列化均为 0 字节。按键到绘制时间上界的 p95 为 15.4/14.5 ms，发送到执行者应答的 p95 为 246.5/214.6 ms。
 
 - **HO-9（四处崩溃恢复，已合入）**：[隔离进程验收 #580](https://github.com/cjhyy/codeshell/pull/580)。macOS 已验证旧任务文件写完、会话源文件写完、索引事务未提交、损坏库刚隔离四个退出位置。逐次重新打开生产存储，检查了置顶草稿、已删会话标记、任务历史、逐页读取与凭据。第 17 章已补上 D5 指定的两项限制。
 
@@ -604,6 +604,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
   - 选择修复、重新审查的闭环；
   - 大范围的分批审查。
 - **FE-3**：B 批和 TG 线有重叠，要合在一起做。
+- **FE-5（用户配置目录，待 CI）**：桌面设置、浏览器策略、终端登录和会话使用同一份 `CODE_SHELL_HOME` 配置；未指定时仍使用原目录。本地两组定向测试分别通过 555 项和 156 项。两个独立的 Node 进程验证了登录、登出和切换配置，另一份配置逐字节一致。[配置目录 #616](https://github.com/cjhyy/codeshell/pull/616)
 - **FE-5**：
   - 18 条上行依赖、2 个依赖环；
   - 拆 `engine.ts`（4979/5000 行）、`agent-bridge.ts`（3000/3000）、`core/src/types.ts`（1500/1500）；
@@ -633,7 +634,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 | RL-9  | 依赖与安全扫描                                                                  | S    |                  |
 | RL-10 | 发布 0.12.0，然后清理 `TODO.md` 和本路线图                                      | S    | 以上全部         |
 
-**RL-6（候选包验收中）**：Windows 的 rc.4 已经在应用内发现并下载 rc.5，安装后原路径的内容未在时限内匹配目标哈希。Linux 的两次启动验收分别停在 Chromium 沙箱及运行器的沙箱助手权限检查。Ubuntu 22.04 已通过：rc.4 以原生 FUSE 启动，应用内发现、下载并安装 rc.5，目标 AppImage 哈希匹配且用户目录标记保留。使用本地更新源和原始发布资产。Windows 在测试运行器的隔离目录中完成当前用户安装并下载 rc.5。复测时出现经过哈希核对的安装程序窗口，其主窗口未暴露可确认的控件。超时后的注册表与 app.asar 哈希仍为 rc.4。[安装窗口记录](https://github.com/cjhyy/codeshell/actions/runs/47306341860)。Ubuntu 24.04 通过 FUSE 启动原始 rc.4 时遇到 Chromium SUID 沙箱错误，未进入升级。0.10.1 到正式版的升级仍须等正式资产就绪。[升级验收 #603](https://github.com/cjhyy/codeshell/pull/603) · [首次运行](https://github.com/cjhyy/codeshell/actions/runs/47289570856) · [沙箱复测](https://github.com/cjhyy/codeshell/actions/runs/47295108215) · [三运行器复测](https://github.com/cjhyy/codeshell/actions/runs/47299363030)
+**RL-6（候选包升级）**：Windows Server 2022 和 Ubuntu 22.04 已通过 rc.4 → rc.5 应用内升级。验收使用原始发布资产和本地更新源。Windows 在隔离目录中安装旧版，应用内下载新包，在 NSIS 向导确认当前用户安装。原安装目录的 `app.asar` 哈希与 rc.5 发布包一致；Ubuntu 以原生 FUSE 启动，更新后的 AppImage 哈希与 rc.5 一致。两端的用户目录标记均保留。Ubuntu 24.04 的原始 rc.4 在 Chromium SUID 沙箱启动检查处退出；0.10.1 → 正式版需等正式资产就绪。[Windows 成功回执](https://github.com/cjhyy/codeshell/actions/runs/47310890117) · [Windows 早期超时](https://github.com/cjhyy/codeshell/actions/runs/47306341860) · [Ubuntu 分版本验收](https://github.com/cjhyy/codeshell/actions/runs/47299363030) · [升级验收 #603](https://github.com/cjhyy/codeshell/pull/603)
 
 - **RL-1**：
   - macOS：Developer ID 批下来后换 `release.yml` 的签名密钥，加公证。
