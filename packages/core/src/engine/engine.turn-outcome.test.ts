@@ -71,6 +71,69 @@ async function runScript(
 }
 
 describe("Engine reports turn_complete.outcome", () => {
+  for (const [stopReason, modelStop, text] of [
+    ["refusal", "refused", "I declined."],
+    ["content_filter", "filtered", ""],
+  ] as const) {
+    it(`retains ${stopReason} and suppresses tool calls after the provider stops`, async () => {
+      const response = { ...call("Glob", { pattern: "*" }), text, stopReason };
+      const terminals = await runScript([response, say("unexpected continuation")]);
+      expect(terminals).toHaveLength(1);
+      expect(terminals[0]).toMatchObject({
+        reason: "completed",
+        text,
+        outcome: { modelStop, didWork: false, backgroundPending: false },
+      });
+    });
+  }
+
+  it("replays the original filtered result after restart without dispatching again", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "engine-stop-replay-"));
+    const model = `${fakeProvider}-${crypto.randomUUID()}`;
+    const script = { calls: 0, responses: [{ ...say(""), stopReason: "content_filter" }] };
+    scripts.set(model, script);
+    const config = {
+      llm: { provider: fakeProvider, model, apiKey: "test" } as never,
+      cwd: dir,
+      sessionStorageDir: join(dir, "sessions"),
+      headless: true,
+    };
+    const submit = { sessionId: "s", clientMessageId: "once", cwd: dir };
+    try {
+      const first = await new Engine(config).run("Question", submit);
+      expect(first).toMatchObject({ reason: "completed", modelStop: "filtered", text: "" });
+      expect(await new Engine(config).run("Question", submit)).toMatchObject({
+        runId: first.runId,
+        modelStop: "filtered",
+        text: "",
+      });
+      expect(script.calls).toBe(1);
+    } finally {
+      scripts.delete(model);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("records work done before a filtered step without recycling previous progress text", async () => {
+    const terminals = await runScript([
+      { ...call("Glob", { pattern: "*" }), text: "Looking for files" },
+      { ...say(""), stopReason: "content_filter" },
+    ]);
+    expect(terminals[0]).toMatchObject({
+      text: "",
+      outcome: { modelStop: "filtered", didWork: true },
+    });
+  });
+
+  it("stops if an output-length continuation is refused and preserves earlier visible text", async () => {
+    const terminals = await runScript([
+      { ...say("Partial. "), stopReason: "length" },
+      { ...say(""), stopReason: "refusal" },
+      say("unexpected continuation"),
+    ]);
+    expect(terminals[0]).toMatchObject({ text: "Partial. ", outcome: { modelStop: "refused" } });
+  });
+
   it("an acknowledgement turn did no work", async () => {
     const terminals = await runScript([say("OK, will do.")]);
     expect(terminals).toHaveLength(1);

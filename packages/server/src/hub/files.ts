@@ -3,8 +3,7 @@ import { randomBytes } from "node:crypto";
 import { lstat, open, opendir, realpath, type FileHandle } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { pipeline } from "node:stream/promises";
-import { Readable } from "node:stream";
+import { streamAuthorizedDownload } from "../http-authorized-download.js";
 import { rangeBounds } from "../http-byte-range.js";
 import { hubJson } from "./uploads.js";
 
@@ -487,37 +486,7 @@ export function createHubFiles(options: {
               if (closed || res.destroyed || !(await options.isAuthorized(req)))
                 throw new FileRequestError(401, "下载授权已失效。");
             };
-            let checking = false;
-            const timer = setInterval(() => {
-              if (checking) return;
-              checking = true;
-              void authorize()
-                .catch(() => {
-                  input.destroy();
-                  res.destroy();
-                })
-                .finally(() => {
-                  checking = false;
-                });
-            }, 250);
-            timer.unref();
-            try {
-              await pipeline(
-                Readable.from(
-                  (async function* () {
-                    for await (const chunk of input) {
-                      await authorize();
-                      yield chunk;
-                    }
-                  })(),
-                  { objectMode: false },
-                ),
-                res,
-              );
-            } finally {
-              clearInterval(timer);
-              input.destroy();
-            }
+            await streamAuthorizedDownload(input, res, authorize);
           }
         }
       }

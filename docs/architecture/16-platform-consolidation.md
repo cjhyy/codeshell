@@ -463,6 +463,8 @@ interface ExecSpec { argv: string[]; cwd: string; env: EnvPolicy; stdin?: …; t
 - Link 继续用静态目录，`connectors` 只引用目录 ID，用户不能自定义上游。
 - 能力模块（`CODE_SHELL_CAPABILITY_MODULES`）仍是仓内组合单元，不对外开放。
 
+**Desktop 原生插件的现行授权流程。** 安装或更新后，用户在插件详情查看清单并批准。设置 → 全局 → 扩展中的「运行已授权的原生插件」控制 Desktop worker 启动时是否装配运行时，重启应用使修改生效。每项插件仍按其安装记录、授权和启用状态加载。关闭总开关会保留已有审批记录，重新打开后可继续使用。插件进程具有当前用户的系统权限。[插件审批与运行状态界面](../../packages/desktop/src/renderer/extensions/NativePluginSection.tsx) · [Worker 装配](../../packages/core/src/plugin-runtime/worker-integration.ts)
+
 ### 6.2 验收
 
 - 一个包同时带 skills、panel、services、cli，安装一次，在一个审核页面里看到全部权限。

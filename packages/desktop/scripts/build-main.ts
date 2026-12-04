@@ -17,6 +17,7 @@ export function desktopMainBuildOptions(root = desktopRoot): BuildOptions {
       ),
       "storage-reader": resolve(root, "src/main/desktop-host/storage-reader.ts"),
       "desktop-host": resolve(root, "src/main/desktop-host/utility.ts"),
+      "automation-worker": resolve(root, "src/host/composition/automation-worker.ts"),
       "output-lane-worker": resolve(root, "src/main/desktop-host/output-lane-worker.ts"),
       "link-provider-module": resolve(root, "src/main/link-provider-module.ts"),
       "cua-activity-proxy": resolve(root, "src/main/computer-use/cua-activity-proxy.ts"),

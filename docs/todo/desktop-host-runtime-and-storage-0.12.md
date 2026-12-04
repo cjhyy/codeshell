@@ -85,6 +85,8 @@ Main 在应用就绪后启动 Host，窗口可以先显示外壳。握手完成�
 
 0.12 先由 Desktop Host 维护其打开的数据根的索引。每个根只允许一个索引维护者。其他实例可读取已验证的索引，也可直接读源文件。维护权使用跨进程互斥，覆盖 schema 迁移、重建和发布，进程退出后可回收。CLI、TUI、serve 和旧版均可按原格式写原始数据。Node 20.10 没有内置 SQLite，驱动在启用索引时按能力加载，Core 的模块导入、建会话和持久化都能独立完成。首版无需让所有写会话的进程打开 SQLite。Bun 需要直接消费索引时再接入相同的查询契约。[Core 运行时要求](../../packages/core/package.json) · [Node SQLite 版本记录](https://nodejs.org/api/sqlite.html#sqlite)
 
+独立运行的 Hub 和 serve 共用会话索引。SQLite 第 5 次迁移记录 transcript 的存在性和排序时间，首次索引尚在构建、写入待核对或读取失败时从目录取数。每页重新读取会话状态，按当前工作目录、归档、父会话和搜索条件筛选，再为命中的会话读取预览。旧客户端在已有目录中首次写入的会话也能在下一次打开列表时出现。旧客户端改写已有会话的排序时间，可能要等下一次周期核对才能在另一页前移。[列表实现](../../packages/server/src/hub/indexed-session-list.ts) · [索引与文件回退回归](../../packages/server/src/hub/indexed-session-list.test.ts)
+
 ## 4 会话索引与后台对账
 
 `sessions` 在一个授权根内以会话 ID 为键，存储现有 `DiskSessionMeta` 所需字段、父会话字段是否存在、目录 mtime、state 文件指纹和可用的 `stateRevision`。为列表排序、父会话以及项目筛选建索引。桌面列表沿用原有的目录 mtime 降序及 ID 并列顺序，保留原游标。旧数字 offset、无法直接等价执行的旧排序或过滤先走已有扫描适配器。[列表实现](../../packages/server/src/sessions-service.ts) · [目录时间来源](../../packages/host/src/services/session-files.ts)
