@@ -1452,6 +1452,15 @@ contextBridge.exposeInMainWorld("codeshell", {
    * its pid is a stable per-window discriminator for the window's lifetime.
    */
   windowToken: String(process.pid),
+  ptyRemoteList: (cwd) =>
+    routeTerminal("pty/remoteList", { cwd }, () => ipcRenderer.invoke("pty:remoteList", { cwd })),
+  ptyRemoteAttach: (opts) =>
+    routeTerminal("pty/remoteAttach", opts, () => ipcRenderer.invoke("pty:remoteAttach", opts)),
+  ptyRemoteDetach: (sessionId) =>
+    routeTerminal("pty/remoteDetach", { sessionId }, () =>
+      ipcRenderer.invoke("pty:remoteDetach", { sessionId }),
+    ),
+  onPtyRemoteCatalogChanged: (cb) => desktopHost?.onTerminalCatalogChanged(cb) ?? (() => {}),
   ptyStart: (opts) => routeTerminal("pty/start", opts, () => ipcRenderer.invoke("pty:start", opts)),
   ptyWrite: (sessionId, data, reply) =>
     routeTerminal("pty/write", { sessionId, data, reply: reply === true }, () =>

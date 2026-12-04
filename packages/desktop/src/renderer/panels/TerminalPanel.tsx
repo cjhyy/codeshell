@@ -1,3 +1,4 @@
+import type { SharedTerminalEntry } from "../../shared/pty.js";
 import React, { useEffect, useRef, useState } from "react";
 import { Check, Copy, Plus, SquareTerminal } from "lucide-react";
 import { copyText } from "../lib/clipboard";
@@ -61,6 +62,35 @@ export function TerminalPanel({
   const [state, setState] = useState<TerminalTabsState>(
     () => parseTerminalTabsState(restore) ?? { v: 1, terminals: [{ id: tabId }], activeId: tabId },
   );
+  const [remoteCatalog, setRemoteCatalog] = useState<{
+    cwd: string | null;
+    entries: SharedTerminalEntry[];
+  }>();
+  const [remoteId, setRemoteId] = useState<string>();
+  const remoteEntries = remoteCatalog?.cwd === cwd ? remoteCatalog.entries : [];
+  const selectedRemote = remoteEntries.find((entry) => entry.id === remoteId);
+  useEffect(() => {
+    let revision = 0;
+    const refresh = () => {
+      if (!window.codeshell.ptyRemoteList) return;
+      const request = ++revision;
+      void window.codeshell.ptyRemoteList(cwd ?? undefined).then(
+        (entries) => {
+          if (request === revision) setRemoteCatalog({ cwd, entries });
+        },
+        () => {
+          if (request === revision) setRemoteCatalog({ cwd, entries: [] });
+        },
+      );
+    };
+    setRemoteId(undefined);
+    const off = window.codeshell.onPtyRemoteCatalogChanged?.(refresh);
+    refresh();
+    return () => {
+      revision++;
+      off?.();
+    };
+  }, [cwd]);
   const stateRef = useRef(state);
   stateRef.current = state;
   const reportRef = useRef(onRestoreChange);
@@ -108,6 +138,7 @@ export function TerminalPanel({
       "terminal",
       current.terminals.map((e) => ({ id: e.id, kind: "terminal" })),
     );
+    setRemoteId(undefined);
     setState((s) => addTerminal(s, id));
     focusShell(id);
   };
@@ -123,6 +154,7 @@ export function TerminalPanel({
         event.preventDefault();
         event.stopPropagation();
         const next = cycleTerminal(stateRef.current, event.shiftKey ? -1 : 1);
+        setRemoteId(undefined);
         setState(next);
         focusShell(next.activeId);
       }}
@@ -145,18 +177,36 @@ export function TerminalPanel({
             renameLabel: t("panels.terminal.rename"),
             icon: SquareTerminal,
           }))}
-          activeId={state.activeId}
+          activeId={selectedRemote ? null : state.activeId}
           idPrefix={`terminal-sub-${tabId}`}
           hidden={false}
           label={title}
           closeLabel={t("panels.common.closeTab")}
           onActivate={(id) => {
+            setRemoteId(undefined);
             setState((s) => ({ ...s, activeId: id }));
             if (pointerActivate.current) focusShell(id);
           }}
           onRename={(id, name) => setState((s) => renameTerminal(s, id, name))}
           onClose={(id) => void close(id)}
         />
+        {remoteEntries.length > 0 && (
+          <select
+            id={`remote-terminal-select-${tabId}`}
+            value={selectedRemote?.id ?? ""}
+            className="max-w-52 rounded border border-border bg-background px-1.5 py-1 text-xs"
+            aria-label={t("panels.terminal.remoteTerminals")}
+            onChange={(event) => setRemoteId(event.target.value || undefined)}
+          >
+            <option value="">{t("panels.terminal.remoteTerminals")}</option>
+            {remoteEntries.map((entry) => (
+              <option key={entry.id} value={entry.id}>
+                {t(entry.live ? "panels.terminal.remoteRunning" : "panels.terminal.remoteHistory")}{" "}
+                · {new Date(entry.startedAt).toLocaleString()} · {entry.id.slice(-6)}
+              </option>
+            ))}
+          </select>
+        )}
         <button
           type="button"
           aria-label={t("panels.terminal.newTab")}
@@ -175,23 +225,35 @@ export function TerminalPanel({
           ptyBase={terminalPtyBase(bucket, e.id)}
           historyKey={terminalHistoryKey(bucket, e.id)}
           engineSessionId={engineSessionId}
-          active={e.id === state.activeId}
+          active={!selectedRemote && e.id === state.activeId}
           focusRequest={focusTarget?.id === e.id ? focusTarget.n : 0}
           domId={`terminal-sub-${tabId}-body-${e.id}`}
           labelledBy={`terminal-sub-${tabId}-tab-${e.id}`}
         />
       ))}
+      {selectedRemote && (
+        <TerminalView
+          key={selectedRemote.id + (selectedRemote.live ? ":live" : ":history")}
+          remoteId={selectedRemote.id}
+          cwd={cwd}
+          active
+          focusRequest={0}
+          domId={`remote-terminal-view-${tabId}`}
+          labelledBy={`remote-terminal-select-${tabId}`}
+        />
+      )}
     </div>
   );
 }
 
 interface ViewProps {
+  remoteId?: string;
   /** Working directory for the shell. */
   cwd: string | null;
   /** Pty base without the window suffix: `term:<bucket>:<terminalId>`. */
-  ptyBase: string;
+  ptyBase?: string;
   /** Where the Host saves this shell's text across restarts. */
-  historyKey: string;
+  historyKey?: string;
   engineSessionId?: string | null;
   active: boolean;
   /** Bumped when this shell should take keyboard focus; 0 = never asked. */
@@ -207,6 +269,7 @@ interface ViewProps {
  * a ResizeObserver keeps the pty's cols/rows in sync via FitAddon.
  */
 function TerminalView({
+  remoteId,
   cwd,
   ptyBase,
   historyKey,
@@ -225,7 +288,7 @@ function TerminalView({
   const hostRef = useRef<HTMLDivElement | null>(null);
   // Window-unique session id: two windows on the same repo must not share (and
   // thereby hijack) one pty. windowToken is this renderer process's pid.
-  const sessionId = `${ptyBase}@${window.codeshell.windowToken}`;
+  const localId = ptyBase ? `${ptyBase}@${window.codeshell.windowToken}` : "";
   // Capture cwd once for the initial spawn; later cwd changes must NOT rebuild
   // the terminal (that would destroy xterm while the pty keeps running, losing
   // all scrollback). The session id already changes when the repo changes.
@@ -252,15 +315,16 @@ function TerminalView({
   useEffect(
     () =>
       window.codeshell.onPtyRemoteViewers?.((msg) => {
-        if (msg.sessionId === sessionId) setRemoteViewers(msg.count);
+        if (!remoteId && msg.sessionId === localId) setRemoteViewers(msg.count);
       }),
-    [sessionId],
+    [localId, remoteId],
   );
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     let disposed = false;
+    const sessionId = remoteId ? "term:shared:" + crypto.randomUUID() : localId;
 
     const term = new Terminal({
       allowProposedApi: true,
@@ -344,21 +408,37 @@ function TerminalView({
     });
 
     // Start the pty, then push the real viewport size once we know it.
-    void window.codeshell
-      .ptyStart({
-        sessionId,
-        historyKey: historyKeyRef.current,
-        cwd: spawnCwdRef.current ?? undefined,
-        ...(spawnSessionRef.current ? { engineSessionId: spawnSessionRef.current } : {}),
-        cols: term.cols,
-        rows: term.rows,
-      })
+    const opened = remoteId
+      ? window.codeshell.ptyRemoteAttach({
+          sessionId,
+          remoteId,
+          cwd: spawnCwdRef.current ?? undefined,
+          cols: term.cols,
+          rows: term.rows,
+        })
+      : window.codeshell.ptyStart({
+          sessionId,
+          historyKey: historyKeyRef.current,
+          cwd: spawnCwdRef.current ?? undefined,
+          ...(spawnSessionRef.current ? { engineSessionId: spawnSessionRef.current } : {}),
+          cols: term.cols,
+          rows: term.rows,
+        });
+    void opened
       .then((result) => {
-        if (disposed) return;
+        if (disposed) {
+          if (remoteId) void window.codeshell.ptyRemoteDetach(sessionId).catch(() => undefined);
+          return;
+        }
         if (!result.ok) {
           term.write(
             `\r\n\x1b[31m${tRef.current("panels.terminal.startFailed", { detail: result.detail })}\x1b[0m\r\n`,
           );
+          return;
+        }
+        if ("live" in result && !result.live) {
+          term.options.disableStdin = true;
+          term.options.cursorBlink = false;
           return;
         }
         void window.codeshell.ptyResize(sessionId, term.cols, term.rows).catch(() => undefined);
@@ -399,11 +479,12 @@ function TerminalView({
       offExit();
       offLinks.dispose();
       term.dispose();
+      if (remoteId) void window.codeshell.ptyRemoteDetach(sessionId).catch(() => undefined);
       // Note: we intentionally do NOT ptyKill here — the shell persists across
       // panel toggles for the life of the session (killed on app quit/window
       // close). cwd is intentionally excluded from deps (see cwdRef above).
     };
-  }, [sessionId]);
+  }, [localId, remoteId]);
 
   // Declared after the xterm effect so termRef is set on the first run.
   useEffect(() => {
