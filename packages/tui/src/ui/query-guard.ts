@@ -65,6 +65,15 @@ export class QueryGuard {
     return true;
   }
 
+  ownsLocalRun(token: number, controller: AbortController): boolean {
+    return (
+      this.state === "running" &&
+      this.ownerToken === token &&
+      this.controller === controller &&
+      !controller.signal.aborted
+    );
+  }
+
   /** Mark a server-driven turn (Goal resume/background wake) as running. */
   startExternal(): number | null {
     if (this.state !== "idle") return null;

@@ -2,6 +2,21 @@ import { describe, expect, it } from "bun:test";
 import { QueryGuard } from "./query-guard.js";
 
 describe("QueryGuard ownership fencing", () => {
+  it("only accepts a prepared prompt from its current live controller", () => {
+    const guard = new QueryGuard();
+    const controller = new AbortController();
+    const token = guard.reserve()!;
+    expect(guard.ownsLocalRun(token, controller)).toBe(false);
+    guard.tryStart(controller, token);
+    expect(guard.ownsLocalRun(token, controller)).toBe(true);
+    expect(guard.ownsLocalRun(token + 1, controller)).toBe(false);
+    expect(guard.ownsLocalRun(token, new AbortController())).toBe(false);
+    guard.forceEnd();
+    const next = guard.reserve()!;
+    guard.tryStart(new AbortController(), next);
+    expect(guard.ownsLocalRun(token, controller)).toBe(false);
+  });
+
   it("does not let an external terminal event release a client-owned run", () => {
     const guard = new QueryGuard();
     const token = guard.reserve();

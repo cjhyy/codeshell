@@ -5,7 +5,7 @@
  * The registry handles parsing, dispatch, and help generation.
  */
 
-import type { AgentClient } from "@cjhyy/code-shell-core";
+import type { AgentClient, RunResult } from "@cjhyy/code-shell-core";
 import type { TaskInfo } from "@cjhyy/code-shell-core/internal";
 
 /** A reconstructed chat entry for loading into the UI. */
@@ -16,6 +16,12 @@ export interface RestoredChatEntry {
   args?: Record<string, unknown>;
   result?: string;
   error?: string;
+}
+
+/** The slot a slash command acquired before collecting its model input. */
+export interface PreparedCommand {
+  token: number;
+  controller: AbortController;
 }
 
 /** Context passed to every slash command handler. */
@@ -45,6 +51,11 @@ export interface CommandContext {
     displayText?: string,
     opts?: { disableGoal?: boolean },
   ) => Promise<boolean> | boolean | void;
+  runPreparedCommand?: (
+    prompt: string,
+    displayText: string,
+    prepared: PreparedCommand,
+  ) => Promise<RunResult | undefined>;
   /** Clear the session's active persistent goal (/goal clear). */
   clearGoal?: () => Promise<boolean>;
   /** Edit or pause/resume the active goal at the next safe turn boundary. */
