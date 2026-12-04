@@ -834,6 +834,23 @@ describe("createStreamBatcher", () => {
   });
 });
 
+test("a filtered parent shows its reason once on replay and leaves the composer idle", () => {
+  const stopped = ev({
+    type: "turn_complete",
+    runId: "r",
+    reason: "completed",
+    outcome: { modelStop: "filtered" },
+  });
+  const state = feed([ev({ type: "text_delta", text: "partial text" }), stopped, stopped]);
+  expect(state.run).toBe("idle");
+  expect(state.items).toContainEqual(
+    expect.objectContaining({ kind: "assistant", text: "partial text", done: true }),
+  );
+  expect(state.items.filter((item) => item.kind === "system")).toEqual([
+    expect.objectContaining({ text: "模型提供方过滤了这次回复。" }),
+  ]);
+});
+
 test("runtime statuses display pauses and attached terminals never hold the run open", () => {
   const waiting = feed([ev({ type: "runtime_thread_status", status: "waiting_approval" })]);
   expect(waiting.run).toBe("waiting");

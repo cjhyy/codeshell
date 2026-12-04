@@ -6,6 +6,7 @@
  */
 
 import type { StreamEvent } from "@cjhyy/code-shell-core";
+import { modelStopNotice } from "../../shared/model-stop";
 import { goalRunEnded } from "../goalClock";
 import { aggregateFileChangeSummary } from "../messages/fileChangeAggregator";
 import type { Message, MessageClock, MessagesReducerState } from "../messageTypes";
@@ -262,6 +263,12 @@ export function applyTurnComplete(
   //    prior summary for this task first so repeated turn_complete events
   //    don't stack. Only when something was actually spent — a no-op turn
   //    adds no line.
+  const notice = event.reason === "completed" && modelStopNotice(event.outcome?.modelStop);
+  if (notice) {
+    const id = event.runId ? `model-stop-${event.runId}` : freshId("model-stop");
+    if (!finalized.some((item) => item.id === id))
+      finalized.push({ kind: "system", id, text: notice });
+  }
   finalized = withTurnUsage(finalized, state);
 
   // Only a cleanly completed turn bumps turnEpoch — that counter is what
@@ -270,7 +277,7 @@ export function applyTurnComplete(
   // prompt_too_long, …) often fires mid-task on a transient error and
   // should NOT yank the cards the user is reading shut; we still flush and
   // finalize above, just don't advance the epoch.
-  const cleanlyCompleted = event.reason === "completed";
+  const cleanlyCompleted = event.reason === "completed" && !notice;
   return {
     ...state,
     streamingAssistantId: null,

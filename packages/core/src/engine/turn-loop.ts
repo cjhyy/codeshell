@@ -23,6 +23,7 @@ import type {
   TokenUsage,
   ContextUsageAnchor,
   TurnCompletionKind,
+  TurnOutcome,
 } from "../types.js";
 import type { SteerItem } from "./steer-queue.js";
 import type { DirectionEnvelope } from "../tool-system/builtin/agent-notifications.js";
@@ -54,7 +55,7 @@ import { StreamingToolQueue } from "./streaming-tool-queue.js";
 import { resolveStablePrefixMessageCount } from "./stable-prefix.js";
 import { estimateTokens } from "../context/compaction.js";
 import { ImageHistoryWindow } from "../context/image-history-window.js";
-import { isTruncatedStop } from "../llm/stop-reason.js";
+import { classifyStop, isTruncatedStop } from "../llm/stop-reason.js";
 import { isAbortError } from "../llm/client-base.js";
 import { crossedReactiveThreshold } from "./reactive-threshold.js";
 import { COMPLETE_GOAL_TOOL_NAME } from "../tool-system/builtin/complete-goal.js";
@@ -290,6 +291,7 @@ export interface TurnLoopResult {
   goalTerminationRound?: number;
   /** Exceptional completed-run boundary; absent means an ordinary final answer. */
   completionKind?: TurnCompletionKind;
+  modelStop?: TurnOutcome["modelStop"];
 }
 
 /**
@@ -1660,8 +1662,10 @@ export class TurnLoop {
           };
         }
 
-        // Post-check: tool calls?
-        if (response.toolCalls.length === 0) {
+        const stop = classifyStop(response.stopReason);
+        const modelStop = stop === "refused" || stop === "filtered" ? stop : undefined;
+        if (modelStop) finalText = response.text;
+        if (response.toolCalls.length === 0 || modelStop) {
           // No tool use — final answer
           this.config.onStream?.({
             type: "assistant_message",
@@ -1677,6 +1681,15 @@ export class TurnLoop {
             content: assistantHistoryContent(response, [], finalText),
           });
           this.finalizeModelTurn();
+          // Leave unconsumed steers in the host queue for a separate user submission.
+          if (modelStop) {
+            return {
+              text: finalText,
+              reason: "completed",
+              modelStop,
+              messages: this.redactConsumedSensitiveToolResults(messages),
+            };
+          }
           if (await this.consumeQueuedSteer(messages, "finalize_backfill")) {
             continue;
           }

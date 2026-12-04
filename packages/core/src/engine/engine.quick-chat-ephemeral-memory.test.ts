@@ -111,8 +111,10 @@ describe("Engine ephemeral quick-chat memory isolation", () => {
     // Engine intentionally launches this pipeline in the background. Capture
     // the returned promise so the persistence assertions are deterministic.
     const pendingPipelines: Promise<void>[] = [];
-    const originalRunMemoryPipeline = (engine as any).runMemoryPipeline.bind(engine);
-    (engine as any).runMemoryPipeline = (...args: unknown[]) => {
+    const originalRunMemoryPipeline = (engine as any).memorySegments.runEnded.bind(
+      (engine as any).memorySegments,
+    );
+    (engine as any).memorySegments.runEnded = (...args: unknown[]) => {
       const pending = originalRunMemoryPipeline(...args);
       pendingPipelines.push(pending);
       return pending;

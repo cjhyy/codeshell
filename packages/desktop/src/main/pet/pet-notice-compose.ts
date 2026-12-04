@@ -94,11 +94,15 @@ const PAUSE_CAUSES: Readonly<Record<string, string>> = {
   limit: "本轮额度用完了",
   goal_exhausted: "Goal 的额度用完了",
   awaiting_reply: "在等你回复",
+  model_refused: "模型拒绝了这次请求",
+  model_filtered: "模型提供方过滤了这次回复",
 };
 
 /** A pause states what happened and that nothing is running; it asks no question. */
 function pausedBody(facts: NoticeFacts): string {
   const cause = facts.pause ? PAUSE_CAUSES[facts.pause] : undefined;
+  if (facts.pause === "model_refused" || facts.pause === "model_filtered")
+    return withDetail(`「${title(facts)}」本轮受阻`, cause) + "。";
   return `${withDetail(`「${title(facts)}」已暂停`, cause)}，现在没有在运行。`;
 }
 

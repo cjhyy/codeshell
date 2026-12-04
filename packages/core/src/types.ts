@@ -422,6 +422,7 @@ export interface SessionState {
    * Absent means `status === "completed"` is an ordinary final answer.
    */
   lastCompletionKind?: TurnCompletionKind;
+  lastModelStop?: TurnOutcome["modelStop"];
   /** Time of the most recent run or status transition; metadata edits keep it stable. */
   runActivityAt?: number;
   /** Current run's durable user-message identity; optional on historical state. */
@@ -734,6 +735,8 @@ export type SessionRunTrigger = "user" | "host_message" | "background_wake";
  * the event stream when it is absent.
  */
 export interface TurnOutcome {
+  /** The provider ended this reply with an explicit policy stop. */
+  modelStop?: "refused" | "filtered";
   /**
    * The run called at least one tool that is real work (not one declared
    * `bookkeeping`), or was started by a background wake.

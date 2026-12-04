@@ -158,9 +158,6 @@ beforeEach(async () => {
       },
       getBuiltInBrowserRuntimeHandoff: async (id: string) =>
         statusResult?.promise ?? statuses.get(id) ?? { sessionId: id, granted: false },
-      getChromeBrowserRuntimeStatus: async () => {
-        throw new Error("unavailable Chrome");
-      },
       revokeBuiltInBrowserFromRuntime: async (id: string) => {
         revokes.push(id);
         const status = { sessionId: id, granted: false };

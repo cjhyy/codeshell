@@ -42,6 +42,8 @@ function logCronFailure(job: CronJob, err: unknown): void {
 
 /** What the executor hands to the run backend for one fired job. */
 export interface CronRunRequest {
+  /** Durable occurrence identity when a shared store elected the timer owner. */
+  triggerId?: string;
   job: CronJob;
   /** The prompt to run — `job.prompt`, surfaced for convenience. */
   prompt: string;
@@ -86,9 +88,10 @@ export type CronRunner = (req: CronRunRequest) => Promise<CronRunResult>;
  * stops silently retrying forever.
  */
 export function bindCronToEngine(scheduler: CronScheduler, runner: CronRunner): void {
-  scheduler.setExecutor(async (job: CronJob, signal: AbortSignal) => {
+  scheduler.setExecutor(async (job: CronJob, signal: AbortSignal, triggerId) => {
     const policy = resolveWritePolicy(job.permissionLevel);
     const req: CronRunRequest = {
+      ...(triggerId && { triggerId }),
       job,
       prompt: job.prompt,
       permissionMode: policy.permissionMode,
@@ -136,12 +139,17 @@ export interface RunSubmitter {
  * into createRunManager (Phase 2) until sandbox+write tiers land (Phase 4/5).
  */
 export function bindCronToRunManager(scheduler: CronScheduler, runManager: RunSubmitter): void {
-  scheduler.setExecutor(async (job: CronJob, _signal: AbortSignal) => {
+  scheduler.setExecutor(async (job: CronJob, _signal: AbortSignal, triggerId) => {
     try {
       const snapshot = await runManager.submit({
         objective: job.prompt,
         cwd: job.cwd,
-        metadata: { source: AUTOMATION_RUN_SOURCE, cronJobId: job.id, cronJobName: job.name },
+        metadata: {
+          source: AUTOMATION_RUN_SOURCE,
+          cronJobId: job.id,
+          cronJobName: job.name,
+          ...(triggerId && { triggerId }),
+        },
       });
       // Record the run id on the job so the UI can link to run history.
       job.lastRunId = snapshot.runId;

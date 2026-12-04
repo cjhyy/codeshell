@@ -344,6 +344,22 @@ describe("PetStateAggregator", () => {
     });
   });
 
+  test("a disk-only filtered run retains its stop reason after a worker restart", async () => {
+    const aggregator = new PetStateAggregator({
+      bridge: new FakeBridge(),
+      listDiskSessions: pagedCatalog([
+        disk("one", { status: "completed", updatedAt: 2500, modelStop: "filtered" }),
+      ]).list,
+      now: () => 3000,
+    });
+    await aggregator.start();
+    expect(aggregator.getSnapshot().sessions[0]).toMatchObject({
+      runState: "terminal",
+      summary: "模型提供方过滤了这次回复。",
+      terminal: { status: "failed", at: 2500 },
+    });
+  });
+
   test("preserves active work whose ordinary summary mentions a background wait", async () => {
     const bridge = new FakeBridge();
     bridge.active = true;

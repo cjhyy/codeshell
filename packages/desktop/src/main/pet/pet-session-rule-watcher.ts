@@ -384,11 +384,15 @@ export class PetSessionRuleWatcher {
     // limit that ran out is a pause: it says what happened and how to go on.
     const asks = outcome.reason === "user" && question !== undefined;
     const pause =
-      outcome.reason === "limit"
-        ? (outcome.limit ?? "limit")
-        : outcome.reason === "goal_exhausted"
-          ? "goal_exhausted"
-          : "awaiting_reply";
+      outcome.reason === "model_refused"
+        ? outcome.modelStop === "filtered"
+          ? "model_filtered"
+          : "model_refused"
+        : outcome.reason === "limit"
+          ? (outcome.limit ?? "limit")
+          : outcome.reason === "goal_exhausted"
+            ? "goal_exhausted"
+            : "awaiting_reply";
     // Blocked leaves the rules armed, and is the rules' to report even while a
     // long task owns the run (no `runKey`: the closure only reports done / failed).
     // The active task, like a decision prompt's: an IM-started task's pause goes
