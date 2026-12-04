@@ -13,6 +13,7 @@ on:
           - all
           - web
           - native
+          - server
   push:
     branches:
       - "codex/desktop/release-ui-acceptance-*"
@@ -21,8 +22,54 @@ permissions:
   contents: read
 
 jobs:
+  installed-hub:
+    if: github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'server'
+    name: installed Hub (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.22.1"
+      - name: build and install candidate tarballs in an empty npm project
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile --ignore-scripts
+          bun run build
+          work="$RUNNER_TEMP/installed-hub"
+          mkdir -p "$work/packages" "$work/consumer" "$work/evidence"
+          bun -e 'import { AUDITED_RELEASE_PACKAGES as packages } from "./scripts/package-release-audit-config.ts"; for (const p of packages) console.log(p.directory)' > "$work/packages.txt"
+          while IFS= read -r package; do
+            (cd "${package%$'\r'}" && bun pm pack --ignore-scripts --destination "$work/packages")
+          done < "$work/packages.txt"
+          (cd "$work/packages" && sha256sum *.tgz) > "$work/evidence/packages.sha256"
+          echo '{"private":true}' > "$work/consumer/package.json"
+          npm install --prefix "$work/consumer" --no-audit --no-fund --ignore-scripts "$work/packages"/*.tgz
+      - name: test installed CLI, login, history and WebSocket
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/installed-hub"
+          node scripts/run-isolated-node-smoke.mjs scripts/smoke-installed-hub.mjs "$work/consumer" "$GITHUB_SHA" | tee "$work/evidence/hub.json"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: installed-hub-${{ matrix.os }}-${{ github.sha }}
+          path: ${{ runner.temp }}/installed-hub/evidence
+
   web-ui:
-    if: github.event_name != 'workflow_dispatch' || inputs.suite != 'native'
+    if: github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'web'
     name: browser authentication, background work and offline UI
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -148,7 +195,7 @@ jobs:
           retention-days: 7
 
   native-ui:
-    if: github.event_name != 'workflow_dispatch' || inputs.suite != 'web'
+    if: github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'native'
     name: native UI (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.timeout }}
@@ -851,7 +898,7 @@ jobs:
   # Independent disposable VM: source-UI failures never bypass or block this
   # installer scope. The original matrix remains required and unchanged.
   windows-nsis-ui:
-    if: github.event_name != 'workflow_dispatch' || inputs.suite != 'web'
+    if: github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'native'
     name: independent Windows NSIS installation UI
     runs-on: windows-2022
     timeout-minutes: 65
