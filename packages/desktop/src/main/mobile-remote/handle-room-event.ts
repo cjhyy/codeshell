@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-import { submitRoomInputOnce } from "./room-input-receipts.js";
+import { roomInputReceipt, submitRoomInputOnce } from "./room-input-receipts.js";
 import { markAttachmentsSent } from "@cjhyy/code-shell-server/storage";
 import {
   ROOM_INPUT_ACCEPTED,
@@ -188,13 +187,7 @@ export async function handleRoomEvent(
         return;
       }
       const text = typeof event.text === "string" ? event.text.trim() : "";
-      const receipt = {
-        clientMessageId,
-        clientDeviceId: event.deviceId ?? "legacy",
-        clientIntentHash: createHash("sha256")
-          .update(JSON.stringify([text, event.attachments ?? []]))
-          .digest("hex"),
-      };
+      const receipt = roomInputReceipt(event, clientMessageId, event.deviceId ?? "legacy");
       let accepted: boolean;
       try {
         accepted = await submitRoomInputOnce(ctx.roomManager, room.id, receipt, async () => {

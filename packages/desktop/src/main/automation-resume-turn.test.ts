@@ -30,7 +30,6 @@ function fakeBridge(answer: (call: Call) => Promise<Outcome>) {
 
 function setup(bridge: AutomationResumeBridge) {
   const scheduler = new CronScheduler();
-  scheduler.setExecutionEnabled(false);
   const events: CronJobLifecycleEvent[] = [];
   scheduler.setJobEventListener((event) => events.push(event));
   const missing: unknown[] = [];

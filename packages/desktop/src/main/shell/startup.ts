@@ -11,11 +11,6 @@ import { migrateKnownCredentialStores } from "../credential-migration.js";
 import type { createDesktopHost } from "../desktop-host/main.js";
 import { installThemeAssetProtocol } from "../theme-asset-protocol.js";
 import { MEDIA_PREVIEW_SCHEME } from "../../shared/media-preview.js";
-import {
-  chromeExtensionRuntimeService,
-  installChromeNativeMessagingHost,
-  type ChromeNativeRegistrationResult,
-} from "../browser-runtime/index.js";
 import { removeOrphanedExternalRuntimePartitions } from "../orphaned-browser-partitions.js";
 import { runOwnedQuickChatStartupCleanup } from "../quick-chat-startup-cleanup.js";
 import { initUpdater } from "../updater.js";
@@ -40,7 +35,6 @@ interface NativeStartup {
 }
 
 export function registerNativeStartup(options: NativeStartup) {
-  let chromeRegistration: ChromeNativeRegistrationResult | undefined;
   let firstSweep: ReturnType<typeof setTimeout> | undefined;
   let recurringSweep: ReturnType<typeof setInterval> | undefined;
   let stopping = false;
@@ -77,26 +71,8 @@ export function registerNativeStartup(options: NativeStartup) {
     );
     installHtmlPreviewProtocol(session);
 
-    await chromeExtensionRuntimeService.start().catch((error) => {
-      dlog("browser", "chrome_extension_bridge_start_failed", { error: String(error) });
-    });
     if (stopping) return;
     await options.startMimi();
-    if (stopping) return;
-    chromeRegistration = await installChromeNativeMessagingHost({
-      executablePath: process.execPath,
-      appPath: app.getAppPath(),
-      resourcesPath: process.resourcesPath,
-      isPackaged: app.isPackaged,
-    }).catch((error) => ({
-      installed: false,
-      manifestPaths: [],
-      extensionPath: app.isPackaged
-        ? join(process.resourcesPath, "packages", "desktop", "resources", "chrome-extension")
-        : join(app.getAppPath(), "resources", "chrome-extension"),
-      detail: String(error),
-    }));
-
     if (stopping) return;
     // Electron safeStorage and migration of existing credentials use the native cipher.
     setDefaultCredentialCipher(new SafeStorageCipher());
@@ -161,7 +137,6 @@ export function registerNativeStartup(options: NativeStartup) {
   });
   return {
     quickChatsReady,
-    chromeRegistration: () => chromeRegistration,
     stop() {
       stopping = true;
       clearTimeout(firstSweep);

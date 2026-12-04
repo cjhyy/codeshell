@@ -399,15 +399,18 @@ export async function handleClientEvent(
     }
     return;
   }
-  // ── Subagents (read-only; independent of the chat worker bridge) ──────
+  // ── Child transcripts and controls for the currently selected native Session ──
   if (isSubagentEvent(event)) {
     const viewerId = event.viewerId;
-    await handleSubagentCommand(ctx.subagents ?? defaultSubagentDeps(ctx), event, (reply) =>
-      viewerId
-        ? ctx.remote.sendToViewer(viewerId, reply)
-        : event.deviceId
-          ? ctx.remote.sendToDevice(event.deviceId, reply)
-          : undefined,
+    await handleSubagentCommand(
+      ctx.subagents ?? defaultSubagentDeps(ctx, event.viewerId, event.deviceId),
+      event,
+      (reply) =>
+        viewerId
+          ? ctx.remote.sendToViewer(viewerId, reply)
+          : event.deviceId
+            ? ctx.remote.sendToDevice(event.deviceId, reply)
+            : undefined,
     );
     return;
   }
@@ -1241,8 +1244,55 @@ export async function handleClientEvent(
 }
 
 /** Desktop's own subagent data: the same reads its subagent panel uses. */
-function defaultSubagentDeps(ctx: OrchestratorCtx): SubagentCommandDeps {
+function defaultSubagentDeps(
+  ctx: OrchestratorCtx,
+  viewer?: string,
+  device?: string,
+): SubagentCommandDeps {
   return {
+    control: async (root, parent, child, action, assertLineage) => {
+      const bridge = ctx.getBridge();
+      if (
+        !viewer ||
+        !device ||
+        !ctx.remote.hasAuthenticatedViewer(viewer, device) ||
+        !bridge?.hasLiveWorker() ||
+        !ctx.externalCommands
+      )
+        return { status: "stale" };
+      const authority = await ctx.externalCommands.authorizeNative(viewer, device, root);
+      const assertCurrent = () => {
+        authority.assertCurrent();
+        if (ctx.getBridge() !== bridge || !ctx.remote.hasAuthenticatedViewer(viewer, device))
+          throw new Error("Device disconnected");
+        assertLineage();
+      };
+      assertCurrent();
+      const outcome = await bridge
+        .requestWorker(
+          "agent/subagentControl",
+          {
+            sessionId: parent,
+            childSessionId: child,
+            ...action,
+          },
+          8000,
+          {
+            failFast: true,
+            settleOnExit: true,
+            meta: { origin: "mobile", producer: "mobile-subagent" },
+          },
+        )
+        .catch(() => undefined);
+      // The worker may have consumed the command before the connection was lost.
+      if (!outcome?.ok) return { status: "unknown" };
+      try {
+        assertCurrent();
+      } catch {
+        return { status: "unknown" };
+      }
+      return outcome.result as Awaited<ReturnType<NonNullable<SubagentCommandDeps["control"]>>>;
+    },
     authorizeSession: async (sessionId) => {
       if (!ctx.sessionReadAuthority) throw new Error("Session authority unavailable");
       return ctx.sessionReadAuthority(sessionId);

@@ -69,7 +69,15 @@ export interface TurnQueueEntry<P> extends TurnQueueSubmission<P> {
   message?: string;
 }
 
+export type TurnQueueInputEvidence = "delivered" | "absent" | "unknown";
 export interface MobileTurnQueueDeps<P> {
+  /** Verify the original input in the target's canonical history. */
+  evidence?(
+    entry: Readonly<TurnQueueEntry<P>>,
+    sentAt: number,
+    terminalSeen: boolean,
+  ): Promise<TurnQueueInputEvidence>;
+  reconciled?(entry: Readonly<TurnQueueEntry<P>>, result: "delivered" | "absent"): void;
   /** True while the exact target has an active turn (including its approvals). */
   isBusy(target: MobileTurnQueueTarget): boolean;
   /** Re-check the submitting device's authority immediately before running. */
@@ -106,6 +114,13 @@ interface TargetQueue<P> {
   paused?: MobileTurnQueueState["paused"];
   revision: number;
   lastDispatchAt?: number;
+  proof?: {
+    entry: TurnQueueEntry<P>;
+    sentAt: number;
+    terminalSeen: boolean;
+    checking: boolean;
+    nextCheck: number;
+  };
 }
 
 export function turnQueueTargetKey(target: MobileTurnQueueTarget): string {
@@ -226,6 +241,7 @@ export class MobileTurnQueue<P> {
     if (entry.status === "dispatching")
       return { ok: false, message: "这条消息正在提交，无法再取消。可在执行后停止。" };
     queue.entries.splice(index, 1);
+    if (queue.proof?.entry === entry) queue.proof = undefined;
     this.retire(entry, "cancelled");
     // The pause belonged to a failed/uncertain entry; once none is left the
     // rest may run. A Stop pause stays until an explicit resume.
@@ -242,6 +258,7 @@ export class MobileTurnQueue<P> {
     const removed = queue.entries.filter((entry) => entry.status !== "dispatching");
     if (!removed.length) return 0;
     queue.entries = queue.entries.filter((entry) => entry.status === "dispatching");
+    if (queue.proof && removed.includes(queue.proof.entry)) queue.proof = undefined;
     for (const entry of removed) this.retire(entry, "cancelled");
     queue.paused = undefined;
     this.changed(queue);
@@ -293,11 +310,13 @@ export class MobileTurnQueue<P> {
   }
 
   /** Retry a rejected entry with the same clientMessageId. */
-  retry(target: MobileTurnQueueTarget, entryId: string): TurnQueueActionResult {
+  retry(target: MobileTurnQueueTarget, entryId: string, deviceId?: string): TurnQueueActionResult {
     const queue = this.queues.get(turnQueueTargetKey(target));
     const entry = queue?.entries.find((item) => item.id === entryId);
     if (!queue || !entry) return { ok: false, message: "这条排队消息已执行或已移除。" };
-    if (entry.status !== "failed")
+    if (entry.status === "draft" && entry.deviceId !== deviceId)
+      return { ok: false, message: "只有提交草稿的设备能重新发送。" };
+    if (entry.status !== "failed" && entry.status !== "draft")
       return {
         ok: false,
         message:
@@ -370,6 +389,63 @@ export class MobileTurnQueue<P> {
     };
   }
 
+  /** A room may publish its terminal before its submitter notices a lost acknowledgement. */
+  terminal(target: MobileTurnQueueTarget): void {
+    const queue = this.queues.get(turnQueueTargetKey(target));
+    if (!queue?.proof) return;
+    queue.proof.terminalSeen = true;
+    queue.proof.nextCheck = 0;
+    void this.pump(target);
+  }
+
+  private async reconcile(queue: TargetQueue<P>) {
+    const proof = queue.proof;
+    if (
+      !this.deps.evidence ||
+      !proof ||
+      proof.checking ||
+      proof.entry.status !== "uncertain" ||
+      !queue.entries.includes(proof.entry) ||
+      this.now() < proof.nextCheck
+    )
+      return;
+    proof.checking = true;
+    const key = turnQueueTargetKey(queue.target);
+    try {
+      const result = await this.deps.evidence(proof.entry, proof.sentAt, proof.terminalSeen);
+      if (
+        this.disposed ||
+        this.queues.get(key) !== queue ||
+        queue.proof !== proof ||
+        proof.entry.status !== "uncertain" ||
+        !queue.entries.includes(proof.entry) ||
+        this.deps.isBusy(queue.target) ||
+        result === "unknown"
+      )
+        return;
+      if (result === "delivered") {
+        queue.entries.splice(queue.entries.indexOf(proof.entry), 1);
+        this.remember(proof.entry, "dispatched");
+      } else {
+        proof.entry.status = "draft";
+        proof.entry.message = "本轮记录已核对，未收到这条消息。草稿和附件已保留。";
+      }
+      queue.proof = undefined;
+      this.releaseFailurePause(queue);
+      // The client consumes the accepted receipt before the empty snapshot retires its local message.
+      try {
+        this.deps.reconciled?.(proof.entry, result);
+      } finally {
+        this.changed(queue);
+      }
+    } catch {
+      // An unreadable or changing history still has unknown delivery.
+    } finally {
+      proof.checking = false;
+      proof.nextCheck = this.now() + 30_000;
+    }
+  }
+
   /** Re-evaluate every queue; used by the idle timer and Host lifecycle signals. */
   pumpAll(): Promise<void> {
     return Promise.all(this.targets().map((target) => this.pump(target))).then(() => undefined);
@@ -385,7 +461,7 @@ export class MobileTurnQueue<P> {
   async pump(target: MobileTurnQueueTarget): Promise<void> {
     const key = turnQueueTargetKey(target);
     const queue = this.queues.get(key);
-    if (this.disposed || !queue || queue.paused || this.pumping.has(key)) return;
+    if (this.disposed || !queue || this.pumping.has(key)) return;
     const settleMs = this.deps.settleMs ?? 750;
     // Give the accepted turn time to register as busy before the next one.
     if (queue.lastDispatchAt !== undefined && this.now() - queue.lastDispatchAt < settleMs) return;
@@ -395,12 +471,21 @@ export class MobileTurnQueue<P> {
     } catch {
       busy = true;
     }
-    if (busy) return;
+    if (busy) {
+      if (queue.proof) queue.proof.nextCheck = 0;
+      return;
+    }
+    if (queue.proof?.entry.status === "uncertain") {
+      await this.reconcile(queue);
+      if (this.disposed || this.queues.get(key) !== queue) return;
+    }
+    if (queue.paused || this.pumping.has(key)) return;
     const blocked = new Set<string>();
     let head: TurnQueueEntry<P> | undefined;
     let gate: TurnQueueGate | undefined;
     let waitingChanged = false;
     for (const entry of queue.entries) {
+      if (entry.status === "draft") continue;
       if (entry.status !== "queued" && entry.status !== "waiting") return;
       if (blocked.has(entry.deviceId)) continue;
       let entryGate: TurnQueueGate;
@@ -424,6 +509,14 @@ export class MobileTurnQueue<P> {
     if (waitingChanged) this.changed(queue);
     if (!head || !gate?.ok || this.queues.get(key) !== queue) return;
     if (gate.viewerId) head.viewerId = gate.viewerId;
+    if (this.deps.evidence)
+      queue.proof = {
+        entry: head,
+        sentAt: this.now(),
+        terminalSeen: false,
+        checking: false,
+        nextCheck: 0,
+      };
     head.status = "dispatching";
     head.message = undefined;
     this.pumping.add(key);
@@ -459,6 +552,7 @@ export class MobileTurnQueue<P> {
       head.message = result.message;
       if (queue.paused !== "stopped") queue.paused = result.uncertain ? "uncertain" : "failed";
     }
+    if (queue.proof?.entry === head && head.status !== "uncertain") queue.proof = undefined;
     if (this.queues.get(key) === queue) this.changed(queue);
   }
 

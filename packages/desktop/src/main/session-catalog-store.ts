@@ -1,3 +1,4 @@
+import { diskIdForCatalogRow } from "../shared/session-catalog.js";
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -166,7 +167,11 @@ export class SessionCatalogStore {
     return this.commitPatch(patch);
   }
 
-  commitPatch(patch: SessionCatalogPatch, commit?: () => void): Promise<SessionCatalogSnapshot> {
+  commitPatch(
+    patch: SessionCatalogPatch,
+    commit?: () => void,
+    readArchive?: (id: string) => boolean | undefined,
+  ): Promise<SessionCatalogSnapshot> {
     // Detach queued input immediately: callers cannot mutate it while waiting
     // for another window's operation to finish.
     let validated: SessionCatalogPatch;
@@ -192,9 +197,27 @@ export class SessionCatalogStore {
         );
         for (const upsert of validated.upserts ?? []) {
           if (deleted.has(upsert.id)) continue;
-          const row = { ...rows.get(upsert.id), ...upsert.values, id: upsert.id };
+          const previous = rows.get(upsert.id);
+          const row = { ...previous, ...upsert.values, id: upsert.id };
           for (const field of upsert.removeFields ?? []) delete row[field];
-          rows.set(upsert.id, checkedSummary(row));
+          const checked = checkedSummary(row);
+          const id = diskIdForCatalogRow(checked);
+          if (
+            id &&
+            readArchive &&
+            (!previous ||
+              diskIdForCatalogRow(previous) !== id ||
+              Object.hasOwn(upsert.values, "archived") ||
+              upsert.removeFields?.includes("archived"))
+          ) {
+            const archived = readArchive(id);
+            if (archived !== undefined) checked.archived = archived;
+            else if (previous && diskIdForCatalogRow(previous) === id) {
+              if (previous.archived === undefined) delete checked.archived;
+              else checked.archived = previous.archived;
+            }
+          }
+          rows.set(upsert.id, checked);
         }
         index.sessions = [...rows.values()];
         if (validated.activeSessionId !== undefined) {
@@ -210,6 +233,33 @@ export class SessionCatalogStore {
         return (
           !hadProject || before !== JSON.stringify(index) || deleted.size !== previousDeletedSize
         );
+      }),
+    );
+  }
+
+  /** Reread the requested Sessions under the catalog mutex, including all aliases and removed projects. */
+  reconcileArchives(
+    ids: readonly string[],
+    read: (id: string) => boolean | undefined,
+  ): Promise<SessionCatalogSnapshot> {
+    return this.enqueue(() =>
+      this.mutate((catalog) => {
+        const wanted = new Set(ids);
+        const states = new Map<string, boolean | undefined>();
+        let changed = false;
+        for (const index of Object.values(catalog.indices)) {
+          for (const row of index.sessions) {
+            const id = diskIdForCatalogRow(row);
+            if (!id || !wanted.has(id)) continue;
+            if (!states.has(id)) states.set(id, read(id));
+            const archived = states.get(id);
+            if (archived === undefined || archived === !!row.archived) continue;
+            row.archived = archived;
+            if (archived && index.activeSessionId === row.id) index.activeSessionId = null;
+            changed = true;
+          }
+        }
+        return changed;
       }),
     );
   }

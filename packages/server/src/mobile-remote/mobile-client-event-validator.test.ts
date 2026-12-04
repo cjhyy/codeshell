@@ -22,6 +22,31 @@ describe("parseMobileClientEvent", () => {
     }
   });
 
+  test("subagent commands are explicit, size bounded and identify one attempt", () => {
+    const event = {
+      type: "session.subagentControl",
+      requestId: "r1",
+      parentSessionId: "parent",
+      sessionId: "child",
+      attempt: "0fddd200-12ff-4355-8e2a-1362174d18cb",
+      action: "guide",
+      prompt: "Read chapter two",
+    };
+    expect(parseMobileClientEvent(event)).toEqual(event);
+    expect(parseMobileClientEvent({ ...event, action: "stop", prompt: undefined })?.type).toBe(
+      event.type,
+    );
+    for (const changes of [
+      { action: "restart" },
+      { action: "stop" },
+      { attempt: "" },
+      { parentSessionId: "" },
+      { prompt: " " },
+      { prompt: "x".repeat(8001) },
+    ])
+      expect(parseMobileClientEvent({ ...event, ...changes })).toBeUndefined();
+  });
+
   test("subagent reads carry a request id and bounded Session ids", () => {
     const list = { type: "session.subagents", requestId: "r1", sessionId: "s1" };
     expect(parseMobileClientEvent(list)).toEqual(list);

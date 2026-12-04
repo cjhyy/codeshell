@@ -1464,6 +1464,35 @@ describe("PetLongTaskCoordinator", () => {
     expect(h.closed).toEqual([{ id: launch.taskId, status: "completed" }]);
   });
 
+  test("Claude background progress keeps a delegated task pending until the original run completes", async () => {
+    const h = await harness();
+    const launch = await h.coordinator.startDelegation({
+      clientMessageId: "claude-background",
+      task: "Read notes",
+      workspacePath: "/work/app",
+    });
+    const background = {
+      type: "runtime_background_tasks",
+      waiting: true,
+      tasks: [{ id: "a", kind: "subagent" }],
+      hasMore: false,
+    };
+    await h.stream(launch.sessionId, background);
+    expect(h.store.get(launch.taskId)).toMatchObject({
+      status: "waiting",
+      phase: "waiting-worker",
+    });
+    expect(h.closed).toHaveLength(0);
+    await h.stream(launch.sessionId, { ...background, waiting: false, tasks: [] });
+    expect(h.store.get(launch.taskId)).toMatchObject({ status: "running", phase: "executing" });
+    await h.stream(launch.sessionId, {
+      type: "turn_complete",
+      reason: "completed",
+      text: "Found the notes.",
+    });
+    expect(h.store.get(launch.taskId)?.status).toBe("completed");
+  });
+
   test("an empty provider refusal interrupts delegated work and retains its reason", async () => {
     const h = await harness();
     const launch = await h.coordinator.startDelegation({

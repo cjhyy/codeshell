@@ -70,6 +70,7 @@ import { projectRegistryOperations } from "../../host/composition/project-regist
 import { projectTrustOperations } from "../../host/composition/project-trust.js";
 import { catalogOperations } from "../../host/composition/session-catalog.js";
 import { businessRead, noBusinessArguments } from "./business-read.js";
+import { workbenchSettings } from "../../host/composition/workbench-settings.js";
 import { settingsOperations } from "../../host/composition/settings.js";
 import { scopedConfigurationReads } from "./scoped-configuration-reads.js";
 import { configurationReads } from "./configuration-reads.js";
@@ -133,9 +134,9 @@ const storage = openStateStorage(sessionsRoot(), {
   workerUrl: new URL("./session-index-worker.mjs", import.meta.url),
   readerUrl: new URL("./storage-reader.mjs", import.meta.url),
 });
-const catalogFiles = catalogOperations(storage, (snapshot) =>
-  parent.postMessage({ type: "session-catalog-changed", snapshot }),
-);
+const catalogChanged = (snapshot: import("../../shared/session-catalog.js").SessionCatalogSnapshot) =>
+  parent.postMessage({ type: "session-catalog-changed", snapshot });
+const catalogFiles = catalogOperations(storage, catalogChanged);
 const transcripts = new SessionTranscriptCache(
   {},
   (options) =>
@@ -166,7 +167,7 @@ const automation = new HostAutomationRuns({
       });
   },
   drain: () => output.drain(),
-});
+}, new URL("./automation-worker.mjs", import.meta.url));
 const scheduler = new HostScheduler(schedulerPorts.port1, automation, undefined, (id) =>
   taskChanges.mark(["automation"], id),
 );
@@ -331,6 +332,15 @@ const callExternalRuntime: import("../../shared/external-runtime-rpc.js").CallEx
   if (!runtimeControl) throw Error("External runtime unavailable");
   return runtimeControl.call(route, input, signal);
 };
+const directSettings = workbenchSettings(
+  storage,
+  (options) => catalog.list(options),
+  (context) => {
+    if (!server) throw new Error("Desktop Host unavailable");
+    return server.reserveDocumentCommit(context.identity, context);
+  },
+  (requestId, effects) => parent.postMessage({ type: "settings-committed", requestId, effects }),
+);
 const business = new HostBusinessCalls({
   ...startupOperations,
   ...cookieFileOperations(storage),
@@ -421,11 +431,14 @@ const business = new HostBusinessCalls({
   ...catalogEdits(storage),
   ...memoryOperations(storage, dreams),
   ...projectTrustOperations(storage, externalTrust),
+  "transcripts/mobileInput": async (input) =>
+    (await (await storage).request<"delivered" | "absent" | "unknown">("transcripts/mobileInput", input)) ?? "unknown",
   "transcripts/context": transcriptContextOperation(storage),
   ...sessionFileOperations(
     storage,
     (id) => index.changed(id),
     () => output.drain(),
+    catalogChanged,
   ),
   ...projectRegistryOperations(storage, (requestId, projects) =>
     parent.postMessage({ type: "project-registry-committed", requestId, projects }),
@@ -521,7 +534,8 @@ parent.on("message", ({ data, ports }) => {
     else {
       const connection = serveExternalRuntimeControl(electronPrivatePort(ports[0]), callbacks =>
       createHostedExternalRuntime(runtimeScopes, callbacks, output, failSessionOutput, historyFence,
-        () => new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user").featureFlags ?? {}),
+        () => new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user").featureFlags ?? {},
+        (input) => historyWorker.externalMemoryIndex(input)),
       runtimeScopes, {
         list: async () => listBackgroundWorkForUI("task-inbox", {scope: "all"}).filter(entry => entry.canCancel),
         cancel: cancelBackgroundWorkForUI,
@@ -607,6 +621,7 @@ parent.on("message", ({ data, ports }) => {
     closeRemoteTerminals?.();
     terminals.close();
     runKeys.close();
+    directSettings.close();
     runOperations.close();
     attention.close();
     business.close();
@@ -656,6 +671,7 @@ parent.on("message", ({ data, ports }) => {
       new Map([
         ...desktopHostMethods((options) => catalog.list(options)),
         ...taskHostReads(storage),
+        ["settings/patch", directSettings.method],
         ...externalRuntimeWorkbench(
           (request, current) => {
             if (!worker) throw Error("External runtime admission unavailable");
@@ -767,7 +783,7 @@ parent.on("message", ({ data, ports }) => {
     return;
   }
 
-  if (runKeys.receive(data)) return;
+  if (runKeys.receive(data) || directSettings.receive(data)) return;
   if (
     isRpcRequest(data) &&
     data.method === "host/readOperationWrappedKey" &&

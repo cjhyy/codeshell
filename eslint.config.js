@@ -410,8 +410,6 @@ export default [
       "*.config.js",
       "examples/**/output/**",
       "packages/desktop/out/**",
-      // Generated Puppeteer bundle; lint the TypeScript source in src/chrome-extension instead.
-      "packages/desktop/resources/chrome-extension/service-worker.js",
       "packages/*/dist/**",
       "packages/web/dist-app/**",
     ],
@@ -619,15 +617,6 @@ export default [
       "custom-rules/no-process-exit": "error",
       "custom-rules/no-process-cwd": "error",
       "custom-rules/no-process-env-top-level": "error",
-    },
-  },
-  {
-    files: ["packages/desktop/resources/chrome-extension/**/*.js"],
-    languageOptions: {
-      globals: {
-        chrome: "readonly",
-        document: "readonly",
-      },
     },
   },
 ];

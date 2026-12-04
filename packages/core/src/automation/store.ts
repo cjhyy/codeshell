@@ -33,6 +33,8 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { validateJobTiming, type CronJob } from "./scheduler.js";
 import { logger } from "../logging/logger.js";
+import { CronStoreOwner } from "./store-owner.js";
+import { CronTriggerJournal, type CronTrigger } from "./trigger-journal.js";
 import { lockSync } from "../utils/lockfile.js";
 
 interface CronSnapshot {
@@ -283,6 +285,35 @@ export function defaultCronStorePath(root?: string): string {
   return join(root ?? join(homedir(), ".code-shell"), "cron.json");
 }
 
+/** Only definition fields authorize a fire. Timing counters and Host receipts can
+ * change while the same definition stays eligible. */
+export function cronDefinitionKey(job: CronJob): string {
+  return JSON.stringify([
+    job.id,
+    job.createdAt,
+    job.name,
+    job.prompt,
+    job.schedule,
+    job.timezone,
+    job.runAt,
+    job.once,
+    job.missedPolicy,
+    job.catchUpUntil,
+    job.resumeSessionId,
+    job.cwd,
+    job.projectId,
+    job.rootId,
+    job.permissionLevel,
+    job.creationKey,
+    job.panelSource?.appId,
+    job.panelSource?.revision,
+    job.templateSource?.installKey,
+    job.templateSource?.templateId,
+    job.templateSource?.revision,
+    job.templateSource?.pluginVersion,
+  ]);
+}
+
 export class CronStore {
   private readonly file: string;
 
@@ -291,6 +322,90 @@ export class CronStore {
     private readonly options: { strictRead?: boolean; beforeCommit?: () => void } = {},
   ) {
     this.file = file ?? defaultCronStorePath();
+  }
+
+  schedulerOwner(lost: () => void, preference?: "desktop" | "serve"): CronStoreOwner {
+    // Use the same parent and path checks as definition writes.
+    this.prepareDirectory();
+    return new CronStoreOwner(preference ? this.file + "." + preference : this.file, lost);
+  }
+
+  schedulerRevision(): string {
+    try {
+      const info = lstatSync(this.file, { bigint: true });
+      return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join("/");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "absent";
+      throw error;
+    }
+  }
+
+  claimTrigger(
+    owner: CronStoreOwner | undefined,
+    expected: CronJob,
+    scheduledFor: number | null,
+    lost: () => void,
+  ) {
+    const release = this.acquireStoreLock();
+    try {
+      if (owner && !owner.current()) return;
+      const jobs = this.loadUnlocked();
+      const job = jobs.find((row) => row.id === expected.id);
+      if (!job || job.createdAt !== expected.createdAt || (scheduledFor !== null && !job.enabled))
+        return;
+      // A paused job can be run manually. A changed execution target, schedule
+      // or permission tier must be readmitted using the new definition.
+      if (cronDefinitionKey(job) !== cronDefinitionKey(expected)) return;
+      this.options.beforeCommit?.();
+      const journal = new CronTriggerJournal(this.file + ".triggers");
+      // Manual runs stay on the initiating Host, and share this job lease with
+      // the elected timer owner. An explicit Run Now cannot overlap a scheduled fire.
+      const execution = journal.executionOwner(job.id, lost);
+      if (!execution.acquire()) return;
+      let trigger: CronTrigger | undefined;
+      try {
+        const admission = journal.claim(job, scheduledFor);
+        if (!admission) return;
+        if ("prior" in admission) {
+          const prior = admission.prior;
+          if (prior.status === "unknown") {
+            job.enabled = false;
+            job.disabledReason = "Previous one-shot execution outcome is unknown";
+            job.lastExecution = {
+              id: prior.id,
+              status: "interrupted",
+              startedAt: prior.startedAt,
+              finishedAt: prior.updatedAt,
+              detail: job.disabledReason,
+            };
+            this.saveUnlocked(jobs);
+          } else this.saveUnlocked(jobs.filter((row) => row.id !== job.id));
+          return;
+        }
+        expected.runCount = job.runCount;
+        if (scheduledFor === null) expected.nextRun = job.nextRun;
+        trigger = admission.start;
+        return { trigger, execution };
+      } finally {
+        if (!trigger) execution.close();
+      }
+    } finally {
+      release();
+    }
+  }
+
+  recoverTrigger(jobId: string, id: string) {
+    return new CronTriggerJournal(this.file + ".triggers").recover(jobId, id);
+  }
+
+  finishTrigger(record: CronTrigger, status: Parameters<CronTriggerJournal["finish"]>[1]) {
+    const release = this.acquireStoreLock();
+    try {
+      this.options.beforeCommit?.();
+      new CronTriggerJournal(this.file + ".triggers").finish(record, status);
+    } finally {
+      release();
+    }
   }
 
   /** Load persisted jobs. Strict hosts reject corrupt snapshots; legacy callers tolerate them. */
@@ -429,14 +544,7 @@ export class CronStore {
       }
       normalized.push(job);
     }
-    const dir = dirname(this.file);
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
-    if (this.options.strictRead) {
-      const info = lstatSync(dir);
-      if (!info.isDirectory() || info.isSymbolicLink())
-        throw new Error("unsafe cron store directory");
-    }
-    if (process.platform !== "win32") chmodSync(dir, 0o700);
+    this.prepareDirectory();
 
     const snapshot: CronSnapshot = { version: 1, jobs: normalized };
     // Unique tmp name so a concurrent writer can't clobber our staging file.
@@ -456,7 +564,7 @@ export class CronStore {
     }
   }
 
-  private acquireStoreLock(): () => void {
+  private prepareDirectory(): string {
     const dir = dirname(this.file);
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
     if (this.options.strictRead) {
@@ -465,6 +573,11 @@ export class CronStore {
         throw new Error("unsafe cron store directory");
     }
     if (process.platform !== "win32") chmodSync(dir, 0o700);
+    return dir;
+  }
+
+  private acquireStoreLock(): () => void {
+    const dir = this.prepareDirectory();
     const deadline = Date.now() + 1_000;
     let lastError: unknown;
     while (Date.now() <= deadline) {
