@@ -139,6 +139,10 @@ test("a task delivery reads the fixed child range through the authorized parent 
   const options = {
     resolveWorkspace: async () => workspace([{ id: "root", path: root }]),
     readDelivery,
+    readDriveDelivery: (sessionId: string, jobId: string, startedAt: number) =>
+      jobId === "cc-fixture" && startedAt === 123
+        ? readDelivery(sessionId, "child", id)
+        : undefined,
   };
   const service = new ReviewService(options);
   const filtered = (await service.getDiff("parent", selection)).repositories[0]!;
@@ -155,6 +159,12 @@ test("a task delivery reads the fixed child range through the authorized parent 
   expect(filtered.diff).toContain("rename to retained-evidence.txt");
   expect(filtered.diff).not.toContain("old-");
   expect(filtered.diff).not.toContain("futureChange");
+  const external = { kind: "drive-delivery", jobId: "cc-fixture", startedAt: 123 } as const;
+  const externalResult = await service.getDiff("parent", external);
+  expect(externalResult.repositories[0]).toEqual(filtered);
+  await expect(service.getDiff("parent", { ...external, startedAt: 124 })).rejects.toThrow(
+    "does not belong",
+  );
   const reopened = new ReviewService(options);
   const full = await reopened.getDiff("parent", { ...selection, includeArchivedEvidence: true });
   expect(full.repositories[0]?.delivery?.omittedArchivedEvidence).toBe(0);

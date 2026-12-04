@@ -249,6 +249,7 @@ export {
   type BackgroundResultMailbox,
 } from "./session/background-continuation.js";
 export { backgroundJobRegistry } from "./tool-system/builtin/background-jobs.js";
+export { readBackgroundJobDelivery } from "./tool-system/builtin/background-job-history.js";
 export {
   observeBackgroundWorkChange,
   reportBackgroundWorkChange,

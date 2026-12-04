@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { backgroundJobRegistry } from "@cjhyy/code-shell-core/extension";
+import { readBackgroundJobDelivery } from "@cjhyy/code-shell-core/internal";
 import { ExternalAgentSessionStore } from "../cc-orchestrator/external-agent-session-store.js";
 import { driveAgentJobsTool, makeDriveAgentTool } from "./drive-agent.js";
 
@@ -41,6 +42,55 @@ afterEach(() => {
 });
 
 describe("DriveAgent worktree isolation lifecycle", () => {
+  test("retains the exact delivery of a completed background worktree after detaching", async () => {
+    const { root, repo } = createRepo("drive-wt-delivery-");
+    try {
+      const baseRef = git(repo, ["rev-parse", "HEAD"]);
+      let headRef = "";
+      const store = new ExternalAgentSessionStore(join(root, "sessions.json"));
+      const tool = makeDriveAgentTool(
+        async ({ cwd }) => {
+          writeFileSync(join(cwd, "tracked.txt"), "delivered\n");
+          git(cwd, ["commit", "-qam", "implementation"]);
+          writeFileSync(join(cwd, "README.md"), "last commit\n");
+          git(cwd, ["add", "."]);
+          git(cwd, ["commit", "-qm", "docs"]);
+          headRef = git(cwd, ["rev-parse", "HEAD"]);
+          return {
+            sessionId: "drive-child",
+            finalText: "done",
+            isError: false,
+            exitCode: 0,
+            lines: [],
+          };
+        },
+        undefined,
+        { sessionStore: store },
+      );
+      await tool({ prompt: "fixture", cwd: repo, isolation: "worktree", cleanup: "detach" }, {
+        cwd: repo,
+        sessionId: "drive-owner",
+      } as any);
+      const job = backgroundJobRegistry.listForSession("drive-owner")[0]!;
+      await waitForTerminal(job.jobId);
+      expect(existsSync(job.worktreePath!)).toBe(false);
+      const saved = readBackgroundJobDelivery("drive-owner", job.jobId, job.startedAt);
+      expect(saved).toMatchObject({
+        repositoryRoot: realpathSync(repo),
+        baseRef,
+        headRef,
+        hasUncommittedChanges: false,
+      });
+      expect(git(repo, ["diff", `${saved!.baseRef}..${saved!.headRef}`])).toContain("delivered");
+      expect(readBackgroundJobDelivery("other-owner", job.jobId, job.startedAt)).toBeUndefined();
+      expect(
+        readBackgroundJobDelivery("drive-owner", job.jobId, job.startedAt + 1),
+      ).toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test.each(["default", "bypassPermissions"])(
     "cleanup respects an active foreground %s run",
     async (permissionMode) => {

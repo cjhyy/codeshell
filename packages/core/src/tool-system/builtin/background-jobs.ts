@@ -26,7 +26,9 @@ import { normalizeCwdPath } from "../../utils/cwd-normalize.js";
 import { execFileSync } from "node:child_process";
 import { resolveGit } from "../../utils/exec.js";
 import { backgroundJobHistory, permissionProgressFields } from "./background-job-history.js";
+import type { SubAgentWorktree, SubAgentDelivery } from "../../types.js";
 
+export type BackgroundWorktreeDelivery = SubAgentWorktree & Omit<SubAgentDelivery, "id">;
 function isValidSessionId(sid: unknown): sid is string {
   return typeof sid === "string" && sid.length > 0;
 }
@@ -118,6 +120,7 @@ export interface BackgroundJobEntry {
   worktreePath?: string;
   worktreeBranch?: string;
   worktreeBaseRef?: string;
+  worktreeDelivery?: BackgroundWorktreeDelivery;
   worktreeCleanup?: "auto" | "keep" | "detach" | "discard";
   worktreeBranchPrefix?: string;
   worktreeLifecycle?: "running" | "kept" | "detached" | "discarded" | "cleanup-failed";
@@ -135,6 +138,7 @@ export interface BackgroundJobOutcome {
   finalText?: string;
   ccSessionId?: string;
   changedFiles?: string[];
+  worktreeDelivery?: BackgroundWorktreeDelivery;
   worktreeLifecycle?: "running" | "kept" | "detached" | "discarded" | "cleanup-failed";
 }
 
@@ -300,6 +304,7 @@ class BackgroundJobRegistry {
     if (outcome?.finalText !== undefined) entry.finalText = outcome.finalText;
     if (outcome?.ccSessionId !== undefined) entry.ccSessionId = outcome.ccSessionId;
     if (outcome?.changedFiles !== undefined) entry.changedFiles = outcome.changedFiles;
+    if (outcome?.worktreeDelivery !== undefined) entry.worktreeDelivery = outcome.worktreeDelivery;
     if (outcome?.worktreeLifecycle !== undefined) {
       entry.worktreeLifecycle = outcome.worktreeLifecycle;
     }

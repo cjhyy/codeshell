@@ -34,6 +34,7 @@ import {
   unlockWorktree,
   type WorktreeSession,
 } from "../git/worktree.js";
+import { subAgentWorktree } from "../git/worktree/subagent.js";
 import { codingToolService } from "../capability-runtime.js";
 import {
   drivePermissionLaunchNote,
@@ -834,6 +835,22 @@ function attachDriveCompletion(params: {
           /* Observation failure must never prevent cleanup or completion. */
         }
       }
+      let delivery: BackgroundJobEntry["worktreeDelivery"];
+      if (jobStatus === "running" && !r.isError && worktree?.gitBaseline?.head) {
+        try {
+          const signal = AbortSignal.timeout(15_000);
+          const identity = {
+            root: realpathSync(worktree.session.worktreePath),
+            repositoryRoot: realpathSync(await findGitRoot(workspaceRoot, signal)),
+            branch: worktree.session.worktreeBranch,
+            baseRef: worktree.gitBaseline.head,
+          };
+          const snapshot = await subAgentWorktree.captureDelivery(workspaceRoot, identity, signal);
+          if (snapshot) delivery = { ...identity, ...snapshot };
+        } catch {
+          /* A missing checkout does not turn a finished CLI task into a failure. */
+        }
+      }
       // Observation adds an async gap: cancellation/Session teardown may have
       // changed ownership since the runner settled. Never revive a removed job.
       const settledStatus = backgroundJobRegistry.get(jobId)?.status;
@@ -937,6 +954,9 @@ function attachDriveCompletion(params: {
         ccSessionId: r.sessionId || undefined,
         ...(changedFiles.length ? { changedFiles } : {}),
         ...(lifecycle ? { worktreeLifecycle: lifecycle.action } : {}),
+        ...(delivery && !failed && lifecycle?.action !== "discarded"
+          ? { worktreeDelivery: delivery }
+          : {}),
       });
     })
     .catch((err) => {
