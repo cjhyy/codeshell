@@ -14,6 +14,7 @@ on:
           - web
           - published-plugins
           - published-updates
+          - published-update-windows
           - native
       release_tag:
         description: "Published release to verify (or target release for published-updates)"
@@ -235,14 +236,14 @@ jobs:
           retention-days: 14
 
   published-updates:
-    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'published-updates'
+    if: github.event_name == 'workflow_dispatch' && (inputs.suite == 'published-updates' || inputs.suite == 'published-update-windows')
     name: published in-app update (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-24.04, windows-2022]
+        os: ${{ fromJSON(inputs.suite == 'published-update-windows' && '["windows-2022"]' || '["ubuntu-22.04","ubuntu-24.04","windows-2022"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
