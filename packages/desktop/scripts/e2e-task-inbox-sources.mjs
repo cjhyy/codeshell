@@ -286,6 +286,7 @@ async function openTaskCenter({ commandPalette = false } = {}) {
 }
 async function reopenChild() {
   await openTaskCenter();
+  await win.getByRole("searchbox", { name: "搜索任务标题", exact: true }).fill(titles.child);
   await win.getByRole("button", { name: `打开来源：${titles.child}`, exact: true }).click();
   await win.getByText(childResult, { exact: true }).waitFor();
   await win.locator('[data-subagent-action="back-to-list"]').click();
@@ -624,6 +625,7 @@ try {
   console.log("PASS: SIGKILL recovery interrupts absent executors and preserves terminal results");
   await win.setViewportSize({ width: 1440, height: 900 });
   await openTaskCenter();
+  await win.getByRole("searchbox", { name: "搜索任务标题", exact: true }).fill(titles.child);
   const child = afterCrash.records.find(
     (record) => record.source === "subagent" && record.sessionId === ids.child,
   );
