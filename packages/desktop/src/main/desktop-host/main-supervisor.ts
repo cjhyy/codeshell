@@ -44,6 +44,7 @@ export class DesktopHostSupervisor {
   private readonly restartTimes: number[] = [];
   private readonly recoveryHolds = new Map<string, string>();
   private readonly readyWaiters = new Set<() => void>();
+  taskRefreshDue?: () => void;
   mimiRulesChanged?: () => void;
   mimiAttentionEvent?: (event: import('../../shared/mimi-attention.js').PetAttentionEvent) => void;
   mimiProjectionUpdate?: (
@@ -168,6 +169,8 @@ export class DesktopHostSupervisor {
         });
       } else if (message?.type === "mimi-rules-changed" && this.ready) {
         this.mimiRulesChanged?.();
+      } else if (message?.type === "task-refresh-due" && this.ready) {
+        this.taskRefreshDue?.();
       } else if (message?.type === "mimi-attention" && this.ready) {
         this.mimiAttentionEvent?.(message.event);
       } else if (message?.type === "mimi-projection" && this.ready) {
@@ -342,6 +345,8 @@ export class DesktopHostSupervisor {
     if (!this.ready || this.stopped) await this.waitUntilReady(signal);
     // Model-backed work owns its cancellation and can outlast a normal data read.
     const waitsForRun =
+      method === "external-runtime/session" ||
+      method === "external-runtime/goal" ||
       (method === "mimi/tasks" &&
         [
           "start",
@@ -500,13 +505,18 @@ export class DesktopHostSupervisor {
     this.generation.abort();
   }
 
-  setOwner(sessionId: string, webContentsId: number | null): void {
+  setOwner(sessionId: string, webContentsId: number | null, externalRelease = false): void {
     if ((this.owners.get(sessionId) ?? null) === webContentsId) return;
     this.invalidateGoalOwners(sessionId, webContentsId);
     this.invalidateReviews(sessionId);
     if (webContentsId === null) this.owners.delete(sessionId);
     else this.owners.set(sessionId, webContentsId);
-    this.post({ type: "owner", sessionId, webContentsId });
+    this.post({
+      type: "owner",
+      sessionId,
+      webContentsId,
+      ...(externalRelease && webContentsId === null ? { externalRelease: true as const } : {}),
+    });
   }
 
   setStreamView(sessionId: string, enabled: boolean): void {

@@ -8,6 +8,9 @@ export interface WorkbenchRequest {
   method: DesktopAgentMethod;
   params: Record<string, unknown>;
 }
+export type ExternalWorkbenchRequest = Omit<WorkbenchRequest, "method"> & {
+  method: "external/start";
+};
 export type WorkbenchAdmission =
   | { type: "dispatch"; id: string; generation: number; facts?: RendererRunFacts }
   | { type: "reply"; result?: unknown; error?: { code: number; message: string; data?: unknown } };

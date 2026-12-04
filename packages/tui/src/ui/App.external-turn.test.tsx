@@ -92,6 +92,46 @@ class FakeAgentClient {
 describe("App server-driven turn lifecycle", () => {
   afterEach(() => chatStore.clear());
 
+  test("streaming updates the terminal transcript without rendering the App shell for each chunk", async () => {
+    const guard = new QueryGuard();
+    const originalSnapshot = guard.getSnapshot;
+    let shellReads = 0;
+    guard.getSnapshot = () => {
+      shellReads++;
+      return originalSnapshot();
+    };
+    const row = createEntry({ type: "assistant_text", text: "initial", streaming: true });
+    chatStore.setEntries([row]);
+    const h = mount(
+      <App
+        client={new FakeAgentClient() as unknown as AgentClient}
+        model="test-model"
+        effort="medium"
+        maxTurns={4}
+        cwd="/tmp"
+        sessionId="stream-render"
+        queryGuard={guard}
+      />,
+    );
+    try {
+      await flush();
+      await flush();
+      const before = shellReads;
+      expect(before).toBeGreaterThan(0);
+      for (let i = 1; i <= 12; i++) {
+        chatStore.setEntries([
+          { ...row, type: "assistant_text", text: `stream chunk ${i}`, streaming: true },
+        ]);
+        await flush();
+      }
+      expect(shellReads).toBe(before);
+      forceRedraw({ stdout: h.stdout as NodeJS.WriteStream });
+      expect(plainText(h)).toContain("stream chunk 12");
+    } finally {
+      h.unmount();
+    }
+  });
+
   test("session cumulative usage never replaces provider, estimate or legacy context readings", async () => {
     const client = new FakeAgentClient();
     const actEnvironment = globalThis as typeof globalThis & {

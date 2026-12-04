@@ -1,3 +1,4 @@
+import { inProcessControl } from "./__fixtures__/in-process-external-runtime.js";
 /**
  * Desktop is the layer that resolves the security-relevant inputs, so these tests
  * are about the DECISIONS it makes, not about driving a real runtime.
@@ -65,7 +66,7 @@ import { MessageChannel } from "node:worker_threads";
 import { nodePrivatePort } from "../host/native-peer.js";
 import { serveExternalRuntimeControl } from "../host/composition/external-runtime-control-port.js";
 import { connectExternalRuntimeControl } from "./desktop-host/external-runtime-control-client.js";
-import { ExternalRuntimeMirror, inProcessControl } from "./external-runtime-control.js";
+import { ExternalRuntimeMirror } from "./external-runtime-control.js";
 import {
   ExternalRuntimeMainCallbacks,
   type ExternalRuntimeSubmissionHooks,
@@ -258,7 +259,7 @@ function sendWith(
 
 function controlOf(svc: Service, epoch = 1) {
   const mirror = mirrorOf(svc);
-  return { mirror, control: inProcessControl(svc, epoch, mirror, authorities) };
+  return { mirror, control: inProcessControl(svc, epoch, authorities) };
 }
 
 /** The live session object; Main no longer reads it, tests still compare identity. */
@@ -5851,13 +5852,17 @@ describe("Main's mirror and control", () => {
   test("a private MessagePort carries runtime commands, views, typed failures and acknowledgements", async () => {
     const mirror = new ExternalRuntimeMirror();
     const { port1, port2 } = new MessageChannel();
-    const host = serveExternalRuntimeControl(
-      nodePrivatePort(port1),
-      (callbacks) => service(flags, undefined, { mainCallbacks: callbacks }),
+    const host = serveExternalRuntimeControl(nodePrivatePort(port1), (callbacks) =>
+      service(flags, undefined, { mainCallbacks: callbacks }),
     );
     let disconnected = 0;
+    let connectionId: string | undefined;
     const client = connectExternalRuntimeControl(
       nodePrivatePort(port2),
+      (route, input, signal) => {
+        connectionId = input.connectionId;
+        return host.call(route, input, signal);
+      },
       9,
       () => true,
       mirror,
@@ -5880,6 +5885,33 @@ describe("Main's mirror and control", () => {
         },
       });
       expect(calls.length).toBeGreaterThan(1);
+      expect(connectionId).toBeTruthy();
+      const signal = new AbortController().signal;
+      const command = { connectionId: connectionId!, method: "getGoal", args: [request.sessionId] };
+      await rejects(host.call("external-runtime/session", command, signal), /connection or method/);
+      await rejects(
+        host.call("external-runtime/goal", { ...command, connectionId: "stale" }, signal),
+        /connection or method/,
+      );
+      await rejects(
+        host.call("external-runtime/session", { ...command, method: "stopAll" }, signal),
+        /connection or method/,
+      );
+      await rejects(
+        host.renderer(
+          "external/send",
+          { sessionId: request.sessionId, text: "foreign", ownerWebContentsId: 77 },
+          78,
+          () => {},
+        ),
+        /authorized project/,
+      );
+      await rejects(
+        host.renderer("external/send", { sessionId: request.sessionId, text: "stale" }, 77, () => {
+          throw Error("document gone");
+        }),
+        /document gone/,
+      );
       expect(mirror.runtimeEpoch(request.sessionId)).toBe(start.runtimeEpoch);
       expect(mirror.view(request.sessionId)?.ownerWebContentsId).toBe(77);
       const send = client.control.send(
@@ -5903,14 +5935,10 @@ describe("Main's mirror and control", () => {
         }),
       ]);
       try {
-        await rejects(
-          client.control.ensureContinuation({ ...request, model: "different" }),
-          { code: "EXTERNAL_RUNTIME_CONFIGURATION_LOCKED" },
-        );
-        await rejects(
-          client.control.stop(request.sessionId, 78),
-          /owner|window/i,
-        );
+        await rejects(client.control.ensureContinuation({ ...request, model: "different" }), {
+          code: "EXTERNAL_RUNTIME_CONFIGURATION_LOCKED",
+        });
+        await rejects(client.control.stop(request.sessionId, 78), /owner|window/i);
       } finally {
         allowProvider.resolve();
       }
@@ -5930,12 +5958,12 @@ describe("Main's mirror and control", () => {
 
   test("disconnect releases a held workspace mutation and one waiting for its turn", async () => {
     const { port1, port2 } = new MessageChannel();
-    const host = serveExternalRuntimeControl(
-      nodePrivatePort(port1),
-      (callbacks) => service(flags, undefined, { mainCallbacks: callbacks }),
+    const host = serveExternalRuntimeControl(nodePrivatePort(port1), (callbacks) =>
+      service(flags, undefined, { mainCallbacks: callbacks }),
     );
     const client = connectExternalRuntimeControl(
       nodePrivatePort(port2),
+      host.call,
       1,
       () => true,
       new ExternalRuntimeMirror(),
@@ -5969,10 +5997,7 @@ describe("Main's mirror and control", () => {
       client.close();
       await host.close();
       finish.resolve();
-      expect((await both).map((v) => v.status)).toEqual([
-        "rejected",
-        "rejected",
-      ]);
+      expect((await both).map((v) => v.status)).toEqual(["rejected", "rejected"]);
       expect(queuedEntered).toBe(false);
     } finally {
       finish.resolve();

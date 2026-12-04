@@ -30,6 +30,8 @@ import { hostedExternalGoalNoticeSource } from "../pet/pet-notice-goal-reconcile
 import { createPetNoticeControls, type PetNoticeControls } from "../pet/pet-notice-ipc.js";
 import { wireMimiNoticeTools } from "../pet/pet-mimi-notice-tools.js";
 import { createPetFollowUpRules } from "../pet/pet-follow-up-rules.js";
+import { judgeNoticeImportance } from "../pet/pet-notice-importance.js";
+import { createReplyModels } from "../pet/pet-notice-reply-models.js";
 import { wirePetProactive } from "../pet/pet-proactive-wiring.js";
 import { nativeMimiWorkMemory } from "../desktop-host/mimi-work-client.js";
 import {
@@ -95,8 +97,6 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       imGatewayService,
       nativeMimiScheduler,
       mobileOrchestrator,
-      taskInboxService,
-      markSessionTaskDirty,
       mainWindows,
       appRendererNavigation,
       publishGatewayControlEvent,
@@ -167,17 +167,6 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     const petWorkMemory = nativeMimiWorkMemory(desktopHost.callBusiness);
     const aggregator = desktopHost.mimiProjection;
     petStateAggregator = aggregator;
-    subscriptions.push(
-      aggregator.subscribe((event) => {
-        if (event.kind === "session-upsert") markSessionTaskDirty(event.session.agentSessionId);
-        else if (event.kind === "session-remove") markSessionTaskDirty(event.sessionId);
-        else if (event.kind === "reset") {
-          for (const source of ["session", "subagent", "external-runtime"] as const)
-            taskInboxService.scheduleRefresh(source);
-        }
-      }),
-    );
-
     const reconcileSources = async () =>
       aggregator.sources(
         (await mobileOrchestrator.projectList().catch(() => [])).map((project) => project.path),
@@ -189,9 +178,6 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     // stable wrapper that no-ops (beginTurn → undefined; closure → nothing).
     const segments: MimiSegments = { controller: null, closure: null };
     const longTaskStore = desktopHost.mimiTasks;
-    subscriptions.push(
-      longTaskStore.subscribe(() => taskInboxService.scheduleRefresh("mimi-delegation")),
-    );
     // The one interpreter of Session streams (see createSessionOutcomeTap below);
     // the bound-Session bridge reads its outcomes from `sessionOutcomes`.
     const sessionOutcomeDeriver = new SessionOutcomeDeriver();
@@ -211,7 +197,24 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
         desktopHost.setStreamView(mimiSessionId, true);
       })
       .catch(() => undefined);
+    const noticeModelCwd = resolveNoRepoCwd();
+    const externalNoticeModel = createPetExternalReplyModel({
+      service: () => externalRuntime.control,
+      cwd: noticeModelCwd,
+    });
     const notices = wirePetNotices({
+      judgeImportance: (notice) =>
+        judgeNoticeImportance(notice, () =>
+          createReplyModels(noticeModelCwd, {
+            maxTokens: 80,
+            external: externalNoticeModel,
+            accounting: {
+              sessionsRootDir: sessionsRoot(),
+              sessionId: () => mimiSessionId,
+              purpose: "pet_notice_importance",
+            },
+          }),
+        ),
       rules: desktopHost.mimiRules,
       ledger: nativeMimiNoticeLedger(desktopHost.callBusiness),
       userDataDir: app.getPath("userData"),
@@ -355,10 +358,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
         sessionId: () => mimiSessionId,
         purpose: "pet_brief",
       },
-      externalReplyModel: createPetExternalReplyModel({
-        service: () => externalRuntime.control,
-        cwd: resolveNoRepoCwd(),
-      }),
+      externalReplyModel: externalNoticeModel,
       tasks: async () => (await longTaskStore.getSnapshot()).tasks,
       projection: () => aggregator.getSnapshot(),
       log: (event, data) => dlog("main", event, data),
@@ -483,6 +483,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       dispatcher: petDispatchService,
       attention: notices.attention,
       notices: (petNoticeControls = createPetNoticeControls({
+        bindings: async () => (await sessionBridge?.routes.all()) ?? [],
         notices,
         ownerChannels: () => imGatewayService.ownerChannels(),
         goals: sessionStore,

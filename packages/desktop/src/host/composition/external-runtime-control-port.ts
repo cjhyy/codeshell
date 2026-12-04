@@ -1,3 +1,15 @@
+import {
+  createExternalGoalRpcHandler,
+  isExternalGoalRequest,
+  type GoalRpcRequest,
+} from "../../main/external-runtime-goal-rpc.js";
+import { createExternalRendererCommands } from "../../main/external-runtime-renderer-commands.js";
+import { randomUUID } from "node:crypto";
+import {
+  externalRuntimeRpcRoute,
+  type CallExternalRuntime,
+  type ExternalRuntimeReply,
+} from "../../shared/external-runtime-rpc.js";
 import type { HostedRuntimeBackground } from "../../main/external-runtime-control.js";
 import { record } from "../../shared/external-runtime-port.js";
 import type { HostedExternalRuntimeScopes } from "./external-runtime-scopes.js";
@@ -27,41 +39,54 @@ export function serveExternalRuntimeControl(
   let unsubscribe: (() => void) | undefined;
   let service: ExternalRuntimeLifecycle | undefined;
   const settled = Promise.withResolvers<void>();
+  const connectionId = randomUUID();
+  const lifetime = new AbortController();
+  async function dispatch(
+    method: string,
+    input: unknown,
+    signal: AbortSignal,
+  ): Promise<ExternalRuntimeReply> {
+    if (!commands || !Object.hasOwn(commands.methods, method))
+      throw Error("Unknown external runtime command");
+    signal.throwIfAborted();
+    const fn = commands.methods[method as keyof typeof commands.methods];
+    try {
+      if (scopes && (method === "ensure" || method === "ensureContinuation")) {
+        if (
+          !record(input) ||
+          typeof input.scopeId !== "string" ||
+          !Array.isArray(input.args) ||
+          input.args.length !== 1 ||
+          !record(input.args[0])
+        )
+          throw Error("Missing external runtime start admission");
+        const [request] = input.args as [ExternalRuntimeStartRequest];
+        return {
+          ok: true,
+          value: await scopes.withStart(input.scopeId, request, async () => {
+            signal.throwIfAborted();
+            return Reflect.apply(fn, undefined, [request]);
+          }),
+        };
+      }
+      if (!Array.isArray(input)) throw Error("Invalid external runtime arguments");
+      return { ok: true, value: await Reflect.apply(fn, undefined, input) };
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code;
+      if (typeof code !== "string" || !/^[A-Z][A-Z_0-9]{0,95}$/.test(code)) throw error;
+      return { ok: false, message: error instanceof Error ? error.message : String(error), code };
+    }
+  }
   const peer = new PrivateHostPeer(
     port,
-    async (method, input, signal) => {
-      if (!commands || !Object.hasOwn(commands.methods, method))
-        throw Error("Unknown external runtime command");
-      signal.throwIfAborted();
-      const fn = commands.methods[method as keyof typeof commands.methods];
-      try {
-        if (scopes && (method === "ensure" || method === "ensureContinuation")) {
-          if (
-            !record(input) ||
-            typeof input.scopeId !== "string" ||
-            !Array.isArray(input.args) ||
-            input.args.length !== 1 ||
-            !record(input.args[0])
-          )
-            throw Error("Missing external runtime start admission");
-          const [request] = input.args as [ExternalRuntimeStartRequest];
-          return {
-            ok: true,
-            value: await scopes.withStart(input.scopeId, request, async () => {
-              signal.throwIfAborted();
-              return Reflect.apply(fn, undefined, [request]);
-            }),
-          };
-        }
-        if (!Array.isArray(input)) throw Error("Invalid external runtime arguments");
-        return { ok: true, value: await Reflect.apply(fn, undefined, input) };
-      } catch (error) {
-        const code = (error as { code?: unknown } | null)?.code;
-        if (typeof code !== "string" || !/^[A-Z][A-Z_0-9]{0,95}$/.test(code)) throw error;
-        return { ok: false, message: error instanceof Error ? error.message : String(error), code };
-      }
+    (method, input, signal) => {
+      if (method === "connection/id" && input === null) return connectionId;
+      if (externalRuntimeRpcRoute(method))
+        throw Error("Session and Goal requests require the Host server");
+      return dispatch(method, input, signal);
     },
     () => {
+      lifetime.abort(Error("External runtime connection closed"));
       unsubscribe?.();
       unobserve?.();
       void (async () => {
@@ -91,7 +116,72 @@ export function serveExternalRuntimeControl(
     peer.close();
     throw error;
   }
+  const owner = service;
+  const renderer = createExternalRendererCommands({
+    externalRuntimeControl: () => ({
+      send: owner.sendWithHooks.bind(owner),
+      interrupt: owner.interrupt.bind(owner),
+      stop: owner.stop.bind(owner),
+      yieldGoal: owner.yieldGoal.bind(owner),
+      answerRunningGoal: owner.answerRunningGoal.bind(owner),
+    }),
+    externalRuntimeMirror: {
+      getCwd(id, caller) {
+        const view = owner.view(id);
+        return view?.live && view.ownerWebContentsId === caller ? view.cwd : undefined;
+      },
+      hasSession: (id) => owner.view(id)?.live === true,
+    },
+  });
+  const goalHandler = createExternalGoalRpcHandler({
+    isExternalSession: (id) => owner.view(id)?.live === true,
+    authorize: (id, caller) => {
+      if (owner.view(id)?.ownerWebContentsId !== caller) throw Error("External Goal owner changed");
+    },
+    prepareResume: async (id, caller) => {
+      if (!owner.canResumeGoal(id, caller)) throw Error("External Goal runtime changed");
+    },
+    service: () => ({
+      getGoal: owner.getGoal.bind(owner),
+      updateGoal: async (...args) => owner.updateGoal(...args),
+      deleteGoal: async (...args) => owner.deleteGoal(...args),
+      extendGoal: async (...args) => owner.extendGoal(...args),
+    }),
+    onGoalRead: (id) => peer.notify("goal/readObserved", id),
+  });
+  const call: CallExternalRuntime = async (route, request, signal) => {
+    if (request?.connectionId !== connectionId || externalRuntimeRpcRoute(request.method) !== route)
+      throw Error("Invalid external runtime connection or method");
+    const active = AbortSignal.any([signal, lifetime.signal]);
+    active.throwIfAborted();
+    const reply = await dispatch(
+      request.method,
+      request.scopeId === undefined
+        ? request.args
+        : { scopeId: request.scopeId, args: request.args },
+      active,
+    );
+    // Native projections travel on a different channel. Flush earlier notices
+    // before a caller can issue its next request using the mirror.
+    await peer.call("view/synchronized", null, active);
+    active.throwIfAborted();
+    return reply;
+  };
   return {
+    call,
+    renderer,
+    goal(request: GoalRpcRequest, caller: number, check: () => void) {
+      if (!isExternalGoalRequest(request)) return;
+      const id = request.params?.sessionId;
+      if (typeof id !== "string" || !owner.view(id)?.live) return;
+      if (
+        request.method === "agent/goalUpdate" &&
+        request.params?.paused === false &&
+        !owner.canResumeGoal(id, caller)
+      )
+        return; // A paused provider may need a new native admission for its exact workspace.
+      return goalHandler(request, caller, check);
+    },
     closed: settled.promise,
     close() {
       peer.close();

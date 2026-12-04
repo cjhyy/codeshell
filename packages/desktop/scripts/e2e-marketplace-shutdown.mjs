@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, readFile, readdir, rmdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { acquireLockOnPath } from "../../core/dist/utils/file-mutex.js";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
 import {
   launchCodeShellElectron,
@@ -64,7 +65,7 @@ const alive = (pid) => {
     throw error;
   }
 };
-let application, socket, requested;
+let application, socket, requested, releaseMarketLock;
 const server = createServer((req) => {
   socket = req.socket;
   requested = req.url;
@@ -200,9 +201,9 @@ try {
   );
   git("config", "--file", config, "--unset", rewrite);
   git("config", "--file", config, "url." + pathToFileURL(repo).href + ".insteadOf", source);
-  // Simulate a second process holding the publish lock. Quit must interrupt
-  // only this worker's wait and remove only its private staging directory.
-  await mkdir(heldLock);
+  // Hold the production lock in this independent process so its lease remains live
+  // during a slow Electron startup. The worker must release only its staging tree.
+  releaseMarketLock = acquireLockOnPath(markets);
   application = await launch();
   const witness = await waitFor(
     () =>
@@ -232,7 +233,8 @@ try {
   assert(lockDrainMs < 2000);
   assert.deepEqual(await readdir(markets), []);
   assert.deepEqual(JSON.parse(await readFile(registry, "utf8")), known);
-  await rmdir(heldLock);
+  releaseMarketLock();
+  releaseMarketLock = undefined;
 
   application = await launch();
   await waitFor(
@@ -266,6 +268,10 @@ try {
   try {
     await application?.close();
   } finally {
-    await isolated.cleanup();
+    try {
+      releaseMarketLock?.();
+    } finally {
+      await isolated.cleanup();
+    }
   }
 }

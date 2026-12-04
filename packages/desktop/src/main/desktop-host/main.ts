@@ -54,6 +54,7 @@ export function createDesktopHost(
   const im = new NativeImGateway((signal) => supervisor.waitUntilReady(signal));
   let terminals: NativeRemoteTerminals | undefined;
   let worker: DesktopHostWorkerClient | undefined;
+  let externalAdmission: DesktopHostWorkerClient["externalAdmission"];
   const supervisor: DesktopHostSupervisor = new DesktopHostSupervisor(
     () => {
       const args = [join(app.getPath("userData"), "task-inbox")];
@@ -254,6 +255,10 @@ export function createDesktopHost(
   const connect = (event: IpcMainEvent) => workbenches.connect(event);
   return {
     callBusiness: supervisor.callBusiness.bind(supervisor),
+    setExternalAdmission(handler: NonNullable<DesktopHostWorkerClient["externalAdmission"]>) {
+      externalAdmission = handler;
+      if (worker) worker.externalAdmission = handler;
+    },
     async turnHistory(event: Pick<IpcMainEvent, "sender" | "senderFrame">,
       sessionId: string, action: "state" | "undo" | "redo") {
       const document = documentSignal(event);
@@ -337,6 +342,10 @@ export function createDesktopHost(
     mimiRules: mimiRules.rules,
     mimiTasks,
     automationListeners: supervisor.automationListeners,
+    onTaskRefreshDue(listener: () => void) {
+      supervisor.taskRefreshDue = listener;
+      return () => { if (supervisor.taskRefreshDue === listener) supervisor.taskRefreshDue = undefined; };
+    },
     automation,
     catalogListeners: supervisor.catalogListeners,
     knownGitRoots: supervisor.knownGitRoots,
@@ -396,6 +405,7 @@ export function createDesktopHost(
           return true;
         },
       );
+      worker.externalAdmission = externalAdmission;
       bindWorker();
       return worker;
     },
@@ -477,7 +487,8 @@ export function createDesktopHost(
     },
     setStreamView: (sessionId: string, enabled: boolean) =>
       supervisor.setStreamView(sessionId, enabled),
-    setOwner: (sessionId: string, owner: number | null) => supervisor.setOwner(sessionId, owner),
+    setOwner: (sessionId: string, owner: number | null, externalRelease?: boolean) =>
+      supervisor.setOwner(sessionId, owner, externalRelease),
     setDeleting: (sessionId: string, deleting: boolean) =>
       supervisor.setDeleting(sessionId, deleting),
     dispose() {

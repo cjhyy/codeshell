@@ -15,6 +15,7 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
       "activity-history-worker",
       "cua-activity-proxy",
       "desktop-host",
+      "dream-worker",
       "index",
       "link-provider-module",
       "marketplace-worker",
@@ -74,6 +75,18 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
           /@modelcontextprotocol\/sdk\/dist\/esm\/client\/(auth|index|streamableHttp)\.js$/.test(
             source,
           ),
+      ),
+    ).toEqual([]);
+    const mainSources = [...dependenciesOf(main!).visited].flatMap((path) =>
+      Object.keys(outputs.get(path)!.inputs),
+    );
+    // Main can read an external runtime binding. Only the utility can construct
+    // the session recorder, journal writer or the lifecycle that owns them.
+    expect(
+      mainSources.filter((path) =>
+        /\/(?:main\/external-runtime-(?:state|lifecycle|service)|host\/composition\/external-runtime-lifecycle)\.ts$/.test(
+          path,
+        ),
       ),
     ).toEqual([]);
     const externalsOf = (path: string) => dependenciesOf(path).external;
