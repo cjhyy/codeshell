@@ -16,7 +16,7 @@ const { build } = require("esbuild");
 const { chromium } = require("playwright");
 const output = await build({
   stdin: {
-    contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {WebsiteEntry} from './WebsiteShell.js';createRoot(document.getElementById('root')).render(<WebsiteEntry setupToken=""/>);`,
+    contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {WebsiteEntry} from './WebsiteShell.js';import {initWebsiteLanguage} from './website-language.js';initWebsiteLanguage();createRoot(document.getElementById('root')).render(<WebsiteEntry setupToken=""/>);`,
     resolveDir: path.join(repo, "packages/web/app"),
     loader: "tsx",
   },
@@ -164,7 +164,11 @@ async function mount({
       assert.equal(input.expectedRootSessionId, session().session.id);
       state.writes++;
       state.revision++;
-      state.preferences = { ...state.preferences, ...input.patch };
+      state.preferences = Object.fromEntries(
+        Object.entries({ ...state.preferences, ...input.patch }).filter(
+          ([, value]) => value !== null,
+        ),
+      );
       return json({ module: prefs() });
     }
     if (pathname === "/api/v1/account/web/overview") return json(session().overview);
@@ -305,6 +309,34 @@ try {
     null,
   );
   results.push("account theme sync and explicit device overrides survive settings changes");
+  const languageZh = fixture.page.getByRole("region", { name: "界面语言" });
+  await languageZh.getByLabel("同步到账号").selectOption("en");
+  const languageEn = fixture.page.getByRole("region", { name: "Interface language" });
+  await languageEn.waitFor();
+  await fixture.page.getByRole("heading", { name: "Account profile", exact: true }).waitFor();
+  assert.equal(await fixture.page.locator("html").getAttribute("lang"), "en-US");
+  assert.equal(
+    await fixture.page.evaluate(() => localStorage.getItem("codeshell.uiLanguage")),
+    null,
+  );
+  await languageEn.getByLabel("This device only").selectOption("zh");
+  await languageZh.waitFor();
+  assert.equal(await languageZh.getByLabel("同步到账号").inputValue(), "en");
+  assert.equal(await fixture.page.locator("html").getAttribute("lang"), "zh-CN");
+  await fixture.page.reload();
+  await languageZh.getByLabel("仅此设备").selectOption("");
+  await languageEn.waitFor();
+  await languageEn.getByLabel("Sync to account").selectOption("");
+  await languageZh.waitFor();
+  assert.equal(
+    await fixture.page.evaluate(() => localStorage.getItem("codeshell.uiLanguage")),
+    null,
+  );
+  assert.equal(fixture.state.preferences.uiLanguage, undefined);
+  assert.equal(fixture.state.preferences.themeMode, "light");
+  results.push(
+    "account and device language immediately update profile strings, persist on reload, and reset independently of theme",
+  );
   assert.deepEqual(errors, []);
   assert.deepEqual(blocked, []);
   console.log(JSON.stringify({ passed: results, errors, blocked }, null, 2));

@@ -8,6 +8,7 @@ import {
   type PreferencePatch,
 } from "../src/account/context.js";
 import type { AccountWebClient } from "./account-api.js";
+import { setAccountUILanguage } from "../src/lib/uiLanguage.js";
 import { setAccountTheme } from "./theme.js";
 
 type API = Pick<AccountWebClient, "readContext" | "patchPreferences">;
@@ -37,7 +38,10 @@ export class AccountPreferencesController {
   private listeners = new Set<() => void>();
   constructor(
     private api: API,
-    private apply: (theme: AccountPreferences["themeMode"]) => void,
+    private apply: (
+      theme: AccountPreferences["themeMode"],
+      language: AccountPreferences["uiLanguage"],
+    ) => void,
   ) {}
   snapshot = () => this.view;
   subscribe = (notify: () => void) => {
@@ -48,7 +52,8 @@ export class AccountPreferencesController {
   };
   private display(view: View) {
     this.view = view;
-    this.apply(view.module?.status === "ready" ? view.module.data.themeMode : undefined);
+    const data = view.module?.status === "ready" ? view.module.data : undefined;
+    this.apply(data?.themeMode, data?.uiLanguage);
     for (const notify of this.listeners) notify();
   }
   bind(subject?: AccountContextSubject, root?: string) {
@@ -158,7 +163,11 @@ export function useAccountPreferences(
   root?: string,
 ) {
   const controller = React.useMemo(
-    () => new AccountPreferencesController(api, setAccountTheme),
+    () =>
+      new AccountPreferencesController(api, (theme, language) => {
+        setAccountTheme(theme);
+        setAccountUILanguage(language);
+      }),
     [api],
   );
   React.useLayoutEffect(() => {
