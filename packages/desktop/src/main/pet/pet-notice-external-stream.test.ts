@@ -853,7 +853,12 @@ describe("the external stream feeding the tap", () => {
 });
 
 /** One tool call through the Session tool host the provider's bridge would build. */
-async function viaToolHost(args: StartArgs, name: string, input: Record<string, unknown>) {
+async function viaToolHost(
+  args: StartArgs,
+  name: string,
+  input: Record<string, unknown>,
+  approvalBackend?: Parameters<typeof createSessionToolHost>[0]["approvalBackend"],
+) {
   const { hooks: _hooks, ...options } = args as StartArgs & { hooks?: unknown };
   const reviewed = deriveExternalToolExposure(args.registry, {
     goalController: args.goalController,
@@ -861,6 +866,7 @@ async function viaToolHost(args: StartArgs, name: string, input: Record<string, 
   });
   const host = createSessionToolHost({
     ...(options as unknown as Parameters<typeof createSessionToolHost>[0]),
+    ...(approvalBackend ? { approvalBackend } : {}),
     exposure: intersectExternalToolExposure(reviewed, args.exposure),
   });
   try {
@@ -976,6 +982,40 @@ describe("Mimi's tools in an external Session", () => {
     await svc.send(CODEX, { text: "做完告诉我" });
     expect(result?.isError).toBe(true);
     expect(String(result?.error)).toContain("the notice rule was not saved (no notice wiring)");
+  });
+
+  test("RequestMimiDelivery uses work-session approval before handing a semantic request to Mimi", async () => {
+    const decisions: boolean[] = [];
+    providerTurn = async (args) => {
+      expect(args.presetRules).not.toContainEqual({
+        tool: "RequestMimiDelivery",
+        decision: "allow",
+      });
+      for (const approved of [false, true]) {
+        const result = await viaToolHost(
+          args,
+          "RequestMimiDelivery",
+          { channel: "wechat", text: "finished" },
+          {
+            requestApproval: async (request) => {
+              expect(request.toolName).toBe("RequestMimiDelivery");
+              decisions.push(approved);
+              return { approved, scope: "once" };
+            },
+          },
+        );
+        expect(Boolean(result.isError)).toBe(!approved);
+        expect(reports).toHaveLength(approved ? 1 : 0);
+      }
+    };
+    await svc.send(CODEX, {
+      text: "把 finished 发到我的微信",
+      clientMessageId: "approved-delivery",
+    });
+    expect(decisions).toEqual([false, true]);
+    expect(reports).toMatchObject([
+      { sessionId: CODEX, deliveryRequest: { channel: "wechat" }, message: "finished" },
+    ]);
   });
 
   test("ReportToMimi reaches Main's report observer as this Session", async () => {

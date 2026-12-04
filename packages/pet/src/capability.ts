@@ -16,6 +16,7 @@ import type {
   BuiltinTool,
   ProtocolObserver,
   ProtocolObserverHost,
+  ToolContext,
 } from "@cjhyy/code-shell-core/extension";
 import {
   delegateWorkAvailability,
@@ -125,6 +126,16 @@ const PET_MANAGER_EXTERNAL_REASONS: Readonly<Record<string, string>> = {
     "Records a Session archive request through the Host-owned per-turn Pet profile services and authorized host action kinds. The Host validates each Session after the turn; the tool cannot mutate the Session store directly.",
   BindConversationSession:
     "Records a conversation-binding request through the Host-owned per-turn Pet profile services and authorized host action kinds. The Host validates the current conversation and exact Session after the turn; the tool cannot reroute messages directly.",
+  Notices:
+    "Reads bounded notice history through the current Mimi turn's Host reader. Main checks the Mimi Session and live owner authorization before and after reading.",
+  DelegatedTasks:
+    "Reads bounded delegated-task history through Mimi's owner-turn reader. Main checks the bound Mimi Session, authorization and query shape.",
+  Triggers:
+    "Reads bounded notice rules through Mimi's owner-turn reader. Main checks the bound Mimi Session and current owner before disclosing rule summaries.",
+  ManageTrigger:
+    "Records a bounded notice rule change in the current Pet profile. The Host checks owner authority and exact rule ids when applying the deferred change.",
+  NotificationSettings:
+    "Reads settings through Mimi's owner-turn reader or records a bounded change. The Host validates owner authority before releasing a read or applying a change.",
   CurrentTime:
     "Returns the Host's local clock and timezone without input or side effects. The external declaration still requires explicit Mimi host opt-in and Pet profile visibility, so it adds no general manager execution surface.",
   SendMessage:
@@ -239,7 +250,9 @@ interface PetParts {
   queries?: Readonly<Record<string, never>>;
 }
 
-function buildPetParts(): PetParts {
+function buildPetParts(
+  externalNoticeReader?: (ctx?: ToolContext) => NoticeRuleHostRequester | undefined,
+): PetParts {
   const reporters = new Map<ProtocolObserverHost, PetReportToMimiSink>();
   const attached = new Map<ProtocolObserverHost, Set<string>>();
   const closedSessions = new Set<string>();
@@ -271,6 +284,8 @@ function buildPetParts(): PetParts {
     const request = host?.requestHostAction;
     return request ? (sid, action, args) => request.call(host, sid, action, args) : undefined;
   };
+  const noticeReader =
+    externalNoticeReader ?? ((ctx?: ToolContext) => ruleRequesterFor(ctx?.sessionId));
   const createProtocolObserver = (host: ProtocolObserverHost) => {
     reporters.set(host, (event) =>
       host.notify(PET_REPORT_TO_MIMI_METHOD, event as unknown as Record<string, unknown>),
@@ -580,21 +595,17 @@ function buildPetParts(): PetParts {
         },
       },
       // Mimi's own notice tools (design §4.7). Reads ask the host synchronously;
-      // changes are deferred host actions. Not declared for external runtimes.
+      // changes are deferred host actions on both native and external runtimes.
       noticeTool(delegatedTasksToolDef, true, (args, ctx) =>
-        delegatedTasksTool(args, ctx, ruleRequesterFor(ctx?.sessionId)),
+        delegatedTasksTool(args, ctx, noticeReader(ctx)),
       ),
-      noticeTool(noticesToolDef, true, (args, ctx) =>
-        noticesTool(args, ctx, ruleRequesterFor(ctx?.sessionId)),
-      ),
-      noticeTool(triggersToolDef, true, (args, ctx) =>
-        triggersTool(args, ctx, ruleRequesterFor(ctx?.sessionId)),
-      ),
+      noticeTool(noticesToolDef, true, (args, ctx) => noticesTool(args, ctx, noticeReader(ctx))),
+      noticeTool(triggersToolDef, true, (args, ctx) => triggersTool(args, ctx, noticeReader(ctx))),
       noticeTool(manageTriggerToolDef, false, manageTriggerTool),
       noticeTool(
         notificationSettingsToolDef,
         false,
-        (args, ctx) => notificationSettingsTool(args, ctx, ruleRequesterFor(ctx?.sessionId)),
+        (args, ctx) => notificationSettingsTool(args, ctx, noticeReader(ctx)),
         notificationSettingsAvailability,
       ),
     ]),
@@ -630,9 +641,11 @@ function noticeTool(
  * this catalog does not supply those capabilities or bypass the reviewed gate.
  */
 export const PET_MANAGER_TOOL_CATALOG: readonly BuiltinTool[] = Object.freeze(
-  // A manager tool without its own reviewed external declaration (Mimi's
-  // notice tools) stays native-only: it is never offered to an external runtime.
-  buildPetParts().catalogTools.filter(
+  // An external manager receives only independently reviewed declarations.
+  buildPetParts((ctx) => {
+    const read = ctx?.runScopedServices?.petReadNotices;
+    return typeof read === "function" ? (read as NoticeRuleHostRequester) : undefined;
+  }).catalogTools.filter(
     (tool) => PET_ALLOWED_TOOL_NAMES.has(tool.definition.name) && tool.exposure.external,
   ),
 );

@@ -47,6 +47,12 @@ MCP server/tool 限制和 Plan Mode。未通过静态过滤的工具不会执行
 目前的已审阅工具范围和 Panel 动作范围保持不变；四个 Goal 工具仅在宿主提供
 版本校验控制器且启用执行模式时开放。原生 Goal 的确认型 handler 不会因此开放。
 
+## 外部会话里的 Mimi 工具
+
+Codex 和 Claude Code 的普通工作会话可以用 `NotifyMe` 订阅提醒，或用 `ReportToMimi` 汇报进度。用户明确指定要发往微信的内容时，`RequestMimiDelivery` 采用与原生会话相同的审批策略。宿主把请求归到当前工作会话，核对微信收件人和附件。工具返回的受理回执表示请求已交给 Mimi。
+
+当 Mimi 自己使用外部运行时时，`Notices`、`Triggers`、`DelegatedTasks` 和 `NotificationSettings` 的读取经过当前会话的私有通道。Desktop 在读取前后核对 Mimi 身份和主人本轮的授权。`ManageTrigger` 和设置修改使用已有的轮后处理，由宿主核对目标和权限后执行。
+
 ## 后台结果与续办
 
 `NotificationQueue.claimResults` 保留原始 envelope 的身份、顺序和持久化副本，

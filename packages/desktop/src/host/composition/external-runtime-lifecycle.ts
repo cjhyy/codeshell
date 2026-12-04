@@ -73,6 +73,9 @@ export function createHostedExternalRuntime(
       mimiTools: () => {
         const { port, capabilities } = scopes.startingScope();
         return {
+          ...(capabilities.readNotice && {
+            readNotice: (_id, action, args) => port.currentTurn().readNotice(action, args),
+          }),
           ...(capabilities.notify && {
             upsertRule: (_id: string, args: Record<string, unknown>) =>
               port.currentTurn().upsertRule(args),
