@@ -652,6 +652,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 - **RL-5（阶段证据）**：[多平台文件行号验收 #535](https://github.com/cjhyy/codeshell/pull/535) 已合入。提交 `4379848fe` 的[五项验收](https://github.com/cjhyy/codeshell/actions/runs/47180869076) 全绿，覆盖 macOS、Windows、Linux 原生界面、独立安装的 Windows NSIS 和 Web。正式候选仍须复跑，另按许可条件验收 macOS 录屏。
 - **RL-5**：这个检查只能手动触发，最后一次全绿是在 rc.1 之前。还要补上 rc.1 时放行的录屏权限缺口。
 - **RL-9（发布依赖）**：Dependabot 告警已在仓库开启。发布与恢复发布均按原始提交检查锁文件，高危或严重告警会阻止发布。初次执行检查了四份锁文件：手机为零，根锁有 42 条高危公告，桌面 Core 与实验室锁各有 1 条。发布回归 37 项通过。升级飞书及 Discord SDK 后，生产锁中的 Axios 12 条和 Undici 5 条高危公告已消除，两个已编译适配器在本地完成鉴权或取频道并发出测试消息，39 项回归通过。[发布门禁 #623](https://github.com/cjhyy/codeshell/pull/623) · [网关修复 #625](https://github.com/cjhyy/codeshell/pull/625)
+- **RL-9（正式包校验依赖，待 CI）**：已升级 Core 和实验室直接使用的 Zod，并重新生成桌面冻结依赖。两份正式包依赖清单均通过高危审计；对照旧版，13 组设置解析结果一致，37 个编辑器设置键均保留。两组回归共 246 项、12 个工作区类型检查通过。10 个发布 tarball 和 60 个类型入口通过独立安装验收。[配置校验 #626](https://github.com/cjhyy/codeshell/pull/626)
 - **RL-9（代码扫描，待 CI）**：默认 Swift 扫描无法自动构建两个独立可执行文件。改为显式编译原生辅助程序和窗口探针，本机已生成两个 arm64 Mach-O；同一工作流还扫描 Actions、JavaScript/TypeScript、Python 和 Ruby。五种语言的线上结果待核对。[CodeQL #624](https://github.com/cjhyy/codeshell/pull/624)
 
 ### 7.2 正式候选包验收清单
