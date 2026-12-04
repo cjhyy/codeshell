@@ -47,6 +47,7 @@ mock.module("electron", () => ({
 }));
 mock.module(join(main, "desktop-logger.ts"), () => ({ dlog: () => {} }));
 mock.module(join(main, "browser-runtime/index.ts"), () => ({
+  cancelBrowserRunForSession: () => false,
   browserRuntime: {},
   builtInBrowserHandoffGrants: {},
   chromeExtensionRuntimeService: {},

@@ -72,7 +72,6 @@ export {
 
 export {
   PET_IMMEDIATE_DELEGATION,
-  immediateReceipt,
   type ImmediateControlResult,
   type ImmediateWorkAction,
   type ImmediateDelegationInput,
