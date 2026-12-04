@@ -409,7 +409,7 @@ M0–M2 已合入（#431）。
 
 **ME-1（已合入）**：[自动记忆试用与回收 #555](https://github.com/cjhyy/codeshell/pull/555)。已覆盖 14 天、60 天的边界、读过和晋升的条目、历史读数、跨目录隔离与失效读取句柄。214 项记忆测试通过。
 
-**ME-2（待集成）**：[外部会话启动索引 #556](https://github.com/cjhyy/codeshell/pull/556) 基于 ME-1。Codex 和 Claude Code 启动时使用一次与原生相同的记忆索引，工作线程检查了正文、其他工作区与试用期外条目的边界。同步最新 Host 后，230 项外部运行时与存储工作线程测试通过。
+**ME-2（已合入主线）**：[外部会话启动索引 #556](https://github.com/cjhyy/codeshell/pull/556) 基于 ME-1。Codex 和 Claude Code 启动时使用一次与原生相同的记忆索引，工作线程检查了正文、其他工作区与试用期外条目的边界。同步最新 Host 后，230 项外部运行时与存储工作线程测试通过。
 
 **ME-3（待集成）**：[启动补提取 #573](https://github.com/cjhyy/codeshell/pull/573)。三个真实工作线程处理同一份磁盘会话，首次补提取产生一次本地模型调用和一条辅助用量记录，并发线程与再次启动均未重复提取。提取期间修改的会话标题得以保留。已验证旧会话首次建立用量归属，以及近七天、半小时静默、最多五次尝试和工作区信任边界。128 项定向测试通过。
 
@@ -537,7 +537,8 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 - **WE-2**：要补的功能：代码高亮、斜杠 / @ / ↑ 历史、停靠面板、设置分区和全局快捷键、删除会话、首页深色。加不加新依赖要先定；首页深色需要设计稿。
 - **WE-2（代码高亮与输入历史，待 CI）**：[工作台输入 #595](https://github.com/cjhyy/codeshell/pull/595)。回答结束后才按需载入语法库，代码原文可复制。↑/↓ 只调出本会话的完整输入，编辑中的草稿与输入法组合保留。复用仓库锁定的语法库版本，45 项定向测试、7 项浏览器验收及 10 个 npm 包检查通过。
 - **WE-2（工作台命令与设置，待 CI）**：[工作台快捷键 #596](https://github.com/cjhyy/codeshell/pull/596)。⌘/Ctrl + K 搜索命令，P 搜索会话，B 切换侧栏，1–9 切换会话。外观与快捷键设置支持直接打开，返回后保留草稿。68 项定向测试通过。Chromium 验证了 9 个输入导航场景，设置页覆盖 8 种布局、11 项行为。
-- **WE-2（技能提及，待 CI）**：[网页技能提及 #597](https://github.com/cjhyy/codeshell/pull/597)。Web 与桌面复用同一个提及解析器。真实浏览器验证当前工作区已启用技能、句中光标、键盘和点击补全、输入法及实际发送的任务文本。28 个定向测试、Web 和 Desktop 类型检查、10 个包及 60 个类型入口已通过。项目文件提及和斜杠命令仍待实现。
+- **WE-2（技能提及，待 CI）**：[网页技能提及 #597](https://github.com/cjhyy/codeshell/pull/597)。Web 与桌面复用同一个提及解析器。真实浏览器验证当前工作区已启用技能、句中光标、键盘和点击补全、输入法及实际发送的任务文本。28 个定向测试、Web 和 Desktop 类型检查、10 个包及 60 个类型入口已通过。
+- **WE-2（项目文件提及，待 CI）**：已登录的 Chromium 在真实 Hub 工作区按文件名和目录找到带空格的路径。匿名请求返回 401。已验证输入法、插入位置和实际发送文本；斜杠命令另行验收。[项目文件提及 #605](https://github.com/cjhyy/codeshell/pull/605)
 - **WE-3（账号与 Web 外观，待 CI）**：网页可选同步到账号或仅此设备。使用独立 HTTPS 实例、两个浏览器和原生接口完成 49 次账号请求，验证双向更新、退出换号和并发写入。过期版本实际返回 412，采用远端值后两端一致。网页 75 项定向与架构测试通过。服务全量测试 887 项通过、1 项跳过，旧版数据库备份恢复兼容检查通过。语言与桌面消费仍待完成。[账号服务 #85](https://github.com/cjhyy/codeshell-services/pull/85) · [网页 #601](https://github.com/cjhyy/codeshell/pull/601)
 - **WE-3（网页语言与面板，待 CI）**：账号资料、偏好、导航和外观菜单可随账号或本机使用中英文。两个独立浏览器与原生账号接口完成 58 次 HTTPS 请求，验证语言同步、仅此设备、清除语言后保留主题。已打开面板会收到新的语言与主题，原目录选择和同一面板实例均保留；三个尺寸的 Chromium 回归通过。桌面账号同步和其余网页文案仍待接入。[网页语言 #602](https://github.com/cjhyy/codeshell/pull/602)
 - **WE-3（桌面账号偏好，待 CI）**：两个实际 macOS Electron 工作台与独立浏览器窗口均跟随账号设置，退出后清除账号值。独立窗口只可读取主题与语言。两个 Chromium 会话及原生客户端共同完成 89 次隔离 HTTPS 请求，覆盖并发修改、设备覆盖和跨端还原。钥匙串使用验收替身。98 项定向测试、10 个发布包和 60 个类型入口通过；账号服务已合入，生产部署仍待验收。[桌面 #604](https://github.com/cjhyy/codeshell/pull/604) · [账号服务 #85](https://github.com/cjhyy/codeshell-services/pull/85)
@@ -606,6 +607,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 - **FE-6**：`OperationErrorBudget` 接到生产路径（现在没有调用方）；其他 provider 的写后验证；长程回放；通用评测层。
 - **FE-8**：P3 剩下的部分和 P4。`core/src/links/` 里还留着 figma、cli、verified-write 的旧实现。另外要做在线清理。
 - **FE-16**：`/voice`、`/hooks` 还是占位；vim-mode 等模块没人引用；`run --effort` 这个参数没人读；`/review` 等命令的流式条目要定稿。
+- **FE-16（命令行推理强度，待 CI）**：已编译的命令行向本地模型服务发出四次请求，覆盖显式参数、已保存的模型偏好、目录默认值和顶层参数。17 项定向测试通过。语音、钩子、vim-mode 与流式 review 仍待核对。[命令行参数 #606](https://github.com/cjhyy/codeshell/pull/606)
 
 ## 七、阶段 4：发版
 
@@ -624,7 +626,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 | RL-9  | 依赖与安全扫描                                                                  | S    |                  |
 | RL-10 | 发布 0.12.0，然后清理 `TODO.md` 和本路线图                                      | S    | 以上全部         |
 
-**RL-6（候选包验收已提交）**：Windows 和 Linux 将使用已发布的 rc.4，在应用内检查、下载并安装 rc.5，再核对目标安装内容与用户目录。当前运行尚未给出验收结果。0.10.1 升级到正式版须等正式资产就绪。[升级验收 #603](https://github.com/cjhyy/codeshell/pull/603) · [运行记录](https://github.com/cjhyy/codeshell/actions/runs/47289570856)
+**RL-6（候选包验收中）**：首次 Linux 验收在启动已发布的 rc.4 时遇到 Chromium 沙箱助手权限错误，尚未进入应用内更新。已用运行器预装的沙箱助手修正验收环境并发起复测。Windows 验收仍待结果。0.10.1 到正式版的升级须等正式资产就绪。[升级验收 #603](https://github.com/cjhyy/codeshell/pull/603) · [首次运行](https://github.com/cjhyy/codeshell/actions/runs/47289570856) · [复测](https://github.com/cjhyy/codeshell/actions/runs/47295108215)
 
 - **RL-1**：
   - macOS：Developer ID 批下来后换 `release.yml` 的签名密钥，加公证。
