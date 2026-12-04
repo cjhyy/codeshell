@@ -273,6 +273,8 @@ export interface BrowserInspectResult {
 }
 
 export interface BrowserBridge {
+  /** Bind native display capture to a tool id without including it in the model result. */
+  forActivity?(toolCallId: string): BrowserBridge;
   /** Reveal the exact task-owned browser target so the user can complete a
    * login, 2FA, CAPTCHA, or another interaction that requires human control. */
   requestHumanTakeover?(id?: string, reason?: BrowserTakeoverReason): Promise<BrowserResult>;

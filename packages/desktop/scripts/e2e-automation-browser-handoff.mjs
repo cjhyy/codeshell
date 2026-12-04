@@ -46,7 +46,8 @@ try {
             args: { url: model.origin + "/fixture" },
           },
         };
-      if (attempts.length === 3)
+      if (attempts.length === 3) {
+        await delay(1300);
         return {
           toolCall: {
             id: "scheduled_snapshot",
@@ -54,6 +55,7 @@ try {
             args: { mode: "snapshot" },
           },
         };
+      }
       return { text: "Scheduled browser finished" };
     },
   });
@@ -116,6 +118,23 @@ try {
       { timeout: 30000 },
     );
     const { sessionId } = await session.jsonValue();
+    let preview;
+    const deadline = Date.now() + 10000;
+    while (!preview?.thumbnail) {
+      assert(Date.now() < deadline, "Host did not save a JPEG for the scheduled navigation");
+      preview = await win.evaluate(
+        (id) => window.codeshell.browserActivity(id, ["scheduled_nav"]),
+        sessionId,
+      );
+      if (!preview?.thumbnail) await delay(75);
+    }
+    assert.equal(preview.title, "Scheduled verification");
+    assert.equal(preview.url, model.origin + "/fixture");
+    assert.equal(Buffer.from(preview.thumbnail, "base64").readUInt16BE(), 0xffd8);
+    assert(
+      !attempts.some((history) => history.includes(preview.thumbnail)),
+      "UI thumbnail cannot enter the model's browser history",
+    );
     const found = await win.waitForFunction(
       (id) =>
         window.__scheduled.events.find(

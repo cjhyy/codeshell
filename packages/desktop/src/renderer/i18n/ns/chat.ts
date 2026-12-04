@@ -2,6 +2,7 @@
 export const chat = {
   zh: {
     chat: {
+      browserActivity: { title: "浏览器活动" },
       browserHandoff: {
         title: "浏览器接管",
         login: "需要登录",
@@ -369,6 +370,7 @@ export const chat = {
   },
   en: {
     chat: {
+      browserActivity: { title: "Browser activity" },
       browserHandoff: {
         title: "Browser handoff",
         login: "Sign-in needed",

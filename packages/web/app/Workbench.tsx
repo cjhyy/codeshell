@@ -24,6 +24,7 @@ import { connectionModelLabel } from "./configuration.js";
 import { MessageContent } from "./MessageContent.js";
 import { SubagentRowButton } from "./SubagentView.js";
 import { AnswerContent } from "./AnswerContent.js";
+import { BrowserActivity } from "./BrowserActivity.js";
 import { ProcessActivity } from "./ProcessActivity.js";
 import { projectProcessActivity } from "./processActivityProjection.js";
 import { sessionTitle } from "./chat.js";
@@ -1384,6 +1385,19 @@ export function Workbench({
                             loadHistoryDetail={controller.loadHistoryDetail}
                             reloadHistory={controller.reloadHistory}
                             onOpenFile={hub ? openMessageFile : undefined}
+                          />
+                        </div>
+                      );
+                    case "browser-activity":
+                      return (
+                        <div key={item.id} className="msg tool">
+                          <BrowserActivity
+                            loadPage={controller.loadBrowserActivity}
+                            group={item}
+                            detailScope={`${controller.workspaceKey}:${activeId}`}
+                            running={running}
+                            loadHistoryDetail={controller.loadHistoryDetail}
+                            reloadHistory={controller.reloadHistory}
                           />
                         </div>
                       );

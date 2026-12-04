@@ -190,6 +190,9 @@ export interface RemoteApp {
   historyLoadingEarlier?: boolean;
   historyEarlierError?: string;
   loadEarlierHistory?: () => Promise<void>;
+  loadBrowserActivity?: (
+    ids: string[],
+  ) => Promise<import("../lib/browser-activity.js").BrowserActivityPage | null>;
   loadHistoryDetail?: (ref: string) => Promise<MobileHistoryDetail>;
   reloadHistory?: () => void;
   outputHistoryFailed?: boolean;
@@ -1055,6 +1058,10 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       }
     }
   }, [outputClient, roomPager]);
+  const loadBrowserActivity = useCallback(
+    (ids: string[]) => outputClient.loadBrowserActivity(ids),
+    [outputClient],
+  );
   const loadHistoryDetail = useCallback(
     async (ref: string) => {
       try {
@@ -3440,6 +3447,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             historyWindow?.sessionId === activeSessionId ? historyWindow?.error : undefined,
         }),
     loadEarlierHistory,
+    loadBrowserActivity,
     loadHistoryDetail,
     reloadHistory,
     sessionHistoryProgress:

@@ -346,7 +346,8 @@ export async function handleClientEvent(
       event.type === "session.outputJournal" ||
       event.type === "session.legacyBase" ||
       event.type === "session.historyView" ||
-      event.type === "session.historyDetail"
+      event.type === "session.historyDetail" ||
+      event.type === "session.browserActivity"
     )
       await recovery;
     else void recovery;
@@ -356,6 +357,7 @@ export async function handleClientEvent(
     event.type === "session.legacyBase" ||
     event.type === "session.historyView" ||
     event.type === "session.historyDetail" ||
+    event.type === "session.browserActivity" ||
     event.type === "session.recovery.cancel"
   )
     return;

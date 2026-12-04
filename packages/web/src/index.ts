@@ -68,3 +68,14 @@ export * from "./account/features.js";
 export { normalizeCloudDisplayName, normalizeCloudUsername } from "./account/profile.js";
 
 export { readBrowserTakeover, takeoverReasons, takeoverStates } from "./lib/browser-takeover.js";
+export {
+  browserActivityNeedsAttention,
+  browserActivitySummary,
+  isBrowserActivityTool,
+  settleBrowserDownload,
+  type BrowserActivityPage,
+} from "./lib/browser-activity.js";
+export {
+  useBrowserActivityPage,
+  type BrowserActivityLoader,
+} from "./hooks/useBrowserActivityPage.js";

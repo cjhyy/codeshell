@@ -1746,6 +1746,8 @@ contextBridge.exposeInMainWorld("codeshell", {
   }) => ipcRenderer.send("browser:guest-attached", payload),
   revokeBuiltInBrowserFromRuntime: (sessionId: string) =>
     ipcRenderer.invoke("browser-runtime:revoke-built-in", sessionId),
+  browserActivity: (sessionId: string, ids: string[]) =>
+    ipcRenderer.invoke("browser-runtime:activity", sessionId, ids),
   browserTakeover: (sessionId: string, id: string, action: "status" | "open" | "return") =>
     ipcRenderer.invoke("browser-runtime:takeover", sessionId, id, action),
   getBuiltInBrowserRuntimeHandoff: (sessionId: string) =>

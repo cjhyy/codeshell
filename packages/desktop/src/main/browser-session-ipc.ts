@@ -1,3 +1,4 @@
+import { readBrowserActivity } from "./browser-runtime/activity.js";
 import { BrowserWindow, ipcMain } from "electron";
 import { browserTakeovers } from "./browser-runtime/takeover.js";
 import { AgentBridge } from "./agent-bridge.js";
@@ -182,6 +183,19 @@ export function registerBrowserSessionIpc(deps: BrowserSessionIpcDeps) {
     const { sessionId } = await prepareRendererBrowserSession(event, rawSessionId);
     cancelBrowserRunForSession(sessionId);
     return builtInBrowserHandoffGrants.status(sessionId);
+  });
+
+  ipcMain.handle("browser-runtime:activity", async (event, rawSessionId: unknown, ids: unknown) => {
+    const access = await prepareRendererBrowserSession(event, rawSessionId);
+    if (
+      !Array.isArray(ids) ||
+      ids.length > 32 ||
+      ids.some((id) => typeof id !== "string" || id.length > 256)
+    )
+      throw new Error("Invalid browser activity selection");
+    const activity = await readBrowserActivity(access.sessionId, ids);
+    access.assertCurrent();
+    return activity;
   });
 
   ipcMain.handle(

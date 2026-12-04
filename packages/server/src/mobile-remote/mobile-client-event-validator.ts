@@ -92,6 +92,19 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
         ((boundedString(event.throughEventId, 512) && event.cursor === undefined) ||
           (boundedString(event.cursor, 2048) && event.throughEventId === undefined));
       break;
+    case "session.browserActivity":
+      valid =
+        boundedString(event.sessionId, 128) &&
+        boundedString(event.recoveryId, 128) &&
+        boundedString(event.requestId, 128) &&
+        Array.isArray(event.ids) &&
+        event.ids.length > 0 &&
+        event.ids.length <= 32 &&
+        event.ids.every((id) => boundedString(id, 256)) &&
+        Object.keys(event).every((key) =>
+          ["type", "sessionId", "recoveryId", "requestId", "ids"].includes(key),
+        );
+      break;
     case "session.historyView":
     case "session.historyDetail":
       valid =

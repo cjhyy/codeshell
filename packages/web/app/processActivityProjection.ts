@@ -1,4 +1,5 @@
 import type { ChatItem } from "../src/lib/streamReducer.js";
+import { browserActivitySummary, isBrowserActivityTool } from "../src/lib/browser-activity.js";
 import { isInvisibleAssistant } from "./toolDisplayRecords.js";
 
 export type ProcessItem = Extract<ChatItem, { kind: "assistant" | "tool" }>;
@@ -20,7 +21,18 @@ export interface AnswerActivityGroup {
   pending: boolean;
 }
 
-export type ProcessActivityRow = ChatItem | ProcessActivityGroup | AnswerActivityGroup;
+export interface BrowserActivityGroup {
+  kind: "browser-activity";
+  id: string;
+  items: Extract<ChatItem, { kind: "tool" }>[];
+  summary?: string;
+}
+
+export type ProcessActivityRow =
+  | ChatItem
+  | ProcessActivityGroup
+  | AnswerActivityGroup
+  | BrowserActivityGroup;
 
 function hasAnswer(item: AnswerItem): boolean {
   return !!item.text || !!item.textDetailRef;
@@ -86,7 +98,23 @@ export function projectProcessActivity(
     }
     pending = [];
   };
+  let browser: BrowserActivityGroup | undefined;
   items.forEach((item, index) => {
+    if (item.kind === "tool" && isBrowserActivityTool(item.name) && counts.get(item.id) === 1) {
+      flush();
+      if (!browser || browser.items[0].agentId !== item.agentId) {
+        browser = { kind: "browser-activity", id: "browser:" + item.id, items: [] };
+        rows.push(browser);
+      }
+      browser.items.push(item);
+      return;
+    }
+    if (browser && item.kind === "assistant" && item.agentId === browser.items[0].agentId) {
+      if (isInvisibleAssistant(item)) return;
+      if (!item.text && !item.done) return;
+      browser.summary = browserActivitySummary(item.text);
+    }
+    browser = undefined;
     const eligible =
       (item.kind === "assistant" ||
         (item.kind === "tool" &&

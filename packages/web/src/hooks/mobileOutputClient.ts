@@ -1,3 +1,4 @@
+import type { BrowserActivityPage } from "../lib/browser-activity.js";
 import type {
   MobileClientEvent,
   MobileServerEvent,
@@ -28,7 +29,12 @@ type Page = Extract<MobileServerEvent, { type: "session.outputJournal" }>;
 type BasePage = Extract<MobileServerEvent, { type: "session.legacyBase" }>;
 type ViewPage = Extract<MobileServerEvent, { type: "session.historyView" }>;
 type DetailPage = Extract<MobileServerEvent, { type: "session.historyDetail" }>;
-type RecoveryReply = Page | BasePage | ViewPage | DetailPage;
+type RecoveryReply =
+  | Page
+  | BasePage
+  | ViewPage
+  | DetailPage
+  | Extract<MobileServerEvent, { type: "session.browserActivity" }>;
 type Result = NonNullable<Awaited<ReturnType<typeof recoverMobileOutput>>> & {
   view?: MobileHistoryView;
   verifiedInputIds?: string[];
@@ -38,6 +44,7 @@ type RequestOptions = {
   "session.legacyBase": MobileLegacyBaseOptions;
   "session.historyView": { before?: string };
   "session.historyDetail": { ref: string; cursor?: string };
+  "session.browserActivity": { ids: string[] };
 };
 interface Selection {
   id: string;
@@ -86,6 +93,7 @@ export class MobileOutputClient {
   private enabled = false;
   private basePages = false;
   private densePages = false;
+  private browserActivity = false;
   private historyViews = false;
   private readonly historyReads = new MobileHistoryReadQueue();
   private auth = 0;
@@ -247,6 +255,7 @@ export class MobileOutputClient {
       this.basePages = this.enabled && event.capabilities?.legacyBasePages === 1;
       this.densePages = this.enabled && event.capabilities?.outputJournalPageFrames === 2048;
       this.historyViews = this.enabled && event.capabilities?.historyView === 1;
+      this.browserActivity = this.historyViews && event.capabilities?.browserActivity === 1;
       return false;
     }
     if (
@@ -254,7 +263,8 @@ export class MobileOutputClient {
       event.type !== "session.outputJournal" &&
       event.type !== "session.legacyBase" &&
       event.type !== "session.historyView" &&
-      event.type !== "session.historyDetail"
+      event.type !== "session.historyDetail" &&
+      event.type !== "session.browserActivity"
     )
       return false;
     const selection = this.selection ?? this.legacyHostSelection;
@@ -582,6 +592,39 @@ export class MobileOutputClient {
         });
       }),
     );
+  }
+
+  async loadBrowserActivity(ids: string[]): Promise<BrowserActivityPage | null> {
+    const selection = this.selection;
+    if (
+      !this.browserActivity ||
+      !selection ||
+      selection.recovering ||
+      selection.waiter ||
+      selection.failed
+    )
+      return null;
+    const reply = await this.request(selection, "session.browserActivity", { ids });
+    const page = reply.page;
+    if (
+      !this.current(selection) ||
+      !page ||
+      typeof page.title !== "string" ||
+      page.title.length > 512 ||
+      typeof page.url !== "string" ||
+      page.url.length > 2048
+    )
+      return null;
+    return {
+      title: page.title,
+      url: page.url,
+      thumbnail:
+        typeof page.thumbnail === "string" &&
+        page.thumbnail.length <= 32_000 &&
+        /^[A-Za-z0-9+/]+={0,2}$/.test(page.thumbnail)
+          ? page.thumbnail
+          : undefined,
+    };
   }
 
   async loadDetail(ref: string): Promise<MobileHistoryDetail> {
