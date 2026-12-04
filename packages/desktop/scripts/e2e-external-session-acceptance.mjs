@@ -233,6 +233,51 @@ async function runScenarios() {
   await screenshot("01-project-registered.png");
   await selectModel();
 
+  if (process.argv.includes("--background-queue")) {
+    const gate = join(isolated.home, "release-claude-subagent");
+    await cli.script([
+      { backgroundGate: gate, text: "original agent completed" },
+      { text: "follow-up delivered" },
+    ]);
+    await send("start the original fixture");
+    await win.getByText("Claude Code 正在等待后台任务（1 个子代理）。").first().waitFor();
+    await send("follow up while the original agent runs");
+    await win
+      .locator("[data-queued-input-card]")
+      .getByText("follow up while the original agent runs")
+      .first()
+      .waitFor();
+    const pid = Number(await readFile(gate + ".pid", "utf8"));
+    assert(Number.isInteger(pid) && pid > 1, "Expected a live CLI process");
+    process.kill(pid, 0);
+    assert(
+      (await cli.invocations()).length === 0,
+      "Second user input must wait for the original CLI",
+    );
+    await writeFile(gate, "continue");
+    await waitForTurns(2, { approve: false });
+    await win.getByText("follow-up delivered", { exact: true }).first().waitFor();
+    const turns = await cli.invocations();
+    assert(
+      turns.length === 2 &&
+        turns[0].pid === pid &&
+        turns[1].pid !== pid &&
+        turns[0].prompt.includes("start the original fixture") &&
+        turns[1].prompt.includes("follow up while the original agent runs") &&
+        turns[1].resumed,
+      "Expected two ordered turns of the same Claude conversation",
+    );
+    assert(
+      (await win.getByText("original agent completed", { exact: true }).count()) > 0,
+      "Original reply missing",
+    );
+    assert(!errors.length, "Renderer reported an error");
+    console.log(
+      "acceptance: real workbench queued a second message through the Claude subagent result; one resumed turn",
+    );
+    return;
+  }
+
   // --- Browser: the user opens a page in the panel of a brand-new conversation,
   // before its first message. The tab lives in the project's partition.
   const pageUrl = `http://127.0.0.1:${page.address().port}/`;
