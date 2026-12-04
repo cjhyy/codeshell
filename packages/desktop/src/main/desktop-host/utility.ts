@@ -10,6 +10,7 @@ import { sessionFileOperations } from "../../host/composition/session-files.js";
 import { goalRecoveryOperations } from "../../host/composition/goal-recovery.js";
 import { hostedMimiRuleScheduler } from "../../host/composition/mimi-rule-scheduler.js";
 import type { MimiRuleReply } from "../../shared/mimi-rules.js";
+import { HostDreamJobs } from "../../host/composition/dream-jobs.js";
 import { hostRuntimePath } from "../../host/runtime-path.js";
 import { hostedMimiAttention } from "../../host/composition/mimi-attention.js";
 import { HostedMimiProjection } from "../../host/composition/mimi-projection.js";
@@ -246,6 +247,7 @@ const segments = hostedMimiSegments(storage, historyWorker, (domain) =>
 const pluginCommandsChanged=(requestId:string)=>parent.postMessage({
   type:"settings-committed",requestId,effects:{panelApps:false,git:false,pet:false,externalVisibility:false,pluginCommands:true}
 });
+const dreams = new HostDreamJobs(new URL("./dream-worker.mjs", import.meta.url));
 const skills=hostedSkills(new URL("./skill-worker.mjs",import.meta.url),pluginCommandsChanged);
 const marketplace=hostedMarketplace(new URL("./marketplace-worker.mjs",import.meta.url),jobs=>parent.postMessage({type:"plugin-jobs",jobs}),pluginCommandsChanged);
 async function mimiBusiness(
@@ -411,7 +413,7 @@ const business = new HostBusinessCalls({
   ...operations.methods,
   ...goalRecoveryOperations(storage),
   ...catalogEdits(storage),
-  ...memoryOperations(storage),
+  ...memoryOperations(storage, dreams),
   ...projectTrustOperations(storage, externalTrust),
   "transcripts/context": transcriptContextOperation(storage),
   ...sessionFileOperations(
@@ -610,6 +612,7 @@ parent.on("message", ({ data, ports }) => {
         index.close(),
         historyWorker.close(),
         skills.close(),
+        dreams.close(),
         mimiDispatch.close(),
         followUps.close(),
         mimiTasks.close(),
