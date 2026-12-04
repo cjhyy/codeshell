@@ -66,6 +66,12 @@ addSession("整理发布清单", "/Users/dev/projects/codeshell", 95, [
   ["列一下这次发版要做的事", "1. 更新版本号\n2. 重新生成锁文件\n3. 跑完整测试\n4. 打 tag"],
 ]);
 
+const projects = [...new Set([...sessions.values()].map((session) => session.cwd))].map((path) => ({
+  id: path.split("/").pop()!,
+  name: path.split("/").pop()!,
+  path,
+}));
+
 const manager = new RemoteHostManager({
   devices: new TrustedDeviceStore(join(stateDir, "devices.json")),
   onClientEvent: (raw, ws) => handle(raw as Event, ws as unknown as Ws),
@@ -173,7 +179,9 @@ function handle(event: Event, ws: Ws) {
     case "session.list":
       return reply(ws, {
         type: "session.list.ok",
-        sessions: sessionList(),
+        sessions: sessionList().filter(
+          (s) => !Array.isArray(event.cwds) || event.cwds.includes(s.cwd),
+        ),
         ...(event.requestId ? { requestId: event.requestId } : {}),
         nextCursor: null,
       });
@@ -190,11 +198,16 @@ function handle(event: Event, ws: Ws) {
       });
     }
     case "session.create": {
+      const cwd =
+        event.projectId === null
+          ? ""
+          : (projects.find((p) => p.id === event.projectId)?.path ??
+            (typeof event.cwd === "string" ? event.cwd : "/Users/dev/projects/codeshell"));
       const id = `dev-${sessions.size + 1}`;
       sessions.set(id, {
         id,
         title: "新对话",
-        cwd: "/Users/dev/projects/codeshell",
+        cwd,
         updatedAt: Date.now(),
         history: [],
       });
@@ -203,7 +216,7 @@ function handle(event: Event, ws: Ws) {
         type: "chat.accepted",
         ...(event.clientRequestId ? { clientRequestId: event.clientRequestId } : {}),
         sessionId: id,
-        cwd: "/Users/dev/projects/codeshell",
+        cwd,
       });
       return reply(ws, { type: "permission.mode", sessionId: id, mode: "default" });
     }
@@ -248,7 +261,9 @@ function handle(event: Event, ws: Ws) {
     case "room.list":
       return reply(ws, { type: "room.list.ok", rooms: [] });
     case "room.projects":
-      return reply(ws, { type: "room.projects.ok", projects: [] });
+      return reply(ws, { type: "room.projects.ok", projects });
+    case "terminal.list":
+      return reply(ws, { type: "terminal.list.ok", enabled: true, terminals: [] });
     case "runtime.models":
       return reply(ws, { type: "runtime.models.ok", models: [] });
     default:

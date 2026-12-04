@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  BackHandler,
   FlatList,
   KeyboardAvoidingView,
   Platform,
@@ -15,7 +16,10 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRemoteApp, type RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
-import type { MobileSessionMeta } from "@cjhyy/code-shell-core";
+import type { MobileProjectMeta, MobileSessionMeta } from "@cjhyy/code-shell-core";
+import { projectForCwd } from "@codeshell/web/lib/format";
+import { remotePlatform } from "@codeshell/web/lib/platform";
+import { HostHome, ProjectList, TerminalList, useTerminalList } from "./HostHome";
 import { ChatItemView } from "./ChatItemView";
 import { ApprovalCard } from "./ApprovalCard";
 import { MobileMessageDraft } from "./message-draft";
@@ -42,6 +46,10 @@ function projectName(cwd: string | null | undefined): string {
   return cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd;
 }
 
+type Page =
+  | { kind: "home" | "sessions" | "projects" | "terminals" }
+  | { kind: "project"; key: string };
+
 export function RemoteScreen({
   origin,
   onDisconnect,
@@ -54,7 +62,14 @@ export function RemoteScreen({
   const [selection, setSelection] = useState<{ id?: string; creationFailures: number }>();
   const drafts = useRef(new Map<string, MobileMessageDraft>());
   const [, refreshDraft] = useReducer((revision: number) => revision + 1, 0);
-  const view = selection ? "chat" : "sessions";
+  const [page, setPage] = useState<Page>({ kind: "home" });
+  const [lastSession, setLastSession] = useState(() =>
+    remotePlatform().storage()?.getItem("cs.lastSession"),
+  );
+  const terminals = useTerminalList(app.terminal, app.status);
+  const project =
+    page.kind === "project" ? app.projects.find((p) => (p.id ?? p.path) === page.key) : undefined;
+  const view = selection ? "chat" : page.kind;
   const sessionId = selection?.id ?? app.activeSessionId;
   const draft = sessionId ? drafts.current.get(sessionId) : undefined;
 
@@ -73,6 +88,44 @@ export function RemoteScreen({
       refreshDraft();
     }
   }, [selection, sessionId, app.activeSessionId, app.sessionCreationFailures]);
+
+  useEffect(() => {
+    if (selection?.id && selection.id === app.activeSessionId) {
+      remotePlatform().storage()?.setItem("cs.lastSession", selection.id);
+      setLastSession(selection.id);
+    }
+  }, [selection?.id, app.activeSessionId]);
+
+  const back = useCallback(() => {
+    if (selection) setSelection(undefined);
+    else if (page.kind === "home") return false;
+    else if (page.kind === "project") {
+      setPage({ kind: "projects" });
+      app.refreshSessions([]);
+    } else setPage({ kind: "home" });
+    return true;
+  }, [selection, page.kind, app.refreshSessions]);
+
+  useEffect(() => {
+    const listener = BackHandler.addEventListener("hardwareBackPress", back);
+    return () => listener.remove();
+  }, [back]);
+
+  const openSession = (id?: string, target?: MobileProjectMeta) => {
+    if (app.status !== "online") return;
+    const opened = id
+      ? id === app.activeSessionId || app.selectSession(id)
+      : app.newSession(
+          target?.id ? { projectId: target.id } : (target?.path ?? { projectId: null }),
+        );
+    if (opened) setSelection({ id, creationFailures: app.sessionCreationFailures ?? 0 });
+  };
+
+  const openProject = (item: MobileProjectMeta) => {
+    if (app.status !== "online") return;
+    app.refreshSessions([item.path, ...(item.roots ?? []).map((root) => root.path)]);
+    setPage({ kind: "project", key: item.id ?? item.path });
+  };
 
   useEffect(() => {
     if (app.status === "online") app.refreshSessions();
@@ -106,20 +159,34 @@ export function RemoteScreen({
         app={app}
         origin={origin}
         view={view}
-        onBack={() => setSelection(undefined)}
+        projectName={project?.name}
+        onBack={back}
         onLogout={logout}
         onSwitchHost={() => onDisconnect()}
       />
       {app.notice ? <Text style={styles.notice}>{app.notice}</Text> : null}
-      {view === "sessions" ? (
+      {view === "home" ? (
+        <HostHome
+          app={app}
+          lastSession={lastSession}
+          terminals={terminals}
+          onOpenSession={openSession}
+          onPage={(kind) => setPage({ kind })}
+        />
+      ) : view === "projects" ? (
+        <ProjectList
+          projects={app.projects}
+          online={app.status === "online"}
+          onOpen={openProject}
+        />
+      ) : view === "terminals" ? (
+        <TerminalList terminals={terminals} />
+      ) : view === "sessions" || view === "project" ? (
         <SessionList
           app={app}
-          onOpen={(id) => {
-            if (app.status !== "online") return;
-            if (id ? app.selectSession(id) : app.newSession()) {
-              setSelection({ id, creationFailures: app.sessionCreationFailures ?? 0 });
-            }
-          }}
+          project={project}
+          scoped={view === "project"}
+          onOpen={(id) => openSession(id, project)}
         />
       ) : sessionId && sessionId === app.activeSessionId && draft ? (
         <ChatView
@@ -141,26 +208,39 @@ function Header({
   app,
   origin,
   view,
+  projectName,
   onBack,
   onLogout,
   onSwitchHost,
 }: {
   app: RemoteApp;
   origin: string;
-  view: "sessions" | "chat";
+  view: Page["kind"] | "chat";
+  projectName?: string;
   onBack: () => void;
   onLogout: () => void;
   onSwitchHost: () => void;
 }) {
   const online = app.status === "online";
   const active = app.sessions.find((s) => s.id === app.activeSessionId);
-  const title =
-    view === "chat" ? app.chat.title || active?.title || "新对话" : app.deviceName || "CodeShell";
+  const title = {
+    home: "这台电脑",
+    sessions: "全部会话",
+    projects: "项目",
+    project: projectName ?? "项目会话",
+    terminals: "运行中的终端",
+    chat: app.chat.title || active?.title || "新对话",
+  }[view];
   return (
     <View style={styles.header}>
-      {view === "chat" ? (
-        <Pressable onPress={onBack} hitSlop={12} accessibilityLabel="返回会话列表">
-          <Text style={styles.headerAction}>‹ 会话</Text>
+      {view !== "home" ? (
+        <Pressable
+          onPress={onBack}
+          hitSlop={12}
+          accessibilityRole="button"
+          accessibilityLabel="返回上一级"
+        >
+          <Text style={styles.headerAction}>‹ 返回</Text>
         </Pressable>
       ) : null}
       <View style={{ flex: 1, marginHorizontal: 8 }}>
@@ -183,7 +263,7 @@ function Header({
             <Text style={styles.headerAction}>重连</Text>
           </Pressable>
         </View>
-      ) : view === "sessions" ? (
+      ) : view === "home" ? (
         <Pressable onPress={onLogout} hitSlop={12} accessibilityLabel="断开并忘记这台电脑">
           <Text style={[styles.headerAction, { color: colors.muted }]}>断开</Text>
         </Pressable>
@@ -192,7 +272,21 @@ function Header({
   );
 }
 
-function SessionList({ app, onOpen }: { app: RemoteApp; onOpen: (id?: string) => void }) {
+function SessionList({
+  app,
+  project,
+  scoped,
+  onOpen,
+}: {
+  app: RemoteApp;
+  project?: MobileProjectMeta;
+  scoped: boolean;
+  onOpen: (id?: string) => void;
+}) {
+  const sessions = scoped
+    ? app.sessions.filter((s) => project && projectForCwd(s.cwd, app.projects) === project)
+    : app.sessions;
+  const canCreate = app.status === "online" && (!scoped || !!project);
   const renderItem = useCallback(
     ({ item }: { item: MobileSessionMeta }) => {
       const unread = app.unreadSessionIds.has(item.id);
@@ -222,15 +316,11 @@ function SessionList({ app, onOpen }: { app: RemoteApp; onOpen: (id?: string) =>
 
   return (
     <View style={{ flex: 1 }}>
-      <Pressable
-        style={[ui.button, { margin: 12 }]}
-        onPress={() => onOpen()}
-        disabled={app.status !== "online"}
-      >
-        <Text style={ui.buttonText}>新对话</Text>
+      <Pressable style={[ui.button, { margin: 12 }]} onPress={() => onOpen()} disabled={!canCreate}>
+        <Text style={ui.buttonText}>{scoped ? "在此项目中新建会话" : "新对话"}</Text>
       </Pressable>
       <FlatList
-        data={app.sessions}
+        data={sessions}
         keyExtractor={(s) => s.id}
         renderItem={renderItem}
         refreshControl={
