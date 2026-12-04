@@ -236,6 +236,7 @@ export interface PetImChannelCapabilities {
   };
   outbound: {
     text: true;
+    plainText?: boolean;
     maxTextLength?: number;
     button: "native" | "link";
     attachments: readonly ("image" | "file" | "audio" | "video")[];
@@ -451,6 +452,7 @@ function gatewayReplyCapabilityFor(
   const attachments = replyAttachmentKindsFor(source);
   return {
     button: outbound.button,
+    ...(outbound.plainText && { textFormat: "plain" as const }),
     attachments,
     maxTextLength: Math.min(8_000, Math.max(1, outbound.maxTextLength ?? 8_000)),
     maxAttachments: Math.min(4, Math.max(1, outbound.maxAttachments ?? 4)),

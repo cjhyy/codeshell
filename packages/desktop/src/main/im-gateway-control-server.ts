@@ -234,6 +234,7 @@ export interface PetChatControlChannelCapabilities {
     proactive?: boolean;
     /** Fresh-adapter send support. Optional for legacy Gateway clients. */
     direct?: boolean;
+    plainText?: boolean;
     maxTextLength?: number;
     button: "native" | "link";
     attachments: PetChatControlAttachmentKind[];
@@ -1812,6 +1813,7 @@ function sameChannelCapabilities(
     left.outbound.direct === right.outbound.direct &&
     left.outbound.maxTextLength === right.outbound.maxTextLength &&
     left.outbound.button === right.outbound.button &&
+    left.outbound.plainText === right.outbound.plainText &&
     left.outbound.attachments.join("\0") === right.outbound.attachments.join("\0") &&
     left.outbound.maxAttachments === right.outbound.maxAttachments &&
     left.outbound.maxAttachmentBytes === right.outbound.maxAttachmentBytes
@@ -1830,6 +1832,7 @@ function parseChannelCapabilities(value: unknown): PetChatControlChannelCapabili
     outbound: {
       text: true,
       ...(outbound.proactive === undefined ? {} : { proactive: outbound.proactive }),
+      ...(outbound.plainText === undefined ? {} : { plainText: outbound.plainText }),
       ...(outbound.direct === undefined ? {} : { direct: outbound.direct }),
       ...(outbound.maxTextLength === undefined ? {} : { maxTextLength: outbound.maxTextLength }),
       button: outbound.button!,
@@ -1850,6 +1853,7 @@ function parseCapabilityDirection(
   button?: "native" | "link";
   proactive?: boolean;
   direct?: boolean;
+  plainText?: boolean;
   maxTextLength?: number;
   maxAttachments?: number;
   maxAttachmentBytes?: number;
@@ -1865,6 +1869,7 @@ function parseCapabilityDirection(
         "button",
         "proactive",
         "direct",
+        "plainText",
         "maxTextLength",
         "maxAttachments",
         "maxAttachmentBytes",
@@ -1889,6 +1894,7 @@ function parseCapabilityDirection(
     (outbound && record.button !== "native" && record.button !== "link") ||
     (!outbound && record.button !== undefined) ||
     (record.proactive !== undefined && (!outbound || typeof record.proactive !== "boolean")) ||
+    (record.plainText !== undefined && (!outbound || typeof record.plainText !== "boolean")) ||
     (record.direct !== undefined && (!outbound || typeof record.direct !== "boolean")) ||
     (record.maxTextLength !== undefined &&
       (!outbound ||
@@ -1912,6 +1918,7 @@ function parseCapabilityDirection(
     attachments: record.attachments as PetChatControlAttachmentKind[],
     ...(outbound ? { button: record.button as "native" | "link" } : {}),
     ...(typeof record.proactive === "boolean" ? { proactive: record.proactive } : {}),
+    ...(typeof record.plainText === "boolean" ? { plainText: record.plainText } : {}),
     ...(typeof record.direct === "boolean" ? { direct: record.direct } : {}),
     ...(typeof record.maxTextLength === "number" ? { maxTextLength: record.maxTextLength } : {}),
     ...(typeof record.maxAttachments === "number" ? { maxAttachments: record.maxAttachments } : {}),
