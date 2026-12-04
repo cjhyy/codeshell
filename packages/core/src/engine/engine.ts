@@ -1426,7 +1426,9 @@ export class Engine {
       if (this.disposed) throw new Error("Engine has been disposed");
       if (!options?.configuredModel && (!this.configuredModels.id || this.pendingLlm))
         this.refreshCurrentModelConfig();
-      return await this.runExclusive(task, options, runTiming);
+      const result = await this.runExclusive(task, options, runTiming);
+      if (result.sessionId) this.sessionManager.prepareNextRun(result.sessionId);
+      return result;
     } catch (error) {
       // Once a run is durably claimed, even a pre-loop initialization failure
       // must produce terminal fields for its closing owner before settlement.
