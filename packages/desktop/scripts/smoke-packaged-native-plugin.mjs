@@ -25,9 +25,14 @@ async function exercise(archive, home) {
   assert(process.versions.electron);
   assert.equal(process.env.ELECTRON_RUN_AS_NODE, "1");
   assert.equal(basename(archive), "app.asar");
+  // Electron and the launcher may use different spellings for the same Windows 8.3 directory.
+  home = await realpath(home);
   assert.equal(await realpath(process.cwd()), home);
   assert.equal(await realpath(process.env.HOME), home);
-  assert.equal(process.env.CODE_SHELL_HOME, join(home, ".code-shell"));
+  assert.equal(
+    await realpath(process.env.CODE_SHELL_HOME),
+    await realpath(join(home, ".code-shell")),
+  );
   assert.equal(await readFile(join(home, "native-plugin-fixture"), "utf8"), "isolated\n");
   const dist = join(archive, "node_modules", "@cjhyy", "code-shell-core", "dist");
   const load = (path) => import(pathToFileURL(join(dist, path)).href);
@@ -122,7 +127,10 @@ async function exercise(archive, home) {
   } finally {
     await runtime.close();
     for (const pid of pids) await waitForExit(pid);
-    assert.equal(nativeRuntimeRoot(), join(home, ".code-shell", "plugin-runtime"));
+    assert.equal(
+      await realpath(nativeRuntimeRoot()),
+      await realpath(join(home, ".code-shell", "plugin-runtime")),
+    );
     removeNativeSnapshot(nativeRuntimeRoot());
   }
 }
