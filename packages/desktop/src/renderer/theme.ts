@@ -9,14 +9,37 @@ const PACK_KEY = "codeshell.theme-pack";
 /** id of the managed <style> holding the active pack's variable overrides. */
 const PACK_STYLE_ID = "cs-theme-pack";
 
-export function loadTheme(): Theme {
-  const raw = localStorage.getItem(KEY);
-  if (raw === "light" || raw === "dark" || raw === "system") return raw;
-  return "system";
+let accountTheme: Theme | undefined;
+export const DESKTOP_THEME_CHANGE = "codeshell:theme-preference-changed";
+export function deviceTheme(): Theme | undefined {
+  try {
+    const raw = globalThis.localStorage?.getItem(KEY);
+    if (raw === "system" || raw === "dark" || raw === "light") return raw;
+  } catch {
+    /* Storage can be unavailable in read-only surfaces. */
+  }
+  return undefined;
 }
-
+export function loadTheme(): Theme {
+  return deviceTheme() ?? accountTheme ?? "system";
+}
+function publishTheme() {
+  if (typeof window === "undefined") return;
+  applyTheme(loadTheme());
+  window.dispatchEvent(new Event(DESKTOP_THEME_CHANGE));
+}
+export function setDesktopAccountTheme(value: Theme | undefined) {
+  if (accountTheme === value) return;
+  accountTheme = value;
+  publishTheme();
+}
+export function followDesktopAccountTheme() {
+  localStorage.removeItem(KEY);
+  publishTheme();
+}
 export function saveTheme(t: Theme): void {
   localStorage.setItem(KEY, t);
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(DESKTOP_THEME_CHANGE));
 }
 
 export function applyTheme(t: Theme): void {
@@ -143,8 +166,8 @@ export function initTheme(): Theme {
   // event fires in the OTHER windows when one writes. Re-apply so switching the
   // theme or pack in the main window updates the widget window live too.
   window.addEventListener("storage", (event) => {
-    if (event.key === KEY) applyTheme(loadTheme());
-    else if (event.key === PACK_KEY) applyThemePack(loadThemePackId());
+    if (event.key === KEY || event.key === null) publishTheme();
+    if (event.key === PACK_KEY || event.key === null) applyThemePack(loadThemePackId());
   });
   // A pack install/uninstall in any window refreshes the cache and re-applies.
   const shell = globalThis.window?.codeshell as

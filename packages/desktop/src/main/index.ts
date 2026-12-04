@@ -415,6 +415,12 @@ let prepareAccountGitHubLink:
   | ReturnType<typeof registerRemoteLinkIpc>["prepareGitHubLink"]
   | undefined = undefined;
 const mobileShell = createMobileGatewayShell({
+  displayWindows: () => [
+    ...mimiShell.windows(),
+    ...BrowserWindow.getAllWindows().filter(
+      (win) => !win.isDestroyed() && browserWindows.isBrowserPopout(win.webContents),
+    ),
+  ],
   host: desktopHost,
   mainDirectory: __dirname,
   mainWindows,
@@ -1194,7 +1200,9 @@ taskInboxDisposers.push(
     bridge: () => bridge,
   }),
 );
-backgroundWork.registerBackgroundWorkIpc(ipcMain, mainWindows, () => bridge, { hosted: () => externalRuntime.control?.hostedBackground });
+backgroundWork.registerBackgroundWorkIpc(ipcMain, mainWindows, () => bridge, {
+  hosted: () => externalRuntime.control?.hostedBackground,
+});
 registerNativePluginIpc(ipcMain, mainWindows, () => bridge, resolveNoRepoCwd);
 const operationScope = {
   host: desktopHost,
