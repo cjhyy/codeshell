@@ -585,6 +585,7 @@ async function createWindow(): Promise<BrowserWindow> {
       }
     });
     await mimiRuntime.start(bridge, loadRenderer, {
+      appearance: mimiShell.appearance,
       externalRuntime,
       imGatewayService,
       nativeMimiScheduler,

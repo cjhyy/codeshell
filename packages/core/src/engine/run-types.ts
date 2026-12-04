@@ -82,6 +82,8 @@ export interface RunBehaviorProfile {
    * and profileParams.runtimeContext (a string) are present.
    */
   runtimeContextTag?: string;
+  /** Optional owner-configured, bounded section shared by all turns using these preferences. */
+  stableContextTag?: string;
   /** Heading line above the runtime-context block. */
   runtimeContextHeading?: string;
   /**
