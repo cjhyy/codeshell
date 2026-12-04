@@ -1,3 +1,4 @@
+import { DesktopPreferenceSettings } from "./DesktopPreferenceSettings.js";
 import { useEffect, useId, useRef, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -349,6 +350,7 @@ export function CloudAccountSettings({
               </div>
             </details>
           )}
+          {status.state === "signed-in" && <DesktopPreferenceSettings />}
           <section
             className="space-y-3 rounded-lg border border-border p-4"
             aria-label={t("settingsX.cloudAccount.webManagement")}
