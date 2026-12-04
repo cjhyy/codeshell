@@ -95,8 +95,6 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       imGatewayService,
       nativeMimiScheduler,
       mobileOrchestrator,
-      taskInboxService,
-      markSessionTaskDirty,
       mainWindows,
       appRendererNavigation,
       publishGatewayControlEvent,
@@ -167,17 +165,6 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     const petWorkMemory = nativeMimiWorkMemory(desktopHost.callBusiness);
     const aggregator = desktopHost.mimiProjection;
     petStateAggregator = aggregator;
-    subscriptions.push(
-      aggregator.subscribe((event) => {
-        if (event.kind === "session-upsert") markSessionTaskDirty(event.session.agentSessionId);
-        else if (event.kind === "session-remove") markSessionTaskDirty(event.sessionId);
-        else if (event.kind === "reset") {
-          for (const source of ["session", "subagent", "external-runtime"] as const)
-            taskInboxService.scheduleRefresh(source);
-        }
-      }),
-    );
-
     const reconcileSources = async () =>
       aggregator.sources(
         (await mobileOrchestrator.projectList().catch(() => [])).map((project) => project.path),
@@ -189,9 +176,6 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     // stable wrapper that no-ops (beginTurn → undefined; closure → nothing).
     const segments: MimiSegments = { controller: null, closure: null };
     const longTaskStore = desktopHost.mimiTasks;
-    subscriptions.push(
-      longTaskStore.subscribe(() => taskInboxService.scheduleRefresh("mimi-delegation")),
-    );
     // The one interpreter of Session streams (see createSessionOutcomeTap below);
     // the bound-Session bridge reads its outcomes from `sessionOutcomes`.
     const sessionOutcomeDeriver = new SessionOutcomeDeriver();

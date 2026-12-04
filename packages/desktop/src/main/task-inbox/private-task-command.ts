@@ -3,6 +3,7 @@ export function isPrivateTaskCommand(method: string): boolean {
   return [
     "tasks/snapshot",
     "tasks/get",
+    "tasks/refresh",
     "tasks/reconcile",
     "tasks/observeSessions",
     "tasks/intent",

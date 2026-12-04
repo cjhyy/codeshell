@@ -83,6 +83,7 @@ import {
   openStateStorage,
 } from "@cjhyy/code-shell-core/internal/storage";
 import { taskHostReads } from "../task-inbox/task-host-reads.js";
+import { taskRefreshEvents } from "../../host/composition/task-refresh-events.js";
 import { isPrivateTaskCommand } from "../task-inbox/private-task-command.js";
 import { ExternalProjectTrust } from "../../host/composition/external-project-trust.js";
 import { OutputHistoryFence } from "../../shared/output-history-fence.js";
@@ -115,9 +116,19 @@ registerOpenRouterCatalogCache(join(codeShellHome(), "cache", "openrouter-models
 const parent = process.parentPort;
 const versionRequestId = "host:app-version";
 const schedulerPorts = new MessageChannel();
+const taskRefreshPorts = new MessageChannel();
+taskRefreshPorts.port1.on("message", (event) => {
+  if (event === "due") parent.postMessage({ type: "task-refresh-due" });
+});
+taskRefreshPorts.port1.unref();
+const taskChanges = taskRefreshEvents(taskRefreshPorts.port1);
 const storage = openStateStorage(sessionsRoot(), {
-  workerConfig: { taskInboxDirectory: process.argv[2], schedulerPort: schedulerPorts.port2 },
-  workerPorts: [schedulerPorts.port2],
+  workerConfig: {
+    taskInboxDirectory: process.argv[2],
+    schedulerPort: schedulerPorts.port2,
+    taskRefreshPort: taskRefreshPorts.port2,
+  },
+  workerPorts: [schedulerPorts.port2, taskRefreshPorts.port2],
   workerUrl: new URL("./session-index-worker.mjs", import.meta.url),
   readerUrl: new URL("./storage-reader.mjs", import.meta.url),
 });
@@ -155,7 +166,9 @@ const automation = new HostAutomationRuns({
   },
   drain: () => output.drain(),
 });
-const scheduler = new HostScheduler(schedulerPorts.port1, automation);
+const scheduler = new HostScheduler(schedulerPorts.port1, automation, undefined, (id) =>
+  taskChanges.mark(["automation"], id),
+);
 const ruleScheduler = hostedMimiRuleScheduler({
   petDir: join(dirname(process.argv[2]), "pet"),
   rule: (call) => mimiBusiness("mimi/rules", call) as Promise<MimiRuleReply>,
@@ -184,7 +197,10 @@ const projection = new HostedMimiProjection({
     return stored;
   },
   external: (input) => historyWorker.mimiExternalActivity(input),
-  publish: (update) => parent.postMessage({type:"mimi-projection",update}),
+  publish: (update) => {
+    taskChanges.projection(update);
+    parent.postMessage({ type: "mimi-projection", update });
+  },
   report: (operation,error) => console.warn("[Desktop Host] Mimi projection",operation,error),
 });
 const attention = hostedMimiAttention(projection, async (call, permit) => {
@@ -203,9 +219,14 @@ void backfillUsageIndex(storage).catch((error) =>
 const roomReads = ccRoomReads(historyWorker);
 const runtimeCatalog = externalRuntimeCatalogOperations();
 const mediaProtocol = hostedMediaProtocol();
-const mimiTasks = new HostedMimiTasks(join(dirname(process.argv[2]), "pet"), {
-  getSnapshot: () => projection.snapshot(), subscribe: (listener) => projection.state.subscribe(listener),
-});
+const mimiTasks = new HostedMimiTasks(
+  join(dirname(process.argv[2]), "pet"),
+  {
+    getSnapshot: () => projection.snapshot(),
+    subscribe: (listener) => projection.state.subscribe(listener),
+  },
+  () => taskChanges.mark(["mimi-delegation"]),
+);
 // Generated only when the workbench asks; charged to Mimi's own session.
 const recentSummary = createMimiRecentSummary({
   cwd: resolveNoRepoCwd,
@@ -437,6 +458,10 @@ const output = new HostOutput(
     for (const { envelope } of frames) {
       server?.notifySession(envelope.sessionId, "agent/streamEvent", { ...envelope });
       mimiDispatch.observe(envelope);
+      taskChanges.sessionEvent(
+        envelope.sessionId,
+        (envelope.event as { type?: unknown } | undefined)?.type,
+      );
     }
     worker?.publish(frames);
   },
@@ -568,6 +593,7 @@ parent.on("message", ({ data, ports }) => {
 
   if (isDesktopHostControl(data) && data.type === "shutdown") {
     stopping = true;
+    taskRefreshPorts.port1.close();
     const closingRuntime = (runtimeControl?.close() ?? Promise.resolve()).finally(() => runtimePorts.close());
     ruleScheduler.coordinator.stop();
     closeRemoteTerminals?.();
