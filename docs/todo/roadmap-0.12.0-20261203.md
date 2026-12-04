@@ -278,6 +278,7 @@
 - **HO-8（设置写入待 CI）**：[工作台直连设置写入 #564](https://github.com/cjhyy/codeshell/pull/564)。真实 macOS Electron 移除两个旧 IPC 处理器后，两次并发用户写入和一次项目写入均保存至各自文件；96 项回归通过。 已恢复项目绑定专用入口的校验提示，另有 45 项回归和两窗口 Host 重启冒烟通过。
 - **HO-8（目录编辑，待 CI）**：真实 macOS Electron 移除九个旧 IPC 处理器后，完成能力开关与项目覆盖、模型目录增删、数据源保存、绑定、解绑、删除及项目上传删除。存储在线程内领取当前文档的一次性许可，断线后区分未发送与结果未知。124 项回归与两套桌面端到端测试通过。[目录编辑 #612](https://github.com/cjhyy/codeshell/pull/612)
 - **HO-8（记忆编辑与 Profile 提升，待 CI）**：工作台的保存、删除、审批、项目提升与手动 Dream 已接入 Host，93 项回归和 7 个真实 Electron 场景通过。Profile 提升的预览与确认也已直连，确认绑定原文档且只可用一次。移除两个旧 IPC 处理器后，真实 Electron 完成四次预览、两次确认，并在另一项目读到两份已确认的记忆。来源文件与 Profile 设置均保持原值，79 项回归通过。[记忆编辑 #613](https://github.com/cjhyy/codeshell/pull/613) · [Profile 提升 #614](https://github.com/cjhyy/codeshell/pull/614)
+- **HO-8（Room 常用操作，待 CI）**：真实 macOS Electron 移除九个旧 IPC 入口后，工作台创建的房间写入磁盘，能列出房间、读取设置，也能按序号或冻结游标翻页。仅观察房间在两个发送入口都拒绝输入且历史不变。打开、发送和审批回复绑定当前文档，57 项回归通过。关联会话、订阅恢复与原生确认仍待迁移。[Room 直连 #615](https://github.com/cjhyy/codeshell/pull/615)
 - **HO-8（会话列表已合入）**：[Hub 和 serve 会话列表 #562](https://github.com/cjhyy/codeshell/pull/562)。已通过 99 项回归，实际 Node 工作线程复测了不同数据根中的同名会话。其余域迁移继续。
 - **HO-8**：
   - 约 240 处“窗口 → 主进程 → Host”的转发改成窗口直连。按域拆 PR：设置写入、目录编辑、记忆、技能和插件、Mimi、Room。
@@ -547,7 +548,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 - **WE-3（桌面账号偏好，待 CI）**：两个实际 macOS Electron 工作台与独立浏览器窗口均跟随账号设置，退出后清除账号值。独立窗口只可读取主题与语言。两个 Chromium 会话及原生客户端共同完成 89 次隔离 HTTPS 请求，覆盖并发修改、设备覆盖和跨端还原。钥匙串使用验收替身。98 项定向测试、10 个发布包和 60 个类型入口通过；账号服务已合入，生产部署仍待验收。[桌面 #604](https://github.com/cjhyy/codeshell/pull/604) · [账号服务 #85](https://github.com/cjhyy/codeshell-services/pull/85)
 - **WE-4**：固定一个候选版本测端到端延迟；Linux、Windows 正式包；反向代理；Web 拆包（vite 现在没拆）。
 - **WE-4（拆包与本机反代已验，待 CI）**：[Web 拆包 #593](https://github.com/cjhyy/codeshell/pull/593)。提交 `85c157225` 的首屏 JavaScript 从 gzip 378,385 字节降至 105,183 字节，CSS 从 27,802 降至 13,370 字节。Chromium 在实际 Hub 登录后遇到旧工作台资源 404，可手动刷新并恢复原账号；聊天时未加载终端。以 1,000 个历史目录、每条 16 KiB 附加状态预热后各测五轮，登录并读完历史首页的中位数为直连 101.75 ms、本机 Caddy HTTPS 99.90 ms。两条路径都完成了已认证 WebSocket 握手并返回相同的深页数据。正式 Linux、Windows 包与实体手机弱网仍待验收。
-- **WE-4（安装包验收）**：[跨平台检查 #594](https://github.com/cjhyy/codeshell/pull/594)。Linux arm64 从隔离 npm 安装目录实际启动 `85c157225` 的 Hub，核对四个分包，完成登录、深页历史与 WebSocket 握手。预热后一组五次登录至首页的中位数为 63.02 ms。Windows Server 2022 与 Ubuntu 24.04 x64 已在同一提交 `847424a21` 通过[安装包验收](https://github.com/cjhyy/codeshell/actions/runs/47278106327)。每台均安装 10 个 tarball，登录并读取首页的中位数分别为 128.02 ms、110.06 ms，深页分别为 71.35 ms、20.75 ms。Linux arm64 另已从该功能提交的根 Dockerfile 构建并验证默认入口。最终候选与实体手机弱网仍须复跑。
+- **WE-4（安装包验收）**：[跨平台检查 #594](https://github.com/cjhyy/codeshell/pull/594)。Linux arm64 从隔离 npm 安装目录实际启动 `85c157225` 的 Hub，核对四个分包，完成登录、深页历史与 WebSocket 握手。预热后一组五次登录至首页的中位数为 63.02 ms。Windows Server 2022 与 Ubuntu 24.04 x64 已在同一提交 `847424a21` 通过[安装包验收](https://github.com/cjhyy/codeshell/actions/runs/47278106327)。每台均安装 10 个 tarball，登录并读取首页的中位数分别为 128.02 ms、110.06 ms，深页分别为 71.35 ms、20.75 ms。Linux arm64 另已从该功能提交的根 Dockerfile 构建并验证默认入口。工作台冷加载修复后的提交 `69bd842e1` 已通过[两平台复测](https://github.com/cjhyy/codeshell/actions/runs/47306473143)。Windows 和 Ubuntu 都验证了四个路由资源与认证 WebSocket，五次登录至首页的中位数分别为 168.29 ms 和 96.48 ms，深页为 93.14 ms 和 18.70 ms。最终候选与实体手机弱网仍须复跑。
 
 ### 5.10 Panel、Link 与部署（PA）
 
@@ -573,7 +574,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 
 **OT-2（待 CI）**：[手机送达核对 #567](https://github.com/cjhyy/codeshell/pull/567) 已提审。本地 119 项定向测试和 Chrome 队列验收通过。已确认送达的输入结算一次；完整记录确认缺失后，仅由原设备手动重发保留的草稿。
 
-**OT-1（待 CI）**：[网关收件箱、钉钉与媒体下载 #582](https://github.com/cjhyy/codeshell/pull/582)。默认尝试 12 次后将原消息和已缓存附件转入死信，不可路由的消息第一次失败即转入。钉钉机器人仅在接收成功后确认。公开附件的每次新连接核对 DNS 返回的全部地址，自托管下载已在 Node 和 Bun 实测。独立 CLI 已从打包清单移除。119 项网关测试、33 项桌面集成和服务测试、10 个发布包与 60 个类型入口通过本地验证。
+**OT-1（已合入）**：[网关收件箱、钉钉与媒体下载 #582](https://github.com/cjhyy/codeshell/pull/582)。默认尝试 12 次后将原消息和已缓存附件转入死信，不可路由的消息第一次失败即转入。钉钉机器人仅在接收成功后确认。公开附件的每次新连接核对 DNS 返回的全部地址，自托管下载已在 Node 和 Bun 实测。独立 CLI 已从打包清单移除。119 项网关测试、33 项桌面集成和服务测试、10 个发布包与 60 个类型入口通过本地验证。
 
 **OT-1**：入站消息无限重试，没有死信；钉钉吞掉异常仍回 SUCCESS；媒体下载的 SSRF 检查只看字面量。SSRF 这一条优先做。
 
@@ -632,7 +633,7 @@ App 在 `apps/mobile`，当前 1.0.1 build 3。
 | RL-9  | 依赖与安全扫描                                                                  | S    |                  |
 | RL-10 | 发布 0.12.0，然后清理 `TODO.md` 和本路线图                                      | S    | 以上全部         |
 
-**RL-6（候选包验收中）**：Windows 的 rc.4 已经在应用内发现并下载 rc.5，安装后原路径的内容未在时限内匹配目标哈希。Linux 的两次启动验收分别停在 Chromium 沙箱及运行器的沙箱助手权限检查。Ubuntu 22.04 已通过：rc.4 以原生 FUSE 启动，应用内发现、下载并安装 rc.5，目标 AppImage 哈希匹配且用户目录标记保留。使用本地更新源和原始发布资产。Windows 标准安装目录复测已下载 rc.5，安装超时后注册表与 app.asar 哈希仍为 rc.4。Ubuntu 24.04 通过 FUSE 启动原始 rc.4 时遇到 Chromium SUID 沙箱错误，未进入升级。0.10.1 到正式版的升级仍须等正式资产就绪。[升级验收 #603](https://github.com/cjhyy/codeshell/pull/603) · [首次运行](https://github.com/cjhyy/codeshell/actions/runs/47289570856) · [沙箱复测](https://github.com/cjhyy/codeshell/actions/runs/47295108215) · [三运行器复测](https://github.com/cjhyy/codeshell/actions/runs/47299363030)
+**RL-6（候选包验收中）**：Windows 的 rc.4 已经在应用内发现并下载 rc.5，安装后原路径的内容未在时限内匹配目标哈希。Linux 的两次启动验收分别停在 Chromium 沙箱及运行器的沙箱助手权限检查。Ubuntu 22.04 已通过：rc.4 以原生 FUSE 启动，应用内发现、下载并安装 rc.5，目标 AppImage 哈希匹配且用户目录标记保留。使用本地更新源和原始发布资产。Windows 在测试运行器的隔离目录中完成当前用户安装并下载 rc.5。复测时出现经过哈希核对的安装程序窗口，其主窗口未暴露可确认的控件。超时后的注册表与 app.asar 哈希仍为 rc.4。[安装窗口记录](https://github.com/cjhyy/codeshell/actions/runs/47306341860)。Ubuntu 24.04 通过 FUSE 启动原始 rc.4 时遇到 Chromium SUID 沙箱错误，未进入升级。0.10.1 到正式版的升级仍须等正式资产就绪。[升级验收 #603](https://github.com/cjhyy/codeshell/pull/603) · [首次运行](https://github.com/cjhyy/codeshell/actions/runs/47289570856) · [沙箱复测](https://github.com/cjhyy/codeshell/actions/runs/47295108215) · [三运行器复测](https://github.com/cjhyy/codeshell/actions/runs/47299363030)
 
 - **RL-1**：
   - macOS：Developer ID 批下来后换 `release.yml` 的签名密钥，加公证。
