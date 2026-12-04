@@ -17,6 +17,10 @@ export const sessionIndexReads: StorageReadHandlers = {
     db.all<SessionHistoryRow>(
       "SELECT id, file, title, size, created_at AS createdAt, updated_at AS updatedAt FROM session_history",
     ),
+  "sessions/hubCandidates": ({ db }) =>
+    db.all(
+      "SELECT id AS dir, hub_activity_at AS lastActiveAt, hub_has_transcript AS hasTranscript FROM sessions WHERE hub_activity_at IS NOT NULL",
+    ),
   // Busy errors from `db.all` propagate so the read thread can back off and retry.
   "sessions/list": ({ db }, payload) =>
     listIndexedDiskSessions(
