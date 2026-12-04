@@ -748,7 +748,7 @@ export async function handleClientEvent(
           return submitMobileHistoryWrite(
             assertHistoryCurrent,
             bridge,
-            { origin: "mobile", producer: "mobile-chat" },
+            { origin: "mobile", producer: "mobile-chat", mirrorMobileChat: true },
             request,
             externalTarget?.submit,
           );

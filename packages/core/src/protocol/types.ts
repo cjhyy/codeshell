@@ -651,6 +651,8 @@ export interface StreamEventNotification {
 /** Multi-session stream event envelope — carries the originating sessionId. */
 export interface AgentStreamEventNotification {
   sessionId: string;
+  /** Present on output produced by a particular agent/run request, including child events. */
+  requestId?: string | number;
   event: StreamEvent;
 }
 

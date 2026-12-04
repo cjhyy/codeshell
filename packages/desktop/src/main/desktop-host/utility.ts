@@ -464,8 +464,9 @@ function failSessionOutput(error: unknown): never {
 const output = new HostOutput(
   Promise.resolve(outputLane),
   (frames) => {
-    for (const { envelope } of frames) {
-      server?.notifySession(envelope.sessionId, "agent/streamEvent", { ...envelope });
+    for (const frame of frames) {
+      const { envelope } = frame;
+      server?.notifyOutput(frame);
       mimiDispatch.observe(envelope);
       taskChanges.sessionEvent(
         envelope.sessionId,
@@ -585,6 +586,7 @@ parent.on("message", ({ data, ports }) => {
   ) {
     worker = bindHostWorker(ports[0], data, {
       sessionOwner: (id) => server?.sessionOwner(id) ?? null,
+      observeMobileRun: (requestId, id, input) => server!.observeMobileRun(requestId, id, input),
       historyFence,
       runOperations,
       output,

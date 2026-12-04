@@ -328,6 +328,22 @@ class WorkerTestPort extends EventEmitter {
   }
 }
 
+test("only a trusted native mobile submission requests a workbench mirror", () => {
+  const client = new DesktopHostWorkerClient({ entryPath: "/owned/worker", buildEnv: () => ({}) });
+  const port = new WorkerTestPort();
+  client.bind(port);
+  client.ensureWorker("/owned");
+  const line = JSON.stringify({ method: "agent/run", params: { mobileChat: true } });
+  client.injectWorkerMessage(line, { origin: "mobile", producer: "mobile-chat" });
+  expect(port.commands.at(-1)).not.toHaveProperty("mobileChat");
+  client.injectWorkerMessage(line, {
+    origin: "mobile",
+    producer: "mobile-chat",
+    mirrorMobileChat: true,
+  });
+  expect(port.commands.at(-1)).toMatchObject({ type: "write", line, mobileChat: true });
+});
+
 test("the successor Host receives current audiences and delayed notices from the old port are ignored", () => {
   const client = new DesktopHostWorkerClient({ entryPath: "/internal/worker" });
   const first = new WorkerTestPort();
