@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 2,
+  "apiVersion": 1,
+  "main": "plugin.mjs",
+  "contributes": {
+    "hooks": [
+      "pre_tool_use"
+    ]
+  }
+}
