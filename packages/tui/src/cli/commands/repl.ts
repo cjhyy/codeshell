@@ -34,8 +34,7 @@ import {
   type CronRunResult,
 } from "@cjhyy/code-shell-core/internal";
 import { resolveMaxContextTokens } from "./max-context-tokens.js";
-import { compileComposition } from "@cjhyy/code-shell-core";
-import { createCodingModule } from "@cjhyy/code-shell-capability-coding/capability";
+import { createTerminalComposition } from "./terminal-composition.js";
 
 import type { EffortLevel } from "./run-llm-config.js";
 export type { EffortLevel } from "./run-llm-config.js";
@@ -156,13 +155,8 @@ export async function replCommand(options: ReplOptions): Promise<void> {
 
   const permissionMode = (options.permissionMode ?? "acceptEdits") as PermissionMode;
   const maxContextTokens = resolveMaxContextTokens(llmConfig, settings.context.maxTokens);
-  // TUI is a product composition root: coding, compiled once. The cron engine
-  // gets its own composition so interactive-only modules never reach it.
-  const composition = compileComposition({
-    modules: [createCodingModule()],
-    expectedModules: ["coding"],
-  });
-  const cronComposition = compileComposition({ modules: [createCodingModule()] });
+  const composition = createTerminalComposition();
+  const cronComposition = createTerminalComposition();
 
   // ── Shared config passed into every session engine ─────────────
   const sharedCfg = {

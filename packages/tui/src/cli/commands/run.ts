@@ -21,8 +21,6 @@ import { SettingsManager } from "@cjhyy/code-shell-core";
 import { personalizationFrom } from "@cjhyy/code-shell-core";
 import { resolveLLMConfigForTag } from "@cjhyy/code-shell-core";
 import { costTracker } from "@cjhyy/code-shell-core";
-import { compileComposition } from "@cjhyy/code-shell-core";
-import { createCodingModule } from "@cjhyy/code-shell-capability-coding/capability";
 import { createRenderer, type OutputFormat } from "../output/renderer.js";
 import type { LLMConfig, PermissionMode } from "@cjhyy/code-shell-core";
 import type { AgentPresetName } from "@cjhyy/code-shell-core";
@@ -35,6 +33,7 @@ import {
 import { drainBackgroundNotifications, hasRunningBackgroundWork } from "./drain-notifications.js";
 import { resolveMaxContextTokens } from "./max-context-tokens.js";
 import { applyRunLlmOverrides, type EffortLevel } from "./run-llm-config.js";
+import { createTerminalComposition } from "./terminal-composition.js";
 
 export interface RunOptions {
   task: string;
@@ -70,19 +69,6 @@ export function writeLastMessage(file: string, text: string): void {
   } catch (err) {
     console.error(`Warning: failed to write --output-last-message file: ${(err as Error).message}`);
   }
-}
-
-/**
- * Headless `run` is a CodeShell product entrypoint, not a bare Core harness.
- * Keep its composition aligned with the coding surface used by the REPL so
- * product presets and tools such as DriveAgent do not disappear only because
- * the same task was launched non-interactively.
- */
-export function createRunComposition() {
-  return compileComposition({
-    modules: [createCodingModule()],
-    expectedModules: ["coding"],
-  });
 }
 
 export async function runCommand(options: RunOptions): Promise<void> {
@@ -126,7 +112,7 @@ export async function runCommand(options: RunOptions): Promise<void> {
 
   const sandboxConfig = mergeSandboxConfig(settings.sandbox, "auto");
   const maxContextTokens = resolveMaxContextTokens(llmConfig, settings.context.maxTokens);
-  const composition = createRunComposition();
+  const composition = createTerminalComposition();
 
   // ── Shared config passed into every session engine ─────────────
   const sharedCfg = {
@@ -238,7 +224,7 @@ export async function runCommand(options: RunOptions): Promise<void> {
   // Wire renderer to stream events from client
   client.onStreamEvent((envelope) => renderer.onEvent(envelope.event));
 
-  let exitCode = 1;
+  let exitCode: number;
   try {
     const result = await client.run(options.task, runSessionId);
 
@@ -262,11 +248,12 @@ export async function runCommand(options: RunOptions): Promise<void> {
     if (notifications.length > 0) {
       // Human-facing summary on stderr (stdout stays the main result / JSON).
       process.stderr.write("\n" + buildNotificationSummary(notifications) + "\n");
-    } else if (wait && hasRunningBackgroundWork(runSessionId)) {
+    }
+    if (wait && hasRunningBackgroundWork(runSessionId)) {
       // Waited out the timeout with agents still running — say so explicitly
       // rather than exiting as if everything completed.
       process.stderr.write(
-        "\n⏱  background work still running at timeout — its results were not captured.\n",
+        "\n⏱  background work still running at timeout — some results are still pending.\n",
       );
     }
 

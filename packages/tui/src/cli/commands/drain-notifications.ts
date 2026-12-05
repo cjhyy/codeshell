@@ -8,8 +8,8 @@
  *
  * Lifecycle contract: draining once immediately after `client.run()` and then
  * exiting would miss any background agent or job (including DriveAgent) still
- * in flight. So when waiting is enabled we poll the session-scoped registries
- * up to `timeoutMs`, then drain whatever has accumulated. A timeout is reported
+ * in flight. So when waiting is enabled we observe the registries up to
+ * `timeoutMs`, then drain whatever has accumulated. A timeout is reported
  * by the caller, not silently swallowed.
  */
 
@@ -49,20 +49,41 @@ export function hasRunningBackgroundWork(sessionId: string): boolean {
   return false;
 }
 
-export interface DrainOptions {
+interface DrainOptions {
   /** Wait for in-flight background agents before draining. Default true. */
   wait?: boolean;
   /** Max time to wait for background agents to finish. Default 5000ms. */
   timeoutMs?: number;
-  /** Poll interval while waiting. Default 100ms. */
-  pollMs?: number;
-  /** Injectable queue (defaults to the process singleton). For tests. */
-  queue?: { drainAll(sessionId: string): NotificationItem[] };
-  /** Injectable running-probe (defaults to the registry). For tests. */
-  hasRunning?: () => boolean;
 }
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+function waitForOwnedWork(sessionId: string, timeoutMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(deadline);
+      unsubscribeJobs();
+      unsubscribeAgents();
+      resolve();
+    };
+    const check = () => {
+      if (!hasRunningBackgroundWork(sessionId)) finish();
+    };
+    let queued = false;
+    const onChange = () => {
+      if (queued) return;
+      queued = true;
+      // Native agents can publish their notification in the same stack as the
+      // terminal registry transition. Drain only after that transition returns.
+      queueMicrotask(() => {
+        queued = false;
+        check();
+      });
+    };
+    const unsubscribeAgents = asyncAgentRegistry.subscribe(onChange);
+    const unsubscribeJobs = backgroundJobRegistry.subscribe(onChange);
+    const deadline = setTimeout(finish, timeoutMs);
+    check();
+  });
+}
 
 /**
  * Drain completion notifications for `sessionId`. Optionally waits for any
@@ -73,18 +94,6 @@ export async function drainBackgroundNotifications(
   sessionId: string,
   opts: DrainOptions = {},
 ): Promise<NotificationItem[]> {
-  const queue = opts.queue ?? notificationQueue;
-  const hasRunning = opts.hasRunning ?? (() => hasRunningBackgroundWork(sessionId));
-  const wait = opts.wait ?? true;
-  const timeoutMs = opts.timeoutMs ?? 5000;
-  const pollMs = opts.pollMs ?? 100;
-
-  if (wait && hasRunning()) {
-    const deadline = Date.now() + timeoutMs;
-    while (hasRunning() && Date.now() < deadline) {
-      await sleep(pollMs);
-    }
-  }
-
-  return queue.drainAll(sessionId);
+  if (opts.wait ?? true) await waitForOwnedWork(sessionId, opts.timeoutMs ?? 5000);
+  return notificationQueue.drainAll(sessionId);
 }
