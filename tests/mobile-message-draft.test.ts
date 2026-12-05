@@ -195,3 +195,33 @@ test("image-only drafts retain files after rejection and release them on accepta
   expect(draft.attachments).toEqual([]);
   expect(disposed).toBe(1);
 });
+
+test("a CLI draft identifies its bound room on the shared send path", async () => {
+  const draft = new MobileMessageDraft();
+  draft.edit("continue the external transcript");
+  await draft.send(
+    async (input) => {
+      expect(input.expectedRoomId).toBe("codex-room");
+      expect(input.expectedSessionId).toBeUndefined();
+      input.onUncertain?.("room-message-1");
+      return false;
+    },
+    "codex-room",
+    refresh,
+    "default",
+    "room",
+  );
+  expect(draft.deliveryUncertain).toBe(true);
+  await draft.send(
+    async (input) => {
+      expect(input.expectedRoomId).toBe("codex-room");
+      expect(input.clientMessageId).toBe("room-message-1");
+      return true;
+    },
+    "codex-room",
+    refresh,
+    "default",
+    "room",
+  );
+  expect(draft.text).toBe("");
+});

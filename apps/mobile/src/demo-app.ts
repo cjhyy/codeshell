@@ -53,8 +53,29 @@ export type PhoneApp = Pick<
       | "activeCwd"
       | "keepWaitingApproval"
       | "respondCcApproval"
+      | "activeRoom"
+      | "projects"
+      | "selectProject"
+      | "activeProjectCwd"
+      | "ccCliKind"
+      | "setCcCliKind"
+      | "ccProbe"
+      | "ccSessions"
+      | "ccSessionsTotal"
+      | "loadAllCcSessions"
+      | "openCcSession"
+      | "leaveRoom"
+      | "ccModeRequest"
+      | "ccRoomModelSelection"
+      | "setCcRoomModel"
+      | "setCcRoomPermissionMode"
+      | "takeOverCcRoom"
+      | "ccTakeOverError"
     >
-  > & { loading: Pick<RemoteApp["loading"], "sessions" | "sessionHistory"> };
+  > & {
+    loading: Pick<RemoteApp["loading"], "sessions" | "sessionHistory"> &
+      Partial<Pick<RemoteApp["loading"], "rooms" | "roomHistory" | "ccSessions">>;
+  };
 
 interface DemoRoom {
   meta: MobileSessionMeta;

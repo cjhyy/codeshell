@@ -225,6 +225,7 @@ export interface RemoteApp {
     clientMessageId?: string;
     /** The conversation displayed by a session-bound composer. */
     expectedSessionId?: string;
+    expectedRoomId?: string;
     /** The frame reached the socket but neither acceptance nor rejection
      *  arrived (lost connection or timeout): the host may have run it. */
     onUncertain?: (clientMessageId: string) => void;
@@ -416,8 +417,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const ccCliKindRef = useRef<CcCliKind>(ccCliKind);
   ccCliKindRef.current = ccCliKind;
   // External-CLI sessions discovered for activeProjectCwd (under ccCliKind).
-  const [ccSessions, setCcSessions] = useState<CcDiscoveredSession[]>([]);
-  const [ccSessionsTotal, setCcSessionsTotal] = useState(0);
+  const [ccCatalog, setCcCatalog] = useState<{
+    cwd: string;
+    kind: CcCliKind;
+    sessions: CcDiscoveredSession[];
+    total: number;
+  }>();
   const ccShowAllRef = useRef(false);
   const [ccProbe, setCcProbe] = useState<{ available: boolean; reason?: string } | null>(null);
   /** socket.send via ref — onServerEvent is created BEFORE the socket (it's the
@@ -1928,8 +1933,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             event.kind === ccCliKindRef.current &&
             Boolean(event.all) === ccShowAllRef.current
           ) {
-            setCcSessions(event.sessions);
-            setCcSessionsTotal(event.total ?? event.sessions.length);
+            setCcCatalog({
+              cwd: event.cwd,
+              kind: event.kind,
+              sessions: event.sessions,
+              total: event.total ?? event.sessions.length,
+            });
             setLoadingKey("ccSessions", false);
           }
           break;
@@ -2551,6 +2560,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       modelTraceSource?: string;
       clientMessageId?: string;
       expectedSessionId?: string;
+      expectedRoomId?: string;
       onUncertain?: (clientMessageId: string) => void;
       onRetired?: () => void;
       onRejected?: (reason: string) => void;
@@ -2561,8 +2571,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         return false;
       };
       if (
-        input.expectedSessionId &&
-        (boundSessionRef.current !== input.expectedSessionId || activeRoomIdRef.current)
+        (input.expectedSessionId &&
+          (boundSessionRef.current !== input.expectedSessionId || activeRoomIdRef.current)) ||
+        (input.expectedRoomId && activeRoomIdRef.current !== input.expectedRoomId)
       ) {
         return reject("当前会话已改变，请回到原会话后再发送。");
       }
@@ -3248,6 +3259,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         roomId: activeRoomIdRef.current,
       });
     }
+    activeRoomIdRef.current = undefined;
+    pendingCcOpenRef.current = null;
+    setCcModeRequest(undefined);
     setActiveRoomId(undefined);
     ccHistorySessionRef.current = undefined;
     ccHistoryCwdRef.current = undefined;
@@ -3320,8 +3334,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     if (project?.id) setActiveProjectId(project.id);
     setCcProbe(null);
     ccShowAllRef.current = false;
-    setCcSessions([]);
-    setCcSessionsTotal(0);
+    setCcCatalog(undefined);
     setLoadingKey("ccSessions", true);
     socket.send({ type: "ccRoom.probe", kind: ccCliKind });
     socket.send({ type: "ccRoom.listSessions", cwd: ccDiscoverCwd, kind: ccCliKind });
@@ -3373,6 +3386,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const resumeTurnQueue = useCallback(() => controlTurnQueue("queue.resume"), [controlTurnQueue]);
   const clearTurnQueue = useCallback(() => controlTurnQueue("queue.clear"), [controlTurnQueue]);
   const turnQueue = turnQueueTarget ? turnQueues[turnQueueTargetId] : undefined;
+  const currentCcCatalog =
+    ccCatalog?.cwd === ccDiscoverCwd && ccCatalog?.kind === ccCliKind ? ccCatalog : undefined;
 
   return {
     turnQueueSupported,
@@ -3461,8 +3476,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     activeProjectCwd,
     activeProjectId,
     selectProject,
-    ccSessions,
-    ccSessionsTotal,
+    ccSessions: currentCcCatalog?.sessions ?? [],
+    ccSessionsTotal: currentCcCatalog?.total ?? 0,
     loadAllCcSessions,
     ccProbe,
     ccCliKind,

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
+import { cliSessionControlBlock } from "@codeshell/web/lib/cliSessionControls";
 import type { PhoneApp } from "./demo-app";
 import type { MobileMessageDraft, PhoneModelChoice } from "./message-draft";
 import { colors, ui } from "./theme";
@@ -50,10 +51,15 @@ export function ChatSettings({
   sessionId: string;
   composer: MobileMessageDraft;
   onChange: () => void;
-  onNewNativeSession: () => void;
+  onNewNativeSession?: () => void;
 }) {
   const [visible, setVisible] = useState(false);
   const [confirmBypass, setConfirmBypass] = useState(false);
+  const inRoom = app.activeRoomId === sessionId;
+  const room = inRoom ? app.activeRoom : undefined;
+  const mode = inRoom ? room?.permissionMode : app.permissionMode;
+  const roomBlock = inRoom ? cliSessionControlBlock(app) : undefined;
+  const roomModelSupported = !inRoom || Boolean(app.ccRoomModelSelection && app.setCcRoomModel);
   const session = app.sessions.find((item) => item.id === sessionId);
   const externalProvider =
     session?.provider === "codex" || session?.provider === "claude-code"
@@ -70,28 +76,46 @@ export function ChatSettings({
   const blocked =
     app.status !== "online" || pending || app.loading.sessionHistory || !!app.outputHistoryFailed;
   const nativeConnections =
-    app.nativeModelSelection && app.nativeModelCatalog?.sessionId === sessionId
+    !inRoom && app.nativeModelSelection && app.nativeModelCatalog?.sessionId === sessionId
       ? app.nativeModelCatalog.connections
       : undefined;
-  const codexMode =
-    composer.model?.kind === "external"
+  const externalModels = (app.runtimeModels ?? []).filter(
+    (model) => !inRoom || model.kind === room?.kind,
+  );
+  const codexMode = inRoom
+    ? room?.kind === "codex"
+    : composer.model?.kind === "external"
       ? composer.model.id.startsWith("codex/")
       : !composer.model && externalProvider === "codex";
   const modeOptions = codexMode
     ? permissions.map((entry, index) => ({ ...entry, label: codexPermissions[index]! }))
     : permissions;
-  const modeLabel =
-    modeOptions.find(({ value }) => value === app.permissionMode)?.label ?? modeOptions[0]!.label;
+  const modeLabel = modeOptions.find(({ value }) => value === mode)?.label ?? "读取权限中";
+  const modelLabel = inRoom
+    ? (externalModels.find((item) => item.key === room?.modelKey)?.label ??
+      room?.modelKey ??
+      "CLI 默认模型")
+    : (composer.model?.label ?? session?.model ?? "会话模型");
   const close = () => {
     setVisible(false);
     setConfirmBypass(false);
   };
   const choose = (model?: PhoneModelChoice) => {
-    if (blocked) return;
+    if (blocked || !roomModelSupported) return;
+    if (inRoom) {
+      const next = model?.id ?? null;
+      if (next !== (room?.modelKey ?? null)) app.setCcRoomModel?.(next);
+      return;
+    }
     composer.model = model;
     onChange();
   };
-  const refresh = () => app.refreshRuntimeModels?.(sessionId);
+  const applyMode = (next: Mode) => {
+    if (blocked || next === mode) return;
+    if (inRoom) app.setCcRoomPermissionMode?.(next);
+    else app.setPermissionMode?.(next);
+  };
+  const refresh = () => app.refreshRuntimeModels?.(inRoom ? undefined : sessionId);
 
   return (
     <View style={styles.row}>
@@ -105,7 +129,7 @@ export function ChatSettings({
         }}
       >
         <Text style={ui.ghostText} numberOfLines={1}>
-          {composer.model?.label ?? session?.model ?? "会话模型"} · {modeLabel}
+          {modelLabel} · {modeLabel}
         </Text>
       </Pressable>
       <Modal transparent visible={visible} animationType="slide" onRequestClose={close}>
@@ -120,12 +144,17 @@ export function ChatSettings({
             <ScrollView style={styles.list}>
               <Text style={styles.section}>下条消息的模型</Text>
               {blocked && (
-                <Text style={ui.muted}>连接就绪且当前任务和待确认消息处理完毕后可调整。</Text>
+                <Text style={ui.muted}>
+                  {roomBlock ?? "连接就绪且当前任务和待确认消息处理完毕后可调整。"}
+                </Text>
+              )}
+              {!roomModelSupported && (
+                <Text style={ui.muted}>此电脑尚未支持切换外部会话的模型。</Text>
               )}
               <Option
-                label="沿用会话模型"
-                selected={!composer.model}
-                disabled={blocked}
+                label={inRoom ? "CLI 默认模型" : "沿用会话模型"}
+                selected={inRoom ? !room?.modelKey : !composer.model}
+                disabled={blocked || !roomModelSupported}
                 onPress={() => choose()}
               />
               {nativeConnections?.map((model) => (
@@ -137,16 +166,20 @@ export function ChatSettings({
                   onPress={() => choose({ kind: "native", ...model })}
                 />
               ))}
-              {app.runtimeModels?.map((model) => (
+              {externalModels.map((model) => (
                 <Option
                   key={model.key}
                   label={model.label}
-                  selected={composer.model?.kind === "external" && composer.model.id === model.key}
-                  disabled={blocked}
+                  selected={
+                    inRoom
+                      ? room?.modelKey === model.key
+                      : composer.model?.kind === "external" && composer.model.id === model.key
+                  }
+                  disabled={blocked || !roomModelSupported}
                   onPress={() => choose({ kind: "external", id: model.key, label: model.label })}
                 />
               ))}
-              {externalProvider && !nativeConnections && (
+              {externalProvider && !inRoom && !nativeConnections && onNewNativeSession && (
                 <Pressable
                   accessibilityRole="button"
                   style={ui.ghostButton}
@@ -178,12 +211,12 @@ export function ChatSettings({
                 <Option
                   key={value}
                   label={label}
-                  selected={value === app.permissionMode}
-                  disabled={blocked}
+                  selected={value === mode}
+                  disabled={blocked || (inRoom && !app.setCcRoomPermissionMode)}
                   onPress={() => {
-                    if (blocked || value === app.permissionMode) return;
+                    if (blocked || value === mode) return;
                     setConfirmBypass(value === "bypassPermissions");
-                    if (value !== "bypassPermissions") app.setPermissionMode?.(value);
+                    if (value !== "bypassPermissions") applyMode(value);
                   }}
                 />
               ))}
@@ -204,7 +237,7 @@ export function ChatSettings({
                       disabled={blocked}
                       onPress={() => {
                         if (blocked) return;
-                        app.setPermissionMode?.("bypassPermissions");
+                        applyMode("bypassPermissions");
                         setConfirmBypass(false);
                       }}
                     >

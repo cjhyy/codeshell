@@ -76,20 +76,24 @@ export class MobileMessageDraft {
   }
 
   reconcile(
-    app: Pick<RemoteApp, "turnQueue" | "chat" | "activeSessionId">,
-    sessionId: string,
+    app: Pick<RemoteApp, "turnQueue" | "chat" | "activeSessionId" | "activeRoomId">,
+    id: string,
+    kind: "session" | "room" = "session",
   ): boolean {
-    const id = this.uncertain?.id;
-    if (!id || app.activeSessionId !== sessionId) return false;
+    const messageId = this.uncertain?.id;
+    const selectedId = kind === "room" ? app.activeRoomId : app.activeSessionId;
+    if (!messageId || selectedId !== id) return false;
     const target = app.turnQueue?.target;
+    const targetId = target?.kind === "room" ? target.roomId : target?.sessionId;
     const listed =
-      target?.kind === "session" &&
-      target.sessionId === sessionId &&
+      target?.kind === kind &&
+      targetId === id &&
       app.turnQueue!.entries.some(
-        (entry) => entry.ownDevice && entry.clientMessageId === id && entry.status !== "uncertain",
+        (entry) =>
+          entry.ownDevice && entry.clientMessageId === messageId && entry.status !== "uncertain",
       );
     const delivered = app.chat.items.some(
-      (item) => item.kind === "user" && item.clientMessageId === id,
+      (item) => item.kind === "user" && item.clientMessageId === messageId,
     );
     if (!listed && !delivered) return false;
     this.clearDelivered();
@@ -101,6 +105,7 @@ export class MobileMessageDraft {
     sessionId: string,
     refresh: () => void,
     permissionMode?: RemoteApp["permissionMode"],
+    kind: "session" | "room" = "session",
   ) {
     const text = this.text.trim();
     if ((!text && !this.attachments.length) || this.sending) return;
@@ -115,7 +120,7 @@ export class MobileMessageDraft {
     try {
       const ok = await sendChat({
         text,
-        expectedSessionId: sessionId,
+        ...(kind === "room" ? { expectedRoomId: sessionId } : { expectedSessionId: sessionId }),
         attachments: this.attachments,
         clientMessageId: this.uncertain?.id,
         ...options,
