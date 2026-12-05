@@ -40,6 +40,7 @@ export interface ApprovalRequestPayload {
 }
 
 interface Pending {
+  roomId: string;
   resolve: (d: ApprovalDecision) => void;
   timer: ReturnType<typeof setTimeout>;
   /** The pushed prompt, kept so a viewer that missed it can rebuild the card. */
@@ -107,7 +108,7 @@ export class ApprovalBridge {
         }
       }, this.timeoutMs);
       const request = { ...payload, requestId };
-      this.pending.set(k, { resolve, timer, request });
+      this.pending.set(k, { roomId, resolve, timer, request });
       try {
         this.opts.onPush(roomId, request);
       } catch {
@@ -137,10 +138,21 @@ export class ApprovalBridge {
   /** Requests the room is still waiting on, oldest first. A viewer that was
    *  away from the room or offline when they were pushed replays these. */
   pendingRequests(roomId: string): Array<ApprovalRequestPayload & { requestId: string }> {
-    const prefix = `${roomId}:`;
-    return [...this.pending]
-      .filter(([key]) => key.startsWith(prefix))
-      .map(([, pending]) => pending.request);
+    return [...this.pending.values()]
+      .filter((pending) => pending.roomId === roomId)
+      .map((pending) => pending.request);
+  }
+
+  /** Catalog snapshots reveal IDs only. Mode confirmations belong to their requesting tab. */
+  pendingToolIdsByRoom(): Map<string, string[]> {
+    const ids = new Map<string, string[]>();
+    for (const { roomId, request } of this.pending.values()) {
+      if (request.purpose === "room-permission-mode") continue;
+      const existing = ids.get(roomId);
+      if (existing) existing.push(request.requestId);
+      else ids.set(roomId, [request.requestId]);
+    }
+    return ids;
   }
 
   /** Deny every request owned by a room that can no longer answer controls. */

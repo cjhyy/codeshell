@@ -13,6 +13,8 @@ const MAX_PROGRESS_FILE_BYTES = 2 * 1024 * 1024;
 
 export interface NotificationEventDeliveryProgressState {
   chunks: Record<string, number>;
+  /** Omitted on older events whose checkpoints refer to unformatted source chunks. */
+  plainTextVersion?: 1;
   /** Number of attachment descriptors accepted for each opaque target. */
   attachments: Record<string, number>;
 }
@@ -111,7 +113,7 @@ export class NotificationDeliveryProgress {
 
   constructor(private readonly store?: NotificationDeliveryProgressStore) {}
 
-  async begin(eventKey: string): Promise<void> {
+  async begin(eventKey: string, formatPlainText = false): Promise<void> {
     if (!EVENT_KEY_PATTERN.test(eventKey)) throw new Error("Invalid notification event key");
     await this.ensureLoaded();
     const operation = this.writeTail
@@ -120,7 +122,11 @@ export class NotificationDeliveryProgress {
         const state = this.state ?? { version: 3 as const, events: {} };
         this.state = state;
         if (state.events[eventKey]) return;
-        state.events[eventKey] = { chunks: {}, attachments: {} };
+        state.events[eventKey] = {
+          chunks: {},
+          attachments: {},
+          ...(formatPlainText && { plainTextVersion: 1 }),
+        };
         while (Object.keys(state.events).length > MAX_PROGRESS_EVENTS) {
           const oldest = Object.keys(state.events)[0];
           if (!oldest) break;
@@ -130,6 +136,10 @@ export class NotificationDeliveryProgress {
       });
     this.writeTail = operation;
     await operation;
+  }
+
+  formatsPlainText(eventKey: string): boolean {
+    return this.requireEventState(eventKey).plainTextVersion === 1;
   }
 
   chunkIndex(eventKey: string, targetKey: string): number {
@@ -270,6 +280,7 @@ function isValidEventProgress(value: unknown): value is NotificationEventDeliver
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const candidate = value as Partial<NotificationEventDeliveryProgressState>;
   if (
+    (candidate.plainTextVersion !== undefined && candidate.plainTextVersion !== 1) ||
     !candidate.chunks ||
     typeof candidate.chunks !== "object" ||
     Array.isArray(candidate.chunks) ||
@@ -367,6 +378,7 @@ function cloneProgress(
         eventKey,
         {
           chunks: { ...eventState.chunks },
+          ...(eventState.plainTextVersion && { plainTextVersion: eventState.plainTextVersion }),
           attachments: { ...eventState.attachments },
         },
       ]),

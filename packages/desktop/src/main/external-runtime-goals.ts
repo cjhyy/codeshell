@@ -25,7 +25,6 @@ export const EXTERNAL_GOAL_TOOLS = [
   "wait_for_user",
   "wait_for_background",
 ] as const;
-const MAX_CLOSED_QUESTIONS = 8;
 
 /** Whether a provider-reported tool name is one of the Goal controller tools. */
 export function isExternalGoalToolName(toolName: string): boolean {
@@ -141,6 +140,7 @@ export interface ExternalGoalRun {
 
 /** Display-only description of finite work a parked Goal waits on. */
 export interface ExternalGoalWaitingTask {
+  id?: string;
   kind: string;
   label: string;
 }
@@ -186,8 +186,6 @@ export class ExternalRuntimeGoals {
   private readonly pendingQuestions = new Map<string, GoalQuestion>();
   /** Sessions whose persisted question was already read back into `pendingQuestions`. */
   private readonly questionsRestored = new Set<string>();
-  /** Questions the user already replied to or passed over; never asked again. */
-  private readonly closedQuestions = new Map<string, string[]>();
 
   constructor(
     private readonly emit: (sessionId: string, event: StreamEvent) => void,
@@ -249,7 +247,7 @@ export class ExternalRuntimeGoals {
       )
     )
       throw new Error("This Goal question is no longer open.");
-    this.forgetOpenQuestion(id, question);
+    this.pendingQuestions.delete(id);
     run.parkForUser = false;
     run.awaitingBackground = false;
     run.idleTurnsWithQuestion = 0;
@@ -288,10 +286,7 @@ export class ExternalRuntimeGoals {
     this.questionsRestored.add(sessionId);
     const restored = persistedGoalQuestion(this.manager.readSessionState(sessionId));
     if (restored) this.pendingQuestions.set(sessionId, restored);
-    else {
-      const reply = this.lastUserReply(sessionId);
-      if (reply) this.closedQuestions.set(sessionId, [sameQuestion(reply.question)]);
-    }
+
     return restored;
   }
 
@@ -349,6 +344,7 @@ export class ExternalRuntimeGoals {
       if (!state || !this.manager.saveActiveGoal(state, goal, { replaceCurrent: !!stored })) {
         throw new Error("Could not persist the external runtime goal");
       }
+      this.forgetQuestions(sessionId);
       this.emit(sessionId, {
         type: "goal_set",
         goalId: goal.goalId,
@@ -458,7 +454,7 @@ export class ExternalRuntimeGoals {
     const parsed = normalizeGoalQuestion(args);
     if ("error" in parsed) return { ok: false, message: parsed.error };
     const pending = this.pending(sessionId);
-    if (this.closedQuestions.get(sessionId)?.includes(sameQuestion(parsed.question.text))) {
+    if (this.manager.goalQuestionWasClosed(sessionId, run.goal, parsed.question.text)) {
       return {
         ok: false,
         message:
@@ -728,26 +724,13 @@ export class ExternalRuntimeGoals {
     // (the Goal is not driven by it) must not show the question again later.
     const state = this.manager.readSessionState(sessionId);
     const goal = this.read(sessionId);
-    if (state && goal && persistedGoalQuestion(state))
-      this.manager.setGoalQuestion(state, goal, {});
-    this.forgetOpenQuestion(sessionId, answered);
-  }
-
-  private forgetOpenQuestion(sessionId: string, answered: GoalQuestion): void {
-    this.pendingQuestions.delete(sessionId);
-    // Whatever the user wrote, they saw this question: it is not asked twice.
-    this.closedQuestions.set(
-      sessionId,
-      [...(this.closedQuestions.get(sessionId) ?? []), sameQuestion(answered.text)].slice(
-        -MAX_CLOSED_QUESTIONS,
-      ),
-    );
+    if (state && goal && this.manager.setGoalQuestion(state, goal, {}, answered.text))
+      this.pendingQuestions.delete(sessionId);
   }
 
   private forgetQuestions(sessionId: string): void {
     this.pendingQuestions.delete(sessionId);
     this.questionsRestored.add(sessionId);
-    this.closedQuestions.delete(sessionId);
   }
 
   end(run: ExternalGoalRun): void {

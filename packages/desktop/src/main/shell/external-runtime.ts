@@ -35,6 +35,7 @@ export function createNativeExternalRuntime(deps: {
   continued(id: string): void;
   goalRead(id: string): void;
   notices: () => Parameters<typeof externalRuntimeMimiHost>[0];
+  readNotice: () => Parameters<typeof externalRuntimeMimiHost>[2];
 }) {
   return createExternalRuntimeModule(() => {
     const externalBridge = deps.bridge();
@@ -81,7 +82,7 @@ export function createNativeExternalRuntime(deps: {
         beginBrowserRunForSession(sessionId);
         deps.continued(sessionId);
       },
-      mimiTools: () => externalRuntimeMimiHost(deps.notices(), externalBridge),
+      mimiTools: () => externalRuntimeMimiHost(deps.notices(), externalBridge, deps.readNotice()),
     };
     return {
       approvals: {

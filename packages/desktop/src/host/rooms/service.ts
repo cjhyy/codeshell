@@ -45,6 +45,7 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
       );
     },
     emit(event) {
+      if (event.type === "room.closed") desktop.forgetRoom(event.roomId);
       if (event.type === "room.message") phone.observed(event.roomId, event.msg);
       peer().notify("rooms/event", event);
     },
@@ -94,6 +95,26 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
     /* A locked room is retained. */
   }
   return {
+    history,
+    async workbench(
+      action: Extract<WorkbenchRoomCall, { op: "list" | "create" | "send" | "respond" }> |
+        { op: "open" | "settings" | "close" | "end"; roomId: string },
+      document: import("./workbench.js").RoomDocument,
+      signal: AbortSignal,
+    ) {
+      await hostRuntimePath.ready;
+      const active = AbortSignal.any([signal, life.signal]);
+      const assertCurrent = () => {
+        active.throwIfAborted();
+        document.assertCurrent();
+      };
+      assertCurrent();
+      const value = await running.run({ signal: active }, () =>
+        desktop.run(action, { ...document, assertCurrent }),
+      );
+      assertCurrent();
+      return value;
+    },
     async run(method: string, raw: unknown, signal: AbortSignal) {
       await hostRuntimePath.ready;
       const active = AbortSignal.any([signal, life.signal]);

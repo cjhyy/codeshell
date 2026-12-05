@@ -297,7 +297,7 @@ async function disableFromSettings() {
   registerComputerUseSettingsIpc({
     ipcMain: { handle: (channel, handler) => void handlers.set(channel, handler) },
     isMainWindow: (value) => value === (sender as any),
-    getEnabled: () => enabled,
+    readConsent: () => ({ enabled, needsUpgradeConsent: false }),
     saveEnabled: (value) => {
       writes.push(value);
       enabled = value;
@@ -405,6 +405,9 @@ try {
       finalText = "Computer use disabled";
       const result = await engine.run("Observe once, then attempt a click after disabling", {
         behaviorMode: "cua-fixture",
+        onStream: (event) => {
+          if (event.type === "error") console.error(event.error);
+        },
       });
       assert.equal(result.reason, "completed", result.text);
       assert.equal(result.text, finalText);

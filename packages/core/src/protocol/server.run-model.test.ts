@@ -533,6 +533,7 @@ describe("agent/run model", () => {
       )?.params,
     ).toEqual({
       sessionId: "panel-session",
+      requestId: 4,
       event: {
         type: "session_user_message",
         text: "【Design Studio】 把标题改得更醒目",

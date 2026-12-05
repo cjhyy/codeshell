@@ -23,7 +23,10 @@ function waitingLabel(description: string | undefined): string {
 }
 
 export function createExternalRuntimeBackgroundWork(
-  shells: Pick<typeof backgroundShellManager, "hasExitWaitForSession"> = backgroundShellManager,
+  shells: Pick<
+    typeof backgroundShellManager,
+    "hasExitWaitForSession" | "listExitWaitsForSession"
+  > = backgroundShellManager,
 ): ExternalRuntimeBackgroundWorkDelivery {
   return {
     subscribe: (listener) => agentNotificationBus.subscribe(listener),
@@ -37,10 +40,18 @@ export function createExternalRuntimeBackgroundWork(
       backgroundJobRegistry.hasRunningForSession(sessionId) ||
       shells.hasExitWaitForSession(sessionId),
     listRunning: (sessionId) =>
-      backgroundJobRegistry
-        .listRunningForSession(sessionId)
-        .slice(0, MAX_WAITING_TASKS)
-        .map((job) => ({ kind: "job", label: waitingLabel(job.description) })),
+      [
+        ...backgroundJobRegistry.listRunningForSession(sessionId).map((job) => ({
+          kind: "job",
+          id: job.jobId,
+          label: waitingLabel(job.description),
+        })),
+        ...shells.listExitWaitsForSession(sessionId).map((shell) => ({
+          kind: "shell",
+          id: shell.shellId,
+          label: waitingLabel(shell.command),
+        })),
+      ].slice(0, MAX_WAITING_TASKS),
     dropSession: (sessionId) => {
       backgroundJobRegistry.dropForSession(sessionId);
       notificationQueue.reset(sessionId);

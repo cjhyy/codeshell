@@ -939,7 +939,7 @@ type StreamEventPayload =
       waiting?: {
         kind: "background_work";
         sinceMs: number;
-        tasks?: Array<{ kind: string; label: string }>;
+        tasks?: Array<{ kind: string; label: string; id?: string }>;
       };
       /**
        * Goal-level accounting as of `atMs`: `rounds` (= `round`) counts judged
@@ -1326,6 +1326,8 @@ export interface MCPServerConfig {
    * models and oversized images still fall back to the spill path.
    */
   inlineImages?: boolean;
+  /** Use a dedicated Run connection for user-confirmed MCP forms. */
+  elicitation?: "form";
 }
 
 /**
