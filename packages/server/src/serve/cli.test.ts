@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { parseServeArgs, resolveWorkerEntry } from "./cli.js";
+import { parseServeArgs, resolveWorkerEntry, runServeCli } from "./cli.js";
 
 describe("parseServeArgs", () => {
   test("Docker projects are explicit and require account authentication", () => {
@@ -73,6 +76,35 @@ describe("parseServeArgs", () => {
     expect(() => parseServeArgs(["--bogus"], {} as NodeJS.ProcessEnv)).toThrow(/unknown argument/);
     expect(() => parseServeArgs(["--host"], {} as NodeJS.ProcessEnv)).toThrow(/missing value/);
   });
+});
+
+test("Docker CLI validates the requested seccomp profile before opening the controller port", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "codeshell-cli-seccomp-"));
+  // An occupied port keeps the regression bounded if the option is dropped.
+  const blocker = createServer();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      blocker.once("error", reject);
+      blocker.listen(0, "127.0.0.1", resolve);
+    });
+    const address = blocker.address();
+    if (!address || typeof address === "string") throw new Error("Expected a loopback TCP port");
+    await expect(
+      runServeCli([
+        "--runtime",
+        "docker",
+        "--data-dir",
+        dataDir,
+        "--port",
+        String(address.port),
+        "--runtime-seccomp-profile",
+        join(dataDir, "missing.json"),
+      ]),
+    ).rejects.toThrow("Project seccomp profile must be a regular JSON file");
+  } finally {
+    await new Promise<void>((resolve) => blocker.close(() => resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  }
 });
 
 describe("resolveWorkerEntry", () => {
