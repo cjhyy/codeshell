@@ -470,6 +470,42 @@ test("the shared session API uses Desktop's existing history and custom titles",
   ).toBe(409);
 });
 
+test("paired session deletion is workspace scoped and rechecks authority before the Host mutates", async () => {
+  const entered = deferred();
+  const resume = deferred();
+  const removed: string[] = [];
+  const f = await fixture({
+    removeSession: async (id, withCurrent) => {
+      entered.resolve();
+      await resume.promise;
+      await withCurrent(() => {
+        removed.push(id);
+        rmSync(join(f.sessionRootDir, id), { recursive: true });
+      });
+    },
+  });
+  const manager = new SessionManager(f.sessionRootDir);
+  const owned = manager.create(f.cwd, "model", "provider").state;
+  const foreign = manager.create(f.other, "model", "provider").state;
+  const cookie = await f.authenticate();
+  const remove = (id: string) => f.request(`/api/v1/sessions/${id}`, cookie, { method: "DELETE" });
+  expect((await remove(foreign.sessionId)).status).toBe(404);
+  const pending = remove(owned.sessionId)
+    .then((response) => response.json())
+    .catch(() => null);
+  await entered.promise;
+  expect((await remove(owned.sessionId)).status).toBe(409);
+  expect(f.devices.revoke(f.device.id)).toBe(true);
+  resume.resolve();
+  // Revocation can terminate the in-flight HTTP response.
+  expect(await pending).not.toEqual({ ok: true });
+  expect(removed).toEqual([]);
+  expect(manager.exists(owned.sessionId)).toBe(true);
+  expect(manager.exists(foreign.sessionId)).toBe(true);
+  expect(f.changed).toEqual([]);
+  expect((await remove(owned.sessionId)).status).toBe(401);
+});
+
 test("the tunnel passcode still gates auth exchange, including secure public-origin cookies", async () => {
   const f = await fixture();
   await f.host.stop();

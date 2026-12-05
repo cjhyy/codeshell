@@ -55,6 +55,7 @@ import {
   readHubSessionState,
   readHubTranscript,
 } from "../hub/session-management.js";
+import { createHubSessionDeletion } from "./session-deletion.js";
 import { createHubFiles } from "../hub/files.js";
 import { createSessionHttpResponses } from "../session-http-responses.js";
 import { WorkerBridgeCore, previewLine, type WorkerBridgeLog } from "../worker-bridge-core.js";
@@ -584,7 +585,13 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     if (receipt) {
       runUploads.delete(String(message.id));
       if (message.error) receipt.release();
-      else void receipt.commit().catch(() => log("upload.finalize_failed"));
+      else {
+        const release = sessionDeletion.prepareRun(runningSessions.get(String(message.id)));
+        void receipt
+          .commit()
+          .catch(() => log("upload.finalize_failed"))
+          .finally(release);
+      }
     }
     compactingSessions.delete(String(message.id));
     const runSessionId = runningSessions.get(String(message.id));
@@ -658,6 +665,12 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       );
     },
   });
+  const sessionDeletion = createHubSessionDeletion(
+    bridge,
+    sessionRootDir,
+    workspaceCwd,
+    (id) => isRunning(id) || isCompacting(id) || leases.hasSession(id),
+  );
   bridge.subscribeLines(routeWorkerLine);
 
   const withConfigurationMutation = async <T>(write: () => Promise<T>): Promise<T> => {
@@ -779,6 +792,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         dataDir: opts.dataDir,
         isAuthorized: configurationOptions.isAuthorized,
         isRunning: (id) => isRunning(id) || isCompacting(id),
+        remove: sessionDeletion.remove,
         sessionIndex: getSessionIndex,
         onChanged: (sessionId) => {
           void sessionIndex?.changed(sessionId).catch(() => {});
@@ -1115,6 +1129,15 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           sendToTab(ws, policyReply, "request-policy");
           return;
         }
+        const requestedSession = parsed.params?.sessionId;
+        if (typeof requestedSession === "string" && sessionDeletion.isDeleting(requestedSession)) {
+          sendToTab(
+            ws,
+            hostQueryError(parsed.id ?? null, -32009, "会话正在删除。"),
+            "session-busy",
+          );
+          return;
+        }
         if (
           hubAuth &&
           (parsed.id === undefined ||
@@ -1222,6 +1245,9 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         let preparedUploads: PreparedHubUploads | undefined;
         let uploadsTransferred = false;
         const preparingRun = !!hubAuth && parsed.method === "agent/run";
+        const releasePreparation = preparingRun
+          ? sessionDeletion.prepareRun(requestedSession)
+          : undefined;
         if (preparingRun) preparingRuns++;
         try {
           if (hubAuth && parsed.method === "agent/run") {
@@ -1372,6 +1398,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             const target = workerMessage.params?.sessionId;
             if (typeof target === "string" && (compact || parsed.method === "agent/run")) {
               if (
+                sessionDeletion.isDeleting(target) ||
                 isCompacting(target) ||
                 (compact && (isRunning(target) || leases.hasSession(target)))
               ) {
@@ -1452,6 +1479,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           }
           bridge.injectWorkerMessage(workerLine, { origin: "serve", producer: "serve-ws" });
         } finally {
+          releasePreparation?.();
           if (preparingRun) preparingRuns--;
           if (!uploadsTransferred) preparedUploads?.release();
           if (approvalId && !approvalRouted) {
@@ -1559,7 +1587,12 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           if (closing || configurationChanging || configurationReloadFailed || preparingRuns > 0)
             throw Error("Project configuration or run preparation is busy");
           const sessionId = job.resumeSessionId!;
-          if (isRunning(sessionId) || isCompacting(sessionId) || runningSessions.size >= 64)
+          if (
+            isRunning(sessionId) ||
+            isCompacting(sessionId) ||
+            sessionDeletion.isDeleting(sessionId) ||
+            runningSessions.size >= 64
+          )
             throw Error("The automation Session is busy; this occurrence was not dispatched");
           if (resolve(readHubSessionState(sessionRootDir, sessionId).cwd) !== workspaceCwd)
             throw Error("Automation Session changed workspace");

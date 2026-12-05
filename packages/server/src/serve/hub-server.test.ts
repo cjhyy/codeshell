@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { CONTRACTS } from "@cjhyy/code-shell-core";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -155,6 +156,76 @@ async function connect(server: HeadlessServer, cookie: string, origin = server.u
       ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params })),
   };
 }
+
+test("session deletion waits for the owning worker and excludes competing work on that session", async () => {
+  const script = WORKER.replace(
+    "} else if (m.method === 'agent/approve') {",
+    `
+    } else if (m.method === 'agent/closeSession') {
+      notify('test/sessionClosing', m.params);
+      const finish = path.join(process.env.CODE_SHELL_DATA_ROOT, 'finish-delete');
+      const pending = setInterval(() => {
+        if (!fs.existsSync(finish)) return;
+        clearInterval(pending);
+        reply(m.id, {ok: fs.readFileSync(finish, 'utf8') === 'approved'});
+      }, 10);
+    } else if (m.method === 'agent/approve') {`,
+  );
+  const { server, dir } = await fixture({ script });
+  const { cookie } = await login(server, true);
+  const client = await connect(server, cookie);
+  const sessionId = "owned-delete";
+  const root = join(dir, "data", "worker");
+  const sessionDir = join(root, "sessions", sessionId);
+  const request = (id: string, method: string, origin = server.url, body?: string) =>
+    fetch(`${server.url}/api/v1/sessions/${id}`, {
+      method,
+      headers: { cookie, origin, "content-type": "application/json" },
+      body,
+    });
+
+  client.send("create-delete", "agent/run", { sessionId, task: "only this session goes away" });
+  expect((await client.wait((m) => m.id === "create-delete")).error).toBeUndefined();
+  expect(
+    (await request(sessionId, "PATCH", server.url, JSON.stringify({ title: "Deleted title" })))
+      .status,
+  ).toBe(200);
+  expect((await request(sessionId, "DELETE", "https://foreign.example")).status).toBe(403);
+  expect((await request("missing", "DELETE")).status).toBe(404);
+  const foreignDir = join(root, "sessions", "foreign-delete");
+  mkdirSync(foreignDir);
+  writeFileSync(
+    join(foreignDir, "state.json"),
+    JSON.stringify({ sessionId: "foreign-delete", cwd: join(dir, "other"), startedAt: 321 }),
+  );
+  expect((await request("foreign-delete", "DELETE")).status).toBe(404);
+  expect(existsSync(foreignDir)).toBe(true);
+
+  const failed = request(sessionId, "DELETE");
+  await client.wait((m) => m.method === "test/sessionClosing" && m.params.sessionId === sessionId);
+  expect(existsSync(sessionDir)).toBe(true);
+  expect((await request(sessionId, "DELETE")).status).toBe(409);
+  client.send("during-delete", "agent/run", { sessionId, task: "must not reach the worker" });
+  expect((await client.wait((m) => m.id === "during-delete")).error.code).toBe(-32009);
+  client.send("other-during-delete", "agent/run", { sessionId: "allowed-run", task: "approval" });
+  await client.wait(
+    (m) => m.method === "agent/approvalRequest" && m.params.sessionId === "allowed-run",
+  );
+  expect((await request("allowed-run", "DELETE")).status).toBe(409);
+  writeFileSync(join(root, "finish-delete"), "refused");
+  expect((await failed).status).toBe(503);
+  expect(readFileSync(join(sessionDir, "transcript.jsonl"), "utf8")).toContain("only this session");
+
+  writeFileSync(join(root, "finish-delete"), "approved");
+  const removed = await request(sessionId, "DELETE");
+  expect(removed.status).toBe(200);
+  expect(await removed.json()).toEqual({ ok: true });
+  expect(existsSync(sessionDir)).toBe(false);
+  expect((await request(sessionId, "GET")).status).toBe(404);
+  expect(
+    JSON.parse(readFileSync(join(dir, "data", "session-titles.json"), "utf8"))[sessionId],
+  ).toBeUndefined();
+});
 
 test("manual compaction holds the saved workspace session until its worker replies", async () => {
   const script = WORKER.replace(

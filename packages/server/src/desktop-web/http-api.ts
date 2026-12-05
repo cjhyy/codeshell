@@ -8,7 +8,7 @@ import type { ModelTraceListQuery } from "@cjhyy/code-shell-core/internal";
 import { createHubConfiguration, HubConfigurationError } from "../hub/configuration.js";
 import { createHubFiles, HTML_PREVIEW_ASSETS } from "../hub/files.js";
 import { createHubMcpConfiguration } from "../hub/mcp-configuration.js";
-import { createHubSessions } from "../hub/session-management.js";
+import { createHubSessions, type HubSessionRemoval } from "../hub/session-management.js";
 import { createHubSkills } from "../hub/skills-management.js";
 import type { TrustedDeviceStore } from "../mobile-remote/trusted-device-store.js";
 import type { TrustedDevicePublic } from "../mobile-remote/types.js";
@@ -51,6 +51,7 @@ export interface DesktopWebApiOptions {
    */
   withConfigurationMutation: <T>(cwd: string, write: () => Promise<T>) => Promise<T>;
   isRunning: (sessionId: string) => boolean;
+  removeSession?: HubSessionRemoval;
   onSessionsChanged?: (cwd: string, sessionId: string) => void;
   /** Release owner-scoped resources contributed by handleExtra (for example Link probes). */
   onSessionRevoked?: (sessionId: string) => void;
@@ -327,6 +328,7 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
       sessionRootDir: options.sessionRootDir,
       dataDir: options.dataDir,
       isRunning: options.isRunning,
+      remove: options.removeSession,
       onChanged: (id) => options.onSessionsChanged?.(cwd, id),
     });
     const traces = createModelTraceHttp({
