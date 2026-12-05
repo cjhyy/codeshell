@@ -36,6 +36,7 @@ const LOCAL_LABELS: Readonly<Record<string, string>> = {
   Skill: "Loaded skill",
   BashOutput: "Read process output",
   ListShells: "Listed processes",
+  WaitBackground: "Checked background work",
   KillShell: "Stopped process",
 };
 

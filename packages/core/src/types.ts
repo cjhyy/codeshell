@@ -860,7 +860,7 @@ type StreamEventPayload =
       /** Final run result, after tool/steer/Goal continuations have settled. */
       text?: string;
       completionKind?: TurnCompletionKind;
-      /** Explicit result of a top-level run; hosts need not infer it from the stream. */
+      backgroundWaitId?: string;
       outcome?: TurnOutcome;
       agentId?: string;
       /** Whole logical submission timing, independent of individual tool spans. */

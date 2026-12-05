@@ -23,6 +23,7 @@ import type {
   ProgressPayload,
 } from "./agent-notifications.js";
 import { notificationQueue } from "./agent-notifications.js";
+import { backgroundWaitRef } from "../../runtime/background-wait.js";
 
 export type { DirectionAck } from "./agent-notifications.js";
 
@@ -88,6 +89,7 @@ export interface AsyncAgentEntry {
    *  not every concurrent session's. Undefined only for legacy/ad-hoc callers
    *  outside Engine.run. */
   sessionId?: string;
+  observeOnly?: boolean;
   /** The sub-agent's OWN child session id (distinct from the parent
    *  `sessionId` above). AgentSendInput resumes this to continue the agent
    *  with full transcript replay. With the agent_id===childSid convention
@@ -330,6 +332,12 @@ class AsyncAgentRegistry {
     return this.agents.get(agentId);
   }
 
+  waitRef(agentId: string, sessionId?: string): string | undefined {
+    const entry = this.agents.get(agentId);
+    if (sessionId && entry?.sessionId === sessionId)
+      return backgroundWaitRef("subagent", agentId, entry);
+  }
+
   list(): AsyncAgentEntry[] {
     return [...this.agents.values()];
   }
@@ -347,6 +355,7 @@ class AsyncAgentRegistry {
     agentId: string,
     status: "completed" | "failed" | "cancelled",
     lease: ChildWriterLease,
+    result?: string,
   ): boolean {
     const e = this.agents.get(agentId);
     const held = this.writerLeases.get(lease.childSessionId);
@@ -371,11 +380,16 @@ class AsyncAgentRegistry {
     e.liveControl = undefined;
     e.writerLease = undefined;
     e.progress = undefined;
+    this.publishObservedResult(e, status, result);
     this.notify();
     return true;
   }
 
-  private markFinished(agentId: string, status: "completed" | "failed" | "cancelled"): void {
+  private markFinished(
+    agentId: string,
+    status: "completed" | "failed" | "cancelled",
+    result?: string,
+  ): void {
     const e = this.agents.get(agentId);
     if (!e || (e.status !== "running" && e.status !== "cancelling")) return;
     // Live runtimes require the full generation/owner fence. Their supervisor
@@ -390,15 +404,39 @@ class AsyncAgentRegistry {
     }
     e.liveControl = undefined;
     e.progress = undefined;
+    this.publishObservedResult(e, status, result);
     this.notify();
   }
 
-  markCompleted(agentId: string): void {
-    this.markFinished(agentId, "completed");
+  private publishObservedResult(
+    entry: AsyncAgentEntry,
+    status: "completed" | "failed" | "cancelled",
+    result?: string,
+  ): void {
+    if (!entry.observeOnly || !entry.sessionId || entry.finishedAt === undefined) return;
+    const text = result?.slice(0, 24_000);
+    notificationQueue.enqueue(
+      {
+        agentId: entry.agentId,
+        name: entry.name,
+        description: entry.description,
+        workKind: "agent",
+        workRef: backgroundWaitRef("subagent", entry.agentId, entry),
+        delivery: "observe-only",
+        status,
+        ...(status === "failed" ? { error: text } : { finalText: text }),
+        enqueuedAt: entry.finishedAt,
+      },
+      entry.sessionId,
+    );
   }
 
-  markFailed(agentId: string): void {
-    this.markFinished(agentId, "failed");
+  markCompleted(agentId: string, result?: string): void {
+    this.markFinished(agentId, "completed", result);
+  }
+
+  markFailed(agentId: string, result?: string): void {
+    this.markFinished(agentId, "failed", result);
   }
 
   markCancelled(agentId: string): void {
