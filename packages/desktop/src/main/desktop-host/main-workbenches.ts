@@ -161,7 +161,7 @@ export class HostWorkbenchPorts {
       return;
     }
     try {
-      frame.postMessage(DesktopHostIpc.port, null, [channel.port2]);
+      frame.postMessage(DesktopHostIpc.port, identity.frameGeneration, [channel.port2]);
       window.bound = identity;
     } catch {
       channel.port2.close();

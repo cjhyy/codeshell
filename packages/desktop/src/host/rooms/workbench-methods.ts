@@ -10,6 +10,7 @@ import {
 } from "../../main/desktop-host/server.js";
 import {
   roomWorkbenchKey,
+  type RoomTranscriptTarget,
   type WorkbenchRoomCreate,
   type WorkbenchRoomEdits,
   type WorkbenchRoomReads,
@@ -21,6 +22,17 @@ type Params = Record<string, unknown>;
 function roomId(params: Params): string {
   if (!isValidRoomId(params.roomId)) throw new InvalidParams("Invalid room id");
   return params.roomId;
+}
+function transcriptTarget(params: Params): RoomTranscriptTarget {
+  const kind = params.kind;
+  if (kind !== "claude-code" && kind !== "codex")
+    throw new InvalidParams("Invalid linked session kind");
+  return { sessionId: textArgument(params.sessionId), cwd: textArgument(params.cwd), kind };
+}
+function transcriptSource(value: unknown) {
+  if (value === undefined) return undefined;
+  const { jobId, sourceSessionId } = businessArguments(value, ["jobId", "sourceSessionId"]);
+  return { jobId: textArgument(jobId), sourceSessionId: textArgument(sourceSessionId) };
 }
 
 export function workbenchRoomMethods(owner: () => Owner): [string, DesktopHostMethod][] {
@@ -135,19 +147,46 @@ export function workbenchRoomMethods(owner: () => Owner): [string, DesktopHostMe
       },
     ),
     route(
-      "rooms/takeOverLinkedSession",
-      ["roomId", "sessionId", "cwd", "kind"],
+      "rooms/openLinkedSession",
+      ["sessionId", "cwd", "kind", "source"],
+      (rooms, params, context) =>
+        action(rooms, context, {
+          op: "linked",
+          ...transcriptTarget(params),
+          source: transcriptSource(params.source),
+        }),
+    ),
+    route(
+      "rooms/subscribeTranscript",
+      ["roomId", "sessionId", "cwd", "kind", "limit", "recoverySource"],
       (rooms, params, context) => {
-        if (params.kind !== "claude-code" && params.kind !== "codex")
-          throw new InvalidParams("Invalid linked session kind");
+        const limit = params.limit;
+        if (
+          limit !== undefined &&
+          (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > 500)
+        )
+          throw new InvalidParams("Invalid transcript history limit");
         return action(rooms, context, {
-          op: "takeOver",
+          op: "subscribe",
           roomId: roomId(params),
-          sessionId: textArgument(params.sessionId),
-          cwd: textArgument(params.cwd),
-          kind: params.kind,
+          ...transcriptTarget(params),
+          limit,
+          recoverySource: transcriptSource(params.recoverySource),
         });
       },
+    ),
+    route("rooms/unsubscribeTranscript", ["roomId"], (rooms, params, context) =>
+      action(rooms, context, { op: "unsubscribe", roomId: roomId(params) }),
+    ),
+    route(
+      "rooms/takeOverLinkedSession",
+      ["roomId", "sessionId", "cwd", "kind"],
+      (rooms, params, context) =>
+        action(rooms, context, {
+          op: "takeOver",
+          roomId: roomId(params),
+          ...transcriptTarget(params),
+        }),
     ),
   ];
 }

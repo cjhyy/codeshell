@@ -36,6 +36,7 @@ type Effects = {
   confirm: typeof confirmOnDesktop;
   listBackground: ConstructorParameters<typeof DriveAgentTranscriptAccess>[0];
   projects(device: string): Promise<void>;
+  transcriptEnded?(roomId: string): void;
   publish(event: RoomRuntimeEvent): void;
 };
 const allowedReplies = new Set([
@@ -393,6 +394,14 @@ export class NativeRooms {
       }
       throw Error("Room upload is no longer current");
     }
+    if (method === "rooms/backgroundWorkbench") {
+      if (!isDesktopHostIdentity(raw.caller)) throw Error("Invalid workbench transcript requester");
+      const active = AbortSignal.any([this.deps.workbenchDocument(raw.caller), signal]);
+      active.throwIfAborted();
+      const list = await this.deps.listBackground();
+      active.throwIfAborted();
+      return list;
+    }
     if (method === "rooms/confirmWorkbench") {
       const { caller } = raw;
       const action = raw.action as WorkbenchRoomCall | undefined;
@@ -439,6 +448,7 @@ export class NativeRooms {
       if (event?.type === "room.closed") {
         this.observers.ended(event.roomId);
         for (const links of this.links.values()) links.delete(event.roomId);
+        this.deps.transcriptEnded?.(event.roomId);
       }
       if (
         event &&
