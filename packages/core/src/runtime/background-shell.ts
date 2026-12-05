@@ -1,5 +1,9 @@
 import { reportBackgroundWorkChange } from "./background-work-lifecycle.js";
-import { backgroundWaitRef, type BackgroundWaitSnapshot } from "./background-wait.js";
+import {
+  backgroundWaitRef,
+  type BackgroundWaitSnapshot,
+  type BackgroundWakePolicy,
+} from "./background-wait.js";
 /**
  * BackgroundShellManager — session-scoped registry + lifecycle for
  * fire-and-forget background shells (design §4).
@@ -520,6 +524,13 @@ export class BackgroundShellManager {
       entry.sessionId === sessionId &&
       backgroundWaitRef("shell", shellId, entry) === reference
     );
+  }
+
+  wakePolicy(shellId: string, sessionId: string): BackgroundWakePolicy {
+    const shell = this.shells.get(shellId);
+    if (shell?.sessionId !== sessionId) return "none";
+    if (shell.observeOnly) return "explicit";
+    return shell.waitForExit ? "automatic" : "none";
   }
 
   /** Raw retained output (no cleaning) — test/UI helper. */
