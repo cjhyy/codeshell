@@ -754,6 +754,9 @@ jobs:
       - name: Scheduled Host Engine streams while Main is busy
         timeout-minutes: 4
         run: xvfb-run -a node scripts/run-isolated-node-smoke.mjs --private-keyring packages/desktop/scripts/e2e-hosted-automation.mjs
+      - name: Scheduled browser login waits for its original user and resumes once
+        timeout-minutes: 4
+        run: xvfb-run -a node scripts/run-isolated-node-smoke.mjs --private-keyring packages/desktop/scripts/e2e-automation-browser-handoff.mjs
       - name: Docked Mimi window on native Wayland
         run: node scripts/run-isolated-node-smoke.mjs --private-keyring packages/desktop/scripts/e2e-wayland-docked-pet.mjs
       - name: Native built-in theme and surface backgrounds with private SecretService

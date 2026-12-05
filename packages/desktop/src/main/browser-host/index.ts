@@ -17,6 +17,7 @@ import type { ElectronCookieLike } from "../credentials-service.js";
 
 export interface BrowserHostOpenOptions {
   onUnattendedPopup?: () => void;
+  humanOperating?: () => boolean;
   /** 载体形态。第一步只支持 'window'(独立 BrowserWindow)。 */
   kind: "window";
   /** 初始加载的 URL(外部站点,如登录页)。 */
@@ -126,7 +127,10 @@ export async function openBrowserHost(opts: BrowserHostOpenOptions): Promise<Bro
   win.webContents.on("will-navigate", (ev, url) => {
     if (shouldBlockNavigation(url)) ev.preventDefault();
   });
-  registerLoginPopups(win.webContents, { unattended: opts.onUnattendedPopup });
+  registerLoginPopups(win.webContents, {
+    unattended: opts.onUnattendedPopup,
+    humanOperating: opts.humanOperating,
+  });
 
   if (opts.onFailLoad) {
     win.webContents.on("did-fail-load", (_e, errorCode, errorDescription, validatedURL) => {

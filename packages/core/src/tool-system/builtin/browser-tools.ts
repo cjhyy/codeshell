@@ -233,6 +233,7 @@ export async function browserObserveTool(
   switch (mode) {
     case "snapshot": {
       const snap = await b.snapshot();
+      if (snap.takeover) return "Browser handoff: " + JSON.stringify(snap.takeover);
       if (snap.detail) return observationFailure(snap, "snapshot failed", args, ctx);
       const header = `URL: ${snap.url}${snap.title ? `\nTitle: ${snap.title}` : ""}${renderIdentity(snap.identity)}`;
       if (snap.dialog)

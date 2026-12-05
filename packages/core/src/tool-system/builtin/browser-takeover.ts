@@ -80,7 +80,8 @@ export async function requestBrowserTakeover(
   if (!bridge.requestHumanTakeover)
     return "Error: this Browser Runtime cannot reveal its page for user takeover";
   if (!sessionId || !bridge.takeoverStatus) {
-    const result = await bridge.requestHumanTakeover();
+    const result = await bridge.requestHumanTakeover(undefined, reason);
+    if (result.ok && result.takeover) return "Browser handoff: " + JSON.stringify(result.takeover);
     return result.ok
       ? "Browser control handed to the user" + (result.detail ? " — " + result.detail : "")
       : "Error: " + (result.detail ?? "could not reveal Browser Runtime");

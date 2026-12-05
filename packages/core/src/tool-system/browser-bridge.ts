@@ -58,6 +58,8 @@ export interface BrowserPageDialog {
 }
 
 export interface BrowserSnapshot {
+  /** The host has parked this run for a human on the same page. */
+  takeover?: BrowserTakeoverReceipt;
   dialog?: BrowserPageDialog;
   code?: BrowserResultCode;
   /** Partial observations must say which content could not be inspected. */

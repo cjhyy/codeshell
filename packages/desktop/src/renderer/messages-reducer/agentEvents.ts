@@ -214,7 +214,8 @@ export function applyBackgroundAgentCompleted(
   if (agentId?.startsWith("browser-handoff-")) {
     const id = agentId.slice("browser-handoff-".length);
     for (const [index, message] of msgs.entries()) {
-      if (message.kind !== "tool" || message.toolName !== "browser_act") continue;
+      if (message.kind !== "tool" || !["browser_act", "browser_observe"].includes(message.toolName))
+        continue;
       const receipt = readBrowserTakeover(message.result);
       if (receipt?.id !== id) continue;
       msgs[index] = {

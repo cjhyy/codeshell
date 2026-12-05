@@ -376,8 +376,8 @@ export const ToolMessage = React.memo(function ToolMessage({
   const [open, setOpen] = React.useState(false);
   const handoff =
     item.browserTakeover ??
-    (item.name === "browser_act" &&
-    item.args?.action === "request_takeover" &&
+    ((item.name === "browser_observe" ||
+      (item.name === "browser_act" && item.args?.action === "request_takeover")) &&
     typeof item.result === "string"
       ? readBrowserTakeover(item.result)
       : undefined);
