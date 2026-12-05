@@ -428,7 +428,6 @@ export class AgentBridge implements PetStateBridge {
   private credentialSnapshotRevision = 0;
   private credentialInputs?: WorkerCredentialInputs;
   private readonly localOAuthLinkActions = new Map<string | number, AbortController>();
-  private readonly linkCleanupDrains = new Map<string, (ok: boolean) => void>();
   private localOAuthLinkEpoch = 0;
   private readonly credentialSnapshotCwds = new Set<string>();
   private readonly quickChatForkRouter: QuickChatForkRouter | null;
@@ -1353,8 +1352,7 @@ export class AgentBridge implements PetStateBridge {
     this.modelRequestSigner?.dispose?.();
     for (const controller of this.localOAuthLinkActions.values()) controller.abort();
     this.localOAuthLinkActions.clear();
-    for (const settle of this.linkCleanupDrains?.values() ?? []) settle(false);
-    this.linkCleanupDrains?.clear();
+    this.credentialInputs?.retireLinkDrains();
   }
 
   private maybeHandleCredentialAccessMessage(
@@ -1370,8 +1368,7 @@ export class AgentBridge implements PetStateBridge {
       | undefined;
     if (parsed === undefined) return false;
     if (parsed.method === "desktop/linkCleanupDrained") {
-      const { token, ok } = parsed.params ?? {};
-      if (typeof token === "string") this.linkCleanupDrains.get(token)?.(ok === true);
+      this.credentialInputs?.acknowledgeLinkDrain(parsed.params);
       return true;
     }
     if (
@@ -2117,86 +2114,28 @@ export class AgentBridge implements PetStateBridge {
     }
   }
 
-  /** Push the current host credential metadata to the live worker. */
   async pushCredentialSnapshot(cwd?: string): Promise<void> {
     if (cwd) this.credentialSnapshotCwds.add(cwd);
     if (!this.core.hasLiveWorker()) return;
     const epoch = this.localOAuthLinkEpoch;
-    const generation = this.core.workerGeneration?.() ?? epoch;
-    const inputs = (this.credentialInputs ??= new WorkerCredentialInputs());
-    await inputs
-      .snapshot(
-        generation,
-        async () => {
-          try {
-            return await this.buildLatestCredentialSnapshot();
-          } catch {
-            dlog("bridge", "credential_snapshot.unavailable", {});
-            return { revision: this.credentialSnapshotRevision, entries: [] };
-          }
-        },
-        (snapshot) => {
-          if (this.core.hasLiveWorker() && epoch === this.localOAuthLinkEpoch)
-            this.core.sendLine(
-              JSON.stringify({
-                jsonrpc: "2.0",
-                method: "desktop/credentialSnapshot",
-                params: snapshot,
-              }),
-            );
-        },
-      )
-      .catch(() => dlog("bridge", "credential_snapshot.unavailable", {}));
-  }
-  private async buildLatestCredentialSnapshot(): Promise<CredentialSnapshot> {
-    this.credentialSnapshotRevision += 1;
-    return buildCredentialSnapshot(
-      [...this.credentialSnapshotCwds],
-      this.credentialSnapshotRevision,
-      true,
+    await (this.credentialInputs ??= new WorkerCredentialInputs()).publish(
+      this.core.workerGeneration?.() ?? epoch,
+      () => this.buildLatestCredentialSnapshot(),
+      () => this.credentialSnapshotRevision,
+      (line) => this.core.hasLiveWorker() && epoch === this.localOAuthLinkEpoch && this.core.sendLine(line),
     );
+  }
+
+  private buildLatestCredentialSnapshot(): Promise<CredentialSnapshot> {
+    return buildCredentialSnapshot([...this.credentialSnapshotCwds], ++this.credentialSnapshotRevision, true);
   }
 
   async drainLinkCleanup(ids: readonly string[]): Promise<void> {
     if (!this.core.hasLiveWorker() || !ids.length) return;
-    const token = randomUUID();
-    const generation = this.workerGeneration();
-    const inputs = (this.credentialInputs ??= new WorkerCredentialInputs());
-    let resolve!: (ok: boolean) => void;
-    const promise = new Promise<boolean>((done) => {
-      resolve = done;
-    });
-    const timeout = setTimeout(() => resolve(false), 45_000);
-    this.linkCleanupDrains.set(token, resolve);
-    try {
-      const sent = inputs.snapshot(
-        generation,
-        () => this.buildLatestCredentialSnapshot(),
-        (credentials) => {
-          if (
-            !this.core.hasLiveWorker() ||
-            this.workerGeneration() !== generation ||
-            !this.core.sendLine(
-              JSON.stringify({
-                jsonrpc: "2.0",
-                method: "desktop/linkCleanupDrain",
-                params: { token, ids, credentials },
-              }),
-            )
-          )
-            resolve(false);
-        },
-      );
-      if (
-        !(await Promise.race([promise, sent.then(() => promise)])) ||
-        this.workerGeneration() !== generation
-      ) {
-        throw new Error("The current worker did not finish draining the Link connections");
-      }
-    } finally {
-      clearTimeout(timeout);
-      this.linkCleanupDrains.delete(token);
-    }
+    await (this.credentialInputs ??= new WorkerCredentialInputs()).drainLinks(
+      ids, () => this.workerGeneration(), () => this.buildLatestCredentialSnapshot(),
+      (line) => this.core.hasLiveWorker() && this.core.sendLine(line),
+    );
   }
 
   /**

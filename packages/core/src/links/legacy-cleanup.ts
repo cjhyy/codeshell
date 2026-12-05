@@ -167,3 +167,5 @@ export function disableLegacyLinks(
     },
   };
 }
+
+export { linkExecutionFence } from "./execution-fence.js";
