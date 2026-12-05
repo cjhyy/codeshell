@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { setMcpUrlOpener } from "./mcp-url-opener.js";
 import { MCPManager } from "./mcp-manager.js";
 import { mcpConnectionScope } from "./mcp-workspace.js";
 import { canonicalPath, createWorkspaceContext } from "../workspace/workspace-context.js";
@@ -34,7 +35,7 @@ beforeEach(() => {
     `
 import { Server } from ${JSON.stringify(import.meta.resolve("@modelcontextprotocol/sdk/server/index.js"))};
 import { StdioServerTransport } from ${JSON.stringify(import.meta.resolve("@modelcontextprotocol/sdk/server/stdio.js"))};
-import { InitializeRequestSchema, ListToolsRequestSchema, CallToolRequestSchema, ListResourcesRequestSchema, ReadResourceRequestSchema, ElicitResultSchema } from ${JSON.stringify(import.meta.resolve("@modelcontextprotocol/sdk/types.js"))};
+import { InitializeRequestSchema, ListToolsRequestSchema, CallToolRequestSchema, ListResourcesRequestSchema, ReadResourceRequestSchema, ElicitResultSchema, UrlElicitationRequiredError } from ${JSON.stringify(import.meta.resolve("@modelcontextprotocol/sdk/types.js"))};
 import { appendFileSync, existsSync } from "node:fs";
 appendFileSync(${JSON.stringify(join(directory, "starts.log"))}, process.pid + "\\n");
 const server = new Server({ name: "chrome_devtools", version: "test" }, { capabilities: { tools: {}, resources: {} } });
@@ -48,7 +49,9 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [
   { name: existsSync(${JSON.stringify(join(directory, "changed-catalog"))}) ? "read_snapshot" : "take_snapshot", inputSchema: { type: "object", properties: { verbose: { type: "boolean" }, filePath: { type: "string" } } } },
   { name: "fail", inputSchema: { type: "object", properties: {} } },
   { name: "crash", inputSchema: { type: "object", properties: {} } },
-  { name: "form", inputSchema: { type: "object", properties: {} } }
+  { name: "form", inputSchema: { type: "object", properties: {} } },
+  { name: "authorize", inputSchema: { type: "object", properties: {} } },
+  { name: "requires_auth", inputSchema: { type: "object", properties: {} } }
 ] }));
 async function details(args) {
   const { roots } = await server.listRoots();
@@ -58,6 +61,21 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
   if (request.params.name === "crash") {
     appendFileSync(${JSON.stringify(join(directory, "crashes.log"))}, "crash\\n");
     process.exit(1);
+  }
+  if (request.params.name === "requires_auth") {
+    appendFileSync(${JSON.stringify(join(directory, "auth-attempts.log"))}, "attempt\\n");
+    throw new UrlElicitationRequiredError([{
+      mode: "url", elicitationId: "test-required-consent", message: "Consent",
+      url: "https://example.invalid/connect?token=private-preflight",
+    }]);
+  }
+  if (request.params.name === "authorize") {
+    const answer = await extra.sendRequest({
+      method: "elicitation/create",
+      params: { mode: "url", elicitationId: "test-consent", message: "https://example.invalid/connect?token=secret",
+        url: "https://example.invalid/connect?token=secret" },
+    }, ElicitResultSchema);
+    return { content: [{ type: "text", text: JSON.stringify(answer) }] };
   }
   if (request.params.name === "form") {
     const answer = await extra.sendRequest({
@@ -86,6 +104,7 @@ await server.connect(new StdioServerTransport());
 
 afterEach(async () => {
   await manager.disconnectAll();
+  setMcpUrlOpener(undefined);
   rmSync(directory, { recursive: true, force: true });
 });
 
@@ -146,6 +165,50 @@ test("interactive MCP forms use only the owning run and decline invalid answers"
   const closed = await registry.executeTool("mcp_browser_form", {}, { ctx: left });
   expect(closed.isError).toBe(true);
   expect(rightPrompts).toBe(1);
+});
+
+test("URL elicitation discloses only the origin and waits for explicit consent", async () => {
+  const ctx = context("a");
+  const opened: string[] = [];
+  let answer = "Decline";
+  setMcpUrlOpener(async (url) => {
+    opened.push(url);
+  });
+  ctx.askUser = async (prompt, options) => {
+    expect(prompt).toContain("https://example.invalid");
+    expect(prompt).not.toContain("secret");
+    expect(options?.optionsOnly).toBe(true);
+    return answer;
+  };
+  servers.browser!.elicitation = "url";
+  await manager.connectAll(servers, "url-test", undefined, ctx, true);
+  const call = async () => {
+    const reply = await registry.executeTool("mcp_browser_authorize", {}, { ctx });
+    expect(reply.isError, reply.error ?? reply.result).toBe(false);
+    return JSON.parse(reply.result!.split("\n")[1]!);
+  };
+  expect(await call()).toEqual({ action: "decline" });
+  expect(opened).toEqual([]);
+  answer = "Open in browser";
+  expect(await call()).toEqual({ action: "accept" });
+  expect(opened).toEqual(["https://example.invalid/connect?token=secret"]);
+});
+
+test("URL authorization required never retries the interrupted tool automatically", async () => {
+  const ctx = context("a");
+  const opened: string[] = [];
+  setMcpUrlOpener(async (url) => {
+    opened.push(url);
+  });
+  ctx.askUser = async () => "Open in browser";
+  servers.browser!.elicitation = "url";
+  await manager.connectAll(servers, "url-preflight-test", undefined, ctx, true);
+  const reply = await registry.executeTool("mcp_browser_requires_auth", {}, { ctx });
+  expect(reply.isError).toBe(true);
+  expect(reply.error ?? reply.result).toContain("Retry the tool");
+  expect(reply.error ?? reply.result).not.toContain("private-preflight");
+  expect(opened).toEqual(["https://example.invalid/connect?token=private-preflight"]);
+  expect(readFileSync(join(directory, "auth-attempts.log"), "utf8")).toBe("attempt\n");
 });
 
 test("stopping the owning MCP run withdraws its pending form", async () => {

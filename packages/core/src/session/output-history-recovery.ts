@@ -28,6 +28,7 @@ import {
 } from "./output-history-events.js";
 import { hasHistoricalOutputGap } from "./output-history-gap.js";
 import { SessionOutputCoverageStore } from "./output-coverage-state.js";
+import { stampOutputFileStats as stamp } from "./output-journal-file-stamp.js";
 
 const MAX_FILE = 32 * 1024 * 1024;
 const MAX_TOTAL = 96 * 1024 * 1024;
@@ -55,9 +56,6 @@ const requireProof = (
 ): void => {
   if (!value) throw new Refusal(reason);
 };
-function stamp(stat: fs.BigIntStats): string {
-  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
-}
 function readFile(path: string, name: string) {
   const fd = fs.openSync(
     path,

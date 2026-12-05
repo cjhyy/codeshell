@@ -17,6 +17,7 @@ import {
   matchesPersistentFileIdentity,
   type PersistentFileIdentity,
 } from "./persistent-file-identity.js";
+import { stampOutputDescriptor as stamp } from "./output-journal-file-stamp.js";
 
 export interface PublishedOutputHead {
   version: 1;
@@ -49,10 +50,6 @@ function validHead(head: PublishedOutputHead | OutputHeadPin): boolean {
     head.offset >= 0 &&
     /^[a-f0-9]{64}$/.test(head.hash),
   );
-}
-function stamp(fd: number): string {
-  const at = fstatSync(fd, { bigint: true });
-  return `${at.dev}:${at.ino}:${at.size}:${at.mtimeNs}:${at.ctimeNs}`;
 }
 function open(directory: string, flags: number, pin?: OutputHeadPin, name?: string): number {
   const path = join(directory, outputJournalHeadName(pin ?? { name }));

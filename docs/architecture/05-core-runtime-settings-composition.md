@@ -115,7 +115,7 @@
 | 能力包不得依赖其他 CodeShell 产品/Host 包                                                                                                                                                                                         | `capabilityToWorkspace`                                                                                                                        |
 | Desktop renderer 运行时 import 只允许 `@cjhyy/code-shell-core/browser/panel-app-runtime` 与 `@cjhyy/code-shell-web`；type-only import 不限                                                                                        | `rendererBrowserSafeRuntimeImports`（`eslint.config.js:55-58`）+ `@typescript-eslint/no-restricted-imports` regex `^@cjhyy/code-shell-core(?:$ | /(?!browser/panel-app-runtime$).+)`（`eslint.config.js:469`） |
 | TUI/Desktop 的 host-only helper 从 `/internal` 取，不从 `.` 取                                                                                                                                                                    | `CODESHELL.md` 约定 + `index.exports.test.ts` 的 hostOnlySamples                                                                               |
-| 内部所有 `new Engine(` 必须在 allowlist（engine.ts 自身、protocol/factories.ts、tui repl/run、run/EngineRunner.ts、cli/agent-server-{stdio,tcp}.ts、desktop dream-service/automation-host；测试除外）                             | `scripts/check-no-engine-bypass.sh`（`bun run lint:engine-bypass`）                                                                            |
+| 内部所有 `new Engine(` 必须在 allowlist（engine.ts 自身、protocol/factories.ts、tui repl/run、run/EngineRunner.ts、cli/agent-server-stdio.ts、desktop dream-service/automation-host；测试除外）                             | `scripts/check-no-engine-bypass.sh`（`bun run lint:engine-bypass`）                                                                            |
 
 ### 1.6 `contracts.ts`——外部可见契约版本表
 
@@ -291,7 +291,6 @@
 | `logging/sanitize-messages.ts`                         | 图片 base64 剥离、`redactSecrets`、任务串清洗                                                                           |
 | `themes/*`                                             | 主题包（`.cs-theme.json`）预览/审阅安装/列举/卸载、图片/WAV 嗅探                                                        |
 | `cli/agent-server-stdio.ts`                            | Desktop/Server worker 入口（§4.1）                                                                                      |
-| `cli/agent-server-tcp.ts`                              | 无认证 TCP headless 入口 + automation 调度                                                                              |
 | `cli/graceful-shutdown.ts`                             | 信号/父 stdin EOF 幂等关闭                                                                                              |
 | `cli/stdio-host-config.ts` / `stdio-session-config.ts` | `CODE_SHELL_WORKSPACE_ACCESS==="host"`；slice→preset/prompt、slice 无 cwd→`noRepoDir()`                                 |
 | `cli/output-journal-repair.ts`                         | `code-shell-output-journal inspect                                                                                      | backup | restore` |
@@ -506,7 +505,7 @@ new SettingsManager(cwd = process.cwd(), scope: "isolated"|"project"|"full" = "p
 
 | scope                 | 读取的磁盘层                                                                                                        |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `full`                | managed + user（`~/.code-shell`）+ project + local（**所有 host 入口用这个**：stdio/tcp worker、TUI、desktop main） |
+| `full`                | managed + user（`~/.code-shell`）+ project + local（**所有 host 入口用这个**：stdio worker、TUI、desktop main） |
 | `project`（**默认**） | 仅 `${cwd}/.code-shell/settings{,.local}.json`；**SDK 嵌入永不静默继承宿主 `~/.code-shell`**（key/模型/MCP/hooks）  |
 | `isolated`            | 无磁盘层，只有 flag overrides                                                                                       |
 
@@ -692,7 +691,7 @@ core 不持有平台密钥：`EncryptionCipher {encrypt, decrypt, canDecrypt?}`�
 - `mergeCapabilityOverrides(base, top)`（166-177）：六个 bucket 按键 top 胜；`pet` 只取 top（portable profile 不可注入 Pet 可见性）。
 - **`effectiveProjectOverrides(settings, cwd, explicitProfileOverrides?)`（184-211）——唯一读取咽喉**：`project.capabilityOverrides` 被 `local.capabilityOverrides` 覆盖（pet 两层浅合并），再叠在 `explicitProfileOverrides ?? project.profile.overrides` 之上（profile 快照垫底，用户手写最高）。注释要求所有折叠消费方（engine / disabled-lists / capability service）都经此读取。
 
-`computeEffectiveDisabledLists(sm, cwd, explicitProfileOverrides?)`（`disabled-lists.ts:36-76`）：never throws；cwd === `noRepoDir()` 时对 skills/plugins 走白名单（需扫描全部 skill 名与已安装插件名）；`disabledPluginHooks` 只来自 `pluginHooks` 的 off 键。消费者：stdio/tcp `engineFactory` 的 MCP 合并（`agent-server-stdio.ts:299`）、Engine `readDisabledLists`。
+`computeEffectiveDisabledLists(sm, cwd, explicitProfileOverrides?)`（`disabled-lists.ts:36-76`）：never throws；cwd === `noRepoDir()` 时对 skills/plugins 走白名单（需扫描全部 skill 名与已安装插件名）；`disabledPluginHooks` 只来自 `pluginHooks` 的 off 键。消费者：stdio `engineFactory` 的 MCP 合并（`agent-server-stdio.ts:299`）、Engine `readDisabledLists`。
 
 `CapabilityService`（`service.ts:62-211`，依赖全注入）：
 
@@ -801,7 +800,6 @@ Panel Host API（API 14）的方法表与 `availableMethods`/`capabilities.bridg
 ### 3.15 `cli/`
 
 - `agent-server-stdio.ts`：见 §4.1。
-- `agent-server-tcp.ts`：`AGENT_TCP_PORT`(4321)/`AGENT_TCP_HOST`(127.0.0.1)，**v1 无认证**；同样的 seed Engine → EngineRuntime → ChatSessionManager；每个 TCP 连接一个 AgentServer（共享 chatManager），外加一个空 transport 的 `tcp-background-wakeup` server 拥有后台唤醒；`createRunManager({…, HeadlessApprovalBackend("approve-read-only")})` + `startAutomation({store: CronStore})` 7x24 跑定时任务。
 - `graceful-shutdown.ts` `installGracefulShutdown(server, {proc?, signals=[SIGTERM,SIGINT,SIGHUP], parentInput?})`：幂等；`close()` 返回 Promise 则成功 exit(0) / 失败 exit(1)；`parentInput.once("end")` 也触发（父进程 stdin EOF）。
 - `stdio-session-config.ts`：`resolveSessionAgentConfig(slice, settings)` = 协议 override 优先（preset/customSystemPrompt/appendSystemPrompt）；`resolveSessionCwd(slice)` = `slice.cwd ?? noRepoDir()`（绝不继承 worker 启动 cwd）。
 - `output-journal-repair.ts`：`code-shell-output-journal inspect <abs-root> <sid> | backup … <new-abs-dir> | restore … <abs-dir>`；不引导 HOME/Engine/网络。
@@ -858,7 +856,6 @@ Worker 内（顶层 await 模块，按执行顺序）：
 | TUI headless `run`         | `tui/src/cli/commands/run.ts:80` `createRunComposition()`                             | coding，`expectedModules:["coding"]`                                                                                              |
 | Desktop main capabilities  | `desktop/src/main/capabilities-service.ts:33,43`                                      | coding（用于能力总览的 preset 解析）                                                                                              |
 | Server/headless worker     | `server/src/serve/headless-server.ts:546`、`server/src/panels/agent-task-host.ts:366` | 通过 `CODE_SHELL_CAPABILITY_MODULES` 注入 coding                                                                                  |
-| TCP worker                 | `cli/agent-server-tcp.ts:105,139`                                                     | **不传 composition** → Engine 内 `compileComposition({modules: []})`，AgentServer `compileComposition({})`（仅 core）             |
 | RunManager / defineProduct | `run/RunManager.ts:129`、`product/define.ts:130`                                      | `config.modules`（defineProduct 为 `{id:"product"}`）                                                                             |
 | SDK `createServer`         | `protocol/factories.ts:85-93`                                                         | `engineOverrides` 里的 `composition`/`modules`，否则仅 core                                                                       |
 
@@ -1142,7 +1139,7 @@ flowchart TD
 7. **core preset 可被遮蔽，host 之间不可**：coding 的 `"general"` 遮蔽 core `"general"`；而 `workspaceProfileActivationSubtree` 把 `profile.preset` **硬编码为 `"general"`**——在 coding host 中激活数字人会让 stdio worker 的 `settings.agent.preset ?? settings.profile.preset` 解析为 coding 版 general，而不是模块默认的 `terminal-coding`。
 8. preset 的 `builtinTools` 只能引用 preset-tags 工具（`unknown_preset_tool`）；`defineProduct` 的 `enableTools` 若写了不存在的工具名，在 `RunManager` 构造时编译即抛。
 9. `presetInjectedTools` 的推导规则是"**模块不贡献任何 preset** ⇒ 其 preset-tags 工具强制并入当前 preset"。给 pet 类模块加一个 preset 会**静默改变**其工具注入行为。
-10. **TCP worker 与 SDK `createServer` 默认只有 core**：`agent-server-tcp.ts` 不传 composition，coding 工具与 `terminal-coding` 不存在；TCP 的 engineFactory 还使用启动时的 `settings` 快照与 `cwd`（不像 stdio 每会话重读），并且无认证。
+10. **SDK `createServer` 默认使用 Core composition**：嵌入方可显式传入需要的能力组合。
 11. Engine 构造保持同步：模块激活/私有服务失败**不会在 `new Engine()` 时抛出**，而是在 `ready()`/`run()`/`dispose()` 处暴露；需要确定性的调用方应 `await engine.ready()`。
 12. Observer factory 失败是 fail-soft（仅 warn + 跳过该模块 host 激活），而 host/engine activator 失败会 dispose 整个 connection/engine scope。
 13. `freezeDeclarations` 对类实例/函数保留引用（不深冻结），因此工具对象内部可变状态仍可被修改——"不可变"只覆盖 plain object/array/Map/Set 声明结构。
