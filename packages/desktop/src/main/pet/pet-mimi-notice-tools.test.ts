@@ -198,6 +198,19 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
+test("the external notice reader uses the live owner-turn gate and registered read actions", async () => {
+  const f = fixture();
+  f.tools.turnGate.begin(MIMI, true);
+  const args = { limit: 1 };
+  const native = await f.handlers.get(PET_NOTICES_QUERY_ACTION)!(MIMI, args);
+  expect(await f.tools.readNotice(MIMI, PET_NOTICES_QUERY_ACTION, args)).toEqual(native);
+  await expect(f.tools.readNotice(MIMI, "unknown", {})).rejects.toThrow("Unknown Mimi notice read");
+  f.tools.turnGate.end(MIMI);
+  await expect(f.tools.readNotice(MIMI, PET_NOTICES_QUERY_ACTION, args)).rejects.toThrow(
+    "owner's turn",
+  );
+});
+
 test("task history resolves only during an owner turn and rejects extra arguments", async () => {
   const f = fixture();
   const query = f.handlers.get(PET_DELEGATED_TASKS_QUERY_ACTION)!;

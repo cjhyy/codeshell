@@ -1,3 +1,9 @@
+import { translatedPoint, windowTranslation } from "./companion-layout.js";
+import {
+  isMimiScrollDirection,
+  type MimiClickVariant,
+  type MimiScrollDirection,
+} from "../../shared/mimi-companion.js";
 import {
   batchSteps,
   inputLane,
@@ -19,7 +25,15 @@ export type CuaActivityAction =
   | "error";
 
 /** What kind of control an action lands on. A category only: never its label or value. */
-export type CuaElementKind = "text" | "button" | "link" | "menu" | "list" | "scroll" | "other";
+export type CuaElementKind =
+  | "text"
+  | "button"
+  | "link"
+  | "menu"
+  | "list"
+  | "scroll"
+  | "slider"
+  | "other";
 export const CUA_ELEMENT_KINDS: ReadonlySet<string> = new Set<CuaElementKind>([
   "text",
   "button",
@@ -27,6 +41,7 @@ export const CUA_ELEMENT_KINDS: ReadonlySet<string> = new Set<CuaElementKind>([
   "menu",
   "list",
   "scroll",
+  "slider",
   "other",
 ]);
 
@@ -38,8 +53,18 @@ export function cuaElementKind(role: unknown): CuaElementKind {
   if (/link/i.test(value)) return "link";
   if (/menu/i.test(value)) return "menu";
   if (/list|table|outline|row|cell/i.test(value)) return "list";
+  if (/^(AX)?Slider$/i.test(value)) return "slider";
   if (/scroll/i.test(value)) return "scroll";
   return "other";
+}
+
+/** The native control used for a single-choice HTML select and AppKit popups. */
+function isPopUpButton(role: unknown): boolean {
+  return typeof role === "string" && /^(AX)?PopUpButton$/i.test(role);
+}
+
+export function isDragDurationMs(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 10_000;
 }
 
 export interface CuaActivityEvent {
@@ -62,6 +87,12 @@ export interface CuaActivityEvent {
   lane?: InputLane;
   id: string;
   action: CuaActivityAction;
+  clickVariant?: MimiClickVariant;
+  /** Whole-field replacement at an observed text control. */
+  valueWrite?: true;
+  scrollDirection?: MimiScrollDirection;
+  /** Requested duration of the dispatched pixel drag, in milliseconds. */
+  dragDurationMs?: number;
   phase: "start" | "update" | "end";
   target?: { x: number; y: number };
   /** Where `target` came from: the element's AX frame, the pixel the call names
@@ -73,6 +104,35 @@ export interface CuaActivityEvent {
   failed?: boolean;
 }
 
+// Bounds the default trip, including a frame to paint the landing.
+export function targetCueTimeoutMs(action: string): number {
+  // Scrolling can start with a body gesture while the character is in motion.
+  return action === "scroll" ? 120 : 900;
+}
+
+/** A known window target can be highlighted before the driver changes it. */
+export function hasInputTargetCue(
+  event: Pick<
+    CuaActivityEvent,
+    "phase" | "windowId" | "visibility" | "target" | "targetSource" | "capture"
+  > & {
+    action: string;
+  },
+): boolean {
+  return (
+    event.phase === "start" &&
+    !!event.windowId &&
+    !!event.target &&
+    !event.visibility &&
+    !event.capture &&
+    (event.action === "click" ||
+      event.action === "type" ||
+      event.action === "scroll" ||
+      event.action === "drag" ||
+      (event.action === "key" && event.targetSource === "element"))
+  );
+}
+
 export interface CuaAvoidRect {
   x: number;
   y: number;
@@ -81,11 +141,18 @@ export interface CuaAvoidRect {
 }
 
 interface ElementGeometry {
+  /** Last observation of this row’s frame, preserved when a diff omits it. */
+  at: number;
+  pid: number;
   windowId: number;
   x: number;
   y: number;
   avoidRect?: CuaAvoidRect;
+  thinFrame?: true;
   kind: CuaElementKind;
+  popUpButton?: true;
+  disabled?: true;
+  valueSettable?: boolean;
 }
 
 type RecordValue = Record<string, unknown>;
@@ -106,6 +173,11 @@ interface Geometry {
 
 interface Pending {
   event: CuaActivityEvent;
+  dragDestination?: {
+    target: { x: number; y: number };
+    window: CuaAvoidRect;
+    dragDurationMs: number;
+  };
   name: string;
   pid?: number;
   windowId?: number;
@@ -176,17 +248,35 @@ function windowIdentity(args: RecordValue): { pid?: number; windowId?: number } 
   return { pid: integer(args.pid), windowId: integer(args.window_id) };
 }
 
-function classify(name: string, args: RecordValue): Pick<CuaActivityEvent, "action" | "capture"> {
+function namesNativeWindow(args: RecordValue): boolean {
+  return Boolean(integer(args.window_id)) && args.scope === undefined && args.target === undefined;
+}
+
+function classify(
+  name: string,
+  args: RecordValue,
+): Pick<CuaActivityEvent, "action" | "capture" | "clickVariant" | "scrollDirection"> {
   switch (name) {
     case "click":
     case "double_click":
-    case "right_click":
-      return { action: "click", capture: typeof args.debug_image_out === "string" };
+    case "right_click": {
+      const context = name === "right_click" || (name === "click" && args.button === "right");
+      const double = name === "double_click" || (name === "click" && args.count === 2);
+      return {
+        action: "click",
+        capture: typeof args.debug_image_out === "string",
+        ...(context ? { clickVariant: "context" } : double ? { clickVariant: "double" } : {}),
+      };
+    }
     case "type_text":
     case "set_value":
       return { action: "type", capture: false };
     case "scroll":
-      return { action: "scroll", capture: false };
+      return {
+        action: "scroll",
+        capture: false,
+        ...(isMimiScrollDirection(args.direction) ? { scrollDirection: args.direction } : {}),
+      };
     case "drag":
       return { action: "drag", capture: false };
     case "press_key":
@@ -206,15 +296,45 @@ function classify(name: string, args: RecordValue): Pick<CuaActivityEvent, "acti
     case "get_screen_size":
     case "check_permissions":
       return { action: "observe", capture: false };
+    case "zoom": {
+      // The pinned macOS driver crops a capture of the specified native
+      // window. Windows can fall back to capturing a region of the screen.
+      const windowZoom = process.platform === "darwin" && namesNativeWindow(args);
+      return { action: "observe", capture: !windowZoom };
+    }
+    case "verify_state": {
+      // The verifier polls window metadata and AX without pixels. Its optional
+      // macOS image is a get_window_state read of the same exact window.
+      const screenshot = args.include_screenshot;
+      const windowRead =
+        namesNativeWindow(args) &&
+        Boolean(integer(args.pid)) &&
+        (screenshot === undefined ||
+          screenshot === false ||
+          (screenshot === true && process.platform === "darwin"));
+      return { action: "observe", capture: !windowRead };
+    }
     case "get_desktop_state":
-    case "zoom":
-    case "verify_state":
       return { action: "observe", capture: true };
     default:
       // Browser actions, scripts, batches, recording and future tools may capture
       // internally. Keep our overlay hidden for the entire opaque invocation.
       return { action: "working", capture: true };
   }
+}
+
+// The native driver still decides whether to dispatch the action.
+function skipElementCue(tool: string, disabled?: boolean, valueSettable?: boolean): boolean {
+  return (
+    (disabled === true && (tool === "click" || tool === "set_value")) ||
+    (tool === "set_value" && valueSettable === false)
+  );
+}
+
+// Chromium can report a clipped edge of an offscreen AX control as a
+// one-point strip. It is still actionable, but cannot locate a click cue.
+function isThinElementFrame(width: number, height: number): boolean {
+  return width <= 1 || height <= 1;
 }
 
 /** Stores only bounded geometry and request identities, never text or image data. */
@@ -239,45 +359,62 @@ export class CuaActivityTracker {
     if (this.pending.has(key) || this.pending.size >= MAX_PENDING) return;
     const args = record(params.arguments) ?? {};
     const name = params.name;
-    const identity = windowIdentity(args);
-    const classified = classify(name, args);
     const steps = name === "run_steps" ? batchSteps(args) : undefined;
-    // A batch is shown at its first step whose landing point is known (element
-    // or pixel); later steps follow the native cursor.
-    let subject = args;
-    let target: CuaActivityEvent["target"];
-    if (!classified.capture) {
-      for (const step of steps ?? [{ name, args }]) {
-        const candidate = steps
-          ? {
-              ...step.args,
-              pid: step.args.pid ?? args.pid,
-              window_id: step.args.window_id ?? args.window_id,
-            }
-          : step.args;
-        const found = this.target(candidate, step.name);
-        if (found || !steps) {
-          subject = candidate;
-          target = found;
-          break;
-        }
-      }
+    const firstRaw = steps && Array.isArray(args.steps) ? record(args.steps[0]) : undefined;
+    // A wait, read or unresolved first action may change the window before
+    // the next control is used. Never announce a later landing in advance.
+    const first =
+      firstRaw && !firstRaw.wait_for ? batchSteps({ steps: [firstRaw] })?.[0] : undefined;
+    const onlyStep =
+      first && Array.isArray(args.steps) && args.steps.length === 1 ? first : undefined;
+    const tool = onlyStep?.name ?? name;
+    const classified = classify(tool, onlyStep?.args ?? args);
+    let subject = first?.args ?? args;
+    if (
+      first &&
+      !["pid", "window_id", "target", "app", "window"].some((key) => subject[key] !== undefined)
+    ) {
+      subject = { ...subject, pid: args.pid, window_id: args.window_id };
     }
-    const element = classified.capture ? undefined : this.element(subject);
-    if (!steps && identity.pid !== undefined) identity.windowId ??= element?.windowId;
-    const avoidRect = element?.avoidRect;
+    const identity = windowIdentity(subject);
+    const placeable =
+      !classified.capture &&
+      (name !== "run_steps" ||
+        (first &&
+          inputLane(first.name, subject) !== "read" &&
+          !["app", "window", "role", "name", "nth"].some((key) => subject[key] !== undefined)));
+    const element = placeable ? this.element(subject) : undefined;
+    const drag = (first?.name ?? name) === "drag";
+    let target = placeable
+      ? this.target(
+          subject,
+          drag ? subject.from_x : subject.x,
+          drag ? subject.from_y : subject.y,
+          element,
+        )
+      : undefined;
+    identity.pid ??= element?.pid;
+    identity.windowId ??= element?.windowId;
+    const skipCue = skipElementCue(tool, element?.disabled, element?.valueSettable);
+    const selecting = tool === "set_value" && element?.popUpButton === true;
+    const adjusting = tool === "set_value" && element?.kind === "slider";
+    const action = selecting ? "click" : classified.action;
+    const unplacedClick = action === "click" && element?.thinFrame;
+    if (skipCue || unplacedClick) target = undefined;
+    const avoidRect = skipCue || unplacedClick ? undefined : element?.avoidRect;
     const frame = classified.capture ? undefined : this.frame(identity);
     const lineage = parseSessionLineage(record(params._meta)?.[SESSION_META_KEY]);
     const event: CuaActivityEvent = {
       id: `${this.prefix}:${++this.sequence}`,
       ...classified,
+      action: skipCue ? "observe" : adjusting || unplacedClick ? "working" : action,
       lane: inputLane(name, args),
       ...(lineage.length ? { sessionId: lineage[lineage.length - 1] } : {}),
       phase: "start",
       ...(identity.pid !== undefined ? { pid: identity.pid } : {}),
       ...(identity.windowId !== undefined ? { windowId: identity.windowId } : {}),
       ...(frame ? { window: { ...frame } } : {}),
-      ...(element ? { element: element.kind } : {}),
+      ...(element && !skipCue ? { element: selecting ? "menu" : element.kind } : {}),
       ...(target ? { target } : {}),
       // A token names a row of the snapshot the driver still holds (a superseded
       // token is refused), so its frame is where the action lands. A pixel is
@@ -285,11 +422,21 @@ export class CuaActivityTracker {
       // drops that geometry, so it describes the window as the model saw it.
       // Pointer input is later refined by the native cursor, when it reports.
       ...(target ? { targetSource: element ? ("element" as const) : ("pixel" as const) } : {}),
+      ...(tool === "set_value" && !skipCue && element?.kind === "text" ? { valueWrite: true } : {}),
       ...(steps ? { batch: { total: steps.length } } : {}),
       ...(avoidRect ? { avoidRect: { ...avoidRect } } : {}),
     };
+    const destination =
+      event.action === "drag" && event.targetSource === "pixel" && frame && identity.windowId
+        ? this.target(subject, subject.to_x, subject.to_y)
+        : undefined;
+    // The stock driver defaults to a 500 ms path between press and release.
+    const dragDurationMs = subject.duration_ms === undefined ? 500 : subject.duration_ms;
     this.pending.set(key, {
       event,
+      ...(destination && frame && isDragDurationMs(dragDurationMs)
+        ? { dragDestination: { target: destination, window: frame, dragDurationMs } }
+        : {}),
       name,
       ...identity,
       displayOnly: args.display_only === true,
@@ -301,6 +448,23 @@ export class CuaActivityTracker {
     return event;
   }
 
+  /** The driver has received this drag. Its commanded drop point comes from
+   * the same screenshot as the pickup; the page still verifies the drop. */
+  dispatchedDrag(id: string | number): CuaActivityEvent | undefined {
+    const key = rpcId(id);
+    const pending = key && this.pending.get(key);
+    if (!pending || !pending.dragDestination || !pending.event.target || pending.event.visibility)
+      return;
+    return {
+      ...pending.dragDestination,
+      id: pending.event.id,
+      action: "drag",
+      phase: "update",
+      capture: false,
+      targetSource: "pixel",
+    };
+  }
+
   finish(message: unknown): CuaActivityEvent | undefined {
     const response = record(message);
     if (!response || !("result" in response || "error" in response)) return;
@@ -310,7 +474,7 @@ export class CuaActivityTracker {
     this.pending.delete(key);
     const result = record(response.result);
     const failed = response.error !== undefined || result?.isError === true;
-    if (failed || pending.event.action !== "observe") {
+    if (failed || pending.event.action !== "observe" || pending.event.lane !== "read") {
       // A mutation can move a window or invalidate an element's placement. Require
       // another observed snapshot rather than inventing a path from old geometry.
       // The tokens are kept aside: a diff read of the same snapshot lists only
@@ -322,8 +486,13 @@ export class CuaActivityTracker {
       this.windows.clear();
       this.desktop = undefined;
     }
-    // After the reset: a batch's end-of-batch read is newer than its steps.
-    if (!failed) this.observe(pending, record(result?.structuredContent));
+    // The stock driver can stop a batch on a dialog and return a successful
+    // recovery read of that dialog. Its observed rows remain usable even
+    // though the action failed. No geometry carries over the failed action.
+    const content = record(result?.structuredContent);
+    const observation = pending.name === "run_steps" ? record(content?.observation) : undefined;
+    if (!failed || (response.error === undefined && observation?.ok === true))
+      this.observe(pending, content);
     return {
       id: pending.event.id,
       action: pending.event.action,
@@ -348,13 +517,21 @@ export class CuaActivityTracker {
     return events;
   }
 
-  private fresh(geometry: Geometry | undefined): geometry is Geometry {
-    return (
-      !!geometry && this.now() - geometry.at >= 0 && this.now() - geometry.at <= GEOMETRY_TTL_MS
-    );
+  private fresh<T extends { at: number }>(
+    geometry: T | undefined,
+    now = this.now(),
+  ): geometry is T {
+    return !!geometry && geometry.at <= now && now - geometry.at <= GEOMETRY_TTL_MS;
   }
 
-  private target(args: RecordValue, name: string): CuaActivityEvent["target"] {
+  private target(
+    args: RecordValue,
+    x: unknown,
+    y: unknown,
+    element?: ElementGeometry,
+  ): CuaActivityEvent["target"] {
+    if (typeof args.element_token === "string")
+      return element ? { x: element.x, y: element.y } : undefined;
     if (args.from_zoom === true) return;
     const explicit = record(args.target);
     const identity = windowIdentity(args);
@@ -365,12 +542,6 @@ export class CuaActivityTracker {
     else if (identity.pid !== undefined && identity.windowId !== undefined) {
       geometry = this.windows.get(`${identity.pid}:${identity.windowId}`);
     }
-    if (typeof args.element_token === "string") {
-      const element = this.element(args);
-      return element ? { x: element.x, y: element.y } : undefined;
-    }
-    const x = name === "drag" ? args.from_x : args.x;
-    const y = name === "drag" ? args.from_y : args.y;
     if (!this.fresh(geometry) || !geometry.bounds || !finite(x) || !finite(y)) return;
     if (typeof args.capture_id === "string" && args.capture_id !== geometry.captureId) return;
     if (!positive(geometry.imageWidth) || !positive(geometry.imageHeight)) return;
@@ -403,12 +574,12 @@ export class CuaActivityTracker {
       return;
     const identity = windowIdentity(args);
     let match: ElementGeometry | undefined;
+    const now = this.now();
     for (const item of this.windows.values()) {
-      if (!this.fresh(item)) continue;
       if (identity.pid !== undefined && item.pid !== identity.pid) continue;
       if (identity.windowId !== undefined && item.windowId !== identity.windowId) continue;
       const element = item.tokens.get(args.element_token);
-      if (!element) continue;
+      if (!this.fresh(element, now)) continue;
       if (match) return undefined;
       match = element;
     }
@@ -422,23 +593,39 @@ export class CuaActivityTracker {
     previous: Geometry | undefined,
     value: RecordValue,
     snapshotId: string | undefined,
+    frame: CuaAvoidRect | undefined,
   ): Map<string, ElementGeometry> | undefined {
     if (
       !previous?.snapshotId ||
       !snapshotId ||
-      value.since_status !== "diff" ||
+      (value.since_status !== "diff" && value.since_status !== "no_change") ||
       value.since !== previous.snapshotId ||
       !this.fresh(previous)
     )
       return;
     const diff = typeof value.tree_diff === "string" ? value.tree_diff : "";
-    // A driver-generated marker line, not prose.
-    if (diff.split("\n").some((row) => row.startsWith("reindexed:"))) return;
+    const delta = windowTranslation(previous.frame, frame);
+    if (!delta || /^reindexed:/m.test(diff)) return;
+    // In the stock driver's diff, minus rows name the old snapshot. Changed
+    // and added rows must supply their own new frame, including an absent one.
+    const changed = new Set(Array.from(diff.matchAll(/^[-~+] \[(\d+)\]/gm), (m) => m[1]));
     const prefix = `${previous.snapshotId}:`;
     const tokens = new Map<string, ElementGeometry>();
+    const now = this.now();
     for (const [token, element] of previous.tokens) {
-      if (!token.startsWith(prefix)) continue;
-      tokens.set(`${snapshotId}:${token.slice(prefix.length)}`, element);
+      if (!this.fresh(element, now) || !token.startsWith(prefix)) continue;
+      const row = token.slice(prefix.length);
+      if (changed.has(row)) continue;
+      const moved =
+        delta.x || delta.y
+          ? {
+              ...element,
+              x: element.x + delta.x,
+              y: element.y + delta.y,
+              avoidRect: translatedPoint(element.avoidRect, delta),
+            }
+          : element;
+      tokens.set(`${snapshotId}:${row}`, moved);
       if (tokens.size >= MAX_TOKENS_PER_WINDOW) break;
     }
     return tokens;
@@ -466,8 +653,10 @@ export class CuaActivityTracker {
     let windowId = pending.windowId;
     if (pending.name === "run_steps") {
       // The end-of-batch read names its own window (steps may name an app).
-      value = record(record(value.observation)?.state);
-      if (!value) return;
+      const observation = record(value.observation);
+      if (observation?.ok !== true) return;
+      value = record(observation.state);
+      if (!value || value.display_only === true) return;
       pid = integer(value.pid);
       windowId = integer(value.window_id);
     } else if (pending.name === "get_window_state") {
@@ -481,14 +670,23 @@ export class CuaActivityTracker {
     if (value.pid !== pid || value.window_id !== windowId) return;
     const snapshotId = typeof value.snapshot_id === "string" ? value.snapshot_id : undefined;
     const geometry: Geometry = { pid, windowId, at: this.now(), snapshotId, tokens: new Map() };
-    const extended = this.extended(previous, value, snapshotId);
-    if (extended) {
-      geometry.tokens = extended;
-    }
+    const elements = Array.isArray(value.elements)
+      ? value.elements.slice(0, MAX_TOKENS_PER_WINDOW).map(record).filter(Boolean)
+      : [];
+    const byIndex = new Map(elements.map((item) => [item!.element_index, item!]));
     const bounds = record(value.window_bounds);
-    // A matching diff may omit the frame. Only the outline carries forward.
+    // AX-only reads can omit window_bounds. The AXWindow root frame is in
+    // the same global points as its controls. It does not locate screenshot pixels.
+    const root = byIndex.get(0);
+    const ax =
+      root?.role === "AXWindow" && root.parent_index == null ? record(root.frame) : undefined;
+    const frame =
+      parseCuaAvoidRect(bounds) ??
+      (ax && parseCuaAvoidRect({ x: ax.x, y: ax.y, width: ax.w, height: ax.h }));
+    const extended = this.extended(previous, value, snapshotId, frame);
+    if (extended) geometry.tokens = extended;
     geometry.frame =
-      extended && value.window_bounds === undefined ? previous?.frame : parseCuaAvoidRect(bounds);
+      frame ?? (extended && value.window_bounds === undefined ? previous?.frame : undefined);
     if (
       value.screenshot_frame_valid === true &&
       bounds &&
@@ -507,15 +705,13 @@ export class CuaActivityTracker {
     }
     // macOS AX frame is global screen points. screenshot_frame (when present)
     // is a different, window-local pixel frame and must never be substituted.
-    const elements = Array.isArray(value.elements)
-      ? value.elements.slice(0, MAX_TOKENS_PER_WINDOW).map(record).filter(Boolean)
-      : [];
-    const byIndex = new Map(elements.map((item) => [item!.element_index, item!]));
     for (const raw of elements) {
       const element = record(raw);
       const frame = record(element?.frame);
       if (typeof element?.element_token !== "string" || !TOKEN_PATTERN.test(element.element_token))
         continue;
+      // A changed row without usable bounds must retire its old anchor too.
+      geometry.tokens.delete(element.element_token);
       if (
         !frame ||
         !finite(frame.x) ||
@@ -552,9 +748,12 @@ export class CuaActivityTracker {
         }
       }
       geometry.tokens.set(element.element_token, {
+        at: geometry.at,
+        pid,
         windowId,
         x: frame.x + frame.w / 2,
         y: frame.y + frame.h / 2,
+        ...(isThinElementFrame(frame.w, frame.h) ? { thinFrame: true } : {}),
         avoidRect: parseCuaAvoidRect({
           x: inputFrame.x,
           y: inputFrame.y,
@@ -562,8 +761,16 @@ export class CuaActivityTracker {
           height: inputFrame.h,
         }),
         kind: cuaElementKind(element.role),
+        ...(isPopUpButton(element.role) ? { popUpButton: true } : {}),
+        ...(element.enabled === false ? { disabled: true } : {}),
+        ...(typeof element.value_settable === "boolean"
+          ? { valueSettable: element.value_settable }
+          : {}),
       });
     }
+    // A diff may add a full page of new rows to a full page of carried rows.
+    while (geometry.tokens.size > MAX_TOKENS_PER_WINDOW)
+      geometry.tokens.delete(geometry.tokens.keys().next().value!);
     this.windows.set(key, geometry);
     while (this.windows.size > MAX_WINDOWS) this.windows.delete(this.windows.keys().next().value!);
   }

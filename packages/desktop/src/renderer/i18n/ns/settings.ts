@@ -8,6 +8,9 @@ export const settingsNs = {
           "启用后，模型可以直接读取和操控你的应用，不再逐个应用询问。终端、密码管理器和 CodeShell 自己的审批界面始终不可操控；你可以随时停止操控。",
         permissionOwner:
           "请为 CodeShell Computer Use 开启辅助功能和屏幕录制权限。此前授予 code-shell 的权限不会自动转移。",
+        upgradeConsent:
+          "你曾允许 CodeShell 操作个别应用。升级后，开关覆盖所有受支持的应用。要继续使用，请开启下方开关并重启。若 macOS 要求重新授权，请在“隐私与安全性”中为 CodeShell Computer Use 开启辅助功能和屏幕录制。",
+        keepOff: "保持关闭",
         enable: "启用电脑操作",
         enableFirst: "启用后可申请系统权限；也可直接打开系统设置。打开此页面不会自动弹出授权申请。",
         refresh: "重新检查",
@@ -62,7 +65,7 @@ export const settingsNs = {
         inputTitle: "电脑输入控制",
         inputRunning:
           "AI 可以发送键盘和鼠标输入。你正在操作时，会前置应用或移动指针的输入会自动等待。",
-        inputStopped: "已停止：AI 不会再发送任何键盘或鼠标输入，直到你点继续。",
+        inputStopped: "新输入已暂停，点击“继续”后恢复。已提交给驱动的操作可能继续到结束。",
         inputForegroundHeld: "Mimi 聊天打开期间，会前置应用或移动指针的输入暂停。",
         inputUserActive: "检测到你正在使用键盘或鼠标。",
         inputStop: "停止电脑操作",
@@ -1248,6 +1251,9 @@ export const settingsNs = {
           "Once enabled, the model reads and controls your apps directly, with no per-app prompt. Terminals, password managers and CodeShell's own approval screens can never be controlled; you can stop control at any time.",
         permissionOwner:
           "Grant Accessibility and Screen Recording to CodeShell Computer Use. Existing code-shell permissions do not transfer to this component.",
+        upgradeConsent:
+          "You previously allowed control of individual apps. After the upgrade, the switch covers all supported apps. To continue, turn it on below and restart. If macOS asks again, grant CodeShell Computer Use Accessibility and Screen Recording in Privacy & Security.",
+        keepOff: "Keep turned off",
         enable: "Enable computer use",
         enableFirst:
           "Enable computer use to request permissions, or open System Settings directly. Opening this page never requests permission automatically.",
@@ -1308,7 +1314,8 @@ export const settingsNs = {
         inputTitle: "Computer input control",
         inputRunning:
           "The AI may send keyboard and mouse input. While you are using the computer, input that brings an app forward or moves the pointer waits.",
-        inputStopped: "Stopped: the AI sends no keyboard or mouse input until you resume.",
+        inputStopped:
+          "New input is paused until you resume. Actions already sent to the driver may finish.",
         inputForegroundHeld:
           "While the Mimi chat is open, input that brings an app forward or moves the pointer is paused.",
         inputUserActive: "You are using the keyboard or mouse.",

@@ -57,7 +57,9 @@ test("Host commits worker and external publications in one sequence before subse
       throw e;
     },
   );
-  output.push(line("session_started"));
+  const mobile = JSON.parse(line("session_started"));
+  mobile.params.requestId = "phone-rpc";
+  output.push(JSON.stringify(mobile));
   const pending = output.mutate({
     type: "publish",
     sessionId: "work",
@@ -67,6 +69,8 @@ test("Host commits worker and external publications in one sequence before subse
   output.push(line("stream_request_start"));
   const snapshot = await output.snapshot("work", 1);
   await pending;
+  expect(delivered[0]?.requestId).toBe("phone-rpc");
+  expect(delivered[0]?.envelope).not.toHaveProperty("requestId");
   expect(delivered.map((item) => [item.origin, item.envelope.seq])).toEqual([
     ["worker", 1],
     ["owned", 2],

@@ -368,11 +368,15 @@ function parseGatewayReplyCapability(value: unknown): PetGatewayReplyCapability 
     Object.keys(value).some(
       (key) =>
         key !== "button" &&
+        key !== "textFormat" &&
         key !== "attachments" &&
         key !== "maxTextLength" &&
         key !== "maxAttachments" &&
         key !== "maxAttachmentBytes",
     ) ||
+    (value.textFormat !== undefined &&
+      value.textFormat !== "plain" &&
+      value.textFormat !== "markdown") ||
     (value.button !== "native" && value.button !== "link") ||
     !Array.isArray(value.attachments) ||
     value.attachments.length > 4 ||
@@ -394,6 +398,7 @@ function parseGatewayReplyCapability(value: unknown): PetGatewayReplyCapability 
   }
   return Object.freeze({
     button: value.button,
+    ...(value.textFormat && { textFormat: value.textFormat }),
     attachments: Object.freeze([...value.attachments]) as readonly (
       | "image"
       | "file"
@@ -540,6 +545,12 @@ export function validatePetRunParams(params: Record<string, unknown>): string | 
     return "profileParams must be an object";
   }
   const profileParams = params.profileParams as Record<string, unknown> | undefined;
+  if (
+    profileParams?.stableContext !== undefined &&
+    (typeof profileParams.stableContext !== "string" || profileParams.stableContext.length > 16_000)
+  ) {
+    return "profileParams.stableContext must be a string of at most 16,000 characters";
+  }
   const hasCanonicalRuntimeContext =
     profileParams !== undefined &&
     Object.prototype.hasOwnProperty.call(profileParams, "runtimeContext");

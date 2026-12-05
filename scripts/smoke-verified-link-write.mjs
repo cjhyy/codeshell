@@ -46,7 +46,10 @@ if (process.argv[2] === "--worker") {
       linkResourceGroups: [
         {
           id: "repositories",
-          items: ["fixture/success", "fixture/unknown"].map((id) => ({ id, label: id })),
+          items: ["fixture/success", "fixture/unknown", "fixture/mismatch"].map((id) => ({
+            id,
+            label: id,
+          })),
         },
       ],
       linkLastVerifiedAt: "2026-10-09T00:00:00Z",
@@ -71,6 +74,7 @@ if (process.argv[2] === "--worker") {
   });
   const frozenPrefixes = new Map();
   const selections = new Map();
+  let mismatchReplies = 0;
   class FixtureProvider extends core.LLMClientBase {
     initClient() {}
     async createMessage(request) {
@@ -89,7 +93,9 @@ if (process.argv[2] === "--worker") {
             ? message.content.filter((block) => block.type === "tool_result")
             : [],
         );
-      const hasResult = results.some((block) => block.tool_use_id === "fixture-create");
+      const writes = results.filter((block) => /^fixture-create(?:-\d+)?$/.test(block.tool_use_id));
+      const mismatch = request.messages[latestIntent]?.content === "fixture mismatch";
+      if (mismatch) mismatchReplies = writes.length;
       const tools = new Set((request.tools ?? []).map((tool) => tool.name));
       assert.ok(
         tools.has("ToolSearch") && tools.has("CallTool"),
@@ -116,7 +122,7 @@ if (process.argv[2] === "--worker") {
         )
         .findLast((block) => block.tool_use_id === "fixture-select-link");
       if (!selectionReceipt) {
-        assert.equal(hasResult, false);
+        assert.equal(writes.length, 0);
         selections.set(scope, (selections.get(scope) ?? 0) + 1);
         return {
           text: "Select the synthetic Link action",
@@ -144,7 +150,7 @@ if (process.argv[2] === "--worker") {
       assert.ok(schema.inputSchema.properties.params);
       assert.match(String(selectionReceipt.content), /Use CallTool/);
       const unknown = JSON.stringify(request.messages).includes("fixture unknown");
-      return hasResult
+      return writes.length >= (mismatch ? 4 : 1)
         ? { text: "Model claims success", toolCalls: [], stopReason: "stop", usage }
         : {
             text: "Creating the synthetic fixture",
@@ -152,7 +158,7 @@ if (process.argv[2] === "--worker") {
             usage,
             toolCalls: [
               {
-                id: "fixture-create",
+                id: mismatch ? `fixture-create-${writes.length + 1}` : "fixture-create",
                 toolName: "CallTool",
                 args: {
                   name: "LinkAction",
@@ -162,7 +168,7 @@ if (process.argv[2] === "--worker") {
                     connectionId: credential.id,
                     params: {
                       owner: "fixture",
-                      repo: unknown ? "unknown" : "success",
+                      repo: mismatch ? "mismatch" : unknown ? "unknown" : "success",
                       title: "Synthetic issue",
                       body: "Synthetic body",
                     },
@@ -174,7 +180,7 @@ if (process.argv[2] === "--worker") {
     }
   }
   core.registerProvider("verified-write-fixture", FixtureProvider);
-  const createEngine = () => {
+  const createEngine = (maxTurns = 4) => {
     // Explicitly confined SDK consumer; no user settings, modules, memory or title.
     const engine = new core.Engine({
       llm: { provider: "verified-write-fixture", model: "synthetic", apiKey: "synthetic" },
@@ -183,7 +189,7 @@ if (process.argv[2] === "--worker") {
       settingsScope: "isolated",
       enabledBuiltinTools: ["LinkAction"],
       // One additional model step selects LinkAction before the original write/final flow.
-      maxTurns: 4,
+      maxTurns,
       headless: true,
       isSubAgent: true,
       permissionMode: "bypassPermissions",
@@ -299,9 +305,21 @@ if (process.argv[2] === "--worker") {
     assert.equal(resumed.reason, "unverified_write");
   } finally {
     await restarted.dispose();
+  }
+  const repeating = createEngine(7);
+  try {
+    const mismatch = await repeating.run("fixture mismatch", {
+      sessionId: "mismatch-session",
+      clientMessageId: "mismatch-input",
+      behaviorMode: "verification-fixture",
+    });
+    assert.equal(mismatch.reason, "unverified_write");
+    assert.equal(mismatchReplies, 4);
+  } finally {
+    await repeating.dispose();
     core.setDefaultCredentialAccess(null);
   }
-  assert.equal(selections.size, 2);
+  assert.equal(selections.size, 3);
   assert.ok(
     [...selections.values()].every((count) => count === 1),
     "restart reuses discovered schemas without selecting again",
@@ -325,6 +343,8 @@ if (process.argv[2] === "--worker") {
       input.action === "list_issues"
         ? { issues: [] }
         : { number: 7, title: "Synthetic issue", body: "Synthetic body", state: "open" };
+    if (input.action === "get_issue" && input.params.repo === "mismatch")
+      data.title = "Different observed title";
     response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(data));
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -388,9 +408,13 @@ if (process.argv[2] === "--worker") {
       calls.filter((call) => call.params.repo === "unknown").map((call) => call.action),
       ["list_issues", "create_issue"],
     );
+    assert.deepEqual(
+      calls.filter((call) => call.params.repo === "mismatch").map((call) => call.action),
+      ["list_issues", "create_issue", "get_issue", "get_issue"],
+    );
     assert.ok(output.includes("compiled SDK Engine verified-write lifecycle passed"));
     process.stdout.write(
-      "Verified Link write smoke passed: actual Node SDK Engine, independent readback, durable correction, restart without duplicate send; guarded worker confirmed.\n",
+      "Verified Link write smoke passed: actual Node SDK Engine, bounded independent readbacks, durable correction, restart without duplicate send; guarded worker confirmed.\n",
     );
   } finally {
     clearTimeout(timeout);

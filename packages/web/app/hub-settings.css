@@ -734,3 +734,28 @@
     margin-right: 14px;
   }
 }
+
+.workbench-shortcut-list {
+  display: grid;
+  gap: 0;
+  margin: 0;
+}
+.workbench-shortcut-list > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1rem;
+  border-bottom: 1px solid var(--border);
+  padding: 0.75rem 0;
+}
+.workbench-shortcut-list dd {
+  margin: 0;
+  white-space: nowrap;
+}
+.workbench-shortcut-list kbd {
+  font-family: ui-monospace, monospace;
+  color: var(--muted);
+}
+.workbench-appearance-options {
+  width: fit-content;
+}
