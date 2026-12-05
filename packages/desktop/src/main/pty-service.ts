@@ -8,7 +8,7 @@
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { execFileSync } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 export interface PtyOwner {
   readonly id: number;
@@ -25,9 +25,15 @@ export interface PtyOwner {
     },
   ): void;
 }
+import type { SharedTerminalEntry } from "../shared/pty.js";
 import { dlog } from "./desktop-logger.js";
 import { ptyEntryPath } from "./pty-entry.mjs";
-import { restoreBanner, trimHistory, type TerminalHistoryStore } from "./terminal-history-store.js";
+import {
+  remoteHistoryKey,
+  restoreBanner,
+  trimHistory,
+  type TerminalHistoryStore,
+} from "./terminal-history-store.js";
 
 const require = createRequire(import.meta.url);
 
@@ -226,6 +232,89 @@ let flushDelayMs = DEFAULT_FLUSH_DELAY_MS;
 const OWNER_SIZE_KEY = "\0owner";
 
 const sessions = new Map<string, Session>();
+const remoteCatalogListeners = new Set<() => void>();
+const deskAttachments = new Map<PtyOwner, Map<string, { remoteId: string; key: string }>>();
+
+export function onRemoteTerminalCatalogChanged(listener: () => void): () => void {
+  remoteCatalogListeners.add(listener);
+  return () => {
+    remoteCatalogListeners.delete(listener);
+  };
+}
+
+function remoteCatalogChanged(): void {
+  for (const listener of remoteCatalogListeners) listener();
+}
+
+export async function sharedTerminalsForDirectory(cwd: string): Promise<SharedTerminalEntry[]> {
+  const all = new Map<string, SharedTerminalEntry>();
+  for (const item of (await historyStore?.remoteHistory(cwd)) ?? [])
+    all.set(item.id, { id: item.id, startedAt: item.startedAt, live: false });
+  for (const [id, s] of sessions)
+    if (!s.webContents && s.cwd === cwd && !s.closed)
+      all.set(id, { id, startedAt: s.startedAt, live: true });
+  return [...all.values()].sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id));
+}
+
+export function detachDesktopFromRemote(owner: PtyOwner, handle: string): void {
+  const owned = deskAttachments.get(owner);
+  const attached = owned?.get(handle);
+  if (!owned || !attached) return;
+  owned.delete(handle);
+  if (!owned.size) deskAttachments.delete(owner);
+  ptyDetachRemote(attached.remoteId, attached.key);
+}
+
+/** The Host supplies the authorized directory. Each window attaches using its own local handle. */
+export function attachDesktopToRemote(
+  owner: PtyOwner,
+  options: {
+    sessionId: string;
+    remoteId: string;
+    cwd: string;
+    cols: number;
+    rows: number;
+  },
+): { ok: true; live: boolean } | { ok: false; detail: string } {
+  const { sessionId, remoteId, cwd } = options;
+  if (
+    !sessionId.startsWith("term:shared:") ||
+    !remoteId.startsWith("term:remote::") ||
+    owner.isDestroyed()
+  )
+    return { ok: false, detail: "Invalid shared terminal" };
+  detachDesktopFromRemote(owner, sessionId);
+  const s = sessions.get(remoteId);
+  if (!s || s.closed) {
+    const saved = historyStore?.loadRemote(remoteId, cwd);
+    if (!saved) return { ok: false, detail: "Terminal history unavailable" };
+    owner.send("pty:data", { sessionId, data: saved.text, replay: true });
+    return { ok: true, live: false };
+  }
+  if (s.webContents || s.cwd !== cwd)
+    return { ok: false, detail: "Terminal is outside this workspace" };
+  const key = "desktop-view:" + owner.id + ":" + sessionId;
+  const viewers = deskAttachments.get(owner) ?? new Map();
+  const attached = ptyAttachRemote(
+    remoteId,
+    {
+      key,
+      onData(data) {
+        if (!owner.isDestroyed()) owner.send("pty:data", { sessionId, data });
+      },
+      onExit(exitCode, signal) {
+        detachDesktopFromRemote(owner, sessionId);
+        if (!owner.isDestroyed()) owner.send("pty:exit", { sessionId, exitCode, signal });
+      },
+    },
+    options,
+  );
+  if (!attached) return { ok: false, detail: "Terminal has ended" };
+  viewers.set(sessionId, { remoteId, key });
+  deskAttachments.set(owner, viewers);
+  if (attached.replay) owner.send("pty:data", { sessionId, data: attached.replay, replay: true });
+  return { ok: true, live: true };
+}
 
 /**
  * PTY ids are renderer-local composite keys, not persisted Engine session ids.
@@ -345,6 +434,11 @@ function killSession(sessionId: string, history: "keep" | "forget" = "keep"): vo
     /* already gone */
   }
   sessions.delete(sessionId);
+  if (!s.webContents) {
+    for (const viewer of [...s.remotes.values()])
+      if (viewer.key.startsWith("desktop-view:")) viewer.onExit(0);
+    remoteCatalogChanged();
+  }
 }
 
 function ownerAlive(s: Session): s is Session & { webContents: PtyOwner } {
@@ -404,6 +498,8 @@ export function resolvePtyCwd(
  */
 export function ptyStart(wc: PtyOwner, opts: PtyStartOpts): PtyStartResult {
   const { sessionId } = opts;
+  if (sessionId.startsWith("term:shared:") || sessionId.startsWith("term:remote::"))
+    return { ok: false, detail: "Reserved shared terminal handle" };
   const existing = sessions.get(sessionId);
   if (existing) {
     if (!sessionForOwner(wc, sessionId, "reattach")) {
@@ -499,6 +595,7 @@ function spawnSession(
     flushSync(s);
     s.closed = true;
     sessions.delete(sessionId);
+    if (!s.webContents) remoteCatalogChanged();
     dlog("main", "pty.exit", { sessionId, exitCode, signal });
   });
   return { ok: true, pid: pty.pid };
@@ -521,12 +618,17 @@ function writeFrom(sessionId: string, s: Session, key: string, data: string, rep
 export function ptyWrite(wc: PtyOwner, sessionId: string, data: string, reply = false): void {
   // Renderer-supplied; a non-string reaching the native addon can crash main.
   if (typeof data !== "string") return;
+  const attached = deskAttachments.get(wc)?.get(sessionId);
+  if (attached) return ptyRemoteWrite(attached.remoteId, attached.key, data, reply);
   const s = sessionForOwner(wc, sessionId, "write");
   if (s) writeFrom(sessionId, s, OWNER_SIZE_KEY, data, reply === true);
 }
 
 /** Reap any session whose webContents has been destroyed (window closed). */
 export function ptyReapDestroyed(): void {
+  for (const [owner, handles] of deskAttachments)
+    if (owner.isDestroyed())
+      for (const handle of handles.keys()) detachDesktopFromRemote(owner, handle);
   for (const [id, s] of [...sessions.entries()]) {
     if (s.webContents?.isDestroyed()) killSession(id);
   }
@@ -540,6 +642,8 @@ export function clampPtyDim(n: number): number {
 }
 
 export function ptyResize(wc: PtyOwner, sessionId: string, cols: number, rows: number): void {
+  const attached = deskAttachments.get(wc)?.get(sessionId);
+  if (attached) return ptyRemoteResize(attached.remoteId, attached.key, cols, rows);
   const s = sessionForOwner(wc, sessionId, "resize");
   if (!s) return;
   s.sizes.set(OWNER_SIZE_KEY, { cols: clampPtyDim(cols), rows: clampPtyDim(rows) });
@@ -629,7 +733,31 @@ export function ptyRemoteStart(opts: {
 }): PtyStartResult {
   assertValidPtySessionId(opts.sessionId);
   if (sessions.has(opts.sessionId)) return { ok: false, detail: "pty session already exists" };
-  return spawnSession(opts.sessionId, null, opts);
+  let cwd: string;
+  try {
+    cwd = realpathSync.native(opts.cwd ?? homedir());
+  } catch {
+    return { ok: false, detail: "Terminal working directory is unavailable" };
+  }
+  const result = spawnSession(opts.sessionId, null, {
+    ...opts,
+    cwd,
+    historyKey: remoteHistoryKey(opts.sessionId),
+  });
+  const session = sessions.get(opts.sessionId);
+  if (result.ok && session) {
+    try {
+      historyStore?.rememberRemote({
+        id: opts.sessionId,
+        cwd: session.cwd,
+        startedAt: session.startedAt,
+      });
+    } catch (error) {
+      dlog("main", "pty.remote.history.error", { error: String(error) });
+    }
+    remoteCatalogChanged();
+  }
+  return result;
 }
 
 /** Attach a remote viewer; returns the scrollback to replay before live output. */
@@ -647,11 +775,17 @@ export function ptyAttachRemote(
   return { info: info(sessionId, s), replay: s.buffer };
 }
 
+function restoreActiveViewer(sessionId: string, session: Session): void {
+  const next = session.webContents ? OWNER_SIZE_KEY : [...session.remotes.keys()].at(-1);
+  if (next) applyClientSize(sessionId, session, next);
+  else session.activeKey = undefined;
+}
+
 export function ptyDetachRemote(sessionId: string, key: string): void {
   const s = sessions.get(sessionId);
   if (!s || !s.remotes.delete(key)) return;
   s.sizes.delete(key);
-  if (s.activeKey === key) s.activeKey = s.webContents ? OWNER_SIZE_KEY : undefined;
+  if (s.activeKey === key) restoreActiveViewer(sessionId, s);
   notifyRemoteViewers(sessionId, s);
 }
 
@@ -663,10 +797,13 @@ export function ptyPruneRemoteViewers(keep: (key: string) => boolean): void {
       if (keep(key)) continue;
       s.remotes.delete(key);
       s.sizes.delete(key);
-      if (s.activeKey === key) s.activeKey = s.webContents ? OWNER_SIZE_KEY : undefined;
+      if (s.activeKey === key) s.activeKey = undefined;
       changed = true;
     }
-    if (changed) notifyRemoteViewers(id, s);
+    if (changed) {
+      if (!s.activeKey) restoreActiveViewer(id, s);
+      notifyRemoteViewers(id, s);
+    }
   }
 }
 

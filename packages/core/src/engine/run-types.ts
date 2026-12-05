@@ -6,6 +6,13 @@ import type { EngineConfig, EngineResult } from "./types.js";
 import type { LiveChildState } from "../tool-system/builtin/agent-registry.js";
 import type { LegacyPetWorkspaceOption } from "../types.js";
 import type { SessionMessageTarget } from "../session/session-message.js";
+import type { RegisteredTool } from "../types.js";
+import type { BuiltinToolFn } from "../tool-system/builtin/index.js";
+
+export interface RunToolRegistration {
+  definition: RegisteredTool;
+  execute: BuiltinToolFn;
+}
 
 /**
  * Open string id naming a registered {@link RunBehaviorProfile}. The literal
@@ -25,6 +32,8 @@ export type RunBehaviorMode = string;
 export interface RunBehaviorProfile {
   /** Profile-owned diagnostic event emitted for foreground provider dispatches when locally enabled. */
   contextSizeEvent?: string;
+  /** A verified full-history archive can bound model replay while audit readers keep every event. */
+  transcriptReplay?: "full" | "after-archive";
   id: string;
   /** Default context policy; explicit Engine/settings choices take precedence. */
   contextStrategy?: "summary" | "notes";
@@ -82,6 +91,8 @@ export interface RunBehaviorProfile {
    * and profileParams.runtimeContext (a string) are present.
    */
   runtimeContextTag?: string;
+  /** Optional owner-configured, bounded section shared by all turns using these preferences. */
+  stableContextTag?: string;
   /** Heading line above the runtime-context block. */
   runtimeContextHeading?: string;
   /**
@@ -131,6 +142,8 @@ export interface EngineRunOptions {
   pendingHostInput?: (
     signal?: AbortSignal,
   ) => Promise<{ input: string } | { cancelled: true }> | undefined;
+  /** Host-owned implementations discarded with this turn. */
+  registeredRunTools?: readonly RunToolRegistration[];
   /** The top-level loop now accepts steering for this exact run. */
   onSteerReady?: () => void;
   /** Host-resolved configured text connection, immutable for this run. */

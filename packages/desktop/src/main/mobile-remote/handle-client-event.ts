@@ -103,7 +103,7 @@ export interface OrchestratorCtx {
   uploads: MobileUploadService;
   roomManager?: RoomManager;
   roomHistory?: import("../../shared/room-history.js").RoomHistoryAccess;
-  approvalBridge?: Pick<ApprovalBridge, "respond" | "pendingRequests">;
+  approvalBridge?: Pick<ApprovalBridge, "respond" | "pendingRequests" | "pendingToolIdsByRoom">;
   pendingApprovals: Pick<MobileApprovalAccess, "find">;
   transcriptSubscriptions?: TranscriptSubscriptionManager;
   getBridge: () => AgentBridge | null;
@@ -753,7 +753,7 @@ export async function handleClientEvent(
           return submitMobileHistoryWrite(
             assertHistoryCurrent,
             bridge,
-            { origin: "mobile", producer: "mobile-chat" },
+            { origin: "mobile", producer: "mobile-chat", mirrorMobileChat: true },
             request,
             externalTarget?.submit,
           );

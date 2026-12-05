@@ -39,6 +39,8 @@ export interface WorkerFrameMeta {
   origin: "renderer" | "mobile" | "host" | "serve";
   /** Producer label for logs and audits. It is never an authorization input. */
   producer: string;
+  /** The native mobile gateway has admitted this user turn for display in the workbench. */
+  mirrorMobileChat?: true;
 }
 
 export interface WorkerExitInfo {

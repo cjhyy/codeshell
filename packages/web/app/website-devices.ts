@@ -52,7 +52,11 @@ export function parseWebsiteComputers(value: unknown, accountOrigin: string): We
 
 /** A one-use relay claim is the only credential allowed in this navigation.
  * Account cookies stay on their original path and no root bearer is requested. */
-export function websiteComputerClaim(value: unknown, host: WebsiteComputer): string {
+export function websiteComputerClaim(
+  value: unknown,
+  host: WebsiteComputer,
+  client: "browser" | "native-app" = "browser",
+): string {
   const claim = value as {
     hostId?: unknown;
     publicOrigin?: unknown;
@@ -70,14 +74,15 @@ export function websiteComputerClaim(value: unknown, host: WebsiteComputer): str
   )
     throw new Error("电脑连接授权无效，请重新打开。");
   const target = new URL(claim.claimUrl);
+  const path = client === "native-app" ? "/__relay/claim/native" : "/__relay/claim";
   if (
     target.origin !== host.publicOrigin ||
     target.username ||
     target.password ||
-    target.pathname !== "/__relay/claim" ||
+    target.pathname !== path ||
     target.search ||
     !TICKET.test(target.hash.slice(1)) ||
-    target.href !== `${host.publicOrigin}/__relay/claim#${target.hash.slice(1)}`
+    target.href !== `${host.publicOrigin}${path}#${target.hash.slice(1)}`
   )
     throw new Error("电脑连接授权无效，请重新打开。");
   return target.href;

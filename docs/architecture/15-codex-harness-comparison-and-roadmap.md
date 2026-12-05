@@ -309,6 +309,8 @@ CodeShell 已经有 default、acceptEdits、dontAsk、bypassPermissions、auto �
 
 当前实现明确说明只有 spawned shell 位于 OS 沙箱中，Engine 本身不在沙箱中，Edit/Write 由应用层权限保护；`auto` 找不到后端时会警告并降级到 off（`packages/core/src/tool-system/sandbox/index.ts:1`、`:16`）。这个设计可以继续存在，但必须成为协议和 UI 可观察的安全事实。
 
+桌面「设置 → 沙箱 → 权限配置」提供「离线 Bash 沙箱」。写入 `sandbox.profile: "offline-shell"` 后，Bash 及其后台任务使用禁网的 OS 沙箱。找不到 Seatbelt 或 Bubblewrap 时，本轮拒绝启动。全局配置对所有项目生效，项目配置可对当前项目启用。工具结果继续显示实际沙箱后端和网络策略。
+
 ## 10. P1：MCP、Skills 与客户端托管工具
 
 ### 10.1 MCP
@@ -362,6 +364,17 @@ CodeShell 已有 `Engine.registerCustomTool` 和 `SessionToolHost`，底层权�
 - request 带 clientId、sessionId、turnId、itemId 和 deadline，支持取消、超时、重复响应去重；
 - owner 断线时请求 fail closed；所有权转移必须重新授权，不能由新订阅者自动接管；
 - 审批 UI 显示实际执行客户端、工具来源和授权 scope。
+
+原生 AgentServer 已支持连接级 `clientToolGrant`。宿主配置客户端名称和允许的
+Session，连接上的客户端通过 `AgentClient.run({ sessionId, task, clientTools })`
+为当前 Turn 声明工具。SDK 的 `createServer` 接收该授权，`createClient` 接收
+`handleClientTool(call, signal)`。工具名称使用 `Client_` 前缀，输入采用关闭额外字段的
+JSON Schema，输出使用有大小限制的 `{ content: [{ type: "text", text }] }`。
+
+ToolExecutor 在每次调用前向当前会话所属的连接请求单次批准。服务端对照连接、
+会话、轮次、工具 Item 和截止时间处理回复。取消、撤权或断开后，迟到的回复会被丢弃。
+动态工具随 Turn 结束释放，工具定义也不会进入会话的持久缓存目录。移动端、Panel App
+和普通远程连接需要宿主显式授予能力才能声明工具。
 
 ## 11. 不应照搬的部分
 

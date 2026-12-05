@@ -9,6 +9,8 @@
  * `useRemoteApp`. The browser default keeps existing callers unchanged.
  */
 
+import type { AccountRelayBootstrapResult } from "./accountRelayBootstrap.js";
+
 /** Synchronous key/value storage. Native shells hydrate it before mounting. */
 export interface RemoteKeyValueStore {
   getItem(key: string): string | null;
@@ -30,8 +32,13 @@ export interface RemoteLifecycleHandlers {
 export interface RemotePlatform {
   /** `http(s)://host[:port]` of the Host serving `/ws` and `/api/mobile/*`. */
   hostOrigin(): string;
-  /** Whether the account-relay cookie bootstrap applies (browser on https). */
+  /** Whether to bootstrap an account relay session before connecting. */
   accountRelay(): boolean;
+  nativeAccountRelay?: {
+    load(signal: AbortSignal, renew: boolean): Promise<AccountRelayBootstrapResult>;
+    logout(): Promise<void>;
+  };
+  openWebSocket?: (url: string) => WebSocket;
   storage(): RemoteKeyValueStore | undefined;
   isHidden(): boolean;
   subscribeLifecycle(handlers: RemoteLifecycleHandlers): () => void;

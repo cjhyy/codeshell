@@ -940,7 +940,7 @@ flowchart LR
 
 - `@cjhyy/code-shell-chat`，`type: module`，`engines.node >=20.10`，描述：_A standalone, transport-agnostic multi-channel chat gateway for Node.js and Bun._
 - **不依赖任何 `@cjhyy/*` 包**——与 CodeShell 的唯一耦合是 loopback HTTP 控制协议（`protocol.ts`）。
-- 第三方 SDK（精确版本钉死）：`@larksuiteoapi/node-sdk 1.71.0`、`@slack/socket-mode 2.0.7`、`@slack/web-api 7.19.0`、`@wecom/aibot-node-sdk 1.0.7`、`botbuilder 4.23.3`（Teams）、`dingtalk-stream 2.1.6-beta.1`、`discord.js 14.26.5`、`qrcode 1.5.4`、`ipaddr.js`、`undici`、`ws 8.23.0`（Mattermost）。
+- 第三方 SDK（精确版本钉死）：`@larksuiteoapi/node-sdk 1.71.0`、`@slack/socket-mode 2.0.7`、`@slack/web-api 7.19.0`、`@wecom/aibot-node-sdk 1.0.7`、`@microsoft/teams.apps` 和 `@microsoft/teams.api` 2.0.12（Teams）、`dingtalk-stream 2.1.6-beta.1`、`discord.js 14.26.5`、`qrcode 1.5.4`、`ipaddr.js`、`undici`、`ws 8.23.0`（Mattermost）。
 - 脚本：`build`、`typecheck`、`test: bun test src`。
 
 ### 7.2 exports
@@ -993,7 +993,7 @@ CodeShell Desktop 从「凭证 → Link → CodeShell Chat Gateway」管理网�
 | `mattermost.ts`             |    213 | REST v4 + `/api/v4/websocket`                                                                                                                                                                                                                                      |
 | `line.ts`                   |    152 | Webhook `/webhooks/line`（`x-line-signature` HMAC-SHA256），Push API                                                                                                                                                                                               |
 | `whatsapp.ts`               |    314 | Webhook `/webhooks/whatsapp`（`x-hub-signature-256`、`hub.verify_token` 握手），Graph API                                                                                                                                                                          |
-| `teams.ts`                  |    314 | Webhook `/webhooks/teams`，botbuilder `CloudAdapter` + `ConfigurationBotFrameworkAuthentication`（JWT）                                                                                                                                                            |
+| `teams.ts`                  |    314 | Webhook `/webhooks/teams`，Microsoft Teams SDK `HttpServer`（JWT）                                                                                                                                                            |
 | `vendor.d.ts`               |      6 | 第三方类型补丁                                                                                                                                                                                                                                                     |
 
 ## 9. 关键抽象与函数
@@ -1121,7 +1121,7 @@ descriptor 默认 `~/.code-shell/im-gateway/desktop-control.json`（`config.ts:1
 | Mattermost | `MattermostAdapter` `mattermost.ts:38` | REST v4 + `/api/v4/websocket` `run` `:48`              | `posted` 事件                                                                                | 先上传文件再发 post `send` `:62`                                        | `channel_type==="D"`                                 | 原子组合                                                                                                                                                                     |
 | LINE       | `LineAdapter` `line.ts:22`             | **Webhook** `/webhooks/line` `handleWebhook` `:36`     | `x-line-signature` HMAC-SHA256（`timingSafeEqual` `:144-151`）；内容 `api-data.line.me`      | Push API `api.line.me/v2/bot/message/push` `send` `:112`                | `source.type==="user"`                               | 仅文本出站                                                                                                                                                                   |
 | WhatsApp   | `WhatsAppAdapter` `whatsapp.ts:54`     | **Webhook** `/webhooks/whatsapp` `handleWebhook` `:72` | GET `hub.verify_token` 握手（`:289-295`）；POST `x-hub-signature-256`（`:87`、`:305-313`）   | Graph API `/<phoneNumberId>/messages`、`/media` `send` `:123`           | `!message.group_id`                                  |                                                                                                                                                                              |
-| Teams      | `TeamsAdapter` `teams.ts:41`           | **Webhook** `/webhooks/teams` `handleWebhook` `:72`    | botbuilder `CloudAdapter` + `ConfigurationBotFrameworkAuthentication` 校验 Bot Framework JWT | `send` `:159`（只支持 inline data-URI 图片 ≤1MiB）                      | `conversationType==="personal"`                      | 原子组合                                                                                                                                                                     |
+| Teams      | `TeamsAdapter` `teams.ts:41`           | **Webhook** `/webhooks/teams` `handleWebhook` `:72`    | Microsoft Teams SDK `HttpServer` 校验 Bot Framework JWT | `send` `:159`（只支持 inline data-URI 图片 ≤1MiB）                      | `conversationType==="personal"`                      | 原子组合                                                                                                                                                                     |
 
 ## 10. 核心调用链（chat）
 
@@ -1188,7 +1188,7 @@ sequenceDiagram
 6. **媒体下载 SSRF 防护是字面量级**：`assertSafeMediaUrl`（`media.ts:141`）拒绝非 HTTPS、`localhost/.local/.internal`、私网 IP 字面量，跨源重定向剥离 `authorization/cookie`；但**不做 DNS 解析后的地址校验**，解析到私网的公网域名不会被拦截。
 7. **控制面信任根**：descriptor 文件（0600，owner-only 读取校验）里的 64-hex token + `127.0.0.1` 限定；同机任意能读该文件的进程即拥有 Desktop 控制权（打开公网隧道、与 Mimi 对话）。
 8. **网关实例互斥**：使用 `gateway.lock`；锁的 stale 判断基于 `process.kill(pid,0)`，pid 复用时可能误判为仍在运行（需手动删除锁）。
-9. **Webhook 安全**：LINE/WhatsApp 用 HMAC + `timingSafeEqual`，WhatsApp GET 握手比对 `verifyToken`，Teams 交给 botbuilder JWT 校验；`WebhookIngressServer` 默认只绑 `127.0.0.1:8787`，对外需 `renderWebhookIngress` 生成的 Caddy/Nginx 只转发三个 webhook 路径。
+9. **Webhook 安全**：LINE/WhatsApp 用 HMAC + `timingSafeEqual`，WhatsApp GET 握手比对 `verifyToken`，Teams 交给 Microsoft Teams SDK 校验 Bot Framework JWT；`WebhookIngressServer` 默认只绑 `127.0.0.1:8787`，对外需 `renderWebhookIngress` 生成的 Caddy/Nginx 只转发三个 webhook 路径。
 10. **自然语言不做正则意图**：只有显式 `/open /close /status` 被短路，其它全部交给 Mimi（与用户记忆“不要用正则匹配散文”一致，`gateway.ts:118-126`）。
 11. **“离开 Session”由宿主决定**：`bound-session-chat.ts` 头注释强调 `/mimi` 退出不能依赖模型，保证 Session 卡死时可脱身；超时视为“可能已接受”，交给 inbox 重试而**不**同时转给 Mimi，避免双重处理。
 12. **配置文件权限硬校验**：非 0600 直接拒绝启动（`config.ts:308-313`）；Windows 跳过该检查。

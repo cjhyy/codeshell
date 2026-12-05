@@ -90,6 +90,7 @@ export interface PetNoticeWiringDeps {
   /** The durable gateway outbox every IM notice is written to (route and owner alike). */
   outbox: PetNoticeOutbox;
   /** Native desktop notification (`DesktopNotifier.notify`); click opens `sessionId`. */
+  notifyPhone?(kind: "approval" | "reminder", id: string): void;
   notifyDesktop(input: DesktopNotificationInput): Promise<unknown>;
   /** The user settings object (raw); only `pet.notifications` is read. */
   readSettings(): unknown;

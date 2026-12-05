@@ -37,8 +37,15 @@ export interface LegacyLinkCleanupEntry {
   remote: boolean;
 }
 
-function candidates(store: CredentialStore, scope: "full" | "project") {
-  const layers: CredentialScope[] = scope === "full" ? ["user", "project"] : ["project"];
+interface LegacyLinkCleanupOptions {
+  store: CredentialStore;
+  scope: "full" | CredentialScope;
+  /** All operation roots sharing these credentials, including custom SDK roots. */
+  operationRoots: readonly string[];
+}
+
+function candidates(store: CredentialStore, scope: LegacyLinkCleanupOptions["scope"]) {
+  const layers: CredentialScope[] = scope === "full" ? ["user", "project"] : [scope];
   return layers.flatMap((layer) => {
     const result = store.listLayerWithStatus(layer);
     if (!result.readable) throw new Error("Legacy Link credential layer is unreadable");
@@ -50,7 +57,10 @@ function candidates(store: CredentialStore, scope: "full" | "project") {
 }
 
 /** No secrets, labels, private account identity or credential bytes in the preview. */
-export function previewLegacyLinkCleanup(store: CredentialStore, scope: "full" | "project") {
+export function previewLegacyLinkCleanup(
+  store: CredentialStore,
+  scope: LegacyLinkCleanupOptions["scope"],
+) {
   return candidates(store, scope).map(
     ({ credential, scope }): LegacyLinkCleanupEntry => ({
       id: credential.id,
@@ -66,27 +76,46 @@ export function previewLegacyLinkCleanup(store: CredentialStore, scope: "full" |
  * Deletes selected old records, never ledgers, sessions, files or external CLI logins.
  * Existing private remote retirement custody survives and remains retryable by the Host.
  */
-export function cleanupLegacyLinkConnections(options: {
-  store: CredentialStore;
-  scope: "full" | "project";
-  /** All operation roots sharing these credentials, including custom SDK roots. */
-  operationRoots: readonly string[];
-  /** Host must fence/cancel users of the old records before returning. CLI is offline. */
-  onDisabled?: () => void;
-}): {
-  removed: LegacyLinkCleanupEntry[];
-  changed: LegacyLinkCleanupEntry[];
-  remoteCleanupPending: number;
-} {
+export function cleanupLegacyLinkConnections(
+  options: LegacyLinkCleanupOptions & {
+    /** Synchronous hook for an offline maintenance caller. */
+    onDisabled?: () => void;
+  },
+) {
+  const cleanup = disableLegacyLinks(options);
+  options.onDisabled?.();
+  return cleanup.finish();
+}
+
+/** The Host must settle every admitted operation using the disabled entries before resolving. */
+export async function cleanupLegacyLinkConnectionsOnline(
+  options: LegacyLinkCleanupOptions & {
+    drainDisabledConnections(entries: readonly LegacyLinkCleanupEntry[]): Promise<void>;
+  },
+) {
+  const cleanup = disableLegacyLinks(options);
+  if (cleanup.disabled.length) await options.drainDisabledConnections(cleanup.disabled);
+  return cleanup.finish();
+}
+
+/** The returned plan holds the exact disabled records across detached store commits. */
+export function disableLegacyLinks(
+  options: LegacyLinkCleanupOptions & { ids?: ReadonlySet<string> },
+) {
   if (!options.operationRoots.length)
     throw new Error("Operation roots are required for Link cleanup");
-  const selected = candidates(options.store, options.scope);
+  const selected = candidates(options.store, options.scope).filter(
+    ({ credential }) => !options.ids || options.ids.has(credential.id),
+  );
   const ledgers = options.operationRoots.map((root) => new OperationLedger(root));
   for (const ledger of ledgers)
     ledger.setConflictScopeResolver("github", GITHUB_OPERATION_CONFLICT_SCOPE);
-  // Durable proof is independent of old connection records; unknown identities fence a provider.
-  for (const provider of new Set(selected.map(({ credential }) => credential.meta!.linkProvider!)))
-    for (const ledger of ledgers) ledger.protectUnresolvedWrites(provider);
+  const providers = new Set(selected.map(({ credential }) => credential.meta!.linkProvider!));
+  const protectWrites = () => {
+    for (const provider of providers)
+      for (const ledger of ledgers) ledger.protectUnresolvedWrites(provider);
+  };
+  protectWrites();
   const disabled: typeof selected = [];
   const changed: LegacyLinkCleanupEntry[] = [];
   const entry = (credential: Credential, scope: CredentialScope): LegacyLinkCleanupEntry => ({
@@ -106,25 +135,37 @@ export function cleanupLegacyLinkConnections(options: {
       disabled.push({ scope: item.scope, credential: next });
     else changed.push(entry(item.credential, item.scope));
   }
-  options.onDisabled?.();
-  const removed: LegacyLinkCleanupEntry[] = [];
-  for (const { credential, scope } of disabled) {
-    const remote = isRemoteLinkCredential(credential);
-    // Project removal and user custody are separate writes. A failed removal leaves an
-    // active matching grant, which the existing retirement claim refuses to revoke.
-    if (remote && scope === "project")
-      options.store.stageRemoteLinkRetirement(credential, Date.now());
-    if (
-      options.store.compareAndSwap(
-        scope,
-        credential.id,
-        credential,
-        null,
-        remote && scope === "user" ? { retireExpected: true, now: Date.now() } : undefined,
-      )
-    )
-      removed.push(entry(credential, scope));
-    else changed.push(entry(credential, scope));
-  }
-  return { removed, changed, remoteCleanupPending: options.store.remoteLinkRetirementCount() };
+  return {
+    disabled: disabled.map(({ credential, scope }) => entry(credential, scope)),
+    finish(store = options.store) {
+      // An admitted write may have become unresolved while its connection was being disabled.
+      protectWrites();
+      const removed: LegacyLinkCleanupEntry[] = [];
+      const conflicts = [...changed];
+      for (const { credential, scope } of disabled) {
+        const remote = isRemoteLinkCredential(credential);
+        // Project removal and user custody are separate writes. A failed removal leaves an
+        // active matching grant, which the existing retirement claim refuses to revoke.
+        if (remote && scope === "project") store.stageRemoteLinkRetirement(credential, Date.now());
+        if (
+          store.compareAndSwap(
+            scope,
+            credential.id,
+            credential,
+            null,
+            remote && scope === "user" ? { retireExpected: true, now: Date.now() } : undefined,
+          )
+        )
+          removed.push(entry(credential, scope));
+        else conflicts.push(entry(credential, scope));
+      }
+      return {
+        removed,
+        changed: conflicts,
+        remoteCleanupPending: store.remoteLinkRetirementCount(),
+      };
+    },
+  };
 }
+
+export { linkExecutionFence } from "./execution-fence.js";

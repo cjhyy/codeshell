@@ -56,6 +56,9 @@ const expectedRuntimeExportsByPartition = {
     "isLegacyLinkConnection",
     "previewLegacyLinkCleanup",
     "cleanupLegacyLinkConnections",
+    "cleanupLegacyLinkConnectionsOnline",
+    "disableLegacyLinks",
+    "linkExecutionFence",
   ],
   "model-request-boundary": [
     "ModelRequestKeyStore",
@@ -333,6 +336,7 @@ const expectedRuntimeExportsByPartition = {
     "computeEffectiveDisabledLists",
   ],
   hostAssembly: [
+    "composeRunSystemPrompt",
     "validatePluginComposerSvg",
     "pluginHookDiagnostics",
     "installPluginFromPath",
@@ -403,6 +407,7 @@ const hostOnlySamples = [
   ...expectedRuntimeExportsByPartition.linkHostServices,
   ...expectedRuntimeExportsByPartition.sessionUsageAccounting,
   ...expectedRuntimeExportsByPartition.sessionContextPrivacy,
+  "composeRunSystemPrompt",
   "acquireWorkspaceWriteLock",
   "backupOutputJournal",
   "restoreOutputJournalBackup",
@@ -663,6 +668,7 @@ describe("core public/internal export contract", () => {
     const operations = await import("./index.operations.js");
     const expected = [
       "GITHUB_OPERATION_CONFLICT_SCOPE",
+      "OperationErrorBudget",
       "ScopedRunLedger",
       "isOperationLedgerRequest",
       "readProtectedOperationKey",

@@ -151,7 +151,10 @@ export class MobileOutputClient {
 
   begin(sessionId: string): boolean {
     if (!this.enabled) return false;
-    this.cancel();
+    // The select replaces the Host read. A separate cancel on the same chat
+    // would also revoke its fresh command grant before the first turn is saved.
+    const previous = this.selection ?? this.legacyHostSelection;
+    this.cancel(previous?.sessionId !== sessionId);
     const selection: Selection = {
       id: `recovery-${this.auth}-${++this.sequence}`,
       sessionId,

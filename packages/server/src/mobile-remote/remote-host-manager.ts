@@ -1,3 +1,4 @@
+import { MobilePushGateway } from "./push-gateway.js";
 import { stampApprovalClock } from "./approval-clock.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { networkInterfaces } from "node:os";
@@ -88,6 +89,7 @@ export interface RemoteHostStarted {
 
 export interface RemoteHostManagerOptions {
   devices: TrustedDeviceStore;
+  pushGateway?: MobilePushGateway;
   outputJournal?: boolean;
   /** Enable only when the attached selected-session host implements legacy base pages. */
   legacyBasePages?: boolean;
@@ -145,6 +147,7 @@ export class RemoteHostManager extends EventEmitter {
   private passcode?: AccessPasscode;
   private socketAccessValidity = new WeakMap<WebSocket, () => boolean>();
   private accessSweep?: ReturnType<typeof setInterval>;
+  private readonly push?: MobilePushGateway;
   private readonly accountAccess: AccountRelayAccessGate;
   private accountSocketDevices = new WeakMap<WebSocket, string>();
   /** Where the built mobile app lives (out/mobile). */
@@ -156,6 +159,7 @@ export class RemoteHostManager extends EventEmitter {
 
   constructor(private readonly opts: RemoteHostManagerOptions) {
     super();
+    this.push = opts.pushGateway ?? MobilePushGateway.configured(opts.devices);
     this.accountAccess = new AccountRelayAccessGate(opts.devices, (id) => this.revokeDevice(id));
     // Bundled main is out/main/index.mjs → mobile app is the sibling out/mobile.
     const here = dirname(fileURLToPath(import.meta.url));
@@ -202,6 +206,23 @@ export class RemoteHostManager extends EventEmitter {
         (!requireOrigin && request.headers.origin === undefined)) &&
       request.headers["sec-fetch-site"] !== "cross-site"
     );
+  }
+
+  private nativeRelayRequest(request: IncomingMessage): boolean {
+    return (
+      this.relayRequestOrigin(request) &&
+      request.headers.cookie === undefined &&
+      request.headers["sec-fetch-mode"] === undefined &&
+      request.headers["sec-fetch-site"] === undefined
+    );
+  }
+
+  private captureRelayRequest(request: IncomingMessage, requireOrigin = false) {
+    if (this.nativeRelayRequest(request)) {
+      const native = this.accountAccess.capture(request, "native-app");
+      if (native) return native;
+    }
+    if (this.relayRequestOrigin(request, requireOrigin)) return this.accountAccess.capture(request);
   }
 
   private relayJson(response: ServerResponse, status: number, body: unknown): void {
@@ -322,8 +343,9 @@ export class RemoteHostManager extends EventEmitter {
         req.resume();
         return;
       }
-      if (relay && pathname === "/api/v1/relay/session") {
-        if (req.method === "GET" && this.relayRequestOrigin(req)) {
+      const nativeSession = pathname === "/api/v1/relay/session/native";
+      if (relay && (nativeSession || pathname === "/api/v1/relay/session")) {
+        if (!nativeSession && req.method === "GET" && this.relayRequestOrigin(req)) {
           const credential = this.accountAccess.browserCredential(req);
           this.relayJson(
             res,
@@ -341,7 +363,7 @@ export class RemoteHostManager extends EventEmitter {
         if (
           req.method !== "POST" ||
           !this.accountAccess.available ||
-          !this.relayRequestOrigin(req, true)
+          !(nativeSession ? this.nativeRelayRequest(req) : this.relayRequestOrigin(req, true))
         ) {
           this.relayJson(res, 403, { error: "Account relay session is unavailable" });
           req.resume();
@@ -352,18 +374,33 @@ export class RemoteHostManager extends EventEmitter {
           .then((handoff) => {
             if (!lifetime || lifetime.signal.aborted || lifetime !== this.relayLifetime)
               throw new Error("Relay Host stopped");
-            return this.accountAccess.exchange(handoff);
+            return this.accountAccess.exchange(handoff, nativeSession ? "native-app" : undefined);
           })
           .then((session) => {
-            res.setHeader(
-              "set-cookie",
-              `${ACCOUNT_RELAY_COOKIE}=${session.hostAccessToken}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${Math.max(0, Math.floor((session.expiresAt - Date.now()) / 1000))}`,
-            );
+            if (!nativeSession)
+              res.setHeader(
+                "set-cookie",
+                `${ACCOUNT_RELAY_COOKIE}=${session.hostAccessToken}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${Math.max(0, Math.floor((session.expiresAt - Date.now()) / 1000))}`,
+              );
             this.relayJson(res, 200, session);
           })
           .catch(() =>
             this.relayJson(res, 401, { error: "Account relay handoff expired or invalid" }),
           );
+        return;
+      }
+      if (relay && pathname === "/api/v1/relay/session/native/logout") {
+        if (
+          req.method !== "POST" ||
+          !this.nativeRelayRequest(req) ||
+          !this.accountAccess.capture(req, "native-app")
+        ) {
+          this.relayJson(res, 403, { error: "Account relay session is unavailable" });
+        } else {
+          this.accountAccess.revokeRequest(req, "native-app");
+          this.relayJson(res, 200, { ok: true });
+        }
+        req.resume();
         return;
       }
       if (relay && pathname === "/api/v1/relay/session/logout") {
@@ -383,8 +420,7 @@ export class RemoteHostManager extends EventEmitter {
       const serve = () => {
         // All ordinary routes retain the tunnel passcode gate. Only a Host-verified
         // short-lived Panel asset capability may use independent authorization.
-        const account =
-          relay && this.relayRequestOrigin(req) ? this.accountAccess.capture(req) : undefined;
+        const account = relay ? this.captureRelayRequest(req) : undefined;
         if (!account) {
           if (
             relay &&
@@ -526,11 +562,11 @@ export class RemoteHostManager extends EventEmitter {
           socket.destroy();
           return;
         }
-        if (relay && !this.relayRequestOrigin(req, true)) {
+        const account = relay ? this.captureRelayRequest(req, true) : undefined;
+        if (relay && !account && !this.relayRequestOrigin(req, true)) {
           socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
           return;
         }
-        const account = relay ? this.accountAccess.capture(req) : undefined;
         if (
           !account &&
           ((relay &&
@@ -616,6 +652,26 @@ export class RemoteHostManager extends EventEmitter {
             ws,
             JSON.stringify({ type: "auth.failed", message: "Not authenticated" }),
           );
+          return;
+        }
+        if (event.type === "push.set") {
+          const id = this.authed.get(ws)!;
+          const finish = (ok: boolean) => {
+            if (ws.readyState === ws.OPEN && this.hasSocketAccess(ws) && this.authed.get(ws) === id)
+              this.sendBounded(
+                ws,
+                JSON.stringify({
+                  type: "push.state",
+                  requestId: event.requestId,
+                  state: ok ? (event.registration ? "enabled" : "disabled") : "failed",
+                }),
+              );
+          };
+          if (!this.push || this.opts.devices.isEphemeralDevice(id)) finish(false);
+          else
+            void this.push
+              .register(id, event.registration, event.refresh)
+              .then(finish, () => finish(false));
           return;
         }
         // Authenticated, non-auth event → hand to the main dispatcher, which
@@ -774,9 +830,17 @@ export class RemoteHostManager extends EventEmitter {
         this.opts.nativeModelSelection ||
         this.opts.ccRoomModelSelection ||
         this.turnQueueAdvertised ||
-        this.goalControlsEnabled
+        this.goalControlsEnabled ||
+        (this.push && !this.opts.devices.isEphemeralDevice(device.id))
           ? {
               capabilities: {
+                ...(this.push && !this.opts.devices.isEphemeralDevice(device.id)
+                  ? {
+                      mobilePush: {
+                        enabled: this.opts.devices.pushEnabled(device.id),
+                      },
+                    }
+                  : {}),
                 ...(this.opts.outputJournal ? { outputJournal: 1 as const } : {}),
                 ...(this.opts.nativeModelSelection ? { nativeModelSelection: 1 as const } : {}),
                 ...(this.opts.ccRoomModelSelection ? { ccRoomModelSelection: 1 as const } : {}),
@@ -813,9 +877,17 @@ export class RemoteHostManager extends EventEmitter {
         this.opts.nativeModelSelection ||
         this.opts.ccRoomModelSelection ||
         this.turnQueueAdvertised ||
-        this.goalControlsEnabled
+        this.goalControlsEnabled ||
+        (this.push && !this.opts.devices.isEphemeralDevice(device.id))
           ? {
               capabilities: {
+                ...(this.push && !this.opts.devices.isEphemeralDevice(device.id)
+                  ? {
+                      mobilePush: {
+                        enabled: this.opts.devices.pushEnabled(device.id),
+                      },
+                    }
+                  : {}),
                 ...(this.opts.outputJournal ? { outputJournal: 1 as const } : {}),
                 ...(this.opts.nativeModelSelection ? { nativeModelSelection: 1 as const } : {}),
                 ...(this.opts.ccRoomModelSelection ? { ccRoomModelSelection: 1 as const } : {}),
@@ -836,6 +908,15 @@ export class RemoteHostManager extends EventEmitter {
       };
     }
     return undefined;
+  }
+
+  notifyPairedPhones(kind: "approval" | "reminder", eventId: string, deviceId?: string): void {
+    if (this.started && this.push)
+      void this.push
+        .notify(kind, eventId, deviceId)
+        .catch(() =>
+          this.emit("host-error", new Error("Push notification could not be processed")),
+        );
   }
 
   /** Broadcast a server event to every connected, authenticated mobile socket. */
@@ -917,6 +998,24 @@ export class RemoteHostManager extends EventEmitter {
    *  every authenticated mobile socket. Unauthenticated sockets are skipped so
    *  a half-paired client never sees session output. */
   broadcastRaw(payload: string): void {
+    if (this.push && payload.includes('"agent/approvalRequest"')) {
+      try {
+        const request = JSON.parse(payload);
+        if (
+          request?.method === "agent/approvalRequest" &&
+          typeof request.params?.sessionId === "string" &&
+          typeof request.params.requestId === "string" &&
+          (request.params.expiresAt === undefined || request.params.expiresAt > Date.now())
+        ) {
+          this.notifyPairedPhones(
+            "approval",
+            JSON.stringify([request.params.sessionId, request.params.requestId]),
+          );
+        }
+      } catch {
+        /* Invalid frames cannot register a notice. */
+      }
+    }
     if (!this.hasAuthenticatedOpenClient()) return;
     payload = stampApprovalClock(payload);
     for (const client of this.wss?.clients ?? []) {

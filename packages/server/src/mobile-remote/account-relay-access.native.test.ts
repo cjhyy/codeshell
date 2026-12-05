@@ -95,7 +95,8 @@ host.setAccountRelayAccess({
   redeem:async (handoff) => {
     redeemed++;
     const remaining = handoff === "b".repeat(43) ? 600_400 : handoff === "c".repeat(43) ? 631_000 : handoff === "d".repeat(43) ? -1 : 1200;
-    return {authorizationId:"authorization-a",authorizationKind:"passkey-remote",sourceKind:"device",sourceHostId:"source-host",accountId:"account-a",rootSessionId:"root-a",hostId:"host-a",environmentId:"env-a",leaseId:"lease-a",expiresAt:Date.now()+remaining};
+    const native = ["e".repeat(43), "f".repeat(43)].includes(handoff);
+    return {authorizationId:"authorization-a",authorizationKind:"passkey-remote",...(native ? {sourceKind:"browser",clientKind:"native-app"} : {sourceKind:"device",sourceHostId:"source-host"}),accountId:"account-a",rootSessionId:"root-a",hostId:"host-a",environmentId:"env-a",leaseId:"lease-a",expiresAt:Date.now()+(native ? 10_000 : remaining)};
   },
   listProjects:async () => [{id:"real-project",name:"Actual project",path:"/actual/project"}],
 });
@@ -111,7 +112,9 @@ host.setPublicBaseUrl(origin);
 const request = (pathname, method="GET", headers={}, input, ordinary=false) => new Promise((resolve,reject) => {
   const body = input === undefined ? undefined : JSON.stringify(input);
   const targetOrigin = ordinary ? local.url : origin;
-  const req = http.request((ordinary?local.url:started.url)+pathname, {method,headers:{Host:new URL(targetOrigin).host,Origin:targetOrigin,...(withPasscode?{"X-Access-Passcode":"synthetic-passcode"}:{}),...(body?{"Content-Type":"application/json","Content-Length":Buffer.byteLength(body)}:{}),...headers}}, response => {
+  const requestHeaders = {Host:new URL(targetOrigin).host,Origin:targetOrigin,...(withPasscode?{"X-Access-Passcode":"synthetic-passcode"}:{}),...(body?{"Content-Type":"application/json","Content-Length":Buffer.byteLength(body)}:{}),...headers};
+  if (requestHeaders.Origin === undefined) delete requestHeaders.Origin;
+  const req = http.request((ordinary?local.url:started.url)+pathname, {method,headers:requestHeaders}, response => {
     let text="";
     response.on("data", chunk => text+=chunk);
     response.on("end", () => resolve({status:response.statusCode,headers:response.headers,body:response.headers["content-type"]?.includes("application/json")?JSON.parse(text):text}));
@@ -224,6 +227,29 @@ try {
   assert.equal(skewedRestored.body.expiresAt,skewed.body.expiresAt);
   assert.equal((await request("/api/v1/relay/session","POST",{}, {handoff:"c".repeat(43)})).status,401);
   assert.equal((await request("/api/v1/relay/session","POST",{}, {handoff:"d".repeat(43)})).status,401);
+  const nativePath = "/api/v1/relay/session/native";
+  const nativeHandoff = {handoff:"e".repeat(43)};
+  const noOrigin = {Origin:undefined};
+  assert.equal((await request(nativePath,"POST",{...noOrigin,Cookie:skewedCookie.split(";",1)[0]},nativeHandoff)).status,403);
+  assert.equal((await request(nativePath,"POST",{Origin:"https://other.example.test"},nativeHandoff)).status,403);
+  assert.equal((await request(nativePath,"POST",{"Sec-Fetch-Mode":"cors"},nativeHandoff)).status,403);
+  const native = await request(nativePath,"POST",noOrigin,nativeHandoff);
+  assert.equal(native.status,200);
+  assert.equal(native.headers["set-cookie"],undefined);
+  const nativeHeaders = {...noOrigin,"X-CodeShell-Host-Access":native.body.hostAccessToken};
+  assert.equal((await request("/api/v1/relay/projects","GET",nativeHeaders)).status,200);
+  assert.equal((await request("/api/v1/relay/projects","GET",{...nativeHeaders,Cookie:"other=value"})).status,401);
+  assert.equal((await request("/api/v1/relay/session","POST",{},{handoff:"f".repeat(43)})).status,401);
+  socket = new WebSocket(started.url.replace("http:","ws:")+"/ws",{headers:{
+    Host:new URL(origin).host, "X-CodeShell-Host-Access":native.body.hostAccessToken,
+  }});
+  socket.on("error",()=>{});
+  await once(socket,"open",{signal:AbortSignal.timeout(2000)});
+  assert.equal((await exchange({type:"auth.device",deviceId:native.body.deviceId,secretHash:native.body.secretHash})).type,"auth.ok");
+  const nativeClosed = once(socket,"close",{signal:AbortSignal.timeout(2000)});
+  assert.equal((await request(nativePath+"/logout","POST",nativeHeaders)).status,200);
+  await nativeClosed;
+  assert.equal((await request("/api/v1/relay/projects","GET",nativeHeaders)).status,401);
   console.log(JSON.stringify({ok:true,httpAndWs:true,singleUse:true,expired:true,noPersistentCredential:true}));
 } finally {
   socket?.terminate();

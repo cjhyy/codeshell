@@ -15,6 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
+import { ProjectRegistryError } from "./control-error.js";
 import { acquireProjectControllerLock, type ProjectControllerLock } from "./lock.js";
 import type { ProjectRuntimeRecord } from "./types.js";
 import {
@@ -25,6 +26,8 @@ import {
   type CloudAccountBinding,
   type CloudMultiAccountConfiguration,
 } from "./account-binding.js";
+
+export { ProjectRegistryError } from "./control-error.js";
 
 export type ProjectStatus = "stopped" | "starting" | "running" | "stopping" | "error";
 export interface StoredProject extends ProjectRuntimeRecord {
@@ -98,15 +101,6 @@ function privateFileBytes(file: string, maximum = MAX_STORE_BYTES): Buffer {
     return bytes.subarray(0, size);
   } finally {
     closeSync(fd);
-  }
-}
-
-export class ProjectRegistryError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message);
   }
 }
 

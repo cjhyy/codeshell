@@ -118,6 +118,7 @@ export interface PetNoticeOutletDeps {
   gateway: PetNoticeWiringGateway;
   outbox: PetNoticeOutbox;
   /** Native desktop notification (`DesktopNotifier.notify`); click opens `sessionId`. */
+  notifyPhone?(kind: "approval" | "reminder", id: string): void;
   notifyDesktop(input: DesktopNotificationInput): Promise<unknown>;
   log: (event: string, data: Record<string, unknown>) => void;
 }
@@ -136,6 +137,16 @@ export function createNoticeOutlets(deps: PetNoticeOutletDeps): PetNoticeOutletS
   const ownerTargets = shortLived(() => deps.gateway.listOwnerMessageTargets());
 
   const desktop = (notice: NoticeSubmission, body: string): void => {
+    if (notice.target.kind === "owner") {
+      if (notice.kind === "session.blocked" && notice.requestId)
+        deps.notifyPhone?.(
+          "approval",
+          notice.sessionId
+            ? JSON.stringify([notice.sessionId, notice.requestId])
+            : notice.dedupeKey,
+        );
+      if (notice.kind === "followup.due") deps.notifyPhone?.("reminder", notice.dedupeKey);
+    }
     if (hasDesktopSurface(notice)) return;
     const key = createHash("sha256")
       .update("pet-notice\0")
