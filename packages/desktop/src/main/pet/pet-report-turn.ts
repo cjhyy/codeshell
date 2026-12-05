@@ -4,7 +4,7 @@ import { petContextOriginForSource } from "./pet-context-links.js";
 import {
   contextAssociationFor,
   readPetHostActionRequests,
-  stringifyBoundedPetWorld,
+  boundPetWorld,
   type PetManagerTurnHost,
 } from "./pet-dispatch-helpers.js";
 import type { PetSessionReport, PetSessionReportResult } from "./pet-dispatch-service.js";
@@ -105,7 +105,7 @@ export async function runSessionReportTurn(
       : [],
   );
   const recall = await host.recallWorld(contextInput);
-  const runtimeContext = stringifyBoundedPetWorld({
+  const runtimeContext = boundPetWorld({
     version: snapshot.version,
     generation: snapshot.generation,
     observedAt: snapshot.observedAt,
@@ -174,7 +174,6 @@ export async function runSessionReportTurn(
       injected: true,
       requireExisting: true,
       clientMessageId: `pet-report:${report.reportId}`,
-      petRuntimeContext: runtimeContext,
       profileParams: {
         stableContext,
         runtimeContext,

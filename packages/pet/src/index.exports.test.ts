@@ -29,6 +29,7 @@ describe("Pet package public entry contracts", () => {
     expect(Object.keys(protocolApi).sort()).toEqual([
       "GET_PET_PROJECTION_SNAPSHOT_METHOD",
       "LOCAL_PET_OWNER",
+      "MAX_RUNTIME_CONTEXT_LENGTH",
       "NOTICE_CHANNEL_MAX_LENGTH",
       "NOTICE_EVENTS",
       "NOTICE_NOTE_MAX_LENGTH",
@@ -57,7 +58,9 @@ describe("Pet package public entry contracts", () => {
       "parsePetNoticesQuery",
       "petTriggerChanges",
       "readPetPersonaSettings",
+      "readPetWorldContext",
       "resolvePetPersona",
+      "serializePetWorldJson",
     ]);
     expect(Object.keys(teamApi).sort()).toEqual([
       "DIGITAL_HUMAN_ID_RE",

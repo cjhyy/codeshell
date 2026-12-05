@@ -1,16 +1,17 @@
 /**
  * The durable part of Mimi's world, sent through the context ledger.
  *
- * The host passes these lists in profileParams.ledgerContext (a JSON object).
+ * The host passes structured lists in profileParams.ledgerContext.
  * Each list becomes its own ledger section keyed `capability-mimi-<list>`, so
  * a turn sends only the entries that were added, replaced or removed instead
- * of the whole world. Per-turn facts (message source, this turn's
- * capabilities, wake events, receipts) stay in the per-turn runtime context.
+ * of the whole world. Source status has its own provider. Wake events and
+ * receipts stay in the per-turn runtime context.
  */
 import type {
   CapabilityDynamicContextProvider,
   CapabilityDynamicContextSection,
 } from "@cjhyy/code-shell-core/extension";
+import { readPetWorldContext, serializePetWorldJson } from "./world-json.js";
 
 type CapabilityDynamicContext = Parameters<CapabilityDynamicContextProvider>[0];
 
@@ -45,26 +46,6 @@ const TITLES: Record<MimiLedgerList, string> = {
 
 const ID_FIELDS = ["id", "sessionId", "taskId", "ruleId", "ref"] as const;
 
-let lastInput: string | undefined;
-let lastParsed: Record<string, unknown> | undefined;
-
-function parseLedgerContext(value: unknown): Record<string, unknown> | undefined {
-  if (typeof value !== "string" || value.length > MAX_MIMI_LEDGER_CONTEXT_LENGTH) return undefined;
-  if (value === lastInput) return lastParsed;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(value);
-  } catch {
-    parsed = undefined;
-  }
-  lastInput = value;
-  lastParsed =
-    parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : undefined;
-  return lastParsed;
-}
-
 function entryId(entry: unknown, row: string): string {
   if (entry && typeof entry === "object") {
     for (const field of ID_FIELDS) {
@@ -84,13 +65,13 @@ function sectionFor(list: MimiLedgerList, value: unknown): CapabilityDynamicCont
   const key = sectionKey(list);
   const title = `${TITLES[list]} [${list}]`;
   if (!Array.isArray(value)) {
-    return { key, text: `${title}:\n${JSON.stringify(value).replace(/</g, "\\u003c")}` };
+    return { key, text: `${title}:\n${serializePetWorldJson(value)}` };
   }
   const seen = new Set<string>();
   const items: { id: string; text: string }[] = [];
   for (const entry of value) {
     // Same escaping as the per-turn world: host text never opens a tag.
-    const row = JSON.stringify(entry).replace(/</g, "\\u003c");
+    const row = serializePetWorldJson(entry)!;
     const id = entryId(entry, row);
     if (seen.has(id)) continue;
     seen.add(id);
@@ -115,9 +96,18 @@ function isMimiTurn(context: CapabilityDynamicContext): boolean {
  * the host did send is gone.
  */
 export function mimiWorldLedgerProviders(): CapabilityDynamicContextProvider[] {
+  // All list providers share the run's parameter object. Decode and bound it once.
+  const perRun = new WeakMap<
+    Readonly<Record<string, unknown>>,
+    Readonly<Record<string, unknown>> | undefined
+  >();
   return MIMI_LEDGER_LISTS.map((list) => (context: CapabilityDynamicContext) => {
     if (!isMimiTurn(context)) return undefined;
-    const world = parseLedgerContext(context.runParams?.ledgerContext);
+    const params = context.runParams;
+    if (params && !perRun.has(params)) {
+      perRun.set(params, readPetWorldContext(params.ledgerContext, MAX_MIMI_LEDGER_CONTEXT_LENGTH));
+    }
+    const world = params && perRun.get(params);
     if (!world) return { key: sectionKey(list), unchanged: true };
     if (!Object.prototype.hasOwnProperty.call(world, list)) return undefined;
     return sectionFor(list, world[list]);
