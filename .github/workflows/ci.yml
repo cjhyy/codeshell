@@ -479,6 +479,7 @@ jobs:
           packages/core/src/engine/request-context-sizes.test.ts
           packages/core/src/engine/rollover-context.test.ts
           packages/core/src/engine/run-context-ledger-mcp-health.test.ts
+          packages/core/src/engine/run-context-ledger-repack.test.ts
           packages/core/src/engine/run-context-ledger-scope.test.ts
           packages/core/src/engine/run-context-ledger-snapshot-only.test.ts
           packages/core/src/engine/run-context.test.ts
