@@ -17,6 +17,7 @@ import { roomSettingsState, openRoomSettings } from "../../main/cc-room/room-set
 import type { ApprovalDecision } from "../../main/cc-room/approval-bridge.js";
 import type { createOwnedRooms } from "./runtime.js";
 import type { CcRoomSettingsRequest, MobilePermissionMode } from "../../shared/mobile-remote.js";
+import type { WorkbenchRoomEdits } from "../../shared/workbench-rooms.js";
 type Owned = ReturnType<typeof createOwnedRooms>;
 export type WorkbenchRoomCall =
   | { op: "list" }
@@ -36,8 +37,9 @@ export type WorkbenchRoomCall =
       settings?: CcRoomSettingsRequest;
     }
   | { op: "linked"; sessionId: string; cwd: string; kind: RoomKind; source?: unknown }
+  | ({ op: "takeOver" } & WorkbenchRoomEdits["rooms/takeOverLinkedSession"]["input"])
   | {
-      op: "takeOver" | "subscribe";
+      op: "subscribe";
       roomId: string;
       sessionId: string;
       cwd: string;

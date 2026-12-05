@@ -138,6 +138,13 @@ test("unowned live controls require an owner while new runs pass only after chec
   expect(() =>
     methods.get("agent/query")!.sessionId!({ type: "config_set", sessionId: id }),
   ).toThrow();
+  expect(methods.get("agent/query")!.sessionId!({ type: "permission_profile", sessionId: id })).toBe(id);
+  await expect(
+    methods.get("agent/query")!.run(ctx, { type: "permission_profile", sessionId: id }),
+  ).rejects.toThrow();
+  expect(() => methods.get("agent/query")!.sessionId!({
+    type: "permission_profile", sessionId: id, cwd: "/another-project",
+  })).toThrow();
   expect(() => methods.get("agent/configure")!.sessionId!({ credentials: [] })).toThrow();
 });
 

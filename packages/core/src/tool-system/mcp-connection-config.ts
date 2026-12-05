@@ -47,7 +47,7 @@ export function snapshotMcpConnectionConfig(config: MCPServerConfig): McpConnect
     // declarations that differ only here must not share a transport. Added
     // only when set so existing identities stay unchanged.
     ...(snapshot.inlineImages === true ? { inlineImages: true } : {}),
-    ...(snapshot.elicitation === "form" ? { elicitation: "form" } : {}),
+    ...(snapshot.elicitation ? { elicitation: snapshot.elicitation } : {}),
   };
   const identity = createHash("sha256").update(JSON.stringify(declaration)).digest("hex");
   return { identity, config: snapshot };

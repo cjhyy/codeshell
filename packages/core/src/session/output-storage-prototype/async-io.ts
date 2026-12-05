@@ -47,6 +47,7 @@ import {
   reservePath,
   type FixtureIOHooks,
 } from "./lease-fs.js";
+import { stampOutputFileStats } from "../output-journal-file-stamp.js";
 
 const MARKER = ".codeshell-output-storage-fixture";
 const MAGIC = "non-activated-producer-output-storage-prototype-v1\n";
@@ -249,12 +250,12 @@ async function namedFile(path: string, handle: FileHandle): Promise<void> {
 }
 async function stamp(handle: FileHandle): Promise<string> {
   const stat = await handle.stat({ bigint: true });
-  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  return stampOutputFileStats(stat);
 }
 async function namedWriterStamp(path: string): Promise<string> {
   const stat = await fsp.lstat(path, { bigint: true });
   if (!stat.isFile() || stat.isSymbolicLink()) fail("Final writer binding requires a regular file");
-  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  return stampOutputFileStats(stat);
 }
 async function readBounded(path: string, limit: number, resource: Resources = {}): Promise<Buffer> {
   const handle = await regular(path, constants.O_RDONLY, resource);
@@ -622,12 +623,12 @@ export function snapshotAsyncJournal(
     await context.custody.assertCurrent();
     await namedFile(join(lease.directory, "output-journal.jsonl"), handle);
     const after = await handle.stat({ bigint: true });
-    const stamp = (value: typeof stat) =>
-      `${value.dev}:${value.ino}:${value.size}:${value.mtimeNs}:${value.ctimeNs}`;
-    if (stamp(stat) !== stamp(after)) fail("Journal changed while capturing descriptor snapshot");
+    const proof = stampOutputFileStats(stat);
+    if (proof !== stampOutputFileStats(after))
+      fail("Journal changed while capturing descriptor snapshot");
     const snapshot = Object.freeze({
       size: Number(stat.size),
-      stamp: stamp(stat),
+      stamp: proof,
       dev: String(stat.dev),
       ino: String(stat.ino),
       directoryDev: String(directory.dev),

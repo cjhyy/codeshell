@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, expect, test } from "bun:test";
 import { DesktopHostClient, routeLocalProviders } from "./desktop-host-client";
+import { createWorkbenchRooms } from "./workbench-rooms.js";
 import type { DesktopHostStatus } from "./types";
 import { DesktopHostErrors, type RpcRequest } from "../shared/desktop-host-protocol";
 
@@ -111,6 +112,44 @@ test("auxiliary windows and a rolled-back domain use the original IPC handler", 
   expect(routeLocalProviders(client, ipc, "ipc")).toBe(ipc);
   client.disconnect("reconnecting");
   await expect(routeLocalProviders(client, ipc, "host")()).rejects.toThrow("reconnecting");
+});
+
+test("linked Room takeover uses the negotiated Host and never falls back after disconnect", async () => {
+  const { client } = clientWithStatus();
+  const calls: unknown[][] = [];
+  const result = { roomId: "room_fixture", status: "running", mode: "default", cwd: "/registered" };
+  const ipc = {
+    invoke: async (...args: unknown[]) => {
+      calls.push(args);
+      return result;
+    },
+  };
+  const { ccRoom } = createWorkbenchRooms(ipc, client);
+  const args = ["room_fixture", "thread", "/registered", "codex"] as const;
+  // The original handler remains available for a Host that lacks this method.
+  await attach(client);
+  expect(await ccRoom.takeOverLinkedSession(...args)).toEqual(result);
+  expect(calls).toEqual([["ccRoom:takeOverLinkedSession", ...args]]);
+
+  const method = "rooms/takeOverLinkedSession";
+  const port = await attach(client, { ...capabilities, methods: [...capabilities.methods, method] });
+  const message = nextRequest(port);
+  const takingOver = ccRoom.takeOverLinkedSession(...args);
+  const request = await message;
+  expect(request).toMatchObject({
+    method,
+    params: { roomId: args[0], sessionId: args[1], cwd: args[2], kind: args[3] },
+  });
+  port.postMessage({ jsonrpc: "2.0", id: request.id, result });
+  expect(await takingOver).toEqual(result);
+
+  const accepted = nextRequest(port);
+  const interrupted = ccRoom.takeOverLinkedSession(...args).catch((error: Error) => error);
+  await accepted;
+  client.disconnect("reconnecting");
+  expect(await interrupted).toMatchObject({ message: expect.stringContaining("delivery is unknown") });
+  await expect(ccRoom.takeOverLinkedSession(...args)).rejects.toThrow("was not sent");
+  expect(calls).toHaveLength(1);
 });
 
 test("a new binding supersedes in-flight replies from the previous port", async () => {

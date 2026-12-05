@@ -20,6 +20,7 @@ import {
   matchesPersistentFileIdentity,
   type PersistentFileIdentity,
 } from "./persistent-file-identity.js";
+import { stampOutputDescriptor as stamp } from "./output-journal-file-stamp.js";
 
 export interface OutputPosition {
   sequence: number;
@@ -78,10 +79,6 @@ function matchesFile(
   return pin.stable !== undefined
     ? matchesPersistentFileIdentity(path, pin.stable, stat)
     : stat.dev === pin.dev && stat.ino === pin.ino;
-}
-function stamp(fd: number): string {
-  const at = fstatSync(fd, { bigint: true });
-  return `${at.dev}:${at.ino}:${at.size}:${at.mtimeNs}:${at.ctimeNs}`;
 }
 function open(path: string, flags: number): number {
   const fd = openSync(

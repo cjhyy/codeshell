@@ -311,6 +311,8 @@ CodeShell 已经有 default、acceptEdits、dontAsk、bypassPermissions、auto �
 
 桌面「设置 → 沙箱 → 权限配置」提供「离线 Bash 沙箱」。写入 `sandbox.profile: "offline-shell"` 后，Bash 及其后台任务使用禁网的 OS 沙箱。找不到 Seatbelt 或 Bubblewrap 时，本轮拒绝启动。全局配置对所有项目生效，项目配置可对当前项目启用。工具结果继续显示实际沙箱后端和网络策略。
 
+工作台可以查看最近一次原生运行的权限配置。记录包括审批模式、Bash 沙箱与网络的请求值和实际值、工具目录以及宿主是否应用了组织要求。SDK 可以通过 `client.query("permission_profile", sessionId)` 读取这条记录。读取已有会话无需启动引擎，也不会执行工具。组织可以在 `settings.managed.json` 中设置 `sandbox.profile: "offline-shell"`，对桌面和其他使用宿主设置的执行入口强制禁网隔离。
+
 ## 10. P1：MCP、Skills 与客户端托管工具
 
 ### 10.1 MCP

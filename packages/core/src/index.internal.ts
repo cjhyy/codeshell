@@ -612,6 +612,7 @@ export {
 export {
   createMcpProbeConnection,
   McpProbeConnectionError,
+  parseMcpElicitationUrl,
 } from "./tool-system/mcp-probe-connection.js";
 
 export type * from "./protocol/output-history-recovery-types.js";

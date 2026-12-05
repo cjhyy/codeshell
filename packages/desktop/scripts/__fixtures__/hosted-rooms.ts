@@ -137,6 +137,9 @@ if (process.argv[3] === "utility") {
   let peer: PrivateHostPeer;
   const rooms = new NativeRooms(() => peer, {
     document: () => doc.signal,
+    workbenchDocument() {
+      throw Error("This fixture uses the native IPC Room path");
+    },
     listBackground: async () => [],
     projects: async () => {},
     remote: {

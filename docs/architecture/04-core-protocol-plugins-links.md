@@ -20,7 +20,7 @@
 
 ### 1.1 模块职责概述
 
-`protocol/` 是 Engine 与一切宿主（TUI、Desktop、headless/TCP worker、SDK 嵌入方、Mobile Remote）之间的唯一正规通道。它做四件事：
+`protocol/` 是 Engine 与一切宿主（TUI、Desktop、headless worker、SDK 嵌入方、Mobile Remote）之间的唯一正规通道。它做四件事：
 
 1. **线协议定义**（`types.ts`）：JSON-RPC 2.0 风格信封（request / response / notification）、`Methods` 方法名表、`ErrorCodes`、所有请求参数/结果类型。
 2. **传输抽象**（`transport.ts`、`tcp-transport.ts`）：3 方法 `Transport` 接口（`send / onMessage / close`），实现有进程内 EventEmitter 对、stdio NDJSON、TCP socket NDJSON。
@@ -172,7 +172,7 @@
 | ------------------------------- | ---------------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `createInProcessTransport()`    | transport.ts:34        | 直接对象（EventEmitter，A.send→B.emit）            | TUI REPL（`tui/src/cli/commands/repl.ts:258`）、TUI headless `run.ts:225`、`createInProcessClient`（`run/EngineRunner.ts:227`）、`skills/isolated-instruction-run.ts:49`、SDK `createServer` 嵌入                       |
 | `StdioTransport`                | transport.ts:76        | NDJSON（readline 每行 `JSON.parse`，坏行静默跳过） | Desktop/Server 的 worker 进程 `cli/agent-server-stdio.ts:391`；对端是 `@cjhyy/code-shell-server` 的 `WorkerBridgeCore`（Desktop `main/agent-bridge.ts:398` 用它 spawn `@cjhyy/code-shell-core/bin/agent-server-stdio`） |
-| `SocketTransport` / `listenTcp` | tcp-transport.ts:25/69 | NDJSON over Duplex                                 | `cli/agent-server-tcp.ts:224`：每个连接一个 `AgentServer`，共享一个 `chatManager`；**无认证，默认绑 127.0.0.1**                                                                                                         |
+| `SocketTransport` / `listenTcp` | tcp-transport.ts:25/69 | NDJSON over Duplex                                 | SDK 嵌入方显式装配时可用                                                                                                         |
 
 没有 WebSocket 实现在 core 内：手机/浏览器走 `@cjhyy/code-shell-server` 的 HTTP+WS（`MobileClientEvent/MobileServerEvent` 是其 DTO，类型放在 core 只为让 web 包不依赖 server 实现）。Desktop renderer 不直接持有 Transport：preload 自己拼 JSON-RPC 行 `ipcRenderer.send("agent:msg", line)`（`desktop/src/preload/index.ts:432`），main 的 `ipcMain.on("agent:msg")`（`agent-bridge.ts:927`）经 `prepareAgentRunMetadata` 重写/校验后写入 worker stdin。
 
@@ -200,7 +200,7 @@
 **公开方法**：
 
 - `close(): Promise<void>`（server.ts:4632）：幂等；`disconnectTransport(…, false)` → 退订 bus → 对所有 manager 的 session `cancelSessionApprovals(…,"session_closed")` → abort legacy run → 拒绝 legacy pending → 清计时器 → 快照 pending decisions → `observeServerClose` → 发 `shutdown` → `transport.close()` → 后台 `closeAllAsync()` 所有 manager + 等 moduleReady + dispose legacy/global engine + `moduleScope.dispose()`；错误聚合为 `AggregateError`。
-- `disconnect(reason)`（server.ts:4730）：只释放本连接的审批所有权和模块 scope，不关共享的 manager（TCP 多连接用）。
+- `disconnect(reason)`（server.ts:4730）：只释放本连接的审批所有权和模块 scope，不关共享的 manager（供共享 manager 的多连接宿主使用）。
 - `getPendingDecisionSnapshot()`（server.ts:4760）：聚合各 observer 的 `snapshotPendingDecisions()`（resolver-free、structuredClone）。
 
 **私有 handler（函数级）**：
@@ -299,7 +299,7 @@ Engine 需要宿主协助时，`AgentServer` 都生成 `requestId = nanoid(12)`�
 
 #### 1.5.7 构造守卫（construction guard）
 
-"protocol construction guard"不是运行时检查，而是 CI/lint 脚本 `scripts/check-no-engine-bypass.sh`（`bun run lint:engine-bypass`）：在 core/tui/desktop 源码中 grep `new Engine(`，只允许白名单：`core/src/engine/engine.ts`（类本身 + 子 agent spawn）、`core/src/protocol/factories.ts`、`tui/src/cli/commands/repl.ts`、`tui/src/cli/commands/run.ts`、`core/src/run/EngineRunner.ts`、`core/src/cli/agent-server-stdio.ts`、`core/src/cli/agent-server-tcp.ts`、`desktop/src/main/dream-service.ts`、`desktop/src/main/automation-host.ts`，测试文件和注释行除外。理由：直接 `new Engine + engine.run` 会绕过 TaskManager 接线、status 通知与进程内运行锁。运行时的配套约束是 `AgentServer` 构造时 `chatManager` 与 `engine` 至少其一（server.ts:590），以及 `Engine.run()` 自身的 `runInProgress` 互斥（engine/engine.ts:1451）。
+"protocol construction guard"不是运行时检查，而是 CI/lint 脚本 `scripts/check-no-engine-bypass.sh`（`bun run lint:engine-bypass`）：在 core/tui/desktop 源码中 grep `new Engine(`，只允许白名单：`core/src/engine/engine.ts`（类本身 + 子 agent spawn）、`core/src/protocol/factories.ts`、`tui/src/cli/commands/repl.ts`、`tui/src/cli/commands/run.ts`、`core/src/run/EngineRunner.ts`、`core/src/cli/agent-server-stdio.ts`、`desktop/src/main/dream-service.ts`、`desktop/src/main/automation-host.ts`，测试文件和注释行除外。理由：直接 `new Engine + engine.run` 会绕过 TaskManager 接线、status 通知与进程内运行锁。运行时的配套约束是 `AgentServer` 构造时 `chatManager` 与 `engine` 至少其一（server.ts:590），以及 `Engine.run()` 自身的 `runInProgress` 互斥（engine/engine.ts:1451）。
 
 ### 1.6 核心调用链
 
@@ -386,7 +386,7 @@ Engine 工具调用 `setSessionMessageRouter` 装入的 `routeSessionMessage` se
 **谁用 protocol（向外）**：
 
 - `@cjhyy/code-shell-core` 公共入口 `index.ts:284–308`：`AgentServer`、`AgentClient`、`createInProcessTransport`、`StdioTransport`、`SocketTransport`、`listenTcp`、`createServer/createClient`、`Methods`、`ErrorCodes`、`RunResult` 等、`mobile-remote-types` 全部类型；`ChatSessionManager/createChatSessionManager/LOCAL_CHAT_IDENTITY`（index.ts:118）。`/internal`：`createInProcessClient`、`ProtocolModelEntry`。`/extension`：`PendingApprovalMetadata`。
-- core 内部：`cli/agent-server-stdio.ts`（Desktop/Server worker）、`cli/agent-server-tcp.ts`（automation TCP）、`run/EngineRunner.ts`、`skills/isolated-instruction-run.ts`。
+- core 内部：`cli/agent-server-stdio.ts`（Desktop/Server worker）、`run/EngineRunner.ts`、`skills/isolated-instruction-run.ts`。
 - `packages/tui`：`cli/commands/repl.ts:258–281`（InProcess + ChatSessionManager maxSessions=4 + AgentServer + AgentClient）、`cli/commands/run.ts:225`（headless）。
 - `packages/desktop`：main 侧 `agent-bridge.ts`（spawn worker，转发 `agent:msg`）、`parseStreamLine.ts`、`agent-run-metadata.ts`（改写/剥离 run 参数）、`mobile-remote-orchestrator.ts`、`pet/pet-dispatch-service.ts`、`panel-app-bridge.ts` 等使用 `Methods`；preload 拼 JSON-RPC 行。
 - `packages/server`：`worker-bridge-core.ts`（transport 无关的 worker 驱动：spawn/framing/correlation）、`serve/headless-server.ts`、`serve/automation-worker.ts`、`mobile-remote/*`（`MobileClientEvent` 校验与派发）、`links/service.ts`、`panels/agent-task-host.ts`。
@@ -396,7 +396,7 @@ Engine 工具调用 `setSessionMessageRouter` 装入的 `routeSessionMessage` se
 ### 1.8 设计要点 / 坑
 
 1. **两种模式并存**：`chatManager`（多 session，所有现代宿主）与 legacy `engine`（`createInProcessClient`/`createServer`）。很多 handler 都写了双路径；legacy 路径审批表是全局的，多 session 路径严格按 `(sessionId, requestId)` 查找，**不回落**。
-2. **严格审批路由**：只要传了 `connectionId` 就要求 approve 回带 `connectionId+sessionId+generation+requestId` 四元组并与 `ApprovalRouter` 当前 owner 匹配；TCP 多连接时每个连接一个 AgentServer、共享 manager，`disconnect()` 只释放本连接所有权。
+2. **严格审批路由**：只要传了 `connectionId` 就要求 approve 回带 `connectionId+sessionId+generation+requestId` 四元组并与 `ApprovalRouter` 当前 owner 匹配；多个 AgentServer 共享 manager 时，`disconnect()` 只释放本连接所有权。
 3. **取消是"成功响应"**：Stop 的 run 回 `RunResult{reason:"aborted_streaming", turnCount:0}`，而不是 `ErrorCodes.Cancelled`（该码目前基本未用）。
 4. **模型切换延迟到 run 边界**：`requestModelSwitch` 忙时只记账；per-session 切换 `persist:false`，不会改写全局默认模型。
 5. **配置热重载去重**：`reloadSettings` 的 patch 按 session 计算（项目级 capabilityOverrides 影响 MCP 合并），整体 JSON 相同则跳过，避免每次自动保存都 `reloadHooks()`。`reloadSettings` 还会 `invalidateSkillCache()`。
@@ -404,7 +404,7 @@ Engine 工具调用 `setSessionMessageRouter` 装入的 `routeSessionMessage` se
 7. **宿主回环的失败语义**：`HostLoopbackFailure` 分类 + 内部取消哨兵；宿主错误文本限 500 字符单行（`boundedHostDetail`），防注入与上下文膨胀；Panel `list` 失败不可报告为"无面板"。
 8. **后台唤醒的竞态**：bus 事件与 run 边界复查两个触发器都可能看到对方 in-flight，因此 `wakeSessionForBackgroundResults` 在忙时**等待** settled 而不是放弃；`wakeupsInFlight` 防重复；`wasCancelledSinceLastTurn` 保证 Stop 优先；空闲回收不杀后台 shell，显式 closeSession 才杀。
 9. **身份隔离**：`resolveIdentity` 存在时 `chatManager` getter 每个请求按连接解析 identity，派生 manager 落盘到 `identities/<id>/sessions`；开启 identity 时禁用跨 session usage 聚合。
-10. **Transport 坏行静默丢弃**：NDJSON 解析失败不回 ParseError，调用方只能超时；`createRequest` 的 id 是进程级自增，不同进程的 client 可能撞 id（各自独立表，无实际冲突）。TCP 传输**无认证**。
+10. **Transport 坏行静默丢弃**：NDJSON 解析失败不回 ParseError，调用方只能超时；`createRequest` 的 id 是进程级自增，不同进程的 client 可能撞 id（各自独立表，无实际冲突）。SDK 的 `listenTcp()` 传输不包含连接认证。
 11. **疑点（需核实）**：`handleRunMulti` 把 `sessionBrief` 与 `operationBatchToken` 放进传给 `enqueueTurn` 的对象（server.ts:1822/1835），但 `TurnOpts`（chat-session.ts）没有这两个字段，`pump()` 调 `engine.run` 时也未转发——多 session 路径下这两个 run 参数看起来会被丢弃，而 legacy 路径（server.ts:2000/2013）会直接传给 `Engine.run`（engine.ts:1622/1755/1807 使用它们）。
 12. **`initialize` 也要等 moduleReady**：只有存在 host activators 时 `handleRequest` 才 await，保证 S1 能在握手中报告模块能力而不与其他请求竞态。
 13. `ErrorCodes` 中 `-32003` 缺号；`Methods.GetPetProjectionSnapshot` / `PetProjectionDelta` 是 CODESHELL.md 明确允许的 pet 残留字符串。
@@ -889,7 +889,7 @@ Marketplace 侧：`marketplaceManager.ts`（clone/refresh/remove/load）、`know
 
 - Hooks：`engine/engine.ts:784` 调 `loadPluginHooks(this.hooks, disabledPlugins, disabledPluginHooks, this.pluginHookScope)`（子 agent 不执行这一步）；设置热重载时在 `engine/engine.ts:622` 再执行一次，此前会先 dispose 掉旧的 `pluginHookScope`。
 - Agents：`engine/engine.ts:285 ...pluginAgentDirs(disabledPlugins)`，优先级 user < plugin < project。
-- MCP：`engine/disk-defaults.ts:70`、`cli/agent-server-stdio.ts:336`、`cli/agent-server-tcp.ts:145` 都调 `mergePluginMcpServers`。disabled 列表统一用 `capability-control/disabled-lists.ts computeEffectiveDisabledLists` 计算。
+- MCP：`engine/disk-defaults.ts:70`、`cli/agent-server-stdio.ts:336` 都调 `mergePluginMcpServers`。disabled 列表统一用 `capability-control/disabled-lists.ts computeEffectiveDisabledLists` 计算。
 - Skills：`skills/scanner.ts:172 scanInstalledPlugins`。
 - Commands：`protocol/server.ts:1247 describePluginCommands(scanPluginCommands())`，`:1310 expandPluginCommandBody`。TUI 和 Desktop 有各自的注册：`packages/tui/src/cli/commands/builtin/plugin-commands-registration.ts`、`packages/desktop/src/main/plugin-command-service.ts`。
 - 工具 hook 描述符（受限进程路径）：`hooks/configured-tool-hooks.ts:63 listPluginHooksForHost`，只接受 approved 和 legacy。
@@ -975,7 +975,7 @@ flowchart TD
 **core 内部谁 import 了 plugins/**
 
 - `engine/engine.ts:68-69`：`loadPluginHooks`、`pluginAgentDirs`。
-- `engine/disk-defaults.ts:4`、`cli/agent-server-stdio.ts:51`、`cli/agent-server-tcp.ts:31`：`mergePluginMcpServers`。
+- `engine/disk-defaults.ts:4`、`cli/agent-server-stdio.ts:51`：`mergePluginMcpServers`。
 - `skills/scanner.ts:14`：`installedPluginsPath`、`readInstalledPlugins`（插件 skills 和 memo key）。
 - `protocol/server.ts:112`：commands loader。
 - `hooks/configured-tool-hooks.ts:5-8`、`links/operation-hook-custody.ts:4-5`、`links/operation-hook-plans.ts:3`：`listPluginHooksForHost`、`matcherAccepts`、`PluginHookSource`、`installedPluginsPath`（hook 出处证明）。
@@ -1596,7 +1596,7 @@ sequenceDiagram
 
 | 接缝                                            | 生产方（本切片）                                                                                                       | 消费方                                                                                                                                                                                          | 机制                                                                                                                                                                                                                                                             |
 | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Engine 运行入口                                 | `protocol/server.ts` `AgentServer` + `chat-session(-manager).ts`                                                       | TUI `repl.ts`/`run.ts`、Desktop worker `cli/agent-server-stdio.ts`、TCP worker `cli/agent-server-tcp.ts`、`run/EngineRunner.ts`、SDK `createServer`                                             | `Transport` + JSON-RPC；`new Engine(` 白名单由 `scripts/check-no-engine-bypass.sh` 守护                                                                                                                                                                          |
+| Engine 运行入口                                 | `protocol/server.ts` `AgentServer` + `chat-session(-manager).ts`                                                       | TUI `repl.ts`/`run.ts`、Desktop worker `cli/agent-server-stdio.ts`、`run/EngineRunner.ts`、SDK `createServer`                                             | `Transport` + JSON-RPC；`new Engine(` 白名单由 `scripts/check-no-engine-bypass.sh` 守护                                                                                                                                                                          |
 | Desktop renderer → worker                       | preload 拼 JSON-RPC 行                                                                                                 | `desktop/src/main/agent-bridge.ts`（`ipcMain.on("agent:msg")`）→ `@cjhyy/code-shell-server` `WorkerBridgeCore` → worker stdin                                                                   | IPC + stdio NDJSON；main 在 `agent-run-metadata.ts` 剥离/注入可信字段（workspaceContext、projectTrusted）                                                                                                                                                        |
 | worker → Desktop main 反向请求                  | `cli/agent-server-stdio.ts` 装配                                                                                       | Desktop main                                                                                                                                                                                    | 同一 stdio 管道上的私有方法：`desktop/credentialSnapshot`、`desktop/modelRequestSign`、`desktop/automationCreate`、`desktop/operationBatch`、`desktop/localOAuthLinkActionCancel`、`desktop/remoteLinkAction`；通知 `agent/cronChanged`、`agent/settingsChanged` |
 | 宿主回环（浏览器/Panel/凭证/workspace/AskUser） | `AgentServer` 的 `request*ForSession`                                                                                  | Desktop main（Electron 浏览器、Panel host、凭证存储、项目注册表）                                                                                                                               | 复用 `agent/approvalRequest` + `agent/approve`，`toolName` 为 `__browser_action__` / `__panel_action__` / `__credential_action__` / `__workspace_action__` / `__ask_user__`                                                                                      |

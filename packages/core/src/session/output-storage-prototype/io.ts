@@ -28,6 +28,7 @@ export const CHUNK_SIZE = 64 * 1024;
 const MARKER = ".codeshell-output-storage-fixture";
 const MAGIC = "non-activated-producer-output-storage-prototype-v1\n";
 import { assertSyncFixtureAllowed } from "./path-mode.js";
+import { stampOutputDescriptor as stamp } from "../output-journal-file-stamp.js";
 
 const activeTokens = new WeakSet<object>();
 
@@ -74,10 +75,7 @@ function fixtureRoot(root: string): string {
   }
   return canonical;
 }
-export function stamp(fd: number): string {
-  const stat = fstatSync(fd, { bigint: true });
-  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
-}
+export { stamp };
 export function openJournal(lease: Lease, writable = false): number {
   assertLease(lease);
   return regular(

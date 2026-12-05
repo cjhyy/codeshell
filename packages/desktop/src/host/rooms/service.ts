@@ -7,6 +7,7 @@ import type { ActivityHistoryWorker } from "../../main/activity-history-worker-c
 import type { AuthenticatedMobileClientEvent } from "../../main/mobile-remote/handle-client-event.js";
 import type { ExternalRuntimeModelEntry } from "../../shared/external-runtime-models.js";
 import type { ReadCcRoom } from "../../shared/cc-room-reads.js";
+import type { DesktopHostIdentity } from "../../shared/desktop-host-protocol.js";
 import type { RoomHistoryRequest } from "@cjhyy/code-shell-server/mobile-remote";
 import type { PrivateHostPeer } from "../native-peer.js";
 import { roomPhoneActions } from "./phone.js";
@@ -25,8 +26,13 @@ export type RoomDesktopRequest = {
   flow: string;
   action: WorkbenchRoomCall;
 };
+type OpenSession = Extract<WorkbenchRoomCall, { op: "openSession" }>;
 export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: RoomHostSources) {
-  const running = new AsyncLocalStorage<{ signal: AbortSignal; desktop?: RoomDesktopRequest }>();
+  const running = new AsyncLocalStorage<{
+    signal: AbortSignal;
+    desktop?: RoomDesktopRequest;
+    workbench?: { caller: DesktopHostIdentity; action: OpenSession };
+  }>();
   const life = new AbortController();
   const currentSignal = () => running.getStore()?.signal ?? life.signal;
   const owned = createOwnedRooms({
@@ -35,13 +41,22 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
     createAgent: sources.createAgent,
     externalRuntimeModels: sources.models,
     confirm(approval, requester, signal) {
-      const entry = running.getStore()?.desktop;
+      const current = running.getStore();
+      const active = AbortSignal.any([signal, currentSignal()]);
+      if (current?.workbench) {
+        return peer().call(
+          "rooms/confirmWorkbench",
+          { ...current.workbench, approval },
+          active,
+        );
+      }
+      const entry = current?.desktop;
       if (!entry || entry.action.op !== "openSession" || entry.key !== requester.key)
         throw Error("Room confirmation no longer belongs to a window");
       return peer().call(
         "rooms/confirm",
         { flow: entry.flow, approval },
-        AbortSignal.any([signal, currentSignal()]),
+        active,
       );
     },
     emit(event) {
@@ -97,9 +112,10 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
   return {
     history,
     async workbench(
-      action: Extract<WorkbenchRoomCall, { op: "list" | "create" | "send" | "respond" }> |
+      action: Extract<WorkbenchRoomCall, { op: "list" | "create" | "send" | "respond" | "takeOver" }> |
+        OpenSession |
         { op: "open" | "settings" | "close" | "end"; roomId: string },
-      document: import("./workbench.js").RoomDocument,
+      document: import("./workbench.js").RoomDocument & { identity: DesktopHostIdentity },
       signal: AbortSignal,
     ) {
       await hostRuntimePath.ready;
@@ -109,7 +125,8 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
         document.assertCurrent();
       };
       assertCurrent();
-      const value = await running.run({ signal: active }, () =>
+      const workbench = action.op === "openSession" ? { caller: document.identity, action } : undefined;
+      const value = await running.run({ signal: active, workbench }, () =>
         desktop.run(action, { ...document, assertCurrent }),
       );
       assertCurrent();
