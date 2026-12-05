@@ -293,9 +293,11 @@ export function CCConversationView({
     };
 
     let recovering = false;
+    let resumeRequested = false;
     const recover = async () => {
       if (recovering || cancelled || blocked || !booted) return;
       recovering = true;
+      resumeRequested = false;
       try {
         const messages = await readCatchup(seenSeq);
         if (cancelled || blocked) return;
@@ -303,7 +305,7 @@ export function CCConversationView({
         ready = pending.size === 0;
         if (ready) setHistoryError(null);
       } catch (error) {
-        if (!cancelled && !blocked) {
+        if (!cancelled && !blocked && !resumeRequested) {
           blocked = true;
           setHistoryError(String(error));
         }
@@ -311,7 +313,9 @@ export function CCConversationView({
         recovering = false;
         // A live suffix can overtake this frozen capture. Continue from the
         // same contiguous boundary after this read releases ownership.
-        if (!cancelled && !blocked && pending.size && !recoveryTimer) {
+        if (!cancelled && !blocked && resumeRequested) {
+          void recover();
+        } else if (!cancelled && !blocked && pending.size && !recoveryTimer) {
           recoveryTimer = setTimeout(() => {
             recoveryTimer = undefined;
             void recover();
@@ -325,6 +329,15 @@ export function CCConversationView({
       ready = false;
       blocked = true;
       setHistoryError(event.message);
+    });
+    const offResumed = window.codeshell.ccRoom.onTranscriptResumed?.((resumedRoom) => {
+      if (resumedRoom !== roomId || !booted) return;
+      // A dead Host may have persisted room messages before it could publish
+      // them. Resume from the rendered boundary even without a new live event.
+      resumeRequested = true;
+      blocked = false;
+      ready = false;
+      void recover();
     });
     const offMsg = window.codeshell.ccRoom.onRoomMessage(({ roomId: rid, msg }) => {
       if (rid !== roomId || blocked) return;
@@ -358,7 +371,7 @@ export function CCConversationView({
     const boot = async () => {
       if (sessionId && cwd) {
         // subscribeTranscript takes the snapshot and EOF cursor atomically.
-        // Any lines appended while the IPC response travels are persisted in
+        // Any lines appended while the Host response travels are persisted in
         // room history after roomCursor and merged below by seq.
         const snapshot = await window.codeshell.ccRoom.subscribeTranscript(
           roomId,
@@ -380,14 +393,8 @@ export function CCConversationView({
           ]);
         dispatch({ kind: "replayHistory", messages: snapshot.messages as HistoryMessage[] });
         seenSeq = snapshot.roomCursor;
-        const catchup = await readCatchup(snapshot.roomCursor);
-        if (cancelled || blocked) return;
-        const merged = new Map<number, RoomMessageWire>();
-        for (const msg of [...catchup, ...pending.values()]) merged.set(msg.seq, msg);
-        applyLive([...merged.values()]);
         booted = true;
-        ready = pending.size === 0;
-        if (!ready) void recover();
+        await recover();
       } else {
         const live = await readCatchup(0);
         if (cancelled || blocked) return;
@@ -420,6 +427,7 @@ export function CCConversationView({
       if (recoveryTimer) clearTimeout(recoveryTimer);
       offMsg();
       offRecovery?.();
+      offResumed?.();
       if (sessionId && cwd) {
         // The window may already be disconnected during teardown.
         void window.codeshell.ccRoom.unsubscribeTranscript(roomId).catch(() => undefined);
