@@ -15,12 +15,14 @@
  */
 
 import type { ToolCall, ToolResult } from "../types.js";
+import type { ToolExecutionSettlement } from "../protocol/stream-event.js";
 import type { ToolExecutor } from "../tool-system/executor.js";
 import { ToolTiming } from "../tool-system/tool-timing.js";
 
 export class StreamingToolQueue {
   private readonly executor: ToolExecutor;
   private readonly pendingUnsafeSkipReason?: () => string | undefined;
+  private readonly onSettled?: (callId: string, settlement: ToolExecutionSettlement) => void;
   private readonly pending = new Map<string, Promise<ToolResult>>();
   private readonly unsafeQueue: ToolCall[] = [];
   private readonly callOrder: string[] = [];
@@ -30,10 +32,14 @@ export class StreamingToolQueue {
 
   constructor(
     executor: ToolExecutor,
-    options?: { pendingUnsafeSkipReason?: () => string | undefined },
+    options?: {
+      pendingUnsafeSkipReason?: () => string | undefined;
+      onSettled?: (callId: string, settlement: ToolExecutionSettlement) => void;
+    },
   ) {
     this.executor = executor;
     this.pendingUnsafeSkipReason = options?.pendingUnsafeSkipReason;
+    this.onSettled = options?.onSettled;
   }
 
   /**
@@ -48,12 +54,9 @@ export class StreamingToolQueue {
     this.timings.set(call.id, timing);
 
     if (this.executor.isConcurrencySafe(call.toolName)) {
-      // Start immediately. Attach a no-op catch so a synchronous/early rejection
-      // doesn't surface as an unhandledRejection before drain() awaits it; the
-      // real handling (→ error ToolResult) happens in drain()/toResult().
-      const p = this.executor.executeSingle(call, undefined, timing);
-      p.catch(() => {});
-      this.pending.set(call.id, p);
+      // Start immediately. The observer converts a rejection to a ToolResult
+      // before drain awaits the rest of the batch.
+      this.start(call);
     } else {
       this.unsafeQueue.push(call);
     }
@@ -90,6 +93,7 @@ export class StreamingToolQueue {
         : this.pendingUnsafeSkipReason?.();
       if (skipReason) {
         this.timings.get(call.id)?.settle("skipped");
+        this.publishSettlement(call.id);
         resultMap.set(call.id, {
           id: call.id,
           toolName: call.toolName,
@@ -98,16 +102,13 @@ export class StreamingToolQueue {
         });
         continue;
       }
-      const p = this.executor.executeSingle(call, undefined, this.timings.get(call.id));
-      this.pending.set(call.id, p);
-      resultMap.set(call.id, await this.toResult(call.id, call.toolName, p));
+      resultMap.set(call.id, await this.start(call));
     }
 
     // Await all results (concurrency-safe tools started at enqueue time).
     for (const [id, promise] of this.pending) {
       if (resultMap.has(id)) continue; // already drained above
-      const toolName = this.toolNameById.get(id) ?? "unknown";
-      resultMap.set(id, await this.toResult(id, toolName, promise));
+      resultMap.set(id, await promise);
     }
 
     // Return in original order, with a synthetic error for any id that somehow
@@ -121,6 +122,29 @@ export class StreamingToolQueue {
           isError: true,
         },
     );
+  }
+
+  private start(call: ToolCall): Promise<ToolResult> {
+    // Settle every rejection immediately while keeping the batch's final result order.
+    const running = this.executor.executeSingle(call, undefined, this.timings.get(call.id));
+    const observed = this.toResult(call.id, call.toolName, running).then((result) => {
+      this.publishSettlement(call.id);
+      return result;
+    });
+    this.pending.set(call.id, observed);
+    return observed;
+  }
+
+  private publishSettlement(id: string): void {
+    if (!this.onSettled) return;
+    const settlement = this.timings.get(id)?.readSettlement();
+    if (!settlement) return;
+    try {
+      this.onSettled(id, settlement);
+    } catch {
+      // Hosted publishers fence the stream on journal failure. Observation
+      // cannot change the tool's result or start the tool again.
+    }
   }
 
   /** Await a tool promise, converting a rejection into an error ToolResult. */

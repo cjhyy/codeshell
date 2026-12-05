@@ -2,7 +2,7 @@
  * Core type definitions for the code-shell orchestration framework.
  */
 
-import type { RuntimeThreadObservation, StreamEventMetadata } from "./protocol/stream-event.js";
+import type { ProtocolStreamObservation, StreamEventMetadata } from "./protocol/stream-event.js";
 import type { TurnDiffSnapshot } from "./session/turn-diff-types.js";
 export type { TurnDiffFile, TurnDiffSnapshot } from "./session/turn-diff-types.js";
 import type { GoalConfig, GoalLifecycleV1, GoalTerminal } from "./goal/lifecycle.js";
@@ -974,7 +974,7 @@ type StreamEventPayload =
   | { type: "goal_cleared"; goalId?: string; revision?: number }
   | { type: "error"; error: string; agentId?: string }
   | { type: "tombstone"; messageId: string; agentId?: string }
-  | RuntimeThreadObservation
+  | ProtocolStreamObservation
   | { type: "task_update"; tasks: TaskInfo[]; agentId?: string }
   // 记忆被召回(用户拍板可见性):MemoryRead 命中一条记忆时发出,渲染端显示
   // 「📖 读取了记忆 X」,让用户肉眼看到持久记忆真的被用上了。usageCount 记账

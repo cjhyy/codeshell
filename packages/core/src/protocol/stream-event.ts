@@ -29,3 +29,21 @@ export type RuntimeThreadObservation =
       terminals: { processId: string; pid?: number }[];
       hasMore: boolean;
     };
+
+/** Execution settlement is observational. The canonical tool result follows separately. */
+export type ToolExecutionOutcome = "completed" | "failed" | "denied" | "skipped" | "cancelled";
+
+export interface ToolExecutionSettlement {
+  outcome: ToolExecutionOutcome;
+  settledAt: number;
+  elapsedMs: number;
+}
+
+export type ToolExecutionSettledEvent = {
+  type: "tool_execution_settled";
+  toolCallId: string;
+  batchId: string;
+  agentId?: string;
+} & ToolExecutionSettlement;
+
+export type ProtocolStreamObservation = RuntimeThreadObservation | ToolExecutionSettledEvent;
