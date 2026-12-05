@@ -75,6 +75,7 @@ try {
       actions: [],
       intents: [],
       listCalls: 0,
+      headTransfers: [],
       records: [
         make("waiting", "waiting", {
           capabilities: ["pause", "cancel", "retry"],
@@ -135,6 +136,7 @@ try {
           if (project) projects.add(project);
           if (groupCounts[group(row.status)]++ < query.groupHead) records.push(row);
         }
+        fixture.headTransfers.push({ requested: query.groupHead, rows: records.length });
         return {
           version: fixture.version,
           records,
@@ -222,12 +224,26 @@ try {
     });
   });
   await win.waitForFunction(() => window.__taskFixtureHostStatus === "unavailable");
+  const initialCalls = await app.evaluate(() => globalThis.__taskInboxFixture.listCalls);
   await navigateSettingsMenu(win, "后台工作", { activity: true });
   await win.getByRole("heading", { name: "后台工作", level: 1 }).waitFor();
   await win.getByText("2049 项", { exact: true }).waitFor();
   assert(
     (await win.locator("article[data-task-key]").count()) === 53,
     "Rendering is bounded per group at 2049 background records",
+  );
+  const transfer = await app.evaluate(() => {
+    const store = globalThis.__taskInboxFixture;
+    return { calls: store.listCalls, head: store.headTransfers.at(-1) };
+  });
+  assert(
+    transfer.calls - initialCalls === 1 &&
+      transfer.head?.requested === 50 &&
+      transfer.head.rows === 53,
+    `First screen should transfer 53 records in one request; observed ${JSON.stringify(transfer)}`,
+  );
+  console.log(
+    "Task inbox first screen: 53 records in one response, 2049 background records in the fixture",
   );
   const headings = await win.locator("main h2").allTextContents();
   assert(

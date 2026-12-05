@@ -1,6 +1,7 @@
 import { listSessions } from "./sessions-service.js";
 import { reconcileSessionHistory } from "./session-history-index.js";
 import {
+  isBusy,
   serveStorageWorker,
   type StorageWorkerHandlers,
 } from "@cjhyy/code-shell-core/internal/storage";
@@ -28,8 +29,20 @@ export function serveSessionIndexMaintenance(): Promise<void> {
             !payload.every((id) => typeof id === "string"))
         )
           throw new Error("Invalid dirty session list");
-        reconcileSessionIndex(ctx.db, ctx.sessionsRoot, payload);
-        await reconcileSessionHistory(ctx.db, ctx.sessionsRoot, payload);
+        const db = ctx.db;
+        const refresh = async () => {
+          reconcileSessionIndex(db, ctx.sessionsRoot, payload);
+          await reconcileSessionHistory(db, ctx.sessionsRoot, payload);
+        };
+        try {
+          await refresh();
+        } catch (error) {
+          // A dirty notification can arrive just as another writer takes the
+          // five-second lock. Re-read the source on this maintenance lane
+          // before discarding the notification until the next full scan.
+          if (!payload || !isBusy(error)) throw error;
+          await refresh();
+        }
         return true;
       }
       throw new Error("Unknown storage command");

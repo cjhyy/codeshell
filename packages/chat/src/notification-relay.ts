@@ -1,3 +1,4 @@
+import { markdownToPlainText } from "./plain-text.js";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
@@ -179,7 +180,13 @@ export function createDesktopNotificationHandler(
     const eventKey = event.deliveryKey
       ? `${event.deliveryKey.slice(0, 32)}:0`
       : `${context.streamId}:${event.id}`;
-    await progress.begin(eventKey);
+    await progress.begin(
+      eventKey,
+      eventTargets.some(
+        ({ channel }) =>
+          adapterByChannel.get(channel)?.capabilities?.outbound.textFormat === "plain",
+      ),
+    );
 
     // One stop for all targets: the first check that trips ends every target's sends.
     let stopped: DeliveryStopped | undefined;
@@ -222,7 +229,12 @@ export function createDesktopNotificationHandler(
         const supportedEventAttachments = (event.attachments ?? []).filter((attachment) =>
           capabilities.outbound.attachments.includes(attachment.kind),
         );
-        const chunks = splitNotificationTextForChannel(event.text, channel, capabilities);
+        const plain = capabilities.outbound.textFormat === "plain";
+        const body =
+          plain && progress.formatsPlainText(eventKey)
+            ? markdownToPlainText(event.text)
+            : event.text;
+        const chunks = splitNotificationTextForChannel(body, channel, capabilities);
         let attachmentIndex = Math.min(
           progress.attachmentIndex(eventKey, targetKey),
           supportedEventAttachments.length,
@@ -252,6 +264,7 @@ export function createDesktopNotificationHandler(
           await send(
             {
               text: chunks[chunkIndex]!,
+              ...(plain && { textFormat: "plain" }),
               ...(chunkIndex === 0 && event.title ? { title: event.title } : {}),
               ...(isLast && event.button ? { button: event.button } : {}),
               ...(isLast && combineAttachments ? { attachments: combinedAttachments } : {}),

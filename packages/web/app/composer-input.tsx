@@ -1,4 +1,5 @@
 import React from "react";
+import type { ChatItem } from "../src/lib/streamReducer.js";
 import type { WorkbenchController } from "./workbench-types.js";
 
 type KeyLike = {
@@ -26,6 +27,64 @@ export function isImeComposing(event: KeyLike): boolean {
 /** Enter submits, Shift+Enter breaks the line; phones keep Enter as a newline. */
 export function submitsOnEnter(event: KeyLike, narrow: boolean): boolean {
   return !narrow && event.key === "Enter" && !event.shiftKey && !isImeComposing(event);
+}
+
+/** Recall complete user text from the selected conversation into an editable draft. */
+export function useComposerHistory(
+  scope: string,
+  items: readonly ChatItem[],
+  draft: string,
+  setDraft: (value: string) => void,
+) {
+  const browsing = React.useRef<{ scope: string; entries: string[]; index: number } | null>(null);
+  const reset = () => {
+    browsing.current = null;
+  };
+  const onKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (
+      !["ArrowUp", "ArrowDown"].includes(event.key) ||
+      isImeComposing(event) ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey
+    )
+      return;
+    let cursor = browsing.current;
+    if (cursor && (cursor.scope !== scope || cursor.entries[cursor.index] !== draft)) {
+      reset();
+      cursor = null;
+    }
+    if (!cursor) {
+      if (event.key !== "ArrowUp" || draft !== "") return;
+      const entries: string[] = [];
+      for (let i = items.length - 1; i >= 0; i--) {
+        const item = items[i];
+        if (
+          item?.kind === "user" &&
+          !item.textDetailRef &&
+          item.text.trim() &&
+          entries.at(-1) !== item.text
+        ) {
+          entries.push(item.text);
+        }
+      }
+      if (!entries.length) return;
+      browsing.current = cursor = { scope, entries, index: -1 };
+    }
+    event.preventDefault();
+    cursor.index =
+      event.key === "ArrowDown"
+        ? cursor.index - 1
+        : Math.min(cursor.index + 1, cursor.entries.length - 1);
+    if (cursor.index < 0) {
+      reset();
+      setDraft("");
+    } else {
+      setDraft(cursor.entries[cursor.index]!);
+    }
+  };
+  return { reset, onKeyDown };
 }
 
 /** Pasted or dropped items that are real files (not plain text). */

@@ -8,12 +8,24 @@ breaking.
 
 ## [Unreleased]
 
-- Desktop sends Goal choices directly to the running Codex turn. Repeated clicks submit one answer and leave the follow-up queue empty.
-- Desktop computer control now requires a fresh opt-in after upgrading from per-application grants. To allow control across supported apps, enable Computer Use in Settings and restart. The host continues to block restricted applications and protected approval surfaces.
 - The self-hosted Docker image includes the Host workspace and locked dependency patches.
 - On iOS and Android, reconnecting preserves the selected conversation. Retrying an unconfirmed send reuses its message ID, and late acknowledgements preserve later edits. Pairing help is available before granting camera access.
 - Web registration now needs only a username and password. Profile settings show active sessions and login methods. Administrators can see registrations in the past seven days on compatible Account services.
 - Mobile 1.0.1 adds a browser entry for account relay, limits HTTP pairing to local addresses, and namespaces saved pairing credentials by the exact Host origin. Scan a new pairing code once when upgrading.
+
+## [0.12.0-rc.6] - 2026-12-04
+
+### Changed
+
+- macOS builds use Apple Developer ID signing and notarization on Apple Silicon and Intel.
+- Desktop groups terminal shells in a panel and asks before closing a busy shell.
+
+### Fixed
+
+- Terminal history is stored per session, and switching terminal tabs preserves keyboard focus.
+- Closing a window while quitting lets pending saves finish.
+- Desktop sends Goal choices directly to the running Codex turn. Repeated clicks submit one answer and leave the follow-up queue empty.
+- Desktop computer control now requires a fresh opt-in after upgrading from per-application grants. To allow control across supported apps, enable Computer Use in Settings and restart. The host continues to block restricted applications and protected approval surfaces.
 
 ## [0.12.0-rc.5] - 2026-12-01
 

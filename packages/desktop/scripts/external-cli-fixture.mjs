@@ -46,11 +46,29 @@ const resolveToken = (call, results) => {
 };
 `;
 
+const observedRefSource = `
+const observedRef = (record, want) => {
+      let text = "";
+      try {
+        const response = record.tools[want.call]?.body ?? "";
+        const payload = response.startsWith("event:") ? response.split(String.fromCharCode(10)).find(line=>line.startsWith("data: "))?.slice(6) : response;
+        text = JSON.parse(payload).result.content[0].text;
+      } catch {}
+      const refs = text
+        .split("\\n")
+        .map((line) => /^\\[ref=([^\\]]+)\\] \\S+ "([^"]*)"/.exec(line))
+        .filter((match) => match && match[2] === want.name)
+        .map((match) => match[1]);
+      return refs.length === 1 ? refs[0] : undefined;
+    };
+`;
+
 const claudeSource = ({ queueFile, logFile, computerLogFile }) => `#!${process.execPath}
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 ${resolveTokenSource}
+${observedRefSource}
 const args = process.argv.slice(2);
 if (args.includes("--version")) {
   console.log("0.0.0 (Claude Code acceptance fixture)");
@@ -79,6 +97,11 @@ process.stdin.on("end", async () => {
     try {
       instructions = readFileSync(option("--append-system-prompt-file"), "utf8");
     } catch {}
+    if (step.expectPersona) {
+      record.personaMatched = instructions.includes("<mimi_persona>") &&
+        instructions.includes("Character: " + step.expectPersona.name) &&
+        instructions.includes(step.expectPersona.voice) && !input.includes(step.expectPersona.voice);
+    }
     const goal = /goalId: ([0-9a-f-]{36}); revision: (\\d+)/.exec(input + "\\n" + instructions);
     record.goal = goal ? { goalId: goal[1], revision: Number(goal[2]) } : null;
     record.prompt = input.slice(0, 400);
@@ -98,18 +121,6 @@ process.stdin.on("end", async () => {
       return { name, status: response.status, body: (await response.text()).slice(0, 4000) };
     };
     // The ref browser_observe printed for the one element with this name.
-    const observedRef = (want) => {
-      let text = "";
-      try {
-        text = JSON.parse(record.tools[want.call]?.body ?? "").result.content[0].text;
-      } catch {}
-      const refs = text
-        .split("\\n")
-        .map((line) => /^\\[ref=([^\\]]+)\\] \\S+ "([^"]*)"/.exec(line))
-        .filter((match) => match && match[2] === want.name)
-        .map((match) => match[1]);
-      return refs.length === 1 ? refs[0] : undefined;
-    };
     // The session's computer-use server, spoken to as the CLI's MCP client would.
     let computerServer;
     const connectComputer = async () => {
@@ -173,11 +184,12 @@ process.stdin.on("end", async () => {
       return done();
     };
     send({ type: "system", subtype: "init", session_id: "acceptance-fixture-session", model: "fixture" });
+    if (step.waitFor) await fetch(step.waitFor, { signal: AbortSignal.timeout(15000) });
     if (step.delayMs) await new Promise((done) => setTimeout(done, step.delayMs));
     for (const tool of step.tools ?? []) {
       const toolArgs = { ...tool.arguments, ...(tool.goal && record.goal ? record.goal : {}) };
       if (tool.refFrom) {
-        const ref = observedRef(tool.refFrom);
+        const ref = observedRef(record, tool.refFrom);
         if (ref === undefined) {
           record.tools.push({ name: tool.name, status: 0, body: "fixture: no single element named " + tool.refFrom.name });
           continue;
@@ -245,6 +257,7 @@ import { spawn } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 ${resolveTokenSource}
+${observedRefSource}
 const args = process.argv.slice(2);
 if (args.includes("--version")) {
   console.log("codex-cli 0.0.0 (acceptance fixture)");
@@ -368,6 +381,27 @@ const scriptedTurn = async (step, message) => {
     appendFileSync(${JSON.stringify(computerLogFile)}, JSON.stringify(entry) + "\\n");
     record.computer.push(entry);
   };
+  if (step.tools) {
+    if (step.waitFor) await fetch(step.waitFor, { signal: AbortSignal.timeout(15000) });
+    if (step.delayMs) await new Promise(done => setTimeout(done, step.delayMs));
+    const url = JSON.parse(overrides["mcp_servers.codeshell_tools.url"]);
+    const tokenEnv = JSON.parse(overrides["mcp_servers.codeshell_tools.bearer_token_env_var"]);
+    record.tools = [];
+    for (const tool of step.tools) {
+      const args = {...tool.arguments};
+      if (tool.refFrom) {
+        const ref = observedRef(record, tool.refFrom);
+        if (!ref) throw new Error("Fixture observation did not contain the requested element");
+        args.ref = ref;
+      }
+      const response = await fetch(url, {
+        method:"POST",
+        headers:{authorization:"Bearer " + process.env[tokenEnv], "content-type":"application/json", accept:"application/json, text/event-stream"},
+        body:JSON.stringify({jsonrpc:"2.0", id:record.tools.length+1, method:"tools/call", params:{name:tool.name, arguments:args}}),
+      });
+      record.tools.push({name:tool.name,status:response.status,body:(await response.text()).slice(0,4000)});
+    }
+  }
   if (step.computer && computer) {
     computerServer ??= await connectComputer();
     record.computerTools = (await computerServer.request("tools/list", {})).result.tools.map((tool) => tool.name);

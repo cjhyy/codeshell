@@ -60,8 +60,12 @@ Design: `docs/superpowers/specs/2026-11-28-cua-smoothness-design.md` §4–5.
 - **Start targets.** An element token or a pixel of the latest read's
   screenshot (same `capture_id`, no mutation since) gives the landing point when
   the action starts (`targetSource` `element` / `pixel`). A `run_steps` batch
-  starts at its first step with a known point and reports its step count. The
-  native cursor still refines pointer input when the driver reports it.
+  uses the first step's own observed target and reports its step count. A
+  leading read, wait, or unresolved locator leaves the batch unplaced. The
+  native cursor can refine individual pointer calls when the driver reports it.
+  For a click or a whole-field write, a painted control outline lets input
+  proceed while Mimi completes her approach. Keystrokes and drags use their
+  own gesture cue.
 - **Captures.** Window-scoped reads (`get_window_state`, the batch's
   `observe`) never hide the character: a window screenshot cannot contain it.
   Desktop captures and opaque calls still do, by making the shown window
@@ -113,10 +117,10 @@ Design: `docs/superpowers/specs/2026-11-28-cua-smoothness-design.md` §4–5.
   and one pose transform per frame, particles capped at 24). Atoms and rules
   are data in `motion-profile.ts`; `useCompanionMotion.ts` wires them into
   the window. The main process no longer times gestures.
-- **Work-state layer** (`WorkStateLayer.tsx`): window outline (amber while
-  held), step pill, lock-on, field focus, click ripple, completion check, and
-  a background card when the window is out of sight. Anchored to the target
-  window's frame from the host; nothing is drawn on other windows.
+- The work-state layer highlights the target control during input. A held
+  action shows a steady amber window outline and a short waiting message.
+  A covered window has a background card. Routine input does not animate
+  the window border or display an ordinal for each tool operation.
 - **Settings → Computer Use**: show highlights, animation intensity
   (light/standard/rich), pause while you use the target window, and motion
   rules (advanced, JSON diff with check / save and preview / restore).
@@ -148,7 +152,9 @@ bun run preview:companion --smoke
 created window, driven through this checkout's Computer Use helper
 (`out/native/CodeShell Computer Use.app`, built by the desktop dev build). It
 never submits the form and does not control an existing user browser. This
-optional fixture remains subject to the acceptance limits above.
+optional fixture checks the written value through accessibility and the page
+DOM. It also compares Mimi's global target to the observed field center and
+checks that her body clears the field.
 
 Adding `--native-smoke` runs it unattended: fill the form without focusing it,
 stop input and expect `computer_input_refused (user-stop)`, then resume and fill
@@ -159,9 +165,12 @@ it the driver reports `ax_window_unresolved` and finds no fields.
 bun run preview:companion --native-cua --native-smoke
 ```
 
-Background `type_text` into web content is refused by cua-driver (0.34.1, still in 0.66.0)
-(`background_unavailable`); the fixture writes with `set_value`, which works
-without focus.
+The fixture uses background `set_value` to replace each field. On macOS Chrome,
+stock 0.66.0 also delivered a single `type_text` call with a positive
+`delay_ms` as individual key events in the Python documentation search field.
+The background window retained the final mixed Chinese and English value
+while the other application kept focus. Other controls can accept a whole
+string through accessibility, so verify the visible effect on the target.
 
 For the full application path, after building Desktop run from
 `packages/desktop`:
@@ -291,9 +300,10 @@ Still open:
 The driver remains the only input authority. Its stdio proxy enforces the
 host-owned input gate at dispatch time: a refused call never reaches the driver
 and returns `computer_input_refused`. Accepted bytes pass unchanged apart from
-CodeShell's own Session `_meta` key. Activity metadata is published after
-forwarding through an authenticated private Unix socket and never delays input;
-only a screen capture waits (≤180ms) for the character to hide. Typed text,
+CodeShell's own Session `_meta` key. A targeted input waits up to 180 ms
+for the overlay to paint its cue before the proxy forwards it. Screen captures
+use the same time limit to let the character hide. Other activity metadata
+travels over the authenticated private Unix socket after forwarding. Typed text,
 scripts, image bytes and application contents never reach the renderer, and
 presentation failures never retry a computer action.
 
@@ -330,8 +340,8 @@ asynchronous load/ready boundary, so the two forms are never visible together.
   told apart from an explicit choice, so it becomes the new 200 default; other
   valid sizes are kept and clamped to 160–480.
 - Moving box default 200 DIP tall (0.7× wide), options 160/200/240/320/400/480.
-  Working on a control draws it at ×0.55, never below 96 DIP. The docked pet keeps
-  its size (112 DIP window, 96 DIP image); on macOS it is a panel window, like the
+  Input and idle use the selected height. Mimi chooses another position when
+  a control leaves too little room. The docked pet keeps its size (112 DIP window, 96 DIP image); on macOS it is a panel window, like the
   moving form, so it stays visible over another app's fullscreen Space.
 - Switching keeps the visual feet in place using the drawn height and
   `companionFeetOffset`, in Electron DIP without multiplying by `scaleFactor`;

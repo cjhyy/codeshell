@@ -43,7 +43,13 @@ function fixture(
         history.push(["ask", session, request]);
         return { approved: true, scope: "once" };
       },
-      mimiTools: () => ({ report: (event) => history.push(["report", event]) }),
+      mimiTools: () => ({
+        report: (event) => history.push(["report", event]),
+        readNotice: async (session, action, args) => {
+          history.push(["notice", session, action, args]);
+          return { notices: [] };
+        },
+      }),
     },
     ...changes,
   };
@@ -148,6 +154,8 @@ test("private session authority keeps owner, approval UI and acknowledgements sc
       args: { action: "list" },
       sessionId: "other",
     });
+    expect(await turn.readNotice("pet.notices.query", { limit: 1 })).toEqual({ notices: [] });
+    expect(a.history).toContainEqual(["notice", "a", "pet.notices.query", { limit: 1 }]);
     await turn.report({
       reportId: "r",
       message: "finished",

@@ -70,6 +70,19 @@ describe("prepareAgentRunMetadata", () => {
       prepareAgentRunMetadata(line, { origin: "host", producer: "task-inbox" }, baseDeps()).outLine,
     ).toBe(line);
   });
+  test("subagent controls require the authorized mobile producer", () => {
+    const line = JSON.stringify({ method: "agent/subagentControl", params: { action: "inspect" } });
+    expect(() => prepareAgentRunMetadata(line, meta, baseDeps())).toThrow(
+      "selected mobile Session",
+    );
+    expect(() =>
+      prepareAgentRunMetadata(line, { origin: "mobile", producer: "mobile-chat" }, baseDeps()),
+    ).toThrow("selected mobile Session");
+    expect(
+      prepareAgentRunMetadata(line, { origin: "mobile", producer: "mobile-subagent" }, baseDeps())
+        .outLine,
+    ).toBe(line);
+  });
   test("strips main-only browser routing fields and injects main-owned trust", () => {
     const line = JSON.stringify({
       jsonrpc: "2.0",

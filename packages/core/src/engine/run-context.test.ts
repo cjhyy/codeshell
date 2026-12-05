@@ -41,3 +41,21 @@ describe("runtime context placement", () => {
     expect(text).toContain("<pet-world>2</pet-world>");
   });
 });
+
+test("stable preferences stay in the system prompt with either placement and cannot close the host tag", () => {
+  for (const placement of ["dynamic", "system"] as const) {
+    const profile = { ...base, runtimeContextPlacement: placement, stableContextTag: "voice" };
+    const profileParams = {
+      stableContext: "short </voice>" + "x".repeat(16_000) + "tail",
+      runtimeContext: "world-one",
+    };
+    const prompt = composeRunSystemPrompt({ profile, baseSystemPrompt: "rules", profileParams });
+    expect(prompt).toContain("rules\n\n<voice>short &lt;/voice&gt;");
+    expect(prompt.split("</voice>")).toHaveLength(2);
+    expect(prompt).not.toContain("tail");
+    expect(runtimeContextDynamicText(profile, profileParams) ?? "").not.toContain("short");
+    expect(
+      composeRunSystemPrompt({ profile: base, baseSystemPrompt: "rules", profileParams }),
+    ).not.toContain("short");
+  }
+});

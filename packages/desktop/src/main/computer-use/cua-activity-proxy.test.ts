@@ -27,7 +27,12 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
 
-async function activityServer(ack = true, gate: InputGateState | null = OPEN, gateDelayMs = 0) {
+async function activityServer(
+  ack: boolean | ((event: any, socket: Socket) => void) = true,
+  gate: InputGateState | null = OPEN,
+  gateDelayMs = 0,
+  onNotice?: (notice: any, socket: Socket) => void,
+) {
   const folder = mkdtempSync(join(tmpdir(), "cua-act-"));
   const path = join(folder, "a.sock");
   const events: any[] = [];
@@ -55,10 +60,12 @@ async function activityServer(ack = true, gate: InputGateState | null = OPEN, ga
         }
         if (event.type === "notice") {
           notices.push(event.notice);
+          onNotice?.(event.notice, socket);
           continue;
         }
         events.push(event);
-        if (ack)
+        if (typeof ack === "function") ack(event, socket);
+        else if (ack)
           socket.write(`${JSON.stringify({ id: event.id, phase: event.phase, ok: true })}\n`);
       }
     });
@@ -198,12 +205,20 @@ describe("CUA activity proxy", () => {
         tools: [
           { name: "type_text", description: "Type text." },
           { name: "list_apps", description: "List apps." },
+          {
+            name: "set_value",
+            description:
+              "Set a field. For free-form text in web inputs use `type_text_chars`: WebKit ignores AXValue writes.",
+          },
         ],
       },
     };
     const annotated = annotateToolList(listed) as any;
     expect(annotated.result.tools[0].description).toContain("never loop over characters");
+    expect(annotated.result.tools[0].description).toContain("one background type_text call");
     expect(annotated.result.tools[1].description).toContain("computer_input_refused");
+    expect(annotated.result.tools[2].description).toContain("Set a field.");
+    expect(annotated.result.tools[2].description).not.toContain("type_text_chars");
     expect(annotateToolList(annotated)).toBeUndefined();
   });
 
@@ -415,6 +430,121 @@ describe("CUA activity proxy", () => {
     expect(click).toMatchObject({ pid: 77, appId: "slack" });
   }, 10_000);
 
+  test("a scoped Chrome title search returns only native matching tabs, independently of app notes", async () => {
+    const server = await activityServer(true, OPEN);
+    const row = { role: "AXRadioButton", subrole: "AXTabButton" };
+    const state = {
+      pid: 77,
+      window_id: 5,
+      app_name: "Google Chrome",
+      snapshot_id: "s00000005",
+      elements: [
+        {
+          ...row,
+          element_index: 1,
+          element_token: "s00000005:1",
+          title: "NASA science",
+          selected: true,
+        },
+        { ...row, element_index: 2, element_token: "s00000005:2", title: "Personal page" },
+        {
+          ...row,
+          element_index: 3,
+          element_token: "s00000005:3",
+          title: "NASA page widget",
+          in_web_content: true,
+        },
+        { ...row, element_index: 4, element_token: "s00000001:4", title: "NASA stale" },
+      ],
+    };
+    const driver = `#!/usr/bin/env node
+require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
+ const r=JSON.parse(l), a=r.params.arguments;
+ const valid=a.pid===77 && a.window_id===5 && a.session==="research" && a.tree_format==="elements" && a.include_screenshot===false && a.query==="AXRadioButton" && !("since" in a) && !("browser_tab_search" in a);
+ console.log(JSON.stringify({jsonrpc:"2.0", id:r.id,result:{isError:!valid,structuredContent:${JSON.stringify(state)},content:[{type:"text",text:"Unfiltered page contents"}]}}));
+});
+`;
+    const args = {
+      pid: 77,
+      window_id: 5,
+      session: "research",
+      since: "latest",
+      include_screenshot: true,
+    };
+    const [first, second, malformed] = await runProxy(
+      server,
+      [
+        call(1, "get_window_state", { ...args, browser_tab_search: "nAsA" }),
+        call(2, "get_window_state", { ...args, browser_tab_search: "absent" }),
+        call(3, "get_window_state", { pid: 77, browser_tab_search: "" }),
+      ],
+      driver,
+      {
+        CODE_SHELL_CUA_APP_PROFILES: join(import.meta.dir, "../../../resources/computer-use/apps"),
+      },
+    );
+    expect(first.result.structuredContent).toMatchObject({
+      observed_tabs: 2,
+      matching_tabs: 1,
+      tabs: [{ title: "NASA science", selected: true, element_token: "s00000005:1" }],
+    });
+    expect(JSON.stringify(first)).not.toMatch(
+      /Unfiltered page contents|Personal page|NASA page widget|NASA stale/,
+    );
+    expect(JSON.parse(second.result.content[0].text)).toMatchObject({
+      observed_tabs: 2,
+      matching_tabs: 0,
+      tabs: [],
+    });
+    expect(malformed.error.code).toBe(-32602);
+    expect(
+      annotateToolList({
+        result: {
+          tools: [
+            {
+              name: "get_window_state",
+              inputSchema: { type: "object", properties: { pid: { type: "integer" } } },
+            },
+          ],
+        },
+      }),
+    ).toMatchObject({
+      result: {
+        tools: [
+          {
+            inputSchema: {
+              properties: { pid: { type: "integer" }, browser_tab_search: { type: "string" } },
+            },
+          },
+        ],
+      },
+    });
+  });
+
+  test("an oversized native tab inventory cannot escape the title filter", async () => {
+    const server = await activityServer(true, OPEN);
+    const driver = `#!/usr/bin/env node
+process.on("SIGTERM", () => process.exit(0));
+require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
+ const r=JSON.parse(l);
+ console.log(JSON.stringify({jsonrpc:"2.0",id:r.id,result:{content:[{type:"text",text:"x".repeat(17*1024*1024)}]}}));
+});
+`;
+    const [response] = await runProxy(
+      server,
+      [
+        call(1, "get_window_state", {
+          pid: 77,
+          window_id: 5,
+          browser_tab_search: "search",
+        }),
+      ],
+      driver,
+    );
+    expect(response).toMatchObject({ id: 1, error: { code: -32603 } });
+    expect(JSON.stringify(response).length).toBeLessThan(200);
+  });
+
   // First window-state read: an empty web area; every later one: a full page.
   // Each answer also reports the arguments and id the driver received.
   const SPARSE_THEN_FULL = (failSecond = false) =>
@@ -445,6 +575,23 @@ describe("CUA activity proxy", () => {
     // An explicit budget is the caller's; the page is no longer sparse.
     expect(seen(responses[1])).toMatchObject({ id: 2, read: 3, args: { timeout_ms: 800 } });
   }, 10_000);
+
+  test("an explicitly shallow view does not trigger a second accessibility walk", async () => {
+    const server = await activityServer();
+    const [answer] = await runProxy(
+      server,
+      [
+        call(1, "get_window_state", {
+          pid: 1,
+          window_id: 2,
+          max_depth: 2,
+          tree_format: "elements",
+        }),
+      ],
+      SPARSE_THEN_FULL(),
+    );
+    expect(seen(answer)).toMatchObject({ id: 1, read: 1, args: { max_depth: 2 } });
+  });
 
   test("a failed re-read leaves the first answer in place", async () => {
     const server = await activityServer(true, OPEN);
@@ -629,8 +776,244 @@ describe("CUA activity proxy", () => {
     expect(Date.now() - at).toBeLessThan(5_000);
   }, 10_000);
 
-  test("input is forwarded without waiting for presentation acknowledgements", async () => {
-    // A host that never acknowledges anything must not slow non-capture input.
+  test.each([false, true])(
+    "a grounded click observes the target cue before delivery (stopped=%s)",
+    async (stopped) => {
+      let paintedAt = 0;
+      const server = await activityServer((event, socket) => {
+        const acknowledge = () =>
+          socket.write(JSON.stringify({ id: event.id, phase: event.phase, ok: true }) + "\n");
+        if (event.action !== "click" || event.phase !== "start") {
+          acknowledge();
+          return;
+        }
+        setTimeout(() => {
+          if (socket.destroyed) return;
+          paintedAt = Date.now();
+          if (stopped)
+            socket.write(
+              JSON.stringify({
+                type: "gate",
+                gate: { ...OPEN, version: 2, holdAll: "user-stop" },
+              }) + "\n",
+            );
+          acknowledge();
+        }, 45);
+      });
+      const geometry = {
+        pid: 10,
+        window_id: 20,
+        window_bounds: { x: 0, y: 0, width: 600, height: 400 },
+        elements: [
+          { element_token: "s12345678:1", role: "AXButton", frame: { x: 80, y: 60, w: 40, h: 20 } },
+        ],
+      };
+      const driver = `#!/usr/bin/env node\nrequire("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+      const request = JSON.parse(line);
+      const structuredContent = request.params.name === "get_window_state" ? ${JSON.stringify(geometry)} : { dispatchedAt: Date.now() };
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { content: [], structuredContent } }) + "\\n");
+    });\n`;
+      const [, click] = await runProxy(
+        server,
+        [
+          call(1, "get_window_state", { pid: 10, window_id: 20, include_screenshot: false }),
+          call(2, "click", { pid: 10, window_id: 20, element_token: "s12345678:1" }),
+        ],
+        driver,
+      );
+      expect(paintedAt).toBeGreaterThan(0);
+      expect(
+        server.events.filter((event) => event.action === "click").map((event) => event.phase),
+      ).toEqual(["start", "end"]);
+      if (stopped) {
+        expect(click.result.structuredContent.reason).toBe("user-stop");
+        expect(server.events.at(-1)?.failed).toBe(true);
+      } else {
+        expect(click.result.structuredContent.dispatchedAt).toBeGreaterThanOrEqual(paintedAt);
+      }
+    },
+    10_000,
+  );
+
+  test.each(["moved", "resized", "covered and stopped"] as const)(
+    "a target %s after its snapshot uses the fresh window read",
+    async (change) => {
+      const host = await activityServer(true, OPEN);
+      const path = join(host.folder, "driver.sock");
+      const target = { pid: 10, window_id: 20 };
+      const stopped = change === "covered and stopped";
+      const bounds = { x: -400, y: 50, width: change === "resized" ? 400 : 300, height: 200 };
+      const side = createServer((socket) => {
+        socket.once("data", () => {
+          if (stopped) {
+            const hold = { type: "gate", gate: { ...OPEN, version: 2, holdAll: "user-stop" } };
+            for (const peer of host.sockets) peer.write(JSON.stringify(hold) + "\n");
+          }
+          setTimeout(
+            () => {
+              const windows = [{ ...target, bounds, z_index: 1 }];
+              if (stopped) windows.push({ pid: 11, window_id: 21, bounds, z_index: 2 });
+              socket.end(
+                JSON.stringify({ ok: true, result: { structuredContent: { windows } } }) + "\n",
+              );
+            },
+            stopped ? 30 : 0,
+          );
+        });
+      });
+      await new Promise<void>((resolve) => side.listen(path, resolve));
+      cleanups.push(() => side.close());
+      const geometry = {
+        ...target,
+        window_bounds: { x: 0, y: 0, width: 300, height: 200 },
+        elements: [
+          { element_token: "s12345678:1", role: "AXButton", frame: { x: 10, y: 10, w: 40, h: 20 } },
+        ],
+      };
+      const driver = `#!/usr/bin/env node
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const request = JSON.parse(line);
+  const read = request.params.name === "get_window_state";
+  if (!read && ${stopped}) process.exit(8);
+  const structuredContent = read ? ${JSON.stringify(geometry)} : request.params.arguments;
+  console.log(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { content: [], structuredContent } }));
+});`;
+      const args = { ...target, element_token: "s12345678:1" };
+      const [, click] = await runProxy(
+        host,
+        [call(1, "get_window_state", target), call(2, "click", args)],
+        driver,
+        {},
+        path,
+      );
+      const start = host.events.find(
+        (event) => event.action === "click" && event.phase === "start",
+      );
+      if (stopped) {
+        expect(click.result.structuredContent.reason).toBe("user-stop");
+        expect(start).toBeUndefined();
+      } else {
+        expect(click.result.structuredContent).toEqual(args);
+        expect(start.window).toEqual(bounds);
+        expect(start.target).toEqual(change === "moved" ? { x: -370, y: 70 } : undefined);
+        expect(start.avoidRect).toEqual(
+          change === "moved" ? { x: -390, y: 60, width: 40, height: 20 } : undefined,
+        );
+      }
+    },
+  );
+
+  test("a window can be covered while an input is waiting for its painted cue", async () => {
+    const target = { pid: 10, window_id: 20 };
+    const bounds = { x: 20, y: 30, width: 300, height: 200 };
+    let pending: string | undefined;
+    const host = await activityServer(
+      (event, socket) => {
+        if (event.action === "type" && event.phase === "start") pending = event.id;
+        else socket.write(JSON.stringify({ id: event.id, phase: event.phase, ok: true }) + "\n");
+      },
+      OPEN,
+      0,
+      (notice, socket) => {
+        if (notice.visibility !== "hidden" || !pending) return;
+        socket.write(
+          JSON.stringify({ type: "gate", gate: { ...OPEN, version: 2, holdAll: "user-stop" } }) +
+            "\n",
+        );
+        socket.write(JSON.stringify({ id: pending, phase: "start", ok: true }) + "\n");
+      },
+    );
+    const path = join(host.folder, "driver.sock");
+    const side = createServer((socket) =>
+      socket.once("data", () => {
+        const windows = [{ ...target, bounds, z_index: 1 }];
+        if (pending) windows.push({ pid: 30, window_id: 40, bounds, z_index: 2 });
+        socket.end(JSON.stringify({ ok: true, result: { structuredContent: { windows } } }) + "\n");
+      }),
+    );
+    await new Promise<void>((resolve) => side.listen(path, resolve));
+    cleanups.push(() => side.close());
+    const element_token = "s12345678:1";
+    const geometry = {
+      ...target,
+      window_bounds: bounds,
+      elements: [{ element_token, role: "AXTextField", frame: { x: 50, y: 50, w: 90, h: 20 } }],
+    };
+    const driver = `#!/usr/bin/env node
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const request = JSON.parse(line);
+  const structuredContent = request.params.name === "get_window_state" ? ${JSON.stringify(geometry)} : { dispatched: true };
+  console.log(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { content: [], structuredContent } }));
+});`;
+    const [, edit] = await runProxy(
+      host,
+      [
+        call(1, "get_window_state", target),
+        call(2, "set_value", { ...target, element_token, value: "test" }),
+      ],
+      driver,
+      {},
+      path,
+    );
+    expect(host.notices.some((notice) => notice.visibility === "hidden")).toBe(true);
+    expect(edit.result.structuredContent).toMatchObject({ reason: "user-stop" });
+    expect(host.events.at(-1)).toMatchObject({ id: pending, phase: "end", failed: true });
+  });
+
+  test.each(["set_value", "type_text"] as const)(
+    "an observed field receives the complete stock %s request once",
+    async (tool) => {
+      const server = await activityServer((event, socket) =>
+        socket.write(JSON.stringify({ id: event.id, phase: event.phase, ok: true }) + "\n"),
+      );
+      const field = {
+        pid: 10,
+        window_id: 20,
+        element_token: "s12345678:1",
+      };
+      const geometry = {
+        ...field,
+        elements: [
+          {
+            role: "AXTextField",
+            element_token: field.element_token,
+            frame: { x: 80, y: 60, w: 80, h: 20 },
+          },
+        ],
+      };
+      const driver = `#!/usr/bin/env node\nconst edits = [];
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const request = JSON.parse(line);
+  const { name, arguments: args } = request.params;
+  if (name === ${JSON.stringify(tool)}) edits.push(args);
+  const structuredContent = name === "get_window_state" ? ${JSON.stringify(geometry)} : { edits };
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id,
+    result: { content: [], structuredContent } }) + "\\n");
+});\n`;
+      const value = "A好👩🏽‍💻 é";
+      const args =
+        tool === "set_value" ? { ...field, value } : { ...field, text: value, delay_ms: 30 };
+      const [, edit] = await runProxy(
+        server,
+        [
+          call(1, "get_window_state", { pid: field.pid, window_id: field.window_id }),
+          call(2, tool, args),
+        ],
+        driver,
+      );
+      expect(edit.result.structuredContent.edits).toEqual([args]);
+      const start = server.events.find((event) => event.action === "type");
+      expect(start?.targetSource).toBe("element");
+      expect(start?.valueWrite).toBe(tool === "set_value" ? true : undefined);
+      expect(JSON.stringify(server.events)).not.toContain(value);
+      expect(
+        server.events.filter((event) => event.action === "type").map((event) => event.phase),
+      ).toEqual(["start", "end"]);
+    },
+  );
+
+  test("input without a known target is forwarded without waiting for presentation acknowledgements", async () => {
+    // A host that never acknowledges anything must not slow unlocated input.
     const server = await activityServer(false);
     const driver = join(server.folder, "timed-driver");
     writeFileSync(

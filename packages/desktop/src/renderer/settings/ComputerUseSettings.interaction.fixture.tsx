@@ -38,6 +38,10 @@ let current: ComputerUseSettingsStatus = {
     restartRequired: false,
   },
 };
+if (scenario === "upgrade") {
+  current.enabled = false;
+  current.needsUpgradeConsent = true;
+}
 let reads = 0;
 if (scenario === "shortcut-missing")
   current.input = {
@@ -168,6 +172,15 @@ try {
     assert.deepEqual(settings, ["accessibility", "screenRecording"]);
     assert.deepEqual(requests, [], "Opening System Settings does not request permission");
     assert.deepEqual(writes, [], "Opening System Settings does not enable computer use");
+    assert.equal(restarts, 0);
+  } else if (scenario === "upgrade") {
+    assert.equal(props(toggle())["aria-checked"], false);
+    assert.ok(textOf(container).includes("你曾允许 CodeShell 操作个别应用"));
+    assert.deepEqual(writes, []);
+    await click("保持关闭");
+    assert.deepEqual(writes, [false]);
+    assert.equal(props(toggle())["aria-checked"], false);
+    assert.deepEqual(requests, []);
     assert.equal(restarts, 0);
   } else if (scenario === "driver-missing") {
     assert.equal(props(toggle())["aria-checked"], false);

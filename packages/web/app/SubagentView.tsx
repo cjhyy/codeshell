@@ -16,6 +16,44 @@ import { projectProcessActivity } from "./processActivityProjection.js";
 import { ToolActivity } from "./ToolActivity.js";
 import { isInvisibleAssistant } from "./toolDisplayRecords.js";
 
+function ChildControls({
+  control,
+  act,
+}: {
+  control: NonNullable<import("../src/hooks/useRemoteSubagents.js").SubagentView["control"]>;
+  act: NonNullable<RemoteApp["subagents"]>["act"];
+}) {
+  const [prompt, setPrompt] = React.useState("");
+  return (
+    <div className="subagent-controls">
+      {control.canGuide && (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            act(control.attempt, "guide", prompt);
+          }}
+        >
+          <label>
+            引导子代理
+            <textarea
+              value={prompt}
+              maxLength={8000}
+              rows={2}
+              onChange={(event) => setPrompt(event.target.value)}
+            />
+          </label>
+          <button className="library-button" type="submit" disabled={!prompt.trim()}>
+            发送引导
+          </button>
+        </form>
+      )}
+      <button className="library-button" type="button" onClick={() => act(control.attempt, "stop")}>
+        停止子代理
+      </button>
+    </div>
+  );
+}
+
 type SubagentRow = Extract<ChatItem, { kind: "subagent" }>;
 
 /** The parent-feed row of one subagent: Desktop's agent card, opening its detail. */
@@ -226,6 +264,14 @@ export function SubagentView({ app }: { app: RemoteApp }) {
       <div className="subagent-view-body">
         {view.selectedId ? (
           <>
+            {view.control && (
+              <ChildControls
+                key={view.control.attempt}
+                control={view.control}
+                act={subagents.act}
+              />
+            )}
+            {view.controlNotice && <p role="status">{view.controlNotice}</p>}
             {view.transcriptError ? <p role="alert">{view.transcriptError}</p> : null}
             {view.transcript?.items.length ? (
               <TranscriptItems

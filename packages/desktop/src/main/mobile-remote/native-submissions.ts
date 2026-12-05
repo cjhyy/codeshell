@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
+import { transcriptUserDisplay } from "@cjhyy/code-shell-web/transcript-replay";
 import { StringDecoder } from "node:string_decoder";
 import { sessionsRoot } from "@cjhyy/code-shell-core";
 import type {
@@ -17,25 +18,68 @@ type Entry = { fingerprint: string; stamp: string; result?: DispatchMobileChatTu
 
 /** Read only. A durable ID without this Host's exact intent cannot authorize a new submission. */
 export function hasPersistedMobileInput(sessionId: string, clientMessageId: string): boolean {
+  return inspectPersistedMobileInput(sessionsRoot(), sessionId, clientMessageId).found;
+}
+
+export function mobileInputContentStamp(
+  text: string,
+  attachments: ReadonlyArray<{ size: number; mime?: string }>,
+) {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([text.trim(), attachments.map((item) => [item.size, item.mime ?? null])]),
+    )
+    .digest("hex");
+}
+
+export function inspectPersistedMobileInput(
+  root: string,
+  sessionId: string,
+  clientMessageId: string,
+  proof?: { runId: string; sentAt: number; contentStamp: string },
+) {
   assertDesktopSessionId(sessionId);
-  const path = join(sessionsRoot(), sessionId, "transcript.jsonl");
+  const directory = join(root, sessionId);
+  const parent = lstatSync(directory);
+  if (!parent.isDirectory() || parent.isSymbolicLink())
+    throw Error("Session history is unavailable");
+  const path = join(directory, "transcript.jsonl");
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > 128 * 1024 * 1024)
       throw new Error("无法核对已接受的输入，请先重新载入会话。");
     let found = false;
+    let runRecorded = false;
     const consume = (line: string) => {
       if (!line.trim()) return;
       const event = JSON.parse(line);
       if (!event || typeof event !== "object" || typeof event.type !== "string" || !event.data)
         throw new Error("无法核对已接受的输入，请先重新载入会话。");
       if (
-        event.type === "message" &&
-        event.data.role === "user" &&
-        event.data.clientMessageId === clientMessageId
+        proof &&
+        (typeof event.id !== "string" ||
+          !Number.isFinite(event.timestamp) ||
+          !event.data ||
+          typeof event.data !== "object" ||
+          Array.isArray(event.data))
       )
-        found = true;
+        throw Error("Incomplete session history");
+      if (event.type !== "message" || event.data.role !== "user") return;
+      if (proof && event.id === proof.runId) runRecorded = true;
+      if (event.data.clientMessageId !== clientMessageId) return;
+      if (proof) {
+        const display = transcriptUserDisplay(event.data);
+        if (
+          found ||
+          event.timestamp < proof.sentAt ||
+          event.data.injected ||
+          (event.data.authority !== undefined && event.data.authority !== "user") ||
+          mobileInputContentStamp(display.text, display.attachments) !== proof.contentStamp
+        )
+          throw Error("Conflicting input receipt");
+      }
+      found = true;
     };
     const chunk = Buffer.alloc(64 * 1024),
       decoder = new StringDecoder("utf8");
@@ -66,7 +110,7 @@ export function hasPersistedMobileInput(sessionId: string, clientMessageId: stri
         after.ctimeMs !== stat.ctimeMs
       )
         throw new Error("transcript changed");
-    return found;
+    return { found, runRecorded };
   } catch {
     throw new Error("无法核对已接受的输入，请先重新载入会话。");
   } finally {
@@ -82,6 +126,13 @@ export class MobileNativeSubmissions {
     private readonly commands: Pick<MobileExternalRuntimeCommands, "authorizeNative">,
     private readonly persisted: typeof hasPersistedMobileInput = hasPersistedMobileInput,
   ) {}
+  releaseReconciled(sessionId: string, inputId: string) {
+    const key = JSON.stringify([sessionId, inputId]);
+    const entry = this.entries.get(key);
+    if (!entry?.result || entry.result.ok || !entry.result.uncertain) return;
+    this.entries.delete(key);
+    if (this.admitting.get(sessionId)?.entry === entry) this.admitting.delete(sessionId);
+  }
   has(sessionId: string, inputId?: string) {
     return !!inputId?.trim() && this.entries.has(JSON.stringify([sessionId, inputId.trim()]));
   }

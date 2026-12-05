@@ -3,6 +3,8 @@
 import { BrowserWindow, screen } from "electron";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { parseCuaAvoidRect } from "../src/main/computer-use/cua-activity.js";
+import type { MimiCompanionState } from "../src/shared/mimi-companion.js";
 import { CuaDriverHost } from "../src/main/computer-use/cua-driver-host.js";
 import type { MimiCompanionHost } from "../src/main/computer-use/mimi-companion-host.js";
 import type { CuaDriverHostOptions } from "../src/main/computer-use/cua-driver-host.js";
@@ -177,12 +179,19 @@ export function createMimiNativeTrial(options: {
         if (!Number.isInteger(windowId)) throw new Error("CUA 未找到本次测试窗口");
         const target = { pid: process.pid, window_id: windowId };
         const snapshot = async () =>
-          (await call("get_window_state", { ...target, include_screenshot: false }))
-            .structuredContent;
-        const editableField = (state: any, label: string) =>
-          state?.elements?.find(
+          (
+            await call("get_window_state", {
+              ...target,
+              include_screenshot: false,
+              tree_format: "elements",
+            })
+          ).structuredContent;
+        const editableField = (state: any, label: string) => {
+          const matches = state?.elements?.filter(
             (item: any) => item.label === label && /text.?field|text.?area/i.test(item.role),
           );
+          return matches?.length === 1 ? matches[0] : undefined;
+        };
         for (const [label, text] of [
           ["Text input", "Mimi native CUA"],
           ["Textarea", "Mimi works here. Human interaction comes first."],
@@ -209,31 +218,40 @@ export function createMimiNativeTrial(options: {
             element_token: focusedField.element_token,
             value: text,
           });
-          const cursor = (await call("get_agent_cursor_state")).structuredContent;
-          const presentation = await actor?.webContents.executeJavaScript(
-            "window.mimiCompanion.getState()",
-          );
-          if (
-            !cursor?.position ||
-            !presentation?.target ||
-            Math.abs(presentation.target.x + presentation.windowOrigin.x - cursor.position.x) > 1 ||
-            Math.abs(presentation.target.y + presentation.windowOrigin.y - cursor.position.y) > 1
-          ) {
-            throw new Error(
-              `宠物操作落点与原生虚拟光标未对齐：${JSON.stringify({
-                cursor: cursor?.position,
-                target: presentation?.target,
-                origin: presentation?.windowOrigin,
-              })}`,
-            );
-          }
-          console.log("Native placement verified:", {
-            action: "type",
-            cursor: cursor.position,
-            overlayOrigin: presentation.windowOrigin,
-            overlayTarget: presentation.target,
+          const after = editableField(await snapshot(), label);
+          if (after?.value !== text) throw new Error(`字段未通过原生回读：${label}`);
+          // The stock daemon runs without a cursor overlay. A semantic AX
+          // write is anchored to the current field, even if no cursor moved.
+          const frame = after.frame;
+          const fieldBox = parseCuaAvoidRect({
+            x: frame?.x,
+            y: frame?.y,
+            width: frame?.w,
+            height: frame?.h,
           });
-          const fieldBox = focusedField.frame;
+          if (!fieldBox) throw new Error(`CUA 未返回有效字段边界：${label}`);
+          const presentation: MimiCompanionState | undefined =
+            await actor?.webContents.executeJavaScript("window.mimiCompanion.getState()");
+          const expected = {
+            x: fieldBox.x + fieldBox.width / 2,
+            y: fieldBox.y + fieldBox.height / 2,
+          };
+          if (
+            !presentation?.target ||
+            !presentation.windowOrigin ||
+            presentation.activity.action !== "type" ||
+            !presentation.activity.valueWrite
+          )
+            throw new Error(`未观察到对应的整段写入落点：${label}`);
+          const actual = {
+            x: presentation.target.x + presentation.windowOrigin.x,
+            y: presentation.target.y + presentation.windowOrigin.y,
+          };
+          if (!(Math.abs(actual.x - expected.x) <= 1 && Math.abs(actual.y - expected.y) <= 1))
+            throw new Error(
+              `宠物操作落点与原生字段未对齐：${JSON.stringify({ expected, actual })}`,
+            );
+          console.log("Native field target verified:", { expected, actual });
           const actorBox = {
             x: presentation.position.x + presentation.windowOrigin.x,
             y: presentation.position.y + presentation.windowOrigin.y,
@@ -242,16 +260,13 @@ export function createMimiNativeTrial(options: {
           };
           if (
             !presentation.avoidInput ||
-            (actorBox.x < fieldBox.x + fieldBox.w &&
+            (actorBox.x < fieldBox.x + fieldBox.width &&
               actorBox.x + actorBox.width > fieldBox.x &&
-              actorBox.y < fieldBox.y + fieldBox.h &&
+              actorBox.y < fieldBox.y + fieldBox.height &&
               actorBox.y + actorBox.height > fieldBox.y)
           )
             throw new Error("宠物未避开完整输入框");
           console.log("Native field unobscured:", { field: fieldBox, actor: actorBox });
-          const after = await snapshot();
-          if (editableField(after, label)?.value !== text)
-            throw new Error(`字段未通过原生回读：${label}`);
         }
         // DOM readback is an independent check of the real page effect. No
         // script writes values, dispatches events, or simulates input here.
