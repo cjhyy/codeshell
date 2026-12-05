@@ -51,6 +51,8 @@ export type PhoneApp = Pick<
       | "setPermissionMode"
       | "outputHistoryFailed"
       | "activeCwd"
+      | "keepWaitingApproval"
+      | "respondCcApproval"
     >
   > & { loading: Pick<RemoteApp["loading"], "sessions" | "sessionHistory"> };
 

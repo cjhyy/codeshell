@@ -49,6 +49,9 @@ try {
           send({ type: "pair.ok", device: { id: "test-phone", name: "Phone" } });
           send({ type: "auth.ok", capabilities: { nativeModelSelection: 1 } });
           break;
+        case "auth.device":
+          send({ type: "auth.ok", capabilities: { nativeModelSelection: 1 } });
+          break;
         case "session.list":
           reply("session.list.ok", {
             sessions: [
