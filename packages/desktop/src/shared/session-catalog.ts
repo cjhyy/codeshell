@@ -1,3 +1,5 @@
+export const NO_REPO_KEY = "__no_repo__";
+
 /** Lightweight sidebar metadata shared by Main and renderer. Chat history stays in Session files. */
 
 export interface SessionSummary {
