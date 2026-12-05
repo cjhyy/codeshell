@@ -1,5 +1,5 @@
 import { describe, expect, test, beforeEach, afterEach } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
@@ -21,7 +21,7 @@ import {
   createWorktree,
   removeWorktree,
 } from "@cjhyy/code-shell-capability-coding";
-import { createOffBackend } from "@cjhyy/code-shell-core/internal";
+import { createOffBackend, defaultSandboxConfig } from "@cjhyy/code-shell-core/internal";
 
 const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
 const provider = "fake-workspace-cwd";
@@ -165,6 +165,82 @@ describe("Engine workspace cwd resolution", () => {
 
   afterEach(() => {
     rmSync(testRoot, { recursive: true, force: true });
+  });
+
+  test("Agent worktree and AgentSendInput run in the same isolated checkout", async () => {
+    const model = uniqueModel("agent-worktree");
+    const createEngine = () =>
+      new Engine({
+        modules: [createCodingModule()],
+        llm: { provider, model, apiKey: "test" } as never,
+        cwd: repo,
+        sessionStorageDir: sessions,
+        headless: true,
+        permissionMode: "bypassPermissions",
+        preset: "terminal-coding",
+        sandbox: defaultSandboxConfig("off"),
+      });
+    const parent = createEngine();
+    const restarted = createEngine();
+    let agentId: string | undefined;
+    try {
+      scenarios.set(model, {
+        calls: 0,
+        responses: [
+          toolUse([
+            {
+              id: "isolated-child",
+              toolName: "Agent",
+              args: {
+                description: "edit a file",
+                prompt: "Edit the fixture",
+                isolation: "worktree",
+              },
+            },
+          ]),
+          toolUse([{ id: "edit-1", toolName: "Bash", args: { command: "printf child > f.txt" } }]),
+          stop(),
+          stop(),
+        ],
+      });
+      await parent.run("Launch an isolated agent", {
+        sessionId: "parent-isolate",
+        onStream: (event) => {
+          if (event.type === "agent_start") agentId = event.agentId;
+        },
+      });
+      expect(agentId).toBeDefined();
+      await parent.dispose();
+      const worktree = restarted.getSessionManager().getSessionWorkspace(agentId!)!;
+      expect(worktree.kind).toBe("worktree");
+      expect(readFileSync(join(worktree.root, "f.txt"), "utf8")).toBe("child");
+      expect(readFileSync(join(repo, "f.txt"), "utf8")).toBe("x\n");
+
+      scenarios.set(model, {
+        calls: 0,
+        responses: [
+          toolUse([
+            {
+              id: "resume-isolated-child",
+              toolName: "AgentSendInput",
+              args: { agent_id: agentId, prompt: "Append to the fixture" },
+            },
+          ]),
+          toolUse([
+            { id: "edit-2", toolName: "Bash", args: { command: "printf followup >> f.txt" } },
+          ]),
+          stop(),
+          stop(),
+        ],
+      });
+      await restarted.run("Follow up on the same work", { sessionId: "parent-isolate" });
+      expect(readFileSync(join(worktree.root, "f.txt"), "utf8")).toBe("childfollowup");
+      expect(readFileSync(join(repo, "f.txt"), "utf8")).toBe("x\n");
+    } finally {
+      await parent.dispose();
+      await restarted.dispose();
+      scenarios.delete(model);
+    }
   });
 
   test("resumed tools run from the persisted SessionWorkspace root", async () => {

@@ -24,8 +24,10 @@ import {
   type SandboxMode,
 } from "../tool-system/sandbox/index.js";
 import type { MCPServerConfig } from "../types.js";
+import type { SessionWorkspaceCapability } from "../capabilities/index.js";
 
 export const NESTED_AGENT_TOOLS = ["Agent", "AgentStatus", "AgentCancel", "AgentSendInput"];
+const WORKSPACE_SWITCH_TOOLS = ["EnterWorktree", "ExitWorktree", "SwitchSessionWorkspace"];
 
 export function resolveChildLlm(
   modelKey: string | undefined,
@@ -130,6 +132,7 @@ export interface CreateSubAgentSpawnerDeps {
   getSessionContinuation?: SubAgentSpawner["getSessionContinuation"];
   childRunner: ChildEngineRunner;
   parentStream?: StreamCallback;
+  subAgentWorktree?: SessionWorkspaceCapability["subAgentWorktree"];
 }
 
 class ChildRunSupervisor implements LiveChildControl {
@@ -306,6 +309,8 @@ class ChildRunSupervisor implements LiveChildControl {
 }
 
 export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgentSpawner {
+  const worktreeCapability = deps.subAgentWorktree;
+  const canIsolate = worktreeCapability && deps.parentConfig.projectTrusted !== false;
   return {
     parentStream: deps.parentStream,
     describe: () => ({
@@ -316,7 +321,18 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
     sessionExists: deps.sessionExists,
     getSessionParentId: deps.getSessionParentId,
     getSessionContinuation: deps.getSessionContinuation,
+    prepareWorktree: canIsolate
+      ? (agentId, signal) => worktreeCapability.create(deps.cwd, agentId, signal)
+      : undefined,
     spawn: async (request) => {
+      const worktree = request.continuation?.worktree;
+      if (
+        worktree &&
+        (!canIsolate || !(await worktreeCapability.validate(deps.cwd, worktree, request.signal)))
+      ) {
+        throw new Error(`Sub-agent worktree is unavailable or no longer matches: ${worktree.root}`);
+      }
+      request.signal.throwIfAborted();
       if (!request.resumeSessionId) {
         try {
           deps.appendParentSubagent(request.agentId, request.description);
@@ -327,18 +343,27 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
 
       const scope = resolveChildToolScope(
         request.toolAllowlist,
-        deps.parentConfig.disabledBuiltinTools,
-        deps.parentConfig.enabledBuiltinTools,
+        worktree
+          ? [...(deps.parentConfig.disabledBuiltinTools ?? []), ...WORKSPACE_SWITCH_TOOLS]
+          : deps.parentConfig.disabledBuiltinTools,
+        worktree
+          ? deps.parentConfig.enabledBuiltinTools?.filter(
+              (tool) => !WORKSPACE_SWITCH_TOOLS.includes(tool),
+            )
+          : deps.parentConfig.enabledBuiltinTools,
       );
       const parentSessionId = deps.getParentSessionId?.() ?? deps.parentSessionId;
+      const sandbox = resolveChildSandbox(request.sandboxMode, deps.parentSandbox);
       const childConfig: EngineConfig = {
         llm: resolveChildLlm(request.model, deps.modelPool, deps.parentConfig.llm),
         clientDefaults: {
           ...(deps.parentConfig.clientDefaults ?? {}),
           retryMaxAttempts: 2,
         },
-        cwd: deps.cwd,
-        workspaceContext: deps.workspaceContext ?? deps.parentConfig.workspaceContext,
+        cwd: worktree?.root ?? deps.cwd,
+        workspaceContext: worktree
+          ? undefined
+          : (deps.workspaceContext ?? deps.parentConfig.workspaceContext),
         permissionMode: deps.permissionMode,
         preset: deps.presetName,
         enabledBuiltinTools: scope.enabled,
@@ -369,7 +394,7 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
         approvalBackend: deps.parentConfig.approvalBackend,
         approvalRouter: deps.parentConfig.approvalRouter,
         skillAllowlist: request.skillAllowlist,
-        sandbox: resolveChildSandbox(request.sandboxMode, deps.parentSandbox),
+        sandbox: worktree ? { ...sandbox, writableRoots: [worktree.root] } : sandbox,
         mcpServers: resolveChildMcpServers(request.mcpAllowlist, deps.parentConfig.mcpServers),
         settingsScope: deps.parentConfig.settingsScope ?? "project",
         isSubAgent: true,
