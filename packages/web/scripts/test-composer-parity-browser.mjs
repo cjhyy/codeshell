@@ -248,7 +248,22 @@ try {
   await input.fill("new draft while compacting");
   await input.press("Enter");
   assert.equal(calls.filter((call) => call.method === "agent/run").length, 0);
+  const changeLanguage = (language) =>
+    page.evaluate((value) => {
+      window.localStorage.setItem("codeshell.uiLanguage", value);
+      window.dispatchEvent(new Event("codeshell:language-changed"));
+    }, language);
+  await changeLanguage("en");
+  assert.equal(
+    await page.getByRole("textbox", { name: "Task input", exact: true }).inputValue(),
+    "new draft while compacting",
+  );
+  await page.getByText("Compacting conversation…", { exact: true }).waitFor();
   finishCompact();
+  await page
+    .getByText("Conversation compacted from an estimated 400 to 180 tokens.", { exact: true })
+    .waitFor();
+  await changeLanguage("zh");
   await page
     .getByText("会话已压缩，估算上下文从 400 减至 180 个 token。", { exact: true })
     .waitFor();
@@ -262,6 +277,7 @@ try {
   assert.equal(calls.filter((call) => call.params?.type === "compact").length, 1);
   await input.fill("");
   reports.push("slash-compacts-selected-session-and-preserves-new-draft");
+  reports.push("language-change-updates-pending-and-completed-compaction-without-losing-draft");
   const code = page.locator(".message-code-block pre code");
   await code.locator(".hljs-keyword").first().waitFor();
   assert.equal(await code.textContent(), "export const ready = true;\n");
