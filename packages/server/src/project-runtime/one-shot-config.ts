@@ -1,5 +1,6 @@
-import { constants } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { open } from "node:fs/promises";
+import { parseOneShotGitHubConfig } from "./one-shot-github.js";
 import { parseOneShotRepositoryLease } from "./one-shot-git.js";
 import type { OneShotTaskConfig } from "./one-shot.js";
 
@@ -16,7 +17,8 @@ export function oneShotTasksFromEnvironment(
   if (!owners.length) throw new Error("One-shot tasks require explicit account owners");
   const broker = env.CODE_SHELL_ONE_SHOT_BROKER;
   const secretPath = env.CODE_SHELL_ONE_SHOT_BROKER_SECRET_FILE;
-  if (!broker && !secretPath) return { image, network, owners };
+  const githubFile = env.CODE_SHELL_ONE_SHOT_GITHUB_CONFIG_FILE;
+  if (!broker && !secretPath && !githubFile) return { image, network, owners };
   if (!broker || !secretPath || !network)
     throw new Error(
       "A one-shot broker requires its endpoint, owner-only credential file and egress network",
@@ -31,10 +33,27 @@ export function oneShotTasksFromEnvironment(
   )
     throw new Error("The one-shot broker endpoint must be a fixed HTTPS URL");
 
+  let github: ReturnType<typeof parseOneShotGitHubConfig> | undefined;
+  if (githubFile) {
+    const fd = openSync(
+      githubFile,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.mode & 0o077 || stat.size > 96_000)
+        throw new Error("Invalid GitHub task trigger configuration file");
+      github = parseOneShotGitHubConfig(JSON.parse(readFileSync(fd, "utf8")), owners);
+    } finally {
+      closeSync(fd);
+    }
+  }
+
   return {
     image,
     network,
     owners,
+    github,
     async issueModelLease(identity, signal) {
       const handle = await open(secretPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
       let credential: string;

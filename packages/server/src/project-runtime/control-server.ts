@@ -12,6 +12,7 @@ import { legacyProjectAuthority, type CloudAccountAuthority } from "./control-au
 import { resolveSafe } from "../mobile-remote/mobile-static.js";
 import { contentTypeFor } from "../static-files.js";
 import { createDockerProjectProvider, resolveProjectRuntimeLimits } from "./docker-provider.js";
+import { dispatchGitHubOneShot } from "./one-shot-github.js";
 import { OneShotTasks, type OneShotTaskConfig } from "./one-shot.js";
 import { ProjectManager } from "./manager.js";
 import { createProjectRuntimeProxy } from "./proxy.js";
@@ -140,7 +141,7 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
     }
     const onRevoke = (sessionId: string, ownerId?: string) => {
       if (shuttingDown) return;
-      tasks?.revoke(ownerId);
+      tasks?.revokeSession(sessionId);
       void proxy?.revokeOwner(sessionId).catch(async () => {
         if (shuttingDown) return;
         // Transports are already closed. If inner revocation fails, terminate
@@ -247,6 +248,18 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
         json(response, 200, { status: "ok", mode: "project-sandbox", runtime: "docker" });
         return;
       }
+      const github = options.oneShotTasks?.github;
+      if (pathname === "/api/v1/one-shot-webhooks/github" && github && tasks) {
+        if (url.search || request.method !== "POST")
+          throw new ProjectRegistryError(405, "Invalid GitHub webhook request");
+        const receipt = await dispatchGitHubOneShot(request, github, tasks);
+        if (receipt) json(response, 202, { id: receipt.id, state: receipt.state });
+        else {
+          response.writeHead(204, { "Cache-Control": "no-store" });
+          response.end();
+        }
+        return;
+      }
       if (await auth.handle(request, response)) return;
       if (await transport.handle(request, response)) return;
       if (
@@ -286,7 +299,7 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
         }
         if (request.method === "POST" && !taskRoute[2]) {
           const body = await readBody(request);
-          const task = await tasks.start(owner, id, body, () => auth.revalidate(session));
+          const task = await tasks.start(owner, id, body, () => auth.revalidate(session), session.id);
           json(response, 202, { task });
           return;
         }

@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import type { OneShotGitHubConfig } from "./one-shot-github.js";
 import type { OneShotRepositoryLease } from "./one-shot-git.js";
 import { ProjectRegistryError } from "./control-error.js";
 
@@ -32,6 +33,7 @@ export interface OneShotTaskConfig {
   network?: string;
   /** Explicit installation owners permitted to start tasks. */
   owners: readonly string[];
+  github?: OneShotGitHubConfig;
   /** A trusted operator broker grants a task-scoped, short-lived model credential. */
   issueModelLease?: (
     identity: { owner: string; id: string; repository?: string },
@@ -69,6 +71,7 @@ export class OneShotTasks {
     string,
     {
       owner: string;
+      sessionId?: string;
       controller: AbortController;
       result: Promise<TaskReceipt>;
     }
@@ -234,6 +237,7 @@ export class OneShotTasks {
     id: string,
     body: Record<string, unknown>,
     assertAuthority: () => Promise<void>,
+    sessionId?: string,
   ): Promise<TaskReceipt> {
     if (!this.allowed(owner))
       throw new ProjectRegistryError(403, "Task execution is unavailable for this account");
@@ -290,7 +294,7 @@ export class OneShotTasks {
           controller.signal,
         );
       });
-      this.active.set(key, { owner, controller, result });
+      this.active.set(key, { owner, sessionId, controller, result });
       void result.finally(() => this.active.delete(key)).catch(() => {});
       await persisted;
       return publicReceipt(receipt);
@@ -427,15 +431,15 @@ export class OneShotTasks {
     return publicReceipt(receipt);
   }
 
-  revoke(owner?: string): void {
+  revokeSession(sessionId: string): void {
     for (const task of this.active.values()) {
-      if (owner === undefined || task.owner === owner) task.controller.abort();
+      if (task.sessionId === sessionId) task.controller.abort();
     }
   }
 
   async close(): Promise<void> {
     this.closed = true;
-    this.revoke();
+    for (const task of this.active.values()) task.controller.abort();
     await Promise.all([...this.active.values()].map((task) => task.result));
   }
 }
