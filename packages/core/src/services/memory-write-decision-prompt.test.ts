@@ -167,6 +167,7 @@ describe("MemoryOrchestrator write-decision cache plan", () => {
           description: `stored description ${index} ${"d".repeat(80)}`,
           content: `stored body ${index}`,
           origin: "auto",
+          useCount: 1, // Retained catalogue entries survive post-extraction maintenance.
           createdAt: `2026-02-${String(index + 1).padStart(2, "0")}T00:00:00.000Z`,
         });
       }

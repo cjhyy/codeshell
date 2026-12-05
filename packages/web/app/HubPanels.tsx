@@ -1,3 +1,11 @@
+import {
+  currentWorkbenchText,
+  useWorkbenchLanguage,
+  type WorkbenchMessage,
+  type WorkbenchText,
+} from "./workbench-i18n.js";
+import { loadUILanguage } from "../src/lib/uiLanguage.js";
+import { localizedPanelTitle } from "./panel-title.js";
 import React from "react";
 import type { GitPanelAppDiscoveryCandidate, GitPanelAppSourceInput } from "@cjhyy/code-shell-core";
 import type {
@@ -15,23 +23,23 @@ import "./hub-panels.css";
 
 const ROOT = "/api/v1/panels";
 const OFFICIAL_REPOSITORY = "https://github.com/cjhyy/codeshell-panel-apps.git";
-const permissionLabels: Record<string, string> = {
-  "context.session": "读取当前对话信息",
-  "context.workspace": "读取当前工作区信息",
-  storage: "保存面板自己的数据",
-  "external.open": "打开外部网页",
-  "agent.submitPrompt": "向当前对话提交任务",
-  "agent.task": "使用已配置模型启动、查询和取消独立 AI 任务，可能产生模型费用",
-  "workspace.info": "查看工作区信息",
-  "workspace.read": "读取工作区文件",
-  "workspace.write": "修改工作区文件",
-  "notifications.send": "发送通知",
-  "audio.transcribe": "将音频转成文字",
-  "credentials.cookies": "使用宿主授权的浏览器 Cookie",
-  "automations.manage": "管理自动化任务",
-  process: "在宿主运行命令和进程",
-  media: "处理宿主上的音视频文件",
-  "media.capture": "使用麦克风、摄像头或屏幕录制",
+const permissionLabels: Readonly<Partial<Record<string, WorkbenchMessage>>> = {
+  "context.session": "panelPermissionSession",
+  "context.workspace": "panelPermissionWorkspaceContext",
+  storage: "panelPermissionStorage",
+  "external.open": "panelPermissionExternal",
+  "agent.submitPrompt": "panelPermissionSubmit",
+  "agent.task": "panelPermissionTasks",
+  "workspace.info": "panelPermissionWorkspaceInfo",
+  "workspace.read": "panelPermissionWorkspaceRead",
+  "workspace.write": "panelPermissionWorkspaceWrite",
+  "notifications.send": "panelPermissionNotify",
+  "audio.transcribe": "panelPermissionTranscribe",
+  "credentials.cookies": "panelPermissionCookies",
+  "automations.manage": "panelPermissionAutomation",
+  process: "panelPermissionProcess",
+  media: "panelPermissionMedia",
+  "media.capture": "panelPermissionCapture",
 };
 
 export interface HubPanelsProps {
@@ -39,23 +47,25 @@ export interface HubPanelsProps {
   onDirtyChange?: (dirty: boolean) => void;
   onChanged?: () => void;
   onOpen: (panel: ManagedPanel) => void;
-  hostLabel?: string;
+  host?: "desktop" | "server";
   configurationVersion?: number;
 }
 
-function panelTitle(title: { default: string; "zh-CN"?: string }) {
-  return title["zh-CN"] || title.default;
-}
-
-function Compatibility({ value }: { value: PanelCompatibility }) {
+function Compatibility({
+  value,
+  translate,
+}: {
+  value: PanelCompatibility;
+  translate: WorkbenchText;
+}) {
   if (value.supported && value.reasons.length === 0) return null;
   // A usable panel's limits are reference detail; folded, they no longer
   // outweigh the panel card itself.
   if (value.supported)
     return (
       <details className="panels-warning panels-limitations">
-        <summary>部分功能可用 · {value.reasons.length} 项限制</summary>
-        <p>可以打开面板，以下功能当前不可用或需要额外配置。</p>
+        <summary>{translate("panelLimitCount", { count: value.reasons.length })}</summary>
+        <p>{translate("panelLimitHelp")}</p>
         <ul>
           {value.reasons.map((reason) => (
             <li key={reason}>{reason}</li>
@@ -65,8 +75,10 @@ function Compatibility({ value }: { value: PanelCompatibility }) {
     );
   return (
     <div className="panels-warning">
-      <strong>{value.supported ? "部分功能可用" : "当前 Web 工作台暂不支持此面板"}</strong>
-      {value.supported && <p>可以打开面板，以下功能当前不可用或需要额外配置。</p>}
+      <strong>
+        {value.supported ? translate("panelPartiallyAvailable") : translate("panelUnsupported")}
+      </strong>
+      {value.supported && <p>{translate("panelLimitHelp")}</p>}
       {value.reasons.length > 0 && (
         <ul>
           {value.reasons.map((reason) => (
@@ -84,9 +96,18 @@ export function HubPanels({
   onDirtyChange,
   onChanged,
   onOpen,
-  hostLabel = "服务端",
+  host = "server",
   configurationVersion = 0,
 }: HubPanelsProps) {
+  const { language, translate } = useWorkbenchLanguage();
+  const hostLabel = translate(host);
+  const permissionLabel = (permission: string) => {
+    const key = Object.hasOwn(permissionLabels, permission)
+      ? permissionLabels[permission]
+      : undefined;
+    return key ? translate(key) : permission;
+  };
+  const panelTitle = (title: ManagedPanel["title"]) => localizedPanelTitle(title, language);
   const [snapshot, setSnapshot] = React.useState<PanelSnapshot>();
   const [url, setUrl] = React.useState("");
   const [ref, setRef] = React.useState("");
@@ -107,7 +128,7 @@ export function HubPanels({
   const [preserveBinding, setPreserveBinding] = React.useState(false);
   const [removing, setRemoving] = React.useState<ManagedPanel>();
   const [loading, setLoading] = React.useState(true);
-  const [busy, setBusy] = React.useState("");
+  const [busy, setBusy] = React.useState<WorkbenchMessage>();
   const [error, setError] = React.useState("");
   const [notice, setNotice] = React.useState("");
   const [reload, setReload] = React.useState(0);
@@ -146,7 +167,10 @@ export function HubPanels({
   );
   const report = React.useCallback((cause: unknown) => {
     if (cause instanceof ApiError && cause.status === 401) callbacks.current.onAuthLost();
-    else setError(cause instanceof Error ? cause.message : "面板操作失败，请重试。");
+    else
+      setError(
+        cause instanceof Error ? cause.message : currentWorkbenchText("panelOperationFailed"),
+      );
   }, []);
 
   React.useEffect(() => {
@@ -190,7 +214,7 @@ export function HubPanels({
   }, [review?.reviewToken]);
 
   async function run<T>(
-    label: string,
+    label: WorkbenchMessage,
     path: string,
     method: string,
     body: Record<string, unknown>,
@@ -235,7 +259,7 @@ export function HubPanels({
     } finally {
       if (operation.current === controller) operation.current = undefined;
       if (mounted.current && !controller.signal.aborted) {
-        setBusy("");
+        setBusy(undefined);
         if (queuedRefresh.current) {
           queuedRefresh.current = false;
           setReload((value) => value + 1);
@@ -252,7 +276,7 @@ export function HubPanels({
     setReview(undefined);
     setRemoving(undefined);
     setDiscovery(undefined);
-    const result = await run<PanelDiscovery>("正在读取仓库…", "/github/discover", "POST", {
+    const result = await run<PanelDiscovery>("panelReadingRepository", "/github/discover", "POST", {
       url: source.url,
       ...(source.ref ? { ref: source.ref } : {}),
       ...(source.subdir ? { subdir: source.subdir } : {}),
@@ -263,7 +287,7 @@ export function HubPanels({
     if (!(await cancelRestoreReview())) return;
     setHistory(undefined);
     setRestoreReview(undefined);
-    const result = await run<PanelReview>("正在准备安装审阅…", "/preview", "POST", { source });
+    const result = await run<PanelReview>("panelPreparingReview", "/preview", "POST", { source });
     if (result) {
       setRemoving(undefined);
       setReviewSource(source);
@@ -278,7 +302,7 @@ export function HubPanels({
     setHistory(undefined);
     setRestoreReview(undefined);
     const result = await run<PanelReview>(
-      "正在检查更新…",
+      "panelCheckingUpdate",
       `/${encodeURIComponent(panel.id)}/update-preview`,
       "POST",
       { expectedRevision: panel.revision },
@@ -298,7 +322,7 @@ export function HubPanels({
       const current = snapshot?.panels.find((panel) => panel.id === review.preview.id);
       if (current) void previewUpdate(current);
       else {
-        setError("此面板已被卸载，请重新从 GitHub 选择安装。");
+        setError(translate("panelReinstallRequired"));
         setReview(undefined);
       }
     } else if (reviewSource) void previewSource(reviewSource);
@@ -329,11 +353,11 @@ export function HubPanels({
     if (!review || reviewStale) return;
     if (review.expiresAt <= Date.now()) {
       setReviewStale(true);
-      setError("安装审阅已过期，请重新审阅后继续。");
+      setError(translate("panelInstallReviewExpired"));
       return;
     }
     const result = await run<{ id: string }>(
-      review.kind === "update" ? "正在更新面板…" : "正在安装面板…",
+      review.kind === "update" ? "panelUpdating" : "panelInstalling",
       "/install",
       "POST",
       { reviewToken: review.reviewToken, bind: bindAfterInstall },
@@ -341,7 +365,16 @@ export function HubPanels({
     );
     if (!result) return;
     setNotice(
-      `${panelTitle(review.preview.title)} 已${review.kind === "update" ? "更新" : "安装"}${bindAfterInstall ? "并绑定当前工作区" : ""}。`,
+      currentWorkbenchText(
+        review.kind === "update"
+          ? bindAfterInstall
+            ? "panelUpdatedBound"
+            : "panelUpdated"
+          : bindAfterInstall
+            ? "panelInstalledBound"
+            : "panelInstalled",
+        { title: localizedPanelTitle(review.preview.title, loadUILanguage()) },
+      ),
     );
     setReview(undefined);
     if (batch) await advanceBatch();
@@ -349,7 +382,7 @@ export function HubPanels({
   };
   const setBinding = async (panel: ManagedPanel) => {
     const result = await run<PanelSnapshot>(
-      panel.bound ? "正在解除绑定…" : "正在绑定工作区…",
+      panel.bound ? "panelUnbinding" : "panelBinding",
       `/${encodeURIComponent(panel.id)}/binding`,
       "PATCH",
       { bound: !panel.bound, expectedRevision: panel.revision },
@@ -358,14 +391,16 @@ export function HubPanels({
     if (result) {
       setSnapshot(result);
       setNotice(
-        `${panelTitle(panel.title)} 已${panel.bound ? "解除当前工作区绑定" : "绑定当前工作区"}。`,
+        currentWorkbenchText(panel.bound ? "panelUnbound" : "panelBound", {
+          title: localizedPanelTitle(panel.title, loadUILanguage()),
+        }),
       );
     }
   };
   const cancelRestoreReview = async () => {
     if (!restoreReview) return true;
     const result = await run<{ cancelled: boolean }>(
-      "正在关闭版本审阅…",
+      "panelClosingReview",
       "/restore/review",
       "DELETE",
       {
@@ -387,7 +422,7 @@ export function HubPanels({
     setRestoreReview(undefined);
     setHistory(undefined);
     const result = await run<PanelPackageHistory>(
-      "正在检查保留版本…",
+      "panelCheckingRetained",
       `/${encodeURIComponent(panel.id)}/versions`,
       "POST",
       {
@@ -404,7 +439,7 @@ export function HubPanels({
     if (!(await cancelRestoreReview())) return;
     const target = apiUrl(`${ROOT}/restore/review`);
     const result = await run<PanelPackageRestoreReview>(
-      "正在审阅项目版本…",
+      "panelReviewingProjectVersion",
       `/${encodeURIComponent(history.appId)}/restore-preview`,
       "POST",
       {
@@ -428,11 +463,11 @@ export function HubPanels({
     if (!restoreReview || restorationStale) return;
     if (restoreReview.expiresAt <= Date.now()) {
       setRestoreStale(true);
-      setError("版本审阅已过期，请重新选择版本。");
+      setError(translate("panelRestoreReviewExpired"));
       return;
     }
     const result = await run<{ id: string }>(
-      "正在恢复项目版本…",
+      "panelRestoring",
       "/restore",
       "POST",
       {
@@ -443,7 +478,10 @@ export function HubPanels({
     if (result) {
       restoreLease.current = undefined;
       setNotice(
-        `${panelTitle(restoreReview.title)} 的项目版本已恢复为 v${restoreReview.version}。`,
+        currentWorkbenchText("panelRestored", {
+          title: localizedPanelTitle(restoreReview.title, loadUILanguage()),
+          version: restoreReview.version,
+        }),
       );
       setHistory(undefined);
       setRestoreReview(undefined);
@@ -456,14 +494,18 @@ export function HubPanels({
     )
       return;
     const result = await run<{ removed: boolean }>(
-      "正在卸载面板…",
+      "panelUninstalling",
       `/${encodeURIComponent(removing.id)}`,
       "DELETE",
       { expectedRevision: removing.revision },
       true,
     );
     if (result?.removed) {
-      setNotice(`${panelTitle(removing.title)} 已卸载。`);
+      setNotice(
+        currentWorkbenchText("panelUninstalled", {
+          title: localizedPanelTitle(removing.title, loadUILanguage()),
+        }),
+      );
       setRemoving(undefined);
     }
   };
@@ -471,7 +513,7 @@ export function HubPanels({
   const unavailable = !!busy || !snapshot || !!batch;
   const needle = query.trim().toLowerCase();
   const rows = (snapshot?.panels ?? []).filter((panel) =>
-    [panelTitle(panel.title), panel.id, panel.description ?? "", panel.source.label]
+    [...Object.values(panel.title), panel.id, panel.description ?? "", panel.source.label]
       .join(" ")
       .toLowerCase()
       .includes(needle),
@@ -500,26 +542,25 @@ export function HubPanels({
     <section className="hub-panels">
       <header className="panels-heading">
         <div>
-          <h1>面板</h1>
-          <p>从 GitHub 安装工具面板，绑定工作区后直接在工作台中打开。</p>
+          <h1>{translate("panels")}</h1>
+          <p>{translate("panelInstallOverview")}</p>
         </div>
         <button disabled={!!busy || loading} onClick={() => setReload((value) => value + 1)}>
-          {loading ? "正在刷新…" : "刷新"}
+          {loading ? translate("panelRefreshing") : translate("manageRefresh")}
         </button>
       </header>
-      <p className="panels-muted">面板安装在{hostLabel}上，文件和任务操作使用当前工作区。</p>
+      <p className="panels-muted">{translate("panelHostExplanation", { host: hostLabel })}</p>
       {snapshot?.hasProject && (
         <div className="panels-muted">
           <p>
-            绑定项目：<code>{snapshot.workspace}</code>
+            {translate("panelBoundProject")}
+            <code>{snapshot.workspace}</code>
           </p>
-          {hostLabel === "桌面" && (
-            <p>同一项目与电脑共用面板绑定，已绑定的面板可直接打开。不同项目的绑定独立。</p>
-          )}
+          {host === "desktop" && <p>{translate("panelSharedWithDesktop")}</p>}
         </div>
       )}
       {snapshot && !snapshot.hasProject && (
-        <div className="panels-warning">请先选择一个项目，才能绑定和打开面板。</div>
+        <div className="panels-warning">{translate("panelSelectProject")}</div>
       )}
       {error && (
         <p role="alert" className="error">
@@ -533,56 +574,65 @@ export function HubPanels({
       )}
       {busy && (
         <p role="status" className="panels-muted">
-          {busy}
+          {translate(busy)}
         </p>
       )}
 
       {snapshot?.issues
         ?.filter((issue) => issue.id.toLowerCase().includes(needle))
         .map((issue) => (
-          <section className="panels-warning" key={issue.id} aria-label="需要修复的面板">
+          <section
+            className="panels-warning"
+            key={issue.id}
+            aria-label={translate("panelNeedsRepair")}
+          >
             <h2>{issue.id}</h2>
-            <p>项目记录版本：{issue.version ?? "未记录"}。安装包缺失或无法校验，面板暂不可用。</p>
-            <p>项目数据和任务记录仍保留。可检查宿主保留的版本，审阅权限后恢复。</p>
+            <p>
+              {translate("panelRecordedVersion", {
+                version: issue.version ?? translate("panelVersionUnrecorded"),
+              })}
+              {translate("panelUnavailablePackage")}
+            </p>
+            <p>{translate("panelRetainedData")}</p>
             <button
               disabled={!!busy || !issue.bound || !snapshot.canRestorePackages}
               onClick={() => void loadHistory(issue)}
             >
-              检查可用版本
+              {translate("panelCheckVersions")}
             </button>
           </section>
         ))}
 
       {history && (
-        <section className="panels-review" aria-label="项目保留版本">
+        <section className="panels-review" aria-label={translate("panelRetainedVersions")}>
           <header className="panels-heading">
             <div>
-              <h2>{panelTitle(history.title)} · 项目版本</h2>
-              <p>项目记录版本：{history.current.version}</p>
+              <h2>{translate("panelProjectVersionTitle", { title: panelTitle(history.title) })}</h2>
+              <p>{translate("panelRecordedVersion", { version: history.current.version })}</p>
             </div>
             <button disabled={!!busy} onClick={() => void closeHistory()}>
-              关闭版本记录
+              {translate("panelCloseHistory")}
             </button>
           </header>
-          <p>选择宿主已保留的程序版本，仅切换当前项目。其他项目继续使用各自版本。</p>
-          <p className="panels-warning">
-            切换程序版本不会恢复旧数据。请先备份项目，确认该版本支持当前文档格式；任务与产物记录会保留。
-          </p>
+          <p>{translate("panelRestoreScope")}</p>
+          <p className="panels-warning">{translate("panelRestoreData")}</p>
           {history.current.unavailable && (
-            <p role="status">
-              当前安装包不可用，无法读取原权限；恢复前需重新审阅目标版本的全部权限。
-            </p>
+            <p role="status">{translate("panelPermissionsUnavailable")}</p>
           )}
           {history.unavailablePackages > 0 && (
-            <p role="status">有 {history.unavailablePackages} 个保留包无法校验，暂不能选择。</p>
+            <p role="status">
+              {translate("panelUnverifiedVersions", { count: history.unavailablePackages })}
+            </p>
           )}
-          {!history.versions.length && <p>没有可用的保留版本。</p>}
+          {!history.versions.length && <p>{translate("panelNoRetainedVersions")}</p>}
           <div className="panels-grid">
             {history.versions.map((version) => (
               <article className="panels-card" key={version.packageDigest}>
                 <h3>v{version.version}</h3>
-                <small>内容编号 {version.packageDigest.slice(0, 12)}</small>
-                <Compatibility value={version.compatibility} />
+                <small>
+                  {translate("panelContentDigest", { id: version.packageDigest.slice(0, 12) })}
+                </small>
+                <Compatibility value={version.compatibility} translate={translate} />
                 <button
                   disabled={
                     !!busy ||
@@ -592,34 +642,38 @@ export function HubPanels({
                   onClick={() => void previewRestore(version.packageDigest)}
                 >
                   {version.packageDigest === history.current.packageDigest
-                    ? "当前项目版本"
-                    : `审阅 v${version.version}`}
+                    ? translate("panelCurrentVersion")
+                    : translate("panelReviewVersion", { version: version.version })}
                 </button>
               </article>
             ))}
           </div>
           {restoreReview && (
-            <section className="panels-confirm" aria-label="确认恢复项目版本">
+            <section className="panels-confirm" aria-label={translate("panelConfirmRestore")}>
               <h3>
                 v{restoreReview.current.version} → v{restoreReview.version}
               </h3>
-              <h4>此版本请求的权限</h4>
-              {!restoreReview.permissions.length && <p>未申请宿主权限。</p>}
+              <h4>{translate("panelVersionPermissions")}</h4>
+              {!restoreReview.permissions.length && <p>{translate("panelNoHostPermissions")}</p>}
               {restoreReview.permissions.map((permission) => (
                 <div className="panels-permission" key={permission}>
-                  <span>{permissionLabels[permission] ?? permission}</span>
+                  <span>{permissionLabel(permission)}</span>
                   {restoreReview.addedPermissions.includes(permission) && (
-                    <strong>{restoreReview.current.unavailable ? "需重新确认" : "新增权限"}</strong>
+                    <strong>
+                      {restoreReview.current.unavailable
+                        ? translate("panelReconfirmPermission")
+                        : translate("panelNewPermission")}
+                    </strong>
                   )}
                 </div>
               ))}
-              <Compatibility value={restoreReview.compatibility} />
-              {restorationStale && <p role="alert">项目或审阅已变化，请关闭版本记录并重新读取。</p>}
+              <Compatibility value={restoreReview.compatibility} translate={translate} />
+              {restorationStale && <p role="alert">{translate("panelRestoreReviewChanged")}</p>}
               <button
                 disabled={!!busy || restorationStale || !restoreReview.compatibility.supported}
                 onClick={() => void restore()}
               >
-                确认权限并恢复项目版本
+                {translate("panelConfirmRestorePermissions")}
               </button>
             </section>
           )}
@@ -627,10 +681,13 @@ export function HubPanels({
       )}
 
       {batch && (
-        <section className="panels-confirm" aria-label="逐个审阅面板">
+        <section className="panels-confirm" aria-label={translate("panelReviewSequentially")}>
           <p>
-            正在审阅第 {batch.position + 1} / {batch.candidates.length} 个面板：
-            {panelTitle(batch.candidates[batch.position].title)}。每个面板都需要单独确认安装。
+            {translate("panelReviewProgress", {
+              position: batch.position + 1,
+              count: batch.candidates.length,
+              title: panelTitle(batch.candidates[batch.position].title),
+            })}
           </p>
           <div className="panels-actions">
             {!review && (
@@ -638,11 +695,11 @@ export function HubPanels({
                 disabled={!!busy}
                 onClick={() => void previewSource(batch.candidates[batch.position].source)}
               >
-                重新读取此面板
+                {translate("panelReloadCandidate")}
               </button>
             )}
             <button disabled={!!busy} onClick={() => void advanceBatch()}>
-              跳过此面板
+              {translate("panelSkipCandidate")}
             </button>
             <button
               disabled={!!busy}
@@ -652,7 +709,7 @@ export function HubPanels({
                 setError("");
               }}
             >
-              取消逐个审阅
+              {translate("panelCancelBatch")}
             </button>
           </div>
         </section>
@@ -663,7 +720,9 @@ export function HubPanels({
           <header className="panels-heading">
             <div>
               <h2 id="panel-review-heading" ref={reviewHeading} tabIndex={-1}>
-                {review.kind === "update" ? "审阅面板更新" : "审阅面板安装"}
+                {review.kind === "update"
+                  ? translate("panelReviewUpdate")
+                  : translate("panelReviewInstall")}
               </h2>
               <p>
                 {panelTitle(review.preview.title)} · {review.preview.id} · v{review.preview.version}
@@ -677,63 +736,69 @@ export function HubPanels({
                 setError("");
               }}
             >
-              取消审阅
+              {translate("panelCancelReview")}
             </button>
           </header>
           {review.preview.description && <p>{review.preview.description}</p>}
           {installedReview && (
             <p className="panels-warning">
-              当前版本 v{installedReview.version} → 更新后 v{review.preview.version}
+              {translate("panelVersionChange", {
+                before: installedReview.version,
+                after: review.preview.version,
+              })}
               {installedReview.source.commit && (
                 <>
                   <br />
-                  当前提交 <code>{installedReview.source.commit.slice(0, 12)}</code> → 更新提交{" "}
-                  <code>{review.source.commit.slice(0, 12)}</code>
+                  {translate("panelCurrentCommit")}{" "}
+                  <code>{installedReview.source.commit.slice(0, 12)}</code>
+                  {" → "}
+                  {translate("panelUpdatedCommit")} <code>{review.source.commit.slice(0, 12)}</code>
                 </>
               )}
             </p>
           )}
           <section>
-            <h3>安装来源</h3>
+            <h3>{translate("panelInstallSource")}</h3>
             <dl>
-              <dt>仓库</dt>
+              <dt>{translate("panelRepository")}</dt>
               <dd>{review.source.url}</dd>
-              <dt>分支 / 标签</dt>
+              <dt>{translate("panelBranchTag")}</dt>
               <dd>{review.source.ref}</dd>
-              <dt>已锁定提交</dt>
+              <dt>{translate("panelPinnedCommit")}</dt>
               <dd>
                 <code>{review.source.commit}</code>
               </dd>
-              <dt>面板目录</dt>
-              <dd>{review.source.subdir || "仓库根目录"}</dd>
-              <dt>界面入口</dt>
+              <dt>{translate("panelDirectory")}</dt>
+              <dd>{review.source.subdir || translate("panelRepositoryRoot")}</dd>
+              <dt>{translate("panelEntryPoint")}</dt>
               <dd>
                 <code>{review.preview.entry}</code>
               </dd>
             </dl>
           </section>
           <section>
-            <h3>面板请求的权限</h3>
+            <h3>{translate("panelRequestedPermissions")}</h3>
             {review.preview.permissions.length === 0 ? (
-              <p className="panels-muted">未申请宿主权限。</p>
+              <p className="panels-muted">{translate("panelNoHostPermissions")}</p>
             ) : (
               review.preview.permissions.map((permission) => (
                 <div className="panels-permission" key={permission}>
-                  <span>{permissionLabels[permission] ?? permission}</span>
+                  <span>{permissionLabel(permission)}</span>
                   <small>{permission}</small>
                 </div>
               ))
             )}
           </section>
           <section>
-            <h3>随面板安装的工具与 Skills</h3>
+            <h3>{translate("panelBundledTools")}</h3>
             {!(review.preview.agent?.tools.length || review.preview.agent?.skills.length) ? (
-              <p className="panels-muted">此面板没有额外的 Agent 工具或 Skills。</p>
+              <p className="panels-muted">{translate("panelNoBundledTools")}</p>
             ) : (
               <div className="panels-badges">
                 {review.preview.agent?.tools.map((tool) => (
                   <span key={tool.name} className="panels-badge" title={tool.description}>
-                    {tool.name} · {tool.readOnly ? "只读" : "可修改数据"}
+                    {tool.name} ·{" "}
+                    {tool.readOnly ? translate("panelToolReadOnly") : translate("panelCanModify")}
                   </span>
                 ))}
                 {review.preview.agent?.skills.map((skill) => (
@@ -744,7 +809,7 @@ export function HubPanels({
               </div>
             )}
           </section>
-          <Compatibility value={review.compatibility} />
+          <Compatibility value={review.compatibility} translate={translate} />
           {review.preview.warnings.length > 0 && (
             <div className="panels-warning">
               <ul>
@@ -757,11 +822,11 @@ export function HubPanels({
           <footer>
             {!review.compatibility.supported && (
               <p className="panels-muted">
-                可以安装到{hostLabel}，但当前 Web 工作台无法绑定或打开它。
+                {translate("panelUnsupportedOpen", { host: hostLabel })}
               </p>
             )}
             {preserveBinding ? (
-              <p className="panels-muted">已绑定当前工作区，更新将保留绑定。</p>
+              <p className="panels-muted">{translate("panelExistingBinding")}</p>
             ) : (
               <label className="panels-check">
                 <input
@@ -770,19 +835,21 @@ export function HubPanels({
                   disabled={!!busy || !snapshot?.hasProject || !review.compatibility.supported}
                   onChange={(event) => setBindAfterInstall(event.target.checked)}
                 />
-                绑定当前工作区
+                {translate("panelBindCurrent")}
               </label>
             )}
             {reviewStale ? (
               <div className="panels-actions">
-                <span className="panels-muted">安装内容或本地版本已变化，请重新审阅。</span>
+                <span className="panels-muted">{translate("panelReviewChanged")}</span>
                 <button disabled={!!busy} onClick={renewReview}>
-                  重新审阅
+                  {translate("panelReviewAgain")}
                 </button>
               </div>
             ) : (
               <button className="panels-primary" disabled={!!busy} onClick={() => void install()}>
-                {review.kind === "update" ? "确认更新" : "确认安装"}
+                {review.kind === "update"
+                  ? translate("panelConfirmUpdate")
+                  : translate("panelConfirmInstall")}
               </button>
             )}
           </footer>
@@ -792,20 +859,20 @@ export function HubPanels({
       <section className="panels-section" aria-labelledby="installed-panels-heading">
         <div className="panels-heading">
           <h2 id="installed-panels-heading">
-            已安装面板
+            {translate("panelInstalledList")}
             {snapshot ? ` · ${snapshot.panels.length + (snapshot.issues?.length ?? 0)}` : ""}
           </h2>
           <input
             type="search"
-            aria-label="搜索已安装面板"
-            placeholder="搜索已安装面板"
+            aria-label={translate("panelSearchInstalled")}
+            placeholder={translate("panelSearchInstalled")}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
         </div>
         {!snapshot && (
           <p className="panels-muted">
-            {loading ? "正在读取面板…" : "暂时无法读取面板，请刷新重试。"}
+            {loading ? translate("panelReadingInstalled") : translate("panelInstalledUnavailable")}
           </p>
         )}
         {snapshot &&
@@ -814,13 +881,13 @@ export function HubPanels({
             <div className="panels-empty">
               <strong>
                 {snapshot.panels.length || snapshot.issues?.length
-                  ? "没有匹配的面板"
-                  : "还没有安装面板"}
+                  ? translate("panelNoMatches")
+                  : translate("panelNoInstalled")}
               </strong>
               <p className="panels-muted">
                 {snapshot.panels.length || snapshot.issues?.length
-                  ? "试试其他名称或清除搜索。"
-                  : "在下方粘贴 GitHub 仓库地址，或浏览官方面板仓库。"}
+                  ? translate("panelSearchHint")
+                  : translate("panelInstallHint")}
               </p>
             </div>
           )}
@@ -838,25 +905,25 @@ export function HubPanels({
                   className={`panels-badge ${panel.enabled && panel.compatibility.supported ? "panels-badge-ready" : ""}`}
                 >
                   {panel.globalDisabled
-                    ? "已全局停用"
+                    ? translate("panelDisabledGlobally")
                     : panel.bound
-                      ? "已绑定当前工作区"
-                      : "未绑定当前工作区"}
+                      ? translate("panelBoundCurrentBadge")
+                      : translate("panelUnboundCurrentBadge")}
                 </span>
               </div>
               <dl>
-                <dt>来源</dt>
+                <dt>{translate("panelSource")}</dt>
                 <dd>{panel.source.label}</dd>
                 {panel.source.ref && (
                   <>
-                    <dt>分支 / 标签</dt>
+                    <dt>{translate("panelBranchTag")}</dt>
                     <dd>{panel.source.ref}</dd>
                   </>
                 )}
               </dl>
-              <Compatibility value={panel.compatibility} />
+              <Compatibility value={panel.compatibility} translate={translate} />
               {panel.globalDisabled && (
-                <p className="panels-muted">请在宿主配置中启用此面板后使用。</p>
+                <p className="panels-muted">{translate("panelEnableOnHost")}</p>
               )}
               <div className="panels-actions">
                 <button
@@ -864,7 +931,7 @@ export function HubPanels({
                   disabled={unavailable || !panel.enabled || !panel.compatibility.supported}
                   onClick={() => callbacks.current.onOpen(panel)}
                 >
-                  打开面板
+                  {translate("panelOpen")}
                 </button>
                 <button
                   disabled={
@@ -874,16 +941,16 @@ export function HubPanels({
                   }
                   onClick={() => void setBinding(panel)}
                 >
-                  {panel.bound ? "解除绑定" : "绑定工作区"}
+                  {panel.bound ? translate("panelUnbind") : translate("panelBind")}
                 </button>
                 {panel.updatable && (
                   <button disabled={unavailable} onClick={() => void previewUpdate(panel)}>
-                    检查更新
+                    {translate("manageCheckUpdates")}
                   </button>
                 )}
                 {snapshot?.canRestorePackages && panel.bound && (
                   <button disabled={unavailable} onClick={() => void loadHistory(panel)}>
-                    项目版本
+                    {translate("panelProjectVersions")}
                   </button>
                 )}
                 <button
@@ -899,27 +966,30 @@ export function HubPanels({
                     setNotice("");
                   }}
                 >
-                  卸载
+                  {translate("panelUninstall")}
                 </button>
               </div>
             </article>
           ))}
         </div>
         {removing && (
-          <section className="panels-confirm" aria-label="确认卸载面板">
+          <section className="panels-confirm" aria-label={translate("panelConfirmUninstall")}>
             <p>
-              卸载「{panelTitle(removing.title)}」v{removing.version}？面板将从{hostLabel}
-              移除，其他工作区也将无法打开它。
+              {translate("panelUninstallQuestion", {
+                title: panelTitle(removing.title),
+                version: removing.version,
+                host: hostLabel,
+              })}
             </p>
             <div className="panels-actions">
               <button disabled={!!busy} onClick={() => setRemoving(undefined)}>
-                取消卸载
+                {translate("panelCancelUninstall")}
               </button>
               {removalStale && (
                 <span className="panels-muted">
                   {latestRemoval
-                    ? "面板已被其他设备修改，请查看最新版本后重新确认。"
-                    : "此面板已被其他设备卸载。"}
+                    ? translate("panelModifiedElsewhere")
+                    : translate("panelRemovedElsewhere")}
                 </span>
               )}
               {removalStale && latestRemoval && (
@@ -930,7 +1000,7 @@ export function HubPanels({
                     setError("");
                   }}
                 >
-                  查看最新版本
+                  {translate("panelViewLatest")}
                 </button>
               )}
               <button
@@ -938,7 +1008,7 @@ export function HubPanels({
                 disabled={!!busy || loading || removalStale}
                 onClick={() => void uninstall()}
               >
-                确认卸载
+                {translate("panelUninstallNow")}
               </button>
             </div>
           </section>
@@ -948,8 +1018,8 @@ export function HubPanels({
       <section className="panels-import panels-section" aria-labelledby="github-panels-heading">
         <div className="panels-heading">
           <div>
-            <h2 id="github-panels-heading">从 GitHub 安装</h2>
-            <p>先读取仓库并选择面板，再查看安装内容和所需权限。</p>
+            <h2 id="github-panels-heading">{translate("panelInstallGitHub")}</h2>
+            <p>{translate("panelDiscoveryHint")}</p>
           </div>
           <button
             disabled={unavailable}
@@ -960,7 +1030,7 @@ export function HubPanels({
               void discover({ kind: "git", url: OFFICIAL_REPOSITORY });
             }}
           >
-            浏览官方仓库
+            {translate("panelOfficialRepository")}
           </button>
         </div>
         <form
@@ -976,7 +1046,7 @@ export function HubPanels({
           }}
         >
           <label>
-            GitHub 仓库地址
+            {translate("panelGitHubRepositoryUrl")}
             <input
               type="url"
               placeholder="https://github.com/owner/repository"
@@ -990,13 +1060,13 @@ export function HubPanels({
             />
           </label>
           <details>
-            <summary>指定分支或子目录</summary>
+            <summary>{translate("panelSpecifyBranch")}</summary>
             <div className="panels-source-fields">
               <label>
-                分支 / 标签（可选）
+                {translate("panelOptionalBranch")}
                 <input
                   value={ref}
-                  placeholder="使用默认分支"
+                  placeholder={translate("panelDefaultBranch")}
                   disabled={!!busy || !!batch}
                   onChange={(event) => {
                     setRef(event.target.value);
@@ -1005,10 +1075,10 @@ export function HubPanels({
                 />
               </label>
               <label>
-                子目录（可选）
+                {translate("panelOptionalSubdir")}
                 <input
                   value={subdir}
-                  placeholder="例如 apps/my-panel"
+                  placeholder={translate("panelSubdirExample")}
                   disabled={!!busy || !!batch}
                   onChange={(event) => {
                     setSubdir(event.target.value);
@@ -1020,7 +1090,7 @@ export function HubPanels({
           </details>
           <div className="panels-actions">
             <button type="submit" disabled={unavailable || !url.trim()}>
-              读取仓库
+              {translate("panelReadRepository")}
             </button>
             {(url || ref || subdir || discovery) && (
               <button
@@ -1031,27 +1101,27 @@ export function HubPanels({
                   setReview(undefined);
                 }}
               >
-                清除
+                {translate("panelClear")}
               </button>
             )}
           </div>
         </form>
         {discovery && (
           <div className="panels-candidates">
-            <h3>找到 {discovery.panels.length} 个面板</h3>
+            <h3>{translate("panelFoundCount", { count: discovery.panels.length })}</h3>
             <p className="panels-muted">
               {discovery.source.url} · {discovery.source.ref} ·{" "}
               <code>{discovery.source.commit.slice(0, 12)}</code>
             </p>
             {discovery.panels.length === 0 && (
-              <p className="panels-muted">仓库中没有找到可安装的面板。请检查地址和子目录。</p>
+              <p className="panels-muted">{translate("panelDiscoveryEmpty")}</p>
             )}
             {pendingCandidates.length > 1 && (
               <div className="panels-actions panels-batch-start">
                 <button disabled={unavailable} onClick={() => void startBatch(pendingCandidates)}>
-                  逐个审阅未安装面板（{pendingCandidates.length}）
+                  {translate("panelReviewUninstalled", { count: pendingCandidates.length })}
                 </button>
-                <small>按顺序确认，可随时跳过或停止。</small>
+                <small>{translate("panelReviewSequenceHint")}</small>
               </div>
             )}
             <div className="panels-grid">
@@ -1064,7 +1134,11 @@ export function HubPanels({
                       <span className="panels-badge">v{candidate.version}</span>
                     </div>
                     {candidate.description && <p>{candidate.description}</p>}
-                    <small>{candidate.subdir === "." ? "仓库根目录" : candidate.subdir}</small>
+                    <small>
+                      {candidate.subdir === "."
+                        ? translate("panelRepositoryRoot")
+                        : candidate.subdir}
+                    </small>
                     <div className="panels-actions">
                       <button
                         disabled={unavailable || !!(existing && !existing.updatable)}
@@ -1076,9 +1150,9 @@ export function HubPanels({
                       >
                         {existing
                           ? existing.updatable
-                            ? "已安装 · 检查更新"
-                            : "已从其他来源安装"
-                          : "审阅安装"}
+                            ? translate("panelInstalledCheckUpdates")
+                            : translate("panelInstalledOtherSource")
+                          : translate("panelReviewInstallation")}
                       </button>
                     </div>
                   </article>
@@ -1087,7 +1161,7 @@ export function HubPanels({
             </div>
             {discovery.issues.length > 0 && (
               <div className="panels-warning">
-                <strong>部分目录无法作为面板安装</strong>
+                <strong>{translate("panelSkippedDirectories")}</strong>
                 <ul>
                   {discovery.issues.map((issue) => (
                     <li key={issue.subdir}>

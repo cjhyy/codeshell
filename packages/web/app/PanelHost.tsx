@@ -1,3 +1,5 @@
+import { localizedPanelTitle } from "./panel-title.js";
+import { workbenchText } from "./workbench-i18n.js";
 import { localDeadline } from "../src/remote-deadline.js";
 import React from "react";
 import type { ManagedPanel } from "../src/panels.js";
@@ -1053,7 +1055,7 @@ export function PanelHost({
     >
       <header className="panel-host-heading">
         <div>
-          <h1>{panel.title["zh-CN"] || panel.title.default}</h1>
+          <h1>{localizedPanelTitle(panel.title, language)}</h1>
           <p>v{panel.version} · 运行于当前工作区</p>
         </div>
         <div className="panel-host-heading-actions">
@@ -1269,7 +1271,9 @@ export function PanelHost({
         <iframe
           ref={frame}
           src={prepared.src}
-          title={`${panel.title["zh-CN"] || panel.title.default}面板`}
+          title={workbenchText(language, "panelFrameTitle", {
+            title: localizedPanelTitle(panel.title, language),
+          })}
           sandbox="allow-scripts allow-downloads allow-forms"
           referrerPolicy="no-referrer"
           inert={!!confirmation || confirming || !!audioRequest || !!videoRequest}

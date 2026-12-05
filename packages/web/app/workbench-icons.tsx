@@ -1,24 +1,28 @@
+import { currentWorkbenchText, type WorkbenchText } from "./workbench-i18n.js";
 import React from "react";
 
-export function sessionStatusLabel(status: string): string {
+export function sessionStatusLabel(
+  status: string,
+  translate: WorkbenchText = currentWorkbenchText,
+): string {
   switch (status) {
     case "running":
-      return "进行中";
+      return translate("running");
     case "waiting":
     case "waiting_approval":
-      return "等待确认";
+      return translate("waitingApproval");
     case "completed":
-      return "已完成";
+      return translate("complete");
     case "cancelled":
     case "canceled":
-      return "已停止";
+      return translate("stopped");
     case "failed":
     case "error":
-      return "发生错误";
+      return translate("failed");
     case "idle":
-      return "可继续";
+      return translate("canContinue");
     default:
-      return "对话";
+      return translate("conversation");
   }
 }
 
@@ -33,6 +37,7 @@ export type WorkbenchIconName =
   | "chat"
   | "history"
   | "skills"
+  | "search"
   | "settings"
   | "folder"
   | "terminal"
@@ -44,6 +49,12 @@ export type WorkbenchIconName =
 
 export function WorkbenchIcon({ name }: { name: WorkbenchIconName }) {
   const paths: Record<WorkbenchIconName, React.ReactNode> = {
+    search: (
+      <>
+        <circle cx="10.5" cy="10.5" r="6.5" />
+        <path d="m16 16 4.5 4.5" />
+      </>
+    ),
     computer: (
       <>
         <rect x="3" y="4" width="18" height="13" rx="2" />

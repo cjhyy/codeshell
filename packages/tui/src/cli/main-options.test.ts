@@ -21,6 +21,16 @@ describe("interactive command options", () => {
     }
   });
 
+  test("rejects an unknown reasoning effort before starting a run", () => {
+    const entrypoint = fileURLToPath(new URL("./main.ts", import.meta.url));
+    const run = spawnSync(process.execPath, [entrypoint, "run", "--effort", "unknown", "task"], {
+      encoding: "utf-8",
+      timeout: 10_000,
+    });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("Allowed choices are low, medium, high, max");
+  });
+
   test("does not advertise or accept the retired Arena subcommand", () => {
     const entrypoint = fileURLToPath(new URL("./main.ts", import.meta.url));
     const help = spawnSync(process.execPath, [entrypoint, "--help"], {

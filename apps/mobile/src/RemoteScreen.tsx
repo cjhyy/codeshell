@@ -16,8 +16,11 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRemoteApp, type RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import type { MobileSessionMeta } from "@cjhyy/code-shell-core";
+import { useDemoApp, type PhoneApp } from "./demo-app";
 import { ChatItemView } from "./ChatItemView";
+import { SubagentScreen } from "./SubagentScreen";
 import { ApprovalCard } from "./ApprovalCard";
+import { RoomApprovalInbox } from "./RoomApprovalInbox";
 import { MobileMessageDraft } from "./message-draft";
 import { colors, ui } from "./theme";
 
@@ -50,6 +53,23 @@ export function RemoteScreen({
   onDisconnect: (reason?: string) => void;
 }) {
   const app = useRemoteApp();
+  return <PhoneWorkspace app={app} origin={origin} onDisconnect={onDisconnect} />;
+}
+
+export function DemoScreen({ onExit }: { onExit: () => void }) {
+  const app = useDemoApp();
+  return <PhoneWorkspace app={app} onDisconnect={onExit} />;
+}
+
+function PhoneWorkspace({
+  app,
+  origin,
+  onDisconnect,
+}: {
+  app: PhoneApp;
+  origin?: string;
+  onDisconnect: (reason?: string) => void;
+}) {
   const insets = useSafeAreaInsets();
   const [selection, setSelection] = useState<{ id?: string; creationFailures: number }>();
   const drafts = useRef(new Map<string, MobileMessageDraft>());
@@ -106,7 +126,10 @@ export function RemoteScreen({
         app={app}
         origin={origin}
         view={view}
-        onBack={() => setSelection(undefined)}
+        onBack={() => {
+          app.subagents?.close();
+          setSelection(undefined);
+        }}
         onLogout={logout}
         onSwitchHost={() => onDisconnect()}
       />
@@ -120,6 +143,14 @@ export function RemoteScreen({
               setSelection({ id, creationFailures: app.sessionCreationFailures ?? 0 });
             }
           }}
+        />
+      ) : app.subagents?.view?.kind === "session" ? (
+        <SubagentScreen
+          agents={app.subagents}
+          view={app.subagents.view}
+          parentItems={app.chat.items}
+          activeSessionId={app.activeSessionId}
+          online={app.status === "online"}
         />
       ) : sessionId && sessionId === app.activeSessionId && draft ? (
         <ChatView
@@ -145,8 +176,8 @@ function Header({
   onLogout,
   onSwitchHost,
 }: {
-  app: RemoteApp;
-  origin: string;
+  app: PhoneApp;
+  origin?: string;
   view: "sessions" | "chat";
   onBack: () => void;
   onLogout: () => void;
@@ -170,11 +201,31 @@ function Header({
         <View style={ui.row}>
           <View style={[styles.dot, { backgroundColor: online ? colors.ok : colors.warn }]} />
           <Text style={ui.muted} numberOfLines={1}>
-            {STATUS_LABEL[app.status]} · {origin.replace(/^https?:\/\//, "")}
+            {origin
+              ? STATUS_LABEL[app.status] + " · " + origin.replace(/^https?:\/\//, "")
+              : "本地演示 · 示例数据"}
           </Text>
         </View>
       </View>
-      {!online ? (
+      {origin && online &&
+      view === "chat" &&
+      app.activeSessionId &&
+      !app.activeRoomId &&
+      app.subagents &&
+      !app.subagents.view ? (
+        <Pressable
+          onPress={() => app.subagents?.open(app.activeSessionId!)}
+          hitSlop={8}
+          accessibilityRole="button"
+        >
+          <Text style={styles.headerAction}>子代理</Text>
+        </Pressable>
+      ) : null}
+      {!origin ? (
+        <Pressable onPress={onSwitchHost} hitSlop={8} accessibilityRole="button">
+          <Text style={styles.headerAction}>退出演示</Text>
+        </Pressable>
+      ) : !online ? (
         <View style={ui.row}>
           <Pressable onPress={onSwitchHost} hitSlop={6} accessibilityRole="button">
             <Text style={[styles.headerAction, { marginRight: 12 }]}>换电脑</Text>
@@ -192,7 +243,7 @@ function Header({
   );
 }
 
-function SessionList({ app, onOpen }: { app: RemoteApp; onOpen: (id?: string) => void }) {
+function SessionList({ app, onOpen }: { app: PhoneApp; onOpen: (id?: string) => void }) {
   const renderItem = useCallback(
     ({ item }: { item: MobileSessionMeta }) => {
       const unread = app.unreadSessionIds.has(item.id);
@@ -231,6 +282,7 @@ function SessionList({ app, onOpen }: { app: RemoteApp; onOpen: (id?: string) =>
       </Pressable>
       <FlatList
         data={app.sessions}
+        ListHeaderComponent={<RoomApprovalInbox app={app} />}
         keyExtractor={(s) => s.id}
         renderItem={renderItem}
         refreshControl={
@@ -262,7 +314,7 @@ function ChatView({
   refreshDraft,
   bottomInset,
 }: {
-  app: RemoteApp;
+  app: PhoneApp;
   sessionId: string;
   composer: MobileMessageDraft;
   refreshDraft: () => void;
@@ -275,6 +327,10 @@ function ChatView({
   const approvals = app.approvals.filter(
     (a) => !a.sessionId || !app.activeSessionId || a.sessionId === app.activeSessionId,
   );
+
+  useEffect(() => {
+    if (composer.reconcile(app, sessionId)) refreshDraft();
+  }, [composer, app.chat, app.turnQueue, app.activeSessionId, sessionId, refreshDraft, sending]);
 
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
@@ -337,6 +393,31 @@ function ChatView({
       {approvals.map((approval) => (
         <ApprovalCard key={approval.requestId} approval={approval} respond={app.respondApproval} />
       ))}
+      {app.turnQueue?.target.kind === "session" &&
+        app.turnQueue.target.sessionId === sessionId &&
+        app.turnQueue.entries
+          .filter(
+            (entry) =>
+              entry.ownDevice && (entry.status === "draft" || entry.status === "uncertain"),
+          )
+          .map((entry) => (
+            <View key={entry.id} style={{ paddingHorizontal: 12, paddingVertical: 6 }}>
+              <Text style={ui.muted} numberOfLines={2}>
+                {entry.status === "draft" ? "待重发的草稿" : "等待核对送达记录"} ·{" "}
+                {entry.text || "图片"}
+              </Text>
+              {entry.status === "draft" && (
+                <Pressable
+                  accessibilityRole="button"
+                  style={ui.ghostButton}
+                  disabled={app.status !== "online"}
+                  onPress={() => app.retryQueuedTurn?.(entry.id)}
+                >
+                  <Text style={ui.ghostText}>重新发送</Text>
+                </Pressable>
+              )}
+            </View>
+          ))}
       <View style={[styles.composer, { paddingBottom: Math.max(bottomInset, 8) }]}>
         <TextInput
           style={[ui.input, styles.composerInput]}

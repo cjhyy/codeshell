@@ -1,3 +1,6 @@
+import { currentWorkbenchText } from "./workbench-i18n.js";
+import { loadUILanguage, type UILanguage } from "../src/lib/uiLanguage.js";
+import { workbenchText } from "./workbench-i18n.js";
 import { api } from "./auth.js";
 
 export interface ManagedSkill {
@@ -58,7 +61,7 @@ const ROOT = "/api/v1/skills";
 export async function readSkills(signal?: AbortSignal): Promise<SkillsSnapshot> {
   const snapshot = await api<SkillsSnapshot>(ROOT, { signal });
   if (!snapshot || !Array.isArray(snapshot.skills) || !Array.isArray(snapshot.directories))
-    throw new Error("Skills 列表读取失败，请刷新重试。");
+    throw new Error(currentWorkbenchText("manageSkillListReadFailed"));
   return snapshot;
 }
 export async function readManagedSkill(name: string, signal?: AbortSignal): Promise<SkillDetail> {
@@ -70,7 +73,7 @@ export async function readManagedSkill(name: string, signal?: AbortSignal): Prom
     typeof result.content !== "string" ||
     typeof result.revision !== "string"
   )
-    throw new Error("Skill 内容读取失败，请重试。");
+    throw new Error(currentWorkbenchText("manageSkillReadFailed"));
   return result;
 }
 function write<T>(
@@ -111,8 +114,8 @@ export const previewSkillUpdate = (name: string, revision: string, signal?: Abor
 export const applySkillUpdate = (reviewToken: string, signal?: AbortSignal) =>
   write<SkillMutationResult>("/github/update", "POST", { reviewToken }, signal);
 
-export function newSkillContent(name: string): string {
-  return `---\nname: ${name || "my-skill"}\ndescription: 描述这个 Skill 适合处理什么任务\n---\n\n# 工作方式\n\n在这里写下具体步骤、输入要求和完成标准。\n`;
+export function newSkillContent(name: string, language: UILanguage = loadUILanguage()): string {
+  return workbenchText(language, "manageNewSkillTemplate", { name: name || "my-skill" });
 }
 export function validSkillName(name: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name) && !name.includes("..");

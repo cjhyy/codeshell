@@ -392,10 +392,11 @@ const MAX_WAITING_TASK_LABEL_CHARS = 80;
 
 /** Compact, display-only labels for the tasks a parked goal waits on. */
 function describeWaitingTasks(
-  items: { kind: string; description: string }[],
-): Array<{ kind: string; label: string }> {
+  items: { kind: string; description: string; id?: string }[],
+): Array<{ kind: string; label: string; id?: string }> {
   return items.slice(0, MAX_WAITING_TASKS).map((item) => ({
     kind: item.kind,
+    ...(item.id ? { id: item.id } : {}),
     label: truncateHeadTail(
       scrubSecrets(normalizeControlCharacters(item.description)).replace(
         /[\t\r\n\u2028\u2029]+/gu,

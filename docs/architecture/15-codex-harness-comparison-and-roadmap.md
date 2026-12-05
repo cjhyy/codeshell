@@ -309,6 +309,8 @@ CodeShell 已经有 default、acceptEdits、dontAsk、bypassPermissions、auto �
 
 当前实现明确说明只有 spawned shell 位于 OS 沙箱中，Engine 本身不在沙箱中，Edit/Write 由应用层权限保护；`auto` 找不到后端时会警告并降级到 off（`packages/core/src/tool-system/sandbox/index.ts:1`、`:16`）。这个设计可以继续存在，但必须成为协议和 UI 可观察的安全事实。
 
+桌面「设置 → 沙箱 → 权限配置」提供「离线 Bash 沙箱」。写入 `sandbox.profile: "offline-shell"` 后，Bash 及其后台任务使用禁网的 OS 沙箱。找不到 Seatbelt 或 Bubblewrap 时，本轮拒绝启动。全局配置对所有项目生效，项目配置可对当前项目启用。工具结果继续显示实际沙箱后端和网络策略。
+
 ## 10. P1：MCP、Skills 与客户端托管工具
 
 ### 10.1 MCP

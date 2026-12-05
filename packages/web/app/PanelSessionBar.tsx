@@ -1,3 +1,4 @@
+import { useWorkbenchLanguage } from "./workbench-i18n.js";
 import React from "react";
 import type { SessionSummary } from "./protocol.js";
 
@@ -24,19 +25,20 @@ export function PanelSessionBar({
   onNew?: () => void;
   onOpen?: () => void;
 }) {
+  const { translate } = useWorkbenchLanguage();
   return (
     <div className="panel-session-context">
       <div className="panel-session-controls">
         <label className="panel-session-choice">
-          <span>关联对话</span>
+          <span>{translate("linkedConversation")}</span>
           <select
-            aria-label="关联对话"
+            aria-label={translate("linkedConversation")}
             title={title}
             value={sessionId ?? ""}
             disabled={disabled || !canSelect}
             onChange={(event) => onSelect(event.target.value)}
           >
-            <option value="">未关联对话</option>
+            <option value="">{translate("noLinkedConversation")}</option>
             {sessionId && !sessions.some((item) => item.sessionId === sessionId) ? (
               <option value={sessionId}>{title}</option>
             ) : null}
@@ -50,12 +52,12 @@ export function PanelSessionBar({
         <div className="panel-session-actions">
           {onNew ? (
             <button type="button" disabled={disabled} onClick={onNew}>
-              新建对话
+              {translate("createConversation")}
             </button>
           ) : null}
           {onOpen ? (
             <button type="button" disabled={disabled} onClick={onOpen}>
-              {sessionId ? "打开对话" : "前往对话"}
+              {sessionId ? translate("openConversation") : translate("goToConversation")}
             </button>
           ) : null}
         </div>

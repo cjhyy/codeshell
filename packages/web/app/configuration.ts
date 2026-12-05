@@ -1,3 +1,4 @@
+import { currentWorkbenchText } from "./workbench-i18n.js";
 import { api, browserId } from "./auth.js";
 import { apiUrl } from "./api-context.js";
 
@@ -124,7 +125,7 @@ function checkConfiguration(value: HubConfiguration): HubConfiguration {
     !Array.isArray(value.mcpServers) ||
     !Array.isArray(value.workspace.skillDirectories)
   ) {
-    throw new Error("服务端返回了无效的设置，请刷新后重试。");
+    throw new Error(currentWorkbenchText("manageInvalidSettingsResponse"));
   }
   return value;
 }
@@ -185,7 +186,7 @@ export async function readSkill(name: string, signal?: AbortSignal): Promise<str
     { signal },
   );
   if (result.name !== name || typeof result.content !== "string") {
-    throw new Error("服务端返回了无效的 Skill 内容，请重试。");
+    throw new Error(currentWorkbenchText("manageInvalidSkillResponse"));
   }
   return result.content;
 }
@@ -201,24 +202,30 @@ export function filterSkills(skills: HubSkill[], query: string): HubSkill[] {
 }
 
 export function configurationErrorMessage(cause: unknown): string {
-  const message = cause instanceof Error ? cause.message : "设置更新失败，请重试。";
+  const message =
+    cause instanceof Error ? cause.message : currentWorkbenchText("manageConfigurationSaveFailed");
   const translated: Record<string, string> = {
-    "provide an API key when changing the endpoint origin":
-      "更换服务地址时，请同时填写该服务使用的 API Key。现有密钥不会自动发送到新的服务地址。",
-    "baseUrl must be an HTTP(S) URL without credentials, query or fragment":
-      "请填写 HTTP 或 HTTPS 服务地址，不要在地址中包含账号、密码、查询参数或片段。",
-    "enable the owning plugin on the server first": "请先在服务器上启用这个 Skill 所属的插件。",
-    "select an existing text connection": "这个模型连接已不可用，请刷新后重新选择。",
-    "configuration request failed": "配置操作未完成，请刷新设置确认当前状态后重试。",
-    "too many model connections": "模型连接数量已达上限，请先删除不用的连接。",
-    "skill not found": "这个 Skill 已不在服务器上，请刷新列表。",
-    "unknown text provider": "这个模型服务商不可用，请刷新设置后重新选择。",
-    "existing connection provider cannot be changed":
-      "已有连接的服务商不能直接更换，请创建新连接。",
+    "provide an API key when changing the endpoint origin": currentWorkbenchText(
+      "manageNewEndpointNeedsKey",
+    ),
+    "baseUrl must be an HTTP(S) URL without credentials, query or fragment": currentWorkbenchText(
+      "manageInvalidProviderUrl",
+    ),
+    "enable the owning plugin on the server first": currentWorkbenchText(
+      "manageEnableSkillPluginFirst",
+    ),
+    "select an existing text connection": currentWorkbenchText("manageModelConnectionGone"),
+    "configuration request failed": currentWorkbenchText("manageConfigurationOutcomeUnknown"),
+    "too many model connections": currentWorkbenchText("manageTooManyModelConnections"),
+    "skill not found": currentWorkbenchText("manageSkillNoLongerOnServer"),
+    "unknown text provider": currentWorkbenchText("manageProviderUnavailable"),
+    "existing connection provider cannot be changed": currentWorkbenchText(
+      "manageProviderCannotChange",
+    ),
   };
   if (translated[message]) return translated[message];
   const invalid = /^(id|catalogId|model|text|auxText|apiKey) is invalid$/.exec(message);
-  if (invalid) return "配置字段无效，请检查名称、模型与密钥后重试。";
+  if (invalid) return currentWorkbenchText("manageInvalidModelConnectionFields");
   return message;
 }
 
@@ -285,6 +292,6 @@ export async function probeConnection(id: string, signal?: AbortSignal): Promise
     typeof result.code !== "string" ||
     !Number.isFinite(result.latencyMs)
   )
-    throw new Error("服务端返回了无效的测试结果，请重试。");
+    throw new Error(currentWorkbenchText("manageInvalidProbeResponse"));
   return result;
 }

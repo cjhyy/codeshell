@@ -74,6 +74,28 @@ describe("applyRunLlmOverrides", () => {
     expect(applyRunLlmOverrides(resolved, {})).toBe(resolved);
   });
 
+  test("an explicit effort overrides only the selected connection’s reasoning for this run", () => {
+    const base = {
+      provider: "openai",
+      model: "o3",
+      modelKey: "saved",
+      maxTokens: 4096,
+      reasoning: { mode: "off" as const },
+    };
+    expect(applyRunLlmOverrides(base, {})).toBe(base);
+    expect(applyRunLlmOverrides(base, { effort: "low" })).toEqual({
+      provider: "openai",
+      model: "o3",
+      maxTokens: 4096,
+      reasoning: { mode: "effort", effort: "low" },
+    });
+    expect(applyRunLlmOverrides(base, { model: "other", effort: "max" }).reasoning).toEqual({
+      mode: "effort",
+      effort: "max",
+    });
+    expect(base.reasoning).toEqual({ mode: "off" });
+  });
+
   test("a model override drops the saved model's per-model limits", () => {
     const llm = applyRunLlmOverrides(
       {

@@ -32,6 +32,10 @@ export class MemorySegments {
        * segment; what a sub-agent found returns to its parent as a tool result.
        */
       unattended: boolean;
+      withLease?: (
+        sessionId: string,
+        close: (assertOwned: () => void) => Promise<void>,
+      ) => Promise<boolean>;
       // The cursor is detached session metadata, like the title: read and
       // written against the latest persisted state, never a run's snapshot.
       readCursor: (sessionId: string) => MemoryCursor | undefined;
@@ -98,15 +102,18 @@ export class MemorySegments {
     },
   ): Promise<void> {
     const { sessionId } = args;
-    return this.deps.pipeline.runMemoryClosure({
-      events,
-      sessionId,
-      cwd: args.cwd,
-      primaryClient: args.primaryClient,
-      recordBilledUsage: args.recordBilledUsage,
-      trigger,
-      readCursor: () => this.deps.readCursor(sessionId),
-      writeCursor: (cursor) => this.deps.writeCursor(sessionId, cursor),
-    });
+    const close = (assertCurrent?: () => void) =>
+      this.deps.pipeline.runMemoryClosure({
+        assertCurrent,
+        events,
+        sessionId,
+        cwd: args.cwd,
+        primaryClient: args.primaryClient,
+        recordBilledUsage: args.recordBilledUsage,
+        trigger,
+        readCursor: () => this.deps.readCursor(sessionId),
+        writeCursor: (cursor) => this.deps.writeCursor(sessionId, cursor),
+      });
+    return this.deps.withLease ? this.deps.withLease(sessionId, close).then(() => {}) : close();
   }
 }

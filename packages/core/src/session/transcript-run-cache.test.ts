@@ -102,3 +102,19 @@ test("native resume detaches cached template data and uses the exact storage roo
   expect(current.getEvents()).toEqual(a.resume(id).transcript.getEvents());
   expect(readFileSync(source).subarray(0, prior.length)).toEqual(prior);
 });
+
+test("process-local kinds remain pinned and legacy states without a usable kind resume as work", () => {
+  const store = root();
+  const manager = new SessionManager(store);
+  const local = manager.create(store, "model", "fixture", "qchat-custom", null, undefined, "extension.chat");
+  expect(manager.resumeForRun(local.state.sessionId).state.kind).toBe("extension.chat");
+  expect(() => manager.updateSessionState(local.state.sessionId, { kind: "other" })).toThrow(/immutable/);
+
+  const { state } = manager.create(store, "model", "fixture", "old-state");
+  const path = join(store, "old-state", "state.json");
+  for (const kind of [undefined, null, "", 42]) {
+    writeFileSync(path, JSON.stringify({ ...state, kind }));
+    expect(manager.readSessionKind("old-state")).toBe("work");
+    expect(manager.resume("old-state").state.kind).toBe("work");
+  }
+});

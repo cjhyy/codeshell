@@ -77,7 +77,10 @@ async function fixture() {
           calls.takeover.push(args);
           return { roomId: "room-1", cwd, status: "running", mode: "default" };
         },
-        close: (roomId) => void calls.close.push(roomId),
+        close: (roomId) => {
+          calls.close.push(roomId);
+          actions.forgetRoom(roomId);
+        },
       },
       transcripts: {
         subscribe: (request) => {

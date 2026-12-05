@@ -1,10 +1,32 @@
-import { companionSize } from "../../shared/mimi-companion.js";
+import { companionSize, companionWidth } from "../../shared/mimi-companion.js";
 
 export interface CompanionDisplayBounds {
   x: number;
   y: number;
   width: number;
   height: number;
+}
+
+type Point = { x: number; y: number };
+
+/** An unchanged-size window moves all its controls together. After a resize
+ * the layout may have reflowed and only a newly observed control can place Mimi. */
+export function windowTranslation(
+  from?: CompanionDisplayBounds,
+  to?: CompanionDisplayBounds,
+): Point | undefined {
+  if (!from || !to) return { x: 0, y: 0 };
+  if (from.width !== to.width || from.height !== to.height) return undefined;
+  return { x: to.x - from.x, y: to.y - from.y };
+}
+
+export function translatedPoint<T extends Point>(
+  value: T | undefined,
+  delta: Point | undefined,
+): T | undefined {
+  if (!value || !delta) return undefined;
+  if (!delta.x && !delta.y) return value;
+  return { ...value, x: value.x + delta.x, y: value.y + delta.y };
 }
 
 /** CUA native AX bounds are global desktop logical points, not screenshot pixels. */
@@ -19,7 +41,7 @@ export function companionPlacement(
   obstructed?: boolean;
 } {
   const height = companionSize(size);
-  const width = height * 0.7;
+  const width = companionWidth(height);
   const local = target ? { x: target.x - display.x, y: target.y - display.y } : undefined;
   const clamp = (value: number, max: number) => Math.max(12, Math.min(Math.max(12, max), value));
   // Keep the character beside the target. The actor never covers the input point.

@@ -1,3 +1,4 @@
+import { useWorkbenchLanguage } from "./workbench-i18n.js";
 import React from "react";
 
 export function NavigationPrompt({
@@ -11,6 +12,7 @@ export function NavigationPrompt({
   identity: () => void;
   workspaceKey: string;
 }) {
+  const { translate } = useWorkbenchLanguage();
   const dialog = React.useRef<HTMLDialogElement>(null);
   const current = React.useRef<{
     identity: () => void;
@@ -100,16 +102,14 @@ export function NavigationPrompt({
         stay();
       }}
     >
-      <h2 id="navigation-prompt-title">还有未保存的修改</h2>
-      <p>
-        离开会丢弃未提交的修改；切换项目还会清除未发送的草稿和附件。已经提交的操作可能仍会完成，请等待结果后再离开。
-      </p>
+      <h2 id="navigation-prompt-title">{translate("unsavedChanges")}</h2>
+      <p>{translate("discardNavigationNote")}</p>
       <div className="library-actions">
         <button className="library-button primary" onClick={stay} autoFocus>
-          留在此页
+          {translate("stayHere")}
         </button>
         <button className="library-button" onClick={onLeave}>
-          放弃修改并离开
+          {translate("discardAndLeave")}
         </button>
       </div>
     </dialog>

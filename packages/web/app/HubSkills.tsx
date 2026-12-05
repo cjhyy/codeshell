@@ -1,3 +1,8 @@
+import {
+  currentWorkbenchText,
+  useWorkbenchLanguage,
+  type WorkbenchMessage,
+} from "./workbench-i18n.js";
 import React from "react";
 import { ApiError } from "./auth.js";
 import { setSkillEnabled } from "./configuration.js";
@@ -45,12 +50,12 @@ interface FocusRequest {
   source: HTMLElement;
   cancelled: boolean;
 }
-const sourceLabels: Record<ManagedSkill["source"], string> = {
-  project: "工作区",
-  user: "用户级",
-  plugin: "插件",
-  "panel-app": "Panel App",
-};
+const sourceLabels = {
+  project: "manageWorkspace",
+  user: "manageMcpUserScope",
+  plugin: "managePlugin",
+  "panel-app": "managePanelApp",
+} as const satisfies Record<ManagedSkill["source"], WorkbenchMessage>;
 
 export function HubSkills({
   onAuthLost,
@@ -58,6 +63,7 @@ export function HubSkills({
   onDirtyChange,
   configurationVersion = 0,
 }: Props) {
+  const { translate } = useWorkbenchLanguage();
   const [snapshot, setSnapshot] = React.useState<SkillsSnapshot | null>(null);
   const [pane, setPane] = React.useState<Pane | null>(null);
   const [query, setQuery] = React.useState("");
@@ -156,7 +162,10 @@ export function HubSkills({
 
   const report = React.useCallback((cause: unknown) => {
     if (cause instanceof ApiError && cause.status === 401) callbacks.current.onAuthLost();
-    else setError(cause instanceof Error ? cause.message : "操作失败，请重试。");
+    else
+      setError(
+        cause instanceof Error ? cause.message : currentWorkbenchText("manageSkillOperationFailed"),
+      );
   }, []);
 
   React.useEffect(
@@ -233,11 +242,10 @@ export function HubSkills({
           if (!controller.signal.aborted) setSnapshot(next);
         } catch (cause) {
           if (cause instanceof ApiError && cause.status === 401) throw cause;
-          if (!controller.signal.aborted)
-            setError("操作已完成，但列表刷新失败。请点击刷新查看最新状态。");
+          if (!controller.signal.aborted) setError(translate("manageSkillsChangedRefreshFailed"));
         }
         if (controller.signal.aborted) return undefined;
-        setNotice((result as SkillMutationResult).message || "设置已保存，下次任务生效。");
+        setNotice((result as SkillMutationResult).message || translate("manageSkillsSaved"));
         callbacks.current.onChanged?.();
       }
       return result;
@@ -275,9 +283,9 @@ export function HubSkills({
     >
       <header className="skills-heading">
         <div>
-          <span className="skills-eyebrow">工作区能力</span>
+          <span className="skills-eyebrow">{translate("manageWorkspaceCapabilities")}</span>
           <h1 id="skills-title">Skills</h1>
-          <p>创建工作说明，导入社区技能，把常用流程留在工作区。</p>
+          <p>{translate("manageSkillsPurpose")}</p>
         </div>
         <div className="skills-actions">
           <button
@@ -285,14 +293,14 @@ export function HubSkills({
             disabled={!!busy || !!pane}
             onClick={(event) => open({ kind: "import" }, false, event.currentTarget)}
           >
-            从 GitHub 导入
+            {translate("manageImportFromGitHub")}
           </button>
           <button
             className="config-button config-button-primary"
             disabled={!!busy || !!pane}
             onClick={(event) => open({ kind: "create" }, false, event.currentTarget)}
           >
-            ＋ 创建 Skill
+            {translate("manageAddSkill")}
           </button>
         </div>
       </header>
@@ -320,24 +328,24 @@ export function HubSkills({
           <header>
             <h2 id="skills-panel-title" ref={heading} tabIndex={-1}>
               {pane.kind === "create"
-                ? "创建 Skill"
+                ? translate("manageCreateSkill")
                 : pane.kind === "detail"
                   ? pane.detail.editable
-                    ? `编辑 ${pane.detail.name}`
+                    ? translate("manageEditNamed", { 0: pane.detail.name })
                     : pane.detail.name
                   : pane.kind === "import"
-                    ? "从 GitHub 导入"
+                    ? translate("manageImportFromGitHub")
                     : pane.kind === "update"
-                      ? `更新 ${pane.preview.name}`
-                      : `移除 ${pane.skill.name}`}
+                      ? translate("manageUpdateNamed", { 0: pane.preview.name })
+                      : translate("manageRemoveNamed", { 0: pane.skill.name })}
             </h2>
             <button className="config-button config-button-quiet" disabled={!!busy} onClick={close}>
-              关闭
+              {translate("manageClose")}
             </button>
           </header>
           {discardAsked && (
             <div className="skills-discard-confirm" role="alert">
-              <p>还有未保存的修改。关闭会丢弃这些修改。</p>
+              <p>{translate("manageSkillCloseDiscard")}</p>
               <div className="skills-actions">
                 <button
                   className="config-button"
@@ -346,10 +354,10 @@ export function HubSkills({
                     setDiscardAsked(false);
                   }}
                 >
-                  继续编辑
+                  {translate("manageKeepEditing")}
                 </button>
                 <button className="config-button skills-danger" onClick={() => finishClose()}>
-                  放弃修改并关闭
+                  {translate("manageDiscardAndClose")}
                 </button>
               </div>
             </div>
@@ -384,23 +392,18 @@ export function HubSkills({
           )}
           {pane.kind === "remove" && (
             <div className="skills-remove-confirm">
-              <p>
-                确认从当前工作区移除 <strong>{pane.skill.name}</strong>？它的
-                SKILL.md、脚本和资源文件都会移除。
-              </p>
-              <p className="config-help">
-                已保存的对话会保留。其他设备下一次运行任务时将不再使用这个工作区 Skill。
-              </p>
+              <p>{translate("manageRemoveSkillQuestion", { 0: pane.skill.name })}</p>
+              <p className="config-help">{translate("manageRemoveSkillHistory")}</p>
               <div className="skills-actions">
                 <button className="config-button" disabled={!!busy} onClick={close}>
-                  取消
+                  {translate("cancel")}
                 </button>
                 <button
                   className="config-button skills-danger"
                   disabled={!!busy}
                   onClick={() => {
                     void run(
-                      "正在移除 Skill",
+                      translate("manageRemovingSkill"),
                       (signal) => removeSkill(pane.skill.name, pane.skill.revision, signal),
                       true,
                     ).then((result) => {
@@ -408,7 +411,7 @@ export function HubSkills({
                     });
                   }}
                 >
-                  确认移除
+                  {translate("manageConfirmRemoval")}
                 </button>
               </div>
             </div>
@@ -417,22 +420,22 @@ export function HubSkills({
       )}
       <div className="skills-filter">
         <label>
-          <span className="config-sr-only">搜索 Skills</span>
+          <span className="config-sr-only">{translate("manageSearchSkills")}</span>
           <input
             ref={search}
             type="search"
-            aria-label="搜索 Skills"
+            aria-label={translate("manageSearchSkills")}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索名称或用途…"
+            placeholder={translate("manageSearchSkillsPlaceholder")}
           />
         </label>
         <select
-          aria-label="Skill 来源"
+          aria-label={translate("manageSkillSource")}
           value={scope}
           onChange={(event) => setScope(event.target.value)}
         >
-          <option value="all">全部来源</option>
+          <option value="all">{translate("manageAllSkillSources")}</option>
           {Object.entries(sourceLabels).map(([value, label]) => (
             <option key={value} value={value}>
               {label}
@@ -447,27 +450,36 @@ export function HubSkills({
             setReload((value) => value + 1);
           }}
         >
-          刷新
+          {translate("manageRefresh")}
         </button>
       </div>
       {!snapshot && !error ? (
-        <p className="config-help">正在读取 Skills…</p>
+        <p className="config-help">{translate("manageLoadingSkills")}</p>
       ) : snapshot ? (
         <p className="skills-count">
           {skills.length === snapshot.skills.length
-            ? `${skills.length} 个 Skill`
-            : `显示 ${skills.length} / ${snapshot.skills.length} 个 Skill`}
+            ? translate("manageSkillCount", { 0: skills.length })
+            : translate("manageFilteredSkillCount", {
+                0: skills.length,
+                1: snapshot.skills.length,
+              })}
           {" · "}
-          {snapshot.skills.filter((skill) => skill.enabled).length} 个已启用
+          {translate("manageEnabledSkillCount", {
+            0: snapshot.skills.filter((skill) => skill.enabled).length,
+          })}
         </p>
       ) : null}
       {snapshot && !skills.length && (
         <div className="skills-empty">
-          <h2>{query || scope !== "all" ? "没有匹配的 Skills" : "从一个常用流程开始"}</h2>
+          <h2>
+            {query || scope !== "all"
+              ? translate("manageNoMatchingSkills")
+              : translate("manageStartWithCommonWorkflow")}
+          </h2>
           <p>
             {query || scope !== "all"
-              ? "调整搜索词或来源筛选。"
-              : "创建自己的 Skill，或粘贴 GitHub 地址导入完整的社区技能。"}
+              ? translate("manageAdjustSkillFilters")
+              : translate("manageCreateOrImportSkill")}
           </p>
         </div>
       )}
@@ -477,27 +489,27 @@ export function HubSkills({
             <div className="skills-card-heading">
               <div>
                 <h2>{skill.name}</h2>
-                <span className="config-badge">{sourceLabels[skill.source]}</span>
+                <span className="config-badge">{translate(sourceLabels[skill.source])}</span>
                 {skill.origin && <span className="config-badge">GitHub</span>}
               </div>
               <button
                 className="config-switch"
                 role="switch"
                 aria-checked={skill.enabled}
-                aria-label={`${skill.enabled ? "停用" : "启用"} ${skill.name}`}
+                aria-label={`${skill.enabled ? translate("manageDisable") : translate("manageEnable")} ${skill.name}`}
                 disabled={!!busy || !!skill.disabledReason}
                 title={skill.disabledReason}
                 onClick={() => {
                   void run(
-                    "正在更新 Skill",
+                    translate("manageUpdatingSkill"),
                     async (signal) => {
                       await setSkillEnabled(skill.name, !skill.enabled, signal);
                       return {
                         ok: true,
                         name: skill.name,
                         message: skill.enabled
-                          ? "Skill 已停用，下次任务生效。"
-                          : "Skill 已启用，下次任务生效。",
+                          ? translate("manageSkillDisabledNextRun")
+                          : translate("manageSkillEnabledNextRun"),
                       };
                     },
                     true,
@@ -507,7 +519,7 @@ export function HubSkills({
                 <span />
               </button>
             </div>
-            <p>{skill.description || "暂未填写用途描述。"}</p>
+            <p>{skill.description || translate("manageNoSkillDescription")}</p>
             {skill.origin && (
               <p className="skills-source">
                 {skill.origin.url.replace("https://github.com/", "")} · {skill.origin.ref} ·{" "}
@@ -522,7 +534,7 @@ export function HubSkills({
                 disabled={!!busy || !!pane}
                 onClick={(event) => {
                   void run(
-                    "正在读取 Skill",
+                    translate("manageLoadingSkill"),
                     (signal) => readManagedSkill(skill.name, signal),
                     false,
                     event.currentTarget,
@@ -531,7 +543,9 @@ export function HubSkills({
                   });
                 }}
               >
-                {skill.editable ? "查看与编辑" : "查看说明"}
+                {skill.editable
+                  ? translate("manageViewAndEditSkill")
+                  : translate("manageViewSkillInstructions")}
               </button>
               {skill.editable && skill.origin && (
                 <button
@@ -539,17 +553,18 @@ export function HubSkills({
                   disabled={!!busy || !!pane}
                   onClick={(event) => {
                     void run(
-                      "正在检查来源更新",
+                      translate("manageCheckingSkillUpdate"),
                       (signal) => previewSkillUpdate(skill.name, skill.revision, signal),
                       false,
                       event.currentTarget,
                     ).then((preview) => {
                       if (preview?.changed) open({ kind: "update", preview }, true);
-                      else if (preview) setNotice(`${skill.name} 已是最新版本。`);
+                      else if (preview)
+                        setNotice(translate("manageSkillAlreadyCurrent", { 0: skill.name }));
                     });
                   }}
                 >
-                  检查更新
+                  {translate("manageCheckUpdates")}
                 </button>
               )}
               {skill.removable && (
@@ -558,7 +573,7 @@ export function HubSkills({
                   disabled={!!busy || !!pane}
                   onClick={(event) => open({ kind: "remove", skill }, false, event.currentTarget)}
                 >
-                  移除
+                  {translate("manageRemove")}
                 </button>
               )}
             </footer>
@@ -567,11 +582,8 @@ export function HubSkills({
       </div>
       {snapshot && (
         <details className="skills-directories">
-          <summary>Skills 存在哪里</summary>
-          <p>
-            这里管理当前工作区。用户级、插件和 Panel App 的 Skills
-            可以查看和启停，安装内容由各自来源管理。
-          </p>
+          <summary>{translate("manageSkillStorage")}</summary>
+          <p>{translate("manageSkillStorageDescription")}</p>
           <ul>
             {snapshot.directories.map((directory) => (
               <li key={directory}>
@@ -598,8 +610,12 @@ function SkillEditor({
   onSaved: () => void;
   onDirtyChange: (dirty: boolean) => void;
 }) {
+  const { language, translate } = useWorkbenchLanguage();
   const [name, setName] = React.useState(detail?.name ?? "my-skill");
-  const [content, setContent] = React.useState(detail?.content ?? newSkillContent("my-skill"));
+  const [draftLanguage] = React.useState(language);
+  const [content, setContent] = React.useState(
+    () => detail?.content ?? newSkillContent("my-skill", draftLanguage),
+  );
   // The revision a save is based on. After a conflict the user can read the
   // latest version and explicitly adopt it as the base for their draft; the
   // page refresh alone never moves it, so another device's save is not
@@ -614,16 +630,16 @@ function SkillEditor({
       editable &&
         (base
           ? content !== base.content
-          : name !== "my-skill" || content !== newSkillContent("my-skill")),
+          : name !== "my-skill" || content !== newSkillContent("my-skill", draftLanguage)),
     );
-  }, [content, name, base, editable, onDirtyChange]);
+  }, [content, name, base, editable, onDirtyChange, draftLanguage]);
   return (
     <form
       className="skills-editor"
       onSubmit={(event) => {
         event.preventDefault();
         void run(
-          base ? "正在保存 Skill" : "正在创建 Skill",
+          base ? translate("manageSavingSkill") : translate("manageCreatingSkill"),
           (signal) =>
             base
               ? editSkill(base.name, content, base.revision, signal).catch((cause) => {
@@ -640,27 +656,32 @@ function SkillEditor({
       <fieldset disabled={busy}>
         {!detail && (
           <label>
-            <span>名称</span>
+            <span>{translate("manageName")}</span>
             <input
               required
               value={name}
               maxLength={128}
               onChange={(event) => {
                 const next = event.target.value;
-                if (content === newSkillContent(name)) setContent(newSkillContent(next));
+                if (content === newSkillContent(name, draftLanguage))
+                  setContent(newSkillContent(next, draftLanguage));
                 setName(next);
               }}
               aria-describedby="skill-name-help"
-              aria-label="Skill 名称"
+              aria-label={translate("manageSkillName")}
             />
-            <small id="skill-name-help">字母、数字、短横线、下划线或点；创建后名称保持不变。</small>
-            {!validSkillName(name) && <span className="skills-field-error">请输入有效名称。</span>}
+            <small id="skill-name-help">{translate("manageSkillNameRules")}</small>
+            {!validSkillName(name) && (
+              <span className="skills-field-error">{translate("manageInvalidSkillName")}</span>
+            )}
           </label>
         )}
         <label>
           <span>
-            {editable ? "SKILL.md" : "说明"}
-            {base && editable && dirty && <small className="skills-unsaved">未保存</small>}
+            {editable ? "SKILL.md" : translate("manageSkillInstructions")}
+            {base && editable && dirty && (
+              <small className="skills-unsaved">{translate("manageUnsaved")}</small>
+            )}
           </span>
           <textarea
             value={content}
@@ -668,24 +689,22 @@ function SkillEditor({
             onChange={(event) => setContent(event.target.value)}
             rows={18}
             spellCheck={false}
-            aria-label="SKILL.md 内容"
+            aria-label={translate("manageSkillMarkdown")}
           />
         </label>
         {base && editable && conflict && (
           <div className="skills-conflict" role="alert">
-            <p className="config-help">
-              这个 Skill 已在其他地方修改。你的草稿仍保留；请读取最新版本核对后再决定是否保存。
-            </p>
+            <p className="config-help">{translate("manageSkillChangedElsewhere")}</p>
             {latest ? (
               <>
                 <label>
-                  <span>最新版本</span>
+                  <span>{translate("manageLatestVersion")}</span>
                   <textarea
                     value={latest.content}
                     readOnly
                     rows={10}
                     spellCheck={false}
-                    aria-label="最新版本内容"
+                    aria-label={translate("manageLatestContent")}
                   />
                 </label>
                 <button
@@ -697,7 +716,7 @@ function SkillEditor({
                     setConflict(false);
                   }}
                 >
-                  基于最新版本保存我的草稿
+                  {translate("manageSaveDraftOverLatest")}
                 </button>
               </>
             ) : (
@@ -705,34 +724,30 @@ function SkillEditor({
                 type="button"
                 className="config-button"
                 onClick={() => {
-                  void run("正在读取最新 Skill", (signal) =>
+                  void run(translate("manageReadingLatestSkill"), (signal) =>
                     readManagedSkill(base.name, signal),
                   ).then((next) => {
                     if (next) setLatest(next);
                   });
                 }}
               >
-                读取最新版本
+                {translate("manageReadLatestVersion")}
               </button>
             )}
           </div>
         )}
         {detail?.origin && editable && (
-          <p className="config-help">
-            手动编辑会保留 GitHub 来源；以后更新来源时，会预览将替换的完整内容。
-          </p>
+          <p className="config-help">{translate("manageSkillManualEditHint")}</p>
         )}
         {editable && (
           <div className="skills-actions">
-            <span className="config-help">
-              支持 Markdown 和 YAML Frontmatter。变更在下一次任务中生效。
-            </span>
+            <span className="config-help">{translate("manageSkillMarkdownHint")}</span>
             <button
               className="config-button config-button-primary"
               type="submit"
               disabled={!content.trim() || (!base && !validSkillName(name)) || (!!base && !dirty)}
             >
-              {base ? "保存修改" : "创建 Skill"}
+              {base ? translate("manageSaveChanges") : translate("manageCreateSkill")}
             </button>
           </div>
         )}
@@ -754,6 +769,7 @@ function GithubImporter({
   onPreview: (preview: GithubPreview) => void;
   onInstalled: () => void;
 }) {
+  const { translate } = useWorkbenchLanguage();
   const [url, setUrl] = React.useState("");
   const [selected, setSelected] = React.useState(preview?.skills[0]?.pathInRepo ?? "");
   const [name, setName] = React.useState(preview?.skills[0]?.name ?? "");
@@ -763,15 +779,15 @@ function GithubImporter({
         className="skills-import-url"
         onSubmit={(event) => {
           event.preventDefault();
-          void run("正在检查 GitHub 来源", (signal) => previewGithubSkills(url, signal)).then(
-            (result) => {
-              if (result) onPreview(result);
-            },
-          );
+          void run(translate("manageCheckingGitHubSource"), (signal) =>
+            previewGithubSkills(url, signal),
+          ).then((result) => {
+            if (result) onPreview(result);
+          });
         }}
       >
         <label>
-          <span>GitHub 仓库或 Skill 目录地址</span>
+          <span>{translate("manageSkillGitHubUrl")}</span>
           <input
             type="url"
             required
@@ -781,9 +797,9 @@ function GithubImporter({
             disabled={busy}
           />
         </label>
-        <p className="config-help">先查看可导入的技能，再确认安装。脚本和资源文件会一起保留。</p>
+        <p className="config-help">{translate("manageSkillImportPreviewHint")}</p>
         <button className="config-button config-button-primary" disabled={busy || !url.trim()}>
-          预览来源
+          {translate("managePreviewSource")}
         </button>
       </form>
     );
@@ -793,7 +809,7 @@ function GithubImporter({
       onSubmit={(event) => {
         event.preventDefault();
         void run(
-          "正在导入 Skill 与资源",
+          translate("manageImportingSkill"),
           (signal) => installGithubSkill(preview.reviewToken, selected, name, signal),
           true,
         ).then((result) => {
@@ -809,7 +825,7 @@ function GithubImporter({
       </p>
       {preview.warning && <p className="config-help">{preview.warning}</p>}
       <fieldset disabled={busy}>
-        <legend>选择一个 Skill</legend>
+        <legend>{translate("manageSelectSkill")}</legend>
         <div className="skills-source-choices">
           {preview.skills.map((skill) => (
             <label key={skill.pathInRepo}>
@@ -825,7 +841,7 @@ function GithubImporter({
               <span>
                 <strong>{skill.name}</strong>
                 <small>{skill.description || skill.pathInRepo}</small>
-                {skill.alreadyInstalled && <small>已有同名 Skill，可修改安装名称。</small>}
+                {skill.alreadyInstalled && <small>{translate("manageDuplicateSkillName")}</small>}
               </span>
             </label>
           ))}
@@ -833,7 +849,7 @@ function GithubImporter({
         {!!preview.skills.length && (
           <>
             <label>
-              <span>安装到工作区时使用的名称</span>
+              <span>{translate("manageSkillInstallName")}</span>
               <input
                 required
                 maxLength={128}
@@ -841,13 +857,13 @@ function GithubImporter({
                 onChange={(event) => setName(event.target.value)}
               />
             </label>
-            <p className="config-help">将导入预览时的确定版本。不会执行其中的脚本。</p>
+            <p className="config-help">{translate("manageSkillImportPinned")}</p>
             <button
               className="config-button config-button-primary"
               disabled={!selected || !validSkillName(name)}
               type="submit"
             >
-              确认导入到工作区
+              {translate("manageConfirmSkillImport")}
             </button>
           </>
         )}
@@ -867,36 +883,46 @@ function UpdatePreview({
   run: Run;
   onUpdated: () => void;
 }) {
+  const { translate } = useWorkbenchLanguage();
   return (
     <div className="skills-update-preview">
       <p>
-        来源版本 <code>{preview.currentCommit.slice(0, 8)}</code> →{" "}
+        {translate("manageSkillSourceVersion")}
+        <code>{preview.currentCommit.slice(0, 8)}</code> →{" "}
         <code>{preview.latestCommit.slice(0, 8)}</code>
       </p>
-      <p>确认后会用下方版本替换此 Skill 的说明、脚本和资源，包括你在其中做过的本地修改。</p>
+      <p>{translate("manageSkillUpdateHint")}</p>
       <details>
-        <summary>查看将导入的 {preview.files?.length ?? 0} 个文件</summary>
+        <summary>
+          {translate("manageSkillFilesToImport", { 0: preview.files?.length ?? 0 })}
+        </summary>
         <ul>
           {preview.files?.map((file) => (
             <li key={file.path}>
               <code>{file.path}</code>
               <span>
-                {Math.ceil(file.size / 1024)} KB{file.executable ? " · 可执行脚本" : ""}
+                {Math.ceil(file.size / 1024)} KB
+                {file.executable ? ` ${translate("manageSkillExecutableScript")}` : ""}
               </span>
             </li>
           ))}
         </ul>
       </details>
       <label>
-        <span>新的 SKILL.md</span>
-        <textarea value={preview.content ?? ""} readOnly rows={16} aria-label="更新后的 SKILL.md" />
+        <span>{translate("manageNewSkillMarkdown")}</span>
+        <textarea
+          value={preview.content ?? ""}
+          readOnly
+          rows={16}
+          aria-label={translate("manageUpdatedSkillMarkdown")}
+        />
       </label>
       <button
         className="config-button config-button-primary"
         disabled={busy || !preview.reviewToken}
         onClick={() => {
           void run(
-            "正在更新 Skill",
+            translate("manageUpdatingSkill"),
             (signal) => applySkillUpdate(preview.reviewToken!, signal),
             true,
           ).then((result) => {
@@ -904,7 +930,7 @@ function UpdatePreview({
           });
         }}
       >
-        确认更新到预览版本
+        {translate("manageConfirmSkillUpdate")}
       </button>
     </div>
   );
