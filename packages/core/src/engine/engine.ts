@@ -2026,6 +2026,7 @@ export class Engine {
               },
             });
 
+          const savedToolCacheRoute = session.state.toolSelection?.cacheIdentity;
           const { promptComposer, toolDefs, mcpFailureSummary, routedTools } =
             await this.wireRunTooling({
               taskText,
@@ -2042,6 +2043,18 @@ export class Engine {
               runPlanMode,
             });
           publishRunPermissionProfile(this.sessionManager, session.state, toolCtx);
+          // Setup has validated the persisted surface against the current
+          // route, version and native tool schema rules. It drops the request
+          // stamp when it rebases. Legacy selections need an explicit match.
+          const selection = toolCtx.runToolSurface?.getSelection();
+          if (selection?.cacheIdentity) {
+            contextManager.setPromptCacheRoute(
+              selection.cacheIdentity,
+              session.transcript.isPersistent() && savedToolCacheRoute === selection.cacheIdentity
+                ? selection.lastRequestAt
+                : undefined,
+            );
+          }
 
           const {
             llmClient,
