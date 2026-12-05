@@ -6,7 +6,7 @@ import {
   bindAccountFeatureLifecycle,
   registerAccountFeatureIpc,
 } from "./account-features.js";
-import { dialog, type App, type BrowserWindow, type IpcMain, type SafeStorage, type WebContents } from "electron";
+import type { App, BrowserWindow, IpcMain, SafeStorage, WebContents } from "electron";
 import { resolve } from "node:path";
 import type {
   AccessPasscode,
@@ -190,18 +190,29 @@ export function createDesktopRemoteServices(options: {
     documentSignal: options.documentSignal,
     isMainWindow,
     openLegacy: options.openLegacyCloud,
-    prepareFork: (draft, event, current, signal) => prepareSandboxSessionFork(draft, current, async (detail) => {
-      const owner = [...options.windows()].find(
-        (candidate) => !candidate.isDestroyed() && candidate.webContents === event.sender,
-      );
-      if (!owner) return false;
-      const answer = await dialog.showMessageBox(owner, {
-        type: "question", message: "将当前会话转到云端沙箱？",
-        detail: "将推送当前分支已提交的内容，并发送下列交接摘要。\n\n" + detail,
-        buttons: ["取消", "推送并启动"], defaultId: 0, cancelId: 0,
-      });
-      return answer.response === 1;
-    }, signal),
+    prepareFork: (draft, event, current, signal) =>
+      prepareSandboxSessionFork(
+        draft,
+        current,
+        async (detail) => {
+          const { dialog } = await import("electron");
+          current();
+          const owner = [...options.windows()].find(
+            (candidate) => !candidate.isDestroyed() && candidate.webContents === event.sender,
+          );
+          if (!owner) return false;
+          const answer = await dialog.showMessageBox(owner, {
+            type: "question",
+            message: "将当前会话转到云端沙箱？",
+            detail: "将推送当前分支已提交的内容，并发送下列交接摘要。\n\n" + detail,
+            buttons: ["取消", "推送并启动"],
+            defaultId: 0,
+            cancelId: 0,
+          });
+          return answer.response === 1;
+        },
+        signal,
+      ),
   });
   registerDeviceRelayIpc({
     ipcMain: options.ipcMain,
