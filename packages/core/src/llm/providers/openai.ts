@@ -542,7 +542,11 @@ export class OpenAIClient extends LLMClientBase {
       // Once a delta escaped, a transparent retry would concatenate separate
       // answers/tool calls. Let the turn loop revoke that attempt and perform
       // its explicit non-streaming fallback instead.
-      { signal: options.signal, shouldRetry: () => !emittedOutput },
+      {
+        signal: options.signal,
+        maxAttempts: options.maxAttempts,
+        shouldRetry: () => !emittedOutput,
+      },
     );
   }
 
@@ -747,7 +751,10 @@ export class OpenAIClient extends LLMClientBase {
         () =>
           this.client.chat.completions.create(
             requestBody as unknown as OpenAI.ChatCompletionCreateParamsNonStreaming,
-            { signal: requestSignal ?? options.signal },
+            {
+              signal: requestSignal ?? options.signal,
+              ...(options.maxAttempts === undefined ? {} : { maxRetries: 0 }),
+            },
           ),
         { logicalCallId: options.requestBoundaryId },
       );
@@ -788,7 +795,10 @@ export class OpenAIClient extends LLMClientBase {
         () =>
           this.client.chat.completions.create(
             requestBody as unknown as OpenAI.ChatCompletionCreateParamsStreaming,
-            { signal: sdkSignal },
+            {
+              signal: sdkSignal,
+              ...(options.maxAttempts === undefined ? {} : { maxRetries: 0 }),
+            },
           ),
         { logicalCallId: options.requestBoundaryId },
       );

@@ -18,6 +18,8 @@ export interface CreateMessageOptions {
   stream?: boolean;
   onChunk?: (chunk: LLMStreamChunk) => void;
   signal?: AbortSignal;
+  /** Optional host-controlled limit for best-effort provider work. */
+  maxAttempts?: number;
   /**
    * Whether this real provider request is billed through the process-wide
    * usage hook. This is independent of request visibility: auxiliary calls
