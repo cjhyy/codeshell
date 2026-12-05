@@ -205,6 +205,35 @@ export async function verifyCloudVideoRecovery({
       step = "video-page-errors";
       assert.deepEqual(errors, [], "Installed Video must not raise page errors");
     } catch (error) {
+      // Record only DOM state. Keep grants, media URLs, text and filenames
+      // out of the uploaded diagnostics.
+      const previewStates = await Promise.all(
+        pages.map((page) =>
+          page
+            .evaluate(() => {
+              const surface = document.querySelector(
+                'section.panel-host-preview[aria-label="文件预览"]',
+              );
+              const video = surface?.querySelector("video");
+              const download = surface?.querySelector("a[download]");
+              return {
+                previewPresent: Boolean(surface),
+                previewVisible: Boolean(surface?.getClientRects().length),
+                previewInert: Boolean(surface?.closest("[inert]")),
+                hasDownload: Boolean(download),
+                videoReadyState: video?.readyState ?? 0,
+                videoWidth: video?.videoWidth ?? 0,
+                videoHeight: video?.videoHeight ?? 0,
+                videoError: video?.error?.code ?? null,
+              };
+            })
+            .catch(() => ({ unavailable: true })),
+        ),
+      );
+      await writeFile(
+        join(evidenceDir, "cloud-video-preview-state.json"),
+        JSON.stringify(previewStates),
+      );
       await writeFile(join(scratch, "video-bridge-timings.json"), JSON.stringify(bridgeTimings));
       await writeFile(
         join(evidenceDir, "cloud-video-bridge-timings.json"),
