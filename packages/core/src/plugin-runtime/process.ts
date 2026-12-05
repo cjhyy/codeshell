@@ -25,8 +25,13 @@ import { finished } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "../utils/file-mutex.js";
 import { buildSandboxEnv, groupAlive, killProcessGroup } from "../runtime/spawn-common.js";
-import { nativePluginNotificationsGranted } from "../plugins/native/approval.js";
-import type { PluginNotificationAuthority } from "./notification-authority.js";
+import { nativePluginHostCapabilityGranted } from "../plugins/native/approval.js";
+import type { PluginHostAuthority } from "./host-authority.js";
+import { preparePluginAutomationCall } from "./automation-host-action.js";
+import {
+  approvePluginExternalAction,
+  type PluginInvocationHostContext,
+} from "./external-host-action.js";
 import {
   EFFECT_CLEANUP_MS,
   fitsPluginMessage,
@@ -35,6 +40,7 @@ import {
   SETUP_TIMEOUT_MS,
   type NativeDeclarations,
   type PluginInvocationKind,
+  type PluginHostCapability,
   type PluginToWorkerMessage,
   type WorkerToPluginMessage,
 } from "./protocol.js";
@@ -80,7 +86,7 @@ export interface PluginProcessSpec {
   pidDir: string;
   apiVersion: number;
   hostKind: string;
-  notificationDigest?: string;
+  hostGrant?: { digest: string; capabilities: PluginHostCapability[] };
 }
 
 /**
@@ -90,7 +96,7 @@ export interface PluginProcessSpec {
 export type PluginExitReason = "requested" | "setup" | "unresponsive" | "crashed";
 
 export interface PluginProcessOptions {
-  sendNotification?: PluginNotificationAuthority;
+  callHost?: PluginHostAuthority;
   /** Foreground plugin-author host only. Receives the same lines as the plugin log. */
   developmentLog?: (line: string) => void;
   /** Overridable for tests; defaults to the compiled entry next to this file. */
@@ -123,6 +129,9 @@ interface PendingCall {
   signal?: AbortSignal;
   onAbort?: () => void;
   sent: boolean;
+  hostContext?: PluginInvocationHostContext;
+  hostLifetime?: AbortController;
+  sessionActionPending?: boolean;
 }
 
 function defaultEntry(): string {
@@ -142,7 +151,7 @@ export class PluginProcess {
   private active = 0;
   private pingTimer: ReturnType<typeof setTimeout> | undefined;
   private pingId = 0;
-  private lastNotificationId = 0;
+  private lastHostCallId = 0;
   private backgroundRunning = false;
   private log: WriteStream | undefined;
   private logBytes = 0;
@@ -299,7 +308,7 @@ export class PluginProcess {
           main: spec.main,
           dataDir: spec.dataDir,
         },
-        host: { kind: spec.hostKind, notifications: this.notificationsAvailable() },
+        host: { kind: spec.hostKind, capabilities: this.availableHostCapabilities() },
       });
     });
   }
@@ -309,7 +318,7 @@ export class PluginProcess {
     kind: PluginInvocationKind,
     name: string,
     payload: unknown,
-    options: { timeoutMs: number; signal?: AbortSignal },
+    options: { timeoutMs: number; signal?: AbortSignal; hostContext?: PluginInvocationHostContext },
   ): Promise<unknown> {
     return new Promise((resolve, reject) => {
       if (!this.ready || this.exitReason) {
@@ -337,6 +346,8 @@ export class PluginProcess {
         reject,
         sent: false,
         signal: options.signal,
+        hostContext: options.hostContext,
+        hostLifetime: options.hostContext ? new AbortController() : undefined,
         // The deadline covers the wait for a free slot too: what the caller
         // experiences is the time until an answer, wherever it was spent.
         timer: setTimeout(() => this.onTimeout(call), options.timeoutMs),
@@ -360,7 +371,7 @@ export class PluginProcess {
     if (!run) void this.stopBackground();
     else if (this.ready) {
       this.backgroundRunning = true;
-      this.post({ t: "background", run, notifications: this.notificationsAvailable() });
+      this.post({ t: "background", run, capabilities: this.availableHostCapabilities() });
     }
   }
 
@@ -438,7 +449,7 @@ export class PluginProcess {
       if (!this.calls.has(call.id)) continue;
       call.sent = true;
       this.active += 1;
-      this.post({ ...call.message, notifications: this.notificationsAvailable() });
+      this.post({ ...call.message, capabilities: this.availableHostCapabilities() });
     }
   }
 
@@ -454,32 +465,75 @@ export class PluginProcess {
     }
   }
 
-  private notificationsAvailable(): boolean {
-    const { installKey, notificationDigest } = this.spec;
-    return !!(
-      this.options.sendNotification &&
-      notificationDigest &&
-      nativePluginNotificationsGranted(installKey, notificationDigest)
+  private availableHostCapabilities(): PluginHostCapability[] {
+    const { installKey, hostGrant } = this.spec;
+    if (!this.options.callHost || !hostGrant) return [];
+    return hostGrant.capabilities.filter((capability) =>
+      nativePluginHostCapabilityGranted(installKey, hostGrant.digest, capability),
     );
   }
 
-  private async sendNotification(raw: Extract<PluginToWorkerMessage, { t: "host-notification" }>) {
-    if (!Number.isSafeInteger(raw.id) || raw.id <= this.lastNotificationId) return;
-    this.lastNotificationId = raw.id;
-    const { installKey, notificationDigest } = this.spec;
-    const notify = this.options.sendNotification;
-    let error: string | undefined = "PERMISSION_DENIED";
+  private async handleHostCall(raw: Extract<PluginToWorkerMessage, { t: "host-call" }>) {
+    if (!Number.isSafeInteger(raw.id) || raw.id <= this.lastHostCallId) return;
+    this.lastHostCallId = raw.id;
+    const { installKey, hostGrant } = this.spec;
+    const host = this.options.callHost;
+    let error: string | undefined;
+    let result: unknown;
     try {
       if (
-        notify &&
-        this.accepting &&
-        (this.active > 0 || this.backgroundRunning) &&
-        notificationDigest &&
-        this.notificationsAvailable() &&
-        fitsPluginMessage(raw.input)
-      ) {
-        await notify({ installKey, digest: notificationDigest, input: raw.input });
-        error = undefined;
+        !host ||
+        !hostGrant ||
+        !this.accepting ||
+        !this.availableHostCapabilities().includes(raw.capability)
+      )
+        throw new Error("PERMISSION_DENIED");
+      if (!fitsPluginMessage(raw.input)) throw new Error("INVALID_ARGUMENT");
+      const call = this.calls.get(raw.invocationId ?? 0);
+      const { digest } = hostGrant;
+      if (raw.capability === "notifications" && raw.method === "send") {
+        if (!(raw.invocationId === undefined ? this.backgroundRunning : call?.sent))
+          throw new Error("PERMISSION_DENIED");
+        await host({
+          installKey,
+          digest,
+          capability: "notifications",
+          method: "send",
+          input: raw.input,
+        });
+      } else if (raw.capability === "external" || raw.capability === "automations") {
+        const context = call?.hostContext;
+        const lifetime = call?.hostLifetime;
+        if (!call?.sent || !context || !lifetime) throw new Error("SESSION_REQUIRED");
+        if (call.sessionActionPending) throw new Error("RATE_LIMITED");
+        call.sessionActionPending = true;
+        try {
+          const capability = raw.capability;
+          const prepare =
+            capability === "external" ? approvePluginExternalAction : preparePluginAutomationCall;
+          const action = await prepare(
+            installKey,
+            digest,
+            raw.method,
+            raw.input,
+            {
+              ...context,
+              assertCurrent: () => {
+                if (!this.accepting || !this.availableHostCapabilities().includes(capability))
+                  throw new Error("PERMISSION_DENIED");
+                context.assertCurrent();
+              },
+            },
+            lifetime.signal,
+          );
+          const value = await host(action);
+          if (capability === "automations") result = value;
+          if (!fitsPluginMessage(result)) throw new Error("OPERATION_FAILED");
+        } finally {
+          call.sessionActionPending = false;
+        }
+      } else {
+        throw new Error("NOT_SUPPORTED");
       }
     } catch (failure) {
       error =
@@ -487,12 +541,12 @@ export class PluginProcess {
           ? failure.message
           : "OPERATION_FAILED";
     }
-    this.post({ t: "host-notification-result", id: raw.id, error });
+    this.post({ t: "host-call-result", id: raw.id, ...(error ? { error } : { result }) });
   }
 
   private onMessage(raw: PluginToWorkerMessage): void {
-    if (raw.t === "host-notification") {
-      void this.sendNotification(raw);
+    if (raw.t === "host-call") {
+      void this.handleHostCall(raw);
     } else if (raw.t === "result") {
       const call = this.calls.get(raw.id);
       if (!call) return;
@@ -532,7 +586,7 @@ export class PluginProcess {
     // synchronous loop cannot, and no cancel will ever reach it.
     if (wasSent && !this.pingTimer && this.ready && !this.exitReason) {
       const id = ++this.pingId;
-      this.post({ t: "ping", id, notifications: this.notificationsAvailable() });
+      this.post({ t: "ping", id, capabilities: this.availableHostCapabilities() });
       this.pingTimer = setTimeout(() => {
         this.pingTimer = undefined;
         this.writeLog("error", "no answer to a liveness check; killing the process");
@@ -543,6 +597,7 @@ export class PluginProcess {
 
   private settle(call: PendingCall, error?: PluginCallError, value?: unknown): void {
     if (!this.calls.delete(call.id)) return;
+    call.hostLifetime?.abort();
     clearTimeout(call.timer);
     if (call.onAbort) call.signal?.removeEventListener("abort", call.onAbort);
     if (call.sent) this.active -= 1;

@@ -292,6 +292,7 @@ export {
   type RunSubmitter,
   isCronExpression,
   parseCronExpression,
+  parsePluginAutomationInput,
   nextCronTime,
   validateSchedule,
   validateJobTiming,

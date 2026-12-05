@@ -208,10 +208,42 @@ export interface PluginContext {
   readonly host: {
     readonly kind: string;
     has(name: string): boolean;
-    use(name: "notifications"): {
-      send(input: { title: string; body?: string }): Promise<void>;
-    };
+    use<K extends keyof PluginHostCapabilities>(name: K): PluginHostCapabilities[K];
   };
+}
+
+export interface PluginHostCapabilities {
+  notifications: {
+    send(input: { title: string; body?: string }): Promise<void>;
+  };
+  external: {
+    openUrl(input: { url: string }): Promise<void>;
+    revealPath(input: { path: string }): Promise<void>;
+  };
+  automations: {
+    list(): Promise<PluginAutomationSummary[]>;
+    create(input: PluginAutomationInput): Promise<PluginAutomationSummary>;
+  };
+}
+
+export interface PluginAutomationInput {
+  name: string;
+  schedule: string;
+  prompt: string;
+  timezone?: string;
+  once?: boolean;
+  continueInSession?: boolean;
+  permissionLevel?: "read-only" | "workspace-write" | "full";
+}
+
+export interface PluginAutomationSummary {
+  id: string;
+  name: string;
+  schedule: string;
+  timezone: string;
+  enabled: boolean;
+  once: boolean;
+  nextRun: number | null;
 }
 
 export type PluginSetup = (ctx: PluginContext) => void | Promise<void>;

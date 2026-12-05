@@ -30,6 +30,7 @@ import {
 import type { AgentPreset } from "../preset/index.js";
 import type { ToolContext } from "../tool-system/context.js";
 import type { RegisteredTool } from "../types.js";
+import type { PluginInvocationHostContext } from "./external-host-action.js";
 import { PluginCallError } from "./process.js";
 import {
   CONTEXT_TIMEOUT_MS,
@@ -61,7 +62,7 @@ export interface NativePluginCalls {
     kind: PluginInvocationKind,
     name: string,
     payload: unknown,
-    options: { timeoutMs: number; signal?: AbortSignal },
+    options: { timeoutMs: number; signal?: AbortSignal; hostContext?: PluginInvocationHostContext },
   ): Promise<unknown>;
   /**
    * Set when calls from this session must not reach the plugin at all. Takes
@@ -419,7 +420,19 @@ function toolContribution(
         "tool",
         tool.name,
         { input: plainData(args) ?? {}, sessionId: ctx?.sessionId, cwd: ctx?.cwd },
-        { timeoutMs: tool.timeoutMs, signal: ctx?.signal },
+        {
+          timeoutMs: tool.timeoutMs,
+          signal: ctx?.signal,
+          ...(ctx?.sessionId && {
+            hostContext: {
+              session: ctx,
+              assertCurrent: () => {
+                if (calls.blocked(ctx.rootSessionId ?? ctx.sessionId))
+                  throw new Error("PERMISSION_DENIED");
+              },
+            },
+          }),
+        },
       );
       if (typeof reply === "string") return { ok: true as const, result: reply };
       const content = (reply as { content?: unknown } | null)?.content;

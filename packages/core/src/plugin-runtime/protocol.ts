@@ -33,6 +33,7 @@ export const EFFECT_CLEANUP_MS = 1_500;
 export const DENY_ON_ERROR_EVENTS = ["pre_tool_use", "on_permission_check"] as const;
 
 export type PluginInvocationKind = "hook" | "tool" | "context";
+export type PluginHostCapability = keyof import("../plugin-sdk.js").PluginHostCapabilities;
 
 export interface NativeHookDeclaration {
   event: string;
@@ -89,7 +90,7 @@ export interface PluginProcessInit {
   protocol: number;
   apiVersion: number;
   plugin: { name: string; installKey: string; root: string; main: string; dataDir: string };
-  host: { kind: string; notifications?: boolean };
+  host: { kind: string; capabilities?: PluginHostCapability[] };
 }
 
 export type WorkerToPluginMessage =
@@ -100,12 +101,12 @@ export type WorkerToPluginMessage =
       kind: PluginInvocationKind;
       name: string;
       payload: unknown;
-      notifications?: boolean;
+      capabilities?: PluginHostCapability[];
     }
   | { t: "cancel"; id: number }
-  | { t: "background"; run: boolean; notifications?: boolean }
-  | { t: "ping"; id: number; notifications?: boolean }
-  | { t: "host-notification-result"; id: number; error?: string };
+  | { t: "background"; run: boolean; capabilities?: PluginHostCapability[] }
+  | { t: "ping"; id: number; capabilities?: PluginHostCapability[] }
+  | { t: "host-call-result"; id: number; error?: string; result?: unknown };
 
 export interface PluginErrorPayload {
   code: string;
@@ -118,7 +119,14 @@ export type PluginToWorkerMessage =
   | { t: "result"; id: number; ok: true; value: unknown }
   | { t: "result"; id: number; ok: false; error: PluginErrorPayload }
   | { t: "pong"; id: number }
-  | { t: "host-notification"; id: number; input: unknown }
+  | {
+      t: "host-call";
+      id: number;
+      invocationId?: number;
+      capability: PluginHostCapability;
+      method: string;
+      input: unknown;
+    }
   | { t: "log"; level: "debug" | "info" | "warn" | "error"; message: string }
   /** Answers `background` with `run: false` once every cleanup has run. */
   | { t: "background-stopped" };

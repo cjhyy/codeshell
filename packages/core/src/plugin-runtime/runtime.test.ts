@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -17,9 +18,11 @@ import { updatePluginByName } from "../plugins/installer/update.js";
 import {
   approvePlugin,
   revokePlugin,
+  setNativePluginHostCapability,
   setNativePluginNotifications,
 } from "../plugins/native/approval.js";
-import type { PluginNotificationAuthority } from "./notification-authority.js";
+import type { PluginHostAuthority, PluginHostCall } from "./host-authority.js";
+import type { ToolContext } from "../tool-system/context.js";
 import { nativeRuntimeRoot, removeNativeSnapshot } from "../plugins/native/snapshot.js";
 import type { HookResult } from "../hooks/events.js";
 import { NativePluginRuntime } from "./runtime.js";
@@ -94,12 +97,12 @@ describe("native plugin runtime", () => {
 
   async function start(
     liveGenerations = true,
-    sendNotification?: PluginNotificationAuthority,
+    callHost?: PluginHostAuthority,
   ): Promise<NativePluginRuntime> {
     runtime = new NativePluginRuntime({
       hostKind: "desktop",
       liveGenerations,
-      sendNotification,
+      callHost,
       baseModules: [],
       disabledPlugins: (sessionId) => disabled.get(sessionId) ?? [],
       sessionCwd: () => "/repo",
@@ -189,7 +192,7 @@ describe("native plugin runtime", () => {
     await installPluginFromPath(dir, name, "t1");
     expect(() => setNativePluginNotifications(key, true)).toThrow();
     approvePlugin(key);
-    const deliveries: Parameters<PluginNotificationAuthority>[0][] = [];
+    const deliveries: PluginHostCall[] = [];
     await start(true, async (input) => {
       deliveries.push(input);
     });
@@ -200,12 +203,200 @@ describe("native plugin runtime", () => {
       {
         installKey: key,
         digest: readInstalledPlugins().plugins[key]?.[0]?.contentDigest,
+        capability: "notifications",
+        method: "send",
         input: { title: "Fixture" },
       },
     ]);
     setNativePluginNotifications(key, false);
     expect(await tool()).toEqual({ ok: true, result: "unavailable" });
     expect(deliveries).toHaveLength(1);
+  });
+
+  test("native external actions keep the tool Session and confirmed target through cancellation and revocation", async () => {
+    const name = "external-tool";
+    const key = `${name}@local`;
+    const dir = writeSource(
+      name,
+      `
+      export default { setup(ctx) {
+        ctx.tools.register({ name: "lookup", description: "Local external-action fixture",
+          inputSchema: { type: "object", properties: {} },
+          async execute({ input }) {
+            const external = ctx.host.use("external");
+            if (input.path) await external.revealPath({ path: input.path });
+            else await external.openUrl({ url: input.url });
+            return { content: "accepted" };
+          }
+        });
+      } };
+    `,
+      ["lookup"],
+    );
+    const manifest = join(dir, ".codeshell-plugin", "plugin.json");
+    const declaration = JSON.parse(readFileSync(manifest, "utf8"));
+    declaration.contributes = { tools: ["lookup"] };
+    declaration.hostCapabilities = ["external"];
+    writeFileSync(manifest, JSON.stringify(declaration));
+    await installPluginFromPath(dir, name, "t1");
+    approvePlugin(key);
+    setNativePluginHostCapability(key, "external", true);
+    const deliveries: PluginHostCall[] = [];
+    await start(true, async (input) => {
+      deliveries.push(input);
+    });
+
+    const root = join(home, "workspace");
+    mkdirSync(root);
+    writeFileSync(join(root, "owned.txt"), "fixture");
+    writeFileSync(join(home, "outside.txt"), "separate fixture");
+    const perform = (
+      input: Record<string, unknown>,
+      requestDelegatedToolApproval?: ToolContext["requestDelegatedToolApproval"],
+      signal?: AbortSignal,
+    ) =>
+      moduleOf().engine!.tools![0]!.tool.execute(input, {
+        sessionId: "owning-session",
+        cwd: root,
+        requestDelegatedToolApproval,
+        signal,
+      } as ToolContext);
+    const url = { url: "https://example.test/fixture" };
+    expect(await perform(url)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("SESSION_REQUIRED"),
+    });
+    expect(await perform(url, async () => ({ approved: false }))).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("APPROVAL_DENIED"),
+    });
+    expect(
+      await perform({ path: "../outside.txt" }, async () => {
+        throw new Error("Outside paths must be rejected before approval");
+      }),
+    ).toMatchObject({ ok: false, error: expect.stringContaining("PERMISSION_DENIED") });
+    expect(
+      await perform({ path: "owned.txt" }, async (approval) => {
+        expect(approval.args).toEqual({ path: realpathSync(join(root, "owned.txt")) });
+        return { approved: true };
+      }),
+    ).toEqual({ ok: true, result: "accepted" });
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0]).toMatchObject({
+      sessionId: "owning-session",
+      capability: "external",
+      method: "revealPath",
+      input: { path: realpathSync(join(root, "owned.txt")), root: realpathSync(root) },
+    });
+    expect(
+      await perform(url, async (approval) => {
+        expect(approval.args).toEqual(url);
+        return { approved: true };
+      }),
+    ).toEqual({ ok: true, result: "accepted" });
+    expect(deliveries[1]).toMatchObject({
+      sessionId: "owning-session",
+      capability: "external",
+      method: "openUrl",
+      input: url,
+    });
+    const cancelled = new AbortController();
+    let withdrawn: Promise<unknown> | undefined;
+    expect(
+      await perform(
+        url,
+        async (approval) => {
+          withdrawn = new Promise((done) =>
+            approval.signal?.addEventListener("abort", done, { once: true }),
+          );
+          cancelled.abort();
+          await withdrawn;
+          return { approved: true };
+        },
+        cancelled.signal,
+      ),
+    ).toMatchObject({ ok: false, error: expect.stringContaining("CANCELLED") });
+    await withdrawn;
+    expect(
+      await perform(url, async () => {
+        setNativePluginHostCapability(key, "external", false);
+        return { approved: true };
+      }),
+    ).toMatchObject({ ok: false, error: expect.stringContaining("PERMISSION_DENIED") });
+    expect(deliveries).toHaveLength(2);
+  });
+
+  test("native automation lists the owning Session and confirms the exact schedule before creation", async () => {
+    const name = "automation-tool";
+    const key = `${name}@local`;
+    const dir = writeSource(
+      name,
+      `
+      export default { setup(ctx) {
+        ctx.tools.register({ name: "lookup", description: "Local automation fixture",
+          inputSchema: { type: "object", properties: {} },
+          async execute({ input }) {
+            const automation = ctx.host.use("automations");
+            const result = input.job ? await automation.create(input.job) : await automation.list();
+            return { content: JSON.stringify(result) };
+          }
+        });
+      } };
+    `,
+      ["lookup"],
+    );
+    const manifest = join(dir, ".codeshell-plugin", "plugin.json");
+    const declaration = JSON.parse(readFileSync(manifest, "utf8"));
+    declaration.contributes = { tools: ["lookup"] };
+    declaration.hostCapabilities = ["automations"];
+    writeFileSync(manifest, JSON.stringify(declaration));
+    await installPluginFromPath(dir, name, "t1");
+    approvePlugin(key);
+    setNativePluginHostCapability(key, "automations", true);
+    const calls: PluginHostCall[] = [];
+    const summary = {
+      id: "fixture",
+      name: "Recall",
+      schedule: "5m",
+      timezone: "UTC",
+      enabled: true,
+      once: false,
+      nextRun: null,
+    };
+    await start(true, async (input) => {
+      calls.push(input);
+      return input.method === "list" ? [summary] : summary;
+    });
+    const perform = (
+      input: Record<string, unknown>,
+      approval?: ToolContext["requestDelegatedToolApproval"],
+    ) =>
+      moduleOf().engine!.tools![0]!.tool.execute(input, {
+        sessionId: "child-session",
+        rootSessionId: "owning-session",
+        cwd: home,
+        requestDelegatedToolApproval: approval,
+      } as ToolContext);
+    expect(await perform({})).toEqual({ ok: true, result: JSON.stringify([summary]) });
+    expect(calls[0]).toMatchObject({ method: "list", sessionId: "owning-session", input: {} });
+    const job = { name: "Recall", schedule: "5m", prompt: "Inspect the fixture" };
+    expect(
+      await perform({ job: { ...job, cwd: "/foreign" } }, async () => {
+        throw new Error("Foreign workspace must be refused before approval");
+      }),
+    ).toMatchObject({ ok: false, error: expect.stringContaining("INVALID_ARGUMENT") });
+    expect(await perform({ job }, async () => ({ approved: false }))).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("APPROVAL_DENIED"),
+    });
+    expect(calls).toHaveLength(1);
+    expect(
+      await perform({ job }, async (approval) => {
+      expect(approval.args).toMatchObject({ ...job, permissionLevel: "read-only", timezone: "UTC" });
+        return { approved: true };
+      }),
+    ).toEqual({ ok: true, result: JSON.stringify(summary) });
+    expect(calls[1]).toMatchObject({ method: "create", sessionId: "owning-session", input: job });
   });
 
   function hook(toolName: string, sessionId = "s-1", index = 0): Promise<HookResult> {
