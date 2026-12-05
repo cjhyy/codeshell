@@ -49,6 +49,7 @@ export function resolveArchiveWindow(
   range: { start: number; end: number },
   anchors: ArchiveAnchors | undefined,
   cachedMessages: Message[] | undefined,
+  activePendingRunInput?: string,
 ): { sourceMessages: Message[]; window: { start: number; end: number } | null } {
   if (!anchors) {
     return {
@@ -57,7 +58,7 @@ export function resolveArchiveWindow(
     };
   }
   const { messages: sourceMessages, liveIndexByClientMessageId } =
-    session.transcript.toMessagesWithIndex();
+    session.transcript.toMessagesWithIndex(activePendingRunInput);
   // An absent from-anchor means "from the beginning" — over the live
   // list that is index 0, which includes any previously replayed
   // from-less summary at the head, so summarizeRange merge-feeds it

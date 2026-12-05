@@ -44,6 +44,7 @@ export interface OpenedRunSession {
   session: SessionBundle;
   /** Existing transcript user-message event that opened this run. */
   runId: string;
+  pendingRunInput: boolean;
   previousRunId?: string;
   messages: Message[];
   freshImageMessage: Message | undefined;
@@ -70,6 +71,7 @@ export function openRunSession(
   claim?: { assertCurrent?: () => void },
 ): OpenRunSessionResult | Promise<OpenRunSessionResult> {
   const { options } = args;
+  const pendingRunInput = options?.injected === true && options.disableGoal !== true;
   const continuation =
     options?.subAgentContinuation === undefined
       ? undefined
@@ -190,6 +192,7 @@ export function openRunSession(
     messages.push(userMsg);
     runId = session.transcript.appendMessage("user", args.userMessageContent, {
       injected: options?.injected === true,
+      pendingRunInput,
       clientMessageId: options?.clientMessageId,
       displayText: options?.displayText?.trim() || undefined,
       ...(options?.agentDirection
@@ -227,6 +230,7 @@ export function openRunSession(
     messages = [userMsg];
     runId = session.transcript.appendMessage("user", args.userMessageContent, {
       injected: options?.injected === true,
+      pendingRunInput,
       clientMessageId: options?.clientMessageId,
       displayText: options?.displayText?.trim() || undefined,
       ...(options?.agentDirection
@@ -292,6 +296,7 @@ export function openRunSession(
     opened: {
       session,
       runId,
+      pendingRunInput,
       previousRunId,
       messages,
       freshImageMessage,
