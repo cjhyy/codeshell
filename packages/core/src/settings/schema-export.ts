@@ -13,6 +13,7 @@
 
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { ZodRawShape } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { SettingsSchema } from "./schema.js";
 
@@ -21,8 +22,13 @@ import { SettingsSchema } from "./schema.js";
  * the root a `$ref` into `definitions.CodeShellSettings`, which is the shape
  * editors expect when wiring up `$schema`.
  */
-export function settingsJsonSchema(): Record<string, unknown> {
-  return zodToJsonSchema(SettingsSchema, { name: "CodeShellSettings" }) as Record<string, unknown>;
+export function settingsJsonSchema(extensionFields: ZodRawShape = {}): Record<string, unknown> {
+  for (const key of Object.keys(extensionFields)) {
+    if (Object.hasOwn(SettingsSchema.shape, key))
+      throw new Error(`Cannot redefine setting "${key}"`);
+  }
+  const schema = SettingsSchema.extend(extensionFields);
+  return zodToJsonSchema(schema, { name: "CodeShellSettings" }) as Record<string, unknown>;
 }
 
 /**
@@ -30,11 +36,11 @@ export function settingsJsonSchema(): Record<string, unknown> {
  * tmp-file + rename dance as SettingsManager.atomicWriteJson, so a concurrent
  * reader never sees a half-written file. Returns the absolute output path.
  */
-export function writeSettingsSchemaFile(dir: string): string {
+export function writeSettingsSchemaFile(dir: string, extensionFields?: ZodRawShape): string {
   const out = join(dir, "settings.schema.json");
   mkdirSync(dirname(out), { recursive: true });
   const tmp = `${out}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, JSON.stringify(settingsJsonSchema(), null, 2), "utf-8");
+  writeFileSync(tmp, JSON.stringify(settingsJsonSchema(extensionFields), null, 2), "utf-8");
   renameSync(tmp, out);
   return out;
 }
