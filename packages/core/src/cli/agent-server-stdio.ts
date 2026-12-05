@@ -79,7 +79,7 @@ import { resolveSessionAgentConfig, resolveSessionCwd } from "./stdio-session-co
 import { hasWorkspaceHostBridge } from "./stdio-host-config.js";
 import { configureModelTracing } from "../model-traces/index.js";
 import { MEMORY_CLOSURE_IDLE_MS } from "../services/memory-closure.js";
-import { registerOpenRouterCatalogCache } from "../data/openrouter-sync.js";
+import { registerOpenRouterCatalogCache } from "../utils/openrouter-sync.js";
 import { codeShellHome } from "../utils/paths.js";
 
 /**

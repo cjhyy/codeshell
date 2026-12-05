@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { normalizeDnsDomain } from "@cjhyy/code-shell-core/extension";
+import { getDomain } from "tldts";
 
 /** 24-hour local clock time, "00:00" to "23:59". */
 const PET_HH_MM = /^(?:[01]\d|2[0-3]):[0-5]\d$/u;
@@ -100,7 +100,16 @@ export const PetSettingsSchema = z
         presenceIdleSec: z.number().int().min(30).max(1_800).optional().catch(undefined),
         /** User-owned DNS domains and their subdomains for explicitly opened notice links. */
         openHosts: z
-          .array(z.string().refine((s) => !!normalizeDnsDomain(s)))
+          .array(
+            z
+              .hostname()
+              .refine(
+                (domain) =>
+                  domain.includes(".") &&
+                  !domain.endsWith(".") &&
+                  Boolean(getDomain(domain, { allowPrivateDomains: true })),
+              ),
+          )
           .max(32)
           .optional()
           .catch(undefined),

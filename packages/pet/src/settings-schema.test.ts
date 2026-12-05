@@ -132,6 +132,14 @@ describe("pet settings (Mimi global-view external-session visibility)", () => {
     ).toBeUndefined();
   });
 
+  it("accepts a registrable notification domain while rejecting cookie prefix syntax", () => {
+    const setting = (domain: string) =>
+      PetSettingsSchema.parse({ notifications: { openHosts: [domain] } }).notifications?.openHosts;
+    expect(setting("Jobs.Example.COM")).toEqual(["Jobs.Example.COM"]);
+    expect(setting(".example.com")).toBeUndefined();
+    expect(setting("github.io")).toBeUndefined();
+  });
+
   it("keeps the briefs, heartbeat and digest slots, dropping bad parts one by one", () => {
     const proactive = {
       briefs: { morning: { enabled: true, time: "08:45" }, evening: { enabled: false } },

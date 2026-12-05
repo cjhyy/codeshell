@@ -169,7 +169,6 @@ export {
   killProcessGroup,
   mergeShellEnv,
 } from "./runtime/spawn-common.js";
-export { normalizeDnsDomain } from "./utils/dns-domain.js";
 export { isExistingDirectory, normalizeCwdPath } from "./utils/cwd-normalize.js";
 export {
   backgroundJobRegistry,

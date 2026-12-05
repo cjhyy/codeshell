@@ -41,6 +41,7 @@
   },
   "dependencies": {
     "@cjhyy/code-shell-core": "workspace:*",
+    "tldts": "^7.4.19",
     "zod": "^4.6.6"
   },
   "engines": {

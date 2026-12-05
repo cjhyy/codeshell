@@ -1,14 +1,12 @@
 /**
  * Runtime sync of the OpenRouter model catalog.
  *
- * Fetches openrouter.ai/api/v1/models and replaces the bundled snapshot
- * in memory for the rest of the process. Used by the /sync-models slash
- * command. To persist a sync across restarts, re-run the build (which
- * re-runs scripts/sync-models.ts).
+ * Refreshes the in-memory catalog and can persist a Host-registered cache
+ * for model lookups after restart.
  */
 
 import { readFileSync } from "node:fs";
-import { writeFileAtomic } from "../utils/file-mutex.js";
+import { writeFileAtomic } from "./file-mutex.js";
 import {
   type OpenRouterModel,
   type RawOpenRouterPricing,
@@ -18,7 +16,7 @@ import {
   setOpenRouterLookupSupplement,
   setOpenRouterSnapshot,
   getOpenRouterSnapshot,
-} from "./openrouter-models.js";
+} from "../data/openrouter-models.js";
 
 const ENDPOINT = "https://openrouter.ai/api/v1/models";
 
