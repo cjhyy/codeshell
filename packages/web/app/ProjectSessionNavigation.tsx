@@ -1,3 +1,4 @@
+import { useWorkbenchLanguage } from "./workbench-i18n.js";
 import React from "react";
 import type { MobileProjectMeta } from "@cjhyy/code-shell-core";
 import { groupByProject } from "../src/lib/format.js";
@@ -31,6 +32,7 @@ export function ProjectSessionNavigation({
   /** Start a conversation in a group's project (id or path); null = no project. */
   onNewSession?: (projectIdOrCwd: string | null, cwd: string | null) => void;
 }) {
+  const { language, translate } = useWorkbenchLanguage();
   const [groupLimit, setGroupLimit] = React.useState(GROUP_BATCH);
   const [collapsed, setCollapsed] = React.useState<ReadonlySet<string>>(() => new Set());
   const [limits, setLimits] = React.useState<Record<string, number>>({});
@@ -44,9 +46,9 @@ export function ProjectSessionNavigation({
           updatedAt: item.lastActiveAt ?? item.startedAt,
         })),
         [...projects],
-        "zh",
+        language,
       ),
-    [sessions, projects],
+    [sessions, projects, language],
   );
   const visible = groups.slice(0, groupLimit);
   // Keep an externally selected conversation reachable without expanding
@@ -57,16 +59,18 @@ export function ProjectSessionNavigation({
   return (
     <section
       className="project-session-navigation"
-      aria-label="项目会话"
+      aria-label={translate("projectConversations")}
       aria-busy={loading || undefined}
     >
       <div className="rail-section-label history-label">
-        <span>项目</span>
-        <span>{loading ? "正在更新…" : `已加载 ${sessions.length}`}</span>
+        <span>{translate("projects")}</span>
+        <span>
+          {loading ? translate("updating") : translate("catalogLoaded", { count: sessions.length })}
+        </span>
       </div>
       {!groups.length && !(filtered && !loading) ? (
         <p className="project-session-empty" role={loading ? "status" : undefined}>
-          {loading ? "正在读取会话目录…" : "还没有会话，可以直接开始无项目对话。"}
+          {loading ? translate("loadingCatalog") : translate("emptyCatalog")}
         </p>
       ) : null}
       {visible.map((group) => {
@@ -82,8 +86,10 @@ export function ProjectSessionNavigation({
               <button
                 type="button"
                 className="project-session-heading"
-                title={group.cwd || "无项目对话"}
-                aria-label={`${closed ? "展开" : "折叠"} ${group.name}`}
+                title={group.cwd || translate("noProjectConversation")}
+                aria-label={translate(closed ? "expandNamed" : "collapseNamed", {
+                  name: group.name,
+                })}
                 aria-expanded={!closed}
                 onClick={() =>
                   setCollapsed((previous) => {
@@ -113,8 +119,8 @@ export function ProjectSessionNavigation({
                 <button
                   type="button"
                   className="project-session-new"
-                  aria-label={`在 ${group.name} 中新建对话`}
-                  title={`在 ${group.name} 中新建对话`}
+                  aria-label={translate("newConversationIn", { name: group.name })}
+                  title={translate("newConversationIn", { name: group.name })}
                   onClick={() =>
                     onNewSession(
                       group.cwd ? (group.projectId ?? group.cwd) : null,
@@ -137,7 +143,10 @@ export function ProjectSessionNavigation({
             </div>
             {!closed ? (
               <>
-                <ul className="sessions project-session-rows" aria-label={`${group.name}的会话`}>
+                <ul
+                  className="sessions project-session-rows"
+                  aria-label={translate("conversationsIn", { name: group.name })}
+                >
                   {rows.map((row) => renderSession(row.originalSession))}
                 </ul>
                 {rows.length < group.items.length ? (
@@ -148,7 +157,7 @@ export function ProjectSessionNavigation({
                       setLimits((previous) => ({ ...previous, [key]: limit + SESSION_BATCH }))
                     }
                   >
-                    展开显示更多（{group.items.length - rows.length}）
+                    {translate("moreInProject", { count: group.items.length - rows.length })}
                   </button>
                 ) : null}
                 {limit > SESSION_BATCH ? (
@@ -157,7 +166,7 @@ export function ProjectSessionNavigation({
                     className="project-session-more"
                     onClick={() => setLimits((previous) => ({ ...previous, [key]: SESSION_BATCH }))}
                   >
-                    收起更多会话
+                    {translate("hideMoreConversations")}
                   </button>
                 ) : null}
               </>
@@ -171,7 +180,7 @@ export function ProjectSessionNavigation({
           className="project-session-more"
           onClick={() => setGroupLimit((previous) => previous + GROUP_BATCH)}
         >
-          显示更多项目（{groups.length - visible.length}）
+          {translate("moreProjects", { count: groups.length - visible.length })}
         </button>
       ) : null}
       {hasMore && loadMore ? (
@@ -181,7 +190,7 @@ export function ProjectSessionNavigation({
           disabled={loading}
           onClick={loadMore}
         >
-          {loading ? "正在加载更多会话…" : "加载更多会话"}
+          {loading ? translate("loadingMoreConversations") : translate("loadMoreConversations")}
         </button>
       ) : null}
     </section>
