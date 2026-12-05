@@ -487,6 +487,26 @@ button.workspace-button:hover {
 .workbench-panel-slot[hidden] {
   display: none;
 }
+.workbench-chrome {
+  display: contents;
+}
+.workbench-dock-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(22rem, 2fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.workbench-dock-layout > .workbench-chrome {
+  display: block;
+  grid-column: 1 / -1;
+}
+.workbench-dock-layout > .chat {
+  grid-area: 2 / 1;
+}
+.workbench-dock-layout > .workbench-panel-slot {
+  grid-area: 2 / 2;
+  min-width: 0;
+  border-inline-start: 1px solid var(--border);
+}
 .panel-session-context {
   flex-shrink: 0;
   padding: 6px 20px;

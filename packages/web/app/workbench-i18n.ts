@@ -9,6 +9,8 @@ import { managementMessages } from "./management-i18n.js";
 const messages = {
   ...managementMessages,
   ...resourceMessages,
+  expandPanel: ["展开面板", "Expand panel"],
+  dockPanel: ["停靠面板", "Dock panel"],
   compactCommand: ["压缩当前会话上下文", "Compact the current conversation"],
   compactRunning: ["正在压缩会话…", "Compacting conversation…"],
   compactInvalidResult: ["压缩结果无法读取。", "The compaction result could not be read."],
