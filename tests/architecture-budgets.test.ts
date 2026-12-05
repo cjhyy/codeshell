@@ -386,7 +386,14 @@ describe("architecture growth budgets", () => {
         "packages/desktop/src/main/quota-ipc.ts": /handle\("quota:/g,
         "packages/desktop/src/main/cloud-account-ipc.ts": /handle\("cloudAccount:/g,
       }),
-    ).toBeLessThanOrEqual(437);
+    ).toBeLessThanOrEqual(440);
+    // The three shared-terminal fallback channels are included in the total.
+    expect(
+      matches(
+        "packages/desktop/src/main/workspace-files-ipc.ts",
+        /ipcMain\.handle\("pty:remote(?:List|Attach|Detach)"/g,
+      ),
+    ).toBe(3);
     expect(matches("packages/desktop/src/main/quota-ipc.ts", /handle\("quota:/g)).toBe(3);
     expect(matches("packages/desktop/src/main/account-device-ipc.ts", /^ {4}[a-z]+: \(/gm)).toBe(8);
     expect(

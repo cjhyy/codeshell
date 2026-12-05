@@ -5,6 +5,7 @@ import {
   type ChannelAdapter,
   type ChannelCapabilities,
   type ChannelMessageHandler,
+  type ChannelRunLifecycle,
   type ChannelSendOptions,
   type ChatCommandDefinition,
   type OutgoingMessage,
@@ -38,7 +39,7 @@ const ADAPTER_DEPENDENCY_HINTS: Partial<Record<ChannelName, string>> = {
   dingtalk: "dingtalk-stream",
   wecom: "@wecom/aibot-node-sdk",
   mattermost: "ws",
-  teams: "botbuilder",
+  teams: "@microsoft/teams.apps and @microsoft/teams.api",
 };
 
 export class ChannelAdapterLoadError extends Error {
@@ -274,9 +275,13 @@ class LazyChannelAdapter implements ChannelAdapter {
     this.supportsOutgoingAttachments = this.capabilities.outbound.attachments.length > 0;
   }
 
-  async run(handler: ChannelMessageHandler, signal: AbortSignal): Promise<void> {
+  async run(
+    handler: ChannelMessageHandler,
+    signal: AbortSignal,
+    lifecycle?: ChannelRunLifecycle,
+  ): Promise<void> {
     const adapter = await this.load();
-    return adapter.run(handler, signal);
+    return adapter.run(handler, signal, lifecycle);
   }
 
   async send(
@@ -286,6 +291,11 @@ class LazyChannelAdapter implements ChannelAdapter {
   ): Promise<void> {
     const adapter = await this.load();
     return options ? adapter.send(target, message, options) : adapter.send(target, message);
+  }
+
+  async setTyping(target: string, on: boolean): Promise<void> {
+    const adapter = await this.load();
+    await adapter.setTyping?.(target, on);
   }
 
   protected load(): Promise<ChannelAdapter> {
