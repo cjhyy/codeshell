@@ -58,6 +58,48 @@ describe("AgentServer steer", () => {
     expect(calls).toEqual([["s1", "follow up", "steer-1", "new-input", undefined]]);
   });
 
+  it("queues follow-up input only behind the matching physical run, preserving its tool ceiling", async () => {
+    const queued: Array<{ text: string; opts: any }> = [];
+    const t = makeTransport();
+    const session = {
+      engine: {},
+      matchesActiveTurn: (id: string, run: string) => id === "original" && run === "physical",
+      captureFollowUpOptions: () => ({ toolAllowlist: ["Read"], permissionMode: "dontAsk" }),
+      enqueueTurn: (text: string, opts: unknown) => {
+        queued.push({ text, opts });
+        return Promise.resolve({});
+      },
+    };
+    new AgentServer({
+      transport: t.transport,
+      chatManager: { get: () => session, isUnavailable: () => false } as any,
+    });
+    for (const [id, expectedRunId] of [
+      [10, "stale"],
+      [11, "physical"],
+    ] as const)
+      t.deliver({
+        jsonrpc: "2.0",
+        id,
+        method: "agent/queueFollowUp",
+        params: {
+          sessionId: "s1",
+          expectedClientMessageId: "original",
+          expectedRunId,
+          clientMessageId: "new",
+          text: "check the title",
+          permissionMode: "bypassPermissions",
+        },
+      });
+    expect(t.sent.find((m) => m.id === 10).result.accepted).toBe(false);
+    expect(t.sent.find((m) => m.id === 11).result.accepted).toBe(true);
+    expect(queued).toHaveLength(1);
+    expect(queued[0]).toMatchObject({
+      text: "check the title",
+      opts: { clientMessageId: "new", toolAllowlist: ["Read"], permissionMode: "dontAsk" },
+    });
+  });
+
   it("returns the engine accepted flag and id", () => {
     const calls: unknown[] = [];
     const attachments = [

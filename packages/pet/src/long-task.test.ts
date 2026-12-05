@@ -40,6 +40,43 @@ describe("Pet long-task state machine", () => {
     expect(parsePetLongTask(created())?.requestClientMessageId).toBeUndefined();
   });
 
+  test("queued input receipts preserve the most recent accepted revision across reload", () => {
+    const initial = created();
+    const original = transitionPetLongTask(initial, {
+      kind: "run-prepared",
+      clientMessageId: "original",
+      at: 102,
+    });
+    const revised = transitionPetLongTask(original, {
+      kind: "queued-input-revised",
+      attempt: 1,
+      clientMessageId: "original",
+      version: 2,
+      objective: "revised task",
+      at: 103,
+    });
+    const loaded = parsePetLongTask(JSON.parse(JSON.stringify(revised)))!;
+    expect(loaded).toMatchObject({ objective: "revised task", queuedInputVersion: 2 });
+    expect(
+      transitionPetLongTask(loaded, {
+        kind: "queued-input-revised",
+        attempt: 1,
+        clientMessageId: "original",
+        version: 1,
+        objective: "older receipt",
+        at: 104,
+      }),
+    ).toBe(loaded);
+    expect(
+      transitionPetLongTask(loaded, {
+        kind: "cancelled",
+        attempt: 2,
+        clientMessageId: "different",
+        at: 105,
+      }),
+    ).toBe(loaded);
+  });
+
   test("rejects an old queued start after a new launch was prepared without a run id", () => {
     const prepared = transitionPetLongTask(created(), {
       kind: "run-prepared",

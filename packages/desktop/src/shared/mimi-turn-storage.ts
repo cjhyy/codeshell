@@ -3,6 +3,8 @@ import type { PetChatAttachmentContext } from "../main/pet/pet-chat-attachment-c
 import type { PetContextLinkStore } from "../main/pet/pet-context-links.js";
 import type { PetReportReceiptStore } from "../main/pet/pet-report-receipt-store.js";
 interface MimiTurnOperations {
+  prepareDelegation: PetHostActionReceiptStore["prepareDelegation"];
+  delegationReceipts: PetHostActionReceiptStore["delegationReceipts"];
   loadReceipts: PetHostActionReceiptStore["load"];
   claim: PetHostActionReceiptStore["claim"];
   complete: PetHostActionReceiptStore["record"];
@@ -24,7 +26,13 @@ export function mimiTurnStores(send: (command: MimiTurnStorageCommand) => Promis
       send({ action, args } as MimiTurnStorageCommand) as ReturnType<MimiTurnOperations[K]>;
   }
   return {
-    receipts: { load: method("loadReceipts"), claim: method("claim"), record: method("complete") },
+    receipts: {
+      prepareDelegation: method("prepareDelegation"),
+      delegationReceipts: method("delegationReceipts"),
+      load: method("loadReceipts"),
+      claim: method("claim"),
+      record: method("complete"),
+    },
     attachmentContext: {
       remember: method("rememberAttachments"),
       list: method("attachments"),

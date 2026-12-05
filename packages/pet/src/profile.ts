@@ -1,3 +1,4 @@
+import type { ImmediateDelegationRequest } from "./immediate-delegation.js";
 /**
  * The desktop Pet (Mimi) manager behavior, expressed as a generic
  * RunBehaviorProfile. Pet semantics stay in this package; core applies them
@@ -160,6 +161,9 @@ export const PET_ALLOWED_TOOL_NAMES = new Set<string>([
 
 /** Shared key convention between the pet profile and its catalog tools. */
 export interface PetRunScopedServices {
+  immediateDelegationToken?: string;
+  immediateDelegationRequest?: ImmediateDelegationRequest;
+  recordImmediateDelegation?(callId: string): void;
   petWorkspaces: readonly PetWorkspaceOption[];
   petReusableSessions: readonly PetReusableSessionOption[];
   chooseTaskReceipt?: (choice: PetReceiptChoice) => boolean;
@@ -253,7 +257,15 @@ export const PET_BEHAVIOR_PROFILE: RunBehaviorProfile = {
     };
     const key = receiptKey(profileParams.closureReceiptKey);
     let receiptOwned = !!key;
+    const immediateCalls = new Set<string>();
     const services: PetRunScopedServices = {
+      ...(typeof profileParams.immediateDelegationToken === "string" && {
+        immediateDelegationToken: profileParams.immediateDelegationToken,
+        recordImmediateDelegation(callId: string) {
+          immediateCalls.add(callId);
+          reportResult("immediateDelegations", { version: 1, calls: [...immediateCalls] });
+        },
+      }),
       ...(key && {
         releaseTaskReceipt: () => {
           receiptOwned = false;

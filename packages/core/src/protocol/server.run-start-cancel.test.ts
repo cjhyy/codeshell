@@ -111,6 +111,9 @@ test("a turn-scoped Stop preserves queued work and cannot cancel its successor",
 
   client.send(3, "agent/cancel", { sessionId: "session", expectedClientMessageId: "stale" });
   expect((await client.reply(3)).result).toEqual({ ok: true, stopped: false });
+  const stopReceipts = () =>
+    client.sent.filter((message) => message.method === "host/scopedRunStopped");
+  expect(stopReceipts()).toHaveLength(0);
   expect(fixture.runs[0]!.signal.aborted).toBe(false);
   expect(fixture.manager.get("session")!.queueDepth()).toBe(1);
 
@@ -121,6 +124,9 @@ test("a turn-scoped Stop preserves queued work and cannot cancel its successor",
 
   client.send(5, "agent/cancel", { sessionId: "session", expectedClientMessageId: "chat" });
   expect((await client.reply(5)).result).toEqual({ ok: true, stopped: false });
+  expect(stopReceipts()).toMatchObject([
+    { params: { sessionId: "session", clientMessageId: "chat" } },
+  ]);
   expect(fixture.runs[1]!.signal.aborted).toBe(false);
   client.cancel(6);
   aborted(await client.reply(2));

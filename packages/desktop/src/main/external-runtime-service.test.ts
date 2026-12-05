@@ -5437,6 +5437,49 @@ test("external acceptance observes actual durable input and start before the pro
   await s.stopAll();
 });
 
+test("Mimi stops the captured external input and preserves its accepted successor", async () => {
+  const svc = service({ external_agent_runtime: true });
+  await svc.start(request);
+  const firstEntered = Promise.withResolvers<void>();
+  const releaseFirst = Promise.withResolvers<void>();
+  const secondEntered = Promise.withResolvers<void>();
+  const releaseSecond = Promise.withResolvers<void>();
+  providerSend = async (_args, input) => {
+    const first = input.text === "original";
+    (first ? firstEntered : secondEntered).resolve();
+    await (first ? releaseFirst : releaseSecond).promise;
+  };
+  let interrupts = 0;
+  providerInterrupt = async () => {
+    interrupts++;
+    releaseFirst.resolve();
+  };
+  try {
+    const first = svc.send("sess-1", { text: "original", clientMessageId: "work-a" }, 77);
+    await firstEntered.promise;
+    const target = svc.workGeneration("sess-1", "work-a")!;
+    expect(target).toBeDefined();
+    expect(
+      await svc.controlDelegatedWork("sess-1", "work-a", target, "append", "work-b", "successor"),
+    ).toBe(true);
+    expect(await svc.controlDelegatedWork("sess-1", "work-a", target, "cancel", "stop-a", "")).toBe(
+      true,
+    );
+    expect((await first).reason).toBe("aborted_streaming");
+    await secondEntered.promise;
+    expect(svc.workGeneration("sess-1", "work-b")).toBeDefined();
+    expect(await svc.controlDelegatedWork("sess-1", "work-a", target, "cancel", "late", "")).toBe(
+      false,
+    );
+    expect(interrupts).toBe(1);
+    expect(providerInputs.map((input) => input.text)).toEqual(["original", "successor"]);
+  } finally {
+    releaseFirst.resolve();
+    releaseSecond.resolve();
+    await svc.stopAll();
+  }
+});
+
 test("expected external run cancellation cannot borrow the same runtime's later run", async () => {
   const s = service({ external_agent_runtime: true });
   await s.start(request);

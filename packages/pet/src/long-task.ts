@@ -7,6 +7,8 @@
  * semantics without teaching core about Pet.
  */
 
+import { isTerminalTaskStatus } from "./long-task-context.js";
+export { buildPetLongTaskContext, petLongTaskResumePrompt, type PetLongTaskContext } from "./long-task-context.js";
 import { isPetEstimateMinutes, type PetWorkExecutionBackend } from "./delegation.js";
 
 export const PET_LONG_TASK_SCHEMA_VERSION = 1 as const;
@@ -103,8 +105,11 @@ export interface PetLongTaskEvent {
 export interface PetLongTask {
   estimatedMinutes?: number;
   schemaVersion: typeof PET_LONG_TASK_SCHEMA_VERSION;
+  queuedInputVersion?: number;
   id: string;
   originClientMessageId: string;
+  /** Canonical Host request digest for idempotent delegation launches. Older rows omit it. */
+  launchDigest?: string;
   /** Common user turn when one request creates separate launch identities. */
   requestClientMessageId?: string;
   objective: string;
@@ -200,6 +205,8 @@ export interface CreatePetLongTaskInput {
   estimatedMinutes?: number;
   id: string;
   originClientMessageId: string;
+  /** Canonical Host request digest for idempotent delegation launches. Older rows omit it. */
+  launchDigest?: string;
   /** Common user turn when one request creates separate launch identities. */
   requestClientMessageId?: string;
   objective: string;
@@ -222,6 +229,7 @@ export type PetLongTaskTransition = {
 } & PetLongTaskTransitionInput;
 
 type PetLongTaskTransitionInput =
+  | { kind: "queued-input-revised"; at: number; version: number; objective: string }
   | { kind: "run-prepared"; at: number; clientMessageId?: string }
   | { kind: "run-bound"; at: number; runId: string; previousRunId?: string }
   | {
@@ -275,7 +283,7 @@ type PetLongTaskTransitionInput =
       summary?: string;
       artifacts?: PetLongTaskArtifact[];
     }
-  | { kind: "failed"; at: number; error: string; summary?: string }
+  | { kind: "failed"; at: number; error: string; summary?: string; refusedBeforeAdmission?: true }
   | { kind: "cancelled"; at: number; reason?: string }
   | {
       kind: "closure-decided";
@@ -307,8 +315,6 @@ type PetLongTaskTransitionInput =
 export function petLongTaskClosureKey(task: Pick<PetLongTask, "id" | "attempt" | "status">): string {
   return `${task.id}:${task.attempt}:${task.status}`;
 }
-
-const TERMINAL = new Set<PetLongTaskStatus>(["completed", "failed", "cancelled"]);
 
 function bounded(value: string | undefined, maximum: number): string | undefined {
   const normalized = value?.replace(/\s+/gu, " ").trim();
@@ -481,6 +487,7 @@ export function createPetLongTask(input: CreatePetLongTaskInput): PetLongTask {
     schemaVersion: PET_LONG_TASK_SCHEMA_VERSION,
     id,
     originClientMessageId,
+    ...(input.launchDigest ? { launchDigest: input.launchDigest } : {}),
     ...(input.requestClientMessageId
       ? { requestClientMessageId: bounded(input.requestClientMessageId, 256) }
       : {}),
@@ -519,7 +526,18 @@ export function transitionPetLongTask(
   transition: PetLongTaskTransition,
 ): PetLongTask {
   if (transition.attempt !== undefined && transition.attempt !== current.attempt) return current;
-  if (current.status === "paused" && transition.runId !== undefined) return current;
+  if (
+    transition.kind === "cancelled" &&
+    transition.clientMessageId !== undefined &&
+    (current.status === "completed" || current.status === "failed")
+  )
+    return current;
+  if (
+    current.status === "paused" &&
+    transition.runId !== undefined &&
+    transition.kind !== "cancelled"
+  )
+    return current;
   if (
     transition.kind !== "run-bound" &&
     transition.kind !== "run-prepared" &&
@@ -539,7 +557,7 @@ export function transitionPetLongTask(
       !validClosureClaim(claim) ||
       claim.key !== petLongTaskClosureKey(current) ||
       current.status === "cancelled" ||
-      !TERMINAL.has(current.status) ||
+      !isTerminalTaskStatus(current.status) ||
       current.closureRecordedAt !== undefined ||
       current.closureDecision?.key === claim.key
     )
@@ -570,7 +588,7 @@ export function transitionPetLongTask(
     return current;
   if (
     (transition.kind === "closure-decided" || transition.kind === "continuation-started") &&
-    (!TERMINAL.has(current.status) || transition.key !== petLongTaskClosureKey(current))
+    (!isTerminalTaskStatus(current.status) || transition.key !== petLongTaskClosureKey(current))
   ) return current;
   if (transition.kind === "closure-decided" && current.closureDecision?.key === transition.key) {
     return current;
@@ -601,7 +619,7 @@ export function transitionPetLongTask(
     return current;
   }
   if (
-    TERMINAL.has(current.status) &&
+    isTerminalTaskStatus(current.status) &&
     transition.kind !== "retrying" &&
     transition.kind !== "cancelled" &&
     transition.kind !== "background-wait-recovered" &&
@@ -625,7 +643,7 @@ export function transitionPetLongTask(
   }
   if (
     (transition.kind === "closure-recorded" || transition.kind === "work-memory-recorded") &&
-    (!TERMINAL.has(current.status) ||
+    (!isTerminalTaskStatus(current.status) ||
       (transition.attempt !== undefined && transition.attempt !== current.attempt) ||
       (transition.status !== undefined && transition.status !== current.status) ||
       (transition.kind === "work-memory-recorded" && current.closureRecordedAt === undefined))
@@ -641,6 +659,22 @@ export function transitionPetLongTask(
   };
   let event: Omit<PetLongTaskEvent, "id" | "sequence">;
   switch (transition.kind) {
+    case "queued-input-revised":
+      if (
+        !Number.isSafeInteger(transition.version) ||
+        transition.version <= (current.queuedInputVersion ?? 0) ||
+        !transition.objective.trim() ||
+        transition.objective.length > 8000
+      )
+        return current;
+      next.objective = transition.objective;
+      next.queuedInputVersion = transition.version;
+      event = {
+        kind: "progress",
+        at: transition.at,
+        message: "Queued task input revised before execution",
+      };
+      break;
     case "run-prepared":
       Object.assign(next, { runId: undefined, clientMessageId: transition.clientMessageId });
       event = { kind: transition.kind, at: transition.at, message: "Preparing to continue work" };
@@ -943,6 +977,9 @@ export function transitionPetLongTask(
         status: "failed",
         phase: "finalizing",
         completedAt: transition.at,
+        ...(transition.refusedBeforeAdmission &&
+          !current.startedAt &&
+          !current.runId && { closureRecordedAt: transition.at }),
         summary: bounded(transition.summary, MAX_PET_LONG_TASK_SUMMARY_LENGTH) ?? current.summary,
         waitingFor: undefined,
         nextAction: "Inspect the failure, then retry or cancel",
@@ -1345,10 +1382,16 @@ export function parsePetLongTask(value: unknown): PetLongTask | null {
     schemaVersion: PET_LONG_TASK_SCHEMA_VERSION,
     id: record.id.slice(0, 128),
     originClientMessageId: record.originClientMessageId.slice(0, 256),
+    ...(typeof record.launchDigest === "string" && /^[a-f0-9]{64}$/.test(record.launchDigest)
+      ? { launchDigest: record.launchDigest }
+      : {}),
     ...(typeof record.requestClientMessageId === "string" && record.requestClientMessageId
       ? { requestClientMessageId: record.requestClientMessageId.slice(0, 256) }
       : {}),
     objective: record.objective.slice(0, 8_000),
+    ...(typeof record.queuedInputVersion === "number" &&
+      Number.isSafeInteger(record.queuedInputVersion) &&
+      record.queuedInputVersion > 0 && { queuedInputVersion: record.queuedInputVersion }),
     workspacePath:
       typeof record.workspacePath === "string" ? record.workspacePath.slice(0, 4_096) : null,
     sessionId: record.sessionId.slice(0, 256),
@@ -1405,93 +1448,4 @@ export function parsePetLongTask(value: unknown): PetLongTask | null {
     ),
     events,
   };
-}
-
-export interface PetLongTaskContext {
-  version: 1;
-  active: Array<{
-    taskId: string;
-    objective: string;
-    status: PetLongTaskStatus;
-    phase: PetLongTaskPhase;
-    sessionId: string;
-    workspace?: string;
-    attempt: number;
-    /** When the request was made; orders requests to the same Session. */
-    createdAt?: number;
-    updatedAt: number;
-    summary?: string;
-    waitingFor?: string;
-    nextAction?: string;
-  }>;
-  recent: Array<{
-    taskId: string;
-    objective: string;
-    status: "completed" | "failed" | "cancelled";
-    sessionId: string;
-    workspace?: string;
-    createdAt?: number;
-    updatedAt: number;
-    summary?: string;
-    artifacts?: PetLongTaskArtifact[];
-  }>;
-}
-
-/** Bounded task continuity injected into each Mimi manager turn. */
-export function buildPetLongTaskContext(tasks: readonly PetLongTask[]): PetLongTaskContext {
-  const sorted = [...tasks].sort((left, right) => right.updatedAt - left.updatedAt);
-  const active = sorted
-    .filter((task) => !TERMINAL.has(task.status))
-    .slice(0, 20)
-    .map((task) => ({
-      taskId: task.id,
-      objective: task.objective.slice(0, 800),
-      status: task.status,
-      phase: task.phase,
-      sessionId: task.sessionId,
-      ...(task.workspacePath ? { workspace: task.workspacePath.slice(0, 500) } : {}),
-      attempt: task.attempt,
-      createdAt: task.createdAt,
-      updatedAt: task.updatedAt,
-      ...(task.summary ? { summary: task.summary.slice(0, 1_000) } : {}),
-      ...(task.waitingFor ? { waitingFor: task.waitingFor.slice(0, 500) } : {}),
-      ...(task.nextAction ? { nextAction: task.nextAction.slice(0, 500) } : {}),
-    }));
-  const recent = sorted
-    .filter((task): task is PetLongTask & { status: "completed" | "failed" | "cancelled" } =>
-      TERMINAL.has(task.status),
-    )
-    .slice(0, 10)
-    .map((task) => ({
-      taskId: task.id,
-      objective: task.objective.slice(0, 500),
-      status: task.status,
-      sessionId: task.sessionId,
-      ...(task.workspacePath ? { workspace: task.workspacePath.slice(0, 500) } : {}),
-      createdAt: task.createdAt,
-      updatedAt: task.updatedAt,
-      summary: (
-        (task.status === "completed" ? task.resultSummary : undefined) ?? task.summary
-      )?.slice(0, 800),
-      ...(task.artifacts.some((artifact) => artifact.kind === "file")
-        ? {
-            artifacts: task.artifacts
-              .filter((artifact) => artifact.kind === "file")
-              .slice(0, 8)
-              .map((artifact) => ({ ...artifact })),
-          }
-        : {}),
-    }));
-  return { version: 1, active, recent };
-}
-
-export function petLongTaskResumePrompt(task: PetLongTask): string {
-  const durableCheckpoint = task.resultSummary ?? task.summary;
-  const checkpoint = durableCheckpoint ? `\nLatest durable checkpoint: ${durableCheckpoint}` : "";
-  const next = task.nextAction ? `\nExpected next action: ${task.nextAction}` : "";
-  return (
-    `Resume the existing long-running task. Preserve prior work in this session, inspect the current state, ` +
-    `and continue until the original objective is genuinely verified complete.\n\nOriginal objective: ${task.objective}` +
-    `${checkpoint}${next}`
-  );
 }

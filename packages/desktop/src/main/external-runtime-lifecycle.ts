@@ -1,3 +1,5 @@
+import type { ExternalRuntimeLiveSession } from "./external-runtime-live-session.js";
+import { delegatedWorkGeneration, stopDelegatedWork } from "./external-runtime-delegated-work.js";
 import { goalReplyKey } from "../shared/goal-questions.js";
 import { askUserApprovalRequest } from "./external-runtime-approvals.js";
 import type { ExternalRuntimeSessionView } from "./external-runtime-control.js";
@@ -176,69 +178,7 @@ export interface ExternalRuntimeStartRequest {
  * the first, because two runtimes writing the same session would interleave turns.
  */
 export class ExternalRuntimeLifecycle {
-  private readonly sessions = new Map<
-    string,
-    {
-      session: ExternalRuntimeSession;
-      recorder: ExternalRuntimeSessionRecorder;
-      kind: ExternalRuntimeKind;
-      cwd: string;
-      model?: string;
-      developerInstructions: string;
-      initialContext?: string;
-      /** Persisted Profile pin this runtime's instructions and tools were built for. */
-      workspaceProfile?: string;
-      routingKey: string;
-      configurationKey: string;
-      continuationConfiguration: Pick<
-        ExternalRuntimeStartRequest,
-        | "planMode"
-        | "hasGoal"
-        | "developerInstructions"
-        | "workspaceProfile"
-        | "permissionMode"
-        | "toolProfile"
-      >;
-      authority: ExternalRuntimeAuthority;
-      ownerWebContentsId?: number;
-      forwardEvent: (event: StreamEvent) => void;
-      flushOutput: () => void;
-      outputFailure: () => ExternalRuntimeTurnOutcome;
-      operations: { current?: ExternalRuntimeOperationRun };
-      finalizeOperations: (reason: TerminalReason) => TerminalReason;
-      toolTurnAbort?: AbortController;
-      providerTurn?: symbol;
-      pausedGoalForTurn?: GoalConfig;
-      profileControl?: ExternalRuntimeProfileControl;
-      modelTrace?: ReturnType<typeof startExternalRuntimeTrace>;
-      /** Serializes turns so one recorder can never be reset by an overlapping send. */
-      turnTail: Promise<void>;
-      /** User/host submissions waiting behind `turnTail` (background wakes excluded). */
-      queuedTurns: Set<{ generation: number }>;
-      /** Accepted submissions, including input preparation before a provider run opens. */
-      pendingSubmissions: number;
-      /** `queuedTurns` when the last turn_complete was published (the notices' "busy"). */
-      queuedAtTerminal: number;
-      /**
-       * Invalidated before close so late provider events cannot enter a
-       * replacement session. `faulted` marks a runtime whose last turn ended in
-       * a provider error: it stays reachable for stop/interrupt, but ensure()
-       * and isCompatible() treat it as gone so the next turn replaces it.
-       */
-      lifecycle: {
-        active: boolean;
-        turnActive: boolean;
-        faulted: boolean;
-        goalRunActive: boolean;
-        interruptGeneration: number;
-        /** Generation whose queued turns move to the runtime that replaced this one. */
-        carryOver?: number;
-      };
-      goalToolsAvailable: boolean;
-      /** Increments per start; Main compares it instead of session object identity. */
-      runtimeEpoch: number;
-    }
-  >();
+  private readonly sessions = new Map<string, ExternalRuntimeLiveSession>();
   /** Serializes start/stop for one business id, including concurrent IPC calls. */
   private readonly lifecycleTails = new Map<string, Promise<void>>();
   /** Refuse starts carrying a cwd captured while a workspace mutation is pending. */
@@ -272,7 +212,7 @@ export class ExternalRuntimeLifecycle {
   private backgroundWorkUnsubscribe?: () => void;
   private readonly prepareCodexLaunch: (cwd: string) => Promise<CodexLaunch>;
   private readonly goals: ExternalRuntimeGoals;
-  private readonly toolPresets = new ExternalRuntimeToolPresets();
+  private readonly toolPresets: ExternalRuntimeToolPresets;
   private readonly goalEventScopes = new Map<string, (event: StreamEvent) => void>();
   private readonly views = new ExternalRuntimeViews((sessionId) => ({
     entry: this.sessions.get(sessionId),
@@ -284,6 +224,7 @@ export class ExternalRuntimeLifecycle {
     private readonly deps: ExternalRuntimeLifecycleDeps,
     private readonly nativePolicy: ExternalNativeRuntimePolicy,
   ) {
+    this.toolPresets = new ExternalRuntimeToolPresets(deps.immediateDelegation);
     this.authorities = new ExternalRuntimeAuthorities(deps.readMainAuthority);
     this.goals = new ExternalRuntimeGoals((sessionId, event) => {
       this.views.refreshGoal(sessionId, () => this.goals.get(sessionId));
@@ -339,6 +280,58 @@ export class ExternalRuntimeLifecycle {
   /** The current view of one Session, as published to subscribers. */
   view(sessionId: string): ExternalRuntimeSessionView | undefined {
     return this.views.view(sessionId);
+  }
+
+  workGeneration(sessionId: string, clientMessageId: string, runId?: string) {
+    return delegatedWorkGeneration(this.sessions.get(sessionId), clientMessageId, runId, (entry) =>
+      this.authorityStillCurrent(entry.cwd, entry.authority),
+    );
+  }
+
+  async controlDelegatedWork(
+    sessionId: string,
+    clientMessageId: string,
+    expected: { runtimeEpoch: number; runId: string },
+    action: "append" | "cancel",
+    inputId: string,
+    text: string,
+  ) {
+    const generation = this.workGeneration(sessionId, clientMessageId, expected.runId);
+    if (!generation || generation.runtimeEpoch !== expected.runtimeEpoch) return false;
+    const entry = this.sessions.get(sessionId)!;
+    if (action === "cancel") {
+      return stopDelegatedWork(entry, () =>
+        this.interruptCurrent(sessionId, undefined, expected, true, true),
+      );
+    }
+    const admitted = Promise.withResolvers<boolean>();
+    const input = { text, displayText: text, clientMessageId: inputId };
+    assertExternalSubmission(input);
+    const work = this.submit(
+      sessionId,
+      () => {
+        if (
+          this.sessions.get(sessionId) !== entry ||
+          !this.authorityStillCurrent(entry.cwd, entry.authority)
+        )
+          throw Error("The original external runtime was revoked");
+        return input;
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => admitted.resolve(true),
+    );
+    void work.catch((error) => {
+      admitted.reject(error);
+      dlog("external-runtime", "delegated.followup.failed", {
+        sessionId,
+        inputId,
+        error: String(error),
+      });
+    });
+    return admitted.promise;
   }
 
   /** Allocation alone is not live work; task projections need the authoritative turn state. */
@@ -1010,6 +1003,7 @@ export class ExternalRuntimeLifecycle {
         faulted: false,
         goalRunActive: false,
         interruptGeneration: 0,
+        delegatedStopGeneration: 0,
       },
       () => this.views.publish(request.sessionId),
     );
@@ -1508,6 +1502,7 @@ export class ExternalRuntimeLifecycle {
     expectedGoal?: { goalId: string; revision: number },
     hooks?: { beforeInput(): Promise<void>; accepted(): void },
     initialBackground?: () => BackgroundResultDelivery | undefined,
+    onQueued?: () => void,
   ): Promise<ExternalRuntimeTurnOutcome> {
     this.workspaceMutations.assertAvailable(sessionId);
     this.deps.captureHistoryWrite(sessionId);
@@ -1518,6 +1513,10 @@ export class ExternalRuntimeLifecycle {
     const acceptedGeneration = entry.lifecycle.interruptGeneration;
     let accountingRejected = false;
     const runTurnExclusive = async (): Promise<ExternalRuntimeTurnOutcome> => {
+      const stopGeneration = entry.lifecycle.delegatedStopGeneration;
+      const interrupted = () =>
+        acceptedGeneration !== entry.lifecycle.interruptGeneration ||
+        stopGeneration !== entry.lifecycle.delegatedStopGeneration;
       this.deps.captureHistoryWrite(sessionId);
       if (this.sessions.get(sessionId) !== entry) {
         // Replaced in place under the same authority: an accepted turn is not dropped.
@@ -1529,7 +1528,7 @@ export class ExternalRuntimeLifecycle {
           `external runtime session was replaced before its queued turn: ${sessionId}`,
         );
       }
-      if (acceptedGeneration !== entry.lifecycle.interruptGeneration) {
+      if (interrupted()) {
         return { ok: false, reason: "aborted_streaming", streamed: true };
       }
       const resolved = resolveInput();
@@ -1559,11 +1558,7 @@ export class ExternalRuntimeLifecycle {
       if (hooks) {
         await hooks.beforeInput();
         this.assertOwner(sessionId, callerWebContentsId);
-        if (
-          this.sessions.get(sessionId) !== entry ||
-          !entry.lifecycle.active ||
-          acceptedGeneration !== entry.lifecycle.interruptGeneration
-        )
+        if (this.sessions.get(sessionId) !== entry || !entry.lifecycle.active || interrupted())
           throw new Error("External submission owner changed before input");
       }
       if (!this.authorityStillCurrent(entry.cwd, entry.authority)) {
@@ -1596,11 +1591,7 @@ export class ExternalRuntimeLifecycle {
         const nativeStart = this.deps.userTurnStarted?.(sessionId);
         if (nativeStart) {
           await nativeStart;
-          if (
-            this.sessions.get(sessionId) !== entry ||
-            !entry.lifecycle.active ||
-            acceptedGeneration !== entry.lifecycle.interruptGeneration
-          )
+          if (this.sessions.get(sessionId) !== entry || !entry.lifecycle.active || interrupted())
             return { ok: false, reason: "aborted_streaming", streamed: true };
         }
       }
@@ -1700,7 +1691,7 @@ export class ExternalRuntimeLifecycle {
                       entry.lifecycle.active &&
                       entry.lifecycle.turnActive &&
                       entry.providerTurn === physicalTurn &&
-                      acceptedGeneration === entry.lifecycle.interruptGeneration,
+                      !interrupted(),
                     () =>
                       entry.session.interrupt().catch(async () => {
                         entry.lifecycle.faulted = true;
@@ -1717,7 +1708,7 @@ export class ExternalRuntimeLifecycle {
                 if (
                   this.sessions.get(sessionId) !== entry ||
                   !entry.lifecycle.active ||
-                  acceptedGeneration !== entry.lifecycle.interruptGeneration
+                  interrupted()
                 )
                   return entry.recorder.finishIfMissing();
               }
@@ -1748,7 +1739,7 @@ export class ExternalRuntimeLifecycle {
                   isCurrent: () =>
                     this.sessions.get(sessionId) === entry &&
                     entry.lifecycle.active &&
-                    acceptedGeneration === entry.lifecycle.interruptGeneration &&
+                    !interrupted() &&
                     entry.recorder.outputRunId === runId &&
                     entry.recorder.isCurrentOutputOwner,
                 });
@@ -1772,7 +1763,7 @@ export class ExternalRuntimeLifecycle {
                 // consume queued results or undo that newer Stop in either case.
                 if (this.sessions.get(sessionId) !== entry || !entry.lifecycle.active)
                   return entry.recorder.finishIfMissing();
-                if (acceptedGeneration !== entry.lifecycle.interruptGeneration) {
+                if (interrupted()) {
                   this.abortRecordedRun(sessionId);
                   return entry.recorder.finishIfMissing();
                 }
@@ -1801,7 +1792,7 @@ export class ExternalRuntimeLifecycle {
               // original run before handing any input to a provider after that.
               if (this.sessions.get(sessionId) !== entry || !entry.lifecycle.active)
                 return entry.recorder.finishIfMissing();
-              if (acceptedGeneration !== entry.lifecycle.interruptGeneration) {
+              if (interrupted()) {
                 this.abortRecordedRun(sessionId);
                 return entry.recorder.finishIfMissing();
               }
@@ -1809,6 +1800,7 @@ export class ExternalRuntimeLifecycle {
                 if (
                   this.sessions.get(sessionId) !== entry ||
                   !entry.lifecycle.active ||
+                  stopGeneration !== entry.lifecycle.delegatedStopGeneration ||
                   entry.providerTurn !== physicalTurn ||
                   entry.recorder.outputRunId !== runId
                 )
@@ -1842,7 +1834,7 @@ export class ExternalRuntimeLifecycle {
               if (!entry.lifecycle.active || this.sessions.get(sessionId) !== entry) {
                 return entry.recorder.finishIfMissing();
               }
-              if (acceptedGeneration !== entry.lifecycle.interruptGeneration) {
+              if (interrupted()) {
                 this.abortRecordedRun(sessionId);
                 return entry.recorder.finishIfMissing();
               }
@@ -1855,9 +1847,7 @@ export class ExternalRuntimeLifecycle {
               background?.finish();
               entry.flushOutput();
               trace?.finish(
-                !entry.lifecycle.active ||
-                  this.sessions.get(sessionId) !== entry ||
-                  acceptedGeneration !== entry.lifecycle.interruptGeneration
+                !entry.lifecycle.active || this.sessions.get(sessionId) !== entry || interrupted()
                   ? "aborted_streaming"
                   : entry.recorder.outputFailed
                     ? "replay_incomplete"
@@ -1881,10 +1871,7 @@ export class ExternalRuntimeLifecycle {
             if (!entry.recorder.isTurnFinished) {
               entry.forwardEvent({
                 type: "turn_complete",
-                reason:
-                  acceptedGeneration !== entry.lifecycle.interruptGeneration
-                    ? "aborted_streaming"
-                    : "completed",
+                reason: interrupted() ? "aborted_streaming" : "completed",
               });
             }
             finalOutcome = entry.recorder.finishIfMissing();
@@ -1894,7 +1881,7 @@ export class ExternalRuntimeLifecycle {
             if (
               !goalRun ||
               finalOutcome.reason !== "completed" ||
-              acceptedGeneration !== entry.lifecycle.interruptGeneration ||
+              interrupted() ||
               !this.withGoalOutput(sessionId, publishGoalOutput, () =>
                 this.goals.afterTurn(
                   goalRun,
@@ -1947,8 +1934,7 @@ export class ExternalRuntimeLifecycle {
               try {
                 // A limit pause interrupts the provider: the run stopped on its limit,
                 // and a reply it was writing is no final answer.
-                const limited =
-                  goalRun.limited && acceptedGeneration === entry.lifecycle.interruptGeneration;
+                const limited = goalRun.limited && !interrupted();
                 const cutOff = limited && finalOutcome.reason === "aborted_streaming";
                 const terminal = entry.recorder.completeRun(
                   entry.finalizeOperations(cutOff ? "completed" : finalOutcome.reason),
@@ -1977,6 +1963,7 @@ export class ExternalRuntimeLifecycle {
     // Native queue depth counts user messages only; a wake may resolve to an empty slot.
     const queued = initialBackground ? undefined : { generation: acceptedGeneration };
     const runTurn = async (): Promise<ExternalRuntimeTurnOutcome> => {
+      if (entry.delegatedStop) await entry.delegatedStop;
       if (queued) entry.queuedTurns.delete(queued);
       this.deps.memory?.cancel(sessionId);
       const outcome = await runTurnExclusive();
@@ -2041,6 +2028,7 @@ export class ExternalRuntimeLifecycle {
         this.maybeWakeForBackgroundWork(sessionId);
     };
     entry.turnTail = outcome.then(afterSubmission, afterSubmission);
+    onQueued?.();
     return outcome;
   }
 
@@ -2136,6 +2124,21 @@ export class ExternalRuntimeLifecycle {
     expected?: { runtimeEpoch: number; runId: string },
     options: { keepGoal?: boolean } = {},
   ): Promise<void> {
+    return this.interruptCurrent(
+      sessionId,
+      callerWebContentsId,
+      expected,
+      options.keepGoal === true,
+    );
+  }
+
+  private async interruptCurrent(
+    sessionId: string,
+    callerWebContentsId: number | undefined,
+    expected: { runtimeEpoch: number; runId: string } | undefined,
+    keepGoal: boolean,
+    delegated = false,
+  ): Promise<void> {
     this.assertOwner(sessionId, callerWebContentsId);
     const entry = this.sessions.get(sessionId);
     if (
@@ -2148,7 +2151,7 @@ export class ExternalRuntimeLifecycle {
     // A plain Stop pauses Host-held follow-ups before the provider is interrupted;
     // interrupt-and-send is the user's own next turn, not a stop, but the run it
     // cuts short must still stop driving the computer.
-    const interrupted = this.deps.beforeInterrupt(sessionId, options.keepGoal === true);
+    const interrupted = this.deps.beforeInterrupt(sessionId, keepGoal);
     if (interrupted) {
       const runId = entry?.recorder.outputRunId;
       const providerTurn = entry?.providerTurn;
@@ -2157,7 +2160,8 @@ export class ExternalRuntimeLifecycle {
       if (
         this.sessions.get(sessionId) !== entry ||
         entry?.recorder.outputRunId !== runId ||
-        entry?.providerTurn !== providerTurn
+        entry?.providerTurn !== providerTurn ||
+        (expected && !entry?.recorder.hasOpenRun)
       )
         throw Error("External run changed before cancellation");
     }
@@ -2169,11 +2173,12 @@ export class ExternalRuntimeLifecycle {
         entry.outputFailure();
       }
       entry.toolTurnAbort?.abort("External submission interrupted");
-      entry.lifecycle.interruptGeneration++;
+      if (delegated) entry.lifecycle.delegatedStopGeneration++;
+      else entry.lifecycle.interruptGeneration++;
     }
     const run = this.goals.running(sessionId);
     // Interrupt-and-send (keepGoal) redirects the Goal instead of stopping it.
-    if (!options.keepGoal) {
+    if (!keepGoal) {
       if (entry || this.retainedBackgroundOwners.has(sessionId)) {
         this.backgroundWakePaused.add(sessionId);
       }

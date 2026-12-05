@@ -33,6 +33,8 @@ export interface ExternalMemoryIndexInput {
 }
 
 export interface ExternalRuntimeServiceDeps {
+  immediateDelegation?: import("@cjhyy/code-shell-pet/protocol").ImmediateDelegationRequest;
+
   readMemoryIndex?(input: ExternalMemoryIndexInput): Promise<string | null>;
   /** Resolved feature flags for this workspace. */
   featureFlags: () => FeatureFlagOverrides;

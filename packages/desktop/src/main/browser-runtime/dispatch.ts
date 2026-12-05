@@ -1,3 +1,4 @@
+import { isSessionWideStop } from "../run-stop-signals.js";
 import { BrowserTimeoutRecovery } from "./timeout-recovery.js";
 import { runBrowserInput } from "../browser-driver/input-control.js";
 /** Runtime-only dispatch for interactive engine sessions. */
@@ -134,7 +135,7 @@ export function cancelBrowserActionsForStoppedRun(
   message: { method?: unknown; params?: unknown },
   runtime: BrowserRuntimeLike = browserRuntime,
 ): boolean {
-  if (message.method !== "agent/cancel") return false;
+  if (!isSessionWideStop(message)) return false;
   const sessionId = (message.params as { sessionId?: unknown } | undefined)?.sessionId;
   if (typeof sessionId !== "string" || !sessionId) return false;
   cancelBrowserRunForSession(sessionId, runtime);

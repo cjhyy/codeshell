@@ -24,6 +24,7 @@ let starts: ExternalRuntimeSessionOptions[];
 let inputs: string[];
 let body: (host: ReturnType<typeof createSessionToolHost>) => Promise<void>;
 let memoryCalls: number;
+let immediate: import("@cjhyy/code-shell-pet/protocol").ImmediateDelegationRequest;
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "codeshell-pet-external-"));
@@ -36,9 +37,13 @@ beforeEach(() => {
   inputs = [];
   memoryCalls = 0;
   body = async () => {};
+  immediate = async () => {
+    throw Error("Unexpected immediate request");
+  };
   const authorities = new ExternalRuntimeMainCallbacks();
   service = new ExternalRuntimeService({
     featureFlags: () => flags,
+    immediateDelegation: (id, input) => immediate(id, input),
     mimiTools: () => ({
       readNotice: async (id, action) => {
         expect(id).toBe("pet-external");
@@ -151,6 +156,55 @@ describe("actual external Mimi runtime composition", () => {
       expect(starts[0]!.mimiHost).toBe(true);
       expect(memoryCalls).toBe(0);
       expect(new SessionManager().readSessionState("pet-external")?.kind).toBe("pet");
+    },
+  );
+
+  test.each(["codex/gpt-6.1-sol", "claude-code/sonnet"])(
+    "%s carries a Host-issued launch ticket on the real session tool path",
+    async (model) => {
+      const input = params("ticket-input", model);
+      const profileParams = {
+        ...input.profileParams,
+        immediateDelegationToken: "manager-capability",
+      };
+      const requests: unknown[] = [];
+      immediate = async (id, args) => {
+        requests.push([id, args]);
+        return {
+          taskId: "work-one",
+          sessionId: "work-session",
+          clientMessageId: "target-input",
+          attempt: 1,
+          status: "running",
+          selector: "work-selector",
+          allowedActions: ["inspect"],
+        };
+      };
+      body = async (host) => {
+        const result = await host.execute({
+          id: "mcp-transport-id",
+          name: "DelegateWork",
+          input: {
+            workspace_id: "workspace-a",
+            objective: "Check the source",
+            operation_ticket: "op-one",
+          },
+        });
+        expect(result.isError).not.toBe(true);
+        expect(result.result).toContain("work-selector");
+      };
+      expect(await adapter.run({ ...input, profileParams })).toMatchObject({ ok: true });
+      expect(requests).toEqual([
+        [
+          "pet-external",
+          {
+            token: "manager-capability",
+            callId: "mcp-transport-id",
+            ticket: "op-one",
+            delegation: { workspaceId: "workspace-a", objective: "Check the source" },
+          },
+        ],
+      ]);
     },
   );
 

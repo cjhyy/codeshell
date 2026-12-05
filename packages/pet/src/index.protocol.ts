@@ -70,4 +70,12 @@ export {
   type PetWorkerState,
 } from "./types.js";
 
+export {
+  PET_IMMEDIATE_DELEGATION,
+  type ImmediateControlResult,
+  type ImmediateWorkAction,
+  type ImmediateDelegationInput,
+  type ImmediateDelegationReceipt,
+  type ImmediateDelegationRequest,
+} from "./immediate-delegation.js";
 export * from "./persona.js";

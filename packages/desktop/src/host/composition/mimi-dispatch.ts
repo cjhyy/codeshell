@@ -22,7 +22,8 @@ import {
   petPersonaSettingValue,
 } from "../../shared/pet-settings.js";
 import type { MimiRecordCall, MimiRecords } from "../../shared/mimi-records.js";
-import type { PetLongTaskControlResult } from "@cjhyy/code-shell-pet";
+import { immediateWorkPrefix } from "../../main/pet/pet-long-task-stop.js";
+import type { PetLongTask, PetLongTaskControlResult } from "@cjhyy/code-shell-pet";
 import {
   sessionModelKeyFromSettings,
   defaultSessionModelKeyFromSettings,
@@ -37,7 +38,12 @@ import { readMimiList } from "./mimi-records.js";
 import type { HostedMimiTasks } from "./mimi-tasks.js";
 
 export class HostedMimiDispatch {
+  private manager?: PetDispatchService;
   private peer?: PrivateHostPeer;
+  async requestImmediateDelegation(id: string, args: Record<string, unknown>) {
+    if (!this.peer || !this.manager) throw Error("Mimi manager disconnected");
+    return this.manager.requestImmediateDelegation(id, args);
+  }
   private stream?: Parameters<NonNullable<PetDispatchOptions["worker"]["subscribeOutbound"]>>[0];
   constructor(
     private readonly storage: Promise<StateStorage>,
@@ -55,6 +61,7 @@ export class HostedMimiDispatch {
       command: MimiTurnStorageCommand,
       signal?: AbortSignal,
     ) => Promise<unknown>,
+    private readonly externalWork?: PetDispatchOptions["externalWork"],
   ) {}
   observe(envelope: { sessionId: string; event: unknown }) {
     const event = envelope.event as { type?: string; result?: { toolName?: string } } | null;
@@ -67,6 +74,8 @@ export class HostedMimiDispatch {
   close() {
     this.peer?.close();
     this.peer = undefined;
+    this.manager?.revokeImmediateTurn();
+    this.manager = undefined;
     this.stream = undefined;
   }
   bind(port: PrivatePort) {
@@ -123,6 +132,7 @@ export class HostedMimiDispatch {
         },
       };
       service = new PetDispatchService({
+        externalWork: this.externalWork,
         hostCwd,
         sessionsRootDir: this.sessionsDir,
         metadata: { ensure: () => readMimiList(this.storage, "metadata") },
@@ -162,6 +172,7 @@ export class HostedMimiDispatch {
           get: (id) => task({ method: "get", args: [id] }),
           hasClosureReply: (key) => task({ method: "hasClosureReply", args: [key] }),
           changeClosureClaim: (...args) => task({ method: "changeClosureClaim", args }, true),
+          recordQueuedInput: (...args) => task({ method: "recordQueuedInput", args }, true),
           recordClosureDecision: (...args) => task({ method: "recordClosureDecision", args }, true),
           recordContinuationStarted: (...args) =>
             task({ method: "recordContinuationStarted", args }, true),
@@ -204,6 +215,11 @@ export class HostedMimiDispatch {
                 action !== "cancel")
             )
               throw Error("invalid long-task control request");
+            const target = await task<PetLongTask | undefined>({ method: "get", args: [taskId] });
+            if (target?.originClientMessageId.startsWith(immediateWorkPrefix))
+              throw Error(
+                "Use DelegateWork with this turn's authorized work selector to control the original input.",
+              );
             const controlled = await task<PetLongTaskControlResult>(
               { method: "control", args: [{ taskId, action }] },
               true,
@@ -266,6 +282,7 @@ export class HostedMimiDispatch {
             }));
         },
       });
+      this.manager = service;
     };
     const peer: PrivateHostPeer = new PrivateHostPeer(
       port,
@@ -285,6 +302,8 @@ export class HostedMimiDispatch {
         return scope.run({ signal, admitted: false }, () => {
           signal.throwIfAborted();
           switch (method) {
+            case "requestImmediateDelegation":
+              return manager.requestImmediateDelegation(args[0], args[1]);
             case "getSessionId":
               return manager.getSessionId();
             case "wakeFollowUp":
@@ -341,6 +360,8 @@ export class HostedMimiDispatch {
         steerReceipts.clear();
         if (this.peer === peer) {
           this.peer = undefined;
+          this.manager?.revokeImmediateTurn();
+          this.manager = undefined;
           this.stream = undefined;
         }
       },

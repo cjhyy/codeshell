@@ -34,6 +34,7 @@ describe("Pet package public entry contracts", () => {
       "NOTICE_NOTE_MAX_LENGTH",
       "NOTICE_RULE_CREATORS",
       "PET_DELEGATED_TASKS_QUERY_ACTION",
+      "PET_IMMEDIATE_DELEGATION",
       "PET_NOTICES_QUERY_ACTION",
       "PET_NOTICE_KINDS",
       "PET_NOTICE_TEXT_MAX",

@@ -110,7 +110,14 @@ export const ErrorCodes = {
 export type { InputAttachmentKind, InputAttachmentOrigin, InputAttachmentMeta } from "../types.js";
 
 /** Start an agent run with a user task. */
+/** UTF-16 offsets of the replaceable user input within a Host-prepared prompt. */
+export interface QueuedInputRange {
+  start: number;
+  end: number;
+}
+
 export interface RunParams {
+  editableQueuedInput?: QueuedInputRange;
   /** Offered only for this turn, subject to a server-owned connection grant. */
   clientTools?: readonly import("./client-tool-contract.js").ClientToolDeclaration[];
   /** Request a private readiness receipt once this run can accept agent/steer. */
@@ -383,6 +390,8 @@ export interface CancelParams {
   reason?: string;
   /** Cancel only the matching active input; preserve other queued turns. */
   expectedClientMessageId?: string;
+  /** If supplied, also require this exact physical run. */
+  expectedRunId?: string;
 }
 
 /** Close (destroy) a session. */
@@ -448,6 +457,8 @@ export interface SteerParams {
   text: string;
   /** Identity of the active input to steer, distinct from this new input. */
   expectedClientMessageId?: string;
+  /** If supplied, also require this exact physical run. */
+  expectedRunId?: string;
   /** Structured input attachments that should ride with this queued steer. */
   attachments?: InputAttachmentMeta[];
   /** Stable host-side id for this queued draft. Rides through to the
@@ -455,6 +466,16 @@ export interface SteerParams {
   id?: string;
   /** Stable submit-intent id, distinct from the queued steer id. */
   clientMessageId?: string;
+}
+
+/** Admit one follow-up to the exact active turn, preserving its authority. */
+export interface QueueFollowUpParams {
+  expectedQueueRevision?: string;
+  sessionId: string;
+  expectedClientMessageId: string;
+  expectedRunId?: string;
+  clientMessageId: string;
+  text: string;
 }
 
 /** Revoke a still-pending steer entry by id (before the loop consumes it). */
@@ -716,6 +737,8 @@ export const Methods = {
   Inject: "agent/inject",
   /** Steer an in-flight run: queue a user message spliced at the next step (不打断). */
   Steer: "agent/steer",
+  QueueFollowUp: "agent/queueFollowUp",
+  QueuedInput: "agent/queuedInput",
   /** Revoke a still-pending steer entry by id (撤回, before the loop consumes it). */
   Unsteer: "agent/unsteer",
   /** Close (destroy) a session. */

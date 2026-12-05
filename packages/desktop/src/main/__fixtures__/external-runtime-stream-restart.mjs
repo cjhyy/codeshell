@@ -25,6 +25,7 @@ mock.module("electron", () => ({
 }));
 mock.module(join(main, "desktop-logger.ts"), () => ({ dlog: () => {} }));
 mock.module(join(main, "browser-runtime/index.ts"), () => ({
+  cancelBrowserRunForSession: () => false,
   browserRuntime: { close: (owner) => released.push(["browser", owner]) },
   builtInBrowserHandoffGrants: { clearSession: (id) => released.push(["handoff", id]) },
   annotateBrowserRuntimeStreamEvent: (event) => event,
