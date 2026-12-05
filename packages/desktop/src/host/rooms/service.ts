@@ -45,6 +45,7 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
       );
     },
     emit(event) {
+      if (event.type === "room.closed") desktop.forgetRoom(event.roomId);
       if (event.type === "room.message") phone.observed(event.roomId, event.msg);
       peer().notify("rooms/event", event);
     },
@@ -97,7 +98,7 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
     history,
     async workbench(
       action: Extract<WorkbenchRoomCall, { op: "list" | "create" | "send" | "respond" }> |
-        { op: "open" | "settings"; roomId: string },
+        { op: "open" | "settings" | "close" | "end"; roomId: string },
       document: import("./workbench.js").RoomDocument,
       signal: AbortSignal,
     ) {
