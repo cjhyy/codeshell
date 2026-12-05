@@ -1,3 +1,4 @@
+import { settleBrowserDownload } from "@cjhyy/code-shell-web";
 /**
  * Sub-agent lifecycle events (start, background handoff, heartbeat, end,
  * background completion) plus the shared background-completion text that
@@ -6,6 +7,7 @@
  */
 
 import type { StreamEvent } from "@cjhyy/code-shell-core";
+import { readBrowserTakeover } from "@cjhyy/code-shell-web";
 import { sanitizeExternalChangedFilesProvenance } from "../externalFileProvenance";
 import { translate } from "../i18n/translate";
 import type { MessageClock, MessagesReducerState, SystemMessage } from "../messageTypes";
@@ -210,6 +212,38 @@ export function applyBackgroundAgentCompleted(
   // reliable place to close the card. Carries agentId → locate the card.
   const msgs = state.messages.slice();
   const agentId = (event as { agentId?: string }).agentId;
+  if (agentId?.startsWith("browser-handoff-")) {
+    const id = agentId.slice("browser-handoff-".length);
+    for (const [index, message] of msgs.entries()) {
+      if (message.kind !== "tool" || !["browser_act", "browser_observe"].includes(message.toolName))
+        continue;
+      const receipt = readBrowserTakeover(message.result);
+      if (receipt?.id !== id) continue;
+      msgs[index] = {
+        ...message,
+        result:
+          "Browser handoff: " +
+          JSON.stringify({
+            ...receipt,
+            state: event.status === "completed" ? "returned" : "cancelled",
+          }),
+      };
+      break;
+    }
+  }
+  if (agentId?.startsWith("browser-download-")) {
+    for (const [index, message] of msgs.entries()) {
+      if (message.kind !== "tool" || message.toolName !== "browser_act") continue;
+      const final = settleBrowserDownload(
+        message.result,
+        agentId,
+        event.finalText ?? event.description,
+      );
+      if (!final) continue;
+      msgs[index] = { ...message, result: final, summary: final };
+      break;
+    }
+  }
   let activeAgents = state.activeAgents;
   if (agentId) {
     const { [agentId]: _omit, ...restActiveAgents } = state.activeAgents;

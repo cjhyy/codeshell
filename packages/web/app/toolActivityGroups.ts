@@ -23,6 +23,7 @@ export function groupToolActivity(items: readonly ChatItem[]): Array<ChatItem | 
     const tool = item.kind === "tool" ? (item as ActivityTool) : undefined;
     if (
       !tool?.done ||
+      tool.browserTakeover ||
       tool.error ||
       !tool.activityGroupKey ||
       !tool.id ||

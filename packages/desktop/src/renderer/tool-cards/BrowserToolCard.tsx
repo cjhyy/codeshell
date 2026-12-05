@@ -1,5 +1,7 @@
 import React, { useState } from "react";
 import type { ToolMessage } from "../types";
+import { browserActivityNeedsAttention, readBrowserTakeover } from "@cjhyy/code-shell-web";
+import { BrowserTakeoverCard } from "./BrowserTakeoverCard";
 import { Lightbox } from "../chat/Lightbox";
 import { ToolCardShell } from "./ToolCardShell";
 import { parsedArgs, truncate } from "./utils";
@@ -8,16 +10,38 @@ interface Props {
   message: ToolMessage;
   onSelect?: (m: ToolMessage) => void;
   selected?: boolean;
+  sessionId?: string | null;
   turnEpoch?: number;
 }
 
 /** Browser-specific card: visual observations stay visible in the timeline. */
-export function BrowserToolCard({ message, onSelect, selected, turnEpoch }: Props) {
+export function BrowserToolCard({ message, onSelect, selected, turnEpoch, sessionId }: Props) {
   const args = parsedArgs(message);
   const images = message.images ?? [];
   const [zoom, setZoom] = useState<number | null>(null);
   const imageSrc = (index: number) =>
     `data:${images[index]!.mediaType};base64,${images[index]!.data}`;
+
+  const handoff =
+    message.toolName === "browser_observe" || args.action === "request_takeover"
+      ? readBrowserTakeover(message.result)
+      : undefined;
+  if (handoff)
+    return (
+      <BrowserTakeoverCard
+        key={handoff.id + "-" + handoff.state}
+        receipt={handoff}
+        sessionId={sessionId}
+      />
+    );
+
+  if (browserActivityNeedsAttention(message.result)) {
+    return (
+      <p className="px-2 py-1 break-all text-xs" role="status">
+        {message.result}
+      </p>
+    );
+  }
 
   const preview =
     images.length > 0 ? (

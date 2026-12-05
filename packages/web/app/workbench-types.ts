@@ -100,6 +100,9 @@ export interface WorkbenchController {
   composerControls?: React.ReactNode;
   modelSelector?: React.ReactNode;
   /** Reads a Host-issued reference in the currently selected history generation. */
+  loadBrowserActivity?: (
+    ids: string[],
+  ) => Promise<import("../src/lib/browser-activity.js").BrowserActivityPage | null>;
   loadHistoryDetail?: HistoryDetailLoader;
   reloadHistory?: () => void;
   historyHasEarlier?: boolean;

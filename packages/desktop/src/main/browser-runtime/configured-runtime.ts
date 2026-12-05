@@ -21,6 +21,8 @@ export interface BrowserRuntimeAcquireOptions {
 }
 
 export interface BrowserRuntimeLease {
+  /** Host-only access to the already opened target during a human handoff. */
+  takeoverContents?(): import("electron").WebContents | undefined;
   readonly ownerId: string;
   readonly profileId: string;
   readonly visibility: BrowserRuntimeVisibility;
@@ -103,6 +105,7 @@ export class ConfiguredBrowserRuntime implements BrowserRuntimeLike {
         return backendLease?.canReveal ?? false;
       },
       bridge: this.withProgressGuard(ownerId, lazyBridge),
+      takeoverContents: () => backendLease?.takeoverContents?.(),
       show: async () => (await ensureBackend()).show(),
       hide: () => backendLease?.hide(),
       release: () => {

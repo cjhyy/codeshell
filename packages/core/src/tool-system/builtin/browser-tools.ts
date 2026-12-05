@@ -32,6 +32,8 @@ import type {
   BrowserTab,
   BrowserWaitCondition,
 } from "../browser-bridge.js";
+import { requestBrowserTakeover } from "./browser-takeover.js";
+import { downloadMessage, performDownloadClick } from "./browser-downloads.js";
 import { renderElementList } from "../browser-bridge.js";
 import { toolContextSupportsVision } from "../model-vision.js";
 import type { ContentBlock } from "../../types.js";
@@ -39,10 +41,11 @@ import type { ContentBlock } from "../../types.js";
 const NO_BROWSER = "Error: browser automation runtime is not available in this host session.";
 
 type BrowserToolContext = Pick<ToolContext, "browser" | "modelSupportsVision" | "signal"> &
-  Partial<Pick<ToolContext, "llmConfig">>;
+  Partial<Pick<ToolContext, "llmConfig" | "sessionId" | "toolCallId">>;
 
 function bridge(ctx?: BrowserToolContext) {
-  return ctx?.browser;
+  const browser = ctx?.browser;
+  return ctx?.toolCallId && browser?.forActivity ? browser.forActivity(ctx.toolCallId) : browser;
 }
 
 const STALE = (ref: string) =>
@@ -231,6 +234,7 @@ export async function browserObserveTool(
   switch (mode) {
     case "snapshot": {
       const snap = await b.snapshot();
+      if (snap.takeover) return "Browser handoff: " + JSON.stringify(snap.takeover);
       if (snap.detail) return observationFailure(snap, "snapshot failed", args, ctx);
       const header = `URL: ${snap.url}${snap.title ? `\nTitle: ${snap.title}` : ""}${renderIdentity(snap.identity)}`;
       if (snap.dialog)
@@ -362,7 +366,8 @@ export const browserActToolDef: ToolDefinition = {
     "- click {ref}: click an element.\n" +
     "- accept_dialog / dismiss_dialog {ref, text?}: answer the exact dialog in the latest snapshot. Optional text is only for accepting a prompt. Check the origin and the user’s authorization for the underlying action.\n" +
     "- upload {ref}: ask the user to choose a local file for this file input. Wait for their selection.\n" +
-    "- download {ref}: click a download control and return the completed file path.\n" +
+    "- download {ref}: start a host-owned download. Small files return a path. A running receipt includes the id and bytes. Continue other work; a background result arrives on completion.\n" +
+    "- download_status / wait_download / cancel_download {downloadId}: check, briefly wait for, or cancel this session’s transfer.\n" +
     "- set_value {ref, text}: replace the whole value of an input or editable field " +
     "(focuses first). `type` is the same action under its older name.\n" +
     "- select {ref, value}: choose an option in a NATIVE <select> (value = option " +
@@ -374,11 +379,11 @@ export const browserActToolDef: ToolDefinition = {
     "- wait {timeout_ms?, selector?, text?, state?}: wait for DOM readiness, or a visible/hidden " +
     "main-document target. text is a visible substring; selector scopes it to observed CSS elements. " +
     "Prefer a specific target for slow/dynamic pages. This does not inspect iframe/canvas text.\n" +
-    "- request_takeover: reveal your background tab in a window so the user can " +
+    "- request_takeover {reason?}: give the user control; wait for the handoff card before using the browser again. Reveal your background tab in a window so the user can " +
     "complete login, 2FA, CAPTCHA, or another required manual step. Use only when the " +
     "user asks to see the page or human interaction is required. A panel tab is already " +
     "visible: this only releases control of it; follow the host's visibility result.\n" +
-    "- resume_control: resume after the user confirms their manual step is finished. " +
+    "- resume_control: for older hosts without a handoff card, resume after the user confirms their manual step is finished. " +
     "Then take a new snapshot; all previous element refs have expired.\n" +
     "- list_tabs: list every tab of this conversation's browser — your background tab " +
     "and the tabs in the user's browser panel — with tabId, where each lives, which one " +
@@ -399,6 +404,9 @@ export const browserActToolDef: ToolDefinition = {
         enum: [
           "click",
           "download",
+          "download_status",
+          "wait_download",
+          "cancel_download",
           "upload",
           "accept_dialog",
           "dismiss_dialog",
@@ -466,6 +474,15 @@ export const browserActToolDef: ToolDefinition = {
           additionalProperties: false,
         },
       },
+      reason: {
+        type: "string",
+        enum: ["login", "verification", "user-request", "other"],
+        description: "Why the user needs control (request_takeover).",
+      },
+      downloadId: {
+        type: "string",
+        description: "Download receipt id for status, wait or cancellation",
+      },
       timeout_ms: { type: "number", description: "Max wait in ms (default 30000) — wait" },
       tabId: {
         type: "string",
@@ -485,6 +502,14 @@ export async function browserActTool(
   const action = args.action as string;
   const ref = args.ref as string | undefined;
   const tabId = args.tabId as string | undefined;
+
+  if (["download_status", "wait_download", "cancel_download"].includes(action)) {
+    if (!b.downloadStatus || typeof args.downloadId !== "string" || !args.downloadId)
+      return "Error: this action requires a supported browser and a downloadId";
+    const reply = await b.downloadStatus(args.downloadId, action === "wait_download" ? 15_000 : action === "cancel_download" ? 3_000 : 0, action === "cancel_download");
+    if (!reply.ok || !reply.download) return `Error: ${reply.detail ?? "Unknown download"}`;
+    return downloadMessage(reply.download);
+  }
 
   // Optional tabId on a non-tab action → switch to that tab first, then act.
   if (tabId && action !== "switch_tab" && action !== "list_tabs") {
@@ -514,18 +539,20 @@ export async function browserActTool(
       )
         return "Error: each step requires an allowed action, its fields and an exact element ref";
       let completed = 0;
+      const downloads: string[] = [];
       for (const step of steps) {
-        if (ctx?.signal?.aborted) return `Stopped after ${completed}/${steps.length} steps`;
+        if (ctx?.signal?.aborted) return [`Stopped after ${completed}/${steps.length} steps`, ...downloads].join("\n");
         try {
           const reply = await browserActTool(step, ctx);
+          if (reply.startsWith("Download")) downloads.push(reply);
           if (reply.startsWith("Error"))
-            return `Stopped after ${completed}/${steps.length} steps: ${reply}`;
+            return [`Stopped after ${completed}/${steps.length} steps: ${reply}`, ...downloads].join("\n");
         } catch (error) {
-          return `Stopped after ${completed}/${steps.length} acknowledged steps: ${String(error)}. Observe before retrying.`;
+          return [`Stopped after ${completed}/${steps.length} acknowledged steps: ${String(error)}. Observe before retrying.`, ...downloads].join("\n");
         }
         completed++;
       }
-      return `Completed ${completed}/${steps.length} steps`;
+      return [`Completed ${completed}/${steps.length} steps`, ...downloads].join("\n");
     }
     case "upload": {
       if (!ref || !b.upload)
@@ -538,7 +565,8 @@ export async function browserActTool(
     case "download": {
       if (!ref || !b.download)
         return "Error: download requires an element ref and a supported browser";
-      const receipt = await b.download(ref);
+      const receipt = await performDownloadClick(b, ref, true, ctx?.sessionId);
+      if (receipt.download) return (receipt.download.state === "failed" ? "Error: " : "") + downloadMessage(receipt.download);
       return receipt.ok
         ? `Downloaded to ${receipt.detail}`
         : browserFailure(receipt, "download failed", true);
@@ -575,13 +603,15 @@ export async function browserActTool(
         : `Error: ${r.detail ?? "could not resume browser control"}`;
     }
     case "request_takeover": {
-      if (!b.requestHumanTakeover) {
-        return "Error: this Browser Runtime cannot reveal its page for user takeover";
-      }
-      const r = await b.requestHumanTakeover();
-      return r.ok
-        ? `Browser control handed to the user${r.detail ? ` — ${r.detail}` : ""}`
-        : `Error: ${r.detail ?? "could not reveal Browser Runtime"}`;
+      const reason = args.reason ?? "other";
+      if (
+        reason !== "login" &&
+        reason !== "verification" &&
+        reason !== "user-request" &&
+        reason !== "other"
+      )
+        return "Error: invalid handoff reason";
+      return requestBrowserTakeover(b, ctx?.sessionId, reason);
     }
     case "request_panel_access": {
       if (!b.requestPanelAccess) {
@@ -614,7 +644,8 @@ export async function browserActTool(
     }
     case "click": {
       if (!ref) return "Error: ref is required for click";
-      const r = await b.click(ref);
+      const r = await performDownloadClick(b, ref, false, ctx?.sessionId);
+      if (r.download) return (r.download.state === "failed" ? "Error: " : "") + downloadMessage(r.download);
       if (r.ok) return `Clicked ${ref}${r.detail ? ` — ${r.detail}` : ""}`;
       return r.staleRef ? STALE(ref) : browserFailure(r, "click failed", true);
     }
@@ -713,8 +744,8 @@ export const browserNavigateToolDef: ToolDefinition = {
     "drives it there, for when the user wants to watch or asked you to open something for " +
     "them (a tab you opened this way is reused; a page the user has open is never replaced); " +
     'show:"hidden" returns to your background tab. browser_act(request_takeover) reveals ' +
-    "the background tab when the user needs to sign in. After the user finishes, call " +
-    "browser_act(resume_control), then browser_observe to inspect the page. " +
+    "the background tab when the user needs to sign in. Wait for the handoff card to be returned " +
+    "and continue from the fresh snapshot. " +
     "Waits a bounded time for the page to load and reports whether it finished; when it is " +
     "still loading, wait for a specific target before reading it.",
   inputSchema: {

@@ -869,8 +869,23 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
         requestKind: "browser",
       }));
     };
+    const revealGuest = (event: Event) => {
+      const { bucket } = (event as CustomEvent<{ bucket?: string }>).detail ?? {};
+      if (bucket && bucket === activeBucketRef.current) {
+        updatePanelBucket(bucket, (state) => ({
+          ...state,
+          open: true,
+          requestKind: "browser",
+          requestNonce: state.requestNonce + 1,
+        }));
+      }
+    };
     window.addEventListener("codeshell:open-url", onOpenUrl);
-    return () => window.removeEventListener("codeshell:open-url", onOpenUrl);
+    window.addEventListener("codeshell:reveal-browser-guest", revealGuest);
+    return () => {
+      window.removeEventListener("codeshell:open-url", onOpenUrl);
+      window.removeEventListener("codeshell:reveal-browser-guest", revealGuest);
+    };
   }, [updatePanelBucket]);
 
   useEffect(() => {

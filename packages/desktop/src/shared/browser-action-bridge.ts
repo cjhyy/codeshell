@@ -3,18 +3,31 @@ import type { BrowserActionRequest } from "../main/browser-driver/automation-hos
 
 /** Encode the BrowserBridge contract over a host-owned, target-scoped transport. */
 export function browserActionBridge(
-  call: <T>(request: BrowserActionRequest) => Promise<T>,
+  send: <T>(request: BrowserActionRequest) => Promise<T>,
+  activityId?: string,
+  options?: { schedulerOwnsHandoff: true },
 ): BrowserBridge {
+  const call = <T>(request: BrowserActionRequest) =>
+    send<T>(activityId ? { ...request, activityId } : request);
   return {
-    requestHumanTakeover: () => call({ action: "requestTakeover" }),
+    forActivity: (id) => browserActionBridge(send, id, options),
+    requestHumanTakeover: (takeoverId, reason) =>
+      call({ action: "requestTakeover", takeoverId, reason }),
+    takeoverStatus: options?.schedulerOwnsHandoff
+      ? undefined
+      : (takeoverId, timeoutMs, cancelTakeover) =>
+          call({ action: "takeoverStatus", takeoverId, timeoutMs, cancelTakeover }),
     resumeControl: () => call({ action: "resumeControl" }),
     requestPanelAccess: () => call({ action: "requestPanelAccess" }),
     inspect: (inspect) => call({ action: "inspect", inspect }),
     snapshot: () => call({ action: "snapshot" }),
-    click: (ref) => call({ action: "click", ref }),
+    click: (ref, downloadId) => call({ action: "click", ref, ...(downloadId && { downloadId }) }),
     type: (ref, text) => call({ action: "type", ref, text }),
     upload: (ref) => call({ action: "upload", ref }),
-    download: (ref) => call({ action: "download", ref }),
+    download: (ref, downloadId) =>
+      call({ action: "download", ref, ...(downloadId && { downloadId }) }),
+    downloadStatus: (downloadId, timeoutMs, cancelDownload) =>
+      call({ action: "downloadStatus", downloadId, timeoutMs, cancelDownload }),
     insertText: (ref, text) => call({ action: "insertText", ref, text }),
     navigate: (url, options) => call({ action: "navigate", url, show: options?.show }),
     scroll: (dir, amount) => call({ action: "scroll", dir, amount }),

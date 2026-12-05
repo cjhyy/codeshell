@@ -2,6 +2,20 @@
 export const chat = {
   zh: {
     chat: {
+      browserActivity: { title: "浏览器活动" },
+      browserHandoff: {
+        title: "浏览器接管",
+        login: "需要登录",
+        verification: "需要人工验证",
+        "user-request": "应你的要求",
+        other: "需要手动操作",
+        waiting: "等待你操作",
+        returned: "已交还",
+        cancelled: "已取消",
+        preview: "接管时的页面预览",
+        open: "打开页面",
+        finish: "完成，交还",
+      },
       linkResource: {
         title: "Figma 文件",
         connectMcp: "连接 Figma 设计上下文",
@@ -376,6 +390,20 @@ export const chat = {
   },
   en: {
     chat: {
+      browserActivity: { title: "Browser activity" },
+      browserHandoff: {
+        title: "Browser handoff",
+        login: "Sign-in needed",
+        verification: "Verification needed",
+        "user-request": "At your request",
+        other: "Manual step needed",
+        waiting: "Waiting for you",
+        returned: "Returned",
+        cancelled: "Cancelled",
+        preview: "Page at handoff",
+        open: "Open page",
+        finish: "Done, return control",
+      },
       recoveryHeld:
         "Inputs from before recovery are held. They may already have been received; check the restored history before sending them again.",
       recoveryResend: "History checked — resend held inputs",

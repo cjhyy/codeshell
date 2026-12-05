@@ -1,3 +1,4 @@
+import { canShowPanelPointer, showPanelPointer } from "./panel-pointer.js";
 import { PageDialogs } from "./page-dialogs.js";
 import { loadBrowserAutomationPolicy } from "./load-policy.js";
 import { isDomainAllowed } from "./policy.js";
@@ -83,6 +84,22 @@ const debuggerFacade = {
       // Also rejects the upstream synthetic tab resume, which Puppeteer
       // tolerates. No private synthetic session names enter our routing table.
       throw new Error("Unknown child debugger session");
+    }
+    if (method === "Input.dispatchMouseEvent" && !sessionId) {
+      const mouse = params as { type?: string; x?: number; y?: number } | undefined;
+      if (
+        mouse &&
+        (mouse.type === "mousePressed" || mouse.type === "mouseMoved") &&
+        typeof mouse.x === "number" &&
+        typeof mouse.y === "number"
+      ) {
+        showPanelPointer(
+          target.wc,
+          mouse.type === "mousePressed" ? "click" : "move",
+          mouse.x,
+          mouse.y,
+        );
+      }
     }
     return target.wc.debugger.sendCommand(method, params, sessionId);
   },
@@ -234,6 +251,11 @@ export function getElectronBrowser(wc: WebContents): Promise<PuppeteerBrowserDri
       dialogs,
       documentNamespace: `electron:${randomUUID()}`,
       inputSignal: browserInputSignal,
+      onTextTarget: async (handle) => {
+        if (!canShowPanelPointer(wc)) return;
+        const box = await handle.boundingBox();
+        if (box) showPanelPointer(wc, "type", box.x + box.width / 2, box.y + box.height / 2);
+      },
       beforeInput: (signal) =>
         waitForBrowserInput(
           () => !wc.isDestroyed() && wc.isFocused() && !!guestRecordForId(wc.id),
@@ -248,7 +270,8 @@ export function getElectronBrowser(wc: WebContents): Promise<PuppeteerBrowserDri
         });
         return result.canceled ? undefined : result.filePaths[0];
       },
-      saveDownload: (click, signal, href) => saveBrowserDownload(wc, click, signal, href),
+      saveDownload: (click, signal, href, required) =>
+        saveBrowserDownload(wc, click, signal, href, required),
       captureScreenshot: (request) => captureElectronPage(wc, request),
       isActive: () => target.active,
     });

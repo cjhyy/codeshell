@@ -1,4 +1,6 @@
-import React, { useEffect, useImperativeHandle, useRef } from "react";
+import { MousePointer2 } from "lucide-react";
+import type { BrowserPanelPointer } from "../../shared/browser-panel-pointer";
+import React, { useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { WebviewElement } from "./types";
 
 // Electron checks for the HTML attribute before Main receives will-attach-webview.
@@ -102,13 +104,71 @@ export const WebviewHost = React.forwardRef<
     };
   }, [active, bucket, engineSessionId, frozenPartition, frozenGuestPartition, onDomReady]);
 
+  const [pointer, setPointer] = useState<
+    (Exclude<BrowserPanelPointer, { action: "hide" }> & { sequence: number }) | null
+  >(null);
+  useEffect(() => {
+    const view = viewRef.current;
+    setPointer(null);
+    if (!active || !view || !window.codeshell.onBrowserPanelPointer) return;
+    let timeout: ReturnType<typeof setTimeout>;
+    let sequence = 0;
+    const hide = () => {
+      clearTimeout(timeout);
+      setPointer(null);
+    };
+    const unsubscribe = window.codeshell.onBrowserPanelPointer((event) => {
+      if (!ready.current || !view.isConnected) return;
+      let guestId: number | undefined;
+      try {
+        guestId = view.getWebContentsId?.();
+      } catch {
+        return;
+      }
+      if (event.guestId !== guestId) return;
+      if (event.action === "hide" || document.hidden) return hide();
+      const bounds = view.getBoundingClientRect();
+      if (event.x >= bounds.width || event.y >= bounds.height) return hide();
+      clearTimeout(timeout);
+      setPointer({ ...event, sequence: ++sequence });
+      timeout = setTimeout(hide, 1300);
+    });
+    view.addEventListener("did-start-navigation", hide);
+    document.addEventListener("visibilitychange", hide);
+    return () => {
+      clearTimeout(timeout);
+      unsubscribe();
+      view.removeEventListener("did-start-navigation", hide);
+      document.removeEventListener("visibilitychange", hide);
+    };
+  }, [active]);
+
   return (
-    <webview
-      ref={viewRef as unknown as React.Ref<HTMLElement>}
-      {...popupAttribute}
-      src={frozenSrc}
-      partition={frozenGuestPartition}
-      style={{ width: "100%", height: "100%", display: "flex" }}
-    />
+    <div className="relative h-full w-full overflow-hidden">
+      <webview
+        ref={viewRef as unknown as React.Ref<HTMLElement>}
+        {...popupAttribute}
+        src={frozenSrc}
+        partition={frozenGuestPartition}
+        style={{ width: "100%", height: "100%", display: "flex" }}
+      />
+      {active && pointer && (
+        <div
+          key={pointer.sequence}
+          data-browser-pointer={pointer.action}
+          aria-hidden="true"
+          className="cs-browser-pointer pointer-events-none absolute z-10 size-0"
+          style={{ left: pointer.x, top: pointer.y }}
+        >
+          {pointer.action === "click" && (
+            <span className="absolute -left-2 -top-2 size-4 rounded-full border-2 border-white bg-black/25 shadow-sm motion-safe:animate-ping" />
+          )}
+          <MousePointer2
+            className="absolute -left-[3px] -top-[3px] size-5 fill-black stroke-white drop-shadow"
+            strokeWidth={1.6}
+          />
+        </div>
+      )}
+    </div>
   );
 });

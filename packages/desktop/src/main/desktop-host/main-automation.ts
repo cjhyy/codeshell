@@ -15,6 +15,10 @@ export interface NativeAutomationServices {
   ): ReturnType<PetRuleSchedulerDeps["fire"]>;
   online?(): void;
   deliver(notice: CronNotice): Promise<void>;
+  notifyBrowserHandoff?(
+    sessionId: string,
+    receipt: import("@cjhyy/code-shell-core").BrowserTakeoverReceipt,
+  ): void;
 }
 
 export class NativeAutomationClient {
@@ -51,7 +55,7 @@ export class NativeAutomationClient {
       port.close();
       return;
     }
-    const browsers = new AutomationBrowsers();
+    const browsers = new AutomationBrowsers(services.notifyBrowserHandoff);
     this.peer = new CronPeer(
       electronCronPort(port),
       (method, input, signal) => {

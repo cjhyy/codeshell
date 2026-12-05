@@ -158,6 +158,13 @@ export type MobileClientEvent =
       ref: string;
       cursor?: string;
     }
+  | {
+      type: "session.browserActivity";
+      sessionId: string;
+      recoveryId: string;
+      requestId: string;
+      ids: string[];
+    }
   | { type: "session.outputRecovery.plan"; sessionId: string; requestId: string }
   | {
       type: "session.outputRecovery.apply";
@@ -462,6 +469,13 @@ export type MobileServerEvent =
       result: import("./mobile-history-view-types.js").MobileHistoryDetailResult;
     }
   | {
+      type: "session.browserActivity";
+      sessionId: string;
+      recoveryId: string;
+      requestId: string;
+      page: { title: string; url: string; thumbnail?: string } | null;
+    }
+  | {
       type: "auth.ok";
       device: TrustedDevicePublic;
       capabilities?: {
@@ -472,6 +486,7 @@ export type MobileServerEvent =
         legacyBasePages?: 1;
         outputJournalPageFrames?: 2048;
         historyView?: 1;
+        browserActivity?: 1;
         turnQueue?: 1;
         goalControls?: 1;
       };
@@ -504,6 +519,7 @@ export type MobileServerEvent =
         legacyBasePages?: 1;
         outputJournalPageFrames?: 2048;
         historyView?: 1;
+        browserActivity?: 1;
         turnQueue?: 1;
         goalControls?: 1;
       };
