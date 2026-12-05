@@ -16,6 +16,7 @@
 
 import type { ToolCall, ToolResult } from "../types.js";
 import type { ToolExecutor } from "../tool-system/executor.js";
+import { ToolTiming } from "../tool-system/tool-timing.js";
 
 export class StreamingToolQueue {
   private readonly executor: ToolExecutor;
@@ -23,6 +24,7 @@ export class StreamingToolQueue {
   private readonly pending = new Map<string, Promise<ToolResult>>();
   private readonly unsafeQueue: ToolCall[] = [];
   private readonly callOrder: string[] = [];
+  private readonly timings = new Map<string, ToolTiming>();
   private readonly toolNameById = new Map<string, string>();
   private draining = false;
 
@@ -42,12 +44,14 @@ export class StreamingToolQueue {
   enqueue(call: ToolCall): void {
     this.callOrder.push(call.id);
     this.toolNameById.set(call.id, call.toolName);
+    const timing = new ToolTiming(call);
+    this.timings.set(call.id, timing);
 
     if (this.executor.isConcurrencySafe(call.toolName)) {
       // Start immediately. Attach a no-op catch so a synchronous/early rejection
       // doesn't surface as an unhandledRejection before drain() awaits it; the
       // real handling (→ error ToolResult) happens in drain()/toResult().
-      const p = this.executor.executeSingle(call);
+      const p = this.executor.executeSingle(call, undefined, timing);
       p.catch(() => {});
       this.pending.set(call.id, p);
     } else {
@@ -85,6 +89,7 @@ export class StreamingToolQueue {
         ? undefined
         : this.pendingUnsafeSkipReason?.();
       if (skipReason) {
+        this.timings.get(call.id)?.settle("skipped");
         resultMap.set(call.id, {
           id: call.id,
           toolName: call.toolName,
@@ -93,7 +98,7 @@ export class StreamingToolQueue {
         });
         continue;
       }
-      const p = this.executor.executeSingle(call);
+      const p = this.executor.executeSingle(call, undefined, this.timings.get(call.id));
       this.pending.set(call.id, p);
       resultMap.set(call.id, await this.toResult(call.id, call.toolName, p));
     }
@@ -124,9 +129,13 @@ export class StreamingToolQueue {
     toolName: string,
     p: Promise<ToolResult>,
   ): Promise<ToolResult> {
+    const timing = this.timings.get(id);
     try {
-      return await p;
+      const result = await p;
+      timing?.settleResult(result.isError === true);
+      return result;
     } catch (err) {
+      timing?.settle("failed");
       return {
         id,
         toolName,
@@ -134,6 +143,12 @@ export class StreamingToolQueue {
         isError: true,
       };
     }
+  }
+
+  takeTiming(id: string): ToolTiming | undefined {
+    const timing = this.timings.get(id);
+    this.timings.delete(id);
+    return timing;
   }
 
   /** Number of tools currently enqueued or executing. */
