@@ -1,11 +1,13 @@
 import { createFakeEngine } from "../testing/create-fake-engine.js";
 import { describe, it, expect, afterEach } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentServer } from "./server.js";
 import { ChatSessionManager, type EngineConfigSlice } from "./chat-session-manager.js";
 import { SessionManager } from "../session/session-manager.js";
+import { backgroundWaitRef } from "../runtime/background-wait.js";
+import { backgroundShellManager } from "../runtime/background-shell.js";
 import {
   NotificationQueue,
   notificationQueue,
@@ -171,6 +173,128 @@ describe("AgentServer — background shell completion wakes an idle session", ()
     expect(runs[0]).toContain("Background shell exited");
     // Drained: the queue is empty so it isn't re-delivered.
     expect(notificationQueue.getSnapshot(SID).length).toBe(0);
+  });
+
+  it("publishes an observed shell result to the client without waking the idle session", async () => {
+    const { engine, runs } = makeFakeEngine();
+    const chatManager = new ChatSessionManager({
+      runtime: {} as never,
+      engineFactory: () => engine,
+    });
+    await chatManager.getOrCreate(SID, {} as never);
+    const t = makeTransport();
+    servers.push(new AgentServer({ transport: t.transport, chatManager }));
+    const agentId = "observed-shell";
+    const workRef = backgroundWaitRef("shell", agentId, {});
+    notificationQueue.enqueue(
+      {
+        agentId,
+        workRef,
+        delivery: "observe-only",
+        workKind: "shell",
+        description: "Observed shell exited",
+        status: "completed",
+        enqueuedAt: 1,
+      },
+      SID,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(t.sent).toContainEqual(
+      expect.objectContaining({
+        params: expect.objectContaining({
+          sessionId: SID,
+          event: expect.objectContaining({ type: "background_agent_completed" }),
+        }),
+      }),
+    );
+    expect(runs).toEqual([]);
+    expect(notificationQueue.observedResult(SID, workRef)).toBeDefined();
+  });
+
+  it("routes a parked native turn back through the managed wake path", async () => {
+    const root = mkdtempSync(join(tmpdir(), "codeshell-native-park-"));
+    mkdirSync(join(root, SID));
+    writeFileSync(join(root, SID, "state.json"), JSON.stringify({ sessionId: SID, startedAt: 10 }));
+    const shell = backgroundShellManager.spawnBackground({
+      sessionId: SID,
+      cwd: root,
+      command: 'node -e "setTimeout(() => {}, 30000)"',
+      observeOnly: true,
+    });
+    if (!shell.ok) throw new Error(shell.error);
+    const workRef = backgroundShellManager.waitSnapshot(shell.shellId, SID)!.work_ref;
+    const { engine, runs } = makeFakeEngine();
+    engine.resolveSessionRunWorkspace = () => ({ cwd: root });
+    engine.run = async (task, options) => {
+      runs.push(task);
+      if (task === "wait for original Shell") {
+        const prepared = options?.prepareBackgroundPark?.({
+          cwd: root,
+          refs: [workRef],
+          origin: "park-user",
+          match: "all",
+          timeoutMs: 10_000,
+          permissionMode: "default",
+        });
+        expect(prepared?.activate()).toBe(true);
+      }
+      return {
+        text: "ok",
+        reason: "completed",
+        ...(task === "wait for original Shell" && { completionKind: "background_wait" }),
+        sessionId: SID,
+        turnCount: 1,
+        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      };
+    };
+    const manager = new ChatSessionManager({ runtime: {} as never, engineFactory: () => engine });
+    const mailbox = new NotificationQueue();
+    const t = makeTransport();
+    const server = new AgentServer({
+      transport: t.transport,
+      chatManager: manager,
+      sessionDiskRoot: root,
+      notificationMailbox: mailbox,
+      notificationPersistence: { fileForSession: (id) => join(root, id, "pending.json") },
+    });
+    try {
+      t.deliver({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "agent/run",
+        params: {
+          sessionId: SID,
+          task: "wait for original Shell",
+          cwd: root,
+          clientMessageId: "park-user",
+        },
+      });
+      for (let attempt = 0; attempt < 100 && !t.sent.some((m) => m.id === 1); attempt++)
+        await new Promise((retry) => setTimeout(retry, 10));
+      expect(t.sent.find((m) => m.id === 1)?.result?.completionKind).toBe("background_wait");
+      mailbox.enqueue(
+        {
+          agentId: shell.shellId,
+          workRef,
+          delivery: "observe-only",
+          workKind: "shell",
+          description: "Owner exit receipt",
+          status: "failed",
+          exitCode: 7,
+          enqueuedAt: 1,
+        },
+        SID,
+      );
+      for (let attempt = 0; attempt < 100 && runs.length < 2; attempt++)
+        await new Promise((retry) => setTimeout(retry, 10));
+      expect(runs).toHaveLength(2);
+      expect(runs[1]).toContain('"exit_code":7');
+      expect(mailbox.hasWakeableResults(SID)).toBe(false);
+    } finally {
+      await server.close();
+      await backgroundShellManager.killSession(SID);
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("lets an observation-only connection forward results without racing the wake owner", async () => {

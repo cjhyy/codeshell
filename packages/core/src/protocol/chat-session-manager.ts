@@ -61,7 +61,7 @@ function assertSafeIdentity(identity: string): void {
 }
 
 type SessionMetadata = Pick<SessionManager, "exists" | "readSessionMainRoot"> &
-  Partial<Pick<SessionManager, "readSessionArchivedAt">>;
+  Partial<Pick<SessionManager, "readSessionArchivedAt" | "readSessionState">>;
 
 export interface ChatSessionManagerOptions {
   /**
@@ -522,6 +522,12 @@ export class ChatSessionManager {
     const metadata = this.metadata(this.sessionSlices.get(sessionId) ?? slice);
     if (!metadata.readSessionArchivedAt) throw new Error("Session archive metadata is unavailable");
     return metadata.readSessionArchivedAt(sessionId);
+  }
+
+  readPermissionProfileState(sessionId: string) {
+    const live = this.sessions.get(sessionId);
+    if (live) return live.engine.getSessionManager().readSessionState(sessionId);
+    return this.metadata(this.sessionSlices.get(sessionId)).readSessionState?.(sessionId);
   }
 
   sessionExistsOnDisk(sessionId: string, slice: EngineConfigSlice): boolean {

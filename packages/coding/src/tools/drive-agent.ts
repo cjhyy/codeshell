@@ -176,6 +176,12 @@ export const driveAgentToolDef: ToolDefinition = {
         description:
           "Permission level. Omit to inherit this session's mode (full access → 'bypassPermissions', accept-edits → 'acceptEdits', anything else → 'default'). Claude Code: 'default' asks before edits, Bash and web access; 'acceptEdits' lets edits through but still asks before Bash (git, tests, installs) and web access; 'bypassPermissions' asks nothing. Codex: 'default' → read-only sandbox, asks before edits and before commands that write or use the network; 'acceptEdits' → workspace-write sandbox limited to cwd without network, asks only for what that sandbox blocks (network, writes outside cwd); 'bypassPermissions' → no sandbox, asks nothing. Asks go to this session's approval prompt and are denied when it has none.",
       },
+      background_behavior: {
+        type: "string",
+        enum: ["observe_only"],
+        description:
+          "For a background run, record the result for WaitBackground without an automatic follow-up.",
+      },
       background: {
         type: "boolean",
         description:
@@ -896,29 +902,30 @@ function attachDriveCompletion(params: {
       // Deliver the result back so the woken agent actually sees the answer
       // (not just "a job finished"). Mirrors the video/sub-agent completion
       // path — enqueue lands in the same notificationQueue the wakeup drains.
-      notificationQueue.enqueue(
-        {
-          agentId: jobId,
-          ...(title ? { name: title } : {}),
-          description: label,
-          status: failed ? "failed" : "completed",
-          workKind: "cc",
-          ...(failed ? { error: finalText || "(no output)" } : { finalText }),
-          ccSessionId: r.sessionId || undefined,
-          ...(changedFiles.length
-            ? {
-                changedFiles,
-                cwd,
-                ...(provenance ? { changedFilesProvenance: provenance } : {}),
-              }
-            : {}),
-          ...(originClientMessageId ? { originClientMessageId } : {}),
-          ...(denied.denials ? { permissionDenials: denied.denials } : {}),
-          ...(denied.sandboxBlocked ? { sandboxBlocked: denied.sandboxBlocked } : {}),
-          enqueuedAt: Date.now(),
-        },
-        sessionId,
-      );
+      if (!backgroundJobRegistry.get(jobId)?.observeOnly)
+        notificationQueue.enqueue(
+          {
+            agentId: jobId,
+            ...(title ? { name: title } : {}),
+            description: label,
+            status: failed ? "failed" : "completed",
+            workKind: "cc",
+            ...(failed ? { error: finalText || "(no output)" } : { finalText }),
+            ccSessionId: r.sessionId || undefined,
+            ...(changedFiles.length
+              ? {
+                  changedFiles,
+                  cwd,
+                  ...(provenance ? { changedFilesProvenance: provenance } : {}),
+                }
+              : {}),
+            ...(originClientMessageId ? { originClientMessageId } : {}),
+            ...(denied.denials ? { permissionDenials: denied.denials } : {}),
+            ...(denied.sandboxBlocked ? { sandboxBlocked: denied.sandboxBlocked } : {}),
+            enqueuedAt: Date.now(),
+          },
+          sessionId,
+        );
       // Retain the job in the panel with its result + the external CLI
       // session id + changed files.
       const progress = backgroundJobRegistry.get(jobId)?.progress;
@@ -953,19 +960,20 @@ function attachDriveCompletion(params: {
       if (lifecycle) {
         backgroundJobRegistry.recordWorktreeLifecycle(jobId, lifecycle.action);
       }
-      notificationQueue.enqueue(
-        {
-          agentId: jobId,
-          ...(title ? { name: title } : {}),
-          description: label,
-          status: "failed",
-          workKind: "cc",
-          error: msg,
-          ...(denied.denials ? { permissionDenials: denied.denials } : {}),
-          enqueuedAt: Date.now(),
-        },
-        sessionId,
-      );
+      if (!backgroundJobRegistry.get(jobId)?.observeOnly)
+        notificationQueue.enqueue(
+          {
+            agentId: jobId,
+            ...(title ? { name: title } : {}),
+            description: label,
+            status: "failed",
+            workKind: "cc",
+            error: msg,
+            ...(denied.denials ? { permissionDenials: denied.denials } : {}),
+            enqueuedAt: Date.now(),
+          },
+          sessionId,
+        );
       backgroundJobRegistry.finish(jobId, {
         status: "failed",
         finalText: msg,
@@ -981,6 +989,7 @@ interface DriveRunSinks {
 }
 
 function trackBackgroundRun(params: {
+  observeOnly?: boolean;
   /** May be absent/invalid: registration below fails closed and returns an error. */
   sessionId: string | undefined;
   label: string;
@@ -1003,7 +1012,7 @@ function trackBackgroundRun(params: {
   originClientMessageId?: string;
   title?: string;
   permissions: DriveRunPermissions;
-}): { jobId: string } | { error: string } {
+}): { jobId: string; workRef?: string } | { error: string } {
   const { sessionId } = params;
   if (!isValidSessionId(sessionId)) {
     // Mirrors the background:true refusal above: a job whose completion
@@ -1029,6 +1038,7 @@ function trackBackgroundRun(params: {
     // listeners are synchronous and may re-enter session teardown from the
     // start notification; starting first would leave that process orphaned.
     backgroundJobRegistry.start(jobId, sessionId, params.label, {
+      observeOnly: params.observeOnly,
       kind: "drive-agent",
       persist: true,
       launchCwd: params.cwd,
@@ -1089,7 +1099,7 @@ function trackBackgroundRun(params: {
     return { error: `Error: failed to start DriveAgent job: ${message}` };
   }
   completion.promise = attachDriveCompletion({ ...params, sessionId, jobId, run });
-  return { jobId };
+  return { jobId, workRef: backgroundJobRegistry.waitRef(jobId, sessionId) };
 }
 
 async function waitForForegroundOrHandoff(
@@ -1157,6 +1167,10 @@ export function makeDriveAgentTool(
     });
     const isWritableRun = permissionMode !== "default";
     const background = args.background !== false;
+    const observeOnly = args.background_behavior === "observe_only";
+    if (observeOnly && (!background || externalRuntime)) {
+      return "Error: DriveAgent background_behavior=observe_only requires a native background run.";
+    }
     // A detached external-runtime job is safe only when its host explicitly
     // promises to drain notificationQueue and inject the result into a later
     // runtime turn. Silently changing background:true into a foreground wait is
@@ -1322,7 +1336,10 @@ export function makeDriveAgentTool(
         ? attachmentPaths.filter((path) => DRIVE_IMAGE_EXTS.has(extname(path).toLowerCase()))
         : [];
     const promptWithAttachments = appendAdditionalReadDirsPrompt(
-      appendAttachmentPrompt(prompt, attachmentPaths.filter((path) => !imagePaths.includes(path))),
+      appendAttachmentPrompt(
+        prompt,
+        attachmentPaths.filter((path) => !imagePaths.includes(path)),
+      ),
       additionalReadDirs,
     );
     // The model-given title names the task everywhere a person looks; without
@@ -1339,7 +1356,10 @@ export function makeDriveAgentTool(
       mode: permissionMode,
       title: title ?? summarizePrompt(prompt, 40),
       ...(ctx?.requestDelegatedToolApproval
-        ? { requestApproval: ctx.requestDelegatedToolApproval, openApprovalScope: ctx.openDelegatedApprovalScope }
+        ? {
+            requestApproval: ctx.requestDelegatedToolApproval,
+            openApprovalScope: ctx.openDelegatedApprovalScope,
+          }
         : {}),
       stop: () => stopRun(),
       ...(options.startPermissionPrompt ? { startPrompt: options.startPermissionPrompt } : {}),
@@ -1383,6 +1403,7 @@ export function makeDriveAgentTool(
       stopRun = () => abortController.abort();
       const tracked = trackBackgroundRun({
         sessionId,
+        observeOnly,
         label,
         title,
         permissions,
@@ -1408,12 +1429,15 @@ export function makeDriveAgentTool(
         const lifecycle = safeFinalizeDriveWorktree(managedWorktree);
         return appendLifecycleNote(tracked.error, lifecycle);
       }
-      ctx?.runYield?.request("background_notification");
+      if (!observeOnly) ctx?.runYield?.request("background_notification");
       return [
         resumeNote,
-        `已在后台启动 ${cliName}（jobId ${tracked.jobId}）。完成后会通知你结果，无需轮询。`,
+        observeOnly
+          ? `已在后台启动 ${cliName}（jobId ${tracked.jobId}）。继续其他工作，或将 work_ref 交给 WaitBackground。`
+          : `已在后台启动 ${cliName}（jobId ${tracked.jobId}）。完成后会通知你结果，无需轮询。`,
+        tracked.workRef && `work_ref: ${tracked.workRef}`,
         permissionNote,
-        ...(externalRuntime
+        ...(externalRuntime && !observeOnly
           ? [
               "不要在本地重复执行已委派的任务。还有不依赖它的其他工作就继续做；没有的话再结束当前回复，等待完成通知触发续接。",
             ]
@@ -1537,6 +1561,7 @@ export function makeDriveAgentTool(
       return [
         resumeNote,
         `${cliName} foreground run exceeded ${foregroundHandoffMs}ms; moved it to background (jobId ${tracked.jobId}). Completion will notify this session, so do not poll.`,
+        tracked.workRef && `work_ref: ${tracked.workRef}`,
         permissionNote,
         worktreeStartNote(managedWorktree),
       ]
@@ -1794,6 +1819,7 @@ async function cancelDriveAgentJob(jobId: string | undefined): Promise<string> {
   const finalText = `DriveAgent job ${jobId} cancelled by DriveAgentJobs.`;
   const ok = await backgroundJobRegistry.cancel(jobId, { finalText });
   if (!ok) return `Failed to cancel DriveAgent job ${jobId}.`;
+  if (job.observeOnly) return `DriveAgent job ${jobId} cancellation requested.`;
   notificationQueue.enqueue(
     {
       agentId: jobId,
@@ -1930,6 +1956,7 @@ export const driveClaudeCodeToolDef: ToolDefinition = {
       additionalReadDirs: (driveAgentToolDef.inputSchema as any).properties.additionalReadDirs,
       permissionMode: (driveAgentToolDef.inputSchema as any).properties.permissionMode,
       background: (driveAgentToolDef.inputSchema as any).properties.background,
+      background_behavior: (driveAgentToolDef.inputSchema as any).properties.background_behavior,
     },
     required: ["prompt"],
   },

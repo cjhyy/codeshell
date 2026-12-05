@@ -4,6 +4,7 @@ export type UsagePurpose =
   | "main"
   | "aux_summary"
   | "tool_summary"
+  | "focus_summary"
   | "goal_judge"
   | "title"
   | "context_package"

@@ -8,8 +8,12 @@
  * project's sandbox config applies to that project.
  */
 import { describe, test, expect } from "bun:test";
-import { resolveSandboxConfig } from "./sandbox-config.js";
+import { resolveSandboxConfig as resolveSandboxPolicy } from "./sandbox-config.js";
 import { defaultSandboxConfig } from "../tool-system/sandbox/index.js";
+
+function resolveSandboxConfig(...args: Parameters<typeof resolveSandboxPolicy>) {
+  return resolveSandboxPolicy(...args).config;
+}
 
 // Signature: resolveSandboxConfig(config, projectSandbox, globalSandbox, headless)
 // Priority: config > project(有mode) > global(有mode) > per-run default.

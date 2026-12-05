@@ -751,6 +751,9 @@ jobs:
         run: xvfb-run -a node scripts/run-isolated-node-smoke.mjs --private-keyring packages/desktop/scripts/e2e-desktop-host-stream.mjs
       - name: Task center refresh and recovery in real Electron
         run: xvfb-run -a node scripts/run-isolated-node-smoke.mjs --private-keyring packages/desktop/scripts/e2e-task-inbox-sources.mjs
+      - name: Focus session links, usage, and visibility
+        timeout-minutes: 4
+        run: xvfb-run -a node scripts/run-isolated-node-smoke.mjs --private-keyring packages/desktop/scripts/e2e-focus-items.mjs
       - name: Scheduled Host Engine streams while Main is busy
         timeout-minutes: 4
         run: xvfb-run -a node scripts/run-isolated-node-smoke.mjs --private-keyring packages/desktop/scripts/e2e-hosted-automation.mjs
@@ -839,6 +842,8 @@ jobs:
         run: |
           bun run --filter '@cjhyy/code-shell-link' build
           bun run --filter '@cjhyy/code-shell-core' build
+      - name: Verify packaging archives and Windows native headers
+        run: node scripts/run-bun-test-shard.mjs --timeout 30000 packages/desktop/scripts/build-archive-dependencies.test.ts
       - name: Verify native plugin process recovery with real Windows PIDs
         run: node scripts/run-bun-test-shard.mjs --timeout 30000 -t "an orphan left by an exited worker|another worker starting|reaping never signals" packages/core/src/plugin-runtime/process.test.ts
       - name: windows-port unit suites

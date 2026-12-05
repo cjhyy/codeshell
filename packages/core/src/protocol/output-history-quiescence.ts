@@ -42,7 +42,7 @@ export async function closeIdleOutputHistorySession(
     session?.isBusy() ||
     session?.pendingApprovals.size ||
     deps.pendingStarts ||
-    deps.mailbox.getSnapshot(sessionId).length ||
+    deps.mailbox.hasPendingDelivery(sessionId) ||
     listBackgroundWorkForUI(sessionId).some((entry) =>
       ["starting", "running", "cancelling", "unknown"].includes(
         entry.kind === "shell" ? entry.shell.status : entry.status,

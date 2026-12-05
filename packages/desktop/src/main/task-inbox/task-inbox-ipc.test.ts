@@ -12,7 +12,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-function setup() {
+function setup(focus?: Parameters<typeof registerTaskInboxIpc>[6]) {
   const handlers = new Map<string, (...args: any[]) => any>();
   const sent: unknown[] = [];
   const sender = {
@@ -51,7 +51,15 @@ function setup() {
     handle: (channel: string, handler: any) => handlers.set(channel, handler),
     removeHandler: (channel: string) => handlers.delete(channel),
   } as unknown as IpcMain;
-  const dispose = registerTaskInboxIpc(ipc, () => [window], service);
+  const dispose = registerTaskInboxIpc(
+    ipc,
+    () => [window],
+    service,
+    undefined,
+    undefined,
+    undefined,
+    focus,
+  );
   return {
     handlers,
     event,
@@ -71,6 +79,36 @@ function setup() {
 }
 
 describe("task inbox private IPC", () => {
+  test("Focus and ordinary intents share the authenticated task inbox entry point", async () => {
+    const commands: unknown[] = [];
+    const state = setup({
+      async call(command) {
+        commands.push(command);
+        return { items: [] };
+      },
+      summarize: async () => { throw Error("Unexpected Focus summary"); },
+      usage: async () => { throw Error("Unexpected Focus usage"); },
+      authorize: async () => false,
+    });
+    const handle = state.handlers.get("taskInbox:intent")!;
+    const request = { type: "focus", operation: "items", input: { type: "list" } };
+    expect([...state.handlers.keys()].some((name) => name.startsWith("taskInbox:focus"))).toBe(false);
+    expect(() => handle({ ...state.event, senderFrame: {} }, request)).toThrow(
+      "application window",
+    );
+    expect(() => handle(state.event, { ...request, operation: "constructor" })).toThrow(
+      "Focus operation is unavailable",
+    );
+    expect(() => handle(state.event, { ...request, owner: 7 })).toThrow(
+      "Invalid Focus task inbox request",
+    );
+    expect(commands).toEqual([]);
+    expect(await handle(state.event, request)).toEqual({ items: [] });
+    expect(commands).toEqual([{ type: "list" }]);
+    expect(await handle(state.event, { type: "clear" })).toEqual({ status: "ok" });
+    state.dispose();
+  });
+
   test("rejects guests, unknown senders and closed windows before reconciling", () => {
     const state = setup();
     const list = state.handlers.get("taskInbox:list")!;

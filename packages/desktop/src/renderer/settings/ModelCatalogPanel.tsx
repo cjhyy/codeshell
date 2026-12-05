@@ -620,6 +620,7 @@ function EntryForm({
             options={[
               { value: "", label: t("settingsX.catalog.protocolNone") },
               { value: "openai-compat", label: "openai-compat" },
+              { value: "openai-responses", label: "OpenAI Responses" },
               { value: "anthropic-style", label: "anthropic-style" },
             ]}
           />

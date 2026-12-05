@@ -32,6 +32,7 @@ export type {
   PermissionDecision,
   PermissionMode,
   PermissionRule,
+  RunPermissionProfile,
   TurnPhase,
   TurnResult,
   TerminalReason,

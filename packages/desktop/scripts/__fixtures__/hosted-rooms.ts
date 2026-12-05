@@ -13,6 +13,8 @@ import {
 import { PrivateHostPeer, type PrivatePort } from "../../src/host/native-peer.js";
 import { hostedRooms } from "../../src/host/rooms/service.js";
 import { NativeRooms } from "../../src/main/desktop-host/rooms-client.js";
+import type { DesktopHostIdentity } from "../../src/shared/desktop-host-protocol.js";
+import { roomWorkbenchKey } from "../../src/shared/workbench-rooms.js";
 
 const root = realpathSync.native(process.argv[2]!);
 const cwd = join(root, ".code-shell", "no-repo");
@@ -20,6 +22,13 @@ const journal = join(root, "activity.jsonl");
 const text = (message: string) => appendFileSync(journal, message + "\n");
 const observed = () => readFileSync(journal, "utf8").trim().split("\n");
 const here = fileURLToPath(import.meta.url);
+type WorkbenchAction = Parameters<ReturnType<typeof hostedRooms>["workbench"]>[0];
+const workbenchIdentity = (frameGeneration: number): DesktopHostIdentity => ({
+  windowKind: "workbench",
+  webContentsId: 18,
+  frameToken: "fixture",
+  frameGeneration,
+});
 function port(channel: NodeJS.Process | ChildProcess): PrivatePort {
   return {
     send: (value) => channel.send!(value as object),
@@ -42,7 +51,20 @@ async function until(ok: () => boolean) {
 if (process.argv[3] === "utility") {
   const peer = new PrivateHostPeer(
     port(process),
-    (method, input, signal) => rooms.run(method, input, signal),
+    (method, input, signal) => {
+      if (method !== "fixture/workbench") return rooms.run(method, input, signal);
+      const { caller, action } = input as { caller: DesktopHostIdentity; action: WorkbenchAction };
+      return rooms.workbench(
+        action,
+        {
+          id: caller.webContentsId,
+          key: roomWorkbenchKey(caller),
+          identity: caller,
+          assertCurrent: () => signal.throwIfAborted(),
+        },
+        signal,
+      );
+    },
     () => {
       rooms.close();
       process.exit();
@@ -133,10 +155,16 @@ if (process.argv[3] === "utility") {
     dialogShown = resolve;
   });
   let doc = new AbortController();
-  const sender = { sender: { id: 18 } } as Electron.IpcMainInvokeEvent;
+  let generation = 1;
   let peer: PrivateHostPeer;
+  const desktop = (action: WorkbenchAction) =>
+    peer.call("fixture/workbench", { caller: workbenchIdentity(generation), action }, doc.signal);
   const rooms = new NativeRooms(() => peer, {
-    document: () => doc.signal,
+    workbenchDocument(identity) {
+      if (roomWorkbenchKey(identity) !== roomWorkbenchKey(workbenchIdentity(generation)))
+        throw Error("Workbench was revoked");
+      return doc.signal;
+    },
     listBackground: async () => [],
     projects: async () => {},
     remote: {
@@ -189,11 +217,10 @@ if (process.argv[3] === "utility") {
     rooms.phone({ ...e, deviceId: "phone", viewerId: "view" } as Parameters<
       NativeRooms["phone"]
     >[0]);
-  const list = () =>
-    rooms.desktop(sender, { op: "list" }) as Promise<Array<{ id: string; open: boolean }>>;
+  const list = () => desktop({ op: "list" }) as Promise<Array<{ id: string; open: boolean }>>;
   let child = start();
   try {
-    const room = (await rooms.desktop(sender, {
+    const room = (await desktop({
       op: "create",
       input: { cwd, name: "fixture" },
     })) as { id: string };
@@ -204,7 +231,7 @@ if (process.argv[3] === "utility") {
     // Desktop is already waiting in a room that this phone has never opened.
     rooms.left("view");
     valid = false;
-    await rooms.desktop(sender, { op: "send", roomId: room.id, text: "needs-review" });
+    await desktop({ op: "send", roomId: room.id, text: "needs-review" });
     await until(() =>
       output.some((e) => e.type === "ccRoom.approvalRequest" && e.req.requestId === "offline-card"),
     );
@@ -239,7 +266,7 @@ if (process.argv[3] === "utility") {
     };
     assert.deepEqual((await inspect(room.id))?.input, { file_path: "private-test-path" });
     assert.equal(await inspect("different-room"), undefined);
-    await rooms.desktop(sender, {
+    await desktop({
       op: "respond",
       roomId: room.id,
       requestId: "offline-card",
@@ -251,8 +278,8 @@ if (process.argv[3] === "utility") {
     await phone(packet);
     await phone(packet);
     assert.equal(observed().filter((l) => l === "send first").length, 1);
-    await rooms.desktop(sender, { op: "close", roomId: room.id });
-    const opening = rooms.desktop(sender, {
+    await desktop({ op: "close", roomId: room.id });
+    const opening = desktop({
       op: "openSession",
       kind: "claude-code",
       mode: "bypassPermissions",
@@ -262,13 +289,16 @@ if (process.argv[3] === "utility") {
     // An authorization failure before the native dialog should report the actual error.
     await Promise.race([
       dialog,
-      opening.then(() => { throw Error("Room opened without approval"); }),
+      opening.then(() => {
+        throw Error("Room opened without approval");
+      }),
     ]);
     const cancelled = assert.rejects(opening);
     doc.abort();
     await cancelled;
     assert.equal(observed().includes("start bypassPermissions"), false);
     doc = new AbortController();
+    generation++;
     const request = phone({
       type: "ccRoom.openSession",
       kind: "claude-code",
@@ -313,13 +343,13 @@ if (process.argv[3] === "utility") {
         (e) => e.type === "room.error" && e.clientMessageId === "uncertain-once" && e.uncertain,
       ),
     );
-    const linked = (await rooms.desktop(sender, {
+    const linked = (await desktop({
       op: "linked",
       cwd,
       sessionId,
       kind: "claude-code",
     })) as { roomId: string };
-    const snapshot = (await rooms.desktop(sender, {
+    const snapshot = (await desktop({
       op: "subscribe",
       roomId: linked.roomId,
       sessionId,
@@ -344,7 +374,7 @@ if (process.argv[3] === "utility") {
     await exit;
     child = start();
     await until(() => count() > before);
-    await rooms.desktop(sender, { op: "unsubscribe", roomId: linked.roomId });
+    await desktop({ op: "unsubscribe", roomId: linked.roomId });
     await phone({ ...packet, clientMessageId: "busy", text: "keep-busy", queue: true });
     await phone({ ...packet, clientMessageId: "pending", text: "awaiting-human", queue: true });
     const queues = () =>

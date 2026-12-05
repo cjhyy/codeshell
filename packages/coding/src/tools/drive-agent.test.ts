@@ -22,6 +22,53 @@ import { makeDriveClaudeCodeTool as mkBg } from "./drive-agent.js";
 import { ExternalAgentSessionStore } from "../cc-orchestrator/external-agent-session-store.js";
 import { CODING_TOOLS } from "../index.js";
 
+it("publishes an exact observed DriveAgent receipt without asking the parent to yield", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "drive-observed-"));
+  const sessionId = "drive-observed-fixture";
+  try {
+    const tool = makeDriveAgentTool(async () => ({
+      sessionId: "observed-cli",
+      finalText: "confirmed result",
+      isError: false,
+      exitCode: 0,
+      lines: [],
+    }));
+    const output = await tool(
+      {
+        prompt: "finish the queued check",
+        cli: "codex",
+        background_behavior: "observe_only",
+      },
+      {
+        cwd,
+        sessionId,
+        runYield: {
+          request: () => {
+            throw new Error("observation must not request a model follow-up");
+          },
+          peek: () => false,
+          consume: () => false,
+        },
+      },
+    );
+    const reference = /^work_ref: (\S+)$/m.exec(output)?.[1];
+    expect(reference).toBeDefined();
+    const deadline = Date.now() + 3_000;
+    while (!notificationQueue.observedResult(sessionId, reference!) && Date.now() < deadline) {
+      await Bun.sleep(10);
+    }
+    expect(notificationQueue.observedResult(sessionId, reference!)).toMatchObject({
+      payload: { workKind: "cc", status: "completed", finalText: "confirmed result" },
+    });
+    expect(notificationQueue.getSnapshot(sessionId)).toHaveLength(1);
+    expect(notificationQueue.drainAll(sessionId)).toEqual([]);
+  } finally {
+    backgroundJobRegistry.dropForSession(sessionId);
+    notificationQueue.reset(sessionId);
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 function legacyDriveJobListLine(job: BackgroundJobEntry): string {
   const files = job.changedFiles ?? [];
   const changedFiles =
@@ -649,14 +696,21 @@ describe("DriveClaudeCode alias (back-compat)", () => {
         undefined,
         { foregroundHandoffMs: 1 },
       );
+      const context = {
+        cwd: process.cwd(),
+        sessionId: "S-EXTERNAL-BG",
+        externalRuntime: true,
+        externalRuntimeBackgroundDelivery: true,
+      };
+      const observeOnly = await tool(
+        { prompt: "research", cli: "codex", background_behavior: "observe_only" },
+        context,
+      );
+      expect(observeOnly).toContain("requires a native background run");
+      expect(backgroundJobRegistry.hasRunningForSession(context.sessionId)).toBe(false);
       const output = await tool(
         { prompt: "research", cli: "codex", cwd: process.cwd(), background: true },
-        {
-          cwd: process.cwd(),
-          sessionId: "S-EXTERNAL-BG",
-          externalRuntime: true,
-          externalRuntimeBackgroundDelivery: true,
-        } as any,
+        context,
       );
       expect(output).toContain("jobId");
       expect(output).toContain("等待完成通知触发续接");

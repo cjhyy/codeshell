@@ -2051,6 +2051,7 @@ export interface CodeshellApi
   compactSession(
     sessionId: string,
   ): Promise<{ type: "compact"; data: { before: number; after: number; strategy: string } }>;
+  readRunPermissionProfile(sessionId: string): Promise<import("@cjhyy/code-shell-core").RunPermissionProfile | null>;
   uninstallPlugin(
     pluginName: string,
     marketplaceName: string,
@@ -2569,6 +2570,7 @@ export interface CodeshellApi
     unsubscribeTranscript(roomId: string): Promise<void>;
     closeSession(roomId: string): Promise<void>;
     onTranscriptRecovery(cb: (event: { roomId: string; message: string }) => void): () => void;
+    onTranscriptResumed?(cb: (roomId: string) => void): () => void;
     onRoomMessage(cb: (env: { roomId: string; msg: unknown }) => void): () => void;
     onApprovalRequest(
       cb: (req: {
@@ -2743,7 +2745,7 @@ export interface CatalogEntry {
   id: string;
   tag: "text" | "image" | "video" | "audio" | "speech";
   adapterKind: string;
-  protocol?: "openai-compat" | "anthropic-style";
+  protocol?: "openai-compat" | "openai-responses" | "anthropic-style";
   shape?: "generic-sync" | "fal-queue";
   displayName: string;
   description: string;

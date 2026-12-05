@@ -43,6 +43,7 @@ const defaults = {
   enqueueSteer: unexpected("enqueueSteer"),
   unsteer: unexpected("unsteer"),
   setInjectCredential: () => {},
+  allowsBackgroundReadiness: () => false,
   isHeadless: () => true,
   sessionExistsOnDisk: unexpected("sessionExistsOnDisk"),
   forkSession: unexpected("forkSession"),

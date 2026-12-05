@@ -4,7 +4,8 @@ import { isAbsolute, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ToolContext } from "./context.js";
 import { canonicalKey, canonicalPath } from "../workspace/canonical-key.js";
-import { installMcpFormElicitation } from "./mcp-form-elicitation.js";
+import { installMcpElicitation, type McpElicitationMode } from "./mcp-form-elicitation.js";
+import { getMcpUrlOpener } from "./mcp-url-opener.js";
 
 export type McpWorkspaceScope = Pick<ToolContext, "cwd" | "workspace" | "signal" | "askUser">;
 
@@ -33,17 +34,29 @@ export function mcpConnectionScope(scope?: McpWorkspaceScope): McpConnectionScop
 /** Roots stay immutable for the lifetime of a connection. Different root sets
  * use different transports, so concurrent sessions never borrow each other's
  * filesystem authority or depend on a racing roots/list_changed notification. */
-export function createWorkspaceMcpClient(scope: McpConnectionScope, serverName?: string): Client {
-  const form = Boolean(serverName && scope.elicitationRunId);
+export function createWorkspaceMcpClient(
+  scope: McpConnectionScope,
+  interactive?: { name: string; mode: McpElicitationMode },
+): Client {
+  const hasOpener = Boolean(getMcpUrlOpener());
+  const enabled = scope.elicitationRunId && interactive && (interactive.mode !== "url" || hasOpener)
+    ? interactive
+    : undefined;
+  const elicitation = enabled
+    ? {
+        ...(enabled.mode !== "url" ? { form: {} } : {}),
+        ...(enabled.mode !== "form" && hasOpener ? { url: {} } : {}),
+      }
+    : undefined;
   const client = new Client(
     { name: "code-shell", version: "0.1.0" },
-    { capabilities: { roots: {}, ...(form ? { elicitation: { form: {} } } : {}) } },
+    { capabilities: { roots: {}, ...(elicitation ? { elicitation } : {}) } },
   );
   const roots = scope.roots.map((root) => ({ ...root }));
   client.setRequestHandler(ListRootsRequestSchema, async () => ({
     roots: roots.map((root) => ({ ...root })),
   }));
-  if (form) installMcpFormElicitation(client, serverName!);
+  if (enabled) installMcpElicitation(client, enabled.name, enabled.mode);
   return client;
 }
 

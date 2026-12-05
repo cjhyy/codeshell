@@ -1352,6 +1352,7 @@ export class SessionManager {
         status: "active" as const,
         lastCompletionKind: undefined,
         lastModelStop: undefined,
+        runPermissionProfile: undefined,
         turnSeq: (latest.turnSeq ?? 0) + 1,
       } satisfies SessionStateFieldPatch;
       Object.assign(latest, runFields);

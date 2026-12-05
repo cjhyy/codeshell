@@ -13,16 +13,29 @@
 
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { zodToJsonSchema } from "zod-to-json-schema";
+import { z } from "zod";
 import { SettingsSchema } from "./schema.js";
 
 /**
- * Generate the JSON Schema for the settings object. The `name` option makes
- * the root a `$ref` into `definitions.CodeShellSettings`, which is the shape
- * editors expect when wiring up `$schema`.
+ * Generate the JSON Schema for the settings object. Keep the named draft-7 definition used by existing editor references.
  */
 export function settingsJsonSchema(): Record<string, unknown> {
-  return zodToJsonSchema(SettingsSchema, { name: "CodeShellSettings" }) as Record<string, unknown>;
+  const { $schema, ...settings } = z.toJSONSchema(SettingsSchema, {
+    target: "draft-07",
+    io: "input",
+    unrepresentable: "any",
+    override({ zodSchema, jsonSchema }) {
+      // Editors flag misspelled keys in sections which strip them during parsing.
+      const definition = zodSchema._zod.def;
+      if (definition.type === "object" && !definition.catchall)
+        jsonSchema.additionalProperties = false;
+    },
+  });
+  return {
+    $schema,
+    $ref: "#/definitions/CodeShellSettings",
+    definitions: { CodeShellSettings: settings },
+  };
 }
 
 /**

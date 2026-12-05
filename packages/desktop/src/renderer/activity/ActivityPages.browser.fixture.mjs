@@ -27,6 +27,7 @@ import { LogsView } from "./logs/LogsView";
 import { ApprovalsView } from "./approvals/ApprovalsView";
 import { SessionsView } from "./sessions/SessionsView";
 import { TaskInboxPage } from "./task-inbox/TaskInboxPage";
+import { FocusPage } from "./task-inbox/FocusPage";
 import { I18nProvider } from "./i18n/I18nProvider";
 const root = createRoot(document.getElementById("root"));
 window.fixture = { calls: [], logMode: "ready", failApproval: false, copied: "" };
@@ -52,7 +53,11 @@ window.codeshell = {
     return { items: [{ kind: "user", text: "Historical transcript from original storage" }], loadedBytes: options.maxBytes, hasMore: options.maxBytes < 1048576 };
   },
   listRuns: async () => [run], getRun: async () => ({ ...run, checkpoints: [], artifacts: [], events: [] }),
-  taskInbox: { list: async () => ({ version: 1, errors: [], records: [{ schemaVersion: 1, taskKey: "job:1", source: "background-job", sourceId: "1", title: "Original task", status: "done", summary: "Full task summary", artifacts: [], capabilities: ["open"], createdAt: 1800000000000, updatedAt: 1800000000010, sourceRevision: "r1" }] }), onChanged: () => () => {}, act: async () => ({ status: "ok" }) },
+  taskInbox: {
+    focus: async () => ({ items: [{ id: "fixture-focus", title: "Fixture Focus item", taskKeys: [], checklist: [], revision: 1, updatedAt: 1800000000010 }] }),
+    focusView: async (id, visible) => { window.fixture.calls.push(["focusView", id, visible]); },
+    focusSummary: async () => ({ summaries: [], suggestions: [] }),
+    list: async () => ({ version: 1, errors: [], records: [{ schemaVersion: 1, taskKey: "job:1", source: "background-job", sourceId: "1", title: "Original task", status: "done", summary: "Full task summary", artifacts: [], capabilities: ["open"], createdAt: 1800000000000, updatedAt: 1800000000010, sourceRevision: "r1" }] }), onChanged: () => () => {}, act: async () => ({ status: "ok" }) },
 };
 function App() {
   const [page, setPage] = useState("logs");
@@ -64,7 +69,7 @@ function App() {
         window.fixture.calls.push(["decide", env.requestId]);
         if (window.fixture.failApproval) throw new Error("Owned approval failure");
         setQueue([]);
-      }} /> : page === "sessions" ? <SessionsView onOpenSession={async id => { window.fixture.calls.push(["open", id]); }} /> : <TaskInboxPage onOpenTaskInboxRecord={async () => {}} />}
+      }} /> : page === "sessions" ? <SessionsView onOpenSession={async id => { window.fixture.calls.push(["open", id]); }} /> : page === "focus" ? <FocusPage /> : <TaskInboxPage onOpenTaskInboxRecord={async () => {}} />}
     </AppMainView>
   </div>;
 }
@@ -119,14 +124,14 @@ try {
         console.error("Activity browser error:", error.message);
       });
       await page.route("**/*", (route) =>
-        route.request().url() === "http://codeshell-activity.test/"
+        route.request().url() === "https://codeshell-activity.test/"
           ? route.fulfill({
               contentType: "text/html",
               body: '<style>html,body,#root{height:100%;overflow:hidden}</style><div id="root"></div>',
             })
           : route.abort(),
       );
-      await page.goto("http://codeshell-activity.test/");
+      await page.goto("https://codeshell-activity.test/");
       await page.addStyleTag({ content: css });
       await page.addScriptTag({ content: bundle.outputFiles[0].text });
       await page.evaluate((lang) => window.mount(lang), lang);
@@ -186,10 +191,11 @@ try {
 
       const routes =
         lang === "zh"
-          ? ["用量", "执行观测", "后台工作", "会话管理", "审批记录", "诊断日志"]
+          ? ["用量", "执行观测", "Focus", "后台工作", "会话管理", "审批记录", "诊断日志"]
           : [
               "Usage",
               "Execution traces",
+              "Focus",
               "Background work",
               "Conversations",
               "Approvals",
@@ -197,7 +203,6 @@ try {
             ];
       // Use the actual navigation labels from the translated production tree.
       const navButtons = await nav.getByRole("button").all();
-      assert.equal(navButtons.length, 6, "Only current activity pages are reachable");
       assert.deepEqual(await nav.getByRole("button").allTextContents(), routes);
       for (let index = 0; index < navButtons.length; index += 1) {
         const button = navButtons[index];
@@ -220,6 +225,12 @@ try {
           path: path.join(output, `${lang}-${viewport.width}-${index}.png`),
         });
         cases.push({ lang, viewport, label });
+        if (label === "Focus") {
+          await page.getByRole("button", { name: "Fixture Focus item" }).waitFor();
+          await page.waitForFunction(() =>
+            window.fixture.calls.some(([operation, , visible]) => operation === "focusView" && visible),
+          );
+        }
         if (label === (lang === "zh" ? "会话管理" : "Conversations")) {
           await page
             .getByRole("button", { name: lang === "zh" ? "查看记录" : "View record", exact: true })

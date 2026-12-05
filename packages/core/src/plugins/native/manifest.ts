@@ -120,7 +120,7 @@ export const NativePluginManifest = z
         background: z.boolean().default(false),
       })
       .strict()
-      .default({}),
+      .prefault({}),
     coreCapabilities: uniqueList(z.string().regex(CAPABILITY_NAME), 16),
     hostCapabilities: uniqueList(z.string().regex(CAPABILITY_NAME), 32),
     /** A Panel App this plugin works with. A soft link: it is installed and approved separately. */

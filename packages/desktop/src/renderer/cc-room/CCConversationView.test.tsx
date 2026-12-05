@@ -834,6 +834,10 @@ describe("CCConversationView asynchronous recovery", () => {
             receive.recovery = cb;
             return off;
           },
+          onTranscriptResumed: (cb: (...args: any[]) => void) => {
+            receive.resumed = cb;
+            return off;
+          },
           onRoomMessage: (cb: (...args: any[]) => void) => {
             receive.message = cb;
             return off;
@@ -892,6 +896,34 @@ describe("CCConversationView asynchronous recovery", () => {
   }
 
   const enter = { key: "Enter", shiftKey: false, preventDefault() {} };
+
+  test("a resumed transcript reads persisted messages even when no live event arrived", async () => {
+    let persisted = false;
+    const reads: number[] = [];
+    const receive = installRoomApi({
+      subscribeTranscript: async () => ({ active: true, messages: [], roomCursor: 5 }),
+      roomHistoryPage: async (_roomId: string, { sinceSeq = 0 }: { sinceSeq?: number }) => {
+        reads.push(sinceSeq);
+        return {
+          snapshotId: "fixture",
+          throughSeq: persisted ? 6 : sinceSeq,
+          messages: persisted
+            ? [{ seq: 6, from: "user", type: "text", text: "persisted before disconnect" }]
+            : [],
+          complete: true,
+        };
+      },
+    });
+    const container = await mount();
+    expect(reads).toEqual([5]);
+    persisted = true;
+    await act(async () => {
+      receive.resumed("room");
+      await flushMicrotasks();
+    });
+    expect(reads).toEqual([5, 5]);
+    expect(renderedText(container)).toContain("persisted before disconnect");
+  });
 
   test("typing in the composer does not re-measure the history scroll", async () => {
     installRoomApi({

@@ -17,7 +17,7 @@ const LinkSourceConfigSchema = z
   .object({
     providerId: z.string().min(1).max(64),
     action: z.string().min(1).max(128),
-    params: z.record(z.unknown()).default({}),
+    params: z.record(z.string(), z.unknown()).default({}),
   })
   .strict();
 

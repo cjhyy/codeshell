@@ -53,7 +53,7 @@ type MobileShellOptions = Required<
 > & {
   host: Pick<
     ReturnType<typeof createDesktopHost>,
-    "remote" | "im" | "callBusiness" | "documentSignal" | "setRemoteTerminals"
+    "remote" | "im" | "callBusiness" | "documentSignal" | "workbenchDocumentSignal" | "setRemoteTerminals"
   >;
   mainDirectory: string;
   mainWindows: Set<BrowserWindow>;
@@ -259,9 +259,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     registerIpc() {
       registerRoomsIpc({
         readCcRoom: desktopHost.callBusiness,
-        roomHistory,
         mainWindows,
-        hostedRooms,
         mobileOrchestrator,
       });
       return registerMobileRemoteIpc({

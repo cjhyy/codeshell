@@ -17,7 +17,6 @@
 #   packages/tui/src/cli/commands/run.ts     — headless CLI; wraps in createInProcessClient
 #   packages/core/src/run/EngineRunner.ts    — RunManager runner; wraps in createInProcessClient
 #   packages/core/src/cli/agent-server-stdio.ts — stdio worker; wraps engines in AgentServer
-#   packages/core/src/cli/agent-server-tcp.ts   — TCP worker; same seed+AgentServer bootstrap as stdio
 #   packages/desktop/src/main/dream-service.ts  — desktop seed Engine for runDreamConsolidation (memory tools)
 #   packages/desktop/src/main/automation-host.ts — desktop unattended automation run (headless engine)
 #   *.test.ts / __tests__/**                 — tests need direct Engine construction
@@ -46,7 +45,6 @@ violations=$(
   | grep -v "/packages/tui/src/cli/commands/run.ts:" \
   | grep -v "/packages/core/src/run/EngineRunner.ts:" \
   | grep -v "/packages/core/src/cli/agent-server-stdio.ts:" \
-  | grep -v "/packages/core/src/cli/agent-server-tcp.ts:" \
   | grep -v "/packages/desktop/src/main/dream-service.ts:" \
   | grep -v "/packages/desktop/src/main/automation-host.ts:" \
   | grep -vE "\.test\.tsx?:" \

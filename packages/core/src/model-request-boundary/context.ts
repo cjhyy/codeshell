@@ -46,7 +46,7 @@ interface LogicalCall {
 }
 interface ProviderProjection {
   call: LogicalCall;
-  kind: "openai-chat" | "anthropic-messages";
+  kind: "openai-chat" | "openai-responses" | "anthropic-messages";
   expectedDigest: string;
 }
 const logicalCalls = new AsyncLocalStorage<LogicalCall>();
@@ -191,7 +191,7 @@ export function requestBoundaryFetch(
         Array.isArray(body) ||
         typeof body !== "object" ||
         body.model !== call.binding.model ||
-        !Array.isArray(body.messages) ||
+        !Array.isArray(projection.kind === "openai-responses" ? body.input : body.messages) ||
         // The wire prehash below is this same digest; the projection already
         // holds it, so the body is canonicalized once here.
         canonicalDigest(body) !== projection.expectedDigest
@@ -200,13 +200,15 @@ export function requestBoundaryFetch(
     } catch {
       return fail("projection");
     }
-    const messages = body.messages as Array<Record<string, unknown>>;
+    const messages = (projection.kind === "openai-responses" ? body.input : body.messages) as Array<
+      Record<string, unknown>
+    >;
     const system =
-      projection.kind === "openai-chat"
+      projection.kind !== "anthropic-messages"
         ? messages.filter((message) => message.role === "system" || message.role === "developer")
         : (body.system ?? []);
     const conversation =
-      projection.kind === "openai-chat"
+      projection.kind !== "anthropic-messages"
         ? messages.filter((message) => message.role !== "system" && message.role !== "developer")
         : messages;
     let signatures: Awaited<ReturnType<ModelRequestSigner["sign"]>>;

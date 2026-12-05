@@ -2,34 +2,13 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { IpcMainInvokeEvent, WebContents } from "electron";
 import type { TaskInboxBackgroundEntry } from "../task-inbox/task-inbox-sources.js";
-import { workbenchRoomActions } from "../../host/rooms/workbench.js";
-import { registerLinkedSessionObservationIpc } from "./linked-session-observation-ipc.js";
+import { workbenchRoomActions, type WorkbenchRoomCall } from "../../host/rooms/workbench.js";
 
 const roots: string[] = [];
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
-
-function sender(id: number) {
-  let destroyed = false;
-  const cleanup: Array<() => void> = [];
-  const content = {
-    id,
-    mainFrame: {},
-    isDestroyed: () => destroyed,
-    once: (_name: string, listener: () => void) => cleanup.push(listener),
-  } as unknown as WebContents;
-  return {
-    event: { sender: content, senderFrame: content.mainFrame } as IpcMainInvokeEvent,
-    window: { webContents: content, isDestroyed: () => destroyed },
-    destroy() {
-      destroyed = true;
-      cleanup.splice(0).forEach((listener) => listener());
-    },
-  };
-}
 
 async function fixture() {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), "linked-observation-ipc-")));
@@ -47,9 +26,6 @@ async function fixture() {
     cli: "codex",
     externalSessionId: "thread-1",
   };
-  const owner = sender(10);
-  const windows = [owner.window];
-  const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: any[]) => any>();
   const calls = {
     open: [] as unknown[][],
     takeover: [] as unknown[][],
@@ -100,52 +76,45 @@ async function fixture() {
     () => list(),
     { readLocal: () => local, requirePath: (value) => requirePath(value) },
   );
-  const owned = new WeakMap<WebContents, string>();
-  registerLinkedSessionObservationIpc(
-    { handle: (name, fn) => void handlers.set(name, fn) },
-    async (event, call) => {
-      const sender = event.sender;
-      if (
-        !windows.some((w) => !w.isDestroyed() && w.webContents === sender) ||
-        event.senderFrame !== sender.mainFrame
-      )
-        throw Error("requires an application window");
-      const key = owned.get(sender) ?? "desktop:" + sender.id;
-      if (!owned.has(sender)) {
-        owned.set(sender, key);
-        sender.once("destroyed", () => actions.release(key));
-      }
-      return actions.run(call, {
-        id: sender.id,
-        key,
-        assertCurrent() {
-          if (sender.isDestroyed()) throw Error("window was closed");
-        },
-      });
-    },
-  );
-  const invoke = (channel: string, event: IpcMainInvokeEvent, ...args: unknown[]) =>
-    handlers.get(channel)!(event, ...args);
+  function document(id: number, key: string) {
+    let revoked = false;
+    return {
+      id,
+      key,
+      assertCurrent() {
+        if (revoked) throw Error("window was closed");
+      },
+      destroy() {
+        revoked = true;
+        actions.release(key);
+      },
+    };
+  }
+  const owner = document(10, "desktop:10");
+  const invoke = (action: WorkbenchRoomCall, caller = owner) => actions.run(action, caller);
+  const target = { sessionId: "thread-1", cwd, kind: "codex" } as const;
+  const roomId = "room-1";
   return {
     cwd,
     source,
     job,
     owner,
-    windows,
+    document,
+    actions,
     calls,
     invoke,
     setRegistered: (value: boolean) => (registered = value),
     setList: (value: typeof list) => (list = value),
     setLocal: (value: TaskInboxBackgroundEntry[]) => (local = value),
     setRequirePath: (value: typeof requirePath) => (requirePath = value),
-    open: (event = owner.event) =>
-      invoke("ccRoom:openLinkedSession", event, "thread-1", cwd, "codex", source),
-    subscribe: (event = owner.event) =>
-      invoke("ccRoom:subscribeTranscript", event, "room-1", cwd, "thread-1", "codex", 20),
+    open: (caller = owner) => invoke({ op: "linked", ...target, source }, caller),
+    subscribe: (caller = owner, room = roomId) =>
+      invoke({ op: "subscribe", roomId: room, ...target, limit: 20 }, caller),
+    takeOver: () => invoke({ op: "takeOver", roomId, ...target }),
   };
 }
 
-describe("linked session observation IPC registrar", () => {
+describe("linked session observation in Host", () => {
   test("opens a retained delegation when the worker cannot answer without granting takeover", async () => {
     const f = await fixture();
     f.setLocal([{ ...f.job, status: "unknown", canCancel: false }]);
@@ -154,9 +123,7 @@ describe("linked session observation IPC registrar", () => {
     });
     await expect(f.open()).resolves.toMatchObject({ status: "observing" });
     await expect(f.subscribe()).resolves.toMatchObject({ active: true });
-    await expect(
-      f.invoke("ccRoom:takeOverLinkedSession", f.owner.event, "room-1", "thread-1", f.cwd, "codex"),
-    ).rejects.toThrow("not registered");
+    await expect(f.takeOver()).rejects.toThrow("not registered");
     expect(f.calls.takeover).toEqual([]);
   });
 
@@ -166,7 +133,7 @@ describe("linked session observation IPC registrar", () => {
     f.setList(async () => {
       throw new Error("project sessions do not need a delegation lookup");
     });
-    await f.invoke("ccRoom:openLinkedSession", f.owner.event, "thread-1", f.cwd, "codex");
+    await f.open();
     expect(await f.subscribe()).toMatchObject({
       roomCursor: 7,
       approvals: [{ requestId: "approval-1" }],
@@ -181,16 +148,9 @@ describe("linked session observation IPC registrar", () => {
         limit: 20,
       },
     ]);
-    await f.invoke(
-      "ccRoom:takeOverLinkedSession",
-      f.owner.event,
-      "room-1",
-      "thread-1",
-      f.cwd,
-      "codex",
-    );
+    await f.takeOver();
     expect(f.calls.takeover).toHaveLength(1);
-    await f.invoke("ccRoom:unsubscribeTranscript", f.owner.event, "room-1");
+    await f.invoke({ op: "unsubscribe", roomId: "room-1" });
     expect(f.calls.unsubscribe).toEqual([["desktop:10", "room-1"]]);
     f.owner.destroy();
     expect(f.calls.unsubscribeSender).toEqual(["desktop:10"]);
@@ -200,45 +160,26 @@ describe("linked session observation IPC registrar", () => {
     const f = await fixture();
     await expect(f.open()).resolves.toMatchObject({ status: "observing" });
     await f.subscribe();
-    await expect(
-      f.invoke("ccRoom:takeOverLinkedSession", f.owner.event, "room-1", "thread-1", f.cwd, "codex"),
-    ).rejects.toThrow("not registered");
+    await expect(f.takeOver()).rejects.toThrow("not registered");
     expect(f.calls.takeover).toEqual([]);
-    await expect(
-      f.invoke(
-        "ccRoom:subscribeTranscript",
-        f.owner.event,
-        "room-other",
-        f.cwd,
-        "thread-1",
-        "codex",
-        20,
-      ),
-    ).rejects.toThrow();
+    await expect(f.subscribe(f.owner, "room-other")).rejects.toThrow();
     expect(f.calls.subscribe).toHaveLength(1);
   });
 
-  test("requires an application main frame for both fallback open and subscription", async () => {
+  test("another document cannot subscribe using a delegation it did not open", async () => {
     const f = await fixture();
-    const outsider = sender(11);
-    const subframe = { ...f.owner.event, senderFrame: {} } as IpcMainInvokeEvent;
-    await expect(f.open(outsider.event)).rejects.toThrow("application window");
-    await expect(f.open(subframe)).rejects.toThrow("application window");
-    expect(f.calls.open).toEqual([]);
+    const outsider = f.document(11, "desktop:11");
     await f.open();
-    await expect(f.subscribe(outsider.event)).rejects.toThrow("application window");
-    await expect(f.subscribe(subframe)).rejects.toThrow("application window");
-    f.windows.push(outsider.window);
-    await expect(f.subscribe(outsider.event)).rejects.toThrow("no matching observation");
+    await expect(f.subscribe(outsider)).rejects.toThrow("no matching observation");
     expect(f.calls.subscribe).toEqual([]);
   });
 
   test("room closure revokes observations and ends CC transcript followers", async () => {
     const f = await fixture();
-    for (const channel of ["rooms:close", "ccRoom:closeSession"]) {
+    for (const op of ["close", "end"] as const) {
       await f.open();
       await f.subscribe();
-      await f.invoke(channel, f.owner.event, "room-1");
+      await f.invoke({ op, roomId: "room-1" });
       await expect(f.subscribe()).rejects.toThrow("no matching observation");
     }
     expect(f.calls.close).toEqual(["room-1", "room-1"]);
@@ -260,9 +201,8 @@ describe("linked session observation IPC registrar", () => {
     release([f.job]);
     await expect(opening).rejects.toThrow("window was closed");
     expect(f.calls.unsubscribeSender).toEqual(["desktop:10"]);
-    const replacement = sender(10);
-    f.windows.push(replacement.window);
-    await expect(f.subscribe(replacement.event)).rejects.toThrow("no matching observation");
+    const replacement = f.document(10, "desktop:10:replacement");
+    await expect(f.subscribe(replacement)).rejects.toThrow("no matching observation");
     expect(f.calls.subscribe).toEqual([]);
   });
 
@@ -279,4 +219,33 @@ describe("linked session observation IPC registrar", () => {
     expect(f.calls.subscribe).toHaveLength(1);
     expect(f.calls.unsubscribeSender).toEqual(["desktop:10"]);
   });
+});
+
+test("direct recovery revalidates the delegate and existing room without opening a new room", async () => {
+  const f = await fixture();
+  const document = { id: 12, key: "replacement-port", assertCurrent() {} };
+  const request = {
+    op: "subscribe",
+    roomId: "room-1",
+    cwd: f.cwd,
+    sessionId: "thread-1",
+    kind: "codex",
+    limit: 20,
+    recoverySource: f.source,
+  } as const;
+  await expect(f.actions.run({ ...request, roomId: "room-other" }, document)).rejects.toThrow(
+    "recovery does not match",
+  );
+  await expect(f.actions.run(request, document)).resolves.toMatchObject({
+    active: true,
+    roomCursor: 7,
+  });
+  f.actions.release(document.key);
+  f.setList(async () => []);
+  await expect(f.actions.run(request, document)).rejects.toThrow(
+    "does not match the requested job",
+  );
+  expect(f.calls.open).toEqual([]);
+  expect(f.calls.subscribe).toHaveLength(1);
+  expect(f.calls.unsubscribeSender).toEqual([document.key]);
 });

@@ -36,6 +36,7 @@ interface RunControlHost {
 
 interface CancelHost extends RunControlHost {
   cancelRunStarts: (manager: ChatSessionManager, sessionId: string) => boolean;
+  cancelBackgroundPark?: (sessionId: string, origin?: string) => boolean;
   cancelSessionApprovals: (session: ChatSession) => void;
   cancelLegacyRun: () => boolean;
 }
@@ -74,8 +75,11 @@ export function handleCancelRequest(req: RpcRequest, host: CancelHost): void {
       return;
     }
     const session = host.chatManager.get(params.sessionId);
-    const stopped = session?.cancelActiveTurn(params.expectedClientMessageId) ?? false;
-    if (stopped && session) host.cancelSessionApprovals(session);
+    const stoppedTurn = session?.cancelActiveTurn(params.expectedClientMessageId) ?? false;
+    if (stoppedTurn && session) host.cancelSessionApprovals(session);
+    const stopped =
+      stoppedTurn ||
+      (host.cancelBackgroundPark?.(params.sessionId, params.expectedClientMessageId) ?? false);
     // A late Stop is scoped to its original turn. It must neither cancel a
     // newer start reservation nor drain queued closure/report turns.
     host.transport.send(createResponse(req.id, { ok: true, stopped }));
@@ -93,7 +97,7 @@ export function handleCancelRequest(req: RpcRequest, host: CancelHost): void {
     const manager = host.chatManager;
     const stoppedStart = host.cancelRunStarts(manager, params.sessionId);
     const s = manager.get(params.sessionId);
-    if (!s && stoppedStart) {
+    if (!s && (stoppedStart || host.cancelBackgroundPark?.(params.sessionId))) {
       host.transport.send(createResponse(req.id, { ok: true }));
       return;
     }

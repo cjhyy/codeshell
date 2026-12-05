@@ -22,6 +22,42 @@ const offBackend: SandboxBackend = {
 };
 
 describe("RunEnvironmentResolver", () => {
+  it("binds the managed Bash requirement and backend to the same resolved settings", async () => {
+    let managed = true;
+    const seen: unknown[] = [];
+    const resolver = new RunEnvironmentResolver({
+      config: () => ({ sandbox: defaultSandboxConfig("off") }) as EngineConfig,
+      settings: () => ({
+        get: () => ({}),
+        getForScope: (scope) =>
+          scope === "managed" && managed
+            ? { sandbox: { profile: "offline-shell" } }
+            : { sandbox: { mode: "off", network: "allow" } },
+      }),
+      credentialAccess: { envExposures: () => ({}) },
+      resolveBackend: async (config) => {
+        seen.push(config);
+        return offBackend;
+      },
+    });
+    const run = { cwd: "/repo", workspaceContext: legacySingleRootWorkspace("/repo"), sandboxMode: "off" as const };
+    const policy = resolver.resolveSandboxPolicy(run);
+    expect(policy).toMatchObject({
+      requestedMode: "off",
+      requestedNetwork: "allow",
+      managedOfflineShell: true,
+      config: { mode: "auto", network: "deny", profile: "offline-shell" },
+    });
+    expect(resolver.allowsBackgroundReadiness(run.cwd)).toBe(false);
+    managed = false;
+    expect(resolver.allowsBackgroundReadiness(run.cwd)).toBe(true);
+    await expect(resolver.resolveConfiguredSandbox(run.cwd, policy.config)).rejects.toMatchObject({
+      code: "SANDBOX_UNAVAILABLE",
+    });
+    expect(seen).toEqual([policy.config]);
+    expect((await resolver.resolve(run)).sandbox.name).toBe("off");
+  });
+
   it("keeps an offline shell profile across project and run overrides and refreshes the cached backend", async () => {
     let offlineEnabled = false;
     let projectAvailable = true;
