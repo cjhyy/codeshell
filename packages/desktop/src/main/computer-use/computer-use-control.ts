@@ -136,7 +136,9 @@ export interface ComputerUseControlOptions {
 
 /** The execution side of Computer Use: one gate, one activity bus, and the
  * private socket every MCP proxy uses. Independent of any character window. */
-export async function createComputerUseControl(options: ComputerUseControlOptions) {
+export function createDesktopInputControl(
+  options: Pick<ComputerUseControlOptions, "log" | "idleSeconds" | "shortcut" | "notifyStopped">,
+) {
   const gate = new InputGate();
   const bus = new ComputerActivityBus();
   const monitor = options.idleSeconds
@@ -155,7 +157,6 @@ export async function createComputerUseControl(options: ComputerUseControlOption
   const stopInput = (source: string) => {
     const wasStopped = gate.status().stopped;
     gate.stopAll();
-    options.grants?.cancelPending();
     options.log("computer_input_stopped", { source });
     if (!wasStopped) options.notifyStopped?.();
   };
@@ -204,25 +205,64 @@ export async function createComputerUseControl(options: ComputerUseControlOption
     }
   };
 
-  const server = await createCuaActivityServer({
-    grants: options.grants,
-    onOperation: (event) => {
-      monitor?.observe(event);
-      return bus.publish(event);
-    },
-    onNotice: (notice) => bus.publishNotice(notice),
-    gate,
-    onConnections: (count) => setLive(count > 0),
-  });
-
+  let proxyLive = false;
+  let browserInputs = 0;
+  let closed = false;
+  const refresh = () => setLive(!closed && (proxyLive || browserInputs > 0));
   return {
     gate,
     bus,
-    grants: options.grants,
     stopInput,
     resumeInput,
-    /** The gate as shown to the user, with whether the keyboard stop is missing. */
     inputStatus: () => ({ ...gate.status(), shortcutUnavailable }),
+    sampleActivity: () => monitor?.sample(),
+    observeOperation: (event: Parameters<ComputerActivityBus["publish"]>[0]) => {
+      monitor?.observe(event);
+      return bus.publish(event);
+    },
+    setProxyLive(live: boolean) {
+      proxyLive = live;
+      refresh();
+    },
+    retainBrowserInput() {
+      browserInputs++;
+      refresh();
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        browserInputs--;
+        refresh();
+      };
+    },
+    async close() {
+      gate.stopAll();
+      closed = true;
+      refresh();
+      await unregistered;
+    },
+  };
+}
+export type DesktopInputControl = ReturnType<typeof createDesktopInputControl>;
+
+export async function createComputerUseControl(
+  options: ComputerUseControlOptions,
+  input = createDesktopInputControl(options),
+) {
+  const { gate, bus } = input;
+  const server = await createCuaActivityServer({
+    grants: options.grants,
+    onOperation: input.observeOperation,
+    onNotice: (notice) => bus.publishNotice(notice),
+    gate,
+    onConnections: (count) => input.setProxyLive(count > 0),
+  });
+  const unsubscribe = gate.subscribe((state) => {
+    if (state.holdAll) options.grants?.cancelPending();
+  });
+  return {
+    ...input,
+    grants: options.grants,
     mcpProxy: {
       appGrants: !!options.grants,
       command: options.executablePath,
@@ -232,9 +272,8 @@ export async function createComputerUseControl(options: ComputerUseControlOption
       ...(options.appProfilesDir ? { appProfilesDir: options.appProfilesDir } : {}),
     },
     async close() {
-      setLive(false);
-      // The cross-instance claim is released before the app goes away.
-      await unregistered;
+      unsubscribe();
+      await input.close();
       await server.close();
     },
   };

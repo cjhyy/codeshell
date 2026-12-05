@@ -264,6 +264,16 @@ describe("pose library", () => {
     expect(posePick(library, poseState, false, "left")).toBeUndefined();
   });
 
+  test("Maki points into a field, then sits to type on its rim", () => {
+    const maki = spriteCharacter("maki-sprite").poses!.library;
+    expect(posePick(maki, act("click", { perch: "on-field", element: "text" }), true, null)).toBe(
+      "point",
+    );
+    expect(posePick(maki, act("type", { perch: "on-field", element: "text" }), true, null)).toBe(
+      "sit-ledge",
+    );
+  });
+
   test("the anchor sits on the feet line in the middle of the box, head-sized", () => {
     const layout = poseLayout(library, library.poses.stand!, poseState, false);
     const k = (200 * 0.4) / 100;

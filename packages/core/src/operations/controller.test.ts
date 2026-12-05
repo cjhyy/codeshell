@@ -238,6 +238,54 @@ test("two failed verification reads exhaust the Run budget without a third read 
   expect({ reads, sends }).toEqual({ reads: 2, sends: 1 });
 });
 
+test("overlapping retries keep the first verification in flight and preserve its error on exhaustion", async () => {
+  const ledger = new OperationLedger(root());
+  const controller = new OperationController(ledger);
+  const started = deferred();
+  const release = deferred();
+  let sends = 0;
+  let reads = 0;
+  let preflights = 0;
+  const services = adapter({
+    preflight: async () => {
+      preflights++;
+    },
+    execute: async () => {
+      sends++;
+      return { id: "123" };
+    },
+    verify: async () => {
+      reads++;
+      started.resolve();
+      await release.promise;
+      throw new OperationFailure("authentication");
+    },
+  });
+  const first = controller.run(plan(), services);
+  await started.promise;
+  try {
+    const waiting = await Promise.all(
+      Array.from({ length: 4 }, () => controller.run(plan(), services)),
+    );
+    expect(waiting.every((receipt) => receipt.state === "succeeded" && !receipt.error)).toBe(true);
+    expect({ sends, reads, preflights }).toEqual({ sends: 1, reads: 1, preflights: 1 });
+  } finally {
+    release.resolve();
+  }
+  expect((await first).error).toBe("authentication");
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const receipt = await controller.run(plan(), services);
+    expect(receipt.state).toBe("succeeded");
+    expect(receipt.error).toBe("authentication");
+  }
+  expect({ sends, reads, preflights }).toEqual({ sends: 1, reads: 2, preflights: 2 });
+  const nextRun = new OperationController(ledger);
+  expect((await nextRun.run(plan(), { ...services, verify: async () => true })).state).toBe(
+    "verified",
+  );
+  expect(sends).toBe(1);
+});
+
 test("competing async intents cannot claim after another Session write has become unknown", async () => {
   const directory = root();
   const ready = deferred(),

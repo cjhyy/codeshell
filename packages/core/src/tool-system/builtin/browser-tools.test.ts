@@ -978,3 +978,31 @@ describe("browser identity is visible to the model", () => {
     expect(out).not.toContain("Identity");
   });
 });
+
+test("page dialogs are observed as page data and answered only with an explicit ref", async () => {
+  const respondToDialog = mock(async () => ({ ok: true }));
+  const ctx = ctxWith({
+    snapshot: async () => ({
+      url: "https://fixture.test",
+      elements: [],
+      dialog: {
+        ref: "dialog-1",
+        type: "confirm",
+        message: "Fixture text",
+        origin: "https://fixture.test",
+      },
+    }),
+    respondToDialog,
+  });
+  expect(await browserObserveTool({}, ctx)).toContain('"ref":"dialog-1"');
+  expect(respondToDialog).not.toHaveBeenCalled();
+  expect(await browserActTool({ action: "accept_dialog" }, ctx)).toContain("Error");
+  expect(
+    await browserActTool({ action: "dismiss_dialog", ref: "dialog-1", text: "no" }, ctx),
+  ).toContain("Error");
+  expect(respondToDialog).not.toHaveBeenCalled();
+  expect(await browserActTool({ action: "dismiss_dialog", ref: "dialog-1" }, ctx)).toContain(
+    "Dialog answered",
+  );
+  expect(respondToDialog).toHaveBeenCalledWith("dialog-1", false, undefined);
+});

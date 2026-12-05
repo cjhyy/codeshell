@@ -1,6 +1,6 @@
 {
   "name": "@cjhyy/code-shell-chat",
-  "version": "0.12.0-rc.5",
+  "version": "0.12.0-rc.6",
   "description": "A standalone, transport-agnostic multi-channel chat gateway for Node.js and Bun.",
   "type": "module",
   "main": "./dist/index.js",
@@ -109,6 +109,7 @@
     "dingtalk-stream": "2.1.6-beta.1",
     "discord.js": "14.28.1",
     "ipaddr.js": "2.5.0",
+    "marked": "17.0.6",
     "qrcode": "1.5.4",
     "undici": "6.29.1",
     "ws": "8.23.0"

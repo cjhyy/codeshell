@@ -30,8 +30,6 @@ export interface CharacterRenderer {
   label: string;
   Actor: ComponentType<CharacterActorProps>;
   effects: EffectSet;
-  /** How the character travels between placements (default walk). */
-  pace?: "walk" | "fly";
 }
 
 /** Resolve an action to one the effect set supports, never inventing motion. */

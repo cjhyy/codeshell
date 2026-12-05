@@ -1,3 +1,10 @@
+import {
+  PET_PERSONA_PRESETS,
+  readPetPersonaSettings,
+  type PetPersonaSettings,
+  type PetPersonaId,
+  type PetPersonaPreset,
+} from "@cjhyy/code-shell-pet/protocol";
 import type { DesktopHostClient } from "./desktop-host-client.js";
 import type {
   PetLongTask,
@@ -389,7 +396,13 @@ export type PetProjectionEvent = PetProjectionEventBase &
     | { kind: "reset" }
   );
 
+export interface PetPersonaEditorData {
+  presets: Readonly<Record<PetPersonaId, PetPersonaPreset>>;
+  settings: PetPersonaSettings;
+}
 export interface PetApi {
+  /** Pure preset catalog and normalized persona settings for the settings form. */
+  personaEditor?(personaSetting: unknown): PetPersonaEditorData;
   getSnapshot(): Promise<PetProjectionSnapshot>;
   getWorkMemory(): Promise<PetWorkMemoryQuery>;
   onProjectionEvent(listener: (event: PetProjectionEvent) => void): () => void;
@@ -488,6 +501,10 @@ export function createPetApi(
   const updateNoticeRule = (payload: PetNoticeSystemRulePatch | PetNoticeRuleUpdate) =>
     ipcRenderer.invoke("pet:notices:update-rule", payload);
   return {
+    personaEditor: (personaSetting) => ({
+      presets: PET_PERSONA_PRESETS,
+      settings: readPetPersonaSettings(personaSetting),
+    }),
     getSnapshot: () => {
       const fallback = () => ipcRenderer.invoke("pet:get-snapshot") as Promise<PetProjectionSnapshot>;
       return host ? host.readBusiness("mimi/projection", {}, fallback) : fallback();

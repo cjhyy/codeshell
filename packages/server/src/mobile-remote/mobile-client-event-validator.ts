@@ -171,6 +171,10 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
             event.cwds.every(boundedPath)));
       break;
     case "room.list":
+      valid =
+        event.includePendingApprovals === undefined ||
+        typeof event.includePendingApprovals === "boolean";
+      break;
     case "room.projects":
       valid = true;
       break;
@@ -272,6 +276,12 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
             (event.limit as number) <= 500)) &&
         (event.cursor === undefined || (event.page === true && event.sinceSeq === undefined));
       break;
+    case "ccRoom.inspectApproval":
+      valid =
+        boundedString(event.roomId, MAX_ID_LENGTH) &&
+        boundedString(event.requestId, MAX_ID_LENGTH) &&
+        boundedString(event.readId, MAX_ID_LENGTH);
+      break;
     case "ccRoom.probe":
       valid =
         (event.force === undefined || typeof event.force === "boolean") &&
@@ -323,6 +333,18 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
         boundedString(event.requestId, MAX_ID_LENGTH) &&
         boundedString(event.sessionId, MAX_ID_LENGTH) &&
         (event.cursor === undefined || boundedString(event.cursor, 512));
+      break;
+    case "session.subagentControl":
+      valid =
+        boundedString(event.requestId, MAX_ID_LENGTH) &&
+        boundedString(event.parentSessionId, MAX_ID_LENGTH) &&
+        boundedString(event.sessionId, MAX_ID_LENGTH) &&
+        typeof event.attempt === "string" &&
+        /^[a-f0-9-]{36}$/.test(event.attempt) &&
+        ((event.action === "stop" && event.prompt === undefined) ||
+          (event.action === "guide" &&
+            boundedString(event.prompt, 8000) &&
+            (event.prompt as string).trim().length > 0));
       break;
     case "session.subagentTranscript":
       valid =

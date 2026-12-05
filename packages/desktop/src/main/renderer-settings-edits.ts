@@ -2,13 +2,19 @@ import { touchesExternalSessionVisibility } from "./pet/external-session-visibil
 import type { SettingsScope } from "./settings-service.js";
 import type { SettingsChange } from "../shared/settings-change.js";
 
+/** Static guidance safe to return across the workbench's document-bound Host port. */
+export function panelBindingPatchError(patch: object): string | undefined {
+  if (["panelAppBindings", "panelAppPins", "panelAppOverrides"].some((key) => key in patch))
+    return "Panel project bindings must use the reviewed project binding API";
+}
+
 export function validateRendererSettingsPatch(
   patch: unknown,
 ): asserts patch is Record<string, unknown> {
   if (!patch || typeof patch !== "object" || Array.isArray(patch))
     throw new Error("patch must be object");
-  if (["panelAppBindings", "panelAppPins", "panelAppOverrides"].some((key) => key in patch))
-    throw new Error("Panel project bindings must use the reviewed project binding API");
+  const bindingError = panelBindingPatchError(patch);
+  if (bindingError) throw new Error(bindingError);
   let bytes: number;
   try {
     bytes = Buffer.byteLength(JSON.stringify(patch));

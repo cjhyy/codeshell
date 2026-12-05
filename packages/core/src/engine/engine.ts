@@ -182,6 +182,7 @@ import { buildRunUserMessageContent, prepareRunImageInput } from "./run-image-in
 import { type EngineRunOptions, type RunBehaviorProfile } from "./run-types.js";
 import { createSubAgentSpawner } from "./subagent-spawner.js";
 import { AuxiliaryPipeline, sameLlmIdentity } from "./auxiliary-pipeline.js";
+import { withMemoryClosureLease } from "../services/memory-closure.js";
 import { MemorySegments } from "./memory-segments.js";
 import { PermissionController } from "./permission-controller.js";
 import { buildPromptComposerConfig } from "./run-setup.js";
@@ -800,6 +801,7 @@ export class Engine {
       this.memorySegments = new MemorySegments({
         pipeline: this.auxiliaryPipeline,
         scheduler: () => this.runtime?.memoryClosures,
+        withLease: (id, close) => withMemoryClosureLease(config.sessionStorageDir ?? sessionsRoot(), id, close),
         unattended: config.isSubAgent === true || config.origin === "automation",
         readCursor: (sessionId) => this.sessionManager.readSessionState(sessionId)?.memoryCursor,
         writeCursor: (sessionId, memoryCursor) => {
@@ -1737,6 +1739,7 @@ export class Engine {
         userMessageContent,
         cwd,
         sessionKind,
+        transcriptReplay: profile?.transcriptReplay,
         sessionWorkspaceProfile,
         projectBinding: authoritativeWorkspaceContext
           ? {
@@ -1951,7 +1954,9 @@ export class Engine {
         // the archived view rather than waiting until the following turn.
         messages =
           this.compactedMessagesBySession.get(session.state.sessionId) ??
-          this.sessionManager.resumeForRun(session.state.sessionId).transcript.toMessages();
+          this.sessionManager
+            .resumeForRun(session.state.sessionId, profile?.transcriptReplay)
+            .transcript.toMessages();
         const archived = { before, after: estimateTokens(messages) };
         if (archived.before > archived.after) {
           options.onStream?.({

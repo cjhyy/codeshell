@@ -44,6 +44,7 @@ export interface OutputPublication {
   envelope: LiveStreamEnvelope;
   /** Host metadata for completion observers, kept out of renderer and journal envelopes. */
   queuedAtTerminal?: number;
+  requestId?: string | number;
   line?: string;
 }
 export interface OutputResult {
@@ -82,18 +83,22 @@ export class StoredDesktopOutput {
     });
   }
   private worker(line: string) {
-    const frame = projectWorkerOutput(parseWorkerLine(line), this.publisher, this.snapshots, {
+    const parsed = parseWorkerLine(line);
+    const frame = projectWorkerOutput(parsed, this.publisher, this.snapshots, {
       observeLifecycle: (id, event) => this.workerRuns.observeWorker(id, event),
       report: (name, details) => {
         this.diagnostics.push({ name, details });
       },
     });
-    if (frame?.liveStreamEnvelope?.sessionId)
+    if (frame?.liveStreamEnvelope?.sessionId) {
+      const requestId = (parsed.message as { params?: { requestId?: unknown } })?.params?.requestId;
       this.frames.push({
+        ...(typeof requestId === "string" || typeof requestId === "number" ? { requestId } : {}),
         origin: "worker",
         envelope: frame.liveStreamEnvelope,
         line: frame.projectedLine,
       });
+    }
   }
   private append(
     origin: "external" | "owned",

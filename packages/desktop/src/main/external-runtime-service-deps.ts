@@ -22,7 +22,7 @@ export interface ExternalRuntimeBackgroundWorkDelivery {
   /** Finite work that will publish a completion notification for this Session. */
   hasRunning(sessionId: string): boolean;
   /** Display labels of that running work, for the Goal's waiting marker. */
-  listRunning?(sessionId: string): Array<{ kind: string; label: string }>;
+  listRunning?(sessionId: string): Array<{ kind: string; label: string; id?: string }>;
   /** Abort jobs and clear queued results when their owning Session closes. */
   dropSession(sessionId: string): void;
 }
@@ -85,7 +85,7 @@ export interface ExternalRuntimeServiceDeps {
   userTurnStarted?: (sessionId: string) => void;
   /** Drop any prompt still on screen for a session that is going away. */
   cancelApprovals?: (sessionId: string) => void;
-  /** Mimi's handlers in Main (NotifyMe, ReportToMimi); read at each start, with Host tools on. */
+  /** Mimi's work-session reporting and owner-turn notice handlers, bound at runtime start. */
   mimiTools?: () => ExternalRuntimeMimiHost | undefined;
   /** Enables real DriveAgent background delivery for external runtimes. */
   backgroundWork?: ExternalRuntimeBackgroundWorkDelivery;
