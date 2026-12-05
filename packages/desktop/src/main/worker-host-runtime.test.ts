@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   AgentServer,
   ChatSessionManager,
@@ -7,7 +10,7 @@ import {
 } from "@cjhyy/code-shell-core";
 import { getInteractiveApprovalBackend } from "@cjhyy/code-shell-core/internal";
 import { createDesktopWorkerHost, type DesktopWorkerHostHandlers } from "./worker-host-runtime.js";
-import { createNativePluginNotifications } from "./native-plugin-notifications.js";
+import { createNativePluginHostCapabilities } from "./native-plugin-host-capabilities.js";
 import { parseWorkerLine } from "./worker-line.js";
 
 const hosts: ReturnType<typeof createDesktopWorkerHost>[] = [];
@@ -72,7 +75,7 @@ describe("Desktop worker Host adapter", () => {
     const replies: Array<{ result?: boolean; error?: { message: string } }> = [];
     let granted = true;
     let generation = 1;
-    const route = createNativePluginNotifications(
+    const route = createNativePluginHostCapabilities(
       (line) => replies.push(JSON.parse(line)),
       () => generation,
       {
@@ -82,13 +85,19 @@ describe("Desktop worker Host adapter", () => {
             notices.push(input);
             return true;
           },
+          openExternal: async () => {
+            throw new Error("Unexpected URL");
+          },
+          showItemInFolder: () => {
+            throw new Error("Unexpected Finder action");
+          },
         }),
       },
     );
     const invoke = (number: number, title = "Fixture") => {
       const line = JSON.stringify({
         jsonrpc: "2.0",
-        id: `native-plugin-notification-${number.toString(16).padStart(36, "0")}`,
+        id: `native-plugin-capability-${number.toString(16).padStart(36, "0")}`,
         method: "desktop/capability",
         params: {
           action: "call",
@@ -115,11 +124,82 @@ describe("Desktop worker Host adapter", () => {
     invoke(3, "invalid\ntitle");
     expect(replies.at(-1)?.error?.message).toBe("INVALID_ARGUMENT");
     for (let number = 4; number <= 34; number++) invoke(number);
-    await Promise.resolve();
+    await new Promise((done) => setImmediate(done));
     expect(notices).toHaveLength(30);
-    expect(replies.at(-2)?.result).toBe(true);
+    expect(replies.filter((reply) => reply.result === true)).toHaveLength(30);
     expect(notices[0]).toMatchObject({ title: "Fixture", subtitle: "fixture@local" });
-    expect(replies.at(-1)?.error?.message).toBe("RATE_LIMITED");
+    expect(replies.filter((reply) => reply.error?.message === "RATE_LIMITED")).toHaveLength(1);
+  });
+
+  test("plugin external effects require a Session and reject changed paths at the Desktop boundary", async () => {
+    const scratch = mkdtempSync(join(tmpdir(), "plugin-host-path-"));
+    try {
+      const root = realpathSync(scratch);
+      const owned = join(root, "owned.txt");
+      const other = join(root, "other.txt");
+      writeFileSync(owned, "first local fixture");
+      writeFileSync(other, "second local fixture");
+      const urls: string[] = [],
+        paths: string[] = [];
+      const replies: Array<{ result?: unknown; error?: { message: string } }> = [];
+      const route = createNativePluginHostCapabilities(
+        (line) => replies.push(JSON.parse(line)),
+        () => 1,
+        {
+          authorize: (_key, _digest, capability) => capability === "external",
+          load: async () => ({
+            showSystemNotification: () => false,
+            openExternal: async (url) => {
+              urls.push(url);
+            },
+            showItemInFolder: (path) => {
+              paths.push(path);
+            },
+          }),
+        },
+      );
+      function invoke(id: number, overrides: Record<string, unknown>) {
+        const line = JSON.stringify({
+          jsonrpc: "2.0",
+          id: `native-plugin-capability-${id.toString(16).padStart(36, "0")}`,
+          method: "desktop/capability",
+          params: {
+            action: "call",
+            capability: "external",
+            method: "openUrl",
+            input: { url: "https://example.test/fixture" },
+            sessionId: "fixture-session",
+            installKey: "fixture@local",
+            digest: "f".repeat(64),
+            expiresAtMs: Date.now() + 1000,
+            ...overrides,
+          },
+        });
+        expect(route(line, parseWorkerLine(line))).toBe(true);
+      }
+      invoke(1, { action: "describe" });
+      expect(replies.at(-1)?.result).toEqual({
+        capabilities: [{ capability: "external", methods: ["openUrl", "revealPath"] }],
+      });
+      invoke(2, { sessionId: null });
+      expect(replies.at(-1)?.error?.message).toBe("INVALID_ARGUMENT");
+      invoke(3, { input: { url: "file:///fixture" } });
+      expect(replies.at(-1)?.error?.message).toBe("INVALID_ARGUMENT");
+      invoke(4, { expiresAtMs: Date.now() - 1 });
+      expect(replies.at(-1)?.error?.message).toBe("TIMEOUT");
+      invoke(5, {});
+      await new Promise((done) => setImmediate(done));
+      expect(urls).toEqual(["https://example.test/fixture"]);
+      invoke(6, { method: "revealPath", input: { path: owned, root, source: other } });
+      await new Promise((done) => setImmediate(done));
+      expect(replies.at(-1)?.error?.message).toBe("PATH_CHANGED");
+      expect(paths).toEqual([]);
+      invoke(7, { method: "revealPath", input: { path: owned, root, source: owned } });
+      await new Promise((done) => setImmediate(done));
+      expect(paths).toEqual([owned]);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
   });
 
   test.each([

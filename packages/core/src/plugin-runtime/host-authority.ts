@@ -3,15 +3,22 @@ import type { Transport } from "../protocol/transport.js";
 
 const timeoutMs = 4_000;
 
-export type PluginNotificationAuthority = (params: {
+export type PluginHostCall = {
   installKey: string;
   digest: string;
-  input: unknown;
-}) => Promise<void>;
+} & (
+  | { capability: "notifications"; method: "send"; input: unknown }
+  | { capability: "external"; method: "openUrl"; sessionId: string; input: { url: string } }
+  | {
+      capability: "external";
+      method: "revealPath";
+      sessionId: string;
+      input: { path: string; root: string; source: string };
+    }
+);
+export type PluginHostAuthority = (params: PluginHostCall) => Promise<void>;
 
-export function createPluginNotificationAuthority(
-  transport: Pick<Transport, "send" | "onMessage">,
-) {
+export function createPluginHostAuthority(transport: Pick<Transport, "send" | "onMessage">) {
   const pending = new Map<string, (error?: string) => void>();
   transport.onMessage((message) => {
     if (
@@ -30,10 +37,10 @@ export function createPluginNotificationAuthority(
           : "OPERATION_FAILED",
     );
   });
-  const send: PluginNotificationAuthority = (params) =>
+  const send: PluginHostAuthority = (params) =>
     new Promise((resolve, reject) => {
       if (pending.size >= 64) return reject(new Error("RATE_LIMITED"));
-      const id = `native-plugin-notification-${randomUUID()}`;
+      const id = `native-plugin-capability-${randomUUID()}`;
       const finish = (error?: string) => {
         if (!pending.delete(id)) return;
         clearTimeout(timer);
@@ -49,8 +56,6 @@ export function createPluginNotificationAuthority(
           method: "desktop/capability",
           params: {
             action: "call",
-            capability: "notifications",
-            method: "send",
             expiresAtMs: Date.now() + timeoutMs,
             ...params,
           },

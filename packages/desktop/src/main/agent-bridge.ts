@@ -65,7 +65,7 @@ export { resolveNoRepoCwd } from "./no-repo-cwd.js";
 import { BrowserWindow, ipcMain } from "electron";
 import { buildDesktopWorkerEnvironment, desktopWorkerEntry } from "./desktop-worker-environment.js";
 import { dlog } from "./desktop-logger.js";
-import { createNativePluginNotifications } from "./native-plugin-notifications.js";
+import { createNativePluginHostCapabilities } from "./native-plugin-host-capabilities.js";
 import {
   observeComputerUseRunControl,
   observeComputerUseRunEvent,
@@ -453,7 +453,7 @@ export class AgentBridge implements PetStateBridge {
     panel: (line, parsedLine) => this.maybeHandlePanelAction(line, parsedLine),
     hostAction: (line, parsedLine) => this.maybeHandleHostAction(line, parsedLine),
     automation: (line, parsedLine) => this.maybeHandleAutomationAuthorityMessage(line, parsedLine),
-    pluginCapability: createNativePluginNotifications(
+    pluginCapability: createNativePluginHostCapabilities(
       (line) => this.core.sendLine(line),
       () => this.workerGeneration(),
     ),
