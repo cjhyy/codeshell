@@ -286,7 +286,7 @@ test("account settings share the website session and retain a real unsent conver
   );
   await action(() => props(settings).onClick({ currentTarget: settings }));
   expect(view.url.pathname).toBe("/settings/account/profile");
-  expect(text(view.container)).toContain("昵称用于显示");
+  await until(() => text(view.container).includes("昵称用于显示"));
   const back = nodes(view.container).find(
     (node) => node.tagName === "BUTTON" && text(node) === "← 返回工作台",
   );
