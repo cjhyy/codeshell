@@ -129,3 +129,35 @@ test("hand off the original composer to its own Host draft without clearing newe
   expect(draft.reconcile(app, "A")).toBe(false);
   expect(draft.text).toBe("new message");
 });
+
+test("an uncertain receipt retries the original model and permissions", async () => {
+  const draft = new MobileMessageDraft();
+  draft.edit("continue");
+  draft.model = { kind: "native", id: "local-text", label: "Local text" };
+  await draft.send(
+    async (input) => {
+      expect(input.nativeConnectionId).toBe("local-text");
+      expect(input.permissionMode).toBe("acceptEdits");
+      input.onUncertain?.("original-intent");
+      return false;
+    },
+    "A",
+    refresh,
+    "acceptEdits",
+  );
+  expect(draft.deliveryUncertain).toBe(true);
+  draft.model = { kind: "external", id: "codex/model", label: "Codex" };
+  await draft.send(
+    async (input) => {
+      expect(input.clientMessageId).toBe("original-intent");
+      expect(input.nativeConnectionId).toBe("local-text");
+      expect(input.modelKey).toBeUndefined();
+      expect(input.permissionMode).toBe("acceptEdits");
+      return true;
+    },
+    "A",
+    refresh,
+    "default",
+  );
+  expect(draft.deliveryUncertain).toBe(false);
+});

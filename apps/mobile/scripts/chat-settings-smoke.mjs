@@ -1,0 +1,109 @@
+// Run against a production Expo Web export served on loopback.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const requireDesktop = createRequire(
+  new URL("../../../packages/desktop/package.json", import.meta.url),
+);
+const { chromium } = requireDesktop("playwright");
+const url = new URL(process.argv[2]);
+assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(url.hostname));
+
+const browser = await chromium.launch({ executablePath: process.env.CODESHELL_TEST_CHROMIUM });
+try {
+  const page = await browser.newPage({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  page.setDefaultTimeout(8_000);
+  const errors = [];
+  const events = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.route("**/*", (route) =>
+    new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort(),
+  );
+  await page.routeWebSocket("**/ws", (ws) => {
+    const send = (frame) => ws.send(JSON.stringify(frame));
+    ws.onMessage((data) => {
+      const frame = JSON.parse(data);
+      events.push(frame);
+      const reply = (type, rest) =>
+        send({ type, sessionId: frame.sessionId, requestId: frame.requestId, ...rest });
+      switch (frame.type) {
+        case "pair.complete":
+          send({ type: "pair.ok", device: { id: "test-phone", name: "Phone" } });
+          send({ type: "auth.ok", capabilities: { nativeModelSelection: 1 } });
+          break;
+        case "session.list":
+          reply("session.list.ok", {
+            sessions: [
+              {
+                id: "book",
+                title: "读书笔记",
+                origin: "desktop",
+                cwd: "/fixture",
+                updatedAt: Date.now(),
+              },
+            ],
+            nextCursor: null,
+          });
+          break;
+        case "session.select":
+          reply("permission.mode", { mode: "default" });
+          break;
+        case "permission.setMode":
+          reply("permission.mode", { mode: frame.mode });
+          break;
+        case "session.history":
+          reply("session.history.ok", { events: [] });
+          break;
+        case "runtime.models":
+          reply("runtime.models.ok", {
+            models: [],
+            nativeCatalog: {
+              sessionId: frame.sessionId,
+              connections: [{ id: "fixture-text", label: "本地模型" }],
+            },
+          });
+          break;
+        case "chat.send":
+          reply("chat.accepted", { clientMessageId: frame.clientMessageId, attachments: [] });
+          break;
+      }
+    });
+  });
+
+  await page.goto(url.href);
+  await page.getByLabel("配对链接").fill(url.origin + "/mobile?pairing=" + "A".repeat(43));
+  await page.getByText("连接", { exact: true }).click();
+  await page.getByText("读书笔记", { exact: true }).click();
+  await page.getByRole("button", { name: "模型和权限" }).click();
+  await page.getByRole("radio", { name: "本地模型 · fixture-text" }).click();
+  await page.getByRole("radio", { name: "允许编辑" }).click();
+  await page.getByRole("radio", { name: "跳过确认" }).click();
+  await page.getByRole("button", { name: "取消" }).click();
+  await page.getByRole("button", { name: "关闭" }).click();
+  await page.getByLabel("消息输入框").fill("把笔记按章节整理");
+  await page.getByLabel("发送", { exact: true }).click();
+  await page.waitForFunction(
+    () => document.querySelector('[aria-label="消息输入框"]')?.value === "",
+  );
+
+  assert.equal(events.find((event) => event.type === "runtime.models")?.sessionId, "book");
+  assert.deepEqual(
+    events.filter((event) => event.type === "permission.setMode").map((event) => event.mode),
+    ["acceptEdits"],
+  );
+  const sent = events.filter((event) => event.type === "chat.send");
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].sessionId, "book");
+  assert.equal(sent[0].nativeConnectionId, "fixture-text");
+  assert.equal(sent[0].permissionMode, "acceptEdits");
+  assert.deepEqual(errors, []);
+  console.log(
+    "PASS: phone sent the selected model and permissions and did not apply the cancelled bypass.",
+  );
+} finally {
+  await browser.close();
+}

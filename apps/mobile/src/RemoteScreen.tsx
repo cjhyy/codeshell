@@ -22,6 +22,7 @@ import { SubagentScreen } from "./SubagentScreen";
 import { ApprovalCard } from "./ApprovalCard";
 import { RoomApprovalInbox } from "./RoomApprovalInbox";
 import { MobileMessageDraft } from "./message-draft";
+import { ChatSettings } from "./ChatSettings";
 import { colors, ui } from "./theme";
 
 const STATUS_LABEL: Record<RemoteApp["status"], string> = {
@@ -71,7 +72,11 @@ function PhoneWorkspace({
   onDisconnect: (reason?: string) => void;
 }) {
   const insets = useSafeAreaInsets();
-  const [selection, setSelection] = useState<{ id?: string; creationFailures: number }>();
+  const [selection, setSelection] = useState<{
+    id?: string;
+    creationFailures: number;
+    copiedText?: string;
+  }>();
   const drafts = useRef(new Map<string, MobileMessageDraft>());
   const [, refreshDraft] = useReducer((revision: number) => revision + 1, 0);
   const view = selection ? "chat" : "sessions";
@@ -89,7 +94,9 @@ function PhoneWorkspace({
       setSelection({ ...selection, id: app.activeSessionId });
     }
     if (sessionId && !drafts.current.has(sessionId)) {
-      drafts.current.set(sessionId, new MobileMessageDraft());
+      const next = new MobileMessageDraft();
+      if (selection.copiedText) next.edit(selection.copiedText);
+      drafts.current.set(sessionId, next);
       refreshDraft();
     }
   }, [selection, sessionId, app.activeSessionId, app.sessionCreationFailures]);
@@ -160,6 +167,19 @@ function PhoneWorkspace({
           composer={draft}
           refreshDraft={refreshDraft}
           bottomInset={insets.bottom}
+          onNewNativeSession={
+            origin
+              ? () => {
+                  const cwd = app.activeCwd;
+                  if (app.newSession(cwd === null ? { projectId: null } : cwd)) {
+                    setSelection({
+                      creationFailures: app.sessionCreationFailures ?? 0,
+                      copiedText: draft.text,
+                    });
+                  }
+                }
+              : undefined
+          }
           rememberScope={!!origin}
         />
       ) : (
@@ -315,6 +335,7 @@ function ChatView({
   composer,
   refreshDraft,
   bottomInset,
+  onNewNativeSession,
   rememberScope,
 }: {
   app: PhoneApp;
@@ -322,6 +343,7 @@ function ChatView({
   composer: MobileMessageDraft;
   refreshDraft: () => void;
   bottomInset: number;
+  onNewNativeSession?: () => void;
   rememberScope: boolean;
 }) {
   const list = useRef<FlatList>(null);
@@ -343,7 +365,7 @@ function ChatView({
 
   const send = () => {
     atBottom.current = true;
-    return composer.send(app.sendChat, sessionId, refreshDraft);
+    return composer.send(app.sendChat, sessionId, refreshDraft, app.permissionMode);
   };
 
   return (
@@ -449,6 +471,15 @@ function ChatView({
               )}
             </View>
           ))}
+      {onNewNativeSession && app.setPermissionMode && (
+        <ChatSettings
+          app={app}
+          sessionId={sessionId}
+          composer={composer}
+          onChange={refreshDraft}
+          onNewNativeSession={onNewNativeSession}
+        />
+      )}
       <View style={[styles.composer, { paddingBottom: Math.max(bottomInset, 8) }]}>
         <TextInput
           style={[ui.input, styles.composerInput]}

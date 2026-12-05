@@ -38,9 +38,23 @@ export type PhoneApp = Pick<
   | "stopRun"
   | "respondApproval"
 > &
-  Partial<Pick<RemoteApp, "keepWaitingApproval" | "respondCcApproval">> & {
-    loading: Pick<RemoteApp["loading"], "sessions" | "sessionHistory">;
-  };
+  Partial<
+    Pick<
+      RemoteApp,
+      | "runtimeModels"
+      | "runtimeModelsLoading"
+      | "runtimeModelsError"
+      | "nativeModelSelection"
+      | "nativeModelCatalog"
+      | "refreshRuntimeModels"
+      | "permissionMode"
+      | "setPermissionMode"
+      | "outputHistoryFailed"
+      | "activeCwd"
+      | "keepWaitingApproval"
+      | "respondCcApproval"
+    >
+  > & { loading: Pick<RemoteApp["loading"], "sessions" | "sessionHistory"> };
 
 interface DemoRoom {
   meta: MobileSessionMeta;

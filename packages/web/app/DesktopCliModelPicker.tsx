@@ -47,7 +47,11 @@ export function DesktopCliModelPicker({ app, busy = false }: { app: RemoteApp; b
           更新电脑端后可切换 CLI 模型。
         </span>
       ) : !models.length && !app.runtimeModelsLoading && app.refreshRuntimeModels ? (
-        <button className="library-button" disabled={!!blocked} onClick={app.refreshRuntimeModels}>
+        <button
+          className="library-button"
+          disabled={!!blocked}
+          onClick={() => app.refreshRuntimeModels?.()}
+        >
           重新检测模型
         </button>
       ) : null}
