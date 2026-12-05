@@ -115,7 +115,19 @@ export interface BrowserDownloadReceipt {
   path?: string;
 }
 
+export type BrowserTakeoverReason = "login" | "verification" | "user-request" | "other";
+export interface BrowserTakeoverReceipt {
+  id: string;
+  reason: BrowserTakeoverReason;
+  state: "waiting" | "returned" | "cancelled";
+  title: string;
+  url: string;
+}
+
 export interface BrowserResult {
+  takeover?: BrowserTakeoverReceipt;
+  /** Fresh, ordinary observation after the human returned this exact tab. */
+  resumedSnapshot?: BrowserSnapshot;
   download?: BrowserDownloadReceipt;
   /** A click has finished while the host is still matching its download event. */
   pendingDownload?: string;
@@ -263,7 +275,8 @@ export interface BrowserBridge {
   recoverTransport?(signal: AbortSignal): Promise<boolean>;
   /** Reveal the exact task-owned browser target so the user can complete a
    * login, 2FA, CAPTCHA, or another interaction that requires human control. */
-  requestHumanTakeover?(): Promise<BrowserResult>;
+  requestHumanTakeover?(id?: string, reason?: BrowserTakeoverReason): Promise<BrowserResult>;
+  takeoverStatus?(id: string, waitMs: number, cancel?: boolean): Promise<BrowserResult>;
   /** Explicitly resume automation after the user has finished manual control. */
   resumeControl?(): Promise<BrowserResult>;
   /** Ask the user to grant the BrowserPanel tab they are looking at. Only the

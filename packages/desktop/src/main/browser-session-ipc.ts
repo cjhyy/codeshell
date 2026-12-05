@@ -1,4 +1,5 @@
 import { BrowserWindow, ipcMain } from "electron";
+import { browserTakeovers } from "./browser-runtime/takeover.js";
 import { AgentBridge } from "./agent-bridge.js";
 import { requireRendererProjectPath } from "./renderer-project-path.js";
 import { migrateCredentialStore } from "./credential-migration.js";
@@ -182,6 +183,20 @@ export function registerBrowserSessionIpc(deps: BrowserSessionIpcDeps) {
     cancelBrowserRunForSession(sessionId);
     return builtInBrowserHandoffGrants.status(sessionId);
   });
+
+  ipcMain.handle(
+    "browser-runtime:takeover",
+    async (event, rawSessionId: unknown, id: unknown, action: unknown) => {
+      const { sessionId } = await prepareRendererBrowserSession(event, rawSessionId);
+      if (
+        typeof id !== "string" ||
+        id.length !== 36 ||
+        (action !== "status" && action !== "open" && action !== "return")
+      )
+        throw new Error("Invalid browser handoff action.");
+      return browserTakeovers.present(sessionId, id, action);
+    },
+  );
 
   ipcMain.handle("browser-runtime:handoff-status", async (event, rawSessionId: unknown) => {
     const { sessionId } = await prepareRendererBrowserSession(event, rawSessionId);

@@ -3634,7 +3634,9 @@ export class AgentServer {
     const call = (action: string, payload: Record<string, unknown>): Promise<any> =>
       this.requestBrowserActionForSession(session, sessionId, action, payload, scope);
     return {
-      requestHumanTakeover: () => call("requestTakeover", {}),
+      requestHumanTakeover: (takeoverId, reason) => call("requestTakeover", { takeoverId, reason }),
+      takeoverStatus: (takeoverId, timeoutMs, cancelTakeover) =>
+        call("takeoverStatus", { takeoverId, timeoutMs, cancelTakeover }),
       resumeControl: () => call("resumeControl", {}),
       requestPanelAccess: () => call("requestPanelAccess", {}),
       inspect: (inspect) => call("inspect", { inspect }),

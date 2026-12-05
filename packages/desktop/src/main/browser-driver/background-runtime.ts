@@ -73,6 +73,8 @@ export interface BackgroundBrowserAcquireOptions {
 }
 
 export interface BackgroundBrowserLease {
+  /** Host-only access to the already opened target during a human handoff. */
+  takeoverContents?(): import("electron").WebContents | undefined;
   readonly bridge: BrowserBridge;
   /** Reveal the exact target (same DOM/session/ref state) for human intervention. */
   show(): Promise<void>;
@@ -223,6 +225,7 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
     const bridge = this.bridgeFor(entry, () => !released);
     return {
       bridge,
+      takeoverContents: () => (released ? undefined : entry?.target?.host.webContents),
       show: async () => {
         if (released) throw new Error("background browser lease has been released");
         // Cancel in-flight waits before waiting for the operation queue.

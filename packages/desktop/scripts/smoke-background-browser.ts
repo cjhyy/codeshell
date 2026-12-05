@@ -1,3 +1,4 @@
+import { checkTakeoverCard } from "./check-takeover-card.js";
 import { checkPanelPointer } from "./check-panel-pointer.js";
 import { checkBrowserDownloads } from "./check-browser-downloads.js";
 import { checkPageDialogs } from "./check-page-dialogs.js";
@@ -112,6 +113,14 @@ async function main(): Promise<void> {
   app.setPath("userData", userData);
   app.setPath("sessionData", userData);
   await app.whenReady();
+  if (process.argv.includes("--takeover-card")) {
+    try {
+      console.log(JSON.stringify(await checkTakeoverCard(home)));
+    } finally {
+      app.quit();
+    }
+    return;
+  }
   if (process.argv.includes("--panel-pointer")) {
     const evidenceDir = process.argv
       .find((arg) => arg.startsWith("--evidence-dir="))

@@ -367,6 +367,25 @@ export function useBrowserTabs(
     return () => off?.();
   }, [bucket, openInNewTab]);
 
+  useEffect(() => {
+    const reveal = (event: Event) => {
+      const detail = (event as CustomEvent<{ bucket: string; guestId: number }>).detail;
+      if (!detail || detail.bucket !== bucket) return;
+      for (const [tabId, view] of tabViews.current) {
+        try {
+          if (view.getWebContentsId?.() === detail.guestId) {
+            setActiveId(tabId);
+            return;
+          }
+        } catch {
+          /* Another tab may still be attaching. */
+        }
+      }
+    };
+    window.addEventListener("codeshell:reveal-browser-guest", reveal);
+    return () => window.removeEventListener("codeshell:reveal-browser-guest", reveal);
+  }, [bucket]);
+
   // Cookie 账号切换:main 导回 cookie 后广播 browser:reload,重载当前 tab 让登录态生效。
   useEffect(() => {
     const off = window.codeshell.onBrowserReload?.(({ bucket: eventBucket } = {}) => {
