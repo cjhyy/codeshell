@@ -1,9 +1,5 @@
 import { reportBackgroundWorkChange } from "./background-work-lifecycle.js";
-import {
-  backgroundWaitRef,
-  type BackgroundWaitSnapshot,
-  type BackgroundWakePolicy,
-} from "./background-wait.js";
+import { backgroundWaitRef, type BackgroundWaitSnapshot } from "./background-wait.js";
 /**
  * BackgroundShellManager — session-scoped registry + lifecycle for
  * fire-and-forget background shells (design §4).
@@ -50,6 +46,7 @@ import type { SandboxBackend } from "../tool-system/sandbox/index.js";
 import { codeShellHome } from "../utils/paths.js";
 
 export type BgShellStatus = "starting" | "running" | "exited" | "killed" | "orphaned";
+export type BackgroundWakePolicy = "automatic" | "explicit" | "none";
 
 /** Per-session soft cap on background shells (design §7 — fork-bomb guard). */
 export const MAX_SHELLS_PER_SESSION = 16;

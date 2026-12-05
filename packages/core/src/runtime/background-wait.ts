@@ -4,7 +4,6 @@ import type { WorkspaceContext } from "../workspace/workspace-context.js";
 export const MAX_BACKGROUND_PARK_MS = 60 * 60 * 1_000;
 
 export type BackgroundWaitKind = "shell" | "subagent" | "job";
-export type BackgroundWakePolicy = "automatic" | "explicit" | "none";
 export type BackgroundWaitState = "running" | "completed" | "failed" | "cancelled" | "unavailable";
 
 export interface BackgroundWaitSnapshot {
