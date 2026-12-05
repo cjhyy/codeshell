@@ -6,7 +6,7 @@ import { composeLinkProviderCatalog, listDesktopLinkProviders } from "./link-pro
 describe("desktop Link provider catalog", () => {
   test("combines all independent manifests with matching trusted executors", () => {
     const providers = listDesktopLinkProviders();
-    expect(providers).toHaveLength(10);
+    expect(providers).toHaveLength(11);
     expect(providers.map((provider) => provider.id)).toEqual(
       LINK_PROVIDER_MANIFESTS.map((provider) => provider.id),
     );

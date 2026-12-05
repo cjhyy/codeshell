@@ -1,3 +1,4 @@
+import { feishuSheetProvider } from "./feishu.js";
 import { executeLinkOperation } from "../runtime/operation.js";
 import {
   GITHUB_SOURCE_ACTIONS,
@@ -1185,6 +1186,7 @@ export function createDefaultLinkProviders(
     airtable,
     todoist,
     vercel,
+    feishuSheetProvider,
   ];
 
   return DEFAULT_LINK_PROVIDERS.map((provider) => ({

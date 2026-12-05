@@ -1,3 +1,4 @@
+import { verifiedFeishuSheetWrite } from "./verified-feishu-sheet.js";
 import { linkConnectionMetadata } from "@cjhyy/code-shell-link";
 import { verifiedGithubUpdateIssue } from "./verified-issue-state.js";
 import { githubIssueStateParameters } from "./github-issue-state.js";
@@ -377,8 +378,23 @@ async function executeLinkAction(
       code: "unsupported_contract",
       error: "This Host does not support the requested operation contract.",
     });
+  if (
+    providerId === "feishu" &&
+    (isRemoteLinkCredential(connection.credential) ||
+      linkConnectionMetadata(connection.credential.meta).linkExecutionBackend !== "http-token")
+  )
+    return JSON.stringify({
+      kind: "error",
+      code: "unsupported_contract",
+      error: "Connect a Feishu user access token on this host.",
+    });
+  const feishuWrite =
+    providerId === "feishu" && (actionId === "append_row" || actionId === "update_cell")
+      ? actionId
+      : undefined;
   const reviewedWrite =
-    providerId === "github" && ["create_issue", "set_starred", "update_issue"].includes(actionId);
+    !!feishuWrite ||
+    (providerId === "github" && ["create_issue", "set_starred", "update_issue"].includes(actionId));
   if ((action.risk === "write" && !reviewedWrite) || (reviewedWrite && action.risk !== "write"))
     return JSON.stringify({
       kind: "error",
@@ -668,6 +684,19 @@ async function executeLinkAction(
       const outcome = await verifiedGithubUpdateIssue({
         ctx,
         connection: connection.credential,
+        params,
+        assertConnected,
+        execute,
+      });
+      operation = outcome.receipt;
+      data = outcome.data;
+    } else if (feishuWrite) {
+      if (!ctx?.operations || !ctx.executeBoundTool)
+        throw new Error("Verified Feishu writes require the owning Engine");
+      const outcome = await verifiedFeishuSheetWrite({
+        ctx,
+        connection: connection.credential,
+        action: feishuWrite,
         params,
         assertConnected,
         execute,

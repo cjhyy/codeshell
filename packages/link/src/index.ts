@@ -69,3 +69,11 @@ export type {
   LinkConnectionState,
   TokenConnectionInput,
 } from "./management-types.js";
+export {
+  FEISHU_SHEET_ACTIONS,
+  feishuCell,
+  feishuSheetRange,
+  feishuSpreadsheetToken,
+  feishuWriteRange,
+  type FeishuCell,
+} from "./feishu-sheets.js";
