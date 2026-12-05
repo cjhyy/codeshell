@@ -87,6 +87,7 @@ const panelSteps = new Set([
   "quant-isolation",
   "quant-restart",
   "quant-page-errors",
+  "download-provider-install",
 ]);
 const panelUiSteps = new Set([
   "launch",
