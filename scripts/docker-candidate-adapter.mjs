@@ -220,31 +220,58 @@ export function candidateInspection(policy, operation, stdout) {
 export function createCandidateDockerAdapter(policy, { projects, afterStart, rewriteCreate } = {}) {
   if (!HASH.test(policy.dockerHash) || !/^sha256:[a-f0-9]{64}$/.test(policy.imageId)) refuse();
   return ({ command, args, options = {}, callback, original, allowOrigin, record }) => {
-    if (
-      command !== policy.command ||
-      options.shell ||
-      options.detached ||
-      options.env ||
-      typeof callback !== "function" ||
-      candidateFile(policy.dockerPath, { maximum: 128 * 1024 * 1024 }).sha256 !== policy.dockerHash
-    )
-      refuse();
-    const operation = validateCandidateDockerArguments(policy, projects(), args);
-    if (operation.kind === "start" && typeof afterStart !== "function") refuse();
-    const actual = operation.kind === "create" ? rewriteCreate?.(args, operation) : args;
-    if (!actual || !Array.isArray(actual)) refuse();
-    record("docker-command", { operation: operation.kind, projectId: operation.project?.id });
+    let operation, actual;
+    try {
+      if (
+        command !== policy.command ||
+        options.shell ||
+        options.detached ||
+        options.env ||
+        typeof callback !== "function" ||
+        candidateFile(policy.dockerPath, { maximum: 128 * 1024 * 1024 }).sha256 !==
+          policy.dockerHash
+      )
+        refuse();
+      operation = validateCandidateDockerArguments(policy, projects(), args);
+      if (operation.kind === "start" && typeof afterStart !== "function") refuse();
+      actual = operation.kind === "create" ? rewriteCreate?.(args, operation) : args;
+      if (!actual || !Array.isArray(actual)) refuse();
+    } catch (error) {
+      record("docker-command-failed", { operation: operation?.kind, phase: "authorize" });
+      throw error;
+    }
+    const fields = { operation: operation.kind, resource: operation.resource };
+    record("docker-command", { ...fields, projectId: operation.project?.id });
     const child = original(policy.dockerPath, actual, options, (error, stdout, stderr) => {
+      let phase = "native";
       void (async () => {
         if (error) {
+          const missing =
+            operation.kind === "inspect" &&
+            error.code === 1 &&
+            /no such (?:container|network|volume|object)|not found/i.test(stderr);
+          record("docker-command-failed", {
+            ...fields,
+            phase: missing ? "missing-resource" : phase,
+            exitCode: error.code,
+            nativeCategories: [
+              [/seccomp/i, "seccomp"],
+              [/namespace|netns/i, "namespace"],
+              [/permission denied|operation not permitted/i, "permission"],
+              [/bind source|no such file or directory/i, "filesystem"],
+              [/OCI runtime|runc/i, "runtime"],
+            ].flatMap(([pattern, category]) => (pattern.test(stderr) ? [category] : [])),
+          });
           callback(error, stdout, stderr);
           return;
         }
         if (["inspect", "image"].includes(operation.kind)) {
+          phase = "inspect";
           const inspection = candidateInspection(policy, operation, stdout);
           if (inspection.origin) allowOrigin(inspection.origin);
         }
         if (operation.kind === "start") {
+          phase = "bootstrap";
           const ack = await afterStart(operation, { original, record, signal: options.signal });
           options.signal?.throwIfAborted();
           if (
@@ -267,7 +294,10 @@ export function createCandidateDockerAdapter(policy, { projects, afterStart, rew
         }
         options.signal?.throwIfAborted();
         callback(null, stdout, stderr);
-      })().catch((failure) => callback(failure, stdout, stderr));
+      })().catch((failure) => {
+        record("docker-command-failed", { ...fields, phase });
+        callback(failure, stdout, stderr);
+      });
     });
     record("docker-child", { childPid: child.pid });
     return child;

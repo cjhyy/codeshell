@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
+  summarizeCandidateDockerTrace,
   summarizeContainerLogs,
   summarizeFailure,
   summarizeRpc,
@@ -12,6 +13,34 @@ const sessionId = "smoke-project-main";
 const approval = () => ({ method: "agent/approvalRequest", params: { sessionId } });
 const pending = () => new Promise(() => {});
 const secret = "root-cookie-and-full-model-prompt-never-print";
+
+test("Docker failure trace retains recent fixed phases without exporting private receipt fields", () => {
+  const trace = summarizeCandidateDockerTrace([
+    ...Array.from({ length: 32 }, () => ({ event: "docker-command", operation: "info" })),
+    { event: secret, operation: "start" },
+    { event: "helper-starting", name: secret },
+    {
+      event: "docker-command-failed",
+      operation: "start",
+      resource: secret,
+      phase: "bootstrap",
+      exitCode: 125,
+      nativeCategories: ["seccomp", secret],
+      stderr: secret,
+      argv: [secret],
+    },
+  ]);
+  expect(trace).toHaveLength(32);
+  expect(trace.at(-2)?.event).toBe("helper-starting");
+  expect(JSON.parse(JSON.stringify(trace.at(-1)))).toEqual({
+    event: "docker-command-failed",
+    operation: "start",
+    phase: "bootstrap",
+    exitCode: 125,
+    nativeCategories: ["seccomp"],
+  });
+  expect(JSON.stringify(trace)).not.toContain(secret);
+});
 
 test("smoke progress only exports fixed stages and bounded controller state", () => {
   const child = { pid: 123, exitCode: null, signalCode: null, spawnargs: [secret], path: secret };
