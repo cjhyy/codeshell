@@ -9,9 +9,20 @@ the platform glue (`src/platform.ts`) live here.
 Version 1.0.1. LAN pairing, session list, history, new chat,
 streamed replies, tool cards, approvals / AskUser options, stop, reconnect and
 resume after restart. Add images from Photos or Files. Each turn supports up to
-four images, with a 10 MiB limit per image and a 20 MiB total. Assistant replies render Markdown with selectable text, code blocks, and tables.
-Open Claude Code and Codex transcripts by project. You can review a read-only transcript, confirm takeover, and continue in the original CLI session.
-In-app relay, push notifications, and Panels remain in the mobile roadmap. The connection screen can open the account workbench in the system browser for Passkey-based relay.
+four images, with a 10 MiB limit per image and a 20 MiB total. Assistant replies
+render Markdown with selectable text, code blocks, and tables. Open Claude Code
+and Codex transcripts by project, confirm takeover, and continue in the
+original CLI session. Choose Chinese, English, or the system language.
+
+To connect across networks, generate an App connection link with a passkey from
+the account computer list and paste it into the phone. Open installed,
+Web-compatible workspace Panels in the App over the local network.
+
+## Approval and reminder notifications
+
+On an enrolled Host, use the switch on the phone's session list to receive generic background notices. The phone registers its native token after OS permission and pairing. Tapping a notice authenticates the active Host connection before refreshing. The switch is unavailable when the Host has no push gateway. The Host operator provisions the gateway origin and its private credential file. [Gateway setup](https://github.com/cjhyy/codeshell-services/blob/main/docs/mobile-push.md)
+
+For native Android distribution, set `CODESHELL_ANDROID_GOOGLE_SERVICES_FILE` to the Firebase client JSON for `com.cjhyy.codeshell.mobile`. The APNs entitlement defaults to production for TestFlight and distribution. Set `CODESHELL_APNS_ENVIRONMENT=sandbox` for development signing with an APNs-enabled provisioning profile.
 
 ## Layout
 

@@ -1,5 +1,6 @@
 import type { PhoneMessageKey, PhoneTranslate } from "./phone-messages";
 import { PhoneLanguageControl, usePhoneLanguage } from "./phone-language";
+import { MobilePushSettings, useNotificationOpen } from "./MobilePushSettings";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -17,6 +18,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRemoteApp, type RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
+import { remotePlatform } from "@codeshell/web/lib/platform";
 import type { MobileSessionMeta } from "@cjhyy/code-shell-core";
 import { useDemoApp, type PhoneApp } from "./demo-app";
 import { ChatItemView } from "./ChatItemView";
@@ -59,6 +61,7 @@ export function RemoteScreen({
   onDisconnect: (reason?: string) => void;
 }) {
   const app = useRemoteApp({ sessionCatalog: "all" });
+  useNotificationOpen(app.reauthenticate ?? app.reconnectNow);
   return <PhoneWorkspace app={app} origin={origin} onDisconnect={onDisconnect} />;
 }
 
@@ -129,7 +132,12 @@ function PhoneWorkspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [app.status]);
 
-  const logout = () => {
+  const [disconnectError, setDisconnectError] = useState("");
+  const logout = async () => {
+    if (app.mobilePush && !(await app.mobilePush.update(null))) {
+      setDisconnectError(t("pushDisconnectFailed"));
+      return;
+    }
     app.logout();
     onDisconnect();
   };
@@ -137,12 +145,10 @@ function PhoneWorkspace({
   if (app.accountAccessRequired) {
     return (
       <View style={[ui.screen, styles.center, { paddingTop: insets.top }]}>
-        <Text style={ui.title}>账号中继授权已结束</Text>
-        <Text style={[ui.muted, styles.centerText]}>
-          回到连接页，在账号电脑列表里用 Passkey 获取新的 App 连接链接。
-        </Text>
+        <Text style={ui.title}>{t("relayExpired")}</Text>
+        <Text style={[ui.muted, styles.centerText]}>{t("relayReconnect")}</Text>
         <Pressable style={ui.button} onPress={() => onDisconnect()}>
-          <Text style={ui.buttonText}>回到连接页</Text>
+          <Text style={ui.buttonText}>{t("backToConnect")}</Text>
         </Pressable>
       </View>
     );
@@ -174,11 +180,23 @@ function PhoneWorkspace({
         onLogout={logout}
         onSwitchHost={() => onDisconnect()}
       />
-      {origin && app.status === "online" && view === "sessions" ? (
+      {origin &&
+      app.status === "online" &&
+      view === "sessions" &&
+      !remotePlatform().accountRelay() ? (
         <View style={{ paddingHorizontal: 12, paddingBottom: 6 }}>
           <PhonePanelBrowser key={origin} origin={origin} workspace={app.activeCwd ?? undefined} />
         </View>
       ) : null}
+      {origin && (
+        <MobilePushSettings
+          push={app.mobilePush}
+          online={app.status === "online"}
+          visible={view === "sessions"}
+          origin={origin}
+        />
+      )}
+      {disconnectError ? <Text style={styles.notice}>{disconnectError}</Text> : null}
       {app.notice ? <Text style={styles.notice}>{app.notice}</Text> : null}
       {view === "sessions" ? (
         <SessionList

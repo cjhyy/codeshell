@@ -19,6 +19,9 @@ export interface TrustedDevice {
   id: string;
   name: string;
   secretHash: string;
+  pushRevision?: string;
+  pushOptedIn?: boolean;
+  pushSubscription?: { handle: string; expiresAt: number };
   createdAt: number;
   lastSeenAt?: number;
   revokedAt?: number;
@@ -106,6 +109,12 @@ export type MobileImageAttachment =
 export type MobileAttachmentSummary = MobileImageBase;
 
 export type MobileClientEvent =
+  | {
+      type: "push.set";
+      requestId: string;
+      refresh?: true;
+      registration: { platform: "ios" | "android"; token: string } | null;
+    }
   | { type: "auth.device"; deviceId: string; secretHash: string }
   | { type: "pair.complete"; token: string; name: string; secretHash: string }
   | {
@@ -437,6 +446,7 @@ export interface MobileTurnQueueState {
 }
 
 export type MobileServerEvent =
+  | { type: "push.state"; requestId: string; state: "enabled" | "disabled" | "failed" }
   | {
       type: "session.historyView";
       sessionId: string;
@@ -457,6 +467,7 @@ export type MobileServerEvent =
       capabilities?: {
         nativeModelSelection?: 1;
         ccRoomModelSelection?: 1;
+        mobilePush?: { enabled: boolean };
         outputJournal?: 1;
         legacyBasePages?: 1;
         outputJournalPageFrames?: 2048;
@@ -488,6 +499,7 @@ export type MobileServerEvent =
       capabilities?: {
         nativeModelSelection?: 1;
         ccRoomModelSelection?: 1;
+        mobilePush?: { enabled: boolean };
         outputJournal?: 1;
         legacyBasePages?: 1;
         outputJournalPageFrames?: 2048;

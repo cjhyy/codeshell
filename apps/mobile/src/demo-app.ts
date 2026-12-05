@@ -34,6 +34,7 @@ export type PhoneApp = Pick<
   | "approvals"
   | "logout"
   | "reconnectNow"
+  | "mobilePush"
   | "refreshSessions"
   | "newSession"
   | "selectSession"

@@ -1,3 +1,4 @@
+import { MobilePushGateway } from "./push-gateway.js";
 import { stampApprovalClock } from "./approval-clock.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { networkInterfaces } from "node:os";
@@ -88,6 +89,7 @@ export interface RemoteHostStarted {
 
 export interface RemoteHostManagerOptions {
   devices: TrustedDeviceStore;
+  pushGateway?: MobilePushGateway;
   outputJournal?: boolean;
   /** Enable only when the attached selected-session host implements legacy base pages. */
   legacyBasePages?: boolean;
@@ -145,6 +147,7 @@ export class RemoteHostManager extends EventEmitter {
   private passcode?: AccessPasscode;
   private socketAccessValidity = new WeakMap<WebSocket, () => boolean>();
   private accessSweep?: ReturnType<typeof setInterval>;
+  private readonly push?: MobilePushGateway;
   private readonly accountAccess: AccountRelayAccessGate;
   private accountSocketDevices = new WeakMap<WebSocket, string>();
   /** Where the built mobile app lives (out/mobile). */
@@ -156,6 +159,7 @@ export class RemoteHostManager extends EventEmitter {
 
   constructor(private readonly opts: RemoteHostManagerOptions) {
     super();
+    this.push = opts.pushGateway ?? MobilePushGateway.configured(opts.devices);
     this.accountAccess = new AccountRelayAccessGate(opts.devices, (id) => this.revokeDevice(id));
     // Bundled main is out/main/index.mjs → mobile app is the sibling out/mobile.
     const here = dirname(fileURLToPath(import.meta.url));
@@ -660,6 +664,26 @@ export class RemoteHostManager extends EventEmitter {
           );
           return;
         }
+        if (event.type === "push.set") {
+          const id = this.authed.get(ws)!;
+          const finish = (ok: boolean) => {
+            if (ws.readyState === ws.OPEN && this.hasSocketAccess(ws) && this.authed.get(ws) === id)
+              this.sendBounded(
+                ws,
+                JSON.stringify({
+                  type: "push.state",
+                  requestId: event.requestId,
+                  state: ok ? (event.registration ? "enabled" : "disabled") : "failed",
+                }),
+              );
+          };
+          if (!this.push || this.opts.devices.isEphemeralDevice(id)) finish(false);
+          else
+            void this.push
+              .register(id, event.registration, event.refresh)
+              .then(finish, () => finish(false));
+          return;
+        }
         // Authenticated, non-auth event → hand to the main dispatcher, which
         // routes chat/approval into the existing run/permission path.
         try {
@@ -816,9 +840,17 @@ export class RemoteHostManager extends EventEmitter {
         this.opts.nativeModelSelection ||
         this.opts.ccRoomModelSelection ||
         this.turnQueueAdvertised ||
-        this.goalControlsEnabled
+        this.goalControlsEnabled ||
+        (this.push && !this.opts.devices.isEphemeralDevice(device.id))
           ? {
               capabilities: {
+                ...(this.push && !this.opts.devices.isEphemeralDevice(device.id)
+                  ? {
+                      mobilePush: {
+                        enabled: this.opts.devices.pushEnabled(device.id),
+                      },
+                    }
+                  : {}),
                 ...(this.opts.outputJournal ? { outputJournal: 1 as const } : {}),
                 ...(this.opts.nativeModelSelection ? { nativeModelSelection: 1 as const } : {}),
                 ...(this.opts.ccRoomModelSelection ? { ccRoomModelSelection: 1 as const } : {}),
@@ -855,9 +887,17 @@ export class RemoteHostManager extends EventEmitter {
         this.opts.nativeModelSelection ||
         this.opts.ccRoomModelSelection ||
         this.turnQueueAdvertised ||
-        this.goalControlsEnabled
+        this.goalControlsEnabled ||
+        (this.push && !this.opts.devices.isEphemeralDevice(device.id))
           ? {
               capabilities: {
+                ...(this.push && !this.opts.devices.isEphemeralDevice(device.id)
+                  ? {
+                      mobilePush: {
+                        enabled: this.opts.devices.pushEnabled(device.id),
+                      },
+                    }
+                  : {}),
                 ...(this.opts.outputJournal ? { outputJournal: 1 as const } : {}),
                 ...(this.opts.nativeModelSelection ? { nativeModelSelection: 1 as const } : {}),
                 ...(this.opts.ccRoomModelSelection ? { ccRoomModelSelection: 1 as const } : {}),
@@ -878,6 +918,15 @@ export class RemoteHostManager extends EventEmitter {
       };
     }
     return undefined;
+  }
+
+  notifyPairedPhones(kind: "approval" | "reminder", eventId: string, deviceId?: string): void {
+    if (this.started && this.push)
+      void this.push
+        .notify(kind, eventId, deviceId)
+        .catch(() =>
+          this.emit("host-error", new Error("Push notification could not be processed")),
+        );
   }
 
   /** Broadcast a server event to every connected, authenticated mobile socket. */
@@ -959,6 +1008,24 @@ export class RemoteHostManager extends EventEmitter {
    *  every authenticated mobile socket. Unauthenticated sockets are skipped so
    *  a half-paired client never sees session output. */
   broadcastRaw(payload: string): void {
+    if (this.push && payload.includes('"agent/approvalRequest"')) {
+      try {
+        const request = JSON.parse(payload);
+        if (
+          request?.method === "agent/approvalRequest" &&
+          typeof request.params?.sessionId === "string" &&
+          typeof request.params.requestId === "string" &&
+          (request.params.expiresAt === undefined || request.params.expiresAt > Date.now())
+        ) {
+          this.notifyPairedPhones(
+            "approval",
+            JSON.stringify([request.params.sessionId, request.params.requestId]),
+          );
+        }
+      } catch {
+        /* Invalid frames cannot register a notice. */
+      }
+    }
     if (!this.hasAuthenticatedOpenClient()) return;
     payload = stampApprovalClock(payload);
     for (const client of this.wss?.clients ?? []) {
