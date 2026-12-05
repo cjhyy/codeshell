@@ -22,6 +22,7 @@ import {
   type ProtocolRequestHandler,
 } from "./dispatch.js";
 import type { Transport } from "./transport.js";
+import { admitGoalControl, type ClaimGoalControl } from "./goal-control-admission.js";
 import {
   handleCancelRequest,
   handleSteerRequest,
@@ -303,6 +304,7 @@ function safeApprovalToolName(toolName: string): string {
 }
 
 export interface AgentServerOptions {
+  claimGoalControl?: ClaimGoalControl;
   /** Enables client-declared tools on this transport and only the granted sessions. */
   clientToolGrant?: ClientToolGrant;
   /**
@@ -460,6 +462,7 @@ export class AgentServer {
   private readonly clientTools?: ServerClientTools;
   private approvalConnectionUnregister: (() => void) | null = null;
   private disconnected = false;
+  private readonly claimGoalControl?: ClaimGoalControl;
   /** Full close flushes terminal notifications before physically closing transport. */
   private transportDisconnected = false;
   /** Final resolver-free metadata survives observer disposal until full close. */
@@ -575,6 +578,7 @@ export class AgentServer {
   }
 
   constructor(options: AgentServerOptions) {
+    this.claimGoalControl = options.claimGoalControl;
     this.notificationMailbox = options.notificationMailbox ?? notificationQueue;
     this.ownsBackgroundWakeups = options.ownsBackgroundWakeups !== false;
     if (options.notificationPersistence) {
@@ -1288,6 +1292,14 @@ export class AgentServer {
   private async handleRequest(req: RpcRequest): Promise<void> {
     // Preserve synchronous protocol controls when there is no asynchronous activation.
     if (this.hasHostActivators) await this.moduleReady;
+    if (req.method === "agent/admittedGoalControl") {
+      const admitted = await admitGoalControl(req, this.claimGoalControl);
+      if (!admitted)
+        return this.transport.send(
+          createErrorResponse(req.id, ErrorCodes.Cancelled, "Goal control expired or was revoked"),
+        );
+      req = admitted;
+    }
     if (this.disconnected) throw new Error("AgentServer transport is disconnected");
     await this.dispatchRequest(req);
   }

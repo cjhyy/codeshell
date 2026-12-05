@@ -23,6 +23,7 @@ import { pluginMcpApprovalState, type PluginMcpApprovalState } from "../pluginMc
 import {
   approvePluginContent,
   pluginContentState,
+  pluginTreeDigest,
   type InstallRecordOptions,
 } from "../pluginTreeDigest.js";
 import type { PluginInstallEntry } from "../types.js";
@@ -218,6 +219,45 @@ export function approvePlugin(target: string, beforeCommit?: () => void): Plugin
   );
 }
 
+export function nativePluginNotificationsGranted(installKey: string, digest: string): boolean {
+  const { plugins } = readInstalledPlugins();
+  const entry = Object.hasOwn(plugins, installKey) ? plugins[installKey]?.at(-1) : undefined;
+  return (
+    !!entry &&
+    entry.contentDigest === digest &&
+    entry.approvedNativeDigest === digest &&
+    entry.approvedNativeNotificationDigest === digest &&
+    pluginContentState(entry) === "approved"
+  );
+}
+
+export function setNativePluginNotifications(installKey: string, grant: boolean): void {
+  mutateInstalledPlugins((data) => {
+    const entry = Object.hasOwn(data.plugins, installKey)
+      ? data.plugins[installKey]?.at(-1)
+      : undefined;
+    if (!entry) throw new Error("An exact installed plugin key is required");
+    if (!grant) {
+      if (entry.approvedNativeNotificationDigest === undefined) return {};
+      delete entry.approvedNativeNotificationDigest;
+      return { value: data };
+    }
+    const inspection = inspectNativePlugin(installKey, entry);
+    const tree = pluginTreeDigest(entry.installPath);
+    if (
+      inspection.state !== "approved" ||
+      !inspection.manifest?.hostCapabilities.includes("notifications") ||
+      !tree.ok ||
+      tree.digest !== entry.contentDigest
+    ) {
+      throw new Error("Approve the installed plugin declaring notifications before granting it");
+    }
+    if (entry.approvedNativeNotificationDigest === tree.digest) return {};
+    entry.approvedNativeNotificationDigest = tree.digest;
+    return { value: data };
+  });
+}
+
 /**
  * Revoke everything executable in a plugin, the approval of the plugin itself
  * included. The approved surface is kept: it is display metadata and the
@@ -232,7 +272,11 @@ export function revokePlugin(target: string, beforeCommit?: () => void): PluginA
         for (const entry of data.plugins[installKey] ?? []) {
           let changed = revokeHookEntry(entry);
           changed = revokeMcpEntry(entry) || changed;
-          for (const field of ["approvedNativeDigest", "approvedContentDigest"] as const) {
+          for (const field of [
+            "approvedNativeDigest",
+            "approvedContentDigest",
+            "approvedNativeNotificationDigest",
+          ] as const) {
             if (entry[field] !== undefined) {
               delete entry[field];
               changed = true;

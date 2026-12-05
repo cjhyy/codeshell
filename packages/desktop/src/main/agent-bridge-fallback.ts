@@ -24,7 +24,18 @@ export interface ParsedRpc {
     paused?: boolean;
     expectedGoalId?: string;
     expectedRevision?: number;
+    goalControlMethod?: string;
+    goalControlAdmission?: unknown;
   };
+}
+
+export function isGoalControlMutation(method: unknown): method is string {
+  return (
+    method === "agent/goalUpdate" ||
+    method === "agent/goalDelete" ||
+    method === "agent/goalClear" ||
+    method === "agent/goalExtend"
+  );
 }
 
 export interface QuickChatForkRequest {
@@ -120,10 +131,11 @@ export function compactQuerySessionId(parsed: ParsedRpc): string | null {
  */
 export function goalResumeSessionId(parsed: ParsedRpc): string | null {
   const sid = parsed.params?.sessionId;
-  return parsed.method === "agent/goalUpdate" &&
-    parsed.params?.paused === false &&
-    typeof sid === "string" &&
-    sid.length > 0
+  const isUpdate =
+    parsed.method === "agent/goalUpdate" ||
+    (parsed.method === "agent/admittedGoalControl" &&
+      parsed.params?.goalControlMethod === "agent/goalUpdate");
+  return isUpdate && parsed.params?.paused === false && typeof sid === "string" && sid.length > 0
     ? sid
     : null;
 }
@@ -149,10 +161,21 @@ export function goalResumeSessionId(parsed: ParsedRpc): string | null {
 export function buildNoChildFallbackReply(
   parsed: ParsedRpc,
   sessions: SessionManager,
+  claimGoalControl?: () => boolean,
 ): string | null {
-  const { id, method } = parsed;
+  const { id } = parsed;
+  const guarded = parsed.method === "agent/admittedGoalControl";
+  const method = guarded ? parsed.params?.goalControlMethod : parsed.method;
   if (id === undefined) return null;
   const respond = (result: unknown): string => JSON.stringify({ jsonrpc: "2.0", id, result });
+  const cannotClaim = () => guarded && !claimGoalControl?.();
+  const revoked = () =>
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      error: { code: -32005, message: "Goal control expired or was revoked" },
+    });
+  if (guarded && !isGoalControlMutation(method)) return revoked();
 
   switch (method) {
     case "agent/backgroundShells":
@@ -216,6 +239,7 @@ export function buildNoChildFallbackReply(
       ) {
         return null;
       }
+      if (cannotClaim()) return revoked();
       const updated = sessions.updateActiveGoal(sid, {
         objective,
         paused,
@@ -249,6 +273,7 @@ export function buildNoChildFallbackReply(
       ) {
         return null;
       }
+      if (cannotClaim()) return revoked();
       const deleted = sessions.clearActiveGoal(sid, {
         goalId: expectedGoalId,
         revision: expectedRevision,
@@ -258,6 +283,7 @@ export function buildNoChildFallbackReply(
     case "agent/goalClear": {
       const sid = parsed.params?.sessionId;
       if (typeof sid !== "string" || !sid) return null;
+      if (cannotClaim()) return revoked();
       const cleared = sessions.clearActiveGoal(sid);
       return respond({ ok: true, cleared });
     }

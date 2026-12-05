@@ -65,6 +65,7 @@ export { resolveNoRepoCwd } from "./no-repo-cwd.js";
 import { BrowserWindow, ipcMain } from "electron";
 import { buildDesktopWorkerEnvironment, desktopWorkerEntry } from "./desktop-worker-environment.js";
 import { dlog } from "./desktop-logger.js";
+import { createNativePluginNotifications } from "./native-plugin-notifications.js";
 import {
   observeComputerUseRunControl,
   observeComputerUseRunEvent,
@@ -151,6 +152,11 @@ import {
   registerSessionBucket,
 } from "./browser-driver/active-guest.js";
 import { buildNoChildFallbackReply, goalResumeSessionId } from "./agent-bridge-fallback.js";
+import {
+  bindGoalControlWorker,
+  claimColdGoalControl,
+  handleGoalControlClaim,
+} from "./goal-control-admission.js";
 import { QuickChatForkRouter, type QuickChatForkLifecycle } from "./quick-chat-fork-router.js";
 import {
   forgetHostSessionMaps,
@@ -447,6 +453,10 @@ export class AgentBridge implements PetStateBridge {
     panel: (line, parsedLine) => this.maybeHandlePanelAction(line, parsedLine),
     hostAction: (line, parsedLine) => this.maybeHandleHostAction(line, parsedLine),
     automation: (line, parsedLine) => this.maybeHandleAutomationAuthorityMessage(line, parsedLine),
+    pluginCapability: createNativePluginNotifications(
+      (line) => this.core.sendLine(line),
+      () => this.workerGeneration(),
+    ),
     sendLine: (line) => this.core.sendLine(line),
   });
 
@@ -598,6 +608,13 @@ export class AgentBridge implements PetStateBridge {
     const message = parsedLine.message as
       | { method?: unknown; params?: unknown; id?: unknown }
       | undefined;
+    if (
+      message?.method === "desktop/goalControlClaim" &&
+      handleGoalControlClaim(this, message, this.workerGeneration(), (reply) =>
+        this.core.sendLine(reply),
+      )
+    )
+      return;
     if (this.steerReadiness.consume(message)) return;
     if (consumeWorkerPerfLine(message)) return;
     if (message?.method === "host/backgroundWorkChanged") {
@@ -1030,6 +1047,8 @@ export class AgentBridge implements PetStateBridge {
     }
     const resumeId = goalResumeSessionId(parsed);
     if (resumeId) this.core.ensureWorker(this.sessionsForFallback().readSessionMainRoot(resumeId));
+    if (parsed.method === "agent/admittedGoalControl")
+      bindGoalControlWorker(this, parsed, this.workerGeneration());
     return { line: outLine, method: parsed.method };
   }
 
@@ -1054,18 +1073,22 @@ export class AgentBridge implements PetStateBridge {
     );
     if (!window) throw new Error("Workbench window was closed");
     const { method, params } = request;
-    for (const id of [params.sessionId, params.sourceSessionId, params.targetSessionId]) {
-      if (typeof id !== "string") continue;
-      const owner = this.panelOwnerWebContentsId(id);
-      if (owner !== undefined && owner !== window.webContents.id)
-        throw new Error("Session is owned by another window");
-    }
+    const assertSessionOwner = () => {
+      assertCurrent();
+      for (const id of [params.sessionId, params.sourceSessionId, params.targetSessionId]) {
+        if (typeof id !== "string") continue;
+        const owner = this.panelOwnerWebContentsId(id);
+        if (owner !== undefined && owner !== window.webContents.id)
+          throw new Error("Session is owned by another window");
+      }
+    };
+    assertSessionOwner();
     const line = JSON.stringify({ jsonrpc: "2.0", id: request.id, method, params });
     return new Promise((resolve, reject) => {
       try {
         this.handleRendererCommand(window.webContents, line, {
           facts: {},
-          assertCurrent,
+          assertCurrent: assertSessionOwner,
           reply: resolve,
         }).catch(reject);
       } catch (error) {
@@ -1085,6 +1108,7 @@ export class AgentBridge implements PetStateBridge {
         claimSessionPanelOwner: (id, owner) => this.claimSessionPanelOwner(id, owner),
         core: this.core,
         externalGoalRpcHandler: this.externalGoalRpcHandler,
+        goalControlOwner: this,
         handleAgentRunMetadata: (p) => this.handleAgentRunMetadata(p),
         publishFallbackReply: (l) => this.publishFallbackReply(l),
         quickChatForkLifecycle: this.quickChatForkLifecycle,
@@ -2474,7 +2498,9 @@ export class AgentBridge implements PetStateBridge {
       this.core.injectWorkerMessage(line, meta);
       if (!this.core.canSend() && parsed.id !== undefined) {
         this.webConfiguration.settleRun(parsed.id);
-        const fallback = buildNoChildFallbackReply(parsed, this.sessionsForFallback());
+        const fallback = buildNoChildFallbackReply(parsed, this.sessionsForFallback(), () =>
+          claimColdGoalControl(this, parsed, this.workerGeneration()),
+        );
         if (fallback !== null) this.publishFallbackReply(fallback);
       }
     } catch (error) {
