@@ -401,6 +401,13 @@ describe("Panel App standalone window authority", () => {
     const f = await fixture();
     const ensured: any[] = [];
     const sends: any[] = [];
+    f.bridge.options.externalRuntimeStartContext = async (_id: string, cwd: string) => ({
+      cwd: "/project/worktree",
+      mainRoot: cwd,
+      developerInstructions: "Standing Session brief",
+      workspaceProfile: "researcher",
+      assertStartAuthority() {},
+    });
     f.bridge.options.getExternalRuntimeControl = () => ({
       isCompatible: () => false,
       ensure: async (input: unknown) => ensured.push(input),
@@ -428,6 +435,10 @@ describe("Panel App standalone window authority", () => {
       permissionMode: "acceptEdits",
       planMode: true,
       modelKey: "codex/gpt-5.6-sol",
+      cwd: "/project/worktree",
+      mainRoot: "/project",
+      developerInstructions: "Standing Session brief",
+      workspaceProfile: "researcher",
     });
     expect(sends[0][0]).toBe("session-1");
     expect(f.runs).toHaveLength(0);

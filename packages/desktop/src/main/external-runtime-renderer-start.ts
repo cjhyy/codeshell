@@ -7,12 +7,15 @@ import {
   MAX_EXTERNAL_RUNTIME_ID_CHARS,
 } from "./external-runtime-renderer-commands.js";
 import type { ExternalRuntimeControl } from "./external-runtime-control.js";
+import type { ReadExternalRuntimeSessionContext } from "./external-runtime-session-context.js";
 
 export async function startExternalRendererSession(
   control: ExternalRuntimeControl | null,
   payload: Record<string, unknown>,
   ownerId: number,
   assertCurrent: () => void,
+  readSessionContext: ReadExternalRuntimeSessionContext,
+  resolveWorkspace = resolveExternalRuntimeStartWorkspace,
 ) {
   if (!control) throw Error("External runtime service unavailable");
   const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId : "";
@@ -42,7 +45,14 @@ export async function startExternalRendererSession(
     throw new Error("external runtime context is too large");
   }
   assertCurrent();
-  const workspace = await resolveExternalRuntimeStartWorkspace(sessionId, payload?.cwd);
+  const workspace = await resolveWorkspace(sessionId, payload?.cwd);
+  assertCurrent();
+  const context = await readSessionContext(sessionId, workspace.mainRoot);
+  const instructions = [context.developerInstructions, developerInstructions]
+    .filter(Boolean)
+    .join("\n\n");
+  if (instructions.length > MAX_EXTERNAL_RUNTIME_CONTEXT_CHARS)
+    throw new Error("external runtime context is too large");
   assertCurrent();
   const started = await control.ensure({
     kind: parsed.kind,
@@ -59,9 +69,10 @@ export async function startExternalRendererSession(
     planMode: payload?.planMode === true,
     hasGoal: payload?.hasGoal === true,
     ...(initialContext ? { initialContext } : {}),
-    ...(developerInstructions ? { developerInstructions } : {}),
+    ...(instructions ? { developerInstructions: instructions } : {}),
     ...(parsed.model ? { model: parsed.model } : {}),
-    workspaceProfile: assertWorkspaceProfileName(payload?.workspaceProfile),
+    workspaceProfile:
+      assertWorkspaceProfileName(payload?.workspaceProfile) ?? context.workspaceProfile,
     ownerWebContentsId: ownerId,
   });
   return {

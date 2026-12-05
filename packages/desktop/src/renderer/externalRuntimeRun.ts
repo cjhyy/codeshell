@@ -55,6 +55,8 @@ export interface ExternalRuntimeTurnArgs {
   hasGoal?: boolean;
   initialContext?: string;
   developerInstructions?: string;
+  /** Changes in the local catalog trigger a fresh Host context read. */
+  sessionContextKey?: string;
   /** Digital human selected for this Session; Main pins it on the canonical Session. */
   workspaceProfile?: string;
   runtime: ExternalRuntimeBridge;
@@ -222,6 +224,7 @@ async function runExternalRuntimeTurnExclusive(
     hasGoal,
     initialContext,
     developerInstructions,
+    sessionContextKey,
     workspaceProfile,
     runtime,
   }: ExternalRuntimeTurnArgs,
@@ -245,6 +248,7 @@ async function runExternalRuntimeTurnExclusive(
       planMode,
       hasGoal,
       developerInstructions,
+      sessionContextKey,
       workspaceProfile,
     });
     if (startedSessions.get(sessionId) !== configurationKey) {

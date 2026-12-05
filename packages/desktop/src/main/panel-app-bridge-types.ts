@@ -68,11 +68,7 @@ export interface GuestBinding {
   agentSubmitInFlight?: boolean;
   /** Trusted renderer→main execution routing; never exposed to the Panel guest. */
   execution: {
-    /**
-     * The project path the chat renderer routes its own runs by. External
-     * runtimes key session reuse on cwd, so a Panel submission must present
-     * the same value as a chat send or the two paths restart each other.
-     */
+    /** Project hint used when the Panel does not have an active workspace. */
     cwd: string;
     modelKey?: string;
     permissionMode: "default" | "acceptEdits" | "bypassPermissions" | "dontAsk";
@@ -115,6 +111,17 @@ export interface PanelAppBridgeOptions {
     ExternalRuntimeControl,
     "isCompatible" | "ensure" | "send"
   > | null;
+  /** Main resolves Session authority and the same catalog context as a workbench launch. */
+  externalRuntimeStartContext?(
+    sessionId: string,
+    cwd: string,
+  ): Promise<{
+    cwd: string;
+    mainRoot: string;
+    assertStartAuthority(): void;
+    developerInstructions?: string;
+    workspaceProfile?: string;
+  }>;
   /** Canonical transcript handoff used only when a fresh external thread starts. */
   externalRuntimeInitialContext?(sessionId: string): Promise<string | undefined>;
   /** Secret-free configured text connections available to isolated Panel Tasks. */

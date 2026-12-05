@@ -7,6 +7,7 @@ import {
 } from "./external-runtime-approvals.js";
 import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 import { createExternalRendererCommands } from "./external-runtime-renderer-commands.js";
+import type { ReadExternalRuntimeSessionContext } from "./external-runtime-session-context.js";
 import type { ExternalRendererMethod } from "../shared/external-runtime-rpc.js";
 export {
   MAX_EXTERNAL_RUNTIME_TEXT_CHARS,
@@ -17,6 +18,7 @@ export {
 
 export interface ExternalRuntimeIpcDeps {
   callBusiness: CallShellBusiness;
+  readSessionContext: ReadExternalRuntimeSessionContext;
   externalRuntimeControl: () => ExternalRuntimeControl | null;
   externalRuntimeMirror: Pick<ExternalRuntimeMirror, "getCwd" | "hasSession">;
   externalRuntimeApprovals: () => ExternalRuntimeApprovals | null;
@@ -46,7 +48,13 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
     check: () => void,
   ) =>
     method === "external/start"
-      ? startExternalRendererSession(deps.externalRuntimeControl(), payload, ownerId, check)
+      ? startExternalRendererSession(
+          deps.externalRuntimeControl(),
+          payload,
+          ownerId,
+          check,
+          deps.readSessionContext,
+        )
       : run(method, payload, ownerId, check);
   const invoke = (
     event: IpcMainInvokeEvent,
