@@ -12,6 +12,7 @@
   "overrides": {
     "proxy-addr": "2.0.8",
     "react": "19.2.6",
+    "tar": "8.1.2",
   },
   "packages": {
     "zod": ["zod@4.6.6", "", {}, "sha512-4UmzQUF5fxvfcYHlbjBmejU+w+hbDnWFx4aS8kBx7nPBHcO2SqPbpAG8snbdg+Xse4pRefR98hgjFgIMCI/UhA=="],
