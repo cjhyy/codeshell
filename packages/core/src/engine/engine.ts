@@ -1269,6 +1269,10 @@ export class Engine {
     this.config.injectCredentialToBrowser = fn;
   }
 
+  allowsBackgroundReadiness(cwd: string): boolean {
+    return this.runEnvironmentResolver.allowsBackgroundReadiness(cwd);
+  }
+
   /**
    * Whether this engine runs unattended (no interactive human). Used by the
    * in-process AgentServer to decide whether to wire an interactive askUser.
@@ -3722,7 +3726,10 @@ export class Engine {
         peekToolRunYield: (reason) =>
           !this.suppressesRunYield(reason) && toolCtx.runYield?.peek(reason) === true,
         consumeToolRunYield: (reason) =>
-          !this.suppressesRunYield(reason) && toolCtx.runYield?.consume(reason) === true,
+          !this.suppressesRunYield(reason) &&
+          (toolCtx.runYield?.consumeWithReceipt?.(reason) ??
+            toolCtx.runYield?.consume(reason) ??
+            false),
         ctxOverheadStore: {
           get: (s) => this.ctxOverheadBySid.get(s) ?? 0,
           set: (s, n) => {

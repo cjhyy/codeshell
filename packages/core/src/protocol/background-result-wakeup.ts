@@ -9,7 +9,12 @@ import type { ApprovalRouter } from "../tool-system/permission.js";
 import type { ChatSession } from "./chat-session.js";
 import type { ChatSessionManager } from "./chat-session-manager.js";
 import type { WorkspaceContext } from "../workspace/workspace-context.js";
-import { BackgroundContinuationController } from "../session/background-continuation.js";
+import {
+  BackgroundContinuationController,
+  BackgroundResultDelivery,
+} from "../session/background-continuation.js";
+import type { BackgroundParkHost } from "./background-park.js";
+import { backgroundParkWorkspaceKey } from "../runtime/background-wait.js";
 
 interface BackgroundRunWorkspace {
   cwd?: string;
@@ -23,6 +28,7 @@ interface BackgroundResultWakeOptions {
   approvalRouter: ApprovalRouter;
   onStream(event: StreamEvent): void;
   notificationMailbox?: NotificationQueue;
+  backgroundPark?: BackgroundParkHost;
   /** Reconstruct fresh host authority for a cold, project-bound Session. */
   resolveWorkspace?(session: ChatSession): Promise<BackgroundRunWorkspace>;
 }
@@ -39,8 +45,16 @@ export async function wakeSessionForBackgroundResults({
   approvalRouter,
   onStream,
   notificationMailbox = notificationQueue,
+  backgroundPark,
   resolveWorkspace,
 }: BackgroundResultWakeOptions): Promise<boolean> {
+  const pending = () => {
+    const parked = backgroundPark?.status(sessionId) ?? "inactive";
+    return (
+      parked === "ready" ||
+      (parked === "inactive" && notificationMailbox.hasWakeableResults(sessionId))
+    );
+  };
   if (!manager) {
     logger.debug("bg_wakeup.skipped", { sessionId, reason: "no_chat_manager" });
     return false;
@@ -49,7 +63,7 @@ export async function wakeSessionForBackgroundResults({
     logger.debug("bg_wakeup.skipped", { sessionId, reason: "session_unavailable" });
     return false;
   }
-  if (notificationMailbox.getSnapshot(sessionId).length === 0) {
+  if (!pending()) {
     logger.debug("bg_wakeup.skipped", { sessionId, reason: "no_pending_results" });
     return false;
   }
@@ -97,7 +111,7 @@ export async function wakeSessionForBackgroundResults({
       return false;
     }
 
-    if (notificationMailbox.getSnapshot(sessionId).length === 0) {
+    if (!pending()) {
       logger.debug("bg_wakeup.skipped", { sessionId, reason: "no_pending_results" });
       return false;
     }
@@ -159,16 +173,50 @@ export async function wakeSessionForBackgroundResults({
       !owner.engine.isHeadless() &&
       owner.engine.isGoalContinuationBlocked?.(sessionId) !== true,
   });
-  const delivery = continuation.claim();
+  const parked = backgroundPark?.status(sessionId) ?? "inactive";
+  const pendingParkClaim =
+    parked === "ready" && continuation.canContinue()
+      ? backgroundPark?.claimForWake(
+          sessionId,
+          runWorkspace.cwd,
+          backgroundParkWorkspaceKey(runWorkspace.workspaceContext),
+          () => continuation.canContinue(),
+        )
+      : undefined;
+  const parkClaim = pendingParkClaim instanceof Promise ? await pendingParkClaim : pendingParkClaim;
+  const delivery = parkClaim
+    ? new BackgroundResultDelivery({
+        message: parkClaim.message,
+        acknowledge: () => {
+          parkClaim.accept();
+          return true;
+        },
+        restore: () => {
+          parkClaim.finish();
+          return 0;
+        },
+      })
+    : parked === "inactive"
+      ? continuation.claim()
+      : undefined;
   if (!delivery) {
     logger.debug("bg_wakeup.skipped", { sessionId, reason: "no_pending_results" });
     return false;
   }
   const task = `<system-reminder>\n${delivery.message}\n</system-reminder>`;
+  let dispatchStarted = false;
   try {
     const result = await session.enqueueTurn(task, {
       injected: true,
       trigger: "background_wake",
+      ...(parkClaim && {
+        permissionMode: parkClaim.permissionMode,
+        assertCanStart: () => {
+          if (owner.wasCancelledSinceLastTurn() || !parkClaim.begin())
+            throw new Error("Background wait is no longer owned by this turn");
+          dispatchStarted = true;
+        },
+      }),
       ...runWorkspace,
       onStream: (event) => {
         // Native terminal events are synthesized by the host. Its returned
@@ -194,6 +242,7 @@ export async function wakeSessionForBackgroundResults({
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const restored = delivery.finish();
+    if (parkClaim && !dispatchStarted) return false;
     logger.warn("bg_wakeup.turn_failed", { sessionId, error: message, restored });
     // A setup failure can occur before the turn loop emits its own terminal
     // event. Clear renderer busy state; only an unaccepted result is restored

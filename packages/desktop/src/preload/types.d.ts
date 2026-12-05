@@ -2759,7 +2759,7 @@ export interface CatalogEntry {
   id: string;
   tag: "text" | "image" | "video" | "audio" | "speech";
   adapterKind: string;
-  protocol?: "openai-compat" | "anthropic-style";
+  protocol?: "openai-compat" | "openai-responses" | "anthropic-style";
   shape?: "generic-sync" | "fal-queue";
   displayName: string;
   description: string;

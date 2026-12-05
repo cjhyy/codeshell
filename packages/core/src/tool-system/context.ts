@@ -270,6 +270,7 @@ export interface ExternalFileChangesRecord {
 }
 
 export type ToolRunYieldReason = "background_notification" | "reply_committed";
+export type ToolRunYieldReceipt = boolean | { waitId: string };
 
 /**
  * Run-scoped handoff from a trusted tool to the owning turn loop. Distinct
@@ -282,6 +283,8 @@ export interface ToolRunYieldController {
   peek(reason: ToolRunYieldReason): boolean;
   /** Clear one pending reason; true if it was pending. */
   consume(reason: ToolRunYieldReason): boolean;
+  /** Committed durable waits also return their Host-issued identity. */
+  consumeWithReceipt?(reason: ToolRunYieldReason): ToolRunYieldReceipt;
 }
 
 export interface ToolContext {
@@ -531,6 +534,8 @@ export interface ToolContext {
    * model-authored status polling while no new evidence can exist yet.
    */
   runYield?: ToolRunYieldController;
+  armBackgroundPark?: (request: import("../runtime/background-wait.js").BackgroundParkRequest) =>
+    string | undefined;
   /**
    * Increments before each model request of this run. Calls that see the same
    * value come from one model response, so a tool can tell whether the model

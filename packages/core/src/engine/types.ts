@@ -260,6 +260,7 @@ export interface EngineResult {
   text: string;
   reason: TerminalReason;
   completionKind?: TurnCompletionKind;
+  backgroundWaitId?: string;
   modelStop?: TurnOutcome["modelStop"];
   /** Startup refused this synthetic input before provider dispatch. Only an edit
    * of this same active Goal permits one fresh queued attempt. */

@@ -278,8 +278,10 @@ export interface TurnLoopDeps {
   onModelStep?: () => void;
   /** Whether a trusted tool has a specific run boundary pending (not cleared). */
   peekToolRunYield?: (reason: import("../tool-system/context.js").ToolRunYieldReason) => boolean;
-  /** Consume a specific pending run boundary; true if it was pending. */
-  consumeToolRunYield?: (reason: import("../tool-system/context.js").ToolRunYieldReason) => boolean;
+  /** Consume a specific pending run boundary and obtain its receipt when durable. */
+  consumeToolRunYield?: (
+    reason: import("../tool-system/context.js").ToolRunYieldReason,
+  ) => import("../tool-system/context.js").ToolRunYieldReceipt;
 }
 
 export interface TurnLoopResult {
@@ -292,6 +294,7 @@ export interface TurnLoopResult {
   goalTerminationRound?: number;
   /** Exceptional completed-run boundary; absent means an ordinary final answer. */
   completionKind?: TurnCompletionKind;
+  backgroundWaitId?: string;
   modelStop?: TurnOutcome["modelStop"];
 }
 
@@ -634,6 +637,15 @@ export class TurnLoop {
    * onTurnBoundary, so crash recovery never folds two assistant responses into
    * the same transcript turn or observes state ahead of the transcript.
    */
+  private takeBackgroundWait() {
+    const receipt = this.deps.consumeToolRunYield?.("background_notification");
+    if (!receipt) return;
+    return {
+      completionKind: "background_wait" as const,
+      ...(typeof receipt === "object" && { backgroundWaitId: receipt.waitId }),
+    };
+  }
+
   private finalizeModelTurn(): void {
     if (
       this.lastCompletedModelTurn !== this.turnCount ||
@@ -1717,14 +1729,15 @@ export class TurnLoop {
           // answered before parking the run. Keep the tool's yield request
           // pending across that extra model round, then park once the model
           // has replied and there is still no background result to consume.
-          if (this.deps.consumeToolRunYield?.("background_notification")) {
+          const wait = this.takeBackgroundWait();
+          if (wait) {
             tlog.info("turn.background_notification_wait_after_steer", { cat: "turn" });
             messages = this.redactConsumedSensitiveToolResults(messages);
             return {
               text: finalText,
               reason: "completed",
               messages,
-              completionKind: "background_wait",
+              ...wait,
             };
           }
 
@@ -2145,14 +2158,15 @@ export class TurnLoop {
           // Park before complete_goal so a single batch cannot launch
           // unfinished background work and simultaneously claim the enclosing
           // Goal is done.
-          if (backgroundWait && this.deps.consumeToolRunYield?.("background_notification")) {
+          const wait = backgroundWait ? this.takeBackgroundWait() : undefined;
+          if (wait) {
             tlog.info("turn.background_notification_wait", { cat: "turn" });
             messages = this.redactConsumedSensitiveToolResults(messages);
             return {
               text: finalText,
               reason: "completed",
               messages,
-              completionKind: "background_wait",
+              ...wait,
             };
           }
           if (replyCommitted && this.deps.consumeToolRunYield?.("reply_committed")) {

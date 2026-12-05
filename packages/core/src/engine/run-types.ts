@@ -142,6 +142,7 @@ export interface EngineRunOptions {
   pendingHostInput?: (
     signal?: AbortSignal,
   ) => Promise<{ input: string } | { cancelled: true }> | undefined;
+  prepareBackgroundPark?: import("../runtime/background-wait.js").PrepareBackgroundPark;
   /** Host-owned implementations discarded with this turn. */
   registeredRunTools?: readonly RunToolRegistration[];
   /** The top-level loop now accepts steering for this exact run. */
