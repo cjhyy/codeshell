@@ -10,6 +10,7 @@ import {
   saveThemePreference,
   THEME_COLORS,
   THEME_STORAGE_KEY,
+  followAccountTheme,
 } from "./theme.js";
 import { ThemeToggle } from "./ThemeToggle.js";
 
@@ -46,13 +47,15 @@ describe("theme preference", () => {
     expect(parseThemePreference(null)).toBe("system");
   });
 
-  test("persists explicit choices and clears the key for system", () => {
+  test("keeps an explicit system preference distinct from following the account", () => {
     const storage = new MemoryStorage();
     expect(loadThemePreference(storage)).toBe("system");
     saveThemePreference("dark", storage);
     expect(storage.values.get(THEME_STORAGE_KEY)).toBe("dark");
     expect(loadThemePreference(storage)).toBe("dark");
     saveThemePreference("system", storage);
+    expect(storage.values.get(THEME_STORAGE_KEY)).toBe("system");
+    followAccountTheme(storage);
     expect(storage.values.has(THEME_STORAGE_KEY)).toBe(false);
   });
 
