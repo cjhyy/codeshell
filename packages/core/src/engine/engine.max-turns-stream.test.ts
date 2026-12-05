@@ -78,7 +78,6 @@ describe("Engine max_turns stream terminal", () => {
       rewrite: (scope, kind) => {
         if (kind === "run_reminder_expired") expirations.push(scope);
       },
-      messageLeft() {},
       request() {},
     });
     scenarios.set(model, {

@@ -706,7 +706,12 @@ describe("TurnLoop goal lifecycle guardrails", () => {
     const order: string[] = [];
     const snapshots: GoalJudgeRuntimeContext[] = [];
     let publicStopData: Record<string, unknown> | undefined;
-    const volatile: Message = { role: "user", content: "VOLATILE_GOAL_GUIDANCE" };
+    const runStatus: Message = { role: "user", content: "RUN_SCOPED_GOAL_GUIDANCE" };
+    markContextMessage(runStatus, {
+      kind: "hook-reminder",
+      eventId: "run-status",
+      reminder: { runContext: true, expiresWithRun: true },
+    });
     // Context-ledger messages are history for the model but not conversation.
     const ledger: Message = { role: "user", content: "LEDGER_CONTEXT_SNAPSHOT" };
     markContextMessage(ledger, { kind: "ledger", eventId: "ledger-event" });
@@ -746,8 +751,7 @@ describe("TurnLoop goal lifecycle guardrails", () => {
       maxTurns: 4,
       maxToolCallsPerTurn: 10,
       goal: { objective: "ship only after tests pass" },
-      volatileContextMessages: [volatile],
-    }).run([reminder, { role: "user", content: "go" }, ledger, volatile]);
+    }).run([reminder, { role: "user", content: "go" }, ledger, runStatus]);
 
     expect(order).toEqual(["publish", "hook"]);
     expect(snapshots).toHaveLength(1);
@@ -758,7 +762,7 @@ describe("TurnLoop goal lifecycle guardrails", () => {
       "TOOL_RESULT tool_use_id=check-1 error=true:\n4 tests failed",
     );
     expect(snapshots[0]!.renderedConversation).toContain("current final assistant");
-    expect(snapshots[0]!.renderedConversation).not.toContain("VOLATILE_GOAL_GUIDANCE");
+    expect(snapshots[0]!.renderedConversation).not.toContain("RUN_SCOPED_GOAL_GUIDANCE");
     expect(snapshots[0]!.renderedConversation).not.toContain("LEDGER_CONTEXT_SNAPSHOT");
     expect(snapshots[0]!.renderedConversation).not.toContain("EARLIER_HOOK_REMINDER");
     expect(publicStopData).not.toHaveProperty("messages");

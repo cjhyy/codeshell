@@ -37,12 +37,6 @@ export type PromptPrefixRewrite =
 
 export interface PromptPrefixObserver {
   rewrite(scope: string, kind: PromptPrefixRewrite): void;
-  /**
-   * One message left its place in history: a run's non-durable runtime
-   * context moved to the request tail or was removed after the run. Every
-   * other message must still extend the previous request.
-   */
-  messageLeft(scope: string, message: Message): void;
   /** `scope` is the session; `messages` are exactly what the request carries. */
   request(scope: string, messages: readonly Message[]): void;
 }
@@ -55,10 +49,6 @@ export function notePromptPrefixRewrite(
   kind: PromptPrefixRewrite,
 ): void {
   if (scope !== undefined) (globalThis as Holder)[OBSERVER]?.rewrite(scope, kind);
-}
-
-export function notePromptMessageLeft(scope: string | undefined, message: Message): void {
-  if (scope !== undefined) (globalThis as Holder)[OBSERVER]?.messageLeft(scope, message);
 }
 
 export function notePromptRequest(scope: string, messages: readonly Message[]): void {

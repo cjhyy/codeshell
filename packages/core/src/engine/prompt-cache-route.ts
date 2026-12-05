@@ -5,11 +5,9 @@
  * An OpenAI-compatible endpoint may reject explicit cache fields; the client
  * then falls back to implicit caching (llm/providers/openai.ts). Without
  * explicit breakpoints the only save point in the history is the end of the
- * previous request, so anything planned for the explicit route — runtime
- * context at the request tail (engine/volatile-context-tail.ts), the 30-minute
- * rewrite-gate TTL (context/rewrite-gate.ts) — would cost a miss on every
- * step. Clients are created per run, so the engine remembers the fallback for
- * the rest of the process, per route.
+ * previous request. The engine applies the effective route's TTL to deferred
+ * history rewrites. Clients are created per run, so the engine remembers the
+ * fallback for the rest of the process, per route.
  */
 import {
   promptCacheTtlMs,

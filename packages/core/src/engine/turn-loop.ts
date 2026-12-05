@@ -60,13 +60,11 @@ import { isAbortError } from "../llm/client-base.js";
 import { crossedReactiveThreshold } from "./reactive-threshold.js";
 import { COMPLETE_GOAL_TOOL_NAME } from "../tool-system/builtin/complete-goal.js";
 import {
-  contextMessageMark,
   goalJudgeConversation,
+  isRunContextReminder,
   type HookReminderEventData,
 } from "../session/context-messages.js";
-import { moveVolatileContextToTail } from "./volatile-context-tail.js";
 import {
-  notePromptMessageLeft,
   notePromptPrefixRewrite,
   notePromptRequest,
 } from "../utils/prompt-prefix-events.js";
@@ -118,18 +116,7 @@ export interface TurnLoopConfig {
    * count and byte window, then replaces them with reloadable placeholders.
    */
   freshImageMessages?: Iterable<Message>;
-  /**
-   * Per-run injected context that must be visible to the model but must not be
-   * summarized into durable history. Engine uses this for a profile's
-   * non-durable runtime context; all other run context is ordinary history.
-   */
-  volatileContextMessages?: Iterable<Message>;
-  /** Keep the volatile messages at the tail of every request (engine/volatile-context-tail.ts). */
-  volatileContextAtTail?: boolean;
-  /**
-   * The model client stopped sending explicit cache breakpoints mid-run
-   * (engine/prompt-cache-route.ts). Tail placement has already stopped.
-   */
+  /** The model client stopped sending explicit cache breakpoints mid-run. */
   onPromptCacheFallback?: () => void;
   /** First message this run added to the history; see engine/stable-prefix.ts. */
   runStartMessage?: Message;
@@ -146,7 +133,7 @@ export interface TurnLoopConfig {
    */
   syncRunContext?: (messages: Message[]) => void;
   /** Current instructions and lifecycle hooks, reattached after a notes transition. */
-  retainedContextMessages?: Iterable<Message>;
+  retainedContextMessages?: readonly Message[];
   /**
    * Fired after each turn boundary is recorded. Lets the engine flush an
    * up-to-date snapshot to state.json mid-run, so a long run doesn't leave
@@ -355,7 +342,6 @@ export class TurnLoop {
   private currentCumulativeUsage: CumulativeUsageCounters | undefined;
   private readonly sensitiveToolResultRedactions = new Map<string, string>();
   private readonly imageHistory = new ImageHistoryWindow();
-  private readonly volatileContextMessages = new Set<Message>();
   /** Last outer-loop turn for which the model returned a complete response. */
   private lastCompletedModelTurn = 0;
   /** Last model turn whose transcript/persistence boundary was finalized. */
@@ -578,9 +564,6 @@ export class TurnLoop {
     for (const msg of this.config.freshImageMessages ?? []) {
       this.imageHistory.track(msg);
     }
-    for (const msg of this.config.volatileContextMessages ?? []) {
-      this.volatileContextMessages.add(msg);
-    }
 
     // Wrap onStream so a single throwing handler can't silently break
     // the channel for the rest of the run. A 2026-05-25 incident saw a
@@ -690,85 +673,13 @@ export class TurnLoop {
     return result.messages;
   }
 
-  /** Called on the message list of every model request, just before it is sent. */
-  private placeVolatileContext(messages: Message[]): void {
-    if (
-      this.volatileAtTail() &&
-      moveVolatileContextToTail(messages, this.volatileContextMessages)
-    ) {
-      for (const message of this.volatileContextMessages)
-        notePromptMessageLeft(this.deps.sessionId, message);
-    }
-  }
-
-  /**
-   * Tail placement only while the client still sends explicit breakpoints.
-   * After a fallback the end of the previous request is the only save point,
-   * so the volatile message stays where it is from then on.
-   */
-  private volatileAtTail(): boolean {
-    if (!this.config.volatileContextAtTail) return false;
+  private observePromptCacheFallback(): void {
+    const onFallback = this.config.onPromptCacheFallback;
+    if (onFallback === undefined) return;
     const strategy = this.deps.model.getEffectivePromptCacheStrategy?.();
-    if (strategy === undefined || usesExplicitCacheMarkers(strategy)) return true;
-    this.config = { ...this.config, volatileContextAtTail: false };
-    this.config.onPromptCacheFallback?.();
-    return false;
-  }
-
-  private stripVolatileContextMessages(messages: Message[]): Message[] {
-    if (this.volatileContextMessages.size === 0) return messages;
-    let changed = false;
-    const stripped = messages.filter((message) => {
-      const keep = !this.volatileContextMessages.has(message);
-      if (!keep) changed = true;
-      return keep;
-    });
-    return changed ? stripped : messages;
-  }
-
-  /**
-   * Keep volatile context out of compaction/summarization without moving it on
-   * every model round. Normalizing a newly appended tool result must not move
-   * an earlier volatile snapshot and invalidate an otherwise unchanged prefix.
-   * Keep its position when the preceding stable messages remain intact; reset
-   * to the tail when that boundary was rewritten or compaction changed length.
-   */
-  private restoreVolatileAfterContextManagement(
-    original: Message[],
-    stableInput: Message[],
-    managedStable: Message[],
-  ): Message[] {
-    if (stableInput.length === managedStable.length) {
-      // Some cleanup passes copy messages even when their final content is
-      // unchanged. Object identity is only a fast path, not a cache boundary.
-      const firstChangedIndex = stableInput.findIndex(
-        (message, index) =>
-          managedStable[index] !== message &&
-          JSON.stringify(managedStable[index]) !== JSON.stringify(message),
-      );
-      if (firstChangedIndex === -1) return original;
-
-      let stableIndex = 0;
-      let lastVolatileBoundary = 0;
-      for (const message of original) {
-        if (this.volatileContextMessages.has(message)) {
-          lastVolatileBoundary = stableIndex;
-        } else {
-          stableIndex++;
-        }
-      }
-      if (firstChangedIndex >= lastVolatileBoundary) {
-        // Apply the managed tail in place, including its persisted/truncated
-        // results. Never restore old payloads just to preserve cache hits.
-        stableIndex = 0;
-        return original.map((message) =>
-          this.volatileContextMessages.has(message) ? message : managedStable[stableIndex++]!,
-        );
-      }
-    }
-
-    const volatile = original.filter((message) => this.volatileContextMessages.has(message));
-    return [...managedStable, ...volatile];
+    if (strategy === undefined || usesExplicitCacheMarkers(strategy)) return;
+    this.config = { ...this.config, onPromptCacheFallback: undefined };
+    onFallback();
   }
 
   private noteReminderIssued = false;
@@ -807,8 +718,7 @@ export class TurnLoop {
       return messages;
     }
     if (this.config.signal?.aborted || this.goalControlStopRequested) return messages;
-    const stable = this.stripVolatileContextMessages(messages);
-    const liveContent = new Set(stable.map((message) => JSON.stringify(message)));
+    const liveContent = new Set(messages.map((message) => JSON.stringify(message)));
     for (const key of this.retainedHookMessages.keys()) {
       if (!liveContent.has(key)) this.retainedHookMessages.delete(key);
     }
@@ -820,14 +730,14 @@ export class TurnLoop {
       ].map((message) => [JSON.stringify(message), message]),
     );
     const candidates = [...retainedByContent.values()];
-    const checkpoint = notes.applyRollover(stable, candidates);
+    const checkpoint = notes.applyRollover(messages, candidates);
     if (!checkpoint) return messages;
     const retained = withoutCheckpointDuplicates(candidates, checkpoint);
     persistRemindersBeforeCheckpoint(this.deps.transcript, retained);
     const managed = [...retained, ...checkpoint];
-    this.deps.contextManager.recordNotesCompaction(stable, managed);
+    this.deps.contextManager.recordNotesCompaction(messages, managed);
     this.noteReminderIssued = false;
-    return this.restoreVolatileAfterContextManagement(messages, stable, managed);
+    return managed;
   }
 
   private async manageContextMessages(messages: Message[]): Promise<Message[]> {
@@ -838,7 +748,7 @@ export class TurnLoop {
       // Only before the first request of a cold run: later steps are warm.
       this.coldRolloverChecked = true;
       if (
-        this.deps.contextManager.checkLimits(this.stripVolatileContextMessages(messages)).tokens >=
+        this.deps.contextManager.checkLimits(messages).tokens >=
         coldThreshold
       ) {
         try {
@@ -850,8 +760,7 @@ export class TurnLoop {
       }
     }
     if (notes) {
-      const stable = this.stripVolatileContextMessages(messages);
-      const limits = this.deps.contextManager.checkLimits(stable);
+      const limits = this.deps.contextManager.checkLimits(messages);
       if (limits.needsCompact) {
         try {
           notes.requestRollover();
@@ -860,9 +769,7 @@ export class TurnLoop {
           // No usable note (or it was already consumed): existing summary is the fallback.
         }
       }
-      const nearBudget = this.deps.contextManager.shouldPrepareNote(
-        this.stripVolatileContextMessages(messages),
-      );
+      const nearBudget = this.deps.contextManager.shouldPrepareNote(messages);
       if (!nearBudget) this.noteReminderIssued = false;
       const surface = this.deps.runToolSurface;
       const canSaveNotes =
@@ -884,22 +791,29 @@ export class TurnLoop {
         this.noteReminderIssued = true;
       }
     }
-    const stable = this.stripVolatileContextMessages(messages);
-    const managed = await this.deps.contextManager.manageAsync(stable, this.config.signal, {
+    const managed = await this.deps.contextManager.manageAsync(messages, this.config.signal, {
       preferNotes: notes !== undefined,
       externalRewrite: this.planImageBatch,
     });
-    return this.restoreVolatileAfterContextManagement(messages, stable, managed);
+    return this.restoreRunContextReminder(managed);
   }
 
   private manageContextMessagesSync(messages: Message[]): Message[] {
-    const options = { externalRewrite: this.planImageBatch };
-    if (this.volatileContextMessages.size === 0) {
-      return this.deps.contextManager.manage(messages, options);
-    }
-    const stable = this.stripVolatileContextMessages(messages);
-    const managed = this.deps.contextManager.manage(stable, options);
-    return this.restoreVolatileAfterContextManagement(messages, stable, managed);
+    const managed = this.deps.contextManager.manage(messages, {
+      externalRewrite: this.planImageBatch,
+    });
+    return this.restoreRunContextReminder(managed);
+  }
+
+  /** Summary and window compaction may drop the current run's status. */
+  private restoreRunContextReminder(messages: Message[]): Message[] {
+    const reminder = this.config.retainedContextMessages?.find(isRunContextReminder);
+    if (!reminder || messages.includes(reminder)) return messages;
+    persistContextReminder(this.deps.transcript, reminder, {
+      runContext: true,
+      expiresWithRun: true,
+    });
+    return [...messages, reminder];
   }
 
   /** Image placeholders join the context manager's batched rewrites (rewrite-gate.ts). */
@@ -924,6 +838,7 @@ export class TurnLoop {
     assistantMessageId: string = randomUUID(),
     foreground = true,
   ): ModelCallRecordingOptions {
+    this.observePromptCacheFallback();
     notePromptRequest(this.deps.sessionId, messages);
     const diagnostic = this.deps.contextSizeDiagnostic;
     return {
@@ -931,13 +846,7 @@ export class TurnLoop {
         diagnostic && {
           observeDispatch: (requestId, system, tools, sent) => {
             try {
-              const sample = measureRequestContext(system, tools, sent, (message) => {
-                const mark = contextMessageMark(message);
-                return (
-                  this.volatileContextMessages.has(message) ||
-                  (mark?.kind === "hook-reminder" && mark.reminder.runContext === true)
-                );
-              });
+              const sample = measureRequestContext(system, tools, sent);
               this.currentTurnLog.info(diagnostic.event, {
                 runId: diagnostic.runId,
                 step: this.turnCount,
@@ -956,24 +865,11 @@ export class TurnLoop {
       promptCache: {
         stablePrefixMessageCount: resolveStablePrefixMessageCount({
           messages,
-          isVolatile: (message) => this.volatileContextMessages.has(message),
-          volatileAtTail: this.volatileAtTail(),
           pendingRewriteMessage: this.deps.contextManager.getPendingRewriteBoundaryMessage?.(),
           runStartMessage: this.config.runStartMessage,
         }),
-        ...(this.volatileAtTail() ? { volatileTailMessageCount: this.volatileTail(messages) } : {}),
       },
     };
-  }
-
-  private volatileTail(messages: readonly Message[]): number {
-    let count = 0;
-    while (
-      count < messages.length &&
-      this.volatileContextMessages.has(messages[messages.length - 1 - count]!)
-    )
-      count++;
-    return count;
   }
 
   private trackFreshImageMessage(message: Message): void {
@@ -1462,11 +1358,10 @@ export class TurnLoop {
         // compaction decisions use hybrid (actual + delta) estimation rather than
         // pure heuristics. Without this the manager falls back to char/4 estimates.
         if (response!.usage?.promptTokens !== undefined) {
-          const contextAnchorMessages = this.stripVolatileContextMessages(messages);
           const anchor = this.deps.contextManager.recordActualUsage(
             response!.usage.promptTokens,
-            contextAnchorMessages.length,
-            contextAnchorMessages,
+            messages.length,
+            messages,
           );
           if (anchor) this.deps.recordContextUsageAnchor?.(anchor);
         }
@@ -1570,7 +1465,6 @@ export class TurnLoop {
               },
             ];
             try {
-              this.placeVolatileContext(contMessages);
               const preparedContinuationMessages = this.prepareMessagesForModel(contMessages);
               this.noteRequestDispatched(preparedContinuationMessages);
               const contResponse = await this.deps.model.call(
@@ -1747,9 +1641,7 @@ export class TurnLoop {
           if (this.goalTracker) {
             // The judge reads the conversation and its own earlier verdicts,
             // not the engine's context framing.
-            const judgeMessages = goalJudgeConversation(
-              this.stripVolatileContextMessages(messages),
-            );
+            const judgeMessages = goalJudgeConversation(messages);
             this.deps.publishGoalJudgeContext?.(
               buildGoalJudgeRuntimeContext(judgeMessages, {
                 sensitiveToolResultRedactions: this.sensitiveToolResultRedactions,
@@ -2397,7 +2289,6 @@ export class TurnLoop {
         messages = this.redactConsumedSensitiveToolResults(messages);
         return { text: finalText, reason: "completed", messages };
       }
-      this.placeVolatileContext(messages);
       const summaryMessages = this.prepareMessagesForModel(messages);
       const summaryResponse = await this.deps.model.call(
         this.deps.systemPrompt,
@@ -2501,7 +2392,6 @@ export class TurnLoop {
   }
 
   private async callModelWithFallback(messages: Message[], assistantMessageId: string) {
-    this.placeVolatileContext(messages);
     this.noteRequestDispatched(messages);
     const revokePartialStream = () => {
       this.config.onStream?.({ type: "tombstone", messageId: assistantMessageId });

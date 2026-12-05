@@ -13,7 +13,6 @@ export function measureRequestContext(
   systemPrompt: string,
   tools: readonly ToolDefinition[],
   messages: readonly Message[],
-  isVolatile: (message: Message) => boolean,
 ) {
   const sizes = {
     system: encodedTextLength(systemPrompt),
@@ -35,7 +34,8 @@ export function measureRequestContext(
       typeof content === "string" ? encodedTextLength(content) : JSON.stringify(content).length;
     const mark = contextMessageMark(message);
     if (mark?.kind !== "ledger") {
-      sizes[isVolatile(message) ? "volatile" : "messages"] += length;
+      const currentRun = mark?.kind === "hook-reminder" && mark.reminder.runContext === true;
+      sizes[currentRun ? "volatile" : "messages"] += length;
       continue;
     }
     sizes.ledger += length;

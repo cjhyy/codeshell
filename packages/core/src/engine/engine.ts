@@ -208,7 +208,6 @@ import {
 import {
   createRunContextManager,
   composeRunSystemPrompt,
-  runtimeContextDynamicText,
 } from "./run-context.js";
 import {
   NO_HOOK_MESSAGES,
@@ -216,7 +215,6 @@ import {
   cleanedHookMessages,
   createRunContextLedger,
   engineContextSections,
-  runtimeContextMessage,
   type RunContextLedger,
   type RunHookMessages,
 } from "./run-context-ledger.js";
@@ -2049,7 +2047,6 @@ export class Engine {
             fullSystemPrompt,
             rebuildSystemPrompt,
             runContextLedger,
-            volatileContextMsg,
             userContextMsg,
             retainedContextMessages,
             runStartMessage,
@@ -2120,7 +2117,6 @@ export class Engine {
             releaseClientMessageId,
             freshImageMessage,
             runContextLedger,
-            volatileContextMsg,
             retainedContextMessages,
             runStartMessage,
           });
@@ -2186,7 +2182,6 @@ export class Engine {
             getRunUsage,
             usageBaseline,
             userContextMsg,
-            dynamicContextMsg: volatileContextMsg,
             options,
             cwd,
             llmClient,
@@ -2224,7 +2219,6 @@ export class Engine {
     getRunUsage: () => ReturnType<import("./model-facade.js").ModelFacade["getUsage"]>;
     usageBaseline: TokenUsage;
     userContextMsg: Message | null;
-    dynamicContextMsg: Message | null;
     options: EngineRunOptions | undefined;
     cwd: string;
     llmClient: Awaited<ReturnType<typeof createLLMClient>>;
@@ -2245,7 +2239,6 @@ export class Engine {
       getRunUsage,
       usageBaseline,
       userContextMsg,
-      dynamicContextMsg,
       options,
       cwd,
       llmClient,
@@ -2268,7 +2261,6 @@ export class Engine {
       getRunUsage,
       usageBaseline,
       userContextMsg,
-      dynamicContextMsg,
       setCompactedMessages: (s, msgs) => {
         this.compactedMessagesBySession.set(s, msgs);
         // A finished sub-agent is continued by a new Engine: only disk carries this cache.
@@ -2452,8 +2444,6 @@ export class Engine {
     fullSystemPrompt: string;
     rebuildSystemPrompt: (tools: import("../types.js").ToolDefinition[]) => Promise<string>;
     runContextLedger: RunContextLedger;
-    /** The profile's non-durable runtime context: never persisted, removed after the run. */
-    volatileContextMsg: Message | null;
     userContextMsg: Message | null;
     retainedContextMessages: Message[];
     runStartMessage: Message | undefined;
@@ -2495,11 +2485,6 @@ export class Engine {
         }),
       ],
     });
-    // Runtime context with "dynamic" placement is non-durable by contract, so
-    // it alone stays a volatile per-run message (kept out of the transcript).
-    const volatileContextMsg = runtimeContextMessage(
-      runtimeContextDynamicText(profile, profileParams),
-    );
     this.loadedInstructionSnapshots = structuredClone([...args.instructionSnapshots]);
     const frozenInstructions = args.instructionSnapshots
       .map(
@@ -2537,7 +2522,6 @@ export class Engine {
       previousPromptSubmit: session.state.promptSubmitHookMessages,
       ledger: runContextLedger,
       runContextReminder: profile?.buildRunContextReminder?.(profileParams),
-      volatileContextMsg,
     });
     this.recordPromptSubmitHook(session, hookMessages);
     this.lastSessionId = session.state.sessionId;
@@ -2563,7 +2547,6 @@ export class Engine {
       fullSystemPrompt,
       rebuildSystemPrompt,
       runContextLedger,
-      volatileContextMsg,
       userContextMsg,
       retainedContextMessages,
       runStartMessage,
@@ -2861,7 +2844,6 @@ export class Engine {
     releaseClientMessageId: (clientMessageId: string) => void;
     freshImageMessage: Message | undefined;
     runContextLedger: RunContextLedger;
-    volatileContextMsg: Message | null;
     retainedContextMessages: Message[];
     runStartMessage: Message | undefined;
   }): Promise<{
@@ -2894,7 +2876,6 @@ export class Engine {
       releaseClientMessageId,
       freshImageMessage,
       runContextLedger,
-      volatileContextMsg,
       retainedContextMessages,
       runStartMessage,
     } = args;
@@ -3078,7 +3059,6 @@ export class Engine {
       normalizedGoal,
       freshImageMessage,
       runContextLedger,
-      volatileContextMsg,
       retainedContextMessages,
       runStartMessage,
       usageBaseline,
@@ -3537,7 +3517,6 @@ export class Engine {
     normalizedGoal: GoalConfig | undefined;
     freshImageMessage: Message | undefined;
     runContextLedger: RunContextLedger;
-    volatileContextMsg: Message | null;
     retainedContextMessages: Message[];
     runStartMessage: Message | undefined;
     usageBaseline: TokenUsage;
@@ -3566,7 +3545,6 @@ export class Engine {
       normalizedGoal,
       freshImageMessage,
       runContextLedger,
-      volatileContextMsg,
       retainedContextMessages,
       runStartMessage,
       usageBaseline,
@@ -3758,18 +3736,18 @@ export class Engine {
         onStream: options?.onStream,
         signal: options?.signal,
         freshImageMessages: freshImageMessage ? [freshImageMessage] : undefined,
-        volatileContextMessages: volatileContextMsg ? [volatileContextMsg] : undefined,
-        volatileContextAtTail: this.promptCacheRoutes.usesExplicitBreakpoints(this.config.llm),
-        onPromptCacheFallback: () => {
-          if (
-            this.promptCacheRoutes.observe(
-              this.config.llm,
-              modelFacade.getEffectivePromptCacheStrategy(),
-            )
-          ) {
-            contextManager.setPromptCacheTtlMs(this.promptCacheRoutes.ttlMs(this.config.llm));
-          }
-        },
+        onPromptCacheFallback: this.promptCacheRoutes.usesExplicitBreakpoints(this.config.llm)
+          ? () => {
+              if (
+                this.promptCacheRoutes.observe(
+                  this.config.llm,
+                  modelFacade.getEffectivePromptCacheStrategy(),
+                )
+              ) {
+                contextManager.setPromptCacheTtlMs(this.promptCacheRoutes.ttlMs(this.config.llm));
+              }
+            }
+          : undefined,
         syncRunContext: (runMessages) => void runContextLedger.sync(runMessages),
         retainedContextMessages,
         runStartMessage,

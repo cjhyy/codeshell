@@ -182,9 +182,9 @@ async function runCapturingEventsWithCumulative(responses: LLMResponse[]): Promi
 }
 
 describe("TurnLoop usage_update carries cache tokens", () => {
-  it("keeps volatile context in place across continuations and reports the durable boundary", async () => {
+  it("keeps run status in place across continuations and reports the run boundary", async () => {
     const userMessage: Message = { role: "user", content: "task" };
-    const volatileMessage: Message = {
+    const runStatus: Message = {
       role: "user",
       content: "<dynamicContext>git status</dynamicContext>",
     };
@@ -222,15 +222,15 @@ describe("TurnLoop usage_update carries cache tokens", () => {
     await new TurnLoop(deps, {
       maxTurns: 5,
       maxToolCallsPerTurn: 10,
-      volatileContextMessages: [volatileMessage],
-    }).run([userMessage, volatileMessage]);
+      runStartMessage: userMessage,
+    }).run([userMessage, runStatus]);
 
     expect(calls).toHaveLength(2);
-    expect(calls[0]!.messages).toEqual([userMessage, volatileMessage]);
-    expect(calls[1]!.messages.slice(0, 2)).toEqual([userMessage, volatileMessage]);
-    expect(calls[1]!.messages[1]).toBe(volatileMessage);
-    expect(calls[0]!.options.promptCache.stablePrefixMessageCount).toBe(1);
-    expect(calls[1]!.options.promptCache.stablePrefixMessageCount).toBe(1);
+    expect(calls[0]!.messages).toEqual([userMessage, runStatus]);
+    expect(calls[1]!.messages.slice(0, 2)).toEqual([userMessage, runStatus]);
+    expect(calls[1]!.messages[1]).toBe(runStatus);
+    expect(calls[0]!.options.promptCache.stablePrefixMessageCount).toBe(0);
+    expect(calls[1]!.options.promptCache.stablePrefixMessageCount).toBe(0);
   });
 
   it("asks the engine to sync the run context before each model request", async () => {
@@ -281,7 +281,7 @@ describe("TurnLoop usage_update carries cache tokens", () => {
     expect(calls).toHaveLength(2);
     expect(syncCalls).toBe(1);
     expect(calls[0]!.messages).toEqual([userMessage, contextMessage]);
-    // It is ordinary history afterwards: in place, and not a volatile boundary.
+    // It is ordinary history afterwards and keeps its position.
     expect(calls[1]!.messages[1]).toBe(contextMessage);
     expect(calls[0]!.options.promptCache.stablePrefixMessageCount).toBe(2);
     expect(calls[1]!.options.promptCache.stablePrefixMessageCount).toBe(calls[1]!.messages.length);
@@ -292,7 +292,7 @@ describe("TurnLoop usage_update carries cache tokens", () => {
     const oldTask: Message = { role: "user", content: "earlier task" };
     const oldAnswer: Message = { role: "assistant", content: "earlier answer" };
     const task: Message = { role: "user", content: "task" };
-    const volatileMessage: Message = { role: "user", content: "runtime status" };
+    const runStatus: Message = { role: "user", content: "runtime status" };
     const responses: LLMResponse[] = [
       {
         text: "part one",
@@ -323,17 +323,15 @@ describe("TurnLoop usage_update carries cache tokens", () => {
     };
     (deps.model as any).call = call;
     (deps.model as any).callWithoutStreaming = call;
-    // The manager only ever sees the list without the volatile message; it
-    // reports the boundary by reference. Pending from the second request on.
+    // The manager reports the boundary by reference from the second request.
     (deps.contextManager as any).getPendingRewriteBoundaryMessage = () =>
       counts.length > 0 ? oldAnswer : undefined;
 
     await new TurnLoop(deps, {
       maxTurns: 5,
       maxToolCallsPerTurn: 10,
-      volatileContextMessages: [volatileMessage],
       runStartMessage: task,
-    }).run([head, oldTask, oldAnswer, task, volatileMessage]);
+    }).run([head, oldTask, oldAnswer, task, runStatus]);
 
     // Run start (index of `task`), then just before the pending rewrite.
     expect(counts).toEqual([3, 2]);
@@ -472,9 +470,9 @@ describe("TurnLoop usage_update carries cache tokens", () => {
     expect(calls[0]!.messages).toEqual([{ role: "user", content: "hi" }]);
   });
 
-  it("records actual usage against the volatile-stripped manager history", async () => {
+  it("records actual usage against the complete model history", async () => {
     const userMessage: Message = { role: "user", content: "hi" };
-    const volatileMessage: Message = {
+    const runStatus: Message = {
       role: "user",
       content: "<dynamicContext>volatile git status</dynamicContext>",
     };
@@ -503,19 +501,18 @@ describe("TurnLoop usage_update carries cache tokens", () => {
     const loop = new TurnLoop(deps, {
       maxTurns: 5,
       maxToolCallsPerTurn: 10,
-      volatileContextMessages: [volatileMessage],
     });
 
-    const result = await loop.run([userMessage, volatileMessage]);
-    const managerVisibleHistory = result.messages.filter((message) => message !== volatileMessage);
+    const result = await loop.run([userMessage, runStatus]);
+    const managerVisibleHistory = result.messages;
     const assistantMessage = managerVisibleHistory[managerVisibleHistory.length - 1]!;
     const checked = contextManager.checkLimits(managerVisibleHistory);
 
     expect(anchors).toHaveLength(1);
     expect(anchors[0]).toMatchObject({
       promptTokens: actualPromptTokens,
-      messageCount: 1,
-      estimateAtAnchor: estimateTokens([userMessage]),
+      messageCount: 2,
+      estimateAtAnchor: estimateTokens([userMessage, runStatus]),
     });
     expect(assistantMessage).toEqual({ role: "assistant", content: assistantText });
     expect(checked.tokens).toBe(actualPromptTokens + estimateTokens([assistantMessage]));
