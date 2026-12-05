@@ -1,4 +1,11 @@
 /** Presentation only. Neither this state nor the companion renderer can issue computer input. */
+export type MimiScrollDirection = "up" | "down" | "left" | "right";
+export type MimiClickVariant = "double" | "context";
+
+export function isMimiScrollDirection(value: unknown): value is MimiScrollDirection {
+  return value === "up" || value === "down" || value === "left" || value === "right";
+}
+
 export type MimiCompanionAction =
   | "idle"
   | "observe"
@@ -29,6 +36,7 @@ export type MimiCompanionElement =
   | "menu"
   | "list"
   | "scroll"
+  | "slider"
   | "other";
 
 /** Why the execution side refused input (see input-gate-policy). */
@@ -51,8 +59,6 @@ export interface MimiCompanionWork {
   refused?: MimiCompanionRefusal;
   /** The current target window is covered/minimized/elsewhere, or closed. */
   visibility?: "hidden" | "closed";
-  /** Input operations so far in this run. */
-  steps?: number;
 }
 
 /** Work Mimi is keeping track of, as counts only: a badge over the moving character. */
@@ -82,7 +88,7 @@ export interface MimiCompanionState {
   enabled: boolean;
   visible: boolean;
   size: number;
-  /** The size the user chose; `size` can be smaller while she works on a control. */
+  /** The size selected in the companion menu. */
   chosenSize?: number;
   appearance: MimiAppearance;
   position: { x: number; y: number };
@@ -100,6 +106,14 @@ export interface MimiCompanionState {
   activity: {
     id: string;
     action: MimiCompanionAction;
+    clickVariant?: MimiClickVariant;
+    /** Whole-field replacement at an observed text control. */
+    valueWrite?: true;
+    scrollDirection?: MimiScrollDirection;
+    /** Requested duration of the dispatched pixel drag, in milliseconds. */
+    dragDurationMs?: number;
+    /** The driver reported the click or edit failed. */
+    failed?: true;
     phase: "start" | "end";
     startedAt: number;
   };
@@ -128,6 +142,7 @@ export interface MimiCompanionApi {
   getState(): Promise<MimiCompanionState>;
   onState(listener: (state: MimiCompanionState) => void): () => void;
   ready(result?: { error?: string }): void;
+  targetPainted(id: string): void;
   interaction(phase: "hover" | "leave" | "begin" | "end"): void;
   pointerRegions?(regions: import("./mimi-pointer-regions.js").MimiPointerRegions): void;
   move(position: { x: number; y: number }): void;
@@ -179,8 +194,6 @@ export const MIMI_COMPANION_QUICK_SIZES = [
   { name: "default", size: MIMI_COMPANION_DEFAULT_SIZE },
   { name: "large", size: 320 },
 ] as const satisfies ReadonlyArray<{ name: MimiCompanionSizeName; size: number }>;
-/** Drawn height of the working (scaled-down) character never goes below this. */
-export const MIMI_COMPANION_MIN_WORKING_SIZE = 96;
 
 /** The sprite is drawn this far above the bottom of the character box, which
  * leaves room for the action label underneath. */
@@ -188,10 +201,15 @@ export const COMPANION_SPRITE_BOTTOM = 25;
 /** Atlas cells are 192x208 with the feet on y=203. */
 export const COMPANION_CELL = { width: 192, height: 208, feetY: 203 } as const;
 
+/** Width of the character's layout box in DIP, shared by placement and rendering. */
+export function companionWidth(height: number): number {
+  return height * 0.7;
+}
+
 /** Distance from the bottom of a character box `height` tall to the feet:
  * the sprite is 70% of the box wide, so the cell's own margin scales with it. */
 export function companionFeetOffset(height: number): number {
-  const sprite = (height * 0.7 * COMPANION_CELL.height) / COMPANION_CELL.width;
+  const sprite = (companionWidth(height) * COMPANION_CELL.height) / COMPANION_CELL.width;
   return (
     COMPANION_SPRITE_BOTTOM +
     (sprite * (COMPANION_CELL.height - COMPANION_CELL.feetY)) / COMPANION_CELL.height

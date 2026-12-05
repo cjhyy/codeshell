@@ -72,6 +72,7 @@ beforeEach(() => {
       return () => {};
     },
     ready() {},
+    targetPainted() {},
     interaction: (phase) => interactions.push(phase),
     move: (position) => moves.push(position),
     openChat: async () => {
@@ -442,6 +443,8 @@ describe("pointer on the character", () => {
         String(props(node).className).startsWith("mimi-pose-body"),
       );
       expect(outline).toBeDefined();
+      const image = elements(container).find((node) => props(node).className === "mimi-pose");
+      expect(image?.parentNode).toBe(outline?.parentNode);
       // The image rectangle itself never takes the pointer once there is an outline.
       expect(props(poseBody)["data-hit"]).toBeUndefined();
       expect(props(outline).style.clipPath).toStartWith("polygon(");
@@ -462,7 +465,7 @@ describe("pointer on the character", () => {
 });
 
 describe("work state overlays", () => {
-  const label = (key: string, count?: number) => (count ? `${key}:${count}` : key);
+  const label = (key: string) => key;
   const win = { x: 10, y: 20, width: 400, height: 300 };
   const field = { x: 50, y: 60, width: 120, height: 24 };
   const base = {
@@ -474,17 +477,16 @@ describe("work state overlays", () => {
   const kinds = (state: Parameters<typeof baseWorkOverlays>[0], highlights?: boolean) =>
     baseWorkOverlays(state, label, { highlights }).map((overlay) => overlay.kind);
 
-  test("typing: window outline, pill with the step, lock-on and focus on the field", () => {
-    const overlays = baseWorkOverlays({ ...base, work: { steps: 3 } }, label);
-    expect(overlays.map((o) => o.kind)).toEqual(["outline", "pill", "lock-on", "focus-glow"]);
-    expect(overlays[1]!.text).toBe("step:3");
-    expect(overlays[2]!.rect).toEqual(field);
+  test("typing highlights only the field across consecutive actions", () => {
+    const overlays = baseWorkOverlays(base, label);
+    expect(overlays.map((o) => o.kind)).toEqual(["lock-on", "focus-glow"]);
+    expect(overlays[0]!.rect).toEqual(field);
   });
 
   test("a click ripples at the target; element effects end with the operation", () => {
     const click = { ...base, activity: { ...base.activity, action: "click" } } as const;
-    expect(kinds(click)).toEqual(["outline", "lock-on", "ripple"]);
-    expect(kinds({ ...click, activity: { ...click.activity, phase: "end" } })).toEqual(["outline"]);
+    expect(kinds(click)).toEqual(["lock-on", "ripple"]);
+    expect(kinds({ ...click, activity: { ...click.activity, phase: "end" } })).toEqual([]);
   });
 
   test("waiting for the user keeps only the amber outline and its pill", () => {
@@ -496,10 +498,10 @@ describe("work state overlays", () => {
   });
 
   test("a window out of sight shows only the background card", () => {
-    expect(kinds({ ...base, work: { visibility: "hidden", steps: 2 } })).toEqual(["card"]);
-    expect(
-      baseWorkOverlays({ ...base, work: { visibility: "closed", steps: 2 } }, label)[0]!.text,
-    ).toBe("background · step:2");
+    expect(kinds({ ...base, work: { visibility: "hidden" } })).toEqual(["card"]);
+    expect(baseWorkOverlays({ ...base, work: { visibility: "closed" } }, label)[0]!.text).toBe(
+      "background",
+    );
   });
 
   test("idle and highlights-off draw nothing", () => {
@@ -507,6 +509,110 @@ describe("work state overlays", () => {
     expect(kinds(idle)).toEqual([]);
     expect(kinds(base, false)).toEqual([]);
   });
+});
+
+test("a covered edit resumes its keyboard only while the same edit is active", async () => {
+  await mount();
+  const edit: MimiCompanionState = {
+    ...state,
+    activity: { id: "edit", action: "type", phase: "start", startedAt: Date.now() },
+  };
+  const covered: MimiCompanionState = { ...edit, work: { visibility: "hidden" } };
+  const hasKeyboard = () =>
+    elements(container).some((node) => props(node).className?.startsWith("mimi-keyboard"));
+
+  await act(async () => receiveState(edit));
+  expect(hasKeyboard()).toBe(true);
+  await act(async () => receiveState(covered));
+  expect(hasKeyboard()).toBe(false);
+  await act(async () => receiveState(edit));
+  expect(hasKeyboard()).toBe(true);
+
+  await act(async () => receiveState(covered));
+  await act(async () => receiveState({ ...edit, activity: { ...edit.activity, phase: "end" } }));
+  expect(hasKeyboard()).toBe(false);
+  await act(async () => receiveState({ ...edit, activity: { ...edit.activity, id: "next-edit" } }));
+  expect(hasKeyboard()).toBe(true);
+});
+
+test.each([
+  ["type", false],
+  ["type", true],
+  ["click", false],
+  ["click", true],
+] as const)("a %s cue only lingers after success (failed: %s)", async (action, failed) => {
+  await mount();
+  const input: MimiCompanionState = {
+    ...state,
+    activity: { id: "input", action, phase: "start", startedAt: Date.now() },
+  };
+  const cueShown = () => elements(container).some((node) => props(node)["data-action"] === action);
+  await act(async () => receiveState(input));
+  expect(cueShown()).toBe(true);
+  await act(async () =>
+    receiveState({
+      ...input,
+      activity: { ...input.activity, phase: "end", ...(failed ? { failed: true } : {}) },
+    }),
+  );
+  expect(cueShown()).toBe(!failed);
+});
+
+test("a scroll without a target shows its direction on the character", async () => {
+  await mount();
+  const scrolling: MimiCompanionState = {
+    ...state,
+    appearance: "maki-sprite",
+    activity: {
+      id: "wheel",
+      action: "scroll",
+      scrollDirection: "up",
+      phase: "start",
+      startedAt: Date.now(),
+    },
+  };
+  const badge = () => elements(container).find((node) => props(node).role === "status");
+  const marker = () =>
+    elements(container).some((node) => props(node).className === "mimi-target mimi-target--scroll");
+  await act(async () => receiveState(scrolling));
+  expect(props(badge())["data-scroll-direction"]).toBe("up");
+
+  const targeted = { ...scrolling, target: { x: 200, y: 300 } };
+  await act(async () => receiveState(targeted));
+  expect(props(badge())["data-scroll-direction"]).toBeUndefined();
+  expect(marker()).toBe(true);
+
+  await act(async () => receiveState({ ...targeted, preferences: { highlights: false } }));
+  expect(props(badge())["data-scroll-direction"]).toBeUndefined();
+  expect(marker()).toBe(false);
+  expect(elements(container).some((node) => props(node)["data-action"] === "scroll")).toBe(true);
+
+  await act(async () => receiveState(targeted));
+  expect(marker()).toBe(true);
+});
+
+test("stopping control clears the gesture before the tool finishes", async () => {
+  await mount();
+  const edit: MimiCompanionState = {
+    ...state,
+    activity: { id: "edit", action: "type", phase: "start", startedAt: Date.now() },
+  };
+  const hasKeyboard = () =>
+    elements(container).some((node) => props(node).className?.startsWith("mimi-keyboard"));
+
+  await act(async () => receiveState(edit));
+  expect(hasKeyboard()).toBe(true);
+  await act(async () =>
+    receiveState({ ...edit, control: { stopped: true, foregroundHeld: false, userActive: false } }),
+  );
+  const status = elements(container).find((node) => props(node).role === "status");
+  expect(props(status)["data-notice"]).toBe("true");
+  expect(hasKeyboard()).toBe(false);
+
+  await act(async () => receiveState(edit));
+  expect(hasKeyboard()).toBe(false);
+  await act(async () => receiveState({ ...edit, activity: { ...edit.activity, id: "next-edit" } }));
+  expect(hasKeyboard()).toBe(true);
 });
 
 describe("motion loop in a half-browser environment", () => {
@@ -532,6 +638,7 @@ describe("motion loop in a half-browser environment", () => {
           reducedMotion: false,
           dragging: false,
           root: ref,
+          lock: ref,
           pose: ref,
           effects: ref,
         });
@@ -545,3 +652,137 @@ describe("motion loop in a half-browser environment", () => {
     }
   });
 });
+
+function frameClock(reducedMotion = false) {
+  const frames = new Map<number, FrameRequestCallback>();
+  let frameId = 0;
+  let now = 0;
+  const painted: string[] = [];
+  replace(globalThis, "requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frames.set(++frameId, callback);
+    return frameId;
+  });
+  replace(globalThis, "cancelAnimationFrame", (id: number) => frames.delete(id));
+  replace(performance, "now", () => now);
+  replace(window, "setInterval", setInterval);
+  replace(window, "clearInterval", clearInterval);
+  replace(window, "matchMedia", () => ({
+    matches: reducedMotion,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  replace(window.mimiCompanion, "targetPainted", (id: string) => painted.push(id));
+  const step = () =>
+    act(async () => {
+      now += 1000 / 60;
+      const callbacks = [...frames.values()];
+      frames.clear();
+      callbacks.forEach((callback) => callback(now));
+    });
+  return { step, painted, frames };
+}
+
+test.each([
+  ["click", undefined, true],
+  ["type", true, true],
+  ["type", undefined, false],
+] as const)(
+  "a painted outline for %s (valueWrite %s) releases input early: %s",
+  async (action, valueWrite, early) => {
+    const { step, painted } = frameClock();
+    await mount();
+    const input: MimiCompanionState = {
+      ...state,
+      position: { x: 980, y: 210 },
+      target: { x: 1110, y: 280 },
+      stage: { element: { x: 1080, y: 265, width: 60, height: 30 } },
+      activity: { id: "known-target", action, valueWrite, phase: "start", startedAt: Date.now() },
+    };
+    await act(async () => receiveState(input));
+    await step();
+    expect(painted).toEqual([]);
+    await step();
+    expect(painted).toEqual(early ? ["known-target"] : []);
+    const character = elements(container).find((node) => props(node)["data-segment"] === "travel");
+    expect(character).toBeDefined();
+    expect(props(character)["data-gesture-id"]).toBeUndefined();
+    await step();
+    expect(painted).toEqual(early ? ["known-target"] : []);
+  },
+);
+
+test("a moving field must paint at its new location before a whole-value write is released", async () => {
+  const { step, painted } = frameClock();
+  await mount();
+  const input: MimiCompanionState = {
+    ...state,
+    position: { x: 980, y: 210 },
+    target: { x: 1110, y: 280 },
+    stage: { element: { x: 1080, y: 265, width: 60, height: 30 } },
+    activity: {
+      id: "moving-field",
+      action: "type",
+      valueWrite: true,
+      phase: "start",
+      startedAt: Date.now(),
+    },
+  };
+  await act(async () => receiveState(input));
+  await step();
+  const moved = {
+    ...input,
+    target: { x: 1010, y: 280 },
+    stage: { element: { x: 980, y: 265, width: 60, height: 30 } },
+  };
+  await act(async () => receiveState(moved));
+  await step();
+  expect(painted).toEqual([]);
+  // An incidental host update with identical coordinates does not restart the wait.
+  await act(async () =>
+    receiveState({
+      ...moved,
+      target: { ...moved.target },
+      stage: { element: { ...moved.stage.element } },
+    }),
+  );
+  await step();
+  expect(painted).toEqual(["moving-field"]);
+});
+
+test.each([
+  ["type", true],
+  ["type", false],
+  ["scroll", true],
+  ["scroll", false],
+  ["drag", true],
+  ["drag", false],
+] as const)(
+  "reduced motion parks a static %s and wakes on the next cue (highlights: %s)",
+  async (action, highlights) => {
+    const { step, painted, frames } = frameClock(true);
+    await mount();
+    const input: MimiCompanionState = {
+      ...state,
+      target: { x: 100, y: 120 },
+      stage: { element: { x: 90, y: 110, width: 20, height: 20 } },
+      preferences: { ...state.preferences, highlights },
+      activity: { id: "static", action, phase: "start", startedAt: Date.now() },
+    };
+    await act(async () => receiveState(input));
+    for (let i = 0; i < 120 && frames.size; i++) await step();
+    expect(frames.size).toBe(0);
+    expect(painted).toEqual(highlights ? ["static"] : []);
+    painted.length = 0;
+    await act(async () =>
+      receiveState({
+        ...input,
+        preferences: { ...input.preferences, highlights: true },
+        activity: { ...input.activity, id: "next", action: "click" },
+      }),
+    );
+    expect(frames.size).toBeGreaterThan(0);
+    await step();
+    await step();
+    expect(painted).toEqual(["next"]);
+  },
+);

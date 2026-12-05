@@ -8,8 +8,10 @@ import { colors, ui } from "./theme";
 export function ConnectScreen({
   initialError,
   onConnect,
+  onDemo,
 }: {
   initialError?: string;
+  onDemo: () => void;
   onConnect: (target: HostTarget) => void;
 }) {
   const [text, setText] = useState("");
@@ -21,10 +23,11 @@ export function ConnectScreen({
   const submit = (value: string) => {
     const target = parseHostInput(value);
     if (!target) {
-      setError("请使用桌面端「手机遥控」生成的配对链接。公网地址需要 HTTPS。");
+      setError("请使用桌面配对链接或账号页生成的 App 连接链接。公网地址需要 HTTPS。");
       return;
     }
     setError(undefined);
+    setText("");
     onConnect(target);
   };
 
@@ -100,8 +103,17 @@ export function ConnectScreen({
           <Text style={ui.buttonText}>扫码配对</Text>
         </Pressable>
 
+        <Pressable
+          onPress={onDemo}
+          style={[ui.ghostButton, { marginTop: 12 }]}
+          accessibilityRole="button"
+          accessibilityHint="无需配对电脑，可查看示例会话并体验审批"
+        >
+          <Text style={ui.ghostText}>体验本地演示</Text>
+        </Pressable>
+
         <Text style={[ui.muted, { marginTop: 28, marginBottom: 8 }]}>
-          或粘贴配对链接 / 电脑地址
+          或粘贴配对链接、App 连接链接或电脑地址
         </Text>
         <TextInput
           style={ui.input}
@@ -131,7 +143,10 @@ export function ConnectScreen({
         ) : null}
         <View style={styles.remote}>
           <Text style={ui.title}>电脑在其他网络？</Text>
-          <Text style={ui.muted}>在浏览器登录同一账号，用 Passkey 连接已开启中继的电脑。</Text>
+          <Text style={ui.muted}>
+            在浏览器登录同一账号，选择已开启中继的电脑，用 Passkey 生成 App
+            连接链接。复制链接后回到此页粘贴。
+          </Text>
           <Pressable
             style={ui.ghostButton}
             accessibilityRole="link"

@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
-import type { Page } from "puppeteer-core/lib/esm/puppeteer/puppeteer-core-browser.js";
+import type { Page } from "puppeteer-core/lib/puppeteer/puppeteer-core-browser.js";
 import { PuppeteerBrowserDriver } from "./puppeteer-browser-driver.js";
 
 describe("Puppeteer observation handle cleanup", () => {

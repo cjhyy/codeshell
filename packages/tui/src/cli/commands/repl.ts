@@ -37,7 +37,8 @@ import { resolveMaxContextTokens } from "./max-context-tokens.js";
 import { compileComposition } from "@cjhyy/code-shell-core";
 import { createCodingModule } from "@cjhyy/code-shell-capability-coding/capability";
 
-export type EffortLevel = "low" | "medium" | "high" | "max";
+import type { EffortLevel } from "./run-llm-config.js";
+export type { EffortLevel } from "./run-llm-config.js";
 
 export interface ReplOptions {
   model?: string;

@@ -213,7 +213,7 @@ function readTarget(profileName: string, name: string) {
   return { profile: current, dir, proof: dir + ":" + after };
 }
 interface PendingReview {
-  owner: number;
+  owner: number | string;
   input: PreviewProfileMemoryPromotionInput;
   sourceProof: string;
   targetProof: string;
@@ -223,14 +223,14 @@ interface PendingReview {
 export class ProfileMemoryPromotionReviews {
   private readonly pending = new Map<string, PendingReview>();
   constructor(private readonly now = Date.now) {}
-  clearOwner(owner: number): void {
+  clearOwner(owner: number | string): void {
     for (const [id, record] of this.pending) if (record.owner === owner) this.pending.delete(id);
   }
   private expire(): void {
     for (const [id, record] of this.pending)
       if (record.review.expiresAt <= this.now()) this.pending.delete(id);
   }
-  preview(owner: number, value: unknown, beforeWrite?: () => void): ProfileMemoryPromotionReview {
+  preview(owner: number | string, value: unknown, beforeWrite?: () => void): ProfileMemoryPromotionReview {
     this.expire();
     this.clearOwner(owner);
     if (this.pending.size >= MAX_REVIEWS) throw new Error("too many pending memory reviews");
@@ -265,7 +265,7 @@ export class ProfileMemoryPromotionReviews {
     });
     return structuredClone(review);
   }
-  commit(owner: number, value: unknown, beforeWrite?: () => void): ProfileMemoryPromotionResult {
+  commit(owner: number | string, value: unknown, beforeWrite?: () => void): ProfileMemoryPromotionResult {
     const input = parseMemoryPromotionCommit(value);
     this.expire();
     const record = this.pending.get(input.reviewId);

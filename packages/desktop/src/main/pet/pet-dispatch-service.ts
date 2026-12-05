@@ -30,6 +30,7 @@ import type {
 import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
 import type { HostWorkerRequestOptions } from "../worker-steer-readiness.js";
 import type { PetHostActionReceiptStore } from "./pet-host-action-receipts.js";
+import { formatPetPersona, PET_PERSONA_PRESETS } from "@cjhyy/code-shell-pet";
 import type { PetPersonalization } from "../../shared/pet-settings.js";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
 import type { PetSegmentClosed, PetSegmentTurnStart } from "./pet-segment-controller.js";
@@ -211,6 +212,8 @@ export type PetDispatchCommand =
       hostWake?: PetFollowUpWake;
       /** Main-only: notices queued for this IM conversation (renderer IPC rejects it). */
       pendingNotices?: PetPendingNoticeSource;
+      /** In-process callback for the admitted foreground gateway turn. */
+      onAdmitted?(): void;
       source?: {
         kind: "im-gateway";
         channel: string;
@@ -235,6 +238,7 @@ export interface PetImChannelCapabilities {
   };
   outbound: {
     text: true;
+    plainText?: boolean;
     maxTextLength?: number;
     button: "native" | "link";
     attachments: readonly ("image" | "file" | "audio" | "video")[];
@@ -342,6 +346,7 @@ export interface PetDispatchOptions {
   managerModel?(): Promise<string | null>;
   /** Owner-authored settings applied only to Mimi manager turns. */
   personalization?(): Promise<PetPersonalization> | PetPersonalization;
+  voiceContext?(): Promise<string>;
   listWorkspaces?(): Promise<Array<{ path: string; name: string }>>;
   listReusableSessions?(): Promise<PetReusableSessionCandidate[]>;
   /** The same actionable items shown in the desktop Needs follow-up section. */
@@ -449,6 +454,7 @@ function gatewayReplyCapabilityFor(
   const attachments = replyAttachmentKindsFor(source);
   return {
     button: outbound.button,
+    ...(outbound.plainText && { textFormat: "plain" as const }),
     attachments,
     maxTextLength: Math.min(8_000, Math.max(1, outbound.maxTextLength ?? 8_000)),
     maxAttachments: Math.min(4, Math.max(1, outbound.maxAttachments ?? 4)),
@@ -745,19 +751,15 @@ export class PetDispatchService {
     return managerTurnHeld ? run() : this.turns.withManagerTurn(run, model);
   }
 
-  private async currentPersonalization(): Promise<PetPersonalization | undefined> {
+  private async currentVoiceContext(): Promise<string> {
     try {
-      const personalization = await this.options.personalization?.();
-      if (!personalization) return undefined;
-      return Object.values(personalization).some(
-        (value) => typeof value === "string" && value.trim().length > 0,
-      )
-        ? personalization
-        : undefined;
+      if (this.options.voiceContext) return await this.options.voiceContext();
+      return formatPetPersona(
+        PET_PERSONA_PRESETS.mimi,
+        (await this.options.personalization?.()) ?? {},
+      );
     } catch {
-      // A malformed or temporarily unreadable settings file must never block
-      // Mimi chat, completion receipts, or Session reports.
-      return undefined;
+      return formatPetPersona(PET_PERSONA_PRESETS.mimi, {});
     }
   }
 
@@ -921,7 +923,7 @@ export class PetDispatchService {
     return {
       options: this.options,
       getReplyAttachmentRoots: () => this.getReplyAttachmentRoots(),
-      currentPersonalization: () => this.currentPersonalization(),
+      currentVoiceContext: () => this.currentVoiceContext(),
       prepareWorldContextInput: (input, knownTasks) =>
         this.prepareWorldContextInput(input, knownTasks),
       recallWorld: (input) => this.recallWorld(input),
@@ -1146,10 +1148,7 @@ export class PetDispatchService {
         const worldPersonalizationTask = settle(
           contextInputTask.then((contextInput) =>
             timer.phase("worldPersonalization", () =>
-              Promise.all([
-                this.options.worldContext?.(contextInput),
-                this.currentPersonalization(),
-              ]),
+              Promise.all([this.options.worldContext?.(contextInput), this.currentVoiceContext()]),
             ),
           ),
         );
@@ -1293,7 +1292,7 @@ export class PetDispatchService {
         // chat UI can render the divider before it (see PetSegmentController).
         // Read host extras once; canonical projection keys are reserved below
         // so an extension cannot shadow trusted session state.
-        const [segmentTurn, [worldExtrasRaw, personalization]] = await Promise.all([
+        const [segmentTurn, [worldExtrasRaw, stableContext]] = await Promise.all([
           timer.phase("segmentBeginTurn", () =>
             this.options.segmentController?.beginTurn(command.clientMessageId),
           ),
@@ -1364,7 +1363,6 @@ export class PetDispatchService {
           generation: projectionWorld.generation,
           observedAt: projectionWorld.observedAt,
           workerState: projectionWorld.workerState,
-          ...(personalization ? { personalization } : {}),
           contextAssociation: contextAssociationFor(contextInput),
           // Always state the source explicitly. Mimi reuses one long-lived
           // Session across desktop and IM turns; omitting this field on
@@ -1460,6 +1458,7 @@ export class PetDispatchService {
           petWorkspaces,
           profileParams: {
             runtimeContext,
+            stableContext,
             ledgerContext,
             workspaces: petWorkspaces,
             reusableSessions: petReusableSessions,
@@ -1754,7 +1753,6 @@ export class PetDispatchService {
               })),
             },
             currentMessageSource: world.currentMessageSource,
-            ...(personalization ? { personalization } : {}),
           });
           try {
             // The same derived id replays the persisted injected receipt on a
@@ -1785,6 +1783,7 @@ export class PetDispatchService {
                 petWorkspaces: [],
                 profileParams: {
                   runtimeContext: receiptRuntimeContext,
+                  stableContext,
                   workspaces: [],
                   reusableSessions: [],
                   hostActions: [],

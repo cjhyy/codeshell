@@ -97,26 +97,38 @@ describe("effectiveProjectOverrides", () => {
     expect(effectiveProjectOverrides(settings, cwd)).toBeUndefined();
   });
 
-  test("local skill overrides win without dropping project or profile entries", () => {
+  test("local overrides win per token and portable profiles cannot supply host settings", () => {
     const settings = new SettingsManager(cwd, "full");
     settings.saveProjectSetting(
       "profile",
-      { active: "test", overrides: { skills: { profile: "on" } } },
+      {
+        active: "test",
+        overrides: {
+          skills: { profile: "on" },
+          pet: { profileOnly: "on", showExternalCodexSessions: "on" },
+        },
+      },
       cwd,
     );
     settings.saveProjectSetting(
       "capabilityOverrides",
-      { skills: { shared: "off", project: "on" }, pet: { showExternalCodexSessions: "on" } },
+      {
+        skills: { shared: "off", project: "on" },
+        pet: { showExternalCodexSessions: "on", showExternalClaudeSessions: "on" },
+      },
       cwd,
     );
     settings.saveLocalSetting(
       "capabilityOverrides",
-      { skills: { shared: "on", local: "off" } },
+      {
+        skills: { shared: "on", local: "off" },
+        pet: { showExternalCodexSessions: "off" },
+      },
       cwd,
     );
     expect(effectiveProjectOverrides(settings, cwd)).toEqual({
       skills: { profile: "on", shared: "on", project: "on", local: "off" },
-      pet: { showExternalCodexSessions: "on" },
+      pet: { showExternalCodexSessions: "off", showExternalClaudeSessions: "on" },
     });
   });
 });

@@ -667,6 +667,24 @@ export function LinkTab({ cwd }: { cwd: string }) {
     }
   };
 
+  const cleanLegacyConnections = async () => {
+    if (busyId) return;
+    setBusyId("legacy-cleanup");
+    try {
+      const result = await window.codeshell.links.cleanupLegacy();
+      if ("cancelled" in result) return;
+      toast({
+        message: t("ext.link.cleanupLegacyDone", result),
+      });
+      await load();
+      await remote.reload();
+    } catch (error) {
+      toast({ message: error instanceof Error ? error.message : String(error), variant: "error" });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const directory = catalog
     .flatMap((group) =>
       group.items.map((item) => ({ item, categoryId: group.id, categoryTitle: t(group.titleKey) })),
@@ -755,6 +773,14 @@ export function LinkTab({ cwd }: { cwd: string }) {
             {t("ext.link.directory.description")}
           </p>
         </div>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={!!busyId}
+          onClick={() => void cleanLegacyConnections()}
+        >
+          {t("ext.link.cleanupLegacy")}
+        </Button>
         <div className="relative w-full shrink-0 sm:w-64" role="search">
           <Search
             className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"

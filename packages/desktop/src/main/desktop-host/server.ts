@@ -1,3 +1,5 @@
+import type { StreamEvent } from "@cjhyy/code-shell-core";
+import type { OutputPublication } from "./stored-output.js";
 import { dlog } from "../desktop-logger.js";
 import { isDesktopAgentMethod } from "../../shared/desktop-agent-methods.js";
 import { rendererDiskSessionQuery, type ListSessions } from "../../shared/disk-session-query.js";
@@ -57,7 +59,7 @@ interface Connection {
   port: HostPort;
   authority: HostPortAuthority;
   initialized: boolean;
-  commits: Map<Int32Array, HostRequestContext | undefined>;
+  commits: Map<Int32Array, { guard?: HostRequestContext; abort?: () => void }>;
   pending: Map<RpcRequest["id"], PendingRequest & { guard: HostRequestContext }>;
   compatibilityReads: Set<PendingRequest>;
   nextPressureLogAt: number;
@@ -151,17 +153,64 @@ function sendError(
   port.postMessage({ jsonrpc: "2.0", id, error: { code, message } });
 }
 
+type MobileUserEvent = Extract<StreamEvent, { type: "session_user_message" }>;
+
 /** Renderer messages have no authority to bind ports or choose the window
  * identity. These mutation methods are wired only to the trusted parent port. */
 export class DesktopHostServer {
   private readonly windows = new Map<number, Connection>();
   private readonly sessions = new HostSessionAuthority();
+  private readonly mobileRuns = new Map<
+    string,
+    { sessionId: string; shared: boolean; input?: MobileUserEvent }
+  >();
 
   constructor(
     private readonly version: string,
     private readonly methods: ReadonlyMap<string, DesktopHostMethod>,
     private readonly changed?: () => void,
   ) {}
+
+  observeMobileRun(requestId: string, sessionId: string, input: MobileUserEvent): () => void {
+    const run = { sessionId, shared: this.sessions.isUnowned(sessionId), input };
+    this.mobileRuns.set(requestId, run);
+    return () => {
+      if (this.mobileRuns.get(requestId) === run) this.mobileRuns.delete(requestId);
+    };
+  }
+
+  private revokeMobileRuns(sessionId: string): void {
+    for (const [id, run] of this.mobileRuns)
+      if (run.sessionId === sessionId) this.mobileRuns.delete(id);
+  }
+
+  notifyOutput({ origin, envelope, requestId }: OutputPublication): void {
+    const run =
+      origin === "worker" && typeof requestId === "string"
+        ? this.mobileRuns.get(requestId)
+        : undefined;
+    const mobile = run?.sessionId === envelope.sessionId ? run : undefined;
+    if (mobile?.input) {
+      // The IPC announcement may arrive after an entire fast run. Put the same
+      // user anchor on the ordered live stream before any correlated replies.
+      this.pushSession(
+        envelope.sessionId,
+        "agent/streamEvent",
+        {
+          sessionId: envelope.sessionId,
+          event: mobile.input,
+        },
+        mobile.shared,
+      );
+      delete mobile.input;
+    }
+    this.pushSession(
+      envelope.sessionId,
+      "agent/streamEvent",
+      { ...envelope },
+      mobile?.shared === true,
+    );
+  }
 
   bind(identity: DesktopHostIdentity, port: HostPort): void {
     const previous = this.windows.get(identity.webContentsId);
@@ -249,7 +298,7 @@ export class DesktopHostServer {
 
   /** A trusted Host handler reserves a one-shot write for its bound document.
    * The storage thread acquires it inside the transaction, after lock acquisition. */
-  reserveDocumentCommit(identity: DesktopHostIdentity, guard?: HostRequestContext) {
+  reserveDocumentCommit(identity: DesktopHostIdentity, guard?: HostRequestContext, abort?: () => void) {
     const conn = this.windows.get(identity.webContentsId);
     const bound = conn?.authority.identity;
     if (
@@ -262,7 +311,7 @@ export class DesktopHostServer {
       throw new HostRevokedError();
     const permit = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
     guard?.assertCurrent();
-    conn.commits.set(permit, guard);
+    conn.commits.set(permit, { guard, abort });
     return { permit, release: () => conn.commits.delete(permit) };
   }
 
@@ -338,6 +387,8 @@ export class DesktopHostServer {
   }
 
   setOwner(sessionId: string, owner: number | null, externalRelease = false): void {
+    if (owner !== null && owner !== this.sessions.owner(sessionId))
+      this.revokeMobileRuns(sessionId);
     this.sessions.setOwner(sessionId, owner, externalRelease);
     this.rejectRevoked();
   }
@@ -348,6 +399,7 @@ export class DesktopHostServer {
   }
 
   setDeleting(sessionId: string, deleting: boolean): void {
+    if (deleting) this.revokeMobileRuns(sessionId);
     this.sessions.setDeleting(sessionId, deleting);
     this.rejectRevoked();
   }
@@ -362,14 +414,25 @@ export class DesktopHostServer {
     }
   }
 
-  /** Push to the current session owner only. No session subscription is
-   * retained on the connection after its window loses ownership. */
+  /** A phone run has no window owner. Its committed frames can reach initialized
+   * workbenches without granting them any session read or command authority. */
   notifySession(sessionId: string, method: string, params: Record<string, unknown>): void {
+    this.pushSession(sessionId, method, params, false);
+  }
+
+  private pushSession(
+    sessionId: string,
+    method: string,
+    params: Record<string, unknown>,
+    mobile: boolean,
+  ): void {
     for (const connection of this.windows.values()) {
       if (!connection.initialized) continue;
       try {
         const stream = method === "agent/streamEvent" ? connection.stream : undefined;
-        if (method === "agent/streamEvent") connection.authority.assertStreamAccess(sessionId);
+        if (method === "agent/streamEvent" && mobile && this.sessions.isUnowned(sessionId))
+          connection.authority.capture();
+        else if (method === "agent/streamEvent") connection.authority.assertStreamAccess(sessionId);
         else connection.authority.capture(sessionId);
         if (stream?.skipped) {
           stream.skipped.add(sessionId);
@@ -389,7 +452,10 @@ export class DesktopHostServer {
     this.windows.delete(id);
     connection.authority.revoke();
     this.changed?.();
-    for (const permit of connection.commits.keys()) Atomics.compareExchange(permit, 0, 0, -1);
+    for (const [permit, lease] of connection.commits) {
+      Atomics.compareExchange(permit, 0, 0, -1);
+      lease.abort?.();
+    }
     connection.commits.clear();
     try {
       for (const id of connection.pending.keys()) {
@@ -412,12 +478,13 @@ export class DesktopHostServer {
   private rejectRevoked(): void {
     this.changed?.();
     for (const connection of this.windows.values()) {
-      for (const [permit, guard] of connection.commits) {
+      for (const [permit, { guard, abort }] of connection.commits) {
         try {
           guard?.assertCurrent();
         } catch {
           Atomics.compareExchange(permit, 0, 0, -1);
           connection.commits.delete(permit);
+          abort?.();
         }
       }
       for (const [id, { guard }] of connection.pending) {

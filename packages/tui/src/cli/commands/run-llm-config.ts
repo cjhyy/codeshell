@@ -1,6 +1,10 @@
 import type { LLMConfig } from "@cjhyy/code-shell-core";
 
+export const EFFORT_LEVELS = ["low", "medium", "high", "max"] as const;
+export type EffortLevel = (typeof EFFORT_LEVELS)[number];
+
 export interface RunLlmFlags {
+  effort?: EffortLevel;
   provider?: string;
   model?: string;
   baseUrl?: string;
@@ -8,14 +12,14 @@ export interface RunLlmFlags {
 }
 
 /**
- * Apply `code-shell run` --provider/--model/--base-url/--api-key on top of the
+ * Apply `code-shell run` connection and effort flags on top of the
  * catalog-resolved connection. The result is an explicit config with no
  * ModelPool binding: a `modelKey` would make the session Engine re-resolve the
  * saved connection at the next run boundary and silently drop the flags.
  */
 export function applyRunLlmOverrides(base: LLMConfig, flags: RunLlmFlags): LLMConfig {
-  const { provider, model, baseUrl, apiKey } = flags;
-  if (!provider && !model && !baseUrl && !apiKey) return base;
+  const { provider, model, baseUrl, apiKey, effort } = flags;
+  if (!provider && !model && !baseUrl && !apiKey && !effort) return base;
   const { modelKey: _modelKey, ...llm } = base;
   if (model) {
     // Limits and capabilities of the saved model don't describe another model.
@@ -26,6 +30,7 @@ export function applyRunLlmOverrides(base: LLMConfig, flags: RunLlmFlags): LLMCo
     delete llm.reasoning;
     llm.model = model;
   }
+  if (effort) llm.reasoning = { mode: "effort", effort };
   if (provider) llm.provider = provider;
   if (baseUrl) {
     // Never send the saved connection's key to a host it was not saved for.

@@ -201,6 +201,7 @@ import {
   snapshotRunMcpServers,
   assembleRunToolDefs,
   initializeRunToolSurface,
+  registerRunTools,
 } from "./run-tooling.js";
 import {
   createRunContextManager,
@@ -1739,6 +1740,7 @@ export class Engine {
         userMessageContent,
         cwd,
         sessionKind,
+        transcriptReplay: profile?.transcriptReplay,
         sessionWorkspaceProfile,
         projectBinding: authoritativeWorkspaceContext
           ? {
@@ -1953,7 +1955,9 @@ export class Engine {
         // the archived view rather than waiting until the following turn.
         messages =
           this.compactedMessagesBySession.get(session.state.sessionId) ??
-          this.sessionManager.resumeForRun(session.state.sessionId).transcript.toMessages();
+          this.sessionManager
+            .resumeForRun(session.state.sessionId, profile?.transcriptReplay)
+            .transcript.toMessages();
         const archived = { before, after: estimateTokens(messages) };
         if (archived.before > archived.after) {
           options.onStream?.({
@@ -2001,6 +2005,7 @@ export class Engine {
               });
 
           const sid = session.state.sessionId;
+          registerRunTools(this.activeRunScope!, this.toolRegistry, options?.registeredRunTools);
           const { contextManager, llmClientPromise, toolExecutor } =
             this.wireRunContextAndPermission({
               session,
@@ -2773,6 +2778,7 @@ export class Engine {
     // no OS backend is available) + the network policy. Without this you can't
     // tell whether shell commands were isolated /网络放没放. One line per run.
     logger.info("sandbox.resolved", {
+      profile: sandboxConfig.profile,
       mode: sandboxConfig.mode,
       backend: sandboxBackend.name,
       isolated: sandboxBackend.name !== "off",
@@ -3412,12 +3418,17 @@ export class Engine {
     // cwd. Recomputed every message, so configuring a key takes effect on the
     // NEXT message without a restart. Tools with no guard entry are always kept.
     let ownedToolSelection: SessionState["toolSelection"];
+    const privateToolSurface = Boolean(options?.registeredRunTools?.length);
     let routedTools = "";
     const toolDefs = initializeRunToolSurface(
       toolCtx,
       options?.toolAllowlist !== undefined || profile?.allowedToolNames
         ? undefined
-        : this.preset.initialToolNames,
+        : this.preset.initialToolNames &&
+          [
+            ...this.preset.initialToolNames,
+            ...(options?.registeredRunTools ?? []).map(({ definition }) => definition.name),
+          ],
       () =>
         assembleRunToolDefs({
           toolRegistry: this.toolRegistry,
@@ -3440,23 +3451,27 @@ export class Engine {
         taskText,
         policy: this.preset.initialToolRouting,
         injected: options?.injected === true,
-        selection: session.state.toolSelection,
-        onSelectionChanged: (selection) => {
-          session.state.toolSelection = ownedToolSelection = selection;
-        },
+        selection: privateToolSurface ? undefined : session.state.toolSelection,
+        onSelectionChanged: privateToolSurface
+          ? undefined
+          : (selection) => {
+              session.state.toolSelection = ownedToolSelection = selection;
+            },
         onPreloadedTools: (text) => (routedTools = text),
       },
     );
     const surface = toolCtx.runToolSurface!;
-    this.lastToolCache = {
-      sessionId: session.state.sessionId,
-      rebase: () => {
-        toolCtx.refreshRunToolEligibility?.();
-        surface.rebase();
-        return surface.getSelection();
-      },
-    };
-    if (this.runningSession?.state === session.state) {
+    this.lastToolCache = privateToolSurface
+      ? undefined
+      : {
+          sessionId: session.state.sessionId,
+          rebase: () => {
+            toolCtx.refreshRunToolEligibility?.();
+            surface.rebase();
+            return surface.getSelection();
+          },
+        };
+    if (!privateToolSurface && this.runningSession?.state === session.state) {
       this.runningSession.ownToolSelection = () => {
         // Our snapshots are immutable and already validated. Validate only an
         // externally replaced value, preserving damaged/future state verbatim.

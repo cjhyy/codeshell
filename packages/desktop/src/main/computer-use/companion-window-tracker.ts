@@ -103,21 +103,44 @@ function overlap(a: TrackerRect, b: TrackerRect): TrackerRect | undefined {
   return right > x && bottom > y ? { x, y, width: right - x, height: bottom - y } : undefined;
 }
 
-/** Share of `rect` covered by the union of `covers`, on a coarse grid (bounded work). */
-export function coveredShare(rect: TrackerRect, covers: readonly TrackerRect[]): number {
-  const parts = covers.map((cover) => overlap(rect, cover)).filter(Boolean) as TrackerRect[];
-  if (!parts.length) return 0;
-  const steps = 24;
-  let covered = 0;
-  for (let i = 0; i < steps; i++) {
-    for (let j = 0; j < steps; j++) {
-      const x = rect.x + ((i + 0.5) * rect.width) / steps;
-      const y = rect.y + ((j + 0.5) * rect.height) / steps;
-      if (parts.some((p) => x >= p.x && x < p.x + p.width && y >= p.y && y < p.y + p.height))
-        covered++;
-    }
+/** Fraction covered by the union of the windows, capped at the requested
+ * threshold so visibility checks can stop as soon as the target is hidden. */
+export function coveredShare(rect: TrackerRect, covers: readonly TrackerRect[], cap = 1): number {
+  const area = rect.width * rect.height;
+  const needed = area * cap;
+  const parts: TrackerRect[] = [];
+  for (const cover of covers) {
+    const part = overlap(rect, cover);
+    if (!part) continue;
+    if (part.width * part.height >= needed) return cap;
+    parts.push(part);
   }
-  return covered / (steps * steps);
+  if (!parts.length) return 0;
+  if (parts.length === 1) return (parts[0].width * parts[0].height) / area;
+
+  // In each vertical strip the same windows overlap. Merge their y ranges
+  // in top-to-bottom order so overlapping covers count only once.
+  parts.sort((a, b) => a.y - b.y);
+  const edges = parts.flatMap((p) => [p.x, p.x + p.width]).sort((a, b) => a - b);
+  let covered = 0;
+  for (let i = 1; i < edges.length; i++) {
+    const left = edges[i - 1];
+    const right = edges[i];
+    if (right === left) continue;
+    let bottom = rect.y;
+    let height = 0;
+    for (const part of parts) {
+      if (part.x >= right || part.x + part.width <= left) continue;
+      const end = part.y + part.height;
+      if (end <= bottom) continue;
+      height += end - Math.max(part.y, bottom);
+      bottom = end;
+      if (bottom === rect.y + rect.height) break;
+    }
+    covered += (right - left) * height;
+    if (covered >= needed) return cap;
+  }
+  return covered / area;
 }
 
 const sameRect = (a?: TrackerRect, b?: TrackerRect) =>
@@ -140,7 +163,8 @@ export function windowVisibility(
       : windows
           .filter((w) => w !== window && shown(w) && w.z !== undefined && w.z > window.z!)
           .map((w) => w.bounds);
-  if (coveredShare(frame, covers) >= HIDDEN_COVERAGE) return { visibility: "hidden", frame };
+  if (coveredShare(frame, covers, HIDDEN_COVERAGE) >= HIDDEN_COVERAGE)
+    return { visibility: "hidden", frame };
   return { visibility: previous && !sameRect(previous, frame) ? "moved" : "visible", frame };
 }
 
@@ -165,15 +189,16 @@ export interface CompanionWindowTrackerOptions {
 export class CompanionWindowTracker {
   private readonly watched = new Map<string, { pid: number; windowId: number }>();
   private readonly reported = new Map<string, WindowChange>();
-  private latest?: { at: number; windows: DriverWindow[] };
+  private latest?: { at: number; startedAt: number; windows: DriverWindow[] };
   private timer?: ReturnType<typeof setTimeout>;
   private inFlight?: Promise<DriverWindow[] | undefined>;
   private lastWatch = Number.NEGATIVE_INFINITY;
+  private typingCueActive = false;
   private closed = false;
   private readonly now: () => number;
 
   constructor(private readonly options: CompanionWindowTrackerOptions) {
-    this.now = options.now ?? Date.now;
+    this.now = options.now ?? (() => performance.now());
   }
 
   /** Follow this window from now on (an input call names it). */
@@ -190,13 +215,44 @@ export class CompanionWindowTracker {
         this.reported.delete(oldest);
       }
     }
-    if (!this.timer) this.schedule();
+    this.schedule();
   }
 
-  /** The last known visibility of a window, if it has been read recently. */
+  /** Track layout more closely while an anchored edit is active. */
+  setTypingCueActive(active: boolean): void {
+    if (this.closed || active === this.typingCueActive) return;
+    this.typingCueActive = active;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.schedule();
+  }
+
+  /** Last observed visibility, including while the polling loop is idle. */
   visibility(target: WindowTarget): WindowChange | undefined {
     if (target.windowId === undefined) return undefined;
     return this.reported.get(`${target.pid}:${target.windowId}`);
+  }
+
+  /** A window may change between inputs. Reuse a poll or yield check only
+   * if it actually started during this input and the call did not wait. */
+  async inputVisibility(
+    target: WindowTarget,
+    inputStartedAt?: number,
+  ): Promise<WindowChange | undefined> {
+    const sampledThisInput =
+      inputStartedAt !== undefined &&
+      this.latest &&
+      this.latest.startedAt >= inputStartedAt &&
+      this.now() - inputStartedAt < 100 &&
+      this.visibility(target);
+    const windows =
+      sampledThisInput && !this.inFlight ? this.latest?.windows : await this.windows(0);
+    const change = this.visibility(target);
+    // A failed read can retain the last visibility verdict but cannot move a
+    // fresh AX snapshot back to the last successfully sampled frame.
+    return !windows && change
+      ? { pid: change.pid, windowId: change.windowId, visibility: change.visibility }
+      : change;
   }
 
   /** Windows no older than `maxAgeMs`, reading again when needed. */
@@ -216,12 +272,13 @@ export class CompanionWindowTracker {
 
   private read(): Promise<DriverWindow[] | undefined> {
     if (this.inFlight) return this.inFlight;
+    const startedAt = this.now();
     const pending = this.options
       .query()
       .catch(() => undefined)
       .then((windows) => {
         if (windows && !this.closed) {
-          this.latest = { at: this.now(), windows };
+          this.latest = { at: this.now(), startedAt, windows };
           this.report(windows);
         }
         return windows;
@@ -260,13 +317,18 @@ export class CompanionWindowTracker {
   }
 
   private schedule(): void {
-    if (this.closed) return;
-    this.timer = setTimeout(() => {
-      this.timer = undefined;
-      if (this.closed) return;
-      if (this.now() - this.lastWatch > (this.options.idleMs ?? 5_000)) return;
-      void this.read().finally(() => this.schedule());
-    }, this.options.intervalMs ?? 200);
+    if (this.closed || this.timer) return;
+    const interval = this.options.intervalMs ?? 200;
+    this.timer = setTimeout(
+      () => {
+        this.timer = undefined;
+        if (this.closed) return;
+        if (!this.typingCueActive && this.now() - this.lastWatch > (this.options.idleMs ?? 5_000))
+          return;
+        void this.read().finally(() => this.schedule());
+      },
+      this.typingCueActive ? Math.min(interval, 100) : interval,
+    );
     this.timer.unref?.();
   }
 }

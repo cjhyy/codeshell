@@ -1,7 +1,7 @@
 import {
   companionFeetOffset,
   companionSize,
-  MIMI_COMPANION_MIN_WORKING_SIZE,
+  companionWidth,
   type MimiCompanionPerch,
 } from "../../shared/mimi-companion.js";
 import { companionPlacement, type CompanionDisplayBounds } from "./companion-layout.js";
@@ -35,18 +35,11 @@ const PERCH_SINK = 6;
 /** Perch only while the target is this close below the window's top edge;
  * farther down, standing beside the target reads better than a distant seat. */
 export const PERCH_REACH = 520;
-/** Working on a control, the character is drawn at this fraction of its size
- * so it can stand on the control's edges without covering the page. */
-export const WORK_SCALE = 0.55;
-
-/** Drawn height while working on a control: scaled down, never below the floor. */
-export function workingSize(size: number): number {
-  return Math.max(MIMI_COMPANION_MIN_WORKING_SIZE, Math.round(companionSize(size) * WORK_SCALE));
-}
 /** Larger controls (rows, panes, canvases) are regions, not something to stand on. */
 const SURFACE_MAX = { width: 420, height: 120 };
-/** How much of the body rests over a field when sitting on its corner. */
-const CORNER_OVERLAP = 0.35;
+/** The seated artwork extends past its interaction box (legs and hands).
+ * Reserve that overhang beside a field at every working size. */
+const SEATED_OVERHANG = 0.3;
 const MARGIN = 12;
 const GAP = 16;
 
@@ -64,7 +57,7 @@ export function stagePlacement(
   display: CompanionDisplayBounds,
   size: number,
   scene: CompanionScene,
-): ReturnType<typeof companionPlacement> & { perch: MimiCompanionPerch; size?: number } {
+): ReturnType<typeof companionPlacement> & { perch: MimiCompanionPerch } {
   const beside = () => ({
     ...companionPlacement(display, size, scene.target, scene.avoidRect),
     perch: "beside-target" as const,
@@ -88,7 +81,7 @@ export function stagePlacement(
   const depth = target.y - window.y;
   if (depth < PERCH_SINK + 4 || depth > PERCH_REACH) return beside();
   const height = companionSize(size);
-  const width = height * 0.7;
+  const width = companionWidth(height);
   const top = window.y - display.y;
   const y = top - height + companionFeetOffset(height) + PERCH_SINK;
   // A maximized or fullscreen window leaves no room above its edge.
@@ -128,9 +121,7 @@ function surfacePlacement(
   target: Point,
   window: CompanionDisplayBounds,
   surface: CompanionScene["surface"],
-):
-  | (ReturnType<typeof companionPlacement> & { perch: MimiCompanionPerch; size: number })
-  | undefined {
+): (ReturnType<typeof companionPlacement> & { perch: MimiCompanionPerch }) | undefined {
   if (!surface) return;
   const { frame, kind } = surface;
   if (frame.width > SURFACE_MAX.width + (kind === "text" ? 400 : 0)) return;
@@ -138,8 +129,8 @@ function surfacePlacement(
   if (frame.x < window.x || frame.y < window.y) return;
   if (frame.x + frame.width > window.x + window.width) return;
   if (frame.y + frame.height > window.y + window.height) return;
-  const height = workingSize(size);
-  const width = height * 0.7;
+  const height = companionSize(size);
+  const width = companionWidth(height);
   const pad = companionFeetOffset(height);
   const minX = window.x + MARGIN;
   const maxX = window.x + window.width - width - MARGIN;
@@ -147,9 +138,14 @@ function surfacePlacement(
   let y: number;
   let perch: MimiCompanionPerch;
   if (kind === "text") {
-    // Ride the field's right corner: most of the body hangs past the field's
-    // end, where neither its text nor the content above it usually is.
-    x = Math.min(maxX, frame.x + frame.width - width * CORNER_OVERLAP);
+    // An AX field gives us its rectangle, not its alignment or the length of
+    // the next line. Keep both ends of the line readable, including RTL text.
+    const overhang = width * SEATED_OVERHANG;
+    const right = frame.x + frame.width + overhang;
+    const visibleLeft = Math.max(minX, display.x + MARGIN);
+    const visibleRight = Math.min(maxX, display.x + display.width - width - MARGIN);
+    x = right <= visibleRight ? right : frame.x - width - overhang;
+    if (x < visibleLeft || x > visibleRight) return;
     y = frame.y - height + pad;
     perch = "on-field";
   } else {
@@ -164,6 +160,5 @@ function surfacePlacement(
     position: { x: x - display.x, y: y - display.y },
     target: { x: target.x - display.x, y: target.y - display.y },
     perch,
-    size: height,
   };
 }

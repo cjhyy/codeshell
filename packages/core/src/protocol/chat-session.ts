@@ -29,6 +29,7 @@ export interface PendingApprovalEntry {
 }
 
 export interface TurnOpts {
+  registeredRunTools?: readonly import("../engine/run-types.js").RunToolRegistration[];
   onSteerReady?: () => void;
   /** Host-resolved configured text connection, immutable for this run. */
   configuredModel?: import("../engine/configured-text-model.js").ConfiguredTextModelIntent;
@@ -578,6 +579,7 @@ export class ChatSession {
       // trigger metadata are handled above; all other TurnOpts reach Engine.run.
       const runOptions = {
         configuredModel: next.opts.configuredModel,
+        registeredRunTools: next.opts.registeredRunTools,
         cwd: next.opts.cwd,
         workspaceContext: next.opts.workspaceContext,
         sessionId: this.id,
