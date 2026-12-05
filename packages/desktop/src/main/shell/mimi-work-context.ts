@@ -1,5 +1,5 @@
 import { AgentBridge } from "../agent-bridge.js";
-import type { PetArchiveAnchors } from "../pet/pet-segment-controller.js";
+import type { ArchiveAnchors, ArchiveRangeResult } from "@cjhyy/code-shell-core/internal";
 import { buildMigrationSummary } from "@cjhyy/code-shell-pet";
 import { dlog } from "../desktop-logger.js";
 import type {
@@ -29,8 +29,8 @@ export async function hydrateMimiWorkMemory({
   const archivePetRange = async (
     sessionId: string,
     range: { start: number; end: number },
-    anchors?: PetArchiveAnchors,
-  ): Promise<{ before: number; after: number }> => {
+    anchors?: ArchiveAnchors,
+  ): Promise<ArchiveRangeResult> => {
     const response = await petBridge.requestWorker(
       "agent/query",
       {
@@ -43,8 +43,12 @@ export async function hydrateMimiWorkMemory({
       { meta: { origin: "host", producer: "pet-archive-range" } },
     );
     if (!response.ok) throw new Error(response.message);
-    const data = (response.result as { data?: { before?: number; after?: number } })?.data;
-    return { before: data?.before ?? 0, after: data?.after ?? 0 };
+    const data = (response.result as { data?: Partial<ArchiveRangeResult> })?.data;
+    return {
+      before: data?.before ?? 0,
+      after: data?.after ?? 0,
+      persisted: data?.persisted === true,
+    };
   };
   // Shared by the segment-closure pipeline and the startup migration below:
   // whether the user has auto-memory extraction enabled. Extraction (not

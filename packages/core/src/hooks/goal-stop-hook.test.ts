@@ -224,7 +224,9 @@ describe("createGoalStopHook — three-state judge", () => {
       expect(res.data?.goalVerdict).toEqual({
         met: false,
         gaps: "真实验收未执行",
-        waitingOnBackground: [{ kind: "job", label: "DriveAgent(claude): fix report" }],
+        waitingOnBackground: [
+          { kind: "job", id: "cc-park-job", label: "DriveAgent(claude): fix report" },
+        ],
       });
     } finally {
       backgroundJobRegistry.reset();

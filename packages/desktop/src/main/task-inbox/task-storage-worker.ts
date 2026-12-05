@@ -1,5 +1,6 @@
 import { runCookieFileWork } from "../../host/composition/cookie-files.js";
 import { commitLinkedFileSources, type LinkedFileWork } from "../../host/composition/linked-file-sources.js";
+import { readMobileInputEvidence } from "../../host/composition/mobile-input-evidence.js";
 import { readTranscriptContext } from "../../host/composition/transcript-context.js";
 import { storedAttentionReceipts } from "../../host/composition/mimi-attention-receipts.js";
 import {storedMimiProactiveState} from "../../host/composition/mimi-proactive-state.js";
@@ -37,6 +38,7 @@ import { isProjectRegistryCommand } from "../../shared/project-registry-operatio
 import { getTrust } from "../trust-store.js";
 import { writeHostedProjectTrust } from "../hosted-project-trust.js";
 import { writeHostedSettings } from "../hosted-settings-write.js";
+import { readCatalogArchive } from "../session-catalog-archive.js";
 import { SessionCatalogStore } from "../session-catalog-store.js";
 import { claimBusinessCommit } from "../../host/composition/business-calls.js";
 import type { SessionCatalogPatch, SessionIndex } from "../../shared/session-catalog.js";
@@ -46,16 +48,34 @@ import {
   type CredentialFileCommand,
 } from "@cjhyy/code-shell-core/internal/storage";
 import { serveSessionIndexWorker } from "@cjhyy/code-shell-server/storage";
+import { isTaskSource, TASK_SOURCES } from "./task-inbox-types.js";
 import { createTaskInboxStorageHandlers } from "./task-projection-storage.js";
 import { usageIndexCommand } from "../usage-history-service.js";
 
 const port = workerData?.config?.schedulerPort;
 if (port instanceof MessagePort) attachCronStorage(port);
-const tasks = createTaskInboxStorageHandlers();
+const taskRefreshPort = workerData?.config?.taskRefreshPort;
+const tasks = createTaskInboxStorageHandlers(() => {
+  if (taskRefreshPort instanceof MessagePort) taskRefreshPort.postMessage("due");
+});
+if (taskRefreshPort instanceof MessagePort) {
+  taskRefreshPort.on("message", (event) => {
+    if (
+      !Array.isArray(event?.sources) ||
+      event.sources.length > TASK_SOURCES.length ||
+      (event.id !== undefined &&
+        (typeof event.id !== "string" || !event.id.length || event.id.length > 1024))
+    )
+      return;
+    for (const source of event.sources) if (isTaskSource(source)) tasks.mark(source, event.id);
+  });
+  taskRefreshPort.unref();
+}
 const catalog = new SessionCatalogStore();
 let catalogRevision: number | undefined;
 catalog.onChanged((snapshot) => {
   catalogRevision = snapshot.revision;
+  tasks.mark("session");
 });
 let runLedger: RunOperationStorage | undefined;
 let ledger: OperationStorage | undefined;
@@ -76,6 +96,8 @@ await serveSessionIndexWorker({
     if (command === "cookies/materialize" || command === "cookies/inspect" || command === "cookies/sweep")
       return runCookieFileWork(command, payload as Parameters<typeof runCookieFileWork>[1]);
     if (command === "sources/addLinkedFiles") return commitLinkedFileSources(payload as LinkedFileWork);
+    if (command === "transcripts/mobileInput")
+      return readMobileInputEvidence(ctx.sessionsRoot, payload as Parameters<typeof readMobileInputEvidence>[1]);
     if (command === "transcripts/context")
       return readTranscriptContext(ctx.sessionsRoot, payload as Parameters<typeof readTranscriptContext>[1]);
     if (command === "usage/reconcile" || command === "usage/summary")
@@ -163,6 +185,13 @@ await serveSessionIndexWorker({
       const { sessionId, key } = payload as { sessionId: string; key: PreparedOperationKey | null };
       return ledger.review(sessionId, key);
     }
+    if (command === "catalog/reconcileArchives") {
+      if (!Array.isArray(payload) || payload.length > 64 || !payload.every(id => typeof id === "string"))
+        throw Error("Invalid catalog archive batch");
+      const before = catalogRevision;
+      const snapshot = await catalog.reconcileArchives(payload, id => readCatalogArchive(ctx.sessionsRoot, id));
+      return before === catalogRevision ? {} : { snapshot };
+    }
     if (
       command === "catalog/load" ||
       command === "catalog/apply" ||
@@ -174,7 +203,7 @@ await serveSessionIndexWorker({
       const before = catalogRevision;
       const snapshot =
         command === "catalog/apply"
-          ? await catalog.commitPatch(input as SessionCatalogPatch, commit)
+          ? await catalog.commitPatch(input as SessionCatalogPatch, commit, id => readCatalogArchive(ctx.sessionsRoot, id))
           : await catalog.commitLegacy(input as Record<string, SessionIndex>, commit);
       return { snapshot, changed: before !== catalogRevision };
     }

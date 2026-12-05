@@ -167,6 +167,7 @@ export async function listIndexedDiskSessions(
       startedAt: data.createdAt,
       status: data.status === "cancelled" ? "aborted_tools" : data.status,
       lastCompletionKind: data.completionKind,
+      lastModelStop: data.modelStop,
     });
     if (!projected) throw new IndexUnavailable();
     return projected;

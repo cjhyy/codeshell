@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { CodexRuntime, type CodexRuntimeHooks, type CodexRuntimeOptions } from "./runtime.js";
 import type { StreamEvent } from "@cjhyy/code-shell-core/extension";
 import type { McpBridgeHandle } from "../shared/mcp-bridge.js";
@@ -274,6 +274,82 @@ setOnLine((m) => {
     expect(requested.resolvedModel).toBe("requested-model");
   });
 
+  test.each([true, false])(
+    "queries display-only terminals only with experimental capability %s",
+    async (experimentalApi) => {
+      const events: StreamEvent[] = [];
+      const callsFile = join(
+        mkdtempSync(join(tmpdir(), "codex-terminal-report-")),
+        "methods.jsonl",
+      );
+      const script = HAPPY_PATH.replace(
+        "setOnLine((m) => {",
+        `
+      const { appendFileSync } = require("node:fs");
+      setOnLine((m) => {
+        appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify([m.method, m.params]) + "\\n");
+        if (m.method === "thread/backgroundTerminals/list")
+          return send({ id: m.id, result: { data: [
+            { processId: "shell-1", osPid: 12, command: "demo --private-content", cwd: "/private/cwd" },
+            { processId: "invalid\\nrow", osPid: 1 },
+          ], nextCursor: null } });
+    `,
+      );
+      try {
+        const runtime = makeRuntime(script, (event) => events.push(event), { experimentalApi });
+        await runtime.start();
+        await (
+          await runtime.send({ text: "hello" })
+        ).done;
+        const requests = (await Bun.file(callsFile).text())
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        expect(
+          requests.find(([name]) => name === "initialize")[1].capabilities.experimentalApi,
+        ).toBe(experimentalApi);
+        expect(requests.filter(([name]) => name === "thread/backgroundTerminals/list")).toEqual(
+          experimentalApi
+            ? [["thread/backgroundTerminals/list", { threadId: "thread-fake-1", limit: 16 }]]
+            : [],
+        );
+        expect(events.filter((event) => event.type === "runtime_background_terminals")).toEqual(
+          experimentalApi
+            ? [
+                {
+                  type: "runtime_background_terminals",
+                  terminals: [{ processId: "shell-1", pid: 12 }],
+                  hasMore: false,
+                },
+              ]
+            : [],
+        );
+        expect(events.at(-1)).toEqual({ type: "turn_complete", reason: "completed" });
+      } finally {
+        rmSync(dirname(callsFile), { recursive: true, force: true });
+      }
+    },
+  );
+
+  test("transport exit during the optional terminal lookup preserves the completed turn", async () => {
+    const events: StreamEvent[] = [];
+    const runtime = makeRuntime(
+      HAPPY_PATH.replace(
+        'if (m.method === "initialize")',
+        'if (m.method === "thread/backgroundTerminals/list") return process.exit(0);\n  if (m.method === "initialize")',
+      ),
+      (event) => events.push(event),
+    );
+    await runtime.start();
+    await (
+      await runtime.send({ text: "hello" })
+    ).done;
+    expect(events.filter((event) => event.type === "turn_complete")).toEqual([
+      { type: "turn_complete", reason: "completed" },
+    ]);
+    expect(events.some((event) => event.type === "error")).toBe(false);
+  });
+
   test("starts a thread and reports the runtime session id", async () => {
     const events: StreamEvent[] = [];
     const runtime = makeRuntime(HAPPY_PATH, (event) => events.push(event));
@@ -390,7 +466,7 @@ setOnLine((m) => {
     await expect(runtime.steer("too late")).rejects.toThrow("No active");
   });
 
-  test("sends client id and local image attachments through turn/start", async () => {
+  test("sends images once as native inputs and keeps PDF paths in turn/start", async () => {
     const file = fakeServerScript(`
       let captured = null;
       setOnLine((m) => {
@@ -416,14 +492,31 @@ setOnLine((m) => {
     const turn = await runtime.send({
       text: "inspect",
       clientMessageId: "client-1",
-      attachments: [{ path: "/tmp/example.png", kind: "image", mime: "image/png" }],
+      attachments: [
+        { path: "/tmp/example.png", kind: "image" },
+        { path: "/tmp/evidence.pdf", kind: "file", mime: "application/pdf" },
+        { path: "/tmp/scan", mime: "IMAGE/JPEG", detail: "high" },
+      ],
     });
     await turn.done;
     const captured = (await (
       runtime as unknown as { client: { request(m: string): Promise<unknown> } }
-    ).client.request("collect")) as { clientUserMessageId?: string; input?: unknown[] };
+    ).client.request("collect")) as {
+      clientUserMessageId?: string;
+      input: Array<{ type: string; text?: string }>;
+    };
     expect(captured.clientUserMessageId).toBe("client-1");
-    expect(captured.input).toContainEqual({ type: "localImage", path: "/tmp/example.png" });
+    expect(captured.input).toEqual([
+      {
+        type: "text",
+        text_elements: [],
+        text: expect.stringContaining("- file: /tmp/evidence.pdf"),
+      },
+      { type: "localImage", path: "/tmp/example.png" },
+      { type: "localImage", path: "/tmp/scan", detail: "high" },
+    ]);
+    expect(captured.input[0].text).not.toContain("/tmp/example.png");
+    expect(captured.input[0].text).not.toContain("/tmp/scan");
   });
 
   test("send() before start() is refused", async () => {

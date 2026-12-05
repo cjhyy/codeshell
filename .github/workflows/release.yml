@@ -77,6 +77,9 @@ jobs:
         with:
           bun-version: "1.4.5"
 
+      - name: audit release dependency lockfiles
+        run: bash scripts/audit-release-lockfiles.sh
+
       - name: install
         run: bun install --frozen-lockfile
 
@@ -206,6 +209,7 @@ jobs:
         run: bun run scripts/predist.ts
 
       - name: expose optional mac signing secrets
+        id: mac_signing
         if: matrix.artifact == 'mac'
         shell: bash
         env:
@@ -217,6 +221,21 @@ jobs:
           MAC_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
+          # A partial Developer ID configuration must not silently produce a local build.
+          if [[ -z "$MAC_CSC_LINK$MAC_CSC_KEY_PASSWORD$MAC_CSC_NAME$MAC_APPLE_ID$MAC_APPLE_APP_SPECIFIC_PASSWORD$MAC_APPLE_TEAM_ID" ]]; then
+            exit 0
+          fi
+          for name in MAC_CSC_LINK MAC_CSC_KEY_PASSWORD MAC_APPLE_ID MAC_APPLE_APP_SPECIFIC_PASSWORD MAC_APPLE_TEAM_ID; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Developer ID signing requires ${name#MAC_}."
+              exit 1
+            fi
+          done
+          if [[ ! "$MAC_APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]; then
+            echo "::error::Invalid Apple Team ID."
+            exit 1
+          fi
+          echo "developer_id=true" >> "$GITHUB_OUTPUT"
           append_env() {
             local name="$1"
             local value="$2"
@@ -242,7 +261,7 @@ jobs:
       # updates satisfy the installed app's requirement. Without the secret the
       # package stays ad-hoc signed exactly as before (scripts/managed-node-signing.cjs).
       - name: import local mac signing identity
-        if: matrix.artifact == 'mac'
+        if: matrix.artifact == 'mac' && steps.mac_signing.outputs.developer_id != 'true'
         shell: bash
         env:
           SIGNING_P12: ${{ secrets.MAC_LOCAL_SIGNING_P12 }}
@@ -292,6 +311,20 @@ jobs:
         run: >-
           bun run scripts/verify-computer-use-package.ts
           dist/mac/code-shell.app dist/mac-arm64/code-shell.app
+
+      - name: verify Developer ID and notarization
+        if: matrix.artifact == 'mac' && steps.mac_signing.outputs.developer_id == 'true'
+        working-directory: packages/desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          requirement="identifier \"com.cjhyy.codeshell\" and anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\""
+          for app in dist/mac/code-shell.app dist/mac-arm64/code-shell.app; do
+            codesign --verify --deep --strict "$app"
+            codesign --verify -R="$requirement" "$app"
+            xcrun stapler validate "$app"
+            spctl --assess --type execute --verbose=4 "$app"
+          done
 
       - name: verify local mac signing identity
         if: matrix.artifact == 'mac' && env.CODESHELL_MAC_SIGNING_IDENTITY != ''

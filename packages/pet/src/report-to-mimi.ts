@@ -119,7 +119,7 @@ export async function reportToMimiTool(
     )
     .digest("hex")
     .slice(0, 32);
-  report({
+  await report({
     reportId,
     sessionId: ctx.sessionId,
     message,
@@ -160,7 +160,7 @@ export async function requestMimiDeliveryTool(
     attachmentPaths,
     channel,
   );
-  report({
+  await report({
     reportId,
     sessionId: ctx.sessionId,
     message,

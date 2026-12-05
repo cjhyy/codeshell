@@ -31,7 +31,7 @@ import type {
   JSHandle,
   KeyInput,
   Page,
-} from "puppeteer-core/lib/esm/puppeteer/puppeteer-core-browser.js";
+} from "puppeteer-core/lib/puppeteer/puppeteer-core-browser.js";
 import { collectPageNodes, readFrameText } from "./dom-observation.js";
 import { observeScrollProgress } from "./scroll-observation.js";
 import { createPuppeteerInspector } from "./browser-inspector.js";
@@ -59,6 +59,9 @@ export interface PuppeteerScreenshotRequest {
 }
 
 export interface PuppeteerBrowserDriverOptions {
+  /** Host-provided priority policy for the current physical page input. */
+  beforeInput?: (signal: AbortSignal) => Promise<void>;
+  inputSignal?: () => AbortSignal | undefined;
   chooseUploadFile?: (origin: string, signal: AbortSignal) => Promise<string | undefined>;
   saveDownload?: (
     click: () => Promise<void>,
@@ -147,7 +150,12 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
   private cancelWaits = new AbortController();
   private tail: Promise<unknown> = Promise.resolve();
   private inspector?: ReturnType<typeof createPuppeteerInspector>;
-  private readonly onDocumentChange = () => this.resetRefs();
+  /** A timed-out frame may still be running its protocol request. Wait for it to settle before another read. */
+  private readonly childReads = new WeakMap<Frame, object>();
+  private readonly onDocumentChange = (frame: Frame) => {
+    this.childReads.delete(frame);
+    this.resetRefs();
+  };
   private readonly onClose = () => this.dispose();
   private readonly onAbort = () => this.dispose();
 
@@ -271,6 +279,8 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
       this.checkDocument(before);
       if (!(await checkInput())) throw new DriverError("STALE_SNAPSHOT", "File input changed");
       this.checkDocument(before);
+      await this.options.beforeInput?.(signal);
+      this.checkDocument(before);
       signal.throwIfAborted();
       await input.uploadFile(path);
     });
@@ -306,7 +316,8 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
   }
 
   private editText(ref: string, text: string, replace: boolean): Promise<BrowserResult> {
-    return this.actOnRef(ref, async (handle) => {
+    return this.actOnRef(ref, async (handle, signal) => {
+      const documentId = this.documentId();
       const editable = await handle.evaluate((element) => {
         if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
           return (
@@ -332,12 +343,15 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
         return element instanceof HTMLElement && element.isContentEditable;
       });
       if (!editable) throw new Error("the referenced element is not an editable text field");
-      await handle.focus();
       const nativeInput = await handle.evaluate(
         (element) =>
           element instanceof HTMLInputElement &&
           ["date", "datetime-local", "month", "time", "week"].includes(element.type),
       );
+      await this.options.beforeInput?.(signal);
+      this.checkDocument(documentId);
+      signal.throwIfAborted();
+      await handle.focus();
       if (nativeInput) {
         if (!replace) throw new Error("This control requires a whole field value");
         this.checkActive();
@@ -393,6 +407,8 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
       const before = this.documentId();
       try {
         this.checkActive();
+        await this.options.beforeInput?.(scope.signal);
+        this.checkDocument(before);
         scope.check();
         await this.page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
         this.checkActive();
@@ -470,7 +486,7 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
   }
 
   scroll(dir: "up" | "down", amount?: number): Promise<BrowserResult> {
-    return this.enqueue(async () => {
+    return this.enqueue(async (scope) => {
       const beforeDocument = this.documentId();
       try {
         this.checkActive();
@@ -480,6 +496,9 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
           1,
           Math.min(requested, Math.max(1, before.scroll.viewportHeight)),
         );
+        await this.options.beforeInput?.(scope.signal);
+        this.checkDocument(beforeDocument);
+        scope.check();
         await this.page.mouse.move(
           before.wheelPoint?.x ?? before.scroll.viewportWidth / 2,
           before.wheelPoint?.y ?? before.scroll.viewportHeight / 2,
@@ -767,6 +786,7 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
         scope.check();
         record = await this.resolve(ref);
         await this.ready(record.handle, scope.signal);
+        await this.options.beforeInput?.(scope.signal);
         this.checkDocument(before);
         // Readiness can take seconds. Recheck right before submitting input.
         scope.check();
@@ -787,6 +807,8 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
       const before = this.documentId();
       try {
         this.checkActive();
+        await this.options.beforeInput?.(scope.signal);
+        this.checkDocument(before);
         scope.check();
         await action();
         this.checkActive();
@@ -967,8 +989,8 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
     const deadline = Date.now() + OBSERVATION_BUDGET_MS;
     const values: T[] = [];
     const warnings: string[] = [];
-    const frames = this.page.frames();
     const mainFrame = this.page.mainFrame();
+    const frames = [mainFrame, ...this.page.frames().filter((frame) => frame !== mainFrame)];
     for (const [index, frame] of frames.entries()) {
       if (stop?.()) break;
       const isMain = frame === mainFrame;
@@ -981,43 +1003,53 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
         isMain ? MAIN_FRAME_BUDGET_MS : CHILD_FRAME_BUDGET_MS,
         deadline - Date.now(),
       );
-      const frameDeadline = Date.now() + budget;
       const label = isMain ? "main frame" : `child frame ${index}`;
       try {
-        if (!isMain) {
-          // Inspect the iframe element in its parent, without waiting for a
-          // hidden child's own execution context. Keep offscreen visible
-          // frames eligible: they may contain the next part of a document.
-          const visible = await observeWithin(
-            (async () => {
-              const element = await frame.frameElement();
-              if (!element) return false;
-              try {
-                return await element.evaluate((node) => {
-                  const rect = node.getBoundingClientRect();
-                  const style = getComputedStyle(node);
-                  return (
-                    rect.width > 0 &&
-                    rect.height > 0 &&
-                    style.display !== "none" &&
-                    style.visibility !== "hidden"
-                  );
-                });
-              } finally {
-                await element.dispose();
-              }
-            })(),
-            budget,
-            `${label} visibility`,
-          );
-          if (!visible) continue;
+        let value: T;
+        if (isMain) {
+          value = await observeWithin(read(frame), budget, label, disposeLate);
+        } else {
+          if (this.childReads.has(frame)) {
+            warnings.push(`${label} has not finished its earlier observation`);
+            continue;
+          }
+          const token = {};
+          let expired = false;
+          this.childReads.set(frame, token);
+          const pending = (async () => {
+            const element = await frame.frameElement();
+            if (!element) return undefined;
+            let visible: boolean;
+            try {
+              visible = await element.evaluate((node) => {
+                const rect = node.getBoundingClientRect();
+                const style = getComputedStyle(node);
+                return (
+                  rect.width > 0 &&
+                  rect.height > 0 &&
+                  style.display !== "none" &&
+                  style.visibility !== "hidden"
+                );
+              });
+            } finally {
+              await element.dispose();
+            }
+            if (!visible || expired || this.disposed || this.childReads.get(frame) !== token)
+              return undefined;
+            return { value: await read(frame) };
+          })();
+          const clear = () => {
+            if (this.childReads.get(frame) === token) this.childReads.delete(frame);
+          };
+          void pending.then(clear, clear);
+          const observed = await observeWithin(pending, budget, label, (late) => {
+            if (late) disposeLate?.(late.value);
+          }).finally(() => {
+            expired = true;
+          });
+          if (!observed) continue;
+          value = observed.value;
         }
-        const value = await observeWithin(
-          read(frame),
-          Math.min(frameDeadline, deadline) - Date.now(),
-          label,
-          disposeLate,
-        );
         try {
           this.checkActive();
           accept?.(value, frame);
@@ -1129,6 +1161,7 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
       this.disposed ||
       this.page.isClosed() ||
       this.options.signal?.aborted ||
+      this.options.inputSignal?.()?.aborted ||
       this.options.isActive?.() === false
     ) {
       throw new DriverError(
@@ -1253,8 +1286,11 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
   }
   private enqueue<T>(action: (scope: ActionScope) => Promise<T>): Promise<T> {
     const generation = this.cancelGeneration;
-    const signal = AbortSignal.any([this.abort.signal, this.cancelWaits.signal]);
-    const cancelled = () => this.cancelGeneration !== generation;
+    const input = this.options.inputSignal?.();
+    const signals = [this.abort.signal, this.cancelWaits.signal];
+    if (input) signals.push(input);
+    const signal = AbortSignal.any(signals);
+    const cancelled = () => this.cancelGeneration !== generation || input?.aborted === true;
     const scope: ActionScope = {
       signal,
       cancelled,

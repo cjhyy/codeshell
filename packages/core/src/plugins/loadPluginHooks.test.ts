@@ -138,6 +138,28 @@ describe("loadPluginHooks disabledPlugins filter", () => {
     expect(reg.hasHooks("on_session_start")).toBe(true);
   });
 
+  test("registers the other approved hooks and restores a repaired script on reload", () => {
+    const path = stagePlugin("diagnostics@local", [
+      {
+        hooks: [
+          { type: "command", command: 'tool "$PLUGIN_ROOT/absent.js"' },
+          { type: "command", command: "echo ready" },
+        ],
+      },
+    ]);
+    const before = new HookRegistry();
+    loadPluginHooks(before);
+    expect(before.countHandlers("on_session_start")).toBe(1);
+    expect(listPluginHooks()[0]).toMatchObject({
+      approval: "approved",
+      missingFiles: ["absent.js"],
+    });
+    writeFileSync(join(path, "absent.js"), "");
+    const after = new HookRegistry();
+    loadPluginHooks(after);
+    expect(after.countHandlers("on_session_start")).toBe(2);
+  });
+
   test("skips a plugin's hooks when its bare name is disabled", () => {
     stagePlugin("superpowers@market");
     const reg = new HookRegistry();

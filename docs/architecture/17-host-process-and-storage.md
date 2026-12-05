@@ -1,6 +1,6 @@
 # 17 · Host 进程与存储层改造（0.12 技术方案）
 
-**0.12.0-rc.1 候选（2026-11-22）。** L1–L7 的实现覆盖 Electron 45、独立 Host、会话索引、任务中心和 worker 迁移。各层验收条件见第 9 节，本机性能实测见第 10 节。集成记录和候选检查见 [PR 421](https://github.com/cjhyy/codeshell/pull/421)。
+**0.12 主线，2026-12-03 核对。** rc.1 的 L1–L7 与后续的 #500 集成已合入，源码版本为 0.12.0-rc.5。外部运行时迁入 Host、由 Host 分发以及最终安装包的性能复测仍在推进。原候选的检查见 [PR 421](https://github.com/cjhyy/codeshell/pull/421)，后续场景见[桌面收尾计划](../todo/desktop-0.12-completion-plan-20261202.md)。
 影响范围：`packages/desktop`（main、preload、renderer 接线）、`packages/host`、`packages/core`（会话索引、存储驱动）、`packages/coding`（外部 agent 会话绑定）、`packages/server`（worker 启动）、打包工具链。
 决策变更：修改第 16 章第 10 节已定的第 2 条决策（「S1、S2 内嵌 HostRuntime」），见第 12 节。
 版本策略：**0.11 线不再做性能改动，直接进入 0.12。** 止血分支 `fix/main-process-scroll-jank` 不单独合入，其中仍然适用的部分（外部绑定读缓存、开关缓存）在 L4/L6 迁入 Host 时复用。
@@ -190,6 +190,10 @@ L2 首先开放 `app/getVersion`，供 Host 缓存版本并答复各端口的握
 L3 的目录查询继续使用已有的目录修改时间和 ID 游标，兼容旧的数字偏移。新状态在 run 或状态改变时保存 `runActivityAt`，改标题和归档保留这个时间。历史状态缺少该字段时，索引用已有的会话创建时间。索引只复制列表展示字段和外部运行时种类，原始状态、会话内容与运行时连接句柄继续由原文件保管。
 
 可通过 `node scripts/run-isolated-node-smoke.mjs scripts/smoke-session-index.mjs` 验证重建。夹具让独立进程在写好 JSON 后立即退出，再启动索引；另在 SQLite 写锁被占用期间持续写真实输出记录并读取会话列表，以 p99 小于 10ms 为验收门槛。
+
+**0.12 的两项限制（D5）**。重建在当前数据目录中进行。损坏库会先整体移到 `quarantine-*`，进程在移动后退出时，下次启动重新建库。这个版本没有按代保存可切换的索引和记录完成状态的清单，首次列表要等启动对账。每个打开会话索引的实例都会注册自己的目录监听及定期对账，同一数据根的多个实例可能重复扫描。SQLite 串行提交写事务，数据根尚未选出唯一负责索引维护的进程。[存储初始化](../../packages/core/src/storage/database.ts) · [会话索引维护](../../packages/server/src/session-index.ts)
+
+构建工作区和 Desktop 后，`bun run test:host-storage-crashes` 可复测四个退出位置。隔离子进程分别在发布旧版 v1、保存会话源文件、索引行写入但事务尚未提交、隔离损坏库后立即退出。每次重新打开存储后，检查首跑前置顶草稿、延迟写入无法复活已删目录行、任务历史、分页和夹具凭据。已有任务删除标记的三个场景还会重放原记录并核对删除结果。
 
 ### 4.4 迁移与降级
 
@@ -402,6 +406,8 @@ Electron 45 废弃了同步的 `safeStorage` 接口。0.12 的 Desktop 凭据路
 2026-11-22 在 macOS 15.6.1 arm64 的 20 秒流式测试中，候选 `ca20c3e37` 收到 1,249 个滚动事件，最大间隔 33 ms。Main 的 9,730 个任务均小于 50 ms，流式阶段任务表写入 0 次。200 次空闲列表查询的 p99 为 0.6 ms。另一进程持有 SQLite 写锁 1,200 ms 时，200 次查询在 58.7 ms 内完成，p99 为 1.3 ms。启动阶段首批 10 次查询单列，p99 为 793 ms。历史采样曾出现 50.0 和 51.7 ms 的滚动间隔。原始 trace 的摘要、运行条件与各次测量见[本机流式测试记录](evidence/l5-stream-macos-arm64.json)。
 
 L6 签名候选 `b45914a2d` 的十次启动中位数为 1837 ms，超过 L1 的 1426 ms。启动路径随后改为让工作台先导航，IM 网关和 Mimi 规则在后台恢复。同机同口径测得 `02084b3db` 十次启动中位数 1191.5 ms，十次中首次为 3740 ms，其余为 1151–1277 ms。集成候选 `bac559204` 的中位数进一步降至 1160 ms，首次为 3410 ms，其余九次为 1150–1186 ms。[签名包与逐次测量](evidence/l7-startup-macos-arm64.json)
+
+Windows 和 Linux 的 `release UI acceptance` 原生任务从本次提交的目录包启动十次。每次使用新进程和空白用户目录，包完整性检查会预热文件缓存。产物 `packaged-cold-start.json` 保存提交、包摘要、系统、逐次首屏时间、中位数、最近秩 p95 和最大值。验收时在同一台机器用同样的脚本测 P2 基线与候选包，比对首屏 p95。
 
 ## 11. 风险
 

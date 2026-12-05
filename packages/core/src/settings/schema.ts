@@ -3,12 +3,21 @@
  */
 
 import { z } from "zod";
+import { normalizeDnsDomain } from "../utils/dns-domain.js";
 import { WorkspaceSourceBindingSchema } from "../utils/source-bindings.js";
 import { PanelAppPackagePinsSchema } from "../utils/panel-app-schema.js";
 import {
   MAX_MCP_CONNECT_RETRIES,
   MAX_MCP_CONNECT_TIMEOUT_MS,
 } from "../utils/mcp-connection-policy.js";
+const petPersonaFields = z
+  .object({
+    personality: z.string().max(2_000).optional().catch(undefined),
+    speakingStyle: z.string().max(2_000).optional().catch(undefined),
+    examples: z.string().max(2_000).optional().catch(undefined),
+  })
+  .optional()
+  .catch(undefined);
 const DEFAULT_WORKTREE_BRANCH_PREFIX = "worktree/";
 /** 24-hour local clock time, "00:00" to "23:59". */
 const PET_HH_MM = /^(?:[01]\d|2[0-3]):[0-5]\d$/u;
@@ -159,6 +168,19 @@ export const SettingsSchema = z
          * only into Pet manager turns; ordinary work Sessions continue to use
          * the separate agent.* personalization fields above.
          */
+        persona: z
+          .object({
+            preset: z
+              .enum(["follow-character", "mimi", "shiro", "maki"])
+              .optional()
+              .catch(undefined),
+            overrides: z
+              .object({ mimi: petPersonaFields, shiro: petPersonaFields, maki: petPersonaFields })
+              .optional()
+              .catch(undefined),
+          })
+          .optional()
+          .catch(undefined),
         personalization: z
           .object({
             responseLanguage: z.string().max(120).optional(),
@@ -196,6 +218,12 @@ export const SettingsSchema = z
             mergeWindowSec: z.number().int().min(0).max(3_600).optional().catch(undefined),
             /** Seconds of system idle after which the owner counts as away. */
             presenceIdleSec: z.number().int().min(30).max(1_800).optional().catch(undefined),
+            /** User-owned DNS domains and their subdomains for explicitly opened notice links. */
+            openHosts: z
+              .array(z.string().refine((s) => !!normalizeDnsDomain(s)))
+              .max(32)
+              .optional()
+              .catch(undefined),
             /** Where a desktop-started delegation's result goes when no rule names a channel. */
             delegatedFromDesktop: z.enum(["auto", "desktop"]).optional().catch(undefined),
             /** Morning brief and evening wrap-up (system rules; both off by default). */

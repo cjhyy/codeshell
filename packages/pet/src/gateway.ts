@@ -27,6 +27,7 @@ export interface PetGatewayChannelCapabilities {
     proactive?: boolean;
     /** Whether send works without an active Gateway polling loop. */
     direct?: boolean;
+    plainText?: boolean;
     maxTextLength?: number;
     button: "native" | "link";
     attachments: readonly PetGatewayAttachmentKind[];
@@ -258,6 +259,8 @@ function parseCapabilities(value: unknown): PetGatewayChannelCapabilities | unde
           // Mimi silently lost Gateway discovery on IM turns.
           "proactive",
           "direct",
+          "plainText",
+          "textFormat",
           "maxTextLength",
           "button",
           "attachments",
@@ -291,6 +294,10 @@ function parseCapabilities(value: unknown): PetGatewayChannelCapabilities | unde
   // capability claim, so a truthy string would misreport what the channel can do.
   const proactive = value.outbound.proactive;
   if (proactive !== undefined && typeof proactive !== "boolean") return undefined;
+  const format = value.outbound.textFormat;
+  if (format !== undefined && format !== "plain" && format !== "markdown") return undefined;
+  const plainText = value.outbound.plainText ?? (format === "plain" ? true : undefined);
+  if (plainText !== undefined && typeof plainText !== "boolean") return undefined;
   const direct = value.outbound.direct;
   if (direct !== undefined && typeof direct !== "boolean") return undefined;
   return Object.freeze({
@@ -300,6 +307,7 @@ function parseCapabilities(value: unknown): PetGatewayChannelCapabilities | unde
       // Carried through rather than dropped — "can push unprompted" is exactly
       // the kind of thing Mimi must not assume.
       ...(proactive === undefined ? {} : { proactive }),
+      ...(plainText === undefined ? {} : { plainText }),
       ...(direct === undefined ? {} : { direct }),
       ...(maxTextLength === undefined ? {} : { maxTextLength }),
       button: value.outbound.button,

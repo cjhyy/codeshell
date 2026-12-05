@@ -15,12 +15,13 @@ import { CODING_TOOLS } from "@cjhyy/code-shell-capability-coding/capability";
 import { claudePermissionModeFor } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { EXTERNAL_GOAL_TOOLS } from "./external-runtime-goals.js";
 import {
+  EXTERNAL_MIMI_TOOL_CATALOG,
   registerExternalMimiTools,
   type ExternalRuntimeMimiHost,
 } from "./external-runtime-mimi-tools.js";
 
 import {
-  createExternalMainToolDispatch,
+  type createExternalMainToolDispatch,
   delegateExternalMainTools,
 } from "./external-runtime-interactive-tools.js";
 
@@ -43,7 +44,7 @@ export interface ExternalRuntimeToolProfile {
 /** External sessions discover the browser from a capability bit. The bridges stay in Main. */
 export function externalToolHostContext(context: Partial<ToolContext>): Partial<ToolContext> {
   const { browser, panels: _panels, injectCredentialToBrowser: _inject, ...host } = context;
-  return { ...host, delegatedBrowserAvailable: !!browser };
+  return { ...host, delegatedBrowserAvailable: !!browser || context.delegatedBrowserAvailable === true };
 }
 
 /** Compose one capability's catalog, reviewed exposure and matching tool grants together. */
@@ -52,6 +53,7 @@ export function createExternalRuntimeToolSurface(options: {
   hostToolsEnabled: boolean;
   planMode: boolean;
   sessionId: string;
+  createMainToolDispatch: typeof createExternalMainToolDispatch;
   mainToolBindings: Parameters<typeof createExternalMainToolDispatch>[1];
   captureMainToolAuthority(): () => boolean;
   mimiHost(): ExternalRuntimeMimiHost | undefined;
@@ -75,7 +77,7 @@ export function createExternalRuntimeToolSurface(options: {
       ? catalog
       : delegateExternalMainTools(
           catalog,
-          createExternalMainToolDispatch(
+          options.createMainToolDispatch(
             catalog,
             options.mainToolBindings,
             options.captureMainToolAuthority,
@@ -85,15 +87,19 @@ export function createExternalRuntimeToolSurface(options: {
   // Plan mode blocks them (not in PLAN_MODE_ALLOWED_TOOLS), so neither tools nor guidance.
   // Known limitation: read once per start, so a runtime started before Main's
   // notice wiring exists has no NotifyMe until it restarts.
-  const mimiHost = hostToolsEnabled && !planMode && !toolProfile ? options.mimiHost() : undefined;
-  const mimiTools = mimiHost
-    ? registerExternalMimiTools(registry, {
-        sessionId: options.sessionId,
-        host: mimiHost,
-        readGoal: options.readGoal,
-        assertActive: options.assertActive,
-      })
-    : [];
+  const mimiHost =
+    hostToolsEnabled && !planMode && (!toolProfile || toolProfile.mimiHost)
+      ? options.mimiHost()
+      : undefined;
+  const mimiTools =
+    !toolProfile && mimiHost
+      ? registerExternalMimiTools(registry, {
+          sessionId: options.sessionId,
+          host: mimiHost,
+          readGoal: options.readGoal,
+          assertActive: options.assertActive,
+        })
+      : [];
   // Host tools are gated by their OWN flag, so the runtime can be trialled with
   // no tool surface at all (§20). An empty allowlist is the honest expression of
   // "off" — the bridge still exists, it just advertises nothing.
@@ -114,14 +120,15 @@ export function createExternalRuntimeToolSurface(options: {
       : { mode: "allowlist" as const, toolNames: new Set<string>() };
   const presetRules = [
     ...BUILTIN_AGENT_PRESETS.general.defaultPermissionRules,
-    // Goal controllers and Mimi tools need no approval; exposure still gates them.
-    ...[
-      ...EXTERNAL_GOAL_TOOLS,
-      ...mimiTools,
-      ...(toolProfile?.catalog.map((tool) => tool.definition.name) ?? []),
-    ].map((tool) => ({ tool, decision: "allow" as const })),
+    ...EXTERNAL_GOAL_TOOLS.map((tool) => ({ tool, decision: "allow" as const })),
+    ...EXTERNAL_MIMI_TOOL_CATALOG.filter(({ definition }) =>
+      mimiTools.includes(definition.name),
+    ).flatMap(({ exposure }) => exposure.defaultPermissionRules ?? []),
+    ...(toolProfile?.catalog.flatMap(({ exposure }) => exposure.defaultPermissionRules ?? []) ??
+      []),
   ];
-  return { registry, exposure, mimiTools, goalToolsAvailable, presetRules };
+  const managerReadNotice = toolProfile?.mimiHost ? mimiHost?.readNotice : undefined;
+  return { registry, exposure, mimiTools, managerReadNotice, goalToolsAvailable, presetRules };
 }
 
 /** Apply capability restrictions without conflating Host and provider-native permissions. */

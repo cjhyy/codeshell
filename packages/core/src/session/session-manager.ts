@@ -1,3 +1,4 @@
+import { TranscriptRunCache } from "./transcript-run-cache.js";
 import { setTimeout as waitForRunStateLock } from "node:timers/promises";
 import { claimRootMigration } from "../storage/root-migration-permit.js";
 import type { Dirent } from "node:fs";
@@ -43,6 +44,8 @@ import {
   addGoalProgress,
   armGoalLifecycle,
   carryGoalProgress,
+  goalQuestionWasClosed,
+  rememberClosedGoalQuestion,
   createGoalLifecycle,
   deriveLegacyGoalId,
   goalConfigFromLifecycle,
@@ -119,6 +122,7 @@ export type SessionStateFieldPatch = Readonly<
 const RUN_FINAL_STATE_FIELDS = [
   "status",
   "lastCompletionKind",
+  "lastModelStop",
   "turnCount",
   "turnSeq",
   "tokenUsage",
@@ -216,6 +220,7 @@ export type SessionWorkspaceResumeResolution =
 class SessionRunStateBusy extends SessionError {}
 export class SessionManager {
   private readonly sessionsDir: string;
+  private readonly runTranscriptCache = new TranscriptRunCache();
   private readonly registeredCloseEpochs = new Map<string, number>();
 
   private readonly workspaceCapability?: SessionWorkspaceCapability;
@@ -423,7 +428,7 @@ export class SessionManager {
     const sessionId = explicitSessionId ?? nanoid(16);
     const state: SessionState = {
       sessionId,
-      kind,
+      kind: normalizedSessionKind(kind),
       stateRevision: 0,
       cwd,
       workspace: { root: cwd, kind: "main" },
@@ -1118,19 +1123,27 @@ export class SessionManager {
   }
 
   resume(sessionId: string): SessionBundle {
-    return this.resumeWithTranscriptMode(sessionId, false);
+    return this.resumeWithTranscriptMode(sessionId, "audit");
   }
 
   /**
-   * Resume a model run with a bounded active replay for large Pet transcripts
-   * that already contain a full-history archive boundary. Audit/detail callers
-   * continue to use resume() and receive every persisted event.
+   * A behavior profile may replay the active context after a verified archive
+   * boundary. Audit and detail readers use resume() for the full event history.
    */
-  resumeForRun(sessionId: string): SessionBundle {
-    return this.resumeWithTranscriptMode(sessionId, true);
+  resumeForRun(sessionId: string, replay: "full" | "after-archive" = "full"): SessionBundle {
+    return this.resumeWithTranscriptMode(sessionId, replay);
   }
 
-  private resumeWithTranscriptMode(sessionId: string, contextOnly: boolean): SessionBundle {
+  /** Prepare only this manager's previously loaded, full-length native replay. */
+  prepareNextRun(sessionId: string): void {
+    assertSafeSessionId(sessionId);
+    this.runTranscriptCache.prepareNextRun(join(this.sessionsDir, sessionId, "transcript.jsonl"));
+  }
+
+  private resumeWithTranscriptMode(
+    sessionId: string,
+    replay: "audit" | "full" | "after-archive",
+  ): SessionBundle {
     assertSafeSessionId(sessionId);
     const processLocal = this.processLocalBundle(sessionId);
     if (processLocal) {
@@ -1138,6 +1151,7 @@ export class SessionManager {
       state.kind = normalizedSessionKind(state.kind);
       state.status = "active";
       delete state.lastCompletionKind;
+      delete state.lastModelStop;
       Object.assign(state, normalizeCumulativeUsageCounters(state, state.tokenUsage));
       return { state, transcript: processLocal.transcript };
     }
@@ -1172,12 +1186,16 @@ export class SessionManager {
     }
     state.kind = normalizedSessionKind(state.kind);
     const transcript =
-      contextOnly && state.kind === "pet"
+      replay === "after-archive"
         ? Transcript.loadContextFromFile(transcriptFile)
-        : Transcript.loadFromFile(transcriptFile);
+        : Transcript.loadFromFile(
+            transcriptFile,
+            replay === "full" ? this.runTranscriptCache : undefined,
+          );
 
     state.status = "active";
     delete state.lastCompletionKind;
+    delete state.lastModelStop;
     Object.assign(state, normalizeCumulativeUsageCounters(state, state.tokenUsage));
 
     return { state, transcript };
@@ -1227,6 +1245,39 @@ export class SessionManager {
     expectedRunId?: string,
   ): number {
     return this.mergeSessionState(sessionId, () => partial, expectedRunId);
+  }
+
+  /** Give a pre-ledger Session its first accounting reference without replacing a newer owner. */
+  initializeUsageReference(
+    sessionId: string,
+    costState: Record<string, unknown>,
+    assertCurrent: () => void,
+  ): void {
+    this.mergeSessionState(
+      sessionId,
+      (state) => state.costState === undefined ? { costState } : undefined,
+      undefined,
+      assertCurrent,
+    );
+  }
+
+  /** A detached extractor can only advance the cursor it actually consumed. */
+  commitMemoryCursor(
+    sessionId: string,
+    previous: SessionState["memoryCursor"],
+    cursor: NonNullable<SessionState["memoryCursor"]>,
+    assertCurrent: () => void,
+  ): void {
+    this.mergeSessionState(
+      sessionId,
+      (state) => {
+        if (state.memoryCursor?.eventId !== previous?.eventId || state.memoryCursor?.at !== previous?.at)
+          throw new SessionError("Memory cursor changed during extraction");
+        return { memoryCursor: cursor };
+      },
+      undefined,
+      assertCurrent,
+    );
   }
 
   /** Compute an owned run's patch from the latest state on every CAS attempt. */
@@ -1300,6 +1351,7 @@ export class SessionManager {
         clientMessageId,
         status: "active" as const,
         lastCompletionKind: undefined,
+        lastModelStop: undefined,
         turnSeq: (latest.turnSeq ?? 0) + 1,
       } satisfies SessionStateFieldPatch;
       Object.assign(latest, runFields);
@@ -1597,6 +1649,13 @@ export class SessionManager {
     return false;
   }
 
+  goalQuestionWasClosed(sessionId: string, goal: GoalConfig, question: string): boolean {
+    const lifecycle = this.readSessionState(sessionId)?.goalLifecycle;
+    return (
+      !!lifecycle && lifecycle.goalId === goal.goalId && goalQuestionWasClosed(lifecycle, question)
+    );
+  }
+
   /**
    * Record (or, with an empty `detail`, clear) the question the user has not
    * answered yet, on the expected concrete Goal version while it is active or
@@ -1624,7 +1683,16 @@ export class SessionManager {
         rebaseLiveState(state, latest);
         return false;
       }
-      latest.goalLifecycle = withGoalWaitDetail(lifecycle, detail);
+      if (
+        detail.question &&
+        !detail.question.answer &&
+        goalQuestionWasClosed(lifecycle, detail.question.text)
+      )
+        return false;
+      const closedText =
+        expectedOpenText ?? (lifecycle.question?.answer ? lifecycle.question.text : undefined);
+      const next = withGoalWaitDetail(lifecycle, detail);
+      latest.goalLifecycle = closedText ? rememberClosedGoalQuestion(next, closedText) : next;
       hydrateGoalLifecycle(latest);
       const result = this.saveStateAttempt(latest);
       if (result.ok) {

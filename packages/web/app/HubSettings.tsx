@@ -20,7 +20,9 @@ import {
 } from "./configuration.js";
 import "./hub-settings.css";
 
-export type HubSettingsSection = "overview" | "models" | "skills" | "mcp";
+import type { WorkspaceSettingsSection } from "./website-routes.js";
+import { ThemeToggle } from "./ThemeToggle.js";
+export type HubSettingsSection = WorkspaceSettingsSection;
 
 interface Props {
   host?: "hub" | "desktop";
@@ -107,6 +109,8 @@ function useModelActionFocus() {
 }
 
 const sectionCopy: Record<HubSettingsSection, { title: string; description: string }> = {
+  appearance: { title: "外观", description: "选择这台设备的工作台配色。" },
+  shortcuts: { title: "键盘快捷键", description: "macOS 使用 ⌘，Windows 和 Linux 使用 Ctrl。" },
   overview: {
     title: "设置",
     description: "管理当前工作区的模型、Skills 和工具连接。",
@@ -127,6 +131,40 @@ const sectionCopy: Record<HubSettingsSection, { title: string; description: stri
 
 /** Browser shell over the same server-side settings and Skill discovery used by the worker. */
 export function HubSettings(props: Props) {
+  if (props.section === "appearance" || props.section === "shortcuts") {
+    const copy = sectionCopy[props.section];
+    return (
+      <section className="hub-settings" aria-labelledby="local-settings-title">
+        <div className="hub-settings-heading">
+          <div>
+            <h1 id="local-settings-title">{copy.title}</h1>
+            <p>{copy.description}</p>
+          </div>
+        </div>
+        {props.section === "appearance" ? (
+          <ThemeToggle className="workbench-appearance-options" />
+        ) : (
+          <dl className="workbench-shortcut-list">
+            {[
+              ["命令面板", "⌘ / Ctrl + K"],
+              ["搜索对话", "⌘ / Ctrl + P"],
+              ["展开或收起侧栏", "⌘ / Ctrl + B"],
+              ["打开第 1 至 9 个对话", "⌘ / Ctrl + 1–9"],
+              ["浏览本会话的输入历史", "↑ / ↓"],
+              ["关闭面板", "Esc"],
+            ].map(([name, key]) => (
+              <div key={name}>
+                <dt>{name}</dt>
+                <dd>
+                  <kbd>{key}</kbd>
+                </dd>
+              </div>
+            ))}
+          </dl>
+        )}
+      </section>
+    );
+  }
   if (props.section === "skills")
     return (
       <HubSkills
@@ -349,6 +387,20 @@ function Overview({
   const select = (section: HubSettingsSection) =>
     onSectionChange ? () => onSectionChange(section) : undefined;
   const rows: { key: string; title: string; summary: string; icon: string; open?: () => void }[] = [
+    {
+      key: "appearance",
+      open: select("appearance"),
+      title: "外观",
+      summary: "跟随系统、浅色或深色",
+      icon: "◐",
+    },
+    {
+      key: "shortcuts",
+      open: select("shortcuts"),
+      title: "键盘快捷键",
+      summary: "导航、搜索与输入历史",
+      icon: "⌨",
+    },
     {
       key: "models",
       open: select("models"),

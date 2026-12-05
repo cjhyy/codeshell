@@ -1,3 +1,4 @@
+import type { ExternalNativeRuntimePolicy } from "../shared/external-runtime-native-policy.js";
 /**
  * Computer Use for external runtimes (Claude Code / Codex CLIs).
  *
@@ -154,11 +155,18 @@ const TOOLS = `mcp__${EXTERNAL_COMPUTER_USE_SERVER_NAME}__*`;
 
 export const EXTERNAL_COMPUTER_USE_INSTRUCTIONS =
   `Computer use is available through the ${TOOLS} tools (CodeShell's own driver: ` +
-  "list_apps, launch_app, get_window_state, click, set_value, type_text, press_key, …). " +
+  "list_windows, list_apps, launch_app, get_window_state, click, set_value, type_text, press_key, …). " +
+  "For the user's Chrome, list_windows first and read the relevant existing window with " +
+  "get_window_state(pid, window_id, browser_tab_search), using a title fragment or an empty string. " +
+  "Follow selection_hint for an inactive match, verify the selected page, and open any needed new tab in that same regular window. " +
   "Read the window with get_window_state before acting and " +
-  "again afterwards to confirm the result. Prefer element-based background input, which " +
-  "neither brings the app forward nor moves the user's pointer; inside a web page in the " +
-  "user's own browser only background set_value is accepted for text. The user enables computer control in Settings. The host enforces application restrictions and the user can stop input at any time. A tool result may carry notes for the app you are driving and " +
+  "confirm the result with a final observation. Use run_steps with observe:{} to combine " +
+  "known actions and their window read. Prefer element-based background input, which " +
+  "preserves focus and the user's pointer. Use set_value to replace a web field. For visible typing " +
+  "or a search that reacts to each key, use one background type_text call on the observed field " +
+  "with the whole string and a positive delay_ms. Verify the page response. The user enables " +
+  "computer control in Settings. The host enforces application restrictions and the user can stop " +
+  "input at any time. A tool result may carry notes for the app you are driving and " +
   "tool descriptions carry CodeShell's input policy: follow both. If a call returns " +
   "computer_input_refused, follow its guidance and do not retry the same action; when " +
   "the user stopped computer control, stop and report what is left.";
@@ -224,42 +232,18 @@ export function presentCodexHostMcpApproval<T extends NativeApprovalRequest>(
   return computerUse ? { ...request, ...computerUse } : request;
 }
 
-/** Only Codex elicitations for host-declared MCP servers reach this hook. */
-export function codexHostAppApproval(
-  sessionId: string,
-  scopedTools: readonly string[],
-  isCurrent: () => boolean,
-  ask: (request: {
-    toolName: string;
-    args: Record<string, unknown>;
-    riskLevel: "high";
-    description: string;
-    sessionId: string;
-  }) => Promise<{ approved: boolean }>,
-) {
-  return async (call: {
-    serverName: string;
-    toolName?: string;
-    args?: Record<string, unknown>;
-    message?: string;
-  }) => {
-    if (!isCurrent()) return false;
-    if (
-      call.serverName === EXTERNAL_COMPUTER_USE_SERVER_NAME &&
-      call.toolName &&
-      scopedTools.includes(call.toolName)
-    )
-      return true;
-    const decision = await ask(
-      presentCodexHostMcpApproval({
-        sessionId,
-        toolName: `mcp__${call.serverName}__${call.toolName ?? "tool"}`,
-        args: call.args ?? {},
-        riskLevel: "high" as const,
-        description:
-          call.message ?? `Codex wants to use ${call.toolName ?? "a tool"} on ${call.serverName}.`,
-      }),
-    );
-    return decision.approved && isCurrent();
-  };
-}
+/** Built only in Main. Provider-facing tools are named in full to preserve the driver scope. */
+export const nativeRuntimePolicy: ExternalNativeRuntimePolicy = {
+  offer(input, flags) {
+    const result = externalComputerUseFor({
+      ...input, flags, hostToolsEnabled: isFeatureEnabled(flags, "external_host_tools"),
+      planMode: input.planMode === true, permissionMode: input.permissionMode,
+    });
+    if (!result.offered) return;
+    return { servers: result.servers, instructions: result.instructions,
+      gatedTools: (result.hostApprovalTools ?? []).filter(name => /^[a-z][a-z0-9_]{0,63}$/u.test(name))
+        .map(toolName => ({serverName: EXTERNAL_COMPUTER_USE_SERVER_NAME, toolName})) };
+  },
+  presentCodex: (_sessionId, card) => presentCodexHostMcpApproval(card),
+  presentClaude: (_sessionId, prompt) => claudeNativeApprovalRequest(prompt),
+};

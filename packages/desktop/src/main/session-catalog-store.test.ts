@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readCatalogArchive } from "./session-catalog-archive";
 import { SessionCatalogStore } from "./session-catalog-store";
 import type { SessionSummary } from "../shared/session-catalog";
 
@@ -310,4 +311,69 @@ describe("SessionCatalogStore", () => {
     await expect(store.load()).rejects.toThrow();
     expect(readFileSync(outside, "utf8")).toBe("private");
   });
+});
+
+test("restores sidebar archive state from disk across projects and preserves drafts and missing data", async () => {
+  const { directory, file, store } = fixture();
+  const root = join(directory, "sessions");
+  const state = (id: string, data: unknown) => {
+    mkdirSync(join(root, id), { recursive: true });
+    writeFileSync(join(root, id, "state.json"), JSON.stringify(data));
+  };
+  state("engine", { sessionId: "engine", archivedAt: 450 });
+  state("old", { cwd: "/legacy" });
+  state("broken", { sessionId: "another", archivedAt: 130 });
+  state("draft", { sessionId: "draft", archivedAt: 300 });
+  await store.importLegacy({
+    one: {
+      activeSessionId: "local",
+      sessions: [
+        row("local", { engineSessionId: "engine", pinned: true }),
+        row("old", { archived: true }),
+        row("broken", { archived: true }),
+        row("missing", { archived: true }),
+        row("draft", { pendingFirstRun: true }),
+      ],
+    },
+    removed: {
+      activeSessionId: "alias",
+      deletedProjectLabel: "Removed workspace",
+      sessions: [row("alias", { engineSessionId: "engine" })],
+    },
+  });
+  const read = (id: string) => readCatalogArchive(root, id);
+  const restarted = new SessionCatalogStore({ file });
+  const snapshot = await restarted.reconcileArchives(
+    ["engine", "old", "broken", "missing", "draft"],
+    read,
+  );
+  const match = (key: string, id: string) =>
+    snapshot.indices[key]?.sessions.find((r) => r.id === id);
+  expect(snapshot.indices.one?.activeSessionId).toBeNull();
+  expect(match("one", "local")).toMatchObject({ archived: true, pinned: true });
+  expect(match("removed", "alias")?.archived).toBe(true);
+  expect(snapshot.indices.removed?.deletedProjectLabel).toBe("Removed workspace");
+  expect(match("one", "old")?.archived).toBe(false);
+  expect(match("one", "broken")?.archived).toBe(true);
+  expect(match("one", "missing")?.archived).toBe(true);
+  expect(match("one", "draft")?.archived).toBeUndefined();
+  const stale = await restarted.commitPatch(
+    {
+      projectKey: "one",
+      upserts: [{ id: "local", values: { archived: false, title: "New title" } }],
+    },
+    undefined,
+    read,
+  );
+  expect(stale.indices.one?.sessions.find((r) => r.id === "local")).toMatchObject({
+    archived: true,
+    title: "New title",
+  });
+  await restarted.apply({ projectKey: "removed", deletedSessionIds: ["alias"] });
+  state("engine", { sessionId: "engine" });
+  const restored = await restarted.reconcileArchives(["engine"], read);
+  expect(restored.indices.one?.sessions.find((r) => r.id === "local")?.archived).toBe(false);
+  expect(restored.indices.one?.activeSessionId).toBeNull();
+  expect(restored.indices.removed?.sessions).toEqual([]);
+  expect((await restarted.reconcileArchives(["engine"], read)).revision).toBe(restored.revision);
 });

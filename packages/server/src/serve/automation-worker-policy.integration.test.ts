@@ -62,6 +62,7 @@ test("shared Node Worker resumes a durable Session with automation policy then a
                   arguments: JSON.stringify({
                     command: `touch '${deniedProof}'`,
                     run_in_background: true,
+                    background_behavior: "continue",
                   }),
                 },
               },

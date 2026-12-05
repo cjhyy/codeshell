@@ -70,6 +70,7 @@ export type PetGatewayReplyAttachmentKind = "image" | "file" | "audio" | "video"
 
 /** Trusted per-route limits used to rewrite and execute the GatewayReply tool. */
 export interface PetGatewayReplyCapability {
+  textFormat?: "plain" | "markdown";
   button: "native" | "link";
   attachments: readonly PetGatewayReplyAttachmentKind[];
   maxTextLength: number;
@@ -284,7 +285,7 @@ export const gatewayReplyToolDef: ToolDefinition = {
     "Use only attachment paths supplied by the user or trusted runtime context; never invent one. " +
     "The current route's text limit, accepted attachment kinds and limits, and button style are in " +
     "currentMessageCapabilities.gatewayReply of the trusted runtime context; when it is absent, this " +
-    "turn cannot reply through a Gateway. " +
+    "turn cannot reply through a Gateway. When gatewayReply.textFormat is plain, write plain text and keep links visible. " +
     "Tool acceptance is pending, not delivery, so do not repeat the reply in assistant text or " +
     "claim that it was sent.",
   inputSchema: {

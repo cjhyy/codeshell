@@ -328,6 +328,53 @@ class WorkerTestPort extends EventEmitter {
   }
 }
 
+test("only a trusted native mobile submission requests a workbench mirror", () => {
+  const client = new DesktopHostWorkerClient({ entryPath: "/owned/worker", buildEnv: () => ({}) });
+  const port = new WorkerTestPort();
+  client.bind(port);
+  client.ensureWorker("/owned");
+  const line = JSON.stringify({ method: "agent/run", params: { mobileChat: true } });
+  client.injectWorkerMessage(line, { origin: "mobile", producer: "mobile-chat" });
+  expect(port.commands.at(-1)).not.toHaveProperty("mobileChat");
+  client.injectWorkerMessage(line, {
+    origin: "mobile",
+    producer: "mobile-chat",
+    mirrorMobileChat: true,
+  });
+  expect(port.commands.at(-1)).toMatchObject({ type: "write", line, mobileChat: true });
+});
+
+test("the successor Host receives current audiences and delayed notices from the old port are ignored", () => {
+  const client = new DesktopHostWorkerClient({ entryPath: "/internal/worker" });
+  const first = new WorkerTestPort();
+  client.bind(first);
+  expect(first.commands).toEqual([]);
+  const bindings = {
+    viewers: ["phone"],
+    mimiSessionId: "mimi",
+    windows: [{ id: 11, revision: 4 }],
+  };
+  client.setOutputAudiences(bindings);
+  const second = new WorkerTestPort();
+  client.bind(second);
+  expect(second.commands).toEqual([{ type: "output-audiences", bindings }]);
+  const delivered: unknown[] = [];
+  client.onAudienceOutput((outputs) => delivered.push(...outputs));
+  const output = {
+    target: "mobile",
+    viewers: ["phone"],
+    output: { type: "raw", line: "hello" },
+  } as const;
+  first.notice({ type: "audience-output", outputs: [output] });
+  second.notice({ type: "audience-output", outputs: [output] });
+  expect(delivered).toEqual([output]);
+  client.setOutputAudiences({ windows: [] });
+  expect(second.commands.at(-1)).toEqual({ type: "output-audiences", bindings: { windows: [] } });
+  const third = new WorkerTestPort();
+  client.bind(third);
+  expect(third.commands).toEqual([]);
+});
+
 test("a native reply and an outstanding call cannot cross a worker or Host replacement", async () => {
   const client = new DesktopHostWorkerClient({
     entryPath: "/owned/agent.mjs",
@@ -421,6 +468,47 @@ test("committed settings refresh once even if the original document withdraws", 
   expect(changes).toEqual([flags]);
   completion.resolve();
 });
+
+test.each(["saved", "failed", "replaced"] as const)(
+  "direct settings refresh replies to the committing Host only (%s)",
+  async (outcome) => {
+    const { supervisor, children, advance } = processFixture();
+    const first = children[0]!;
+    first.emit("message", { type: "ready" });
+    const gate = Promise.withResolvers<void>();
+    supervisor.settingsCommitted = () => gate.promise;
+    const id = "workbench-settings:receipt";
+    first.emit("message", {
+      type: "settings-committed",
+      requestId: id,
+      effects: {
+        git: true,
+        pet: false,
+        panelApps: false,
+        externalVisibility: false,
+        pluginCommands: false,
+      },
+    });
+    await Promise.resolve();
+    expect(first.messages).toHaveLength(0);
+    if (outcome === "replaced") {
+      first.emit("exit", 1);
+      advance();
+      children[1]!.emit("message", { type: "ready" });
+    }
+    if (outcome === "failed") gate.reject(new Error("cannot refresh"));
+    else gate.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (outcome === "replaced") {
+      for (const child of children)
+        expect(child.messages).not.toContainEqual(expect.objectContaining({ requestId: id }));
+    } else {
+      expect(first.messages).toEqual([
+        { type: "settings-refreshed", requestId: id, ok: outcome === "saved" },
+      ]);
+    }
+  },
+);
 
 test("private operation key preparation reads the fixed ledger and discards a late reply after Host restart", async () => {
   const { children, supervisor, advance } = processFixture();

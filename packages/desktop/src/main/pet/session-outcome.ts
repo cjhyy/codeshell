@@ -43,7 +43,9 @@ import {
   replayedGoalQuestionDetail,
 } from "../../shared/goal-questions.js";
 
-export type SessionBlockReason = "user" | "limit" | "goal_exhausted";
+import { modelStopNotice } from "../../shared/model-stop.js";
+
+export type SessionBlockReason = "user" | "limit" | "goal_exhausted" | "model_refused";
 
 /** Which limit paused a Goal, from `goal_progress.pauseReason` (never from its text). */
 export type SessionPauseLimit = "time_budget" | "token_budget" | "turn_limit" | "no_progress";
@@ -103,6 +105,8 @@ interface SessionOutcomeBase {
    * that acted on the earlier one must not act again.
    */
   repeat?: true;
+  /** External user/host submissions waiting at this exact committed terminal. */
+  queuedAtTerminal?: number;
   /** Outcomes with the same value belong to the same turn of this Session. */
   turn: number;
   /**
@@ -142,6 +146,7 @@ export type SessionOutcome = SessionOutcomeBase &
     | {
         kind: "blocked";
         reason: SessionBlockReason;
+        modelStop?: "refused" | "filtered";
         question?: string;
         /** The answers offered with `question`. */
         options?: SessionQuestionOption[];
@@ -173,6 +178,7 @@ export type SessionOutcomeKind = SessionOutcome["kind"];
 interface CoreTurnOutcome {
   didWork: boolean;
   blockedOn?: SessionBlockReason;
+  modelStop?: "refused" | "filtered";
   goal?: "met" | "cleared" | "paused";
   backgroundPending: boolean;
 }
@@ -269,10 +275,14 @@ function assistantMessageText(message: unknown): string | undefined {
  * result must not resurrect an earlier progress message.
  */
 export function forwardedReplyText(
-  event: { reason?: unknown; text?: unknown },
+  event: { reason?: unknown; text?: unknown; outcome?: unknown },
   lastAssistantText: string | undefined,
 ): string | undefined {
   const finalText = typeof event.text === "string" ? event.text.trim() : undefined;
+  if (event.reason === "completed") {
+    const notice = modelStopNotice(coreOutcome(event.outcome)?.modelStop);
+    if (notice) return finalText ? [finalText, notice].join("\n\n") : notice;
+  }
   if (finalText) return finalText;
   if (event.reason === "model_error")
     return "这个 Session 本轮执行失败，请在桌面端查看详情后重试。";
@@ -307,6 +317,9 @@ function coreOutcome(value: unknown): CoreTurnOutcome | undefined {
   return {
     didWork: outcome.didWork,
     backgroundPending: outcome.backgroundPending,
+    ...(outcome.modelStop === "refused" || outcome.modelStop === "filtered"
+      ? { modelStop: outcome.modelStop }
+      : {}),
     ...(blockedOn === "user" || blockedOn === "limit" || blockedOn === "goal_exhausted"
       ? { blockedOn }
       : {}),
@@ -612,6 +625,14 @@ export class SessionOutcomeDeriver {
     const withSummary = summary ? { summary } : {};
     // The Goal pause was already raised by its goal_progress event.
     const restated = state.blocked !== undefined ? { repeat: true as const } : {};
+    if (reported?.modelStop)
+      return {
+        ...base,
+        kind: "blocked",
+        reason: "model_refused",
+        modelStop: reported.modelStop,
+        ...withSummary,
+      };
     const completionKind = event.completionKind;
     if (completionKind === "limit_stop" || reported?.blockedOn === "limit")
       return {
@@ -697,9 +718,13 @@ export interface SessionOutcomeConsumers {
 export function createSessionOutcomeTap(
   consumers: SessionOutcomeConsumers,
   deriver: SessionOutcomeDeriver = new SessionOutcomeDeriver(),
-): (sessionId: string, event: unknown) => void {
-  return (sessionId, event) => {
-    const outcomes: readonly SessionOutcome[] = deriver.derive(sessionId, event);
+): (sessionId: string, event: unknown, queuedAtTerminal?: number) => void {
+  return (sessionId, event, queuedAtTerminal) => {
+    const derived = deriver.derive(sessionId, event);
+    const outcomes =
+      queuedAtTerminal === undefined
+        ? derived
+        : derived.map((outcome) => ({ ...outcome, queuedAtTerminal }));
     try {
       consumers.coordinator(sessionId, event, outcomes);
     } finally {
@@ -742,7 +767,7 @@ export interface SessionOutcomeSources {
   ): () => void;
   /** Desktop external-runtime Sessions, owner window or not. */
   subscribeExternalSessionStream(listener: {
-    event(sessionId: string, event: unknown): void;
+    event(sessionId: string, event: unknown, queuedAtTerminal?: number): void;
     released(sessionId: string): void;
   }): () => void;
 }
@@ -754,7 +779,7 @@ export interface SessionOutcomeSources {
  */
 export function feedSessionOutcomeTap(input: {
   sources: SessionOutcomeSources;
-  observe: (sessionId: string, event: unknown) => void;
+  observe: (sessionId: string, event: unknown, queuedAtTerminal?: number) => void;
   deriver: SessionOutcomeDeriver;
   runtimeEnded: (sessionId: string) => void;
 }): () => void {
@@ -763,7 +788,7 @@ export function feedSessionOutcomeTap(input: {
       if (entry) input.observe(entry.sessionId, entry.event);
     }),
     input.sources.subscribeExternalSessionStream({
-      event: (sessionId, event) => input.observe(sessionId, event),
+      event: input.observe,
       released: (sessionId) => {
         input.deriver.reset((id) => id !== sessionId);
         input.runtimeEnded(sessionId);

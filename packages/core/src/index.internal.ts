@@ -6,6 +6,7 @@
  * consumers should import from `@cjhyy/code-shell-core` instead.
  */
 
+export { composeRunSystemPrompt } from "./engine/run-context.js";
 export {
   ModelTraceStore,
   DEFAULT_MODEL_TRACE_CONFIG,
@@ -68,7 +69,7 @@ export {
   type MemoryOrchestratorOptions,
 } from "./services/memory-orchestrator.js";
 export { auxCachedRequest } from "./llm/aux-prompt-cache.js";
-export { MEMORY_CLOSURE_IDLE_MS, planMemoryClosure } from "./services/memory-closure.js";
+export { MEMORY_CLOSURE_IDLE_MS, planMemoryClosure, withMemoryClosureLease } from "./services/memory-closure.js";
 // Engine context stays on local disk; remote clients and exports leave it out.
 export {
   isContextEvent,
@@ -250,6 +251,7 @@ export {
 export { backgroundJobRegistry } from "./tool-system/builtin/background-jobs.js";
 export {
   observeBackgroundWorkChange,
+  reportBackgroundWorkChange,
   isBackgroundWorkChange,
   type BackgroundWorkChange,
   cancelBackgroundWorkForUI,
@@ -369,6 +371,8 @@ export type {
   ApprovalRequest,
   ApprovalResult,
   ApprovalScope,
+  ArchiveAnchors,
+  ArchiveRangeResult,
   BackgroundAgentCompletedEvent,
   TaskInfo,
 } from "./types.js";
@@ -613,3 +617,11 @@ export {
   sanitizeExternalChangedFilesProvenance,
   sanitizeGitBlobRef,
 } from "./session/external-file-provenance.js";
+
+export {
+  pluginHookDiagnostics,
+  type PluginHookDiagnostic,
+  type PluginHookDiagnostics,
+} from "./plugins/pluginHookIntegrity.js";
+
+export { inspectRuntimePanelApp } from "./panel-apps/installer.js";

@@ -1,9 +1,13 @@
+import { basename } from "node:path";
+import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
 import { isRootMigrationReply } from "../../shared/project-migration.js";
 import { hostRuntimePath } from "../../host/runtime-path.js";
 import type { PetProjectionSnapshotResult } from "@cjhyy/code-shell-pet";
 import { prepareAgentRunMetadata } from "../agent-run-metadata.js";
 import { rendererRunFactReader } from "./renderer-run-facts.js";
-import { WorkerCommandError } from "./server.js";
+import { WorkerCommandError, type DesktopHostServer } from "./server.js";
+import { routeAudienceOutput } from "../../host/composition/output-audiences.js";
+import type { OutputAudiences } from "../../shared/output-audiences.js";
 import type { WorkbenchAdmission, WorkbenchRequest } from "./ingress-wire.js";
 import { WorkerRunOperations } from "./worker-run-operations.js";
 import type { HostRunOperations } from "../../host/composition/run-operations.js";
@@ -22,6 +26,8 @@ export function bindHostWorker(
   observers: {
     output?: HostOutput;
     historyFence?: OutputHistoryFence;
+    observeMobileRun?: DesktopHostServer["observeMobileRun"];
+    sessionOwner?: (sessionId: string) => number | null;
     runOperations?: HostRunOperations;
     observeWorkerLine?(line: ParsedWorkerLine): void;
     workerExited?(generation: number): void;
@@ -38,6 +44,7 @@ export function bindHostWorker(
     number,
     { finish(value: WorkbenchAdmission): void; fail(error: Error): void }
   >();
+  let audiences: OutputAudiences = { windows: [] };
   let allDeltas = false;
   let deltaSessions = new Set<string>();
   let env: NodeJS.ProcessEnv = {};
@@ -129,13 +136,17 @@ export function bindHostWorker(
       else later({ type: "line", generation, line });
     }
   });
-  function nativeAdmission(request: WorkbenchRequest) {
+  function nativeAdmission(
+    request: WorkbenchRequest | import("./ingress-wire.js").ExternalWorkbenchRequest,
+  ) {
     const call = ++nextAdmission;
     return new Promise<WorkbenchAdmission>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        admissions.delete(call);
-        reject(new Error("Agent admission timed out"));
-      }, 30_000).unref();
+      const timer = request.method.startsWith("external/")
+        ? undefined
+        : setTimeout(() => {
+            admissions.delete(call);
+            reject(new Error("Agent admission timed out"));
+          }, 30_000).unref();
       admissions.set(call, {
         finish(value) {
           clearTimeout(timer);
@@ -171,6 +182,10 @@ export function bindHostWorker(
     const message = data as WorkerCommand;
     if (message.type === "renderer-admitted") {
       admissions.get(message.call)?.finish(message.admission);
+      return;
+    }
+    if (message.type === "output-audiences") {
+      audiences = message.bindings;
       return;
     }
     if (message.type === "delta-interest") {
@@ -267,7 +282,51 @@ export function bindHostWorker(
             });
           return;
         }
-        core.sendLine(message.line);
+        const params = frame?.params as
+          | {
+              sessionId?: string;
+              task?: string;
+              clientMessageId?: string;
+              attachments?: InputAttachmentMeta[];
+            }
+          | undefined;
+        const sessionId = params?.sessionId;
+        if (
+          message.mobileChat &&
+          frame?.method === "agent/run" &&
+          typeof frame.id === "string" &&
+          typeof sessionId === "string" &&
+          typeof params?.task === "string" &&
+          typeof params.clientMessageId === "string" &&
+          observers.observeMobileRun
+        ) {
+          const release = observers.observeMobileRun(frame.id, sessionId, {
+            type: "session_user_message",
+            sessionId,
+            text: params.task,
+            clientMessageId: params.clientMessageId,
+            attachments: params.attachments?.map((attachment) => ({
+              name: attachment.originalName ?? basename(attachment.path),
+              path: attachment.relPath ?? attachment.path,
+              absPath: attachment.absPath,
+              mime: attachment.mime,
+              size: attachment.size,
+            })),
+          });
+          // Keep forwarding the ordinary RPC reply to Main. Stream output goes through
+          // the asynchronous journal and must be published before the view expires.
+          void core
+            .request("agent/run", frame.params, {
+              id: frame.id,
+              timeoutMs: 0,
+              failFast: true,
+              settleOnExit: true,
+              consume: false,
+              meta: { origin: "mobile", producer: "mobile-chat" },
+            })
+            .then(() => observers.output?.drain())
+            .finally(release);
+        } else core.sendLine(message.line);
       }
     }
   });
@@ -288,6 +347,19 @@ export function bindHostWorker(
         meta: { origin: "host", producer: "pet-projection-snapshot" },
       });
       return result.status === "result" ? (result.result as PetProjectionSnapshotResult) : null;
+    },
+    async externalCommand(
+      request: import("./ingress-wire.js").ExternalWorkbenchRequest,
+      current: () => void,
+    ) {
+      await hostRuntimePath.ready;
+      current();
+      if (!active || admissions.size >= 128) throw Error("External runtime admission unavailable");
+      const admission = await nativeAdmission(request);
+      current();
+      if (admission.type !== "reply") throw Error("Invalid external runtime admission");
+      if (admission.error) throw new WorkerCommandError(admission.error);
+      return admission.result;
     },
     async rendererCommand(
       request: WorkbenchRequest,
@@ -364,6 +436,12 @@ export function bindHostWorker(
     },
     pauseOutput: (paused: boolean) => core.pauseOutput(paused),
     publish(frames: OutputPublication[]) {
+      const deliveries = routeAudienceOutput(
+        frames,
+        audiences,
+        observers.sessionOwner ?? (() => null),
+      );
+      if (deliveries.length) post({ type: "audience-output", outputs: deliveries });
       const observed = frames.filter(({ envelope }) => {
         if (allDeltas || deltaSessions.has(envelope.sessionId)) return true;
         const type = (envelope.event as { type?: string } | null)?.type;

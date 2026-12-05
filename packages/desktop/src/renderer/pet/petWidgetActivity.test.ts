@@ -225,7 +225,7 @@ describe("Pet widget work activity", () => {
 
   test("does not let an older durable result overwrite a newer Session run", () => {
     const value = snapshot([
-      session("work", { runState: "running", lastActivityAt: 500, summary: "新一轮正在运行" }),
+      session("work", { runState: "running", lastActivityAt: 500, summary: "等待后台结果" }),
     ]);
     const tasks = longTaskSnapshot([
       longTask({ status: "completed", updatedAt: 350, completedAt: 340 }),
@@ -238,7 +238,7 @@ describe("Pet widget work activity", () => {
     );
 
     expect(activity).toMatchObject({ runningCount: 1, unreadCompletedCount: 0 });
-    expect(activity.items[0]).toMatchObject({ kind: "working", detail: "新一轮正在运行" });
+    expect(activity.items[0]).toMatchObject({ kind: "working", detail: "等待后台结果" });
   });
 
   test("treats a newer background-wait projection as stale after durable closure", () => {
@@ -246,7 +246,8 @@ describe("Pet widget work activity", () => {
       session("work", {
         runState: "running",
         lastActivityAt: 352,
-        summary: "等待后台结果",
+        completionKind: "background_wait",
+        summary: "Waiting for the download",
       }),
     ]);
     const tasks = longTaskSnapshot([

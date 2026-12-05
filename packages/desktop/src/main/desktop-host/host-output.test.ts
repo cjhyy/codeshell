@@ -57,7 +57,9 @@ test("Host commits worker and external publications in one sequence before subse
       throw e;
     },
   );
-  output.push(line("session_started"));
+  const mobile = JSON.parse(line("session_started"));
+  mobile.params.requestId = "phone-rpc";
+  output.push(JSON.stringify(mobile));
   const pending = output.mutate({
     type: "publish",
     sessionId: "work",
@@ -67,6 +69,8 @@ test("Host commits worker and external publications in one sequence before subse
   output.push(line("stream_request_start"));
   const snapshot = await output.snapshot("work", 1);
   await pending;
+  expect(delivered[0]?.requestId).toBe("phone-rpc");
+  expect(delivered[0]?.envelope).not.toHaveProperty("requestId");
   expect(delivered.map((item) => [item.origin, item.envelope.seq])).toEqual([
     ["worker", 1],
     ["owned", 2],
@@ -77,6 +81,23 @@ test("Host commits worker and external publications in one sequence before subse
   expect(snapshot.topLevelRunning).toBe(true);
   await output.mutate({ type: "worker-exit" });
   expect((await output.snapshot("work")).topLevelRunning).toBe(true);
+});
+
+test("terminal queue depth travels with its owned frame without entering the renderer stream", () => {
+  const stored = store();
+  const terminal = { type: "turn_complete", reason: "completed", outputRecovery: "incomplete" };
+  const publish = (queuedAtTerminal: number, event = terminal, owned = true) =>
+    stored.mutate({ type: "publish", sessionId: "work", event, owned, queuedAtTerminal }).frames;
+  const first = publish(1);
+  const second = publish(0);
+  expect([...first, ...second].map((f) => [f.envelope.seq, f.queuedAtTerminal])).toEqual([
+    [1, 1],
+    [2, 0],
+  ]);
+  expect(first[0]!.envelope.event).not.toHaveProperty("queuedAtTerminal");
+  expect(stored.snapshots.get("work").events[0]!.event).not.toHaveProperty("queuedAtTerminal");
+  expect(publish(9, { ...terminal, type: "text_delta" })[0]).not.toHaveProperty("queuedAtTerminal");
+  expect(publish(9, terminal, false)[0]).not.toHaveProperty("queuedAtTerminal");
 });
 
 test("a forgotten source cannot publish to a subsequent session lifetime", () => {

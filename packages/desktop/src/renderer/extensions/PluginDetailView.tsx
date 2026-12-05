@@ -1,3 +1,4 @@
+import { PluginHookDiagnostics } from "./PluginHookDiagnostics";
 import { useEffect, useState } from "react";
 import type { PluginDetail, PluginMediaDto } from "../../preload/types";
 import { Button } from "@/components/ui/button";
@@ -111,6 +112,7 @@ export function PluginDetailView({
     content.commands.length +
     content.agents.length +
     content.hooks.length +
+    (content.hookDiagnostics?.length ?? 0) +
     content.mcpServers.length +
     content.automationTemplates.length;
 
@@ -568,6 +570,7 @@ export function PluginDetailView({
         </Section>
       )}
 
+      <PluginHookDiagnostics items={content.hookDiagnostics} />
       {content.hooks.length > 0 && (
         <Section
           icon={<Webhook className="h-3.5 w-3.5" />}
@@ -667,7 +670,6 @@ export function PluginDetailView({
           })}
         </Section>
       )}
-
     </div>
   );
 }

@@ -63,6 +63,12 @@ function boundedSettingText(value: unknown, limit: number): string | undefined {
   return trimmed.slice(0, limit);
 }
 
+export function petPersonaSettingValue(settings: unknown): unknown {
+  if (!settings || typeof settings !== "object" || !("pet" in settings)) return undefined;
+  const pet = settings.pet;
+  return pet && typeof pet === "object" && "persona" in pet ? pet.persona : undefined;
+}
+
 /**
  * Read Mimi-only personalization from the user settings layer. Keeping this
  * under `pet.personalization` prevents the ordinary `agent.*` Session settings

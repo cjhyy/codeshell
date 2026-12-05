@@ -1,3 +1,4 @@
+import { runBrowserInput } from "../browser-driver/input-control.js";
 /** Runtime-only dispatch for interactive engine sessions. */
 
 import { browserActionBridge } from "../../shared/browser-action-bridge.js";
@@ -11,7 +12,6 @@ import { loadBrowserAutomationPolicy } from "../browser-driver/load-policy.js";
 import { isDomainAllowed } from "../browser-driver/policy.js";
 import { browserRuntime, type BrowserRuntimeLike } from "./runtime.js";
 import { builtInTabClaimBackend } from "./built-in-handoff.js";
-import { chromeExtensionBackend } from "./chrome-extension-singleton.js";
 import { interactiveBrowserRuntimeOwner } from "./dispatch-owner.js";
 import { sessionPanelTabs, type SessionPanelTabs } from "./session-tabs.js";
 
@@ -334,8 +334,6 @@ async function routeAcrossSessionTabs(
   const handedOff = await builtInTabClaimBackend.dispatch(sessionId, request);
   if (handedOff !== undefined) return { done: handedOff };
   if (signal.aborted) return { done: stopped(request) };
-  const chrome = await chromeExtensionBackend.dispatch(sessionId, request);
-  if (chrome !== undefined) return { done: chrome };
   return { own: true };
 }
 
@@ -354,7 +352,21 @@ export async function dispatchInteractiveBrowserRuntimeAction(
   child?: ChildBrowserHost,
   panel: SessionPanelTabs = sessionPanelTabs,
 ): Promise<string> {
-  const { signal } = browserRun(sessionId);
+  return runBrowserInput(sessionId, request.action, (globalStop) =>
+    dispatchWithInputControl(sessionId, request, runtime, child, panel, globalStop),
+  );
+}
+
+async function dispatchWithInputControl(
+  sessionId: string,
+  request: BrowserActionRequest,
+  runtime: BrowserRuntimeLike = browserRuntime,
+  child?: ChildBrowserHost,
+  panel: SessionPanelTabs = sessionPanelTabs,
+  globalStop?: AbortSignal,
+): Promise<string> {
+  const run = browserRun(sessionId).signal;
+  const signal = globalStop ? AbortSignal.any([run, globalStop]) : run;
   if (signal.aborted) return stopped(request);
   const ownerId = child ? childOwner(sessionId, child) : interactiveBrowserRuntimeOwner(sessionId);
   const lifetime = child ? activeChildOwners.get(ownerId) : undefined;

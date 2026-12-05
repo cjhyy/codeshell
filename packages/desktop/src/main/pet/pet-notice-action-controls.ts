@@ -191,6 +191,7 @@ export function createOwnerReplyHandling(
     /** Settings cwd for the reply models. */
     cwd: string;
     models?: ReplyModel[];
+    openHosts?: () => readonly string[];
     /** External selection is interpreted by a separate restricted Host runtime. */
     externalReplyModel?: ExternalReplyModel;
     accounting?: ReplyModelOptions["accounting"];
@@ -212,6 +213,7 @@ export function createOwnerReplyHandling(
   const executor = createNoticeActionExecutor({
     router: deps.router,
     controls: createNoticeActionControls(deps),
+    openHosts: deps.openHosts,
     onError: deps.onError,
     now,
     describeTime: (ms) => describeLocalTime(ms, now(), hostTimezoneOffsetMin),

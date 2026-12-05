@@ -1,3 +1,9 @@
+import { DeferredMemoryRecovery } from "../../host/composition/startup-memory-host.js";
+import { externalRuntimeWorkbench } from "../../host/composition/external-runtime-workbench.js";
+import { listBackgroundWorkForUI, cancelBackgroundWorkForUI, observeBackgroundWorkChange } from "@cjhyy/code-shell-core/internal";
+import { HostedExternalRuntimeScopes } from "../../host/composition/external-runtime-scopes.js";
+import { serveExternalRuntimeControl } from "../../host/composition/external-runtime-control-port.js";
+import { createHostedExternalRuntime } from "../../host/composition/external-runtime-lifecycle.js";
 import { HostedExternalRuntimePorts } from "../../host/composition/external-runtime-port.js";
 import { readPanelTaskModels } from "../panel-app-agent-task-models.js";
 import { transcriptContextOperation } from "../../host/composition/transcript-context.js";
@@ -5,6 +11,7 @@ import { sessionFileOperations } from "../../host/composition/session-files.js";
 import { goalRecoveryOperations } from "../../host/composition/goal-recovery.js";
 import { hostedMimiRuleScheduler } from "../../host/composition/mimi-rule-scheduler.js";
 import type { MimiRuleReply } from "../../shared/mimi-rules.js";
+import { HostDreamJobs } from "../../host/composition/dream-jobs.js";
 import { hostRuntimePath } from "../../host/runtime-path.js";
 import { hostedMimiAttention } from "../../host/composition/mimi-attention.js";
 import { HostedMimiProjection } from "../../host/composition/mimi-projection.js";
@@ -24,7 +31,6 @@ import { hostSessionVisible } from "../../shared/disk-session-query.js";
 import { hostedMimiSegments } from "../../host/composition/mimi-segments.js";
 import { hostedSkills } from "../../host/composition/skills.js";
 import { wechatLoginOperations } from "../../host/composition/wechat-login.js";
-import { bindExternalProvider } from "../../host/composition/external-provider.js";
 import { electronPrivatePort } from "../../host/native-peer.js";
 import { mimiWorkView, type MimiWorkSnapshot } from "../../shared/mimi-work-memory.js";
 import { ccRoomReads } from "../../host/composition/cc-room-reads.js";
@@ -34,6 +40,7 @@ import { hostedActivityHistory } from "../../host/composition/activity-history.j
 import { backfillUsageIndex } from "../../host/composition/usage-index.js";
 import { ActivityHistoryWorker } from "../activity-history-worker-client.js";
 import { memoryReads } from "./memory-reads.js";
+import { workbenchMemoryEdits } from "../../host/composition/workbench-memory-edits.js";
 import { memoryOperations } from "../../host/composition/memory.js";
 import { bindImGateway } from "../../host/im/gateway.js";
 import { bindRemoteServices } from "../../host/remote/service.js";
@@ -65,6 +72,8 @@ import { projectRegistryOperations } from "../../host/composition/project-regist
 import { projectTrustOperations } from "../../host/composition/project-trust.js";
 import { catalogOperations } from "../../host/composition/session-catalog.js";
 import { businessRead, noBusinessArguments } from "./business-read.js";
+import { workbenchCatalogEdits } from "../../host/composition/workbench-catalog-edits.js";
+import { workbenchSettings } from "../../host/composition/workbench-settings.js";
 import { settingsOperations } from "../../host/composition/settings.js";
 import { scopedConfigurationReads } from "./scoped-configuration-reads.js";
 import { configurationReads } from "./configuration-reads.js";
@@ -79,6 +88,7 @@ import {
   openStateStorage,
 } from "@cjhyy/code-shell-core/internal/storage";
 import { taskHostReads } from "../task-inbox/task-host-reads.js";
+import { taskRefreshEvents } from "../../host/composition/task-refresh-events.js";
 import { isPrivateTaskCommand } from "../task-inbox/private-task-command.js";
 import { ExternalProjectTrust } from "../../host/composition/external-project-trust.js";
 import { OutputHistoryFence } from "../../shared/output-history-fence.js";
@@ -86,7 +96,7 @@ import { HostOutput } from "./host-output.js";
 import { startOutputLane } from "./output-lane.js";
 import { outputMethods } from "./output-methods.js";
 import { bindHostWorker } from "./host-worker.js";
-import { codeShellHome, registerOpenRouterCatalogCache, sessionsRoot } from "@cjhyy/code-shell-core";
+import { SettingsManager, codeShellHome, registerOpenRouterCatalogCache, sessionsRoot } from "@cjhyy/code-shell-core";
 import { cookieFileOperations } from "../../host/composition/cookie-files.js";
 import { linkedFileSourceOperation } from "../../host/composition/linked-file-sources.js";
 import { startupOperations } from "../../host/composition/startup.js";
@@ -111,15 +121,25 @@ registerOpenRouterCatalogCache(join(codeShellHome(), "cache", "openrouter-models
 const parent = process.parentPort;
 const versionRequestId = "host:app-version";
 const schedulerPorts = new MessageChannel();
+const taskRefreshPorts = new MessageChannel();
+taskRefreshPorts.port1.on("message", (event) => {
+  if (event === "due") parent.postMessage({ type: "task-refresh-due" });
+});
+taskRefreshPorts.port1.unref();
+const taskChanges = taskRefreshEvents(taskRefreshPorts.port1);
 const storage = openStateStorage(sessionsRoot(), {
-  workerConfig: { taskInboxDirectory: process.argv[2], schedulerPort: schedulerPorts.port2 },
-  workerPorts: [schedulerPorts.port2],
+  workerConfig: {
+    taskInboxDirectory: process.argv[2],
+    schedulerPort: schedulerPorts.port2,
+    taskRefreshPort: taskRefreshPorts.port2,
+  },
+  workerPorts: [schedulerPorts.port2, taskRefreshPorts.port2],
   workerUrl: new URL("./session-index-worker.mjs", import.meta.url),
   readerUrl: new URL("./storage-reader.mjs", import.meta.url),
 });
-const catalogFiles = catalogOperations(storage, (snapshot) =>
-  parent.postMessage({ type: "session-catalog-changed", snapshot }),
-);
+const catalogChanged = (snapshot: import("../../shared/session-catalog.js").SessionCatalogSnapshot) =>
+  parent.postMessage({ type: "session-catalog-changed", snapshot });
+const catalogFiles = catalogOperations(storage, catalogChanged);
 const transcripts = new SessionTranscriptCache(
   {},
   (options) =>
@@ -150,8 +170,10 @@ const automation = new HostAutomationRuns({
       });
   },
   drain: () => output.drain(),
-});
-const scheduler = new HostScheduler(schedulerPorts.port1, automation);
+}, new URL("./automation-worker.mjs", import.meta.url));
+const scheduler = new HostScheduler(schedulerPorts.port1, automation, undefined, (id) =>
+  taskChanges.mark(["automation"], id),
+);
 const ruleScheduler = hostedMimiRuleScheduler({
   petDir: join(dirname(process.argv[2]), "pet"),
   rule: (call) => mimiBusiness("mimi/rules", call) as Promise<MimiRuleReply>,
@@ -180,7 +202,10 @@ const projection = new HostedMimiProjection({
     return stored;
   },
   external: (input) => historyWorker.mimiExternalActivity(input),
-  publish: (update) => parent.postMessage({type:"mimi-projection",update}),
+  publish: (update) => {
+    taskChanges.projection(update);
+    parent.postMessage({ type: "mimi-projection", update });
+  },
   report: (operation,error) => console.warn("[Desktop Host] Mimi projection",operation,error),
 });
 const attention = hostedMimiAttention(projection, async (call, permit) => {
@@ -199,9 +224,14 @@ void backfillUsageIndex(storage).catch((error) =>
 const roomReads = ccRoomReads(historyWorker);
 const runtimeCatalog = externalRuntimeCatalogOperations();
 const mediaProtocol = hostedMediaProtocol();
-const mimiTasks = new HostedMimiTasks(join(dirname(process.argv[2]), "pet"), {
-  getSnapshot: () => projection.snapshot(), subscribe: (listener) => projection.state.subscribe(listener),
-});
+const mimiTasks = new HostedMimiTasks(
+  join(dirname(process.argv[2]), "pet"),
+  {
+    getSnapshot: () => projection.snapshot(),
+    subscribe: (listener) => projection.state.subscribe(listener),
+  },
+  () => taskChanges.mark(["mimi-delegation"]),
+);
 // Generated only when the workbench asks; charged to Mimi's own session.
 const recentSummary = createMimiRecentSummary({
   cwd: resolveNoRepoCwd,
@@ -221,6 +251,8 @@ const segments = hostedMimiSegments(storage, historyWorker, (domain) =>
 const pluginCommandsChanged=(requestId:string)=>parent.postMessage({
   type:"settings-committed",requestId,effects:{panelApps:false,git:false,pet:false,externalVisibility:false,pluginCommands:true}
 });
+const startupMemory = new DeferredMemoryRecovery(new URL("./startup-memory-worker.mjs", import.meta.url));
+const dreams = new HostDreamJobs(new URL("./dream-worker.mjs", import.meta.url));
 const skills=hostedSkills(new URL("./skill-worker.mjs",import.meta.url),pluginCommandsChanged);
 const marketplace=hostedMarketplace(new URL("./marketplace-worker.mjs",import.meta.url),jobs=>parent.postMessage({type:"plugin-jobs",jobs}),pluginCommandsChanged);
 async function mimiBusiness(
@@ -296,6 +328,25 @@ function reportGitRoot(root: string) {
 const externalTrust = new ExternalProjectTrust(async (root) =>
   (await (await storage).request<"trusted" | "untrusted" | "unknown">("trust/readProjection", root)) ?? "unknown",
 );
+const callExternalRuntime: import("../../shared/external-runtime-rpc.js").CallExternalRuntime = (
+  route,
+  input,
+  signal,
+) => {
+  if (!runtimeControl) throw Error("External runtime unavailable");
+  return runtimeControl.call(route, input, signal);
+};
+const reserveWorkbenchCommit = (context: import("./authority.js").HostRequestContext, abort?: () => void) => {
+  if (!server) throw new Error("Desktop Host unavailable");
+  return server.reserveDocumentCommit(context.identity, context, abort);
+};
+const directSettings = workbenchSettings(
+  storage,
+  (options) => catalog.list(options),
+  reserveWorkbenchCommit,
+  (requestId, effects) => parent.postMessage({ type: "settings-committed", requestId, effects }),
+);
+const memory = memoryOperations(storage, dreams);
 const business = new HostBusinessCalls({
   ...startupOperations,
   ...cookieFileOperations(storage),
@@ -319,6 +370,12 @@ const business = new HostBusinessCalls({
     const db=await storage;grant.assertCurrent();
     const reply=await db.request<import("../../shared/mimi-conversation-routes.js").MimiRouteReply>("mimi/conversationRoutes",{call,permit:grant.permit});
     if(!reply)throw Error("Mimi conversation routes unavailable");
+    if (
+      (reply.value &&
+        (call.method === "upsert" || call.method === "leave" || call.method === "suspend")) ||
+      (call.method === "expireStaleBoundRoutes" && Array.isArray(reply.value) && reply.value.length)
+    )
+      parent.postMessage({ type: "mimi-rules-changed" });
     return reply;
   },
   "mimi/noticeLedger":async(call,grant)=>{
@@ -368,6 +425,8 @@ const business = new HostBusinessCalls({
   ...attachmentOperations,
   "automation/command": (cmd, grant) => scheduler.command(cmd, grant.permit, grant.signal),
   ...runtimeCatalog,
+  "external-runtime/session": (input, grant) => callExternalRuntime("external-runtime/session", input, grant.signal),
+  "external-runtime/goal": (input, grant) => callExternalRuntime("external-runtime/goal", input, grant.signal),
   ...roomReads.native,
   ...catalogFiles,
   "transcripts/read": (input) => transcripts.read(input),
@@ -376,13 +435,16 @@ const business = new HostBusinessCalls({
   ...operations.methods,
   ...goalRecoveryOperations(storage),
   ...catalogEdits(storage),
-  ...memoryOperations(storage),
+  ...memory,
   ...projectTrustOperations(storage, externalTrust),
+  "transcripts/mobileInput": async (input) =>
+    (await (await storage).request<"delivered" | "absent" | "unknown">("transcripts/mobileInput", input)) ?? "unknown",
   "transcripts/context": transcriptContextOperation(storage),
   ...sessionFileOperations(
     storage,
     (id) => index.changed(id),
     () => output.drain(),
+    catalogChanged,
   ),
   ...projectRegistryOperations(storage, (requestId, projects) =>
     parent.postMessage({ type: "project-registry-committed", requestId, projects }),
@@ -404,7 +466,6 @@ const terminals = hostedTerminals(
 let im: ReturnType<typeof bindImGateway> | undefined;
 let remote: ReturnType<typeof bindRemoteServices> | undefined;
 let stopping = false;
-const providers = new Set<() => Promise<void>>();
 let closeRemoteTerminals: (() => void) | undefined;
 let worker: ReturnType<typeof bindHostWorker> | undefined;
 // Output appends get their own thread instead of the shared storage queue.
@@ -413,27 +474,35 @@ const outputLane = startOutputLane(
   (workerData) =>
     new Worker(new URL("./output-lane-worker.mjs", import.meta.url), { workerData }),
 );
+function failSessionOutput(error: unknown): never {
+  // An append failure requires a new epoch. Clients recover from their durable cursor.
+  console.error("[Desktop Host] Session output storage unavailable", error);
+  process.exit(1);
+}
 const output = new HostOutput(
   Promise.resolve(outputLane),
   (frames) => {
-    for (const { envelope } of frames) {
-      server?.notifySession(envelope.sessionId, "agent/streamEvent", { ...envelope });
+    for (const frame of frames) {
+      const { envelope } = frame;
+      server?.notifyOutput(frame);
       mimiDispatch.observe(envelope);
+      taskChanges.sessionEvent(
+        envelope.sessionId,
+        (envelope.event as { type?: unknown } | undefined)?.type,
+      );
     }
     worker?.publish(frames);
   },
   (message, details) => console.warn("[Desktop Host]", message, details),
   (paused) => worker?.pauseOutput(paused),
-  (error) => {
-    // Storage failure after consuming worker stdout requires a new epoch.
-    // The supervisor closes grants and clients recover from their durable cursor.
-    console.error("[Desktop Host] Session output storage unavailable", error);
-    process.exit(1);
-  },
+  failSessionOutput,
 );
 
 const historyFence = new OutputHistoryFence();
 const runtimePorts = new HostedExternalRuntimePorts(() => output.drain(), historyFence, externalTrust);
+
+const runtimeScopes = new HostedExternalRuntimeScopes(runtimePorts, () => output.drain(), hostRuntimePath.ready);
+let runtimeControl: ReturnType<typeof serveExternalRuntimeControl> | undefined;
 
 parent.on("message", ({ data, ports }) => {
   if (stopping) {
@@ -467,17 +536,26 @@ parent.on("message", ({ data, ports }) => {
     mimiTasks.bind(electronPrivatePort(ports[0]));
     return;
   }
-  if (isDesktopHostControl(data) && data.type === "external-runtime-port" && server && ports.length === 1) {
-    runtimePorts.bind(data.id, data.sessionId, data.mainRoot, electronPrivatePort(ports[0]));
+  if (isDesktopHostControl(data) && data.type === "external-runtime-control-port" && server && ports.length === 1) {
+    if (runtimeControl) ports[0].close();
+    else {
+      const connection = serveExternalRuntimeControl(electronPrivatePort(ports[0]), callbacks =>
+      createHostedExternalRuntime(runtimeScopes, callbacks, output, failSessionOutput, historyFence,
+        () => new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user").featureFlags ?? {},
+        (input) => historyWorker.externalMemoryIndex(input)),
+      runtimeScopes, {
+        list: async () => listBackgroundWorkForUI("task-inbox", {scope: "all"}).filter(entry => entry.canCancel),
+        cancel: cancelBackgroundWorkForUI,
+        observe: observeBackgroundWorkChange,
+      });
+      runtimeControl = connection;
+      const retire = () => { if (runtimeControl === connection) runtimeControl = undefined; };
+      void connection.closed.then(retire, retire);
+    }
     return;
   }
-  if (isDesktopHostControl(data) && data.type === "external-provider-port" && server && ports.length === 1) {
-    if (providers.size >= 128) {
-      ports[0].close();
-      return;
-    }
-    const dispose = bindExternalProvider(electronPrivatePort(ports[0]), () => providers.delete(dispose));
-    providers.add(dispose);
+  if (isDesktopHostControl(data) && data.type === "external-runtime-port" && server && ports.length === 1) {
+    runtimePorts.bind(data.id, data.sessionId, data.mainRoot, electronPrivatePort(ports[0]));
     return;
   }
   if (
@@ -525,6 +603,8 @@ parent.on("message", ({ data, ports }) => {
     !worker
   ) {
     worker = bindHostWorker(ports[0], data, {
+      sessionOwner: (id) => server?.sessionOwner(id) ?? null,
+      observeMobileRun: (requestId, id, input) => server!.observeMobileRun(requestId, id, input),
       historyFence,
       runOperations,
       output,
@@ -543,11 +623,13 @@ parent.on("message", ({ data, ports }) => {
 
   if (isDesktopHostControl(data) && data.type === "shutdown") {
     stopping = true;
-    runtimePorts.close();
+    taskRefreshPorts.port1.close();
+    const closingRuntime = (runtimeControl?.close() ?? Promise.resolve()).finally(() => runtimePorts.close());
     ruleScheduler.coordinator.stop();
     closeRemoteTerminals?.();
     terminals.close();
     runKeys.close();
+    directSettings.close();
     runOperations.close();
     attention.close();
     business.close();
@@ -559,6 +641,8 @@ parent.on("message", ({ data, ports }) => {
         index.close(),
         historyWorker.close(),
         skills.close(),
+        dreams.close(),
+        startupMemory.close(),
         mimiDispatch.close(),
         followUps.close(),
         mimiTasks.close(),
@@ -566,13 +650,12 @@ parent.on("message", ({ data, ports }) => {
         worker?.close(),
         transcripts.close(),
         automation.close(),
-        ...[...providers].map((close) => close()),
         remote?.close(),
         im?.close(),
         mediaProtocol.close(),
       ]),
     );
-    void Promise.allSettled([closingMarketplace, closingServices])
+    void Promise.allSettled([closingMarketplace, closingServices, closingRuntime])
       .then((closures) => {
         for (const result of closures) if (result.status === "rejected") throw result.reason;
         return output.drain();
@@ -597,6 +680,38 @@ parent.on("message", ({ data, ports }) => {
       new Map([
         ...desktopHostMethods((options) => catalog.list(options)),
         ...taskHostReads(storage),
+        ["settings/patch", directSettings.method],
+        ...workbenchMemoryEdits(memory, reserveWorkbenchCommit),
+        ...workbenchCatalogEdits(storage, (options) => catalog.list(options), reserveWorkbenchCommit),
+        ...externalRuntimeWorkbench(
+          (request, current) => {
+            if (!worker) throw Error("External runtime admission unavailable");
+            return worker.externalCommand(request, current);
+          },
+          async (method, params, ctx) => {
+            const connection = runtimeControl;
+            if (!connection) {
+              if (method === "external/interrupt" && params.ifOwned === true)
+                return { handled: false };
+              if (method === "external/stop") return;
+              if (method === "external/yieldGoal") return false;
+              throw Error("External runtime unavailable");
+            }
+            const fence = historyFence.capture(params.sessionId as string);
+            const check = () => {
+              ctx.assertCurrent();
+              if (runtimeControl !== connection) throw Error("External runtime connection changed");
+              fence();
+            };
+            return connection.renderer(method, params, ctx.identity.webContentsId, check);
+          },
+        ),
+        businessRead("external/available", noBusinessArguments, () =>
+          runtimeCatalog["external-runtime/available"]({ searchPath: process.env.PATH ?? "" }),
+        ),
+        businessRead("external/models", noBusinessArguments, () =>
+          runtimeCatalog["external-runtime/models"]({ searchPath: process.env.PATH ?? "" }),
+        ),
         businessRead("mimi/projection", noBusinessArguments, () => projection.snapshot()),
         businessRead("mimi/longTasks", noBusinessArguments, () => mimiTasks.snapshot()),
         businessRead("sessions/history", noBusinessArguments, () => catalog.history(() => index.history())),
@@ -634,7 +749,20 @@ parent.on("message", ({ data, ports }) => {
         ...workspaceReads((options) => catalog.list(options), reportGitRoot),
         businessRead("catalog/load", noBusinessArguments, catalogFiles["catalog/load"]),
         ...ingressMethods(
-          (req, current, beforeDispatch) => {
+          async (req, current, beforeDispatch) => {
+            const connection = runtimeControl;
+            const check = () => {
+              beforeDispatch?.();
+              current();
+              if (connection !== runtimeControl) throw Error("Goal owner changed");
+            };
+            const reply = await connection?.goal(req, req.identity.webContentsId, check);
+            if (reply) {
+              check();
+              if (!isRpcResponse(reply)) throw Error("Invalid external Goal reply");
+              if (reply.error) throw new WorkerCommandError(reply.error);
+              return reply.result;
+            }
             if (!worker) throw new Error("Desktop worker is unavailable");
             return worker.rendererCommand(req, current, beforeDispatch);
           },
@@ -663,10 +791,11 @@ parent.on("message", ({ data, ports }) => {
       },
     );
     parent.postMessage({ type: "ready" });
+    startupMemory.schedule();
     return;
   }
 
-  if (runKeys.receive(data)) return;
+  if (runKeys.receive(data) || directSettings.receive(data)) return;
   if (
     isRpcRequest(data) &&
     data.method === "host/readOperationWrappedKey" &&
@@ -850,7 +979,7 @@ parent.on("message", ({ data, ports }) => {
       server.revoke(data.identity);
       break;
     case "owner":
-      server.setOwner(data.sessionId, data.webContentsId);
+      server.setOwner(data.sessionId, data.webContentsId, data.externalRelease);
       break;
     case "deleting":
       if (data.deleting) approvals.forgetSession(data.sessionId);

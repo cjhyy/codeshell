@@ -33,10 +33,10 @@ export interface DesktopHostIdentity {
 export type DesktopHostControl =
   | { type: "runtime-path"; path: string }
   | {type:"mimi-dispatch-port"}
+  | { type: "external-runtime-control-port" }
   | {type:"mimi-tasks-port"}
   | { type: "output-recovery-fence"; sessionId: string; token: string; held: boolean }
   | { type: "external-runtime-port"; id: string; sessionId: string; mainRoot: string }
-  | { type: "external-provider-port" }
   | { type: "remote-services-port" }
   | { type: "im-gateway-port" }
   | { type: "shutdown" }
@@ -47,7 +47,7 @@ export type DesktopHostControl =
   | { type: "session-index-changed"; ids: string[] }
   | { type: "bind" | "revoke"; identity: DesktopHostIdentity }
   | { type: "stream-view"; sessionId: string; enabled: boolean }
-  | { type: "owner"; sessionId: string; webContentsId: number | null }
+  | { type: "owner"; sessionId: string; webContentsId: number | null; externalRelease?: true }
   | { type: "deleting"; sessionId: string; deleting: boolean };
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -103,7 +103,7 @@ export function isDesktopHostIdentity(value: unknown): value is DesktopHostIdent
 
 export function isDesktopHostControl(value: unknown): value is DesktopHostControl {
   if (!record(value)) return false;
-  if (value.type === "mimi-dispatch-port" || value.type === "mimi-tasks-port" || value.type === "external-provider-port" || value.type === "remote-services-port" || value.type === "im-gateway-port")
+  if (value.type === "external-runtime-control-port" || value.type === "mimi-dispatch-port" || value.type === "mimi-tasks-port" || value.type === "remote-services-port" || value.type === "im-gateway-port")
     return hasOnly(value, ["type"]);
   if (value.type === "output-recovery-fence")
     return hasOnly(value, ["type", "sessionId", "token", "held"]) && isDesktopSessionId(value.sessionId) &&
@@ -143,7 +143,9 @@ export function isDesktopHostControl(value: unknown): value is DesktopHostContro
     return typeof value.enabled === "boolean" && hasOnly(value, ["type", "sessionId", "enabled"]);
   if (value.type === "owner") {
     return (
-      hasOnly(value, ["type", "sessionId", "webContentsId"]) &&
+      hasOnly(value, ["type", "sessionId", "webContentsId", "externalRelease"]) &&
+      (value.externalRelease === undefined ||
+        (value.externalRelease === true && value.webContentsId === null)) &&
       (value.webContentsId === null || positiveId(value.webContentsId))
     );
   }

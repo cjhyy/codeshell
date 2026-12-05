@@ -213,7 +213,7 @@ Arena CLI 源码和对应的 `exclude` 项已于 2026-11-10 删除；命令原�
 | `ui/components/OnboardingPrompt.tsx`                                                                                                                                    | 首次配置向导（也用于 `/login`）。                                                                                                                                                                                                                       |
 | `ui/components/SessionPicker.tsx`                                                                                                                                       | `/resume` 的会话选择器。                                                                                                                                                                                                                                |
 | `ui/components/model-display.ts`                                                                                                                                        | `fmtTokens`、`modelTags`。                                                                                                                                                                                                                              |
-| `ui/components/PermissionDialog.tsx`、`ScrollView.tsx`、`CodeBlock.tsx`、`ContextUsageBar.tsx`、`DiffView.tsx`、`StructuredDiff.tsx`、`ThemedBox.tsx`、`ThemedText.tsx` | **当前都没有被生产代码引用**（遗留或备用）。                                                                                                                                                                                                            |
+| `ui/components/CodeBlock.tsx` | 2026-12-03 核对时仍保留的独立组件。旧版并列表中的其余七个组件已删除。 |
 
 ### 2.4 `render/`（自研终端渲染引擎，20.9k 行）
 
@@ -284,7 +284,7 @@ README 定义的**公开 API** 只有 `render/index.ts` 导出的那些：`Box`�
 **模块顶层的执行顺序**：
 
 1. `new Command()`，设置 `.name("code-shell").version(getCurrentVersion())`（`main.ts:43-50`）。
-2. `addCommonOptions(cmd)`（`:54`）定义这些选项：`-m/--model`、`-p/--provider`（**故意不给默认值**，否则会遮住 settings 里的 provider）、`--preset`、`--base-url`、`--api-key`、`--permission-mode`、`-o/--output`（默认 `"text"`）、`--max-turns`（`positiveIntOption`，默认 100）、`--effort`（默认 `"high"`）。
+2. `addCommonOptions(cmd)`（`:54`）定义这些选项：`-m/--model`、`-p/--provider`（**故意不给默认值**，否则会遮住 settings 里的 provider）、`--preset`、`--base-url`、`--api-key`、`--permission-mode`、`-o/--output`（默认 `"text"`）、`--max-turns`（`positiveIntOption`，默认 100）、`--effort`（run 省略时沿用模型设置，REPL 默认 `high`）。
 3. `addInteractiveOptions(cmd)`（`:79`）：`--resume <sessionId>`、`--prefill <text>`。
 4. 注册子命令：
 
@@ -1024,8 +1024,8 @@ TextInput Enter → CommandInput.handleSubmit                            Command
 
 ### 6.9 CLI 默认值遮蔽了 `run.ts` 里的回退值
 
-- commander 给 `--max-turns` 的默认值是 100，`-o/--output` 是 `"text"`，`--effort` 是 `"high"`（`main.ts:70-72`）。因此 `run.ts:142` 的 `options.maxTurns ?? 30`、`run.ts:232` 的 `options.output ?? settings.output.format` **永远走不到回退分支**：headless 实际的 maxTurns 是 100，`settings.output.format` 不起作用。
-- `runCommand` 也完全没用 `effort`。
+- commander 给 `--max-turns` 的默认值是 100，`-o/--output` 是 `"text"`（`main.ts`）。因此 `run.ts:142` 的 `options.maxTurns ?? 30`、`run.ts:232` 的 `options.output ?? settings.output.format` **永远走不到回退分支**：headless 实际的 maxTurns 是 100，`settings.output.format` 不起作用。
+- `code-shell run --effort <level>` 通过提供商的推理配置传给本次会话。仅显式传入时覆盖模型配置，可选 `low`、`medium`、`high`、`max`。
 - 相比之下，`--provider` 已经刻意去掉了默认值（`main.ts:58-62` 的注释），其他几个选项还没这样处理。
 - 旧文档 [`09-tui.md`](../archive/architecture-2026-07/09-tui.md)（2026-07 版）写的 `arena` 子命令已经不存在：退役的 `arena.ts` 源码已删除，main.ts 也没有注册。
 

@@ -316,7 +316,11 @@ export class PetSessionRuleWatcher {
     marks: TurnMarks,
   ): Promise<void> {
     const { sessionId } = outcome;
-    if (this.options.isSessionBusy(sessionId)) {
+    const busy =
+      outcome.queuedAtTerminal === undefined
+        ? this.options.isSessionBusy(sessionId)
+        : outcome.queuedAtTerminal > 0;
+    if (busy) {
       // More work is queued; the follow-up turn reports it, even with no tools.
       this.carriedWork.add(sessionId);
       return;
@@ -380,11 +384,15 @@ export class PetSessionRuleWatcher {
     // limit that ran out is a pause: it says what happened and how to go on.
     const asks = outcome.reason === "user" && question !== undefined;
     const pause =
-      outcome.reason === "limit"
-        ? (outcome.limit ?? "limit")
-        : outcome.reason === "goal_exhausted"
-          ? "goal_exhausted"
-          : "awaiting_reply";
+      outcome.reason === "model_refused"
+        ? outcome.modelStop === "filtered"
+          ? "model_filtered"
+          : "model_refused"
+        : outcome.reason === "limit"
+          ? (outcome.limit ?? "limit")
+          : outcome.reason === "goal_exhausted"
+            ? "goal_exhausted"
+            : "awaiting_reply";
     // Blocked leaves the rules armed, and is the rules' to report even while a
     // long task owns the run (no `runKey`: the closure only reports done / failed).
     // The active task, like a decision prompt's: an IM-started task's pause goes

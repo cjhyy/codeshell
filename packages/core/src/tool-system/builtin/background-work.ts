@@ -28,6 +28,7 @@ import { codeShellHome } from "../../utils/paths.js";
 export type BackgroundWorkKind = "subagent" | "job" | "shell";
 
 export interface BackgroundWorkItem {
+  id: string;
   kind: BackgroundWorkKind;
   /** Human description for the judge (sub-agent task / video prompt / shell command). */
   description: string;
@@ -48,19 +49,21 @@ export function listRunningBackgroundWork(sessionId: string): BackgroundWorkItem
     if (a.status === "running") {
       items.push({
         kind: "subagent",
+        id: a.agentId,
         description: a.description || a.name || a.agentType || "(background sub-agent)",
       });
     }
   }
 
   for (const j of backgroundJobRegistry.listRunningForSession(sessionId)) {
-    items.push({ kind: "job", description: j.description || "(background job)" });
+    items.push({ kind: "job", id: j.jobId, description: j.description || "(background job)" });
   }
 
   for (const s of backgroundShellManager.listForSession(sessionId)) {
     if (s.status === "running" || s.status === "starting") {
       items.push({
         kind: "shell",
+        id: s.shellId,
         description: s.command,
         ...(s.detectedPort != null ? { detectedPort: s.detectedPort } : {}),
       });
@@ -389,6 +392,7 @@ export async function cancelBackgroundWorkForUI(input: {
 
 export {
   observeBackgroundWorkChange,
+  reportBackgroundWorkChange,
   isBackgroundWorkChange,
   type BackgroundWorkChange,
 } from "../../runtime/background-work-lifecycle.js";

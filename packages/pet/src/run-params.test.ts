@@ -8,6 +8,13 @@ import {
 } from "./run-params.js";
 
 describe("validatePetRunParams", () => {
+  test("accepts only bounded stable voice context", () => {
+    const validate = (stableContext: unknown) =>
+      validatePetRunParams({ behaviorMode: "pet", kind: "pet", profileParams: { stableContext } });
+    expect(validate("x".repeat(16_000))).toBeNull();
+    expect(validate("x".repeat(16_001))).toContain("profileParams.stableContext");
+    expect(validate({ tone: "hello" })).toContain("profileParams.stableContext");
+  });
   test("does not claim behavior modes or session kinds owned by other extensions", () => {
     expect(validatePetRunParams({ behaviorMode: "review", kind: "review-session" })).toBeNull();
   });

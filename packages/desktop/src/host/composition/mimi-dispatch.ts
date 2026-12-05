@@ -3,7 +3,12 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
-import { buildPetLongTaskContext } from "@cjhyy/code-shell-pet";
+import {
+  buildPetLongTaskContext,
+  formatPetPersona,
+  readPetPersonaSettings,
+  resolvePetPersona,
+} from "@cjhyy/code-shell-pet";
 import { readSettings } from "../../main/settings-service.js";
 import {
   PetDispatchService,
@@ -14,6 +19,7 @@ import { createReusableSessionResolver } from "../../main/pet/reusable-session-r
 import {
   petChatModelKeyFromSettings,
   petPersonalizationFromSettings,
+  petPersonaSettingValue,
 } from "../../shared/pet-settings.js";
 import type { MimiRecordCall, MimiRecords } from "../../shared/mimi-records.js";
 import type { PetLongTaskControlResult } from "@cjhyy/code-shell-pet";
@@ -66,6 +72,7 @@ export class HostedMimiDispatch {
       return;
     }
     const scope = new AsyncLocalStorage<{ signal: AbortSignal; admitted: boolean }>();
+    const steerReceipts = new Map<string, () => void>();
     const gates = new Map<string, { token: string; current?: () => Promise<boolean> }>();
     let service: PetDispatchService | undefined;
     const admission = (effect = false) => {
@@ -94,7 +101,17 @@ export class HostedMimiDispatch {
         throw Error("Invalid Mimi configuration");
       const stores = mimiTurnStores((cmd) => this.turnStorage(cmd, admission()));
       const worker: PetDispatchOptions["worker"] = {
-        requestWorker: (...args) => native("worker", args[0] !== "agent/goalGet")(...args),
+        requestWorker: async (method, params, { onSteerReady, ...options }) => {
+          const send = native("worker", method !== "agent/goalGet");
+          if (!onSteerReady || method !== "agent/run") return send(method, params, options);
+          const token = randomUUID();
+          steerReceipts.set(token, onSteerReady);
+          try {
+            return await send(method, params, options, token);
+          } finally {
+            steerReceipts.delete(token);
+          }
+        },
         subscribeOutbound: (listener) => {
           this.stream = listener;
           return () => {
@@ -115,8 +132,17 @@ export class HostedMimiDispatch {
           const settings = await readSettings("user");
           return petChatModelKeyFromSettings(settings) ?? sessionModelKeyFromSettings(settings);
         },
-        personalization: async () =>
-          petPersonalizationFromSettings(await readSettings("user").catch(() => null)),
+        voiceContext: async () => {
+          const [settings, appearance] = await Promise.all([
+            readSettings("user"),
+            native("appearance")().catch(() => "mimi-sprite"),
+          ]);
+          const persona = readPetPersonaSettings(petPersonaSettingValue(settings));
+          return formatPetPersona(
+            resolvePetPersona(persona, appearance),
+            petPersonalizationFromSettings(settings),
+          );
+        },
         externalRuntime: {
           run: native("externalRun", true),
           stop: native("externalStop", true),
@@ -306,10 +332,17 @@ export class HostedMimiDispatch {
       },
       () => {
         gates.clear();
+        steerReceipts.clear();
         if (this.peer === peer) {
           this.peer = undefined;
           this.stream = undefined;
         }
+      },
+      (method, token) => {
+        if (method !== "steerReady" || typeof token !== "string") return;
+        const ready = steerReceipts.get(token);
+        steerReceipts.delete(token);
+        ready?.();
       },
     );
     this.peer = peer;

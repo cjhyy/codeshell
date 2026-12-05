@@ -14,7 +14,7 @@ import {
 import { projectWorkerOutput } from "./worker-output.js";
 import { annotateBrowserRuntimeStreamEvent } from "../browser-runtime/stream-projection.js";
 import { parseWorkerLine } from "../worker-line.js";
-import type { LiveStreamEnvelope } from "../parseStreamLine.js";
+import type { LiveStreamEnvelope } from "../../shared/stream-envelope.js";
 
 type Visibility = "hidden" | "milestones" | "full";
 export type OutputMutation =
@@ -25,6 +25,7 @@ export type OutputMutation =
       sessionId: string;
       event: unknown;
       owned?: boolean;
+      queuedAtTerminal?: number;
       visibility?: Visibility;
       workerRunning?: boolean;
     }
@@ -41,6 +42,9 @@ export type OutputMutation =
 export interface OutputPublication {
   origin: "worker" | "external" | "owned";
   envelope: LiveStreamEnvelope;
+  /** Host metadata for completion observers, kept out of renderer and journal envelopes. */
+  queuedAtTerminal?: number;
+  requestId?: string | number;
   line?: string;
 }
 export interface OutputResult {
@@ -79,24 +83,29 @@ export class StoredDesktopOutput {
     });
   }
   private worker(line: string) {
-    const frame = projectWorkerOutput(parseWorkerLine(line), this.publisher, this.snapshots, {
+    const parsed = parseWorkerLine(line);
+    const frame = projectWorkerOutput(parsed, this.publisher, this.snapshots, {
       observeLifecycle: (id, event) => this.workerRuns.observeWorker(id, event),
       report: (name, details) => {
         this.diagnostics.push({ name, details });
       },
     });
-    if (frame?.liveStreamEnvelope?.sessionId)
+    if (frame?.liveStreamEnvelope?.sessionId) {
+      const requestId = (parsed.message as { params?: { requestId?: unknown } })?.params?.requestId;
       this.frames.push({
+        ...(typeof requestId === "string" || typeof requestId === "number" ? { requestId } : {}),
         origin: "worker",
         envelope: frame.liveStreamEnvelope,
         line: frame.projectedLine,
       });
+    }
   }
   private append(
     origin: "external" | "owned",
     sessionId: string,
     raw: unknown,
     visibility: Visibility = "full",
+    queuedAtTerminal?: number,
   ) {
     const event = annotateBrowserRuntimeStreamEvent(raw, visibility);
     try {
@@ -104,6 +113,7 @@ export class StoredDesktopOutput {
       this.workerRuns.observeExternal(sessionId, event);
       this.frames.push({
         origin,
+        ...(queuedAtTerminal === undefined ? {} : { queuedAtTerminal }),
         envelope: { sessionId, event, seq: entry.seq, epoch: this.snapshots.epoch },
       });
       return true;
@@ -152,7 +162,11 @@ export class StoredDesktopOutput {
       if (!this.publisher.observeWorker(sessionId, event)) return;
       if (owned) this.bindOwned(sessionId);
     }
-    this.append(owned ? "owned" : "external", sessionId, event, owned ? "full" : visibility);
+    const queue =
+      owned && (event as { type?: string } | null)?.type === "turn_complete"
+        ? command.queuedAtTerminal
+        : undefined;
+    this.append(owned ? "owned" : "external", sessionId, event, owned ? "full" : visibility, queue);
   }
   mutate(command: OutputMutation): OutputResult {
     this.frames = [];

@@ -211,7 +211,7 @@ acceptance run. Use the guarded runner before reporting a passing check.
 ## Where to put things
 
 - **Roadmap TODOs** → root `TODO.md` (unfinished work grouped by scope and size). There is no `todo/` directory for roadmap items.
-- **In-progress design drafts** → `docs/todo/*.md` (e.g. `session-cumulative-cache-usage-plan.md`).
+- **In-progress design drafts** → `docs/todo/*.md` (e.g. `desktop-host-runtime-and-storage-0.12.md`).
 - **Test files** → `tests/` and `packages/*/src/**/*.test.ts`.
 - **Generic prompt sections** → `packages/core/src/prompt/sections/*.md`; domain prompt sections belong
   to their capability package (for example `packages/coding/src/prompt/coding.md`).

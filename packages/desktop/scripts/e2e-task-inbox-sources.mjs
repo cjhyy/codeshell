@@ -105,6 +105,23 @@ async function seedAuthority() {
       transcript.appendMessage("assistant", childResult);
     }
   }
+  // Overflow the completed group with older, real persisted child sessions.
+  // The workbench should receive their count without receiving their whole history.
+  for (let n = 0; n < 72; n++) {
+    const id = "inbox-page-history-" + n;
+    const dir = join(isolated.codeShellHome, "sessions", id);
+    await json(join(dir, "state.json"), {
+      sessionId: id,
+      parentSessionId: ids.done,
+      origin: "subagent",
+      cwd: project,
+      title: "Earlier background result " + n,
+      startedAt: now - 86_400_000 - n,
+      status: "completed",
+      messages: [],
+    });
+    await writeFile(join(dir, "transcript.jsonl"), "");
+  }
   await json(join(isolated.codeShellHome, "sessions", ids.external, "external-runtime.json"), {
     version: 1,
     kind: "codex",
@@ -269,6 +286,7 @@ async function openTaskCenter({ commandPalette = false } = {}) {
 }
 async function reopenChild() {
   await openTaskCenter();
+  await win.getByRole("searchbox", { name: "搜索任务标题", exact: true }).fill(titles.child);
   await win.getByRole("button", { name: `打开来源：${titles.child}`, exact: true }).click();
   await win.getByText(childResult, { exact: true }).waitFor();
   await win.locator('[data-subagent-action="back-to-list"]').click();
@@ -309,6 +327,20 @@ try {
       ? value
       : undefined;
   }, "Durable task sources were not reconciled");
+  const firstPage = await until(async () => {
+    const page = await win.evaluate(() => window.codeshell.taskInbox.list({ groupHead: 50 }));
+    return page.groupCounts?.done >= 72 ? page : undefined;
+  }, "Expected at least 72 durable completed background records");
+  const groupSizes = Object.values(firstPage.groupCounts);
+  assert.equal(
+    firstPage.records.length,
+    groupSizes.reduce((sum, n) => sum + Math.min(50, n), 0),
+  );
+  assert(firstPage.records.length < groupSizes.reduce((a, b) => a + b, 0));
+  console.log("Task inbox Host first page:", {
+    rows: firstPage.records.length,
+    groupCounts: firstPage.groupCounts,
+  });
   // The IPC fallback returns the same records. Complete both reads while Main
   // is blocked to demonstrate that this workbench is using its negotiated port.
   const nativeWindow = await app.browserWindow(win);
@@ -423,9 +455,13 @@ try {
       permissionLevel: "read-only",
     }),
   );
-  const schedule = await row(
-    (record) => record.source === "automation" && record.sourceId === job.id,
+  // get() reads the Main mirror without requesting a reconciliation. The Host
+  // must invalidate the source, schedule a read, and publish the completed row.
+  const schedule = await until(
+    () => win.evaluate((id) => window.codeshell.taskInbox.get("automation:" + id), job.id),
+    "The Host did not push the new scheduled task into the task center",
   );
+  console.log("PASS: the storage-thread scheduler published the new task without a list refresh");
   assert.equal(schedule.status, "queued");
   assert.equal(schedule.sessionId, undefined);
   await win.evaluate((id) => window.codeshell.pauseAutomation(id), job.id);
@@ -589,6 +625,7 @@ try {
   console.log("PASS: SIGKILL recovery interrupts absent executors and preserves terminal results");
   await win.setViewportSize({ width: 1440, height: 900 });
   await openTaskCenter();
+  await win.getByRole("searchbox", { name: "搜索任务标题", exact: true }).fill(titles.child);
   const child = afterCrash.records.find(
     (record) => record.source === "subagent" && record.sessionId === ids.child,
   );

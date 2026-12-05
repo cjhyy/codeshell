@@ -1,3 +1,4 @@
+import type { OwnedOutputHint } from "../shared/output-audiences.js";
 import type { MobileApprovalAccess } from "../shared/pending-approvals.js";
 import { readMobileSnapshot } from "./mobile-remote/read-snapshot.js";
 /**
@@ -18,7 +19,12 @@ import { Methods, sessionsRoot } from "@cjhyy/code-shell-core";
 import { MobilePermissionModes } from "./mobile-remote/permission-modes.js";
 import { isRemoteTerminalEvent } from "./mobile-remote/terminal-port.js";
 import type { RemoteTerminals } from "./mobile-remote/remote-terminals.js";
-import { MobileNativeSubmissions } from "./mobile-remote/native-submissions.js";
+import { roomInputReceipt, roomInputEvidence } from "./mobile-remote/room-input-receipts.js";
+import type { ShellBusinessOperations } from "../shared/shell-business-contracts.js";
+import {
+  mobileInputContentStamp,
+  MobileNativeSubmissions,
+} from "./mobile-remote/native-submissions.js";
 import { MobileOutputRecovery } from "./mobile-remote/output-recovery.js";
 import {
   mobileOutputRecoveryAuthority,
@@ -101,13 +107,16 @@ export interface MobileRemoteOrchestratorDeps {
   readColdGoal?: OrchestratorCtx["readColdGoal"];
   hostedRooms?: Pick<NativeRooms, "phone" | "left" | "cancel">;
   readCcRoom?: OrchestratorCtx["readCcRoom"];
+  readMobileInput?(
+    input: ShellBusinessOperations["transcripts/mobileInput"]["input"],
+  ): Promise<ShellBusinessOperations["transcripts/mobileInput"]["result"]>;
   listDiskSessions?: OrchestratorCtx["listDiskSessions"];
   remote: RemoteHostManager;
   uploads: MobileUploadService;
   pendingApprovals: MobileApprovalAccess;
   roomManager?: RoomManager;
   roomHistory?: OrchestratorCtx["roomHistory"];
-  approvalBridge?: Pick<ApprovalBridge, "respond" | "pendingRequests">;
+  approvalBridge?: Pick<ApprovalBridge, "respond" | "pendingRequests" | "pendingToolIdsByRoom">;
   transcriptSubscriptions?: TranscriptSubscriptionManager;
   /** The agent worker bridge; null until the first window creates it. */
   getBridge: () => AgentBridge | null;
@@ -198,6 +207,30 @@ export class MobileRemoteOrchestrator {
     this.turnQueue = new MobileTurnQueueHost({
       remote: deps.remote,
       uploads: deps.uploads,
+      releaseReconciled: (session, id) => this.nativeSubmissions.releaseReconciled(session, id),
+      inputEvidence: async (entry, sentAt, terminalSeen) => {
+        const { event, session } = entry.payload;
+        if (event.type === "room.send") {
+          if (!deps.roomManager?.getRoom(event.roomId)) return "unknown";
+          return roomInputEvidence(
+            deps.roomManager,
+            event.roomId,
+            roomInputReceipt(event, entry.clientMessageId, entry.deviceId),
+            terminalSeen,
+          );
+        }
+        if (!event.sessionId || !deps.readMobileInput) return "unknown";
+        const authority = await mobileSessionCommandAuthority(event.sessionId);
+        if (session?.stamp && authority.stamp !== session.stamp) return "unknown";
+        const result = await deps.readMobileInput({
+          sessionId: event.sessionId,
+          clientMessageId: entry.clientMessageId,
+          sentAt,
+          contentStamp: mobileInputContentStamp(entry.text, entry.attachments),
+        });
+        authority.assertCurrent();
+        return result;
+      },
       isSessionBusy: (id) =>
         !!deps.getBridge()?.isSessionRunning(id) || externalMirror.isRunActive(id),
       isSessionAuthorized: (viewer, device, sessionId) =>
@@ -274,15 +307,13 @@ export class MobileRemoteOrchestrator {
       !!event.modelKey ||
       this.externalCommands.isExternal(sessionId, viewer, sessionId === state?.sessionId);
     let stamp: string | undefined;
-    if (!viewerBound) {
-      try {
-        stamp = (await mobileSessionCommandAuthority(sessionId)).stamp;
-      } catch {
-        // Not yet a persisted Session: only its live tab may run the turn.
-        viewerBound = true;
-      }
-      if (!this.selectedSessionAuthorized(viewer, device, sessionId)) return undefined;
+    try {
+      stamp = (await mobileSessionCommandAuthority(sessionId)).stamp;
+    } catch {
+      // Not yet a persisted Session: only its live tab may run the turn.
+      viewerBound = true;
     }
+    if (!this.selectedSessionAuthorized(viewer, device, sessionId)) return undefined;
     return { viewerBound, ...(stamp ? { stamp } : {}), deviceState };
   }
 
@@ -364,6 +395,10 @@ export class MobileRemoteOrchestrator {
     for (const result of await Promise.allSettled(retirements))
       if (result.status === "rejected") errors.push(result.reason);
     if (errors.length) throw new AggregateError(errors, "Session recovery retirement failed");
+  }
+
+  mirrorExternalOutputHint(entry: OwnedOutputHint, viewers: ReadonlySet<string>): void {
+    this.outputRecovery.mirrorHint(entry, viewers);
   }
 
   mirrorOwnedExternalStream(entry: OwnedExternalStreamEntry): void {

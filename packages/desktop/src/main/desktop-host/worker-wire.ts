@@ -1,6 +1,8 @@
+import type { AudienceOutput, OutputAudiences } from "../../shared/output-audiences.js";
 import type { IpcMainEvent } from "electron";
 import type {
   WorkbenchRequest,
+  ExternalWorkbenchRequest,
   WorkbenchAdmission,
   WorkbenchIngressAdapter,
 } from "./ingress-wire.js";
@@ -25,6 +27,8 @@ export interface HostedDesktopOutput {
   legacyWorkbench(event: IpcMainEvent, line: string): boolean;
   setIngress(adapter: WorkbenchIngressAdapter): void;
   setDeltaInterest(all: boolean, sessions: string[]): void;
+  setOutputAudiences(bindings: OutputAudiences): void;
+  onAudienceOutput(listener: (outputs: AudienceOutput[]) => void): () => void;
 }
 export type DesktopWorkerDriver = { readonly hostedOutput?: HostedDesktopOutput } & Pick<
   WorkerBridgeCore,
@@ -42,11 +46,12 @@ export type DesktopWorkerDriver = { readonly hostedOutput?: HostedDesktopOutput 
 
 export type WorkerCommand =
   | { type: "renderer-admitted"; call: number; admission: WorkbenchAdmission }
+  | { type: "output-audiences"; bindings: OutputAudiences }
   | { type: "delta-interest"; all: boolean; sessions: string[] }
   | { type: "output"; call: number; command: OutputMutation }
   | { type: "snapshot"; call: number; sessionId: string; sinceSeq: number }
   | { type: "start"; generation: number; cwd: string; env: NodeJS.ProcessEnv }
-  | { type: "write"; generation: number; line: string }
+  | { type: "write"; generation: number; line: string; mobileChat?: true }
   | {
       type: "request";
       generation: number;
@@ -58,8 +63,9 @@ export type WorkerCommand =
   | { type: "stop"; generation: number };
 
 export type WorkerNotice =
-  | { type: "renderer-prepare"; call: number; request: WorkbenchRequest }
+  | { type: "renderer-prepare"; call: number; request: WorkbenchRequest | ExternalWorkbenchRequest }
   | { type: "renderer-settled"; line: string }
+  | { type: "audience-output"; outputs: AudienceOutput[] }
   | { type: "frames"; frames: OutputPublication[] }
   | { type: "output-result"; call: number; snapshot?: Snapshot; error?: string }
   | { type: "started"; generation: number; pid?: number }

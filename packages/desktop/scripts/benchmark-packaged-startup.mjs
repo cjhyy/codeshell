@@ -1,11 +1,14 @@
 /* global document, location, performance, window */
-// From the repository root, on the same Mac for both packaged versions:
-// node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/benchmark-packaged-startup.mjs <app> <new-report.json>
+// Compare packaged versions on the same machine, with a fresh profile per sample.
+// node scripts/run-isolated-node-smoke.mjs [--private-keyring] packages/desktop/scripts/benchmark-packaged-startup.mjs [--build-receipt] <package-or-receipt> <new-report.json>
+// On Linux, run under a display and supply --private-keyring to the isolated runner.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { cpus, release } from "node:os";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { readPackagedUiBuildReceipt } from "./run-packaged-ui-acceptance.mjs";
 import {
   ACCEPTANCE_APP_NAME,
   findCodeShellWindow,
@@ -14,11 +17,25 @@ import {
 } from "./electron-harness.mjs";
 import { preparePackagedPetFixture } from "./packaged-pet-fixture.mjs";
 
-assert.equal(process.platform, "darwin", "Run the signed app bundle on its native Mac");
+assert.ok(["darwin", "linux", "win32"].includes(process.platform), "Unsupported desktop OS");
+const mockKeychain = process.platform === "darwin";
 assert.equal(process.env.NODE_ENV, "test", "Use scripts/run-isolated-node-smoke.mjs");
 assert.equal(process.env.CODE_SHELL_TEST_HOME, join(process.env.HOME, ".code-shell"));
-assert.equal(process.argv.length, 4, "Expected <app> <new-report.json>");
-const [officialApp, output] = process.argv.slice(2).map((path) => resolve(path));
+const args = process.argv.slice(2);
+const withReceipt = args[0] === "--build-receipt";
+if (withReceipt) args.shift();
+assert.equal(args.length, 2, "Expected [--build-receipt] <package-or-receipt> <new-report.json>");
+const [input, output] = args.map((path) => resolve(path));
+const receipt = withReceipt
+  ? await readPackagedUiBuildReceipt(input, {
+      sourceHead: execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: fileURLToPath(new URL("../../../", import.meta.url)),
+        encoding: "utf8",
+        timeout: 5_000,
+      }).trim(),
+    })
+  : undefined;
+const officialApp = receipt?.appRoot ?? input;
 const timings = [];
 const timestamp = new Date().toISOString();
 let product;
@@ -29,6 +46,7 @@ async function measure() {
   const codeShellHome = join(home, ".code-shell");
   const isolated = { home, codeShellHome, userDataDir: join(home, "chromium") };
   let fixture;
+  let launchAttempted = false;
   let app;
   let failure;
   let sample;
@@ -44,8 +62,14 @@ async function measure() {
       fixtureRoot: root.home,
       origin: "http://127.0.0.1:9",
       requireWorkerEvidence: false,
-      mockKeychain: true,
+      mockKeychain,
     });
+    const integrity = fixture.diagnosticContext();
+    if (receipt) {
+      assert.equal(integrity.asarSHA256, receipt.appAsarSha256, "Package differs from its build");
+      assert.equal(integrity.managedNodeManifestSHA256, receipt.managedNodeManifestSha256);
+    }
+    launchAttempted = true;
     app = await fixture.launch();
     const main = await app.evaluate(({ app }) => ({
       created: app.getAppMetrics().find(({ pid }) => pid === process.pid)?.creationTime,
@@ -54,7 +78,8 @@ async function measure() {
       version: app.getVersion(),
       electron: process.versions.electron,
     }));
-    assert(main.mockKeychain && main.name === ACCEPTANCE_APP_NAME);
+    assert.equal(main.mockKeychain, mockKeychain);
+    if (mockKeychain) assert.equal(main.name, ACCEPTANCE_APP_NAME);
     assert(Number.isFinite(main.created) && main.created > 0);
     const page = await findCodeShellWindow(app);
     await page.waitForFunction(
@@ -84,7 +109,8 @@ async function measure() {
     const identity = {
       version: main.version,
       electron: main.electron,
-      appTreeSHA256: fixture.diagnosticContext().appTreeSHA256,
+      appTreeSHA256: integrity.appTreeSHA256,
+      ...(receipt && { sourceHead: receipt.sourceHead }),
     };
     if (product) assert.deepEqual(identity, product);
     product = identity;
@@ -100,7 +126,7 @@ async function measure() {
   } catch (error) {
     failure ??= error;
   }
-  if (fixture && !(await fixture.canCleanup()))
+  if (launchAttempted && !(await fixture.canCleanup()))
     throw new Error(`Packaged exit was not confirmed; retained ${root.home}`, { cause: failure });
   await root.cleanup();
   if (failure) throw failure;
@@ -117,17 +143,26 @@ const report = {
   timestamp,
   product,
   system: {
-    macOS: execFileSync("/usr/bin/sw_vers", ["-productVersion"], { encoding: "utf8" }).trim(),
-    darwin: release(),
+    platform: process.platform,
+    release: release(),
+    ...(process.platform === "darwin" && {
+      macOS: execFileSync("/usr/bin/sw_vers", ["-productVersion"], { encoding: "utf8" }).trim(),
+      darwin: release(),
+    }),
     arch: process.arch,
     cpu: cpus()[0].model,
   },
   conditions:
-    "Ten fresh processes and profiles, primed OS file cache from package verification before each launch, startup inspector pause and network guard included, Chromium mock Keychain.",
+    "Ten fresh processes and profiles, primed OS file cache from package verification before each launch, startup inspector pause and network guard included." +
+    { darwin: " Chromium mock Keychain.", linux: " Private SecretService.", win32: "" }[
+      process.platform
+    ],
   metric:
     "Primary renderer first-contentful-paint minus OS-reported creationTime of the packaged Main process (ms).",
   samples: timings,
   medianMs: (sorted[4] + sorted[5]) / 2,
+  p95Ms: sorted[Math.ceil(sorted.length * 0.95) - 1],
+  maxMs: sorted.at(-1),
 };
 await writeFile(output, JSON.stringify(report, null, 2) + "\n", { mode: 0o600, flag: "wx" });
 console.log(`Median ${report.medianMs} ms; saved ${output}`);

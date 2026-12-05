@@ -123,11 +123,13 @@ CodeShell 已经把“这一轮为什么停”（`TerminalReason`）和“这一
 
 影响：`session-outcome.ts` 已经按 `backgroundPending` 分支，不用改逻辑；需要补的是 C1/C2 场景的回归测试。
 
-### P2 消费方：去掉文案判断
+### P2 消费方：去掉文案判断（TG-1 已实现）
 
 - `pet-state-aggregator.ts:663`、`petWidgetActivity.ts:227` 删掉 `summary === "等待后台结果"`，只认结构字段。先确认旧数据有没有“只有 summary、没有 completionKind”的情况；如果有，在读入时迁移成结构字段，而不是继续比较文案。
 
 ### P3 CC 运行时：用 CC 自己的状态信号（修 K1/K2/K3）
+
+TG-2 已接入 Claude CLI 的结构事件。工作台在同一次运行的子代理返回前保留排队输入；只有完整的纯 shell 列表和该轮结果允许让出进程。恢复时无用量的旧通知仍等原用户输入。旧 CLI 以实际进程退出收尾。macOS Electron 的 `e2e-external-session-acceptance.mjs --background-queue` 用脚本 CLI 驱动两条真实工作台消息，核对第一条回复与第二条实际恢复调用。
 
 1. 启动时加 `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1`（走 `buildRuntimeSpawnEnv`）。
 2. 翻译器：
@@ -145,10 +147,14 @@ CodeShell 已经把“这一轮为什么停”（`TerminalReason`）和“这一
 
 ### P4 Codex 运行时：补齐状态，不改结束判据
 
+TG-3 已实现。线程等待信号只用于展示；输入和审批仍由已有请求处理。每个拥有实验能力的连接在收到本轮结束后读取最多 16 个后台终端标识，超时或旧服务器不支持时照常报告原始终态。
+
 1. 处理 `thread/status/changed`：`active.waitingOnApproval / waitingOnUserInput` → 等用户（与审批卡片对齐，主要用于 Mimi 状态）；`systemError` → 记录错误。
 2. 一轮结束后，如果 app-server 开启了 experimental 能力，调用一次 `thread/backgroundTerminals/list`，把结果作为“附带的常驻进程”展示，**不计入 `pendingWork`**（X1：Codex 不会自动续轮）。未开启 experimental 就跳过，不为此开启。
 
 ### P5 停止原因：拒答 / 内容过滤可见
+
+TG-4 已实现。桌面、手机网页和终端显示提供方的停止原因。Mimi 在会话提醒中报告本轮受阻，委派账本保留中断原因；重复提交可取回原始回执。
 
 - `stop-reason.ts` 新增 `classifyStop(stopReason) → "truncated" | "refused" | "filtered" | "normal"`。Anthropic 的 `refusal` 和 OpenAI 的 `content_filter` 写进 `turn_complete.outcome.modelStop`，`reason` 仍为 `completed`，避免改动 `TerminalReason` 的所有消费方。
 - `session-outcome.ts` 遇到 `modelStop` 时不报 done，报 blocked（新增 reason `model_refused`）。
@@ -182,7 +188,7 @@ CodeShell 已经把“这一轮为什么停”（`TerminalReason`）和“这一
 
 ## 6. 待决问题
 
-- **Q1**：`background_behavior` 省略时怎么办？推荐 A。
+- **Q1（D9 已定，TG-5 已实现）**：后台 Bash 必须显式选择 `continue` 或 `wait_for_exit`。省略时引擎在本轮将参数错误返回给模型，进程和等待记录都不会创建。
   A. 改为必填，省略直接报错（推荐）；
   B. 省略一律按服务处理，不挂起；
   C. 保持现状（挂起，但登记表当服务），只补文档。

@@ -83,8 +83,6 @@ function autocrlfCheckout(attributes: string): string {
     `${artifactPath}/other/bun.lock`,
     `${artifactPath}/core/package.json.backup`,
     `${artifactPath}/core/bun.lock.backup`,
-    "packages/desktop/resources/chrome-extension/service-worker.js",
-    "packages/desktop/resources/chrome-extension/service-worker.js.LEGAL.txt",
   ]) {
     mkdirSync(dirname(join(directory, file)), { recursive: true });
     writeFileSync(join(directory, file), "fixture\n");
@@ -152,11 +150,6 @@ test("autocrlf checkout keeps only production artifacts and existing LF rules by
     const text = readFileSync(join(directory, file), "utf8");
     expect(text).toContain("\r\n");
     expect(text.replaceAll("\r\n", "")).not.toContain("\n");
-  }
-  for (const file of ["service-worker.js", "service-worker.js.LEGAL.txt"]) {
-    expect(
-      readFileSync(join(directory, "packages/desktop/resources/chrome-extension", file), "utf8"),
-    ).toBe("fixture\n");
   }
 });
 

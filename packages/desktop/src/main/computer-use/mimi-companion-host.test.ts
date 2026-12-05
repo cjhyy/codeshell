@@ -6,11 +6,13 @@ import { fileURLToPath } from "node:url";
 const fixture = fileURLToPath(new URL("./mimi-companion-host.fixture.ts", import.meta.url));
 
 const scenarios = [
+  "stationary-cursor-and-bubble-focus",
   "withdraw-and-late-ready",
   "concurrent-load-failure",
   "close-cleans-listeners",
   "drag-releases-native-mouse",
   "capture-while-human-active",
+  "covered-cue-releases-input",
   "busy-preview-rejects",
   "chat-and-badge-beside-character",
   "handoff-only-across-apps",

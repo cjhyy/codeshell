@@ -51,6 +51,8 @@ const migrations = [
    );
    CREATE INDEX usage_ancestors_ancestor ON usage_ancestors(ancestor_accounting_id);
    CREATE TABLE usage_dirs (dir TEXT PRIMARY KEY, mtime_ns TEXT NOT NULL);`,
+  `ALTER TABLE sessions ADD COLUMN hub_activity_at REAL;
+   ALTER TABLE sessions ADD COLUMN hub_has_transcript INTEGER;`,
 ];
 
 export class UnrecognizedStorageSchema extends Error {}
@@ -104,6 +106,8 @@ export function migrate(db: StorageDatabase): void {
       "created_at",
       "updated_at",
       "last_activity_at",
+      "hub_activity_at",
+      "hub_has_transcript",
       "external_kind",
       "state_mtime_ns",
       "state_size",

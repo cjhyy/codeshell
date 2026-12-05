@@ -1,3 +1,5 @@
+import { createSessionIndex, type SessionIndex } from "../session-index.js";
+import { listHubSessionEntries } from "../hub/indexed-session-list.js";
 import { createHubPanelAutomationHost } from "../panels/hub-automations.js";
 import { createHubAutomationWorker } from "./automation-worker.js";
 import { remoteLinkHostConfiguration } from "../links/remote-configuration.js";
@@ -148,6 +150,8 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       (opts.sessionRootDir ? dirname(resolve(opts.sessionRootDir)) : join(opts.dataDir, "worker")),
   );
   const sessionRootDir = resolve(opts.sessionRootDir ?? join(workerDataRoot, "sessions"));
+  let sessionIndex: SessionIndex | undefined;
+  const getSessionIndex = () => (sessionIndex ??= createSessionIndex(sessionRootDir));
   const expectedSessionRootDir = resolve(join(workerDataRoot, "sessions"));
   if (sessionRootDir !== expectedSessionRootDir) {
     throw new Error(
@@ -400,6 +404,25 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       log("worker.frame_dropped", { reason: "not json", raw: previewLine(line) });
       return;
     }
+    if (message?.method === "host/sessionIndexChanged") {
+      const ids = (message.params as { ids?: unknown } | undefined)?.ids;
+      if (
+        message.jsonrpc === "2.0" &&
+        message.id === undefined &&
+        Array.isArray(ids) &&
+        ids.length <= 512
+      )
+        for (const id of ids) {
+          if (
+            typeof id === "string" &&
+            /^[A-Za-z0-9_.-]{1,128}$/.test(id) &&
+            id !== "." &&
+            !id.includes("..")
+          )
+            void sessionIndex?.changed(id).catch(() => {});
+        }
+      return;
+    }
     if (interceptWorkerRequest(message, line)) return;
     if (!message || message.id === undefined || message.method !== undefined) {
       if (hubAuth && message?.method === "agent/streamEvent") {
@@ -600,6 +623,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     fallbackCwd: () => opts.cwd,
     buildEnv: () =>
       headlessWorkerEnv(process.env, {
+        CODE_SHELL_NOTIFY_SESSION_INDEX: "1",
         CODE_SHELL_DATA_ROOT: workerDataRoot,
         CODE_SHELL_CAPABILITY_MODULES:
           opts.workerCapabilityModules ??
@@ -745,7 +769,9 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         dataDir: opts.dataDir,
         isAuthorized: configurationOptions.isAuthorized,
         isRunning,
+        sessionIndex: getSessionIndex,
         onChanged: (sessionId) => {
+          void sessionIndex?.changed(sessionId).catch(() => {});
           if (!existsSync(join(sessionRootDir, sessionId, "state.json")))
             runReplay.forget(sessionId);
           notify("serve/sessionsChanged", { sessionId });
@@ -1049,9 +1075,21 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           workspaceCwd,
           isRunning,
           runReplay,
+          () =>
+            listHubSessionEntries(
+              sessionRootDir,
+              100,
+              { cwd: workspaceCwd, archived: false, rootsOnly: true },
+              getSessionIndex(),
+            ),
         );
         if (hostReply) {
-          sendToTab(ws, hostReply, "host-session-query");
+          const reply = typeof hostReply === "string" ? hostReply : await hostReply;
+          if (typeof hostReply !== "string" && hubAuth && !(await hubAuth.authenticate(req))) {
+            ws.close(4401, "session expired");
+            return;
+          }
+          if (!closing && ws.readyState === ws.OPEN) sendToTab(ws, reply, "host-session-query");
           return;
         }
         const policyReply = authorizeServeRequest(parsed, sessionManager, workspaceCwd, isRunning);
@@ -1461,6 +1499,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       await clean(() => links?.close());
       await clean(() => panels?.close());
       await clean(() => files?.close());
+      await clean(() => sessionIndex?.close());
       await clean(() => bridge.stopAndWait());
       await Promise.all([httpClosed, webSocketsClosed]);
       if (errors.length) throw new AggregateError(errors, "Headless server shutdown failed");
@@ -1602,29 +1641,32 @@ function replyToHostSessionQuery(
   sessionManager: SessionManager,
   workspaceCwd: string,
   isRunning: (sessionId: string) => boolean = () => false,
-  runReplay?: HubRunReplay,
-): string | undefined {
+  runReplay: HubRunReplay | undefined,
+  list: () => ReturnType<typeof listHubSessionEntries>,
+): string | Promise<string> | undefined {
   if (message.method !== "agent/query" || message.id === undefined) return undefined;
   const queryType = message.params?.type;
   if (queryType === "sessions") {
-    const sessions = sessionManager
-      .list(100, { cwd: workspaceCwd, archived: false, rootsOnly: true })
-      .map((session) => ({
-        sessionId: session.sessionId,
-        cwd: session.cwd,
-        startedAt: session.startedAt,
-        model: session.model,
-        status: session.status,
-        turnCount: session.turnCount,
-        lastActiveAt: session.lastActiveAt,
-        ...(session.title ? { title: session.title } : {}),
-        ...(session.preview ? { preview: hubSessionPreview(session.preview) } : {}),
-      }));
-    return JSON.stringify({
-      jsonrpc: "2.0",
-      id: message.id,
-      result: { type: "sessions", data: sessions },
-    });
+    return list().then((rows) =>
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: message.id,
+        result: {
+          type: "sessions",
+          data: rows.map((session) => ({
+            sessionId: session.sessionId,
+            cwd: session.cwd,
+            startedAt: session.startedAt,
+            model: session.model,
+            status: session.status,
+            turnCount: session.turnCount,
+            lastActiveAt: session.lastActiveAt,
+            ...(session.title ? { title: session.title } : {}),
+            ...(session.preview ? { preview: hubSessionPreview(session.preview) } : {}),
+          })),
+        },
+      }),
+    );
   }
   if (
     queryType !== "session_detail" &&

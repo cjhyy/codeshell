@@ -1,3 +1,4 @@
+import { WorkerSteerReadiness } from "../packages/desktop/src/main/worker-steer-readiness.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -9,7 +10,6 @@ import {
   ChatSessionManager,
   Engine,
   createInProcessTransport,
-  type RunParams,
   type StreamEvent,
 } from "@cjhyy/code-shell-core";
 import {
@@ -210,6 +210,30 @@ function createHarness(
     },
   });
   const [serverTransport, clientTransport] = createInProcessTransport();
+  const ready = new WorkerSteerReadiness();
+  const pending = new Map<string, ReturnType<typeof Promise.withResolvers<unknown>>>();
+  clientTransport.onMessage((message) => {
+    if ("method" in message) {
+      ready.consume(message);
+      return;
+    }
+    if (typeof message.id !== "string") return;
+    const waiter = pending.get(message.id);
+    if (!waiter) return;
+    pending.delete(message.id);
+    if (message.error) waiter.reject(Error(message.error.message));
+    else waiter.resolve(message.result);
+  });
+  function workerRun(params: Record<string, unknown>, onReady?: () => void) {
+    // Use Desktop's string transport id and consume the real server readiness receipt.
+    const id = crypto.randomUUID();
+    return ready.request(id, "agent/run", params, onReady, (payload) => {
+      const waiter = Promise.withResolvers<unknown>();
+      pending.set(id, waiter);
+      clientTransport.send({ jsonrpc: "2.0", id, method: "agent/run", params: payload });
+      return waiter.promise;
+    });
+  }
   const server = new AgentServer({ chatManager: manager, transport: serverTransport });
   const client = new AgentClient({ transport: clientTransport });
   let closed = false;
@@ -254,11 +278,11 @@ function createHarness(
           outbound = undefined;
         };
       },
-      requestWorker: async (method, params) => {
+      requestWorker: async (method, params, options) => {
         try {
           const result =
             method === "agent/run"
-              ? await client.run(params as unknown as RunParams)
+              ? await workerRun(params, options?.onSteerReady)
               : await client.requestExtension(method, params);
           if (method === "agent/steer") {
             scopedSteers.push({
@@ -475,6 +499,7 @@ describe("Mimi historical chat replay through the real manager stack", () => {
     await h.say("开始验证", "warmup-closure");
     const closureEntered = deferred();
     const releaseClosure = deferred();
+    let mergedOnFirstRound = false;
     h.script.steps.push(
       async (request) => {
         expectWorldFact(request, "fixture work process failed");
@@ -487,7 +512,13 @@ describe("Mimi historical chat replay through the real manager stack", () => {
       // (turn-loop spec §3.2 item 5). Hold the leader's first round until the
       // follower's steer is accepted so the merge does not depend on timing.
       async (request) => {
-        // Bounded so a regression fails on the merge assertions, not a timeout.
+        // The worker may accept the follower before the very first model round.
+        const context = JSON.stringify(request.messages);
+        mergedOnFirstRound = context.includes("第二条用户输入");
+        if (mergedOnFirstRound) {
+          expect(context).toContain("第一条用户输入");
+          return response("GatewayReply", { text: "两条用户输入的合并回复。" });
+        }
         await Promise.race([h.steerAccepted.promise, Bun.sleep(3_000)]);
         expect(request.tools?.map((tool) => tool.name)).toContain("GatewayReply");
         return response("GatewayReply", { text: "第一条用户输入的回复。" });
@@ -513,8 +544,8 @@ describe("Mimi historical chat replay through the real manager stack", () => {
     releaseClosure.resolve();
     const [report] = await Promise.all([closure, first, second]);
     expect(report.text).toContain("工作失败");
-    // Closure (1 round) + merged user turn (draft round + steered round).
-    expect(h.script.requests).toHaveLength(4);
+    // Warmup, closure, and either an already-merged input or a revised draft.
+    expect(h.script.requests).toHaveLength(mergedOnFirstRound ? 3 : 4);
     expect(h.sent.slice(1).map((item) => item.message.text)).toEqual(["两条用户输入的合并回复。"]);
     expect(h.replyActions).toBe(2);
     expect(h.events.filter((event) => event.type === "steer_injected")).toHaveLength(1);
@@ -825,8 +856,8 @@ describe("Mimi historical chat replay through the real manager stack", () => {
     release.resolve();
     await Promise.all([first, second]);
     expect(h.sent).toEqual([
-      { target: "chat-a", message: { text: "会话 A 的回复" } },
-      { target: "chat-b", message: { text: "会话 B 的回复" } },
+      { target: "chat-a", message: { text: "会话 A 的回复", textFormat: "plain" } },
+      { target: "chat-b", message: { text: "会话 B 的回复", textFormat: "plain" } },
     ]);
     expect(h.script.requests).toHaveLength(2);
     expect(h.events.some((event) => event.type === "steer_injected")).toBe(false);

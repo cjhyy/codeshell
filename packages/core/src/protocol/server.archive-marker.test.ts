@@ -41,7 +41,7 @@ describe("AgentServer archive_range query anchors passthrough", () => {
           getSessionManager: () => ({ readSessionMainRoot: () => "/project/from/disk" }),
           archiveTurnRange: (sessionId: string, range: unknown, anchors: unknown) => {
             archiveCalls.push({ sessionId, range, anchors });
-            return { before: 100, after: 10 };
+            return { before: 100, after: 10, persisted: !!anchors };
           },
         }),
     });
@@ -65,6 +65,7 @@ describe("AgentServer archive_range query anchors passthrough", () => {
 
     await new Promise((r) => setTimeout(r, 0));
 
+    expect(last(t.sent).result).toMatchObject({ type: "archive_range", data: { persisted: true } });
     expect(archiveCalls).toEqual([
       {
         sessionId: "s-archive",
@@ -85,7 +86,7 @@ describe("AgentServer archive_range query anchors passthrough", () => {
           getSessionManager: () => ({ readSessionMainRoot: () => "/project/from/disk" }),
           archiveTurnRange: (sessionId: string, range: unknown, anchors: unknown) => {
             archiveCalls.push({ sessionId, range, anchors });
-            return { before: 100, after: 10 };
+            return { before: 100, after: 10, persisted: !!anchors };
           },
         }),
     });
@@ -117,7 +118,7 @@ describe("AgentServer archive_range query anchors passthrough", () => {
           getSessionManager: () => ({ readSessionMainRoot: () => "/project/from/disk" }),
           archiveTurnRange: (sessionId: string, range: unknown, anchors: unknown) => {
             archiveCalls.push({ sessionId, range, anchors });
-            return { before: 100, after: 10 };
+            return { before: 100, after: 10, persisted: !!anchors };
           },
         }),
     });

@@ -14,6 +14,27 @@ export class MobileMessageDraft {
     this.uncertainId = undefined;
   }
 
+  reconcile(
+    app: Pick<RemoteApp, "turnQueue" | "chat" | "activeSessionId">,
+    sessionId: string,
+  ): boolean {
+    const id = this.uncertainId;
+    if (!id || app.activeSessionId !== sessionId) return false;
+    const target = app.turnQueue?.target;
+    const listed =
+      target?.kind === "session" &&
+      target.sessionId === sessionId &&
+      app.turnQueue!.entries.some(
+        (entry) => entry.ownDevice && entry.clientMessageId === id && entry.status !== "uncertain",
+      );
+    const delivered = app.chat.items.some(
+      (item) => item.kind === "user" && item.clientMessageId === id,
+    );
+    if (!listed && !delivered) return false;
+    this.edit("");
+    return true;
+  }
+
   async send(sendChat: RemoteApp["sendChat"], sessionId: string, refresh: () => void) {
     const text = this.text.trim();
     if (!text || this.sending) return;

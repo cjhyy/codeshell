@@ -32,8 +32,14 @@ export interface PetReusableSessionOption {
   lastActiveAt?: number;
 }
 
+export function isPetEstimateMinutes(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 43_200;
+}
+
 /** Structured decision produced only by a successful DelegateWork tool call. */
 export interface PetWorkDelegation {
+  /** Estimate supplied with the task, independent of a deadline or execution budget. */
+  estimatedMinutes?: number;
   workspaceId: string;
   objective: string;
   /** Omitted/CodeShell keeps the normal Work Session executor. */
@@ -86,6 +92,8 @@ export function normalizePetWorkDelegation(
   request: PetWorkDelegation,
   reusableSessions: readonly PetReusableSessionOption[],
 ): PetWorkDelegationNormalization {
+  if (request.estimatedMinutes !== undefined && !isPetEstimateMinutes(request.estimatedMinutes))
+    return { ok: false, error: "estimated_minutes must be an integer between 1 and 43200." };
   const { reusableSessionId, continuationEvidence, ...newDelegation } = request;
   const newSession = (
     reason: PetWorkSessionDecision["reason"],

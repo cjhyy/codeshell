@@ -390,6 +390,90 @@ test("long runs have no clock timeout and reject on disconnect without IPC retry
   await expect(client.agentCommand("agent/run", {}, 0, "again", ipc)).rejects.toThrow("-32011");
 });
 
+test("workbench settings use one document-bound write and never replay a missing receipt", async () => {
+  const { client } = clientWithStatus();
+  let fallbackCalls = 0;
+  const legacy = async () => {
+    fallbackCalls++;
+  };
+  const input = {
+    scope: "project" as const,
+    target: { projectId: "fixture" },
+    patch: { theme: "dark" },
+  };
+  await attach(client);
+  await client.patchSettings(input, legacy);
+  const host = await attach(client, {
+    ...capabilities,
+    methods: [...capabilities.methods, "settings/patch"],
+  });
+  const first = client.patchSettings(input, legacy);
+  const sent = await nextRequest(host);
+  expect([sent.method, sent.params]).toEqual(["settings/patch", input]);
+  host.postMessage({ jsonrpc: "2.0", id: sent.id, result: null });
+  await first;
+  const second = client.patchSettings(input, legacy);
+  await nextRequest(host);
+  client.disconnect("reconnecting");
+  await expect(second).rejects.toThrow("delivery is unknown");
+  await expect(client.patchSettings(input, legacy)).rejects.toThrow("-32011");
+  expect(fallbackCalls).toBe(1);
+});
+
+test("catalog edits distinguish unsent writes and unknown delivery without replaying either", async () => {
+  const { client } = clientWithStatus();
+  let calls = 0;
+  const legacy = async () => {
+    calls++;
+    return { ok: true };
+  };
+  const input = { id: "fixture" };
+  await attach(client);
+  await client.writeWorkbench("models/deleteEntry", input, legacy);
+  const host = await attach(client, {
+    ...capabilities,
+    methods: [...capabilities.methods, "models/deleteEntry"],
+  });
+  const dispatched = client.writeWorkbench("models/deleteEntry", input, legacy);
+  const request = await nextRequest(host);
+  expect([request.method, request.params]).toEqual(["models/deleteEntry", input]);
+  host.postMessage({ jsonrpc: "2.0", id: request.id, result: { ok: false, error: "not found" } });
+  expect(await dispatched).toEqual({ ok: false, error: "not found" });
+  const pending = client.writeWorkbench("models/deleteEntry", input, legacy);
+  await nextRequest(host);
+  client.disconnect("reconnecting");
+  await expect(pending).rejects.toThrow("delivery is unknown");
+  await expect(client.writeWorkbench("models/deleteEntry", input, legacy)).rejects.toThrow(
+    "was not sent",
+  );
+  expect(calls).toBe(1);
+});
+
+test("external turns use the bound document across a long turn and never replay on disconnect", async () => {
+  const { client } = clientWithStatus(15);
+  let fallbacks = 0;
+  const legacy = async () => ++fallbacks;
+  await attach(client);
+  expect(await client.externalRuntime("external/available", {}, legacy)).toBe(1);
+  const host = await attach(client, {
+    ...capabilities,
+    methods: [...capabilities.methods, "external/send"],
+  });
+  const params = { sessionId: "workbench", text: "second turn" };
+  const pending = client.externalRuntime("external/send", params, legacy);
+  const req = await nextRequest(host);
+  expect([req.method, req.params]).toEqual(["external/send", params]);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  host.postMessage({ jsonrpc: "2.0", id: req.id, result: { ok: true } });
+  expect(await pending).toEqual({ ok: true });
+  const next = client.externalRuntime("external/send", params, legacy);
+  await nextRequest(host);
+  client.disconnect("reconnecting");
+  await expect(next).rejects.toThrow("-32011");
+  await expect(client.externalRuntime("external/send", params, legacy)).rejects.toThrow("-32011");
+  expect(fallbacks).toBe(1);
+});
+
 test("old Hosts use existing IPC and a negotiated request honors its own deadline", async () => {
   const { client } = clientWithStatus();
   const ipc = async () => ({ jsonrpc: "2.0" as const, id: "legacy", result: "old host" });

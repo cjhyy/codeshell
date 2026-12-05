@@ -132,7 +132,7 @@ function goalProgressReplayFields(d: Record<string, unknown>): {
   waiting?: {
     kind: "background_work";
     sinceMs: number;
-    tasks?: Array<{ kind: string; label: string }>;
+    tasks?: Array<{ kind: string; label: string; id?: string }>;
   };
   progress?: { rounds: number; activeMs: number; atMs: number };
   waitingForUserDetail?: GoalQuestionDetail;
@@ -143,12 +143,14 @@ function goalProgressReplayFields(d: Record<string, unknown>): {
   const waiting = d.waiting as Record<string, unknown> | undefined;
   if (waiting && typeof waiting === "object" && finiteNonNegative(waiting.sinceMs)) {
     const tasks = Array.isArray(waiting.tasks)
-      ? waiting.tasks.filter(
-          (task): task is { kind: string; label: string } =>
-            !!task &&
-            typeof (task as { kind?: unknown }).kind === "string" &&
-            typeof (task as { label?: unknown }).label === "string",
-        )
+      ? waiting.tasks.flatMap((task) => {
+          if (!task || typeof task.kind !== "string" || typeof task.label !== "string") return [];
+          const id =
+            typeof task.id === "string" && task.id.length > 0 && task.id.length <= 256
+              ? task.id
+              : undefined;
+          return [{ kind: task.kind, label: task.label, ...(id ? { id } : {}) }];
+        })
       : [];
     out.waiting = {
       kind: "background_work",

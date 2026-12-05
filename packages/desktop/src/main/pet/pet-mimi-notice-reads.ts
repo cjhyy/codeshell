@@ -203,6 +203,7 @@ export function createMimiNoticeReads(deps: MimiNoticeReadsDeps) {
 
   function triggerRow(rule: PetNoticeRuleSummary): Record<string, unknown> {
     const when: Record<string, unknown> = {
+      ...(rule.bindingMode ? { bindingMode: rule.bindingMode } : {}),
       ...(rule.dailyAt ? { dailyAt: rule.dailyAt } : {}),
       ...(rule.activeHours ? { activeHours: rule.activeHours } : {}),
       ...(rule.events ? { events: rule.events } : {}),
@@ -249,7 +250,7 @@ export function createMimiNoticeReads(deps: MimiNoticeReadsDeps) {
   }
 
   function settings() {
-    const { snoozeUntil, ...view } = deps.settingsView();
+    const { snoozeUntil, openHosts: _desktopOpenHosts, ...view } = deps.settingsView();
     const at = now();
     const snoozed = isSnoozed({ now: at, snoozedUntil: snoozeUntil ?? null });
     return {

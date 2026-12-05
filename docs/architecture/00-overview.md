@@ -88,7 +88,7 @@ desktop 里实际的 import 次数（`grep` 统计）：core `.` 209 处、`/int
 | [05 core：入口、设置、组合、运行时](05-core-runtime-settings-composition.md) | 入口 / `settings/` `credentials/` `composition/` `preset/` `panel-apps/` …     |
 | [06 能力包](06-capability-packages.md)                                       | coding / pet / host / link / optimization-lab / browser-devtools |
 | [07 TUI](07-tui.md)                                                          | `packages/tui` + meta 包                                                       |
-| [08 Desktop 主进程](08-desktop-main.md)                                      | main / preload / shared / browser-library / chrome-extension                   |
+| [08 Desktop 主进程](08-desktop-main.md)                                      | main / preload / shared / browser-library                   |
 | [09 Desktop 渲染层、手机端、web](09-desktop-renderer-mobile-web.md)          | renderer / mobile / `packages/web`                                             |
 | [10 server 与 chat](10-server-chat.md)                                       | `packages/server` `packages/chat`                                              |
 
@@ -139,7 +139,7 @@ flowchart LR
 
 **逐行核对过调用链**
 
-- **多会话路径丢字段（候选修复已实现，尚未合入）**：原问题是 `AgentServer` 传入的 `operationBatchToken`、`sessionBrief` 未进入 `TurnOpts`，也未由 `ChatSession` 转发给 `engine.run`。2026-11-10 的 T1 候选 `68eca438fbfa449c4f1267d0900c4c9a5fbb8ed2`（分支 `codex/architecture/t1-run-option-forwarding`）已补齐两字段及完整选项映射约束；此时尚无 PR 号，待建立 PR、独立审查并合入后补记 PR。状态与验证以 [架构审查任务 T1](../todo/architecture-review-tasks-20261110.md#t1-多会话路径丢-operationbatchtoken-和-sessionbrief) 和实施交接为准。
+- **多会话轮次选项**已随 #333 合入。`AgentServer` 和 `ChatSession` 将 `operationBatchToken`、`sessionBrief` 等选项传给 `engine.run`。实现提交为 `68eca438f`。
 - **中继能看到明文**：`packages/server/src/remote-relay/protocol.ts:1` 说明云端中继会解开 TLS，本地是纯 HTTP，没有端到端加密（目前是已知且接受的取舍）。
 
 **对照源码确认过行为**

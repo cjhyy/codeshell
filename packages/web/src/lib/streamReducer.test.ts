@@ -833,3 +833,62 @@ describe("createStreamBatcher", () => {
     expect(assistants.map((item) => item.text)).toEqual(["Hello", "after"]);
   });
 });
+
+test("a filtered parent shows its reason once on replay and leaves the composer idle", () => {
+  const stopped = ev({
+    type: "turn_complete",
+    runId: "r",
+    reason: "completed",
+    outcome: { modelStop: "filtered" },
+  });
+  const state = feed([ev({ type: "text_delta", text: "partial text" }), stopped, stopped]);
+  expect(state.run).toBe("idle");
+  expect(state.items).toContainEqual(
+    expect.objectContaining({ kind: "assistant", text: "partial text", done: true }),
+  );
+  expect(state.items.filter((item) => item.kind === "system")).toEqual([
+    expect.objectContaining({ text: "模型提供方过滤了这次回复。" }),
+  ]);
+});
+
+test("runtime statuses display pauses and attached terminals never hold the run open", () => {
+  const waiting = feed([ev({ type: "runtime_thread_status", status: "waiting_approval" })]);
+  expect(waiting.run).toBe("waiting");
+  expect(waiting.items.at(-1)).toMatchObject({ text: "Codex 正在等你审批。" });
+  const s = feed([
+    ev({ type: "runtime_thread_status", status: "system_error" }),
+    ev({
+      type: "runtime_background_terminals",
+      terminals: [{ processId: "run-1", pid: 12 }],
+      hasMore: true,
+    }),
+    ev({ type: "turn_complete", reason: "completed" }),
+  ]);
+  expect(s.run).toBe("completed");
+  expect(s.items.filter((item) => item.kind === "system").map((item) => item.text)).toEqual([
+    "Codex 报告了线程错误。",
+    "Codex 后台终端：run-1（PID 12） 等",
+  ]);
+});
+
+
+test("Claude background work keeps the run live and an action hint names the provider", () => {
+  const background = feed([
+    ev({ type: "stream_request_start", turnNumber: 1 }),
+    ev({
+      type: "runtime_background_tasks",
+      waiting: true,
+      hasMore: false,
+      tasks: [{ id: "a", kind: "subagent" }],
+    }),
+  ]);
+  expect(background.run).toBe("running");
+  expect(background.items.at(-1)).toMatchObject({
+    text: "Claude Code 正在等待后台任务（1 个子代理）。",
+  });
+  const waiting = feed([
+    ev({ type: "runtime_thread_status", provider: "claude-code", status: "waiting_input" }),
+  ]);
+  expect(waiting.run).toBe("waiting");
+  expect(waiting.items.at(-1)).toMatchObject({ text: "Claude Code 正在等你输入。" });
+});

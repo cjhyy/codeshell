@@ -21,6 +21,7 @@ import type {
   SessionWorkspace,
   TaskInfo,
   TokenUsage,
+  TurnOutcome,
 } from "../types.js";
 import { createHash } from "node:crypto";
 import { currentUsageOwner } from "../cost-ledger/context.js";
@@ -134,7 +135,6 @@ import { userHome } from "../utils/paths.js";
 import { getCredentialAccess } from "../credentials/access.js";
 import type { CapabilityOverride, CapabilityOverrides } from "../settings/schema.js";
 import {
-  isFeatureEnabled,
   resolveFeatureFlags,
   type FeatureFlagName,
   type FeatureFlagOverrides,
@@ -182,6 +182,7 @@ import { buildRunUserMessageContent, prepareRunImageInput } from "./run-image-in
 import { type EngineRunOptions, type RunBehaviorProfile } from "./run-types.js";
 import { createSubAgentSpawner } from "./subagent-spawner.js";
 import { AuxiliaryPipeline, sameLlmIdentity } from "./auxiliary-pipeline.js";
+import { withMemoryClosureLease } from "../services/memory-closure.js";
 import { MemorySegments } from "./memory-segments.js";
 import { PermissionController } from "./permission-controller.js";
 import { buildPromptComposerConfig } from "./run-setup.js";
@@ -230,7 +231,6 @@ import {
   resolveArchiveWindow,
   tryNotesRollover,
   unchangedArchiveStats,
-  type ArchiveAnchors,
 } from "./session-archive.js";
 import {
   assertSummarizableContextPackage,
@@ -243,7 +243,7 @@ import {
   createRunFailureHandler,
 } from "./run-finalize.js";
 import { join } from "node:path";
-import type { InputAttachmentMeta } from "../types.js";
+import type { ArchiveAnchors, ArchiveRangeResult, InputAttachmentMeta } from "../types.js";
 
 /**
  * Build ScanOptions.compatFileNames from the user's instruction compat toggles.
@@ -801,6 +801,7 @@ export class Engine {
       this.memorySegments = new MemorySegments({
         pipeline: this.auxiliaryPipeline,
         scheduler: () => this.runtime?.memoryClosures,
+        withLease: (id, close) => withMemoryClosureLease(config.sessionStorageDir ?? sessionsRoot(), id, close),
         unattended: config.isSubAgent === true || config.origin === "automation",
         readCursor: (sessionId) => this.sessionManager.readSessionState(sessionId)?.memoryCursor,
         writeCursor: (sessionId, memoryCursor) => {
@@ -1427,7 +1428,9 @@ export class Engine {
       if (this.disposed) throw new Error("Engine has been disposed");
       if (!options?.configuredModel && (!this.configuredModels.id || this.pendingLlm))
         this.refreshCurrentModelConfig();
-      return await this.runExclusive(task, options, runTiming);
+      const result = await this.runExclusive(task, options, runTiming);
+      if (result.sessionId) this.sessionManager.prepareNextRun(result.sessionId);
+      return result;
     } catch (error) {
       // Once a run is durably claimed, even a pre-loop initialization failure
       // must produce terminal fields for its closing owner before settlement.
@@ -1442,6 +1445,7 @@ export class Engine {
         } else {
           running.state.status = options?.signal?.aborted ? "aborted_streaming" : "model_error";
           delete running.state.lastCompletionKind;
+          delete running.state.lastModelStop;
           this.persistFinalRunState(running.state);
         }
       }
@@ -1639,6 +1643,7 @@ export class Engine {
     const userOnStream = options?.onStream;
     const clientMessageId = options?.clientMessageId;
     // Only a top-level run reports an outcome; a sub-agent is its parent's tool call.
+    let modelStop: TurnOutcome["modelStop"];
     const turnOutcome =
       this.config.isSubAgent === true
         ? undefined
@@ -1655,7 +1660,7 @@ export class Engine {
       prepareEvent: (event) => {
         event = runTiming.prepareEvent(event);
         event = this.goalControl.meter?.decorate(event) ?? event;
-        event = turnOutcome?.prepareEvent(event) ?? event;
+        event = turnOutcome?.prepareEvent(event, modelStop) ?? event;
         return event.type === "session_started"
           ? { ...event, runId, previousRunId, clientMessageId }
           : event;
@@ -1734,6 +1739,7 @@ export class Engine {
         userMessageContent,
         cwd,
         sessionKind,
+        transcriptReplay: profile?.transcriptReplay,
         sessionWorkspaceProfile,
         projectBinding: authoritativeWorkspaceContext
           ? {
@@ -1948,7 +1954,9 @@ export class Engine {
         // the archived view rather than waiting until the following turn.
         messages =
           this.compactedMessagesBySession.get(session.state.sessionId) ??
-          this.sessionManager.resumeForRun(session.state.sessionId).transcript.toMessages();
+          this.sessionManager
+            .resumeForRun(session.state.sessionId, profile?.transcriptReplay)
+            .transcript.toMessages();
         const archived = { before, after: estimateTokens(messages) };
         if (archived.before > archived.after) {
           options.onStream?.({
@@ -2112,16 +2120,14 @@ export class Engine {
               foldRunUsage({ promptTokens: 0, completionTokens: 0, totalTokens: 0 }, getRunUsage());
             this.runningSession.ownCacheUsage = accounting.getRunCacheUsage;
           }
-          if (this.memorySegmentClosureEnabled()) {
-            this.memorySegments.runStarted({
-              session,
-              runId,
-              cwd,
-              primaryClient: llmClient,
-              recordBilledUsage: recordExternalBilledUsage,
-              memoryDisabled: profile?.disableMemoryPipeline === true,
-            });
-          }
+          this.memorySegments.runStarted({
+            session,
+            runId,
+            cwd,
+            primaryClient: llmClient,
+            recordBilledUsage: recordExternalBilledUsage,
+            memoryDisabled: profile?.disableMemoryPipeline === true,
+          });
 
           // Run start → first model step: session claim, context, hooks, prompt
           // and the initial cost-state checkpoint. One line per run.
@@ -2161,6 +2167,7 @@ export class Engine {
               !this.getGoal(session.state.sessionId),
             () => hasWakeBearingWork(session.state.sessionId),
           );
+          modelStop = result.modelStop;
           const finalized = await this.finalizeRun({
             session,
             result,
@@ -2271,7 +2278,13 @@ export class Engine {
       auxSummaryClient,
       recordExternalBilledUsage,
       runMemoryPipeline: (transcript, sessionId, runCwd, client, record) =>
-        this.runMemoryPipeline(transcript, sessionId, runCwd, client, record),
+        this.memorySegments.runEnded({
+          transcript,
+          sessionId,
+          cwd: runCwd,
+          primaryClient: client,
+          recordBilledUsage: record,
+        }),
       updatePersistedSessionState: (s, patch) =>
         this.updatePersistedSessionState(s, patch, sourceRunId),
       persistFinalRunState: (state) => this.persistFinalRunState(state),
@@ -3080,7 +3093,10 @@ export class Engine {
     // Expose this run's session bundle so a mid-run clearGoal() wipes the goal
     // on the very instance this loop keeps saving (see field doc). Top-level
     // only — sub-agents don't carry user-clearable persistent goals.
-    if (this.config.isSubAgent !== true) this.activeRunSession = session;
+    if (this.config.isSubAgent !== true) {
+      this.activeRunSession = session;
+      if (!options?.signal?.aborted) options?.onSteerReady?.();
+    }
 
     const applyGoalTermination = createGoalTerminationApplier({
       slots: goalSlots,
@@ -3786,39 +3802,6 @@ export class Engine {
     return this.auxiliaryPipeline.resolveAuxClient(fallback);
   }
 
-  /**
-   * A run ended with memory allowed. With segment closure on, extraction waits
-   * for the work segment to end (memory-segments.ts); with it off, the whole
-   * transcript window is re-read after every run.
-   */
-  private async runMemoryPipeline(
-    transcript: import("../session/transcript.js").Transcript,
-    sessionId: string,
-    cwd: string,
-    primaryClient: Awaited<ReturnType<typeof createLLMClient>>,
-    recordBilledUsage?: (usage: TokenUsage) => void,
-  ): Promise<void> {
-    const args = { transcript, sessionId, cwd, primaryClient, recordBilledUsage };
-    if (this.memorySegmentClosureEnabled()) return this.memorySegments.runEnded(args);
-    return this.auxiliaryPipeline.runMemoryPipeline(
-      transcript,
-      sessionId,
-      cwd,
-      primaryClient,
-      recordBilledUsage,
-    );
-  }
-
-  /** Read for unattended Engines too, so turning the flag off restores every legacy path. */
-  private memorySegmentClosureEnabled(): boolean {
-    try {
-      const settings = this.getSettingsManager().get() as { featureFlags?: FeatureFlagOverrides };
-      return isFeatureEnabled(settings.featureFlags, "memory_segment_closure");
-    } catch {
-      return isFeatureEnabled(undefined, "memory_segment_closure");
-    }
-  }
-
   getToolRegistry(): ToolRegistry {
     return this.toolRegistry;
   }
@@ -4111,6 +4094,7 @@ export class Engine {
     return {
       status: state.status,
       lastCompletionKind: state.lastCompletionKind,
+      lastModelStop: state.lastModelStop,
       turnCount: state.turnCount,
       turnSeq: state.turnSeq,
       tokenUsage: usage,
@@ -4555,9 +4539,9 @@ export class Engine {
     sessionId: string,
     range: { start: number; end: number },
     anchors?: ArchiveAnchors,
-  ): Promise<{ before: number; after: number }> {
+  ): Promise<ArchiveRangeResult> {
     const effectiveSessionId = sessionId || this.lastSessionId;
-    if (!effectiveSessionId) return { before: 0, after: 0 };
+    if (!effectiveSessionId) return { before: 0, after: 0, persisted: false };
     notePromptPrefixRewrite(effectiveSessionId, "archive");
 
     const session = this.sessionManager.resume(effectiveSessionId);
@@ -4583,7 +4567,7 @@ export class Engine {
 
     const archived = await contextManager.summarizeRange(sourceMessages, window);
     const after = estimateTokens(archived);
-    persistArchivedRange(session, anchors, window, sourceMessages, archived);
+    const persisted = persistArchivedRange(session, anchors, window, sourceMessages, archived);
     if (archived !== sourceMessages) this.rebaseSessionToolCache(session);
     // In the anchored path this replaces any in-process-only cache state with
     // the fresh-replay-based result — safe, because the transcript is the
@@ -4591,7 +4575,7 @@ export class Engine {
     this.compactedMessagesBySession.set(effectiveSessionId, archived);
     this.lastSessionId = effectiveSessionId;
     this.lastMessages = archived;
-    return { before, after };
+    return { before, after, persisted };
   }
 
   /**

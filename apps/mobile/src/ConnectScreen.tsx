@@ -8,8 +8,10 @@ import { colors, ui } from "./theme";
 export function ConnectScreen({
   initialError,
   onConnect,
+  onDemo,
 }: {
   initialError?: string;
+  onDemo: () => void;
   onConnect: (target: HostTarget) => void;
 }) {
   const [text, setText] = useState("");
@@ -98,6 +100,15 @@ export function ConnectScreen({
           accessibilityRole="button"
         >
           <Text style={ui.buttonText}>扫码配对</Text>
+        </Pressable>
+
+        <Pressable
+          onPress={onDemo}
+          style={[ui.ghostButton, { marginTop: 12 }]}
+          accessibilityRole="button"
+          accessibilityHint="无需配对电脑，可查看示例会话并体验审批"
+        >
+          <Text style={ui.ghostText}>体验本地演示</Text>
         </Pressable>
 
         <Text style={[ui.muted, { marginTop: 28, marginBottom: 8 }]}>

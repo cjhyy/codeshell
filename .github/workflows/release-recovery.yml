@@ -67,6 +67,10 @@ jobs:
         with:
           bun-version: "1.4.5"
 
+      - name: audit the verified source tag before recovery
+        working-directory: release-source
+        run: bash ../scripts/audit-release-lockfiles.sh
+
       - name: install the reviewed recovery validator dependencies
         run: bun install --frozen-lockfile --ignore-scripts
 

@@ -1,6 +1,6 @@
 {
   "name": "@cjhyy/code-shell-desktop",
-  "version": "0.12.0-rc.5",
+  "version": "0.12.0-rc.6",
   "private": true,
   "license": "MIT",
   "description": "Electron desktop client for CodeShell — the full desktop agent app.",
@@ -30,6 +30,7 @@
     "test:e2e:startup-operations": "node ../../scripts/run-isolated-node-smoke.mjs scripts/e2e-startup-operation-cycles.mjs",
     "test:e2e:task-inbox-sources": "node scripts/e2e-task-inbox-sources.mjs",
     "test:e2e:link": "node scripts/e2e-link.mjs",
+    "test:e2e:mimi-external-notices": "node scripts/e2e-mimi-external-notices.mjs",
     "test:e2e:external-session-acceptance": "node scripts/e2e-external-session-acceptance.mjs",
     "test:e2e:native-computer-use-grants": "node scripts/e2e-native-computer-use-grants.mjs",
     "test:e2e:external-computer-use-acceptance": "node scripts/e2e-external-computer-use-acceptance.mjs",
@@ -157,10 +158,6 @@
         "to": "packages/desktop/resources/recommended-marketplaces.json"
       },
       {
-        "from": "resources/chrome-extension",
-        "to": "packages/desktop/resources/chrome-extension"
-      },
-      {
         "from": "resources/computer-use",
         "to": "packages/desktop/resources/computer-use"
       }
@@ -279,7 +276,7 @@
     "highlight.js": "^11",
     "lucide-react": "^0.460.0",
     "playwright": "1.64.0",
-    "puppeteer-core": "23.7.1",
+    "puppeteer-core": "25.19.0",
     "qrcode": "^1.5.4",
     "react": "19.2.6",
     "react-dom": "19.2.6",

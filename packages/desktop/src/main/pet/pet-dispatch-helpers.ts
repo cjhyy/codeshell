@@ -10,7 +10,6 @@ import {
   type PetWorkDelegation,
 } from "@cjhyy/code-shell-pet";
 import { sessionSelectorId } from "@cjhyy/code-shell-pet/disclosure";
-import type { PetPersonalization } from "../../shared/pet-settings.js";
 import type { PetContextEventKind } from "./pet-context-links.js";
 import type { PetDispatchOptions, PetHostActionExecution } from "./pet-dispatch-service.js";
 
@@ -173,7 +172,8 @@ function parsePetWorkDelegation(value: unknown): PetWorkDelegation | null {
     typeof record.workspaceId !== "string" ||
     !record.workspaceId.trim() ||
     typeof record.objective !== "string" ||
-    !record.objective.trim()
+    !record.objective.trim() ||
+    (record.estimatedMinutes !== undefined && typeof record.estimatedMinutes !== "number")
   ) {
     return null;
   }
@@ -192,6 +192,9 @@ function parsePetWorkDelegation(value: unknown): PetWorkDelegation | null {
   return {
     workspaceId: record.workspaceId.trim(),
     objective: record.objective.trim(),
+    ...(typeof record.estimatedMinutes === "number"
+      ? { estimatedMinutes: record.estimatedMinutes }
+      : {}),
     ...(record.executionBackend === "codex" ? { executionBackend: "codex" as const } : {}),
     ...(typeof record.reusableSessionId === "string"
       ? { reusableSessionId: record.reusableSessionId.trim() }
@@ -268,7 +271,7 @@ export function readPetHostActionRequests(
 export interface PetManagerTurnHost {
   readonly options: PetDispatchOptions;
   getReplyAttachmentRoots(): Promise<string[]>;
-  currentPersonalization(): Promise<PetPersonalization | undefined>;
+  currentVoiceContext(): Promise<string>;
   prepareWorldContextInput(
     input: Omit<PetWorldContextInput, "groundedTasks" | "associationState">,
     knownTasks?: PetGroundedTaskRef[],

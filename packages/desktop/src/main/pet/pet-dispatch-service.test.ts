@@ -1978,7 +1978,6 @@ describe("PetDispatchService", () => {
     const receiptWorld = JSON.parse(String(workerParams[1]!.petRuntimeContext));
     expect(receiptWorld).toMatchObject({
       currentMessageSource: { kind: "im-gateway", channel: "wechat" },
-      personalization: { responseLanguage: "简体中文", communicationStyle: "简洁" },
       delegationLaunchReceipt: {
         requestedCount: 1,
         startedCount: 0,
@@ -1987,6 +1986,12 @@ describe("PetDispatchService", () => {
         error: "Mimi failed to start the delegated Work Session: queue rejected",
       },
     });
+    const receiptVoice = (workerParams[1]!.profileParams as Record<string, unknown>).stableContext;
+    expect(receiptVoice).toBe(
+      (workerParams[0]!.profileParams as Record<string, unknown>).stableContext,
+    );
+    expect(receiptVoice).toContain("简体中文");
+    expect(receiptWorld).not.toHaveProperty("personalization");
     expect(receiptWorld).not.toHaveProperty("currentMessageCapabilities");
     expect(executed).toEqual([
       { kind: "gatewayReply", payload: { text: feedbackText } },
@@ -2360,6 +2365,7 @@ describe("PetDispatchService", () => {
   test("injects fresh Mimi-only personalization without changing the user task", async () => {
     let task = "";
     let runtimeContext = "";
+    let stableContext = "";
     const service = new PetDispatchService({
       metadata: { ensure: async () => ({ petSessionId: "pet-one" }) },
       aggregator: {
@@ -2369,7 +2375,7 @@ describe("PetDispatchService", () => {
       worker: {
         requestWorker: async (_method, params) => {
           task = String(params.task);
-          // Personalization is per turn: the per-turn world alone.
+          stableContext = String((params.profileParams as Record<string, unknown>).stableContext);
           runtimeContext = String(params.petRuntimeContext);
           return { ok: true, result: { text: "hi" } };
         },
@@ -2385,12 +2391,9 @@ describe("PetDispatchService", () => {
 
     await service.dispatch({ type: "chat", message: "整理一下工作" });
     expect(task).toBe("整理一下工作");
-    expect(JSON.parse(runtimeContext).personalization).toEqual({
-      responseLanguage: "简体中文",
-      userProfile: "叫我 Maki",
-      communicationStyle: "亲切但简洁",
-      customInstructions: "汇报先说结论",
-    });
+    expect(JSON.parse(runtimeContext)).not.toHaveProperty("personalization");
+    for (const text of ["简体中文", "叫我 Maki", "亲切但简洁", "汇报先说结论"])
+      expect(stableContext).toContain(text);
   });
 
   test("passes the turn's client message id to beginTurn so a boundary can key on it", async () => {
@@ -3791,7 +3794,8 @@ describe("PetDispatchService", () => {
           outbound = listener;
           return () => undefined;
         },
-        requestWorker: async (method, params) => {
+        requestWorker: async (method, params, lifecycle) => {
+          if (method === "agent/run") lifecycle.onSteerReady?.();
           calls.push(method);
           if (method === "agent/run") {
             runStarted.resolve();
@@ -3847,6 +3851,7 @@ describe("PetDispatchService", () => {
   /** Fake worker for turns whose follow-ups arrive while Mimi prepares or runs. */
   function mergeHarness(
     options: {
+      register?: (ready: () => void) => void;
       listWorkspaces?: (read: number) => Promise<never[]>;
       /** Return false to reject this agent/steer attempt (1-based). */
       acceptSteer?: (attempt: number) => boolean;
@@ -3878,9 +3883,13 @@ describe("PetDispatchService", () => {
           outbound = listener;
           return () => undefined;
         },
-        requestWorker: async (method, params) => {
+        requestWorker: async (method, params, lifecycle) => {
           calls.push(method);
           if (method === "agent/run") {
+            if (lifecycle.onSteerReady) {
+              if (options.register) options.register(lifecycle.onSteerReady);
+              else lifecycle.onSteerReady();
+            }
             runs += 1;
             return runs === 1
               ? firstRun.promise
@@ -4028,20 +4037,39 @@ describe("PetDispatchService", () => {
     expect(h.calls).toEqual(["agent/run", "agent/run"]);
   });
 
-  test("retries a steer the worker rejects until it has registered the run", async () => {
-    const h = mergeHarness({ acceptSteer: (attempt) => attempt > 2 });
+  test("holds the follower until the exact worker loop is registered and steers once", async () => {
+    const admitted = deferred<() => void>();
+    const h = mergeHarness({ register: (ready) => admitted.resolve(ready) });
     const leader = h.send("first", "wechat-1");
-    await h.settle();
+    const ready = await admitted.promise;
     const follower = h.send("second", "wechat-2");
-    await h.waitForSteers(3);
+    await h.settle();
+    expect(h.calls).toEqual(["agent/run"]);
+    ready();
+    ready();
+    await h.waitForSteers(1);
     h.firstRun.resolve({ ok: true, result: { text: "one reply" } });
     expect(await follower).toMatchObject({ inputDisposition: "steered", suppressReply: true });
     expect(await leader).toMatchObject({ inputDisposition: "turn" });
-    expect(h.calls).toEqual(["agent/run", "agent/steer", "agent/steer", "agent/steer"]);
-    expect(h.steers.every((steer) => steer.expectedClientMessageId === "wechat-1")).toBe(true);
+    expect(h.calls).toEqual(["agent/run", "agent/steer"]);
+    expect(h.steers).toEqual([{ id: "wechat-2", expectedClientMessageId: "wechat-1" }]);
   });
 
-  test("a follower retrying a rejected steer falls back when the run finishes", async () => {
+  test("a late registration receipt cannot admit input against the successor run", async () => {
+    const registrations: Array<() => void> = [];
+    const h = mergeHarness({ register: (ready) => registrations.push(ready) });
+    const leader = h.send("first", "wechat-1");
+    await h.settle();
+    const follower = h.send("second", "wechat-2");
+    await h.settle();
+    h.firstRun.resolve({ ok: true, result: { text: "finished before registration" } });
+    await leader;
+    registrations[0]!();
+    expect(await follower).toMatchObject({ inputDisposition: "turn" });
+    expect(h.calls).toEqual(["agent/run", "agent/run"]);
+  });
+
+  test("a follower whose single steer was rejected falls back when the run finishes", async () => {
     const h = mergeHarness({ acceptSteer: () => false });
     const leader = h.send("first", "wechat-1");
     await h.settle();
@@ -4289,7 +4317,8 @@ describe("PetDispatchService", () => {
         resolveNavigation: async () => ({ status: "not-found" }),
       },
       worker: {
-        requestWorker: async (method) => {
+        requestWorker: async (method, _params, lifecycle) => {
+          if (method === "agent/run") lifecycle.onSteerReady?.();
           calls.push(method);
           if (method === "agent/steer") {
             steerRequested.resolve(undefined);
@@ -4412,7 +4441,8 @@ test("background completion and user chat share admission without cross-run stee
       resolveNavigation: async () => ({ status: "not-found" }),
     },
     worker: {
-      requestWorker: async (method, params) => {
+      requestWorker: async (method, params, lifecycle) => {
+        if (method === "agent/run") lifecycle.onSteerReady?.();
         if (method === "agent/steer") {
           calls.push("steer");
           steerTargets.push(String(params.expectedClientMessageId));
@@ -4560,7 +4590,8 @@ test("unused steers are revoked before the read-only delegation receipt starts",
       resolveNavigation: async () => ({ status: "not-found" }),
     },
     worker: {
-      requestWorker: async (method, params) => {
+      requestWorker: async (method, params, lifecycle) => {
+        if (method === "agent/run") lifecycle.onSteerReady?.();
         if (method === "agent/steer") {
           calls.push("steer");
           steerAccepted.resolve(undefined);

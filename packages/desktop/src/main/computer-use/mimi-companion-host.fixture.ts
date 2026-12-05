@@ -4,8 +4,9 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 
 const app = Object.assign(new EventEmitter(), { getAppMetrics: () => [] as { pid: number }[] });
+let cursor = { x: 500, y: 500 };
 const screen = Object.assign(new EventEmitter(), {
-  getCursorScreenPoint: () => ({ x: 500, y: 500 }),
+  getCursorScreenPoint: () => cursor,
   getDisplayNearestPoint: () => display,
   getAllDisplays: () => [display],
 });
@@ -37,13 +38,18 @@ class FakeContents extends EventEmitter {
   send(channel: string, value: any) {
     this.messages.push({ channel, value });
   }
+  getZoomFactor() {
+    return 1;
+  }
   setWindowOpenHandler() {}
 }
 
 const windows: FakeWindow[] = [];
+let focusedWindow: FakeWindow | undefined;
+let bubbleWindow: FakeWindow | undefined;
 class FakeWindow extends EventEmitter {
   static getFocusedWindow() {
-    return undefined;
+    return focusedWindow;
   }
   destroyed = false;
   visible = false;
@@ -100,8 +106,17 @@ class FakeWindow extends EventEmitter {
     this.ignoredMouseEvents.push({ ignore, ...(options ? { options } : {}) });
   }
   setFocusable() {}
-  setAlwaysOnTop() {}
-  moveTop() {}
+  topmost = false;
+  isAlwaysOnTop() {
+    return this.topmost;
+  }
+  raises = 0;
+  setAlwaysOnTop(flag: boolean) {
+    this.topmost = flag;
+  }
+  moveTop() {
+    this.raises++;
+  }
   workspaces: unknown[] = [];
   setVisibleOnAllWorkspaces(...args: unknown[]) {
     this.workspaces.push(args);
@@ -168,6 +183,7 @@ const requests: unknown[] = [];
 const host = await createMimiCompanionHost({
   appPath: "/fixture-app",
   isMainWindow: () => false,
+  isBubbleSurface: (sender) => sender === (bubbleWindow?.webContents as any),
   presence: {
     onCaptureChange(value) {
       captureChanges.push(value);
@@ -212,6 +228,50 @@ async function present() {
 
 try {
   switch (process.argv[2]) {
+    case "stationary-cursor-and-bubble-focus": {
+      const win = await present();
+      const emit = (phase: string, data?: unknown) =>
+        ipcMain.emit("mimiCompanion:interaction", event(win), phase, data);
+      cursor = { x: 115, y: 115 };
+      // A concave outline leaves the top right of the bounding box transparent.
+      emit("regions", [[100, 100, 120, 100, 120, 110, 110, 110, 110, 120, 100, 120]]);
+      assert.equal(latestState(win).humanActive, false);
+      cursor = { x: 105, y: 115 };
+      await new Promise((resolve) => setTimeout(resolve, 220));
+      assert.equal(latestState(win).humanActive, true, "OS cursor alone must acquire the figure");
+      emit("leave");
+      assert.equal(
+        latestState(win).humanActive,
+        true,
+        "a delayed renderer leave cannot revoke a current hit",
+      );
+      emit("begin");
+      cursor = { x: 200, y: 200 };
+      await new Promise((resolve) => setTimeout(resolve, 220));
+      assert.equal(
+        latestState(win).humanActive,
+        true,
+        "capture survives dragging outside the outline",
+      );
+      emit("end");
+      await new Promise((resolve) => setTimeout(resolve, 220));
+      assert.equal(latestState(win).humanActive, false);
+      assert.equal(win.ignoredMouseEvents.at(-1)?.ignore, true);
+      bubbleWindow = new FakeWindow({});
+      focusedWindow = bubbleWindow;
+      app.emit("browser-window-focus", {}, bubbleWindow);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(win.topmost, false, "native bubble focus yields before renderer chatActive");
+      const raises = win.raises;
+      win.emit("show");
+      win.emit("blur");
+      assert.equal(win.raises, raises, "publishing or showing must not overtake a focused bubble");
+      focusedWindow = undefined;
+      app.emit("browser-window-blur", {}, bubbleWindow);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(win.topmost, true);
+      break;
+    }
     case "withdraw-and-late-ready": {
       const first = host.present();
       const old = await newWindow(0);
@@ -268,13 +328,50 @@ try {
       assert(win.destroyed);
       break;
     }
+    case "covered-cue-releases-input": {
+      const win = await present();
+      const op = {
+        id: "covered-input",
+        phase: "start",
+        action: "type",
+        capture: false,
+        pid: 3,
+        windowId: 4,
+        targetSource: "element",
+        target: { x: 380, y: 300 },
+        avoidRect: { x: 300, y: 280, width: 160, height: 40 },
+        element: "text",
+      } as const;
+      const receipt = bus.publish(op);
+      await tick();
+      assert.equal(latestState(win).activity.id, op.id);
+      bus.publishNotice({ kind: "window", pid: 3, windowId: 4, visibility: "hidden" });
+      assert.equal(latestState(win).work.visibility, "hidden");
+      assert.equal(await Promise.race([receipt, tick().then(() => "still waiting")]), undefined);
+      bus.publishNotice({
+        kind: "window",
+        pid: 3,
+        windowId: 4,
+        visibility: "visible",
+        frame: { x: 100, y: 100, width: 800, height: 600 },
+      });
+      const next = bus.publish({ ...op, id: "visible-input" });
+      await tick();
+      // A late frame from the covered operation cannot release the new cue.
+      ipcMain.emit("mimiCompanion:targetPainted", event(win), op.id);
+      assert.equal(await Promise.race([next, tick().then(() => "still waiting")]), "still waiting");
+      ipcMain.emit("mimiCompanion:targetPainted", event(win), "visible-input");
+      assert.equal(await Promise.race([next, tick().then(() => "still waiting")]), undefined);
+      break;
+    }
     case "close-cleans-listeners": {
       const win = await present();
       await host.startPreview();
       assert.equal(busSubscriptions, 1);
       assert.equal(gateListeners.size, 1);
       assert.equal(handlers.size, 5);
-      assert.equal(ipcMain.eventNames().length, 8);
+      assert.equal(ipcMain.eventNames().length, 9);
+      assert.equal(ipcMain.listenerCount("mimiCompanion:targetPainted"), 1);
       assert.equal(screen.listenerCount("display-removed"), 1);
       assert.equal(app.listenerCount("browser-window-focus"), 1);
       await host.close();
@@ -293,6 +390,8 @@ try {
     }
     case "chat-and-badge-beside-character": {
       const win = await present();
+      const originalShows = win.shows;
+      const originalRaises = win.raises;
       const drawn = latestState(win);
       const origin = drawn.windowOrigin ?? { x: 0, y: 0 };
       // Clicking her hands the chat where she stands, so it opens beside her.
@@ -315,6 +414,8 @@ try {
       assert.equal(activityCalls.length, 1, "only her own overlay opens the work list");
       host.setAttention({ running: 0, needsAction: 0, unread: 0 });
       assert.equal(latestState(win).attention, undefined, "nothing to show hides the badge");
+      assert.equal(win.shows, originalShows, "badge updates must not re-show a visible panel");
+      assert.equal(win.raises, originalRaises, "badge updates must not reorder native windows");
       break;
     }
     case "menu-resize-and-dock-reach-presence": {

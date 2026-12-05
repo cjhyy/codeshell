@@ -1855,11 +1855,28 @@ export class AgentServer {
               : {}),
           } satisfies StreamEvent;
           this.observeSessionStream(sid, userMessageEvent);
-          this.notify(Methods.StreamEvent, { sessionId: sid, event: userMessageEvent });
+          this.notify(Methods.StreamEvent, {
+            sessionId: sid,
+            requestId: req.id,
+            event: userMessageEvent,
+          });
         }
         start.signal.throwIfAborted();
+        const leaderId = params.clientMessageId;
         const run = session.enqueueTurn(params.task, {
           ...runOptions(params, () => session.getGoal()),
+          ...(params.notifySteerReady === true && typeof leaderId === "string"
+            ? {
+                onSteerReady: () => {
+                  if (session.matchesActiveTurn(leaderId))
+                    this.notify(Methods.SteerReady, {
+                      requestId: req.id,
+                      sessionId: sid,
+                      clientMessageId: leaderId,
+                    });
+                },
+              }
+            : {}),
           cwd: params.cwd,
           workspaceContext: params.workspaceContext,
           displayText: displayText || undefined,
@@ -1871,7 +1888,7 @@ export class AgentServer {
           onStream: (event: StreamEvent) => {
             acceptance.observe(event);
             this.observeSessionStream(sid, event);
-            this.notify(Methods.StreamEvent, { sessionId: sid, event });
+            this.notify(Methods.StreamEvent, { sessionId: sid, requestId: req.id, event });
           },
           clientMessageId:
             typeof params.clientMessageId === "string" ? params.clientMessageId : undefined,
@@ -1909,6 +1926,7 @@ export class AgentServer {
           text: result.text,
           reason: result.reason,
           ...(result.completionKind ? { completionKind: result.completionKind } : {}),
+          ...(result.modelStop ? { modelStop: result.modelStop } : {}),
           sessionId: result.sessionId ?? sid,
           turnCount: result.turnCount,
           usage: result.usage,
@@ -2035,7 +2053,11 @@ export class AgentServer {
     const streamToClient = (raw: StreamEvent) => {
       const event = withRunTrigger(raw, "user");
       acceptance.observe(event);
-      this.notify(Methods.StreamEvent, { sessionId: params.sessionId ?? "", event });
+      this.notify(Methods.StreamEvent, {
+        sessionId: params.sessionId ?? "",
+        requestId: req.id,
+        event,
+      });
     };
 
     // TodoWrite emits task_update directly through ToolContext.streamCallback;
@@ -2094,6 +2116,7 @@ export class AgentServer {
         text: result.text,
         reason: result.reason,
         ...(result.completionKind ? { completionKind: result.completionKind } : {}),
+        ...(result.modelStop ? { modelStop: result.modelStop } : {}),
         sessionId: result.sessionId,
         turnCount: result.turnCount,
         usage: result.usage,
@@ -3124,7 +3147,25 @@ export class AgentServer {
     const params = (req.params ?? {}) as unknown as QueryParams;
     // Global queries use a detached manager-owned engine; session queries still
     // resolve their exact owner through the unchanged resolver below.
-    const engine = this.legacyEngine ?? this.detachedQueryEngine();
+    if (
+      !this.legacyEngine &&
+      this.chatManager?.hasDynamicComposition &&
+      !params.sessionId &&
+      (params.type === "tools" || params.type === "hooks" || !builtinQueryHandlers.has(params.type))
+    ) {
+      return this.chatManager.withQueryComposition(
+        () => this.detachedQueryEngine()!,
+        (engine) => this.answerQuery(req, params, engine),
+      );
+    }
+    return this.answerQuery(req, params, this.legacyEngine ?? this.detachedQueryEngine());
+  }
+
+  private async answerQuery(
+    req: RpcRequest,
+    params: QueryParams,
+    engine: Engine | null,
+  ): Promise<void> {
     const handler = builtinQueryHandlers.get(params.type);
     if (handler) {
       const getChatManager = () => this.chatManager;

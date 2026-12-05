@@ -57,6 +57,10 @@ function Fixture(){
  const running=state.scene==='running'||state.scene==='failed-running'||state.scene==='approval';
  const paused=state.scene==='paused'?'stopped':state.scene==='failed-running'?'failed':undefined;
  const queueEntries=state.scene==='empty'||state.scene==='idle'?[]:entries(paused);
+ if(state.scene==='reconciled') {
+   queueEntries[0].status='draft';
+   queueEntries[1].status='draft';
+ }
  const queueState={target:state.room?{kind:'room',roomId:'room-1'}:{kind:'session',sessionId:'s-1'},epoch:'e',revision:1,...(paused?{paused}:{}),entries:queueEntries};
  const app={status:'online',sessions:[],activeSessionId:'s-1',chat:{run:running?'running':'idle'},approvals:[],loading:{roomHistory:false,sessionHistory:false,rooms:false},ccRoomModelSelection:true,setCcRoomModel:noop,runtimeModels:[{key:'claude-code/owned',kind:'claude-code',provider:'claude-code',label:'Owned Claude model'}],turnQueueSupported:true,turnQueue:queueState,setCcRoomPermissionMode:noop,permissionMode:'default',setPermissionMode:noop,activeRoomId:state.room?'room-1':undefined,activeRoom:state.room?{id:'room-1',name:'Claude Code · repo',cwd:'/repo',kind:'claude-code',permissionMode:'default',open:true,observing:false}:undefined,leaveRoom:noop,outputHistoryFailed:false};
  const controller={panelSessionId:undefined,host:'desktop',workspaceApi:true,connection:'open',activeId:'s-1',chat:{items:state.scene==='empty'?[]:items,run:running?'running':'idle'},sessions:[],workspaceCwd:'/repo',workspaceName:'repo',workspaceKey:'repo',title:'移动端布局检查',configuration:null,configurationVersion:0,sessionsVersion:0,draft:state.draft,files:[],uploading:false,uploadBusy:false,hasUnsent:false,uncertain:false,running,localDrafts:[],approvals:[],approvalCount:()=>0,approvalContent:null,error:state.scene==='failed-running'?'队首消息未执行：请选择有效的外部运行时模型。':'',clearError:noop,setDraft:draft=>setState(current=>({...current,draft})),removeFile:noop,selectSession:noop,newSession:noop,send:()=>{window.actions.push(['send',state.draft]);setState(current=>({...current,draft:''}));return true},stop:()=>window.actions.push(['stop']),addFiles:noop,cameraAttachments:true,refreshSessions:noop,refreshConfiguration:noop,onAuthLost:noop,
@@ -224,6 +228,12 @@ try {
         ["resume"],
         ["clear"],
       ]);
+      await page.evaluate(() => window.scene({ scene: "reconciled" }));
+      const resend = page.getByRole("button", { name: "重新发送", exact: true });
+      await resend.first().waitFor({ state: "visible" });
+      assert.equal(await resend.count(), 1);
+      await resend.click();
+      assert.deepEqual(await page.evaluate(() => window.actions.splice(0)), [["retry", "q1"]]);
       await context.close();
     }
   assert.deepEqual(errors, []);

@@ -26,6 +26,8 @@ function shellItemKey(item: ShellWorkItem): string {
   return `${item.sourceSession.sessionId}:${item.shell.shellId}`;
 }
 
+const EMPTY_ITEMS: BackgroundWorkInfo[] = [];
+
 /**
  * Unified background-work panel. Lists ALL background
  * work, grouped by kind: background shells (Bash run_in_background), background
@@ -45,12 +47,15 @@ function shellItemKey(item: ShellWorkItem): string {
 export function BackgroundShellPanel({
   sessionId,
   active = true,
+  target,
 }: {
   sessionId: string | null;
+  target?: { kind: string; id: string };
   active?: boolean;
 }) {
   const { t } = useT();
-  const [items, setItems] = useState<BackgroundWorkInfo[]>([]);
+  const [loadedItems, setItems] = useState<BackgroundWorkInfo[] | null>(null);
+  const items = loadedItems ?? EMPTY_ITEMS;
   const [selected, setSelected] = useState<string | null>(null);
   // Which finished job's result detail is expanded (click to toggle).
   const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
@@ -80,8 +85,8 @@ export function BackgroundShellPanel({
   }, []);
 
   useEffect(() => {
-    setItems([]);
-    setExpandedJobId(null);
+    setItems(null);
+    setExpandedJobId(target?.kind === "job" ? target.id : null);
     setError(null);
     setRefreshing(false);
     clearSelection();
@@ -90,7 +95,7 @@ export function BackgroundShellPanel({
       outputRequestRef.current += 1;
       manualRequestRef.current = null;
     };
-  }, [sessionId, clearSelection]);
+  }, [sessionId, clearSelection, target]);
 
   const refresh = useCallback(async () => {
     if (sessionRef.current !== sessionId) return;
@@ -100,9 +105,23 @@ export function BackgroundShellPanel({
       return;
     }
     try {
-      const res = await window.codeshell.listBackgroundWork(sessionId, { scope: "all" });
+      const res = await window.codeshell.listBackgroundWork(sessionId, {
+        scope: target ? "session" : "all",
+      });
       if (listRequestRef.current !== request || sessionRef.current !== sessionId) return;
-      const next = res?.items ?? [];
+      const rows = res?.items ?? [];
+      const next = target
+        ? rows.filter((row) => {
+            if (row.sourceSession.sessionId !== sessionId || row.kind !== target.kind) return false;
+            const id =
+              row.kind === "job"
+                ? row.jobId
+                : row.kind === "subagent"
+                  ? row.agentId
+                  : row.shell.shellId;
+            return id === target.id;
+          })
+        : rows;
       setItems(next);
       // The selected shell may have vanished (worker recycled / shell reaped) —
       // drop its now-stale selection + output so the body doesn't keep showing a
@@ -119,7 +138,7 @@ export function BackgroundShellPanel({
       clearSelection();
       setError(String(e instanceof Error ? e.message : e));
     }
-  }, [sessionId, clearSelection]);
+  }, [sessionId, clearSelection, target]);
 
   // Manual refresh from the top button — spins the icon until the fetch settles
   // so the click has visible feedback. Guards against a double-spin if clicked
@@ -192,6 +211,21 @@ export function BackgroundShellPanel({
     setOutput(null);
     void fetchOutput(item.sourceSession.sessionId, item.shell.shellId, true);
   };
+
+  useEffect(() => {
+    if (target?.kind !== "shell") return;
+    const item = items.find(
+      (row): row is ShellWorkItem =>
+        row.kind === "shell" &&
+        row.shell.shellId === target.id &&
+        row.sourceSession.sessionId === sessionId,
+    );
+    if (!item || selectedRef.current === shellItemKey(item)) return;
+    selectedRef.current = shellItemKey(item);
+    setSelected(selectedRef.current);
+    setOutput(null);
+    void fetchOutput(item.sourceSession.sessionId, item.shell.shellId, true);
+  }, [items, target, sessionId, fetchOutput]);
 
   // Split into the three categories once per items change.
   const shells = useMemo(
@@ -303,8 +337,18 @@ export function BackgroundShellPanel({
       {total === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-1 text-muted-foreground">
           <Terminal className="h-6 w-6" />
-          <div className="text-xs">{t("panels.shells.none")}</div>
-          <div className="text-[11px]">{t("panels.shells.noneHint")}</div>
+          <div className="text-xs">
+            {t(
+              !loadedItems
+                ? "panels.common.loading"
+                : target
+                  ? "msg.goal.waitingTaskUnavailable"
+                  : "panels.shells.none",
+            )}
+          </div>
+          {loadedItems && !target && (
+            <div className="text-[11px]">{t("panels.shells.noneHint")}</div>
+          )}
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-auto">
@@ -430,7 +474,7 @@ export function BackgroundShellPanel({
                           {statusLabel}
                         </span>
                       </div>
-                      {isOpen && (
+                      {expandable && isOpen && (
                         <div className="border-t border-border/60 bg-muted/30">
                           {changed.length > 0 && (
                             <ul className="m-0 list-none px-2 py-1.5 text-[11px] text-muted-foreground">

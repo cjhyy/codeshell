@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Script } from "node:vm";
 import { build } from "esbuild";
 import {
@@ -9,8 +10,9 @@ import {
   puppeteerExtensionCspPlugin,
 } from "./puppeteer-extension-csp.js";
 
-const functionModulePath = createRequire(import.meta.url).resolve(
-  "puppeteer-core/lib/esm/puppeteer/util/Function.js",
+// The retired extension regression replays the published 23.7.1 serializer.
+const functionModulePath = fileURLToPath(
+  new URL("./__fixtures__/puppeteer-23.7.1/util/Function.js", import.meta.url),
 );
 const dependency = readFileSync(functionModulePath, "utf8");
 const modernCspMessage =
@@ -29,6 +31,17 @@ function serializer(source: string, cspMessage?: string): (fn: unknown) => strin
       : {},
   );
 }
+
+test("the desktop serializer handles arrows and method shorthand with string compilation disabled", () => {
+  const installedPath = createRequire(import.meta.url).resolve(
+    "puppeteer-core/internal/util/Function.js",
+  );
+  const installed = readFileSync(installedPath, "utf8").replace(/^export /gm, "");
+  const values = new Script(
+    `${installed}\n[stringifyFunction(() => 3), stringifyFunction({ value() { return 4; } }.value)]`,
+  ).runInNewContext({}, { contextCodeGeneration: { strings: false, wasm: false } }) as string[];
+  expect(values.map((value) => new Script(`(${value})()`).runInNewContext())).toEqual([3, 4]);
+});
 
 describe("Puppeteer extension CSP backport", () => {
   test("repairs the captured Chrome 145/149 CSP failure in the actual pinned serializer", () => {

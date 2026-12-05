@@ -22,6 +22,7 @@ import { CONTRACTS } from "./contracts.js";
 // index.internal.ts. Host-assembly surfaces (installer/marketplace/onboarding/
 // updater) moved here in 0.8.
 const expectedRuntimeExportsByPartition = {
+  pluginAuthoring: [],
   externalFileProvenance: ["sanitizeExternalChangedFilesProvenance", "sanitizeGitBlobRef"],
   configuredTextModels: [
     "configuredTextModelSnapshot",
@@ -124,6 +125,7 @@ const expectedRuntimeExportsByPartition = {
     "validateWorkspaceContext",
     "workspacePrimaryRoot",
   ],
+  panelRuntime: ["inspectRuntimePanelApp"],
   settingsRecovery: [
     "inspectProjectSettingsRecovery",
     "repairProjectSettings",
@@ -136,6 +138,7 @@ const expectedRuntimeExportsByPartition = {
     "MemoryOrchestrator",
     "MEMORY_CLOSURE_IDLE_MS",
     "planMemoryClosure",
+    "withMemoryClosureLease",
     "auxCachedRequest",
     "isEphemeralSessionState",
     "sanitizeContent",
@@ -218,6 +221,7 @@ const expectedRuntimeExportsByPartition = {
     "listBackgroundWorkForUI",
     "isBackgroundWorkChange",
     "observeBackgroundWorkChange",
+    "reportBackgroundWorkChange",
     "cancelBackgroundWorkForUI",
     "findActiveBackgroundJobForExternalSession",
     "markBackgroundJobInterruptedForUI",
@@ -329,7 +333,9 @@ const expectedRuntimeExportsByPartition = {
     "computeEffectiveDisabledLists",
   ],
   hostAssembly: [
+    "composeRunSystemPrompt",
     "validatePluginComposerSvg",
+    "pluginHookDiagnostics",
     "installPluginFromPath",
     "installPluginFromSource",
     "installPluginFromNpm",
@@ -388,6 +394,7 @@ const expectedRuntimeExports = Object.values(expectedRuntimeExportsByPartition).
 // (Representative sample across the removed @internal partitions.)
 const hostOnlySamples = [
   ...expectedRuntimeExportsByPartition.configuredTextModels,
+  ...expectedRuntimeExportsByPartition.panelRuntime,
   "USER_DECISION_TIMEOUT_MS",
   "McpProbeConnectionError",
   "createMcpProbeConnection",
@@ -397,6 +404,7 @@ const hostOnlySamples = [
   ...expectedRuntimeExportsByPartition.linkHostServices,
   ...expectedRuntimeExportsByPartition.sessionUsageAccounting,
   ...expectedRuntimeExportsByPartition.sessionContextPrivacy,
+  "composeRunSystemPrompt",
   "acquireWorkspaceWriteLock",
   "backupOutputJournal",
   "restoreOutputJournalBackup",
@@ -438,6 +446,7 @@ const hostOnlySamples = [
   "listBackgroundWorkForUI",
   "isBackgroundWorkChange",
   "observeBackgroundWorkChange",
+  "reportBackgroundWorkChange",
   "cancelBackgroundWorkForUI",
   "findActiveBackgroundJobForExternalSession",
   "markBackgroundJobInterruptedForUI",
@@ -464,6 +473,7 @@ const hostOnlySamples = [
   "computeEffectiveDisabledLists",
   "installPluginFromPath",
   "validatePluginComposerSvg",
+  "pluginHookDiagnostics",
   "installPlugin",
   "previewLocalPlugin",
   "uninstallPluginByName",
@@ -530,6 +540,15 @@ const sourcePublicRuntimeContract = [
 ] as const;
 
 describe("core public/internal export contract", () => {
+  it("keeps plugin authoring on its CLI tooling entry", async () => {
+    const authoring = await import("@cjhyy/code-shell-core/internal/plugin-authoring");
+    expect(Object.keys(authoring).sort()).toEqual([
+      "developAuthorPlugin",
+      "initNativePlugin",
+      "replayAuthorPluginHook",
+      "validateAuthorPlugin",
+    ]);
+  });
   it("keeps the stable public API without host process state", () => {
     expect(publicApi.Engine).toBeDefined();
     expect(publicApi.createServer).toBeDefined();

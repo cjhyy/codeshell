@@ -1,3 +1,4 @@
+import { inProcessControl } from "../__fixtures__/in-process-external-runtime.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,11 +10,7 @@ import {
 } from "@cjhyy/code-shell-core/extension";
 import type { ExternalRuntimeSessionOptions } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { ExternalRuntimeService } from "../external-runtime-service.js";
-import {
-  ExternalRuntimeMirror,
-  inProcessControl,
-  type ExternalRuntimeControl,
-} from "../external-runtime-control.js";
+import { ExternalRuntimeMirror, type ExternalRuntimeControl } from "../external-runtime-control.js";
 import { ExternalRuntimeMainCallbacks } from "../external-runtime-main-callbacks.js";
 import { createPetExternalRuntime } from "./pet-external-runtime.js";
 import { readExternalRuntimeBinding } from "../external-runtime-state.js";
@@ -42,6 +39,13 @@ beforeEach(() => {
   const authorities = new ExternalRuntimeMainCallbacks();
   service = new ExternalRuntimeService({
     featureFlags: () => flags,
+    mimiTools: () => ({
+      readNotice: async (id, action) => {
+        expect(id).toBe("pet-external");
+        expect(action).toBe("pet.notices.query");
+        return { notices: [{ title: "fixture notice" }] };
+      },
+    }),
     mainCallbacks: authorities,
     registerSession: () => {},
     releaseSession: () => {},
@@ -83,7 +87,7 @@ beforeEach(() => {
   });
   const mirror = new ExternalRuntimeMirror();
   service.subscribeViews((id, view) => mirror.apply(id, view));
-  control = inProcessControl(service, 1, mirror, authorities);
+  control = inProcessControl(service, 1, authorities);
   adapter = createPetExternalRuntime({ service: () => control, cwd });
 });
 afterEach(async () => {
@@ -147,6 +151,41 @@ describe("actual external Mimi runtime composition", () => {
       expect(starts[0]!.mimiHost).toBe(true);
       expect(memoryCalls).toBe(0);
       expect(new SessionManager().readSessionState("pet-external")?.kind).toBe("pet");
+    },
+  );
+
+  test.each(["codex/gpt-6.1-sol", "claude-code/sonnet"])(
+    "%s reads owner notices and defers changes to the dispatcher",
+    async (model) => {
+      body = async (host) => {
+        const names = host.listTools().map((tool) => tool.name);
+        expect(names).toEqual(
+          expect.arrayContaining([
+            "Notices",
+            "Triggers",
+            "ManageTrigger",
+            "DelegatedTasks",
+            "NotificationSettings",
+          ]),
+        );
+        expect(names).not.toContain("RequestMimiDelivery");
+        const notices = await host.execute({ id: "read", name: "Notices", input: { limit: 2 } });
+        expect(notices.isError).not.toBe(true);
+        expect(JSON.stringify(notices)).toContain("fixture notice");
+        const change = await host.execute({
+          id: "change",
+          name: "NotificationSettings",
+          input: { action: "update", snooze: { minutes: 30 } },
+        });
+        expect(change.isError).not.toBe(true);
+      };
+      const input = params(undefined, model);
+      input.profileParams.hostActions.push("noticeTriggerMutation", "notificationSettingsMutation");
+      const result = await adapter.run(input);
+      if (!result.ok) throw new Error(result.message);
+      expect(result.result.extensions?.pet).toMatchObject({
+        hostActions: [{ kind: "notificationSettingsMutation" }],
+      });
     },
   );
 

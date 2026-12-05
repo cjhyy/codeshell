@@ -4,6 +4,7 @@ import { MessageChannel } from "node:worker_threads";
 import { nodePrivatePort } from "../native-peer.js";
 import { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import { ExternalProjectTrust } from "./external-project-trust.js";
+import { HostedExternalRuntimeScopes } from "./external-runtime-scopes.js";
 import { HostedExternalRuntimePorts } from "./external-runtime-port.js";
 import {
   NativeExternalRuntimePorts,
@@ -42,7 +43,13 @@ function fixture(
         history.push(["ask", session, request]);
         return { approved: true, scope: "once" };
       },
-      mimiTools: () => ({ report: (event) => history.push(["report", event]) }),
+      mimiTools: () => ({
+        report: (event) => history.push(["report", event]),
+        readNotice: async (session, action, args) => {
+          history.push(["notice", session, action, args]);
+          return { notices: [] };
+        },
+      }),
     },
     ...changes,
   };
@@ -51,6 +58,8 @@ function fixture(
   host.bind(id, binding.sessionId, binding.mainRoot, nodePrivatePort(port2));
   return {
     host,
+    main,
+    binding,
     fence,
     trust,
     client: host.get(id),
@@ -71,7 +80,20 @@ test("private control accepts exactly one Main-issued authority id", () => {
     sessionId: "owned",
     mainRoot: "/owned",
   };
+  const released = {
+    type: "owner",
+    sessionId: "owned",
+    webContentsId: null,
+    externalRelease: true,
+  };
+  expect(isDesktopHostControl(released)).toBe(true);
+  expect(isDesktopHostControl({ ...released, externalRelease: "yes" })).toBe(false);
+  expect(isDesktopHostControl({ ...released, webContentsId: 7 })).toBe(false);
   expect(isDesktopHostControl(msg)).toBe(true);
+  expect(isDesktopHostControl({ type: "external-runtime-control-port" })).toBe(true);
+  expect(isDesktopHostControl({ type: "external-runtime-control-port", sessionId: "other" })).toBe(
+    false,
+  );
   for (const other of [
     { ...msg, sessionId: "../other" },
     { ...msg, mainRoot: "" },
@@ -132,6 +154,8 @@ test("private session authority keeps owner, approval UI and acknowledgements sc
       args: { action: "list" },
       sessionId: "other",
     });
+    expect(await turn.readNotice("pet.notices.query", { limit: 1 })).toEqual({ notices: [] });
+    expect(a.history).toContainEqual(["notice", "a", "pet.notices.query", { limit: 1 }]);
     await turn.report({
       reportId: "r",
       message: "finished",
@@ -351,4 +375,163 @@ test("trust revocation rejects an in-flight durable read and overlapping writes 
   expect(await session.capture().trusted()).toBe(false);
   expect(reads).toBe(2);
   session.release();
+});
+
+test("native provider declarations come from the pinned Main session and presentation expires with its turn", async () => {
+  const presented: string[] = [];
+  const f = fixture("offer-owner", {
+    nativePolicy: {
+      offer: () => ({ servers: [], instructions: "native feature", gatedTools: [] }),
+      presentClaude: (id, prompt) => {
+        presented.push(id);
+        return { toolName: prompt.toolName, onceOnly: true };
+      },
+      presentCodex: (id, card) => {
+        presented.push(id);
+        return card;
+      },
+    },
+  });
+  try {
+    await f.client.readAuthority();
+    expect(await f.client.nativeOffer()).toMatchObject({ instructions: "native feature" });
+    await f.client.register();
+    const lease = f.server.beginTurn();
+    const turn = f.client.forTurn(lease.id);
+    expect(await turn.presentClaude({ toolName: "pick", input: {} })).toMatchObject({
+      onceOnly: true,
+    });
+    expect(await turn.presentCodex({ toolName: "pick", sessionId: "other" })).toMatchObject({
+      sessionId: "offer-owner",
+    });
+    const card = await turn.presentClaude({ toolName: "pick", input: {} });
+    await turn.requestApproval(card);
+    expect(f.history).toContainEqual([
+      "ask",
+      "offer-owner",
+      expect.objectContaining({ toolName: "pick", onceOnly: true }),
+    ]);
+    lease.finish();
+    await rejects(turn.presentCodex({ toolName: "pick" }), /expired/);
+    expect(presented).toEqual(["offer-owner", "offer-owner", "offer-owner"]);
+  } finally {
+    f.close();
+  }
+});
+
+test("Host can open only one physical turn and aborting it retires its native effects", async () => {
+  const f = fixture("physical");
+  const controller = new AbortController();
+  try {
+    await rejects(f.client.openTurn(controller.signal), /not registered/);
+    await f.client.register();
+    const finish = await f.client.openTurn(controller.signal);
+    const old = f.client.currentTurn();
+    await rejects(f.client.openTurn(controller.signal), /already active/);
+    expect(await old.requestApproval({ toolName: "Read" })).toMatchObject({ approved: true });
+    controller.abort();
+    expect(() => f.client.currentTurn()).toThrow(/no admitted/);
+    await finish();
+    await rejects(old.requestApproval({ toolName: "Read" }), /expired/);
+    const endNext = await f.client.openTurn(new AbortController().signal);
+    await finish();
+    expect(await f.client.currentTurn().requestApproval({ toolName: "Read" })).toMatchObject({
+      approved: true,
+    });
+    await endNext();
+  } finally {
+    f.close();
+  }
+});
+
+test("overlapping admissions keep the incumbent window, physical turn and release order", async () => {
+  const f = fixture("owned");
+  const events: string[] = [];
+  const scopes = new HostedExternalRuntimeScopes(f.host, async () => {
+    events.push("drain");
+  });
+  const request = {
+    kind: "codex" as const,
+    sessionId: "owned",
+    cwd: f.binding.cwd,
+    mainRoot: f.binding.mainRoot,
+    ownerWebContentsId: 17,
+  };
+  const candidate = () => {
+    const pair = new MessageChannel();
+    const id = crypto.randomUUID();
+    const native = f.main.open(f.binding, nodePrivatePort(pair.port1), true);
+    const bound = native.waitUntilBound();
+    f.host.bind(id, "owned", request.mainRoot, nodePrivatePort(pair.port2));
+    return { id, bound };
+  };
+  try {
+    await f.server.waitUntilBound();
+    await rejects(
+      scopes.withStart("owned", { ...request, sessionId: "foreign" }, async () => {}),
+      /match/,
+    );
+    await scopes.withStart("owned", request, async () => {
+      await scopes.register("owned", request.cwd, 17);
+    });
+    await rejects(
+      scopes.withStart("owned", request, async () => {}),
+      /consumed/,
+    );
+    const releaseOld = await scopes.forSession("owned").port.openTurn(new AbortController().signal);
+    const blocked = candidate();
+    await blocked.bound;
+    await rejects(
+      scopes.withStart(blocked.id, request, () => scopes.register("owned", request.cwd, 17)),
+      /registration/,
+    );
+    expect(scopes.forSession("owned").port).toBe(f.client);
+    await releaseOld();
+    const next = candidate();
+    await next.bound;
+    await scopes.withStart(next.id, request, async () => {
+      await scopes.release("owned");
+      await scopes.register("owned", request.cwd, 17);
+    });
+    expect(scopes.forSession("owned").port).toBe(f.host.get(next.id));
+    await scopes.release("owned");
+    expect(events).toEqual(["drain", "drain"]);
+    expect(f.history.filter((entry) => Array.isArray(entry) && entry[0] === "claim")).toHaveLength(
+      2,
+    );
+    expect(
+      f.history.filter((entry) => Array.isArray(entry) && entry[0] === "release"),
+    ).toHaveLength(2);
+  } finally {
+    f.close();
+  }
+});
+
+test("a delegated worker can request a decision after its parent turn ends until the worker closes", async () => {
+  let drains = 0;
+  const f = fixture("owned", {}, async () => {
+    drains++;
+  });
+  try {
+    await f.client.readAuthority();
+    await f.client.register();
+    const finish = await f.client.openTurn(new AbortController().signal);
+    const worker = await f.client.openDelegatedApprovalScope(async ({ toolName, args, signal }) =>
+      f.client.approval().requestApproval({ toolName, args }, signal),
+    );
+    await finish();
+    expect(() => f.client.currentTurn()).toThrow();
+    const input = { toolName: "shell", args: { command: "fixture" }, reason: "owned worker" };
+    expect(await worker.request(input)).toMatchObject({ approved: true });
+    expect(drains).toBe(1);
+    worker.close();
+    expect(() => worker.request(input)).toThrow(/expired/);
+    await rejects(
+      f.client.openDelegatedApprovalScope(async () => ({ approved: true })),
+      /turn/,
+    );
+    expect(f.history.filter((row) => Array.isArray(row) && row[0] === "ask")).toHaveLength(1);
+  } finally {
+    f.close();
+  }
 });

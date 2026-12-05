@@ -13,12 +13,19 @@ import {
   openSync,
   readFileSync,
   readSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname } from "node:path";
 import { createHash } from "node:crypto";
 import { nanoid } from "nanoid";
-import type { TranscriptEvent, TranscriptEventType, Message, ContentBlock } from "../types.js";
+import type {
+  ArchiveAnchors,
+  TranscriptEvent,
+  TranscriptEventType,
+  Message,
+  ContentBlock,
+} from "../types.js";
 import type { EngineResult } from "../engine/types.js";
 import { logger } from "../logging/logger.js";
 import {
@@ -48,6 +55,8 @@ import {
   readAppendEvents,
   withVerifiedAppend,
 } from "./transcript-append.js";
+
+import { parseTranscriptLines, type TranscriptRunCache } from "./transcript-run-cache.js";
 
 const openedTranscript = Symbol("opened transcript");
 
@@ -350,7 +359,7 @@ export class Transcript {
     mkdirSync(dirname(filePath), { recursive: true });
     if (!existsSync(filePath)) {
       writeFileSync(filePath, "", { encoding: "utf-8", mode: 0o600 });
-    } else if (process.platform !== "win32") {
+    } else if (process.platform !== "win32" && (statSync(filePath).mode & 0o7777) !== 0o600) {
       // Tighten transcripts created by older releases on first use.
       chmodSync(filePath, 0o600);
     }
@@ -511,7 +520,7 @@ export class Transcript {
   }
 
   private appendDurableContextEvent(
-    type: "context_note" | "context_checkpoint",
+    type: "context_note" | "context_checkpoint" | "range_archive",
     data: Record<string, unknown>,
   ): TranscriptEvent | undefined {
     // A missing earlier event makes a durable cursor unreliable, even when
@@ -694,19 +703,14 @@ export class Transcript {
    * beginning". Idempotent on segmentId so a crash-replayed closure cannot
    * double-archive.
    */
-  appendRangeArchive(data: {
-    summary: string;
-    toClientMessageId: string;
-    fromClientMessageId?: string;
-    segmentId?: string;
-  }): TranscriptEvent | undefined {
+  appendRangeArchive(data: ArchiveAnchors & { summary: string }): TranscriptEvent | undefined {
     if (
       data.segmentId &&
       this.events.some((e) => e.type === "range_archive" && e.data.segmentId === data.segmentId)
     ) {
       return undefined;
     }
-    return this.append("range_archive", { ...data });
+    return this.appendDurableContextEvent("range_archive", { ...data });
   }
 
   appendError(error: string, details?: Record<string, unknown>): TranscriptEvent {
@@ -1253,21 +1257,11 @@ export class Transcript {
     };
   }
 
-  static loadFromFile(filePath: string): Transcript {
+  static loadFromFile(filePath: string, runCache?: TranscriptRunCache): Transcript {
     const transcript = new Transcript(filePath);
     if (!existsSync(filePath)) return transcript;
-
-    const content = readFileSync(filePath, "utf-8");
-    const lines = content.split("\n").filter((l) => l.trim());
-
-    const events: TranscriptEvent[] = [];
-    for (const line of lines) {
-      try {
-        events.push(JSON.parse(line) as TranscriptEvent);
-      } catch {
-        // Skip malformed lines
-      }
-    }
+    const events =
+      runCache?.read(filePath) ?? parseTranscriptLines(readFileSync(filePath, "utf-8"));
     transcript.loadEvents(events);
 
     // Repair pairing on load
@@ -1444,6 +1438,9 @@ function isEngineResultReceipt(value: unknown): value is EngineResult {
       result.completionKind === "background_wait" ||
       result.completionKind === "goal_control_stop" ||
       result.completionKind === "limit_stop") &&
+    (result.modelStop === undefined ||
+      result.modelStop === "refused" ||
+      result.modelStop === "filtered") &&
     typeof result.sessionId === "string" &&
     typeof result.turnCount === "number" &&
     Number.isSafeInteger(result.turnCount) &&

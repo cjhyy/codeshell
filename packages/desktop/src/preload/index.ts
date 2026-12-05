@@ -1,3 +1,4 @@
+import type { WorkbenchEdits, WorkbenchEdit } from "../shared/workbench-edits.js";
 import { createCcRoomReads } from "./cc-room-reads.js";
 import { createConfigurationReads } from "./configuration-reads.js";
 import { DesktopHostIpc } from "../shared/desktop-host-protocol";
@@ -33,6 +34,7 @@ import {
  * dispatch via ChatSessionManager.
  */
 
+import type { ExternalWorkbenchMethod } from "../shared/external-runtime-rpc";
 import { normalizeStreamEnvelope } from "../shared/stream-envelope";
 import { contextBridge, ipcRenderer, webFrame, webUtils, type IpcRendererEvent } from "electron";
 import {
@@ -544,7 +546,35 @@ const desktopHost =
       )
     : undefined;
 
+const externalLegacyChannels = {
+  "external/available": "externalRuntime:available",
+  "external/models": "externalRuntime:models",
+  "external/start": "externalRuntime:start",
+  "external/send": "externalRuntime:send",
+  "external/interrupt": "externalRuntime:interrupt",
+  "external/answerRunningGoal": "externalRuntime:answerRunningGoal",
+  "external/yieldGoal": "externalRuntime:yieldGoal",
+  "external/stop": "externalRuntime:stop",
+} satisfies Record<ExternalWorkbenchMethod, string>;
+
+function externalRequest<T>(
+  method: ExternalWorkbenchMethod,
+  params: Record<string, unknown>,
+  ...legacyArgs: unknown[]
+): Promise<T> {
+  const legacy = () => ipcRenderer.invoke(externalLegacyChannels[method], ...legacyArgs);
+  return desktopHost ? desktopHost.externalRuntime<T>(method, params, legacy) : legacy();
+}
+
 const configurationHost = desktopHostRoutes.configuration === "host" ? desktopHost : undefined;
+function writeWorkbench<K extends WorkbenchEdit>(
+  method: K,
+  input: WorkbenchEdits[K]["input"],
+  legacy: () => Promise<WorkbenchEdits[K]["result"]>,
+) {
+  return configurationHost ? configurationHost.writeWorkbench(method, input, legacy) : legacy();
+}
+
 function routeTerminal<K extends keyof TerminalCommands>(
   method: K,
   params: TerminalCommands[K]["input"],
@@ -661,6 +691,7 @@ contextBridge.exposeInMainWorld("codeshell", {
       (id) => rpc("agent/cancel", { sessionId: id }),
       sessionId,
       options,
+      (id, flags) => externalRequest("external/interrupt", { sessionId: id, ...flags }, id, flags),
     ),
   /**
    * Steer an in-flight run: queue a user message that the running turn loop
@@ -984,25 +1015,29 @@ contextBridge.exposeInMainWorld("codeshell", {
   undoTurn: (sessionId: string) => ipcRenderer.invoke("files:undoTurn", sessionId),
   redoTurn: (sessionId: string) => ipcRenderer.invoke("files:redoTurn", sessionId),
   saveMemory: (input: Parameters<CodeshellApi["saveMemory"]>[0]) =>
-    ipcRenderer.invoke("memory:save", input),
-  deleteMemory: (level: string, scope: string, name: string, cwd?: string, profileName?: string) =>
-    ipcRenderer.invoke("memory:delete", level, scope, name, cwd, profileName),
+    writeWorkbench("memory/save", input, () => ipcRenderer.invoke("memory:save", input)),
+  deleteMemory: (level: import("./types").MemoryLevel, scope: import("./types").MemoryScope, name: string, cwd?: string, profileName?: string) =>
+    writeWorkbench("memory/delete", { level, scope, name, cwd, profileName }, () => ipcRenderer.invoke("memory:delete", level, scope, name, cwd, profileName)),
   // 审批门 (pending global memories)
-  approvePendingMemory: (name: string) => ipcRenderer.invoke("memory:pending:approve", name),
-  demotePendingMemory: (name: string) => ipcRenderer.invoke("memory:pending:demote", name),
-  rejectPendingMemory: (name: string) => ipcRenderer.invoke("memory:pending:reject", name),
+  approvePendingMemory: (name: string) => writeWorkbench("memory/approve", { name }, () => ipcRenderer.invoke("memory:pending:approve", name)),
+  demotePendingMemory: (name: string) => writeWorkbench("memory/demote", { name }, () => ipcRenderer.invoke("memory:pending:demote", name)),
+  rejectPendingMemory: (name: string) => writeWorkbench("memory/reject", { name }, () => ipcRenderer.invoke("memory:pending:reject", name)),
   promoteMemoryToGlobal: (cwd: string, name: string) =>
-    ipcRenderer.invoke("memory:promote", cwd, name),
-  runDream: (level: string, cwd?: string) => ipcRenderer.invoke("memory:dream", level, cwd),
+    writeWorkbench("memory/promote", { cwd, name }, () => ipcRenderer.invoke("memory:promote", cwd, name)),
+  runDream: (level: "user" | "project", cwd?: string) =>
+    writeWorkbench("memory/dream", { level, cwd }, () => ipcRenderer.invoke("memory:dream", level, cwd)),
   /** Authoritative no-repo conversation cwd (~/.code-shell/no-repo) from main.
    *  Renderer must use this, never recompute homedir() itself. */
   noRepoCwd: (): Promise<string> => ipcRenderer.invoke("no-repo:cwd"),
-  updateSettings: (scope: "user", patch: Record<string, unknown>) =>
-    ipcRenderer.invoke("settings:set", scope, patch),
-  updateConfigurationSettings: (
-    target: RendererConfigurationTarget,
-    patch: Record<string, unknown>,
-  ) => ipcRenderer.invoke("settings:setConfiguration", target, patch),
+  updateSettings: async (scope: "user", patch: Record<string, unknown>) => {
+    if (scope !== "user") throw new Error("settings:set is user-scoped");
+    const legacy = () => ipcRenderer.invoke("settings:set", scope, patch);
+    return configurationHost ? configurationHost.patchSettings({ scope, patch }, legacy) : legacy();
+  },
+  updateConfigurationSettings: (target: RendererConfigurationTarget, patch: Record<string, unknown>) => {
+    const legacy = () => ipcRenderer.invoke("settings:setConfiguration", target, patch);
+    return configurationHost ? configurationHost.patchSettings({ scope: "project", target, patch }, legacy) : legacy();
+  },
   setSessionArchived: (id: string, archived: boolean) =>
     ipcRenderer.invoke("sessions:setArchived", id, archived),
   deleteSession: (id: string) => ipcRenderer.invoke("sessions:delete", id),
@@ -1113,12 +1148,20 @@ contextBridge.exposeInMainWorld("codeshell", {
     id: string,
     on: boolean,
     opts?: { scope?: "user" | "project" },
-  ) => ipcRenderer.invoke("capabilities:setEnabled", target, id, on, opts),
+  ) => {
+    const scope = opts?.scope ?? "user";
+    const legacy = () => ipcRenderer.invoke("capabilities:setEnabled", target, id, on, opts);
+    if (scope === "user" && target === null)
+      return writeWorkbench("capabilities/setEnabled", { scope, target, id, on: Boolean(on) }, legacy);
+    if (scope === "project" && target)
+      return writeWorkbench("capabilities/setEnabled", { scope, target, id, on: Boolean(on) }, legacy);
+    return Promise.reject(new Error("Invalid capability scope or target"));
+  },
   setCapabilityOverride: (
     target: RendererConfigurationTarget,
     id: string,
     state: "inherit" | "on" | "off",
-  ) => ipcRenderer.invoke("capabilities:setOverride", target, id, state),
+  ) => writeWorkbench("capabilities/setOverride", { target, id, state }, () => ipcRenderer.invoke("capabilities:setOverride", target, id, state)),
   linkedFileSources: {
     snapshot: (projectId: string) => ipcRenderer.invoke("sources:linkedFiles:snapshot", projectId),
     add: (
@@ -1141,18 +1184,18 @@ contextBridge.exposeInMainWorld("codeshell", {
       ipcRenderer.invoke("sources:collections:delete", id, revision),
   },
   saveSourceCatalog: (definition: import("@cjhyy/code-shell-core").SourceDefinition) =>
-    ipcRenderer.invoke("sources:catalogSave", definition),
-  deleteSourceCatalog: (id: string) => ipcRenderer.invoke("sources:catalogDelete", id),
+    writeWorkbench("sources/save", { definition }, () => ipcRenderer.invoke("sources:catalogSave", definition)),
+  deleteSourceCatalog: (id: string) => writeWorkbench("sources/delete", { id }, () => ipcRenderer.invoke("sources:catalogDelete", id)),
   bindProjectSource: (
     projectId: string,
     binding: import("@cjhyy/code-shell-core").WorkspaceSourceBinding,
-  ) => ipcRenderer.invoke("sources:bindProject", projectId, binding),
+  ) => writeWorkbench("sources/bind", { projectId, binding }, () => ipcRenderer.invoke("sources:bindProject", projectId, binding)),
   unbindProjectSource: (projectId: string, sourceId: string) =>
-    ipcRenderer.invoke("sources:unbindProject", projectId, sourceId),
+    writeWorkbench("sources/unbind", { projectId, sourceId }, () => ipcRenderer.invoke("sources:unbindProject", projectId, sourceId)),
   pickAndUploadProjectSources: (projectId: string) =>
     ipcRenderer.invoke("sources:pickAndUploadProject", projectId),
   deleteProjectUpload: (projectId: string, name: string) =>
-    ipcRenderer.invoke("sources:deleteProjectUpload", projectId, name),
+    writeWorkbench("sources/deleteUpload", { projectId, name }, () => ipcRenderer.invoke("sources:deleteProjectUpload", projectId, name)),
   activateProfile: (target: RendererConfigurationTarget, name: string) =>
     ipcRenderer.invoke("profiles:activate", target, name),
   deactivateProfile: (target: RendererConfigurationTarget) =>
@@ -1359,8 +1402,8 @@ contextBridge.exposeInMainWorld("codeshell", {
   invalidateMcpProbeCache: (name?: string) => ipcRenderer.invoke("mcp:invalidate", name),
   probeSearch: (input: unknown) => ipcRenderer.invoke("search:probe", input),
   probeImage: (input: unknown) => ipcRenderer.invoke("image:probe", input),
-  saveCatalogEntry: (entry: unknown) => ipcRenderer.invoke("catalog:save", entry),
-  deleteCatalogEntry: (id: string) => ipcRenderer.invoke("catalog:delete", id),
+  saveCatalogEntry: (entry: unknown) => writeWorkbench("models/saveEntry", { entry }, () => ipcRenderer.invoke("catalog:save", entry)),
+  deleteCatalogEntry: (id: string) => writeWorkbench("models/deleteEntry", { id }, () => ipcRenderer.invoke("catalog:delete", id)),
   setTrust: (path: string, level: "trusted" | "untrusted") =>
     ipcRenderer.invoke("trust:set", path, level),
   notify: (opts: { title: string; body?: string; subtitle?: string }) =>
@@ -1585,9 +1628,8 @@ contextBridge.exposeInMainWorld("codeshell", {
   // renderer never learns there is a separate backend beyond routing a send.
   externalRuntime: {
     /** Runtime kinds whose binary is installed. Empty when the flag is off. */
-    available: (): Promise<string[]> => ipcRenderer.invoke("externalRuntime:available"),
-    models: (): Promise<ExternalRuntimeModelEntry[]> =>
-      ipcRenderer.invoke("externalRuntime:models"),
+    available: (): Promise<string[]> => externalRequest("external/available", {}),
+    models: (): Promise<ExternalRuntimeModelEntry[]> => externalRequest("external/models", {}),
     /** Start or restart a session on the runtime encoded in `modelKey`. */
     start: (payload: {
       sessionId: string;
@@ -1600,12 +1642,14 @@ contextBridge.exposeInMainWorld("codeshell", {
       developerInstructions?: string;
       workspaceProfile?: string;
     }): Promise<{ kind: string; runtimeSessionId: string | null; tools: string[] }> =>
-      ipcRenderer
-        .invoke("externalRuntime:start", payload)
-        .then((result: { kind: string; runtimeSessionId: string | null; tools: string[] }) => {
-          externalRuntimeSessions.add(payload.sessionId);
-          return result;
-        }),
+      externalRequest<{ kind: string; runtimeSessionId: string | null; tools: string[] }>(
+        "external/start",
+        payload,
+        payload,
+      ).then((result: { kind: string; runtimeSessionId: string | null; tools: string[] }) => {
+        externalRuntimeSessions.add(payload.sessionId);
+        return result;
+      }),
     /** Send one user turn. Resolves when the turn completes. */
     send: (payload: {
       sessionId: string;
@@ -1616,27 +1660,28 @@ contextBridge.exposeInMainWorld("codeshell", {
       clientMessageId?: string;
       attachments?: InputAttachmentMeta[];
     }): Promise<{ ok: boolean; reason?: string; text?: string; streamed?: boolean }> =>
-      ipcRenderer.invoke("externalRuntime:send", payload),
+      externalRequest("external/send", payload, payload),
     interrupt: (sessionId: string): Promise<void> =>
-      ipcRenderer.invoke("externalRuntime:interrupt", sessionId),
+      externalRequest("external/interrupt", { sessionId }, sessionId),
     answerRunningGoal: (
       sessionId: string,
       key: string,
       answer: string,
       clientMessageId?: string,
     ): Promise<boolean> =>
-      ipcRenderer.invoke(
-        "externalRuntime:answerRunningGoal",
+      externalRequest(
+        "external/answerRunningGoal",
+        { sessionId, key, answer, clientMessageId },
         sessionId,
         key,
         answer,
         clientMessageId,
       ),
     yieldGoal: (sessionId: string): Promise<boolean> =>
-      ipcRenderer.invoke("externalRuntime:yieldGoal", sessionId),
+      externalRequest("external/yieldGoal", { sessionId }, sessionId),
     stop: (sessionId: string): Promise<void> => {
       externalRuntimeSessions.delete(sessionId);
-      return ipcRenderer.invoke("externalRuntime:stop", sessionId);
+      return externalRequest("external/stop", { sessionId }, sessionId);
     },
     /** Main-side runtime start/stop for a session (e.g. a Panel App replaced it). */
     onSessionState: (cb: (payload: { sessionId: string; active: boolean }) => void): (() => void) =>
@@ -1709,14 +1754,6 @@ contextBridge.exposeInMainWorld("codeshell", {
     ipcRenderer.invoke("browser-runtime:revoke-built-in", sessionId),
   getBuiltInBrowserRuntimeHandoff: (sessionId: string) =>
     ipcRenderer.invoke("browser-runtime:handoff-status", sessionId),
-  beginChromeBrowserRuntimePairing: (payload: { sessionId: string; label?: string }) =>
-    ipcRenderer.invoke("browser-runtime:chrome-begin-pairing", payload),
-  getChromeBrowserRuntimeStatus: (sessionId: string) =>
-    ipcRenderer.invoke("browser-runtime:chrome-status", sessionId),
-  revokeChromeBrowserRuntime: (sessionId: string) =>
-    ipcRenderer.invoke("browser-runtime:chrome-revoke", sessionId),
-  getChromeBrowserRuntimeInstallation: () =>
-    ipcRenderer.invoke("browser-runtime:chrome-installation"),
   /** From a popout: ask the owner (main window) to remove an anchor by id. */
   sendBrowserAnchorRemove: (anchorId: string) =>
     ipcRenderer.send("browser:anchor-remove", anchorId),

@@ -68,12 +68,21 @@ export interface ShellBusinessOperations extends CookieFileOperations, AgentDefi
   };
   "mimi/records": { input: import("./mimi-records.js").MimiRecordCall; result: unknown };
   "automation/command": { input: CronCommand; result: unknown };
+  "external-runtime/session": {
+    input: import("./external-runtime-rpc.js").ExternalRuntimeRpc;
+    result: import("./external-runtime-rpc.js").ExternalRuntimeReply;
+  };
+  "external-runtime/goal": ShellBusinessOperations["external-runtime/session"];
   "external-runtime/available": {
     input: { searchPath: string };
     result: ExternalRuntimeModelKind[];
   };
   "external-runtime/models": { input: { searchPath: string }; result: ExternalRuntimeModelEntry[] };
   "panels/taskModels": { input: { cwd: string; trustedAtDispatch: boolean }; result: import("@cjhyy/code-shell-server/panels").PanelAgentTaskModelCatalog };
+  "transcripts/mobileInput": {
+    input: { sessionId: string; clientMessageId: string; sentAt: number; contentStamp: string };
+    result: "delivered" | "absent" | "unknown";
+  };
   "transcripts/context": { input: { sessionId: string; kind: "handoff" | "lastUserMessage" }; result: string | undefined };
   "transcripts/read": Operation<SessionCatalogApi["readTranscript"]>;
   "transcripts/write": Operation<SessionCatalogApi["writeTranscript"]>;

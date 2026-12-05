@@ -493,8 +493,14 @@ export function PetDesktopWindow({ variant = "docked" }: { variant?: PetDesktopW
                   ) : (
                     <>
                       <p>{row.text}</p>
-                      {row.pending && (
-                        <p className="mt-1 text-[9px] opacity-70">{t("pet.chat.inputQueued")}</p>
+                      {row.inputStatus && (
+                        <p className="mt-1 text-[9px] opacity-70">
+                          {t(
+                            row.inputStatus === "merged"
+                              ? "pet.chat.inputMerged"
+                              : "pet.chat.inputQueued",
+                          )}
+                        </p>
                       )}
                     </>
                   )}

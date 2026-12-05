@@ -1,0 +1,108 @@
+import { canonicalKey } from "@cjhyy/code-shell-core/internal";
+import type { FeatureFlagOverrides } from "@cjhyy/code-shell-core/extension";
+import { ExternalRuntimeLifecycle } from "../../main/external-runtime-lifecycle.js";
+import { ExternalRuntimeMemory } from "../../main/external-runtime-memory.js";
+import { createExternalRuntimeBackgroundWork } from "../../main/external-runtime-background-work.js";
+import { externalRuntimeWorkspaceForSession } from "../../main/external-runtime-tool-context.js";
+import { getProjectStore } from "../../main/project-store.js";
+import type { HostOutput } from "../../main/desktop-host/host-output.js";
+import type { OutputHistoryFence } from "../../shared/output-history-fence.js";
+import type { HostedExternalRuntimeCallbacks } from "./external-runtime-control-port.js";
+import type { HostedExternalRuntimeScopes } from "./external-runtime-scopes.js";
+
+/** The utility process owns the provider, recorder, Goals and background work.
+ * Main supplies session-bound interactive effects over its private authority port. */
+export function createHostedExternalRuntime(
+  scopes: HostedExternalRuntimeScopes,
+  callbacks: HostedExternalRuntimeCallbacks,
+  output: Pick<HostOutput, "mutate">,
+  failOutput: (error: unknown) => void,
+  history: OutputHistoryFence,
+  featureFlags: () => FeatureFlagOverrides,
+  readMemoryIndex: NonNullable<
+    import("../../main/external-runtime-service-deps.js").ExternalRuntimeServiceDeps["readMemoryIndex"]
+  >,
+) {
+  return new ExternalRuntimeLifecycle(
+    {
+      featureFlags,
+      readMemoryIndex,
+      mainCallbacks: callbacks,
+      memory: new ExternalRuntimeMemory(),
+      backgroundWork: createExternalRuntimeBackgroundWork(),
+      captureHistoryWrite: (id) => history.capture(id),
+      beforeInterrupt: callbacks.beforeInterrupt,
+      sessionStateChanged: callbacks.stateChanged,
+      userTurnStarted: (id) => scopes.forSession(id).port.userStarted(),
+      registerSession: (id, cwd, owner) => scopes.register(id, cwd, owner),
+      releaseSession: (id) => scopes.release(id),
+      emit: (sessionId, event, queuedAtTerminal) => {
+        void output
+          .mutate({ type: "publish", owned: true, sessionId, event, queuedAtTerminal })
+          .catch(failOutput);
+      },
+      readMainAuthority: (root, id) => {
+        if (!id) throw Error("Missing external runtime session");
+        const scope = scopes.forSession(id);
+        if (canonicalKey(scope.mainRoot) !== canonicalKey(root))
+          throw Error("External runtime project changed");
+        const authority = scope.port.authority();
+        const project = getProjectStore().resolveExactRootSync(root);
+        if (
+          project?.project.id !== authority.projectBinding?.projectId ||
+          project?.mainRoot.id !== authority.projectBinding?.mainRootId
+        )
+          throw Error("External runtime project binding changed");
+        return authority;
+      },
+      toolContextOverrides: (id) => ({
+        workspace: externalRuntimeWorkspaceForSession(id),
+        openDelegatedApprovalScope: (request) =>
+          scopes.forSession(id).port.openDelegatedApprovalScope(request),
+        delegatedBrowserAvailable: scopes.forSession(id).capabilities.browser,
+      }),
+      openProviderTurn: (id, signal) => scopes.forSession(id).port.openTurn(signal),
+      createMainToolDispatch: (_catalog, _bindings, captureAuthority) => {
+        const { port } = scopes.startingScope();
+        return async (request, call) => {
+          const check = captureAuthority();
+          if (!check()) throw Error("External runtime tool authority expired");
+          const result = await port.currentTurn().executeTool(request, call);
+          if (!check()) throw Error("External runtime tool authority expired");
+          return result;
+        };
+      },
+      requestApproval: (id, request, options) =>
+        scopes.forSession(id).port.approval().requestApproval(request, options?.signal),
+      mimiTools: () => {
+        const { port, capabilities } = scopes.startingScope();
+        return {
+          ...(capabilities.readNotice && {
+            readNotice: (_id, action, args) => port.currentTurn().readNotice(action, args),
+          }),
+          ...(capabilities.notify && {
+            upsertRule: (_id: string, args: Record<string, unknown>) =>
+              port.currentTurn().upsertRule(args),
+          }),
+          ...(capabilities.report && { report: (event) => port.currentTurn().report(event) }),
+        };
+      },
+    },
+    {
+      offer: (input) => {
+        // Continuation can restore a narrower profile than its Main caller requested.
+        if (
+          input.restricted ||
+          input.planMode ||
+          input.permissionMode === "plan" ||
+          input.permissionMode === "dontAsk" ||
+          (!input.canPrompt && input.permissionMode !== "bypassPermissions")
+        )
+          return;
+        return scopes.forSession(input.sessionId).port.nativeOffer();
+      },
+      presentCodex: (id, card) => scopes.forSession(id).port.approval().presentCodex(card),
+      presentClaude: (id, prompt) => scopes.forSession(id).port.currentTurn().presentClaude(prompt),
+    },
+  );
+}

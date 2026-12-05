@@ -131,7 +131,11 @@ sockets.on("connection", (socket) => {
         type: "session_detail",
         data: {
           state: {},
-          transcript: [{ message: { role: "assistant", content: reply } }],
+          transcript: [
+            { message: { role: "user", content: "Owned earlier draft" } },
+            { message: { role: "assistant", content: reply } },
+            { message: { role: "user", content: "Owned later draft" } },
+          ],
           running: false,
         },
       });
@@ -209,6 +213,73 @@ try {
   reports.push("enter-answers-question");
 
   const input = page.getByRole("textbox", { name: "任务内容", exact: true });
+  const code = page.locator(".message-code-block pre code");
+  await code.locator(".hljs-keyword").first().waitFor();
+  assert.equal(await code.textContent(), "export const ready = true;\n");
+  reports.push("settled-code-highlighting-preserves-source");
+
+  await input.press("ArrowUp");
+  assert.equal(await input.inputValue(), "Owned later draft");
+  await input.press("ArrowUp");
+  assert.equal(await input.inputValue(), "Owned earlier draft");
+  await input.press("ArrowDown");
+  await input.press("ArrowDown");
+  assert.equal(await input.inputValue(), "");
+  await input.fill("unsent");
+  await input.press("ArrowUp");
+  assert.equal(await input.inputValue(), "unsent");
+  await input.fill("");
+  assert.equal(calls.filter((call) => call.method === "agent/run").length, 0);
+  reports.push("user-input-history-and-editable-draft");
+  const mod = process.platform === "darwin" ? "Meta" : "Control";
+  await input.fill("Owned draft survives palette");
+  await input.press(mod + "+k");
+  const menu = page.getByRole("dialog", { name: "命令面板", exact: true });
+  const commandInput = menu.getByRole("combobox");
+  await commandInput.fill("搜索对话");
+  await commandInput.press("Enter");
+  const search = page.getByRole("dialog", { name: "搜索对话", exact: true });
+  await search.getByRole("combobox").fill("Owned first");
+  await search.getByRole("option", { name: "Owned first" }).waitFor();
+  await search.getByRole("combobox").press("Escape");
+  assert.equal(await input.inputValue(), "Owned draft survives palette");
+  await input.press(mod + "+p");
+  await search.getByRole("combobox").press("Escape");
+  await page.getByRole("button", { name: "命令面板", exact: true }).click();
+  await menu.getByRole("combobox").press("Escape");
+  await input.fill("");
+  const rail = page.locator("#workbench-sidebar");
+  assert(await rail.isVisible());
+  await input.press(mod + "+b");
+  assert(await rail.isVisible());
+  await page.getByRole("button", { name: "命令面板", exact: true }).focus();
+  await page.keyboard.press(mod + "+b");
+  await rail.waitFor({ state: "hidden" });
+  await page.keyboard.press(mod + "+b");
+  await rail.waitFor();
+  await input.press(mod + "+1");
+  assert.equal(calls.filter((call) => call.method === "agent/run").length, 0);
+  reports.push("command-and-session-shortcuts-retain-draft");
+  await input.fill("Owned draft survives settings");
+  await input.press(mod + "+k");
+  await commandInput.fill("外观");
+  await commandInput.press("Enter");
+  const appearance = page.getByRole("region", { name: "外观", exact: true });
+  await appearance.getByRole("button", { name: "深色" }).click();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "dark");
+  await appearance.getByRole("button", { name: "跟随系统" }).click();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), undefined);
+  await page.getByRole("button", { name: "返回对话", exact: true }).click();
+  assert.equal(await input.inputValue(), "Owned draft survives settings");
+  await input.press(mod + "+k");
+  await commandInput.fill("键盘快捷键");
+  await commandInput.press("Enter");
+  const shortcuts = page.getByRole("region", { name: "键盘快捷键", exact: true });
+  await shortcuts.getByText("⌘ / Ctrl + K", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "返回对话", exact: true }).click();
+  assert.equal(await input.inputValue(), "Owned draft survives settings");
+  await input.fill("");
+  reports.push("appearance-and-shortcut-settings-return-to-draft");
   // Pasted files become attachments; pasted text stays text.
   await input.evaluate((node) => {
     const data = new DataTransfer();

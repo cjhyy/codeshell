@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkerBridgeCore } from "@cjhyy/code-shell-server/worker";
+import { WorkerSteerReadiness } from "../worker-steer-readiness";
 import { PetDispatchService } from "./pet-dispatch-service";
 
 // Real stdio transport and child exits; only the model worker's behavior is
@@ -21,6 +22,11 @@ process.stdin.on("data", (chunk) => {
     buffer = buffer.slice(newline + 1);
     if (!line.trim()) continue;
     const request = JSON.parse(line);
+    if (request.method === "agent/run" && request.params.notifySteerReady) {
+      process.stdout.write(JSON.stringify({method:"agent/steerReady", params:{
+        requestId:request.id, sessionId:request.params.sessionId, clientMessageId:request.params.clientMessageId
+      }}) + "\\n");
+    }
     if (process.env.MIMI_LIFECYCLE_MODE === "slow-healthy") {
       if (request.method === "agent/run") {
         process.stdout.write(JSON.stringify({ method: "agent/runAccepted", params: {
@@ -73,9 +79,12 @@ function makeHarness(initialMode: string) {
       mode = "healthy";
     },
   });
+  const readiness = new WorkerSteerReadiness();
   core.subscribeLines((line) => {
-    if (JSON.parse(line).method === "test/runStarted") resolveStarted();
-    if (JSON.parse(line).method === "test/ready") resolveReady();
+    const frame = JSON.parse(line);
+    if (readiness.consume(frame)) return;
+    if (frame.method === "test/runStarted") resolveStarted();
+    if (frame.method === "test/ready") resolveReady();
   });
   cleanups.push(() => {
     core.kill();
@@ -99,15 +108,17 @@ function makeHarness(initialMode: string) {
     },
     worker: {
       requestWorker: async (method, params, options) => {
-        const outcome = await core.request(method, params, {
-          ...options,
-          id: ++requestId,
-          // A short backstop keeps a regression from waiting the production
-          // 120 seconds. Every assertion requires exit/send-failure, not timeout.
-          timeoutMs: initialMode === "slow-healthy" ? 200 : 1_000,
-          ensureWorker: method === "agent/run",
-          ensureWorkerCwd: dir,
-        });
+        const id = String(++requestId);
+        const outcome = await readiness.request(id, method, params, options.onSteerReady, (input) =>
+          core.request(method, input, {
+            ...options,
+            id,
+            // Require an exit/send failure before the deadline on unhealthy workers.
+            timeoutMs: initialMode === "slow-healthy" ? 200 : 1_000,
+            ensureWorker: method === "agent/run",
+            ensureWorkerCwd: dir,
+          }),
+        );
         outcomes.push({ method, status: outcome.status });
         return outcome.status === "result"
           ? { ok: true, result: outcome.result }

@@ -28,8 +28,9 @@ import type {
   PetOutboundTargetOption,
 } from "@cjhyy/code-shell-pet";
 import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
-import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
+import type { HostWorkerRequestOptions } from "../worker-steer-readiness.js";
 import type { PetHostActionReceiptStore } from "./pet-host-action-receipts.js";
+import { formatPetPersona, PET_PERSONA_PRESETS } from "@cjhyy/code-shell-pet";
 import type { PetPersonalization } from "../../shared/pet-settings.js";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
 import type { PetSegmentClosed, PetSegmentTurnStart } from "./pet-segment-controller.js";
@@ -66,6 +67,7 @@ export { formatPetLongTaskClosureMessage } from "./pet-closure-turn.js";
 export { stringifyBoundedPetWorld, type PetWorldContextInput } from "./pet-dispatch-helpers.js";
 
 export interface PetAutoDelegation {
+  estimatedMinutes?: number;
   /** Shared Mimi turn for distinct launches issued together. */
   requestClientMessageId?: string;
   clientMessageId: string;
@@ -234,6 +236,7 @@ export interface PetImChannelCapabilities {
   };
   outbound: {
     text: true;
+    plainText?: boolean;
     maxTextLength?: number;
     button: "native" | "link";
     attachments: readonly ("image" | "file" | "audio" | "video")[];
@@ -317,12 +320,7 @@ export interface PetDispatchOptions {
     requestWorker(
       method: string,
       params: Record<string, unknown>,
-      options: {
-        settleOnExit?: boolean;
-        failFast?: boolean;
-        waitForRunCompletion?: boolean;
-        meta: WorkerFrameMeta;
-      },
+      options: HostWorkerRequestOptions,
     ): Promise<{ ok: true; result: unknown } | { ok: false; message: string; code?: number }>;
     /** Optional live stream tap used to confirm that a queued steer was actually consumed. */
     subscribeOutbound?(
@@ -346,6 +344,7 @@ export interface PetDispatchOptions {
   managerModel?(): Promise<string | null>;
   /** Owner-authored settings applied only to Mimi manager turns. */
   personalization?(): Promise<PetPersonalization> | PetPersonalization;
+  voiceContext?(): Promise<string>;
   listWorkspaces?(): Promise<Array<{ path: string; name: string }>>;
   listReusableSessions?(): Promise<PetReusableSessionCandidate[]>;
   /** The same actionable items shown in the desktop Needs follow-up section. */
@@ -453,6 +452,7 @@ function gatewayReplyCapabilityFor(
   const attachments = replyAttachmentKindsFor(source);
   return {
     button: outbound.button,
+    ...(outbound.plainText && { textFormat: "plain" as const }),
     attachments,
     maxTextLength: Math.min(8_000, Math.max(1, outbound.maxTextLength ?? 8_000)),
     maxAttachments: Math.min(4, Math.max(1, outbound.maxAttachments ?? 4)),
@@ -683,17 +683,21 @@ export class PetDispatchService {
     command: Extract<PetDispatchCommand, { type: "chat" }>,
     params: Record<string, unknown>,
   ) {
-    return this.turns.runChat(command.clientMessageId, () =>
+    return this.turns.runChat(command.clientMessageId, (ready) =>
       noticeGate.withNoticeTurn(
         this.options.noticeTurns,
         params,
-        () => this.requestRoutedRun(params, "pet-dispatch"),
+        () => this.requestRoutedRun(params, "pet-dispatch", ready),
         () => noticeGate.isNoticeOwnerTurn(command, this.options.noticeTurns),
       ),
     );
   }
 
-  private async requestRoutedRun(params: Record<string, unknown>, producer: string) {
+  private async requestRoutedRun(
+    params: Record<string, unknown>,
+    producer: string,
+    onSteerReady?: () => void,
+  ) {
     // Internal reports/closures intentionally omit a per-turn model. Resolve
     // their manager setting here as well, so they never fall back to an API.
     const { model: suppliedModel, ...runParams } = params;
@@ -724,6 +728,7 @@ export class PetDispatchService {
       }
     }
     return this.options.worker.requestWorker("agent/run", routedParams, {
+      ...(onSteerReady ? { onSteerReady } : {}),
       waitForRunCompletion: true,
       // An exited worker cannot answer this turn. Release the chat and its
       // queued inputs immediately instead of waiting for the RPC timeout.
@@ -733,28 +738,26 @@ export class PetDispatchService {
     });
   }
 
-  private async requestManagerRun(params: Record<string, unknown>, producer: string) {
+  private async requestManagerRun(
+    params: Record<string, unknown>,
+    producer: string,
+    managerTurnHeld = false,
+  ) {
     const model =
       typeof params.model === "string" ? params.model : await this.options.managerModel?.();
-    return this.turns.withManagerTurn(
-      () => this.requestRoutedRun({ ...params, model: model ?? null }, producer),
-      model,
-    );
+    const run = () => this.requestRoutedRun({ ...params, model: model ?? null }, producer);
+    return managerTurnHeld ? run() : this.turns.withManagerTurn(run, model);
   }
 
-  private async currentPersonalization(): Promise<PetPersonalization | undefined> {
+  private async currentVoiceContext(): Promise<string> {
     try {
-      const personalization = await this.options.personalization?.();
-      if (!personalization) return undefined;
-      return Object.values(personalization).some(
-        (value) => typeof value === "string" && value.trim().length > 0,
-      )
-        ? personalization
-        : undefined;
+      if (this.options.voiceContext) return await this.options.voiceContext();
+      return formatPetPersona(
+        PET_PERSONA_PRESETS.mimi,
+        (await this.options.personalization?.()) ?? {},
+      );
     } catch {
-      // A malformed or temporarily unreadable settings file must never block
-      // Mimi chat, completion receipts, or Session reports.
-      return undefined;
+      return formatPetPersona(PET_PERSONA_PRESETS.mimi, {});
     }
   }
 
@@ -773,22 +776,25 @@ export class PetDispatchService {
     const model = await this.options.managerModel?.();
     const result = await this.turns.withManagerTurn(
       () =>
-        this.dispatchNow({
-          type: "chat",
-          hostWake: item,
-          // Per occurrence: a repeating follow-up's next wake must not replay this one.
-          clientMessageId: `pet-followup-${item.id}-${item.revision}-${item.occurrence}`,
-          ...(model ? { model } : {}),
-          message:
-            "The host is waking a previously authorized follow-up. Re-check current state and continue ONLY its exact original Session if still appropriate. " +
-            "Never start a new Session, change the objective, bypass a pending decision, or treat launch as completion. " +
-            "If blocked or already resolved, briefly explain what the owner needs to do. Follow-up descriptive data: " +
-            JSON.stringify({
-              title: item.title,
-              text: item.text,
-              sourceSessionId: item.sourceSessionId,
-            }),
-        }),
+        this.dispatchNow(
+          {
+            type: "chat",
+            hostWake: item,
+            // Per occurrence: a repeating follow-up's next wake must not replay this one.
+            clientMessageId: `pet-followup-${item.id}-${item.revision}-${item.occurrence}`,
+            ...(model ? { model } : {}),
+            message:
+              "The host is waking a previously authorized follow-up. Re-check current state and continue ONLY its exact original Session if still appropriate. " +
+              "Never start a new Session, change the objective, bypass a pending decision, or treat launch as completion. " +
+              "If blocked or already resolved, briefly explain what the owner needs to do. Follow-up descriptive data: " +
+              JSON.stringify({
+                title: item.title,
+                text: item.text,
+                sourceSessionId: item.sourceSessionId,
+              }),
+          },
+          true,
+        ),
       model,
     );
     if (!result.ok || result.type !== "chat")
@@ -915,7 +921,7 @@ export class PetDispatchService {
     return {
       options: this.options,
       getReplyAttachmentRoots: () => this.getReplyAttachmentRoots(),
-      currentPersonalization: () => this.currentPersonalization(),
+      currentVoiceContext: () => this.currentVoiceContext(),
       prepareWorldContextInput: (input, knownTasks) =>
         this.prepareWorldContextInput(input, knownTasks),
       recallWorld: (input) => this.recallWorld(input),
@@ -932,7 +938,10 @@ export class PetDispatchService {
       : this.dispatchNow(command);
   }
 
-  private async dispatchNow(command: PetDispatchCommand): Promise<PetDispatchResult> {
+  private async dispatchNow(
+    command: PetDispatchCommand,
+    managerTurnHeld = false,
+  ): Promise<PetDispatchResult> {
     if (!command || typeof command !== "object" || typeof command.type !== "string") {
       return { ok: false, code: "invalid-command" };
     }
@@ -1137,10 +1146,7 @@ export class PetDispatchService {
         const worldPersonalizationTask = settle(
           contextInputTask.then((contextInput) =>
             timer.phase("worldPersonalization", () =>
-              Promise.all([
-                this.options.worldContext?.(contextInput),
-                this.currentPersonalization(),
-              ]),
+              Promise.all([this.options.worldContext?.(contextInput), this.currentVoiceContext()]),
             ),
           ),
         );
@@ -1284,7 +1290,7 @@ export class PetDispatchService {
         // chat UI can render the divider before it (see PetSegmentController).
         // Read host extras once; canonical projection keys are reserved below
         // so an extension cannot shadow trusted session state.
-        const [segmentTurn, [worldExtrasRaw, personalization]] = await Promise.all([
+        const [segmentTurn, [worldExtrasRaw, stableContext]] = await Promise.all([
           timer.phase("segmentBeginTurn", () =>
             this.options.segmentController?.beginTurn(command.clientMessageId),
           ),
@@ -1355,7 +1361,6 @@ export class PetDispatchService {
           generation: projectionWorld.generation,
           observedAt: projectionWorld.observedAt,
           workerState: projectionWorld.workerState,
-          ...(personalization ? { personalization } : {}),
           contextAssociation: contextAssociationFor(contextInput),
           // Always state the source explicitly. Mimi reuses one long-lived
           // Session across desktop and IM turns; omitting this field on
@@ -1451,6 +1456,7 @@ export class PetDispatchService {
           petWorkspaces,
           profileParams: {
             runtimeContext,
+            stableContext,
             ledgerContext,
             workspaces: petWorkspaces,
             reusableSessions: petReusableSessions,
@@ -1617,8 +1623,15 @@ export class PetDispatchService {
                 );
               }
               return {
-                ...delegationLaunchIds(delegationClientMessageId, index, resolvedDelegations.length),
+                ...delegationLaunchIds(
+                  delegationClientMessageId,
+                  index,
+                  resolvedDelegations.length,
+                ),
                 task: entry.objective,
+                ...(entry.estimatedMinutes !== undefined
+                  ? { estimatedMinutes: entry.estimatedMinutes }
+                  : {}),
                 workspacePath: workspacePathById.get(entry.workspaceId) ?? null,
                 ...(selectedAttachments.length
                   ? {
@@ -1738,7 +1751,6 @@ export class PetDispatchService {
               })),
             },
             currentMessageSource: world.currentMessageSource,
-            ...(personalization ? { personalization } : {}),
           });
           try {
             // The same derived id replays the persisted injected receipt on a
@@ -1769,6 +1781,7 @@ export class PetDispatchService {
                 petWorkspaces: [],
                 profileParams: {
                   runtimeContext: receiptRuntimeContext,
+                  stableContext,
                   workspaces: [],
                   reusableSessions: [],
                   hostActions: [],
@@ -1776,6 +1789,8 @@ export class PetDispatchService {
                 },
               },
               "pet-delegation-launch-receipt",
+              // A scheduled wake owns this slot until its receipt is delivered.
+              managerTurnHeld,
             );
             const receiptResult =
               receipt.ok && receipt.result && typeof receipt.result === "object"

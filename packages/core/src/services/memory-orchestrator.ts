@@ -105,13 +105,7 @@ export interface MemoryOrchestratorOptions {
    * Absent/true = extract (default behavior).
    */
   autoExtract?: boolean;
-  /**
-   * Recall-based TTL in days (用户拍板 C). A `project`-type memory not read for
-   * this many days is soft-deleted (moved to memory-trash). Stable types
-   * (user/feedback/reference) and pinned entries are never pruned. From
-   * settings.memories.recallTtlDays; undefined/<=0 → no sweep.
-   */
-  recallTtlDays?: number;
+
 }
 
 export interface MemoryOrchestratorResult {
@@ -127,7 +121,7 @@ export interface MemoryOrchestratorResult {
   completed: boolean;
   /** Whether the auto-dream consolidation was triggered. */
   dreamTriggered: boolean;
-  /** Names of memories pruned by the recall-TTL sweep. */
+  /** Names of memories moved to trash after their automatic-memory probation. */
   pruned: string[];
 }
 
@@ -211,7 +205,7 @@ export class MemoryOrchestrator {
    *  1. Extract durable memories from the transcript (extract-memories)
    *  2. Count the run toward auto-dream when it changed the store
    *  3. Conditionally trigger auto-dream consolidation
-   *  4. Recall-TTL sweep
+   *  4. Retire expired unread automatic dream entries
    */
   async run(
     transcript: MemoryTranscriptMessage[],
@@ -471,32 +465,24 @@ export class MemoryOrchestrator {
       });
     }
 
-    // --------------- 4. Recall-based TTL sweep (用户拍板 C) ---------------
-    // Soft-delete project-type memories not read for recallTtlDays. Runs on
-    // both the project store and the global store (global also accumulates
-    // project-type events if the LLM mis-scopes). Never throws into the result.
     const pruned: string[] = [];
     try {
-      const ttl = this.options.recallTtlDays;
-      if (ttl && ttl > 0) {
+      const roots = storage.projectDir ? [storage.projectDir, undefined] : [undefined];
+      for (const projectDir of roots) {
         this.assertCurrent();
-        pruned.push(...mm.pruneByRecall(ttl));
-        // Only sweep the global store when we're not already it (projectDir set).
-        if (this.projectDir) {
-          this.assertCurrent();
-          pruned.push(...memoryManagerForDecision("global", "user", storage).pruneByRecall(ttl));
-        }
-        if (pruned.length > 0) {
-          logger.info("memory.recall_ttl_pruned", { sessionId, pruned, ttlDays: ttl });
-        }
+        const dream = new MemoryManager({
+          baseDir: storage.baseDir,
+          projectDir,
+          scope: "dream",
+          beforeWrite: () => this.assertCurrent(),
+        });
+        pruned.push(...dream.pruneExpiredAutomaticMemories());
       }
+      if (pruned.length) logger.info("memory.probation_pruned", { sessionId, pruned });
     } catch (err) {
       if (err instanceof MemoryMaintenanceCustodyError) throw err;
       this.assertCurrent();
-      logger.warn("memory.recall_ttl_failed", {
-        sessionId,
-        error: (err as Error).message,
-      });
+      logger.warn("memory.probation_sweep_failed", { sessionId, error: (err as Error).message });
     }
 
     return { extracted, changed, completed, dreamTriggered, pruned };

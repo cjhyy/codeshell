@@ -561,7 +561,7 @@ function loadWechat(
   const accountId = explicitAccountId ?? stored?.accountId;
   const token = explicitToken ?? stored?.token;
   if (!accountId || !token) {
-    throw new Error("个人微信未登录：请先执行 code-shell-chat wechat login");
+    throw new Error("个人微信未登录：请在桌面端的 Chat Gateway 设置中扫码登录");
   }
 
   const defaultOwner = stored?.userId ? [stored.userId] : [];

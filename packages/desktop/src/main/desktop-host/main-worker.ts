@@ -1,3 +1,4 @@
+import type { OutputAudiences, AudienceOutput } from "../../shared/output-audiences.js";
 import type { IpcMainEvent } from "electron";
 import type { DesktopHostIdentity } from "../../shared/desktop-host-protocol.js";
 import type { WorkbenchIngressAdapter } from "./ingress-wire.js";
@@ -34,6 +35,8 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
     number,
     { resolve(value?: Snapshot): void; reject(error: Error): void }
   >();
+  private audiences: OutputAudiences = { windows: [] };
+  private readonly audienceListeners = new Set<(outputs: AudienceOutput[]) => void>();
   private readonly outputListeners = new Set<(frame: OutputPublication) => void>();
   private deltaInterest: { all: boolean; sessions: string[] } = { all: false, sessions: [] };
   private readonly handling = new AsyncLocalStorage<WorkerInstance>();
@@ -41,6 +44,10 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
   private readonly calls = new Map<number, (outcome: WorkerRpcOutcome) => void>();
 
   private ingress?: WorkbenchIngressAdapter;
+  externalAdmission?: (
+    request: import("./ingress-wire.js").ExternalWorkbenchRequest,
+    check: () => void,
+  ) => Promise<unknown>;
   setIngress(adapter: WorkbenchIngressAdapter): void {
     this.ingress = adapter;
   }
@@ -86,6 +93,8 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
     port.start();
     this.boundOnce = true;
     for (const ready of this.startupWaiters) ready();
+    if (this.audiences.viewers?.length || this.audiences.windows.length)
+      this.post({ type: "output-audiences", bindings: this.audiences });
     if (this.deltaInterest.all || this.deltaInterest.sessions.length)
       this.post({ type: "delta-interest", ...this.deltaInterest });
   }
@@ -150,8 +159,16 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
       void Promise.resolve()
         .then(() => {
           assertCurrent();
+          const request = message.request;
+          if (request.method === "external/start") {
+            if (!this.externalAdmission) throw Error("External runtime admission unavailable");
+            return this.externalAdmission(request, assertCurrent).then((result) => ({
+              type: "reply" as const,
+              result,
+            }));
+          }
           if (!this.ingress) throw new Error("Agent admission is unavailable");
-          return this.ingress.prepare(message.request, assertCurrent);
+          return this.ingress.prepare(request, assertCurrent);
         })
         .then((admission) => {
           assertCurrent();
@@ -178,6 +195,16 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
           } else reply();
         })
         .catch(fail);
+      return;
+    }
+    if (message.type === "audience-output") {
+      for (const listener of this.audienceListeners) {
+        try {
+          listener(message.outputs);
+        } catch (error) {
+          this.options.log?.("audience.delivery_failed", { error: String(error) });
+        }
+      }
       return;
     }
     if (message.type === "frames") {
@@ -236,6 +263,16 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
     }
   }
 
+  setOutputAudiences(bindings: OutputAudiences): void {
+    this.audiences = bindings;
+    this.post({ type: "output-audiences", bindings });
+  }
+  onAudienceOutput(listener: (outputs: AudienceOutput[]) => void): () => void {
+    this.audienceListeners.add(listener);
+    return () => {
+      this.audienceListeners.delete(listener);
+    };
+  }
   setDeltaInterest(all: boolean, sessions: string[]): void {
     this.deltaInterest = { all, sessions };
     this.post({ type: "delta-interest", all, sessions });
@@ -317,17 +354,29 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
       : current();
   }
   sendLine(line: string): boolean {
+    return this.writeLine(line, false);
+  }
+
+  private writeLine(line: string, mobileChat: boolean): boolean {
     return (
       !!this.active &&
       this.dispatchInput(line, () =>
-        this.post({ type: "write", generation: this.generation, line }),
+        this.post({
+          type: "write",
+          generation: this.generation,
+          line,
+          ...(mobileChat && { mobileChat: true }),
+        }),
       )
     );
   }
 
   injectWorkerMessage(line: string, meta: WorkerFrameMeta): void {
     const prepared = this.options.prepareInbound?.(line, meta);
-    this.sendLine(prepared?.line ?? line);
+    this.writeLine(
+      prepared?.line ?? line,
+      meta.origin === "mobile" && meta.mirrorMobileChat === true,
+    );
   }
 
   async request(

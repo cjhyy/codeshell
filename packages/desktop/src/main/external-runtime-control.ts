@@ -144,7 +144,10 @@ export class ExternalRuntimeMirror {
     return view?.live ? view.runtimeEpoch : undefined;
   }
 
-  captureActiveRun(sessionId: string, callerWebContentsId: number): CapturedExternalRun | undefined {
+  captureActiveRun(
+    sessionId: string,
+    callerWebContentsId: number,
+  ): CapturedExternalRun | undefined {
     this.assertOwner(sessionId, callerWebContentsId);
     const view = this.views.get(sessionId);
     return view?.live && view.runActive && view.runId && view.runtimeEpoch !== undefined
@@ -157,7 +160,10 @@ import type {
   ExternalRuntimeMainCallbacks,
   ExternalRuntimeSubmissionHooks,
 } from "./external-runtime-main-callbacks.js";
-import { ExternalRuntimeWorkspaceLeases } from "./external-runtime-workspace-leases.js";
+import type {
+  ExternalRuntimeInvoke,
+  ExternalRuntimeMethods,
+} from "../host/composition/external-runtime-commands.js";
 
 type Service = import("./external-runtime-service.js").ExternalRuntimeService;
 type StartRequest = import("./external-runtime-service.js").ExternalRuntimeStartRequest;
@@ -180,7 +186,9 @@ export interface ExternalRuntimeStarted {
   tools: string[];
 }
 
-type Async<F> = F extends (...args: infer A) => infer R ? (...args: A) => Promise<Awaited<R>> : never;
+type Async<F> = F extends (...args: infer A) => infer R
+  ? (...args: A) => Promise<Awaited<R>>
+  : never;
 
 /**
  * Everything Main does to an external runtime. Async throughout so it can
@@ -191,7 +199,15 @@ type Async<F> = F extends (...args: infer A) => infer R ? (...args: A) => Promis
  * hooks stay in `ExternalRuntimeMainCallbacks` and are named by token, and a
  * workspace mutation runs in Main between `begin` and `end` of a lease.
  */
+export interface HostedRuntimeBackground {
+  list(): Promise<
+    ReturnType<typeof import("@cjhyy/code-shell-core/internal").listBackgroundWorkForUI>
+  >;
+  cancel: typeof import("@cjhyy/code-shell-core/internal").cancelBackgroundWorkForUI;
+}
+
 export interface ExternalRuntimeControl {
+  readonly hostedBackground?: HostedRuntimeBackground;
   readonly epoch: number;
   isEnabled(): boolean;
   ensure(request: ExternalRuntimeControlStartRequest): Promise<ExternalRuntimeStarted>;
@@ -227,71 +243,56 @@ export interface ExternalRuntimeControl {
   stopAll: Async<Service["stopAll"]>;
 }
 
-function started(session: Started): ExternalRuntimeStarted {
-  return {
-    kind: session.kind,
-    ...(session.runtimeSessionId ? { runtimeSessionId: session.runtimeSessionId } : {}),
-    tools: session.listTools().map((tool) => tool.name),
-  };
-}
-
-/** In-process implementation over the service (until the Host owns it). */
-export function inProcessControl(
-  service: Service,
+/** Native closures live through their individual call. Only their tokens enter the transport. */
+export function createExternalRuntimeControl(
   epoch: number,
-  mirror: ExternalRuntimeMirror,
+  isEnabled: () => boolean,
+  invoke: ExternalRuntimeInvoke,
   callbacks: ExternalRuntimeMainCallbacks,
 ): ExternalRuntimeControl {
-  const leases = new ExternalRuntimeWorkspaceLeases(service.withWorkspaceMutation.bind(service));
-  const start = async (
+  const start = (
     method: "ensure" | "ensureContinuation",
     { authorize, ...request }: ExternalRuntimeControlStartRequest,
-  ): Promise<ExternalRuntimeStarted> => {
-    const session = await callbacks.aroundStart(authorize, (startAuthority) =>
-      service[method]({ ...request, ...(startAuthority ? { startAuthority } : {}) }),
+  ) =>
+    callbacks.aroundStart(authorize, (startAuthority) =>
+      invoke(method, { ...request, ...(startAuthority ? { startAuthority } : {}) }),
     );
-    return { ...started(session), runtimeEpoch: mirror.runtimeEpoch(request.sessionId) };
-  };
   const call =
-    <K extends keyof Service>(key: K) =>
-    async (...args: unknown[]) =>
-      (service[key] as (...a: unknown[]) => unknown).apply(service, args);
+    <K extends keyof ExternalRuntimeMethods>(method: K) =>
+    (...args: Parameters<ExternalRuntimeMethods[K]>) =>
+      invoke(method, ...args);
   return {
     epoch,
-    isEnabled: () => service.isEnabled(),
+    isEnabled,
     ensure: (request) => start("ensure", request),
     ensureContinuation: (request) => start("ensureContinuation", request),
-    send: (sessionId, input, callerWebContentsId, expectedGoal, hooks) =>
-      callbacks.aroundSubmission(hooks, (submission) =>
-        service.send(sessionId, input, callerWebContentsId, expectedGoal, submission),
+    send: (sessionId, input, caller, expectedGoal, hooks) =>
+      callbacks.aroundSubmission(hooks, (token) =>
+        invoke("send", sessionId, input, caller, expectedGoal, token),
       ),
-    stop: call("stop") as ExternalRuntimeControl["stop"],
-    interrupt: call("interrupt") as ExternalRuntimeControl["interrupt"],
-    releaseIdle: call("releaseIdle") as ExternalRuntimeControl["releaseIdle"],
-    answerRunningGoal: call("answerRunningGoal") as ExternalRuntimeControl["answerRunningGoal"],
-    yieldGoal: call("yieldGoal") as ExternalRuntimeControl["yieldGoal"],
-    isCompatible: call("isCompatible") as ExternalRuntimeControl["isCompatible"],
-    canResumeGoal: call("canResumeGoal") as ExternalRuntimeControl["canResumeGoal"],
-    getGoal: call("getGoal") as ExternalRuntimeControl["getGoal"],
-    updateGoal: call("updateGoal") as ExternalRuntimeControl["updateGoal"],
-    deleteGoal: call("deleteGoal") as ExternalRuntimeControl["deleteGoal"],
-    extendGoal: call("extendGoal") as ExternalRuntimeControl["extendGoal"],
-    assertOutputRecoveryIdle: call(
-      "assertOutputRecoveryIdle",
-    ) as ExternalRuntimeControl["assertOutputRecoveryIdle"],
-    quiesceForOutputRecovery: call(
-      "quiesceForOutputRecovery",
-    ) as ExternalRuntimeControl["quiesceForOutputRecovery"],
-    revokeProjectTrust: call("revokeProjectTrust") as ExternalRuntimeControl["revokeProjectTrust"],
-    withWorkspaceMutation: async (sessionId, mutate, callerWebContentsId) => {
-      const { lease, runtime } = await leases.begin(sessionId, callerWebContentsId);
+    stop: call("stop"),
+    interrupt: call("interrupt"),
+    releaseIdle: call("releaseIdle"),
+    answerRunningGoal: call("answerRunningGoal"),
+    yieldGoal: call("yieldGoal"),
+    isCompatible: call("isCompatible"),
+    canResumeGoal: call("canResumeGoal"),
+    getGoal: call("getGoal"),
+    updateGoal: call("updateGoal"),
+    deleteGoal: call("deleteGoal"),
+    extendGoal: call("extendGoal"),
+    assertOutputRecoveryIdle: call("assertOutputRecoveryIdle"),
+    quiesceForOutputRecovery: call("quiesceForOutputRecovery"),
+    revokeProjectTrust: call("revokeProjectTrust"),
+    stopOwnedBy: call("stopOwnedBy"),
+    stopAll: call("stopAll"),
+    withWorkspaceMutation: async (sessionId, mutate, caller) => {
+      const { lease, runtime } = await invoke("beginWorkspaceMutation", sessionId, caller);
       try {
-        return await mutate(runtime ? () => leases.beforePersist(lease) : undefined);
+        return await mutate(runtime ? () => invoke("beforeWorkspacePersist", lease) : undefined);
       } finally {
-        await leases.end(lease);
+        await invoke("endWorkspaceMutation", lease);
       }
     },
-    stopOwnedBy: call("stopOwnedBy") as ExternalRuntimeControl["stopOwnedBy"],
-    stopAll: call("stopAll") as ExternalRuntimeControl["stopAll"],
   };
 }

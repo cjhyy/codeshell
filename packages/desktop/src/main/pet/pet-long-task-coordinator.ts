@@ -153,7 +153,7 @@ function wasClosedWhileWaitingForBackgroundResult(task: PetLongTask): boolean {
   }
   return (
     (priorLifecycle?.kind === "interrupted" &&
-      priorLifecycle.message === interruptReasonForCompletionKind("background_wait")) ||
+      priorLifecycle.completionKind === "background_wait") ||
     (priorLifecycle?.kind === "waiting" && priorLifecycle.phase === "waiting-worker")
   );
 }
@@ -333,6 +333,7 @@ export class PetLongTaskCoordinator {
     const task = await this.options.store.create({
       id: taskIdFor(delegation.clientMessageId),
       originClientMessageId: delegation.clientMessageId,
+      estimatedMinutes: delegation.estimatedMinutes,
       requestClientMessageId: delegation.requestClientMessageId,
       objective: delegation.originalObjective ?? delegation.goalObjective ?? delegation.task,
       workspacePath: delegation.workspacePath,
@@ -585,6 +586,49 @@ export class PetLongTaskCoordinator {
       return;
     }
     switch (event.type) {
+      case "runtime_background_tasks":
+        if (event.waiting && task.phase !== "waiting-user" && !isWaitingForBackgroundResult(task))
+          await transition({
+            kind: "waiting-worker",
+            at,
+            waitingFor: interruptReasonForCompletionKind("background_wait"),
+          });
+        else if (event.waiting === false && isWaitingForBackgroundResult(task))
+          await transition({ kind: "resumed", at, message: "Claude Code resumed the turn" });
+        return;
+      case "runtime_thread_status": {
+        const provider = event.provider === "claude-code" ? "Claude Code" : "Codex";
+        const wait =
+          event.status === "waiting_approval"
+            ? "approval"
+            : event.status === "waiting_input"
+              ? "input"
+              : undefined;
+        if (wait) {
+          // A concrete Host decision owns its own resolution. A provider hint
+          // must never clear one or fabricate an approval request.
+          if (task.phase === "waiting-user" && (!task.runtimeWait || task.runtimeWait === wait))
+            return;
+          await transition({
+            kind: "waiting",
+            at,
+            runtimeWait: wait,
+            waitingFor:
+              wait === "approval"
+                ? `${provider} is waiting for approval`
+                : `${provider} is waiting for user input`,
+          });
+        } else if (task.runtimeWait && event.status === "active") {
+          await transition({ kind: "resumed", at, message: `${provider} resumed the turn` });
+        } else if (event.status === "system_error") {
+          await transition({
+            kind: "checkpoint",
+            at,
+            summary: `${provider} reported a thread error`,
+          });
+        }
+        return;
+      }
       case "stream_request_start":
         if (
           task.status === "queued" ||
@@ -719,6 +763,17 @@ export class PetLongTaskCoordinator {
           });
           return;
         }
+        if (closing.kind === "blocked" && closing.reason === "model_refused") {
+          await transition({
+            kind: "interrupted",
+            at,
+            reason:
+              closing.modelStop === "filtered"
+                ? "The provider filtered the work session reply"
+                : "The model declined the work session request",
+          });
+          return;
+        }
         if (!isOrdinaryCompletion(closing)) {
           // The run's token budget stopped it (blocked: limit), or Goal driving
           // stopped (done: goal / cancelled close a goal_control_stop run).
@@ -780,7 +835,7 @@ export class PetLongTaskCoordinator {
     }
     if (event.kind === "pending-remove") {
       const task = this.options.store.activeForSession(event.sessionId);
-      if (task?.status === "waiting" && task.phase === "waiting-user") {
+      if (task?.status === "waiting" && task.phase === "waiting-user" && !task.runtimeWait) {
         await this.options.store.transition(task.id, {
           kind: "resumed",
           at: event.observedAt,

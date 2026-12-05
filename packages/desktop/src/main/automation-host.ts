@@ -124,7 +124,7 @@ export async function resolveAutomationWorkspace(
   return null;
 }
 
-async function resolveDesktopAutomationWorkspace(
+export async function resolveDesktopAutomationWorkspace(
   job: Pick<CronJob, "cwd" | "projectId" | "rootId">,
 ): Promise<AutomationWorkspaceResolution | null> {
   await warmTrustCache();

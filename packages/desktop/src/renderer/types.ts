@@ -6,7 +6,7 @@
  */
 
 import type { StreamEvent } from "@cjhyy/code-shell-core";
-import { projectOutputUserEvent } from "@cjhyy/code-shell-web";
+import { projectOutputUserEvent, runtimeObservationText } from "@cjhyy/code-shell-web";
 import type { ApprovalRequestEnvelope } from "../preload/types";
 import type { MessageClock, MessagesReducerState, StreamRunProjection } from "./messageTypes";
 import {
@@ -33,7 +33,7 @@ import {
   applyGoalSet,
   applyGoalUpdated,
 } from "./messages-reducer/goalEvents";
-import { validTimestamp, withTurnUsage } from "./messages-reducer/helpers";
+import { freshId, validTimestamp, withTurnUsage } from "./messages-reducer/helpers";
 import {
   applyToolResult,
   applyToolSummary,
@@ -431,6 +431,17 @@ function applyStreamEventToTurn(
       return applyUsageUpdate(state, event);
     case "tombstone":
       return applyTombstone(state, event);
+    case "runtime_thread_status":
+    case "runtime_background_tasks":
+    case "runtime_background_terminals": {
+      const text = runtimeObservationText(event);
+      return text
+        ? {
+            ...state,
+            messages: [...state.messages, { kind: "system", id: freshId("runtime"), text }],
+          }
+        : state;
+    }
     case "turn_complete":
       return applyTurnComplete(state, event, now);
     case "error":
