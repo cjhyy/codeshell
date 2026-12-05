@@ -619,7 +619,7 @@ contextBridge.exposeInMainWorld("codeshell", {
     };
   },
   ...createProfilePluginExportApi(ipcRenderer),
-  ...createProfileMemoryPromotionApi(ipcRenderer),
+  ...createProfileMemoryPromotionApi(ipcRenderer, configurationHost),
   /** Main-process platform, exposed explicitly so renderer layout doesn't infer it from UA strings. */
   platform: process.platform,
   hasWindowTitleBarOverlay:

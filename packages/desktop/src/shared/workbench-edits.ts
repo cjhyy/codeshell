@@ -6,10 +6,20 @@ import {
 } from "./memory-contracts.js";
 
 export type WorkbenchEdits = Pick<CatalogEdits, StoredCatalogEdit> &
-  Pick<MemoryOperations, WorkbenchMemoryMethod>;
+  Pick<MemoryOperations, WorkbenchMemoryMethod> & {
+    [K in "memory/previewProfilePromotion" | "memory/commitProfilePromotion"]: {
+      input: MemoryOperations[K]["input"]["value"];
+      result: MemoryOperations[K]["result"];
+    };
+  };
 export type WorkbenchEdit = keyof WorkbenchEdits;
 export function workbenchEditLabel(name: string): string | undefined {
   if (isCatalogEdit(name)) return "Catalog edit";
-  if (isWorkbenchMemoryMethod(name)) return "Memory operation";
+  if (
+    isWorkbenchMemoryMethod(name) ||
+    name === "memory/previewProfilePromotion" ||
+    name === "memory/commitProfilePromotion"
+  )
+    return "Memory operation";
   return undefined;
 }

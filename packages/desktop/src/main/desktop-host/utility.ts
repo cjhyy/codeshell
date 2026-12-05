@@ -40,6 +40,7 @@ import { hostedActivityHistory } from "../../host/composition/activity-history.j
 import { backfillUsageIndex } from "../../host/composition/usage-index.js";
 import { ActivityHistoryWorker } from "../activity-history-worker-client.js";
 import { memoryReads } from "./memory-reads.js";
+import { workbenchMemoryPromotion } from "../../host/composition/workbench-memory-promotion.js";
 import { workbenchMemoryEdits } from "../../host/composition/workbench-memory-edits.js";
 import { memoryOperations } from "../../host/composition/memory.js";
 import { bindImGateway } from "../../host/im/gateway.js";
@@ -682,6 +683,7 @@ parent.on("message", ({ data, ports }) => {
         ...taskHostReads(storage),
         ["settings/patch", directSettings.method],
         ...workbenchMemoryEdits(memory, reserveWorkbenchCommit),
+        ...workbenchMemoryPromotion(business),
         ...workbenchCatalogEdits(storage, (options) => catalog.list(options), reserveWorkbenchCommit),
         ...externalRuntimeWorkbench(
           (request, current) => {
