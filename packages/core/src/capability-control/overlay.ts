@@ -11,12 +11,16 @@
  *
  * See docs/superpowers/specs/2026-06-01-project-scoped-capabilities-and-session-isolation-design.md
  */
-import type { CapabilityOverride, CapabilityOverrides } from "../settings/schema.js";
+import {
+  PortableCapabilityOverridesSchema,
+  type CapabilityOverride,
+  type CapabilityOverrides,
+} from "../settings/schema.js";
 import type { SettingsManager } from "../settings/manager.js";
 import type { CapabilityDescriptor } from "./types.js";
 
 /** Buckets in capabilityOverrides. */
-export type OverrideBucket = keyof NonNullable<CapabilityOverrides>;
+export type OverrideBucket = keyof typeof PortableCapabilityOverridesSchema.shape;
 
 /** Apply a tri-state override to a baseline. inherit/garbage → baseline. */
 export function applyOverride(globalEnabled: boolean, override?: CapabilityOverride): boolean {
@@ -149,14 +153,7 @@ export function effectiveBuiltinLists(
   };
 }
 
-const PROFILE_MERGED_OVERRIDE_BUCKETS = [
-  "skills",
-  "plugins",
-  "agents",
-  "mcp",
-  "builtin",
-  "pluginHooks",
-] as const;
+const PROFILE_MERGED_OVERRIDE_BUCKETS = PortableCapabilityOverridesSchema.keyof().options;
 
 /** Direct settings from the same project merge per token in every configured bucket. */
 function mergeProjectLayers(

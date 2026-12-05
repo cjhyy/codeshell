@@ -57,25 +57,26 @@ function normalizeWorktreeBranchPrefix(prefix: string): string {
 export const CapabilityOverrideSchema = z.enum(["inherit", "on", "off"]);
 export type CapabilityOverride = z.infer<typeof CapabilityOverrideSchema>;
 
-export const CapabilityOverridesSchema = z
-  .object({
-    skills: z.record(CapabilityOverrideSchema).optional(),
-    plugins: z.record(CapabilityOverrideSchema).optional(),
-    agents: z.record(CapabilityOverrideSchema).optional(),
-    mcp: z.record(CapabilityOverrideSchema).optional(),
-    builtin: z.record(CapabilityOverrideSchema).optional(),
-    /** Per-project Pet capability preferences layered over the user baseline. */
-    pet: z.record(CapabilityOverrideSchema).optional(),
-    /**
-     * Per-hook overlay for PLUGIN-provided hooks, keyed by
-     * `pluginHookKey()` (`<plugin>:<RawEvent>:<command>`). Finer-grained
-     * than `plugins` (which kills a whole plugin): "off" suppresses one
-     * hook for this project only. Only "off" is meaningful today — plugin
-     * hooks have no global disable list to force back "on" from.
-     */
-    pluginHooks: z.record(CapabilityOverrideSchema).optional(),
-  })
-  .optional();
+export const PortableCapabilityOverridesSchema = z.object({
+  skills: z.record(CapabilityOverrideSchema).optional(),
+  plugins: z.record(CapabilityOverrideSchema).optional(),
+  agents: z.record(CapabilityOverrideSchema).optional(),
+  mcp: z.record(CapabilityOverrideSchema).optional(),
+  builtin: z.record(CapabilityOverrideSchema).optional(),
+  /**
+   * Per-hook overlay for PLUGIN-provided hooks, keyed by
+   * `pluginHookKey()` (`<plugin>:<RawEvent>:<command>`). Finer-grained
+   * than `plugins` (which kills a whole plugin): "off" suppresses one
+   * hook for this project only. Only "off" is meaningful today — plugin
+   * hooks have no global disable list to force back "on" from.
+   */
+  pluginHooks: z.record(CapabilityOverrideSchema).optional(),
+});
+
+/** A direct project layer can carry tri-state settings owned by installed capabilities. */
+export const CapabilityOverridesSchema = PortableCapabilityOverridesSchema.catchall(
+  z.record(CapabilityOverrideSchema).optional().catch(undefined),
+).optional();
 export type CapabilityOverrides = z.infer<typeof CapabilityOverridesSchema>;
 
 const WorktreeBranchPrefixSchema = z
@@ -465,7 +466,7 @@ export const SettingsSchema = z
       .object({
         active: z.string(),
         preset: z.string().optional(),
-        overrides: CapabilityOverridesSchema,
+        overrides: PortableCapabilityOverridesSchema.optional(),
       })
       .optional(),
 
