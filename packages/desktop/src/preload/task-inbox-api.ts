@@ -1,4 +1,10 @@
-import type { FocusCommand, FocusReply, FocusUsage, FocusSummaryReply } from "../shared/focus-items.js";
+import type {
+  FocusCommand,
+  FocusReply,
+  FocusSummaryReply,
+  FocusTaskInboxRequest,
+  FocusUsage,
+} from "../shared/focus-items.js";
 import type { IpcRenderer, IpcRendererEvent } from "electron";
 import type {
   TaskInboxRecordV1,
@@ -54,22 +60,26 @@ export function createTaskInboxApi(
 ): TaskInboxApi {
   const listIpc: TaskInboxApi["list"] = (query) => ipc.invoke("taskInbox:list", query);
   const getIpc: TaskInboxApi["get"] = (taskKey) => ipc.invoke("taskInbox:get", taskKey);
+  const sendIntent = (input: TaskInboxIntent | FocusTaskInboxRequest) =>
+    ipc.invoke("taskInbox:intent", input);
+  const focus = (operation: FocusTaskInboxRequest["operation"], input: unknown) =>
+    sendIntent({ type: "focus", operation, input });
   const { list, get } = reads;
   return {
-    focusView: (id,visible)=>ipc.invoke("taskInbox:focusView",{id,visible}),
-    focusSummary: (id,automatic)=>ipc.invoke("taskInbox:focusSummary",{id,automatic}),
-    focusUsage: days => ipc.invoke("taskInbox:focusUsage",days),
+    focusView: (id, visible) => focus("view", { id, visible }),
+    focusSummary: (id, automatic) => focus("summary", { id, automatic }),
+    focusUsage: (days) => focus("usage", days),
     onFocusChanged: (listener) => {
       const changed = () => listener();
       ipc.on("taskInbox:focusChanged", changed);
       return () => ipc.removeListener("taskInbox:focusChanged", changed);
     },
-    focusSource: (key) => ipc.invoke("taskInbox:focusSource", key),
-    focusSources: (query) => ipc.invoke("taskInbox:focusSources", query),
-    focus: (input) => ipc.invoke("taskInbox:focus", input),
+    focusSource: (key) => focus("source", key),
+    focusSources: (query) => focus("sources", query),
+    focus: (input) => focus("items", input),
     list: list ? (query) => list(query, listIpc) : listIpc,
     get: get ? (key) => get(key, getIpc) : getIpc,
-    intent: (input) => ipc.invoke("taskInbox:intent", input),
+    intent: sendIntent,
     act: (input) => ipc.invoke("taskInbox:act", input),
     onChanged(listener) {
       const handler = (_event: IpcRendererEvent, version: number) => {

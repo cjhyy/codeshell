@@ -83,6 +83,7 @@ jobs:
           for manifest in manifests:
               permissions = {n.get(key) for n in ElementTree.parse(manifest).findall("uses-permission")}
               assert "android.permission.CAMERA" in permissions
+              assert "android.permission.POST_NOTIFICATIONS" in permissions
               assert not permissions.intersection("android.permission." + p for p in blocked)
           PY
       - if: matrix.platform == 'ios'

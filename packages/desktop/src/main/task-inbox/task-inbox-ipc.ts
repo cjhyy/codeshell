@@ -7,6 +7,7 @@ import {
   type FocusSummaryInput,
   type FocusSummaryReply,
   type FocusUsage,
+  type FocusTaskInboxRequest,
 } from "../../shared/focus-items.js";
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent } from "electron";
 import { createTaskInboxPages } from "./task-inbox-pages.js";
@@ -59,6 +60,10 @@ export function registerTaskInboxIpc(
   },
 ): () => void {
   const channels: string[] = [];
+  const focusActions = new Map<
+    FocusTaskInboxRequest["operation"],
+    (event: IpcMainInvokeEvent, input: unknown) => unknown
+  >();
   const focusViews = new FocusViews();
   const pages = createTaskInboxPages((visibility) => service.reconcile(visibility));
   const assertSender = (event: IpcMainInvokeEvent) => {
@@ -90,7 +95,7 @@ export function registerTaskInboxIpc(
         throw Error("Invalid Focus view");
       return value;
     };
-    handle("taskInbox:focusView", (event, input) => {
+    focusActions.set("view", (event, input) => {
       const command = input as { id?: unknown; visible?: unknown };
       const id = checkedView(command?.id);
       const sender = event.sender;
@@ -105,7 +110,7 @@ export function registerTaskInboxIpc(
         return !!win && win.isVisible() && !win.isMinimized();
       });
     });
-    handle("taskInbox:focusSummary", (event, input) => {
+    focusActions.set("summary", (event, input) => {
       const request = input as { id?: unknown; automatic?: unknown };
       const id = checkedView(request?.id);
       return focusViews.summarize(
@@ -157,14 +162,14 @@ export function registerTaskInboxIpc(
         focus.summarize,
       );
     });
-    handle("taskInbox:focusSource", async (event, input) => {
+    focusActions.set("source", async (event, input) => {
       const key = checkedTaskText(input, "Focus source", 1100);
       const record = service.get(key);
       if (!record || !(await focus.authorize(record))) return null;
       assertSender(event);
       return record;
     });
-    handle("taskInbox:focusSources", async (event, input) => {
+    focusActions.set("sources", async (event, input) => {
       const query = parseTaskInboxListQuery(input);
       const page = await pages.list(
         event.senderFrame!,
@@ -175,7 +180,7 @@ export function registerTaskInboxIpc(
       assertSender(event);
       return { ...page, records: page.records.filter((_record, index) => allowed[index]) };
     });
-    handle("taskInbox:focusUsage", (event, input) =>
+    focusActions.set("usage", (event, input) =>
       withCaller(event, async () => {
         if (input !== 7 && input !== 30 && input !== 90) throw Error("Invalid Focus period");
         const until = Date.now();
@@ -228,7 +233,7 @@ export function registerTaskInboxIpc(
         });
       }),
     );
-    handle("taskInbox:focus", (event, input) =>
+    focusActions.set("items", (event, input) =>
       withCaller(event, async () => {
         const command = focusCommand(input);
         const keys =
@@ -265,11 +270,19 @@ export function registerTaskInboxIpc(
   handle("taskInbox:list", (event, input) =>
     pages.list(event.senderFrame!, parseTaskInboxListQuery(input), () => assertSender(event)),
   );
-  handle("taskInbox:intent", (event, input) =>
-    withCaller(event, () =>
+  handle("taskInbox:intent", (event, input) => {
+    if (input && typeof input === "object" && "type" in input && input.type === "focus") {
+      const request = input as FocusTaskInboxRequest;
+      if (Object.keys(request).some((key) => !["type", "operation", "input"].includes(key)))
+        throw Error("Invalid Focus task inbox request");
+      const action = focusActions.get(request.operation);
+      if (!action) throw Error("Focus operation is unavailable");
+      return action(event, request.input);
+    }
+    return withCaller(event, () =>
       service.applyIntent(parseTaskInboxIntent(input), () => assertSender(event)),
-    ),
-  );
+    );
+  });
   handle("taskInbox:get", (_event, input) => {
     const key = checkedTaskText(input, "key", 1100);
     return service.get(key) ?? null;

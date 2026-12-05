@@ -503,6 +503,7 @@ export const SettingsSchema = z
             // Codex-style on/off switch. Absent or true → connected; only
             // literal false disables. Filtered in MCPManager.connectAll.
             enabled: z.boolean().optional(),
+            required: z.boolean().optional(),
             allowedTools: McpToolNameListSchema.optional(),
             disabledTools: McpToolNameListSchema.optional(),
             connectTimeoutMs: z.number().int().min(1).max(MAX_MCP_CONNECT_TIMEOUT_MS).optional(),
@@ -527,6 +528,7 @@ export const SettingsSchema = z
         z
           .object({
             enabled: z.boolean().optional(),
+            required: z.boolean().optional(),
             allowedTools: McpToolNameListSchema.optional(),
             disabledTools: McpToolNameListSchema.optional(),
             connectTimeoutMs: z.number().int().min(1).max(MAX_MCP_CONNECT_TIMEOUT_MS).optional(),
@@ -723,6 +725,7 @@ export const SettingsSchema = z
     sandbox: z
       .object({
         mode: z.enum(["off", "auto", "seatbelt", "bwrap"]).optional(),
+        profile: z.literal("offline-shell").optional(),
         writableRoots: z.array(z.string()).optional(),
         deniedReads: z.array(z.string()).optional(),
         network: z.enum(["allow", "deny"]).optional(),

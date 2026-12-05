@@ -39,13 +39,13 @@ export interface LegacyLinkCleanupEntry {
 
 interface LegacyLinkCleanupOptions {
   store: CredentialStore;
-  scope: "full" | "project";
+  scope: "full" | CredentialScope;
   /** All operation roots sharing these credentials, including custom SDK roots. */
   operationRoots: readonly string[];
 }
 
-function candidates(store: CredentialStore, scope: "full" | "project") {
-  const layers: CredentialScope[] = scope === "full" ? ["user", "project"] : ["project"];
+function candidates(store: CredentialStore, scope: LegacyLinkCleanupOptions["scope"]) {
+  const layers: CredentialScope[] = scope === "full" ? ["user", "project"] : [scope];
   return layers.flatMap((layer) => {
     const result = store.listLayerWithStatus(layer);
     if (!result.readable) throw new Error("Legacy Link credential layer is unreadable");
@@ -57,7 +57,10 @@ function candidates(store: CredentialStore, scope: "full" | "project") {
 }
 
 /** No secrets, labels, private account identity or credential bytes in the preview. */
-export function previewLegacyLinkCleanup(store: CredentialStore, scope: "full" | "project") {
+export function previewLegacyLinkCleanup(
+  store: CredentialStore,
+  scope: LegacyLinkCleanupOptions["scope"],
+) {
   return candidates(store, scope).map(
     ({ credential, scope }): LegacyLinkCleanupEntry => ({
       id: credential.id,
@@ -95,10 +98,15 @@ export async function cleanupLegacyLinkConnectionsOnline(
   return cleanup.finish();
 }
 
-function disableLegacyLinks(options: LegacyLinkCleanupOptions) {
+/** The returned plan holds the exact disabled records across detached store commits. */
+export function disableLegacyLinks(
+  options: LegacyLinkCleanupOptions & { ids?: ReadonlySet<string> },
+) {
   if (!options.operationRoots.length)
     throw new Error("Operation roots are required for Link cleanup");
-  const selected = candidates(options.store, options.scope);
+  const selected = candidates(options.store, options.scope).filter(
+    ({ credential }) => !options.ids || options.ids.has(credential.id),
+  );
   const ledgers = options.operationRoots.map((root) => new OperationLedger(root));
   for (const ledger of ledgers)
     ledger.setConflictScopeResolver("github", GITHUB_OPERATION_CONFLICT_SCOPE);
@@ -129,18 +137,18 @@ function disableLegacyLinks(options: LegacyLinkCleanupOptions) {
   }
   return {
     disabled: disabled.map(({ credential, scope }) => entry(credential, scope)),
-    finish() {
+    finish(store = options.store) {
       // An admitted write may have become unresolved while its connection was being disabled.
       protectWrites();
       const removed: LegacyLinkCleanupEntry[] = [];
+      const conflicts = [...changed];
       for (const { credential, scope } of disabled) {
         const remote = isRemoteLinkCredential(credential);
         // Project removal and user custody are separate writes. A failed removal leaves an
         // active matching grant, which the existing retirement claim refuses to revoke.
-        if (remote && scope === "project")
-          options.store.stageRemoteLinkRetirement(credential, Date.now());
+        if (remote && scope === "project") store.stageRemoteLinkRetirement(credential, Date.now());
         if (
-          options.store.compareAndSwap(
+          store.compareAndSwap(
             scope,
             credential.id,
             credential,
@@ -149,9 +157,15 @@ function disableLegacyLinks(options: LegacyLinkCleanupOptions) {
           )
         )
           removed.push(entry(credential, scope));
-        else changed.push(entry(credential, scope));
+        else conflicts.push(entry(credential, scope));
       }
-      return { removed, changed, remoteCleanupPending: options.store.remoteLinkRetirementCount() };
+      return {
+        removed,
+        changed: conflicts,
+        remoteCleanupPending: store.remoteLinkRetirementCount(),
+      };
     },
   };
 }
+
+export { linkExecutionFence } from "./execution-fence.js";

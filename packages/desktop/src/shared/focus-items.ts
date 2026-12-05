@@ -25,6 +25,12 @@ export type FocusCommand =
 
 export type FocusReply = { items: FocusItem[] } | { status: "saved" | "stale"; item: FocusItem };
 
+export interface FocusTaskInboxRequest {
+  type: "focus";
+  operation: "view" | "summary" | "usage" | "source" | "sources" | "items";
+  input?: unknown;
+}
+
 export function focusCommand(input: unknown): FocusCommand {
   const value = input as Record<string, unknown> | undefined;
   const title = (text: unknown) => {
