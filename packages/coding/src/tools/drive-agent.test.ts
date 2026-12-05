@@ -238,9 +238,8 @@ describe("DriveAgent tool", () => {
     expect(drive?.timeoutMs).toBeGreaterThan(120_000);
     expect(alias?.timeoutMs).toBe(drive?.timeoutMs);
     expect(jobs?.name).toBe("DriveAgentJobs");
-    expect(drive?.pathPolicy).toEqual(
-      expect.arrayContaining([{ kind: "arg", arg: "additionalReadDirs", operation: "read" }]),
-    );
+    expect(drive?.pathPolicyExempt).toBe(true);
+    expect(alias?.pathPolicyExempt).toBe(true);
     const quickChatContext = {
       cwd: "/tmp",
       hasGoal: false,
@@ -351,6 +350,76 @@ describe("DriveAgent tool", () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
       rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("uses the session's relative cwd and the selected cwd for diagnostic directories", async () => {
+    const root = mkdtempSync(join(tmpdir(), "drive-relative-cwd-"));
+    const cwd = join(realpathSync(root), "project");
+    const logs = join(cwd, "logs");
+    try {
+      mkdirSync(logs, { recursive: true });
+      const calls: unknown[] = [];
+      const tool = makeDriveAgentTool(
+        async (options) => {
+          calls.push({ cwd: options.cwd, dirs: options.additionalReadDirs });
+          return { sessionId: "fixture", finalText: "ok", isError: false, exitCode: 0, lines: [] };
+        },
+        undefined,
+        { sessionStore: new ExternalAgentSessionStore(join(root, "sessions.json")) },
+      );
+      await tool(
+        {
+          prompt: "diagnose",
+          cwd: "project",
+          additionalReadDirs: ["logs"],
+          background: false,
+          permissionMode: "default",
+        },
+        { cwd: root, sessionId: "drive-relative-cwd" },
+      );
+      expect(calls).toEqual([{ cwd, dirs: [logs] }]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("requires the caller's path approval before launching at an outside working directory", async () => {
+    const root = mkdtempSync(join(tmpdir(), "drive-authorized-cwd-"));
+    const local = join(root, "local");
+    const other = join(root, "other");
+    try {
+      mkdirSync(local);
+      mkdirSync(other);
+      const store = new ExternalAgentSessionStore(join(root, "sessions.json"));
+      await store.record({ cli: "claude", sessionId: "existing", cwd: other });
+      const calls: string[] = [];
+      const tool = makeDriveAgentTool(
+        async ({ cwd }) => {
+          calls.push(cwd);
+          return { sessionId: "fixture", finalText: "ok", isError: false, exitCode: 0, lines: [] };
+        },
+        undefined,
+        { sessionStore: store },
+      );
+      const args = { prompt: "maintain project", background: false, permissionMode: "acceptEdits" };
+      const context = {
+        cwd: local,
+        permissionMode: "acceptEdits",
+        sessionId: "drive-authorized-cwd",
+      } as const;
+      expect(await tool({ ...args, cwd: other }, context)).toContain("path requires approval");
+      expect(await tool({ ...args, cwd: local, effectiveWorkspaceCwd: other }, context)).toContain(
+        "path requires approval",
+      );
+      expect(await tool({ ...args, resumeSessionId: "existing", cwd: local }, context)).toContain(
+        "path requires approval",
+      );
+      expect(calls).toEqual([]);
+      await tool({ ...args, cwd: other }, { ...context, askUser: async () => "允许本次" });
+      expect(calls).toEqual([realpathSync(other)]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
@@ -923,16 +992,14 @@ describe("DriveClaudeCode alias (back-compat)", () => {
   it("rejects the same busy non-git cwd when one caller uses a relative path with a trailing slash", async () => {
     backgroundJobRegistry.reset?.();
     const tmp = mkdtempSync(join(tmpdir(), "drive-cwd-normalized-"));
-    const prevCwd = process.cwd();
     try {
-      process.chdir(dirname(tmp));
       const never = () => new Promise<any>(() => {});
       const tool = makeDriveClaudeCodeTool(never as any);
       const relative = `${basename(tmp)}/`;
 
       const first = await tool(
         { prompt: "first", cwd: relative } as any,
-        { cwd: relative, sessionId: "S-CWD-NORM" } as any,
+        { cwd: dirname(tmp), sessionId: "S-CWD-NORM" } as any,
       );
       const second = await tool(
         { prompt: "second", cwd: tmp } as any,
@@ -947,7 +1014,6 @@ describe("DriveClaudeCode alias (back-compat)", () => {
         realpathSync(tmp),
       ]);
     } finally {
-      process.chdir(prevCwd);
       backgroundJobRegistry.reset?.();
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -1033,7 +1099,7 @@ describe("DriveClaudeCode alias (back-compat)", () => {
 
       const out = await tool(
         { prompt: "continue", resumeSessionId: "CC-OLD", cwd: callerCwd, background: false } as any,
-        { cwd: callerCwd, sessionId: "S-RESUME" } as any,
+        { cwd: tmp, sessionId: "S-RESUME" },
       );
 
       expect(seenCwd).toBe(realpathSync(storedCwd));
@@ -1046,11 +1112,9 @@ describe("DriveClaudeCode alias (back-compat)", () => {
 
   it("resumeSessionId treats relative and absolute cwd spellings of the same directory as equal", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "drive-resume-normalized-"));
-    const prevCwd = process.cwd();
     try {
       const storedCwd = join(tmp, "stored");
       mkdirSync(storedCwd);
-      process.chdir(tmp);
       const store = new ExternalAgentSessionStore(join(tmp, "sessions.json"));
       await store.record({ cli: "claude", sessionId: "CC-SAME", cwd: storedCwd });
       let seenCwd = "";
@@ -1075,13 +1139,12 @@ describe("DriveClaudeCode alias (back-compat)", () => {
           cwd: "stored/",
           background: false,
         } as any,
-        { cwd: "stored/", sessionId: "S-RESUME" } as any,
+        { cwd: tmp, sessionId: "S-RESUME" },
       );
 
       expect(seenCwd).toBe(realpathSync(storedCwd));
       expect(out).not.toContain("ignoring requested cwd");
     } finally {
-      process.chdir(prevCwd);
       rmSync(tmp, { recursive: true, force: true });
     }
   });
