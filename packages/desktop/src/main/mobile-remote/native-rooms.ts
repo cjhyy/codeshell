@@ -31,6 +31,10 @@ export function bindNativeRooms(
     listBackground: createTaskInboxBackgroundHost({ worker: getBridge, hosted: hostedBackground })
       .list,
     projects,
+    transcriptEnded(roomId) {
+      for (const window of windows)
+        if (!window.isDestroyed()) window.webContents.send("ccRoom:transcriptEnded", roomId);
+    },
     publish(event) {
       const publishToWindows = (channel: string, data: unknown) => {
         for (const window of windows)

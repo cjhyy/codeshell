@@ -132,6 +132,7 @@ async function fixture() {
     job,
     owner,
     windows,
+    actions,
     calls,
     invoke,
     setRegistered: (value: boolean) => (registered = value),
@@ -279,4 +280,28 @@ describe("linked session observation IPC registrar", () => {
     expect(f.calls.subscribe).toHaveLength(1);
     expect(f.calls.unsubscribeSender).toEqual(["desktop:10"]);
   });
+});
+
+test("direct recovery revalidates the delegate and existing room without opening a new room", async () => {
+  const f = await fixture();
+  const document = { id: 12, key: "replacement-port", assertCurrent() {} };
+  const request = {
+    op: "subscribe",
+    roomId: "room-1",
+    cwd: f.cwd,
+    sessionId: "thread-1",
+    kind: "codex",
+    limit: 20,
+    recoverySource: f.source,
+  } as const;
+  await expect(f.actions.run({ ...request, roomId: "room-other" }, document)).rejects.toThrow(
+    "recovery does not match",
+  );
+  await expect(f.actions.run(request, document)).resolves.toMatchObject({ active: true, roomCursor: 7 });
+  f.actions.release(document.key);
+  f.setList(async () => []);
+  await expect(f.actions.run(request, document)).rejects.toThrow("does not match the requested job");
+  expect(f.calls.open).toEqual([]);
+  expect(f.calls.subscribe).toHaveLength(1);
+  expect(f.calls.unsubscribeSender).toEqual([document.key]);
 });
