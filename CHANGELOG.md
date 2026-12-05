@@ -18,6 +18,7 @@ breaking.
 - Trusted Codex and Claude Code sessions can call CodeShell-configured MCP tools through the Host under the session's tool and approval policies.
 - OpenAI model connections can opt in to the native Responses API, with local replay of tool results and encrypted reasoning supplied by the provider.
 - Native sessions can wait for background work or a service they started, then resume when the selected condition is met. Long waits can resume from a persisted receipt.
+- A locally approved native plugin can send desktop notifications after it receives a separate grant for its reviewed contents.
 - On iOS and Android, demo mode is available before pairing. Pairing help is available before granting camera access.
 
 ### Changed
@@ -35,6 +36,7 @@ breaking.
 - `code-shell run` returns when its tracked background work settles. At the deadline, it reports pending work and includes any results already available.
 - DriveAgent checks the actual working directory against the caller's path permissions, including on resume. For writable runs in a worktree, extra directories resolve inside that checkout.
 - Goal completion and confirmed cancellation are saved when the same tool batch commits a host reply.
+- A buffered native Goal control expires if the Host has not accepted it by its deadline. The Host also rechecks the caller's authority before accepting the control.
 
 ### Panel source revisions
 
