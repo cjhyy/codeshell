@@ -2,6 +2,11 @@ import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import {
+  parseCloudSandboxFork,
+  validCloudForkRepository,
+  type CloudSandboxFork,
+} from "../account/cloud-sandbox-fork.js";
 import type { OneShotGitHubConfig } from "./one-shot-github.js";
 import type { OneShotRepositoryLease } from "./one-shot-git.js";
 import { ProjectRegistryError } from "./control-error.js";
@@ -36,7 +41,12 @@ export interface OneShotTaskConfig {
   github?: OneShotGitHubConfig;
   /** A trusted operator broker grants a task-scoped, short-lived model credential. */
   issueModelLease?: (
-    identity: { owner: string; id: string; repository?: string },
+    identity: {
+      owner: string;
+      id: string;
+      repository?: string;
+      source?: Pick<CloudSandboxFork, "ref" | "commit">;
+    },
     signal: AbortSignal,
   ) => Promise<{ name: string; token: string; baseUrl: string; git?: OneShotRepositoryLease }>;
   /** Test seam. Every production Docker call uses an argv array. */
@@ -242,9 +252,9 @@ export class OneShotTasks {
     if (!this.allowed(owner))
       throw new ProjectRegistryError(403, "Task execution is unavailable for this account");
     const file = this.file(owner, id);
-    const { prompt, context, repository } = body;
+    const { prompt, context, repository, fork } = body;
     if (
-      Object.keys(body).some((key) => !["prompt", "context", "repository"].includes(key)) ||
+      Object.keys(body).some((key) => !["prompt", "context", "repository", "fork"].includes(key)) ||
       typeof prompt !== "string" ||
       !prompt.trim() ||
       prompt.length > 6000 ||
@@ -257,10 +267,23 @@ export class OneShotTasks {
           !this.config.issueModelLease))
     )
       throw new ProjectRegistryError(400, "Invalid task input");
+    let source: CloudSandboxFork | undefined;
+    if (fork !== undefined) {
+      if (!validCloudForkRepository(repository) || typeof context !== "string" || !context.trim())
+        throw new ProjectRegistryError(
+          400,
+          "A sandbox fork requires a repository and a handoff summary",
+        );
+      try {
+        source = parseCloudSandboxFork(fork);
+      } catch {
+        throw new ProjectRegistryError(400, "Invalid sandbox fork source");
+      }
+    }
     if (this.closed) throw new ProjectRegistryError(503, "Task service is stopping");
     const key = this.name(owner, id);
     const requestHash = createHash("sha256")
-      .update(JSON.stringify([prompt, context, repository]))
+      .update(JSON.stringify(source ? [prompt, context, repository, source] : [prompt, context, repository]))
       .digest("hex");
     if (this.starting.has(key)) throw new ProjectRegistryError(409, "Task is starting");
     this.starting.add(key);
@@ -290,11 +313,16 @@ export class OneShotTasks {
           key,
           file,
           receipt,
-          { owner, id, prompt, context, repository },
+          { owner, id, prompt, context, repository, fork: source },
           controller.signal,
         );
       });
-      this.active.set(key, { owner, sessionId, controller, result });
+      this.active.set(key, {
+        owner,
+        sessionId: source ? undefined : sessionId,
+        controller,
+        result,
+      });
       void result.finally(() => this.active.delete(key)).catch(() => {});
       await persisted;
       return publicReceipt(receipt);
@@ -307,7 +335,14 @@ export class OneShotTasks {
     name: string,
     file: string,
     receipt: StoredReceipt,
-    task: { owner: string; id: string; prompt: string; context: unknown; repository?: string },
+    task: {
+      owner: string;
+      id: string;
+      prompt: string;
+      context: unknown;
+      repository?: string;
+      fork?: CloudSandboxFork;
+    },
     signal: AbortSignal,
   ): Promise<TaskReceipt> {
     let journal: string | undefined;
@@ -323,6 +358,7 @@ export class OneShotTasks {
           owner: task.owner,
           id: task.id,
           repository: task.repository,
+          ...(task.fork ? { source: { ref: task.fork.ref, commit: task.fork.commit } } : {}),
         },
         leaseSignal,
       );
@@ -377,6 +413,7 @@ export class OneShotTasks {
         id: task.id,
         prompt: task.prompt,
         context: task.context,
+        fork: task.fork,
         model,
       });
       journal = await this.command(["start", "-ai", containerId], 20 * 60_000, signal, input);

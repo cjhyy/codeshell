@@ -36,6 +36,10 @@ export interface ProjectControlAuthority {
   isActive(session: ProjectControlSession): boolean;
   /** Continuous authority check, also called around asynchronous lifecycle work. */
   revalidate(session: ProjectControlSession): Promise<void>;
+  sandboxForkAdmission?: {
+    allows(request: IncomingMessage): boolean;
+    redeem(ticket: unknown): Promise<{ owner: string; revalidate(): Promise<void> }>;
+  };
   close?(): void;
 }
 

@@ -274,6 +274,37 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
         json(response, 200, describeEnvironment(registry.installationId, "project-host"));
         return;
       }
+      if (pathname.startsWith("/api/v1/one-shot-fork/") && tasks && auth.sandboxForkAdmission) {
+        const admission = auth.sandboxForkAdmission;
+        if (url.search || !admission.allows(request))
+          throw new ProjectRegistryError(403, "Invalid native sandbox fork origin");
+        if (pathname === "/api/v1/one-shot-fork/capabilities" && request.method === "GET") {
+          json(response, 200, {
+            version: 1,
+            mode: "sandbox-fork",
+            cloudOrigin: publicOrigin(),
+            accountOrigin: options.accountAuthority!.accountOrigin,
+            installationId: registry.installationId,
+          });
+          return;
+        }
+        const target = /^\/api\/v1\/one-shot-fork\/tasks\/([a-f0-9-]{36})$/.exec(pathname);
+        if (request.method !== "POST" || (!target && pathname !== "/api/v1/one-shot-fork/access"))
+          throw new ProjectRegistryError(404, "Native sandbox fork route not found");
+        const { ticket, ...body } = await readBody(request);
+        const grant = await admission.redeem(ticket);
+        if (!tasks.allowed(grant.owner))
+          throw new ProjectRegistryError(403, "Sandbox tasks are unavailable for this account");
+        if (!target && Object.keys(body).length === 0) {
+          json(response, 200, { oneShotTasks: true });
+          return;
+        }
+        if (!target || !body.fork)
+          throw new ProjectRegistryError(400, "Native sandbox submission requires fork provenance");
+        const task = await tasks.start(grant.owner, target[1]!, body, grant.revalidate);
+        json(response, 202, { task });
+        return;
+      }
       const taskRoute = /^\/api\/v1\/one-shot-tasks\/([^/]+)(\/cancel)?$/.exec(pathname);
       if ((taskRoute || pathname === "/api/v1/one-shot-tasks") && tasks) {
         if (url.search) throw new ProjectRegistryError(400, "Unexpected task query");
@@ -299,6 +330,8 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
         }
         if (request.method === "POST" && !taskRoute[2]) {
           const body = await readBody(request);
+          if (body.fork !== undefined && (!("kind" in session) || auth.sandboxForkAdmission))
+            throw new ProjectRegistryError(403, "Sandbox forks require native account access");
           const task = await tasks.start(owner, id, body, () => auth.revalidate(session), session.id);
           json(response, 202, { task });
           return;
