@@ -108,11 +108,14 @@ export function openRunSession(
   if (options?.sessionId && args.sessionManager.exists(options.sessionId)) {
     resumedFromDisk = true;
     session = args.sessionManager.resumeForRun(options.sessionId, args.transcriptReplay);
+    const persisted = parseSubAgentContinuation(
+      session.state.subAgentContinuation,
+      session.state.parentSessionId,
+    );
+    if (persisted?.worktree && !continuation) {
+      throw new SessionError("Resume the isolated sub-agent through its parent session");
+    }
     if (continuation) {
-      const persisted = parseSubAgentContinuation(
-        session.state.subAgentContinuation,
-        session.state.parentSessionId,
-      );
       if (
         session.state.parentSessionId !== continuation.parentSessionId ||
         (session.state.subAgentContinuation !== undefined &&

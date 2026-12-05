@@ -19,7 +19,11 @@ import type { CreateMessageOptions } from "../llm/types.js";
 import type { LLMResponse, ToolCall } from "../types.js";
 
 const provider = "cross-session-head-fixture";
-const requests: CreateMessageOptions[] = [];
+type HeadRequest = Pick<
+  CreateMessageOptions,
+  "messages" | "tools" | "systemPrompt" | "promptCache"
+>;
+const requests: HeadRequest[] = [];
 const script: ToolCall[][] = [];
 const executed: string[] = [];
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -27,10 +31,11 @@ const cleanups: Array<() => Promise<void> | void> = [];
 class Client extends LLMClientBase {
   protected initClient(): void {}
   async createMessage(options: CreateMessageOptions): Promise<LLMResponse> {
-    const { signal: _signal, onChunk: _onChunk, ...captured } = options;
+    const { messages, tools, systemPrompt, promptCache } = options;
     // Main-loop requests only; side calls (titles) carry no tools.
-    if (options.tools?.length) requests.push(structuredClone(captured));
-    const toolCalls = options.tools?.length ? (script.shift() ?? []) : [];
+    if (tools?.length)
+      requests.push(structuredClone({ messages, tools, systemPrompt, promptCache }));
+    const toolCalls = tools?.length ? (script.shift() ?? []) : [];
     const usage = { promptTokens: 1, completionTokens: 1, totalTokens: 2 };
     this.recordUsage(usage, options);
     return {
@@ -75,7 +80,7 @@ function engine(root: string, config: Partial<EngineConfig> = {}): Engine {
 }
 
 /** The provider key this request would carry on an openai-hybrid route. */
-function cacheKey(request: CreateMessageOptions): string | undefined {
+function cacheKey(request: HeadRequest): string | undefined {
   return resolvePromptCachePolicy({
     provider: "openrouter",
     providerKind: "openai",
@@ -84,7 +89,7 @@ function cacheKey(request: CreateMessageOptions): string | undefined {
   }).cacheKey;
 }
 
-function head(request: CreateMessageOptions) {
+function head(request: HeadRequest) {
   return {
     tools: JSON.stringify(request.tools),
     systemPrompt: request.systemPrompt,
@@ -93,7 +98,7 @@ function head(request: CreateMessageOptions) {
   };
 }
 
-function text(request: CreateMessageOptions): string {
+function text(request: HeadRequest): string {
   return JSON.stringify(request.messages);
 }
 

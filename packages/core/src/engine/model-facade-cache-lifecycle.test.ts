@@ -1,4 +1,6 @@
 import { describe, expect, it, spyOn } from "bun:test";
+import { currentUsageOwner, withUsageOwner, type UsageOwner } from "../cost-ledger/context.js";
+import { LLMError } from "../exceptions.js";
 import { LLMClientBase } from "../llm/client-base.js";
 import type { CreateMessageOptions } from "../llm/types.js";
 import { logger } from "../logging/logger.js";
@@ -6,6 +8,7 @@ import type { SessionBundle } from "../session/session-manager.js";
 import { Transcript } from "../session/transcript.js";
 import type { LLMResponse } from "../types.js";
 import { ModelFacade } from "./model-facade.js";
+import { optionalAuxiliaryRequests } from "./optional-auxiliary-requests.js";
 import { createRunUsageAccounting, wireRunModelFacade } from "./run-accounting.js";
 
 const usage = { promptTokens: 10, completionTokens: 2, totalTokens: 12 };
@@ -180,4 +183,119 @@ describe("wireRunModelFacade cache lifecycle", () => {
       expect(primary.calls).toHaveLength(exhaustsBudget ? 0 : 1);
       expect(stamps).toHaveLength(exhaustsBudget ? 0 : 1);
     });
+});
+
+describe("optional auxiliary request scheduling", () => {
+  function owner(id: string): UsageOwner {
+    return {
+      ledger: { namespace: "optional-fixture-runtime" } as UsageOwner["ledger"],
+      sessionId: id,
+      accountingSessionId: id,
+      runId: "same-run-token",
+      ancestors: [],
+      ancestorAccountingIds: [],
+      purpose: "main",
+    };
+  }
+
+  it("shares a connection, supersedes only queued work in the same run, and restores each owner", async () => {
+    const route = { getAuxiliaryConnectionKey: () => "shared-fixture-connection" };
+    const firstOwner = owner("first");
+    const secondOwner = owner("second");
+    let release!: (text: string) => void;
+    const started: Array<[string, string | undefined]> = [];
+    const queue = (origin: UsageOwner, name: string, purpose: "tool_summary" | "title") =>
+      withUsageOwner(origin, () =>
+        optionalAuxiliaryRequests.submit(route, purpose, undefined, async () => {
+          started.push([name, currentUsageOwner()?.sessionId]);
+          return name;
+        }),
+      );
+    const first = withUsageOwner(firstOwner, () =>
+      optionalAuxiliaryRequests.submit(route, "title", undefined, async () => {
+        started.push(["active", currentUsageOwner()?.sessionId]);
+        return new Promise<string>((done) => {
+          release = done;
+        });
+      }),
+    );
+    const replaced = queue(firstOwner, "older summary", "tool_summary");
+    const another = queue(secondOwner, "second summary", "tool_summary");
+    const replacement = queue(firstOwner, "new summary", "tool_summary");
+    const sameRunTitle = queue(firstOwner, "queued title", "title");
+
+    expect(await replaced).toBeUndefined();
+    expect(started).toEqual([["active", "first"]]);
+    release("first title");
+    expect(await Promise.all([first, another, replacement, sameRunTitle])).toEqual([
+      "first title",
+      "second summary",
+      "new summary",
+      "queued title",
+    ]);
+    expect(started).toEqual([
+      ["active", "first"],
+      ["second summary", "second"],
+      ["new summary", "first"],
+      ["queued title", "first"],
+    ]);
+  });
+
+  it("isolates a permanent refusal by connection revision and lets the next real request recover", async () => {
+    const first = { getAuxiliaryConnectionKey: () => "first-fixture-revision" };
+    const updated = { getAuxiliaryConnectionKey: () => "updated-fixture-revision" };
+    const clock = spyOn(Date, "now").mockReturnValue(1_000);
+    try {
+      let requests = 0;
+      const refused = optionalAuxiliaryRequests.submit(first, "title", undefined, async () => {
+        requests += 1;
+        throw new LLMError("fixture authentication refusal", "openai", { status: 401 });
+      });
+      const held = optionalAuxiliaryRequests.submit(first, "tool_summary", undefined, async () => {
+        throw new Error("cooldown must discard queued work");
+      });
+      expect(await refused).toBeUndefined();
+      expect(await held).toBeUndefined();
+      const tryAgain = (route: typeof first) =>
+        optionalAuxiliaryRequests.submit(route, "title", undefined, async () => ++requests);
+      expect(await tryAgain(first)).toBeUndefined();
+      expect(await tryAgain(updated)).toBe(2);
+      clock.mockReturnValue(62_000);
+      expect(await tryAgain(first)).toBe(3);
+      expect(await tryAgain(first)).toBe(4);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("cancels caller-visible work while retaining the slot until the provider settles", async () => {
+    const route = { getAuxiliaryConnectionKey: () => "abort-slot-fixture" };
+    const controller = new AbortController();
+    let release!: (text: string) => void;
+    let scopedSignal: AbortSignal | undefined;
+    let providerCalls = 0;
+    const active = optionalAuxiliaryRequests.submit(
+      route,
+      "title",
+      controller.signal,
+      async (signal) => {
+        scopedSignal = signal;
+        providerCalls += 1;
+        return new Promise<string>((done) => {
+          release = done;
+        });
+      },
+    );
+    const queued = optionalAuxiliaryRequests.submit(route, "tool_summary", undefined, async () => {
+      providerCalls += 1;
+      return "queued response";
+    });
+    controller.abort();
+    expect(await active).toBeUndefined();
+    expect(scopedSignal?.aborted).toBe(true);
+    expect(providerCalls).toBe(1);
+    release("late response");
+    expect(await queued).toBe("queued response");
+    expect(providerCalls).toBe(2);
+  });
 });
