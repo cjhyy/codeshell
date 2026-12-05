@@ -566,6 +566,13 @@ GitHub 入口为 `POST /api/v1/one-shot-webhooks/github`，在设置
 `@codeshell` 触发同样受仓库和作者授权约束。控制进程先验证签名，再按签名覆盖的
 内容生成任务标识，重复投递复用任务。
 
+定时任务通过 `CODE_SHELL_ONE_SHOT_SCHEDULES_FILE` 配置。该文件为控制进程
+可读的 `0600` JSON 数组，每项包含 `id`、允许执行一次性任务的 `owner`、
+五段式 `cron`、`prompt`，以及可选的 `timezone`（默认 `UTC`）和
+`repository`。定时任务使用现有凭据服务和同样的单任务执行限额。同一账户、
+计划和分钟复用一个任务回执。账户容量满时会在该分钟内重试，服务恢复后
+从当前分钟继续。
+
 验收：在 Issue 里提及后，沙箱产出一个 PR，手机上收到通知并能看 journal；从桌面把一个会话 fork 到沙箱，关掉电脑后任务跑完。
 
 ---
