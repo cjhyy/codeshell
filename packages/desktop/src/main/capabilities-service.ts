@@ -24,15 +24,16 @@ import {
   compileComposition,
   compositionToolCatalog,
   resolvePresetFromComposition,
-  resolveToolNamesForPreset,
   loadAgentDefinitionsForCwd,
   type CapabilityDescriptor,
 } from "@cjhyy/code-shell-core";
-import { CapabilityService } from "@cjhyy/code-shell-core/internal";
+import { CapabilityService, effectiveProjectOverrides, presetToolNames } from "@cjhyy/code-shell-core/internal";
 import { createCodingModule } from "@cjhyy/code-shell-capability-coding/capability";
+import { createPetModule } from "@cjhyy/code-shell-pet/capability";
 
-const composition = compileComposition({ modules: [createCodingModule()] });
-const adjusters = composition.engine.toolSelectionAdjusters.map((a) => a.value);
+// These shipped modules contribute the worker's built-in tools and presets.
+const composition = compileComposition({ modules: [createCodingModule(), createPetModule()] });
+const toolCatalog = compositionToolCatalog(composition);
 
 function resolveNames(options?: {
   preset?: string;
@@ -40,22 +41,36 @@ function resolveNames(options?: {
   enabledBuiltinTools?: string[];
   disabledBuiltinTools?: string[];
 }): string[] {
-  return resolveToolNamesForPreset({
+  return presetToolNames({
+    composition,
+    toolCatalog,
     preset: resolvePresetFromComposition(composition, options?.preset),
     host: options?.host,
-    enabledBuiltinTools: options?.enabledBuiltinTools,
-    disabledBuiltinTools: options?.disabledBuiltinTools,
-    adjusters,
+    enabledBuiltinTools: options?.enabledBuiltinTools ?? [],
+    disabledBuiltinTools: options?.disabledBuiltinTools ?? [],
   });
 }
 
 function makeService(cwd: string, readOnly = false): CapabilityService {
   const settings = new SettingsManager(cwd, "full");
   if (readOnly) settings.load(undefined, { persistMigrations: false });
-  const preset = (settings.get() as { agent?: { preset?: string } }).agent?.preset;
+  const { agent, profile } = settings.get();
+  const options = { preset: agent.preset ?? profile?.preset, host: "desktop" };
+  const overrides = effectiveProjectOverrides(settings, cwd)?.builtin;
+  // Keep preset defaults visible when disabled and include installed opt-ins.
+  // A setting for an absent plugin can persist after its catalog disappears.
+  const membership = new Set([
+    ...resolveNames(options),
+    ...resolveNames({
+      ...options,
+      enabledBuiltinTools: [...agent.enabledBuiltinTools, ...Object.keys(overrides ?? {})],
+    }),
+  ]);
   const registry = new ToolRegistry({
-    builtinTools: resolveNames({ preset, host: "desktop" }),
-    toolCatalog: compositionToolCatalog(composition),
+    builtinTools: toolCatalog
+      .map((tool) => tool.definition.name)
+      .filter((name) => membership.has(name)),
+    toolCatalog,
   });
   return new CapabilityService({
     registry,
@@ -67,7 +82,7 @@ function makeService(cwd: string, readOnly = false): CapabilityService {
     // tolerates an empty cwd (skips the project dir → user roles only).
     scanAgents: (c: string) => loadAgentDefinitionsForCwd(c, [], []).list(),
     readInstalledPlugins,
-    resolveBuiltinToolNames: (options) => resolveNames(options),
+    resolveBuiltinToolNames: resolveNames,
     builtinToolHost: "desktop",
   });
 }

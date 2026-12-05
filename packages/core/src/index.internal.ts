@@ -465,6 +465,7 @@ export {
   type CatalogEntry as DigitalHumanCatalogSourceEntry,
   type CatalogTeam as DigitalHumanCatalogTeam,
 } from "./profile/catalog.js";
+export { presetToolNames } from "./engine/engine-tool-registry.js";
 export { CapabilityService } from "./capability-control/service.js";
 export { CapabilityNotFoundError } from "./capability-control/types.js";
 export {

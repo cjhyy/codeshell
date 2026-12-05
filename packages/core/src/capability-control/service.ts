@@ -69,7 +69,7 @@ export class CapabilityService {
     const s = this.deps.settings.get() as Record<string, any>;
     const agent = (s.agent ?? {}) as Record<string, any>;
     const tools = this.deps.registry.listToolsDetailed();
-    const preset: string | undefined = agent.preset;
+    const preset: string | undefined = agent.preset ?? s.profile?.preset;
     const host = this.deps.builtinToolHost;
 
     const base: CapabilityDescriptor[] = [

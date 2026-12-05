@@ -317,6 +317,7 @@ const expectedRuntimeExportsByPartition = {
     "safeExportRelativePath",
     "PROFILE_PLUGIN_EXPORT_LIMITS",
     "effectiveProjectOverrides",
+    "presetToolNames",
     "profileOverridesFromDefinition",
     "resolveActiveWorkspaceProfile",
     "resolveActiveWorkspaceProfileSelection",
