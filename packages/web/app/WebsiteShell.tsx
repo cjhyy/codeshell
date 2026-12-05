@@ -1,3 +1,4 @@
+import { useWebsiteLanguage } from "./website-language.js";
 import { WebsiteWordmark } from "./WebsiteWordmark.js";
 import React from "react";
 import { AuthGate } from "./AuthGate.js";
@@ -191,6 +192,7 @@ function WebsiteAccountMenu({
   expanded?: boolean;
 }) {
   const account = useAccountSession();
+  const en = useWebsiteLanguage() === "en";
   const user = account.session?.account;
   const details = React.useRef<HTMLDetailsElement>(null);
   return (
@@ -206,7 +208,7 @@ function WebsiteAccountMenu({
         details.current.querySelector("summary")?.focus();
       }}
     >
-      <summary aria-label="打开账号菜单">
+      <summary aria-label={en ? "Open account menu" : "打开账号菜单"}>
         <span className="website-account-initial" aria-hidden="true">
           {Array.from(user?.displayName || "C")[0]}
         </span>
@@ -216,7 +218,7 @@ function WebsiteAccountMenu({
         <strong>{user?.displayName}</strong>
         <small>@{user?.username}</small>
         <div className="website-account-theme">
-          <span>外观</span>
+          <span>{en ? "Appearance" : "外观"}</span>
           <ThemeToggle />
         </div>
         <button
@@ -225,7 +227,7 @@ function WebsiteAccountMenu({
             go({ kind: "account", section: "profile" });
           }}
         >
-          账号设置
+          {en ? "Account settings" : "账号设置"}
         </button>
         {user?.role === "admin" ? (
           <button
@@ -234,14 +236,16 @@ function WebsiteAccountMenu({
               go({ kind: "admin", section: "summary" });
             }}
           >
-            管理后台
+            {en ? "Admin console" : "管理后台"}
           </button>
         ) : null}
         {isPublicWebsiteOrigin(new URL(window.location.href)) ? (
-          <button onClick={() => window.location.assign("/")}>返回官网</button>
+          <button onClick={() => window.location.assign("/")}>
+            {en ? "Return to website" : "返回官网"}
+          </button>
         ) : null}
         <button disabled={account.busy} onClick={logout}>
-          退出登录
+          {en ? "Sign out" : "退出登录"}
         </button>
       </div>
     </details>
@@ -281,6 +285,17 @@ const adminSections = [
   ["invitations", "邀请码"],
   ["audit", "操作记录"],
 ] as const;
+const englishSettingsSections = {
+  summary: "Overview",
+  users: "Accounts",
+  invitations: "Invitations",
+  audit: "Activity log",
+  profile: "Account profile",
+  security: "Security",
+  sessions: "Sign-in sessions",
+  connections: "Connections",
+};
+
 const accountSections = [
   ["profile", "账号资料"],
   ["security", "安全"],
@@ -308,14 +323,18 @@ function WebsiteSettingsSurface({
   leaveWorkspace: (action: () => void) => void;
 }) {
   const admin = route.kind === "admin";
-  const title = admin ? "管理后台" : "账号设置";
+  const en = useWebsiteLanguage() === "en";
+  const title = admin ? (en ? "Admin console" : "管理后台") : en ? "Account settings" : "账号设置";
   const sections = admin
     ? adminSections
         .filter(([id]) => id !== "invitations" || invitations)
-        .map(([section, label]) => ({ route: { kind: "admin", section } as const, label }))
+        .map(([section, label]) => ({
+          route: { kind: "admin", section } as const,
+          label: en ? englishSettingsSections[section] : label,
+        }))
     : accountSections.map(([section, label]) => ({
         route: { kind: "account", section } as const,
-        label,
+        label: en ? englishSettingsSections[section] : label,
       }));
   const navigation = (
     <nav aria-label={title}>
@@ -329,7 +348,9 @@ function WebsiteSettingsSurface({
         </button>
       ))}
       {!admin && administrator && (
-        <button onClick={() => go({ kind: "admin", section: "summary" })}>管理后台 ↗</button>
+        <button onClick={() => go({ kind: "admin", section: "summary" })}>
+          {en ? "Admin console ↗" : "管理后台 ↗"}
+        </button>
       )}
     </nav>
   );
@@ -362,7 +383,7 @@ function WebsiteSettingsSurface({
           <WebsiteWordmark />
         </a>
         <button className="website-back" onClick={dismiss}>
-          ← 返回工作台
+          {en ? "← Back to workbench" : "← 返回工作台"}
         </button>
         <p className="website-eyebrow">{title}</p>
         {navigation}
