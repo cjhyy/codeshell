@@ -4521,5 +4521,407 @@
       "limit: positive number or numeric string; clamp to 100",
       "broker checks team_id against installation; filter deployments by granted project"
     ]
+  },
+  "feishu.append_row": {
+    "operationId": "feishu.append_row",
+    "providerId": "feishu",
+    "action": "append_row",
+    "effect": "write",
+    "executors": [
+      "api"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "spreadsheet_token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "range": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 0,
+                "maxLength": 4096
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "maxItems": 512
+        }
+      },
+      "required": [
+        "spreadsheet_token",
+        "range",
+        "values"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "range": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "range"
+      ],
+      "additionalProperties": true
+    },
+    "resourcePolicy": {
+      "source": "input",
+      "group": "spreadsheets",
+      "selector": {
+        "kind": "joined",
+        "fields": [
+          "spreadsheet_token"
+        ]
+      }
+    },
+    "defaults": {},
+    "limits": {
+      "inputBytes": 65536,
+      "responseBytes": 1048576,
+      "inputDepth": 20,
+      "responseDepth": 256
+    },
+    "repeatability": "verified-write-once",
+    "normalization": []
+  },
+  "feishu.read_rows": {
+    "operationId": "feishu.read_rows",
+    "providerId": "feishu",
+    "action": "read_rows",
+    "effect": "read",
+    "executors": [
+      "api"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "spreadsheet_token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "range": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "spreadsheet_token",
+        "range"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "range": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 0,
+                  "maxLength": 4096
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "maxItems": 512
+          },
+          "maxItems": 512
+        }
+      },
+      "required": [
+        "range",
+        "values"
+      ],
+      "additionalProperties": true
+    },
+    "resourcePolicy": {
+      "source": "input",
+      "group": "spreadsheets",
+      "selector": {
+        "kind": "joined",
+        "fields": [
+          "spreadsheet_token"
+        ]
+      }
+    },
+    "defaults": {},
+    "limits": {
+      "inputBytes": 65536,
+      "responseBytes": 1048576,
+      "inputDepth": 20,
+      "responseDepth": 256
+    },
+    "repeatability": "read-only",
+    "normalization": []
+  },
+  "feishu.resolve_table": {
+    "operationId": "feishu.resolve_table",
+    "providerId": "feishu",
+    "action": "resolve_table",
+    "effect": "read",
+    "executors": [
+      "api"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "spreadsheet_token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "spreadsheet_token"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "sheets": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "maxItems": 100
+        }
+      },
+      "required": [
+        "sheets"
+      ],
+      "additionalProperties": true
+    },
+    "resourcePolicy": {
+      "source": "input",
+      "group": "spreadsheets",
+      "selector": {
+        "kind": "joined",
+        "fields": [
+          "spreadsheet_token"
+        ]
+      }
+    },
+    "defaults": {},
+    "limits": {
+      "inputBytes": 65536,
+      "responseBytes": 1048576,
+      "inputDepth": 20,
+      "responseDepth": 256
+    },
+    "repeatability": "read-only",
+    "normalization": []
+  },
+  "feishu.update_cell": {
+    "operationId": "feishu.update_cell",
+    "providerId": "feishu",
+    "action": "update_cell",
+    "effect": "write",
+    "executors": [
+      "api"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "spreadsheet_token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "range": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 4096
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "spreadsheet_token",
+        "range",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "range": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "range"
+      ],
+      "additionalProperties": true
+    },
+    "resourcePolicy": {
+      "source": "input",
+      "group": "spreadsheets",
+      "selector": {
+        "kind": "joined",
+        "fields": [
+          "spreadsheet_token"
+        ]
+      }
+    },
+    "defaults": {},
+    "limits": {
+      "inputBytes": 65536,
+      "responseBytes": 1048576,
+      "inputDepth": 20,
+      "responseDepth": 256
+    },
+    "repeatability": "verified-write-once",
+    "normalization": []
+  },
+  "feishu.verify_row": {
+    "operationId": "feishu.verify_row",
+    "providerId": "feishu",
+    "action": "verify_row",
+    "effect": "read",
+    "executors": [
+      "api"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "spreadsheet_token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "range": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "spreadsheet_token",
+        "range"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "range": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 0,
+                  "maxLength": 4096
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "maxItems": 512
+          },
+          "maxItems": 512
+        }
+      },
+      "required": [
+        "range",
+        "values"
+      ],
+      "additionalProperties": true
+    },
+    "resourcePolicy": {
+      "source": "input",
+      "group": "spreadsheets",
+      "selector": {
+        "kind": "joined",
+        "fields": [
+          "spreadsheet_token"
+        ]
+      }
+    },
+    "defaults": {},
+    "limits": {
+      "inputBytes": 65536,
+      "responseBytes": 1048576,
+      "inputDepth": 20,
+      "responseDepth": 256
+    },
+    "repeatability": "read-only",
+    "normalization": []
   }
 }

@@ -108,10 +108,10 @@ function installFakeGithubCli(directory: string): void {
 }
 
 describe("local Link providers", () => {
-  test("registers ten unique local-first providers with actions", () => {
+  test("registers eleven unique local-first providers with actions", () => {
     const providers = listLocalLinkProviders();
-    expect(providers).toHaveLength(10);
-    expect(new Set(providers.map((provider) => provider.id)).size).toBe(10);
+    expect(providers).toHaveLength(11);
+    expect(new Set(providers.map((provider) => provider.id)).size).toBe(11);
     expect(providers.map((provider) => provider.id)).toEqual([
       "github",
       "gitlab",
@@ -123,6 +123,7 @@ describe("local Link providers", () => {
       "airtable",
       "todoist",
       "vercel",
+      "feishu",
     ]);
     expect(providers.every((provider) => provider.actions.length >= 2)).toBe(true);
   });
