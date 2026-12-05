@@ -236,6 +236,11 @@ class BackgroundJobRegistry {
   private persisted = new Set<string>();
   private lastPersistedAt = new Map<string, number>();
 
+  /** Read the fixed delivery for an exact persisted job identity. */
+  readDelivery(sessionId: string, jobId: string, startedAt: number) {
+    return backgroundJobHistory.readDelivery(sessionId, jobId, startedAt);
+  }
+
   /** Register a running job. Invalid sessionId is ignored (cannot be waited on). */
   start(
     jobId: string,

@@ -396,5 +396,3 @@ export class BackgroundJobHistory {
 }
 
 export const backgroundJobHistory = new BackgroundJobHistory();
-export const readBackgroundJobDelivery = (sessionId: string, jobId: string, startedAt: number) =>
-  backgroundJobHistory.readDelivery(sessionId, jobId, startedAt);

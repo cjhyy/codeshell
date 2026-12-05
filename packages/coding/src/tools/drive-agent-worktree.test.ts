@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { backgroundJobRegistry } from "@cjhyy/code-shell-core/extension";
-import { readBackgroundJobDelivery } from "@cjhyy/code-shell-core/internal";
+import { backgroundJobRegistry } from "@cjhyy/code-shell-core/internal";
 import { ExternalAgentSessionStore } from "../cc-orchestrator/external-agent-session-store.js";
 import { driveAgentJobsTool, makeDriveAgentTool } from "./drive-agent.js";
 
@@ -74,7 +74,7 @@ describe("DriveAgent worktree isolation lifecycle", () => {
       const job = backgroundJobRegistry.listForSession("drive-owner")[0]!;
       await waitForTerminal(job.jobId);
       expect(existsSync(job.worktreePath!)).toBe(false);
-      const saved = readBackgroundJobDelivery("drive-owner", job.jobId, job.startedAt);
+      const saved = backgroundJobRegistry.readDelivery("drive-owner", job.jobId, job.startedAt);
       expect(saved).toMatchObject({
         repositoryRoot: realpathSync(repo),
         baseRef,
@@ -82,9 +82,11 @@ describe("DriveAgent worktree isolation lifecycle", () => {
         hasUncommittedChanges: false,
       });
       expect(git(repo, ["diff", `${saved!.baseRef}..${saved!.headRef}`])).toContain("delivered");
-      expect(readBackgroundJobDelivery("other-owner", job.jobId, job.startedAt)).toBeUndefined();
       expect(
-        readBackgroundJobDelivery("drive-owner", job.jobId, job.startedAt + 1),
+        backgroundJobRegistry.readDelivery("other-owner", job.jobId, job.startedAt),
+      ).toBeUndefined();
+      expect(
+        backgroundJobRegistry.readDelivery("drive-owner", job.jobId, job.startedAt + 1),
       ).toBeUndefined();
     } finally {
       rmSync(root, { recursive: true, force: true });

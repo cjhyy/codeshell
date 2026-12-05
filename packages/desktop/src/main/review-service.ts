@@ -1,4 +1,4 @@
-import { canonicalKey, readBackgroundJobDelivery } from "@cjhyy/code-shell-core/internal";
+import { backgroundJobRegistry, canonicalKey } from "@cjhyy/code-shell-core/internal";
 import { buildReviewPrompt, findMainWorktreeRoot } from "@cjhyy/code-shell-capability-coding/git";
 import type {
   ReviewAiPromptRequest,
@@ -55,7 +55,7 @@ export interface ReviewServiceDependencies {
   getGitBranchBase?(repoRoot: string): Promise<string>;
   getGitRecentCommits?(repoRoot: string, limit?: number): Promise<GitCommit[]>;
   readDelivery?: typeof readSessionReviewDelivery;
-  readDriveDelivery?: typeof readBackgroundJobDelivery;
+  readDriveDelivery?: typeof backgroundJobRegistry.readDelivery;
 }
 
 export class ReviewService {
@@ -76,7 +76,7 @@ export class ReviewService {
     ReviewServiceDependencies["getGitRecentCommits"]
   >;
   private readonly readDelivery: typeof readSessionReviewDelivery;
-  private readonly readDriveDelivery: typeof readBackgroundJobDelivery;
+  private readonly readDriveDelivery: typeof backgroundJobRegistry.readDelivery;
 
   constructor(deps: ReviewServiceDependencies) {
     this.resolveWorkspace = deps.resolveWorkspace;
@@ -89,7 +89,8 @@ export class ReviewService {
     this.branchBaseForRepository = deps.getGitBranchBase ?? getGitBranchBase;
     this.commitsForRepository = deps.getGitRecentCommits ?? getGitRecentCommits;
     this.readDelivery = deps.readDelivery ?? readSessionReviewDelivery;
-    this.readDriveDelivery = deps.readDriveDelivery ?? readBackgroundJobDelivery;
+    this.readDriveDelivery =
+      deps.readDriveDelivery ?? backgroundJobRegistry.readDelivery.bind(backgroundJobRegistry);
   }
 
   async getAvailability(sessionId: string): Promise<ReviewAvailability> {
