@@ -1,8 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { once } from "node:events";
 import type { StreamEvent } from "../../types.js";
 import { ModelFacade } from "../../engine/model-facade.js";
+import { logger } from "../../logging/logger.js";
 import { Transcript } from "../../session/transcript.js";
 import { OpenAIClient } from "./openai.js";
 
@@ -61,6 +62,79 @@ function assistantBlocks(transcript: Transcript) {
 }
 
 describe("OpenAI-compatible reasoning over real SSE", () => {
+  test("times each physical retry and tool-only activity without retaining provider content", async () => {
+    let requests = 0;
+    const server = await fixture((_req, res) => {
+      if (++requests === 1) {
+        res.writeHead(500, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "fixture-provider-error" } }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      send(res, {
+        tool_calls: [
+          {
+            index: 0,
+            id: "fixture-private-call",
+            type: "function",
+            function: { name: "Read", arguments: '{"path":"fixture-private-path"}' },
+          },
+        ],
+      });
+      send(res, {}, "tool_calls");
+      res.end("data: [DONE]\n\n");
+    });
+    const debug = spyOn(logger, "debug").mockImplementation(() => {});
+    try {
+      const response = await server.client("openai", 2).createMessage({
+        requestBoundaryId: "logical-fixture",
+        usagePurpose: "tool_summary",
+        systemPrompt: "fixture-private-prompt",
+        messages: [{ role: "user", content: "fixture-private-message" }],
+        stream: true,
+        onChunk: () => {},
+      });
+      expect(response.toolCalls).toHaveLength(1);
+      expect(response.text).toBe("");
+      const entries = debug.mock.calls
+        .filter(([name]) => name === "llm.request_timing")
+        .map(([, fields]) => fields!);
+      expect(entries).toMatchObject([
+        {
+          logicalRequestId: "logical-fixture",
+          purpose: "tool_summary",
+          attempt: 1,
+          statusCode: 500,
+          outcome: "failed",
+        },
+        {
+          logicalRequestId: "logical-fixture",
+          purpose: "tool_summary",
+          attempt: 2,
+          statusCode: 200,
+          outcome: "completed",
+        },
+      ]);
+      const [failed, completed] = entries;
+      expect(failed?.attemptId).not.toBe(completed?.attemptId);
+      expect(failed?.firstActivityAt).toBeUndefined();
+      expect(completed?.firstTextAt).toBeUndefined();
+      expect(Number(completed?.headersMs)).toBeGreaterThanOrEqual(0);
+      expect(Number(completed?.firstActivityMs)).toBeGreaterThanOrEqual(
+        Number(completed?.headersMs),
+      );
+      expect(Number(completed?.durationMs)).toBeGreaterThanOrEqual(
+        Number(completed?.firstActivityMs),
+      );
+      expect(JSON.stringify(entries)).not.toMatch(
+        /fixture-private-|fixture-provider-error|local-fixture/,
+      );
+    } finally {
+      debug.mockRestore();
+      await server.close();
+    }
+  });
+
   for (const provider of ["openai", "deepseek"]) {
     test(`${provider} forwards thinking before completion and persists each field once`, async () => {
       let finish!: () => void;
