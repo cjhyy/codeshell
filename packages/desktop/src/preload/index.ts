@@ -844,6 +844,10 @@ contextBridge.exposeInMainWorld("codeshell", {
       type: "compact";
       data: { before: number; after: number; strategy: string };
     }>,
+  readRunPermissionProfile: (sessionId: string) =>
+    rpc("agent/query", { type: "permission_profile", sessionId })
+      .then(rpcResult<{ data: import("@cjhyy/code-shell-core").RunPermissionProfile | null }>)
+      .then(({ data }) => data),
   configure: (params: {
     sessionId?: string;
     model?: string;
@@ -1827,25 +1831,12 @@ contextBridge.exposeInMainWorld("codeshell", {
   ccRoom: {
     ...createCcRoomReads(ipcRenderer, configurationHost),
     ...workbenchRooms.ccRoom,
-    openSession: (
-      claudeSessionId: string,
-      cwd: string,
-      mode: string,
-      kind?: "claude-code" | "codex",
-      settings?: Parameters<CodeshellApi["ccRoom"]["openSession"]>[4],
-    ) => ipcRenderer.invoke("ccRoom:openSession", claudeSessionId, cwd, mode, kind, settings),
     openLinkedSession: (
       externalSessionId: string,
       cwd: string,
       kind: "claude-code" | "codex",
       source?: { jobId: string; sourceSessionId: string },
     ) => ipcRenderer.invoke("ccRoom:openLinkedSession", externalSessionId, cwd, kind, source),
-    takeOverLinkedSession: (
-      roomId: string,
-      externalSessionId: string,
-      cwd: string,
-      kind: "claude-code" | "codex",
-    ) => ipcRenderer.invoke("ccRoom:takeOverLinkedSession", roomId, externalSessionId, cwd, kind),
     subscribeTranscript: (
       roomId: string,
       cwd: string,

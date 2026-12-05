@@ -35,7 +35,10 @@ export function createWorkbenchRooms(ipc: Pick<IpcRenderer, "invoke">, host?: De
         read("rooms/messages", { roomId, sinceSeq }, () =>
           ipc.invoke("rooms:history", roomId, sinceSeq),
         ),
-    } satisfies Pick<CodeshellApi["rooms"], "list" | "create" | "open" | "close" | "send" | "history">,
+    } satisfies Pick<
+      CodeshellApi["rooms"],
+      "list" | "create" | "open" | "close" | "send" | "history"
+    >,
     ccRoom: {
       closeSession: (roomId: string) =>
         write("rooms/end", { roomId }, () => ipc.invoke("ccRoom:closeSession", roomId)),
@@ -47,6 +50,20 @@ export function createWorkbenchRooms(ipc: Pick<IpcRenderer, "invoke">, host?: De
         write("rooms/respond", { roomId, requestId, decision }, () =>
           ipc.invoke("ccRoom:respondApproval", roomId, requestId, decision),
         ),
+      openSession: (
+        ...[sessionId, cwd, mode, kind, settings]: Parameters<CodeshellApi["ccRoom"]["openSession"]>
+      ) =>
+        write("rooms/openSession", { sessionId, cwd, mode, kind, settings }, () =>
+          ipc.invoke("ccRoom:openSession", sessionId, cwd, mode, kind, settings),
+        ),
+      takeOverLinkedSession: (
+        ...[roomId, sessionId, cwd, kind]: Parameters<
+          CodeshellApi["ccRoom"]["takeOverLinkedSession"]
+        >
+      ) =>
+        write("rooms/takeOverLinkedSession", { roomId, sessionId, cwd, kind }, () =>
+          ipc.invoke("ccRoom:takeOverLinkedSession", roomId, sessionId, cwd, kind),
+        ),
       roomHistory: (roomId: string, sinceSeq?: number) =>
         read("rooms/messages", { roomId, sinceSeq }, () => legacyHistory(roomId, sinceSeq)),
       roomHistoryPage: (
@@ -55,7 +72,14 @@ export function createWorkbenchRooms(ipc: Pick<IpcRenderer, "invoke">, host?: De
       ) => read("rooms/historyPage", { roomId, request }, () => legacyHistory(roomId, request)),
     } satisfies Pick<
       CodeshellApi["ccRoom"],
-      "settingsState" | "closeSession" | "send" | "respondApproval" | "roomHistory" | "roomHistoryPage"
+      | "settingsState"
+      | "closeSession"
+      | "openSession"
+      | "send"
+      | "respondApproval"
+      | "roomHistory"
+      | "roomHistoryPage"
+      | "takeOverLinkedSession"
     >,
   };
 }

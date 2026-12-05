@@ -14,6 +14,47 @@ import {
 } from "./wechat.js";
 
 describe("personal WeChat ClawBot", () => {
+  test("sends authenticated typing status using the current recipient's context and only its ticket", async () => {
+    const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const adapter = new WechatAdapter(
+      { accountId: "typing-fixture", token: "fixture-token" },
+      {
+        stateStore: memoryStore({
+          contextTokens: { owner: "owner-context", other: "other-context" },
+        }),
+        fetch: async (input, init) => {
+          const path = new URL(String(input)).pathname;
+          expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture-token");
+          const body = JSON.parse(String(init?.body));
+          calls.push({ path, body });
+          return Response.json(
+            path.endsWith("getconfig")
+              ? { ret: 0, typing_ticket: body.ilink_user_id + "-ticket" }
+              : { ret: 0 },
+          );
+        },
+      },
+    );
+    await adapter.setTyping("owner", true);
+    await adapter.setTyping("owner", false);
+    expect(calls.map(({ path }) => path)).toEqual([
+      "/ilink/bot/getconfig",
+      "/ilink/bot/sendtyping",
+      "/ilink/bot/sendtyping",
+    ]);
+    expect(calls[0]?.body).toMatchObject({
+      ilink_user_id: "owner",
+      context_token: "owner-context",
+      base_info: { channel_version: expect.any(String) },
+    });
+    expect(
+      calls.slice(1).map(({ body }) => [body.ilink_user_id, body.typing_ticket, body.status]),
+    ).toEqual([
+      ["owner", "owner-ticket", 1],
+      ["owner", "owner-ticket", 2],
+    ]);
+  });
+
   test("renders a whole WeChat message before chunking and preserves already-rendered code", async () => {
     const chunks: Array<{ text: string; id: string }> = [];
     const adapter = new WechatAdapter(

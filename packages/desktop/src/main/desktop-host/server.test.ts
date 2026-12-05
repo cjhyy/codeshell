@@ -965,3 +965,54 @@ test("Room routes reject private authority fields and revoke a pending action wi
   await tick();
   expect(accepted).toEqual([]);
 });
+
+test("linked Room takeover uses only the current authenticated workbench document", async () => {
+  const waiting = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<AbortSignal>();
+  const accepted: Array<{ sessionId: string; owner: number }> = [];
+  const rooms: ReturnType<Parameters<typeof workbenchRoomMethods>[0]> = {
+    async workbench(call, document, signal) {
+      if (call.op !== "takeOver") throw Error("unexpected Room operation");
+      if (call.sessionId === "stale-thread") {
+        entered.resolve(signal);
+        await waiting.promise;
+      }
+      document.assertCurrent();
+      accepted.push({ sessionId: call.sessionId, owner: document.id });
+      return { roomId: call.roomId, status: "running", mode: "default", cwd: call.cwd };
+    },
+    history: {
+      getMessages: async () => [],
+      getHistoryPage: async () => {
+        throw Error("unexpected history request");
+      },
+    },
+  };
+  const server = new DesktopHostServer("test", new Map(workbenchRoomMethods(() => rooms)));
+  const port = connect(server, frame(5));
+  const method = "rooms/takeOverLinkedSession";
+  const input = { roomId: "room_fixture_1", sessionId: "thread", cwd: "/registered", kind: "codex" };
+  port.request(1, method, { ...input, owner: 7 });
+  port.request(2, method, { ...input, kind: "invalid" });
+  port.request(3, method, { ...input, sessionId: "" });
+  port.request(4, method, { ...input, mode: "bypassPermissions" });
+  await tick();
+  for (const id of [1, 2, 3, 4]) expect(port.responses(id)[0]?.error?.code).toBe(-32602);
+  expect(accepted).toEqual([]);
+
+  port.request(5, method, input);
+  await tick();
+  expect(port.responses(5)[0]?.result).toEqual({
+    roomId: input.roomId,
+    status: "running",
+    mode: "default",
+    cwd: input.cwd,
+  });
+  port.request(6, method, { ...input, sessionId: "stale-thread" });
+  const signal = await entered.promise;
+  connect(server, frame(5, 2));
+  expect(signal.aborted).toBe(true);
+  waiting.resolve();
+  await tick();
+  expect(accepted).toEqual([{ sessionId: input.sessionId, owner: 5 }]);
+});

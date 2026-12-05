@@ -30,7 +30,7 @@ export default function App() {
 
   useEffect(() => {
     loadLastHost()
-      .then((origin) => (origin ? connect({ origin }) : setPhase({ kind: "connect" })))
+      .then((target) => (target ? connect(target) : setPhase({ kind: "connect" })))
       .catch(() => setPhase({ kind: "connect" }));
   }, []);
 

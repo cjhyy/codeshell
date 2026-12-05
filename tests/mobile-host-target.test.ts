@@ -33,3 +33,20 @@ test("a pairing secret is scoped to its canonical origin", () => {
   expect(new Set(origins.map(key)).size).toBe(origins.length);
   for (const origin of origins) expect(key(origin)).toMatch(/^[a-zA-Z0-9_-]+\.cs\.deviceSecret$/);
 });
+
+test("native account relay links accept only an HTTPS computer and an opaque fragment", () => {
+  const origin = "https://computer.example.test";
+  const ticket = "a".repeat(43);
+  const link = `${origin}/__relay/claim/native#${ticket}`;
+  expect(parseHostInput(link)).toEqual({ origin, accountRelay: { ticket } });
+  for (const input of [
+    link.replace("/native", ""),
+    link.replace("https://", "http://"),
+    link.replace("#", "?ticket="),
+    link.replace("#", "?#"),
+    link.replace("/native", "/%6eative"),
+    link.replace("#", "#%61"),
+    `${origin}/mobile#${ticket}`,
+  ])
+    expect(parseHostInput(input)).toBeNull();
+});

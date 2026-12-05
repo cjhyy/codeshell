@@ -28,6 +28,7 @@ import {
   type BackupFile,
   type OutputJournalBackupManifest,
 } from "./output-journal-backup-format.js";
+import { stampOutputDescriptor as stamp } from "./output-journal-file-stamp.js";
 
 const FORMAT = "codeshell-output-identity-migration";
 const MAX_FILE = 128 * 1024 * 1024;
@@ -91,10 +92,6 @@ interface Receipt {
 
 function sameFile(a: fs.Stats, b: fs.Stats): boolean {
   return a.dev === b.dev && a.ino === b.ino;
-}
-function stamp(fd: number): string {
-  const at = fs.fstatSync(fd, { bigint: true });
-  return `${at.dev}:${at.ino}:${at.size}:${at.mtimeNs}:${at.ctimeNs}`;
 }
 function openFile(path: string, mode = fs.constants.O_RDONLY, receiptAlias = false): number {
   const fd = fs.openSync(path, flags(mode), 0o600);

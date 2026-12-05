@@ -77,6 +77,7 @@ import { composeWorkerModuleEnv, readUserFeatureFlags } from "./capability-modul
 import { ChildBrowserWorkerLifetime } from "./browser-runtime/child-browser-lifetime.js";
 import { consumeSessionIndexNotification } from "./desktop-host/session-index-changes.js";
 import { parseWorkerLine, type ParsedWorkerLine } from "./worker-line.js";
+import { handleMcpUrlElicitation } from "./mcp-url-elicitation-host.js";
 import { WebConfigurationGate } from "./web-configuration-gate.js";
 import { SessionSnapshotStore, type Snapshot, type SnapshotEntry } from "./SessionSnapshotStore.js";
 import { assertOutputHistoryWriteAvailable } from "./session-output-history-lease.js";
@@ -651,6 +652,7 @@ export class AgentBridge implements PetStateBridge {
     if (consumeSessionIndexNotification(parsedLine.message, this.onSessionsChanged)) return;
     this.webConfiguration.observe(line, parsedLine);
     this.updateTentativeRunLifecycle(line, parsedLine);
+    if (handleMcpUrlElicitation(parsedLine, this.core)) return;
     if (this.workerHost.intercept(line, parsedLine)) return;
     // Reload the Desktop scheduler after worker-owned cron changes.
     if (this.maybeHandleCronChanged(line, parsedLine)) return;

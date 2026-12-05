@@ -218,3 +218,5 @@ export function createMcpProbeConnection(
     },
   };
 }
+
+export { parseMcpElicitationUrl } from "./mcp-url-opener.js";

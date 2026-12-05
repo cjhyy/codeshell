@@ -41,7 +41,8 @@ export function resolveSandboxConfig(
   projectSandbox: SettingsSandbox | undefined,
   globalSandbox: SettingsSandbox | undefined,
   headless: boolean,
-): SandboxConfig {
+  turn?: { mode?: SandboxMode; managedOfflineShell?: boolean },
+) {
   const layer = projectSandbox?.mode ? projectSandbox : globalSandbox?.mode ? globalSandbox : undefined;
   const defaults = defaultSandboxConfig(layer?.mode ?? (headless ? "auto" : "off"));
   const selected =
@@ -54,6 +55,15 @@ export function resolveSandboxConfig(
           deniedReads: layer.deniedReads ?? defaults.deniedReads,
         }
       : defaults);
-  const profile = configSandbox?.profile ?? globalSandbox?.profile ?? projectSandbox?.profile;
-  return profile ? enforceSandboxProfile({ ...selected, profile }) : selected;
+  const requestedMode = turn?.mode ?? selected.mode;
+  const profile = turn?.managedOfflineShell
+    ? "offline-shell"
+    : configSandbox?.profile ?? globalSandbox?.profile ?? projectSandbox?.profile;
+  const requested = requestedMode === selected.mode ? selected : { ...selected, mode: requestedMode };
+  return {
+    config: profile ? enforceSandboxProfile({ ...requested, profile }) : requested,
+    requestedMode,
+    requestedNetwork: requested.network,
+    managedOfflineShell: turn?.managedOfflineShell === true,
+  };
 }
