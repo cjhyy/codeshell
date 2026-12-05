@@ -116,6 +116,7 @@ function SandboxEditor({
 }) {
   const { t } = useT();
   const [mode, setMode] = useState<string>(isGlobal ? "off" : FOLLOW);
+  const [profile, setProfile] = useState("configured");
   const [network, setNetwork] = useState("allow");
   const [writableRoots, setWritableRoots] = useState("");
   const [deniedReads, setDeniedReads] = useState("");
@@ -128,6 +129,7 @@ function SandboxEditor({
     const m = strOf(sandbox.mode);
     // No mode written: global → off (the default), project → follow global.
     setMode(m || (isGlobal ? "off" : FOLLOW));
+    setProfile(sandbox.profile === "offline-shell" ? "offline-shell" : "configured");
     setNetwork(strOf(sandbox.network) || "allow");
     setWritableRoots(arrText(sandbox.writableRoots));
     setDeniedReads(arrText(sandbox.deniedReads));
@@ -138,15 +140,15 @@ function SandboxEditor({
   const save = async () => {
     setSaving(true);
     try {
-      // 跟随全局 (project only): write an empty sandbox object (no mode). The
-      // engine's resolveSandboxConfig treats a layer without `mode` as "unset /
-      // follow", so this falls through to global without relying on field
-      // deletion. Otherwise write the chosen mode + fields.
       const sandbox =
         mode === FOLLOW
-          ? {}
+          ? { mode: null, network: null, writableRoots: null, deniedReads: null }
           : { mode, network, writableRoots: lines(writableRoots), deniedReads: lines(deniedReads) };
-      await writeSettings(scope, { sandbox }, cwd);
+      await writeSettings(
+        scope,
+        { sandbox: { ...sandbox, profile: profile === "offline-shell" ? profile : null } },
+        cwd,
+      );
       setSavedAt(Date.now());
     } finally {
       setSaving(false);
@@ -179,7 +181,22 @@ function SandboxEditor({
           <span className="text-sm text-muted-foreground">{t("settingsX.sandbox.mode")}</span>
           <Select value={mode} onChange={setMode} options={modeOptions} />
         </label>
-        {showDetail && (
+        <label className={field}>
+          <span className="text-sm text-muted-foreground">{t("settingsX.sandbox.profile")}</span>
+          <Select
+            value={profile}
+            onChange={setProfile}
+            options={[
+              { value: "configured", label: t("settingsX.sandbox.profileConfigured") },
+              {
+                value: "offline-shell",
+                label: t("settingsX.sandbox.profileOfflineShell"),
+                description: t("settingsX.sandbox.profileOfflineShellHint"),
+              },
+            ]}
+          />
+        </label>
+        {showDetail && profile === "configured" && (
           <label className={field}>
             <span className="text-sm text-muted-foreground">{t("settingsX.sandbox.network")}</span>
             <Select

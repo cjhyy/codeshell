@@ -160,6 +160,7 @@ export class HostSessionAuthority {
 }
 
 export interface HostRequestContext {
+  readonly documentSignal: AbortSignal;
   readonly identity: Readonly<DesktopHostIdentity>;
   readonly historical?: boolean;
   release?(): void;
@@ -169,7 +170,7 @@ export interface HostRequestContext {
 
 /** This object belongs to one transferred port, never to a renderer request. */
 export class HostPortAuthority {
-  private current = true;
+  private readonly lifetime = new AbortController();
   readonly identity: Readonly<DesktopHostIdentity>;
 
   constructor(
@@ -180,7 +181,7 @@ export class HostPortAuthority {
   }
 
   revoke(): void {
-    this.current = false;
+    this.lifetime.abort();
   }
 
   assertStreamAccess(sessionId: string): void {
@@ -207,6 +208,7 @@ export class HostPortAuthority {
     return {
       ...lease,
       identity: frame.identity,
+      documentSignal: frame.documentSignal,
       assertCurrent() {
         frame.assertCurrent();
         lease.assertCurrent();
@@ -220,10 +222,10 @@ export class HostPortAuthority {
         ? undefined
         : this.sessions.grant(sessionId, this.identity.webContentsId);
     const assertCurrent = () => {
-      if (!this.current) throw new HostRevokedError();
+      if (this.lifetime.signal.aborted) throw new HostRevokedError();
       assertSession?.();
     };
     assertCurrent();
-    return { identity: this.identity, assertCurrent };
+    return { identity: this.identity, documentSignal: this.lifetime.signal, assertCurrent };
   }
 }

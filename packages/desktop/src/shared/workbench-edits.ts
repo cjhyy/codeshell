@@ -1,3 +1,4 @@
+import { isWorkbenchRoomEdit, type WorkbenchRoomEdits } from "./workbench-rooms.js";
 import { isCatalogEdit, type CatalogEdits, type StoredCatalogEdit } from "./catalog-edits.js";
 import {
   isWorkbenchMemoryMethod,
@@ -5,11 +6,22 @@ import {
   type WorkbenchMemoryMethod,
 } from "./memory-contracts.js";
 
-export type WorkbenchEdits = Pick<CatalogEdits, StoredCatalogEdit> &
-  Pick<MemoryOperations, WorkbenchMemoryMethod>;
+export type WorkbenchEdits = WorkbenchRoomEdits & Pick<CatalogEdits, StoredCatalogEdit> &
+  Pick<MemoryOperations, WorkbenchMemoryMethod> & {
+    [K in "memory/previewProfilePromotion" | "memory/commitProfilePromotion"]: {
+      input: MemoryOperations[K]["input"]["value"];
+      result: MemoryOperations[K]["result"];
+    };
+  };
 export type WorkbenchEdit = keyof WorkbenchEdits;
 export function workbenchEditLabel(name: string): string | undefined {
+  if (isWorkbenchRoomEdit(name)) return "Room operation";
   if (isCatalogEdit(name)) return "Catalog edit";
-  if (isWorkbenchMemoryMethod(name)) return "Memory operation";
+  if (
+    isWorkbenchMemoryMethod(name) ||
+    name === "memory/previewProfilePromotion" ||
+    name === "memory/commitProfilePromotion"
+  )
+    return "Memory operation";
   return undefined;
 }

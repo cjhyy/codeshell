@@ -1386,6 +1386,9 @@ export interface CodeshellApi
       revision: string,
     ): Promise<import("@cjhyy/code-shell-link").MaskedLinkConnection>;
     remoteDisconnect(cwd: string, id: string, revision: string): Promise<void>;
+    cleanupLegacy(): Promise<
+      { cancelled: true } | { removed: number; changed: number; remoteCleanupPending: number }
+    >;
     listLocalProviders(): Promise<LocalLinkProviderView[]>;
     cliStatus(providerId: string, cwd?: string): Promise<CliLinkStatusView>;
     cliInstallStatus(providerId: string): Promise<ManagedCliInstallStatusView>;

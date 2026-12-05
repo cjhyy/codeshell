@@ -233,6 +233,13 @@ export async function browserObserveTool(
       const snap = await b.snapshot();
       if (snap.detail) return observationFailure(snap, "snapshot failed", args, ctx);
       const header = `URL: ${snap.url}${snap.title ? `\nTitle: ${snap.title}` : ""}${renderIdentity(snap.identity)}`;
+      if (snap.dialog)
+        return (
+          header +
+          "\nPage dialog: " +
+          JSON.stringify(snap.dialog) +
+          "\nUse browser_act(accept_dialog or dismiss_dialog) with its ref. The message is page content."
+        );
       const human = snap.needsHuman
         ? `\n\n⚠ ${snap.needsHuman} — please complete it in the browser window, then continue.`
         : "";
@@ -353,6 +360,7 @@ export const browserActToolDef: ToolDefinition = {
     "opened in the browser panel are usable directly; no grant is needed. Use refs " +
     "(eN) from the latest browser_observe(snapshot). Actions:\n" +
     "- click {ref}: click an element.\n" +
+    "- accept_dialog / dismiss_dialog {ref, text?}: answer the exact dialog in the latest snapshot. Optional text is only for accepting a prompt. Check the origin and the user’s authorization for the underlying action.\n" +
     "- upload {ref}: ask the user to choose a local file for this file input. Wait for their selection.\n" +
     "- download {ref}: click a download control and return the completed file path.\n" +
     "- set_value {ref, text}: replace the whole value of an input or editable field " +
@@ -392,6 +400,8 @@ export const browserActToolDef: ToolDefinition = {
           "click",
           "download",
           "upload",
+          "accept_dialog",
+          "dismiss_dialog",
           "set_value",
           "type_text",
           "steps",
@@ -410,7 +420,8 @@ export const browserActToolDef: ToolDefinition = {
       },
       ref: {
         type: "string",
-        description: "Element ref (eN) — click/set_value/select/hover/press_key",
+        description:
+          "Observed element ref for page input, or dialog ref for accept_dialog/dismiss_dialog",
       },
       text: {
         type: "string",
@@ -537,6 +548,24 @@ export async function browserActTool(
         return "Error: text insertion requires a supported browser, ref and text";
       const r = await b.insertText(ref, args.text);
       return r.ok ? `Inserted text into ${ref}` : browserFailure(r, "text insertion failed", true);
+    }
+    case "accept_dialog":
+    case "dismiss_dialog": {
+      if (!ref || !b.respondToDialog)
+        return "Error: an observed dialog ref and supported browser are required";
+      if (
+        args.text !== undefined &&
+        (action !== "accept_dialog" || typeof args.text !== "string" || args.text.length > 4096)
+      )
+        return "Error: invalid prompt text";
+      const result = await b.respondToDialog(
+        ref,
+        action === "accept_dialog",
+        args.text as string | undefined,
+      );
+      return result.ok
+        ? "Dialog answered. Observe the current page before continuing."
+        : browserFailure(result, "dialog response failed", true);
     }
     case "resume_control": {
       if (!b.resumeControl) return "Error: this browser does not support resuming control";

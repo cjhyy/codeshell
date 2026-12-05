@@ -15,6 +15,7 @@ on:
           - published-plugins
           - published-updates
           - published-update-windows
+          - published-update-mac
           - native
       release_tag:
         description: "Published release to verify (or target release for published-updates)"
@@ -25,6 +26,12 @@ on:
         description: "Installed source release for published-updates"
         type: string
         default: v0.12.0-rc.4
+      mac_source_build:
+        description: "Optional successful release run for the signed Mac source (blank uses the published asset)"
+        type: string
+      mac_target_build:
+        description: "Optional successful release run for the signed Mac target (blank uses the published asset)"
+        type: string
   push:
     branches:
       - "codex/desktop/release-ui-acceptance-*"
@@ -236,14 +243,17 @@ jobs:
           retention-days: 14
 
   published-updates:
-    if: github.event_name == 'workflow_dispatch' && (inputs.suite == 'published-updates' || inputs.suite == 'published-update-windows')
+    if: github.event_name == 'workflow_dispatch' && startsWith(inputs.suite, 'published-update')
+    permissions:
+      contents: read
+      actions: read
     name: published in-app update (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.suite == 'published-update-windows' && '["windows-2022"]' || '["ubuntu-22.04","ubuntu-24.04","windows-2022"]') }}
+        os: ${{ fromJSON(inputs.suite == 'published-update-mac' && '["macos-15"]' || inputs.suite == 'published-update-windows' && '["windows-2022"]' || '["ubuntu-22.04","ubuntu-24.04","windows-2022"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -264,10 +274,30 @@ jobs:
           if [[ "$VERSION_ID" == 24.04 ]]; then fuse=libfuse2t64; fi
           sudo apt-get update -qq
           sudo apt-get install -y xvfb "$fuse"
+      - name: download signed Mac source from the selected release run
+        if: runner.os == 'macOS' && inputs.mac_source_build != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: codeshell-mac
+          path: ${{ runner.temp }}/mac-source
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.mac_source_build }}
+          digest-mismatch: error
+      - name: download signed Mac target from the selected release run
+        if: runner.os == 'macOS' && inputs.mac_target_build != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: codeshell-mac
+          path: ${{ runner.temp }}/mac-target
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.mac_target_build }}
+          digest-mismatch: error
       - name: apply a verified published update through the stock workbench
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          MAC_SOURCE_BUILD: ${{ inputs.mac_source_build }}
+          MAC_TARGET_BUILD: ${{ inputs.mac_target_build }}
           SOURCE_TAG: ${{ inputs.source_tag }}
           TARGET_TAG: ${{ inputs.release_tag }}
         run: |
@@ -282,7 +312,9 @@ jobs:
         if: always()
         with:
           name: published-update-${{ matrix.os }}
-          path: ${{ runner.temp }}/published-update-receipt.json
+          path: |
+            ${{ runner.temp }}/published-update-receipt.json
+            ${{ runner.temp }}/mac-update-ui.png
           if-no-files-found: error
 
 
