@@ -114,6 +114,20 @@ describe("capabilityOverrides", () => {
     expect(parsed.capabilityOverrides?.pet?.showExternalCodexSessions).toBe("on");
   });
 
+  it("keeps extension buckets in direct settings and excludes them from portable profiles", () => {
+    const extension = { reporting: "on" };
+    const parsed = SettingsSchema.parse({
+      capabilityOverrides: { "workspace-notices": extension, invalid: { reporting: "maybe" } },
+      profile: {
+        active: "review",
+        overrides: { "workspace-notices": extension, skills: { audit: "on" } },
+      },
+    });
+    expect(parsed.capabilityOverrides?.["workspace-notices"]).toEqual(extension);
+    expect(parsed.capabilityOverrides?.invalid).toBeUndefined();
+    expect(parsed.profile?.overrides).toEqual({ skills: { audit: "on" } });
+  });
+
   it("absent capabilityOverrides stays undefined (zero-regression)", () => {
     const parsed = SettingsSchema.parse({});
     expect(parsed.capabilityOverrides).toBeUndefined();
