@@ -67,7 +67,7 @@ import {
   notePromptRequest,
 } from "../utils/prompt-prefix-events.js";
 import { usesExplicitCacheMarkers } from "../llm/providers/openai-cache-content.js";
-import { persistContextReminder } from "./context-reminders.js";
+import { persistContextReminder, RUN_LIMIT_REMINDERS } from "./context-reminders.js";
 import {
   persistRemindersBeforeCheckpoint,
   withoutCheckpointDuplicates,
@@ -785,6 +785,12 @@ export class TurnLoop {
     target.set(JSON.stringify(message), message);
   }
 
+  private appendRunReminder(messages: Message[], content: string): void {
+    this.appendContextReminder(messages, { role: "user", content }, false, {
+      expiresWithRun: true,
+    });
+  }
+
   /** Called only before a model step or after every result in a tool batch is recorded. */
   private applyNotesRollover(messages: Message[]): Message[] {
     const notes = this.deps.contextNotes;
@@ -869,7 +875,7 @@ export class TurnLoop {
           role: "user",
           content: `<system-reminder>Context budget is running low.${loadNoteTool} Use SaveContextNote to preserve the current goal, latest corrections, decisions, verified work, pending questions and next steps. Then call NewContext in a separate tool batch and continue the same task. Original history remains available through SearchHistory.</system-reminder>`,
         };
-        persistContextReminder(this.deps.transcript, budgetReminder);
+        persistContextReminder(this.deps.transcript, budgetReminder, { expiresWithRun: true });
         messages = [...messages, budgetReminder];
         this.noteReminderIssued = true;
       }
@@ -1252,26 +1258,11 @@ export class TurnLoop {
         // cap, the limit a re-blocked goal actually hits first.)
         const turnsRemaining = this.config.maxTurns - this.turnCount;
         if (turnsRemaining === 2) {
-          this.appendContextReminder(messages, {
-            role: "user",
-            content:
-              "<system-reminder>Warning: you have only 2 turns remaining before the turn limit is reached. " +
-              "Start wrapping up your work and prepare a summary of what you've accomplished and what remains to be done.</system-reminder>",
-          });
+          this.appendRunReminder(messages, RUN_LIMIT_REMINDERS.twoTurns);
         } else if (turnsRemaining === 1) {
-          this.appendContextReminder(messages, {
-            role: "user",
-            content:
-              "<system-reminder>Warning: you have only 1 turn remaining before the turn limit is reached. " +
-              "Wrap up your work now — your next turn will be your last.</system-reminder>",
-          });
+          this.appendRunReminder(messages, RUN_LIMIT_REMINDERS.oneTurn);
         } else if (turnsRemaining === 0) {
-          this.appendContextReminder(messages, {
-            role: "user",
-            content:
-              "<system-reminder>This is your LAST turn. You MUST respond with a final text summary now. " +
-              "Do NOT call any tools. Summarize what you have accomplished and list any remaining work.</system-reminder>",
-          });
+          this.appendRunReminder(messages, RUN_LIMIT_REMINDERS.last);
         }
 
         // Goal mode: announce once when nearing EITHER stop ceiling (turns or
@@ -2281,11 +2272,7 @@ export class TurnLoop {
           };
         }
         if (budgetDecision === "nudge") {
-          this.appendContextReminder(messages, {
-            role: "user",
-            content:
-              "<system-reminder>You are approaching the token budget limit. Please start wrapping up your work and provide a summary.</system-reminder>",
-          });
+          this.appendRunReminder(messages, RUN_LIMIT_REMINDERS.tokenBudget);
         }
 
         // Investigation guard: end-of-turn check. If too many consecutive
@@ -2296,7 +2283,7 @@ export class TurnLoop {
           guard.noteText(response.text);
           const turnReminder = guard.turnEnded(this.turnCount);
           if (turnReminder) {
-            this.appendContextReminder(messages, { role: "user", content: turnReminder });
+            this.appendRunReminder(messages, turnReminder);
             tlog.info("guard.silent_turn", { cat: "guard", turn: this.turnCount });
           }
         }
@@ -2309,7 +2296,7 @@ export class TurnLoop {
         if (taskGuard) {
           const taskReminder = taskGuard.turnEnded(this.turnCount);
           if (taskReminder) {
-            this.appendContextReminder(messages, { role: "user", content: taskReminder });
+            this.appendRunReminder(messages, taskReminder);
             tlog.info("guard.stale_task", { cat: "guard", turn: this.turnCount });
           }
         }
@@ -2393,11 +2380,7 @@ export class TurnLoop {
       messages = this.redactConsumedSensitiveToolResults(messages);
       return { text: finalText, reason: "completed", messages };
     }
-    this.appendContextReminder(messages, {
-      role: "user",
-      content:
-        "<system-reminder>Turn limit reached. Provide a final summary of what you accomplished and what remains to be done. Do NOT call any tools.</system-reminder>",
-    });
+    this.appendRunReminder(messages, RUN_LIMIT_REMINDERS.summary);
     this.emitCtxFromMessages(messages);
 
     let summaryContent: Message["content"] | undefined;
