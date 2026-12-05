@@ -100,7 +100,11 @@ const server = createServer((request, response) => {
       defaults: {},
       connections: [],
       catalog: [],
-      skills: [],
+      skills: [
+        { name: "notes", description: "Owned notes", source: "project", enabled: true },
+        { name: "notes:review", description: "Owned review", source: "plugin", enabled: true },
+        { name: "notes:disabled", description: "Disabled", source: "user", enabled: false },
+      ],
       mcpServers: [],
       restartRequired: false,
     });
@@ -280,6 +284,32 @@ try {
   assert.equal(await input.inputValue(), "Owned draft survives settings");
   await input.fill("");
   reports.push("appearance-and-shortcut-settings-return-to-draft");
+  const mentions = page.getByRole("listbox", { name: "提及技能" });
+  await input.fill("contact user@notes");
+  assert.equal(await mentions.count(), 0);
+  await input.fill("Start @no tail");
+  await input.evaluate((node) => {
+    node.setSelectionRange(9, 9);
+  });
+  await input.press("ArrowLeft");
+  await input.press("ArrowRight");
+  await mentions.waitFor();
+  assert.equal(await mentions.getByRole("option").count(), 2);
+  await input.press("ArrowDown");
+  await input.press("Enter");
+  assert.equal(await input.inputValue(), "Start @notes:review  tail");
+  assert.equal(await input.evaluate((node) => node.selectionStart), "Start @notes:review ".length);
+  await input.fill("@not");
+  await mentions.waitFor();
+  await input.press("Escape");
+  assert.equal(await mentions.count(), 0);
+  assert.equal(await input.inputValue(), "@not");
+  await input.fill(" @no");
+  await mentions.getByRole("option", { name: "@notes Owned notes", exact: true }).click();
+  assert.equal(await input.inputValue(), " @notes ");
+  assert.equal(calls.filter((call) => call.method === "agent/run").length, 0);
+  await input.fill("");
+  reports.push("scoped-enabled-skill-mentions-respect-caret-and-send");
   // Pasted files become attachments; pasted text stays text.
   await input.evaluate((node) => {
     const data = new DataTransfer();
@@ -313,20 +343,24 @@ try {
   reports.push("drop-file-attaches");
 
   // An IME confirmation (Safari: keyCode 229, isComposing false) must not send.
-  await input.fill("中文输入");
+  await input.fill("中文输入 @no");
+  await mentions.waitFor();
   await input.evaluate((node) => {
     const init = { key: "Enter", keyCode: 229, bubbles: true, cancelable: true };
     node.dispatchEvent(new KeyboardEvent("keydown", init));
   });
   await page.waitForTimeout(100);
   assert.equal(calls.filter((call) => call.method === "agent/run").length, 0);
-  assert.equal(await input.inputValue(), "中文输入");
+  assert.equal(await input.inputValue(), "中文输入 @no");
+  await input.press("Tab");
+  assert.equal(await input.inputValue(), "中文输入 @notes ");
   await input.press("Enter");
   await until(
     () => calls.some((call) => call.method === "agent/run"),
     "a plain Enter must still send",
   );
   const run = calls.find((call) => call.method === "agent/run").params;
+  assert.equal(run.task, "中文输入 @notes");
   assert.equal(run.uploadIds.length, 2);
   reports.push("ime-enter-guard-and-send-with-attachments");
 
