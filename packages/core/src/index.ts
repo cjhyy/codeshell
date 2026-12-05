@@ -838,7 +838,7 @@ export {
   syncOpenRouterCatalogCached,
   registerOpenRouterCatalogCache,
   getOpenRouterSnapshot,
-} from "./data/openrouter-sync.js";
+} from "./utils/openrouter-sync.js";
 
 // ─── External agent config (Mobile Web Remote Rooms) ─────────────
 // Resolves the externalAgents settings block (notably claudeCode.trustedWorkspaces),

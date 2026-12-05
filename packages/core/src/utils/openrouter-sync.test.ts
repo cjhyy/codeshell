@@ -8,7 +8,7 @@ import {
   getOpenRouterModels,
   setOpenRouterLookupSupplement,
   type OpenRouterModel,
-} from "./openrouter-models.js";
+} from "../data/openrouter-models.js";
 import {
   refreshOpenRouterCatalogOnMiss,
   registerOpenRouterCatalogCache,

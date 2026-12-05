@@ -1,15 +1,12 @@
 /**
  * Runtime sync of the OpenRouter model catalog.
  *
- * Fetches openrouter.ai/api/v1/models and replaces the bundled snapshot
- * in memory for the rest of the process. Used by the /sync-models slash
- * command. To persist a sync across restarts, re-run the build (which
- * re-runs scripts/sync-models.ts).
+ * Refreshes the in-memory catalog and can persist a Host-registered cache
+ * for model lookups after restart.
  */
 
-import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync } from "node:fs";
+import { writeFileAtomic } from "./file-mutex.js";
 import {
   type OpenRouterModel,
   type RawOpenRouterPricing,
@@ -19,7 +16,7 @@ import {
   setOpenRouterLookupSupplement,
   setOpenRouterSnapshot,
   getOpenRouterSnapshot,
-} from "./openrouter-models.js";
+} from "../data/openrouter-models.js";
 
 const ENDPOINT = "https://openrouter.ai/api/v1/models";
 
@@ -91,17 +88,6 @@ export interface CachedSyncResult extends SyncResult {
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
-function writeCacheAtomic(file: string, contents: string): void {
-  mkdirSync(dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(tmp, contents, "utf-8");
-    renameSync(tmp, file);
-  } finally {
-    rmSync(tmp, { force: true });
-  }
-}
-
 function readCachedCatalog(file: string): CatalogSnapshot | null {
   try {
     const snapshot = coerceSnapshot(JSON.parse(readFileSync(file, "utf8")));
@@ -141,7 +127,7 @@ export async function syncOpenRouterCatalogCached(
     if (snapshot.models.length === 0) throw new Error("empty OpenRouter catalog");
     setOpenRouterLookupSupplement(snapshot.models);
     try {
-      writeCacheAtomic(file, JSON.stringify(snapshot));
+      writeFileAtomic(file, JSON.stringify(snapshot));
     } catch {
       // The in-memory catalog is already current; the next start refetches.
     }

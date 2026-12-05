@@ -10,6 +10,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./settings": {
+      "types": "./dist/settings-schema.d.ts",
+      "import": "./dist/settings-schema.js"
+    },
     "./capability": {
       "types": "./dist/index.capability.d.ts",
       "import": "./dist/index.capability.js"
@@ -36,7 +40,9 @@
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\""
   },
   "dependencies": {
-    "@cjhyy/code-shell-core": "workspace:*"
+    "@cjhyy/code-shell-core": "workspace:*",
+    "tldts": "^7.4.19",
+    "zod": "^4.6.6"
   },
   "engines": {
     "node": ">=20.10"

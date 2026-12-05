@@ -13,8 +13,6 @@
 import {
   mkdirSync,
   existsSync,
-  readFileSync,
-  writeFileSync,
   appendFileSync,
   closeSync,
   chmodSync,
@@ -24,13 +22,13 @@ import {
   fstatSync,
   openSync,
   readSync,
-  renameSync,
   rmSync,
   lstatSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { randomUUID } from "node:crypto";
+import { readBoundedRegularFile } from "../utils/bounded-file.js";
+import { writeFileAtomic } from "../utils/file-mutex.js";
 import type { RunStore } from "./RunStore.js";
 import { assertSafeRunFileId, assertSafeRunId } from "./ids.js";
 import type {
@@ -69,7 +67,12 @@ export class FileRunStore implements RunStore {
 
   private ensureRunDir(runId: string): string {
     const dir = this.runDir(runId);
-    const directories = [dir, join(dir, "checkpoints"), join(dir, "approvals"), join(dir, "artifacts")];
+    const directories = [
+      dir,
+      join(dir, "checkpoints"),
+      join(dir, "approvals"),
+      join(dir, "artifacts"),
+    ];
     for (const directory of directories) {
       mkdirSync(directory, { recursive: true, mode: 0o700 });
       this.assertRealDirectory(directory);
@@ -85,36 +88,18 @@ export class FileRunStore implements RunStore {
     if (Buffer.byteLength(serialized, "utf8") > MAX_RUN_JSON_BYTES) {
       throw new Error(`Run JSON exceeds ${MAX_RUN_JSON_BYTES} bytes`);
     }
-    const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
-    try {
-      writeFileSync(tmp, serialized, { encoding: "utf-8", mode: 0o600, flag: "wx" });
-      // Atomic rename — prevents partial writes on crash
-      renameSync(tmp, filePath);
-    } catch (err) {
-      // Don't leave a dangling .tmp behind on a failed write/rename.
-      rmSync(tmp, { force: true });
-      throw err;
-    }
+    writeFileAtomic(filePath, serialized, { mode: 0o600, createParent: false });
   }
 
   private readJson<T>(filePath: string): T | null {
     if (!existsSync(filePath)) return null;
     this.assertRealDirectory(dirname(filePath));
-    let fd: number | undefined;
-    try {
-      const entry = lstatSync(filePath);
-      if (entry.isSymbolicLink() || !entry.isFile() || entry.size > MAX_RUN_JSON_BYTES) {
-        throw new Error(`Run JSON is not a bounded regular file: ${filePath}`);
-      }
-      fd = openSync(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-      const opened = fstatSync(fd);
-      if (!opened.isFile() || opened.size > MAX_RUN_JSON_BYTES) {
-        throw new Error(`Run JSON is not a bounded regular file: ${filePath}`);
-      }
-      return JSON.parse(readFileSync(fd, "utf-8")) as T;
-    } finally {
-      if (fd !== undefined) closeSync(fd);
-    }
+    const raw = readBoundedRegularFile(
+      filePath,
+      MAX_RUN_JSON_BYTES,
+      `Run JSON is not a bounded regular file: ${filePath}`,
+    );
+    return JSON.parse(raw.toString("utf8")) as T;
   }
 
   private assertRealDirectory(directory: string): void {
@@ -166,10 +151,7 @@ export class FileRunStore implements RunStore {
       // the boundary through the same append-mode descriptor used to write.
       const fd = openSync(
         filePath,
-        constants.O_APPEND |
-          constants.O_CREAT |
-          constants.O_RDWR |
-          (constants.O_NOFOLLOW ?? 0),
+        constants.O_APPEND | constants.O_CREAT | constants.O_RDWR | (constants.O_NOFOLLOW ?? 0),
         0o600,
       );
       try {
@@ -201,22 +183,11 @@ export class FileRunStore implements RunStore {
   private readJsonl<T>(filePath: string): T[] {
     if (!existsSync(filePath)) return [];
     this.assertRealDirectory(dirname(filePath));
-    let fd: number | undefined;
-    let content: string;
-    try {
-      const entry = lstatSync(filePath);
-      if (entry.isSymbolicLink() || !entry.isFile() || entry.size > MAX_RUN_JSONL_BYTES) {
-        throw new Error(`Run JSONL is not a bounded regular file: ${filePath}`);
-      }
-      fd = openSync(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-      const opened = fstatSync(fd);
-      if (!opened.isFile() || opened.size > MAX_RUN_JSONL_BYTES) {
-        throw new Error(`Run JSONL is not a bounded regular file: ${filePath}`);
-      }
-      content = readFileSync(fd, "utf-8");
-    } finally {
-      if (fd !== undefined) closeSync(fd);
-    }
+    const content = readBoundedRegularFile(
+      filePath,
+      MAX_RUN_JSONL_BYTES,
+      `Run JSONL is not a bounded regular file: ${filePath}`,
+    ).toString("utf8");
     if (!content) return [];
     const records: T[] = [];
     for (const line of content.split("\n")) {
@@ -354,18 +325,13 @@ export class FileRunStore implements RunStore {
     assertSafeRunId(approval.runId);
     assertSafeRunFileId(approval.approvalId, "approval id");
     const dir = this.runDir(approval.runId);
-    this.writeJson(
-      join(dir, "approvals", `${approval.approvalId}.json`),
-      approval,
-    );
+    this.writeJson(join(dir, "approvals", `${approval.approvalId}.json`), approval);
   }
 
   async getApproval(runId: string, approvalId: string): Promise<RunApproval | null> {
     assertSafeRunId(runId);
     assertSafeRunFileId(approvalId, "approval id");
-    return this.readJson<RunApproval>(
-      join(this.runDir(runId), "approvals", `${approvalId}.json`),
-    );
+    return this.readJson<RunApproval>(join(this.runDir(runId), "approvals", `${approvalId}.json`));
   }
 
   async getPendingApproval(runId: string): Promise<RunApproval | null> {
@@ -391,8 +357,6 @@ export class FileRunStore implements RunStore {
   }
 
   async listArtifactRefs(runId: string): Promise<RunArtifactRef[]> {
-    return this.readJsonl<RunArtifactRef>(
-      join(this.runDir(runId), "artifacts", "refs.jsonl"),
-    );
+    return this.readJsonl<RunArtifactRef>(join(this.runDir(runId), "artifacts", "refs.jsonl"));
   }
 }

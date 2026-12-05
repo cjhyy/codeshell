@@ -17,7 +17,7 @@ import {
   withModelAttemptBudget,
 } from "./model-attempt-budget.js";
 import { observeRequestTiming, requestTimingFetch } from "./request-timing.js";
-import { refreshOpenRouterCatalogOnMiss } from "../data/openrouter-sync.js";
+import { refreshOpenRouterCatalogOnMiss } from "../utils/openrouter-sync.js";
 import {
   recordOwnedUsage,
   usageTrackingFetch,
