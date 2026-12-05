@@ -1,4 +1,3 @@
-import { shell } from "electron";
 import { parseMcpElicitationUrl } from "@cjhyy/code-shell-core/internal";
 import type { ParsedWorkerLine } from "./worker-line.js";
 
@@ -18,6 +17,8 @@ export function handleMcpUrlElicitation(
     let result = false;
     try {
       const url = parseMcpElicitationUrl(parsed.params?.url);
+      // The bridge also runs inside headless fixtures. Load Electron only for an approved URL.
+      const { shell } = await import("electron");
       await shell.openExternal(url.href);
       result = true;
     } catch {
