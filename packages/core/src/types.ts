@@ -1,6 +1,8 @@
 /**
  * Core type definitions for the code-shell orchestration framework.
  */
+import type { OpenAIResponsesReplay } from "./llm/openai-responses-replay.js";
+export type { OpenAIResponsesReplay } from "./llm/openai-responses-replay.js";
 
 import type { RuntimeThreadObservation, StreamEventMetadata } from "./protocol/stream-event.js";
 import type { TurnDiffSnapshot } from "./session/turn-diff-types.js";
@@ -26,16 +28,6 @@ export interface SubAgentContinuation {
 }
 
 // ─── Content & Messages ───────────────────────────────────────────
-
-export interface OpenAIResponsesReplay {
-  version: 1;
-  connection: string;
-  items: Array<
-    | { kind: "message"; text: string }
-    | { kind: "call"; id: string; name: string; arguments: string }
-    | { kind: "reasoning"; id: string; encrypted: string }
-  >;
-}
 
 export interface ContentBlock {
   type: "text" | "tool_use" | "tool_result" | "image" | "reasoning";
