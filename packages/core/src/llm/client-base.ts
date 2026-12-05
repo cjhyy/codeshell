@@ -11,6 +11,11 @@ import { logger } from "../logging/logger.js";
 import { requestBoundaryFetch } from "../model-request-boundary/context.js";
 import { currentUsageAttempt, markCurrentUsageAttemptNotSent } from "../cost-ledger/context.js";
 import { modelTraceFetch, withModelTrace } from "../model-traces/context.js";
+import {
+  budgetedModelFetch,
+  currentModelAttemptBudget,
+  withModelAttemptBudget,
+} from "./model-attempt-budget.js";
 import { refreshOpenRouterCatalogOnMiss } from "../data/openrouter-sync.js";
 import {
   recordOwnedUsage,
@@ -77,7 +82,7 @@ export abstract class LLMClientBase {
     this.imageDetail = defaults?.imageDetail;
     this.fetch = usageTrackingFetch(
       requestBoundaryFetch(
-        modelTraceFetch(defaults?.fetch ?? globalThis.fetch),
+        modelTraceFetch(budgetedModelFetch(defaults?.fetch ?? globalThis.fetch)),
         currentUsageAttempt,
         markCurrentUsageAttemptNotSent,
       ),
@@ -95,21 +100,23 @@ export abstract class LLMClientBase {
     const original = this.createMessage;
     if (typeof original !== "function" || accountingWrappers.has(original)) return;
     const wrapped = (options: CreateMessageOptions) =>
-      withModelTrace(
-        {
-          provider: this.provider,
-          providerKind: this.config.providerKind ?? this.provider,
-          model: this.model,
-          temperature: this.temperature,
-          maxTokens: this.maxTokens,
-          parameters: {
-            reasoning: this.config.reasoning,
-            extraBody: this.config.extraBody,
-            serviceTier: this.config.serviceTier,
+      withModelAttemptBudget(options.attemptBudget, () =>
+        withModelTrace(
+          {
+            provider: this.provider,
+            providerKind: this.config.providerKind ?? this.provider,
+            model: this.model,
+            temperature: this.temperature,
+            maxTokens: this.maxTokens,
+            parameters: {
+              reasoning: this.config.reasoning,
+              extraBody: this.config.extraBody,
+              serviceTier: this.config.serviceTier,
+            },
           },
-        },
-        options,
-        () => this.withUsageAccounting(options, () => original.call(this, options)),
+          options,
+          () => this.withUsageAccounting(options, () => original.call(this, options)),
+        ),
       );
     accountingWrappers.add(wrapped);
     this.createMessage = wrapped;
@@ -300,6 +307,7 @@ export abstract class LLMClientBase {
 
         if (err instanceof ContextLimitError || err instanceof LLMQuotaError) throw err;
         if (opts?.shouldRetry?.(err) === false) throw err;
+        if (currentModelAttemptBudget()?.hasCapacity() === false) throw err;
 
         // Distinguish a deadline tear-down from a user cancel. When the caller
         // did NOT abort but the request signal did, the per-request deadline

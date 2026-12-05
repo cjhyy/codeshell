@@ -4,6 +4,7 @@
 
 import type { Message, ToolDefinition, LLMStreamChunk, TokenUsage } from "../types.js";
 import type { PromptCacheRequestContext } from "./prompt-cache.js";
+import type { ModelAttemptBudget } from "./model-attempt-budget.js";
 
 export interface CreateMessageOptions {
   /** Main-facade invocation token; auxiliary providers deliberately omit it. */
@@ -20,6 +21,8 @@ export interface CreateMessageOptions {
   signal?: AbortSignal;
   /** Optional host-controlled limit for best-effort provider work. */
   maxAttempts?: number;
+  /** Shared by both transports of the same primary model step. */
+  attemptBudget?: ModelAttemptBudget;
   /**
    * Whether this real provider request is billed through the process-wide
    * usage hook. This is independent of request visibility: auxiliary calls

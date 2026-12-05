@@ -48,7 +48,7 @@ import {
 } from "./prompt-cache-diagnostics.js";
 import { wrapHookMessages } from "../hooks/inject.js";
 import { Transcript } from "../session/transcript.js";
-import { ContextLimitError } from "../exceptions.js";
+import { ContextLimitError, LLMQuotaError } from "../exceptions.js";
 import { logger } from "../logging/logger.js";
 import { checkTokenBudget, createBudgetTracker } from "./token-budget.js";
 import { StreamingToolQueue } from "./streaming-tool-queue.js";
@@ -56,7 +56,7 @@ import { resolveStablePrefixMessageCount } from "./stable-prefix.js";
 import { estimateTokens } from "../context/compaction.js";
 import { ImageHistoryWindow } from "../context/image-history-window.js";
 import { classifyStop, isTruncatedStop } from "../llm/stop-reason.js";
-import { isAbortError } from "../llm/client-base.js";
+import { isAbortError, isClientError } from "../llm/client-base.js";
 import { crossedReactiveThreshold } from "./reactive-threshold.js";
 import { COMPLETE_GOAL_TOOL_NAME } from "../tool-system/builtin/complete-goal.js";
 import { goalJudgeConversation, type HookReminderEventData } from "../session/context-messages.js";
@@ -2498,6 +2498,11 @@ export class TurnLoop {
   private async callModelWithFallback(messages: Message[], assistantMessageId: string) {
     this.placeVolatileContext(messages);
     this.noteRequestDispatched(messages);
+    const attemptBudget = this.deps.model.createAttemptBudget?.();
+    const recordingOptions = () => ({
+      ...this.modelCallRecordingOptions(messages, assistantMessageId),
+      attemptBudget,
+    });
     const revokePartialStream = () => {
       this.config.onStream?.({ type: "tombstone", messageId: assistantMessageId });
       // Streamed tool placeholders have not executed or entered the durable
@@ -2542,7 +2547,7 @@ export class TurnLoop {
         this.currentTools,
         this.toolIdentityStream(wrappedStream),
         this.config.signal,
-        this.modelCallRecordingOptions(messages, assistantMessageId),
+        recordingOptions(),
       );
     } catch (err) {
       // If it's a context or rate limit error, don't fallback — propagate
@@ -2586,6 +2591,13 @@ export class TurnLoop {
 
       // Streaming might have partially emitted — send tombstone to revoke
       revokePartialStream();
+      if (
+        attemptBudget?.hasCapacity() === false ||
+        isClientError(err) ||
+        err instanceof LLMQuotaError
+      ) {
+        throw err;
+      }
       this.currentTurnLog.warn("turn.streaming_fallback", {
         cat: "turn",
         error: (err as Error).message,
@@ -2597,7 +2609,7 @@ export class TurnLoop {
         messages,
         this.currentTools,
         this.config.signal,
-        this.modelCallRecordingOptions(messages, assistantMessageId),
+        recordingOptions(),
       );
       // A failed stream's slot was revoked above. Reopen it for the successful
       // replacement so delta-based clients receive the same text/reasoning as
