@@ -76,6 +76,17 @@ const panelSteps = new Set([
   "video-restart-resources",
   "video-restart-playback",
   "video-restart-backup",
+  "quant-open-panel",
+  "quant-project-context",
+  "quant-research-activate",
+  "quant-research-storage",
+  "quant-csv-controls",
+  "quant-local-backtest",
+  "quant-save",
+  "quant-reopen",
+  "quant-isolation",
+  "quant-restart",
+  "quant-page-errors",
 ]);
 const panelUiSteps = new Set([
   "launch",
