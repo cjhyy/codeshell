@@ -1,3 +1,5 @@
+import { localizedPanelTitle } from "./panel-title.js";
+import { workbenchText } from "./workbench-i18n.js";
 import { localDeadline } from "../src/remote-deadline.js";
 import React from "react";
 import type { ManagedPanel } from "../src/panels.js";
@@ -16,7 +18,8 @@ import {
 import { CopyDownloadLink } from "./CopyDownloadLink.js";
 import { panelVideoCapabilities } from "./panel-video-capture.js";
 import { panelVideoOptions } from "../src/panels.js";
-import { currentResolvedTheme } from "./theme.js";
+import { currentResolvedTheme, THEME_CHANGE_EVENT } from "./theme.js";
+import { useWebsiteLanguage, websiteLocale } from "./website-language.js";
 import "./panel-host.css";
 
 const ROOT = "/api/v1/panels/runtime";
@@ -166,6 +169,20 @@ function validPrepared(value: unknown): value is PreparedPanel {
 }
 
 /** The iframe is untrusted. Only the authenticated parent can reach host APIs. */
+function subscribePanelTheme(change: () => void) {
+  const scheme = window.matchMedia?.("(prefers-color-scheme: dark)");
+  scheme?.addEventListener?.("change", change);
+  window.addEventListener(THEME_CHANGE_EVENT, change);
+  return () => {
+    scheme?.removeEventListener?.("change", change);
+    window.removeEventListener(THEME_CHANGE_EVENT, change);
+  };
+}
+
+function panelAppearance() {
+  return { theme: currentResolvedTheme(), locale: websiteLocale() };
+}
+
 export function PanelHost({
   panel,
   sessionId,
@@ -180,6 +197,12 @@ export function PanelHost({
   onPreviewClose,
   onPreviewUnavailable,
 }: PanelHostProps) {
+  const language = useWebsiteLanguage();
+  const theme = React.useSyncExternalStore(
+    subscribePanelTheme,
+    currentResolvedTheme,
+    currentResolvedTheme,
+  );
   const frame = React.useRef<HTMLIFrameElement>(null);
   const [prepared, setPrepared] = React.useState<PreparedPanel>();
   const [loading, setLoading] = React.useState(true);
@@ -273,7 +296,10 @@ export function PanelHost({
             type: "codeshell-panel:event",
             instanceId: scope.grant.instanceId,
             event: event.event,
-            payload: event.payload,
+            payload:
+              event.event === "context.changed" && isRecord(event.payload)
+                ? contextual(event.payload)
+                : event.payload,
           },
           "*",
         );
@@ -350,6 +376,7 @@ export function PanelHost({
       const capture = panelVideoCapabilities();
       return {
         ...context,
+        ...panelAppearance(),
         ...(Array.isArray(context.availableMethods)
           ? {
               availableMethods: context.availableMethods.filter(
@@ -939,8 +966,7 @@ export function PanelHost({
         appId: panel.id,
         revision: panel.revision,
         ...(sessionId ? { sessionId } : {}),
-        theme: currentResolvedTheme(),
-        locale: "zh-CN",
+        ...panelAppearance(),
       }),
       signal: prepareController.signal,
     })
@@ -1012,12 +1038,14 @@ export function PanelHost({
         event: "context.changed",
         payload: {
           ...prepared.context,
+          theme,
+          locale: language === "en" ? "en-US" : "zh-CN",
           ...(typeof prepared.context.sessionId === "string" ? { busy } : {}),
         },
       },
       "*",
     );
-  }, [busy, prepared]);
+  }, [busy, prepared, language, theme]);
 
   return (
     <section
@@ -1027,7 +1055,7 @@ export function PanelHost({
     >
       <header className="panel-host-heading">
         <div>
-          <h1>{panel.title["zh-CN"] || panel.title.default}</h1>
+          <h1>{localizedPanelTitle(panel.title, language)}</h1>
           <p>v{panel.version} · 运行于当前工作区</p>
         </div>
         <div className="panel-host-heading-actions">
@@ -1243,7 +1271,9 @@ export function PanelHost({
         <iframe
           ref={frame}
           src={prepared.src}
-          title={`${panel.title["zh-CN"] || panel.title.default}面板`}
+          title={workbenchText(language, "panelFrameTitle", {
+            title: localizedPanelTitle(panel.title, language),
+          })}
           sandbox="allow-scripts allow-downloads allow-forms"
           referrerPolicy="no-referrer"
           inert={!!confirmation || confirming || !!audioRequest || !!videoRequest}

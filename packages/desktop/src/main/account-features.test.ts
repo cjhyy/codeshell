@@ -118,8 +118,10 @@ test("feature IPC restricts snapshots, refresh and push to live main windows", a
   for (const [name, handler] of handlers) {
     expect(() => handler({ ...event, senderFrame: {} })).toThrow();
     expect(() => handler({ ...event, sender: { ...sender } })).toThrow();
-    await handler(event);
-    expect(name.startsWith("accountFeatures:")).toBe(true);
+    await handler(event, { op: "snapshot" });
+    await handler(event, { op: "refresh" });
+    expect(() => handler(event, { op: "unknown" })).toThrow();
+    expect(name).toBe("accountFeatures:request");
   }
   expect([reads, refreshes]).toEqual([1, 1]);
   publish({});

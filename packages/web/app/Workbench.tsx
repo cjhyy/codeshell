@@ -1,3 +1,7 @@
+import { LogoutPrompt } from "./LogoutPrompt.js";
+import { submitWorkbenchPanelPrompt } from "./workbench-panel-prompt.js";
+import { localizedPanelTitle } from "./panel-title.js";
+import { useWorkbenchLanguage } from "./workbench-i18n.js";
 import {
   WorkbenchCommands,
   useWorkbenchCommandKeys,
@@ -57,52 +61,7 @@ import {
 import "./app.css";
 import "./workbench-desktop.css";
 
-/** Both host controllers store drafts synchronously before send reads them. */
-export function submitWorkbenchPanelPrompt(
-  controller: WorkbenchController,
-  request: { prompt: string; sessionId: string; workspaceKey: string; modelTraceSource?: string },
-): { accepted: true } {
-  if (
-    !controller.panelSessionId ||
-    !request.sessionId ||
-    request.workspaceKey !== controller.workspaceKey ||
-    request.sessionId !== controller.panelSessionId ||
-    request.sessionId !== controller.activeId
-  )
-    throw new Error("当前工作区或对话已经变化，请先打开面板关联的对话，再返回面板发送。");
-  if (controller.connection !== "open" || controller.loading)
-    throw new Error("工作台尚未连接，请连接后重新发送面板任务。");
-  if (controller.sendBlockedReason) throw new Error(controller.sendBlockedReason);
-  if (controller.readOnly) throw new Error("当前对话为只读，无法发送面板任务。");
-  if (
-    controller.running ||
-    controller.chat.run === "running" ||
-    controller.chat.run === "waiting" ||
-    controller.approvals.some(
-      (approval) =>
-        !approval.asynchronous && (!approval.sessionId || approval.sessionId === request.sessionId),
-    )
-  )
-    throw new Error("当前对话仍在处理任务，请完成后再发送面板任务。");
-  if (controller.uncertain || controller.uploading || controller.uploadBusy)
-    throw new Error("当前消息或附件仍在发送，请等待结果后重试。");
-  if (controller.draft.length > 0 || controller.files.length > 0)
-    throw new Error("当前对话还有草稿或附件，请先处理它们，再发送面板任务。");
-  if (!request.prompt.trim() || request.prompt.length > 20000)
-    throw new Error("面板任务内容无效。");
-  controller.setDraft(request.prompt);
-  if (
-    !controller.send(
-      request.modelTraceSource ? { modelTraceSource: request.modelTraceSource } : undefined,
-    )
-  ) {
-    // The synchronous setter/send pair cannot interleave with another input
-    // event. A declined sender has not consumed our just-inserted draft.
-    controller.setDraft("");
-    throw new Error("当前对话暂时无法接收任务，请稍后重新发送。");
-  }
-  return { accepted: true };
-}
+export { submitWorkbenchPanelPrompt } from "./workbench-panel-prompt.js";
 
 export function Workbench({
   controller,
@@ -127,6 +86,7 @@ export function Workbench({
   cloudAccount?: CloudAccountControlsProps;
   renderAccountControl?: (navigation: WorkbenchNavigation) => React.ReactNode;
 }) {
+  const { language, translate } = useWorkbenchLanguage();
   const {
     connection,
     sessions,
@@ -170,7 +130,12 @@ export function Workbench({
   );
   const currentController = React.useRef(controller);
   currentController.current = controller;
-  const hostLabel = plainChat ? "云端" : controller.host === "desktop" ? "桌面" : "服务端";
+  const hostLabel = plainChat
+    ? translate("cloud")
+    : controller.host === "desktop"
+      ? translate("desktop")
+      : translate("server");
+  const managementHost = controller.host === "desktop" ? "desktop" : "server";
   const [devicesOpen, setDevicesOpen] = React.useState(false);
   const historyFocus = useHistoryActionFocus();
   const historyHandoff = React.useRef<{
@@ -470,7 +435,7 @@ export function Workbench({
         controller.uploadBusy ||
         bindingPending ||
         openedPanel) &&
-      !window.confirm("离开当前工作区会丢弃未保存的修改、草稿和附件，并关闭面板。确定继续？")
+      !window.confirm(translate("leaveWorkspace"))
     )
       return;
     action();
@@ -516,16 +481,18 @@ export function Workbench({
         </span>
         <span className="session-meta">
           {controller.unreadSessionIds?.has(item.sessionId) && item.sessionId !== activeId ? (
-            <span className="session-unread" aria-label="有新消息">
+            <span className="session-unread" aria-label={translate("unread")}>
               ●{" "}
             </span>
           ) : null}
           {approvalCount(item.sessionId)
-            ? `${approvalCount(item.sessionId)} 项待审批`
+            ? translate("pendingApprovals", { count: approvalCount(item.sessionId) })
             : item.running
-              ? "进行中"
-              : sessionStatusLabel(item.status)}
-          {controller.showTurnCounts !== false ? <span> · {item.turnCount} 轮</span> : null}
+              ? translate("running")
+              : sessionStatusLabel(item.status, translate)}
+          {controller.showTurnCounts !== false ? (
+            <span>{translate("turns", { count: item.turnCount })}</span>
+          ) : null}
         </span>
       </button>
       <SessionPinButton
@@ -536,10 +503,7 @@ export function Workbench({
   );
   const startNewSession = () => openConversation(controller.newSession);
   const confirmPanelReplacement = () =>
-    !openedPanelRef.current ||
-    window.confirm(
-      "此操作会重新加载面板，丢失未保存的面板内容，并中止本面板的 AI 任务。确定继续？",
-    );
+    !openedPanelRef.current || window.confirm(translate("reloadPanel"));
   const showPanel = () => {
     const current = openedPanelRef.current;
     requestNavigation(() => {
@@ -566,7 +530,7 @@ export function Workbench({
           workspaceKey: controller.workspaceKey,
           sessionId:
             inherited?.workspace === controller.workspaceKey ? inherited.sessionId : undefined,
-          sessionTitle: inherited?.title ?? "未关联对话",
+          sessionTitle: inherited?.title ?? translate("noLinkedConversation"),
         });
         setBindingError("");
       }
@@ -582,7 +546,9 @@ export function Workbench({
     if (id === null ? !current.newPanelSession : id && !current.selectPanelSession) return;
     if (!confirmPanelReplacement()) return;
     const operation = ++bindingOperation.current;
-    setBindingPending(id === null ? "正在建立对话…" : "正在关联对话…");
+    setBindingPending(
+      id === null ? translate("creatingConversation") : translate("linkingConversation"),
+    );
     setBindingError("");
     try {
       const selected =
@@ -602,11 +568,13 @@ export function Workbench({
         selected &&
         (latestController.panelSessionId !== selected || latestController.activeId !== selected)
       )
-        throw new Error("当前对话已经变化，请重新选择关联对话。");
+        throw new Error(translate("linkTargetChanged"));
       setRetainedPanel({ ...target, sessionId: selected, sessionTitle: latestController.title });
     } catch (cause) {
       if (operation === bindingOperation.current && openedPanelRef.current === target)
-        setBindingError(cause instanceof Error ? cause.message : "关联对话失败，请重试。");
+        setBindingError(
+          cause instanceof Error ? cause.message : translate("linkConversationFailed"),
+        );
     } finally {
       if (operation === bindingOperation.current) setBindingPending("");
     }
@@ -616,7 +584,7 @@ export function Workbench({
     linkedSession?.customTitle ||
     linkedSession?.title ||
     linkedSession?.preview ||
-    (openedPanel?.sessionId ? openedPanel.sessionTitle : "未关联对话");
+    (openedPanel?.sessionId ? openedPanel.sessionTitle : translate("noLinkedConversation"));
   const send = () => {
     if (controller.send()) {
       composerHistory.reset();
@@ -664,27 +632,31 @@ export function Workbench({
     !configuration.defaults.text,
   );
   const connectionLabel =
-    connection === "open" ? "已连接" : connection === "connecting" ? "连接中" : "正在重连";
+    connection === "open"
+      ? translate("connected")
+      : connection === "connecting"
+        ? translate("connecting")
+        : translate("reconnecting");
   const currentTitle =
     view === "chat"
       ? title
       : view === "files"
-        ? "工作区文件"
+        ? translate("workspaceFiles")
         : view === "activity"
-          ? "执行观测"
+          ? translate("executionTraces")
           : view === "history"
-            ? "历史对话"
+            ? translate("history")
             : view === "links"
               ? "Link"
               : view === "terminal"
-                ? "终端"
+                ? translate("terminal")
                 : view === "panels" || view === "panel"
                   ? openedPanel && view === "panel"
-                    ? openedPanel.panel.title["zh-CN"] || openedPanel.panel.title.default
-                    : "面板"
+                    ? localizedPanelTitle(openedPanel.panel.title, language)
+                    : translate("panels")
                   : settingsSection === "skills"
                     ? "Skills"
-                    : "设置";
+                    : translate("settings");
   // Execution traces open from the settings overview, so they keep 设置 highlighted.
   const settingsNavActive =
     view === "activity" ||
@@ -699,28 +671,44 @@ export function Workbench({
     openSession,
   );
   const commands: WorkbenchCommand[] = [
-    { id: "new", title: taskMode ? "新任务" : "新对话", run: startNewSession },
-    { id: "sessions", title: "搜索对话", run: () => setCommandView("sessions") },
-    { id: "sidebar", title: sidebarOpen ? "收起侧栏" : "展开侧栏", run: toggleWorkbenchSidebar },
+    {
+      id: "new",
+      title: taskMode ? translate("newTask") : translate("newConversation"),
+      run: startNewSession,
+    },
+    {
+      id: "sessions",
+      title: translate("searchConversations"),
+      run: () => setCommandView("sessions"),
+    },
+    {
+      id: "sidebar",
+      title: sidebarOpen ? translate("collapseSidebar") : translate("expandSidebar"),
+      run: toggleWorkbenchSidebar,
+    },
   ];
   if (hub) {
     commands.push({
       id: "appearance",
-      title: "外观",
+      title: translate("appearance"),
       run: () => openSettings("appearance", "chat"),
     });
     commands.push({
       id: "shortcuts",
-      title: "键盘快捷键",
+      title: translate("shortcuts"),
       run: () => openSettings("shortcuts", "chat"),
     });
-    commands.push({ id: "files", title: "项目文件", run: () => openFiles() });
-    commands.push({ id: "settings", title: "模型设置", run: () => openSettings("models", "chat") });
+    commands.push({ id: "files", title: translate("projectFiles"), run: () => openFiles() });
+    commands.push({
+      id: "settings",
+      title: translate("modelSettings"),
+      run: () => openSettings("models", "chat"),
+    });
   }
   if (controller.terminal)
     commands.push({
       id: "terminal",
-      title: "打开终端",
+      title: translate("openTerminal"),
       run: () =>
         requestNavigation(() => {
           setView("terminal");
@@ -730,7 +718,7 @@ export function Workbench({
   const newSessionButton = (
     <button className="nav-button new-chat-button" onClick={startNewSession}>
       <WorkbenchIcon name="plus" />
-      <span>{taskMode ? "新任务" : "新对话"}</span>
+      <span>{taskMode ? translate("newTask") : translate("newConversation")}</span>
     </button>
   );
   return (
@@ -763,7 +751,7 @@ export function Workbench({
         hidden={!sidebarOpen}
         role={narrow ? "dialog" : undefined}
         aria-modal={narrow && sidebarOpen ? true : undefined}
-        aria-label="工作台导航"
+        aria-label={translate("workbenchNavigation")}
       >
         <div className="rail-head">
           <span className="brand-mark">
@@ -783,7 +771,7 @@ export function Workbench({
           )}
           <button
             className="icon-button sidebar-close"
-            aria-label="收起侧栏"
+            aria-label={translate("collapseSidebar")}
             onClick={() => {
               setSidebarOpen(false);
               sidebarToggleRef.current?.focus();
@@ -792,7 +780,12 @@ export function Workbench({
             <WorkbenchIcon name="sidebar" />
           </button>
         </div>
-        <div className="rail-content" role="region" aria-label="功能与最近对话" tabIndex={0}>
+        <div
+          className="rail-content"
+          role="region"
+          aria-label={translate("toolsAndRecent")}
+          tabIndex={0}
+        >
           {!onComputers && (
             <EnvironmentMenu
               discover={controller.workspaceApi}
@@ -804,7 +797,7 @@ export function Workbench({
               }}
             />
           )}
-          <nav className="workbench-nav" aria-label="主要功能">
+          <nav className="workbench-nav" aria-label={translate("primaryNavigation")}>
             <button
               type="button"
               className="nav-button"
@@ -813,13 +806,13 @@ export function Workbench({
               onClick={() => setCommandView("commands")}
             >
               <WorkbenchIcon name="search" />
-              <span>命令面板</span>
+              <span>{translate("commandPalette")}</span>
             </button>
             {plainChat && newSessionButton}
             {!plainChat && onChat && (
               <button className="nav-button" onClick={() => leaveWorkspace(onChat)}>
                 <WorkbenchIcon name="chat" />
-                <span>返回聊天</span>
+                <span>{translate("backToChat")}</span>
               </button>
             )}
             {onBackToProjects ? (
@@ -836,7 +829,7 @@ export function Workbench({
                 }}
               >
                 <WorkbenchIcon name="folder" />
-                <span>{plainChat ? "云端项目" : "返回项目列表"}</span>
+                <span>{plainChat ? translate("cloudProjects") : translate("backToProjects")}</span>
               </button>
             ) : null}
             {!plainChat && newSessionButton}
@@ -849,7 +842,7 @@ export function Workbench({
                 }}
               >
                 <WorkbenchIcon name="computer" />
-                <span>我的电脑</span>
+                <span>{translate("myComputers")}</span>
               </button>
             )}
             {!plainChat && (
@@ -864,7 +857,7 @@ export function Workbench({
                 aria-current={view === "chat" ? "page" : undefined}
               >
                 <WorkbenchIcon name="chat" />
-                <span>对话</span>
+                <span>{translate("conversation")}</span>
               </button>
             )}
             {controller.terminal ? (
@@ -874,7 +867,7 @@ export function Workbench({
                 aria-current={view === "terminal" ? "page" : undefined}
               >
                 <WorkbenchIcon name="terminal" />
-                <span>终端</span>
+                <span>{translate("terminal")}</span>
               </button>
             ) : null}
             {hub ? (
@@ -890,7 +883,7 @@ export function Workbench({
                   aria-current={view === "history" ? "page" : undefined}
                 >
                   <WorkbenchIcon name="history" />
-                  <span>历史对话</span>
+                  <span>{translate("history")}</span>
                 </button>
                 <button
                   className={`nav-button${view === "files" ? " active" : ""}`}
@@ -898,7 +891,7 @@ export function Workbench({
                   aria-current={view === "files" ? "page" : undefined}
                 >
                   <WorkbenchIcon name="folder" />
-                  <span>文件</span>
+                  <span>{translate("files")}</span>
                 </button>
                 <button
                   className={`nav-button${view === "settings" && settingsSection === "skills" ? " active" : ""}`}
@@ -916,7 +909,7 @@ export function Workbench({
                   aria-current={view === "panels" || view === "panel" ? "page" : undefined}
                 >
                   <WorkbenchIcon name="panels" />
-                  <span>面板</span>
+                  <span>{translate("panels")}</span>
                 </button>
                 <button
                   className={`nav-button${settingsNavActive ? " active" : ""}`}
@@ -924,12 +917,12 @@ export function Workbench({
                   aria-current={settingsNavActive ? "page" : undefined}
                 >
                   <WorkbenchIcon name="settings" />
-                  <span>设置</span>
+                  <span>{translate("settings")}</span>
                 </button>
               </>
             ) : null}
           </nav>
-          {plainChat ? null : <div className="rail-section-label">工作区</div>}
+          {plainChat ? null : <div className="rail-section-label">{translate("workspace")}</div>}
           {plainChat ? null : hub ? (
             <button
               className="workspace-button"
@@ -965,9 +958,9 @@ export function Workbench({
                 <span>
                   {controller.navigationSessions === undefined
                     ? taskMode
-                      ? "最近任务"
-                      : "最近对话"
-                    : "草稿"}
+                      ? translate("recentTasks")
+                      : translate("recentConversations")
+                    : translate("draft")}
                 </span>
                 <span>
                   {controller.navigationSessions === undefined
@@ -975,7 +968,10 @@ export function Workbench({
                     : localDrafts.length}
                 </span>
               </div>
-              <ul className="sessions" aria-label={taskMode ? "最近任务" : "最近对话"}>
+              <ul
+                className="sessions"
+                aria-label={taskMode ? translate("recentTasks") : translate("recentConversations")}
+              >
                 {localDrafts.map(({ sessionId, draft: pendingDraft, cwd }) => (
                   <li key={`draft-${sessionId}`}>
                     <button
@@ -986,9 +982,11 @@ export function Workbench({
                     >
                       <span className="session-title">
                         {pendingDraft.text.trim() ||
-                          `附件：${pendingDraft.files[0]?.name ?? "新对话"}`}
+                          translate("attachment", {
+                            name: pendingDraft.files[0]?.name ?? translate("newConversation"),
+                          })}
                       </span>
-                      <span className="session-meta">草稿</span>
+                      <span className="session-meta">{translate("draft")}</span>
                     </button>
                   </li>
                 ))}
@@ -997,7 +995,9 @@ export function Workbench({
                   : null}
                 {sessions.length === 0 && localDrafts.length === 0 ? (
                   <li className="empty">
-                    {taskMode ? "创建任务后可在这里继续。" : "开始对话后，记录会保存在这里。"}
+                    {taskMode
+                      ? translate("taskHistoryEmpty")
+                      : translate("conversationHistoryEmpty")}
                   </li>
                 ) : null}
               </ul>
@@ -1058,8 +1058,8 @@ export function Workbench({
                 {(session?.username || "C").slice(0, 1).toUpperCase()}
               </span>
               <span className="account-copy">
-                <strong>{session?.username || "账号"}</strong>
-                <span>设备与退出</span>
+                <strong>{session?.username || translate("account")}</strong>
+                <span>{translate("devicesAndSignOut")}</span>
               </span>
               <WorkbenchIcon name="chevron" />
             </button>
@@ -1072,8 +1072,8 @@ export function Workbench({
             >
               <span className="account-avatar">{(controller.accountName || "D").slice(0, 1)}</span>
               <span className="account-copy">
-                <strong>{controller.accountName || "已配对设备"}</strong>
-                <span>退出此设备</span>
+                <strong>{controller.accountName || translate("pairedDevice")}</strong>
+                <span>{translate("signOutDevice")}</span>
               </span>
               <WorkbenchIcon name="chevron" />
             </button>
@@ -1086,7 +1086,7 @@ export function Workbench({
           <button
             ref={sidebarToggleRef}
             className="icon-button"
-            aria-label={sidebarOpen ? "收起侧栏" : "展开侧栏"}
+            aria-label={sidebarOpen ? translate("collapseSidebar") : translate("expandSidebar")}
             aria-expanded={sidebarOpen}
             aria-keyshortcuts="Meta+B Control+B"
             aria-controls="workbench-sidebar"
@@ -1101,18 +1101,18 @@ export function Workbench({
             </button>
           ) : null}
           {plainChat && onCloudTasks && onChat ? (
-            <nav className="conversation-modes" aria-label="工作模式">
+            <nav className="conversation-modes" aria-label={translate("workModes")}>
               <button
                 aria-current={!taskMode ? "page" : undefined}
                 onClick={() => taskMode && leaveWorkspace(onChat)}
               >
-                聊天
+                {translate("chat")}
               </button>
               <button
                 aria-current={taskMode ? "page" : undefined}
                 onClick={() => !taskMode && leaveWorkspace(onCloudTasks)}
               >
-                云端任务
+                {translate("cloudTasks")}
               </button>
             </nav>
           ) : plainChat ? (
@@ -1121,7 +1121,7 @@ export function Workbench({
             <div className="topbar-context">
               <span
                 className="topbar-project"
-                aria-label="当前项目"
+                aria-label={translate("currentProject")}
                 title={projectName ?? workspaceName}
               >
                 {projectName ?? workspaceName}
@@ -1143,7 +1143,7 @@ export function Workbench({
           {!plainChat && (
             <span
               className="connection-pill"
-              title={`任务在${hostLabel}工作区执行 · ${connectionLabel}`}
+              title={translate("workspaceConnection", { host: hostLabel, status: connectionLabel })}
             >
               <span className={`dot ${connection}`} />
               <span>{connection === "open" ? hostLabel : connectionLabel}</span>
@@ -1155,9 +1155,9 @@ export function Workbench({
         controller.selectProject &&
         controller.projects?.length ? (
           <label className="panel-project-switcher">
-            <span>当前项目</span>
+            <span>{translate("currentProject")}</span>
             <select
-              aria-label="切换面板项目"
+              aria-label={translate("choosePanelProject")}
               value={controller.selectedProjectId ?? ""}
               disabled={connection !== "open" || !!bindingPending}
               title={
@@ -1222,9 +1222,9 @@ export function Workbench({
         ) : null}
         {openedPanel && !panelVisible && panelDirty ? (
           <div className="banner" role="status">
-            面板有待处理的确认或录制。
+            {translate("panelNeedsAttention")}
             <button className="ghost" onClick={showPanel}>
-              返回面板处理
+              {translate("returnToPanel")}
             </button>
           </div>
         ) : null}
@@ -1233,17 +1233,21 @@ export function Workbench({
         {error ? (
           <div className="banner form-error" role="alert">
             {error}
-            <button className="ghost" aria-label="关闭错误提示" onClick={controller.clearError}>
+            <button
+              className="ghost"
+              aria-label={translate("dismissError")}
+              onClick={controller.clearError}
+            >
               ×
             </button>
           </div>
         ) : null}
         {otherApprovals.length ? (
           <div className="banner">
-            其他会话有待处理审批。
+            {translate("approvalsElsewhere")}
             {otherApprovals.map((a) => (
               <button className="ghost" key={a.id} onClick={() => void openSession(a.sessionId!)}>
-                打开 {a.label ?? a.sessionId!.slice(0, 8)}
+                {translate("openNamed", { name: a.label ?? a.sessionId!.slice(0, 8) })}
               </button>
             ))}
           </div>
@@ -1251,9 +1255,11 @@ export function Workbench({
         {showConnectionStatus && <ConnectionBanner controller={controller} />}
         {view !== "chat" && approvals.length > 0 ? (
           <div className="banner">
-            {blockingApprovals.length ? "当前对话需要你的确认。" : "当前对话有可稍后回答的问题。"}
+            {blockingApprovals.length
+              ? translate("conversationNeedsApproval")
+              : translate("conversationHasQuestions")}
             <button className="ghost" onClick={() => requestNavigation(() => setView("chat"))}>
-              返回对话
+              {translate("returnToConversation")}
             </button>
           </div>
         ) : null}
@@ -1261,14 +1267,14 @@ export function Workbench({
         <section
           className={`chat${showWelcome ? " chat-empty" : ""}${empty && controller.loading ? " chat-loading-empty" : ""}`}
           hidden={view !== "chat" || !!controller.subagentView}
-          aria-label="对话"
+          aria-label={translate("conversation")}
         >
           <div className="message-viewport">
             <div
               className="messages"
               id={messageListId}
               role="region"
-              aria-label="消息列表"
+              aria-label={translate("messageList")}
               tabIndex={0}
               ref={latest.listRef}
               onScroll={latest.onScroll}
@@ -1308,7 +1314,7 @@ export function Workbench({
                 ) : null}
                 {transcript.hidden > 0 ? (
                   <button className="library-button" onClick={transcript.showEarlier}>
-                    显示更早消息（还有 {transcript.hidden} 条）
+                    {translate("showEarlierMessages", { count: transcript.hidden })}
                   </button>
                 ) : null}
                 {!transcript.hidden &&
@@ -1325,10 +1331,10 @@ export function Workbench({
                       }}
                     >
                       {controller.historyLoadingEarlier
-                        ? "正在读取更早记录…"
+                        ? translate("loadingEarlierHistory")
                         : controller.historyEarlierError
-                          ? "重试读取更早记录"
-                          : "读取更早记录"}
+                          ? translate("retryEarlierHistory")
+                          : translate("loadEarlierHistory")}
                     </button>
                     {controller.historyEarlierError && (
                       <p role="alert">{controller.historyEarlierError}</p>
@@ -1482,32 +1488,32 @@ export function Workbench({
                       </span>
                       <h1>
                         {configuration!.connections.some((item) => item.tag === "text")
-                          ? "选择默认对话模型"
-                          : "连接模型，开始对话"}
+                          ? translate("chooseDefaultModel")
+                          : translate("connectModel")}
                       </h1>
                       <p>
                         {configuration!.connections.some((item) => item.tag === "text")
-                          ? "你已经添加了模型连接。在模型设置中选择默认对话模型，然后回到这里发送第一条消息。"
-                          : "添加你使用的模型服务和 API Key，选择默认对话模型。设置完成后，回到这里开始对话。"}
+                          ? translate("existingModelHelp")
+                          : translate("firstModelHelp")}
                       </p>
                       <button
                         className="library-button primary"
                         onClick={() => openSettings("models", "chat")}
                       >
-                        配置第一个模型 <span aria-hidden="true">→</span>
+                        {translate("configureFirstModel")} <span aria-hidden="true">→</span>
                       </button>
-                      <small>可以先写下任务，再去设置模型。返回对话时，你的草稿会保留。</small>
+                      <small>{translate("draftKeeps")}</small>
                     </div>
                   ) : (
                     <div className="empty-chat">
                       <span className="welcome-mark">
                         <WorkbenchIcon name="brand" />
                       </span>
-                      <h1>{taskMode ? "你想完成什么云端任务？" : "今天想完成什么？"}</h1>
+                      <h1>{taskMode ? translate("cloudWelcome") : translate("welcome")}</h1>
                       {taskMode ? (
-                        <p>描述目标与预期结果。任务需要计算时才会启动临时沙箱。</p>
+                        <p>{translate("cloudWelcomeHelp")}</p>
                       ) : (
-                        !plainChat && <p>从一个问题或想法开始，让 CodeShell 帮你一步步完成。</p>
+                        !plainChat && <p>{translate("welcomeHelp")}</p>
                       )}
                       {!plainChat && (
                         <span className="welcome-workspace">
@@ -1527,16 +1533,20 @@ export function Workbench({
                 aria-controls={messageListId}
                 aria-label={
                   latest.newOutputCount
-                    ? `回到最新消息，${latest.newOutputCount > 99 ? "99+" : latest.newOutputCount} 条新输出`
-                    : "回到最新消息"
+                    ? translate("latestWithUnread", {
+                        count: latest.newOutputCount > 99 ? "99+" : latest.newOutputCount,
+                      })
+                    : translate("latestMessages")
                 }
                 onClick={latest.jumpToLatest}
               >
                 <span aria-hidden="true">↓</span>
-                回到最新消息
+                {translate("latestMessages")}
                 {latest.newOutputCount > 0 && (
                   <span className="latest-count" aria-hidden="true">
-                    {latest.newOutputCount > 99 ? "99+" : latest.newOutputCount} 条新输出
+                    {translate("latestUnreadBadge", {
+                      count: latest.newOutputCount > 99 ? "99+" : latest.newOutputCount,
+                    })}
                   </span>
                 )}
               </button>
@@ -1548,7 +1558,9 @@ export function Workbench({
               aria-atomic="true"
             >
               {latest.newOutputCount > 0
-                ? `${latest.newOutputCount > 99 ? "99+" : latest.newOutputCount} 条新输出，可回到最新消息。`
+                ? translate("latestAnnouncement", {
+                    count: latest.newOutputCount > 99 ? "99+" : latest.newOutputCount,
+                  })
                 : ""}
             </span>
           </div>
@@ -1582,7 +1594,7 @@ export function Workbench({
                       {file.name}
                       <button
                         className="ghost"
-                        aria-label={`移除 ${file.name}`}
+                        aria-label={translate("removeFile", { name: file.name })}
                         onClick={() => {
                           controller.removeFile(file.id);
                         }}
@@ -1591,23 +1603,25 @@ export function Workbench({
                       </button>
                     </span>
                   ))}
-                  {uploading && controller.host === "hub" ? <span>正在上传…</span> : null}
+                  {uploading && controller.host === "hub" ? (
+                    <span>{translate("uploading")}</span>
+                  ) : null}
                 </div>
               ) : null}
               <textarea
                 ref={textareaRef}
-                aria-label="任务内容"
+                aria-label={translate("taskInput")}
                 value={draft}
                 disabled={controller.readOnly}
                 rows={narrow ? 1 : 2}
                 placeholder={
                   queueing
-                    ? "任务进行中，可继续输入，结束后按顺序执行…"
+                    ? translate("queueWhileRunning")
                     : taskMode
-                      ? "描述任务和预期结果…"
+                      ? translate("cloudPlaceholder")
                       : plainChat
-                        ? "输入消息…"
-                        : "描述你的任务，或提出一个问题…"
+                        ? translate("chatPlaceholder")
+                        : translate("taskPlaceholder")
                 }
                 onChange={(event) => {
                   composerHistory.reset();
@@ -1645,8 +1659,8 @@ export function Workbench({
                     />
                     <button
                       className="icon-button attach-button"
-                      aria-label="添加附件"
-                      title="添加附件"
+                      aria-label={translate("addAttachment")}
+                      title={translate("addAttachment")}
                       disabled={
                         controller.uploadBusy || connection !== "open" || controller.readOnly
                       }
@@ -1671,8 +1685,8 @@ export function Workbench({
                         />
                         <button
                           className="icon-button attach-button"
-                          aria-label="拍照"
-                          title="拍照"
+                          aria-label={translate("takePhoto")}
+                          title={translate("takePhoto")}
                           disabled={
                             controller.uploadBusy || connection !== "open" || controller.readOnly
                           }
@@ -1687,14 +1701,14 @@ export function Workbench({
                     {controller.modelSelector ?? (
                       <button
                         className="model-button model-settings-button"
-                        aria-label="模型设置"
-                        title="打开模型设置"
+                        aria-label={translate("modelSettings")}
+                        title={translate("openModelSettings")}
                         onClick={() => openSettings("models", "chat")}
                       >
                         <span>
                           {defaultConnection
                             ? connectionModelLabel(configuration, defaultConnection)
-                            : "配置模型"}
+                            : translate("configureModel")}
                         </span>
                         <WorkbenchIcon name="chevron" />
                       </button>
@@ -1710,31 +1724,31 @@ export function Workbench({
                 >
                   {controller.sendBlockedReason ||
                     (controller.uncertain
-                      ? "正在核对消息…"
+                      ? translate("checkingDelivery")
                       : uploading
                         ? controller.host === "desktop"
-                          ? "正在发送…"
-                          : "正在上传附件…"
+                          ? translate("sending")
+                          : translate("uploadingAttachments")
                         : blockingApprovals.length
                           ? queuedCount
-                            ? `等待你的确认 · ${queuedCount} 条待执行`
-                            : "等待你的确认"
+                            ? translate("awaitingApprovalQueued", { count: queuedCount })
+                            : translate("awaitingApproval")
                           : running
                             ? queuedCount
-                              ? `正在处理… · ${queuedCount} 条待执行`
+                              ? translate("processingQueued", { count: queuedCount })
                               : queueing
-                                ? "正在处理… · 可继续发送，将排队执行"
-                                : "正在处理…"
+                                ? translate("processingCanQueue")
+                                : translate("processing")
                             : approvals.length
-                              ? "有可稍后回答的问题"
+                              ? translate("questionsLater")
                               : "")}
                 </span>
                 <span className="composer-submit-group">
                   {queueing ? (
                     <button
                       className="send queue composer-submit"
-                      aria-label="加入队列"
-                      title="加入队列：当前任务结束后按顺序执行"
+                      aria-label={translate("addToQueue")}
+                      title={translate("addToQueueHelp")}
                       onClick={send}
                       disabled={sendDisabled}
                     >
@@ -1744,8 +1758,8 @@ export function Workbench({
                   {running ? (
                     <button
                       className="stop composer-submit"
-                      aria-label="停止"
-                      title={queuedCount ? "停止当前任务（排队消息会暂停，不会被删除）" : "停止"}
+                      aria-label={translate("stop")}
+                      title={queuedCount ? translate("stopKeepsQueue") : translate("stop")}
                       onClick={stop}
                       disabled={connection !== "open"}
                     >
@@ -1754,8 +1768,8 @@ export function Workbench({
                   ) : queueing ? null : (
                     <button
                       className="send composer-submit"
-                      aria-label="发送"
-                      title="发送"
+                      aria-label={translate("send")}
+                      title={translate("send")}
                       onClick={send}
                       disabled={sendDisabled}
                       data-idle={sendIdle}
@@ -1767,8 +1781,8 @@ export function Workbench({
               </div>
             </footer>
             <div className="composer-caption">
-              {!plainChat && <span>{`任务在${hostLabel}工作区执行`}</span>}
-              <span>Enter 发送 · Shift + Enter 换行</span>
+              {!plainChat && <span>{translate("workspaceExecution", { host: hostLabel })}</span>}
+              <span>{translate("keyboardSend")}</span>
             </div>
           </div>
         </section>
@@ -1849,7 +1863,7 @@ export function Workbench({
             key={`${controller.workspaceKey}:links`}
             onAuthLost={onAuthLost}
             onDirtyChange={setPageDirty}
-            hostLabel={hostLabel}
+            host={managementHost}
             configurationVersion={configurationVersion}
           />
         ) : null}
@@ -1859,7 +1873,7 @@ export function Workbench({
             onAuthLost={onAuthLost}
             onDirtyChange={setPageDirty}
             onChanged={() => void refreshConfiguration()}
-            hostLabel={hostLabel}
+            host={managementHost}
             configurationVersion={configurationVersion}
             onOpen={openPanel}
           />
@@ -1896,7 +1910,7 @@ export function Workbench({
               onPreviewUnavailable={() => navigation.replace({ ...route, preview: undefined })}
               onSubmitPrompt={async (request) => {
                 if (request.sessionId !== openedPanelRef.current?.sessionId)
-                  throw new Error("面板关联已经变化，请重试。");
+                  throw new Error(translate("panelLinkChanged"));
                 return submitWorkbenchPanelPrompt(currentController.current, {
                   ...request,
                   workspaceKey: openedPanel.workspaceKey,
@@ -1925,7 +1939,7 @@ export function Workbench({
       ) : null}
       {logoutOpen && controller.logout ? (
         <LogoutPrompt
-          deviceName={controller.accountName || "已配对设备"}
+          deviceName={controller.accountName || translate("pairedDevice")}
           hostLabel={hostLabel}
           connected={connection === "open"}
           onStay={() => setLogoutOpen(false)}
@@ -1942,58 +1956,5 @@ export function Workbench({
         />
       ) : null}
     </div>
-  );
-}
-
-/** The paired-device card looks informational, so signing out must be a deliberate second step. */
-function LogoutPrompt({
-  deviceName,
-  hostLabel,
-  connected,
-  onStay,
-  onLogout,
-}: {
-  deviceName: string;
-  hostLabel: string;
-  connected: boolean;
-  onStay: () => void;
-  onLogout: () => void;
-}) {
-  const dialog = React.useRef<HTMLDialogElement>(null);
-  React.useEffect(() => {
-    const modal = dialog.current;
-    const opener = document.activeElement;
-    if (modal && !modal.open) modal.showModal();
-    return () => {
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
-    };
-  }, []);
-  return (
-    <dialog
-      className="navigation-prompt"
-      ref={dialog}
-      aria-labelledby="logout-prompt-title"
-      onCancel={(event) => {
-        event.preventDefault();
-        onStay();
-      }}
-      onClick={(event) => {
-        if (event.target === dialog.current) onStay();
-      }}
-    >
-      <h2 id="logout-prompt-title">{deviceName}</h2>
-      <p>
-        {connected ? `已连接到${hostLabel}。` : `与${hostLabel}的连接已断开。`}
-        退出后，这台设备需要在电脑上重新扫码配对才能再次使用。
-      </p>
-      <div className="library-actions">
-        <button className="library-button primary" onClick={onStay} autoFocus>
-          取消
-        </button>
-        <button className="library-button danger" onClick={onLogout}>
-          退出此设备
-        </button>
-      </div>
-    </dialog>
   );
 }
