@@ -723,6 +723,7 @@ export const SettingsSchema = z
     sandbox: z
       .object({
         mode: z.enum(["off", "auto", "seatbelt", "bwrap"]).optional(),
+        profile: z.literal("offline-shell").optional(),
         writableRoots: z.array(z.string()).optional(),
         deniedReads: z.array(z.string()).optional(),
         network: z.enum(["allow", "deny"]).optional(),

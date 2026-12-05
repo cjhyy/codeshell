@@ -2776,6 +2776,7 @@ export class Engine {
     // no OS backend is available) + the network policy. Without this you can't
     // tell whether shell commands were isolated /网络放没放. One line per run.
     logger.info("sandbox.resolved", {
+      profile: sandboxConfig.profile,
       mode: sandboxConfig.mode,
       backend: sandboxBackend.name,
       isolated: sandboxBackend.name !== "off",
