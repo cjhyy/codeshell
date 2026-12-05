@@ -3,7 +3,11 @@ import { ActivityIndicator, Modal, Pressable, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
 import { usePhoneLanguage } from "./phone-language";
-import { allowPhonePanelNavigation, openPhonePanelEntry } from "./phone-panel-entry";
+import {
+  allowPhonePanelNavigation,
+  openPhonePanelEntry,
+  type PhonePanelPage,
+} from "./phone-panel-entry";
 import { colors, ui } from "./theme";
 
 interface Props {
@@ -14,7 +18,7 @@ interface Props {
 export function PhonePanelBrowser({ origin, workspace }: Props) {
   const { language, t } = usePhoneLanguage();
   const [visible, setVisible] = useState(false);
-  const [entry, setEntry] = useState<string>();
+  const [entry, setEntry] = useState<PhonePanelPage>();
   const [failed, setFailed] = useState(false);
   const opening = useRef<AbortController>(undefined);
 
@@ -58,14 +62,15 @@ export function PhonePanelBrowser({ origin, workspace }: Props) {
           </View>
           {entry && !failed ? (
             <WebView
-              source={{ uri: entry }}
+              source={entry}
               originWhitelist={["*"]}
               onShouldStartLoadWithRequest={(request) =>
-                allowPhonePanelNavigation(request.url, entry, request.isTopFrame)
+                allowPhonePanelNavigation(request.url, entry.uri, request.isTopFrame)
               }
               onError={() => setFailed(true)}
               onHttpError={(event) => {
-                if (event.nativeEvent.url.split("#")[0] === entry.split("#")[0]) setFailed(true);
+                if (event.nativeEvent.url.split("#")[0] === entry.uri.split("#")[0])
+                  setFailed(true);
               }}
               incognito
               sharedCookiesEnabled={false}

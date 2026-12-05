@@ -13,10 +13,11 @@ four images, with a 10 MiB limit per image and a 20 MiB total. Assistant replies
 render Markdown with selectable text, code blocks, and tables.
 
 Open Claude Code and Codex transcripts by project. You can review a read-only
-transcript, confirm takeover, and continue in the original CLI session. Browse
-workspace Panels from the session list. For account relay, open the account
-workbench in the system browser, use your passkey to generate an app connection
-link, and paste the link into the connection screen.
+transcript, confirm takeover, and continue in the original CLI session. Choose
+Chinese, English, or the system language. Open Web-compatible workspace Panels
+from the session list over LAN or account relay. For account relay, open the
+account workbench in the system browser, use your passkey to generate an app
+connection link, and paste the link into the connection screen.
 
 ## Approval and reminder notifications
 
