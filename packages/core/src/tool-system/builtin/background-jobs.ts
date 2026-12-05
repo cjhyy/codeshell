@@ -1,4 +1,5 @@
 import { reportBackgroundWorkChange } from "../../runtime/background-work-lifecycle.js";
+import { backgroundWaitRef } from "../../runtime/background-wait.js";
 /**
  * Registry of NON-agent background jobs (GenerateVideo poll loops, DriveAgent
  * external CLI runs). Mirrors the role `asyncAgentRegistry` plays for background
@@ -311,6 +312,12 @@ class BackgroundJobRegistry {
 
   get(jobId: string): BackgroundJobEntry | undefined {
     return this.jobs.get(jobId);
+  }
+
+  waitRef(jobId: string, sessionId?: string): string | undefined {
+    const entry = this.jobs.get(jobId);
+    if (sessionId && entry?.sessionId === sessionId)
+      return backgroundWaitRef("job", jobId, entry);
   }
 
   /** Progress is polled by viewers; do not wake engine lifecycle waiters per token. */

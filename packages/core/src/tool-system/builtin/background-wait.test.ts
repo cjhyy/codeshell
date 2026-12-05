@@ -1,0 +1,179 @@
+import { afterEach, expect, test } from "bun:test";
+import { BackgroundShellManager } from "../../runtime/background-shell.js";
+import type { ToolContext } from "../context.js";
+import { ToolRegistry } from "../registry.js";
+import { asyncAgentRegistry } from "./agent-registry.js";
+import { backgroundJobRegistry } from "./background-jobs.js";
+import { bashTool } from "./bash.js";
+import { waitBackgroundTool } from "./background-wait.js";
+
+const sessionId = "background-wait-fixture";
+const shells = new BackgroundShellManager();
+const ctx: ToolContext = { cwd: process.cwd(), sessionId, backgroundShells: shells };
+
+function wait(
+  refs: string[],
+  options: { match?: "all" | "any"; timeoutMs?: number; signal?: AbortSignal } = {},
+) {
+  return waitBackgroundTool(
+    {
+      targets: refs.map((work_ref) => ({ work_ref, until: "terminal" })),
+      match: options.match ?? "all",
+      mode: "bounded",
+      timeout_ms: options.timeoutMs ?? 1_000,
+    },
+    { ...ctx, signal: options.signal },
+  ).then((text) => JSON.parse(text));
+}
+
+afterEach(async () => {
+  asyncAgentRegistry.reset();
+  backgroundJobRegistry.reset();
+  await shells.killAll();
+  shells._clear();
+});
+
+test("native registry exposes the bounded wait; a background Bash receipt waits for real exit", async () => {
+  expect(new ToolRegistry().getTool("WaitBackground")?.isReadOnly).toBe(true);
+  const result = await bashTool(
+    {
+      command: "exit 7",
+      run_in_background: true,
+      background_behavior: "continue",
+    },
+    ctx,
+  );
+  const text = typeof result === "string" ? result : result.ok ? result.result : result.error;
+  const reference = /^work_ref: (\S+)$/m.exec(text)?.[1];
+  expect(reference).toBeDefined();
+  const expected = {
+    status: "satisfied",
+    targets: [{ work_ref: reference, status: "failed", exit_code: 7 }],
+  };
+  expect(await wait([reference!])).toEqual(expected);
+  // Exit before registration is still observed from the current owner record.
+  expect(await wait([reference!])).toEqual(expected);
+});
+
+test("any settles on a failure; all waits for the other owner and reports the separate outcomes", async () => {
+  asyncAgentRegistry.register({
+    agentId: "subtask",
+    sessionId,
+    status: "running",
+    startedAt: Date.now(),
+    description: "fixture child",
+    abort: () => {
+      throw new Error("Waiting does not abort the child");
+    },
+  });
+  backgroundJobRegistry.start("render", sessionId);
+  const job = backgroundJobRegistry.waitRef("render", sessionId)!;
+  const agent = asyncAgentRegistry.waitRef("subtask", sessionId)!;
+  let allSettled = false;
+  const all = wait([agent, job]).finally(() => {
+    allSettled = true;
+  });
+  const any = wait([agent, job], { match: "any" });
+  backgroundJobRegistry.finish("render", { status: "failed" });
+  expect(await any).toEqual({
+    status: "satisfied",
+    targets: [
+      { work_ref: agent, status: "running" },
+      { work_ref: job, status: "failed" },
+    ],
+  });
+  expect(allSettled).toBe(false);
+  asyncAgentRegistry.markCancelled("subtask");
+  expect(await all).toEqual({
+    status: "satisfied",
+    targets: [
+      { work_ref: agent, status: "cancelled" },
+      { work_ref: job, status: "failed" },
+    ],
+  });
+});
+
+test("listing and waiting refuse another session and an earlier execution with a reused job ID", async () => {
+  backgroundJobRegistry.start("other", "another-session");
+  backgroundJobRegistry.start("same-id", sessionId);
+  const previous = backgroundJobRegistry.waitRef("same-id", sessionId)!;
+  const foreign = backgroundJobRegistry.waitRef("other", "another-session")!;
+  expect(JSON.parse(await waitBackgroundTool({ action: "list" }, ctx))).toEqual({
+    status: "listed",
+    targets: [{ work_id: "same-id", kind: "job", work_ref: previous, status: "running" }],
+  });
+  expect(await wait([foreign])).toEqual({ status: "unavailable" });
+
+  const original = wait([previous]);
+  backgroundJobRegistry.start("same-id", sessionId);
+  const replacement = backgroundJobRegistry.waitRef("same-id", sessionId)!;
+  expect(replacement).not.toBe(previous);
+  backgroundJobRegistry.finish("same-id");
+  expect(await original).toEqual({
+    status: "unavailable",
+    targets: [{ work_ref: previous, status: "unavailable" }],
+  });
+  expect(await wait([replacement, foreign], { match: "any" })).toEqual({ status: "unavailable" });
+});
+
+test("deadlines and Stop settle only the wait; a later wait can still see the original work", async () => {
+  let stopped = false;
+  backgroundJobRegistry.start("service", sessionId, "fixture", {
+    abort: () => {
+      stopped = true;
+    },
+  });
+  const reference = backgroundJobRegistry.waitRef("service", sessionId)!;
+  const running = [{ work_ref: reference, status: "running" }];
+  expect(await wait([reference], { timeoutMs: 5 })).toEqual({
+    status: "timed_out",
+    targets: running,
+  });
+  const stop = new AbortController();
+  const result = wait([reference], { signal: stop.signal });
+  stop.abort();
+  expect(await result).toEqual({ status: "cancelled", targets: running });
+  expect(stopped).toBe(false);
+  backgroundJobRegistry.finish("service");
+  expect(await wait([reference])).toEqual({
+    status: "satisfied",
+    targets: [{ work_ref: reference, status: "completed" }],
+  });
+});
+
+test("an owner cancellation remains pending until the job releases its resources", async () => {
+  let release!: () => void;
+  const teardown = new Promise<void>((done) => {
+    release = done;
+  });
+  backgroundJobRegistry.start("stopping", sessionId, "fixture", { abort: () => teardown });
+  const reference = backgroundJobRegistry.waitRef("stopping", sessionId)!;
+  const cancelling = backgroundJobRegistry.cancel("stopping");
+  try {
+    expect(await wait([reference], { timeoutMs: 5 })).toEqual({
+      status: "timed_out",
+      targets: [{ work_ref: reference, status: "running" }],
+    });
+  } finally {
+    release();
+    await cancelling;
+  }
+  expect(await wait([reference])).toEqual({
+    status: "satisfied",
+    targets: [{ work_ref: reference, status: "cancelled" }],
+  });
+});
+
+test("unsupported waits and over-budget requests fail without subscribing", async () => {
+  const target = { work_ref: "invalid", until: "terminal" };
+  const bounded = { mode: "bounded", match: "all", targets: [target], timeout_ms: 10 };
+  const run = (args: Record<string, unknown>) =>
+    waitBackgroundTool({ ...bounded, ...args }, ctx).then((text) => JSON.parse(text));
+  expect(await run({ mode: "park" })).toEqual({ status: "unsupported", mode: "park" });
+  expect(await run({ targets: [{ ...target, until: "ready" }] })).toEqual({
+    status: "unsupported",
+    until: "ready",
+  });
+  expect(await run({ timeout_ms: 10_001 })).toEqual({ status: "invalid_request" });
+  expect(await run({ targets: Array(17).fill(target) })).toEqual({ status: "invalid_request" });
+});

@@ -7,6 +7,7 @@ import type { ToolVisibilityContext } from "../context.js";
 import type { FeatureFlagName } from "../../settings/feature-flags.js";
 import type { ExternalToolCompatibility } from "../external-tool-compatibility.js";
 import { readToolDef, readTool } from "./read.js";
+import { waitBackgroundToolDef, waitBackgroundTool } from "./background-wait.js";
 import { writeToolDef, writeTool } from "./write.js";
 import {
   generateImageToolDef,
@@ -568,6 +569,19 @@ const BUILTIN_CONTRIBUTIONS: Array<{
           "Lists this Session's background shells with status and detected port. Session-scoped and read-only.",
       },
     }),
+  },
+  {
+    definition: {
+      ...waitBackgroundToolDef,
+      source: "builtin",
+      permissionDefault: "allow",
+      isReadOnly: true,
+      isConcurrencySafe: true,
+      bookkeeping: true,
+      timeoutMs: 12_000,
+    },
+    execute: waitBackgroundTool,
+    exposure: expose(HARNESS_TAGS, { defaultPermissionRules: allow(waitBackgroundToolDef.name) }),
   },
   {
     definition: {

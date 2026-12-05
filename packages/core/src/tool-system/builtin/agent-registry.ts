@@ -23,6 +23,7 @@ import type {
   ProgressPayload,
 } from "./agent-notifications.js";
 import { notificationQueue } from "./agent-notifications.js";
+import { backgroundWaitRef } from "../../runtime/background-wait.js";
 
 export type { DirectionAck } from "./agent-notifications.js";
 
@@ -328,6 +329,12 @@ class AsyncAgentRegistry {
 
   get(agentId: string): AsyncAgentEntry | undefined {
     return this.agents.get(agentId);
+  }
+
+  waitRef(agentId: string, sessionId?: string): string | undefined {
+    const entry = this.agents.get(agentId);
+    if (sessionId && entry?.sessionId === sessionId)
+      return backgroundWaitRef("subagent", agentId, entry);
   }
 
   list(): AsyncAgentEntry[] {

@@ -446,9 +446,11 @@ export async function generateVideoTool(
     });
   ctx?.runYield?.request("background_notification");
 
+  const workRef = backgroundJobRegistry.waitRef(jobKey, sessionId);
   return [
     `Video generation started in the background.`,
     `job_id: ${jobId} (internal — do not show to user)`,
+    ...(workRef ? [`work_ref: ${workRef}`] : []),
     `prompt: ${prompt}`,
     ``,
     `It will be saved into .code-shell/generated_videos/ and you'll be notified automatically when it finishes.`,

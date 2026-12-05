@@ -1,0 +1,182 @@
+import { backgroundShellManager } from "../../runtime/background-shell.js";
+import { observeBackgroundWorkChange } from "../../runtime/background-work-lifecycle.js";
+import {
+  backgroundWaitRef,
+  readBackgroundWaitRef,
+  waitForBackgroundWork,
+  type BackgroundWaitKind,
+  type BackgroundWaitSnapshot,
+} from "../../runtime/background-wait.js";
+import type { ToolDefinition } from "../../types.js";
+import type { ToolContext } from "../context.js";
+import { asyncAgentRegistry } from "./agent-registry.js";
+import { backgroundJobRegistry } from "./background-jobs.js";
+
+const MAX_TARGETS = 16;
+const MAX_TIMEOUT_MS = 10_000;
+const MAX_REFERENCE_LENGTH = 750;
+
+export const waitBackgroundToolDef: ToolDefinition = {
+  name: "WaitBackground",
+  description:
+    "List references for background shells, subagents and jobs owned by this session, or wait up " +
+    "to 10 seconds for all or any of the specified references to reach a terminal state. Pass the " +
+    "exact work_ref from a launch receipt or action=list. A satisfied wait can include failures " +
+    "or cancellations. Timing out or stopping the wait does not stop the work. Service readiness " +
+    "and durable parking are not supported by the bounded wait.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      action: { type: "string", enum: ["list", "wait"], description: "Default: wait." },
+      targets: {
+        type: "array",
+        minItems: 1,
+        maxItems: MAX_TARGETS,
+        items: {
+          type: "object",
+          properties: {
+            work_ref: { type: "string", maxLength: MAX_REFERENCE_LENGTH },
+            until: { type: "string", enum: ["terminal", "ready"] },
+          },
+          required: ["work_ref", "until"],
+          additionalProperties: false,
+        },
+      },
+      match: { type: "string", enum: ["all", "any"] },
+      mode: { type: "string", enum: ["bounded", "park"] },
+      timeout_ms: { type: "integer", minimum: 1, maximum: MAX_TIMEOUT_MS },
+    },
+    additionalProperties: false,
+  },
+};
+
+type ManagedEntry = NonNullable<
+  ReturnType<typeof asyncAgentRegistry.get> | ReturnType<typeof backgroundJobRegistry.get>
+>;
+
+function ownedSnapshot(
+  kind: "subagent" | "job",
+  id: string,
+  entry: ManagedEntry | undefined,
+  sessionId: string,
+): BackgroundWaitSnapshot | undefined {
+  if (!entry || entry.sessionId !== sessionId) return;
+  return {
+    work_ref: backgroundWaitRef(kind, id, entry),
+    status: entry.status === "cancelling" ? "running" : entry.status,
+  };
+}
+
+function currentTarget(
+  kind: BackgroundWaitKind,
+  id: string,
+  sessionId: string,
+  shells: typeof backgroundShellManager,
+): BackgroundWaitSnapshot | undefined {
+  if (kind === "shell") return shells.waitSnapshot(id, sessionId);
+  const entry = kind === "subagent" ? asyncAgentRegistry.get(id) : backgroundJobRegistry.get(id);
+  return ownedSnapshot(kind, id, entry, sessionId);
+}
+
+function listTargets(sessionId: string, shells: typeof backgroundShellManager) {
+  const candidates: { kind: BackgroundWaitKind; work_id: string; startedAt: number }[] = [
+    ...shells.listForSession(sessionId).map(({ shellId, startedAt }) => ({
+      kind: "shell" as const,
+      work_id: shellId,
+      startedAt,
+    })),
+    ...asyncAgentRegistry.listForSession(sessionId).map(({ agentId, startedAt }) => ({
+      kind: "subagent" as const,
+      work_id: agentId,
+      startedAt,
+    })),
+    ...backgroundJobRegistry.listForSession(sessionId).map(({ jobId, startedAt }) => ({
+      kind: "job" as const,
+      work_id: jobId,
+      startedAt,
+    })),
+  ];
+  return candidates
+    .sort((a, b) => b.startedAt - a.startedAt)
+    .slice(0, 64)
+    .flatMap(({ kind, work_id }) => {
+      const current = currentTarget(kind, work_id, sessionId, shells);
+      return current ? [{ kind, work_id, ...current }] : [];
+    });
+}
+
+export async function waitBackgroundTool(
+  args: Record<string, unknown>,
+  ctx?: ToolContext,
+): Promise<string> {
+  const sessionId = ctx?.sessionId;
+  if (!sessionId) return JSON.stringify({ status: "unavailable" });
+  const shells = ctx.backgroundShells ?? backgroundShellManager;
+  if (args.action === "list") {
+    return JSON.stringify({ status: "listed", targets: listTargets(sessionId, shells) });
+  }
+  const { targets, match, mode, timeout_ms: timeoutMs } = args;
+  if (mode === "park") return JSON.stringify({ status: "unsupported", mode });
+  if (
+    (args.action !== undefined && args.action !== "wait") ||
+    mode !== "bounded" ||
+    (match !== "all" && match !== "any") ||
+    typeof timeoutMs !== "number" ||
+    !Number.isSafeInteger(timeoutMs) ||
+    timeoutMs < 1 ||
+    timeoutMs > MAX_TIMEOUT_MS ||
+    !Array.isArray(targets) ||
+    targets.length === 0 ||
+    targets.length > MAX_TARGETS
+  )
+    return JSON.stringify({ status: "invalid_request" });
+
+  const references = new Map<string, NonNullable<ReturnType<typeof readBackgroundWaitRef>>>();
+  for (const target of targets) {
+    if (target?.until === "ready") return JSON.stringify({ status: "unsupported", until: "ready" });
+    if (
+      target?.until !== "terminal" ||
+      typeof target.work_ref !== "string" ||
+      target.work_ref.length > MAX_REFERENCE_LENGTH ||
+      references.has(target.work_ref)
+    )
+      return JSON.stringify({ status: "invalid_request" });
+    const reference = readBackgroundWaitRef(target.work_ref);
+    if (!reference) return JSON.stringify({ status: "unavailable" });
+    references.set(target.work_ref, reference);
+  }
+  const readTarget = (
+    ref: string,
+    { kind, id }: NonNullable<ReturnType<typeof readBackgroundWaitRef>>,
+  ) => {
+    const current = currentTarget(kind, id, sessionId, shells);
+    if (current?.work_ref === ref) return current;
+  };
+  const snapshot = () =>
+    Array.from(
+      references,
+      ([ref, target]): BackgroundWaitSnapshot =>
+        readTarget(ref, target) ?? { work_ref: ref, status: "unavailable" },
+    );
+  // Reject an unknown or foreign reference even when match=any could succeed.
+  if (Array.from(references).some(([ref, target]) => !readTarget(ref, target)))
+    return JSON.stringify({ status: "unavailable" });
+
+  const result = await waitForBackgroundWork({
+    snapshot,
+    match,
+    timeoutMs,
+    signal: ctx.signal,
+    observe(listener) {
+      const dispose = [
+        observeBackgroundWorkChange((change) => {
+          if (change.sessionId === sessionId) listener();
+        }),
+        asyncAgentRegistry.subscribe(listener),
+        backgroundJobRegistry.subscribe(listener),
+      ];
+      return () => dispose.forEach((unsubscribe) => unsubscribe());
+    },
+  });
+  return JSON.stringify(result);
+}
