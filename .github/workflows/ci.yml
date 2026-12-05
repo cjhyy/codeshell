@@ -488,9 +488,8 @@ jobs:
           packages/core/src/engine/tool-cache-cycle.test.ts
           packages/core/src/engine/turn-loop-context-limit.test.ts
           packages/core/src/engine/turn-loop-context-notes.test.ts
+          packages/core/src/engine/turn-loop-run-context.test.ts
           packages/core/src/engine/turn-loop-usage-cache.test.ts
-          packages/core/src/engine/turn-loop-volatile-prefix.test.ts
-          packages/core/src/engine/volatile-context-tail.test.ts
       - name: test core plugins in their own Bun process
         if: matrix.shard == 'core-rest'
         run: bun scripts/test-directory-batches.ts packages/core/src/plugins
