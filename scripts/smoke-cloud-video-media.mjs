@@ -109,23 +109,36 @@ export async function openCloudVideoResult({ page, frame, rendered, setStep }) {
     has: page.locator(`video[src$="/resources/${assetId}"],video[src*="/resources/${assetId}?"]`),
   });
   const openResult = async (prefix) => {
+    if (await preview.isVisible()) return;
     setStep(`${prefix}-activate`);
-    await frame
+    const button = frame
       .locator(`[data-job-id="${rendered.id}"]`)
-      .getByRole("button", { name: "预览与保存", exact: true })
-      // The iframe click opens a parent workbench route. Observe that route's
-      // actual video instead of waiting on navigation in the child frame.
-      .click({ timeout: 30_000, noWaitAfter: true });
-    setStep(`${prefix}-visible`);
-    await preview.waitFor({ state: "visible", timeout: 30_000 });
+      .getByRole("button", { name: "预览与保存", exact: true });
+    let finished = false;
+    let activationError;
+    // The iframe click can time out after its handler opens the parent route.
+    // Treat the exact video appearing as the proof on either binding, without
+    // first waiting for the child-frame action to finish.
+    void button.click({ timeout: 30_000, noWaitAfter: true }).then(
+      () => {
+        if (!finished) setStep(`${prefix}-visible`);
+      },
+      (error) => {
+        activationError = error;
+      },
+    );
+    try {
+      await preview.waitFor({ state: "visible", timeout: 30_000 });
+    } catch (error) {
+      if (!(await preview.isVisible())) throw activationError ?? error;
+    } finally {
+      finished = true;
+    }
   };
   try {
     await openResult("video-media-preview");
   } catch (error) {
     if (error?.name !== "TimeoutError") throw error;
-    // The click may have activated the parent route before Playwright reported
-    // its timeout. Keep that view when it already has the exact requested video.
-    if (await preview.isVisible()) return { frame, preview };
     setStep("video-media-preview-reopen");
     const reopened = await reopenCloudVideoPanel(page);
     frame = reopened.frame;
