@@ -43,7 +43,9 @@ describe("Mimi world ledger providers", () => {
   });
 
   test("a list missing from the sent lists produces no section; other Sessions get nothing", async () => {
-    expect((await run(JSON.stringify({ workspaces: [] }))).filter(Boolean)).toHaveLength(1);
+    expect((await run({ workspaces: [] })).filter(Boolean)).toEqual([
+      { key: "mimi-workspaces", header: expect.any(String), items: [], footer: "(none)" },
+    ]);
     const work = { id: "s-1", kind: "work", profileId: "general", isSubAgent: false };
     expect((await run(JSON.stringify({ workspaces: [] }), work)).filter(Boolean)).toHaveLength(0);
     expect(MIMI_LEDGER_LISTS).toContain("reusableSessions");

@@ -85,12 +85,11 @@ import { pluginAgentDirs } from "../plugins/installer/loadPluginAgents.js";
 import { registerSettingsShellHooks } from "../hooks/register-configured-hooks.js";
 import { ContextManager, type CompactStrategy } from "../context/manager.js";
 import { SessionContextNotes } from "../context/notes.js";
-import { loadSection } from "../prompt/section-loader.js";
 import {
   estimateTokens,
   clampContextRatios as clampContextRatiosImpl,
 } from "../context/compaction.js";
-import { PromptComposer, type ComposedSystemPrompt } from "../prompt/composer.js";
+import { PromptComposer } from "../prompt/composer.js";
 import {
   SessionManager,
   isEphemeralSessionState,
@@ -206,7 +205,7 @@ import {
   initializeRunToolSurface,
   registerRunTools,
 } from "./run-tooling.js";
-import { createRunContextManager, runSystemPromptTail } from "./run-context.js";
+import { createRunContextManager, createRunSystemPromptBuilder } from "./run-context.js";
 import {
   NO_HOOK_MESSAGES,
   assembleRunMessages,
@@ -2504,39 +2503,17 @@ export class Engine {
       ],
     });
     this.loadedInstructionSnapshots = structuredClone([...args.instructionSnapshots]);
-    const frozenInstructions = args.instructionSnapshots
-      .map(
-        (snapshot) => `# Frozen Skill: ${snapshot.name} (${snapshot.revision})\n${snapshot.body}`,
-      )
-      .join("\n\n");
-    let promptHead: ComposedSystemPrompt;
-    const finishSystemPrompt = (basePrompt: ComposedSystemPrompt) => {
-      const notes = args.getBehaviorToolNames().includes("SaveContextNote")
-        ? loadSection("context-notes")
-        : undefined;
-      const core = [
-        notes !== undefined ? `${basePrompt.text}\n\n${notes}` : basePrompt.text,
-        frozenInstructions,
-      ]
-        .filter(Boolean)
-        .join("\n\n");
-      const tail = runSystemPromptTail({ profile, profileParams });
-      promptHead = {
-        text: [core, ...tail.map(({ text }) => text)].join("\n\n"),
-        sections: [
-          ...basePrompt.sections,
-          ...(notes !== undefined ? [{ name: "context_notes", text: notes }] : []),
-          ...(frozenInstructions ? [{ name: "frozen_skills", text: frozenInstructions }] : []),
-          ...tail,
-        ],
-      };
+    const buildSystemPrompt = createRunSystemPromptBuilder(profile, profileParams, args.instructionSnapshots);
+    let promptHead = buildSystemPrompt(baseSystemPrompt, args.getBehaviorToolNames());
+    const fullSystemPrompt = promptHead.text;
+    const rebuildSystemPrompt = async (tools: import("../types.js").ToolDefinition[]) => {
+      const behaviorTools = args.getBehaviorToolNames();
+      promptHead = buildSystemPrompt(
+        await promptComposer.buildSystemPromptWithSections(tools, behaviorTools),
+        behaviorTools,
+      );
       return promptHead.text;
     };
-    const fullSystemPrompt = finishSystemPrompt(baseSystemPrompt);
-    const rebuildSystemPrompt = async (tools: import("../types.js").ToolDefinition[]) =>
-      finishSystemPrompt(
-        await promptComposer.buildSystemPromptWithSections(tools, args.getBehaviorToolNames()),
-      );
     const userContextMsg = promptComposer.buildUserContextMessage();
     const describePromptCacheHead: DescribePromptCacheHead = (systemPrompt) =>
       promptHead.text === systemPrompt

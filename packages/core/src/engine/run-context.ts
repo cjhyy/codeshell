@@ -3,7 +3,10 @@
  * system prompt tail. Run reminders are assembled in run-context-ledger.ts.
  */
 import { ContextManager } from "../context/manager.js";
+import type { ComposedSystemPrompt } from "../prompt/composer.js";
+import { loadSection } from "../prompt/section-loader.js";
 import type { ResolvedPromptSection } from "../prompt/section-cache.js";
+import type { InstructionSnapshot } from "../skills/instruction-bindings.js";
 import type {
   ContextUsageAnchor,
   Message,
@@ -80,6 +83,41 @@ export function createRunContextManager(args: {
       };
 
   return { contextManager, ctxSeed };
+}
+
+/** Build the stable prompt text and its ordered cache-fingerprint sections together. */
+export function createRunSystemPromptBuilder(
+  profile: RunBehaviorProfile | undefined,
+  profileParams: Readonly<Record<string, unknown>>,
+  instructionSnapshots: readonly InstructionSnapshot[],
+) {
+  const frozenInstructions = instructionSnapshots
+    .map(({ name, revision, body }) => `# Frozen Skill: ${name} (${revision})\n${body}`)
+    .join("\n\n");
+  return (
+    basePrompt: ComposedSystemPrompt,
+    behaviorTools: readonly string[],
+  ): ComposedSystemPrompt => {
+    const notes = behaviorTools.includes("SaveContextNote")
+      ? loadSection("context-notes")
+      : undefined;
+    const core = [
+      notes !== undefined ? `${basePrompt.text}\n\n${notes}` : basePrompt.text,
+      frozenInstructions,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    const tail = runSystemPromptTail({ profile, profileParams });
+    return {
+      text: [core, ...tail.map(({ text }) => text)].join("\n\n"),
+      sections: [
+        ...basePrompt.sections,
+        ...(notes !== undefined ? [{ name: "context_notes", text: notes }] : []),
+        ...(frozenInstructions ? [{ name: "frozen_skills", text: frozenInstructions }] : []),
+        ...tail,
+      ],
+    };
+  };
 }
 
 function runtimeContextBlock(

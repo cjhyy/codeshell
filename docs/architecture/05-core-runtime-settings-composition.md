@@ -881,6 +881,8 @@ Worker 内（顶层 await 模块，按执行顺序）：
 | 835-842   | 构造失败：`this.lifetime.dispose()`（失败仅 warn）并重抛                                                                                                                                                                                                               |
 | 4066-4090 | 运行中 config patch 改了 `preset`：重新 `resolvePresetFromComposition` 以更新下一轮 prompt；**builtin 工具集合不重建**（构造期冻结且可能经 runtime 共享），工具差异只在新会话生效                                                                                      |
 
+原生回合把宿主的结构化数据透传到行为档的 `profileParams`。能力模块可把跨轮状态渲染为上下文账本的段。行为档的 `buildRunContextReminder` 用于本轮状态，Engine 把它写成带标记的提醒。本轮压缩或换段可保留提醒，下一轮加载历史时移除。
+
 ### 4.3 Settings 读取链
 
 ```

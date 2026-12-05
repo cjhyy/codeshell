@@ -46,6 +46,7 @@ import type { PetContextOriginRef, PetGroundedTaskRef } from "@cjhyy/code-shell-
 import { petContextOriginForSource, type PetContextLinkStore } from "./pet-context-links.js";
 import { runLongTaskClosureTurn } from "./pet-closure-turn.js";
 import {
+  boundPetWorld,
   contextAssociationFor,
   delegationLaunchIds,
   NO_WORKSPACE_ID,
@@ -54,8 +55,6 @@ import {
   readPetWorkDelegations,
   reusableSessionId,
   splitPetWorld,
-  stringifyBoundedPetWorld,
-  withMergedPetWorld,
   withPetLedgerContext,
   workspaceIdForPath,
   type PetManagerTurnHost,
@@ -637,7 +636,7 @@ export class PetDispatchService {
   }
   private readonly recentWorkContext;
   /** Mimi's last durable lists; internal turns resend them to the ledger unchanged. */
-  private lastLedgerContext?: string;
+  private lastLedgerContext?: Readonly<Record<string, unknown>>;
   private readonly turns: PetManagerTurnScheduler;
 
   constructor(private readonly options: PetDispatchOptions) {
@@ -721,7 +720,7 @@ export class PetDispatchService {
         };
       }
       try {
-        return await this.options.externalRuntime.run(withMergedPetWorld(routedParams));
+        return await this.options.externalRuntime.run(routedParams);
       } catch (error) {
         return {
           ok: false as const,
@@ -1425,7 +1424,7 @@ export class PetDispatchService {
             : {}),
           // Memory is newest-first and gets a deterministic budget before the
           // noisier projection arrays. At maximum store state, older entries
-          // are the first data omitted by stringifyBoundedPetWorld.
+          // are the first data omitted when bounding the world.
           ...(worldExtras.memories !== undefined ? { memories: worldExtras.memories } : {}),
           ...(worldExtras.memoryWindow !== undefined
             ? { memoryWindow: worldExtras.memoryWindow }
@@ -1454,8 +1453,6 @@ export class PetDispatchService {
           // a wire model. An omitted model remains eligible for central lookup.
           model: managerModel ?? null,
           ...(attachments.length > 0 ? { attachments } : {}),
-          petRuntimeContext: runtimeContext,
-          petWorkspaces,
           profileParams: {
             runtimeContext,
             stableContext,
@@ -1737,7 +1734,7 @@ export class PetDispatchService {
           new Set(hostActionKinds),
         );
         if (delegationError && (runReason === "completed" || runReason === undefined)) {
-          const receiptRuntimeContext = stringifyBoundedPetWorld({
+          const receiptRuntimeContext = boundPetWorld({
             delegationLaunchReceipt: {
               error: delegationError.slice(0, 2_000),
               requestedCount: resolvedDelegations.length,
@@ -1779,8 +1776,6 @@ export class PetDispatchService {
                 permissionMode: "default",
                 disableGoal: true,
                 skillAllowlist: [],
-                petRuntimeContext: receiptRuntimeContext,
-                petWorkspaces: [],
                 profileParams: {
                   runtimeContext: receiptRuntimeContext,
                   stableContext,
