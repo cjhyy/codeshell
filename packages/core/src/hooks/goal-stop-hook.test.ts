@@ -9,6 +9,7 @@ import type { LLMResponse } from "../types.js";
 import { backgroundJobRegistry } from "../tool-system/builtin/background-jobs.js";
 import { backgroundShellManager } from "../runtime/background-shell.js";
 import { asyncAgentRegistry } from "../tool-system/builtin/agent-registry.js";
+import { hasWakeBearingWork } from "../tool-system/builtin/background-work.js";
 
 /**
  * GoalStopHook three-state judge. Covers the branches the review flagged as
@@ -260,29 +261,79 @@ describe("createGoalStopHook — three-state judge", () => {
     }
   });
 
-  it("not_met with only a background shell (dev server) still continues — shells stay judge-driven", async () => {
-    let waitingCalls = 0;
+  it.each([false, true])(
+    "a continued service cannot park the goal (judge waiting=%s)",
+    async (waiting) => {
+      let waitingCalls = 0;
+      const hook = createGoalStopHook({
+        goal: "fix the failing tests",
+        llm: fakeJudge(JSON.stringify({ met: false, waiting, gaps: "tests failing" })),
+        log: noopLog,
+        onWaiting: () => {
+          waitingCalls += 1;
+        },
+      });
+      const spawned = backgroundShellManager.spawnBackground({
+        command: "sleep 100",
+        cwd: process.cwd(),
+        sessionId: SID,
+      });
+      try {
+        expect(spawned.ok).toBe(true);
+        const res = await hook({ eventName: "on_stop", data: { sessionId: SID, finalText: "hm" } });
+        expect(res.continueSession).toBe(true);
+        expect(waitingCalls).toBe(0);
+      } finally {
+        await backgroundShellManager.killAll();
+        backgroundShellManager._clear();
+      }
+    },
+  );
+
+  it("keeps a goal running until it explicitly waits on an observe-only owner", async () => {
+    const judge = fakeJudge('{"met":false,"waiting":true,"gaps":"render pending"}');
+    const waiting: string[] = [];
     const hook = createGoalStopHook({
-      goal: "fix the failing tests",
-      llm: fakeJudge('{"met":false,"waiting":false,"gaps":"tests failing"}'),
+      goal: "finish the render",
+      llm: judge,
       log: noopLog,
-      onWaiting: () => {
-        waitingCalls += 1;
+      onWaiting: (kind) => {
+        waiting.push(kind);
       },
     });
-    const spawned = backgroundShellManager.spawnBackground({
-      command: "sleep 100",
-      cwd: process.cwd(),
+    asyncAgentRegistry.register({
+      agentId: "observe-only-child",
       sessionId: SID,
+      description: "render review",
+      observeOnly: true,
+      status: "running",
+      startedAt: Date.now(),
+      abort: () => {},
+    });
+    backgroundJobRegistry.start("observe-only-job", SID, "render asset", {
+      kind: "video",
+      observeOnly: true,
     });
     try {
-      expect(spawned.ok).toBe(true);
-      const res = await hook({ eventName: "on_stop", data: { sessionId: SID, finalText: "hm" } });
-      expect(res.continueSession).toBe(true);
-      expect(waitingCalls).toBe(0);
+      const context = { eventName: "on_stop" as const, data: { sessionId: SID, finalText: "等" } };
+      expect(hasWakeBearingWork(SID)).toBe(false);
+      const rejected = await hook(context);
+      expect(rejected.continueSession).toBe(true);
+      expect(rejected.messages?.join("")).toContain("WaitBackground");
+      expect(judge.lastUserContent).toContain("需要显式等待");
+      expect(waiting).toEqual([]);
+
+      backgroundJobRegistry.start("legacy-wakeable-job", SID, "finite download");
+      expect(hasWakeBearingWork(SID)).toBe(true);
+      const parked = await hook(context);
+      expect(parked.continueSession).toBeFalsy();
+      expect(parked.data?.goalVerdict).toMatchObject({
+        waitingOnBackground: [{ kind: "job", id: "legacy-wakeable-job", label: "finite download" }],
+      });
+      expect(waiting).toEqual(["background"]);
     } finally {
-      await backgroundShellManager.killAll();
-      backgroundShellManager._clear();
+      asyncAgentRegistry.reset();
+      backgroundJobRegistry.reset();
     }
   });
 
@@ -492,7 +543,7 @@ describe("createGoalStopHook — three-state judge", () => {
   it("head-tail truncates each background task description after scrubbing", async () => {
     const judge = fakeJudge('{"met":false,"waiting":false,"gaps":"more work"}');
     const hook = createGoalStopHook({ goal: "wait for task", llm: judge, log: noopLog });
-    const prefix = "- [后台任务] ";
+    const prefix = "- [后台任务] [完成后自动续跑] ";
 
     try {
       backgroundJobRegistry.start("f2-long-description", SID, `HEAD-${"x".repeat(5_000)}-TAIL`);

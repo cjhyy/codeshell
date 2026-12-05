@@ -1,4 +1,5 @@
 import { reportBackgroundWorkChange } from "../../runtime/background-work-lifecycle.js";
+import { backgroundWaitRef } from "../../runtime/background-wait.js";
 /**
  * Registry of NON-agent background jobs (GenerateVideo poll loops, DriveAgent
  * external CLI runs). Mirrors the role `asyncAgentRegistry` plays for background
@@ -26,6 +27,7 @@ import { normalizeCwdPath } from "../../utils/cwd-normalize.js";
 import { execFileSync } from "node:child_process";
 import { resolveGit } from "../../utils/exec.js";
 import { backgroundJobHistory, permissionProgressFields } from "./background-job-history.js";
+import { notificationQueue } from "./agent-notifications.js";
 
 function isValidSessionId(sid: unknown): sid is string {
   return typeof sid === "string" && sid.length > 0;
@@ -71,6 +73,7 @@ export interface BackgroundJobEntry {
   sessionId: string;
   /** Machine-readable kind for tools that need to target a subset of jobs. */
   kind?: BackgroundJobKind;
+  observeOnly?: boolean;
   /** Human description (e.g. "Generating video: <prompt>"). Shown to the goal
    *  judge (running) and in the background panel (all). */
   description: string;
@@ -142,6 +145,7 @@ export interface BackgroundJobStartOptions {
   /** Retain a bounded, read-only snapshot for navigation after worker restart. */
   persist?: boolean;
   kind?: BackgroundJobKind;
+  observeOnly?: boolean;
   /** Preferred name for the external process's launch directory. */
   launchCwd?: string;
   /** @deprecated Back-compatible alias for launchCwd. */
@@ -207,20 +211,25 @@ function isActiveStatus(status: BackgroundJobStatus): boolean {
 
 async function waitForAbort(
   abort: () => void | BackgroundJobOutcome | Promise<void | BackgroundJobOutcome>,
-): Promise<BackgroundJobOutcome | undefined> {
+): Promise<{ confirmed: boolean; outcome?: BackgroundJobOutcome }> {
+  const timedOut = Symbol("abort timeout");
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const result = await Promise.race([
       Promise.resolve().then(abort),
-      new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), CANCEL_WAIT_TIMEOUT_MS);
+      new Promise<typeof timedOut>((resolve) => {
+        timer = setTimeout(() => resolve(timedOut), CANCEL_WAIT_TIMEOUT_MS);
       }),
     ]);
-    return result && typeof result === "object" ? result : undefined;
+    if (result === timedOut) return { confirmed: false };
+    return {
+      confirmed: true,
+      ...(result && typeof result === "object" ? { outcome: result } : {}),
+    };
   } catch {
     // Cancellation is best-effort; the terminal state still closes after the
     // abort hook settles or the hard deadline expires.
-    return undefined;
+    return { confirmed: false };
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -253,6 +262,9 @@ class BackgroundJobRegistry {
       jobId,
       sessionId,
       ...(options?.kind ? { kind: options.kind } : {}),
+      ...(options?.observeOnly && (options.kind === "drive-agent" || options.kind === "video")
+        ? { observeOnly: true }
+        : {}),
       description,
       status: "running",
       startedAt: Date.now(),
@@ -304,13 +316,51 @@ class BackgroundJobRegistry {
       entry.worktreeLifecycle = outcome.worktreeLifecycle;
     }
     this.persist(jobId);
+    this.publishObservedResult(entry);
     this.evictTerminalOverCap(entry.sessionId);
     this.notify();
     reportBackgroundWorkChange("job", jobId, entry);
   }
 
+  private publishObservedResult(entry: BackgroundJobEntry): void {
+    const { jobId, sessionId, finishedAt, status } = entry;
+    if (
+      !entry.observeOnly ||
+      finishedAt === undefined ||
+      status === "running" ||
+      status === "cancelling"
+    ) {
+      return;
+    }
+    const finalText = entry.finalText?.slice(0, 24_000);
+    notificationQueue.enqueue(
+      {
+        agentId: jobId,
+        description: entry.description,
+        workKind: entry.kind === "drive-agent" ? "cc" : "video",
+        workRef: backgroundWaitRef("job", jobId, entry),
+        delivery: "observe-only",
+        status,
+        ...(status === "failed" ? { error: finalText } : { finalText }),
+        originClientMessageId: entry.originClientMessageId,
+        ccSessionId: entry.ccSessionId,
+        changedFiles: entry.changedFiles,
+        ...(entry.changedFiles?.length ? { cwd: entry.launchCwd } : {}),
+        permissionDenials: entry.progress?.permissionDenials,
+        sandboxBlocked: entry.progress?.sandboxBlocked,
+        enqueuedAt: finishedAt,
+      },
+      sessionId,
+    );
+  }
+
   get(jobId: string): BackgroundJobEntry | undefined {
     return this.jobs.get(jobId);
+  }
+
+  waitRef(jobId: string, sessionId?: string): string | undefined {
+    const entry = this.jobs.get(jobId);
+    if (sessionId && entry?.sessionId === sessionId) return backgroundWaitRef("job", jobId, entry);
   }
 
   /** Progress is polled by viewers; do not wake engine lifecycle waiters per token. */
@@ -389,7 +439,9 @@ class BackgroundJobRegistry {
     this.persist(jobId);
     this.notify();
     reportBackgroundWorkChange("job", jobId, entry);
-    const abortOutcome = entry.abort ? await waitForAbort(entry.abort) : undefined;
+    const { confirmed, outcome: abortOutcome } = entry.abort
+      ? await waitForAbort(entry.abort)
+      : { confirmed: false };
 
     // Session teardown/reset may have removed the entry while termination was
     // in flight. Do not resurrect or notify for a closed session.
@@ -403,6 +455,9 @@ class BackgroundJobRegistry {
     if (ccSessionId !== undefined) entry.ccSessionId = ccSessionId;
     if (changedFiles !== undefined) entry.changedFiles = changedFiles;
     this.persist(jobId);
+    // Legacy cancellation can close on a timeout. A parked turn needs evidence
+    // that the owner actually stopped before it can resume on cancellation.
+    if (confirmed) this.publishObservedResult(entry);
     this.evictTerminalOverCap(entry.sessionId);
     this.notify();
     reportBackgroundWorkChange("job", jobId, entry);

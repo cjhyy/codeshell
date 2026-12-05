@@ -19,12 +19,12 @@ import { Engine } from "./engine.js";
 
 let providerSequence = 0;
 
-function harness(behavior?: "continue" | "wait_for_exit") {
+function harness(behavior?: "continue" | "wait_for_exit", explicitWait = false) {
   const directory = mkdtempSync(join(tmpdir(), "bash-background-continuation-"));
   const previousHome = process.env.CODE_SHELL_HOME;
   process.env.CODE_SHELL_HOME = directory;
   notificationQueue.reset();
-  const manager = new BackgroundShellManager();
+  const manager = explicitWait ? backgroundShellManager : new BackgroundShellManager();
   const provider = `bash-background-continuation-${++providerSequence}`;
   const events: StreamEvent[] = [];
   let mainRequests = 0;
@@ -48,7 +48,7 @@ function harness(behavior?: "continue" | "wait_for_exit") {
               id: "launch",
               toolName: "Bash",
               args: {
-                command: "sleep 100",
+                command: explicitWait ? "exit 7" : "sleep 100",
                 run_in_background: true,
                 ...(behavior !== undefined ? { background_behavior: behavior } : {}),
               },
@@ -59,6 +59,27 @@ function harness(behavior?: "continue" | "wait_for_exit") {
         };
       }
       if (mainRequests === 2) {
+        if (explicitWait) {
+          const workRef = JSON.stringify(request.messages).match(/work_ref: ([\w.-]+)/)?.[1];
+          expect(workRef).toMatch(/^bg1\.shell\./);
+          return {
+            text: "",
+            toolCalls: [
+              {
+                id: "wait",
+                toolName: "WaitBackground",
+                args: {
+                  targets: [{ work_ref: workRef, until: "terminal" }],
+                  match: "all",
+                  mode: "bounded",
+                  timeout_ms: 1_000,
+                },
+              },
+            ],
+            stopReason: "tool_use",
+            usage,
+          };
+        }
         if (behavior === undefined) {
           expect(JSON.stringify(request.messages)).toContain("background_behavior is required");
           return {
@@ -78,7 +99,9 @@ function harness(behavior?: "continue" | "wait_for_exit") {
         };
       }
       return {
-        text: "Inspected the service while it is still running.",
+        text: explicitWait
+          ? "The background command exited with status 7."
+          : "Inspected the service while it is still running.",
         toolCalls: [],
         stopReason: "stop",
         usage,
@@ -91,8 +114,10 @@ function harness(behavior?: "continue" | "wait_for_exit") {
     llm: { provider, model: "test", apiKey: "test" } as never,
     cwd: directory,
     sessionStorageDir: join(directory, "sessions"),
-    modules: [initialToolsFixtureModule(["Bash", "BashOutput"])],
-    enabledBuiltinTools: [],
+    modules: [
+      initialToolsFixtureModule(explicitWait ? ["Bash", "WaitBackground"] : ["Bash", "BashOutput"]),
+    ],
+    enabledBuiltinTools: explicitWait ? ["WaitBackground"] : [],
     headless: false,
     maxTurns: 4,
     permissionMode: "bypassPermissions",
@@ -116,6 +141,7 @@ function harness(behavior?: "continue" | "wait_for_exit") {
     async close() {
       try {
         await manager.killAll();
+        if (explicitWait) manager._clear();
         await engine.dispose();
       } finally {
         notificationQueue.reset();
@@ -128,6 +154,28 @@ function harness(behavior?: "continue" | "wait_for_exit") {
 }
 
 describe("Bash background turn continuation", () => {
+  test("native WaitBackground resolves a launched shell in one tool step", async () => {
+    const h = harness("continue", true);
+    try {
+      const result = await h.engine.run("Execute a finite shell in background and wait for it", {
+        onStream: (event) => h.events.push(event),
+      });
+      const waitEvent = h.events.find(
+        (event) => event.type === "tool_result" && event.result.toolName === "WaitBackground",
+      );
+      expect(waitEvent?.type).toBe("tool_result");
+      if (waitEvent?.type !== "tool_result") throw new Error("Missing native wait result");
+      expect(JSON.parse(waitEvent.result.result!)).toMatchObject({
+        status: "satisfied",
+        targets: [{ status: "failed", exit_code: 7 }],
+      });
+      expect(result.text).toBe("The background command exited with status 7.");
+      expect(h.mainRequests()).toBe(3);
+    } finally {
+      await h.close();
+    }
+  });
+
   test("continue executes the next actual tool step while the service is alive", async () => {
     const h = harness("continue");
     try {
