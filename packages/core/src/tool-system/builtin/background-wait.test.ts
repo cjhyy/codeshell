@@ -374,10 +374,9 @@ test.skipIf(!supportsOwnedServiceReadiness())(
       ctx,
     );
     const text = typeof result === "string" ? result : result.ok ? result.result : result.error;
-    const workRef = /^work_ref: (\S+)$/m.exec(text)?.[1]!;
-    const readinessRef = /^readiness_ref: (\S+)$/m.exec(text)?.[1]!;
-    expect(workRef).toBeDefined();
-    expect(readinessRef).toBeDefined();
+    const workRef = /^work_ref: (\S+)$/m.exec(text)?.[1];
+    const readinessRef = /^readiness_ref: (\S+)$/m.exec(text)?.[1];
+    if (!workRef || !readinessRef) throw new Error("Missing references for the managed service.");
     const request = readinessRequest(workRef, readinessRef);
     expect(
       JSON.parse(await waitBackgroundTool(request, { ...ctx, sessionId: "different" })),
