@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { streamAuthorizedDownload } from "../http-authorized-download.js";
 import { rangeBounds } from "../http-byte-range.js";
+import { searchFileMentions, type FileMention } from "./file-mentions.js";
 import { hubJson } from "./uploads.js";
 
 const MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024;
@@ -341,10 +342,43 @@ export function createHubFiles(options: {
     return true;
   }
 
+  async function mentionDirectory(folder: string, budget: number) {
+    const location = await locate(folder);
+    const opened = await openLocation(location, true);
+    const entries: FileMention[] = [];
+    let examined = 0;
+    let truncated = false;
+    try {
+      const listing = await opendir(opened.readPath, { bufferSize: 32 });
+      for await (const entry of listing) {
+        if (examined >= budget) {
+          truncated = true;
+          break;
+        }
+        ++examined;
+        const parts = [...location.parts, entry.name];
+        if (
+          (!entry.isFile() && !entry.isDirectory()) ||
+          !allowedPath(parts) ||
+          /[\u0000-\u001f\u007f\\]/u.test(entry.name)
+        )
+          continue;
+        entries.push({ path: parts.join("/"), kind: entry.isDirectory() ? "directory" : "file" });
+      }
+      await opened.verify();
+      return { entries, examined, truncated };
+    } finally {
+      await opened.close();
+    }
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const url = new URL(req.url ?? "/", "http://localhost");
     if (url.pathname === HTML_PREVIEW_ROUTE) return mintPreview(req, res, url);
-    if (!["/api/v1/files", "/api/v1/files/content"].includes(url.pathname)) return false;
+    if (
+      !["/api/v1/files", "/api/v1/files/content", "/api/v1/files/mentions"].includes(url.pathname)
+    )
+      return false;
     let handle: FileHandle | undefined;
     let release: (() => Promise<void>) | undefined;
     try {
@@ -354,6 +388,34 @@ export function createHubFiles(options: {
       if (!(await options.isAuthorized(req))) throw new FileRequestError(401, "请重新登录。");
       if (active.size >= 16) throw new FileRequestError(429, "正在读取的文件过多，请稍后重试。");
       active.add(res);
+      if (url.pathname === "/api/v1/files/mentions") {
+        const query = url.searchParams.get("q") ?? "";
+        if (
+          query.length > 80 ||
+          query.startsWith("/") ||
+          /^[a-z]:/i.test(query) ||
+          /[\u0000-\u001f\u007f\\]/u.test(query) ||
+          query.split("/").some((part) => part === "." || part === "..")
+        )
+          throw new FileRequestError(400, "请输入工作区内的文件名或相对目录。");
+        const result = await searchFileMentions(
+          query,
+          async (folder, budget) => {
+            try {
+              return await mentionDirectory(folder, budget);
+            } catch (error) {
+              const failure = failureOf(error);
+              if (![403, 404, 409].includes(failure.status)) throw failure;
+              return { entries: [], examined: 0, truncated: false };
+            }
+          },
+          () => !closed && !res.destroyed,
+        );
+        if (closed || res.destroyed) return true;
+        if (!(await options.isAuthorized(req))) throw new FileRequestError(401, "请重新登录。");
+        hubJson(res, 200, result);
+        return true;
+      }
       const location = await locate(url.searchParams.get("path") ?? "");
       const directory = url.pathname === "/api/v1/files";
       if (!directory && !location.parts.length) throw new FileRequestError(400, "请选择一个文件。");
