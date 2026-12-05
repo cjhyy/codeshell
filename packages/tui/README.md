@@ -60,7 +60,7 @@ Saved Link availability and CLI authentication appear separately: an unreadable 
 - Fullscreen (alt-screen) or flow mode (`/fullscreen off`, or `CODESHELL_FULLSCREEN=0`)
 - Slash commands with auto-complete and usage hints
 - `@`-mention file / skill search
-- `Shift+Tab` permission-mode cycling, vim-mode input, input history
+- `Shift+Tab` permission-mode cycling, Vim editing (`/vim on`, then Esc for Normal, `i` for Insert, `v` for Visual and `/vim off` to disable), input history
 - Session resume, transcript browsing, and cost/usage reporting
 
 ## Configuration

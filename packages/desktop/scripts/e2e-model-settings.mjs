@@ -144,7 +144,7 @@ async function installFixture() {
           throw new Error("Synthetic catalog write failure");
         }
       };
-      handle("catalog:save", async (_event, entry) => {
+      read("models/saveEntry", "catalog:save", ({ entry }) => [entry], async (entry) => {
         if (entry.id !== providerId) throw new Error("Unexpected catalog fixture target");
         fixture.catalogSaveAttempts++;
         await catalogWriteOutcome();
@@ -154,7 +154,7 @@ async function installFixture() {
         );
         return { ok: true };
       });
-      handle("catalog:delete", async (_event, id) => {
+      read("models/deleteEntry", "catalog:delete", ({ id }) => [id], async (id) => {
         if (id !== disposableProviderId) throw new Error("Unexpected catalog deletion target");
         fixture.catalogDeleteAttempts++;
         await catalogWriteOutcome();

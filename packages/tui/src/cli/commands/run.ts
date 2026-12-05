@@ -34,10 +34,11 @@ import {
 } from "@cjhyy/code-shell-core/internal";
 import { drainBackgroundNotifications, hasRunningBackgroundWork } from "./drain-notifications.js";
 import { resolveMaxContextTokens } from "./max-context-tokens.js";
-import { applyRunLlmOverrides } from "./run-llm-config.js";
+import { applyRunLlmOverrides, type EffortLevel } from "./run-llm-config.js";
 
 export interface RunOptions {
   task: string;
+  effort?: EffortLevel;
   model?: string;
   provider?: string;
   preset?: AgentPresetName;

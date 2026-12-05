@@ -386,8 +386,10 @@ export class MobileExternalRuntimeCommands {
     // routing guard above separately requires a current accepted selection.
     const external =
       this.deps.isExternal(event.sessionId) ||
-      this.externalRoutes.get(viewer) === event.sessionId ||
-      !this.deps.exists(event.sessionId);
+      this.externalRoutes.get(viewer) === event.sessionId;
+    // A native worker can acknowledge the first turn before its state is on disk.
+    // Leave an unknown selection unbound until a later select can identify it.
+    if (!external && !this.deps.exists(event.sessionId)) return;
     if (external) {
       if (!this.externalRoutes.has(viewer) && this.externalRoutes.size >= 128) return;
       this.externalRoutes.set(viewer, event.sessionId);

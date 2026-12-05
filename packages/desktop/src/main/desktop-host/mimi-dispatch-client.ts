@@ -52,6 +52,7 @@ function reverseMethods(
           : {}),
       });
     },
+    appearance: () => services.appearance?.() ?? "mimi-sprite",
     externalRun: (...args: Parameters<typeof services.externalRuntime.run>) =>
       services.externalRuntime.run(...args),
     externalStop: (...args: Parameters<typeof services.externalRuntime.stop>) =>

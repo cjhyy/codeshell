@@ -13,6 +13,11 @@ export function bindRemoteServices(
   roomSources?: RoomHostSources,
 ) {
   let rooms: ReturnType<typeof hostedRooms> | undefined;
+  let closed = false;
+  function roomService() {
+    if (closed || !roomSources) throw Error("Room Host unavailable");
+    return (rooms ??= hostedRooms(() => peer, userData, roomSources));
+  }
   const account = new HostedCloudAccount(
     () => peer,
     join(userData, "cloud-account", "session.enc"),
@@ -33,11 +38,7 @@ export function bindRemoteServices(
     port,
     (method, input, signal) => {
       if (method.startsWith("rooms/") && roomSources)
-        return (rooms ??= hostedRooms(() => peer, userData, roomSources)).run(
-          method,
-          input,
-          signal,
-        );
+        return roomService().run(method, input, signal);
       if (method === "cloud/account") return account.run(input, signal);
       if (method.startsWith("devices/")) return devices.run(method, input, signal);
       if (method.startsWith("projects/")) return projects.run(method, input, signal);
@@ -55,11 +56,13 @@ export function bindRemoteServices(
     },
   );
   function closeRooms() {
+    closed = true;
     const owner = rooms;
     rooms = undefined;
     owner?.close();
   }
   return {
+    roomService,
     async close() {
       closeRooms();
       devices.close();

@@ -12,6 +12,8 @@ import type { PermissionMode } from "./chat/PermissionPill";
 interface ChatProps {
   compacting?: boolean;
   onCompactCommand?: () => void;
+  onSend?: (text: string) => unknown;
+  queuedInputCount?: number;
   activeProjectId?: string | null;
   activeModelKey?: string | null;
   modelOptions?: ModelOption[];
@@ -34,7 +36,6 @@ mock.module("./ChatView", () => ({
     chatProps = props;
     return (
       <div>
-        <textarea data-testid="composer" disabled={props.compacting === true} />
         <button type="button" data-testid="compact" onClick={() => props.onCompactCommand?.()}>
           /compact
         </button>
@@ -109,27 +110,9 @@ function deferred<T>(): {
   return { promise, resolve, reject };
 }
 
-function reactPropsOf(node: unknown): Record<string, any> {
-  const current = node as Record<string, any>;
-  const key = Object.keys(current).find((name) => name.startsWith("__reactProps$"));
-  return key ? current[key] : {};
-}
-
-function findElement(
-  node: unknown,
-  predicate: (node: { tagName?: string; childNodes?: unknown[] }) => boolean,
-): { tagName?: string; childNodes?: unknown[] } | null {
-  const current = node as { tagName?: string; childNodes?: unknown[] };
-  if (predicate(current)) return current;
-  for (const child of current.childNodes ?? []) {
-    const found = findElement(child, predicate);
-    if (found) return found;
-  }
-  return null;
-}
-
 const localStorageMock = new MemoryLocalStorage();
 const compactCalls: string[] = [];
+const runs: Array<{ task: string; sessionId?: string }> = [];
 const compactResponses: Array<ReturnType<typeof deferred<unknown>>> = [];
 const originalLocalStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
 const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -265,6 +248,10 @@ function installCodeshellStub(): void {
     resolveModelMeta: async () => [],
     setBadgeCount: async () => undefined,
     notify: async () => undefined,
+    run: (task: string, opts: { sessionId?: string }) => {
+      runs.push({ task, sessionId: opts.sessionId });
+      return new Promise(() => {});
+    },
     compactSession: (sessionId: string) => {
       compactCalls.push(sessionId);
       const next = deferred<unknown>();
@@ -296,6 +283,7 @@ beforeEach(async () => {
   localStorageMock.clear();
   seedActiveSession();
   compactCalls.length = 0;
+  runs.length = 0;
   compactResponses.length = 0;
   chatProps = null;
   topBarProps = null;
@@ -324,29 +312,27 @@ afterEach(async () => {
 });
 
 describe("App compact session UI", () => {
-  test("disables the composer, ignores duplicate compact commands, and clears after failure", async () => {
-    expect(chatProps?.compacting).toBe(false);
-    const composer = findElement(container, (node) => node.tagName === "TEXTAREA");
-    expect(composer).not.toBeNull();
-    expect(reactPropsOf(composer).disabled).toBe(false);
-
+  test.each(["success", "failure"])("holds input through compaction %s and sends it once", async (outcome) => {
     await act(async () => {
       chatProps?.onCompactCommand?.();
       chatProps?.onCompactCommand?.();
+      // A submit in the same event still sees the old ChatView props.
+      chatProps?.onSend?.("after compaction");
       await flushMicrotasks();
     });
-
     expect(compactCalls).toEqual(["engine-a"]);
     expect(chatProps?.compacting).toBe(true);
-    expect(reactPropsOf(composer).disabled).toBe(true);
+    expect(chatProps?.queuedInputCount).toBe(1);
+    expect(runs).toEqual([]);
 
     await act(async () => {
-      compactResponses[0]?.reject(new Error("compact failed"));
+      if (outcome === "failure") compactResponses[0]!.reject(new Error("compact failed"));
+      else compactResponses[0]!.resolve({ data: { before: 200, after: 80, strategy: "summary" } });
       await flushMicrotasks();
     });
-
     expect(chatProps?.compacting).toBe(false);
-    expect(reactPropsOf(composer).disabled).toBe(false);
+    expect(chatProps?.queuedInputCount).toBe(0);
+    expect(runs).toEqual([{ task: "after compaction", sessionId: "engine-a" }]);
   });
 
   test("refuses /compact for a Codex / Claude Code session instead of compacting the native Engine", async () => {

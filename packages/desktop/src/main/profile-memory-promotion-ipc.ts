@@ -1,3 +1,4 @@
+import { ProfileMemoryPromotionFlow } from "../host/composition/profile-memory-promotion-flow.js";
 import type {
   ProfileMemoryPromotionReview,
   ProfileMemoryPromotionResult,
@@ -33,17 +34,11 @@ export function registerProfileMemoryPromotionIpc(
   const observed = new WeakSet<WebContents>();
   type Owner = { id: number; frame: WebFrameMain; processId: number; routingId: number };
   const frames = new WeakMap<WebContents, Owner>();
-  const generations = new Map<
-    number,
-    { owner: number; controller: AbortController; committing: boolean }
-  >();
-  const clear = (id: number) => {
-    const generation = generations.get(id);
-    if (!generation) return;
-    generation.controller.abort();
-    generations.delete(id);
-    reviews.clearOwner(generation.owner);
-  };
+  const flow = new ProfileMemoryPromotionFlow<number, number>(
+    () => ++nextOwnerId,
+    requireProjectPath,
+    reviews,
+  );
   const owner = (event: IpcMainInvokeEvent): Owner => {
     const frame = event.senderFrame;
     if (
@@ -61,7 +56,7 @@ export function registerProfileMemoryPromotionIpc(
         current.processId !== frame.processId ||
         current.routingId !== frame.routingId)
     ) {
-      clear(current.id);
+      flow.clear(current.id);
       current = undefined;
     }
     if (!current) {
@@ -77,7 +72,7 @@ export function registerProfileMemoryPromotionIpc(
       observed.add(event.sender);
       const invalidate = () => {
         const binding = frames.get(event.sender);
-        if (binding) clear(binding.id);
+        if (binding) flow.clear(binding.id);
         frames.delete(event.sender);
       };
       event.sender.once("destroyed", invalidate);
@@ -96,43 +91,13 @@ export function registerProfileMemoryPromotionIpc(
     const id = binding.id;
     const document = reviews.documentSignal(event);
     const input = parseMemoryPromotionPreview(value);
-    clear(id);
-    const generation = {
-      owner: ++nextOwnerId,
-      controller: new AbortController(),
-      committing: false,
-    };
-    generations.set(id, generation);
-    const cwd = await requireProjectPath(input.cwd);
-    assertOwner(event, binding);
-    if (generations.get(id) !== generation) throw new Error("memory review was superseded");
-    return reviews.preview(
-      generation.owner,
-      { ...input, cwd },
-      AbortSignal.any([document, generation.controller.signal]),
-    );
+    return flow.preview(id, input, document, () => assertOwner(event, binding));
   });
   ipcMain.handle("memory:commitProfilePromotion", async (event, value: unknown) => {
     const binding = owner(event);
     const id = binding.id;
     const document = reviews.documentSignal(event);
     const input = parseMemoryPromotionCommit(value);
-    const generation = generations.get(id);
-    if (generation?.committing) throw new Error("memory promotion review already in progress");
-    if (generation) generation.committing = true;
-    try {
-      const cwd = await requireProjectPath(input.cwd);
-      assertOwner(event, binding);
-      if (!generation || generation !== generations.get(id))
-        throw new Error("memory promotion review expired");
-      return await reviews.commit(
-        generation.owner,
-        { ...input, cwd },
-        AbortSignal.any([document, generation.controller.signal]),
-      );
-    } finally {
-      // A reviewed token is single use, including failed commits.
-      if (frames.get(event.sender) === binding && generations.get(id) === generation) clear(id);
-    }
+    return flow.commit(id, input, document, () => assertOwner(event, binding));
   });
 }

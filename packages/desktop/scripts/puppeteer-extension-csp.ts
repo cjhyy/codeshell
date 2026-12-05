@@ -9,7 +9,7 @@ const NEW_CSP_MESSAGE =
 /**
  * Backport Puppeteer #14156 without changing the extension's CSP or its dependency version.
  * https://github.com/puppeteer/puppeteer/commit/41e39c77987b5186f11b59296ebd5e9347efcd09
- * Remove this adapter when the pinned Puppeteer includes that fix (or its eval-free successor).
+ * Retained for the historical extension regression against its archived 23.7.1 serializer.
  * An upstream source change must be reviewed instead of silently shipping an unpatched bundle.
  */
 export function backportPuppeteerExtensionCsp(source: string): string {

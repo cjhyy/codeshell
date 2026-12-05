@@ -1,6 +1,7 @@
 import type { CredentialAccess } from "../credentials/access.js";
 import {
   expandPath,
+  enforceSandboxProfile,
   resolveSandboxBackend,
   type SandboxBackend,
   type SandboxConfig,
@@ -63,18 +64,16 @@ export class RunEnvironmentResolver {
   resolveSandboxConfig(run: RunEnvironmentInput): SandboxConfig {
     const { cwd } = run;
     const config = this.deps.config();
-    let projectSandbox: SettingsSandbox | undefined;
-    let globalSandbox: SettingsSandbox | undefined;
-    try {
-      const settings = this.deps.settings();
-      if (config.isSubAgent !== true) {
-        projectSandbox = (settings.getForScope("project", cwd) as { sandbox?: SettingsSandbox })
+    const readSandbox = (scope: "user" | "project", path?: string) => {
+      try {
+        return (this.deps.settings().getForScope(scope, path) as { sandbox?: SettingsSandbox })
           .sandbox;
+      } catch {
+        return undefined;
       }
-      globalSandbox = (settings.getForScope("user") as { sandbox?: SettingsSandbox }).sandbox;
-    } catch {
-      // Missing settings fall through to the run default.
-    }
+    };
+    const globalSandbox = readSandbox("user");
+    const projectSandbox = config.isSubAgent ? undefined : readSandbox("project", cwd);
     const resolved = resolveSandboxConfig(
       config.sandbox,
       projectSandbox,
@@ -87,7 +86,9 @@ export class RunEnvironmentResolver {
     )
       throw new Error("Invalid run sandboxMode");
     return appendWorkspaceRoots(
-      run.sandboxMode === undefined ? resolved : { ...resolved, mode: run.sandboxMode },
+      run.sandboxMode === undefined
+        ? resolved
+        : enforceSandboxProfile({ ...resolved, mode: run.sandboxMode }),
       run,
     );
   }

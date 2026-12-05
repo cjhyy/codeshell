@@ -4,13 +4,15 @@ import { isAbsolute, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ToolContext } from "./context.js";
 import { canonicalKey, canonicalPath } from "../workspace/canonical-key.js";
+import { installMcpFormElicitation } from "./mcp-form-elicitation.js";
 
-export type McpWorkspaceScope = Pick<ToolContext, "cwd" | "workspace" | "signal">;
+export type McpWorkspaceScope = Pick<ToolContext, "cwd" | "workspace" | "signal" | "askUser">;
 
 export interface McpConnectionScope {
   key: string;
   cwd?: string;
   roots: Root[];
+  elicitationRunId?: string;
 }
 
 /** Scope comes only from the host's ToolContext, never from tool arguments. */
@@ -31,19 +33,23 @@ export function mcpConnectionScope(scope?: McpWorkspaceScope): McpConnectionScop
 /** Roots stay immutable for the lifetime of a connection. Different root sets
  * use different transports, so concurrent sessions never borrow each other's
  * filesystem authority or depend on a racing roots/list_changed notification. */
-export function createWorkspaceMcpClient(scope: McpConnectionScope): Client {
+export function createWorkspaceMcpClient(scope: McpConnectionScope, serverName?: string): Client {
+  const form = Boolean(serverName && scope.elicitationRunId);
   const client = new Client(
     { name: "code-shell", version: "0.1.0" },
-    { capabilities: { roots: {} } },
+    { capabilities: { roots: {}, ...(form ? { elicitation: { form: {} } } : {}) } },
   );
   const roots = scope.roots.map((root) => ({ ...root }));
   client.setRequestHandler(ListRootsRequestSchema, async () => ({
     roots: roots.map((root) => ({ ...root })),
   }));
+  if (form) installMcpFormElicitation(client, serverName!);
   return client;
 }
 
 export function mcpConnectionKey(serverName: string, scope: McpConnectionScope): string {
+  if (scope.elicitationRunId)
+    return JSON.stringify([serverName, scope.key, scope.elicitationRunId]);
   return scope.key ? JSON.stringify([serverName, scope.key]) : serverName;
 }
 

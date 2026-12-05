@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkerBridgeCore } from "@cjhyy/code-shell-server/worker";
 import { DesktopControlClient } from "../../../chat/src/desktop-control-client.js";
+import { MimiGatewayTyping } from "../../../chat/src/mimi-gateway-typing.js";
 import { createMimiPetChat } from "../../../chat/src/gateway.js";
 import { DeliveryQueue } from "../../../chat/src/delivery-queue.js";
 import { BUILTIN_CHANNEL_CAPABILITIES, type ChannelAdapter } from "../../../chat/src/channel.js";
@@ -74,6 +75,8 @@ test("WeChat long run survives a dropped poll, steers the next input, launches o
     if (msg.method === "agent/runAccepted") accepted++;
     if (msg.method === "test/ready") ready = true;
   });
+  const typing = new MimiGatewayTyping();
+  const signals: boolean[] = [];
   let launches = 0;
   let hostReplies = 0;
   let requestId = 0;
@@ -155,6 +158,7 @@ test("WeChat long run survives a dropped poll, steers the next input, launches o
         message: input.message,
         clientMessageId: `im:wechat:${input.origin!.messageId}`,
         source: { kind: "im-gateway", ...input.origin! },
+        onAdmitted: () => typing.admit(input.typingRequestId!, input.origin!),
       });
       if (!reply.ok) throw new Error(reply.message ?? reply.code);
       if (reply.type !== "chat") throw new Error("unexpected chat result");
@@ -187,10 +191,13 @@ test("WeChat long run survives a dropped poll, steers the next input, launches o
       },
     },
   );
-  const mimi = createMimiPetChat({ desktop });
+  const mimi = createMimiPetChat({ desktop, typing });
   const adapter: ChannelAdapter = {
     channel: "wechat",
     capabilities: BUILTIN_CHANNEL_CAPABILITIES.wechat,
+    setTyping: async (_target, on) => {
+      signals.push(on);
+    },
     run: async () => {},
     send: async () => {},
   };
@@ -239,6 +246,7 @@ test("WeChat long run survives a dropped poll, steers the next input, launches o
     await until(() => accepted > 0);
     await enqueue("second", "然后看下501058实时行情");
     await until(() => queue.status().pending === 0);
+    expect(signals).toEqual([true, false]);
     expect(errors).toHaveLength(1);
     expect(String(errors[0])).toContain("simulated disconnected response");
     expect(starts.length).toBe(3); // first + steer + same-identity retry
@@ -252,6 +260,7 @@ test("WeChat long run survives a dropped poll, steers the next input, launches o
     await enqueue("third", "为什么卡住");
     await until(() => queue.status().pending === 0);
     expect(replies).toHaveLength(2);
+    expect(signals).toEqual([true, false, true, false]);
     expect(replies[1]).toContain("消息已处理");
     expect(hostReplies).toBeGreaterThanOrEqual(2);
     expect(launches).toBe(1);

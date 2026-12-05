@@ -82,7 +82,10 @@ try {
   app = await launchCodeShellElectron({
     appDir,
     ...isolated,
-    env: fixture.env,
+    env: {
+      ...fixture.env,
+      ...(process.platform === "darwin" ? { CODESHELL_E2E_MOCK_KEYCHAIN: "1" } : {}),
+    },
     mainEntry: fixture.mainEntry,
   });
   for (const stream of [app.process().stdout, app.process().stderr])

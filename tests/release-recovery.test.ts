@@ -107,6 +107,26 @@ describe("release recovery source gate", () => {
     });
     await expect(fixture.validate()).rejects.toThrow("Source prerequisite did not succeed");
   });
+  test("requires the original macOS notarization check from the first Developer ID release", async () => {
+    const fixture = sourceFixture();
+    const validateTag = (tag: string) => {
+      fixture.run.head_branch = tag;
+      return fixture.validate({ tag });
+    };
+    expect((await validateTag("v0.12.0-rc.5")).sha).toBe(sha);
+    for (const tag of ["v0.12.0-rc.6", "v0.12.0-rc.10", "v0.12.0", "v0.13.0-beta.1"]) {
+      await expect(validateTag(tag)).rejects.toThrow("Developer ID and notarization");
+    }
+    const check = {
+      name: "verify Developer ID and notarization",
+      status: "completed",
+      conclusion: "skipped",
+    };
+    Object.assign(fixture.jobs[3]!, { steps: [check] });
+    await expect(validateTag("v0.12.0")).rejects.toThrow("Developer ID and notarization");
+    check.conclusion = "success";
+    expect((await validateTag("v0.12.0")).sha).toBe(sha);
+  });
   test("rejects moved tags and runs from another event or repository", async () => {
     for (const mutate of [
       (f: ReturnType<typeof sourceFixture>) => {

@@ -1,3 +1,4 @@
+import { OperationErrorBudget } from "./error-budget.js";
 import type { RunLedger } from "./host-transport.js";
 import {
   OperationLedger,
@@ -63,10 +64,15 @@ function category(error: unknown): OperationError {
   return error instanceof OperationFailure ? error.category : "transient";
 }
 
+interface VerificationBudget {
+  attempts: OperationErrorBudget;
+  inFlight: boolean;
+}
+
 /** A durable control path shared by trusted adapters, independent of any UI. */
 export class OperationController {
   private readonly finalized = new Set<string>();
-  private readonly verificationFailures = new Map<string, number>();
+  private readonly verificationBudgets = new Map<string, VerificationBudget>();
   constructor(
     readonly ledger: OperationLedger,
     private readonly assertAuthorized?: () => void,
@@ -112,15 +118,17 @@ export class OperationController {
       await adapter.checkAuthorized?.();
       await assertAuthorized();
     };
+    const resumingVerification = receipt.state !== "planned";
+    let reading: VerificationBudget | undefined;
     try {
       if (adapter.checkAuthorized) await check();
       else await assertAuthorized();
-      if (receipt.state === "planned" && (await ledger.hasUnverifiedWrites(plan.sessionId)))
-        throw new OperationFailure("stale_reference");
-      await adapter.preflight();
-      if (adapter.checkAuthorized) await check();
-      else await assertAuthorized();
       if (receipt.state === "planned") {
+        if (await ledger.hasUnverifiedWrites(plan.sessionId))
+          throw new OperationFailure("stale_reference");
+        await adapter.preflight();
+        if (adapter.checkAuthorized) await check();
+        else await assertAuthorized();
         await adapter.validate();
         if (adapter.checkAuthorized) await check();
         else await assertAuthorized();
@@ -155,25 +163,31 @@ export class OperationController {
           }
         }
       }
+      // Reserve before any verification I/O. Concurrent callers see the durable
+      // send receipt, and an exhausted budget preserves its last actual error.
+      const budget = this.verificationBudgets.get(receipt.id) ?? {
+        attempts: new OperationErrorBudget(),
+        inFlight: false,
+      };
+      if (
+        budget.inFlight ||
+        !budget.attempts.observe({ fingerprint: receipt.id, strategy: receipt.channel })
+      )
+        return receipt;
+      budget.inFlight = true;
+      this.verificationBudgets.set(receipt.id, budget);
+      reading = budget;
+      if (resumingVerification) await adapter.preflight();
       if (adapter.checkAuthorized) await check();
       else await assertAuthorized();
       if (!receipt.reference) throw new OperationFailure("validation");
-      if ((this.verificationFailures.get(receipt.id) ?? 0) >= 2)
-        return await ledger.settle(receipt.id, receipt.attemptId, "succeeded", {
-          error: "postcondition_failed",
-        });
       const verified = await adapter.verify(structuredClone(receipt.reference));
       if (adapter.checkAuthorized) await check();
       else await assertAuthorized();
       const identityRecovery = adapter.recoveryInput?.("identity");
       if (identityRecovery !== undefined)
         await ledger.captureRecovery(plan, receipt.id, "identity", identityRecovery);
-      if (!verified)
-        this.verificationFailures.set(
-          receipt.id,
-          (this.verificationFailures.get(receipt.id) ?? 0) + 1,
-        );
-      return await ledger.settle(
+      const result = await ledger.settle(
         receipt.id,
         receipt.attemptId,
         verified ? "verified" : "succeeded",
@@ -181,19 +195,19 @@ export class OperationController {
           ...(verified ? {} : { error: "postcondition_failed" }),
         },
       );
+      if (result.state === "verified") this.verificationBudgets.delete(receipt.id);
+      return result;
     } catch (error) {
       if (receipt.state === "planned")
         return await ledger.settle(receipt.id, undefined, "blocked", { error: category(error) });
       if (receipt.state === "succeeded") {
-        this.verificationFailures.set(
-          receipt.id,
-          (this.verificationFailures.get(receipt.id) ?? 0) + 1,
-        );
         return await ledger.settle(receipt.id, receipt.attemptId, "succeeded", {
           error: category(error),
         });
       }
       throw error;
+    } finally {
+      if (reading) reading.inFlight = false;
     }
   }
 }

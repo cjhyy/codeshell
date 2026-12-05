@@ -69,3 +69,5 @@ export {
   type PetTerminalStatus,
   type PetWorkerState,
 } from "./types.js";
+
+export * from "./persona.js";

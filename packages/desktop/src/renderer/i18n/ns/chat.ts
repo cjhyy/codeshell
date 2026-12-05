@@ -70,7 +70,8 @@ export const chat = {
       composer: {
         inputLabel: "聊天消息",
         placeholderBusy: "要求后续变更",
-        placeholderCompacting: "正在压缩上下文…",
+        placeholderCompacting: "输入下一条消息，压缩完成后发送",
+        queueAfterCompact: "加入发送队列",
         placeholderExpandingCommand: "正在展开插件命令…",
         placeholderIdle: "可向 agent 询问任何事。输入 @ 使用插件或提及文件",
         visionUnsupportedSend: "当前模型不支持图片输入。请切换到支持视觉的模型，或先移除图片。",
@@ -443,7 +444,8 @@ export const chat = {
       composer: {
         inputLabel: "Chat message",
         placeholderBusy: "Request a follow-up change",
-        placeholderCompacting: "Compacting context…",
+        placeholderCompacting: "Queue a message for after compaction",
+        queueAfterCompact: "Add to message queue",
         placeholderExpandingCommand: "Expanding plugin command…",
         placeholderIdle: "Ask the agent anything. Type @ to use a skill or mention a file",
         visionUnsupportedSend:

@@ -159,14 +159,13 @@ export class CompositionError extends FrameworkError {
  * installed). The literal `code` field lets SDK callers narrow without
  * `instanceof`: `if (err.code === "SANDBOX_UNAVAILABLE") { ... }`.
  *
- * Per standard §S4, explicit modes fail closed — only `auto` may
- * silently downgrade to `off`. `mode` here is always one of the two
- * explicit modes that can throw; `off` and `auto` never throw.
+ * Explicit backends and the offline shell profile fail closed when the
+ * required sandbox is unavailable. Ordinary `auto` keeps its fallback.
  */
 export class SandboxUnavailableError extends FrameworkError {
   readonly code = "SANDBOX_UNAVAILABLE" as const;
   constructor(
-    public readonly mode: "seatbelt" | "bwrap",
+    public readonly mode: "seatbelt" | "bwrap" | "auto",
     public readonly platform: NodeJS.Platform,
     message: string,
   ) {

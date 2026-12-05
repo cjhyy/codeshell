@@ -81,3 +81,45 @@ describe("vim-mode o/p cursor semantics", () => {
     expect(r.state.cursor).toBe(1);
   });
 });
+
+describe("Vim composer editing", () => {
+  function keys(text: string, input: string[], start: VimState = createVimState()) {
+    let state = start;
+    let action: string | undefined;
+    for (const key of input) {
+      const r = processVimKey(key, key, text, state);
+      text = r.text;
+      state = r.state;
+      action = r.action;
+    }
+    return { text, state, action };
+  }
+
+  test("visual delete and paste keep emoji clusters together", () => {
+    const text = "a👩🏽‍💻b";
+    const selected = keys(text, ["v", "x"], { ...createVimState(), mode: "normal", cursor: 1 });
+    expect(selected.text).toBe("ab");
+    expect(selected.state.register).toBe("👩🏽‍💻");
+    const pasted = keys(selected.text, ["h", "p"], selected.state);
+    expect(pasted.text).toBe(text);
+    expect(pasted.state.cursor).toBe(1);
+  });
+
+  test("line movements, dd, paste and undo affect only the selected line", () => {
+    const text = "first\nsecond\nthird";
+    const normal = { ...createVimState(), mode: "normal" as const, cursor: 1 };
+    const pending = keys(text, ["j", "d"], normal);
+    expect(pending.text).toBe(text);
+    const dropped = keys(text, ["d"], pending.state);
+    expect(dropped.text).toBe("first\nthird");
+    expect(keys(dropped.text, ["u"], dropped.state).text).toBe(text);
+    expect(keys(dropped.text, ["p"], dropped.state).text).toBe("first\nthird\nsecond");
+  });
+
+  test("editor commands keep the draft local until an explicit send", () => {
+    const start = { ...createVimState(), mode: "normal" as const };
+    expect(keys("draft", [":", "w", "return"], start).action).toBeUndefined();
+    expect(keys("draft", [":", "q", "return"], start).state.mode).toBe("insert");
+    expect(keys("draft", [":", "s", "e", "n", "d", "return"], start).action).toBe("submit");
+  });
+});
