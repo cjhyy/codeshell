@@ -473,7 +473,7 @@ export async function generateVideoTool(
         ]
       : [
           "It will be saved into .code-shell/generated_videos/ and you'll be notified automatically when it finishes.",
-          "If you have no other work right now, END YOUR TURN — the system wakes you when the video is ready. NEVER run \`sleep\` or poll the provider yourself.",
+          "If you have no other work right now, END YOUR TURN — the system wakes you when the video is ready. NEVER run `sleep` or poll the provider yourself.",
         ]),
   ].join("\n");
 }

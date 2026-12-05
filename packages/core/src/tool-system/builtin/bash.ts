@@ -303,7 +303,10 @@ function runInBackground(
     return `Error: ${r.error}`;
   }
   const workRef = mgr.waitSnapshot(r.shellId, sessionId)?.work_ref;
-  const readinessRef = workRef && mgr.readinessRef(r.shellId, sessionId, workRef);
+  const readinessRef =
+    servicePort !== undefined && workRef
+      ? mgr.readinessRef(r.shellId, sessionId, workRef)
+      : undefined;
   return [
     "Started background shell.",
     `shell_id: ${r.shellId}`,
