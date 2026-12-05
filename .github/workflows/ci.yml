@@ -479,6 +479,7 @@ jobs:
           packages/core/src/engine/request-context-sizes.test.ts
           packages/core/src/engine/rollover-context.test.ts
           packages/core/src/engine/run-context-ledger-mcp-health.test.ts
+          packages/core/src/engine/run-context-ledger-repack.test.ts
           packages/core/src/engine/run-context-ledger-scope.test.ts
           packages/core/src/engine/run-context-ledger-snapshot-only.test.ts
           packages/core/src/engine/run-context.test.ts
@@ -488,9 +489,8 @@ jobs:
           packages/core/src/engine/tool-cache-cycle.test.ts
           packages/core/src/engine/turn-loop-context-limit.test.ts
           packages/core/src/engine/turn-loop-context-notes.test.ts
+          packages/core/src/engine/turn-loop-run-context.test.ts
           packages/core/src/engine/turn-loop-usage-cache.test.ts
-          packages/core/src/engine/turn-loop-volatile-prefix.test.ts
-          packages/core/src/engine/volatile-context-tail.test.ts
       - name: test core plugins in their own Bun process
         if: matrix.shard == 'core-rest'
         run: bun scripts/test-directory-batches.ts packages/core/src/plugins
