@@ -4,7 +4,7 @@
     "kind": "self-contained",
     "status": "excluded",
     "reason": "Can spawn another agent, so an external runtime could recurse into itself, nest approvals, and escape concurrency/budget limits (§12.5). Unlike Bash or Browser, this is not a permission question: the recursion has no owner and no budget to charge, so exposing it would need a nesting model first.",
-    "contractFingerprint": "18b26b20ecb2cc8d79b97bb9067aebfb8498bcebf352238fdc1cb005f425a5ca"
+    "contractFingerprint": "259ae29eb708b0e34db1177c4c2cc4e2ff72f286938510006af4bdaa3771d11a"
   },
   {
     "tool": "Bash",
@@ -65,7 +65,7 @@
     "kind": "self-contained",
     "status": "exposed",
     "reason": "Delegates one bounded task to an installed Codex/Claude CLI. External sessions may detach it only when the Desktop host promises to drain the completion queue and inject a continuation into the same Session; other hosts fail closed and require foreground execution. The child CLI does not inherit this host bridge, which bounds nesting at one level; the outer call still requires the normal DriveAgent approval.",
-    "contractFingerprint": "ad1e57621ac0c07bda3e60e740f2df0249cfca9f9fdcbc0a0359ebe5a3c5d8c6"
+    "contractFingerprint": "d5a9b5e9fcdad154c35dbdfc42df55eba61de451fc0f91de17f80b99f8bad9d1"
   },
   {
     "tool": "DriveAgentJobs",

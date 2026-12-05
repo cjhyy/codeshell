@@ -362,7 +362,8 @@ function isResultPayload(value: unknown): value is ResultPayload {
 function validObservedResult(payload: ResultPayload): boolean {
   if (!payload.workRef || payload.workRef.length > 750) return false;
   const target = readBackgroundWaitRef(payload.workRef);
-  return target?.id === payload.workId && target.kind === "shell" && payload.workKind === "shell";
+  const kind = { shell: "shell", agent: "subagent", video: "job", cc: "job" } as const;
+  return target?.id === payload.workId && target.kind === kind[payload.workKind];
 }
 
 function isWakeableResult(item: NotificationEnvelope): item is ResultEnvelope {

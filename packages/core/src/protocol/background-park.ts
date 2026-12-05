@@ -1,14 +1,13 @@
 import { logger } from "../logging/logger.js";
 import { resolve } from "node:path";
-import { backgroundShellManager } from "../runtime/background-shell.js";
 import {
-  readBackgroundWaitRef,
   resolveBackgroundWait,
   type BackgroundWaitSnapshot,
   type PrepareBackgroundPark,
 } from "../runtime/background-wait.js";
 import { BackgroundParkLedger, type ParkRecord } from "../session/background-park-ledger.js";
 import type { NotificationQueue } from "../tool-system/builtin/agent-notifications.js";
+import { readLiveObservedBackgroundWait } from "../tool-system/builtin/background-wait.js";
 
 /** The serialized queue checks the lease again immediately before provider dispatch. */
 export interface ParkDelivery {
@@ -158,14 +157,15 @@ export class BackgroundParkHost {
         work_ref: reference,
         status: receipt.status,
         ...(receipt.exitCode !== undefined ? { exit_code: receipt.exitCode } : {}),
+        ...(receipt.signal ? { signal: receipt.signal } : {}),
       };
     }
-    const target = readBackgroundWaitRef(reference);
-    const live =
-      target?.kind === "shell"
-        ? backgroundShellManager.waitSnapshot(target.id, sessionId)
-        : undefined;
-    return live?.work_ref === reference ? live : { work_ref: reference, status: "unavailable" };
+    return (
+      readLiveObservedBackgroundWait(sessionId, reference) ?? {
+        work_ref: reference,
+        status: "unavailable",
+      }
+    );
   }
 
   private schedule(sessionId: string, time: number): void {
