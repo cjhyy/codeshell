@@ -8,10 +8,26 @@ breaking.
 
 ## [Unreleased]
 
+## [0.12.0]
+
+### Added
+
+- Desktop code review can review a patch in batches in a separate read-only session. Findings link to the lines in the reviewed patch, and a repair can be checked against the updated patch.
+- Web can start one-shot cloud tasks. Authorized GitHub events and configured schedules can also start tasks. Finished tasks retain their results and logs after the container is removed.
+- MCP can request structured form replies or ask permission to open an authorization page. The native runtime updates the available tools when a server reports changes.
+- On iOS and Android, demo mode is available before pairing. Pairing help is available before granting camera access.
+
+### Changed
+
+- macOS builds are signed with Apple Developer ID and notarized for Apple Silicon and Intel. Follow the current installation instructions when upgrading from an older signing identity. Enable Computer Use again in Settings if you use it after upgrading.
+- Desktop Workbench can take over and manage a Claude Code or Codex room. It shows when a disconnected runtime leaves the delivery status of a message unknown.
+- Web registration needs a username and password. Profile settings show active sessions and login methods. Administrators can see registrations in the past seven days on compatible Account services.
+- Mobile 1.0.1 adds a browser entry for account relay, limits HTTP pairing to local addresses, and saves pairing credentials for the exact Host origin. Scan a new pairing code once when upgrading.
 - The self-hosted Docker image includes the Host workspace and locked dependency patches.
-- On iOS and Android, reconnecting preserves the selected conversation. Retrying an unconfirmed send reuses its message ID, and late acknowledgements preserve later edits. Pairing help is available before granting camera access.
-- Web registration now needs only a username and password. Profile settings show active sessions and login methods. Administrators can see registrations in the past seven days on compatible Account services.
-- Mobile 1.0.1 adds a browser entry for account relay, limits HTTP pairing to local addresses, and namespaces saved pairing credentials by the exact Host origin. Scan a new pairing code once when upgrading.
+
+### Fixed
+
+- On iOS and Android, reconnecting preserves the selected conversation. Retrying an unconfirmed send reuses its message ID, and late acknowledgements preserve later edits.
 
 ## [0.12.0-rc.6] - 2026-12-04
 
