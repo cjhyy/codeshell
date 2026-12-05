@@ -11,6 +11,7 @@ import {
   cleanupLegacyLinkConnectionsOnline,
   previewLegacyLinkCleanup,
 } from "./legacy-cleanup.js";
+import { LinkExecutionFence } from "./execution-fence.js";
 import { allowsLinkAction } from "./authority.js";
 
 const roots: string[] = [];
@@ -276,4 +277,26 @@ test("offline removal preserves encrypted remote tokens for a later Host with th
   expect(offline.claimRemoteLinkRetirement(Date.now())).toBeUndefined();
   const restored = new CredentialStore(f.root, cipher, join(f.root, "user"));
   expect(restored.claimRemoteLinkRetirement(Date.now())?.credential.secret).toBe(remote().secret);
+});
+
+
+test("Link cleanup waits for earlier actions and fences only selected connections", async () => {
+  const fence = new LinkExecutionFence();
+  const release = fence.admit("selected")!;
+  let drained = false;
+  const cleanup = fence.exclusive(["selected"], async (pending) => {
+    await pending;
+    drained = true;
+  });
+  expect(fence.admit("selected")).toBeUndefined();
+  const unrelated = fence.admit("other");
+  expect(unrelated).toBeDefined();
+  expect(drained).toBe(false);
+  release();
+  await cleanup;
+  expect(drained).toBe(true);
+  const resumed = fence.admit("selected");
+  expect(resumed).toBeDefined();
+  resumed?.();
+  unrelated?.();
 });

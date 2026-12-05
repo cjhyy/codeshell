@@ -39,6 +39,7 @@ interface McpServer {
   credentialRef?: string;
   /** Codex-style toggle. Absent/true = on; only false disables. */
   enabled?: boolean;
+  required?: boolean;
   /** Exact raw MCP tool-name policy. Deny is applied after allow. */
   allowedTools?: string[];
   disabledTools?: string[];
@@ -60,6 +61,7 @@ interface McpServer {
  *  MCPServerOverride). command/args/url/transport are intentionally absent. */
 const MCP_OVERRIDE_FIELDS = [
   "enabled",
+  "required",
   "allowedTools",
   "disabledTools",
   "env",
@@ -1153,6 +1155,7 @@ function McpEditor({ initial, existingNames, mode = "full", onCancel, onSave }: 
   const [headersText, setHeadersText] = useState(envOrHeadersToText(initial?.headers, ": "));
   const [bearerEnvVar, setBearerEnvVar] = useState(initial?.bearerTokenEnvVar ?? "");
   const [credentialRef, setCredentialRef] = useState(initial?.credentialRef ?? "");
+  const [required, setRequired] = useState(initial?.required === true);
   const [allowedToolsText, setAllowedToolsText] = useState(envNamesToText(initial?.allowedTools));
   const [disabledToolsText, setDisabledToolsText] = useState(
     envNamesToText(initial?.disabledTools),
@@ -1172,6 +1175,7 @@ function McpEditor({ initial, existingNames, mode = "full", onCancel, onSave }: 
       Boolean(initial?.bearerTokenEnvVar) ||
       Boolean(initial?.credentialRef) ||
       Boolean(initial?.envHeaders && Object.keys(initial.envHeaders).length) ||
+      initial?.required === true ||
       initial?.allowedTools !== undefined ||
       Boolean(initial?.disabledTools?.length),
   );
@@ -1386,6 +1390,7 @@ function McpEditor({ initial, existingNames, mode = "full", onCancel, onSave }: 
           name: trimmedName,
           transport,
           enabled: initial?.enabled,
+          required: required || undefined,
           allowedTools,
           disabledTools,
           ...(isStdio
@@ -1403,6 +1408,7 @@ function McpEditor({ initial, existingNames, mode = "full", onCancel, onSave }: 
           name: trimmedName,
           transport,
           enabled: initial?.enabled,
+          required: required || undefined,
           allowedTools,
           disabledTools,
           ...(isStdio
@@ -1550,6 +1556,20 @@ function McpEditor({ initial, existingNames, mode = "full", onCancel, onSave }: 
               {t("settingsX.mcp.toolPolicyDesc")}
             </p>
           </div>
+          <label className="flex items-start gap-2 text-sm md:col-span-2">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={required}
+              onChange={(event) => setRequired(event.target.checked)}
+            />
+            <span>
+              {t("settingsX.mcp.requiredLabel")}
+              <span className="block text-xs text-muted-foreground">
+                {t("settingsX.mcp.requiredHint")}
+              </span>
+            </span>
+          </label>
           <label className="flex flex-col gap-1.5 text-sm [&>span]:text-muted-foreground [&_textarea]:rounded-sm [&_textarea]:border [&_textarea]:bg-transparent [&_textarea]:px-2 [&_textarea]:py-1.5">
             <span>{t("settingsX.mcp.allowedToolsLabel")}</span>
             <Textarea

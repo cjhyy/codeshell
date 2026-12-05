@@ -87,6 +87,7 @@ export function wirePetNotices(deps: PetNoticeWiringDeps): PetNoticeWiring {
   const outlets = createNoticeOutlets({
     gateway: deps.gateway,
     outbox: deps.outbox,
+    notifyPhone: deps.notifyPhone,
     notifyDesktop: (input) => deps.notifyDesktop(input),
     log,
   });

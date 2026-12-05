@@ -30,7 +30,7 @@ RUN bun install --frozen-lockfile --ignore-scripts --production \
       --filter '@cjhyy/code-shell-server' \
       --filter '@cjhyy/code-shell-link'
 
-FROM node:22-bookworm-slim AS runtime
+FROM node:22-bookworm-slim AS runtime-base
 RUN apt-get -o Acquire::Retries=3 update \
     && apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
       ca-certificates git openssh-client curl ffmpeg ripgrep \
@@ -61,6 +61,12 @@ COPY packages/coding/THIRD_PARTY_NOTICES.md packages/coding/THIRD_PARTY_NOTICES.
 ENV NODE_ENV=production
 USER node
 WORKDIR /workspace
+# Build with --target one-shot-task for the disposable task controller.
+FROM runtime-base AS one-shot-task
+ENV CODE_SHELL_HOME=/data/home/.code-shell
+ENTRYPOINT ["node", "/opt/codeshell/packages/server/dist/bin/code-shell-one-shot.js"]
+
+FROM runtime-base AS runtime
 VOLUME ["/data", "/workspace"]
 EXPOSE 8790
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \

@@ -5,6 +5,8 @@ export {
   startProjectControlServer,
   type ProjectControlServerOptions,
 } from "./project-runtime/control-server.js";
+export { oneShotTasksFromEnvironment } from "./project-runtime/one-shot-config.js";
+export type { OneShotTaskConfig } from "./project-runtime/one-shot.js";
 export { CLOUD_MANAGEMENT_AUTHORITY_VERSION } from "./project-runtime/cloud-account-auth.js";
 export { CLOUD_BROWSER_AUTHORITY_VERSION } from "./project-runtime/cloud-browser-auth.js";
 export {

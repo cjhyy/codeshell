@@ -57,6 +57,8 @@ const expectedRuntimeExportsByPartition = {
     "previewLegacyLinkCleanup",
     "cleanupLegacyLinkConnections",
     "cleanupLegacyLinkConnectionsOnline",
+    "disableLegacyLinks",
+    "linkExecutionFence",
   ],
   "model-request-boundary": [
     "ModelRequestKeyStore",
@@ -666,6 +668,7 @@ describe("core public/internal export contract", () => {
     const operations = await import("./index.operations.js");
     const expected = [
       "GITHUB_OPERATION_CONFLICT_SCOPE",
+      "OperationErrorBudget",
       "ScopedRunLedger",
       "isOperationLedgerRequest",
       "readProtectedOperationKey",

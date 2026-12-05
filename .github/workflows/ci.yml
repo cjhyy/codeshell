@@ -61,6 +61,10 @@ jobs:
           assert.equal(asset.status, 200);
           assert.match(asset.headers.get("content-type") ?? "", /javascript/);
           JS
+      - name: Verify one-shot Docker completion and cancellation
+        run: |
+          docker build --target one-shot-task --tag codeshell-one-shot:ci .
+          node scripts/smoke-one-shot-docker.mjs codeshell-one-shot:ci
 
   guards:
     name: guards (engine-bypass + lint)

@@ -1,5 +1,6 @@
 import type { ChannelRunLifecycle } from "./channel.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import {
   chmodSync,
@@ -16,11 +17,12 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import {
-  ActivityTypes,
-  CloudAdapter,
-  ConfigurationBotFrameworkAuthentication,
-  TurnContext,
-} from "botbuilder";
+  PUBLIC,
+  stripMentionsText,
+  type ConversationReference,
+  type IMessageActivity,
+} from "@microsoft/teams.api";
+import { App } from "@microsoft/teams.apps";
 import type { ChannelMessageHandler, OutgoingMessage, WebhookChannelAdapter } from "./channel.js";
 import { BUILTIN_CHANNEL_CAPABILITIES } from "./channel.js";
 import { formatOutgoingMarkdown, waitForAbort } from "./lifecycle.js";
@@ -44,33 +46,53 @@ export class TeamsAdapter implements WebhookChannelAdapter {
   readonly capabilities = BUILTIN_CHANNEL_CAPABILITIES.teams;
   readonly combinesTextAndAttachmentsAtomically = true;
   readonly webhookPath = "/webhooks/teams";
-  private readonly adapter: CloudAdapter;
-  private readonly appId: string;
-  private readonly contexts = new Map<string, TurnContext>();
-  private readonly references = new Map<
-    string,
-    ReturnType<typeof TurnContext.getConversationReference>
-  >();
+  private readonly app: App;
+  private initialization?: Promise<void>;
+  private readonly turn = new AsyncLocalStorage<{
+    handler: ChannelMessageHandler;
+    reference?: ConversationReference;
+  }>();
+  private readonly references = new Map<string, ConversationReference>();
   private readonly statePath?: string;
 
   constructor(config: TeamsAdapterConfig) {
-    this.appId = config.appId;
     this.statePath = config.statePath;
-    const authentication = new ConfigurationBotFrameworkAuthentication({
-      MicrosoftAppType: config.appType ?? "MultiTenant",
-      MicrosoftAppId: config.appId,
-      MicrosoftAppPassword: config.appPassword,
-      ...(config.tenantId ? { MicrosoftAppTenantId: config.tenantId } : {}),
+    const appId = config.appId.trim();
+    const mode = (config.appType ?? "MultiTenant").toLowerCase();
+    const managed = mode === "userassignedmsi";
+    if (!managed && mode !== "multitenant" && mode !== "singletenant") {
+      throw new Error("Unsupported Teams app type");
+    }
+    if (!appId || (!managed && !config.appPassword?.trim())) {
+      throw new Error("Teams requires an explicit app identity");
+    }
+    const tenantId = mode === "multitenant" ? PUBLIC.loginTenant : config.tenantId?.trim();
+    if (!tenantId) throw new Error("Teams requires a tenant ID for this app type");
+    this.app = new App({
+      clientId: appId,
+      clientSecret: managed ? "" : config.appPassword,
+      managedIdentityClientId: managed ? appId : undefined,
+      tenantId,
+      cloud: PUBLIC,
+      serviceUrl: "https://smba.trafficmanager.net/teams",
+      messagingEndpoint: this.webhookPath,
+      skipAuth: false,
     });
-    this.adapter = new CloudAdapter(authentication);
+    if (this.app.credentials?.clientId !== appId) throw new Error("Teams identity unavailable");
+    // The SDK invokes this callback only after checking the Bot Framework service token.
+    this.app.server.onRequest = async ({ body }) => {
+      if (body.type === "message") await this.receive(body as IMessageActivity);
+      return { status: 200 };
+    };
     this.loadReferences();
   }
 
-  run(
+  async run(
     _handler: ChannelMessageHandler,
     signal: AbortSignal,
     lifecycle?: ChannelRunLifecycle,
   ): Promise<void> {
+    await (this.initialization ??= this.app.initialize());
     lifecycle?.ready();
     return waitForAbort(signal);
   }
@@ -93,77 +115,96 @@ export class TeamsAdapter implements WebhookChannelAdapter {
       sendResponse(response, 400, "Invalid JSON");
       return;
     }
-    await this.adapter.process(
-      { method: request.method, headers: request.headers, body },
-      new BotFrameworkResponse(response),
-      async (context) => {
-        const activity = context.activity;
-        const target = activity.conversation?.id;
-        const senderId = activity.from?.id;
-        if (activity.type !== ActivityTypes.Message || !target || !senderId) return;
-        const text = activity.text
-          ? TurnContext.removeRecipientMention(activity).trim() || activity.text
-          : "";
-        const attachments = (activity.attachments ?? []).flatMap((attachment, index) => {
-          const contentType = attachment.contentType?.toLowerCase() ?? "";
-          if (
-            contentType.startsWith("application/vnd.microsoft.card.") ||
-            contentType === "text/html"
-          ) {
-            return [];
-          }
-          const downloadInfo =
-            contentType === "application/vnd.microsoft.teams.file.download.info" &&
-            attachment.content &&
-            typeof attachment.content === "object"
-              ? (attachment.content as {
-                  downloadUrl?: string;
-                  fileType?: string;
-                  uniqueId?: string;
-                })
-              : undefined;
-          const url = downloadInfo?.downloadUrl ?? attachment.contentUrl;
-          if (!url) return [];
-          const mimeType =
-            downloadInfo?.fileType && downloadInfo.fileType.includes("/")
-              ? downloadInfo.fileType
-              : contentType === "application/vnd.microsoft.teams.file.download.info"
-                ? undefined
-                : attachment.contentType;
-          const id = downloadInfo?.uniqueId ?? `${activity.id ?? target}:${index}`;
-          return [
-            remoteAttachment({
-              id,
-              kind: mediaKind(mimeType, attachment.name),
-              name: safeAttachmentName(attachment.name, `teams-${id}`),
-              mimeType,
-              url,
-            }),
-          ];
-        });
-        if (!text && attachments.length === 0) return;
-        this.references.set(target, TurnContext.getConversationReference(activity));
-        this.saveReferences();
-        this.contexts.set(target, context);
-        try {
-          await handler({
-            channel: this.channel,
-            target,
-            senderId,
-            isDirectMessage: activity.conversation.conversationType === "personal",
-            text,
-            ...(activity.id ? { messageId: activity.id } : {}),
-            ...(attachments.length > 0 ? { attachments } : {}),
-          });
-        } finally {
-          this.contexts.delete(target);
-        }
-      },
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      sendResponse(response, 400, "Invalid activity");
+      return;
+    }
+    await (this.initialization ??= this.app.initialize());
+    const { status, body: result } = await this.turn.run({ handler }, () =>
+      this.app.server.handleRequest({
+        headers: { authorization: request.headers.authorization ?? "" },
+        body,
+      }),
+    );
+    sendResponse(
+      response,
+      status,
+      result === undefined ? "" : JSON.stringify(result),
+      "application/json",
     );
   }
 
+  private async receive(activity: IMessageActivity): Promise<void> {
+    const turn = this.turn.getStore();
+    if (!turn) throw new Error("Teams activity received outside a webhook request");
+    const target = activity.conversation?.id;
+    const senderId = activity.from?.id;
+    if (!target || !senderId || !activity.recipient?.id || !activity.serviceUrl) return;
+    const reference: ConversationReference = {
+      channelId: activity.channelId,
+      serviceUrl: activity.serviceUrl,
+      activityId: activity.id,
+      conversation: activity.conversation,
+      user: activity.from,
+      bot: activity.recipient,
+      locale: activity.locale,
+    };
+    if (!validTeamsConversationReference(target, reference)) return;
+    const text =
+      stripMentionsText(activity, { accountId: activity.recipient.id }) || activity.text || "";
+    const attachments = (activity.attachments ?? []).flatMap((attachment, index) => {
+      const contentType = attachment.contentType?.toLowerCase() ?? "";
+      if (
+        contentType.startsWith("application/vnd.microsoft.card.") ||
+        contentType === "text/html"
+      ) {
+        return [];
+      }
+      const downloadInfo =
+        contentType === "application/vnd.microsoft.teams.file.download.info" &&
+        attachment.content &&
+        typeof attachment.content === "object"
+          ? (attachment.content as {
+              downloadUrl?: string;
+              fileType?: string;
+              uniqueId?: string;
+            })
+          : undefined;
+      const url = downloadInfo?.downloadUrl ?? attachment.contentUrl;
+      if (!url) return [];
+      const mimeType =
+        downloadInfo?.fileType && downloadInfo.fileType.includes("/")
+          ? downloadInfo.fileType
+          : contentType === "application/vnd.microsoft.teams.file.download.info"
+            ? undefined
+            : attachment.contentType;
+      const id = downloadInfo?.uniqueId ?? `${activity.id ?? target}:${index}`;
+      return [
+        remoteAttachment({
+          id,
+          kind: mediaKind(mimeType, attachment.name),
+          name: safeAttachmentName(attachment.name, `teams-${id}`),
+          mimeType,
+          url,
+        }),
+      ];
+    });
+    if (!text && attachments.length === 0) return;
+    turn.reference = reference;
+    this.references.set(target, reference);
+    this.saveReferences();
+    await turn.handler({
+      channel: this.channel,
+      target,
+      senderId,
+      isDirectMessage: activity.conversation.conversationType === "personal",
+      text,
+      ...(activity.id ? { messageId: activity.id } : {}),
+      ...(attachments.length ? { attachments } : {}),
+    });
+  }
+
   async send(target: string, message: OutgoingMessage): Promise<void> {
-    const context = this.contexts.get(target);
     const text = formatOutgoingMarkdown(message.text, message.button);
     const outgoing = outgoingAttachments(message, this.capabilities.outbound.attachments);
     const maximum = this.capabilities.outbound.maxAttachmentBytes ?? 1024 * 1024;
@@ -175,20 +216,26 @@ export class TeamsAdapter implements WebhookChannelAdapter {
       contentUrl: `data:${attachment.mimeType};base64,${Buffer.from(attachment.data).toString("base64")}`,
       name: safeAttachmentName(attachment.name),
     }));
-    const activity = {
-      type: ActivityTypes.Message,
-      text,
-      ...(attachments.length > 0 ? { attachments } : {}),
-    };
-    if (context) {
-      await context.sendActivity(activity);
-      return;
-    }
-    const reference = this.references.get(target);
+    const live = this.turn.getStore()?.reference;
+    const reference = live?.conversation.id === target ? live : this.references.get(target);
     if (!reference) throw new Error(`Teams 会话 ${target} 尚无 conversation reference`);
-    await this.adapter.continueConversationAsync(this.appId, reference, async (turn) => {
-      await turn.sendActivity(activity);
-    });
+    const replyToId = reference.activityId;
+    const activities = `${reference.serviceUrl.replace(/\/+$/, "")}/v3/conversations/${encodeURIComponent(target)}/activities`;
+    await this.app.api.http.post(
+      replyToId ? `${activities}/${encodeURIComponent(replyToId)}` : activities,
+      {
+        type: "message",
+        channelId: reference.channelId,
+        serviceUrl: reference.serviceUrl,
+        from: reference.bot,
+        recipient: reference.user,
+        conversation: reference.conversation,
+        locale: reference.locale,
+        replyToId,
+        text,
+        ...(attachments.length ? { attachments } : {}),
+      },
+    );
   }
 
   private loadReferences(): void {
@@ -207,10 +254,7 @@ export class TeamsAdapter implements WebhookChannelAdapter {
         MAX_TEAMS_REFERENCES,
       )) {
         if (validTeamsConversationReference(target, reference)) {
-          this.references.set(
-            target,
-            reference as ReturnType<typeof TurnContext.getConversationReference>,
-          );
+          this.references.set(target, reference);
         }
       }
     } catch {
@@ -254,7 +298,10 @@ export class TeamsAdapter implements WebhookChannelAdapter {
   }
 }
 
-function validTeamsConversationReference(target: string, value: unknown): boolean {
+function validTeamsConversationReference(
+  target: string,
+  value: unknown,
+): value is ConversationReference {
   if (!target || target.length > 4_096 || /[\0\r\n]/u.test(target)) return false;
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   let serialized: string;
@@ -286,35 +333,4 @@ function validTeamsConversationReference(target: string, value: unknown): boolea
     !Array.isArray(conversation) &&
     (conversation as Record<string, unknown>).id === target
   );
-}
-
-class BotFrameworkResponse {
-  readonly socket: unknown;
-
-  constructor(private readonly response: ServerResponse) {
-    this.socket = response.socket;
-  }
-
-  status(code: number): this {
-    this.response.statusCode = code;
-    return this;
-  }
-
-  header(name: string, value: unknown): this {
-    this.response.setHeader(name, String(value));
-    return this;
-  }
-
-  send(...args: unknown[]): this {
-    const body = args.at(-1);
-    if (body !== undefined) {
-      this.response.write(typeof body === "string" ? body : JSON.stringify(body));
-    }
-    return this;
-  }
-
-  end(...args: unknown[]): this {
-    this.response.end(...(args as []));
-    return this;
-  }
 }

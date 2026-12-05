@@ -217,6 +217,8 @@ export type PetDispatchCommand =
       hostWake?: PetFollowUpWake;
       /** Main-only: notices queued for this IM conversation (renderer IPC rejects it). */
       pendingNotices?: PetPendingNoticeSource;
+      /** In-process callback for the admitted foreground gateway turn. */
+      onAdmitted?(): void;
       source?: {
         kind: "im-gateway";
         /** Original inbound text before a host handoff adds other context. */

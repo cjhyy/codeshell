@@ -33,6 +33,8 @@ export interface ChannelCapabilities {
      * deduplicated by the platform instead of appearing twice. Absent = false.
      */
     idempotentSend?: boolean;
+    /** Optional presence indicator for an admitted reply. */
+    typing?: boolean;
     /** Maximum complete GatewayReply text before transport-safe chunking. */
     maxTextLength?: number;
     /** Native interactive button, or a normal labelled URL rendered in text/markdown. */
@@ -56,6 +58,7 @@ function capabilities(
     proactive?: boolean;
     direct?: boolean;
     idempotentSend?: boolean;
+    typing?: boolean;
     textFormat?: "plain" | "markdown";
   } = {},
 ): ChannelCapabilities {
@@ -66,6 +69,7 @@ function capabilities(
       ...(options.textFormat && { textFormat: options.textFormat }),
       proactive: options.proactive ?? true,
       direct: options.direct ?? false,
+      ...(options.typing && { typing: true }),
       ...(options.idempotentSend ? { idempotentSend: true } : {}),
       maxTextLength: options.maxTextLength ?? 8_000,
       button,
@@ -91,6 +95,7 @@ export const BUILTIN_CHANNEL_CAPABILITIES = {
   wechat: capabilities("link", ALL_ATTACHMENT_KINDS, ALL_ATTACHMENT_KINDS, {
     direct: true,
     idempotentSend: true,
+    typing: true,
     textFormat: "plain",
   }),
   matrix: capabilities("link", ALL_ATTACHMENT_KINDS, ALL_ATTACHMENT_KINDS, { direct: true }),
@@ -225,6 +230,7 @@ export interface ChannelAdapter {
     signal: AbortSignal,
     lifecycle?: ChannelRunLifecycle,
   ): Promise<void>;
+  setTyping?(target: string, on: boolean): Promise<void>;
   send(target: string, message: OutgoingMessage, options?: ChannelSendOptions): Promise<void>;
 }
 

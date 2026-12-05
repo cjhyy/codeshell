@@ -12,6 +12,7 @@ export type MimiGatewayInput = Pick<PetChatControlRequest, "message" | "origin">
   attachments: InputAttachmentMeta[];
   handoff?: string;
   referencedTaskId?: string;
+  typingRequestId?: string;
 };
 export interface MimiGatewayNative {
   submitted(event: Extract<PetChatEvent, { kind: "user-submitted" }>): void;
