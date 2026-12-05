@@ -84,6 +84,7 @@ export function parseBrowserActionLine(
       // fetchImages(refs) / switchTab(tabId) silently no-op'd even though
       // automation-host's handler consumes them. Forward with light type guards.
       value: typeof a.value === "string" ? a.value : undefined,
+      ...(typeof a.accept === "boolean" ? { accept: a.accept } : {}),
       key: typeof a.key === "string" ? a.key : undefined,
       refs: Array.isArray(a.refs)
         ? (a.refs.filter((x) => typeof x === "string") as string[])

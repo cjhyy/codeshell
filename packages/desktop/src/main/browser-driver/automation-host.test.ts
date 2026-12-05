@@ -1,3 +1,4 @@
+import { PageDialogs } from "./page-dialogs.js";
 import { describe, expect, test, beforeEach } from "bun:test";
 import type { BrowserBridge, BrowserElement } from "@cjhyy/code-shell-core";
 import { handleBrowserAction, releaseGuest, type AutomationDeps } from "./automation-host";
@@ -365,3 +366,59 @@ describe("handleBrowserAction", () => {
 
 // The reveal decision is owned by BackgroundBrowserRuntime, which calls
 // host.show() at each takeover point; see background-runtime.test.ts.
+
+test("the exact open dialog owns one response across overlapping targets and native closes", async () => {
+  const sent: unknown[] = [];
+  let finish!: () => void;
+  const dialogs = new PageDialogs(
+    () => true,
+    async (...args) => {
+      sent.push(args);
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    },
+  );
+  const open = dialogs.interruptible(() => new Promise<void>(() => {}));
+  dialogs.opening("prompt", "Input", "https://fixture.test/local", "frame-a");
+  await expect(open).rejects.toThrow("page dialog");
+  const first = dialogs.current!;
+  expect(first.origin).toBe("https://fixture.test");
+  const reply = dialogs.answer(first.ref, true, "fixture answer");
+  expect((await dialogs.answer(first.ref, true, "again")).ok).toBe(false);
+  dialogs.opening("confirm", "Next", "https://other.test/path", "frame-b");
+  dialogs.closing("frame-a");
+  const second = dialogs.current!;
+  expect(second.ref).not.toBe(first.ref);
+  finish();
+  await reply;
+  expect(dialogs.current?.ref).toBe(second.ref);
+  expect((await dialogs.answer(first.ref, false)).ok).toBe(false);
+  expect((await dialogs.answer(second.ref, true, "bad")).ok).toBe(false);
+  expect(sent).toEqual([[true, "fixture answer", "frame-a"]]);
+  dialogs.closing("frame-b");
+  expect(dialogs.current).toBeUndefined();
+});
+
+test("an unauthorized frame and an already answered native dialog cannot receive input", async () => {
+  let attempts = 0;
+  const dialogs = new PageDialogs(
+    (origin) => origin === "https://fixture.test",
+    async () => {
+      attempts++;
+      throw Error("gone");
+    },
+  );
+  dialogs.opening("beforeunload", "private", "https://other.test/path");
+  expect(dialogs.current).toBeUndefined();
+  expect((await dialogs.answer("unknown", false)).ok).toBe(false);
+  dialogs.opening("alert", "x".repeat(3000), "https://fixture.test/");
+  const first = dialogs.current!;
+  expect(first.message.length).toBe(2048);
+  expect((await dialogs.answer(first.ref, true)).ok).toBe(false);
+  expect((await dialogs.answer(first.ref, true)).ok).toBe(false);
+  expect(dialogs.current?.ref).not.toBe(first.ref);
+  expect(attempts).toBe(1);
+  dialogs.closing();
+  expect(await dialogs.interruptible(async () => 17)).toBe(17);
+});
