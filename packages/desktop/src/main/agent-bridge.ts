@@ -122,6 +122,7 @@ import {
 } from "@cjhyy/code-shell-core";
 import {
   SessionOutputCoverageStore,
+  linkExecutionFence,
   needsIndependentOutput,
   readOutputJournal,
 } from "@cjhyy/code-shell-core/internal";
@@ -427,6 +428,7 @@ export class AgentBridge implements PetStateBridge {
   private credentialSnapshotRevision = 0;
   private credentialInputs?: WorkerCredentialInputs;
   private readonly localOAuthLinkActions = new Map<string | number, AbortController>();
+  private readonly linkCleanupDrains = new Map<string, (ok: boolean) => void>();
   private localOAuthLinkEpoch = 0;
   private readonly credentialSnapshotCwds = new Set<string>();
   private readonly quickChatForkRouter: QuickChatForkRouter | null;
@@ -1351,6 +1353,8 @@ export class AgentBridge implements PetStateBridge {
     this.modelRequestSigner?.dispose?.();
     for (const controller of this.localOAuthLinkActions.values()) controller.abort();
     this.localOAuthLinkActions.clear();
+    for (const settle of this.linkCleanupDrains?.values() ?? []) settle(false);
+    this.linkCleanupDrains?.clear();
   }
 
   private maybeHandleCredentialAccessMessage(
@@ -1365,6 +1369,11 @@ export class AgentBridge implements PetStateBridge {
         }
       | undefined;
     if (parsed === undefined) return false;
+    if (parsed.method === "desktop/linkCleanupDrained") {
+      const { token, ok } = parsed.params ?? {};
+      if (typeof token === "string") this.linkCleanupDrains.get(token)?.(ok === true);
+      return true;
+    }
     if (
       parsed.method !== "desktop/credentialResolve" &&
       parsed.method !== "desktop/credentialMaterializeCookie" &&
@@ -1392,7 +1401,18 @@ export class AgentBridge implements PetStateBridge {
     };
     void (async () => {
       let reply: RemoteLinkActionReply;
+      let leaveLink: (() => void) | undefined;
       try {
+        if (
+          parsed.method === "desktop/remoteLinkAction" ||
+          parsed.method === "desktop/localOAuthLinkAction" ||
+          parsed.method === "desktop/mcpLinkAction"
+        ) {
+          const credentialId = parsed.params?.id;
+          if (typeof credentialId !== "string") throw new Error("Missing Link connection");
+          leaveLink = linkExecutionFence.admit(credentialId);
+          if (!leaveLink) throw new Error("Link connection is being cleaned up");
+        }
         if (parsed.method === "desktop/modelRequestSign") {
           if (!this.modelRequestSigner) throw new Error("Host request signing unavailable");
           try {
@@ -1542,6 +1562,7 @@ export class AgentBridge implements PetStateBridge {
           },
         };
       }
+      leaveLink?.();
       if (
         (parsed.method === "desktop/localOAuthLinkAction" ||
           parsed.method === "desktop/mcpLinkAction" ||
@@ -2134,6 +2155,48 @@ export class AgentBridge implements PetStateBridge {
       this.credentialSnapshotRevision,
       true,
     );
+  }
+
+  async drainLinkCleanup(ids: readonly string[]): Promise<void> {
+    if (!this.core.hasLiveWorker() || !ids.length) return;
+    const token = randomUUID();
+    const generation = this.workerGeneration();
+    const inputs = (this.credentialInputs ??= new WorkerCredentialInputs());
+    let resolve!: (ok: boolean) => void;
+    const promise = new Promise<boolean>((done) => {
+      resolve = done;
+    });
+    const timeout = setTimeout(() => resolve(false), 45_000);
+    this.linkCleanupDrains.set(token, resolve);
+    try {
+      const sent = inputs.snapshot(
+        generation,
+        () => this.buildLatestCredentialSnapshot(),
+        (credentials) => {
+          if (
+            !this.core.hasLiveWorker() ||
+            this.workerGeneration() !== generation ||
+            !this.core.sendLine(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                method: "desktop/linkCleanupDrain",
+                params: { token, ids, credentials },
+              }),
+            )
+          )
+            resolve(false);
+        },
+      );
+      if (
+        !(await Promise.race([promise, sent.then(() => promise)])) ||
+        this.workerGeneration() !== generation
+      ) {
+        throw new Error("The current worker did not finish draining the Link connections");
+      }
+    } finally {
+      clearTimeout(timeout);
+      this.linkCleanupDrains.delete(token);
+    }
   }
 
   /**

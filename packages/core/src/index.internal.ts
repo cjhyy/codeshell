@@ -217,8 +217,10 @@ export {
   previewLegacyLinkCleanup,
   cleanupLegacyLinkConnections,
   cleanupLegacyLinkConnectionsOnline,
+  disableLegacyLinks,
   type LegacyLinkCleanupEntry,
 } from "./links/legacy-cleanup.js";
+export { linkExecutionFence } from "./links/execution-fence.js";
 export { createOperationHookHost } from "./links/operation-hook-host.js";
 export { createConstrainedDockerProcessHost } from "./runtime/constrained-process/docker.js";
 export type {

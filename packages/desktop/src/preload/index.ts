@@ -1526,6 +1526,7 @@ contextBridge.exposeInMainWorld("codeshell", {
     logout: (credentialId: string) => ipcRenderer.invoke("mcpOAuth:logout", credentialId),
   },
   links: {
+    cleanupLegacy: () => ipcRenderer.invoke("links:cleanupLegacy"),
     authorizationStart: (cwd: string, requestId: string, input: unknown, authModeId: string) =>
       ipcRenderer.invoke("links:authorizationStart", cwd, requestId, input, authModeId),
     authorizationGet: (cwd: string, id: string) =>
