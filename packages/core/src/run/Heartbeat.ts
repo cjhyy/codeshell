@@ -9,18 +9,10 @@
  * Content: JSON { pid, timestamp, runId }
  */
 
-import {
-  closeSync,
-  constants,
-  existsSync,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  unlinkSync,
-} from "node:fs";
+import { existsSync, lstatSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
+import { readBoundedRegularFile } from "../utils/bounded-file.js";
 import { writeFileAtomic } from "../utils/file-mutex.js";
 import { assertSafeRunId } from "./ids.js";
 
@@ -105,15 +97,9 @@ export class Heartbeat {
       return null;
     }
     if (!existsSync(filePath)) return null;
-    let fd: number | undefined;
     try {
-      const entry = lstatSync(filePath);
-      if (entry.isSymbolicLink() || !entry.isFile() || entry.size > MAX_HEARTBEAT_BYTES)
-        return null;
-      fd = openSync(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-      const opened = fstatSync(fd);
-      if (!opened.isFile() || opened.size > MAX_HEARTBEAT_BYTES) return null;
-      const value = JSON.parse(readFileSync(fd, "utf-8")) as Partial<HeartbeatData>;
+      const data = readBoundedRegularFile(filePath, MAX_HEARTBEAT_BYTES).toString("utf8");
+      const value = JSON.parse(data) as Partial<HeartbeatData>;
       if (
         value.runId !== runId ||
         !Number.isSafeInteger(value.pid) ||
@@ -126,8 +112,6 @@ export class Heartbeat {
       return value as HeartbeatData;
     } catch {
       return null;
-    } finally {
-      if (fd !== undefined) closeSync(fd);
     }
   }
 

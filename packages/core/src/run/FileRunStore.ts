@@ -13,7 +13,6 @@
 import {
   mkdirSync,
   existsSync,
-  readFileSync,
   appendFileSync,
   closeSync,
   chmodSync,
@@ -28,6 +27,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
+import { readBoundedRegularFile } from "../utils/bounded-file.js";
 import { writeFileAtomic } from "../utils/file-mutex.js";
 import type { RunStore } from "./RunStore.js";
 import { assertSafeRunFileId, assertSafeRunId } from "./ids.js";
@@ -94,21 +94,12 @@ export class FileRunStore implements RunStore {
   private readJson<T>(filePath: string): T | null {
     if (!existsSync(filePath)) return null;
     this.assertRealDirectory(dirname(filePath));
-    let fd: number | undefined;
-    try {
-      const entry = lstatSync(filePath);
-      if (entry.isSymbolicLink() || !entry.isFile() || entry.size > MAX_RUN_JSON_BYTES) {
-        throw new Error(`Run JSON is not a bounded regular file: ${filePath}`);
-      }
-      fd = openSync(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-      const opened = fstatSync(fd);
-      if (!opened.isFile() || opened.size > MAX_RUN_JSON_BYTES) {
-        throw new Error(`Run JSON is not a bounded regular file: ${filePath}`);
-      }
-      return JSON.parse(readFileSync(fd, "utf-8")) as T;
-    } finally {
-      if (fd !== undefined) closeSync(fd);
-    }
+    const raw = readBoundedRegularFile(
+      filePath,
+      MAX_RUN_JSON_BYTES,
+      `Run JSON is not a bounded regular file: ${filePath}`,
+    );
+    return JSON.parse(raw.toString("utf8")) as T;
   }
 
   private assertRealDirectory(directory: string): void {
@@ -192,22 +183,11 @@ export class FileRunStore implements RunStore {
   private readJsonl<T>(filePath: string): T[] {
     if (!existsSync(filePath)) return [];
     this.assertRealDirectory(dirname(filePath));
-    let fd: number | undefined;
-    let content: string;
-    try {
-      const entry = lstatSync(filePath);
-      if (entry.isSymbolicLink() || !entry.isFile() || entry.size > MAX_RUN_JSONL_BYTES) {
-        throw new Error(`Run JSONL is not a bounded regular file: ${filePath}`);
-      }
-      fd = openSync(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-      const opened = fstatSync(fd);
-      if (!opened.isFile() || opened.size > MAX_RUN_JSONL_BYTES) {
-        throw new Error(`Run JSONL is not a bounded regular file: ${filePath}`);
-      }
-      content = readFileSync(fd, "utf-8");
-    } finally {
-      if (fd !== undefined) closeSync(fd);
-    }
+    const content = readBoundedRegularFile(
+      filePath,
+      MAX_RUN_JSONL_BYTES,
+      `Run JSONL is not a bounded regular file: ${filePath}`,
+    ).toString("utf8");
     if (!content) return [];
     const records: T[] = [];
     for (const line of content.split("\n")) {

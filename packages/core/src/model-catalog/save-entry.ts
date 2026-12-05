@@ -6,20 +6,11 @@
  * here (those go through the user's own Edit, by design).
  * See docs/superpowers/specs/2026-06-15-unified-model-catalog-design.md §7.
  */
-import {
-  chmodSync,
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { catalogEntrySchema, userCatalogFileSchema, type CatalogEntry } from "./types.js";
 import { upsertCatalogEntry } from "./upsert.js";
+import { readBoundedRegularFile } from "../utils/bounded-file.js";
 import { acquireFileLock, writeFileAtomic } from "../utils/file-mutex.js";
 
 const MAX_USER_CATALOG_BYTES = 4 * 1024 * 1024;
@@ -42,26 +33,22 @@ function pathEntry(path: string): ReturnType<typeof lstatSync> | undefined {
 }
 
 function readExistingCatalog(path: string): { raw: string; entries: CatalogEntry[] } | undefined {
-  const metadata = pathEntry(path);
-  if (!metadata) return undefined;
-  if (metadata.isSymbolicLink() || !metadata.isFile() || metadata.size > MAX_USER_CATALOG_BYTES) {
-    throw new Error("catalog must be a bounded regular file");
-  }
-  const descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  let raw: string;
   try {
-    const opened = fstatSync(descriptor);
-    if (!opened.isFile() || opened.size > MAX_USER_CATALOG_BYTES) {
-      throw new Error("catalog must be a bounded regular file");
-    }
-    const raw = readFileSync(descriptor, "utf8");
-    try {
-      const parsed = userCatalogFileSchema.safeParse(JSON.parse(raw));
-      return { raw, entries: parsed.success ? parsed.data : [] };
-    } catch {
-      return { raw, entries: [] };
-    }
-  } finally {
-    closeSync(descriptor);
+    raw = readBoundedRegularFile(
+      path,
+      MAX_USER_CATALOG_BYTES,
+      "catalog must be a bounded regular file",
+    ).toString("utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  try {
+    const parsed = userCatalogFileSchema.safeParse(JSON.parse(raw));
+    return { raw, entries: parsed.success ? parsed.data : [] };
+  } catch {
+    return { raw, entries: [] };
   }
 }
 
