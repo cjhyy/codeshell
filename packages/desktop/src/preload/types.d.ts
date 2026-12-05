@@ -1324,6 +1324,12 @@ export interface CodeshellApi
   /** Token unique to this window's renderer process (for window-unique ids). */
   windowToken: string;
   /** Start (or reattach) the pty for sessionId. */
+  ptyRemoteList(cwd?: string): Promise<import("../shared/pty.js").SharedTerminalEntry[]>;
+  ptyRemoteAttach(
+    opts: import("../shared/pty.js").TerminalCommands["pty/remoteAttach"]["input"],
+  ): Promise<import("../shared/pty.js").TerminalCommands["pty/remoteAttach"]["result"]>;
+  ptyRemoteDetach(sessionId: string): Promise<void>;
+  onPtyRemoteCatalogChanged(cb: () => void): () => void;
   ptyStart(opts: import("../shared/pty.js").PtyStartRequest): Promise<PtyStartResult>;
   /** Send user keystrokes to the shell. */
   ptyWrite(sessionId: string, data: string, reply?: boolean): Promise<void>;
@@ -2045,6 +2051,7 @@ export interface CodeshellApi
   compactSession(
     sessionId: string,
   ): Promise<{ type: "compact"; data: { before: number; after: number; strategy: string } }>;
+  readRunPermissionProfile(sessionId: string): Promise<import("@cjhyy/code-shell-core").RunPermissionProfile | null>;
   uninstallPlugin(
     pluginName: string,
     marketplaceName: string,
@@ -2563,6 +2570,7 @@ export interface CodeshellApi
     unsubscribeTranscript(roomId: string): Promise<void>;
     closeSession(roomId: string): Promise<void>;
     onTranscriptRecovery(cb: (event: { roomId: string; message: string }) => void): () => void;
+    onTranscriptResumed?(cb: (roomId: string) => void): () => void;
     onRoomMessage(cb: (env: { roomId: string; msg: unknown }) => void): () => void;
     onApprovalRequest(
       cb: (req: {

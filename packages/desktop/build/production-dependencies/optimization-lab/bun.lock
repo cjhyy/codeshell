@@ -5,15 +5,16 @@
     "": {
       "name": "@cjhyy/code-shell-capability-optimization-lab",
       "dependencies": {
-        "zod": "^3.24.2",
+        "zod": "^4.6.6",
       },
     },
   },
   "overrides": {
     "proxy-addr": "2.0.8",
     "react": "19.2.6",
+    "tar": "8.1.2",
   },
   "packages": {
-    "zod": ["zod@3.25.76", "", {}, "sha512-gzUt/qt81nXsFGKIFcC3YnfEAx5NkunCfnDlvuBSSFS02bcXu4Lmea0AFIUwbLWxWPx3d9p8S5QoaujKcNQxcQ=="],
+    "zod": ["zod@4.6.6", "", {}, "sha512-4UmzQUF5fxvfcYHlbjBmejU+w+hbDnWFx4aS8kBx7nPBHcO2SqPbpAG8snbdg+Xse4pRefR98hgjFgIMCI/UhA=="],
   }
 }

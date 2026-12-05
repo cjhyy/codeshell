@@ -133,6 +133,6 @@ export const PetSettingsSchema = z
       .optional()
       .catch(undefined),
   })
-  .default({});
+  .prefault({});
 
-export const PetNotificationSettingsSchema = PetSettingsSchema.removeDefault().shape.notifications;
+export const PetNotificationSettingsSchema = PetSettingsSchema.unwrap().shape.notifications;

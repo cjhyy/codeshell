@@ -50,6 +50,7 @@ import {
   createCodeShellRemoteCommands,
   createBoundSessionChat,
   createMimiPetChat,
+  MimiGatewayTyping,
   MIMI_MIN_CONCURRENT_MESSAGES_PER_TARGET,
   type ConfiguredChannel,
   type DesktopControlEvent,
@@ -201,6 +202,7 @@ export interface ImGatewayServiceOptions {
 }
 
 interface ActiveGateway {
+  typing: MimiGatewayTyping;
   abort: AbortController;
   task: Promise<void>;
   channels: ImGatewayChannel[];
@@ -569,10 +571,13 @@ export class ImGatewayService {
           }),
         ),
       );
-      gateway.use(createMimiPetChat({ desktop, channels: adapters }));
+      const typing = new MimiGatewayTyping();
+      abort.signal.addEventListener("abort", () => typing.close(), { once: true });
+      gateway.use(createMimiPetChat({ desktop, channels: adapters, typing }));
 
       this.lastError = undefined;
       const active: ActiveGateway = {
+        typing,
         abort,
         task: Promise.resolve(),
         channels: config.channels.map(({ channel }) => channel),
@@ -646,6 +651,10 @@ export class ImGatewayService {
       }
       throw error;
     }
+  }
+
+  admitTyping(...args: Parameters<MimiGatewayTyping["admit"]>): void {
+    this.active?.typing.admit(...args);
   }
 
   async stop(): Promise<ImGatewayStatus> {

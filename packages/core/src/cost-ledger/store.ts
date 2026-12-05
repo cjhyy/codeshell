@@ -46,6 +46,7 @@ const PURPOSES = new Set([
   "main",
   "aux_summary",
   "tool_summary",
+  "focus_summary",
   "goal_judge",
   "title",
   "context_package",
@@ -463,6 +464,7 @@ export class UsageLedger {
     query: UsageQuery = {},
     sessionScope = "default",
     sessionIds?: readonly string[],
+    visitReceipt?: (receipt: Readonly<UsageReceipt>) => void,
   ): UsageSummary {
     if (
       !query ||
@@ -562,6 +564,7 @@ export class UsageLedger {
       if (receipt.startedAt < (query.since ?? 0) || receipt.startedAt > (query.until ?? Infinity))
         continue;
       receipts.push(receipt);
+      visitReceipt?.(receipt);
     }
     return summarizeReceipts(
       receipts,

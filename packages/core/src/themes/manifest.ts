@@ -45,7 +45,7 @@ const VAR_SET = new Set<string>(THEME_VAR_NAMES);
 const HSL = /^\d+(?:\.\d+)?\s+\d+(?:\.\d+)?%\s+\d+(?:\.\d+)?%$/;
 
 const ThemeVarsSchema = z
-  .record(z.string())
+  .record(z.string(), z.string())
   .refine((vars) => Object.keys(vars).every((name) => VAR_SET.has(name)), {
     message: "unknown --cs-* variable (not in the theme whitelist)",
   })

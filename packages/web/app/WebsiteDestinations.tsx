@@ -76,6 +76,10 @@ export function WebsiteDestinations({
   const [directoryError, setDirectoryError] = React.useState("");
   const [opening, setOpening] = React.useState<string | null>(null);
   const [refresh, setRefresh] = React.useState(0);
+  const [nativeClaim, setNativeClaim] = React.useState<{ url: string; expiresAt: number } | null>(
+    null,
+  );
+  const [copyStatus, setCopyStatus] = React.useState("");
   const pendingOpen = React.useRef<AbortController | null>(null);
   const generation = React.useRef(0);
   const availableComputers = React.useRef<WebsiteComputer[]>([]);
@@ -86,6 +90,8 @@ export function WebsiteDestinations({
     pendingOpen.current?.abort();
     pendingOpen.current = null;
     setOpening(null);
+    setNativeClaim(null);
+    setCopyStatus("");
     setComputers([]);
     availableComputers.current = [];
     openingTarget.current = null;
@@ -144,13 +150,25 @@ export function WebsiteDestinations({
     };
   }, [identity, directory.state, refresh, account.request, requestedComputer]);
 
-  async function openComputer(host: WebsiteComputer) {
+  React.useEffect(() => {
+    if (!nativeClaim) return;
+    if (phone.state !== "ready") {
+      setNativeClaim(null);
+      return;
+    }
+    const timer = setTimeout(() => setNativeClaim(null), nativeClaim.expiresAt - Date.now());
+    return () => clearTimeout(timer);
+  }, [nativeClaim, phone.state]);
+
+  async function openComputer(host: WebsiteComputer, client: "browser" | "native-app" = "browser") {
     if (pendingOpen.current || !host.online || host.revoked || phone.state !== "ready") return;
     const controller = new AbortController();
     pendingOpen.current = controller;
     openingTarget.current = host;
     const epoch = generation.current;
     setOpening(host.hostId);
+    setNativeClaim(null);
+    setCopyStatus("");
     setError("");
     try {
       const proof = await requirePasskey(
@@ -163,10 +181,10 @@ export function WebsiteDestinations({
       const value = await account.request(
         `/remote-hosts/${host.hostId}/client-access`,
         "POST",
-        { client: "browser", stepUpToken: proof.stepUpToken },
+        { client, stepUpToken: proof.stepUpToken },
         controller.signal,
       );
-      const destination = websiteComputerClaim(value, host);
+      const destination = websiteComputerClaim(value, host, client);
       if (
         !controller.signal.aborted &&
         epoch === generation.current &&
@@ -179,8 +197,14 @@ export function WebsiteDestinations({
             current.online &&
             !current.revoked,
         )
-      )
-        window.location.assign(destination);
+      ) {
+        if (client === "browser") window.location.assign(destination);
+        else
+          setNativeClaim({
+            url: destination,
+            expiresAt: (value as { expiresAt: number }).expiresAt,
+          });
+      }
     } catch (cause) {
       if (!controller.signal.aborted && epoch === generation.current)
         setError(passkeyFailure(cause));
@@ -192,6 +216,42 @@ export function WebsiteDestinations({
       }
     }
   }
+
+  const nativeClaimControl = nativeClaim ? (
+    <div className="website-computer-entry-actions">
+      <button
+        className="website-button"
+        onClick={async () => {
+          if (nativeClaim.expiresAt <= Date.now()) {
+            setNativeClaim(null);
+            return;
+          }
+          try {
+            await navigator.clipboard.writeText(nativeClaim.url);
+            setNativeClaim(null);
+            setCopyStatus("已复制。请在 CodeShell 手机 App 的连接页粘贴。");
+          } catch {
+            setCopyStatus("请手动复制连接链接。");
+          }
+        }}
+      >
+        复制 App 连接链接
+      </button>
+      <button className="website-button" onClick={() => setNativeClaim(null)}>
+        关闭
+      </button>
+      {copyStatus ? (
+        <input
+          aria-label="App 连接链接"
+          value={nativeClaim.url}
+          readOnly
+          onFocus={(event) => event.currentTarget.select()}
+        />
+      ) : (
+        <p className="website-hint">链接一分钟内可用，使用一次后即失效。</p>
+      )}
+    </div>
+  ) : null;
 
   const selected = computers.find((host) => host.hostId === requestedComputer);
   const passkeySettings = websiteRouteUrl(
@@ -261,17 +321,30 @@ export function WebsiteDestinations({
                   {selected.online ? "在线" : "暂不可连接"}
                 </p>
               </div>
-              <button
-                className="website-button primary"
-                disabled={
-                  !selected.online || !!opening || phone.state !== "ready" || !!directoryError
-                }
-                onClick={() => void openComputer(selected)}
-              >
-                {opening ? "正在验证并连接…" : "使用指纹连接"}
-              </button>
+              <div className="website-computer-card-actions">
+                <button
+                  className="website-button primary"
+                  disabled={
+                    !selected.online || !!opening || phone.state !== "ready" || !!directoryError
+                  }
+                  onClick={() => void openComputer(selected)}
+                >
+                  {opening ? "正在验证并连接…" : "使用指纹连接"}
+                </button>
+                <button
+                  className="website-button"
+                  disabled={
+                    !selected.online || !!opening || phone.state !== "ready" || !!directoryError
+                  }
+                  onClick={() => void openComputer(selected, "native-app")}
+                >
+                  生成 App 连接链接
+                </button>
+              </div>
             </article>
           ) : null}
+          {nativeClaimControl}
+          {copyStatus ? <p role="status">{copyStatus}</p> : null}
           {opening ? (
             <p role="status" className="website-hint">
               请完成当前设备的身份验证，随后会打开这台电脑原有的聊天。
@@ -428,18 +501,29 @@ export function WebsiteDestinations({
                         : "暂不可连接 · 未开启远程控制或电脑离线"}
                   </p>
                 </div>
-                <button
-                  className="website-button"
-                  disabled={!host.online || host.revoked || !!opening || phone.state !== "ready"}
-                  aria-label={`连接 ${host.name}`}
-                  onClick={() => void openComputer(host)}
-                >
-                  {opening === host.hostId ? "正在连接…" : "连接电脑"}
-                </button>
+                <div className="website-computer-card-actions">
+                  <button
+                    className="website-button"
+                    disabled={!host.online || host.revoked || !!opening || phone.state !== "ready"}
+                    aria-label={`连接 ${host.name}`}
+                    onClick={() => void openComputer(host)}
+                  >
+                    {opening === host.hostId ? "正在连接…" : "连接电脑"}
+                  </button>
+                  <button
+                    className="website-button"
+                    disabled={!host.online || host.revoked || !!opening || phone.state !== "ready"}
+                    onClick={() => void openComputer(host, "native-app")}
+                  >
+                    生成 App 连接链接
+                  </button>
+                </div>
               </li>
             ))}
           </ul>
         )}
+        {nativeClaimControl}
+        {copyStatus ? <p role="status">{copyStatus}</p> : null}
         {!embedded && (
           <p className="website-hint">
             连接电脑前，请在桌面端打开“允许远程访问这台电脑”。连接时在当前设备用 Passkey

@@ -206,9 +206,11 @@ describe('mcpServers name resilience (regression: settings died on {"23":{no nam
 describe("mcpServerOverrides (plugin MCP user policy and credentials)", () => {
   it("accepts server/tool policy and env/credential supplement fields", () => {
     const parsed = SettingsSchema.parse({
+      mcpServers: { fixture: { command: "fixture", required: true } },
       mcpServerOverrides: {
         "gh:server": {
           enabled: false,
+          required: true,
           allowedTools: ["search", "read"],
           disabledTools: ["delete"],
           envVars: ["GITHUB_TOKEN"],
@@ -217,7 +219,9 @@ describe("mcpServerOverrides (plugin MCP user policy and credentials)", () => {
         },
       },
     });
+    expect(parsed.mcpServers.fixture.required).toBe(true);
     expect(parsed.mcpServerOverrides["gh:server"].enabled).toBe(false);
+    expect(parsed.mcpServerOverrides["gh:server"].required).toBe(true);
     expect(parsed.mcpServerOverrides["gh:server"].allowedTools).toEqual(["search", "read"]);
     expect(parsed.mcpServerOverrides["gh:server"].disabledTools).toEqual(["delete"]);
     expect(parsed.mcpServerOverrides["gh:server"].envVars).toEqual(["GITHUB_TOKEN"]);

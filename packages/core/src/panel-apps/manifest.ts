@@ -101,7 +101,7 @@ export const PanelAppAgentTool = z
   .object({
     name: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
     description: z.string().min(1).max(500),
-    inputSchema: z.record(z.unknown()),
+    inputSchema: z.record(z.string(), z.unknown()),
     readOnly: z.boolean().default(false),
   })
   .strict()

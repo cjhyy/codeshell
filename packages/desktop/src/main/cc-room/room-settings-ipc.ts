@@ -1,4 +1,3 @@
-import type { IpcMain } from "electron";
 import type { RoomManager } from "@cjhyy/code-shell-server/mobile-remote";
 import type { RoomModeAuthority, RoomModeRequester } from "./room-mode-authority.js";
 import type {
@@ -82,15 +81,4 @@ export async function openRoomSettings(
     permissionMode: result.mode,
     modelKey: result.modelKey ?? null,
   };
-}
-export function registerRoomSettingsIpc(
-  ipcMain: Pick<IpcMain, "handle">,
-  call: import("../desktop-host/rooms-client.js").NativeRooms["desktop"],
-) {
-  ipcMain.handle("ccRoom:settingsState", (event, roomId) =>
-    call(event, { op: "settings", roomId }),
-  );
-  ipcMain.handle("ccRoom:openSession", (event, sessionId, cwd, mode, kind, settings) =>
-    call(event, { op: "openSession", sessionId, cwd, mode, kind, settings }),
-  );
 }

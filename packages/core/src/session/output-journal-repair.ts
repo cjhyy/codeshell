@@ -13,6 +13,7 @@ import {
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
+import { stampOutputDescriptor as stamp } from "./output-journal-file-stamp.js";
 
 /** Any pending receipt is a barrier, including malformed files and symlinks. */
 export function isOutputJournalRepairPending(directory: string): boolean {
@@ -25,10 +26,6 @@ export function isOutputJournalRepairPending(directory: string): boolean {
   }
 }
 
-function stamp(fd: number): string {
-  const at = fstatSync(fd, { bigint: true });
-  return `${at.dev}:${at.ino}:${at.size}:${at.mtimeNs}:${at.ctimeNs}`;
-}
 function writeAll(fd: number, data: Buffer, position: number): void {
   let offset = 0;
   while (offset < data.length) {

@@ -8,8 +8,12 @@
  * project's sandbox config applies to that project.
  */
 import { describe, test, expect } from "bun:test";
-import { resolveSandboxConfig } from "./sandbox-config.js";
+import { resolveSandboxConfig as resolveSandboxPolicy } from "./sandbox-config.js";
 import { defaultSandboxConfig } from "../tool-system/sandbox/index.js";
+
+function resolveSandboxConfig(...args: Parameters<typeof resolveSandboxPolicy>) {
+  return resolveSandboxPolicy(...args).config;
+}
 
 // Signature: resolveSandboxConfig(config, projectSandbox, globalSandbox, headless)
 // Priority: config > project(有mode) > global(有mode) > per-run default.
@@ -35,6 +39,16 @@ describe("resolveSandboxConfig — three layers", () => {
     const r = resolveSandboxConfig(undefined, undefined, { mode: "seatbelt", network: "deny" }, false);
     expect(r.mode).toBe("seatbelt");
     expect(r.network).toBe("deny");
+  });
+
+  test("the offline shell profile bounds an explicit host configuration", () => {
+    const config = { ...defaultSandboxConfig("off"), deniedReads: ["~/.ssh"] };
+    expect(
+      resolveSandboxConfig(config, { mode: "off" }, { profile: "offline-shell" }, false),
+    ).toEqual({ ...config, mode: "auto", network: "deny", profile: "offline-shell" });
+    expect(
+      resolveSandboxConfig(undefined, { profile: "offline-shell" }, { mode: "off" }, false),
+    ).toMatchObject({ mode: "auto", network: "deny", profile: "offline-shell" });
   });
 
   test("neither project nor global set → per-run default (headless=auto, desktop=off)", () => {

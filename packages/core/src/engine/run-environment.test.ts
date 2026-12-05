@@ -22,6 +22,80 @@ const offBackend: SandboxBackend = {
 };
 
 describe("RunEnvironmentResolver", () => {
+  it("binds the managed Bash requirement and backend to the same resolved settings", async () => {
+    let managed = true;
+    const seen: unknown[] = [];
+    const resolver = new RunEnvironmentResolver({
+      config: () => ({ sandbox: defaultSandboxConfig("off") }) as EngineConfig,
+      settings: () => ({
+        get: () => ({}),
+        getForScope: (scope) =>
+          scope === "managed" && managed
+            ? { sandbox: { profile: "offline-shell" } }
+            : { sandbox: { mode: "off", network: "allow" } },
+      }),
+      credentialAccess: { envExposures: () => ({}) },
+      resolveBackend: async (config) => {
+        seen.push(config);
+        return offBackend;
+      },
+    });
+    const run = { cwd: "/repo", workspaceContext: legacySingleRootWorkspace("/repo"), sandboxMode: "off" as const };
+    const policy = resolver.resolveSandboxPolicy(run);
+    expect(policy).toMatchObject({
+      requestedMode: "off",
+      requestedNetwork: "allow",
+      managedOfflineShell: true,
+      config: { mode: "auto", network: "deny", profile: "offline-shell" },
+    });
+    managed = false;
+    await expect(resolver.resolveConfiguredSandbox(run.cwd, policy.config)).rejects.toMatchObject({
+      code: "SANDBOX_UNAVAILABLE",
+    });
+    expect(seen).toEqual([policy.config]);
+    expect((await resolver.resolve(run)).sandbox.name).toBe("off");
+  });
+
+  it("keeps an offline shell profile across project and run overrides and refreshes the cached backend", async () => {
+    let offlineEnabled = false;
+    let projectAvailable = true;
+    let calls = 0;
+    const isolated: SandboxBackend = { ...offBackend, name: "seatbelt" };
+    const resolver = new RunEnvironmentResolver({
+      config: () => ({ llm: { provider: "x", model: "m" } }) as EngineConfig,
+      settings: () => ({
+        get: () => ({}),
+        getForScope: (scope) => {
+          if (scope === "user")
+            return { sandbox: { profile: offlineEnabled ? "offline-shell" : undefined } };
+          if (!projectAvailable) throw new Error("Cannot read project settings");
+          return { sandbox: { mode: "auto", network: "deny" } };
+        },
+      }),
+      credentialAccess: { envExposures: () => ({}) },
+      resolveBackend: async (config) => {
+        calls++;
+        return config.profile ? isolated : offBackend;
+      },
+    });
+    const run = { cwd: "/repo", workspaceContext: legacySingleRootWorkspace("/repo") };
+    expect((await resolver.resolve(run)).sandbox.name).toBe("off");
+    offlineEnabled = true;
+    const effective = await resolver.resolve({ ...run, sandboxMode: "off" });
+    expect(effective.sandboxConfig).toMatchObject({
+      profile: "offline-shell",
+      mode: "auto",
+      network: "deny",
+    });
+    expect(effective.sandbox).toMatchObject({ name: "seatbelt", network: "deny" });
+    expect(calls).toBe(2);
+    projectAvailable = false;
+    expect((await resolver.resolve(run)).sandbox).toMatchObject({
+      name: "seatbelt",
+      network: "deny",
+    });
+  });
+
   it("resolves project sandbox, shallow-copies network, and caches by config/cwd", async () => {
     let calls = 0;
     const shared: SandboxBackend = { ...offBackend, name: "seatbelt" };

@@ -20,7 +20,11 @@ const ownedOnly = new Set<DesktopAgentMethod>([
 
 function scope(method: DesktopAgentMethod, p?: Record<string, unknown>): string | undefined {
   if (!p) throw new InvalidParams();
-  if (method === "agent/query" && p.type !== "compact") throw new InvalidParams();
+  if (method === "agent/query") {
+    if (p.type !== "compact" && p.type !== "permission_profile") throw new InvalidParams();
+    if (p.type === "permission_profile" && Object.keys(p).some((key) => key !== "type" && key !== "sessionId"))
+      throw new InvalidParams();
+  }
   if (
     method === "agent/configure" &&
     Object.keys(p).some(

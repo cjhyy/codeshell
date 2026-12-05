@@ -35,10 +35,16 @@ describe("engine context privacy helpers", () => {
     expect(withoutContextEvents(events)).toEqual([events[0], events[4]]);
   });
 
-  test("withoutLocalContextState drops only the hook messages", () => {
-    const state = { sessionId: "s", cwd: "/w", promptSubmitHookMessages: ["rules"] };
+  test("withoutLocalContextState drops private hook messages and permission metadata", () => {
+    const state = {
+      sessionId: "s",
+      cwd: "/w",
+      promptSubmitHookMessages: ["rules"],
+      runPermissionProfile: { eligibleTools: ["PrivateTool"] },
+    };
     expect(withoutLocalContextState(state)).toEqual({ sessionId: "s", cwd: "/w" });
     expect(state.promptSubmitHookMessages).toEqual(["rules"]);
+    expect(withoutLocalContextState({ runPermissionProfile: state.runPermissionProfile })).toEqual({});
     const plain = { sessionId: "s" };
     expect(withoutLocalContextState(plain)).toBe(plain);
     expect(withoutLocalContextState(null)).toBeNull();

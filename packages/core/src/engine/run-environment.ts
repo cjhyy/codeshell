@@ -12,10 +12,11 @@ import type { EngineRuntime } from "./runtime.js";
 import type { EngineConfig } from "./types.js";
 import { canonicalKey, canonicalPath } from "../workspace/canonical-key.js";
 import type { WorkspaceContext } from "../workspace/workspace-context.js";
+import { SandboxUnavailableError } from "../exceptions.js";
 
 type EnvironmentSettings = {
   get(): unknown;
-  getForScope(scope: "user" | "project", cwd?: string): unknown;
+  getForScope(scope: "managed" | "user" | "project", cwd?: string): unknown;
 };
 
 export interface RunEnvironmentResolverDeps {
@@ -60,41 +61,55 @@ export class RunEnvironmentResolver {
     this.resolveBackend = deps.resolveBackend ?? resolveSandboxBackend;
   }
 
-  resolveSandboxConfig(run: RunEnvironmentInput): SandboxConfig {
+  resolveSandboxPolicy(run: RunEnvironmentInput) {
     const { cwd } = run;
     const config = this.deps.config();
-    let projectSandbox: SettingsSandbox | undefined;
-    let globalSandbox: SettingsSandbox | undefined;
-    try {
-      const settings = this.deps.settings();
-      if (config.isSubAgent !== true) {
-        projectSandbox = (settings.getForScope("project", cwd) as { sandbox?: SettingsSandbox })
+    const readSandbox = (scope: "managed" | "user" | "project", path?: string) => {
+      try {
+        return (this.deps.settings().getForScope(scope, path) as { sandbox?: SettingsSandbox })
           .sandbox;
+      } catch {
+        return undefined;
       }
-      globalSandbox = (settings.getForScope("user") as { sandbox?: SettingsSandbox }).sandbox;
-    } catch {
-      // Missing settings fall through to the run default.
-    }
-    const resolved = resolveSandboxConfig(
-      config.sandbox,
-      projectSandbox,
-      globalSandbox,
-      config.headless === true,
-    );
+    };
+    const globalSandbox = readSandbox("user");
+    const projectSandbox = config.isSubAgent ? undefined : readSandbox("project", cwd);
+    const managedOfflineShell =
+      config.settingsScope !== "isolated" && readSandbox("managed")?.profile === "offline-shell";
     if (
       run.sandboxMode !== undefined &&
       !["off", "auto", "seatbelt", "bwrap"].includes(run.sandboxMode)
     )
       throw new Error("Invalid run sandboxMode");
-    return appendWorkspaceRoots(
-      run.sandboxMode === undefined ? resolved : { ...resolved, mode: run.sandboxMode },
-      run,
+    const policy = resolveSandboxConfig(
+      config.sandbox,
+      projectSandbox,
+      globalSandbox,
+      config.headless === true,
+      { mode: run.sandboxMode, managedOfflineShell },
     );
+    return { ...policy, config: appendWorkspaceRoots(policy.config, run) };
   }
 
   resolveSandbox(run: RunEnvironmentInput): Promise<SandboxBackend> {
-    const { cwd } = run;
-    const config = this.resolveSandboxConfig(run);
+    return this.resolveConfiguredSandbox(run.cwd, this.resolveSandboxConfig(run));
+  }
+
+  resolveSandboxConfig(run: RunEnvironmentInput): SandboxConfig {
+    return this.resolveSandboxPolicy(run).config;
+  }
+
+  resolveConfiguredSandbox(cwd: string, config: SandboxConfig): Promise<SandboxBackend> {
+    const pending = this.resolveCachedSandbox(cwd, config);
+    if (config.profile !== "offline-shell") return pending;
+    return pending.then((backend) => {
+      if (backend.name === "off")
+        throw new SandboxUnavailableError("auto", process.platform, "The offline shell profile requires an available OS sandbox.");
+      return backend;
+    });
+  }
+
+  private resolveCachedSandbox(cwd: string, config: SandboxConfig): Promise<SandboxBackend> {
     if (this.deps.runtime) return this.deps.runtime.resolveSandbox(config, cwd);
 
     const key = sandboxCacheKey(config, cwd);
@@ -115,8 +130,8 @@ export class RunEnvironmentResolver {
     shellEnv?: Record<string, string>;
   }> {
     const { cwd } = run;
-    const sandboxConfig = this.resolveSandboxConfig(run);
-    const backend = await this.resolveSandbox(run);
+    const { config: sandboxConfig } = this.resolveSandboxPolicy(run);
+    const backend = await this.resolveConfiguredSandbox(cwd, sandboxConfig);
     return {
       sandbox: backend.name === "off" ? backend : { ...backend, network: sandboxConfig.network },
       sandboxConfig,

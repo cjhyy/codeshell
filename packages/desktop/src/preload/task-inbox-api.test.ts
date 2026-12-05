@@ -30,12 +30,25 @@ test("task inbox bridge forwards only typed messages and cleans up event subscri
   await routed.get("session:one");
   await routed.list({ visibility: "hidden" });
   await routed.intent(intent);
+  const item = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+  await api.focusView!(item, true);
+  await api.focusSummary!(item, false);
+  await api.focusUsage!(30);
+  await api.focusSource!("session:one");
+  await api.focusSources!({ limit: 10 });
+  await api.focus!({ type: "list" });
   expect(calls).toEqual([
     ["taskInbox:list", { source: "session", limit: 200 }],
     ["taskInbox:get", "session:one"],
     ["taskInbox:act", { taskKey: "session:one", action: "cancel", expectedRevision: "r1" }],
     ["taskInbox:list", { visibility: "hidden" }],
     ["taskInbox:intent", intent],
+    ["taskInbox:intent", { type: "focus", operation: "view", input: { id: item, visible: true } }],
+    ["taskInbox:intent", { type: "focus", operation: "summary", input: { id: item, automatic: false } }],
+    ["taskInbox:intent", { type: "focus", operation: "usage", input: 30 }],
+    ["taskInbox:intent", { type: "focus", operation: "source", input: "session:one" }],
+    ["taskInbox:intent", { type: "focus", operation: "sources", input: { limit: 10 } }],
+    ["taskInbox:intent", { type: "focus", operation: "items", input: { type: "list" } }],
   ]);
   const versions: number[] = [];
   const off = api.onChanged((version) => versions.push(version));

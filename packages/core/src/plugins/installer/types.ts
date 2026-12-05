@@ -46,8 +46,8 @@ export type PluginAutomationsManifest = z.infer<typeof PluginAutomationsManifest
 
 const CodexHooksDeclaration = z.union([
   z.string(),
-  z.record(z.any()),
-  z.array(z.union([z.string(), z.record(z.any())])),
+  z.record(z.string(), z.any()),
+  z.array(z.union([z.string(), z.record(z.string(), z.any())])),
 ]);
 
 const HttpsPluginUrl = z
@@ -109,7 +109,7 @@ export const CodexPluginManifest = z
     version: z.string(),
     description: z.string().optional(),
     // string → relative path to a .mcp.json; object → inline mcpServers map
-    mcpServers: z.union([z.string(), z.record(z.any())]).optional(),
+    mcpServers: z.union([z.string(), z.record(z.string(), z.any())]).optional(),
     skills: z.string().optional(),
     agents: z.string().optional(),
     hooks: CodexHooksDeclaration.optional(),

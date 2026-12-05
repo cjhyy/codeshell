@@ -21,24 +21,24 @@ export function ActivityNavigation({
       className="flex min-w-0 shrink-0 flex-nowrap items-center gap-1 overflow-x-auto border-b border-border/70 bg-background px-3 py-2 sm:px-5"
     >
       <History size={15} aria-hidden className="mx-2 shrink-0 text-muted-foreground" />
-      {ACTIVITY_PAGES.filter((entry) => entry.page !== "task_inbox" || taskInboxEnabled).map(
-        ({ page: target, label, Icon }) => (
-          <Button
-            key={target}
-            type="button"
-            size="sm"
-            variant={target === page ? "secondary" : "ghost"}
-            aria-current={target === page ? "page" : undefined}
-            className="h-8 shrink-0 gap-1.5 rounded-lg px-2.5 text-xs"
-            onClick={() => {
-              if (target !== page) onNavigate(target);
-            }}
-          >
-            <Icon size={14} aria-hidden />
-            {t(label)}
-          </Button>
-        ),
-      )}
+      {ACTIVITY_PAGES.filter(
+        (entry) => !(entry.page === "task_inbox" || entry.page === "focus") || taskInboxEnabled,
+      ).map(({ page: target, label, Icon }) => (
+        <Button
+          key={target}
+          type="button"
+          size="sm"
+          variant={target === page ? "secondary" : "ghost"}
+          aria-current={target === page ? "page" : undefined}
+          className="h-8 shrink-0 gap-1.5 rounded-lg px-2.5 text-xs"
+          onClick={() => {
+            if (target !== page) onNavigate(target);
+          }}
+        >
+          <Icon size={14} aria-hidden />
+          {t(label)}
+        </Button>
+      ))}
     </nav>
   );
 }

@@ -156,6 +156,8 @@ export interface RegisteredTool {
   inputSchema: Record<string, unknown>;
   source: ToolSource;
   serverName?: string;
+  /** Server-supplied display label for a connection-owned tool. */
+  clientHosted?: import("./tool-system/permission.js").ClientHostedToolAuthority;
   /** Original, unprefixed MCP tool name used by per-server allow/deny policy. */
   mcpToolName?: string;
   /**
@@ -427,6 +429,7 @@ export interface SessionState {
   runActivityAt?: number;
   /** Current run's durable user-message identity; optional on historical state. */
   runId?: string;
+  runPermissionProfile?: import("./session/run-permission-profile.js").RunPermissionProfile;
   /** Sticky recovery barrier after an output persistence/budget failure. */
   outputRecoveryIncomplete?: boolean;
   /** Immutable journal header pin, committed before any output cursor is published. */
@@ -593,13 +596,8 @@ export interface ImageAttachment {
 
 export type PermissionDecision = "allow" | "deny" | "ask";
 
-export type PermissionMode =
-  | "default"
-  | "acceptEdits"
-  | "dontAsk"
-  | "bypassPermissions"
-  | "auto"
-  | "plan";
+export type PermissionMode = import("./permission-mode.js").PermissionMode;
+export type { RunPermissionProfile } from "./session/run-permission-profile.js";
 
 export interface PermissionRule {
   tool: string;
@@ -609,6 +607,7 @@ export interface PermissionRule {
 }
 
 export interface ApprovalRequest {
+  clientHosted?: true;
   /** Originating engine session. Hosts use this only to route the prompt UI. */
   sessionId?: string;
   toolName: string;
@@ -1307,6 +1306,8 @@ export interface MCPServerConfig {
    * UI toggle can flip it back on. See connectAll().
    */
   enabled?: boolean;
+  /** Stop a native Run if this enabled server fails to initialize. */
+  required?: boolean;
   /**
    * Exact MCP tool-name allowlist. Undefined exposes every discovered tool;
    * an empty list exposes none. `disabledTools` is applied afterwards.
@@ -1327,7 +1328,7 @@ export interface MCPServerConfig {
    */
   inlineImages?: boolean;
   /** Use a dedicated Run connection for user-confirmed MCP forms. */
-  elicitation?: "form";
+  elicitation?: "form" | "url" | "form-and-url";
 }
 
 /**
@@ -1341,6 +1342,8 @@ export interface MCPServerConfig {
 export interface MCPServerOverride {
   /** Per-server user policy. Allows one server to be disabled without disabling its owner plugin. */
   enabled?: boolean;
+  /** Stop a native Run if this enabled plugin server fails to initialize. */
+  required?: boolean;
   /** User policy layered over the plugin server's reviewed connection identity. */
   allowedTools?: string[];
   disabledTools?: string[];

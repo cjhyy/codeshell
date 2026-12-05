@@ -291,6 +291,9 @@ export function createDesktopHost(
       return result;
     },
     documentSignal,
+    workbenchDocumentSignal(identity: DesktopHostIdentity) {
+      return documentSignal(workbenches.assertIdentity(identity));
+    },
     onPluginJobsChanged(listener:NonNullable<DesktopHostSupervisor["pluginJobsChanged"]>){supervisor.pluginJobsChanged=listener;},
     onWechatEvent(listener: NonNullable<DesktopHostSupervisor["wechatEvent"]>) { supervisor.wechatEvent = listener; },
     remote,

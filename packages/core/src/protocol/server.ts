@@ -49,7 +49,9 @@ import {
   ErrorCodes,
   createResponse,
   createErrorResponse,
+  isNotification,
   isRequest,
+  isResponse,
 } from "./types.js";
 import type { Engine, EngineConfig, EngineResult } from "../engine/engine.js";
 import { diskDefaultsFrom } from "../engine/engine.js";
@@ -119,6 +121,8 @@ import {
   workspaceActionLoopback,
 } from "./host-action.js";
 import type { HostLoopbackOutcome, HostLoopbackRequest } from "./host-action.js";
+import { CLIENT_TOOLS_CLOSED, type ClientToolGrant } from "./client-tool-contract.js";
+import { ServerClientTools, type PreparedClientTools } from "./client-tools-server.js";
 import {
   describePluginCommands,
   expandPluginCommandBody,
@@ -298,6 +302,8 @@ function safeApprovalToolName(toolName: string): string {
 }
 
 export interface AgentServerOptions {
+  /** Enables client-declared tools on this transport and only the granted sessions. */
+  clientToolGrant?: ClientToolGrant;
   /**
    * Multi-session manager. Required for the new multi-session protocol.
    * When present, agent/run dispatches through the manager.
@@ -450,6 +456,7 @@ export class AgentServer {
     }
   >();
   private readonly approvalRouter: ApprovalRouter;
+  private readonly clientTools?: ServerClientTools;
   private approvalConnectionUnregister: (() => void) | null = null;
   private disconnected = false;
   /** Full close flushes terminal notifications before physically closing transport. */
@@ -583,8 +590,9 @@ export class AgentServer {
     this.clearActiveGoalOnDisk = options.clearActiveGoalOnDisk ?? null;
     this.workspaceBridgeEnabled = options.workspaceBridge === true;
     this.panelBridgeEnabled = options.panelBridge === true;
-    this.connectionId = options.connectionId ?? "legacy-agent-server";
-    this.strictApprovalRouting = options.connectionId !== undefined;
+    this.connectionId =
+      options.connectionId ?? (options.clientToolGrant ? nanoid() : "legacy-agent-server");
+    this.strictApprovalRouting = options.connectionId !== undefined || !!options.clientToolGrant;
     this.approvalRouter = options.approvalRouter ?? getApprovalRouter();
     if (!this.strictApprovalRouting) {
       this.approvalRouter.deregister(this.connectionId, "legacy approval host replaced");
@@ -596,6 +604,10 @@ export class AgentServer {
     }
 
     this.transport = options.transport;
+    if (options.clientToolGrant)
+      this.clientTools = new ServerClientTools(this.transport, options.clientToolGrant, (route) =>
+        this.approvalRouter.matches(route),
+      );
     this.outputPublisher = new SessionOutputPublisher(
       (sessionId) =>
         (
@@ -702,7 +714,11 @@ export class AgentServer {
 
     // Wire up incoming messages
     this.transport.onMessage((msg) => {
-      if (isRequest(msg)) {
+      if (isResponse(msg)) {
+        this.clientTools?.receive(msg);
+      } else if (isNotification(msg) && msg.method === CLIENT_TOOLS_CLOSED) {
+        this.clientTools?.close();
+      } else if (isRequest(msg)) {
         this.handleRequest(msg).catch((err) => {
           this.transport.send(
             createErrorResponse(msg.id, ErrorCodes.InternalError, (err as Error).message),
@@ -716,7 +732,10 @@ export class AgentServer {
       {
         requestApproval: (request, target, options) =>
           this.requestApprovalFromClient(request, target, undefined, options),
-        ownershipLost: (targets, reason) => this.failClosedApprovalTargets(targets, reason),
+        ownershipLost: (targets, reason) => {
+          this.clientTools?.release(targets);
+          this.failClosedApprovalTargets(targets, reason);
+        },
       },
       { claimUnownedSessions: !this.strictApprovalRouting },
     );
@@ -1685,15 +1704,27 @@ export class AgentServer {
   }
 
   private async handleRun(req: RpcRequest): Promise<void> {
+    let clientTools: PreparedClientTools | undefined;
+    if (req.params?.clientTools !== undefined) {
+      try {
+        if (!this.clientTools) throw new Error("Client tools are disabled for this connection");
+        clientTools = this.clientTools.prepare(req);
+      } catch (error) {
+        this.transport.send(
+          createErrorResponse(req.id, ErrorCodes.InvalidParams, (error as Error).message),
+        );
+        return;
+      }
+    }
     // ── ChatSessionManager path (multi-session) ──────────────────
     if (this.chatManager) {
-      return this.handleRunMulti(req);
+      return this.handleRunMulti(req, clientTools);
     }
     // ── Legacy single-engine path ────────────────────────────────
-    return this.handleRunLegacy(req);
+    return this.handleRunLegacy(req, clientTools);
   }
 
-  private async handleRunMulti(req: RpcRequest): Promise<void> {
+  private async handleRunMulti(req: RpcRequest, clientTools?: PreparedClientTools): Promise<void> {
     const cm = this.chatManager!;
     const params = (req.params ?? {}) as unknown as RunParams;
 
@@ -1865,6 +1896,7 @@ export class AgentServer {
         const leaderId = params.clientMessageId;
         const run = session.enqueueTurn(params.task, {
           ...runOptions(params, () => session.getGoal()),
+          registeredRunTools: clientTools?.(approvalRegistration.target),
           ...(params.notifySteerReady === true && typeof leaderId === "string"
             ? {
                 onSteerReady: () => {
@@ -1965,7 +1997,7 @@ export class AgentServer {
     }
   }
 
-  private async handleRunLegacy(req: RpcRequest): Promise<void> {
+  private async handleRunLegacy(req: RpcRequest, clientTools?: PreparedClientTools): Promise<void> {
     if (this.running) {
       this.transport.send(
         createErrorResponse(req.id, ErrorCodes.Overloaded, "Agent is already running"),
@@ -1989,6 +2021,7 @@ export class AgentServer {
       );
       return;
     }
+    let registeredRunTools: ReturnType<PreparedClientTools> | undefined;
     if (typeof params.sessionId === "string" && params.sessionId.length > 0) {
       const approvalRegistration = this.approvalRouter.register(
         params.sessionId,
@@ -2004,6 +2037,7 @@ export class AgentServer {
         );
         return;
       }
+      registeredRunTools = clientTools?.(approvalRegistration.target);
     }
     if (params.cwd !== undefined && (typeof params.cwd !== "string" || params.cwd.length === 0)) {
       this.transport.send(
@@ -2084,6 +2118,8 @@ export class AgentServer {
           params.sessionId ? this.legacyEngine!.getGoal(params.sessionId) : undefined,
         ),
         cwd: params.cwd,
+        registeredRunTools,
+        ...(registeredRunTools ? { approvalRouter: this.approvalRouter } : {}),
         workspaceContext: params.workspaceContext,
         sessionId: params.sessionId,
         displayText: displayText || undefined,
@@ -3145,6 +3181,7 @@ export class AgentServer {
 
   private async handleQuery(req: RpcRequest): Promise<void> {
     const params = (req.params ?? {}) as unknown as QueryParams;
+    if (params.type === "permission_profile") return this.answerQuery(req, params, this.legacyEngine);
     // Global queries use a detached manager-owned engine; session queries still
     // resolve their exact owner through the unchanged resolver below.
     if (
@@ -4119,6 +4156,7 @@ export class AgentServer {
   private disconnectTransport(reason: string, releaseModules: boolean): void {
     if (this.disconnected) return;
     this.disconnected = true;
+    this.clientTools?.close();
     if (releaseModules) this.transportDisconnected = true;
     if (this.bgAgentBusUnsubscribe) {
       this.bgAgentBusUnsubscribe();
