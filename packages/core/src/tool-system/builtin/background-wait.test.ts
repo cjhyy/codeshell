@@ -1,8 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { BackgroundShellManager } from "../../runtime/background-shell.js";
 import type { ToolContext } from "../context.js";
 import { ToolRegistry } from "../registry.js";
 import { asyncAgentRegistry } from "./agent-registry.js";
+import { notificationQueue } from "./agent-notifications.js";
 import { backgroundJobRegistry } from "./background-jobs.js";
 import { bashTool } from "./bash.js";
 import { waitBackgroundTool } from "./background-wait.js";
@@ -53,6 +57,82 @@ test("native registry exposes the bounded wait; a background Bash receipt waits 
   expect(await wait([reference!])).toEqual(expected);
   // Exit before registration is still observed from the current owner record.
   expect(await wait([reference!])).toEqual(expected);
+});
+
+test("a shell launched for observation has a cold-readable receipt without a pending model delivery", async () => {
+  const root = mkdtempSync(join(tmpdir(), "codeshell-observed-shell-"));
+  const persistence = {
+    fileForSession: (id: string) => join(root, id, "pending-notifications.json"),
+    listSessionIds: () => [sessionId],
+  };
+  notificationQueue.reset();
+  notificationQueue.attachPersistence(persistence);
+  try {
+    const result = await bashTool(
+      { command: "exit 7", run_in_background: true, background_behavior: "observe_only" },
+      ctx,
+    );
+    const text = typeof result === "string" ? result : result.ok ? result.result : result.error;
+    const reference = /^work_ref: (\S+)$/m.exec(text)?.[1];
+    expect(reference).toBeDefined();
+    const expected = {
+      status: "satisfied",
+      targets: [{ work_ref: reference, status: "failed", exit_code: 7 }],
+    };
+    expect(await wait([reference!])).toEqual(expected);
+    expect(notificationQueue.hasWakeableResults(sessionId)).toBe(false);
+    expect(notificationQueue.hasPendingDelivery(sessionId)).toBe(false);
+    expect(notificationQueue.drainAll(sessionId)).toEqual([]);
+    expect(notificationQueue.getSnapshot(sessionId)).toMatchObject([
+      { kind: "result", delivery: "observe-only", payload: { workRef: reference, exitCode: 7 } },
+    ]);
+
+    // Drop volatile owner and mailbox state while leaving the durable file.
+    shells._clear();
+    notificationQueue.attachPersistence(null);
+    notificationQueue.reset();
+    notificationQueue.attachPersistence(persistence);
+    expect(notificationQueue.restorePersistedSessions()).toEqual([]);
+    expect(await wait([reference!])).toEqual(expected);
+    const foreign = await waitBackgroundTool(
+      {
+        mode: "bounded",
+        match: "all",
+        targets: [{ work_ref: reference, until: "terminal" }],
+        timeout_ms: 100,
+      },
+      { ...ctx, sessionId: "another-session" },
+    );
+    expect(JSON.parse(foreign)).toEqual({ status: "unavailable" });
+  } finally {
+    notificationQueue.attachPersistence(null);
+    notificationQueue.reset();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("closing the session suppresses late observed shell receipts", async () => {
+  notificationQueue.reset(sessionId);
+  try {
+    const started = shells.spawnBackground({
+      command: 'node -e "setTimeout(() => {}, 30000)"',
+      sessionId,
+      cwd: ctx.cwd!,
+      observeOnly: true,
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok) throw new Error(started.error);
+    const original = shells.waitSnapshot(started.shellId, sessionId)!;
+    const pending = wait([original.work_ref], { timeoutMs: 8_000 });
+    await shells.killSession(sessionId);
+    expect(await pending).toMatchObject({
+      status: "satisfied",
+      targets: [{ work_ref: original.work_ref, status: "cancelled" }],
+    });
+    expect(notificationQueue.getSnapshot(sessionId)).toEqual([]);
+  } finally {
+    notificationQueue.reset(sessionId);
+  }
 });
 
 test("any settles on a failure; all waits for the other owner and reports the separate outcomes", async () => {

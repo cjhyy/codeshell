@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { AgentServer } from "./server.js";
 import { ChatSessionManager, type EngineConfigSlice } from "./chat-session-manager.js";
 import { SessionManager } from "../session/session-manager.js";
+import { backgroundWaitRef } from "../runtime/background-wait.js";
 import {
   NotificationQueue,
   notificationQueue,
@@ -171,6 +172,42 @@ describe("AgentServer — background shell completion wakes an idle session", ()
     expect(runs[0]).toContain("Background shell exited");
     // Drained: the queue is empty so it isn't re-delivered.
     expect(notificationQueue.getSnapshot(SID).length).toBe(0);
+  });
+
+  it("publishes an observed shell result to the client without waking the idle session", async () => {
+    const { engine, runs } = makeFakeEngine();
+    const chatManager = new ChatSessionManager({
+      runtime: {} as never,
+      engineFactory: () => engine,
+    });
+    await chatManager.getOrCreate(SID, {} as never);
+    const t = makeTransport();
+    servers.push(new AgentServer({ transport: t.transport, chatManager }));
+    const agentId = "observed-shell";
+    const workRef = backgroundWaitRef("shell", agentId, {});
+    notificationQueue.enqueue(
+      {
+        agentId,
+        workRef,
+        delivery: "observe-only",
+        workKind: "shell",
+        description: "Observed shell exited",
+        status: "completed",
+        enqueuedAt: 1,
+      },
+      SID,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(t.sent).toContainEqual(
+      expect.objectContaining({
+        params: expect.objectContaining({
+          sessionId: SID,
+          event: expect.objectContaining({ type: "background_agent_completed" }),
+        }),
+      }),
+    );
+    expect(runs).toEqual([]);
+    expect(notificationQueue.observedResult(SID, workRef)).toBeDefined();
   });
 
   it("lets an observation-only connection forward results without racing the wake owner", async () => {

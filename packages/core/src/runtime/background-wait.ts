@@ -7,7 +7,7 @@ export interface BackgroundWaitSnapshot {
   work_ref: string;
   status: BackgroundWaitState;
   exit_code?: number;
-  signal?: NodeJS.Signals;
+  signal?: string;
 }
 
 const fingerprints = new WeakMap<object, string>();

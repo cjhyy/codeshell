@@ -64,11 +64,11 @@ export const bashToolDef: ToolDefinition = {
           "Run the command in the background instead of blocking. Use for BOTH long-lived services " +
           "(a dev server like `npm run dev`) AND slow one-shot tasks that would otherwise block for a " +
           "long time (a download, a long build/test run). Returns immediately with a shell_id. " +
-          "Explicitly set background_behavior for EVERY background launch: continue for a service " +
-          "or when you have other work to do; wait_for_exit only when the next step requires a finite " +
-          "command to finish. When the command FINISHES you are automatically notified and woken to " +
-          "continue — do NOT sleep, poll, or repeatedly BashOutput to wait for completion. A service " +
-          "that stays running never produces that exit notification; check its readiness separately. " +
+          "Choose continue for services or independent work, wait_for_exit when the next step " +
+          "needs a finite command to finish, or observe_only for an explicit completion receipt. " +
+          "continue and wait_for_exit send a completion notification when the command exits. " +
+          "Use the work_ref with native WaitBackground to read an observe_only receipt on demand. " +
+          "Verify service readiness separately. " +
           "Use BashOutput(shell_id) to inspect startup logs on demand, KillShell(shell_id) to stop one " +
           "before restarting it, ListShells() to enumerate. " +
           "Prefer KillShell over raw kill/pkill for managed background tasks so intentional stops " +
@@ -77,13 +77,14 @@ export const bashToolDef: ToolDefinition = {
       },
       background_behavior: {
         type: "string",
-        enum: ["continue", "wait_for_exit"],
+        enum: ["continue", "wait_for_exit", "observe_only"],
         description:
           "With run_in_background=true, explicitly choose this for every new launch. continue: " +
           "keep the current turn running after launch so you can inspect service readiness, use its " +
           "UI, or do independent work; it does not automatically pause the turn. wait_for_exit: " +
           "pause this turn until the finite command exits and its completion notification wakes " +
-          "you. Never use wait_for_exit for a dev server, watcher, tunnel, or GUI that stays open. " +
+          "you. observe_only: keep running and record the terminal receipt for explicit reading " +
+          "by its work_ref. Never use wait_for_exit for a dev server, watcher, tunnel, or GUI that stays open. " +
           "Required when run_in_background is true.",
       },
     },
@@ -129,9 +130,10 @@ export async function bashTool(
   if (
     args.background_behavior !== undefined &&
     args.background_behavior !== "continue" &&
-    args.background_behavior !== "wait_for_exit"
+    args.background_behavior !== "wait_for_exit" &&
+    args.background_behavior !== "observe_only"
   ) {
-    return fail("background_behavior must be 'continue' or 'wait_for_exit'.");
+    return fail("background_behavior must be 'continue', 'wait_for_exit', or 'observe_only'.");
   }
   // Project localEnvironment.env (ctx.shellEnv) layers on top of either the
   // full passthrough (off) or the hardened allowlist (sandboxed) — see
@@ -148,10 +150,10 @@ export async function bashTool(
     const backgroundBehavior = args.background_behavior;
     if (backgroundBehavior === undefined) {
       return fail(
-        "background_behavior is required for a background launch. Choose 'continue' or 'wait_for_exit'.",
+        "background_behavior is required for a background launch. Choose 'continue', 'wait_for_exit', or 'observe_only'.",
       );
     }
-    const backgroundResult = runInBackground(command, ctx, backgroundBehavior === "wait_for_exit");
+    const backgroundResult = runInBackground(command, backgroundBehavior, ctx);
     if (backgroundResult.startsWith("Error:")) return fail(backgroundResult);
     if (backgroundBehavior === "wait_for_exit") {
       ctx?.runYield?.request("background_notification");
@@ -243,7 +245,11 @@ export async function bashTool(
  * the foreground path (D8). Rejected in unattended automation runs (§5.5)
  * because no one is there to reap a dev server.
  */
-function runInBackground(command: string, ctx?: ToolContext, waitForExit = false): string {
+function runInBackground(
+  command: string,
+  behavior: "continue" | "wait_for_exit" | "observe_only",
+  ctx?: ToolContext,
+): string {
   if (ctx?.allowBackgroundShells === false) {
     return "Error: background shells are not available in automation/headless runs. Run the command in the foreground, or have a human start the dev server.";
   }
@@ -264,7 +270,8 @@ function runInBackground(command: string, ctx?: ToolContext, waitForExit = false
       CODESHELL_MODEL_TRACE_FD: diagnosticPipe ? "3" : "",
     },
     diagnosticPipe,
-    waitForExit,
+    waitForExit: behavior === "wait_for_exit",
+    observeOnly: behavior === "observe_only",
   });
   if (!r.ok) {
     return `Error: ${r.error}`;
