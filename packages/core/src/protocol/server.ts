@@ -103,6 +103,7 @@ import { UserDecisionLifecycle } from "./user-decision-lifecycle.js";
 import { withRunTrigger, type ChatSession } from "./chat-session.js";
 import type { ChatSessionManager, EngineConfigSlice } from "./chat-session-manager.js";
 import { wakeSessionForBackgroundResults } from "./background-result-wakeup.js";
+import { BackgroundParkHost } from "./background-park.js";
 import { assertSafeSessionId, SessionManager } from "../session/session-manager.js";
 import type {
   ExtensionQueryHandler,
@@ -545,6 +546,7 @@ export class AgentServer {
    */
   private bgAgentBusUnsubscribe: (() => void) | null = null;
   private readonly ownsBackgroundWakeups: boolean;
+  private readonly backgroundPark?: BackgroundParkHost;
   private readonly wakeupsInFlight = new Set<string>();
   private readonly sessionWorkspaceRpc: SessionWorkspaceRpcHandlers;
   private readonly dispatchRequest: ProtocolRequestHandler;
@@ -582,6 +584,18 @@ export class AgentServer {
     this.resolveIdentity = options.resolveIdentity ?? null;
     this.allowUsageAggregation = options.allowUsageAggregation === true && !options.resolveIdentity;
     this.sessionDiskRoot = options.sessionDiskRoot;
+    if (
+      this.baseChatManager &&
+      this.ownsBackgroundWakeups &&
+      options.notificationPersistence &&
+      !this.resolveIdentity
+    ) {
+      this.backgroundPark = new BackgroundParkHost(
+        new SessionManager(this.sessionDiskRoot).getStorageDir(),
+        this.notificationMailbox,
+        (sessionId) => this.maybeWakeIdleSession(sessionId),
+      );
+    }
     this.legacyEngine = options.engine ?? null;
     this.settingsReader = options.settingsReader ?? null;
     this.onSettingsReload = options.onSettingsReload;
@@ -777,6 +791,8 @@ export class AgentServer {
         ) {
           this.maybeWakeIdleSession(sessionId);
         }
+        if (envelope.kind === "result" && envelope.delivery === "observe-only")
+          this.backgroundPark?.update(sessionId);
       }
       // Background work that finishes while the session is idle (a
       // run_in_background Bash like a download, a background sub-agent, or a
@@ -797,6 +813,7 @@ export class AgentServer {
       for (const sessionId of this.notificationMailbox.restorePersistedSessions()) {
         this.maybeWakeIdleSession(sessionId);
       }
+      this.backgroundPark?.restore();
     }
 
     // Notify client we're ready
@@ -827,12 +844,17 @@ export class AgentServer {
    */
   private maybeWakeIdleSession(sessionId: string): void {
     if (!this.ownsBackgroundWakeups) return;
+    const parkedBefore = this.backgroundPark?.status(sessionId);
+    if (parkedBefore === "waiting") return;
     if (this.wakeupsInFlight.has(sessionId)) return;
     this.wakeupsInFlight.add(sessionId);
     void this.wakeIdleSession(sessionId)
       .then((ranTurn) => {
         this.wakeupsInFlight.delete(sessionId);
-        if (ranTurn && this.notificationMailbox.hasWakeableResults(sessionId)) {
+        if (
+          (ranTurn && this.notificationMailbox.hasWakeableResults(sessionId)) ||
+          (parkedBefore !== "ready" && this.backgroundPark?.status(sessionId) === "ready")
+        ) {
           this.maybeWakeIdleSession(sessionId);
         }
       })
@@ -856,6 +878,7 @@ export class AgentServer {
         this.notify(Methods.StreamEvent, { sessionId, event });
       },
       notificationMailbox: this.notificationMailbox,
+      backgroundPark: this.backgroundPark,
       resolveWorkspace: this.workspaceBridgeEnabled
         ? async (session) => {
             const slice = await this.resolveHostSessionWorkspace(session, sessionId);
@@ -873,7 +896,7 @@ export class AgentServer {
     if (this.chatManager.isUnavailable(sessionId)) return null;
     try {
       const pending = this.notificationMailbox.getSnapshot(sessionId);
-      if (pending.length === 0) {
+      if (pending.length === 0 && this.backgroundPark?.status(sessionId) !== "ready") {
         logger.debug("bg_wakeup.rehydrate_skipped_no_pending", { sessionId });
         return null;
       }
@@ -934,6 +957,7 @@ export class AgentServer {
 
   private wireInteractiveSession(session: ChatSession, sid: string): void {
     if (session.engine.isHeadless()) return;
+    if (this.backgroundPark) session.setBackgroundParkFence(() => this.backgroundPark?.revoke(sid));
     session.engine.setAskUser((question, opts) =>
       this.requestAskUserForSession(session, sid, question, opts),
     );
@@ -1901,6 +1925,23 @@ export class AgentServer {
         const run = session.enqueueTurn(params.task, {
           ...runOptions(params, () => session.getGoal()),
           registeredRunTools: clientTools?.(approvalRegistration.target),
+          ...(this.backgroundPark &&
+            typeof leaderId === "string" &&
+            leaderId &&
+            !params.injected &&
+            !params.ephemeral &&
+            !params.sandboxMode &&
+            !params.planMode &&
+            !params.toolAllowlist &&
+            !params.skillAllowlist &&
+            !params.behaviorMode &&
+            !params.profileParams &&
+            !params.disableGoal &&
+            !clientTools &&
+            !session.engine.isHeadless() &&
+            !params.trigger && {
+              prepareBackgroundPark: this.backgroundPark.prepare(sid, leaderId),
+            }),
           ...(params.notifySteerReady === true && typeof leaderId === "string"
             ? {
                 onSteerReady: () => {
@@ -2390,6 +2431,7 @@ export class AgentServer {
       transport: this.transport,
       chatManager: this.chatManager,
       cancelRunStarts,
+      cancelBackgroundPark: (sessionId, origin) => this.backgroundPark?.revoke(sessionId, origin) ?? false,
       cancelSessionApprovals: (session) => this.cancelSessionApprovals(session),
       cancelLegacyRun: () => {
         if (!this.running || !this.abortController) return false;
@@ -2875,10 +2917,12 @@ export class AgentServer {
         mailbox: this.notificationMailbox,
         pendingStarts:
           hasPendingRunStarts(this.chatManager, params.sessionId) ||
-          this.wakeupsInFlight.has(params.sessionId),
+          this.wakeupsInFlight.has(params.sessionId) ||
+          (this.backgroundPark?.status(params.sessionId) ?? "inactive") !== "inactive",
         closed: () => this.observeSessionClosed(params.sessionId),
       });
     if (this.chatManager) {
+      this.backgroundPark?.revoke(params.sessionId);
       cancelRunStarts(this.chatManager, params.sessionId);
       const session = this.chatManager.get(params.sessionId);
       if (session) {
@@ -4062,6 +4106,7 @@ export class AgentServer {
       resolveClose = resolve;
       rejectClose = reject;
     });
+    this.backgroundPark?.close();
     this.disconnectTransport("server closing", false);
     // Detach the bg-agent bus subscription first so a final flurry of
     // completions during shutdown can't race the `shutdown` status

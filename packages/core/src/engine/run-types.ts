@@ -137,6 +137,7 @@ export {
 } from "../composition/behavior-profiles.js";
 
 export interface EngineRunOptions {
+  prepareBackgroundPark?: import("../runtime/background-wait.js").PrepareBackgroundPark;
   /** Host-owned implementations discarded with this turn. */
   registeredRunTools?: readonly RunToolRegistration[];
   /** The top-level loop now accepts steering for this exact run. */

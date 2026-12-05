@@ -100,6 +100,47 @@ function modelRounds(events: StreamEvent[]): number {
 }
 
 describe("Engine tool run yield gating", () => {
+  it("commits a prepared wait only when the native turn reaches the park boundary", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "engine-prepared-wait-"));
+    let committed = 0;
+    const engine = makeEngine(
+      dir,
+      registerYieldProvider("fake-prepared-wait").provider,
+      { headless: false },
+      [],
+      (_engine, ctx) => {
+        expect(
+          ctx?.armBackgroundPark?.({
+            origin: "origin",
+            cwd: dir,
+            permissionMode: "default",
+            refs: ["fixture-reference"],
+            match: "all",
+            timeoutMs: 1000,
+          }),
+        ).toBe("wait-fixture");
+        expect(committed).toBe(0);
+      },
+    );
+    try {
+      const result = await engine.run("wait for the work", {
+        clientMessageId: "origin",
+        prepareBackgroundPark: () => ({
+          id: "wait-fixture",
+          activate: () => {
+            committed++;
+            return true;
+          },
+        }),
+      });
+      expect(result.completionKind).toBe("background_wait");
+      expect(committed).toBe(1);
+    } finally {
+      await engine.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps reused caller options free of previous run stream wrappers", async () => {
     const dir = mkdtempSync(join(tmpdir(), "engine-reused-options-"));
     const { provider } = registerYieldProvider("fake-reused-options");

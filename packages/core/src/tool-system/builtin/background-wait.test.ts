@@ -244,6 +244,45 @@ test("an owner cancellation remains pending until the job releases its resources
   });
 });
 
+test("park arms only an exact observe-only Shell from an identified native run", async () => {
+  const observed = shells.spawnBackground({
+    command: 'node -e "setTimeout(() => {}, 30000)"',
+    cwd: ctx.cwd!,
+    sessionId,
+    observeOnly: true,
+  });
+  if (!observed.ok) throw new Error(observed.error);
+  const workRef = shells.waitSnapshot(observed.shellId, sessionId)!.work_ref;
+  const requests: unknown[] = [];
+  const args = {
+    mode: "park",
+    match: "all",
+    timeout_ms: 60_000,
+    targets: [{ work_ref: workRef, until: "terminal" }],
+  };
+  const result = await waitBackgroundTool(args, {
+    ...ctx,
+    originClientMessageId: "current-input",
+    permissionMode: "default",
+    armBackgroundPark: (request) => {
+      requests.push(request);
+      return "fixture-wait";
+    },
+  });
+  expect(JSON.parse(result)).toEqual({ status: "parked", wait_id: "fixture-wait" });
+  expect(requests).toEqual([
+    {
+      origin: "current-input",
+      cwd: ctx.cwd,
+      permissionMode: "default",
+      refs: [workRef],
+      match: "all",
+      timeoutMs: 60_000,
+    },
+  ]);
+  expect(shells.waitSnapshot(observed.shellId, sessionId)?.status).toBe("running");
+});
+
 test("unsupported waits and over-budget requests fail without subscribing", async () => {
   const target = { work_ref: "invalid", until: "terminal" };
   const bounded = { mode: "bounded", match: "all", targets: [target], timeout_ms: 10 };

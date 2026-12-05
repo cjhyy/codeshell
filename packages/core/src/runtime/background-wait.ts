@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import type { WorkspaceContext } from "../workspace/workspace-context.js";
+
+export const MAX_BACKGROUND_PARK_MS = 60 * 60 * 1_000;
 
 export type BackgroundWaitKind = "shell" | "subagent" | "job";
 export type BackgroundWaitState = "running" | "completed" | "failed" | "cancelled" | "unavailable";
@@ -35,10 +38,52 @@ export function readBackgroundWaitRef(
   return { kind: kind as BackgroundWaitKind, id };
 }
 
-type BackgroundWaitResult = {
+export type BackgroundWaitResult = {
   status: "satisfied" | "timed_out" | "cancelled" | "unavailable";
   targets: BackgroundWaitSnapshot[];
 };
+
+export function resolveBackgroundWait(
+  targets: BackgroundWaitSnapshot[],
+  match: "all" | "any",
+  expired = false,
+  aborted = false,
+): BackgroundWaitResult | undefined {
+  if (aborted) return { status: "cancelled", targets };
+  const finished = targets.filter(
+    ({ status }) => status === "completed" || status === "failed" || status === "cancelled",
+  ).length;
+  const unavailable = targets.filter(({ status }) => status === "unavailable").length;
+  if (match === "any" ? finished > 0 : finished === targets.length)
+    return { status: "satisfied", targets };
+  if (expired) return { status: "timed_out", targets };
+  if (match === "any" ? unavailable === targets.length : unavailable > 0)
+    return { status: "unavailable", targets };
+}
+
+export interface BackgroundParkRequest {
+  origin: string;
+  cwd: string;
+  workspaceKey?: string;
+  permissionMode: "default" | "dontAsk" | "plan";
+  refs: string[];
+  match: "all" | "any";
+  timeoutMs: number;
+}
+
+export function backgroundParkWorkspaceKey(workspace?: WorkspaceContext): string | undefined {
+  if (!workspace) return;
+  return JSON.stringify([
+    workspace.projectId,
+    workspace.projectRevision,
+    workspace.sessionMainRootId,
+    workspace.rootsDigest,
+  ]);
+}
+
+export type PrepareBackgroundPark = (
+  request: BackgroundParkRequest,
+) => { id: string; activate(): boolean } | undefined;
 
 interface BackgroundWaitOptions {
   snapshot(): BackgroundWaitSnapshot[];
@@ -62,17 +107,8 @@ export async function waitForBackgroundWork({
   });
   let queued = false;
   const check = (expired = false) => {
-    const targets = snapshot();
-    const finished = targets.filter(
-      ({ status }) => status === "completed" || status === "failed" || status === "cancelled",
-    ).length;
-    const unavailable = targets.filter(({ status }) => status === "unavailable").length;
-    if (signal?.aborted) resolve({ status: "cancelled", targets });
-    else if (match === "any" ? finished > 0 : finished === targets.length)
-      resolve({ status: "satisfied", targets });
-    else if (match === "any" ? unavailable === targets.length : unavailable > 0)
-      resolve({ status: "unavailable", targets });
-    else if (expired) resolve({ status: "timed_out", targets });
+    const outcome = resolveBackgroundWait(snapshot(), match, expired, signal?.aborted);
+    if (outcome) resolve(outcome);
   };
   const dispose = observe(() => {
     if (queued) return;
