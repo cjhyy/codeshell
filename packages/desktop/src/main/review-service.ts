@@ -1,5 +1,5 @@
-import { canonicalKey } from "@cjhyy/code-shell-core/internal";
-import { buildReviewPrompt } from "@cjhyy/code-shell-capability-coding/git";
+import { backgroundJobRegistry, canonicalKey } from "@cjhyy/code-shell-core/internal";
+import { buildReviewPrompt, findMainWorktreeRoot } from "@cjhyy/code-shell-capability-coding/git";
 import type {
   ReviewAiPromptRequest,
   ReviewAiPromptResult,
@@ -19,11 +19,16 @@ import {
   getGitRangeDiff,
   getGitRepositoryRoot,
   getGitStatusForReview,
+  getTaskGitRangeDiff,
   type GitCommit,
   type GitDiffMode,
   type GitStatus,
 } from "./git-services.js";
-import { resolveSessionReviewWorkspaceForUi } from "./session-workspace-service.js";
+import {
+  readSessionReviewDelivery,
+  resolveSessionReviewWorkspaceForUi,
+} from "./session-workspace-service.js";
+import { isDesktopSessionId } from "../shared/disk-session-query.js";
 
 export interface ReviewWorkspace {
   projectId: string | null;
@@ -49,6 +54,8 @@ export interface ReviewServiceDependencies {
   getGitCommitDiff?(repoRoot: string, commit: string): Promise<string>;
   getGitBranchBase?(repoRoot: string): Promise<string>;
   getGitRecentCommits?(repoRoot: string, limit?: number): Promise<GitCommit[]>;
+  readDelivery?: typeof readSessionReviewDelivery;
+  readDriveDelivery?: typeof backgroundJobRegistry.readDelivery;
 }
 
 export class ReviewService {
@@ -68,6 +75,8 @@ export class ReviewService {
   private readonly commitsForRepository: NonNullable<
     ReviewServiceDependencies["getGitRecentCommits"]
   >;
+  private readonly readDelivery: typeof readSessionReviewDelivery;
+  private readonly readDriveDelivery: typeof backgroundJobRegistry.readDelivery;
 
   constructor(deps: ReviewServiceDependencies) {
     this.resolveWorkspace = deps.resolveWorkspace;
@@ -79,6 +88,9 @@ export class ReviewService {
     this.commitDiffForRepository = deps.getGitCommitDiff ?? getGitCommitDiff;
     this.branchBaseForRepository = deps.getGitBranchBase ?? getGitBranchBase;
     this.commitsForRepository = deps.getGitRecentCommits ?? getGitRecentCommits;
+    this.readDelivery = deps.readDelivery ?? readSessionReviewDelivery;
+    this.readDriveDelivery =
+      deps.readDriveDelivery ?? backgroundJobRegistry.readDelivery.bind(backgroundJobRegistry);
   }
 
   async getAvailability(sessionId: string): Promise<ReviewAvailability> {
@@ -122,6 +134,46 @@ export class ReviewService {
   async getDiff(sessionId: string, request: ReviewGitDiffRequest): Promise<ReviewGitDiffResult> {
     validateDiffRequest(request);
     const resolved = await this.resolveRepositories(sessionId);
+    if (request.kind === "delivery" || request.kind === "drive-delivery") {
+      const delivery =
+        request.kind === "delivery"
+          ? this.readDelivery(sessionId, request.childSessionId, request.deliveryId)
+          : this.readDriveDelivery(sessionId, request.jobId, request.startedAt);
+      if (!delivery)
+        throw new Error("Task delivery does not belong to this Session or is unavailable");
+      const repositoryKey = canonicalKey(delivery.repositoryRoot);
+      const matches = await Promise.all(
+        resolved.repositories.map(async (repository) => {
+          const main = await findMainWorktreeRoot(repository.repoRoot).catch(() => undefined);
+          return main && canonicalKey(main) === repositoryKey ? repository : undefined;
+        }),
+      );
+      const repository = matches.find((match) => match !== undefined);
+      if (!repository) throw new Error("Task delivery repository is outside the Session workspace");
+      const { diff, totalFiles, omittedArchivedEvidence } = await getTaskGitRangeDiff(
+        repository.repoRoot,
+        `${delivery.baseRef}..${delivery.headRef}`,
+        request.includeArchivedEvidence === true,
+      );
+      return {
+        repositories: [
+          {
+            ...identity(repository),
+            diff,
+            delivery: {
+              worktree: delivery.root,
+              branch: delivery.branch,
+              baseRef: delivery.baseRef,
+              headRef: delivery.headRef,
+              hasUncommittedChanges: delivery.hasUncommittedChanges,
+              totalFiles,
+              omittedArchivedEvidence,
+            },
+          },
+        ],
+        errors: [],
+      };
+    }
     const repositories = selectRepositories(resolved.repositories, request);
     const outcomes = await Promise.all(
       repositories.map(async (repository) => {
@@ -187,16 +239,22 @@ export class ReviewService {
       }
       content = result.repositories
         .filter((repository) => repository.diff.trim())
-        .map(
-          (repository) => `Repository: ${JSON.stringify(repository.repoRoot)}\n${repository.diff}`,
-        )
+        .map((repository) => {
+          const info = repository.delivery;
+          const delivery = info
+            ? `\nTask checkout: ${JSON.stringify(info.worktree)}\nCommitted range: ${info.baseRef}..${info.headRef}\nArchived evidence deletions excluded: ${info.omittedArchivedEvidence}\nUncommitted changes at delivery: ${info.hasUncommittedChanges}\n`
+            : "";
+          return `Repository: ${JSON.stringify(repository.repoRoot)}${delivery}\n${repository.diff}`;
+        })
         .join("\n\n");
       label =
         request.scope.kind === "working"
           ? `uncommitted changes (${request.scope.mode})`
           : request.scope.kind === "committed"
             ? `commit ${request.scope.commitHash ?? "HEAD"}`
-            : "branch changes against the merge base";
+            : request.scope.kind === "delivery" || request.scope.kind === "drive-delivery"
+              ? "recorded task commit range"
+              : "branch changes against the merge base";
     } else if (request.kind === "snapshot") {
       if (typeof sessionId !== "string" || !sessionId) throw new Error("Review requires a Session");
       await this.resolveWorkspace(sessionId);
@@ -243,7 +301,7 @@ export class ReviewService {
 
   private async diffRepository(
     repository: ReviewRepository,
-    request: ReviewGitDiffRequest,
+    request: Exclude<ReviewGitDiffRequest, { kind: "delivery" | "drive-delivery" }>,
   ): Promise<string> {
     if (request.kind === "working") {
       return this.diffForRepository(repository.repoRoot, undefined, request.mode);
@@ -330,6 +388,30 @@ function validateDiffRequest(request: ReviewGitDiffRequest): void {
     return;
   }
   if (request.kind === "branch") return;
+  if (request.kind === "drive-delivery") {
+    if (
+      typeof request.jobId !== "string" ||
+      !/^cc-[a-z0-9]{1,64}$/.test(request.jobId) ||
+      !Number.isSafeInteger(request.startedAt) ||
+      request.startedAt <= 0 ||
+      (request.includeArchivedEvidence !== undefined &&
+        typeof request.includeArchivedEvidence !== "boolean")
+    )
+      throw new Error("Invalid external task delivery reference");
+    return;
+  }
+  if (request.kind === "delivery") {
+    if (
+      !isDesktopSessionId(request.childSessionId) ||
+      typeof request.deliveryId !== "string" ||
+      !/^[a-zA-Z0-9_-]{21}$/.test(request.deliveryId) ||
+      (request.includeArchivedEvidence !== undefined &&
+        typeof request.includeArchivedEvidence !== "boolean")
+    ) {
+      throw new Error("Invalid task delivery reference");
+    }
+    return;
+  }
   if (request.kind !== "committed") throw new Error("invalid Review diff kind");
   if (
     request.rootId !== undefined &&

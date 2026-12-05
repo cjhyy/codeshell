@@ -122,6 +122,23 @@ export interface CapabilityToolSelectionContext {
 export interface SessionWorkspaceCapability {
   validateRoot(root: string): Promise<boolean>;
   branchExists(mainRoot: string, branch: string): Promise<boolean>;
+  subAgentWorktree?: {
+    create(
+      cwd: string,
+      agentId: string,
+      signal?: AbortSignal,
+    ): Promise<import("../types.js").SubAgentWorktree>;
+    validate(
+      cwd: string,
+      worktree: import("../types.js").SubAgentWorktree,
+      signal?: AbortSignal,
+    ): Promise<boolean>;
+    captureDelivery?(
+      cwd: string,
+      worktree: import("../types.js").SubAgentWorktree,
+      signal: AbortSignal,
+    ): Promise<Omit<import("../types.js").SubAgentDelivery, "id"> | undefined>;
+  };
 }
 
 export interface CapabilityFileHistoryContribution {

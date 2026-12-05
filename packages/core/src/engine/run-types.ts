@@ -267,7 +267,9 @@ export interface ChildEngineRunner {
       EngineRunOptions,
       "signal" | "onStream" | "sessionId" | "subAgentContinuation" | "toolAllowlist"
     >,
-  ): Promise<Pick<EngineResult, "text" | "sessionId" | "usage">>;
+  ): Promise<
+    Pick<EngineResult, "text" | "sessionId" | "usage"> & Partial<Pick<EngineResult, "reason">>
+  >;
 }
 
 export interface RunScopedDisposer {
