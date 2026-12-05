@@ -1,3 +1,5 @@
+import type { PhoneTranslate } from "./phone-messages";
+import { usePhoneLanguage } from "./phone-language";
 import { memo, useDeferredValue, useMemo, type ReactNode } from "react";
 import { Linking, Platform, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { PhrasingContent, RootContent } from "mdast";
@@ -8,7 +10,11 @@ const STREAM_PARSE_LIMIT = 24_000;
 const TABLE_CELL_WIDTH = 156;
 type Definitions = ReadonlyMap<string, string>;
 
-function phrases(children: PhrasingContent[], definitions: Definitions): ReactNode[] {
+function phrases(
+  children: PhrasingContent[],
+  definitions: Definitions,
+  t: PhoneTranslate,
+): ReactNode[] {
   return children.map((node, index) => {
     switch (node.type) {
       case "text":
@@ -27,7 +33,7 @@ function phrases(children: PhrasingContent[], definitions: Definitions): ReactNo
       case "delete":
         return (
           <Text key={index} style={styles[node.type]}>
-            {phrases(node.children, definitions)}
+            {phrases(node.children, definitions, t)}
           </Text>
         );
       case "link":
@@ -48,26 +54,26 @@ function phrases(children: PhrasingContent[], definitions: Definitions): ReactNo
                 : undefined
             }
           >
-            {phrases(node.children, definitions)}
+            {phrases(node.children, definitions, t)}
           </Text>
         );
       }
       case "image":
       case "imageReference":
-        return node.alt || "图片";
+        return node.alt || t("image");
       case "footnoteReference":
         return "[" + node.identifier + "]";
     }
   });
 }
 
-function blocks(children: RootContent[], definitions: Definitions): ReactNode[] {
+function blocks(children: RootContent[], definitions: Definitions, t: PhoneTranslate): ReactNode[] {
   return children.map((node, index) => {
     switch (node.type) {
       case "paragraph":
         return (
           <Text selectable key={index} style={ui.text}>
-            {phrases(node.children, definitions)}
+            {phrases(node.children, definitions, t)}
           </Text>
         );
       case "heading":
@@ -78,13 +84,13 @@ function blocks(children: RootContent[], definitions: Definitions): ReactNode[] 
             accessibilityRole="header"
             style={[styles.heading, { fontSize: node.depth <= 2 ? 19 : 16 }]}
           >
-            {phrases(node.children, definitions)}
+            {phrases(node.children, definitions, t)}
           </Text>
         );
       case "blockquote":
         return (
           <View key={index} style={styles.quote}>
-            {blocks(node.children, definitions)}
+            {blocks(node.children, definitions, t)}
           </View>
         );
       case "list":
@@ -102,7 +108,7 @@ function blocks(children: RootContent[], definitions: Definitions): ReactNode[] 
                       : "•"}
                 </Text>
                 <View style={[styles.blocks, styles.listBody]}>
-                  {blocks(item.children, definitions)}
+                  {blocks(item.children, definitions, t)}
                 </View>
               </View>
             ))}
@@ -115,7 +121,7 @@ function blocks(children: RootContent[], definitions: Definitions): ReactNode[] 
             <ScrollView
               horizontal
               nestedScrollEnabled
-              accessibilityLabel="代码块"
+              accessibilityLabel={t("codeBlock")}
               contentContainerStyle={styles.codeContent}
             >
               <Text selectable style={styles.code}>
@@ -130,7 +136,7 @@ function blocks(children: RootContent[], definitions: Definitions): ReactNode[] 
             key={index}
             horizontal
             nestedScrollEnabled
-            accessibilityLabel="表格"
+            accessibilityLabel={t("table")}
             style={styles.table}
           >
             <View>
@@ -147,7 +153,7 @@ function blocks(children: RootContent[], definitions: Definitions): ReactNode[] 
                         { textAlign: node.align?.[columnIndex] ?? "left" },
                       ]}
                     >
-                      {phrases(cell.children, definitions)}
+                      {phrases(cell.children, definitions, t)}
                     </Text>
                   ))}
                 </View>
@@ -162,7 +168,7 @@ function blocks(children: RootContent[], definitions: Definitions): ReactNode[] 
               [{node.identifier}]
             </Text>
             <View style={[styles.blocks, styles.listBody]}>
-              {blocks(node.children, definitions)}
+              {blocks(node.children, definitions, t)}
             </View>
           </View>
         );
@@ -187,6 +193,7 @@ export const MarkdownBody = memo(function MarkdownBody({
   text: string;
   done: boolean;
 }) {
+  const { t } = usePhoneLanguage();
   const deferred = useDeferredValue(text);
   const source = done ? text : deferred;
   // Long live output stays readable without reparsing its entire prefix on each frame.
@@ -200,7 +207,9 @@ export const MarkdownBody = memo(function MarkdownBody({
         {source}
       </Text>
     );
-  return <View style={styles.blocks}>{blocks(document.root.children, document.definitions)}</View>;
+  return (
+    <View style={styles.blocks}>{blocks(document.root.children, document.definitions, t)}</View>
+  );
 });
 
 const mono = Platform.select({ ios: "Menlo", default: "monospace" });

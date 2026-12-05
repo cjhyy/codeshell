@@ -13,6 +13,7 @@ const browser = await chromium.launch({ executablePath: process.env.CODESHELL_TE
 try {
   const page = await browser.newPage({
     viewport: { width: 390, height: 844 },
+    locale: "zh-CN",
     isMobile: true,
     hasTouch: true,
   });

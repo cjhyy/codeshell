@@ -1,3 +1,4 @@
+import { PhoneLanguageProvider, usePhoneLanguage } from "./src/phone-language";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
@@ -15,6 +16,15 @@ type Phase =
   | { kind: "remote"; origin: string; mount: number };
 
 export default function App() {
+  return (
+    <PhoneLanguageProvider>
+      <AppContent />
+    </PhoneLanguageProvider>
+  );
+}
+
+function AppContent() {
+  const { t } = usePhoneLanguage();
   const [phase, setPhase] = useState<Phase>({ kind: "booting" });
 
   const connect = async (target: HostTarget) => {
@@ -58,8 +68,7 @@ export default function App() {
             setPhase({ kind: "booting" });
             void forgetLastHost().then(
               () => setPhase({ kind: "connect" }),
-              () =>
-                setPhase({ kind: "connect", error: "暂时无法清除上次连接，可以重新选择电脑。" }),
+              () => setPhase({ kind: "connect", error: t("forgetFailed") }),
             );
           }}
         />

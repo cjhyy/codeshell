@@ -1,3 +1,4 @@
+import { usePhoneLanguage } from "./phone-language";
 import { useState } from "react";
 import { FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { CcCliKind } from "@codeshell/web/hooks/useRemoteApp";
@@ -10,6 +11,7 @@ const cliKinds: { id: CcCliKind; name: string }[] = [
 ];
 
 export function CliSessionBrowser({ app }: { app: PhoneApp }) {
+  const { t } = usePhoneLanguage();
   const [visible, setVisible] = useState(false);
   const project = app.projects?.find((item) => item.path === app.activeProjectCwd);
   const opening = !!app.ccModeRequest && !app.ccModeRequest.switching;
@@ -24,15 +26,15 @@ export function CliSessionBrowser({ app }: { app: PhoneApp }) {
         disabled={!online || opening}
         onPress={() => setVisible(true)}
       >
-        <Text style={ui.ghostText}>Claude Code / Codex 会话</Text>
+        <Text style={ui.ghostText}>{t("cliSessions")}</Text>
       </Pressable>
       {opening ? (
         <View style={styles.row}>
           <Text accessibilityLiveRegion="polite" style={ui.muted}>
-            正在打开外部会话…
+            {t("openingExternalSession")}
           </Text>
           <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={app.leaveRoom}>
-            <Text style={ui.ghostText}>取消打开</Text>
+            <Text style={ui.ghostText}>{t("cancelOpening")}</Text>
           </Pressable>
         </View>
       ) : null}
@@ -45,13 +47,13 @@ export function CliSessionBrowser({ app }: { app: PhoneApp }) {
         <View style={styles.backdrop}>
           <View style={styles.sheet} accessibilityViewIsModal>
             <View style={styles.header}>
-              <Text style={ui.title}>外部会话</Text>
+              <Text style={ui.title}>{t("externalSession")}</Text>
               <Pressable
                 accessibilityRole="button"
                 style={ui.ghostButton}
                 onPress={() => setVisible(false)}
               >
-                <Text style={ui.ghostText}>关闭</Text>
+                <Text style={ui.ghostText}>{t("close")}</Text>
               </Pressable>
             </View>
             <View style={styles.row}>
@@ -68,7 +70,7 @@ export function CliSessionBrowser({ app }: { app: PhoneApp }) {
                 </Pressable>
               ))}
             </View>
-            <Text style={ui.muted}>项目</Text>
+            <Text style={ui.muted}>{t("project")}</Text>
             <ScrollView horizontal style={styles.projects} contentContainerStyle={styles.row}>
               {app.projects?.map((item) => (
                 <Pressable
@@ -91,16 +93,16 @@ export function CliSessionBrowser({ app }: { app: PhoneApp }) {
               ListEmptyComponent={
                 <Text style={ui.muted} accessibilityLiveRegion="polite">
                   {!online
-                    ? "重新连接后可读取外部会话。"
+                    ? t("reconnectExternalSessions")
                     : !project
                       ? app.projects?.length
-                        ? "选择项目后读取历史会话。"
-                        : "这台电脑还没有登记项目。"
+                        ? t("selectProject")
+                        : t("noProjects")
                       : app.loading.ccSessions || !app.ccProbe
-                        ? "正在读取外部会话…"
+                        ? t("loadingExternalSessions")
                         : !app.ccProbe.available
-                          ? app.ccProbe.reason || "电脑上的运行时暂不可用。"
-                          : "该项目暂无历史会话。"}
+                          ? app.ccProbe.reason || t("runtimeUnavailable")
+                          : t("noProjectHistory")}
                 </Text>
               }
               ListFooterComponent={
@@ -113,7 +115,7 @@ export function CliSessionBrowser({ app }: { app: PhoneApp }) {
                     style={ui.ghostButton}
                     onPress={app.loadAllCcSessions}
                   >
-                    <Text style={ui.ghostText}>查看全部会话</Text>
+                    <Text style={ui.ghostText}>{t("allSessions")}</Text>
                   </Pressable>
                 ) : undefined
               }
