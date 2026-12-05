@@ -1,0 +1,96 @@
+import { randomUUID } from "node:crypto";
+
+export type BackgroundWaitKind = "shell" | "subagent" | "job";
+export type BackgroundWaitState = "running" | "completed" | "failed" | "cancelled" | "unavailable";
+
+export interface BackgroundWaitSnapshot {
+  work_ref: string;
+  status: BackgroundWaitState;
+  exit_code?: number;
+  signal?: NodeJS.Signals;
+}
+
+const fingerprints = new WeakMap<object, string>();
+
+/** A live owner record issues one reference. Reusing an ID does not reuse its reference. */
+export function backgroundWaitRef(kind: BackgroundWaitKind, id: string, entry: object): string {
+  let reference = fingerprints.get(entry);
+  if (!reference) {
+    reference = `bg1.${kind}.${Buffer.from(id).toString("base64url")}.${randomUUID()}`;
+    fingerprints.set(entry, reference);
+  }
+  return reference;
+}
+
+export function readBackgroundWaitRef(
+  reference: string,
+): { kind: BackgroundWaitKind; id: string } | undefined {
+  const match = /^bg1\.(shell|subagent|job)\.([A-Za-z0-9_-]{1,684})\.[0-9a-f-]{36}$/.exec(
+    reference,
+  );
+  if (!match) return;
+  const [, kind, encoded] = match;
+  const id = Buffer.from(encoded!, "base64url").toString();
+  if (Buffer.from(id).toString("base64url") !== encoded) return;
+  return { kind: kind as BackgroundWaitKind, id };
+}
+
+type BackgroundWaitResult = {
+  status: "satisfied" | "timed_out" | "cancelled" | "unavailable";
+  targets: BackgroundWaitSnapshot[];
+};
+
+interface BackgroundWaitOptions {
+  snapshot(): BackgroundWaitSnapshot[];
+  observe(listener: () => void): () => void;
+  match: "all" | "any";
+  timeoutMs: number;
+  signal?: AbortSignal;
+}
+
+/** Subscribe before reading, then settle once on change, deadline, or cancellation. */
+export async function waitForBackgroundWork({
+  snapshot,
+  observe,
+  match,
+  timeoutMs,
+  signal,
+}: BackgroundWaitOptions): Promise<BackgroundWaitResult> {
+  let resolve!: (value: BackgroundWaitResult) => void;
+  const result = new Promise<BackgroundWaitResult>((done) => {
+    resolve = done;
+  });
+  let queued = false;
+  const check = (expired = false) => {
+    const targets = snapshot();
+    const finished = targets.filter(
+      ({ status }) => status === "completed" || status === "failed" || status === "cancelled",
+    ).length;
+    const unavailable = targets.filter(({ status }) => status === "unavailable").length;
+    if (signal?.aborted) resolve({ status: "cancelled", targets });
+    else if (match === "any" ? finished > 0 : finished === targets.length)
+      resolve({ status: "satisfied", targets });
+    else if (match === "any" ? unavailable === targets.length : unavailable > 0)
+      resolve({ status: "unavailable", targets });
+    else if (expired) resolve({ status: "timed_out", targets });
+  };
+  const dispose = observe(() => {
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => {
+      queued = false;
+      check();
+    });
+  });
+  const abort = () => check();
+  const timer = setTimeout(() => check(true), timeoutMs);
+  signal?.addEventListener("abort", abort, { once: true });
+  try {
+    check();
+    return await result;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
+    dispose();
+  }
+}

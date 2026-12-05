@@ -1003,7 +1003,7 @@ function trackBackgroundRun(params: {
   originClientMessageId?: string;
   title?: string;
   permissions: DriveRunPermissions;
-}): { jobId: string } | { error: string } {
+}): { jobId: string; workRef?: string } | { error: string } {
   const { sessionId } = params;
   if (!isValidSessionId(sessionId)) {
     // Mirrors the background:true refusal above: a job whose completion
@@ -1089,7 +1089,7 @@ function trackBackgroundRun(params: {
     return { error: `Error: failed to start DriveAgent job: ${message}` };
   }
   completion.promise = attachDriveCompletion({ ...params, sessionId, jobId, run });
-  return { jobId };
+  return { jobId, workRef: backgroundJobRegistry.waitRef(jobId, sessionId) };
 }
 
 async function waitForForegroundOrHandoff(
@@ -1412,6 +1412,7 @@ export function makeDriveAgentTool(
       return [
         resumeNote,
         `已在后台启动 ${cliName}（jobId ${tracked.jobId}）。完成后会通知你结果，无需轮询。`,
+        tracked.workRef && `work_ref: ${tracked.workRef}`,
         permissionNote,
         ...(externalRuntime
           ? [
@@ -1537,6 +1538,7 @@ export function makeDriveAgentTool(
       return [
         resumeNote,
         `${cliName} foreground run exceeded ${foregroundHandoffMs}ms; moved it to background (jobId ${tracked.jobId}). Completion will notify this session, so do not poll.`,
+        tracked.workRef && `work_ref: ${tracked.workRef}`,
         permissionNote,
         worktreeStartNote(managedWorktree),
       ]

@@ -269,9 +269,11 @@ function runInBackground(command: string, ctx?: ToolContext, waitForExit = false
   if (!r.ok) {
     return `Error: ${r.error}`;
   }
+  const workRef = mgr.waitSnapshot(r.shellId, sessionId)?.work_ref;
   return [
     "Started background shell.",
     `shell_id: ${r.shellId}`,
+    ...(workRef ? [`work_ref: ${workRef}`] : []),
     `command: ${command}`,
     `(Use BashOutput("${r.shellId}") to read output; KillShell("${r.shellId}") to stop; ListShells() to enumerate.)`,
   ].join("\n");

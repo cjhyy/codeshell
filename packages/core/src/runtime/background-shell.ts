@@ -1,4 +1,5 @@
 import { reportBackgroundWorkChange } from "./background-work-lifecycle.js";
+import { backgroundWaitRef, type BackgroundWaitSnapshot } from "./background-wait.js";
 /**
  * BackgroundShellManager — session-scoped registry + lifecycle for
  * fire-and-forget background shells (design §4).
@@ -159,6 +160,9 @@ interface InternalShell extends Omit<BgShell, "totalBytes"> {
   /** Accumulated raw (un-stripped) text, for port detection scanning window. */
   portScanBuf: string;
   waitForExit: boolean;
+  stdioClosed?: boolean;
+  killSettled?: boolean;
+  waitOutcome?: BackgroundWaitSnapshot["status"];
 }
 
 let shellCounter = 0;
@@ -395,8 +399,20 @@ export class BackgroundShellManager {
       this.finalize(sh, code, sig);
       this.enqueueExitNotification(sh);
     });
+    child.once("close", () => {
+      sh.stdioClosed = true;
+      this.settleWait(sh);
+    });
 
     return { ok: true, shellId };
+  }
+
+  private settleWait(sh: InternalShell): void {
+    if (!sh.stdioClosed || (sh.status === "killed" && !sh.killSettled)) return;
+    if (groupAlive(sh.pgid)) sh.waitOutcome = "unavailable";
+    else if (sh.status === "killed") sh.waitOutcome = "cancelled";
+    else sh.waitOutcome = sh.exitCode === 0 ? "completed" : "failed";
+    reportBackgroundWorkChange("shell", sh.shellId, sh);
   }
 
   private finalize(sh: InternalShell, code: number | null, sig: NodeJS.Signals | null): void {
@@ -463,6 +479,18 @@ export class BackgroundShellManager {
   get(shellId: string): BgShell | undefined {
     const sh = this.shells.get(shellId);
     return sh ? this.toPublic(sh) : undefined;
+  }
+
+  waitSnapshot(shellId: string, sessionId: string): BackgroundWaitSnapshot | undefined {
+    const shell = this.shells.get(shellId);
+    if (!shell || shell.sessionId !== sessionId) return;
+    const status = shell.waitOutcome ?? (shell.status === "orphaned" ? "unavailable" : "running");
+    return {
+      work_ref: backgroundWaitRef("shell", shellId, shell),
+      status,
+      ...(status !== "running" && shell.exitCode !== null ? { exit_code: shell.exitCode } : {}),
+      ...(status !== "running" && shell.signal !== null ? { signal: shell.signal } : {}),
+    };
   }
 
   /** Raw retained output (no cleaning) — test/UI helper. */
@@ -622,6 +650,8 @@ export class BackgroundShellManager {
     if (sh.exitedAt === undefined) {
       this.finalize(sh, sh.exitCode, sh.signal);
     }
+    sh.killSettled = true;
+    this.settleWait(sh);
     return { ok: true, status: "killed" };
   }
 
@@ -733,6 +763,7 @@ export class BackgroundShellManager {
       portScanBuf: "",
       // A recovered orphan's exit is not observable, so nothing may wait on it.
       waitForExit: false,
+      waitOutcome: "unavailable",
     };
     this.shells.set(rec.shellId, sh);
     reportBackgroundWorkChange("shell", sh.shellId, sh);
