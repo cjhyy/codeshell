@@ -1,3 +1,4 @@
+import { ExecutionLifecycleHistory } from "@cjhyy/code-shell-web";
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Activity, ArrowLeft, Loader2, RefreshCw, Search } from "lucide-react";
 import type {
@@ -455,6 +456,15 @@ export function ModelTracesView({
           {t("observability.refresh")}
         </Button>
       </header>
+      <div className="shrink-0 px-4 pb-3 text-sm sm:px-6 [&_button]:rounded-md [&_button]:border [&_button]:px-3 [&_button]:py-1.5 [&_li]:border-b">
+        <ExecutionLifecycleHistory
+          api={window.codeshell.modelTraces}
+          lang={lang}
+          revision={revision}
+          sessionId={initialSessionId ?? undefined}
+          initialTraceId={initialTraceId ?? undefined}
+        />
+      </div>
       <div className="shrink-0 space-y-3 px-4 pb-4 sm:px-6">
         <ModelTraceRecording />
         <TraceCallTypeFilter

@@ -52,6 +52,7 @@ export function registerActivityHistoryIpc(
     return {
       list: (query) => callBusiness("trace/list", query, signal),
       sessions: (query) => callBusiness("trace/sessions", query, signal),
+      executionEvents: (query) => callBusiness("trace/executionEvents", query, signal),
       get: (id) => callBusiness("trace/get", id, signal),
       getConfig: () => callBusiness("trace/config", undefined, signal),
       setConfig: (patch) => callBusiness("trace/setConfig", patch, signal),
