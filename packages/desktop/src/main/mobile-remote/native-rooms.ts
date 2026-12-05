@@ -11,7 +11,10 @@ import type { MobileRemoteOrchestratorDeps } from "../mobile-remote-orchestrator
 
 /** Route Host-owned room events to the native documents and paired sockets that own their views. */
 export function bindNativeRooms(
-  host: Pick<ReturnType<typeof createDesktopHost>, "remote" | "documentSignal" | "callBusiness">,
+  host: Pick<
+    ReturnType<typeof createDesktopHost>,
+    "remote" | "documentSignal" | "workbenchDocumentSignal" | "callBusiness"
+  >,
   remote: RemoteHostManager,
   uploads: MobileUploadService,
   windows: Set<BrowserWindow>,
@@ -23,6 +26,7 @@ export function bindNativeRooms(
     remote,
     uploads,
     document: host.documentSignal,
+    workbenchDocument: host.workbenchDocumentSignal,
     confirm: confirmOnDesktop,
     listBackground: createTaskInboxBackgroundHost({ worker: getBridge, hosted: hostedBackground })
       .list,

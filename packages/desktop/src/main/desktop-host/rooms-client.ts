@@ -13,10 +13,16 @@ import type { RoomModeApproval } from "../cc-room/room-mode-authority.js";
 import type { confirmOnDesktop } from "../cc-room/room-mode-ipc.js";
 import type { AuthenticatedMobileClientEvent } from "../mobile-remote/handle-client-event.js";
 import type { DriveAgentTranscriptAccess } from "../cc-room/drive-agent-transcript-access.js";
+import {
+  isDesktopHostIdentity,
+  type DesktopHostIdentity,
+} from "../../shared/desktop-host-protocol.js";
+import { roomWorkbenchKey } from "../../shared/workbench-rooms.js";
 type Origin = { key: string; owner: number; action: WorkbenchRoomCall; signal: AbortSignal };
 type Upload = { device: string; callers: Set<string>; retainedUntil: number; claim?: string };
 type Effects = {
   document(event: IpcMainInvokeEvent): AbortSignal;
+  workbenchDocument(identity: DesktopHostIdentity): AbortSignal;
   remote: Pick<
     RemoteHostManager,
     | "hasAuthenticatedViewer"
@@ -308,6 +314,37 @@ export class NativeRooms {
     )
       throw Error("Room requester disconnected");
   }
+  private async confirm(
+    action: Extract<WorkbenchRoomCall, { op: "openSession" }>,
+    key: string,
+    owner: number,
+    approval: RoomModeApproval,
+    signal: AbortSignal,
+  ) {
+    if (
+      action.mode !== "bypassPermissions" ||
+      approval?.requesterKey !== key ||
+      approval.toMode !== "bypassPermissions" ||
+      approval.sessionId !== action.sessionId ||
+      approval.kind !== (action.kind ?? "claude-code") ||
+      (action.settings && approval.roomId !== action.settings.roomId)
+    )
+      throw Error("Room approval changed");
+    if ((await realpath(action.cwd)) !== approval.cwd) throw Error("Room directory changed");
+    signal.throwIfAborted();
+    const result = await this.deps.confirm(
+      approval,
+      {
+        key,
+        channel: "desktop",
+        ownerWebContentsId: owner,
+        assertCurrent: () => signal.throwIfAborted(),
+      },
+      signal,
+    );
+    signal.throwIfAborted();
+    return result;
+  }
   async handle(method: string, input: unknown, signal: AbortSignal) {
     signal.throwIfAborted();
     const raw = input as Record<string, unknown>;
@@ -356,6 +393,20 @@ export class NativeRooms {
       }
       throw Error("Room upload is no longer current");
     }
+    if (method === "rooms/confirmWorkbench") {
+      const { caller } = raw;
+      const action = raw.action as WorkbenchRoomCall | undefined;
+      if (!isDesktopHostIdentity(caller) || action?.op !== "openSession")
+        throw Error("Invalid workbench Room confirmation");
+      const active = AbortSignal.any([this.deps.workbenchDocument(caller), signal]);
+      return this.confirm(
+        action,
+        roomWorkbenchKey(caller),
+        caller.webContentsId,
+        raw.approval as RoomModeApproval,
+        active,
+      );
+    }
     const origin = this.flows.get(String(raw.flow));
     if (!origin) throw Error("Unknown room document");
     const active = AbortSignal.any([origin.signal, signal]);
@@ -368,36 +419,14 @@ export class NativeRooms {
       active.throwIfAborted();
       return list;
     }
-    if (
-      method === "rooms/confirm" &&
-      origin.action.op === "openSession" &&
-      origin.action.mode === "bypassPermissions"
-    ) {
-      const approval = raw.approval as RoomModeApproval;
-      if (
-        approval?.requesterKey !== origin.key ||
-        approval.toMode !== "bypassPermissions" ||
-        approval.sessionId !== origin.action.sessionId ||
-        approval.kind !== (origin.action.kind ?? "claude-code") ||
-        (origin.action.settings && approval.roomId !== origin.action.settings.roomId)
-      )
-        throw Error("Room approval changed");
-      if ((await realpath(origin.action.cwd)) !== approval.cwd)
-        throw Error("Room directory changed");
-      active.throwIfAborted();
-      const result = await this.deps.confirm(
-        approval,
-        {
-          key: origin.key,
-          channel: "desktop",
-          ownerWebContentsId: origin.owner,
-          assertCurrent: () => active.throwIfAborted(),
-        },
+    if (method === "rooms/confirm" && origin.action.op === "openSession")
+      return this.confirm(
+        origin.action,
+        origin.key,
+        origin.owner,
+        raw.approval as RoomModeApproval,
         active,
       );
-      active.throwIfAborted();
-      return result;
-    }
     throw Error("Invalid room effect");
   }
   notice(method: string, input: unknown) {
