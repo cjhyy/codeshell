@@ -240,6 +240,7 @@ export interface PluginAutomationSummary {
   id: string;
   name: string;
   schedule: string;
+  timezone: string;
   enabled: boolean;
   once: boolean;
   nextRun: number | null;
