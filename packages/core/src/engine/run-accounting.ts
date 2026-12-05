@@ -15,6 +15,7 @@ import type { LLMClientBase } from "../llm/client-base.js";
 import type { Transcript } from "../session/transcript.js";
 import type { SessionBundle } from "../session/session-manager.js";
 import { ModelFacade } from "./model-facade.js";
+import { optionalAuxiliaryRequests } from "./optional-auxiliary-requests.js";
 import type { ModelRequestBinding } from "../model-request-boundary/context.js";
 import type { TurnLoop } from "./turn-loop.js";
 
@@ -149,31 +150,37 @@ export function wireRunModelFacade(args: {
   // request out of the foreground tracker while billing and reporting it to
   // the owning session/Goal budget.
   modelFacade.summarize = async (sysPrompt: string, userMsg: string, signal?: AbortSignal) => {
-    args.assertInstructionsCurrent?.();
-    const resp = await auxSummaryClient.createMessage({
-      systemPrompt: sysPrompt,
-      messages: [{ role: "user", content: userMsg }],
-      tools: [],
-      maxTokens: 256,
+    const summary = await optionalAuxiliaryRequests.submit(
+      auxSummaryClient,
+      "tool_summary",
       signal,
-      billingEnabled: true,
-      requestVisible: false,
-      usagePurpose: "tool_summary",
-      // Auxiliary call — see contextManager.setSummarizeFn above.
-      reasoning: { mode: "off" },
-    });
-    if (resp.usage) accounting.recordExternalBilledUsage(resp.usage);
-    logger.debug("summarize.call", {
-      sysPromptLen: sysPrompt.length,
-      userMsgLen: userMsg.length,
-      userMsgPreview: userMsg.slice(0, 300),
-      completionLen: resp.text.length,
-      completionPreview: resp.text.slice(0, 300),
-      stopReason: resp.stopReason,
-      promptTokens: resp.usage?.promptTokens,
-      completionTokens: resp.usage?.completionTokens,
-    });
-    return resp.text;
+      async (requestSignal) => {
+        args.assertInstructionsCurrent?.();
+        const resp = await auxSummaryClient.createMessage({
+          systemPrompt: sysPrompt,
+          messages: [{ role: "user", content: userMsg }],
+          tools: [],
+          maxTokens: 256,
+          signal: requestSignal,
+          maxAttempts: 1,
+          billingEnabled: true,
+          requestVisible: false,
+          usagePurpose: "tool_summary",
+          reasoning: { mode: "off" },
+        });
+        if (resp.usage) accounting.recordExternalBilledUsage(resp.usage);
+        logger.debug("summarize.call", {
+          sysPromptLen: sysPrompt.length,
+          userMsgLen: userMsg.length,
+          completionLen: resp.text.length,
+          stopReason: resp.stopReason,
+          promptTokens: resp.usage?.promptTokens,
+          completionTokens: resp.usage?.completionTokens,
+        });
+        return resp.text;
+      },
+    );
+    return summary ?? "";
   };
 
   return { modelFacade, getRunUsage };
