@@ -58,10 +58,34 @@ let registering = false;
 /** The running effects: aborted through `controller`, cleaned up once `started` settles. */
 let background: { controller: AbortController; started: Promise<unknown[]> } | undefined;
 let leaving = false;
+let notificationsAvailable = false;
+let nextNotification = 0;
+const notifications = new Map<number, (error?: string) => void>();
 
 function send(message: PluginToWorkerMessage): void {
   // The worker going away closes the channel; there is nobody left to tell.
   if (process.connected) process.send?.(message);
+}
+
+function notify(input: { title: string; body?: string }): Promise<void> {
+  if (!notificationsAvailable || (!running.size && !background))
+    return Promise.reject(
+      new PluginError("PERMISSION_DENIED", "Desktop notifications are unavailable"),
+    );
+  if (notifications.size >= 16 || !fitsPluginMessage(input))
+    return Promise.reject(new PluginError("RATE_LIMITED", "Too many pending notifications"));
+  return new Promise((resolve, reject) => {
+    const id = ++nextNotification;
+    const finish = (error?: string) => {
+      if (!notifications.delete(id)) return;
+      clearTimeout(timer);
+      if (error) reject(new PluginError(error, "Desktop notification was not acknowledged"));
+      else resolve();
+    };
+    const timer = setTimeout(() => finish("TIMEOUT"), 5_000);
+    notifications.set(id, finish);
+    send({ t: "host-notification", id, input });
+  });
 }
 
 function log(level: "debug" | "info" | "warn" | "error", parts: unknown[]): void {
@@ -239,8 +263,7 @@ function buildContext(init: PluginProcessInit): PluginContext {
       effects.push(requireFunction(effect, "ctx.effect") as unknown as Effect);
       declarations.background = true;
     },
-    // Core and host capabilities are declared in the manifest today so that
-    // they can be reviewed; the calls themselves arrive with a later API version.
+    // Core capabilities stay unavailable until their host gates are installed.
     core: Object.freeze({
       has: (_name: string) => false,
       llm: Object.freeze({ complete: () => denied("core.llm") }),
@@ -253,8 +276,15 @@ function buildContext(init: PluginProcessInit): PluginContext {
     }),
     host: Object.freeze({
       kind: init.host.kind,
-      has: (_name: string) => false,
-      use: (name: string) => denied(`host.${name}`),
+      has: (name: string) => name === "notifications" && notificationsAvailable,
+      use(name: string) {
+        if (name !== "notifications" || !notificationsAvailable)
+          throw new PluginError(
+            "PERMISSION_DENIED",
+            "The requested Host capability is unavailable",
+          );
+        return Object.freeze({ send: notify });
+      },
     }),
   });
 }
@@ -314,7 +344,7 @@ async function invoke(message: Extract<WorkerToPluginMessage, { t: "invoke" }>):
 function startBackground(): void {
   if (background || leaving) return;
   const controller = new AbortController();
-  const started = (async () => {
+  const started = Promise.resolve().then(async () => {
     const cleanups: unknown[] = [];
     for (const effect of effects) {
       // Stopped while starting: the rest never start.
@@ -326,7 +356,7 @@ function startBackground(): void {
       }
     }
     return cleanups;
-  })();
+  });
   background = { controller, started };
 }
 
@@ -405,6 +435,7 @@ function fail(what: string, error: unknown): void {
 process.on("message", (raw: WorkerToPluginMessage) => {
   switch (raw?.t) {
     case "init":
+      notificationsAvailable = raw.host.notifications === true;
       startUp(raw).then(
         () => send({ t: "ready", declarations }),
         (error) =>
@@ -412,23 +443,32 @@ process.on("message", (raw: WorkerToPluginMessage) => {
       );
       break;
     case "invoke":
+      notificationsAvailable = raw.notifications === true;
       void invoke(raw);
       break;
     case "cancel":
       running.get(raw.id)?.abort();
       break;
     case "background":
+      notificationsAvailable = raw.notifications === true;
       if (raw.run) startBackground();
       else void stopBackground().then(() => send({ t: "background-stopped" }));
       break;
     case "ping":
+      notificationsAvailable = raw.notifications === true;
       send({ t: "pong", id: raw.id });
+      break;
+    case "host-notification-result":
+      notifications.get(raw.id)?.(raw.error);
       break;
   }
 });
 
 // Stopped by the worker, or the worker is gone: nothing is left to serve.
-process.on("disconnect", () => void leave());
+process.on("disconnect", () => {
+  for (const finish of notifications.values()) finish("CANCELLED");
+  void leave();
+});
 
 // A plugin that breaks itself is started again by the worker.
 process.on("uncaughtException", (error) => fail("uncaught exception", error));

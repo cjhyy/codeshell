@@ -202,10 +202,16 @@ export interface PluginContext {
   effect(effect: PluginEffect): void;
   /**
    * Capabilities a plugin declares in `coreCapabilities` and `hostCapabilities`.
-   * API version 1 grants none of them yet: `has` answers false.
+   * The host exposes only explicitly granted capabilities.
    */
   readonly core: { has(name: string): boolean };
-  readonly host: { readonly kind: string; has(name: string): boolean };
+  readonly host: {
+    readonly kind: string;
+    has(name: string): boolean;
+    use(name: "notifications"): {
+      send(input: { title: string; body?: string }): Promise<void>;
+    };
+  };
 }
 
 export type PluginSetup = (ctx: PluginContext) => void | Promise<void>;

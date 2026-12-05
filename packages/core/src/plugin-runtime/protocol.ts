@@ -89,15 +89,23 @@ export interface PluginProcessInit {
   protocol: number;
   apiVersion: number;
   plugin: { name: string; installKey: string; root: string; main: string; dataDir: string };
-  host: { kind: string };
+  host: { kind: string; notifications?: boolean };
 }
 
 export type WorkerToPluginMessage =
   | PluginProcessInit
-  | { t: "invoke"; id: number; kind: PluginInvocationKind; name: string; payload: unknown }
+  | {
+      t: "invoke";
+      id: number;
+      kind: PluginInvocationKind;
+      name: string;
+      payload: unknown;
+      notifications?: boolean;
+    }
   | { t: "cancel"; id: number }
-  | { t: "background"; run: boolean }
-  | { t: "ping"; id: number };
+  | { t: "background"; run: boolean; notifications?: boolean }
+  | { t: "ping"; id: number; notifications?: boolean }
+  | { t: "host-notification-result"; id: number; error?: string };
 
 export interface PluginErrorPayload {
   code: string;
@@ -110,6 +118,7 @@ export type PluginToWorkerMessage =
   | { t: "result"; id: number; ok: true; value: unknown }
   | { t: "result"; id: number; ok: false; error: PluginErrorPayload }
   | { t: "pong"; id: number }
+  | { t: "host-notification"; id: number; input: unknown }
   | { t: "log"; level: "debug" | "info" | "warn" | "error"; message: string }
   /** Answers `background` with `run: false` once every cleanup has run. */
   | { t: "background-stopped" };

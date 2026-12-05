@@ -14,7 +14,12 @@ import { compileComposition } from "../composition/compiler.js";
 import { appendInstallEntry, readInstalledPlugins } from "../plugins/installedPlugins.js";
 import { installPluginFromPath } from "../plugins/installer/install.js";
 import { updatePluginByName } from "../plugins/installer/update.js";
-import { approvePlugin, revokePlugin } from "../plugins/native/approval.js";
+import {
+  approvePlugin,
+  revokePlugin,
+  setNativePluginNotifications,
+} from "../plugins/native/approval.js";
+import type { PluginNotificationAuthority } from "./notification-authority.js";
 import { nativeRuntimeRoot, removeNativeSnapshot } from "../plugins/native/snapshot.js";
 import type { HookResult } from "../hooks/events.js";
 import { NativePluginRuntime } from "./runtime.js";
@@ -87,10 +92,14 @@ describe("native plugin runtime", () => {
     return installed;
   }
 
-  async function start(liveGenerations = true): Promise<NativePluginRuntime> {
+  async function start(
+    liveGenerations = true,
+    sendNotification?: PluginNotificationAuthority,
+  ): Promise<NativePluginRuntime> {
     runtime = new NativePluginRuntime({
       hostKind: "desktop",
       liveGenerations,
+      sendNotification,
       baseModules: [],
       disabledPlugins: (sessionId) => disabled.get(sessionId) ?? [],
       sessionCwd: () => "/repo",
@@ -152,6 +161,52 @@ describe("native plugin runtime", () => {
   function moduleOf(index = 0) {
     return runtime!.pluginModules()[index]!.module;
   }
+
+  test("a native child can notify only with an explicit live grant for its installed snapshot", async () => {
+    const name = "notifier";
+    const key = `${name}@local`;
+    const dir = writeSource(
+      name,
+      `
+      export default { setup(ctx) {
+        ctx.tools.register({ name: "lookup", description: "Show local test notice",
+          inputSchema: { type: "object", properties: {} },
+          async execute() {
+            if (!ctx.host.has("notifications")) return { content: "unavailable" };
+            await ctx.host.use("notifications").send({ title: "Fixture" });
+            return { content: "accepted" };
+          }
+        });
+      } };
+    `,
+      ["lookup"],
+    );
+    const manifest = join(dir, ".codeshell-plugin", "plugin.json");
+    const declaration = JSON.parse(readFileSync(manifest, "utf8"));
+    declaration.contributes = { tools: ["lookup"] };
+    declaration.hostCapabilities = ["notifications"];
+    writeFileSync(manifest, JSON.stringify(declaration));
+    await installPluginFromPath(dir, name, "t1");
+    expect(() => setNativePluginNotifications(key, true)).toThrow();
+    approvePlugin(key);
+    const deliveries: Parameters<PluginNotificationAuthority>[0][] = [];
+    await start(true, async (input) => {
+      deliveries.push(input);
+    });
+    expect(await tool()).toEqual({ ok: true, result: "unavailable" });
+    setNativePluginNotifications(key, true);
+    expect(await tool()).toEqual({ ok: true, result: "accepted" });
+    expect(deliveries).toEqual([
+      {
+        installKey: key,
+        digest: readInstalledPlugins().plugins[key]?.[0]?.contentDigest,
+        input: { title: "Fixture" },
+      },
+    ]);
+    setNativePluginNotifications(key, false);
+    expect(await tool()).toEqual({ ok: true, result: "unavailable" });
+    expect(deliveries).toHaveLength(1);
+  });
 
   function hook(toolName: string, sessionId = "s-1", index = 0): Promise<HookResult> {
     return Promise.resolve(
