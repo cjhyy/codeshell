@@ -587,6 +587,7 @@ export class ToolExecutor {
     // rules. Final merge order is deny > ask > allow, and at most one prompt
     // is shown for the merged ask decision.
     const registration = this.registry.registrationOf(call.toolName);
+    const isMcpTool = this.registry.getTool(call.toolName)?.source === "mcp";
     const hostApproval = !!registration && toolsWithHostApproval.has(registration);
     const classifierDecision = this.permission.classify(call.toolName, call.args, hostApproval);
     this.log.info("permission.classify", {
@@ -729,6 +730,14 @@ export class ToolExecutor {
         id: call.id,
         toolName: call.toolName,
         error: "The host tool registration changed during approval.",
+        isError: true,
+      };
+    if (isMcpTool && this.registry.registrationOf(call.toolName) !== registration)
+      return {
+        id: call.id,
+        toolName: call.toolName,
+        error:
+          "The MCP tool registration changed before execution. Observe the available tools again.",
         isError: true,
       };
     const lateArgumentPolicyError = this.enforceArgumentPolicy(call);
