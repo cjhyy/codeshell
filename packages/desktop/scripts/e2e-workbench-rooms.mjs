@@ -17,10 +17,17 @@ const isolated = await makeIsolatedElectronHome("codeshell-workbench-rooms-");
 const cwd = join(isolated.codeShellHome, "no-repo");
 const root = join(isolated.userDataDir, "mobile-remote", "rooms");
 const id = "room_fixture_observed";
+const sessionId = "24681111-2222-4333-8444-555555555555";
 let app;
 try {
   await mkdir(cwd, { recursive: true });
   await mkdir(join(root, id), { recursive: true });
+  const sessions = join(isolated.home, ".codex", "sessions", "2026", "07", "22");
+  await mkdir(sessions, { recursive: true });
+  await writeFile(
+    join(sessions, `rollout-2026-07-22T00-00-00-${sessionId}.jsonl`),
+    JSON.stringify({ type: "session_meta", payload: { id: sessionId, cwd } }) + "\n",
+  );
   await seedOfflinePluginBootstrap(isolated.codeShellHome);
   await seedViewOnlyWorkbench(isolated);
   await writeFile(
@@ -66,7 +73,7 @@ try {
     }),
   );
   await win.waitForFunction(() => window.__roomsHostStatus === "ready");
-  await app.evaluate(({ ipcMain }) => {
+  await app.evaluate(({ dialog, ipcMain }) => {
     for (const name of [
       "rooms:list",
       "rooms:create",
@@ -75,6 +82,7 @@ try {
       "rooms:send",
       "rooms:history",
       "ccRoom:settingsState",
+      "ccRoom:openSession",
       "ccRoom:closeSession",
       "ccRoom:send",
       "ccRoom:respondApproval",
@@ -82,10 +90,25 @@ try {
       "ccRoom:takeOverLinkedSession",
     ])
       ipcMain.removeHandler(name);
+    globalThis.__roomDialogs = [];
+    dialog.showMessageBox = async (owner, options) => {
+      globalThis.__roomDialogs.push({
+        owner: owner.webContents.id,
+        title: options.title,
+        detail: options.detail,
+      });
+      return { response: options.cancelId, checkboxChecked: false };
+    };
   });
   const result = await win.evaluate(
-    async ({ id, cwd }) => {
+    async ({ id, cwd, sessionId }) => {
       const { rooms, ccRoom } = window.codeshell;
+      const rejectedModeChange = await ccRoom
+        .openSession(sessionId, cwd, "bypassPermissions", "codex")
+        .then(
+          () => null,
+          (error) => String(error),
+        );
       const observed = await rooms.open(id);
       const rejectedTakeover = await ccRoom
         .takeOverLinkedSession(id, "missing-fixture-thread", cwd, "codex")
@@ -116,6 +139,7 @@ try {
       const reopened = await rooms.open(id);
       return {
         observed,
+        rejectedModeChange,
         rejectedTakeover,
         send,
         ccSend,
@@ -130,8 +154,15 @@ try {
         reopened,
       };
     },
-    { id, cwd },
+    { id, cwd, sessionId },
   );
+  const owner = (await app.browserWindow(win)).evaluate((window) => window.webContents.id);
+  const dialogs = await app.evaluate(() => globalThis.__roomDialogs);
+  assert.equal(dialogs.length, 1, result.rejectedModeChange);
+  assert.equal(dialogs[0].owner, await owner);
+  assert.match(dialogs[0].title, /全放行/);
+  assert.ok(dialogs[0].detail.includes(sessionId));
+  assert.match(result.rejectedModeChange, /全放行未获批准/);
   assert.equal(result.observed.status, "observing");
   assert.match(result.rejectedTakeover, /linked session transcript was not found/);
   assert.equal(result.send, false);
@@ -166,7 +197,7 @@ try {
   assert.equal(await readFile(historyFile, "utf8"), lines);
   await fixture.assertWorker(app, { requireWorker: false });
   console.log(
-    "PASS workbench Room routes: durable create, list, settings, two send entry points, open, close, session end, approval, linked takeover validation and both history contracts with native handlers removed",
+    "PASS workbench Room routes: settings and denied native mode confirmation, create, list, open, close, send, session end, tool approvals, linked takeover validation and history with native handlers removed",
   );
 } finally {
   try {

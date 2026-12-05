@@ -53,7 +53,7 @@ type MobileShellOptions = Required<
 > & {
   host: Pick<
     ReturnType<typeof createDesktopHost>,
-    "remote" | "im" | "callBusiness" | "documentSignal" | "setRemoteTerminals"
+    "remote" | "im" | "callBusiness" | "documentSignal" | "workbenchDocumentSignal" | "setRemoteTerminals"
   >;
   mainDirectory: string;
   mainWindows: Set<BrowserWindow>;

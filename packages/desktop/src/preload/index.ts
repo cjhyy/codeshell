@@ -1831,13 +1831,6 @@ contextBridge.exposeInMainWorld("codeshell", {
   ccRoom: {
     ...createCcRoomReads(ipcRenderer, configurationHost),
     ...workbenchRooms.ccRoom,
-    openSession: (
-      claudeSessionId: string,
-      cwd: string,
-      mode: string,
-      kind?: "claude-code" | "codex",
-      settings?: Parameters<CodeshellApi["ccRoom"]["openSession"]>[4],
-    ) => ipcRenderer.invoke("ccRoom:openSession", claudeSessionId, cwd, mode, kind, settings),
     openLinkedSession: (
       externalSessionId: string,
       cwd: string,
