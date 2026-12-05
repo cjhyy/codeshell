@@ -1,5 +1,6 @@
 import { constants } from "node:fs";
-import { lstat, open, readdir, unlink } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { lstat, open, readdir, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { sessionsRoot } from "@cjhyy/code-shell-core";
 import type { IndependentReviewRecord } from "../shared/review.js";
@@ -25,15 +26,18 @@ export async function storeIndependentReview(
   if (!path || Buffer.byteLength(data) > maxBytes) return;
   assertCurrent();
   const name = join(path, "independent-review-" + report.id + ".json");
-  const handle = await open(name, "wx", 0o600);
+  const temp = name + "." + randomUUID() + ".tmp";
   try {
+    const handle = await open(temp, "wx", 0o600);
+    try {
+      await handle.writeFile(data);
+    } finally {
+      await handle.close();
+    }
     assertCurrent();
-    await handle.writeFile(data);
-  } catch (error) {
-    await unlink(name).catch(() => {});
-    throw error;
+    await rename(temp, name);
   } finally {
-    await handle.close();
+    await unlink(temp).catch(() => {});
   }
 }
 
@@ -72,5 +76,7 @@ export async function readIndependentReviewHistory(sessionId: string) {
       await handle.close();
     }
   }
-  return reports.sort((a, b) => b.createdAt - a.createdAt).slice(0, 20);
+  return reports
+    .sort((a, b) => (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt))
+    .slice(0, 20);
 }

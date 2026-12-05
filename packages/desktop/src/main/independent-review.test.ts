@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { reviewFingerprint, reviewPatch } from "./independent-review.js";
+import { recheckFinding, reviewFingerprint, reviewPatch } from "./independent-review.js";
 
 const evidence = [
   {
@@ -61,4 +61,75 @@ test("independent review propagates cancellation during model inference", async 
       },
     }),
   ).rejects.toThrow("Fixture cancelled");
+});
+
+test("resuming a fixed patch reviews only the batches without completed receipts", async () => {
+  const chunks = Array.from({ length: 7 }, (_, i) => {
+    const path = "file-" + i + ".ts";
+    return [
+      `diff --git a/${path} b/${path}`,
+      `--- a/${path}`,
+      `+++ b/${path}`,
+      "@@ -1,1 +1,1 @@",
+      "-old",
+      "+" + "a".repeat(11_000),
+    ].join("\n");
+  });
+  const reviewed: string[] = [];
+  const input = {
+    sessionId: "fixture-review",
+    evidence: [{ rootId: "root-a", diff: chunks.join("\n") }],
+    signal: new AbortController().signal,
+    assertCurrent() {},
+    async infer(prompt: string) {
+      reviewed.push(JSON.parse(prompt).hunks[0].newPath);
+      return "[]";
+    },
+  };
+  const first = await reviewPatch(input);
+  expect(first.progress?.totalBatches).toBe(7);
+  expect(first.completedBatches).toBe(6);
+  const repeated = await reviewPatch({ ...input, resume: first });
+  expect(repeated.completedBatches).toBe(7);
+  expect(new Set(reviewed).size).toBe(7);
+  expect(reviewed).toHaveLength(7);
+  await expect(reviewPatch({ ...input, evidence, resume: first })).rejects.toThrow(
+    "The original patch is no longer available",
+  );
+});
+
+test("a repair recheck requires a line from the current file", async () => {
+  const previous = {
+    priority: "P2" as const,
+    title: "Issue",
+    scenario: "Trigger",
+    remedy: "Repair",
+    rootId: "root-a",
+    path: "test.ts",
+    side: "after" as const,
+    line: 20,
+  };
+  const signal = new AbortController().signal;
+  await expect(
+    recheckFinding({
+      previous,
+      evidence,
+      signal,
+      assertCurrent() {},
+      async infer() {
+        return '{"status":"resolved","line":99,"detail":"outside the patch"}';
+      },
+    }),
+  ).resolves.toEqual({ status: "evidence-changed" });
+  await expect(
+    recheckFinding({
+      previous,
+      evidence,
+      signal,
+      assertCurrent() {},
+      async infer() {
+        return '{"status":"resolved","line":20,"detail":"repair covers the trigger"}';
+      },
+    }),
+  ).resolves.toEqual({ status: "resolved", line: 20, detail: "repair covers the trigger" });
 });

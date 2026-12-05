@@ -52,11 +52,18 @@ export function createProjectAuthorityApi(
     prepareReviewPrompt: (sessionId: string, request: ReviewAiPromptRequest) =>
       read("review/prompt", { sessionId, request }),
     listIndependentReviews: (sessionId: string) => read("review/independentHistory", { sessionId }),
+    recheckIndependentFinding: (sessionId: string, reportId: string, finding: number) =>
+      read("review/independentRecheck", { sessionId, reportId, finding }),
     prepareIndependentReviewFix: (sessionId: string, reportId: string, finding: number) =>
       read("review/independentFix", { sessionId, reportId, finding }),
-    runIndependentReview: (sessionId: string, request: ReviewAiPromptRequest) =>
-      read("review/independent", { sessionId, request }),
-    cancelIndependentReview: (sessionId: string) => read("review/cancelIndependent", { sessionId }),
+    runIndependentReview: (
+      sessionId: string,
+      request: ReviewAiPromptRequest,
+      requestId: string,
+      resumeId?: string,
+    ) => read("review/independent", { sessionId, request, requestId, resumeId }),
+    cancelIndependentReview: (sessionId: string, requestId: string) =>
+      read("review/cancelIndependent", { sessionId, requestId }),
     getReviewRecentCommits: (sessionId: string, limit?: number) =>
       read("review/commits", { sessionId, limit }),
     listSessionProfiles: (sessionId: string) => read("workspace/profiles", { sessionId }),

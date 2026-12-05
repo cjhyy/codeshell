@@ -28,11 +28,16 @@ import { REVIEW_SCOPES, type ReviewScope } from "../diff/reviewScope";
 import type { ReviewGitCommit, ReviewGitDiffRequest } from "../../preload/types";
 import { useT } from "../i18n/I18nProvider";
 import { groupReviewSnapshot, selectReviewSnapshot } from "../diff/reviewSnapshot";
-import type { IndependentReviewRecord } from "../../shared/review.js";
+import type { IndependentFindingRecheck, IndependentReviewRecord } from "../../shared/review.js";
 import { requestComposerSeed } from "../chat/composerSeed";
 import { useIndependentReview } from "./useIndependentReview";
 import { useReviewPrompt } from "./useReviewPrompt";
 
+const recheckLabels = {
+  resolved: "panels.review.recheck-resolved",
+  "still-present": "panels.review.recheck-still-present",
+  "evidence-changed": "panels.review.recheck-evidence-changed",
+} as const;
 const ALL_FILES_VALUE = "all";
 const DIFF_STYLE_KEY = "codeshell.review.diffStyle";
 
@@ -239,6 +244,8 @@ export function ReviewPanel({
   const independent = useIndependentReview(sessionId, reviewContext);
   const [reports, setReports] = useState<IndependentReviewRecord[]>([]);
   const [fixError, setFixError] = useState("");
+  const [checking, setChecking] = useState<string>();
+  const [rechecks, setRechecks] = useState<Record<string, IndependentFindingRecheck>>({});
   const currentReviewContext = useRef(reviewContext);
   currentReviewContext.current = reviewContext;
   const finishedReport = independent.state?.phase === "done" ? independent.state.result : undefined;
@@ -255,7 +262,7 @@ export function ReviewPanel({
     return () => {
       current = false;
     };
-  }, [sessionId, showReviewOptions, finishedReport?.id]);
+  }, [sessionId, showReviewOptions, finishedReport?.id, finishedReport?.updatedAt]);
   const seedFix = async (reportId: string, finding: number) => {
     if (!sessionId) return;
     setFixError("");
@@ -271,6 +278,22 @@ export function ReviewPanel({
     } catch (error) {
       if (currentReviewContext.current === reviewContext)
         setFixError(error instanceof Error ? error.message : String(error));
+    }
+  };
+  const recheck = async (reportId: string, finding: number) => {
+    if (!sessionId || checking) return;
+    const key = reportId + ":" + finding;
+    setChecking(key);
+    setFixError("");
+    try {
+      const result = await window.codeshell.recheckIndependentFinding(sessionId, reportId, finding);
+      if (currentReviewContext.current === reviewContext)
+        setRechecks((previous) => ({ ...previous, [key]: result }));
+    } catch (error) {
+      if (currentReviewContext.current === reviewContext)
+        setFixError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setChecking((active) => (active === key ? undefined : active));
     }
   };
   const buildRequest = () => {
@@ -544,11 +567,34 @@ export function ReviewPanel({
               <p className="text-muted-foreground">
                 {t("panels.review.independentCoverage", {
                   completedBatches: independent.state.result.completedBatches,
+                  totalBatches:
+                    independent.state.result.progress?.totalBatches ??
+                    independent.state.result.completedBatches +
+                      independent.state.result.failedBatches,
                   failedBatches: independent.state.result.failedBatches,
                   skippedHunks: independent.state.result.skippedHunks,
                   filesWithoutHunks: independent.state.result.filesWithoutHunks,
                 })}
               </p>
+              {finishedReport?.progress &&
+                finishedReport.completedBatches < finishedReport.progress.totalBatches && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      const request = finishedReport.scope
+                        ? { kind: "git" as const, scope: finishedReport.scope }
+                        : buildRequest();
+                      if (request) void independent.run(request, finishedReport.id);
+                    }}
+                  >
+                    {t("panels.review.resumeIndependent")}
+                  </Button>
+                )}
+              {independent.state.result.findingsLimited && (
+                <p className="text-muted-foreground">{t("panels.review.findingsLimited")}</p>
+              )}
               {independent.state.result.findings.length > 0 && (
                 <ul className="mt-2 space-y-2">
                   {independent.state.result.findings.map((finding, index) => (
@@ -577,6 +623,26 @@ export function ReviewPanel({
                             {t("panels.review.independentFix")}
                           </Button>
                         )}
+                      {finishedReport?.scope &&
+                        reports.some(({ id }) => id === finishedReport.id) && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={!!checking}
+                            onClick={() => void recheck(finishedReport.id, index)}
+                          >
+                            {t("panels.review.independentRecheck")}
+                          </Button>
+                        )}
+                      {finishedReport && rechecks[finishedReport.id + ":" + index] && (
+                        <p role="status">
+                          {t(
+                            recheckLabels[rechecks[finishedReport.id + ":" + index]!.status],
+                          )}{" "}
+                          {rechecks[finishedReport.id + ":" + index]?.detail}
+                        </p>
+                      )}
                     </li>
                   ))}
                 </ul>

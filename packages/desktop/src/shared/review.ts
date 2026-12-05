@@ -87,16 +87,31 @@ export interface IndependentReviewFinding {
 }
 
 export interface IndependentReviewResult {
+  progress?: {
+    version: 1;
+    totalBatches: number;
+    completed: number[];
+    failed: number[];
+  };
   fingerprint: string;
   findings: IndependentReviewFinding[];
   completedBatches: number;
   skippedHunks: number;
   filesWithoutHunks: number;
   failedBatches: number;
+  findingsLimited?: boolean;
 }
 
 export interface IndependentReviewRecord extends IndependentReviewResult {
   id: string;
   createdAt: number;
+  updatedAt?: number;
+  instructions?: string;
   scope?: ReviewGitDiffRequest;
+}
+
+export interface IndependentFindingRecheck {
+  status: "resolved" | "still-present" | "evidence-changed";
+  detail?: string;
+  line?: number;
 }

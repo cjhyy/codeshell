@@ -40,6 +40,7 @@ const serviceDeadlines: ReadonlySet<keyof DesktopBusinessReads> = new Set([
   // A background-model call; only the workbench's 整理 button sends it.
   "mimi/recentSummary",
   "review/independent",
+  "review/independentRecheck",
 ]);
 
 // Each migrated domain keeps its original IPC handler available for rollback.

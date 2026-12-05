@@ -2,6 +2,7 @@ import type { ExternalGitBlobRef } from "@cjhyy/code-shell-core";
 import type { FileVersionResult } from "../shared/file-version.js";
 import type { SessionWorkspace } from "@cjhyy/code-shell-core";
 import type {
+  IndependentFindingRecheck,
   IndependentReviewRecord,
   ReviewAiPromptRequest,
   ReviewAiPromptResult,
@@ -114,6 +115,8 @@ export interface ProjectAuthorityApi {
   runIndependentReview(
     sessionId: string,
     request: ReviewAiPromptRequest,
+    requestId: string,
+    resumeId?: string,
   ): Promise<IndependentReviewRecord>;
   listIndependentReviews(sessionId: string): Promise<IndependentReviewRecord[]>;
   prepareIndependentReviewFix(
@@ -121,7 +124,12 @@ export interface ProjectAuthorityApi {
     reportId: string,
     finding: number,
   ): Promise<{ prompt: string }>;
-  cancelIndependentReview(sessionId: string): Promise<void>;
+  recheckIndependentFinding(
+    sessionId: string,
+    reportId: string,
+    finding: number,
+  ): Promise<IndependentFindingRecheck>;
+  cancelIndependentReview(sessionId: string, requestId: string): Promise<void>;
   getReviewRecentCommits(sessionId: string, limit?: number): Promise<ReviewGitCommit[]>;
   listSessionProfiles(sessionId: string): Promise<WorkspaceProfileSummary[]>;
   listSessionWorktrees(sessionId: string, cwd: string): Promise<SessionWorkspaceList>;
