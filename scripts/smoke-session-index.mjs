@@ -56,6 +56,8 @@ async function fixture() {
     const [key] = await readdir(base);
     const file = join(base, key, "current", "state.sqlite");
     writer = new DatabaseSync(file);
+    // Let an in-flight maintenance transaction finish before the fixture takes its write lock.
+    writer.exec("PRAGMA busy_timeout = 5000");
     assert.equal(writer.prepare("SELECT count(*) AS n FROM sessions").get().n, 3);
     await set("a", { archivedAt: 100 });
     await index.changed("a");
