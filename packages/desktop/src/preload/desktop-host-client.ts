@@ -99,6 +99,7 @@ export class DesktopHostClient {
   private approvalRead = 0;
   private approvals?: { epoch: string; stateVersion: number; pending: ApprovalRequestEnvelope[] };
   private readonly terminalData = new Set<(message: TerminalEvents["pty/data"]) => void>();
+  private readonly terminalCatalog = new Set<() => void>();
   private readonly terminalViewers = new Set<
     (message: TerminalEvents["pty/remoteViewers"]) => void
   >();
@@ -147,6 +148,20 @@ export class DesktopHostClient {
     this.port = port;
     port.onmessage = ({ data }: MessageEvent<unknown>) => {
       if (this.port !== port) return;
+      if (
+        this.status === "ready" &&
+        this.methods.has("pty/remoteList") &&
+        data &&
+        typeof data === "object" &&
+        "jsonrpc" in data &&
+        data.jsonrpc === "2.0" &&
+        !("id" in data) &&
+        "method" in data &&
+        data.method === "pty/remoteCatalogChanged"
+      ) {
+        for (const cb of this.terminalCatalog) cb();
+        return;
+      }
       if (
         this.status === "ready" &&
         this.methods.has("pty/start") &&
@@ -309,6 +324,7 @@ export class DesktopHostClient {
     }
     if (this.status === status) return;
     this.status = status;
+    if (status === "ready") for (const cb of this.terminalCatalog) cb();
     for (const listener of this.listeners) {
       try {
         listener(status);
@@ -351,7 +367,15 @@ export class DesktopHostClient {
   }
   onTerminalViewers(cb: (p: TerminalEvents["pty/remoteViewers"]) => void) {
     this.terminalViewers.add(cb);
-    return () => { this.terminalViewers.delete(cb); };
+    return () => {
+      this.terminalViewers.delete(cb);
+    };
+  }
+  onTerminalCatalogChanged(cb: () => void) {
+    this.terminalCatalog.add(cb);
+    return () => {
+      this.terminalCatalog.delete(cb);
+    };
   }
   onTerminalExit(cb: (p: TerminalEvents["pty/exit"]) => void) {
     this.terminalExit.add(cb);
@@ -368,12 +392,12 @@ export class DesktopHostClient {
     const port = this.port;
     if (this.status !== "ready" || !port || !this.methods.has(method))
       throw rpcError(DesktopHostErrors.reconnecting, "Terminal Host unavailable");
-    const { sessionId } = params;
+    const sessionId = "sessionId" in params ? params.sessionId : undefined;
     const slot =
-      method === "pty/start"
+      sessionId && (method === "pty/start" || method === "pty/remoteAttach")
         ? (this.terminals.get(sessionId) ?? { live: false, pending: 0 })
         : undefined;
-    if (slot) {
+    if (slot && sessionId) {
       slot.pending++;
       this.terminals.set(sessionId, slot);
     }
@@ -382,10 +406,18 @@ export class DesktopHostClient {
         ? await legacy()
         : ((await this.request(port, method, { ...params })) as TerminalCommands[K]["result"]);
       if (this.port !== port) throw rpcError(DesktopHostErrors.revoked, "Terminal Host changed");
-      if (slot && (result as { ok?: boolean } | undefined)?.ok && this.terminals.get(sessionId) === slot) slot.live = true;
+      if (
+        slot &&
+        sessionId &&
+        (result as { ok?: boolean } | undefined)?.ok &&
+        this.terminals.get(sessionId) === slot
+      ) {
+        slot.live = method !== "pty/remoteAttach" || (result as { live?: boolean }).live === true;
+      }
+      if (method === "pty/remoteDetach" && sessionId) this.terminals.delete(sessionId);
       return result;
     } finally {
-      if (slot) {
+      if (slot && sessionId) {
         slot.pending--;
         if (slot.pending === 0 && !slot.live && this.terminals.get(sessionId) === slot)
           this.terminals.delete(sessionId);
