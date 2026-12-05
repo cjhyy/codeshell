@@ -1,4 +1,5 @@
 import type { WorkbenchEdits, WorkbenchEdit } from "../shared/workbench-edits.js";
+import { createWorkbenchRooms } from "./workbench-rooms.js";
 import { createCcRoomReads } from "./cc-room-reads.js";
 import { createConfigurationReads } from "./configuration-reads.js";
 import { DesktopHostIpc } from "../shared/desktop-host-protocol";
@@ -92,9 +93,6 @@ import type {
 import { createNativePluginsApi } from "./native-plugins-api";
 import { forwardAgentSideEffectEvent } from "./agent-side-effect-events";
 type CcAskUser = Extract<MobileServerEvent, { type: "ccRoom.approvalRequest" }>["req"]["askUser"];
-
-const invokeRoomHistory = (roomId: string, request: unknown) =>
-  ipcRenderer.invoke("ccRoom:roomHistory", roomId, request);
 
 /** One background shell as surfaced to the dock panel (TODO 3.2). Mirrors core
  *  BgShell's public shape; renderer-local since the renderer can't import core. */
@@ -567,6 +565,7 @@ function externalRequest<T>(
 }
 
 const configurationHost = desktopHostRoutes.configuration === "host" ? desktopHost : undefined;
+const workbenchRooms = createWorkbenchRooms(ipcRenderer, configurationHost);
 function writeWorkbench<K extends WorkbenchEdit>(
   method: K,
   input: WorkbenchEdits[K]["input"],
@@ -1805,15 +1804,9 @@ contextBridge.exposeInMainWorld("codeshell", {
 
   // ── Rooms (resident Claude Code sessions; dual-ended with the phone) ──
   rooms: {
-    list: () => ipcRenderer.invoke("rooms:list"),
+    ...workbenchRooms.rooms,
     projects: () => ipcRenderer.invoke("rooms:projects"),
-    create: (input: { name?: string; cwd: string; permissionMode?: string }) =>
-      ipcRenderer.invoke("rooms:create", input),
-    open: (roomId: string) => ipcRenderer.invoke("rooms:open", roomId),
     close: (roomId: string) => ipcRenderer.invoke("rooms:close", roomId),
-    send: (roomId: string, text: string) => ipcRenderer.invoke("rooms:send", roomId, text),
-    history: (roomId: string, sinceSeq?: number) =>
-      ipcRenderer.invoke("rooms:history", roomId, sinceSeq),
     onMessage: (cb: Parameters<CodeshellApi["rooms"]["onMessage"]>[0]): (() => void) => {
       const h = (_e: IpcRendererEvent, env: Parameters<typeof cb>[0]) => cb(env);
       ipcRenderer.on("room:message", h);
@@ -1824,6 +1817,7 @@ contextBridge.exposeInMainWorld("codeshell", {
   // ── CC rooms (external `claude` CLI orchestration) ──
   ccRoom: {
     ...createCcRoomReads(ipcRenderer, configurationHost),
+    ...workbenchRooms.ccRoom,
     openSession: (
       claudeSessionId: string,
       cwd: string,
@@ -1831,7 +1825,6 @@ contextBridge.exposeInMainWorld("codeshell", {
       kind?: "claude-code" | "codex",
       settings?: Parameters<CodeshellApi["ccRoom"]["openSession"]>[4],
     ) => ipcRenderer.invoke("ccRoom:openSession", claudeSessionId, cwd, mode, kind, settings),
-    settingsState: (roomId: string) => ipcRenderer.invoke("ccRoom:settingsState", roomId),
     openLinkedSession: (
       externalSessionId: string,
       cwd: string,
@@ -1844,14 +1837,6 @@ contextBridge.exposeInMainWorld("codeshell", {
       cwd: string,
       kind: "claude-code" | "codex",
     ) => ipcRenderer.invoke("ccRoom:takeOverLinkedSession", roomId, externalSessionId, cwd, kind),
-    send: (roomId: string, text: string) => ipcRenderer.invoke("ccRoom:send", roomId, text),
-    respondApproval: (roomId: string, requestId: string, decision: unknown) =>
-      ipcRenderer.invoke("ccRoom:respondApproval", roomId, requestId, decision),
-    roomHistory: (roomId: string, sinceSeq?: number) => invokeRoomHistory(roomId, sinceSeq),
-    roomHistoryPage: (
-      roomId: string,
-      request: { sinceSeq?: number; cursor?: string; limit?: number },
-    ) => invokeRoomHistory(roomId, request),
     subscribeTranscript: (
       roomId: string,
       cwd: string,
