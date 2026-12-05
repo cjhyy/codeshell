@@ -156,6 +156,78 @@ async function connect(server: HeadlessServer, cookie: string, origin = server.u
   };
 }
 
+test("manual compaction holds the saved workspace session until its worker replies", async () => {
+  const script = WORKER.replace(
+    "} else if (m.method === 'agent/approve') {",
+    `
+    } else if (m.method === 'agent/query') {
+      notify('test/compacting', m.params);
+      const ready = setInterval(() => {
+        if (!fs.existsSync(path.join(process.env.CODE_SHELL_DATA_ROOT, 'finish-compact'))) return;
+        clearInterval(ready); reply(m.id, {type:'compact', data:{before:400,after:180}});
+      }, 10);
+    } else if (m.method === 'agent/approve') {`,
+  );
+  const { server, dir, cwd } = await fixture({ script });
+  const { cookie } = await login(server, true);
+  const first = await connect(server, cookie);
+  const second = await connect(server, cookie);
+  const query = { type: "compact", sessionId: "owned-session" };
+  first.send("create", "agent/run", { sessionId: query.sessionId, task: "create" });
+  expect((await first.wait((m) => m.id === "create")).error).toBeUndefined();
+  for (const [id, owner, archivedAt] of [
+    ["elsewhere", join(dir, "other"), null],
+    ["archived", cwd, 123],
+  ] as const) {
+    const record = join(dir, "data", "worker", "sessions", id);
+    mkdirSync(record, { recursive: true });
+    writeFileSync(
+      join(record, "state.json"),
+      JSON.stringify({
+        sessionId: id,
+        cwd: owner,
+        archivedAt,
+        status: "completed",
+        model: "test",
+        turnCount: 1,
+        startedAt: 123,
+      }),
+    );
+  }
+  for (const [id, params, code] of [
+    ["missing", { type: "compact" }, -32602],
+    ["foreign", { ...query, sessionId: "elsewhere" }, -32001],
+    ["archived", { ...query, sessionId: "archived" }, -32009],
+    ["unknown", { ...query, sessionId: "new-session" }, -32001],
+    ["other-type", { ...query, type: "archive_range" }, -32601],
+    ["extra", { ...query, cwd }, -32602],
+  ] as const) {
+    first.send(id, "agent/query", params);
+    expect((await first.wait((m) => m.id === id)).error.code).toBe(code);
+  }
+  first.send("compact", "agent/query", query);
+  await second.wait((m) => m.method === "test/compacting");
+  first.ws.close();
+  // Merely leaving the tab cannot unlock a running, uncancellable worker request.
+  second.send("duplicate", "agent/query", query);
+  second.send("during", "agent/run", { sessionId: query.sessionId, task: "new turn" });
+  for (const id of ["duplicate", "during"])
+    expect((await second.wait((m) => m.id === id)).error.code).toBe(-32009);
+  writeFileSync(join(dir, "data", "worker", "finish-compact"), "ready");
+  for (let i = 0; ; i++) {
+    const id = "after-" + i;
+    second.send(id, "agent/query", query);
+    const out = await second.wait((m) => m.id === id);
+    if (out.result) {
+      expect(out.result.data).toEqual({ before: 400, after: 180 });
+      break;
+    }
+    expect(out.error.code).toBe(-32009);
+    if (i >= 40) throw Error("Worker did not release compaction");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+});
+
 test("standalone Hub explicitly declines Cloud browser capability before and after login", async () => {
   const { server } = await fixture();
   const path = "/api/v1/cloud-browser/capabilities";
