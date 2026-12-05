@@ -140,7 +140,7 @@ export async function writeSettings(
   const notifications = isPlainRecord(patch.pet) ? patch.pet.notifications : undefined;
   if (isPlainRecord(notifications) && notifications.openHosts != null) {
     const parsed = SettingsSchema.shape.pet
-      .removeDefault()
+      .unwrap()
       .shape.notifications.safeParse({ openHosts: notifications.openHosts });
     if (!parsed.success || !parsed.data?.openHosts)
       throw new Error("Enter at most 32 valid company domains, such as git.example.com.");

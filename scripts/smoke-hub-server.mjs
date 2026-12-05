@@ -80,6 +80,19 @@ function sse(res, item) {
   res.write(`data: ${JSON.stringify(item)}\n\n`);
 }
 
+function foregroundRequest(marker) {
+  // Background title requests may arrive after the foreground reply.
+  const request = modelRequests.findLast(
+    (body) =>
+      body.tools?.length &&
+      body.messages.some(
+        (message) => message.role === "user" && JSON.stringify(message.content).includes(marker),
+      ),
+  );
+  assert.ok(request, `Missing foreground provider request for ${marker}`);
+  return request;
+}
+
 const modelServer = createServer((req, res) => {
   void (async () => {
     assert.equal(req.url, "/v1/chat/completions");
@@ -440,8 +453,8 @@ try {
   assert.ok(existsSync(join(dataDir, "worker/sessions", sessionId, "state.json")));
   console.log("PASS: real Core worker, local model SSE, streamed reply and persisted transcript");
 
-  assert.ok(JSON.stringify(modelRequests.at(-1).messages).includes("HUB_SKILL_DISCOVERY_MARKER"));
-  const beforeSkillDisable = modelRequests.at(-1).messages;
+  const beforeSkillDisable = foregroundRequest("SMOKE_STREAM:").messages;
+  assert.ok(JSON.stringify(beforeSkillDisable).includes("HUB_SKILL_DISCOVERY_MARKER"));
   const configure = async (section, body) => {
     const response = await fetch(`${server.url}/api/v1/configuration/${section}`, {
       method: "PUT",
@@ -466,12 +479,14 @@ try {
     catalogId: "openai",
     model: "gpt-4o",
   });
-  await rpc.request("agent/run", {
+  const settingsRun = await rpc.request("agent/run", {
     sessionId,
     task: "SMOKE_SETTINGS: reply briefly.",
   });
-  assert.equal(modelRequests.at(-1).model, "gpt-4o");
-  const afterSkillDisable = modelRequests.at(-1).messages;
+  assert.equal(settingsRun.reason, "completed");
+  const updatedRequest = foregroundRequest("SMOKE_SETTINGS:");
+  assert.equal(updatedRequest.model, "gpt-4o");
+  const afterSkillDisable = updatedRequest.messages;
   // This scenario also switches models, which changes the system identity.
   assert.equal(beforeSkillDisable[0].role, "system");
   assert.equal(afterSkillDisable[0].role, "system");
@@ -523,7 +538,9 @@ try {
   });
   assert.equal((await approvedRun).reason, "completed");
   assert.ok(
-    !JSON.stringify(modelRequests.at(-1).messages).includes("HUB_SKILL_DISCOVERY_MARKER"),
+    !JSON.stringify(foregroundRequest("SMOKE_APPROVAL:").messages).includes(
+      "HUB_SKILL_DISCOVERY_MARKER",
+    ),
     "A new session must not receive the disabled skill in its initial context",
   );
   assert.equal(readFileSync(proofFile, "utf8"), "approved by Hub\n");
@@ -662,9 +679,7 @@ try {
     "completed",
   );
   assert.equal(rpc.text(sessionId), resumedReply);
-  const resumeRequest = modelRequests.findLast((body) =>
-    JSON.stringify(body.messages).includes("SMOKE_RESUME"),
-  );
+  const resumeRequest = foregroundRequest("SMOKE_RESUME:");
   assert.ok(
     JSON.stringify(resumeRequest.messages).includes(firstReply),
     "Resumed model request must include saved history",

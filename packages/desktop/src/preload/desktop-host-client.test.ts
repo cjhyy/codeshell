@@ -114,22 +114,14 @@ test("auxiliary windows and a rolled-back domain use the original IPC handler", 
   await expect(routeLocalProviders(client, ipc, "host")()).rejects.toThrow("reconnecting");
 });
 
-test("linked Room takeover uses the negotiated Host and never falls back after disconnect", async () => {
+test("linked Room takeover requires a workbench Host and distinguishes lost delivery", async () => {
   const { client } = clientWithStatus();
-  const calls: unknown[][] = [];
   const result = { roomId: "room_fixture", status: "running", mode: "default", cwd: "/registered" };
-  const ipc = {
-    invoke: async (...args: unknown[]) => {
-      calls.push(args);
-      return result;
-    },
-  };
-  const { ccRoom } = createWorkbenchRooms(ipc, client);
+  const { ccRoom } = createWorkbenchRooms(client);
   const args = ["room_fixture", "thread", "/registered", "codex"] as const;
-  // The original handler remains available for a Host that lacks this method.
+  await expect(createWorkbenchRooms().ccRoom.takeOverLinkedSession(...args)).rejects.toThrow("was not sent");
   await attach(client);
-  expect(await ccRoom.takeOverLinkedSession(...args)).toEqual(result);
-  expect(calls).toEqual([["ccRoom:takeOverLinkedSession", ...args]]);
+  await expect(ccRoom.takeOverLinkedSession(...args)).rejects.toThrow("was not sent");
 
   const method = "rooms/takeOverLinkedSession";
   const port = await attach(client, { ...capabilities, methods: [...capabilities.methods, method] });
@@ -149,7 +141,72 @@ test("linked Room takeover uses the negotiated Host and never falls back after d
   client.disconnect("reconnecting");
   expect(await interrupted).toMatchObject({ message: expect.stringContaining("delivery is unknown") });
   await expect(ccRoom.takeOverLinkedSession(...args)).rejects.toThrow("was not sent");
-  expect(calls).toHaveLength(1);
+});
+
+test("a Room subscription restores only a confirmed observation on the same document", async () => {
+  const { client } = clientWithStatus();
+  const routes = {
+    ...capabilities,
+    methods: [
+      ...capabilities.methods,
+      "rooms/openLinkedSession",
+      "rooms/subscribeTranscript",
+      "rooms/unsubscribeTranscript",
+    ],
+  };
+  const rooms = createWorkbenchRooms(client);
+  const failures: unknown[] = [];
+  const resumed: string[] = [];
+  rooms.onTranscriptRecovery((event) => failures.push(event));
+  rooms.onTranscriptResumed((id) => resumed.push(id));
+  rooms.setDocumentGeneration(1);
+  const original = await attach(client, routes);
+  const roomId = "room_fixture";
+  const cwd = "/registered";
+  const source = { jobId: "delegation", sourceSessionId: "owner-session" };
+  const open = rooms.ccRoom.openLinkedSession("thread", cwd, "codex", source);
+  const openRequest = await nextRequest(original);
+  expect(openRequest.method).toBe("rooms/openLinkedSession");
+  original.postMessage({
+    jsonrpc: "2.0", id: openRequest.id,
+    result: { roomId, status: "observing", mode: "default", cwd },
+  });
+  await open;
+  const follow = rooms.ccRoom.subscribeTranscript(roomId, cwd, "thread", "codex", 50);
+  const followRequest = await nextRequest(original);
+  expect(followRequest.method).toBe("rooms/subscribeTranscript");
+  const snapshot = { active: true, messages: [], hasMore: false, totalCount: 0, roomCursor: 0 };
+  original.postMessage({ jsonrpc: "2.0", id: followRequest.id, result: snapshot });
+  expect(await follow).toEqual(snapshot);
+
+  const pending = rooms.ccRoom.subscribeTranscript("room_pending", cwd, "other", "codex", 50)
+    .catch((error: unknown) => error);
+  await nextRequest(original);
+  client.disconnect("reconnecting");
+  expect(await pending).toMatchObject({ message: expect.stringContaining("delivery is unknown") });
+
+  const replacement = await attach(client, routes);
+  const restored = await nextRequest(replacement);
+  expect(restored).toMatchObject({
+    method: "rooms/subscribeTranscript",
+    params: { roomId, cwd, sessionId: "thread", kind: "codex", limit: 50, recoverySource: source },
+  });
+  replacement.postMessage({ jsonrpc: "2.0", id: restored.id, result: snapshot });
+  const providers = client.listLocalProviders();
+  const next = await nextRequest(replacement);
+  expect(next.method).toBe("links/listLocalProviders");
+  replacement.postMessage({ jsonrpc: "2.0", id: next.id, result: [] });
+  await providers;
+
+  rooms.setDocumentGeneration(2);
+  const newDocument = await attach(client, routes);
+  const list = client.listLocalProviders();
+  const request = await nextRequest(newDocument);
+  expect(request.method).toBe("links/listLocalProviders");
+  newDocument.postMessage({ jsonrpc: "2.0", id: request.id, result: [] });
+  await list;
+  expect(resumed).toEqual([roomId]);
+  expect(failures).toEqual([]);
 });
 
 test("a new binding supersedes in-flight replies from the previous port", async () => {

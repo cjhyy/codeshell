@@ -565,7 +565,10 @@ function externalRequest<T>(
 }
 
 const configurationHost = desktopHostRoutes.configuration === "host" ? desktopHost : undefined;
-const workbenchRooms = createWorkbenchRooms(ipcRenderer, configurationHost);
+const workbenchRooms = createWorkbenchRooms(desktopHost);
+ipcRenderer.on("ccRoom:transcriptEnded", (_event, roomId: unknown) => {
+  if (typeof roomId === "string") workbenchRooms.forgetTranscript(roomId);
+});
 function writeWorkbench<K extends WorkbenchEdit>(
   method: K,
   input: WorkbenchEdits[K]["input"],
@@ -593,9 +596,11 @@ const agentHost = desktopHostRoutes.agentStream === "host" ? desktopHost : undef
 agentHost?.onStreamEvent((env) => streamListeners.forEach((listener) => listener(env)));
 
 if (desktopHost) {
-  ipcRenderer.on(DesktopHostIpc.port, (event) => {
+  ipcRenderer.on(DesktopHostIpc.port, (event, frameGeneration: unknown) => {
     const port = event.ports[0];
-    if (port) void desktopHost.attach(port);
+    if (!port) return;
+    if (typeof frameGeneration === "number") workbenchRooms.setDocumentGeneration(frameGeneration);
+    void desktopHost.attach(port);
   });
   ipcRenderer.on(DesktopHostIpc.status, (_event, status: unknown) => {
     if (status === "reconnecting" || status === "unavailable") desktopHost.disconnect(status);
@@ -1831,28 +1836,18 @@ contextBridge.exposeInMainWorld("codeshell", {
   ccRoom: {
     ...createCcRoomReads(ipcRenderer, configurationHost),
     ...workbenchRooms.ccRoom,
-    openLinkedSession: (
-      externalSessionId: string,
-      cwd: string,
-      kind: "claude-code" | "codex",
-      source?: { jobId: string; sourceSessionId: string },
-    ) => ipcRenderer.invoke("ccRoom:openLinkedSession", externalSessionId, cwd, kind, source),
-    subscribeTranscript: (
-      roomId: string,
-      cwd: string,
-      sessionId: string,
-      kind: "claude-code" | "codex",
-      limit: number,
-    ) => ipcRenderer.invoke("ccRoom:subscribeTranscript", roomId, cwd, sessionId, kind, limit),
-    unsubscribeTranscript: (roomId: string) =>
-      ipcRenderer.invoke("ccRoom:unsubscribeTranscript", roomId),
+    onTranscriptResumed: workbenchRooms.onTranscriptResumed,
     onTranscriptRecovery: (cb: (event: { roomId: string; message: string }) => void) => {
       const listener = (
         _event: Electron.IpcRendererEvent,
         value: { roomId: string; message: string },
       ) => cb(value);
+      const off = workbenchRooms.onTranscriptRecovery(cb);
       ipcRenderer.on("ccRoom:transcriptRecovery", listener);
-      return () => ipcRenderer.removeListener("ccRoom:transcriptRecovery", listener);
+      return () => {
+        off();
+        ipcRenderer.removeListener("ccRoom:transcriptRecovery", listener);
+      };
     },
     onRoomMessage: (cb: (env: { roomId: string; msg: unknown }) => void): (() => void) => {
       const h = (_e: IpcRendererEvent, env: { roomId: string; msg: unknown }) => cb(env);

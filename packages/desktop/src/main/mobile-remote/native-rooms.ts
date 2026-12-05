@@ -13,7 +13,7 @@ import type { MobileRemoteOrchestratorDeps } from "../mobile-remote-orchestrator
 export function bindNativeRooms(
   host: Pick<
     ReturnType<typeof createDesktopHost>,
-    "remote" | "documentSignal" | "workbenchDocumentSignal" | "callBusiness"
+    "remote" | "workbenchDocumentSignal" | "callBusiness"
   >,
   remote: RemoteHostManager,
   uploads: MobileUploadService,
@@ -25,12 +25,15 @@ export function bindNativeRooms(
   const hostedRooms = host.remote.createRooms({
     remote,
     uploads,
-    document: host.documentSignal,
     workbenchDocument: host.workbenchDocumentSignal,
     confirm: confirmOnDesktop,
     listBackground: createTaskInboxBackgroundHost({ worker: getBridge, hosted: hostedBackground })
       .list,
     projects,
+    transcriptEnded(roomId) {
+      for (const window of windows)
+        if (!window.isDestroyed()) window.webContents.send("ccRoom:transcriptEnded", roomId);
+    },
     publish(event) {
       const publishToWindows = (channel: string, data: unknown) => {
         for (const window of windows)

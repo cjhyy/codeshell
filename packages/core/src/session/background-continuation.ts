@@ -43,8 +43,12 @@ export class BackgroundResultDelivery {
   private accepted = false;
   private finished = false;
 
-  constructor(private readonly claim: NotificationResultClaim) {
-    this.message = buildNotificationMessage(claim.results);
+  constructor(
+    private readonly claim:
+      | NotificationResultClaim
+      | (Pick<NotificationResultClaim, "acknowledge" | "restore"> & { message: string }),
+  ) {
+    this.message = "message" in claim ? claim.message : buildNotificationMessage(claim.results);
   }
 
   get wasAccepted(): boolean {

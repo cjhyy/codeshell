@@ -148,7 +148,8 @@ export function buildCommands(opts: {
       run: () => openPanel("quickChat"),
     },
     ...ACTIVITY_PAGES.filter(
-      (entry) => entry.page !== "task_inbox" || opts.taskInboxEnabled !== false,
+      (entry) =>
+        !(entry.page === "task_inbox" || entry.page === "focus") || opts.taskInboxEnabled !== false,
     ).map(({ page, label }) => ({
       id: page === "task_inbox" ? "go.taskInbox" : `go.${page}`,
       label: tt(label),

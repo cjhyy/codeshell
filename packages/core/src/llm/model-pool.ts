@@ -78,6 +78,7 @@ export interface ModelEntry {
   providerKey?: string;
   /** Per-model external token command; overrides provider-level (TODO 7.2). */
   authCommand?: string;
+  openaiApi?: LLMConfig["openaiApi"];
   /** Per-model extra HTTP headers; merged over provider-level (TODO 7.2). */
   httpHeaders?: Record<string, string>;
   /** OpenAI `service_tier` request param (TODO 7.2). */
@@ -285,6 +286,7 @@ export class ModelPool {
       provider: entry.provider || kindToClientProvider(fromCat?.kind) || "openai",
       model: entry.model,
       modelKey: entry.key,
+      ...(entry.openaiApi ? { openaiApi: entry.openaiApi } : {}),
       ...(entry.supportsVision !== undefined ? { supportsVision: entry.supportsVision } : {}),
       ...(entry.promptCaching !== undefined ? { promptCaching: entry.promptCaching } : {}),
       apiKey: entry.apiKey ?? fromCat?.apiKey,

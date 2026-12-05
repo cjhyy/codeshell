@@ -1,6 +1,6 @@
 /* global window */
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
@@ -24,8 +24,9 @@ try {
   await mkdir(join(root, id), { recursive: true });
   const sessions = join(isolated.home, ".codex", "sessions", "2026", "07", "22");
   await mkdir(sessions, { recursive: true });
+  const transcript = join(sessions, `rollout-2026-07-22T00-00-00-${sessionId}.jsonl`);
   await writeFile(
-    join(sessions, `rollout-2026-07-22T00-00-00-${sessionId}.jsonl`),
+    transcript,
     JSON.stringify({ type: "session_meta", payload: { id: sessionId, cwd } }) + "\n",
   );
   await seedOfflinePluginBootstrap(isolated.codeShellHome);
@@ -70,26 +71,11 @@ try {
   await win.evaluate(() =>
     window.codeshell.onDesktopHostStatus((status) => {
       window.__roomsHostStatus = status;
+      if (status === "reconnecting") window.__roomsHostRestarted = true;
     }),
   );
   await win.waitForFunction(() => window.__roomsHostStatus === "ready");
-  await app.evaluate(({ dialog, ipcMain }) => {
-    for (const name of [
-      "rooms:list",
-      "rooms:create",
-      "rooms:open",
-      "rooms:close",
-      "rooms:send",
-      "rooms:history",
-      "ccRoom:settingsState",
-      "ccRoom:openSession",
-      "ccRoom:closeSession",
-      "ccRoom:send",
-      "ccRoom:respondApproval",
-      "ccRoom:roomHistory",
-      "ccRoom:takeOverLinkedSession",
-    ])
-      ipcMain.removeHandler(name);
+  await app.evaluate(({ dialog }) => {
     globalThis.__roomDialogs = [];
     dialog.showMessageBox = async (owner, options) => {
       globalThis.__roomDialogs.push({
@@ -195,9 +181,79 @@ try {
   assert.equal(persisted.name, "Created in workbench");
   assert.equal(persisted.cwd, cwd);
   assert.equal(await readFile(historyFile, "utf8"), lines);
+  const linked = await win.evaluate(
+    async ({ cwd, sessionId }) => {
+      const { ccRoom } = window.codeshell;
+      const linked = await ccRoom.openLinkedSession(sessionId, cwd, "codex");
+      const subscription = await ccRoom.subscribeTranscript(
+        linked.roomId,
+        cwd,
+        sessionId,
+        "codex",
+        50,
+      );
+      window.__linkedEvents = [];
+      ccRoom.onRoomMessage((event) => {
+        if (event.roomId === linked.roomId) window.__linkedEvents.push(event.msg);
+      });
+      return { ...linked, subscription };
+    },
+    { cwd, sessionId },
+  );
+  assert.equal(linked.status, "observing");
+  assert.equal(linked.subscription.active, true);
+  const originalHost = await app.evaluate(({ app }) => {
+    const hosts = app
+      .getAppMetrics()
+      .filter((entry) => entry.type === "Utility" && entry.name === "CodeShell Desktop Host");
+    if (hosts.length !== 1) throw Error("Expected exactly one isolated Desktop Host");
+    process.kill(hosts[0].pid, "SIGKILL");
+    return hosts[0].pid;
+  });
+  await win.waitForFunction(() => window.__roomsHostRestarted);
+  const suffix = "transcript message during Host restart";
+  await appendFile(
+    transcript,
+    [
+      {
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: suffix }],
+        },
+      },
+      { type: "event_msg", payload: { type: "task_complete" } },
+    ]
+      .map((item) => JSON.stringify(item) + "\n")
+      .join(""),
+  );
+  await win.waitForFunction(
+    (suffix) => window.__linkedEvents.some((msg) => msg.text === suffix),
+    suffix,
+  );
+  const replacement = await app.evaluate(
+    ({ app }) =>
+      app
+        .getAppMetrics()
+        .find((entry) => entry.type === "Utility" && entry.name === "CodeShell Desktop Host")?.pid,
+  );
+  assert.ok(replacement && replacement !== originalHost);
+  const restored = await win.evaluate(
+    async ({ roomId, roomCursor }) => {
+      const messages = await window.codeshell.rooms.history(roomId, roomCursor);
+      await window.codeshell.ccRoom.unsubscribeTranscript(roomId);
+      return messages;
+    },
+    { roomId: linked.roomId, roomCursor: linked.subscription.roomCursor },
+  );
+  assert.deepEqual(
+    restored.filter((msg) => msg.text === suffix).map((msg) => msg.text),
+    [suffix],
+  );
   await fixture.assertWorker(app, { requireWorker: false });
   console.log(
-    "PASS workbench Room routes: settings and denied native mode confirmation, create, list, open, close, send, session end, tool approvals, linked takeover validation and history with native handlers removed",
+    "PASS workbench Room routes and linked transcript recovery across a real Host restart",
   );
 } finally {
   try {
