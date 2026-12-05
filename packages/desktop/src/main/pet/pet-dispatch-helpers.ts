@@ -3,14 +3,13 @@ import {
   isPetHostActionRequest,
   isPetWorkExecutionBackend,
   MAX_MIMI_LEDGER_CONTEXT_LENGTH,
-  MAX_RUNTIME_CONTEXT_LENGTH,
   MIMI_LEDGER_LISTS,
-  serializePetWorldJson,
   type PetContextOriginRef,
   type PetGroundedTaskRef,
   type PetGatewayReplyCapability,
   type PetWorkDelegation,
 } from "@cjhyy/code-shell-pet";
+import { MAX_RUNTIME_CONTEXT_LENGTH, serializePetWorldJson } from "@cjhyy/code-shell-pet/protocol";
 import { sessionSelectorId } from "@cjhyy/code-shell-pet/disclosure";
 import type { PetContextEventKind } from "./pet-context-links.js";
 import type { PetDispatchOptions, PetHostActionExecution } from "./pet-dispatch-service.js";
