@@ -432,6 +432,7 @@ function applyStreamEventToTurn(
     case "tombstone":
       return applyTombstone(state, event);
     case "runtime_thread_status":
+    case "runtime_background_tasks":
     case "runtime_background_terminals": {
       const text = runtimeObservationText(event);
       return text

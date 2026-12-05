@@ -85,17 +85,15 @@ export function registerWorkspaceFilesIpc(deps: WorkspaceFilesIpcDeps) {
   });
 
   // Older/prefer-IPC workbenches still use the single Host-owned PTY registry.
-  for (const [channel, method] of [
-    ["pty:remoteList", "pty/remoteList"],
-    ["pty:remoteAttach", "pty/remoteAttach"],
-    ["pty:remoteDetach", "pty/remoteDetach"],
-  ] as const) {
-    ipcMain.handle(channel, (event, input: unknown) => {
+  const sharedTerminal =
+    (method: keyof TerminalCommands) => (event: IpcMainInvokeEvent, input: unknown) => {
       if (!input || typeof input !== "object" || Array.isArray(input))
         throw Error("Invalid shared terminal request");
       return deps.terminal(event, method, { ...input });
-    });
-  }
+    };
+  ipcMain.handle("pty:remoteList", sharedTerminal("pty/remoteList"));
+  ipcMain.handle("pty:remoteAttach", sharedTerminal("pty/remoteAttach"));
+  ipcMain.handle("pty:remoteDetach", sharedTerminal("pty/remoteDetach"));
   ipcMain.handle("pty:start", (event, input: PtyStartRequest) => {
     if (!input || typeof input !== "object" || Array.isArray(input))
       throw Error("Invalid terminal options");

@@ -54,6 +54,7 @@ import {
 export { McpResponseTooLargeError, McpCapabilityUnavailableError } from "./mcp-results.js";
 import { adaptMcpToolSchema, normalizeMcpToolArgs } from "./mcp-compat.js";
 import { snapshotMcpConnectionConfig, type McpConnectionConfig } from "./mcp-connection-config.js";
+import { withMcpFormRequest } from "./mcp-form-elicitation.js";
 import {
   createWorkspaceMcpClient,
   mcpConnectionKey,
@@ -808,7 +809,14 @@ export class MCPManager {
     retainRun = false,
   ): Promise<void> {
     const selectedWorkspace = workspace ?? this.scopeByOwner.get(owner);
-    const scope = mcpConnectionScope(selectedWorkspace);
+    const baseScope = mcpConnectionScope(selectedWorkspace);
+    const scope =
+      selectedWorkspace?.askUser &&
+      Object.values(servers).some(
+        (config) => config.enabled !== false && config.elicitation === "form",
+      )
+        ? { ...baseScope, elicitationRunId: randomUUID() }
+        : baseScope;
     const snapshots = new Map(
       Object.entries(servers)
         .filter(([, config]) => config.enabled !== false)
@@ -984,9 +992,12 @@ export class MCPManager {
     };
     if (!binding) return invoke(signal);
     this.scopeForContext(workspace);
-    const signals = [signal, workspace?.signal, binding.abort.signal].filter(
-      (value): value is AbortSignal => value !== undefined,
-    );
+    const signals = [
+      signal,
+      workspace?.signal,
+      binding.context.signal,
+      binding.abort.signal,
+    ].filter((value): value is AbortSignal => value !== undefined);
     const combined = AbortSignal.any(signals);
     // Register before work can call back into disposal or another Run.
     const operation = Promise.resolve().then(() => invoke(combined));
@@ -1238,7 +1249,10 @@ export class MCPManager {
     };
     logger.info("mcp.connecting", { server: name, transport: transportType, attempt, timeoutMs });
 
-    const client = createWorkspaceMcpClient(scope);
+    const client = createWorkspaceMcpClient(
+      scope,
+      config.elicitation === "form" ? name : undefined,
+    );
     let connectionClosed = false;
     const priorCloseHandler = client.onclose;
     client.onclose = () => {
@@ -1500,7 +1514,9 @@ export class MCPManager {
     scope: McpConnectionScope,
     snapshot: McpConnectionConfig,
   ): string {
-    return JSON.stringify([mcpConnectionKey(serverName, scope), snapshot.identity]);
+    const connectionScope =
+      snapshot.config.elicitation === "form" ? scope : { ...scope, elicitationRunId: undefined };
+    return JSON.stringify([mcpConnectionKey(serverName, connectionScope), snapshot.identity]);
   }
 
   private findConnection(
@@ -1638,32 +1654,38 @@ export class MCPManager {
     ctx?: ToolContext,
     expected?: MCPConnection,
   ): Promise<ToolSuccess> {
-    return this.connectionRequest(serverName, ctx?.signal, ctx, async (connection, signal) => {
-      if (expected && connection !== expected)
-        throw new Error("The host tool connection changed. Observe the available tools again.");
-      const tool = connection.tools?.get(toolName);
-      if (!tool)
-        throw new Error(`MCP tool "${toolName}" is not available in the current workspace.`);
-      const callResult = await connection.client.callTool(
-        {
-          name: toolName,
-          arguments: normalizeMcpToolArgs(
-            connection.client.getServerVersion?.()?.name,
-            tool,
-            stripInternalToolArgs(args),
-          ),
-          ...hostSessionMeta(serverName, ctx),
-        },
-        undefined,
-        signal ? { signal } : undefined,
-      );
-      return formatMcpToolResult(
-        serverName,
-        toolName,
-        callResult,
-        connection.config?.inlineImages === true && mcpContextSupportsVision(ctx),
-      );
-    });
+    return this.connectionRequest(
+      serverName,
+      ctx?.signal,
+      ctx,
+      async (connection, signal) => {
+        if (expected && connection !== expected)
+          throw new Error("The host tool connection changed. Observe the available tools again.");
+        const tool = connection.tools?.get(toolName);
+        if (!tool)
+          throw new Error(`MCP tool "${toolName}" is not available in the current workspace.`);
+        const callResult = await connection.client.callTool(
+          {
+            name: toolName,
+            arguments: normalizeMcpToolArgs(
+              connection.client.getServerVersion?.()?.name,
+              tool,
+              stripInternalToolArgs(args),
+            ),
+            ...hostSessionMeta(serverName, ctx),
+          },
+          undefined,
+          signal ? { signal } : undefined,
+        );
+        return formatMcpToolResult(
+          serverName,
+          toolName,
+          callResult,
+          connection.config?.inlineImages === true && mcpContextSupportsVision(ctx),
+        );
+      },
+      true,
+    );
   }
 
   /**
@@ -1751,30 +1773,36 @@ export class MCPManager {
     signal?: AbortSignal,
     workspace?: McpWorkspaceScope & Partial<Pick<ToolContext, "llmConfig">>,
   ): Promise<ToolSuccess> {
-    return this.connectionRequest(serverName, signal, workspace, async (conn, signal) => {
-      // Forward the run's abort signal so a user Stop cancels an in-flight MCP
-      // call promptly instead of blocking until the SDK's default request timeout.
-      // (The SDK still enforces its default timeout when no signal is provided.)
-      const result = await conn.client.callTool(
-        {
-          name: toolName,
-          arguments: normalizeMcpToolArgs(
-            conn.client.getServerVersion?.()?.name,
-            conn.tools?.get(toolName),
-            stripInternalToolArgs(args),
-          ),
-          ...hostSessionMeta(serverName, workspace as Partial<ToolContext> | undefined),
-        },
-        undefined,
-        signal ? { signal } : undefined,
-      );
-      return formatMcpToolResult(
-        serverName,
-        toolName,
-        result,
-        conn.config?.inlineImages === true && mcpContextSupportsVision(workspace),
-      );
-    });
+    return this.connectionRequest(
+      serverName,
+      signal,
+      workspace,
+      async (conn, signal) => {
+        // Forward the run's abort signal so a user Stop cancels an in-flight MCP
+        // call promptly instead of blocking until the SDK's default request timeout.
+        // (The SDK still enforces its default timeout when no signal is provided.)
+        const result = await conn.client.callTool(
+          {
+            name: toolName,
+            arguments: normalizeMcpToolArgs(
+              conn.client.getServerVersion?.()?.name,
+              conn.tools?.get(toolName),
+              stripInternalToolArgs(args),
+            ),
+            ...hostSessionMeta(serverName, workspace as Partial<ToolContext> | undefined),
+          },
+          undefined,
+          signal ? { signal } : undefined,
+        );
+        return formatMcpToolResult(
+          serverName,
+          toolName,
+          result,
+          conn.config?.inlineImages === true && mcpContextSupportsVision(workspace),
+        );
+      },
+      true,
+    );
   }
 
   /** Host-facing typed result. Discovery/formatting never discards protocol content. */
@@ -1808,10 +1836,18 @@ export class MCPManager {
     signal: AbortSignal | undefined,
     workspace: McpWorkspaceScope | undefined,
     work: (connection: MCPConnection, signal?: AbortSignal) => Promise<T>,
+    handleForm = false,
   ): Promise<T> {
     return this.runOperation(workspace, signal, async (activeSignal) => {
       const connection = await this.connectionForScope(serverName, workspace, activeSignal);
-      const result = boundedMcpResult(await work(connection, activeSignal));
+      const result = boundedMcpResult(
+        await withMcpFormRequest(
+          connection.client,
+          handleForm ? workspace?.askUser : undefined,
+          activeSignal,
+          () => work(connection, activeSignal),
+        ),
+      );
       activeSignal?.throwIfAborted();
       if (connection.closed || this.findConnection(serverName, workspace) !== connection)
         throw connectionCancelled();

@@ -200,7 +200,7 @@ export interface GoalProgressMessage {
   /** For "approaching_limit": which ceiling is closest — drives UI copy + extend default. */
   nearest?: "turns" | "stopBlocks";
   /** The goal parked on finite background work (rendered as a wait, not a verdict). */
-  waiting?: { sinceMs: number; tasks?: Array<{ kind: string; label: string }> };
+  waiting?: { sinceMs: number; tasks?: Array<{ kind: string; label: string; id?: string }> };
   /** When the wait ended (the next run started or the goal moved on). */
   waitEndedAtMs?: number;
   /** The goal stopped to ask the user this question (shown above the composer). */

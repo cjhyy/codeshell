@@ -29,6 +29,8 @@ export interface CommandContext {
   setSessionId: (id: string) => void;
   queryGuard: import("../../ui/query-guard.js").QueryGuard;
   addStatus: (msg: string) => void;
+  vimInput?: { enabled: boolean; set: (enabled: boolean) => void };
+  voiceInput?: (arg: string, status: (message: string) => void) => Promise<void>;
   /** Add a message that renders with full markdown formatting (like assistant output). */
   addMessage: (text: string) => void;
   /** Set context that will be prepended to the next user message sent to the engine. */

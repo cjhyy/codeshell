@@ -79,6 +79,7 @@ export async function runSessionReportTurn(
   const gatewayReplyCapability: PetGatewayReplyCapability | undefined = completionTarget
     ? {
         button: completionTarget.replyButton ?? "link",
+        ...(completionTarget.channel === "wechat" && { textFormat: "plain" as const }),
         attachments: completionTarget.replyAttachmentKinds ?? [],
         maxTextLength: 8_000,
         maxAttachments: 4,
@@ -90,8 +91,8 @@ export async function runSessionReportTurn(
       ? await host.getReplyAttachmentRoots()
       : [];
   const metadata = await host.options.metadata.ensure();
-  const snapshot = (await host.options.aggregator.getSnapshot());
-  const personalization = await host.currentPersonalization();
+  const snapshot = await host.options.aggregator.getSnapshot();
+  const stableContext = await host.currentVoiceContext();
   const contextInput = await host.prepareWorldContextInput(
     {
       message,
@@ -109,7 +110,6 @@ export async function runSessionReportTurn(
     generation: snapshot.generation,
     observedAt: snapshot.observedAt,
     workerState: snapshot.workerState,
-    ...(personalization ? { personalization } : {}),
     ...recall,
     contextAssociation: contextAssociationFor(contextInput),
     ...(canGatewayReply && completionTarget
@@ -176,6 +176,7 @@ export async function runSessionReportTurn(
       clientMessageId: `pet-report:${report.reportId}`,
       petRuntimeContext: runtimeContext,
       profileParams: {
+        stableContext,
         runtimeContext,
         workspaces: [],
         reusableSessions: [],

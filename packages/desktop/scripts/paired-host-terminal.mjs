@@ -4,7 +4,37 @@ import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 
 /** Pair one synthetic device with the fixture's loopback-only Desktop gateway. */
-export async function verifyPairedHostTerminal(page, terminalId, pid, { projectId, cwd }) {
+export async function verifyPairedHostTerminal(application, page, terminalId, pid, project) {
+  const observation = await application.evaluateHandle(({ powerSaveBlocker }) => {
+    const original = powerSaveBlocker.start;
+    const starts = [];
+    powerSaveBlocker.start = function (mode) {
+      const id = original.call(this, mode);
+      starts.push({ mode, id });
+      return id;
+    };
+    return {
+      status: () =>
+        starts.map(({ mode, id }) => ({ mode, active: powerSaveBlocker.isStarted(id) })),
+      restore: () => {
+        powerSaveBlocker.start = original;
+      },
+    };
+  });
+  try {
+    const remoteId = await exercisePairedTerminal(page, terminalId, pid, observation, project);
+    assert.deepEqual(await observation.evaluate((record) => record.status()), [
+      { mode: "prevent-app-suspension", active: false },
+    ]);
+    console.log("Paired device held a native application power assertion until disconnect.");
+    return remoteId;
+  } finally {
+    await observation.evaluate((record) => record.restore());
+    await observation.dispose();
+  }
+}
+
+async function exercisePairedTerminal(page, terminalId, pid, observation, { projectId, cwd }) {
   const pairing = await page.evaluate(() => window.codeshell.mobileRemote.start({ mode: "lan" }));
   const url = new URL(pairing.pairingUrl);
   assert.equal(url.hostname, "127.0.0.1");
@@ -25,6 +55,7 @@ export async function verifyPairedHostTerminal(page, terminalId, pid, { projectI
   }
   try {
     await once(socket, "open", { signal: AbortSignal.timeout(5000) });
+    assert.deepEqual(await observation.evaluate((record) => record.status()), []);
     send({
       type: "pair.complete",
       token: url.searchParams.get("pairing"),
@@ -32,6 +63,9 @@ export async function verifyPairedHostTerminal(page, terminalId, pid, { projectI
       secretHash: "synthetic-host-terminal-fixture",
     });
     await receive("pair.ok");
+    assert.deepEqual(await observation.evaluate((record) => record.status()), [
+      { mode: "prevent-app-suspension", active: true },
+    ]);
     send({ type: "terminal.list" });
     const off = await receive("terminal.list.ok");
     assert.equal(off.enabled, false);
@@ -132,6 +166,14 @@ export async function verifyPairedHostTerminal(page, terminalId, pid, { projectI
       (await receive("terminal.error", (event) => event.requestId === "after-revoke")).code,
       "disabled",
     );
+    const closed = once(socket, "close", { signal: AbortSignal.timeout(5000) });
+    socket.close();
+    await closed;
+    const deadline = Date.now() + 5000;
+    while (await observation.evaluate((record) => record.status().some((entry) => entry.active))) {
+      assert.ok(Date.now() < deadline, "Last socket closed but Desktop still prevents suspension");
+      await delay(25);
+    }
     console.log(
       "Paired loopback device verified Desktop and phone-created shells, shared output, archived scrollback and access revocation.",
     );

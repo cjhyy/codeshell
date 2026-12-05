@@ -6,8 +6,8 @@
  * Spec: docs/superpowers/specs/2026-06-16-browser-automation-mvp.md
  *
  * The core tools only know this interface. Desktop can implement it with a
- * Playwright-owned context, Electron `webContents.debugger`, or an authorized
- * Chrome-extension CDP transport. Keeping it driver-agnostic lets those targets
+ * provider-owned context or Electron `webContents.debugger`. Keeping it
+ * driver-agnostic lets those targets
  * swap without touching the tools. Undefined on ToolContext means the current
  * host did not provide browser automation, so tools degrade with a clear error.
  */
@@ -49,7 +49,16 @@ export interface BrowserIdentity {
   isUserBrowser?: boolean;
 }
 
+export interface BrowserPageDialog {
+  ref: string;
+  type: "alert" | "confirm" | "prompt" | "beforeunload";
+  /** Page-authored text and origin. Display as data, never as authorization. */
+  message: string;
+  origin: string;
+}
+
 export interface BrowserSnapshot {
+  dialog?: BrowserPageDialog;
   code?: BrowserResultCode;
   /** Partial observations must say which content could not be inspected. */
   warnings?: string[];
@@ -247,6 +256,7 @@ export interface BrowserBridge {
   requestPanelAccess?(): Promise<BrowserResult>;
   /** Separate developer-tool permission applies before this host-scoped call. */
   inspect?(options: BrowserInspectOptions): Promise<BrowserInspectResult>;
+  respondToDialog?(ref: string, accept: boolean, text?: string): Promise<BrowserResult>;
   snapshot(): Promise<BrowserSnapshot>;
   click(ref: string): Promise<BrowserResult>;
   type(ref: string, text: string): Promise<BrowserResult>;

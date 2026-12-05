@@ -1,4 +1,4 @@
-/* Real MemorySection → Main review/commit → disk/prompt consumer. No Engine/model request. */
+/* Real MemorySection → workbench Host preview/commit → disk/prompt consumer. No Engine/model request. */
 /* global localStorage, window */
 import { mkdir, mkdtemp, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -110,17 +110,41 @@ for (const transport of [http, https]) { transport.request = deny; transport.get
 const { withOwnedAccountDiscovery } = (await import(${JSON.stringify(new URL("./owned-account-discovery.cjs", import.meta.url).href)})).default;
 https.request = withOwnedAccountDiscovery(deny);
 syncBuiltinESMExports();
+if (process.type === "utility" && process.parentPort) {
+  const parent = process.parentPort;
+  parent.on("message", ({ data, ports }) => {
+    if (data?.type !== "bind" || ports.length !== 1) return;
+    const [port] = ports;
+    const calls = new Map();
+    port.on("message", ({ data: request }) => {
+      if (["memory/previewProfilePromotion", "memory/commitProfilePromotion"].includes(request?.method)) {
+        calls.set(request.id, request.method);
+      }
+    });
+    const post = port.postMessage.bind(port);
+    port.postMessage = (reply, ...args) => {
+      const channel = calls.get(reply.id);
+      if (channel) {
+        calls.delete(reply.id);
+        parent.postMessage({ type: "fixture-promotion-reply", channel, error: Boolean(reply.error) });
+      }
+      return post(reply, ...args);
+    };
+  });
+}
 if (process.type === "browser") {
   globalThis.__promotionImport = (url) => import(url);
-  const { app, ipcMain, net } = await import("electron");
+  const { app, utilityProcess, net } = await import("electron");
   net.request = deny; net.fetch = deny;
   app.on("web-contents-created", (_event, contents) => contents.session.webRequest.onBeforeRequest({urls:["http://*/*", "https://*/*"]}, (_details, done) => { state.networkAttempts++; done({cancel:true}); }));
-  const handle = ipcMain.handle.bind(ipcMain);
-  ipcMain.handle = (channel, handler) => handle(channel, !["memory:previewProfilePromotion", "memory:commitProfilePromotion"].includes(channel) ? handler : async (...args) => {
-    const call = {channel, input:structuredClone(args[1]), sender:args[0].sender.id}; state.calls.push(call);
-    try { call.result = await handler(...args); return call.result; }
-    catch (error) { call.error = String(error); throw error; }
-  });
+  const fork = utilityProcess.fork.bind(utilityProcess);
+  utilityProcess.fork = (...args) => {
+    const child = fork(...args);
+    child.on("message", (message) => {
+      if (message?.type === "fixture-promotion-reply") state.calls.push({ channel: message.channel, error: message.error });
+    });
+    return child;
+  };
 }
 process.once("exit", () => appendFileSync(${JSON.stringify(join(isolated.home, "promotion-guard-final.jsonl"))}, JSON.stringify(state) + "\\n", {mode:0o600}));
 `,
@@ -150,6 +174,10 @@ process.once("exit", () => appendFileSync(${JSON.stringify(join(isolated.home, "
       logs[stream] = (logs[stream] + chunk).slice(-1024 * 1024);
     });
   win = await findCodeShellWindow(app);
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler("memory:previewProfilePromotion");
+    ipcMain.removeHandler("memory:commitProfilePromotion");
+  });
   const rendererErrors = captureRendererErrors(win);
   await fixture.assertWorker(app, { requireWorker: false });
   const sources = await app.evaluate(
@@ -252,7 +280,7 @@ process.once("exit", () => appendFileSync(${JSON.stringify(join(isolated.home, "
     (await app.evaluate(
       () =>
         globalThis.__profilePromotion.calls.filter(
-          (c) => c.channel === "memory:commitProfilePromotion",
+          (c) => c.channel === "memory/commitProfilePromotion",
         ).length,
     )) === 0,
     "Cancel called commit",
@@ -358,10 +386,10 @@ process.once("exit", () => appendFileSync(${JSON.stringify(join(isolated.home, "
     );
   const calls = verified.main.calls;
   assert(
-    calls.filter((c) => c.channel === "memory:previewProfilePromotion").length === 4 &&
-      calls.filter((c) => c.channel === "memory:commitProfilePromotion").length === 2 &&
+    calls.filter((c) => c.channel === "memory/previewProfilePromotion").length === 4 &&
+      calls.filter((c) => c.channel === "memory/commitProfilePromotion").length === 2 &&
       calls.filter((c) => c.error).length === 1,
-    "Unexpected real IPC calls",
+    "Unexpected workbench Host promotion calls",
   );
   assert(
     verified.main.networkAttempts === 0 && rendererErrors.length === 0,

@@ -218,10 +218,42 @@ function decodeGoalWaitDetail(value: { runId?: unknown; question?: unknown }): G
   return { ...(runId ? { runId } : {}), ...(question ? { question } : {}) };
 }
 
+const MAX_CLOSED_QUESTIONS = 8;
+
+function questionKey(text: string): string {
+  return createHash("sha256").update(text.replace(/\s+/gu, " ").trim().toLowerCase()).digest("hex");
+}
+
+/** A bounded duplicate check scoped to the Goal, independent of consent and answer text. */
+export function goalQuestionWasClosed(lifecycle: GoalLifecycleV1, text: string): boolean {
+  const key = questionKey(text);
+  if (lifecycle.closedQuestionKeys?.includes(key)) return true;
+  // A pre-history record can still carry the last answered question.
+  return (
+    (lifecycle.phase === "active" || lifecycle.phase === "waiting") &&
+    Boolean(lifecycle.question?.answer && questionKey(lifecycle.question.text) === key)
+  );
+}
+
+export function rememberClosedGoalQuestion(
+  lifecycle: GoalLifecycleV1,
+  text: string,
+): GoalLifecycleV1 {
+  const key = questionKey(text);
+  return {
+    ...lifecycle,
+    closedQuestionKeys: [
+      ...(lifecycle.closedQuestionKeys ?? []).filter((old) => old !== key),
+      key,
+    ].slice(-MAX_CLOSED_QUESTIONS),
+  };
+}
+
 interface GoalLifecycleBaseV1 {
   version: 1;
   goalId: string;
   revision: number;
+  closedQuestionKeys?: string[];
   config: GoalLifecycleConfig;
   updatedAtMs: number;
   progress?: GoalProgress;
@@ -415,11 +447,17 @@ export function decodeGoalLifecycle(value: unknown): GoalLifecycleV1 | undefined
   // Display-only accounting is decoded leniently: a malformed value drops the
   // counter, never the goal (a decode failure here makes the session unreadable).
   const progress = decodeGoalProgress(candidate.progress);
+  const closedQuestionKeys = Array.isArray(candidate.closedQuestionKeys)
+    ? candidate.closedQuestionKeys
+        .slice(-MAX_CLOSED_QUESTIONS)
+        .filter((key): key is string => typeof key === "string" && /^[a-f0-9]{64}$/.test(key))
+    : [];
   const base = {
     version: 1 as const,
     goalId: candidate.goalId,
     revision: candidate.revision,
     config: { ...(config as GoalLifecycleConfig), objective: config.objective.trim() },
+    ...(closedQuestionKeys.length ? { closedQuestionKeys } : {}),
     updatedAtMs: candidate.updatedAtMs,
     ...(progress ? { progress } : {}),
   };
@@ -621,7 +659,14 @@ export function carryGoalProgress(
 ): GoalLifecycleV1 {
   if (!previous || previous.goalId !== next.goalId) return next;
   const progress = settledGoalProgress(previous, nowMs);
-  return progress ? { ...next, progress } : next;
+  if (!progress && !previous.closedQuestionKeys?.length) return next;
+  return {
+    ...next,
+    ...(progress ? { progress } : {}),
+    ...(previous.closedQuestionKeys?.length
+      ? { closedQuestionKeys: previous.closedQuestionKeys }
+      : {}),
+  };
 }
 
 /** Add one run's accounting delta. Background wait time is settled separately. */

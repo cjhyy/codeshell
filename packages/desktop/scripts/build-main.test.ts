@@ -13,6 +13,7 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
     const entries = options.entryPoints as Record<string, string>;
     expect(Object.keys(entries).sort()).toEqual([
       "activity-history-worker",
+      "automation-worker",
       "cua-activity-proxy",
       "desktop-host",
       "dream-worker",
@@ -24,6 +25,7 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
       "session-index-worker",
       "session-transcript-cache-worker",
       "skill-worker",
+      "startup-memory-worker",
       "storage-reader",
     ]);
     const result = await esbuild.build({
@@ -125,6 +127,13 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
     expect(cache).toBeDefined();
     expect(
       [...externalsOf(cache!)].filter(
+        (specifier) => !isBuiltin(specifier) && !/^@cjhyy\/code-shell-core(?:\/|$)/.test(specifier),
+      ),
+    ).toEqual([]);
+    const memory = [...outputs.keys()].find((path) => path.endsWith("startup-memory-worker.mjs"));
+    expect(memory).toBeDefined();
+    expect(
+      [...externalsOf(memory!)].filter(
         (specifier) => !isBuiltin(specifier) && !/^@cjhyy\/code-shell-core(?:\/|$)/.test(specifier),
       ),
     ).toEqual([]);

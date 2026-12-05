@@ -12,7 +12,26 @@ on:
         options:
           - all
           - web
+          - published-plugins
+          - published-updates
+          - published-update-windows
+          - published-update-mac
           - native
+      release_tag:
+        description: "Published release to verify (or target release for published-updates)"
+        required: false
+        type: string
+        default: v0.12.0-rc.5
+      source_tag:
+        description: "Installed source release for published-updates"
+        type: string
+        default: v0.12.0-rc.4
+      mac_source_build:
+        description: "Optional successful release run for the signed Mac source (blank uses the published asset)"
+        type: string
+      mac_target_build:
+        description: "Optional successful release run for the signed Mac target (blank uses the published asset)"
+        type: string
   push:
     branches:
       - "codex/desktop/release-ui-acceptance-*"
@@ -22,7 +41,7 @@ permissions:
 
 jobs:
   web-ui:
-    if: github.event_name != 'workflow_dispatch' || inputs.suite != 'native'
+    if: github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'web'
     name: browser authentication, background work and offline UI
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -147,8 +166,160 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  published-plugins:
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'published-plugins'
+    name: released native plugin runtime (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.22.1"
+          package-manager-cache: false
+      - name: download and verify the release asset
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
+          version="${RELEASE_TAG#v}"
+          asset="code-shell-${version}.AppImage"
+          if [[ "$RUNNER_OS" == Windows ]]; then asset="code-shell-Setup-${version}.exe"; fi
+          root="$RUNNER_TEMP/native-plugin-acceptance"
+          mkdir "$root"
+          gh release view "$RELEASE_TAG" --json assets > "$root/assets.json"
+          gh release download "$RELEASE_TAG" --pattern "$asset" --dir "$root"
+          node - "$root" "$asset" "$RELEASE_TAG" <<'NODE'
+          const assert = require('node:assert/strict');
+          const { readFileSync, writeFileSync, createReadStream } = require('node:fs');
+          const { join } = require('node:path');
+          const { createHash } = require('node:crypto');
+          const [root, name, tag] = process.argv.slice(2);
+          const asset = JSON.parse(readFileSync(join(root, 'assets.json'))).assets.find(a => a.name === name);
+          assert.match(asset.digest, /^sha256:[a-f0-9]{64}$/);
+          (async () => {
+            const hash = createHash('sha256');
+            for await (const chunk of createReadStream(join(root, name))) hash.update(chunk);
+            assert.equal('sha256:' + hash.digest('hex'), asset.digest);
+            writeFileSync(join(root, 'asset.json'), JSON.stringify({ tag, name, digest: asset.digest, version: tag.slice(1) }));
+          })().catch(error => { console.error(error); process.exitCode = 1; });
+          NODE
+      - name: exercise the packaged runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          script="$GITHUB_WORKSPACE/packages/desktop/scripts/smoke-packaged-native-plugin.mjs"
+          cd "$RUNNER_TEMP/native-plugin-acceptance"
+          name=$(node -p "require('./asset.json').name")
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            7z x -y -onsis "$name" > extract.log
+            archive=$(find nsis -type f -name 'app-64.7z')
+            test -f "$archive"
+            7z x -y -opackage "$archive" >> extract.log
+            package=package
+          else
+            chmod u+x "$name"
+            "./$name" --appimage-extract > extract.log
+            package=squashfs-root
+          fi
+          node "$script" --app "$package" receipt.json
+          node -e "require('node:assert/strict').equal(require('./receipt.json').appVersion, require('./asset.json').version)"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: published-native-plugin-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/native-plugin-acceptance/asset.json
+            ${{ runner.temp }}/native-plugin-acceptance/receipt.json
+          retention-days: 14
+
+  published-updates:
+    if: github.event_name == 'workflow_dispatch' && startsWith(inputs.suite, 'published-update')
+    permissions:
+      contents: read
+      actions: read
+    name: published in-app update (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.suite == 'published-update-mac' && '["macos-15"]' || inputs.suite == 'published-update-windows' && '["windows-2022"]' || '["ubuntu-22.04","ubuntu-24.04","windows-2022"]') }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.22.1"
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          source /etc/os-release
+          fuse=libfuse2
+          if [[ "$VERSION_ID" == 24.04 ]]; then fuse=libfuse2t64; fi
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb "$fuse"
+      - name: download signed Mac source from the selected release run
+        if: runner.os == 'macOS' && inputs.mac_source_build != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: codeshell-mac
+          path: ${{ runner.temp }}/mac-source
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.mac_source_build }}
+          digest-mismatch: error
+      - name: download signed Mac target from the selected release run
+        if: runner.os == 'macOS' && inputs.mac_target_build != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: codeshell-mac
+          path: ${{ runner.temp }}/mac-target
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.mac_target_build }}
+          digest-mismatch: error
+      - name: apply a verified published update through the stock workbench
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAC_SOURCE_BUILD: ${{ inputs.mac_source_build }}
+          MAC_TARGET_BUILD: ${{ inputs.mac_target_build }}
+          SOURCE_TAG: ${{ inputs.source_tag }}
+          TARGET_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          script=packages/desktop/scripts/accept-published-update.mjs
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a node "$script" "$SOURCE_TAG" "$TARGET_TAG"
+          else
+            node "$script" "$SOURCE_TAG" "$TARGET_TAG"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: published-update-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/published-update-receipt.json
+            ${{ runner.temp }}/mac-update-ui.png
+          if-no-files-found: error
+
+
   native-ui:
-    if: github.event_name != 'workflow_dispatch' || inputs.suite != 'web'
+    if: github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'native'
     name: native UI (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.timeout }}
@@ -348,16 +519,6 @@ jobs:
         run: |
           git status --porcelain=v1 --untracked-files=no
           git diff --stat
-          node --input-type=module <<'NODE'
-          import { execFileSync } from "node:child_process";
-          import { readFileSync } from "node:fs";
-          import { createHash } from "node:crypto";
-          for (const path of ["packages/desktop/resources/chrome-extension/service-worker.js", "packages/desktop/resources/chrome-extension/service-worker.js.LEGAL.txt"]) {
-            const git = (args) => execFileSync("git", args, { encoding: "utf8", timeout: 5000 }).trim();
-            const bytes = readFileSync(path);
-            console.log(JSON.stringify({ path, normalizedBlobMatchesHead: git(["hash-object", `--path=${path}`, path]) === git(["rev-parse", `HEAD:${path}`]), rawSHA256: createHash("sha256").update(bytes).digest("hex"), crlfLines: bytes.toString("utf8").split("\r\n").length - 1 }));
-          }
-          NODE
 
       - name: diagnose Windows fixed process-query transport
         if: runner.os == 'Windows'
@@ -404,6 +565,11 @@ jobs:
             sudo chmod 4755 "$sandbox"
             test "$(stat -c '%u %a' "$sandbox")" = '0 4755'
           done < "$ACCEPTANCE_ROOT/sandbox-paths.txt"
+
+      - name: exercise native plugin subprocesses from the packaged archive
+        timeout-minutes: 3
+        run: |
+          node packages/desktop/scripts/smoke-packaged-native-plugin.mjs --build-receipt "$ACCEPTANCE_ROOT/package/build-receipt.json" "$ACCEPTANCE_ROOT/packaged-native-plugin.json"
 
       - name: measure ten packaged cold starts to first contentful paint
         if: runner.os == 'Windows' || runner.os == 'Linux'
@@ -532,6 +698,7 @@ jobs:
             ${{ env.ACCEPTANCE_ROOT }}/package/electron-builder.local.json
             ${{ env.ACCEPTANCE_ROOT }}/package/build.log
             ${{ env.ACCEPTANCE_ROOT }}/process-metadata/report.json
+            ${{ env.ACCEPTANCE_ROOT }}/packaged-native-plugin.json
             ${{ env.ACCEPTANCE_ROOT }}/packaged-cold-start.json
             ${{ env.ACCEPTANCE_ROOT }}/packaged-cold-start.log
             ${{ env.ACCEPTANCE_ROOT }}/startup.log
@@ -661,6 +828,7 @@ jobs:
             ${{ env.ACCEPTANCE_ROOT }}/package/electron-builder.local.json
             ${{ env.ACCEPTANCE_ROOT }}/package/build.log
             ${{ env.ACCEPTANCE_ROOT }}/process-metadata/report.json
+            ${{ env.ACCEPTANCE_ROOT }}/packaged-native-plugin.json
             ${{ env.ACCEPTANCE_ROOT }}/packaged-cold-start.json
             ${{ env.ACCEPTANCE_ROOT }}/packaged-cold-start.log
             ${{ env.ACCEPTANCE_ROOT }}/startup.log
@@ -851,7 +1019,7 @@ jobs:
   # Independent disposable VM: source-UI failures never bypass or block this
   # installer scope. The original matrix remains required and unchanged.
   windows-nsis-ui:
-    if: github.event_name != 'workflow_dispatch' || inputs.suite != 'web'
+    if: github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'native'
     name: independent Windows NSIS installation UI
     runs-on: windows-2022
     timeout-minutes: 65
@@ -941,16 +1109,6 @@ jobs:
         run: |
           git status --porcelain=v1 --untracked-files=no
           git diff --stat
-          node --input-type=module <<'NODE'
-          import { execFileSync } from "node:child_process";
-          import { readFileSync } from "node:fs";
-          import { createHash } from "node:crypto";
-          for (const path of ["packages/desktop/resources/chrome-extension/service-worker.js", "packages/desktop/resources/chrome-extension/service-worker.js.LEGAL.txt"]) {
-            const git = (args) => execFileSync("git", args, { encoding: "utf8", timeout: 5000 }).trim();
-            const bytes = readFileSync(path);
-            console.log(JSON.stringify({ path, normalizedBlobMatchesHead: git(["hash-object", `--path=${path}`, path]) === git(["rev-parse", `HEAD:${path}`]), rawSHA256: createHash("sha256").update(bytes).digest("hex"), crlfLines: bytes.toString("utf8").split("\r\n").length - 1 }));
-          }
-          NODE
 
       - name: diagnose Windows fixed process-query transport
         if: runner.os == 'Windows'

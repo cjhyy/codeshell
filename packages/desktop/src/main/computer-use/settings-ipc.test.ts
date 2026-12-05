@@ -7,6 +7,7 @@ import {
   parseComputerUsePreferences,
 } from "./computer-use-preferences";
 import {
+  computerUseConsent,
   registerComputerUseSettingsIpc,
   type ComputerUseSettingsDependencies,
 } from "./settings-ipc";
@@ -28,7 +29,7 @@ function harness() {
   const deps: ComputerUseSettingsDependencies = {
     ipcMain: { handle: (channel, handler) => void handlers.set(channel, handler) },
     isMainWindow: (value) => value === (sender as any),
-    getEnabled: () => enabled,
+    readConsent: () => ({ enabled, needsUpgradeConsent: false }),
     saveEnabled: (next) => {
       effects.push(["save", next]);
       enabled = next;
@@ -68,6 +69,33 @@ function harness() {
     },
   };
 }
+
+test("only a previous per-app opt-in requires an upgrade choice", async () => {
+  for (const [flags, enabled, needsUpgradeConsent] of [
+    [{}, false, false],
+    [{ computer_use_cua: false }, false, false],
+    [{ computer_use_cua: true }, false, true],
+    [{ computer_use_cua: true, computer_use_cua_global: true }, true, false],
+    [{ computer_use_cua: true, computer_use_cua_global: false }, false, false],
+  ] as const) {
+    expect(computerUseConsent(flags)).toEqual({ enabled, needsUpgradeConsent });
+  }
+  const h = harness();
+  let flags: Record<string, boolean> = { computer_use_cua: true };
+  h.deps.readConsent = () => computerUseConsent(flags);
+  h.deps.saveEnabled = (enabled) => {
+    flags = { computer_use_cua_global: enabled };
+  };
+  expect(await h.invoke("status")).toMatchObject({ enabled: false, needsUpgradeConsent: true });
+  expect(h.effects).toEqual([]);
+  expect(await h.invoke("setEnabled", false)).toMatchObject({
+    enabled: false,
+    needsUpgradeConsent: false,
+    restartRequired: false,
+  });
+  expect(flags).toEqual({ computer_use_cua_global: false });
+  expect(h.effects).toEqual(["stop"]);
+});
 
 test("reading settings never prompts, saves, starts or restarts", async () => {
   const h = harness();
@@ -184,7 +212,7 @@ test("disabling revokes execution before a slow native permission probe", async 
       finish = resolve;
     });
   const pending = h.invoke("setEnabled", false);
-  expect(h.deps.getEnabled()).toBe(false);
+  expect(h.deps.readConsent().enabled).toBe(false);
   expect(h.deps.isActive()).toBe(false);
   expect(h.effects).toEqual([["save", true], ["save", false], "stop"]);
   await new Promise<void>((resolve) => setImmediate(resolve));
@@ -314,7 +342,7 @@ test("work preferences ride the companion channel, are validated and persisted",
     registerComputerUseSettingsIpc({
       ipcMain: { handle: (channel, handler) => void handlers.set(channel, handler) },
       isMainWindow: (value) => value === (sender as any),
-      getEnabled: () => true,
+      readConsent: () => ({ enabled: true, needsUpgradeConsent: false }),
       saveEnabled: () => {},
       isActive: () => false,
       driverAvailable: () => true,

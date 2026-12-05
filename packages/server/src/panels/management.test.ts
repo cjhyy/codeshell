@@ -127,6 +127,43 @@ describe("shared Web panel management with the real Core installer", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  test.each([true, false])(
+    "runtime revisions follow live binding, disable and compatibility (project packages %s)",
+    async (projectPackages) => {
+      let supported = true;
+      const api = service({ projectPackages, compatibility: () => ({ supported, reasons: [] }) });
+      await api.install(owner, (await api.preview(owner, input)).reviewToken);
+      const installed = (await api.snapshot()).panels[0]!;
+      const runtime = () => api.runtimePanel(installed.id);
+      for (let read = 0; read < 3; read++)
+        expect(await runtime()).toMatchObject({
+          enabled: true,
+          revision: installed.revision,
+          app: { id: installed.id, permissions: installed.permissions },
+        });
+      supported = false;
+      expect((await runtime())?.enabled).toBe(false);
+      supported = true;
+      const peer = service({ projectPackages });
+      const unbound = (await peer.binding(owner, installed.id, false, installed.revision))
+        .panels[0]!;
+      expect(await runtime()).toMatchObject({ enabled: false, revision: unbound.revision });
+      await peer.binding(owner, installed.id, true, unbound.revision);
+      const settings = new SettingsManager(cwd, "full");
+      settings.mutateSettingsForScope("user", cwd, (raw) => {
+        raw.disabledPanelApps = [installed.id];
+      });
+      const disabled = (await peer.snapshot(installed.id)).panels[0]!;
+      expect(await runtime()).toMatchObject({ enabled: false, revision: disabled.revision });
+      settings.mutateSettingsForScope("user", cwd, (raw) => {
+        delete raw.disabledPanelApps;
+      });
+      expect(await runtime()).toMatchObject({ enabled: true, revision: installed.revision });
+      await peer.remove(owner, installed.id, installed.revision);
+      expect(await runtime()).toBeUndefined();
+    },
+  );
+
   test("installs the reviewed commit after HEAD moves and keeps Desktop updates on the original branch", async () => {
     const api = service();
     const reviewedCommit = commit;
@@ -516,6 +553,10 @@ describe("shared Web panel management with the real Core installer", () => {
     const history = await api.packageHistory(owner, old.id, current.revision);
     expect(history.current.version).toBe("2.0.0");
     expect(history.versions.map((app) => app.version).sort()).toEqual(["1.0.0", "2.0.0"]);
+    expect(await api.runtimePanel(old.id)).toMatchObject({
+      revision: current.revision,
+      app: { version: "2.0.0" },
+    });
     const preview = await api.previewRestore(owner, old.id, old.packageDigest, current.revision);
     expect(preview.addedPermissions).toEqual(["storage"]);
     expect(preview.current.version).toBe("2.0.0");
@@ -529,6 +570,11 @@ describe("shared Web panel management with the real Core installer", () => {
     expect((await listInstalledPanelApps())[0]?.version).toBe("2.0.0");
     expect(readFileSync(join(cwd, "project-data.json"), "utf8")).toBe('{"documentVersion":2}');
     await expect(api.restore(owner, preview.reviewToken)).rejects.toMatchObject({ status: 409 });
+    const final = (await api.snapshot(old.id)).panels[0]!;
+    expect(await api.runtimePanel(old.id)).toMatchObject({
+      revision: final.revision,
+      app: { version: final.version, packageDigest: final.packageDigest },
+    });
   });
 
   test("missing selected bytes can be explicitly repaired without changing project data", async () => {

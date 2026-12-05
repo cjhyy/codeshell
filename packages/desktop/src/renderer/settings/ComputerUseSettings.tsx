@@ -186,6 +186,22 @@ export function ComputerUseSettings({
       )}
       {status?.permissions.supported && (
         <>
+          {status.needsUpgradeConsent && (
+            <div className="flex flex-col items-start gap-2 rounded-md border border-border p-3">
+              <p className="m-0 text-sm">{t("settingsX.computerUse.upgradeConsent")}</p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!!busy}
+                onClick={() =>
+                  void perform("enable", () => window.codeshell.computerUse.setEnabled(false))
+                }
+              >
+                {t("settingsX.computerUse.keepOff")}
+              </Button>
+            </div>
+          )}
           <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
             {t("settingsX.computerUse.enable")}
             <Switch

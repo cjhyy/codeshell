@@ -27,7 +27,6 @@ import esbuild from "esbuild";
 import { watch } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildChromeExtension } from "./build-chrome-extension.js";
 import { buildComputerUseApp } from "./build-computer-use-app.js";
 import { desktopMainBuildOptions } from "./build-main.js";
 
@@ -390,7 +389,6 @@ function ensureNativeArch(): void {
 async function main(): Promise<void> {
   ensureNativeArch();
   startCoreWatch();
-  await buildChromeExtension();
   await buildComputerUseApp();
   await startVite();
   await startMobileVite();

@@ -155,7 +155,19 @@ export class DesktopHostSupervisor {
         typeof message.requestId === "string" &&
         isSettingsChange(message.effects)
       ) {
-        this.refreshNative(message.requestId, () => this.settingsCommitted?.(message.effects));
+        const refresh = this.refreshNative(message.requestId, () =>
+          this.settingsCommitted?.(message.effects),
+        );
+        if (message.requestId.startsWith("workbench-settings:")) {
+          const reply = (ok: boolean) => {
+            if (this.child === child && this.ready)
+              this.send({ type: "settings-refreshed", requestId: message.requestId, ok });
+          };
+          void refresh.then(
+            () => reply(true),
+            () => reply(false),
+          );
+        }
       } else if (
         message?.type === "project-registry-committed" &&
         this.ready &&
@@ -443,6 +455,7 @@ export class DesktopHostSupervisor {
     // A document may leave after its write committed. Refresh the native view even then.
     void job.catch((error) => this.log("native_refresh_failed", { error: String(error) }));
     if (read) read.effects = job;
+    return job;
   }
 
   watchOperationOwner(sessionId: string, webContentsId: number, scope: "review" | "fileHistory" = "review") {

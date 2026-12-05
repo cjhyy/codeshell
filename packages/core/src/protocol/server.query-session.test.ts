@@ -32,6 +32,10 @@ function fakeEngine(slice: EngineConfigSlice): Engine {
 
     planMode: permissionMode === "plan",
     isHeadless: () => false,
+    getHookRegistry: () => ({
+      listHooks: () =>
+        new Map([["on_stop", [`custom:${marker}`, "shell:on_stop:private fixture argument"]]]),
+    }),
     getToolRegistry: () => ({
       listToolsDetailed: () => [{ name: `tool:${marker}`, description: marker }],
     }),
@@ -58,6 +62,13 @@ describe("AgentServer session-scoped queries", () => {
     const server = new AgentServer({ transport: serverTransport, chatManager: manager });
     const client = new AgentClient({ transport: clientTransport });
 
+    const registered = await client.query("hooks", "session-b");
+    expect(registered.data).toEqual([
+      { event: "on_stop", handlers: ["custom:/project-b", "settings shell hook"] },
+    ]);
+    expect((await client.query("hooks")).data).toEqual([
+      { event: "on_stop", handlers: ["custom:global", "settings shell hook"] },
+    ]);
     const tools = await client.query("tools", "session-b");
     expect(tools.data).toEqual([{ name: "tool:/project-b", description: "/project-b" }]);
 
@@ -493,7 +504,7 @@ describe("AgentServer query wire contracts before registry extraction", () => {
     ).toEqual(queryError(ErrorCodes.InvalidParams, "fixture invalid cursor"));
   });
 
-  test.each(["tools", "config", "models", "providers"])(
+  test.each(["tools", "hooks", "config", "models", "providers"])(
     "%s preserves thrown engine errors",
     async (type) => {
       const fail = () => {
@@ -504,6 +515,7 @@ describe("AgentServer query wire contracts before registry extraction", () => {
           { type },
           {
             getToolRegistry: fail,
+            getHookRegistry: fail,
             getConfig: fail,
             getModelPool: fail,
             readSetting: fail,

@@ -176,7 +176,7 @@ const desktopHost = createDesktopHost(
 setDesktopCredentialFiles(desktopHost.credentialCommand, desktopHost.callBusiness);
 const { listDiskSessions, automation: cron } = desktopHost;
 const mimiRuntime = createMimiRuntimeShell(desktopHost);
-const chromeNativeMessaging = prepareNativeInstance();
+prepareNativeInstance();
 const mainWindows = new Set<BrowserWindow>();
 registerNotificationFallback(
   ipcMain,
@@ -234,7 +234,6 @@ const mimiShell = createMimiPresenceShell({
   cwd: resolveNoRepoCwd,
 });
 const { ownsDesktopInstance, restoreMainWindow } = bindWorkbenchInstance(
-  chromeNativeMessaging,
   mainWindows,
   preferredMainWindow,
   createWindow,
@@ -263,6 +262,7 @@ const externalRuntime = createNativeExternalRuntime({
   continued: (id) => userContinuedTask(id),
   goalRead: (id) => void mimiRuntime.notices?.reconcileGoalNotices(id),
   notices: () => mimiRuntime.notices,
+  readNotice: () => mimiRuntime.readNotice,
 });
 const desktopModules = createDesktopModuleRegistry([externalRuntime]);
 const resolvePanelProjectScope = createDesktopPanelProjectScopeResolver({
@@ -585,6 +585,7 @@ async function createWindow(): Promise<BrowserWindow> {
       }
     });
     await mimiRuntime.start(bridge, loadRenderer, {
+      appearance: mimiShell.appearance,
       externalRuntime,
       imGatewayService,
       nativeMimiScheduler,
@@ -925,7 +926,6 @@ const { assertRendererSessionAccess, deletingBrowserSessions, rendererBrowserSes
   registerBrowserSessionIpc({
     mainWindows,
     bridge: () => bridge,
-    chromeNativeRegistration: nativeStartup.chromeRegistration,
   });
 const deleteDesktopSession = registerSessionLifecycle({
   desktopHost,

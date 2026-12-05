@@ -19,12 +19,16 @@ export function createHostedExternalRuntime(
   failOutput: (error: unknown) => void,
   history: OutputHistoryFence,
   featureFlags: () => FeatureFlagOverrides,
+  readMemoryIndex: NonNullable<
+    import("../../main/external-runtime-service-deps.js").ExternalRuntimeServiceDeps["readMemoryIndex"]
+  >,
 ) {
   return new ExternalRuntimeLifecycle(
     {
       featureFlags,
+      readMemoryIndex,
       mainCallbacks: callbacks,
-      memory: new ExternalRuntimeMemory({ featureFlags }),
+      memory: new ExternalRuntimeMemory(),
       backgroundWork: createExternalRuntimeBackgroundWork(),
       captureHistoryWrite: (id) => history.capture(id),
       beforeInterrupt: callbacks.beforeInterrupt,
@@ -73,6 +77,9 @@ export function createHostedExternalRuntime(
       mimiTools: () => {
         const { port, capabilities } = scopes.startingScope();
         return {
+          ...(capabilities.readNotice && {
+            readNotice: (_id, action, args) => port.currentTurn().readNotice(action, args),
+          }),
           ...(capabilities.notify && {
             upsertRule: (_id: string, args: Record<string, unknown>) =>
               port.currentTurn().upsertRule(args),
