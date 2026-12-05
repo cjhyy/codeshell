@@ -770,7 +770,11 @@ export class AgentServer {
         // legacy UI event is only an observation path. A renderer transport
         // failure after accepting the event must not strand the result in the
         // queue, so schedule the wake from finally.
-        if (this.ownsBackgroundWakeups && envelope.kind === "result") {
+        if (
+          this.ownsBackgroundWakeups &&
+          envelope.kind === "result" &&
+          envelope.delivery === "idle-drain"
+        ) {
           this.maybeWakeIdleSession(sessionId);
         }
       }
@@ -828,7 +832,7 @@ export class AgentServer {
     void this.wakeIdleSession(sessionId)
       .then((ranTurn) => {
         this.wakeupsInFlight.delete(sessionId);
-        if (ranTurn && this.notificationMailbox.getSnapshot(sessionId).length > 0) {
+        if (ranTurn && this.notificationMailbox.hasWakeableResults(sessionId)) {
           this.maybeWakeIdleSession(sessionId);
         }
       })

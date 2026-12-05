@@ -139,6 +139,7 @@ export interface SpawnBackgroundOptions {
    * waits for (Bash background_behavior=wait_for_exit). Services never set it.
    */
   waitForExit?: boolean;
+  observeOnly?: boolean;
 }
 
 export type SpawnResult = { ok: true; shellId: string } | { ok: false; error: string };
@@ -160,9 +161,11 @@ interface InternalShell extends Omit<BgShell, "totalBytes"> {
   /** Accumulated raw (un-stripped) text, for port detection scanning window. */
   portScanBuf: string;
   waitForExit: boolean;
+  observeOnly?: boolean;
   stdioClosed?: boolean;
   killSettled?: boolean;
   waitOutcome?: BackgroundWaitSnapshot["status"];
+  suppressReceipt?: boolean;
 }
 
 let shellCounter = 0;
@@ -369,6 +372,7 @@ export class BackgroundShellManager {
       stderrDec: new StringDecoder("utf-8"),
       portScanBuf: "",
       waitForExit: opts.waitForExit === true,
+      observeOnly: opts.observeOnly === true,
     };
     this.shells.set(shellId, sh);
     reportBackgroundWorkChange("shell", sh.shellId, sh);
@@ -390,6 +394,11 @@ export class BackgroundShellManager {
     child.stderr?.on("data", onData);
 
     child.on("exit", (code, sig) => {
+      if (sh.observeOnly) {
+        sh.exitCode = code;
+        sh.signal = sig;
+        return;
+      }
       // Only natural exits land here as "exited"; kill() sets "killed" first.
       if (sh.status === "killed") {
         this.finalize(sh, code, sig);
@@ -399,8 +408,12 @@ export class BackgroundShellManager {
       this.finalize(sh, code, sig);
       this.enqueueExitNotification(sh);
     });
-    child.once("close", () => {
+    child.once("close", (code, sig) => {
       sh.stdioClosed = true;
+      if (sh.observeOnly && sh.exitedAt === undefined) {
+        if (sh.status !== "killed") sh.status = "exited";
+        this.finalize(sh, code, sig);
+      }
       this.settleWait(sh);
     });
 
@@ -408,11 +421,13 @@ export class BackgroundShellManager {
   }
 
   private settleWait(sh: InternalShell): void {
-    if (!sh.stdioClosed || (sh.status === "killed" && !sh.killSettled)) return;
+    if (sh.waitOutcome || !sh.stdioClosed || (sh.status === "killed" && !sh.killSettled)) return;
     if (groupAlive(sh.pgid)) sh.waitOutcome = "unavailable";
     else if (sh.status === "killed") sh.waitOutcome = "cancelled";
     else sh.waitOutcome = sh.exitCode === 0 ? "completed" : "failed";
     reportBackgroundWorkChange("shell", sh.shellId, sh);
+    if (sh.observeOnly && !sh.suppressReceipt && sh.waitOutcome !== "unavailable")
+      this.enqueueExitNotification(sh, backgroundWaitRef("shell", sh.shellId, sh));
   }
 
   private finalize(sh: InternalShell, code: number | null, sig: NodeJS.Signals | null): void {
@@ -433,8 +448,9 @@ export class BackgroundShellManager {
     }
   }
 
-  private enqueueExitNotification(sh: InternalShell): void {
+  private enqueueExitNotification(sh: InternalShell, workRef?: string): void {
     const ok = sh.exitCode === 0;
+    const cancelled = sh.status === "killed";
     const exitDesc = sh.signal ? `signal ${sh.signal}` : `exit ${sh.exitCode ?? "?"}`;
     notificationQueue.enqueue(
       {
@@ -444,16 +460,20 @@ export class BackgroundShellManager {
         // label (see bgCompletionText in desktop renderer types.ts). No `name`
         // so legacy UIs fall back to their own default rather than showing the
         // English "background shell" brand string.
-        description: `Background shell exited (${exitDesc}): ${sh.command}`,
-        status: ok ? "completed" : "failed",
+        description: cancelled
+          ? `Background shell cancelled: ${sh.command}`
+          : `Background shell exited (${exitDesc}): ${sh.command}`,
+        status: cancelled ? "cancelled" : ok ? "completed" : "failed",
+        ...(workRef ? { delivery: "observe-only" as const, workRef } : {}),
         workKind: "shell",
         command: sh.command,
         cwd: sh.cwd,
         ...(sh.exitCode !== null ? { exitCode: sh.exitCode } : {}),
         ...(sh.signal !== null ? { signal: sh.signal } : {}),
-        error: ok
-          ? undefined
-          : `Background shell ${sh.shellId} exited with ${exitDesc}. Use BashOutput("${sh.shellId}") to inspect.`,
+        error:
+          ok || cancelled
+            ? undefined
+            : `Background shell ${sh.shellId} exited with ${exitDesc}. Use BashOutput("${sh.shellId}") to inspect.`,
         enqueuedAt: Date.now(),
       },
       sh.sessionId,
@@ -647,7 +667,7 @@ export class BackgroundShellManager {
     await killProcessGroup(sh.pgid, { graceMs: KILL_GRACE_MS });
     // The 'exit' handler runs finalize(); if the child already detached/died
     // without firing it, finalize defensively.
-    if (sh.exitedAt === undefined) {
+    if (sh.exitedAt === undefined && (!sh.observeOnly || sh.stdioClosed || !sh.child)) {
       this.finalize(sh, sh.exitCode, sh.signal);
     }
     sh.killSettled = true;
@@ -661,9 +681,13 @@ export class BackgroundShellManager {
    * way), so the session-close barrier must include it.
    */
   async killSession(sessionId: string): Promise<void> {
-    const ids = [...this.shells.values()]
-      .filter((s) => s.sessionId === sessionId && isLiveStatus(s.status))
-      .map((s) => s.shellId);
+    const ids: string[] = [];
+    for (const shell of this.shells.values()) {
+      if (shell.sessionId !== sessionId) continue;
+      // A late close event must not recreate notification files after Session deletion.
+      shell.suppressReceipt = true;
+      if (isLiveStatus(shell.status)) ids.push(shell.shellId);
+    }
     await Promise.all(ids.map((id) => this.kill(id)));
   }
 

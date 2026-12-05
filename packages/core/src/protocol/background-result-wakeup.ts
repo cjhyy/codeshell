@@ -49,7 +49,7 @@ export async function wakeSessionForBackgroundResults({
     logger.debug("bg_wakeup.skipped", { sessionId, reason: "session_unavailable" });
     return false;
   }
-  if (notificationMailbox.getSnapshot(sessionId).length === 0) {
+  if (!notificationMailbox.hasWakeableResults(sessionId)) {
     logger.debug("bg_wakeup.skipped", { sessionId, reason: "no_pending_results" });
     return false;
   }
@@ -97,7 +97,7 @@ export async function wakeSessionForBackgroundResults({
       return false;
     }
 
-    if (notificationMailbox.getSnapshot(sessionId).length === 0) {
+    if (!notificationMailbox.hasWakeableResults(sessionId)) {
       logger.debug("bg_wakeup.skipped", { sessionId, reason: "no_pending_results" });
       return false;
     }

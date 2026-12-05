@@ -11,6 +11,7 @@ import type { ToolDefinition } from "../../types.js";
 import type { ToolContext } from "../context.js";
 import { asyncAgentRegistry } from "./agent-registry.js";
 import { backgroundJobRegistry } from "./background-jobs.js";
+import { notificationQueue } from "./agent-notifications.js";
 
 const MAX_TARGETS = 16;
 const MAX_TIMEOUT_MS = 10_000;
@@ -151,6 +152,15 @@ export async function waitBackgroundTool(
   ) => {
     const current = currentTarget(kind, id, sessionId, shells);
     if (current?.work_ref === ref) return current;
+    const receipt = notificationQueue.observedResult(sessionId, ref)?.payload;
+    if (receipt) {
+      return {
+        work_ref: ref,
+        status: receipt.status,
+        ...(receipt.exitCode !== undefined ? { exit_code: receipt.exitCode } : {}),
+        ...(receipt.signal ? { signal: receipt.signal } : {}),
+      };
+    }
   };
   const snapshot = () =>
     Array.from(
