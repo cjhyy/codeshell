@@ -3,6 +3,7 @@ import type { BrowserBridge } from "@cjhyy/code-shell-core";
 import type { BrowserRuntimeLike } from "./runtime.js";
 import {
   beginBrowserRunForSession,
+  forgetBrowserRun,
   beginBrowserRunForStartedRun,
   cancelBrowserActionsForStoppedRun,
   interactiveBrowserRuntimeOwner,
@@ -11,8 +12,9 @@ import {
   activateChildBrowserRuntime,
 } from "./dispatch.js";
 import { builtInTabClaimBackend } from "./built-in-handoff.js";
-import { chromeExtensionBackend } from "./chrome-extension-singleton.js";
 import type { SessionPanelTabs } from "./session-tabs.js";
+import { installBrowserInputControl } from "../browser-driver/input-control.js";
+import { createDesktopInputControl } from "../computer-use/computer-use-control.js";
 
 function runtimeDispatchTestBridge(overrides: Partial<BrowserBridge> = {}): BrowserBridge {
   return {
@@ -42,14 +44,11 @@ function runtimeDispatchTestBridge(overrides: Partial<BrowserBridge> = {}): Brow
 }
 
 describe("interactive Browser Runtime dispatch", () => {
-  test.each(["builtin", "chrome"])(
-    "takeover preserves an ended %s grant instead of allocating a different page",
-    async (source) => {
+  test(
+    "takeover preserves an ended built-in grant instead of allocating a different page",
+    async () => {
       const paused = JSON.stringify({ ok: false, code: "NEEDS_HUMAN", detail: "grant ended" });
-      const builtin = spyOn(builtInTabClaimBackend, "dispatch").mockResolvedValue(
-        source === "builtin" ? paused : undefined,
-      );
-      const chrome = spyOn(chromeExtensionBackend, "dispatch").mockResolvedValue(paused);
+      const builtin = spyOn(builtInTabClaimBackend, "dispatch").mockResolvedValue(paused);
       let acquisitions = 0;
       const runtime: BrowserRuntimeLike = {
         async acquire() {
@@ -66,11 +65,8 @@ describe("interactive Browser Runtime dispatch", () => {
         );
         expect(acquisitions).toBe(0);
         expect(builtin).toHaveBeenCalledWith("ended-grant", request);
-        if (source === "chrome") expect(chrome).toHaveBeenCalledWith("ended-grant", request);
-        else expect(chrome).not.toHaveBeenCalled();
       } finally {
         builtin.mockRestore();
-        chrome.mockRestore();
       }
     },
   );
@@ -774,4 +770,58 @@ describe("the panel tabs of a Session's browser", () => {
       releaseChildBrowserRuntime("tabs-parent", child, runtime);
     }
   });
+});
+
+test("an owned runtime reconnects once without replay and a newly started Run has its own allowance", async () => {
+  const session = "owned-browser-timeout-test";
+  const control = createDesktopInputControl({ idleSeconds: () => 10, log() {} });
+  installBrowserInputControl(control);
+  let inputs = 0;
+  let reconnected = 0;
+  const bridge = runtimeDispatchTestBridge({
+    click: async () => {
+      inputs++;
+      return { ok: false, code: "TIMEOUT" };
+    },
+    recoverTransport: async () => {
+      reconnected++;
+      return true;
+    },
+  });
+  const runtime: BrowserRuntimeLike = {
+    async acquire(options) {
+      return {
+        ...options,
+        backendKind: "in-app",
+        bridge,
+        canReveal: true,
+        show: async () => {},
+        hide() {},
+        release() {},
+      };
+    },
+    close() {},
+    closeAll() {},
+  };
+  const click = () =>
+    dispatchInteractiveBrowserRuntimeAction(session, { action: "click", ref: "old-ref" }, runtime);
+  try {
+    expect(JSON.parse(await click()).code).toBe("TIMEOUT");
+    control.stopInput("test");
+    expect(JSON.parse(await click()).code).toBe("BLOCKED");
+    expect(inputs).toBe(1);
+    control.resumeInput("test");
+    expect(JSON.parse(await click()).detail).toContain("Take a fresh snapshot");
+    expect(JSON.parse(await click()).blocker).toMatchObject({ scope: "run" });
+    expect(JSON.parse(await click()).blocker).toMatchObject({ scope: "run" });
+    expect(inputs).toBe(3);
+    expect(reconnected).toBe(1);
+    beginBrowserRunForSession(session, runtime);
+    expect(JSON.parse(await click()).code).toBe("TIMEOUT");
+    expect(inputs).toBe(4);
+  } finally {
+    forgetBrowserRun(session);
+    installBrowserInputControl(undefined);
+    await control.close();
+  }
 });

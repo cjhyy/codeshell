@@ -3,6 +3,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   utimesSync,
@@ -14,6 +15,10 @@ import {
   _setPtyForTest,
   configureTerminalHistory,
   ptyAttachRemote,
+  sharedTerminalsForDirectory,
+  attachDesktopToRemote,
+  detachDesktopFromRemote,
+  onRemoteTerminalCatalogChanged,
   ptyDetachRemote,
   ptyKill,
   ptyKillAll,
@@ -511,6 +516,60 @@ describe("pty history", () => {
     ptyKillAll();
     configureTerminalHistory(null);
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("a phone shell is visible in its project, shares live output and reopens as saved text", async () => {
+    const pty = makePty();
+    let spawns = 0;
+    _setPtyForTest({
+      spawn: () => {
+        spawns++;
+        return pty;
+      },
+    });
+    const sent: Array<[string, unknown]> = [];
+    const owner = makeWebContents(1, sent);
+    const other = makeWebContents(2);
+    const changes: number[] = [];
+    const unsub = onRemoteTerminalCatalogChanged(() => changes.push(1));
+    const id = "term:remote::fixture";
+    const handle = "term:shared:test-a";
+    const cwd = realpathSync.native(dir);
+    const options = { sessionId: handle, remoteId: id, cwd, cols: 80, rows: 24 };
+    try {
+      expect(ptyRemoteStart({ sessionId: id, cwd: dir }).ok).toBe(true);
+      pty.emit("before attach\r\n");
+      expect(await sharedTerminalsForDirectory(cwd)).toMatchObject([{ id, live: true }]);
+      expect(await sharedTerminalsForDirectory(tmpdir())).toEqual([]);
+      expect(attachDesktopToRemote(other, { ...options, cwd: tmpdir() }).ok).toBe(false);
+      expect(attachDesktopToRemote(owner, options)).toEqual({ ok: true, live: true });
+      expect(sent).toContainEqual([
+        "pty:data",
+        { sessionId: handle, data: "before attach\r\n", replay: true },
+      ]);
+      ptyWrite(other, handle, "wrong window");
+      ptyWrite(owner, handle, "from desk");
+      expect(pty.writes).toEqual(["from desk"]);
+      pty.emit("live output\r\n");
+      expect(sent).toContainEqual(["pty:data", { sessionId: handle, data: "live output\r\n" }]);
+      detachDesktopFromRemote(owner, handle);
+      ptyWrite(owner, handle, "after detach");
+      expect(pty.writes).toEqual(["from desk"]);
+      expect(pty.kills).toBe(0);
+      pty.exit(0);
+      configureTerminalHistory(new TerminalHistoryStore(dir));
+      expect(await sharedTerminalsForDirectory(cwd)).toMatchObject([{ id, live: false }]);
+      expect(attachDesktopToRemote(owner, options)).toEqual({ ok: true, live: false });
+      expect(sent.at(-1)).toEqual([
+        "pty:data",
+        { sessionId: handle, data: "before attach\r\nlive output\r\n", replay: true },
+      ]);
+      expect(attachDesktopToRemote(other, { ...options, cwd: tmpdir() }).ok).toBe(false);
+      expect(spawns).toBe(1);
+      expect(changes).toHaveLength(2);
+    } finally {
+      unsub();
+    }
   });
 
   test("a new shell replays saved text first, followed by the reset banner", () => {

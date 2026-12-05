@@ -110,6 +110,18 @@ export async function openBrowserHost(opts: BrowserHostOpenOptions): Promise<Bro
     buildWindowOptions(opts) as Electron.BrowserWindowConstructorOptions,
   );
 
+  let revealed = opts.show !== false;
+  // On macOS, presenting a native JavaScript sheet can reveal its hidden parent.
+  // After the sheet closes, restore the background tab unless a takeover revealed it.
+  if (!revealed) {
+    const restoreAfterDialog = (_event: Electron.Event, method: string) => {
+      if (method === "Page.javascriptDialogClosed" && !revealed && !win.isDestroyed()) win.hide();
+    };
+    const debuggerEvents = win.webContents.debugger;
+    debuggerEvents.on("message", restoreAfterDialog);
+    win.once("closed", () => debuggerEvents.off("message", restoreAfterDialog));
+  }
+
   // Keep foreign protocols out of the task window.
   win.webContents.on("will-navigate", (ev, url) => {
     if (shouldBlockNavigation(url)) ev.preventDefault();
@@ -151,9 +163,11 @@ export async function openBrowserHost(opts: BrowserHostOpenOptions): Promise<Bro
       if (!win.isDestroyed()) win.close();
     },
     show: () => {
+      revealed = true;
       if (!win.isDestroyed()) win.show();
     },
     hide: () => {
+      revealed = false;
       if (!win.isDestroyed()) win.hide();
     },
     isVisible: () => !win.isDestroyed() && win.isVisible(),

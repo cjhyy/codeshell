@@ -510,11 +510,12 @@ const timer = setInterval(() => {
     const fake = fakeClaude(`${SEND}
 send({ type: "system", subtype: "init", session_id: "idle" });
 delta("reply");
+send({ type:"system",subtype:"background_tasks_changed",tasks:[{task_id:"shell",task_type:"local_bash"}] });
 send({ type: "result", subtype: "success", is_error: false });
 setInterval(() => {}, 1_000);
 `);
     const events: StreamEvent[] = [];
-    const claude = runtime(fake.command, { idleGraceMs: 30 });
+    const claude = runtime(fake.command);
     const turn = await claude.send({ text: "start" }, (event) => events.push(event));
     const pid = await waitForPid(fake.pidFile);
     const deadline = Date.now() + 5_000;
@@ -535,12 +536,13 @@ const timer = setInterval(() => {
   if (!existsSync(MARKER)) return;
   clearInterval(timer);
   delta("done working");
-  send({ type: "result", subtype: "success", is_error: false });
+  send({ type:"system",subtype:"background_tasks_changed",tasks:[{task_id:"shell",task_type:"local_bash"}] });
+send({ type: "result", subtype: "success", is_error: false });
 }, 10);
 setInterval(() => {}, 1_000);
 `);
     const events: StreamEvent[] = [];
-    const claude = runtime(fake.command, { idleGraceMs: 30 });
+    const claude = runtime(fake.command);
     const turn = await claude.send({ text: "start" }, (event) => events.push(event));
     const pid = await waitForPid(fake.pidFile);
     expect(await claude.releaseIdle()).toBe(false);
@@ -559,23 +561,25 @@ setInterval(() => {}, 1_000);
     // end the process in between.
     const fake = fakeClaude(`${SEND}
 send({ type: "system", subtype: "init", session_id: "stale-first" });
+send({ type:"system",subtype:"background_tasks_changed",tasks:[{task_id:"shell",task_type:"local_bash"}] });
 send({ type: "result", subtype: "success", is_error: false, usage: { input_tokens: 0, output_tokens: 0 } });
 setTimeout(() => {
   send({ type: "stream_event", event: { type: "message_start", message: {} } });
   delta("the real reply");
+  send({ type:"system",subtype:"background_tasks_changed",tasks:[{task_id:"shell",task_type:"local_bash"}] });
   send({ type: "result", subtype: "success", is_error: false });
 }, 250);
 setInterval(() => {}, 1_000);
 `);
     const events: StreamEvent[] = [];
-    const claude = runtime(fake.command, { idleGraceMs: 30 });
+    const claude = runtime(fake.command);
     const turn = await claude.send({ text: "the submitted message" }, (event) =>
       events.push(event),
     );
     const pid = await waitForPid(fake.pidFile);
     expect(await claude.releaseIdle(true)).toBe(false);
     await new Promise((resolve) => setTimeout(resolve, 120));
-    // Well past the grace period after the first result, and still running.
+    // The notification reported no model usage; the submitted input still owns this child.
     expect(alive(pid)).toBe(true);
     expect(await claude.releaseIdle()).toBe(false);
     await turn.done;
@@ -584,28 +588,71 @@ setInterval(() => {}, 1_000);
     expect(alive(pid)).toBe(false);
   });
 
-  test("a sticky release survives a timer that fires before the clock says the grace has passed", async () => {
-    // Timers and Date.now() disagree by a millisecond or more (more on a loaded
-    // runner). Model a clock slower than the timers: it advances 1 ms per read.
-    // The release must be checked again, not dropped with the process lingering.
+  test("an agent keeps its process through the final response after its task leaves the list", async () => {
     const fake = fakeClaude(`${SEND}
-send({ type: "system", subtype: "init", session_id: "early-timer" });
+import {existsSync} from "node:fs";
+send({type:"system",subtype:"init",session_id:"agent-owner"});
+delta("agent started");
+send({type:"system",subtype:"background_tasks_changed",session_id:"agent-owner",tasks:[{task_id:"bg-agent",task_type:"local_agent"},{task_id:"shell",task_type:"local_bash"}]});
+send({type:"result",subtype:"success",is_error:false});
+const timer=setInterval(()=>{
+  if (!existsSync(MARKER)) return;
+  clearInterval(timer);
+  send({type:"system",subtype:"background_tasks_changed",session_id:"agent-owner",tasks:[{task_id:"shell",task_type:"local_bash"}]});
+  setTimeout(()=>{
+    delta("original agent result");
+    send({type:"result",subtype:"success",is_error:false});
+    send({type:"system",subtype:"session_state_changed",session_id:"agent-owner",state:"idle"});
+    process.exit(0);
+  },80);
+},10);
+`);
+    const events: StreamEvent[] = [];
+    const claude = runtime(fake.command);
+    const turn = await claude.send({ text: "delegate" }, (event) => events.push(event));
+    const pid = await waitForPid(fake.pidFile);
+    const deadline = Date.now() + 5000;
+    while (!events.some((event) => event.type === "runtime_background_tasks" && event.waiting)) {
+      if (Date.now() > deadline) throw Error("Missing Claude background wait");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(await claude.releaseIdle(true)).toBe(false);
+    expect(alive(pid)).toBe(true);
+    writeFileSync(fake.marker, "continue");
+    await turn.done;
+    expect(events).toContainEqual({ type: "text_delta", text: "original agent result" });
+    expect(events.filter((event) => event.type === "turn_complete")).toEqual([
+      { type: "turn_complete", reason: "completed" },
+    ]);
+  });
+
+  test("only the owning session reports action waits and its terminal closes observations", async () => {
+    const fake = fakeClaude(`${SEND}
+send({ type: "system", subtype: "init", session_id: "owner" });
+const state = (id, state, parent) => send({ type:"system", subtype:"session_state_changed", session_id:id, state, parent_tool_use_id:parent });
+send({ type: "system", subtype: "init", session_id: "nested", parent_tool_use_id:"nested-tool" });
+state("foreign", "requires_action");
+state("owner", "requires_action", "nested-tool");
+state("owner", "requires_action");
+state("owner", "requires_action");
+state("owner", "running");
 delta("reply");
 send({ type: "result", subtype: "success", is_error: false });
-setInterval(() => {}, 1_000);
+state("owner", "idle");
+state("owner", "requires_action");
+process.exit(0);
 `);
-    let clock = 0;
     const events: StreamEvent[] = [];
-    const claude = runtime(fake.command, { idleGraceMs: 10, now: () => clock++ });
-    const turn = await claude.send({ text: "start" }, (event) => events.push(event));
-    const pid = await waitForPid(fake.pidFile);
-    expect(await claude.releaseIdle(true)).toBe(false);
+    const turn = await runtime(fake.command).send({ text: "start" }, (event) => events.push(event));
     await turn.done;
-    expect(alive(pid)).toBe(false);
+    expect(events.filter((event) => event.type === "runtime_thread_status")).toEqual([
+      { type: "runtime_thread_status", provider: "claude-code", status: "waiting_input" },
+      { type: "runtime_thread_status", provider: "claude-code", status: "active" },
+    ]);
     expect(events.at(-1)).toEqual({ type: "turn_complete", reason: "completed" });
-  }, 10_000);
+  });
 
-  test("silence after a result is not idleness until the grace period has passed", async () => {
+  test("a result without a reported shell never releases the process on silence", async () => {
     const fake = fakeClaude(`${SEND}
 send({ type: "system", subtype: "init", session_id: "grace" });
 delta("first reply");
@@ -618,7 +665,7 @@ setTimeout(() => {
 }, 200);
 `);
     const events: StreamEvent[] = [];
-    const claude = runtime(fake.command, { idleGraceMs: 5_000 });
+    const claude = runtime(fake.command);
     const turn = await claude.send({ text: "start" }, (event) => events.push(event));
     await waitForPid(fake.pidFile);
     expect(await claude.releaseIdle(true)).toBe(false);

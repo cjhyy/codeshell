@@ -29,6 +29,8 @@ export interface AtomInstance {
   key: string;
   atom: ComposedAtom;
   startAt: number;
+  /** Screen points keep the contact here for the lifetime of this instance. */
+  origin?: Point;
   /** Nothing of it is shown from here on. */
   endAt?: number;
   /** Fading out from here (over FADE_MS). */
@@ -51,6 +53,7 @@ export interface Particle {
   key: string;
   shape: string;
   anchor: Anchor;
+  origin?: Point;
   bornAt: number;
   /** Offset from the anchor, in points. */
   dx: number;
@@ -62,6 +65,7 @@ export interface Particle {
 export interface LiveEffect {
   key: string;
   atom: ComposedAtom;
+  origin?: Point;
   /** 0..1 through a finite effect; null for open-ended ones. */
   progress: number | null;
   opacity: number;
@@ -138,6 +142,7 @@ export function applyComposition(
   composition: Composition,
   segment: { id: number; startedAt: number },
   now: number,
+  contactOrigin?: Point,
 ): AtomInstance[] {
   const atoms = [
     composition.pose,
@@ -150,10 +155,14 @@ export function applyComposition(
   const kept = new Set<string>();
   const next: AtomInstance[] = [];
   for (const [index, atom] of atoms.entries()) {
+    const anchor = "anchor" in atom.spec ? atom.spec.anchor : undefined;
+    const origin = anchor === "contact" || anchor === "target" ? contactOrigin : undefined;
     const carry = previous.find(
       (p) =>
         p.atom.name === atom.name &&
         continuous(p, now) &&
+        p.origin?.x === origin?.x &&
+        p.origin?.y === origin?.y &&
         atom.spec.duration.mode === p.atom.spec.duration.mode &&
         atom.atMs === 0 &&
         !kept.has(p.key),
@@ -171,6 +180,7 @@ export function applyComposition(
         key: `${segment.id}:${index}:${atom.name}`,
         atom,
         startAt: segment.startedAt + atom.atMs,
+        ...(origin ? { origin } : {}),
       });
   }
   for (const p of previous) {
@@ -300,6 +310,7 @@ export function composeFrame(
             key: `${i.key}|${burst}|${n}`,
             shape: spec.shape,
             anchor: spec.anchor,
+            ...(i.origin ? { origin: i.origin } : {}),
             bornAt,
             dx: Math.cos(angle) * speed * age,
             dy: Math.sin(angle) * speed * age,
@@ -312,6 +323,7 @@ export function composeFrame(
       const effect: LiveEffect = {
         key: i.key,
         atom: i.atom,
+        ...(i.origin ? { origin: i.origin } : {}),
         progress: i.atom.durationMs ? Math.min(1, elapsed / i.atom.durationMs) : null,
         opacity: fadeOut(i, now),
       };

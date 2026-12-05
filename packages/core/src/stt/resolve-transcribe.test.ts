@@ -59,6 +59,21 @@ describe("resolveTranscribeProvider", () => {
     expect(r!.model).toBe("gpt-4o-transcribe");
   });
 
+  test("a custom text endpoint never supplies a credential or audio to the official fallback", () => {
+    writeSettings({
+      credentials: [
+        {
+          id: "custom",
+          catalogId: "openai",
+          apiKey: "fixture",
+          baseUrl: "http://127.0.0.1:9876/v1",
+        },
+      ],
+    });
+    expect(resolveTranscribeProvider(ws)).toBeNull();
+    expect(describeTranscribe(ws).source).toBe("none");
+  });
+
   test("returns null when nothing usable is configured", () => {
     writeSettings({ credentials: [{ id: "c1", catalogId: "fal-video", apiKey: "fal-x" }] });
     expect(resolveTranscribeProvider(ws)).toBeNull();

@@ -887,7 +887,7 @@ export class ExternalRuntimeLifecycle {
     // project cannot supply permission rules to the runtime.
     const projectTrusted = authority.projectTrusted;
 
-    const { registry, exposure, mimiTools, goalToolsAvailable, presetRules } =
+    const { registry, exposure, mimiTools, managerReadNotice, goalToolsAvailable, presetRules } =
       createExternalRuntimeToolSurface({
         toolProfile: toolProfile,
         hostToolsEnabled: this.areHostToolsEnabled(),
@@ -974,6 +974,18 @@ export class ExternalRuntimeLifecycle {
     const runtimeLabel = request.kind === "codex" ? "Codex" : "Claude Code";
     const sameCli = request.kind === "codex" ? "codex" : "claude";
     const otherRuntime = request.kind === "codex" ? "Claude" : "Codex";
+    const memoryIndex =
+      projectTrusted &&
+      !toolProfile?.disableMemory &&
+      this.areHostToolsEnabled() &&
+      exposure.toolNames.has("MemoryRead")
+        ? await this.deps
+            .readMemoryIndex?.({
+              projectDir: authority.mainRoot,
+              profileDir: profile.profileMemoryDir,
+            })
+            .catch(() => null)
+        : null;
     const developerInstructions = [
       externalSessionInstructions(request.kind, runtimeLabel, sameCli, otherRuntime),
       this.areHostToolsEnabled() && CONTROL_SURFACE_GUIDANCE,
@@ -985,6 +997,7 @@ export class ExternalRuntimeLifecycle {
       externalMimiToolInstructions(mimiTools),
       nativeOffer?.instructions,
       externalRuntimeProfileInstructions(profile),
+      memoryIndex,
       request.developerInstructions,
       toolProfile?.instructions,
     ]
@@ -1299,7 +1312,14 @@ export class ExternalRuntimeLifecycle {
           if (!run || !physicalTurn || !turnSignal) return undefined;
           return {
             ...run,
-            ...(toolProfile ? { runScopedServices: toolProfile.services() } : {}),
+            ...(toolProfile
+              ? {
+                  runScopedServices: {
+                    ...toolProfile.services(),
+                    ...(managerReadNotice && { petReadNotices: managerReadNotice }),
+                  },
+                }
+              : {}),
             ...(entry.profileControl ? { runYield: entry.profileControl.runYield } : {}),
             signal: AbortSignal.any([run.signal, turnSignal]),
             runToolWithTrace: (toolCallId, operation) => {

@@ -129,6 +129,8 @@ CodeShell 已经把“这一轮为什么停”（`TerminalReason`）和“这一
 
 ### P3 CC 运行时：用 CC 自己的状态信号（修 K1/K2/K3）
 
+TG-2 已接入 Claude CLI 的结构事件。工作台在同一次运行的子代理返回前保留排队输入；只有完整的纯 shell 列表和该轮结果允许让出进程。恢复时无用量的旧通知仍等原用户输入。旧 CLI 以实际进程退出收尾。macOS Electron 的 `e2e-external-session-acceptance.mjs --background-queue` 用脚本 CLI 驱动两条真实工作台消息，核对第一条回复与第二条实际恢复调用。
+
 1. 启动时加 `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1`（走 `buildRuntimeSpawnEnv`）。
 2. 翻译器：
    - `result` → 只出用量和错误，**不再出 `turn_complete`**（`event-translator.ts:307`）；

@@ -4,7 +4,7 @@ import type {
   OutgoingAttachment,
   OutgoingMessage,
 } from "./channel.js";
-import { isIP } from "node:net";
+import { fetchMediaHop } from "./media-transport.js";
 
 export const MAX_CHANNEL_ATTACHMENTS = 4;
 export const MAX_CHANNEL_ATTACHMENT_BYTES = 10 * 1024 * 1024;
@@ -17,6 +17,7 @@ export interface RemoteAttachmentOptions {
   size?: number;
   url: string;
   headers?: Readonly<Record<string, string>>;
+  /** A custom network transport must honor the supplied Undici dispatcher. */
   fetch?: typeof fetch;
   /** Only for an operator-configured self-hosted platform origin. */
   allowPrivateNetwork?: boolean;
@@ -79,33 +80,35 @@ export async function downloadRemoteAttachment(
   const signal = init.signal
     ? AbortSignal.any([init.signal, AbortSignal.timeout(30_000)])
     : AbortSignal.timeout(30_000);
-  let currentUrl = url;
+  let currentUrl = parseMediaUrl(url);
+  const privateOrigin = init.allowPrivateNetwork ? currentUrl.origin : undefined;
   let currentHeaders = new Headers(init.headers);
   let response: Response | undefined;
   for (let redirects = 0; redirects <= 5; redirects += 1) {
-    assertSafeMediaUrl(currentUrl, init.allowPrivateNetwork ?? false);
-    response = await fetchFn(currentUrl, {
-      method: "GET",
-      headers: currentHeaders,
-      signal,
-      redirect: "manual",
-    });
+    response = await fetchMediaHop(fetchFn, currentUrl, currentHeaders, signal, privateOrigin);
     if (![301, 302, 303, 307, 308].includes(response.status)) break;
+    await response.body?.cancel();
     const location = response.headers.get("location");
     if (!location || redirects === 5) throw new Error("附件下载重定向无效");
-    const nextUrl = new URL(location, currentUrl);
-    if (nextUrl.origin !== new URL(currentUrl).origin) {
+    const nextUrl = parseMediaUrl(location, currentUrl);
+    if (nextUrl.origin !== currentUrl.origin) {
       currentHeaders = new Headers(currentHeaders);
       currentHeaders.delete("authorization");
       currentHeaders.delete("cookie");
       currentHeaders.delete("proxy-authorization");
     }
-    currentUrl = nextUrl.toString();
+    currentUrl = nextUrl;
   }
   if (!response) throw new Error("附件下载失败");
-  if (!response.ok) throw new Error(`附件下载失败（HTTP ${response.status}）`);
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`附件下载失败（HTTP ${response.status}）`);
+  }
   const declared = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > maximum) throw new Error("附件超过大小限制");
+  if (Number.isFinite(declared) && declared > maximum) {
+    await response.body?.cancel();
+    throw new Error("附件超过大小限制");
+  }
 
   if (!response.body) {
     const bytes = new Uint8Array(await response.arrayBuffer());
@@ -138,60 +141,12 @@ export async function downloadRemoteAttachment(
   return output;
 }
 
-function assertSafeMediaUrl(value: string, allowPrivateNetwork: boolean): void {
-  let url: URL;
+function parseMediaUrl(value: string, base?: URL): URL {
   try {
-    url = new URL(value);
+    return new URL(value, base);
   } catch {
     throw new Error("附件下载地址无效");
   }
-  if (url.protocol !== "https:" && !(allowPrivateNetwork && url.protocol === "http:")) {
-    throw new Error("附件下载地址必须使用 HTTPS");
-  }
-  if (allowPrivateNetwork) return;
-  const host = url.hostname.toLowerCase().replace(/^\[|\]$/gu, "");
-  if (
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".local") ||
-    host.endsWith(".internal") ||
-    isPrivateIpLiteral(host)
-  ) {
-    throw new Error("附件下载地址不能指向本机或私有网络");
-  }
-}
-
-function isPrivateIpLiteral(host: string): boolean {
-  const family = isIP(host);
-  if (family === 4) {
-    const [a = 0, b = 0] = host.split(".").map(Number);
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      a >= 224
-    );
-  }
-  if (family === 6) {
-    const normalized = host.toLowerCase();
-    return (
-      normalized === "::" ||
-      normalized === "::1" ||
-      normalized.startsWith("fc") ||
-      normalized.startsWith("fd") ||
-      normalized.startsWith("fe8") ||
-      normalized.startsWith("fe9") ||
-      normalized.startsWith("fea") ||
-      normalized.startsWith("feb") ||
-      normalized.startsWith("::ffff:127.") ||
-      normalized.startsWith("::ffff:10.") ||
-      normalized.startsWith("::ffff:192.168.")
-    );
-  }
-  return false;
 }
 
 /** Validate adapter-facing media before any platform request is made. */

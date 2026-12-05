@@ -54,6 +54,8 @@ export interface MimiTaskEvent {
   clientMessageId?: string;
   summary?: string;
   status?: string;
+  waiting?: boolean;
+  provider?: "claude-code";
   gaps?: string;
   toolName?: string;
   artifacts?: PetLongTaskArtifact[];
@@ -82,7 +84,12 @@ export function projectMimiTaskEvent(value: unknown): MimiTaskEvent | undefined 
     case "turn_complete":
       if (typeof event.text === "string") input.summary = extractText(event);
       break;
+    case "runtime_background_tasks":
+      if (typeof event.waiting !== "boolean") return;
+      input.waiting = event.waiting;
+      break;
     case "runtime_thread_status":
+      if (event.provider === "claude-code") input.provider = event.provider;
       if (
         event.status !== "waiting_approval" &&
         event.status !== "waiting_input" &&

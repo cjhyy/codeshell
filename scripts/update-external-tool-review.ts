@@ -11,6 +11,8 @@ import { BUILTIN_TOOLS } from "../packages/core/src/tool-system/builtin/index.js
 import { createExternalToolReviewSnapshot } from "../packages/core/src/tool-system/external-tool-exposure.js";
 import { CODING_TOOLS } from "../packages/coding/src/index.capability.js";
 import { EXTERNAL_GOAL_TOOL_CATALOG } from "../packages/desktop/src/main/external-runtime-goal-tools.js";
+import { PET_MANAGER_TOOL_CATALOG } from "../packages/pet/src/index.capability.js";
+import { EXTERNAL_MIMI_TOOL_CATALOG } from "../packages/desktop/src/main/external-runtime-mimi-tools.js";
 
 const args = process.argv.slice(2);
 if (args.length > 1 || (args.length === 1 && args[0] !== "--check")) {
@@ -21,10 +23,13 @@ if (args.length > 1 || (args.length === 1 && args[0] !== "--check")) {
 // Host Goal controllers replace native acknowledgement-only implementations.
 const catalog = [
   ...new Map(
-    [...BUILTIN_TOOLS, ...CODING_TOOLS, ...EXTERNAL_GOAL_TOOL_CATALOG].map((tool) => [
-      tool.definition.name,
-      tool,
-    ]),
+    [
+      ...BUILTIN_TOOLS,
+      ...CODING_TOOLS,
+      ...EXTERNAL_GOAL_TOOL_CATALOG,
+      ...EXTERNAL_MIMI_TOOL_CATALOG,
+      ...PET_MANAGER_TOOL_CATALOG,
+    ].map((tool) => [tool.definition.name, tool]),
   ).values(),
 ];
 const snapshot = createExternalToolReviewSnapshot(catalog);

@@ -288,7 +288,15 @@ export type {
 // ─── Protocol (client/server + transports) ──────────────────────
 
 export { AgentServer, type AgentServerOptions } from "./protocol/server.js";
-export { AgentClient, type BackgroundAgentCompletedHandler } from "./protocol/client.js";
+export {
+  AgentClient,
+  type BackgroundAgentCompletedHandler,
+  type ClientToolCall,
+  type ClientToolDeclaration,
+  type ClientToolGrant,
+  type ClientToolHandler,
+  type ClientToolResult,
+} from "./protocol/client.js";
 export { createInProcessTransport, StdioTransport, type Transport } from "./protocol/transport.js";
 export { SocketTransport, listenTcp, type TcpListenResult } from "./protocol/tcp-transport.js";
 // Recommended public factories — see protocol/factories.ts for the
@@ -853,6 +861,7 @@ export type {
   BrowserBridge,
   BrowserElement,
   BrowserIdentity,
+  BrowserPageDialog,
   BrowserSnapshot,
   BrowserResult,
   BrowserResultCode,

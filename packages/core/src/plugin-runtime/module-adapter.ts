@@ -53,7 +53,7 @@ const MAX_CONTEXT_CHARS = 16_384;
 const MAX_PROMPT_SECTION_CHARS = 32_768;
 const MAX_TOOL_DESCRIPTION_CHARS = 4_096;
 
-export type NativeCallBlock = "revoked" | "disabled";
+export type NativeCallBlock = "revoked" | "disabled" | "expired";
 
 /** How the stubs reach the plugin. Implemented by the runtime's per-plugin slot. */
 export interface NativePluginCalls {
@@ -409,7 +409,9 @@ function toolContribution(
         error:
           blocked === "disabled"
             ? `Plugin "${plugin}" is disabled for this session.`
-            : `Plugin "${plugin}" is no longer approved.`,
+            : blocked === "expired"
+              ? `The previous version of plugin "${plugin}" is no longer available.`
+              : `Plugin "${plugin}" is no longer approved.`,
       };
     }
     try {

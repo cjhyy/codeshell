@@ -56,6 +56,8 @@ async function fixture() {
     const [key] = await readdir(base);
     const file = join(base, key, "current", "state.sqlite");
     writer = new DatabaseSync(file);
+    // Let an in-flight maintenance transaction finish before the fixture takes its write lock.
+    writer.exec("PRAGMA busy_timeout = 5000");
     assert.equal(writer.prepare("SELECT count(*) AS n FROM sessions").get().n, 3);
     await set("a", { archivedAt: 100 });
     await index.changed("a");
@@ -104,7 +106,8 @@ async function fixture() {
     output.on("message", () => {
       frames++;
     });
-    const until = Date.now() + 1200;
+    // Hold the writer beyond SQLite’s five-second busy timeout.
+    const until = Date.now() + 5400;
     while (Date.now() < until) {
       const begin = performance.now();
       const page = await index.list(options);
@@ -114,6 +117,11 @@ async function fixture() {
     }
     writer.exec("COMMIT");
     await blocked;
+    assert.equal(
+      writer.prepare("SELECT title FROM sessions WHERE id='locked'").get().title,
+      "new title",
+      "A timed-out dirty notification must reach SQLite before the next full scan",
+    );
     output.send("stop");
     assert.equal((await outputSettled)[0], 0);
     output = undefined;

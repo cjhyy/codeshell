@@ -129,9 +129,15 @@ describe("native media adapters", () => {
   test("Teams sends inline Bot Framework attachments", async () => {
     let activity: any;
     const adapter = new TeamsAdapter({ appId: "app-id", appPassword: "password" });
-    (adapter as any).contexts.set("conversation-1", {
-      sendActivity: async (value: unknown) => void (activity = value),
+    (adapter as any).references.set("conversation-1", {
+      channelId: "msteams",
+      serviceUrl: "https://teams.example.invalid/amer/",
+      conversation: { id: "conversation-1" },
+      bot: { id: "bot" },
     });
+    (adapter as any).app.api.http.post = async (_url: string, value: unknown) => {
+      activity = value;
+    };
 
     await adapter.send("conversation-1", imageMessage);
 

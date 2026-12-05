@@ -81,6 +81,7 @@ export function PetSettingsPage({
           )}
           {section === "conversation" && (
             <ConversationSection
+              appearance={presence?.appearance}
               activeModelKey={activeModelKey}
               modelOptions={modelOptions}
               hasModelOverride={hasModelOverride}

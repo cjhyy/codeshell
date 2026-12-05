@@ -38,7 +38,7 @@ const ADAPTER_DEPENDENCY_HINTS: Partial<Record<ChannelName, string>> = {
   dingtalk: "dingtalk-stream",
   wecom: "@wecom/aibot-node-sdk",
   mattermost: "ws",
-  teams: "botbuilder",
+  teams: "@microsoft/teams.apps and @microsoft/teams.api",
 };
 
 export class ChannelAdapterLoadError extends Error {
@@ -60,7 +60,7 @@ export class ChannelAdapterLoadError extends Error {
 }
 
 /**
- * Load and construct exactly one configured adapter. CLI and host applications
+ * Load and construct exactly one configured adapter. Desktop and other host applications
  * should prefer this entry so constructor/configuration failures happen during
  * startup instead of on the first message.
  */

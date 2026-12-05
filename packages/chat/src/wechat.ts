@@ -1,3 +1,5 @@
+import { markdownToPlainText } from "./plain-text.js";
+import { fetchMediaHop } from "./media-transport.js";
 import type { ChannelRunLifecycle } from "./channel.js";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import type {
@@ -296,7 +298,7 @@ export class WechatAdapter implements ChannelAdapter {
           const errorCode = response.errcode || response.ret;
           if (errorCode && errorCode !== 0) {
             if (errorCode === -14) {
-              throw new Error("微信登录已失效，请重新执行 code-shell-chat wechat login");
+              throw new Error("微信登录已失效，请在桌面端的 Chat Gateway 设置中重新扫码登录");
             }
             throw new Error(`微信 getUpdates 失败：${response.errmsg ?? `ret=${errorCode}`}`);
           }
@@ -373,9 +375,10 @@ export class WechatAdapter implements ChannelAdapter {
     callerClientId?: string,
   ): Promise<void> {
     await this.ensureState();
+    const body = message.textFormat === "plain" ? message.text : markdownToPlainText(message.text);
     const text = message.button
-      ? `${message.text}\n\n${message.button.text}: ${message.button.url}`
-      : message.text;
+      ? `${body}\n\n${markdownToPlainText(message.button.text)}: ${message.button.url}`
+      : body;
     const attachments = outgoingAttachments(message, this.capabilities.outbound.attachments);
     const textChunks = splitWechatText(text, this.capabilities.outbound.maxTextLength ?? 8_000);
     if (textChunks.length === 0 && attachments.length === 0) {
@@ -790,7 +793,10 @@ export class WechatAdapter implements ChannelAdapter {
       this.extraCdnDownloadHosts,
     );
     const response = await this.fetchWechatCdn(url, signal ?? AbortSignal.timeout(30_000));
-    if (!response.ok) throw new Error(`微信附件下载失败（HTTP ${response.status}）`);
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`微信附件下载失败（HTTP ${response.status}）`);
+    }
     const encrypted = await readBoundedWechatResponse(response, 10 * 1024 * 1024 + 16);
     const key = decodeWechatAesKey(preferredHexKey, media.aes_key);
     const decipher = createDecipheriv("aes-128-ecb", key, null);
@@ -799,9 +805,16 @@ export class WechatAdapter implements ChannelAdapter {
   }
 
   private async fetchWechatCdn(initialUrl: string, signal: AbortSignal): Promise<Response> {
+    const privateOrigin = this.config.allowUnsafeBaseUrl ? new URL(this.baseUrl).origin : undefined;
     let currentUrl = initialUrl;
     for (let redirects = 0; redirects <= WECHAT_CDN_MAX_REDIRECTS; redirects += 1) {
-      const response = await this.fetchFn(currentUrl, { signal, redirect: "manual" });
+      const response = await fetchMediaHop(
+        this.fetchFn,
+        new URL(currentUrl),
+        new Headers(),
+        signal,
+        privateOrigin,
+      );
       if (response.status < 300 || response.status >= 400) return response;
       const location = response.headers.get("location");
       await response.body?.cancel().catch(() => undefined);
