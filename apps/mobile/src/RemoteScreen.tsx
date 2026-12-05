@@ -190,6 +190,7 @@ function PhoneWorkspace({
           composer={draft}
           refreshDraft={refreshDraft}
           bottomInset={insets.bottom}
+          rememberScope={!!origin}
         />
       ) : (
         <ActivityIndicator accessibilityLabel="正在打开会话" color={colors.muted} />
@@ -344,12 +345,14 @@ function ChatView({
   composer,
   refreshDraft,
   bottomInset,
+  rememberScope,
 }: {
   app: PhoneApp;
   sessionId: string;
   composer: MobileMessageDraft;
   refreshDraft: () => void;
   bottomInset: number;
+  rememberScope: boolean;
 }) {
   const list = useRef<FlatList>(null);
   const atBottom = useRef(true);
@@ -422,7 +425,34 @@ function ChatView({
         keyboardDismissMode="interactive"
       />
       {approvals.map((approval) => (
-        <ApprovalCard key={approval.requestId} approval={approval} respond={app.respondApproval} />
+        <ApprovalCard
+          key={approval.requestId}
+          approval={approval}
+          online={app.status === "online"}
+          keepWaiting={app.keepWaitingApproval}
+          rememberScope={rememberScope}
+          respond={(id, decision, options) => {
+            if (approval.roomId) {
+              app.respondCcApproval?.(
+                approval.roomId,
+                id,
+                decision === "approve"
+                  ? { behavior: "allow", ...(options?.answer ? { answer: options.answer } : {}) }
+                  : { behavior: "deny", message: "用户拒绝" },
+              );
+            } else app.respondApproval(id, decision, options);
+          }}
+          respondQuestions={
+            approval.roomId
+              ? (answers) => {
+                  app.respondCcApproval?.(approval.roomId!, approval.requestId, {
+                    behavior: "allow",
+                    answers,
+                  });
+                }
+              : undefined
+          }
+        />
       ))}
       {app.turnQueue?.target.kind === "session" &&
         app.turnQueue.target.sessionId === sessionId &&

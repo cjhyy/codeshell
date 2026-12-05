@@ -39,7 +39,10 @@ export type PhoneApp = Pick<
   | "sendChat"
   | "stopRun"
   | "respondApproval"
-> & { loading: Pick<RemoteApp["loading"], "sessions" | "sessionHistory"> };
+> &
+  Partial<Pick<RemoteApp, "keepWaitingApproval" | "respondCcApproval">> & {
+    loading: Pick<RemoteApp["loading"], "sessions" | "sessionHistory">;
+  };
 
 interface DemoRoom {
   meta: MobileSessionMeta;
