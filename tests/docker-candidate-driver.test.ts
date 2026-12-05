@@ -17,6 +17,7 @@ import {
   candidateMissingContainer,
 } from "../scripts/docker-candidate-adapter.mjs";
 import { validateCandidateNativeArguments } from "../scripts/docker-candidate-native-argv.mjs";
+import { downloadFixtureInstaller } from "../scripts/smoke-cloud-download.mjs";
 
 test("static Panel inventory accepts the frozen Video bundle size but remains bounded at 16 MiB", () => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), "candidate-panel-inventory-")));
@@ -85,6 +86,12 @@ test("driver Docker fixture rejects arbitrary targets, shell, config, privilege 
   expect(
     validateCandidateDriverDocker(["exec", names.container, "node", "--input-type=module"], policy)
       .kind,
+  ).toBe("exec");
+  expect(
+    validateCandidateDriverDocker(
+      ["exec", "-i", names.container, ...downloadFixtureInstaller("a".repeat(64))],
+      policy,
+    ).kind,
   ).toBe("exec");
   for (const args of [
     ["exec", "other", "node", "--input-type=module"],
