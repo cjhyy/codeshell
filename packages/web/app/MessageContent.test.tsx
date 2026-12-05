@@ -3,6 +3,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MessageContent, ToolMessage, safeMessageLink, messageFilePath } from "./MessageContent.js";
 import { AnswerContent } from "./AnswerContent.js";
+import HighlightCode from "./code-highlight.js";
 import type { ChatItem } from "../src/lib/streamReducer.js";
 
 function render(text: string, streaming = false) {
@@ -27,6 +28,17 @@ describe("Hub message rendering", () => {
     expect(html).toContain("typescript");
     expect(html).toContain('aria-label="复制代码"');
     expect(html).toContain("const answer = 42;");
+  });
+
+  test("labelled code uses token spans and preserves unknown languages as literal text", () => {
+    const source = '<section title="literal">&amp;</section>';
+    const html = renderToStaticMarkup(<HighlightCode language="html" text={source} />);
+    expect(html).toContain("hljs-name");
+    expect(html).not.toContain('<section title="literal">');
+    const other = renderToStaticMarkup(<HighlightCode language="unknown-fixture" text={source} />);
+    expect(other).not.toContain("<span");
+    expect(other).toContain("&lt;section");
+    expect(other).toContain("&amp;amp;");
   });
 
   test("streaming keeps plain text until the message settles", () => {

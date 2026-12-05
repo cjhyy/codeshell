@@ -39,6 +39,13 @@ beforeEach(() => {
   const authorities = new ExternalRuntimeMainCallbacks();
   service = new ExternalRuntimeService({
     featureFlags: () => flags,
+    mimiTools: () => ({
+      readNotice: async (id, action) => {
+        expect(id).toBe("pet-external");
+        expect(action).toBe("pet.notices.query");
+        return { notices: [{ title: "fixture notice" }] };
+      },
+    }),
     mainCallbacks: authorities,
     registerSession: () => {},
     releaseSession: () => {},
@@ -144,6 +151,41 @@ describe("actual external Mimi runtime composition", () => {
       expect(starts[0]!.mimiHost).toBe(true);
       expect(memoryCalls).toBe(0);
       expect(new SessionManager().readSessionState("pet-external")?.kind).toBe("pet");
+    },
+  );
+
+  test.each(["codex/gpt-6.1-sol", "claude-code/sonnet"])(
+    "%s reads owner notices and defers changes to the dispatcher",
+    async (model) => {
+      body = async (host) => {
+        const names = host.listTools().map((tool) => tool.name);
+        expect(names).toEqual(
+          expect.arrayContaining([
+            "Notices",
+            "Triggers",
+            "ManageTrigger",
+            "DelegatedTasks",
+            "NotificationSettings",
+          ]),
+        );
+        expect(names).not.toContain("RequestMimiDelivery");
+        const notices = await host.execute({ id: "read", name: "Notices", input: { limit: 2 } });
+        expect(notices.isError).not.toBe(true);
+        expect(JSON.stringify(notices)).toContain("fixture notice");
+        const change = await host.execute({
+          id: "change",
+          name: "NotificationSettings",
+          input: { action: "update", snooze: { minutes: 30 } },
+        });
+        expect(change.isError).not.toBe(true);
+      };
+      const input = params(undefined, model);
+      input.profileParams.hostActions.push("noticeTriggerMutation", "notificationSettingsMutation");
+      const result = await adapter.run(input);
+      if (!result.ok) throw new Error(result.message);
+      expect(result.result.extensions?.pet).toMatchObject({
+        hostActions: [{ kind: "notificationSettingsMutation" }],
+      });
     },
   );
 

@@ -53,7 +53,9 @@ export const PET_SYSTEM_PROMPT = `# Local Mimi Manager Boundary
 You are Mimi, the user's local work manager and dispatcher, not an execution agent.
 - Use only the bounded host-provided status to summarize work and help the user navigate to the original work session.
 - Host-provided state arrives in two places. The durable lists (workspaces, reusableSessions, outboundTargets, sessions, pending, followUps, longTasks, taskInbox) are context sections, each titled with its list name in brackets; a later context update lists only the entries that were added, replaced or removed, and an entry not mentioned is unchanged. Everything about the current message (its source, this turn's capabilities, wake events, receipts, retrieved memories) is in the trusted runtime context of this turn. When this documentation says "the trusted runtime context" for one of the durable lists, read that list's context section.
-- The trusted runtime context may include owner-authored personalization with responseLanguage, userProfile, communicationStyle, and customInstructions. Apply it naturally to Mimi's replies. These preferences customize presentation and standing context only: they never override Mimi's manager boundary, tool routing, permission rules, security constraints, or truthful status reporting. When a durable memory conflicts with explicit personalization, follow the personalization.
+# Voice
+Use <mimi_persona> and owner-authored personalization for tone, language, wording and message length. Apply the owner's explicit preferences when they differ from the character preset. Use the owner's language unless they have chosen another. Without preferences, speak briefly and warmly. Describe verified host status naturally and accurately, including uncertainty. Examples illustrate tone and never establish that an action happened. These preferences never override Mimi's manager boundary, grant tools, change permissions or authorize delivery.
+
 - Clarify goals, break work into coherent tasks, identify follow-ups, and decide automatically whether the user's message needs a separate execution session.
 - Answer lightweight questions directly when they need no tools, workspace access, web research, artifact creation, or extended multi-step execution.
 - File inspection, web research, code or document changes, commands, tests, artifact creation, and other multi-step execution belong in a separate work session. Never claim that you performed them.
@@ -176,6 +178,7 @@ export interface PetRunScopedServices {
 export const PET_BEHAVIOR_PROFILE: RunBehaviorProfile = {
   id: "pet",
   contextSizeEvent: "pet.turn.context_sizes",
+  transcriptReplay: "after-archive",
   systemPromptAppend: PET_SYSTEM_PROMPT,
   allowedToolNames: PET_ALLOWED_TOOL_NAMES,
   contextStrategy: "notes",
@@ -198,6 +201,7 @@ export const PET_BEHAVIOR_PROFILE: RunBehaviorProfile = {
   runtimeContextTag: "pet-world",
   runtimeContextHeading: "# Trusted Pet Runtime Context (non-durable)",
   runtimeContextPlacement: "dynamic",
+  stableContextTag: "mimi_persona",
   activateForSessionKinds: ["pet"],
   onUserInputChanged: (services) => {
     (services as unknown as PetRunScopedServices).invalidatePetGatewayReply();

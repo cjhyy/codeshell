@@ -45,7 +45,7 @@ export class GatewayAlreadyRunningError extends Error {
 }
 
 /**
- * Cross-process single-owner lease shared by the CLI and Desktop lifecycle.
+ * Cross-process single-owner lease for Desktop and embedded gateway consumers.
  * A dead owner's lock is reclaimed, while a live or unreadable lock fails
  * closed so two processes can never consume the same platform updates.
  */

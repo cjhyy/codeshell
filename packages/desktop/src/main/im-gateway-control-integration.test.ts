@@ -207,8 +207,9 @@ describe("desktop control protocol integration", () => {
         maxPending: 10,
         maxConcurrent: 1,
         maxPerTarget: 1,
-        retryBaseMs: 20,
-        retryMaxMs: 20,
+        // Scale the real backoff and descriptor heartbeat by the same factor.
+        retryBaseMs: 100,
+        retryMaxMs: 3_000,
         completedTtlMs: 60_000,
       },
       async (_adapterId, message) => {

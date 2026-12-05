@@ -26,6 +26,7 @@ export interface ActivityHistoryWorkerRequest {
     | keyof import("../shared/room-history.js").RoomHistoryOperations
     | "externalSessions"
     | "externalHistory"
+    | "externalMemoryIndex"
     | keyof MimiReplyOperations
     | "mimiSummaryInput"
     | "mimiSegmentWindow"
@@ -79,6 +80,10 @@ export class ActivityHistoryWorker {
       options: ActivityHistoryWorkerOptions,
     ) => HistoryWorker = createActivityHistoryWorker,
   ) {}
+
+  externalMemoryIndex(input: import("./external-runtime-service-deps.js").ExternalMemoryIndexInput): Promise<string | null> {
+    return this.request("externalMemoryIndex", input);
+  }
 
   onExternalActivityChanged?: () => void;
   mimiReply<K extends keyof MimiReplyOperations>(
@@ -163,11 +168,13 @@ export class ActivityHistoryWorker {
   /** Flush writes and possible trace maintenance before terminating a running worker. */
   close(): Promise<void> {
     if (this.closing) return this.closing;
-    const unstartedReads = this.startupQueue?.every(({ method }) =>
-      method === "mimiExternalActivity" ||
-      method === "mimiRecentSessions" ||
-      method === "activity/runs" ||
-      method === "profiles/list",
+    const unstartedReads = this.startupQueue?.every(
+      ({ method }) =>
+        method === "mimiExternalActivity" ||
+        method === "mimiRecentSessions" ||
+        method === "externalMemoryIndex" ||
+        method === "activity/runs" ||
+        method === "profiles/list",
     );
     if (unstartedReads) {
       this.startupQueue = undefined;

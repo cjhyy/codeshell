@@ -295,6 +295,11 @@ function NativeRuntimeRow({
               : place.status.state === "running"
                 ? t("ext.pluginDetail.native.runtime.idle")
                 : undefined,
+            place.status.olderSessions
+              ? t("ext.pluginDetail.native.runtime.olderSessions", {
+                  count: place.status.olderSessions,
+                })
+              : undefined,
             t("ext.pluginDetail.native.runtime.counters", {
               calls: place.status.calls,
               failures: place.status.failures,

@@ -196,7 +196,9 @@ function TurnProcessGroupCardImpl({
       return <ContextBoundaryView key={m.id} message={m} />;
     }
     if (m.kind === "goal_progress") {
-      return <GoalProgressView key={m.id} message={m} onExtend={onExtendGoal} />;
+      return (
+        <GoalProgressView key={m.id} message={m} sessionId={sessionId} onExtend={onExtendGoal} />
+      );
     }
     if (m.kind === "ask_user") {
       // Answered record only: the open question itself is pinned by ChatView.

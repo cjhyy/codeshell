@@ -532,7 +532,7 @@ export const extensions = {
             off: "原生插件已关闭。在全局设置的「扩展」中开启后，重启 CodeShell。",
             noWorker: "Agent 尚未启动；插件会随第一个会话一起启动。",
             notLoaded: "正在运行的 Agent 启动于开启原生插件之前；重启应用后加载。",
-            notInWorker: "正在运行的 Agent 没有加载此插件；重启应用后加载。",
+            notInWorker: "正在运行的 Agent 尚未加载此插件。请刷新查看最新状态。",
             states: {
               running: "运行中",
               "circuit-open": "多次失败后已停止",
@@ -545,6 +545,7 @@ export const extensions = {
             },
             pid: "进程 {pid}",
             idle: "空闲，下次调用时启动",
+            olderSessions: "{count} 个会话仍在使用之前的插件版本",
             counters: "调用 {calls} · 失败 {failures} · 超时 {timeouts}",
             lastError: "最近错误：{error}",
             refresh: "刷新",
@@ -924,6 +925,9 @@ export const extensions = {
         remoteReadOnly: "此连接由项目配置管理。",
         eyebrow: "LINKS",
         overviewTitle: "连接你的工作应用",
+        cleanupLegacy: "清理旧版连接",
+        cleanupLegacyDone:
+          "已移除 {{removed}} 个连接，{{changed}} 个连接有变更，{{remoteCleanupPending}} 项远端撤销待处理。",
         localFirst: "独立连接",
         connectedCount: "已连接",
         localConnectedCount: "本地",
@@ -1828,8 +1832,7 @@ export const extensions = {
             noWorker: "The agent has not started yet; plugins start with the first session.",
             notLoaded:
               "The running agent started before native plugins were turned on; restart the app to load them.",
-            notInWorker:
-              "The running agent has not loaded this plugin; restart the app to load it.",
+            notInWorker: "The agent has not loaded this plugin yet. Refresh to check its status.",
             states: {
               running: "Running",
               "circuit-open": "Stopped after repeated failures",
@@ -1842,6 +1845,7 @@ export const extensions = {
             },
             pid: "process {pid}",
             idle: "idle; starts on the next call",
+            olderSessions: "Sessions still using the previous plugin version: {count}",
             counters: "{calls} calls · {failures} failed · {timeouts} timed out",
             lastError: "Last error: {error}",
             refresh: "Refresh",
@@ -2254,6 +2258,9 @@ export const extensions = {
         remoteReadOnly: "This connection is managed by project configuration.",
         eyebrow: "LINKS",
         overviewTitle: "Connect your work apps",
+        cleanupLegacy: "Clean up legacy connections",
+        cleanupLegacyDone:
+          "Removed {{removed}} connections. {{changed}} changed and {{remoteCleanupPending}} remote revocations remain pending.",
         localFirst: "Independent connections",
         connectedCount: "Connected",
         localConnectedCount: "Local",

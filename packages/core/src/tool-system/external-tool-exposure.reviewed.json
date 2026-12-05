@@ -53,6 +53,14 @@
     "contractFingerprint": "05e8fd8676552adc0e9138ba3f96415c9985f0b2e6879a400b7ec27aa16d8fd1"
   },
   {
+    "tool": "DelegatedTasks",
+    "kind": "host-loopback",
+    "status": "exposed",
+    "requires": "mimi-host",
+    "reason": "Reads bounded delegated-task history through Mimi's owner-turn reader. Main checks the bound Mimi Session, authorization and query shape.",
+    "contractFingerprint": "e99de1ac3d6d4c015212a5f8983f5fef968ff302b3068f9869b766e05d867bcf"
+  },
+  {
     "tool": "DriveAgent",
     "kind": "self-contained",
     "status": "exposed",
@@ -177,6 +185,14 @@
     "contractFingerprint": "44f34f0dec1b9b6da462924996d303322fab2e0ba463c141e222ca08d0ab5b47"
   },
   {
+    "tool": "ManageTrigger",
+    "kind": "host-loopback",
+    "status": "exposed",
+    "requires": "mimi-host",
+    "reason": "Records a bounded notice rule change in the current Pet profile. The Host checks owner authority and exact rule ids when applying the deferred change.",
+    "contractFingerprint": "a204303779f99967c20b11357489141ab2aa9d8467b8c27cce4ac355e634393d"
+  },
+  {
     "tool": "Memory",
     "kind": "host-loopback",
     "status": "exposed",
@@ -219,6 +235,22 @@
     "requires": "mimi-host",
     "reason": "Records a mobile-remote request only through the Host-owned per-turn Pet profile services and authorized host action kinds. The Host validates and executes it after the manager turn; the tool does not open a tunnel directly.",
     "contractFingerprint": "8012aef23bb61b18717ea231ebf20be223e5c2991a02bb1e21b4510bb2b3a933"
+  },
+  {
+    "tool": "Notices",
+    "kind": "host-loopback",
+    "status": "exposed",
+    "requires": "mimi-host",
+    "reason": "Reads bounded notice history through the current Mimi turn's Host reader. Main checks the Mimi Session and live owner authorization before and after reading.",
+    "contractFingerprint": "3c95750a21334c0dd9695820120ff369014f6d8e450073734440a5e92567ceb8"
+  },
+  {
+    "tool": "NotificationSettings",
+    "kind": "host-loopback",
+    "status": "exposed",
+    "requires": "mimi-host",
+    "reason": "Reads settings through Mimi's owner-turn reader or records a bounded change. The Host validates owner authority before releasing a read or applying a change.",
+    "contractFingerprint": "e7a3609a56ea65d56559b60cea10ec05d717c168c95a6f0b712fefd826d1514a"
   },
   {
     "tool": "NotifyMe",
@@ -268,6 +300,14 @@
     "contractFingerprint": "781a7b098ae887e0a54b41c2e4a0b4e7c16f42ee79c023656c5d5fd9da359e13"
   },
   {
+    "tool": "RequestMimiDelivery",
+    "kind": "host-loopback",
+    "status": "exposed",
+    "requires": "mimi-host",
+    "reason": "Requests delivery on the owner-authorized channel from the bound work Session after the normal ask permission. Main validates the recipient and artifacts. An accepted request is not a delivery receipt.",
+    "contractFingerprint": "c019dd31551ad0c24540550269be1ab4911213bdf5f50d05a8fd63ecc1f52533"
+  },
+  {
     "tool": "SendMessage",
     "kind": "host-loopback",
     "status": "exposed",
@@ -305,6 +345,14 @@
     "contractFingerprint": "77b3e96dc3be46a43554c4753a3da3524cea64a9965a2af26930ba1143ee918a"
   },
   {
+    "tool": "Triggers",
+    "kind": "host-loopback",
+    "status": "exposed",
+    "requires": "mimi-host",
+    "reason": "Reads bounded notice rules through Mimi's owner-turn reader. Main checks the bound Mimi Session and current owner before disclosing rule summaries.",
+    "contractFingerprint": "9ed79fa0abb172f06c7d2ad3de60360f8be20a8bff484898cc00fc87ff007d45"
+  },
+  {
     "tool": "WatchSession",
     "kind": "host-loopback",
     "status": "exposed",
@@ -338,7 +386,7 @@
     "kind": "host-loopback",
     "status": "exposed",
     "reason": "Click / type / interact — the mutating third of the browser surface, and the one that combines with InjectCredential to act as the logged-in user. Exposed on the product owner's call, under the same ToolExecutor rules as every other entry here.",
-    "contractFingerprint": "237fc65635a4efc8fa1e165b73946735134db1c1d67bf6d37f301e6c73febfa5"
+    "contractFingerprint": "c19449c8775863d60f505c3e3447cac9e6d5712a93216989b97b9cb594cb93a0"
   },
   {
     "tool": "browser_inspect",

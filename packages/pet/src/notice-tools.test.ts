@@ -115,15 +115,25 @@ describe("Mimi notice tools: registration and visibility", () => {
     ]);
   });
 
-  test("join the native module but are never offered to an external runtime", () => {
+  test("join the native module and require the reviewed Mimi host gate in the external catalog", () => {
     const native = createPetModule()
       .engine!.tools!.flatMap((entry) => (entry.kind === "preset-tags" ? [entry.tool] : []))
       .filter((tool) => NOTICE_TOOLS.includes(tool.definition.name));
     expect(native.map((tool) => tool.definition.name).sort()).toEqual([...NOTICE_TOOLS].sort());
-    for (const tool of native) expect(tool.exposure.external).toBeUndefined();
-    expect(
-      PET_MANAGER_TOOL_CATALOG.some((tool) => NOTICE_TOOLS.includes(tool.definition.name)),
-    ).toBe(false);
+    const external = PET_MANAGER_TOOL_CATALOG.filter((tool) =>
+      NOTICE_TOOLS.includes(tool.definition.name),
+    );
+    expect(external.map((tool) => tool.definition.name).sort()).toEqual([...NOTICE_TOOLS].sort());
+    for (const tool of native) {
+      expect(tool.exposure.external).toMatchObject({
+        kind: "host-loopback",
+        status: "exposed",
+        requires: "mimi-host",
+      });
+      const declaration = external.find((item) => item.definition.name === tool.definition.name);
+      expect(declaration?.exposure.external).toEqual(tool.exposure.external);
+      expect(declaration?.definition).toEqual(tool.definition);
+    }
     const readOnly = Object.fromEntries(
       native.map((tool) => [tool.definition.name, tool.definition.isReadOnly]),
     );

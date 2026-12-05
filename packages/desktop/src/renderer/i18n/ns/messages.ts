@@ -137,6 +137,7 @@ export const messagesNs = {
         waitingUser: "等待你的回复 · 第 {count} 轮",
         askedUser: "已提问 · 第 {count} 轮",
         waitingTasks: "{count} 个后台任务",
+        waitingTaskUnavailable: "此任务的记录已不可用。",
         waitingTasksTitle: "在等这些后台任务完成，完成后自动继续：",
       },
       // process / tool group header labels
@@ -349,6 +350,7 @@ export const messagesNs = {
         waitingUser: "Waiting for your reply · turn {count}",
         askedUser: "Asked you · turn {count}",
         waitingTasks: "{count} background tasks",
+        waitingTaskUnavailable: "This task record is no longer available.",
         waitingTasksTitle: "Waiting for these to finish, then continuing automatically:",
       },
       process: {

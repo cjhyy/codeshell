@@ -72,6 +72,12 @@ export interface ChatSessionManagerOptions {
   runtime: EngineRuntime;
   /** Build an Engine. Tests inject a fake; production passes a runtime-backed Engine factory. */
   engineFactory: (slice: EngineConfigSlice) => Engine;
+  /** Wait for initial engine contributions before the first Session opens. */
+  beforeSession?(): Promise<void> | void;
+  /** Host generations change only the engine built for a future turn. */
+  isEngineOutdated?(engine: Engine): boolean;
+  /** Includes asynchronous teardown, so pinned module hooks can finish on their original process. */
+  onResidentEngine?(engine: Engine, attached: boolean): void;
   /** Storage metadata must match the Engine factory, without constructing an Engine to probe. */
   sessionMetadata?: SessionMetadata;
   sessionStorageDir?: string;
@@ -243,6 +249,11 @@ export class ChatSessionManager {
         throw new Error(`target Session is closing or closed: ${sessionId}`);
       }
     };
+    assertAccess();
+    const ready = !this.sessions.has(sessionId) && this.baseOptions.beforeSession?.();
+    if (ready) await waitForSessionTransition(ready, options.signal);
+    let requestedSlice = slice;
+    let restoreModel = options.restorePersistedModel;
     // A non-resident migration claim is a short ownership handoff to Main.
     // Wait rather than fail the user's run: once Main atomically commits (or
     // aborts) and releases the token, the Engine is created from current disk.
@@ -267,7 +278,21 @@ export class ChatSessionManager {
       // process's event loop, either this creates the resident owner first or
       // beginSessionMigration installs the fence first; both cannot win.
       assertAccess();
-      return this.getOrCreateNow(sessionId, slice, options);
+      const existing = this.sessions.get(sessionId);
+      if (
+        existing &&
+        this.baseOptions.isEngineOutdated?.(existing.engine) &&
+        this.canEvict(existing)
+      ) {
+        requestedSlice = { ...this.sessionSlices.get(sessionId), ...slice };
+        restoreModel = options.restorePersistedModel ?? this.metadata(requestedSlice).exists(sessionId);
+        await waitForSessionTransition(this.closeSession(sessionId, false), options.signal);
+        continue;
+      }
+      return this.getOrCreateNow(sessionId, requestedSlice, {
+        ...options,
+        restorePersistedModel: restoreModel,
+      });
     }
   }
 
@@ -377,6 +402,7 @@ export class ChatSessionManager {
         sessionId, target.project, target.mainRoot, target.commitTicket,
       );
       session.replaceEngine(previous, candidate);
+      this.baseOptions.onResidentEngine?.(candidate, true);
       this.sessionGeneration.set(sessionId, candidateGeneration);
       this.sessionSlices.set(sessionId, nextSlice);
       committed = true;
@@ -468,6 +494,7 @@ export class ChatSessionManager {
     this.sessionGeneration.set(sessionId, generation);
     this.sessionSlices.set(sessionId, { ...slice });
     this.sessions.set(sessionId, session);
+    this.baseOptions.onResidentEngine?.(engine, true);
     this.evictedStops.delete(sessionId);
     // A direct user run is an explicit resume/open and may clear the tombstone.
     // Background wakeups must check isUnavailable() before reaching this path.
@@ -526,6 +553,40 @@ export class ChatSessionManager {
    */
   createDetachedEngine(slice: Partial<EngineConfigSlice> = {}): Engine {
     return this.factory(slice as EngineConfigSlice);
+  }
+
+  get hasDynamicComposition(): boolean {
+    return this.baseOptions.isEngineOutdated !== undefined;
+  }
+
+  private readonly queryReaders = new Map<Engine, number>();
+
+  /** Global capability discovery observes the published generation without rebinding a running Session. */
+  async withQueryComposition<T>(
+    cached: () => Engine,
+    query: (engine: Engine) => Promise<T>,
+  ): Promise<T> {
+    await this.baseOptions.beforeSession?.();
+    const previous = cached();
+    const temporary = this.baseOptions.isEngineOutdated?.(previous) === true;
+    const engine = temporary ? this.createDetachedEngine() : previous;
+    const readers = this.queryReaders.get(engine) ?? 0;
+    this.queryReaders.set(engine, readers + 1);
+    if (!readers) this.baseOptions.onResidentEngine?.(engine, true);
+    try {
+      return await query(engine);
+    } finally {
+      const remaining = this.queryReaders.get(engine)! - 1;
+      if (remaining) this.queryReaders.set(engine, remaining);
+      else {
+        this.queryReaders.delete(engine);
+        try {
+          if (temporary) await engine.dispose();
+        } finally {
+          this.baseOptions.onResidentEngine?.(engine, false);
+        }
+      }
+    }
   }
 
   /** Snapshot-safe, read-only source shared by query("sessions") and Pet projection. */
@@ -714,26 +775,27 @@ export class ChatSessionManager {
     return this.sessions.size;
   }
 
+  /** Running work and process-local sessions still own their Engine across a generation change. */
+  private canEvict(session: ChatSession): boolean {
+    const id = session.id;
+    return (
+      !id.startsWith("qchat-") &&
+      !this.residentMigrations.has(id) &&
+      !this.closingSessions.has(id) &&
+      !session.isBusy() &&
+      session.queueDepth() === 0 &&
+      session.pendingApprovals.size === 0 &&
+      !backgroundJobRegistry.hasRunningForSession(id) &&
+      !this.runtime?.memoryClosures?.hasPending(id) &&
+      (!session.wasCancelledSinceLastTurn() || this.evictedStops.size < CLOSED_CHAT_SESSION_TOMBSTONE_LIMIT)
+    );
+  }
+
   sweepIdle(): void {
     const cutoff = Date.now() - this.idleTtlMs;
     for (const [id, s] of [...this.sessions]) {
-      // Quick Chat transcripts are process-local by design. Closing one from
-      // the generic idle sweeper destroys its inherited context while the
-      // renderer still owns (and displays) the panel. Its explicit claim/
-      // panel lifecycle is the sole authority that may close it.
-      if (id.startsWith("qchat-")) continue;
-      if (s.lastActivityAt >= cutoff) continue;
-      if (s.isBusy()) continue;
-      // An asynchronous question remains answerable after its requesting run ends.
-      if (s.pendingApprovals.size > 0) continue;
-      if (backgroundJobRegistry.hasRunningForSession(id)) continue;
-      // Its memory closure is waiting for quiet, or running, and needs this Engine.
-      if (this.runtime?.memoryClosures?.hasPending(id)) continue;
-      if (
-        s.wasCancelledSinceLastTurn() &&
-        this.evictedStops.size >= CLOSED_CHAT_SESSION_TOMBSTONE_LIMIT
-      )
-        continue;
+      if (s.lastActivityAt >= cutoff && !this.baseOptions.isEngineOutdated?.(s.engine)) continue;
+      if (!this.canEvict(s)) continue;
       void this.closeSession(id, false).catch((error) => {
         logger.warn("chat_session.idle_eviction_failed", { sessionId: id, error: String(error) });
       });
@@ -753,6 +815,14 @@ export class ChatSessionManager {
   }
 
   private async disposeEngine(engine: Engine, sessionId: string): Promise<void> {
+    try {
+      await this.releaseEngineResources(engine, sessionId);
+    } finally {
+      this.baseOptions.onResidentEngine?.(engine, false);
+    }
+  }
+
+  private async releaseEngineResources(engine: Engine, sessionId: string): Promise<void> {
     const dispose = (engine as Engine & { dispose?: () => void | Promise<void> }).dispose;
     if (typeof dispose === "function") {
       try {

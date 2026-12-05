@@ -111,6 +111,8 @@ export type { InputAttachmentKind, InputAttachmentOrigin, InputAttachmentMeta } 
 
 /** Start an agent run with a user task. */
 export interface RunParams {
+  /** Offered only for this turn, subject to a server-owned connection grant. */
+  clientTools?: readonly import("./client-tool-contract.js").ClientToolDeclaration[];
   /** Request a private readiness receipt once this run can accept agent/steer. */
   notifySteerReady?: boolean;
   /** Diagnostic origin label only; Hosts author this independently of Panel JSON. */
@@ -651,6 +653,8 @@ export interface StreamEventNotification {
 /** Multi-session stream event envelope — carries the originating sessionId. */
 export interface AgentStreamEventNotification {
   sessionId: string;
+  /** Present on output produced by a particular agent/run request, including child events. */
+  requestId?: string | number;
   event: StreamEvent;
 }
 
@@ -742,6 +746,7 @@ export const Methods = {
   BackgroundWork: "agent/backgroundWork",
   /** Host-authorized cancellation, scoped to a source Session and attempt. */
   BackgroundWorkCancel: "agent/backgroundWorkCancel",
+  SubagentControl: "agent/subagentControl",
   /** Read-only bounded Pet projection plus the ordered-delta cursor. */
   GetPetProjectionSnapshot: "agent/getPetProjectionSnapshot",
   /** Discover enabled plugin slash commands without exposing their source bodies or file paths. */

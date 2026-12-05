@@ -32,10 +32,10 @@ const source = `
     getProjectGitBranches:async()=>({isRepo:true,current:'main',branches:['main']})
   };
   const noop=()=>{};
-  function Fixture({busy=false,queue=false,force=false,variant='main',generation}) {
+  function Fixture({busy=false,compacting=false,queue=false,force=false,variant='main',generation}) {
     const [draft,setDraft]=React.useState('');
     return <main data-fixture-generation={generation} style={{height:'100dvh',display:'flex',flexDirection:'column'}}>
-      <ChatView variant={variant} messages={[]} busy={busy}
+      <ChatView variant={variant} messages={[]} busy={busy} compacting={compacting}
         onSend={text=>window.calls.sent.push(text)} onStop={noop}
         onQueueInput={queue?text=>window.calls.queued.push(text):undefined}
         onForceSend={force?text=>window.calls.guided.push(text):undefined}
@@ -153,6 +153,21 @@ try {
     await closed();
     cases.push(`${token} pointer send closes selected suggestions and a new query starts fresh`);
   }
+
+  await mount({ compacting: true, queue: true, force: true });
+  const compactStatus = page.getByRole("status").filter({ hasText: "Compacting context" });
+  assert.ok(await compactStatus.isVisible());
+  assert.ok(await input.isEditable());
+  await input.fill("First follow-up");
+  await input.press("Enter");
+  await accepted("queued", "First follow-up", 1);
+  await input.fill("Second follow-up");
+  await page.getByRole("button", { name: "Add to message queue" }).click();
+  await accepted("queued", "Second follow-up", 2);
+  assert.deepEqual(await page.evaluate(() => window.calls), {
+    sent: [], queued: ["First follow-up", "Second follow-up"], guided: [],
+  });
+  cases.push("Enter and the queue button preserve both follow-ups during compaction");
 
   await mount({ busy: true, queue: true });
   for (const token of ["/", "@"]) {

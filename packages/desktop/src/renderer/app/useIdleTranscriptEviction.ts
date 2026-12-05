@@ -124,8 +124,9 @@ export function useIdleTranscriptEviction(params: Params): void {
       const identity = identities.get(bucket)!;
       saveTranscript(identity.projectId, identity.sessionId, state);
     }
-    void persistence
-      .flush()
+    // A background run can still be streaming while idle tabs are evicted.
+    // Its buffered frames and transcript belong to its own persistence scope.
+    void Promise.all(candidates.map(([bucket]) => persistence.flush({ bucket })))
       .then(() => {
         if (!mountedRef.current || getSessionPersistence() !== persistence) return;
         const current = latestRef.current;

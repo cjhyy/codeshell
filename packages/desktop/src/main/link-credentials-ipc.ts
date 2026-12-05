@@ -18,8 +18,14 @@ import {
   type CredentialScope,
   getCliLinkStatus,
   isCliLinkProvider,
+  sessionsRoot,
   type CliLinkProviderId,
 } from "@cjhyy/code-shell-core";
+import {
+  disableLegacyLinks,
+  linkExecutionFence,
+  previewLegacyLinkCleanup,
+} from "@cjhyy/code-shell-core/internal";
 import { AgentBridge } from "./agent-bridge.js";
 import { requireRendererProjectPath } from "./renderer-project-path.js";
 import { McpOAuthService, type McpOAuthLoginInput } from "./mcp-oauth-service.js";
@@ -131,6 +137,88 @@ export function registerLinkCredentialIpc(deps: LinkCredentialIpcDeps) {
     }),
   );
   ipcMain.handle("links:listLocalProviders", () => listDesktopLinkProviders());
+  ipcMain.handle(
+    "links:cleanupLegacy",
+    guarded(async (event) => {
+      const frame = event.senderFrame;
+      const owner = BrowserWindow.fromWebContents(event.sender);
+      const assertCurrent = () => {
+        if (
+          !owner ||
+          owner.isDestroyed() ||
+          !mainWindows.has(owner) ||
+          !frame ||
+          frame.detached ||
+          event.sender.mainFrame !== frame
+        )
+          throw new Error("Link settings window has closed or changed");
+      };
+      assertCurrent();
+      const entries = await runDesktopCredentialOperation(undefined, ["user"], undefined, (store) =>
+        previewLegacyLinkCleanup(store, "user").slice(0, 256),
+      );
+      if (!entries.length) return { removed: 0, changed: 0, remoteCleanupPending: 0 };
+      assertCurrent();
+      const result = await dialog.showMessageBox(owner!, {
+        type: "warning",
+        message: `Clean up ${entries.length} legacy Link connections?`,
+        detail:
+          "CodeShell will disable the selected connections and wait for their active operations before removing them.",
+        buttons: ["Cancel", "Clean up"],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      if (result.response !== 1) return { cancelled: true as const };
+      assertCurrent();
+      const ids = new Set(entries.map(({ id }) => id));
+      const bridge = deps.bridge();
+      return linkExecutionFence.exclusive([...ids], async (mainDrained) => {
+        try {
+          const plan = await runDesktopCredentialOperation(
+            undefined,
+            ["user"],
+            "user",
+            (store) =>
+              disableLegacyLinks({ store, scope: "user", ids, operationRoots: [sessionsRoot()] }),
+            assertCurrent,
+          );
+          let deadline: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              Promise.all([
+                mainDrained,
+                bridge?.drainLinkCleanup(plan.disabled.map(({ id }) => id)),
+              ]),
+              new Promise<never>((_, reject) => {
+                deadline = setTimeout(
+                  () => reject(new Error("Link cleanup timed out waiting for active actions")),
+                  45_000,
+                );
+              }),
+            ]);
+          } finally {
+            clearTimeout(deadline);
+          }
+          assertCurrent();
+          const cleanup = await runDesktopCredentialOperation(
+            undefined,
+            ["user"],
+            "user",
+            (store) => plan.finish(store),
+            assertCurrent,
+          );
+          return {
+            removed: cleanup.removed.length,
+            changed: cleanup.changed.length,
+            remoteCleanupPending: cleanup.remoteCleanupPending,
+          };
+        } finally {
+          bridge?.notifyWebConfigurationChanged();
+        }
+      });
+    }),
+  );
 
   const remoteLinkIpc = registerRemoteLinkIpc({
     ipcMain,

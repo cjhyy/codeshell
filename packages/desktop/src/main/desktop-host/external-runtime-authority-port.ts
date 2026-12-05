@@ -111,6 +111,7 @@ export function serveExternalRuntimeAuthority(
         return {
           notify: !!mimi?.upsertRule,
           report: !!mimi?.report,
+          readNotice: !!mimi?.readNotice,
           browser: binding.browserAvailable?.() === true,
         };
       }
@@ -203,6 +204,18 @@ export function serveExternalRuntimeAuthority(
           },
           { signal },
         );
+        assertLive(signal);
+        return result;
+      }
+      if (
+        method === "mimi/readNotice" &&
+        record(input) &&
+        typeof input.action === "string" &&
+        record(input.args)
+      ) {
+        const read = services.mimiTools?.()?.readNotice;
+        if (!read) throw Error("Mimi notice reader unavailable");
+        const result = await read(sessionId, input.action, input.args);
         assertLive(signal);
         return result;
       }

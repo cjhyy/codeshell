@@ -122,19 +122,18 @@ const documentRuntimeRoot = process.env.CODE_SHELL_DOCUMENT_RUNTIME_ROOT;
 const documentParserExecutable = documentRuntimeRoot
   ? createManagedDocumentParserResolver(documentRuntimeRoot)
   : undefined;
-// Approved native plugins run `setup` in their own processes first: what they
-// register becomes modules of the one composition below. Only when the host
-// asked for it; otherwise nothing here differs from a worker without plugins.
+// Start serving protocol methods with the host modules. Session Engines wait for
+// the approved declarations on their first open and capture one immutable generation.
 const hostModules = await loadConfiguredAgentModules();
 const nativePlugins = nativePluginsRequested()
-  ? await startWorkerNativePlugins({ hostKind: "desktop", modules: hostModules })
+  ? await startWorkerNativePlugins({
+      hostKind: "desktop",
+      modules: hostModules,
+      deferInitial: true,
+    })
   : undefined;
-// Compile ONCE at the host root; seed engine, per-session engines and the
-// AgentServer all consume this same composition (design §9.3).
-const composition = compileComposition({
-  modules: nativePlugins?.modules ?? hostModules,
-  ...(nativePlugins ? { pluginModules: nativePlugins.pluginModules } : {}),
-});
+const composition =
+  nativePlugins?.currentComposition() ?? compileComposition({ modules: hostModules });
 
 // Injectable data root (identity dimension foundations, Task 3). Server
 // Phase 2 per-user workers spawn this entry with CODE_SHELL_DATA_ROOT set to
@@ -290,8 +289,20 @@ function freshSettings(sessionCwd = cwd): typeof settings {
   }
 }
 
+const residentPluginEngines = new Set<Engine>();
 const chatManager = new ChatSessionManager({
   runtime,
+  ...(nativePlugins
+    ? {
+        beforeSession: () => nativePlugins.beforeSession(),
+        onResidentEngine(engine: Engine, attached: boolean) {
+          if (attached) residentPluginEngines.add(engine);
+          else if (residentPluginEngines.delete(engine)) nativePlugins.collectRetired();
+        },
+        isEngineOutdated: (engine: Engine) =>
+          engine.getComposition() !== nativePlugins.currentComposition(),
+      }
+    : {}),
   sessionStorageDir: dataSessionsDir,
   // resolvedLlmConfig is the bootstrap-time snapshot. Explicit global model
   // changes can move modelPool.activeKey ahead of it, so newly-created
@@ -347,7 +358,7 @@ const chatManager = new ChatSessionManager({
             },
           }
         : {}),
-      composition,
+      composition: nativePlugins?.currentComposition() ?? composition,
       // Inherit full scope so spawned subagents read user config too.
       settingsScope: "full",
       // MCP servers from settings — the worker reads the full disk
@@ -410,6 +421,10 @@ nativePlugins?.bindSessions(
     userDisabledPlugins: () =>
       computeEffectiveDisabledLists(settingsManager, undefined).disabledPlugins,
   }),
+  {
+    resident: () => Array.from(residentPluginEngines, (engine) => engine.getComposition()),
+    changed: () => chatManager.sweepIdle(),
+  },
 );
 
 // ─── Cron persistence ────────────────────────────────────────────

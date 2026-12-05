@@ -15,7 +15,7 @@ export function registerRoomHistoryIpc(
   });
 }
 
-function parseHistoryRequest(value: unknown): Parameters<RoomManager["getHistoryPage"]>[1] {
+export function parseHistoryRequest(value: unknown): NonNullable<Parameters<RoomManager["getHistoryPage"]>[1]> {
   if (
     !value ||
     typeof value !== "object" ||
@@ -42,7 +42,7 @@ function parseHistoryRequest(value: unknown): Parameters<RoomManager["getHistory
         request.sinceSeq !== undefined))
   )
     throw new Error("invalid room history request bounds");
-  return request as Parameters<RoomManager["getHistoryPage"]>[1];
+  return request as NonNullable<Parameters<RoomManager["getHistoryPage"]>[1]>;
 }
 
 type LinkedSessionRoomManager = Pick<RoomManager, "openLinkedSession" | "takeOverLinkedSession">;

@@ -37,6 +37,16 @@ describe("resolveSandboxConfig — three layers", () => {
     expect(r.network).toBe("deny");
   });
 
+  test("the offline shell profile bounds an explicit host configuration", () => {
+    const config = { ...defaultSandboxConfig("off"), deniedReads: ["~/.ssh"] };
+    expect(
+      resolveSandboxConfig(config, { mode: "off" }, { profile: "offline-shell" }, false),
+    ).toEqual({ ...config, mode: "auto", network: "deny", profile: "offline-shell" });
+    expect(
+      resolveSandboxConfig(undefined, { profile: "offline-shell" }, { mode: "off" }, false),
+    ).toMatchObject({ mode: "auto", network: "deny", profile: "offline-shell" });
+  });
+
   test("neither project nor global set → per-run default (headless=auto, desktop=off)", () => {
     expect(resolveSandboxConfig(undefined, undefined, undefined, true).mode).toBe("auto");
     expect(resolveSandboxConfig(undefined, undefined, undefined, false).mode).toBe("off");

@@ -4,6 +4,12 @@
 
 import type { SlashCommand } from "../registry.js";
 import { execSync } from "node:child_process";
+import { stripVTControlCharacters } from "node:util";
+import { ErrorCodes } from "@cjhyy/code-shell-core";
+
+function terminalLabel(label: string): string {
+  return stripVTControlCharacters(label).replace(/\p{Cc}/gu, " ");
+}
 
 export const utilityCommands: SlashCommand[] = [
   {
@@ -124,7 +130,9 @@ export const utilityCommands: SlashCommand[] = [
         }
         if (!confirm) {
           const MAX_PREVIEW = 5;
-          const snapshots = new Map(plan.snapshots.map((snapshot) => [snapshot.filePath, snapshot]));
+          const snapshots = new Map(
+            plan.snapshots.map((snapshot) => [snapshot.filePath, snapshot]),
+          );
           const shown = plan.filePaths.slice(0, MAX_PREVIEW);
           const blocks = shown.map((filePath) => {
             const snapshot = snapshots.get(filePath);
@@ -164,10 +172,50 @@ export const utilityCommands: SlashCommand[] = [
 
   {
     name: "/hooks",
-    description: "List registered hooks",
-    execute: (_arg, ctx) => {
-      // Hook listing requires server-side query support (not yet implemented)
-      ctx.addStatus("Hook listing is not yet available via the client protocol.");
+    description: "List registered hooks for the current session or workspace",
+    usage: "/hooks [workspace]",
+    execute: async (arg, ctx) => {
+      const scope = arg.trim();
+      if (scope && scope !== "workspace") {
+        ctx.addStatus("Usage: /hooks [workspace]");
+        return;
+      }
+      let sessionId = scope === "workspace" ? undefined : ctx.sessionId;
+      try {
+        const result = await ctx.client.query("hooks", sessionId).catch((error: unknown) => {
+          if (
+            !sessionId ||
+            !(
+              error instanceof Error &&
+              "code" in error &&
+              error.code === ErrorCodes.SessionNotFound
+            )
+          )
+            throw error;
+          // A fresh REPL already has a routing ID before its first persisted turn.
+          sessionId = undefined;
+          return ctx.client.query("hooks");
+        });
+        const rows = result.data as Array<{ event: string; handlers: string[] }>;
+        const label = sessionId ? "Session" : "Workspace";
+        const lines = rows
+          .filter((row) => row.handlers.length > 0)
+          .map(
+            (row) => `  ${terminalLabel(row.event)}: ${row.handlers.map(terminalLabel).join(", ")}`,
+          );
+        ctx.addStatus(
+          lines.length
+            ? [
+                `${label} hooks (${rows.reduce((total, row) => total + row.handlers.length, 0)}):`,
+                ...lines,
+              ].join("\n")
+            : `${label} has no registered hooks.`,
+        );
+      } catch (error) {
+        ctx.addStatus(
+          `Cannot list hooks: ${terminalLabel(error instanceof Error ? error.message : String(error))}`,
+        );
+      }
     },
   },
 

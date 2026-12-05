@@ -1,65 +1,103 @@
-/** Hold only a completed memory read on its original workbench port. The
- * native driver sees metadata and can release that exact reply, never its bytes. */
+/** The fixture holds a completed read or an unsent save on its originating port.
+ * Only operation metadata reaches the native test driver. */
 export function observeMemoryPort(parent) {
   let sequence = 0;
-  const replies = new Map();
+  const gates = new Map();
   parent.on("message", ({ data, ports }) => {
     if (data?.type === "fixture-memory-release") {
-      replies.get(data.id)?.();
-      replies.delete(data.id);
+      const gate = gates.get(data.id);
+      gates.delete(data.id);
+      gate?.(data.fail);
       return;
     }
     if (data?.type !== "bind" || ports.length !== 1) return;
     const [port] = ports;
-    const calls = new Map();
-    const ownReplies = new Set();
-    port.on("message", ({ data: message }) => {
-      if (message?.method === "memory/read" || message?.method === "memory/list") {
-        calls.set(message.id, {
-          channel: message.method.replace("/", ":"),
-          scope: message.params?.scope,
-          name: message.params?.name ?? null,
-        });
-      }
-    });
-    port.on("close", () => {
-      for (const id of ownReplies) replies.delete(id);
-    });
+    const pending = new Map();
+    const owned = new Set();
     const post = port.postMessage.bind(port);
+    const on = port.on.bind(port);
+    on("close", () => {
+      for (const id of owned) gates.delete(id);
+      pending.clear();
+    });
+    port.on = (event, listener) => {
+      if (event !== "message") return on(event, listener);
+      return on("message", (frame) => {
+        const msg = frame.data;
+        if (!["memory/read", "memory/list", "memory/save"].includes(msg?.method))
+          return listener(frame);
+        const call = {
+          channel: msg.method.replace("/", ":"),
+          scope: msg.params?.scope,
+          name: msg.params?.name ?? null,
+        };
+        const id = ++sequence;
+        pending.set(msg.id, { id, call });
+        if (msg.method !== "memory/save") return listener(frame);
+        owned.add(id);
+        gates.set(id, (fail) => {
+          owned.delete(id);
+          if (!fail) return listener(frame);
+          pending.delete(msg.id);
+          post({
+            jsonrpc: "2.0",
+            id: msg.id,
+            error: { code: -32603, message: "Owned pending memory save failed" },
+          });
+        });
+        parent.postMessage({ type: "fixture-memory-gate", id, call });
+      });
+    };
     port.postMessage = (message, ...args) => {
-      const call = calls.get(message.id);
-      if (!call) return post(message, ...args);
-      calls.delete(message.id);
-      const id = ++sequence;
-      ownReplies.add(id);
-      replies.set(id, () => {
-        ownReplies.delete(id);
+      const found = pending.get(message.id);
+      if (!found) return post(message, ...args);
+      pending.delete(message.id);
+      const { id, call } = found;
+      if (call.channel === "memory:save") {
+        parent.postMessage({ type: "fixture-memory-saved", id, ok: !message.error });
+        return post(message, ...args);
+      }
+      owned.add(id);
+      gates.set(id, () => {
+        owned.delete(id);
         post(message, ...args);
       });
-      parent.postMessage({ type: "fixture-memory-read", id, call, ok: !message.error });
+      parent.postMessage({ type: "fixture-memory-gate", id, call, ok: !message.error });
     };
   });
 }
 
-export function observeNativeMemoryReads(utilityProcess, state) {
+export function observeNativeMemoryOperations(utilityProcess, state) {
   const fork = utilityProcess.fork;
   utilityProcess.fork = function (...args) {
     const child = fork.apply(this, args);
+    const saves = new Map();
     child.on("message", async (message) => {
-      if (message?.type !== "fixture-memory-read") return;
+      if (message?.type === "fixture-memory-saved") {
+        const call = saves.get(message.id);
+        if (call) call.status = message.ok ? "committed" : "handler-error";
+        saves.delete(message.id);
+        state.lastActivity = Date.now();
+        return;
+      }
+      if (message?.type !== "fixture-memory-gate") return;
       const call = { ...message.call, route: "workbench-port", status: "pending" };
       state.calls.push(call);
       state.lastActivity = Date.now();
       const gate = state.gate;
-      if (gate?.channel === call.channel && gate.name === call.name) {
+      const held = gate?.channel === call.channel && gate.name === call.name;
+      if (held) {
         state.gate = null;
         await new Promise((resolve) => {
           state.release = resolve;
         });
         state.release = null;
       }
-      child.postMessage({ type: "fixture-memory-release", id: message.id });
-      call.status = message.ok ? "completed" : "handler-error";
+      const fail = Boolean(held && gate.fail);
+      if (fail) call.status = "injected-error";
+      else if (call.channel === "memory:save") saves.set(message.id, call);
+      else call.status = message.ok ? "completed" : "handler-error";
+      child.postMessage({ type: "fixture-memory-release", id: message.id, fail });
       state.lastActivity = Date.now();
     });
     return child;
