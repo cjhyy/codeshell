@@ -2592,6 +2592,7 @@ export class PanelAppBridge {
     // never mix the old provider kind with a new model key.
     const execution = { ...binding.execution };
     const bucket = binding.bucket;
+    const workspaceHint = binding.cwd ?? execution.cwd;
     const parsedRuntime = execution.modelKey
       ? parseExternalRuntimeModelKey(execution.modelKey)
       : null;
@@ -2600,12 +2601,22 @@ export class PanelAppBridge {
           const service = this.options.getExternalRuntimeControl?.();
           if (!service) throw new Error("external runtime service is unavailable");
           if (!owner || owner.isDestroyed()) throw new Error("owner window is unavailable");
-          // Not the permission-gated workspace cwd: the runtime route must match
-          // what the chat renderer sends for this session (see execution.cwd).
+          const workspace = await this.options.externalRuntimeStartContext?.(
+            sessionId,
+            workspaceHint,
+          );
+          if (!workspace) throw new Error("external runtime Session authority is unavailable");
+          const authorize = () => {
+            this.assertSessionBinding(binding);
+            workspace.assertStartAuthority();
+          };
+          authorize();
           const startRequest = {
             kind: parsedRuntime.kind,
             sessionId,
-            cwd: execution.cwd,
+            cwd: workspace.cwd,
+            mainRoot: workspace.mainRoot,
+            workspaceProfile: workspace.workspaceProfile,
             modelKey: execution.modelKey!,
             permissionMode: execution.permissionMode,
             planMode: execution.planMode,
@@ -2615,13 +2626,15 @@ export class PanelAppBridge {
           };
           if (!(await service.isCompatible(startRequest))) {
             const initialContext = await this.options.externalRuntimeInitialContext?.(sessionId);
-            this.assertSessionBinding(binding);
+            authorize();
             await service.ensure({
               ...startRequest,
+              authorize,
+              developerInstructions: workspace.developerInstructions,
               ...(initialContext ? { initialContext } : {}),
             });
           }
-          this.assertSessionBinding(binding);
+          authorize();
           const outcome = await service.send(sessionId, {
             text: task.trim(),
             modelTraceSource: `panel:${binding.resource.descriptor.appId}`,

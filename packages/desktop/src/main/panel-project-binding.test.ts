@@ -561,6 +561,11 @@ test("external runtime context await rechecks the session before ensure or send"
   const f = sensitiveFixture();
   let finish!: (context: string) => void;
   let dispatched = 0;
+  f.bridge.options.externalRuntimeStartContext = async (_id: string, cwd: string) => ({
+    cwd,
+    mainRoot: cwd,
+    assertStartAuthority() {},
+  });
   f.bridge.options.externalRuntimeInitialContext = () =>
     new Promise((resolve) => {
       finish = resolve;
@@ -580,6 +585,7 @@ test("external runtime context await rechecks the session before ensure or send"
     accepted: true,
   });
   await f.bridge.bindGuest(f.sender, { ...f.input, sessionId: "session-b" });
+  expect(finish).toBeDefined();
   finish("context");
   await Promise.resolve();
   await Promise.resolve();
