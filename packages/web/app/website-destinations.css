@@ -65,6 +65,12 @@
 .website-destination-card > button {
   flex-shrink: 0;
 }
+.website-destination-card > .website-computer-card-actions {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .website-computers-heading {
   display: flex;
   align-items: center;
@@ -127,8 +133,12 @@
     padding: 18px;
     gap: 12px;
   }
-  .website-destination-card > button {
+  .website-destination-card > button,
+  .website-destination-card > .website-computer-card-actions {
     width: 100%;
+  }
+  .website-computer-card-actions > button {
+    flex: 1 0 auto;
   }
   .website-computers-heading {
     align-items: flex-start;
