@@ -62,6 +62,7 @@ import { cronScheduler } from "../automation/scheduler.js";
 import { CronStore, defaultCronStorePath } from "../automation/store.js";
 import { resolveLLMConfigForTag } from "../engine/resolve-llm-config.js";
 import { createIpcCredentialAccess, setDefaultCredentialAccess } from "../credentials/access.js";
+import { createDesktopMcpUrlOpener, setMcpUrlOpener } from "../tool-system/mcp-url-opener.js";
 import {
   createIpcModelRequestSigner,
   setDefaultModelRequestSigner,
@@ -469,6 +470,7 @@ if (operationBatchEnabled) {
 // and keeps credential resolution in its safeStorage-owning main process.
 if (process.env.CODE_SHELL_CREDENTIAL_ACCESS !== "local") {
   setDefaultCredentialAccess(createIpcCredentialAccess(stdioTransport));
+  setMcpUrlOpener(createDesktopMcpUrlOpener(stdioTransport));
 }
 // Desktop pins Host custody even if a shell inherited the headless credential
 // override. Local credential selection must never downgrade request key custody.

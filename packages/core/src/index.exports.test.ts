@@ -45,6 +45,7 @@ const expectedRuntimeExportsByPartition = {
   ],
   mcpCredentialBinding: [
     "McpResponseTooLargeError",
+    "parseMcpElicitationUrl",
     "assertMcpOAuthCredentialBinding",
     "assertMcpResourceTarget",
     "normalizeMcpServerUrl",

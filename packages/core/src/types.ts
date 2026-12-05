@@ -1328,7 +1328,7 @@ export interface MCPServerConfig {
    */
   inlineImages?: boolean;
   /** Use a dedicated Run connection for user-confirmed MCP forms. */
-  elicitation?: "form";
+  elicitation?: "form" | "url" | "form-and-url";
 }
 
 /**
