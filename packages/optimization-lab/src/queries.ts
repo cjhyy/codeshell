@@ -10,7 +10,9 @@ import {
 } from "./controller.js";
 import { importEvidenceBundle } from "./evidence.js";
 
-const cwd = z.string({ required_error: "cwd is required" }).min(1);
+const cwd = z
+  .string({ error: (issue) => (issue.input === undefined ? "cwd is required" : undefined) })
+  .min(1);
 const identity = z.object({ cwd, id: z.string().min(1) }).strict();
 const operation = identity.extend({
   expectedRevision: z.number().int().positive().safe(),
