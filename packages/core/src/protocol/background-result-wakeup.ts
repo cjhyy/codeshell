@@ -174,14 +174,16 @@ export async function wakeSessionForBackgroundResults({
       owner.engine.isGoalContinuationBlocked?.(sessionId) !== true,
   });
   const parked = backgroundPark?.status(sessionId) ?? "inactive";
-  const parkClaim =
+  const pendingParkClaim =
     parked === "ready" && continuation.canContinue()
-      ? backgroundPark?.claim(
+      ? backgroundPark?.claimForWake(
           sessionId,
           runWorkspace.cwd,
           backgroundParkWorkspaceKey(runWorkspace.workspaceContext),
+          () => continuation.canContinue(),
         )
       : undefined;
+  const parkClaim = pendingParkClaim instanceof Promise ? await pendingParkClaim : pendingParkClaim;
   const delivery = parkClaim
     ? new BackgroundResultDelivery({
         message: parkClaim.message,

@@ -5,6 +5,7 @@ import {
   backgroundWaitRef,
   backgroundParkWorkspaceKey,
   MAX_BACKGROUND_PARK_MS,
+  MAX_READINESS_TARGETS,
   readBackgroundWaitRef,
   resolveBackgroundWait,
   waitForBackgroundWork,
@@ -18,7 +19,6 @@ import { backgroundJobRegistry } from "./background-jobs.js";
 import { notificationQueue } from "./agent-notifications.js";
 
 const MAX_TARGETS = 16;
-const MAX_READINESS_TARGETS = 4;
 const MAX_TIMEOUT_MS = 10_000;
 const MAX_REFERENCE_LENGTH = 750;
 
@@ -30,7 +30,7 @@ export const waitBackgroundToolDef: ToolDefinition = {
     "exact work_ref from a launch receipt or action=list. A satisfied wait can include failures " +
     "or cancellations. Timing out or stopping the wait does not stop the work. On a supported " +
     "interactive host, park can wait up to one hour for work launched with observe_only. " +
-    "Use bounded mode with until=ready and the Bash readiness_ref to check an owned loopback service.",
+    "Use until=ready and the Bash readiness_ref to wait for an owned loopback service.",
   inputSchema: {
     type: "object",
     properties: {
@@ -177,9 +177,7 @@ export async function waitBackgroundTool(
   for (const target of targets) {
     if (
       target?.until === "ready" &&
-      (mode === "park" ||
-        ctx.sandbox?.network === "deny" ||
-        typeof target.readiness_ref !== "string")
+      (ctx.sandbox?.network === "deny" || typeof target.readiness_ref !== "string")
     ) {
       return JSON.stringify({ status: "unsupported", until: "ready" });
     }
@@ -208,6 +206,8 @@ export async function waitBackgroundTool(
     ref: string,
     target: NonNullable<ReturnType<typeof readBackgroundWaitRef>>,
   ) => {
+    const readinessRef = readiness.get(ref);
+    if (readinessRef) return shells.readinessBoundary(target.id, sessionId, ref, readinessRef);
     const current = currentTarget(target.kind, target.id, sessionId, shells);
     const receipt = notificationQueue.observedResult(sessionId, ref)?.payload;
     if (receipt) {
@@ -239,7 +239,7 @@ export async function waitBackgroundTool(
   if (Array.from(references).some(([ref, target]) => !readTarget(ref, target)))
     return JSON.stringify({ status: "unavailable" });
 
-  if (readiness.size > 0) {
+  if (readiness.size > 0 && mode === "bounded") {
     const result = await waitForOwnedReadiness(
       (signal) =>
         Promise.all(
@@ -279,6 +279,7 @@ export async function waitBackgroundTool(
       workspaceKey: backgroundParkWorkspaceKey(ctx.workspace),
       permissionMode,
       refs: Array.from(references.keys()),
+      ...(readiness.size > 0 && { readiness: Object.fromEntries(readiness) }),
       match,
       timeoutMs,
     });
