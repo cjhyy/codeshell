@@ -1438,6 +1438,11 @@ function isEngineResultReceipt(value: unknown): value is EngineResult {
       result.completionKind === "background_wait" ||
       result.completionKind === "goal_control_stop" ||
       result.completionKind === "limit_stop") &&
+    (result.backgroundWaitId === undefined ||
+      (result.reason === "completed" &&
+        result.completionKind === "background_wait" &&
+        typeof result.backgroundWaitId === "string" &&
+        result.backgroundWaitId.length > 0)) &&
     (result.modelStop === undefined ||
       result.modelStop === "refused" ||
       result.modelStop === "filtered") &&
