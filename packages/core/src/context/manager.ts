@@ -49,6 +49,7 @@ import {
   decideRewriteBatch,
   diffRewrittenMessages,
   type ExternalRewritePlanner,
+  isPromptCacheWarm,
   notePromptCacheRequest,
   planRewriteBatch,
   promptCacheLastRequestAt,
@@ -449,8 +450,7 @@ export class ContextManager {
     this.promptCacheRoute = route;
     if (lastRequestAt === undefined || !Number.isSafeInteger(lastRequestAt) || lastRequestAt < 0)
       return;
-    const now = this.now();
-    if (lastRequestAt <= now && now - lastRequestAt <= this.config.promptCacheTtlMs)
+    if (isPromptCacheWarm(lastRequestAt, this.now(), this.config.promptCacheTtlMs))
       this.noteModelRequestCompleted(lastRequestAt);
   }
 
@@ -495,6 +495,23 @@ export class ContextManager {
     return this.config.now?.() ?? Date.now();
   }
 
+  private lastPromptCacheRequestAt(): number | undefined {
+    const key = this.warmthKey();
+    const shared = key === undefined ? undefined : promptCacheLastRequestAt(key);
+    const local = this.localLastRequestAt;
+    return shared === undefined || local === undefined
+      ? (shared ?? local)
+      : Math.max(shared, local);
+  }
+
+  isPromptCacheWarm(): boolean {
+    return isPromptCacheWarm(
+      this.lastPromptCacheRequestAt(),
+      this.now(),
+      this.config.promptCacheTtlMs,
+    );
+  }
+
   /**
    * Tier 0d + Tier 1 as one all-or-nothing batch: dedupe repeated Reads, mask
    * superseded browser snapshots and (above its floor) microcompact. These
@@ -535,14 +552,9 @@ export class ContextManager {
         ? (plan.firstChangedIndex ?? externalDiff?.firstChangedIndex)
         : Math.min(plan.firstChangedIndex, externalDiff.firstChangedIndex);
 
-    const warmthKey = this.warmthKey();
-    const shared = warmthKey === undefined ? undefined : promptCacheLastRequestAt(warmthKey);
     const reason = decideRewriteBatch({
       now: this.now(),
-      lastRequestAt:
-        shared === undefined || this.localLastRequestAt === undefined
-          ? (shared ?? this.localLastRequestAt)
-          : Math.max(shared, this.localLastRequestAt),
+      lastRequestAt: this.lastPromptCacheRequestAt(),
       promptCacheTtlMs: this.config.promptCacheTtlMs,
       pendingSavedTokens: savedTokens,
       totalTokens: baseTokens,

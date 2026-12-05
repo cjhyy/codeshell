@@ -2490,14 +2490,18 @@ export class Engine {
       promptComposer.buildSystemPrompt(toolDefs),
       promptComposer.buildDynamicContextSections(),
     ]);
-    // Context is append-only history: this run adds what changed since the
-    // model was last told, and nothing when nothing did (run-context-ledger.ts).
+    if (session.transcript.isPersistent()) {
+      contextManager.setTranscriptPath(session.transcript.getFilePath());
+    }
+    contextManager.setPromptCacheSessionKey(session.state.sessionId);
+    // A warm context ledger appends what changed since the model was last told.
     // Capability health is a section like the rest; a recovery is told as an
     // update instead of rewriting what was sent.
     const runContextLedger = createRunContextLedger({
       transcript: session.transcript,
       scope: promptComposer.contextScope(),
       sessionId: session.state.sessionId,
+      canRepack: () => !contextManager.isPromptCacheWarm(),
       sections: [
         ...contextSections,
         ...engineContextSections({
@@ -2553,12 +2557,6 @@ export class Engine {
     this.lastSessionId = session.state.sessionId;
     this.lastMessages = messages;
 
-    // Wire up LLM summarization for context compaction
-    // Uses a lightweight call without tools
-    if (session.transcript.isPersistent()) {
-      contextManager.setTranscriptPath(session.transcript.getFilePath());
-    }
-    contextManager.setPromptCacheSessionKey(session.state.sessionId);
     // Re-derive frozen persistence decisions from the messages we just
     // loaded. Skipped on cold start (messages == [userContextMsg] only).
     // Critical for resume — otherwise a result that was persisted last

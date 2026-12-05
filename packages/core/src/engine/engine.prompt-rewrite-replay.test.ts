@@ -53,6 +53,7 @@ describe("Engine replays a hook-rewritten prompt as the model saw it", () => {
   let prevHome: string | undefined;
   let prevCodeShellHome: string | undefined;
   let model: string;
+  let capabilityContext: string;
 
   const newEngine = (baseUrl?: string): Engine => {
     const engine = new Engine({
@@ -61,6 +62,12 @@ describe("Engine replays a hook-rewritten prompt as the model saw it", () => {
       sessionStorageDir: sessions,
       enabledBuiltinTools: [],
       preset: "general",
+      modules: [
+        {
+          id: "prompt-rewrite-test-context",
+          engine: { dynamicContextProviders: [() => capabilityContext] },
+        },
+      ],
       headless: true,
     });
     (engine as any).hooks.clear();
@@ -88,6 +95,7 @@ describe("Engine replays a hook-rewritten prompt as the model saw it", () => {
     process.env.HOME = home;
     process.env.CODE_SHELL_HOME = home;
     model = `${provider}-${Date.now()}-${Math.random()}`;
+    capabilityContext = "initial capability";
     requestsByModel.set(model, []);
     execFileSync("git", ["init", "-q"], { cwd: repo, env, stdio: "ignore" });
     writeFileSync(join(repo, "CODESHELL.md"), "project instructions\n");
@@ -108,6 +116,9 @@ describe("Engine replays a hook-rewritten prompt as the model saw it", () => {
     const opts = { sessionId, cwd: repo };
     const first = newEngine();
     expect((await first.run("first task", opts)).reason).toBe("completed");
+    capabilityContext = "retired capability detail ".repeat(1000);
+    expect((await first.run("expand capability", opts)).reason).toBe("completed");
+    capabilityContext = "current capability";
     const manager = first.getSessionManager();
     const selection = manager.readSessionState(sessionId)?.toolSelection;
     expect(selection?.lastRequestAt).toBeGreaterThan(0);
@@ -128,6 +139,9 @@ describe("Engine replays a hook-rewritten prompt as the model saw it", () => {
     expect((await resumed.run("resume", opts)).reason).toBe("completed");
     expect(primaryCalls).toBe(1);
     expect(reopenedAt).toBe(selection!.lastRequestAt);
+    const requests = requestsByModel.get(model)!;
+    expect(JSON.stringify(requests.at(-1))).toContain("retired capability detail");
+    expect(events(sessionId).filter((event) => event.data.contextLedger)).toHaveLength(3);
     await resumed.dispose();
 
     resetPromptCacheWarmthForTests();
@@ -144,6 +158,13 @@ describe("Engine replays a hook-rewritten prompt as the model saw it", () => {
     expect(primaryCalls).toBe(2);
     expect(rotatedAt).toBeUndefined();
     expect(promptCacheLastRequestAt(newKey)).toBeGreaterThan(0);
+    expect(JSON.stringify(requests.at(-1))).not.toContain("retired capability detail");
+    expect(JSON.stringify(requests.at(-1))).toContain("current capability");
+    expect(
+      events(sessionId)
+        .filter((event) => event.data.contextLedger)
+        .at(-1)?.data.contextLedger,
+    ).toMatchObject({ kind: "snapshot", revokesEarlier: true });
     await changed.dispose();
   });
 
