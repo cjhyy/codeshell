@@ -15,6 +15,7 @@ breaking.
 - Desktop code review can review a patch in batches in a separate read-only session. Findings link to the lines in the reviewed patch, and a repair can be checked against the updated patch.
 - Web can start one-shot cloud tasks. Authorized GitHub events and configured schedules can also start tasks. Finished tasks retain their results and logs after the container is removed.
 - MCP can request structured form replies or ask permission to open an authorization page. The native runtime updates the available tools when a server reports changes.
+- OpenAI model connections can opt in to the native Responses API, with local replay of tool results and encrypted reasoning supplied by the provider.
 - On iOS and Android, demo mode is available before pairing. Pairing help is available before granting camera access.
 
 ### Changed
