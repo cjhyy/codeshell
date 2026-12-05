@@ -32,7 +32,8 @@ import {
 } from "../tool-system/prepare-tool-policy.js";
 import { resolveToolPolicySnapshot } from "../tool-system/tool-policy-snapshot.js";
 import type { PermissionController } from "./permission-controller.js";
-import type { EngineRunOptions, RunBehaviorProfile } from "./run-types.js";
+import type { EngineRunOptions, RunBehaviorProfile, RunToolRegistration } from "./run-types.js";
+import type { LifetimeScope } from "../composition/lifetime.js";
 import { normalizeSessionToolSelection, RunToolSurface } from "../tool-system/run-tool-surface.js";
 import { routeInitialTools, type TaskToolRoutingPolicy } from "../preset/task-tool-routing.js";
 import { logger } from "../logging/logger.js";
@@ -81,6 +82,35 @@ export function preloadRoutedTools(
   if (loaded.length === 0) return "";
   surface.select(loaded);
   return `Tools loaded for this task in addition to the tools field:\n\n${output}`;
+}
+
+export function registerRunTools(
+  scope: LifetimeScope,
+  registry: ToolRegistry,
+  registrations: readonly RunToolRegistration[] = [],
+): void {
+  const names = new Set<string>();
+  for (const { definition } of registrations) {
+    if (names.has(definition.name) || registry.hasTool(definition.name))
+      throw new Error(`Run tool name is already in use: ${definition.name}`);
+    names.add(definition.name);
+  }
+  for (const { definition, execute } of registrations) {
+    const owner = definition.clientHosted;
+    scope.own(
+      registry.registerTool(
+        definition,
+        execute,
+        owner
+          ? {
+              presetTags: [],
+              availability: ({ sessionId }) =>
+                sessionId === owner.route.sessionId && owner.isAuthorized(),
+            }
+          : undefined,
+      ),
+    );
+  }
 }
 
 /** Keep current eligibility separate from schemas frozen for the cache cycle. */

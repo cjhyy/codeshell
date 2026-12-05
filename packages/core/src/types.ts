@@ -156,6 +156,8 @@ export interface RegisteredTool {
   inputSchema: Record<string, unknown>;
   source: ToolSource;
   serverName?: string;
+  /** Server-supplied display label for a connection-owned tool. */
+  clientHosted?: import("./tool-system/permission.js").ClientHostedToolAuthority;
   /** Original, unprefixed MCP tool name used by per-server allow/deny policy. */
   mcpToolName?: string;
   /**
@@ -609,6 +611,7 @@ export interface PermissionRule {
 }
 
 export interface ApprovalRequest {
+  clientHosted?: true;
   /** Originating engine session. Hosts use this only to route the prompt UI. */
   sessionId?: string;
   toolName: string;
