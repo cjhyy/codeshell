@@ -21,16 +21,9 @@ export interface RoomHostSources {
   read: (signal: AbortSignal) => ReadCcRoom;
   models(): Promise<ExternalRuntimeModelEntry[]>;
 }
-export type RoomDesktopRequest = {
-  key: string;
-  owner: number;
-  flow: string;
-  action: WorkbenchRoomCall;
-};
 export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: RoomHostSources) {
   const running = new AsyncLocalStorage<{
     signal: AbortSignal;
-    desktop?: RoomDesktopRequest;
     workbench?: { caller: DesktopHostIdentity; action: WorkbenchRoomCall };
   }>();
   const life = new AbortController();
@@ -42,23 +35,14 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
     sessions: sessionsRoot(),
     createAgent: sources.createAgent,
     externalRuntimeModels: sources.models,
-    confirm(approval, requester, signal) {
-      const current = running.getStore();
-      const active = AbortSignal.any([signal, currentSignal()]);
-      if (current?.workbench?.action.op === "openSession") {
-        return peer().call(
-          "rooms/confirmWorkbench",
-          { caller: current.workbench.caller, action: current.workbench.action, approval },
-          active,
-        );
-      }
-      const entry = current?.desktop;
-      if (!entry || entry.action.op !== "openSession" || entry.key !== requester.key)
+    confirm(approval, _requester, signal) {
+      const view = running.getStore()?.workbench;
+      if (view?.action.op !== "openSession")
         throw Error("Room confirmation no longer belongs to a window");
       return peer().call(
-        "rooms/confirm",
-        { flow: entry.flow, approval },
-        active,
+        "rooms/confirmWorkbench",
+        { caller: view.caller, action: view.action, approval },
+        AbortSignal.any([signal, currentSignal()]),
       );
     },
     emit(event) {
@@ -85,14 +69,10 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
       }),
   };
   const desktop = workbenchRoomActions(owned, () => {
-    const current = running.getStore();
-    const view = current?.workbench;
-    if (view?.action.op === "linked" || view?.action.op === "subscribe")
-      return peer().call("rooms/backgroundWorkbench", { caller: view.caller }, currentSignal());
-    const entry = current?.desktop;
-    if (!entry || !(entry.action.op === "linked" || entry.action.op === "subscribe"))
+    const view = running.getStore()?.workbench;
+    if (view?.action.op !== "linked" && view?.action.op !== "subscribe")
       throw Error("No transcript observation request");
-    return peer().call("rooms/background", { flow: entry.flow }, currentSignal());
+    return peer().call("rooms/backgroundWorkbench", { caller: view.caller }, currentSignal());
   });
   const upload = (action: string, device: string, id: string, claimId?: string) =>
     peer().call<void>("rooms/upload", { action, device, id, claimId });
@@ -161,18 +141,6 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
       await hostRuntimePath.ready;
       const active = AbortSignal.any([signal, life.signal]);
       active.throwIfAborted();
-      if (method === "rooms/desktop") {
-        const entry = raw as RoomDesktopRequest;
-        if (!entry?.key || !entry.flow || !Number.isSafeInteger(entry.owner) || !entry.action)
-          throw Error("Invalid room document");
-        return running.run({ desktop: entry, signal: active }, () =>
-          desktop.run(entry.action, {
-            id: entry.owner,
-            key: entry.key,
-            assertCurrent: () => active.throwIfAborted(),
-          }),
-        );
-      }
       if (method === "rooms/phone")
         return running.run({ signal: active }, () =>
           phone.handle(raw as AuthenticatedMobileClientEvent, active),
@@ -189,7 +157,6 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
       )
         phone.presence(key);
       if (typeof key !== "string") return;
-      if (method === "rooms/release") desktop.release(key);
       if (method === "rooms/left") phone.left(key);
       if (method === "rooms/cancel") phone.cancel(key);
     },

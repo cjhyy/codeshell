@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
-import type { IpcMainInvokeEvent } from "electron";
 import type {
   MobileServerEvent,
   MobileUploadService,
@@ -18,10 +17,8 @@ import {
   type DesktopHostIdentity,
 } from "../../shared/desktop-host-protocol.js";
 import { roomWorkbenchKey } from "../../shared/workbench-rooms.js";
-type Origin = { key: string; owner: number; action: WorkbenchRoomCall; signal: AbortSignal };
 type Upload = { device: string; callers: Set<string>; retainedUntil: number; claim?: string };
 type Effects = {
-  document(event: IpcMainInvokeEvent): AbortSignal;
   workbenchDocument(identity: DesktopHostIdentity): AbortSignal;
   remote: Pick<
     RemoteHostManager,
@@ -59,10 +56,6 @@ const allowedReplies = new Set([
 import { RoomObservers } from "./room-observers.js";
 export class NativeRooms {
   private readonly observers = new RoomObservers();
-  private readonly links = new Map<
-    string,
-    Map<string, Extract<WorkbenchRoomCall, { op: "linked" }>>
-  >();
   private resumeViews = false;
   private readonly openRooms = new Set<string>();
   private rootIdentity?: { peer: PrivateHostPeer; value: Promise<string> };
@@ -116,8 +109,6 @@ export class NativeRooms {
       );
     }
   }
-  private readonly documents = new WeakMap<AbortSignal, string>();
-  private readonly flows = new Map<string, Origin>();
   private readonly viewers = new Map<string, { device: string; active: AbortController }>();
   private readonly tickets = new Map<string, Upload>();
   constructor(
@@ -125,75 +116,6 @@ export class NativeRooms {
     private readonly deps: Effects,
     private readonly ready?: (signal: AbortSignal) => Promise<void>,
   ) {}
-  async desktop(event: IpcMainInvokeEvent, action: WorkbenchRoomCall) {
-    const signal = this.deps.document(event);
-    await this.ready?.(signal);
-    signal.throwIfAborted();
-    let key = this.documents.get(signal);
-    if (!key) {
-      key = "desktop:" + randomUUID();
-      this.documents.set(signal, key);
-      signal.addEventListener(
-        "abort",
-        () => {
-          this.observers.remove(key!);
-          this.links.delete(key!);
-          try {
-            this.peer().notify("rooms/release", key);
-          } catch {
-            /* Disconnected owner has been revoked. */
-          }
-        },
-        { once: true },
-      );
-    }
-    const document = key;
-    if (action.op === "unsubscribe") this.observers.remove(document, action.roomId);
-    if (action.op === "end" || action.op === "close")
-      this.links.get(document)?.delete(action.roomId);
-    if (action.op === "subscribe") {
-      const source = this.links.get(document)?.get(action.roomId);
-      return this.observers.subscribe(document, action.roomId, async (resume, active) => {
-        const sig = AbortSignal.any([signal, active]);
-        if (resume && source) {
-          const opened = (await this.invoke(event, document, source, sig)) as { roomId: string };
-          if (opened?.roomId !== action.roomId) throw Error("Room observation changed");
-        }
-        sig.throwIfAborted();
-        return this.invoke(event, document, action, sig);
-      });
-    }
-    const result = await this.invoke(event, document, action, signal);
-    if (
-      action.op === "linked" &&
-      action.source !== undefined &&
-      typeof (result as { roomId?: string })?.roomId === "string"
-    ) {
-      const links = this.links.get(document) ?? new Map();
-      this.links.set(document, links);
-      links.set((result as { roomId: string }).roomId, action);
-    }
-    return result;
-  }
-  private async invoke(
-    event: IpcMainInvokeEvent,
-    key: string,
-    action: WorkbenchRoomCall,
-    signal: AbortSignal,
-  ) {
-    this.deps.document(event).throwIfAborted();
-    const peer = this.peer();
-    const flow = randomUUID(),
-      owner = event.sender.id;
-    this.flows.set(flow, { key, owner, action, signal });
-    try {
-      const value = await peer.call("rooms/desktop", { flow, key, owner, action }, signal);
-      signal.throwIfAborted();
-      return value;
-    } finally {
-      this.flows.delete(flow);
-    }
-  }
   async root() {
     const signal = AbortSignal.timeout(15000);
     await this.ready?.(signal);
@@ -299,7 +221,6 @@ export class NativeRooms {
         tab.active = new AbortController();
       else this.left(viewer);
     }
-    this.flows.clear();
     // A physical submit could have won the race. Leave uncertain claimed
     // uploads to the receiver's expiry instead of guessing their disposition.
     this.tickets.clear();
@@ -416,26 +337,6 @@ export class NativeRooms {
         active,
       );
     }
-    const origin = this.flows.get(String(raw.flow));
-    if (!origin) throw Error("Unknown room document");
-    const active = AbortSignal.any([origin.signal, signal]);
-    active.throwIfAborted();
-    if (
-      method === "rooms/background" &&
-      (origin.action.op === "linked" || origin.action.op === "subscribe")
-    ) {
-      const list = await this.deps.listBackground();
-      active.throwIfAborted();
-      return list;
-    }
-    if (method === "rooms/confirm" && origin.action.op === "openSession")
-      return this.confirm(
-        origin.action,
-        origin.key,
-        origin.owner,
-        raw.approval as RoomModeApproval,
-        active,
-      );
     throw Error("Invalid room effect");
   }
   notice(method: string, input: unknown) {
@@ -447,7 +348,6 @@ export class NativeRooms {
       }
       if (event?.type === "room.closed") {
         this.observers.ended(event.roomId);
-        for (const links of this.links.values()) links.delete(event.roomId);
         this.deps.transcriptEnded?.(event.roomId);
       }
       if (

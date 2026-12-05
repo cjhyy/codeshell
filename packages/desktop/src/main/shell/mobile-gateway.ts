@@ -259,9 +259,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     registerIpc() {
       registerRoomsIpc({
         readCcRoom: desktopHost.callBusiness,
-        roomHistory,
         mainWindows,
-        hostedRooms,
         mobileOrchestrator,
       });
       return registerMobileRemoteIpc({

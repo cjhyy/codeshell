@@ -1,19 +1,4 @@
 import type { RoomKind, RoomManager } from "@cjhyy/code-shell-server/mobile-remote";
-import type { IpcMain } from "electron";
-
-export function registerRoomHistoryIpc(
-  ipcMain: Pick<IpcMain, "handle">,
-  roomManager: import("../../shared/room-history.js").RoomHistoryAccess,
-): void {
-  // Keep the existing Main IPC authority and legacy number/undefined result.
-  // Only a validated object selects the frozen-page contract; malformed
-  // objects must never fall through to the legacy cursor's normalization.
-  ipcMain.handle("ccRoom:roomHistory", async (_e, roomId: string, request: unknown) => {
-    if (request === undefined || typeof request === "number")
-      return roomManager.getMessages(roomId, request ?? 0);
-    return roomManager.getHistoryPage(roomId, parseHistoryRequest(request));
-  });
-}
 
 export function parseHistoryRequest(value: unknown): NonNullable<Parameters<RoomManager["getHistoryPage"]>[1]> {
   if (

@@ -31,7 +31,7 @@ export interface MobilePermissionModeSnapshotEntry {
   mode: MobilePermissionMode;
 }
 
-/** ccRoom:openSession result: the mode Main actually started the CLI with. */
+/** ccRoom.openSession result, including the mode applied by Host. */
 export interface CcRoomOpenResult {
   roomId: string;
   /** Canonical directory proven by Main's room authority. */
