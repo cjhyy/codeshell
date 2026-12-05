@@ -1,3 +1,4 @@
+import { localizedPanelTitle } from "./panel-title.js";
 import { useWorkbenchLanguage, currentWorkbenchText } from "./workbench-i18n.js";
 import {
   WorkbenchCommands,
@@ -178,7 +179,7 @@ export function Workbench({
     : controller.host === "desktop"
       ? translate("desktop")
       : translate("server");
-  const managementHostLabel = controller.host === "desktop" ? "桌面" : "服务端";
+  const managementHost = controller.host === "desktop" ? "desktop" : "server";
   const [devicesOpen, setDevicesOpen] = React.useState(false);
   const historyFocus = useHistoryActionFocus();
   const historyHandoff = React.useRef<{
@@ -695,8 +696,7 @@ export function Workbench({
                 ? translate("terminal")
                 : view === "panels" || view === "panel"
                   ? openedPanel && view === "panel"
-                    ? (language === "zh" && openedPanel.panel.title["zh-CN"]) ||
-                      openedPanel.panel.title.default
+                    ? localizedPanelTitle(openedPanel.panel.title, language)
                     : translate("panels")
                   : settingsSection === "skills"
                     ? "Skills"
@@ -1907,7 +1907,7 @@ export function Workbench({
             key={`${controller.workspaceKey}:links`}
             onAuthLost={onAuthLost}
             onDirtyChange={setPageDirty}
-            hostLabel={managementHostLabel}
+            host={managementHost}
             configurationVersion={configurationVersion}
           />
         ) : null}
@@ -1917,7 +1917,7 @@ export function Workbench({
             onAuthLost={onAuthLost}
             onDirtyChange={setPageDirty}
             onChanged={() => void refreshConfiguration()}
-            hostLabel={managementHostLabel}
+            host={managementHost}
             configurationVersion={configurationVersion}
             onOpen={openPanel}
           />

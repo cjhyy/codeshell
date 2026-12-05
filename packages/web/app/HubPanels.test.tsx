@@ -8,8 +8,9 @@ import type {
   PanelSnapshot,
 } from "../../server/src/panels/types.js";
 import { ensureMiniDom, flushMicrotasks } from "../src/test-utils/renderHook.js";
+import { setAccountUILanguage } from "../src/lib/uiLanguage.js";
 import { setApiWorkspace, setApiProject } from "./api-context.js";
-import { HubPanels } from "./HubPanels.js";
+import { HubPanels, type HubPanelsProps } from "./HubPanels.js";
 import { HubFiles } from "./HubFiles.js";
 
 type Element = React.ReactElement<Record<string, any>>;
@@ -130,7 +131,7 @@ async function fixture(
     canRestorePackages?: boolean;
     workspace?: string;
     hasProject?: boolean;
-    hostLabel?: string;
+    host?: HubPanelsProps["host"];
     intercept?: (request: Request) => Response | Promise<Response> | undefined;
   } = {},
 ) {
@@ -205,7 +206,7 @@ async function fixture(
         opened.push(value);
       },
       configurationVersion: version,
-      hostLabel: options.hostLabel,
+      host: options.host,
     });
     return tree;
   }
@@ -255,7 +256,7 @@ test("paired panels show the Host binding project and open existing bindings wit
   const view = await fixture({
     panels: [panel()],
     workspace: "/workspace/电脑项目",
-    hostLabel: "桌面",
+    host: "desktop",
   });
   expect(text(view.tree)).toContain("绑定项目：/workspace/电脑项目");
   expect(text(view.tree)).toContain("同一项目与电脑共用面板绑定");
@@ -270,7 +271,7 @@ test("a different unbound project never inherits the desktop binding", async () 
   const view = await fixture({
     panels: [panel({ bound: false, enabled: false })],
     workspace: "/workspace/another-project",
-    hostLabel: "桌面",
+    host: "desktop",
   });
   expect(text(view.tree)).toContain("绑定项目：/workspace/another-project");
   expect(button(view.tree, "打开面板").props.disabled).toBe(true);
@@ -278,8 +279,28 @@ test("a different unbound project never inherits the desktop binding", async () 
   expect(view.requests.every((request) => request.method === "GET")).toBe(true);
 });
 
+test("changing language keeps the same paired panel and does not reload its binding", async () => {
+  const paired = panel({
+    title: { default: "Fallback", en: "English panel", "zh-CN": "配对面板" },
+  });
+  const view = await fixture({ host: "desktop", panels: [paired] });
+  try {
+    expect(text(view.tree)).toContain("配对面板");
+    const before = view.requests.length;
+    await act(async () => setAccountUILanguage("en"));
+    expect(text(view.tree)).toContain("English panel");
+    expect(text(view.tree)).toContain("Desktop and Web share panel links");
+    await click(button(view.tree, "Open panel"));
+    expect(view.opened.map((item) => item.id)).toEqual([paired.id]);
+    expect(view.requests).toHaveLength(before);
+  } finally {
+    await act(async () => setAccountUILanguage(undefined));
+    await view.unmount();
+  }
+});
+
 test("no-project and Hub views do not claim a shared desktop binding", async () => {
-  const unbound = await fixture({ hasProject: false, hostLabel: "桌面" });
+  const unbound = await fixture({ hasProject: false, host: "desktop" });
   expect(text(unbound.tree)).toContain("请先选择一个项目");
   expect(text(unbound.tree)).not.toContain("绑定项目：");
   expect(text(unbound.tree)).not.toContain("与电脑共用");
@@ -480,7 +501,7 @@ test("binding and confirmed uninstall carry the reviewed local revision", async 
 test("configuration refresh picks up a desktop binding while preserving an open review", async () => {
   const view = await fixture({
     panels: [panel({ bound: false, enabled: false })],
-    hostLabel: "桌面",
+    host: "desktop",
   });
   await click(button(view.tree, "检查更新"));
   const requestsBeforeRefresh = view.requests.length;
