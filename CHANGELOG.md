@@ -18,7 +18,7 @@ breaking.
 - Trusted Codex and Claude Code sessions can call CodeShell-configured MCP tools through the Host under the session's tool and approval policies.
 - OpenAI model connections can opt in to the native Responses API, with local replay of tool results and encrypted reasoning supplied by the provider.
 - Native sessions can wait for background work or a service they started, then resume when the selected condition is met. Long waits can resume from a persisted receipt.
-- A locally approved native plugin can send desktop notifications after it receives a separate grant for its reviewed contents.
+- Native plugins can receive separate grants to send desktop notifications, open HTTPS links, reveal workspace files, and manage workspace automations. External actions and automation creation use the owning session's approval policy.
 - On iOS and Android, demo mode is available before pairing. Pairing help is available before granting camera access.
 
 ### Changed
