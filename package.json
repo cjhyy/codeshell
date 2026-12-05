@@ -35,6 +35,7 @@
     "test:core-exports": "bun run --filter '@cjhyy/code-shell-core' build && node scripts/smoke-core-exports.mjs",
     "test:core-harness": "bun run --filter '@cjhyy/code-shell-core' build && node scripts/smoke-core-harness.mjs",
     "evals:list": "node evals/harness/runner.mjs --list",
+    "evals:replay": "node evals/harness/runner.mjs --operation-replay",
     "evals:validate": "node evals/harness/runner.mjs --validate",
     "evals:live": "node evals/harness/runner.mjs --live",
     "test:evals": "node scripts/run-bun-test-shard.mjs tests/harness-evals-*.test.ts",
