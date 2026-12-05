@@ -85,22 +85,15 @@ export interface RunBehaviorProfile {
    */
   memoryCurrentProjectOnly?: boolean;
   /**
-   * Wrapper tag for host-provided runtime context (e.g. "pet-world"). Placement
-   * (system prompt tail vs. volatile context message) follows
-   * `runtimeContextPlacement`. Injection happens only when both this tag
-   * and profileParams.runtimeContext (a string) are present.
+   * Wrapper tag for host-provided runtime context (e.g. "pet-world").
+   * A profile that does not build a run reminder appends its tagged string
+   * from profileParams.runtimeContext to the system prompt.
    */
   runtimeContextTag?: string;
   /** Optional owner-configured, bounded section shared by all turns using these preferences. */
   stableContextTag?: string;
   /** Heading line above the runtime-context block. */
   runtimeContextHeading?: string;
-  /**
-   * Where the runtime-context block goes. "system" (default) appends it to the
-   * system prompt. "dynamic" keeps the system prompt stable and sends the block
-   * in the per-run volatile context message, past the history cache breakpoint.
-   */
-  runtimeContextPlacement?: "system" | "dynamic";
   /**
    * Build the model-visible status for this run. The profile owns projection
    * and escaping. The engine persists it as an injected reminder, retains it

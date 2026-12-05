@@ -186,7 +186,6 @@ export async function finalizeRunSuccess(args: {
   getRunCacheUsage: () => TokenUsage;
   usageBaseline: TokenUsage;
   userContextMsg: Message | null;
-  dynamicContextMsg: Message | null;
   setCompactedMessages: (sid: string, messages: Message[]) => void;
   setLastMessages: (messages: Message[]) => void;
   options: EngineRunOptions | undefined;
@@ -225,7 +224,6 @@ export async function finalizeRunSuccess(args: {
     getRunUsage,
     usageBaseline,
     userContextMsg,
-    dynamicContextMsg,
     options,
     cwd,
     llmClient,
@@ -275,12 +273,7 @@ export async function finalizeRunSuccess(args: {
       : originalResult;
   if (blockCompletion) options?.onStream?.({ type: "error", error: result.text });
   args.setLastMessages(result.messages);
-  const cachedMessages = stripInjectedContextMessages(
-    result.messages,
-    userContextMsg,
-    dynamicContextMsg,
-    session.state.sessionId,
-  );
+  const cachedMessages = stripInjectedContextMessages(result.messages, userContextMsg);
   args.setCompactedMessages(session.state.sessionId, cachedMessages);
 
   logger.info("engine.done", {
