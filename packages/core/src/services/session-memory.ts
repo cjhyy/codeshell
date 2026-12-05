@@ -7,20 +7,16 @@
 
 import { randomUUID } from "node:crypto";
 import {
-  closeSync,
-  constants,
   existsSync,
-  fstatSync,
   lstatSync,
   mkdirSync,
-  openSync,
-  readFileSync,
   readdirSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { readBoundedRegularFile } from "../utils/bounded-file.js";
 import { userHome } from "../utils/paths.js";
 import { sortSessionMemoriesByRecency } from "./session-memory-sort.js";
 import { joinMemoryPrompt, type MemoryPromptSegments } from "./memory-prompt-segments.js";
@@ -80,22 +76,14 @@ export function loadSessionMemory(sessionId: string, baseDir?: string): SessionM
   if (!validSessionId(sessionId)) return null;
   const file = join(memoryDir(baseDir), `${sessionId}.json`);
   if (!existsSync(file)) return null;
-  let fd: number | undefined;
   try {
     const dirInfo = lstatSync(memoryDir(baseDir));
     if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) return null;
-    const entry = lstatSync(file);
-    if (entry.isSymbolicLink() || !entry.isFile() || entry.size > MAX_MEMORY_FILE_BYTES)
-      return null;
-    fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    const opened = fstatSync(fd);
-    if (!opened.isFile() || opened.size > MAX_MEMORY_FILE_BYTES) return null;
-    const parsed = JSON.parse(readFileSync(fd, "utf-8")) as unknown;
+    const raw = readBoundedRegularFile(file, MAX_MEMORY_FILE_BYTES).toString("utf8");
+    const parsed = JSON.parse(raw) as unknown;
     return validSessionMemoryEntry(parsed) && parsed.sessionId === sessionId ? parsed : null;
   } catch {
     return null;
-  } finally {
-    if (fd !== undefined) closeSync(fd);
   }
 }
 

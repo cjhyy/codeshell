@@ -20,21 +20,10 @@
  * means a writer that creates the file for the first time is still serialized.
  */
 
-import {
-  closeSync,
-  constants,
-  existsSync,
-  fstatSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
+import { readBoundedRegularFile } from "./bounded-file.js";
 import { lockSync } from "./lockfile.js";
 
 /**
@@ -219,25 +208,14 @@ export function mutateJsonFile<T, R = void>(
 
 /** Read the same bounded, no-symlink image used by JSON CAS. The caller owns locking. */
 export function readBoundedJsonFile(file: string, maxBytes: number): string | undefined {
-  let raw: string | undefined;
   try {
-    const pathInfo = lstatSync(file);
-    if (pathInfo.isSymbolicLink() || !pathInfo.isFile() || pathInfo.size > maxBytes) {
-      throw new Error(`JSON state is not a bounded regular file: ${file}`);
-    }
-    const descriptor = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    try {
-      const opened = fstatSync(descriptor);
-      if (!opened.isFile() || opened.size > maxBytes) {
-        throw new Error(`JSON state is not a bounded regular file: ${file}`);
-      }
-      raw = readFileSync(descriptor, "utf-8");
-    } finally {
-      closeSync(descriptor);
-    }
+    return readBoundedRegularFile(
+      file,
+      maxBytes,
+      `JSON state is not a bounded regular file: ${file}`,
+    ).toString("utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    raw = undefined;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
   }
-  return raw;
 }
