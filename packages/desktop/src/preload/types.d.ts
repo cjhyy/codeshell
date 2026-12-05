@@ -2042,6 +2042,7 @@ export interface CodeshellApi
   compactSession(
     sessionId: string,
   ): Promise<{ type: "compact"; data: { before: number; after: number; strategy: string } }>;
+  readRunPermissionProfile(sessionId: string): Promise<import("@cjhyy/code-shell-core").RunPermissionProfile | null>;
   uninstallPlugin(
     pluginName: string,
     marketplaceName: string,

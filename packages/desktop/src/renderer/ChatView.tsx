@@ -24,6 +24,7 @@ import type { SubagentSelection } from "./subagents/SubagentNavigation";
 import type { ActiveGoal, Message } from "./types";
 import { loadHistory, pushHistory } from "./promptHistory";
 import { PermissionPill, type PermissionMode } from "./chat/PermissionPill";
+import { RunPermissionProfileButton } from "./chat/RunPermissionProfileButton";
 import { GoalToggle } from "./chat/GoalToggle";
 import { GoalBar } from "./chat/GoalBar";
 import { goalReplyKey } from "../shared/goal-questions";
@@ -2646,6 +2647,9 @@ export function ChatView({
                       onToggle={onGoalToggle}
                       disabled={controlsDisabled}
                     />
+                  )}
+                  {localRuntime && variant === "main" && engineSessionId && (
+                    <RunPermissionProfileButton key={engineSessionId} sessionId={engineSessionId} busy={busy} />
                   )}
                 </div>
 

@@ -56,6 +56,7 @@ import {
   type SteerItem,
 } from "./steer-queue.js";
 import { RunEnvironmentResolver } from "./run-environment.js";
+import { describeSandbox, publishRunPermissionProfile } from "./publish-run-permission-profile.js";
 import { legacySingleRootWorkspace } from "../workspace/workspace-context.js";
 import { type BuiltinTool, type BuiltinToolFn } from "../tool-system/builtin/index.js";
 import { asyncAgentRegistry, type LiveChildState } from "../tool-system/builtin/agent-registry.js";
@@ -2034,6 +2035,7 @@ export class Engine {
               sessionProfileOverrides,
               runPlanMode,
             });
+          publishRunPermissionProfile(this.sessionManager, session.state, toolCtx);
 
           const {
             llmClient,
@@ -2720,7 +2722,8 @@ export class Engine {
     // child intentionally skips project settings. Passing the complete
     // effective config is what makes undefined role sandbox mean inherit.
     const sandboxRun = { cwd, workspaceContext, sandboxMode: options?.sandboxMode };
-    const sandboxConfig = this.runEnvironmentResolver.resolveSandboxConfig(sandboxRun);
+    const sandboxPolicy = this.runEnvironmentResolver.resolveSandboxPolicy(sandboxRun);
+    const sandboxConfig = sandboxPolicy.config;
 
     // Build the per-Engine ToolContext that will be threaded through every
     // tool call. Replaces the old module-level singleton setters used by
@@ -2769,7 +2772,7 @@ export class Engine {
     //
     // Backend is cached per runtime/engine so the capability probe runs once
     // per (mode, cwd) instead of every turn.
-    const sandboxBackend = await this.runEnvironmentResolver.resolveSandbox(sandboxRun);
+    const sandboxBackend = await this.runEnvironmentResolver.resolveConfiguredSandbox(cwd, sandboxConfig);
 
     // Observability: surface what sandbox actually applied this run — the
     // configured mode vs the resolved backend (auto may downgrade to off when
@@ -2804,6 +2807,7 @@ export class Engine {
       reportResult,
     });
 
+    toolCtx.runSandboxProfile = describeSandbox(sandboxPolicy, sandboxBackend.name);
     toolCtx.workspaceProfileName = args.workspaceProfileName;
     toolCtx.isSourceProfileCurrent = () =>
       resolveActiveWorkspaceProfileSelection({

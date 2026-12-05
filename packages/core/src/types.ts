@@ -427,6 +427,7 @@ export interface SessionState {
   runActivityAt?: number;
   /** Current run's durable user-message identity; optional on historical state. */
   runId?: string;
+  runPermissionProfile?: import("./session/run-permission-profile.js").RunPermissionProfile;
   /** Sticky recovery barrier after an output persistence/budget failure. */
   outputRecoveryIncomplete?: boolean;
   /** Immutable journal header pin, committed before any output cursor is published. */
@@ -593,13 +594,8 @@ export interface ImageAttachment {
 
 export type PermissionDecision = "allow" | "deny" | "ask";
 
-export type PermissionMode =
-  | "default"
-  | "acceptEdits"
-  | "dontAsk"
-  | "bypassPermissions"
-  | "auto"
-  | "plan";
+export type PermissionMode = import("./permission-mode.js").PermissionMode;
+export type { RunPermissionProfile } from "./session/run-permission-profile.js";
 
 export interface PermissionRule {
   tool: string;
