@@ -13,7 +13,12 @@ import {
 import { runAgentOnce, type AgentRunResult } from "../cc-orchestrator/external-agent-driver.js";
 import { runCodexWorkerOnce } from "./drive-agent-codex-worker.js";
 import { driveChangedFiles } from "./drive-agent-changed-files.js";
-import { snapshotDriveGitState, type DriveGitBaseline } from "./drive-agent-git-changes.js";
+import {
+  captureDriveWorktreeDelivery,
+  resolveDriveWorkspaceRoot,
+  snapshotDriveGitState,
+  type DriveGitBaseline,
+} from "./drive-agent-git-changes.js";
 import { initialAgentProgress } from "../cc-orchestrator/external-agent-progress.js";
 import { claudeAdapter, codexAdapter } from "../cc-orchestrator/agent-adapter.js";
 import { readExternalChangedFiles } from "../cc-orchestrator/external-agent-changes.js";
@@ -34,7 +39,6 @@ import {
   unlockWorktree,
   type WorktreeSession,
 } from "../git/worktree.js";
-import { subAgentWorktree } from "../git/worktree/subagent.js";
 import { codingToolService } from "../capability-runtime.js";
 import {
   drivePermissionLaunchNote,
@@ -310,14 +314,6 @@ function driveIncludeArg(value: unknown): { patterns?: string[]; error?: string 
     return { error: "include must be an array of non-empty gitignore-style patterns" };
   }
   return { patterns: value.map((item) => String(item).trim()) };
-}
-
-async function resolveDriveWorkspaceRoot(cwd: string): Promise<string> {
-  try {
-    return await findGitRoot(cwd);
-  } catch {
-    return normalizeCwdPath(cwd);
-  }
 }
 
 function hasRunningDriveWriter(workspaceCwd: string, workspaceRoot: string): boolean {
@@ -841,22 +837,14 @@ function attachDriveCompletion(params: {
           /* Observation failure must never prevent cleanup or completion. */
         }
       }
-      let delivery: BackgroundJobEntry["worktreeDelivery"];
-      if (jobStatus === "running" && !r.isError && worktree?.gitBaseline?.head) {
-        try {
-          const signal = AbortSignal.timeout(15_000);
-          const identity = {
-            root: realpathSync(worktree.session.worktreePath),
-            repositoryRoot: realpathSync(await findGitRoot(workspaceRoot, signal)),
-            branch: worktree.session.worktreeBranch,
-            baseRef: worktree.gitBaseline.head,
-          };
-          const snapshot = await subAgentWorktree.captureDelivery(workspaceRoot, identity, signal);
-          if (snapshot) delivery = { ...identity, ...snapshot };
-        } catch {
-          /* A missing checkout does not turn a finished CLI task into a failure. */
-        }
-      }
+      const delivery =
+        jobStatus === "running" && !r.isError && worktree?.gitBaseline?.head
+          ? await captureDriveWorktreeDelivery(
+              workspaceRoot,
+              worktree.session,
+              worktree.gitBaseline.head,
+            )
+          : undefined;
       // Observation adds an async gap: cancellation/Session teardown may have
       // changed ownership since the runner settled. Never revive a removed job.
       const settledStatus = backgroundJobRegistry.get(jobId)?.status;
