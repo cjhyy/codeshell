@@ -565,7 +565,7 @@ function externalRequest<T>(
 }
 
 const configurationHost = desktopHostRoutes.configuration === "host" ? desktopHost : undefined;
-const workbenchRooms = createWorkbenchRooms(ipcRenderer, configurationHost);
+const workbenchRooms = createWorkbenchRooms(desktopHost);
 ipcRenderer.on("ccRoom:transcriptEnded", (_event, roomId: unknown) => {
   if (typeof roomId === "string") workbenchRooms.forgetTranscript(roomId);
 });
