@@ -11,6 +11,7 @@ const actions: Partial<Record<BrowserActionRequest["action"], MimiCompanionActio
   click: "click",
   type: "type",
   insertText: "type",
+  respondToDialog: "click",
   pressKey: "key",
   scroll: "scroll",
   hover: "working",

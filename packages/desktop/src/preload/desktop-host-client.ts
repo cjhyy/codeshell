@@ -1,4 +1,4 @@
-import { isCatalogEdit, type CatalogEdits, type StoredCatalogEdit } from "../shared/catalog-edits.js";
+import { workbenchEditLabel, type WorkbenchEdits, type WorkbenchEdit } from "../shared/workbench-edits.js";
 import type { ShellBusinessOperations } from "../shared/shell-business-contracts";
 import type { ExternalWorkbenchMethod } from "../shared/external-runtime-rpc";
 import type { TerminalCommands, TerminalEvents } from "../shared/pty.js";
@@ -39,6 +39,8 @@ const serviceDeadlines: ReadonlySet<keyof DesktopBusinessReads> = new Set([
   "skills/checkUpdate",
   // A background-model call; only the workbench's 整理 button sends it.
   "mimi/recentSummary",
+  "review/independent",
+  "review/independentRecheck",
 ]);
 
 // Each migrated domain keeps its original IPC handler available for rollback.
@@ -284,8 +286,8 @@ export class DesktopHostClient {
       let reason = error;
       if (request.method === "settings/patch")
         reason = rpcError(code, "Settings delivery is unknown. Reconnect and read settings again.");
-      if (isCatalogEdit(request.method))
-        reason = rpcError(code, "Catalog edit delivery is unknown. Reconnect and reload the catalog.");
+      const edit = workbenchEditLabel(request.method);
+      if (edit) reason = rpcError(code, `${edit} delivery is unknown. Reconnect and reload the current state.`);
       request.reject(reason);
     }
     this.pending.clear();
@@ -422,16 +424,17 @@ export class DesktopHostClient {
   }
 
   private async workbenchPort(
-    method: "agent/subscribe" | "agent/pendingApprovals" | DesktopAgentMethod | ExternalWorkbenchMethod | "settings/patch" | StoredCatalogEdit,
+    method: "agent/subscribe" | "agent/pendingApprovals" | DesktopAgentMethod | ExternalWorkbenchMethod | "settings/patch" | WorkbenchEdit,
   ): Promise<MessagePort | undefined> {
     // Historical v1 Main handlers are a compatibility path for a Host that
     // never offered this capability. Once negotiated, keep its document grant.
     if (this.initialPort) await this.initialPort;
     if (this.status === "ready" && this.methods.has(method) && this.port) return this.port;
-    if (this.negotiatedMethods.has(method))
-      throw rpcError(DesktopHostErrors.reconnecting, isCatalogEdit(method)
-        ? "Catalog edit was not sent: Host is unavailable."
-        : `Desktop Host ${this.status}`);
+    if (this.negotiatedMethods.has(method)) {
+      const edit = workbenchEditLabel(method);
+      throw rpcError(DesktopHostErrors.reconnecting, edit
+        ? `${edit} was not sent: Host is unavailable.` : `Desktop Host ${this.status}`);
+    }
     return undefined;
   }
 
@@ -446,20 +449,20 @@ export class DesktopHostClient {
     }
   }
 
-  async editCatalog<K extends StoredCatalogEdit>(
+  async writeWorkbench<K extends WorkbenchEdit>(
     method: K,
-    input: CatalogEdits[K]["input"],
-    legacy: () => Promise<CatalogEdits[K]["result"]>,
-  ): Promise<CatalogEdits[K]["result"]> {
+    input: WorkbenchEdits[K]["input"],
+    legacy: () => Promise<WorkbenchEdits[K]["result"]>,
+  ): Promise<WorkbenchEdits[K]["result"]> {
     const port = await this.workbenchPort(method);
     if (!port) return legacy();
-    if (port !== this.port) throw rpcError(DesktopHostErrors.revoked, "Catalog edit was not sent: document changed.");
-    const response = await this.exchange(port, method, input, 0);
+    if (port !== this.port) throw rpcError(DesktopHostErrors.revoked, `${workbenchEditLabel(method)} was not sent: document changed.`);
+    const response = await this.exchange(port, method, { ...input }, 0);
     if (response.error) {
       const { code, message } = response.error;
-      throw rpcError(code, code === DesktopHostErrors.revoked ? "Catalog edit delivery is unknown. Reload the catalog." : message);
+      throw rpcError(code, code === DesktopHostErrors.revoked ? `${workbenchEditLabel(method)} delivery is unknown. Reload the current state.` : message);
     }
-    return response.result as CatalogEdits[K]["result"];
+    return response.result as WorkbenchEdits[K]["result"];
   }
 
   async externalRuntime<T>(
@@ -680,8 +683,9 @@ export class DesktopHostClient {
       } catch (error) {
         this.pending.delete(id);
         clearTimeout(timeout);
-        reject(isCatalogEdit(method)
-          ? rpcError(DesktopHostErrors.revoked, "Catalog edit was not sent: unable to post the request.")
+        const edit = workbenchEditLabel(method);
+        reject(edit
+          ? rpcError(DesktopHostErrors.revoked, `${edit} was not sent: unable to post the request.`)
           : error);
       }
     });

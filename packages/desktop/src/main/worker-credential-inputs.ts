@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { dlog } from "./desktop-logger.js";
 import type { CredentialSnapshot } from "@cjhyy/code-shell-core";
 
 /** Run, cancel and other worker inputs preserve their relative order while
@@ -7,6 +9,80 @@ export class WorkerCredentialInputs {
   private pending?: Promise<unknown>;
   private queuedBytes = 0;
   private delivering = false;
+  private readonly linkDrains = new Map<string, (ok: boolean) => void>();
+
+  retireLinkDrains(): void {
+    for (const settle of this.linkDrains.values()) settle(false);
+    this.linkDrains.clear();
+  }
+
+  acknowledgeLinkDrain(params?: Record<string, unknown>): void {
+    const { token, ok } = params ?? {};
+    if (typeof token === "string") this.linkDrains.get(token)?.(ok === true);
+  }
+
+  async publish(
+    generation: number,
+    build: () => Promise<CredentialSnapshot>,
+    revision: () => number,
+    send: (line: string) => boolean,
+  ): Promise<void> {
+    const unavailable = () => dlog("bridge", "credential_snapshot.unavailable", {});
+    await this.snapshot(
+      generation,
+      async () => {
+        try {
+          return await build();
+        } catch {
+          unavailable();
+          return { revision: revision(), entries: [] };
+        }
+      },
+      (params) => {
+        send(JSON.stringify({ jsonrpc: "2.0", method: "desktop/credentialSnapshot", params }));
+      },
+    ).catch(unavailable);
+  }
+
+  async drainLinks(
+    ids: readonly string[],
+    workerGeneration: () => number,
+    build: () => Promise<CredentialSnapshot>,
+    send: (line: string) => boolean,
+  ): Promise<void> {
+    const generation = workerGeneration();
+    const token = randomUUID();
+    let settle!: (ok: boolean) => void;
+    const acknowledged = new Promise<boolean>((resolve) => {
+      settle = resolve;
+    });
+    const timer = setTimeout(() => settle(false), 45_000);
+    this.linkDrains.set(token, settle);
+    try {
+      const sent = this.snapshot(generation, build, (credentials) => {
+        if (
+          workerGeneration() !== generation ||
+          !send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "desktop/linkCleanupDrain",
+              params: { token, ids, credentials },
+            }),
+          )
+        )
+          settle(false);
+      });
+      if (
+        !(await Promise.race([acknowledged, sent.then(() => acknowledged)])) ||
+        workerGeneration() !== generation
+      )
+        throw new Error("The current worker did not finish draining the Link connections");
+    } finally {
+      clearTimeout(timer);
+      this.linkDrains.delete(token);
+    }
+  }
+
   private current(generation: number) {
     if (generation !== this.generation) {
       this.generation = generation;

@@ -25,13 +25,23 @@ export function noteRoomApproval(
   index: RoomApprovalIndex,
   roomId: string,
   requestId: string,
+  snapshotRooms?: ReadonlySet<string>,
 ): RoomApprovalIndex {
   const current = index.get(roomId) ?? [];
   if (current.includes(requestId)) return index;
   const next = new Map(index);
   next.delete(roomId); // re-insert: Map order = recency
-  next.set(roomId, [...current, requestId].slice(-MAX_ROOM_APPROVALS_PER_ROOM));
-  while (next.size > MAX_ROOMS_WITH_APPROVALS) next.delete(next.keys().next().value!);
+  const ids = [...current, requestId];
+  if (snapshotRooms?.has(roomId)) {
+    next.set(roomId, ids);
+  } else {
+    // Legacy pushes have no authoritative catalog. Bound that fallback without
+    // evicting a known room that the Host still lists as waiting.
+    next.set(roomId, ids.slice(-MAX_ROOM_APPROVALS_PER_ROOM));
+    const legacy = [...next.keys()].filter((id) => !snapshotRooms?.has(id));
+    for (const id of legacy.slice(0, Math.max(0, legacy.length - MAX_ROOMS_WITH_APPROVALS)))
+      next.delete(id);
+  }
   return next;
 }
 
@@ -93,6 +103,8 @@ export interface RoomAttention {
   name: string;
   permissionMode: RoomPublic["permissionMode"];
   unread: boolean;
+  /** Host supports scoped reads of pending approvals without opening a CLI session. */
+  canInspectApprovals?: true;
   /** Pending approval request ids, oldest first. */
   approvalIds: readonly string[];
 }
@@ -102,6 +114,7 @@ export function roomAttentionList(
   unread: ReadonlySet<string>,
   approvals: RoomApprovalIndex,
   activeRoomId: string | undefined,
+  snapshotRooms?: ReadonlySet<string>,
 ): RoomAttention[] {
   return rooms.flatMap((room) => {
     if (room.id === activeRoomId) return [];
@@ -117,6 +130,7 @@ export function roomAttentionList(
         permissionMode: room.permissionMode,
         unread: unread.has(room.id),
         approvalIds,
+        ...(snapshotRooms?.has(room.id) ? { canInspectApprovals: true as const } : {}),
       },
     ];
   });
@@ -124,18 +138,20 @@ export function roomAttentionList(
 
 /** Room approval cards hidden when their response was sent, kept (bounded)
  *  until resolved so a Host-reported failure can restore the card. */
-export class SentRoomApprovals<T extends { requestId: string }> {
+export class SentRoomApprovals<T extends { requestId: string; roomId?: string }> {
   private readonly cards = new Map<string, T>();
   remember(card: T): void {
-    this.cards.delete(card.requestId);
-    this.cards.set(card.requestId, card);
+    const key = JSON.stringify([card.roomId, card.requestId]);
+    this.cards.delete(key);
+    this.cards.set(key, card);
     if (this.cards.size > MAX_ROOM_APPROVALS_PER_ROOM)
       this.cards.delete(this.cards.keys().next().value!);
   }
   /** Returns (and forgets) the card a response was sent for. */
-  take(requestId: string): T | undefined {
-    const card = this.cards.get(requestId);
-    this.cards.delete(requestId);
+  take(requestId: string, roomId?: string): T | undefined {
+    const key = JSON.stringify([roomId, requestId]);
+    const card = this.cards.get(key);
+    this.cards.delete(key);
     return card;
   }
 }
@@ -146,7 +162,10 @@ export class SentRoomApprovals<T extends { requestId: string }> {
  */
 export function useRoomAttention() {
   const [unread, setUnread] = useState<Set<string>>(() => new Set());
-  const [approvals, setApprovals] = useState<RoomApprovalIndex>(() => new Map());
+  const [approvals, setApprovals] = useState<{
+    index: RoomApprovalIndex;
+    snapshotRooms?: ReadonlySet<string>;
+  }>(() => ({ index: new Map() }));
   const [rooms, setRooms] = useState<readonly RoomPublic[]>([]);
   const [activeRoomId, setActiveRoomId] = useState<string>();
 
@@ -154,7 +173,24 @@ export function useRoomAttention() {
     switch (event.type) {
       case "room.list.ok":
         setRooms(event.rooms);
-        setApprovals((prev) => pruneRoomApprovals(prev, event.rooms));
+        setApprovals((prev) => {
+          if (
+            event.rooms.length &&
+            event.rooms.every((room) => room.pendingApprovalIds !== undefined)
+          ) {
+            const snapshotRooms = new Set(
+              event.rooms.filter((room) => room.open).map((room) => room.id),
+            );
+            const index = new Map<string, readonly string[]>();
+            for (const room of event.rooms) {
+              if (room.open && room.pendingApprovalIds?.length)
+                index.set(room.id, room.pendingApprovalIds);
+            }
+            return { snapshotRooms, index };
+          }
+          if (!event.rooms.length) return { index: new Map() };
+          return { ...prev, index: pruneRoomApprovals(prev.index, event.rooms) };
+        });
         setUnread((prev) =>
           pruneUnreadSessions(
             prev,
@@ -168,15 +204,26 @@ export function useRoomAttention() {
         break;
       case "room.closed":
       case "ccRoom.opened":
-        setApprovals((prev) => forgetRoomApprovals(prev, event.roomId));
+        setApprovals((prev) => ({ ...prev, index: forgetRoomApprovals(prev.index, event.roomId) }));
         break;
       case "ccRoom.approvalRequest":
         // A Host mode card belongs to one tab's open request, not to the room list.
         if (event.req.purpose !== "room-permission-mode")
-          setApprovals((prev) => noteRoomApproval(prev, event.roomId, event.req.requestId));
+          setApprovals((prev) => ({
+            ...prev,
+            index: noteRoomApproval(
+              prev.index,
+              event.roomId,
+              event.req.requestId,
+              prev.snapshotRooms,
+            ),
+          }));
         break;
       case "ccRoom.approvalResolved":
-        setApprovals((prev) => resolveRoomApproval(prev, event.roomId, event.requestId));
+        setApprovals((prev) => ({
+          ...prev,
+          index: resolveRoomApproval(prev.index, event.roomId, event.requestId),
+        }));
         break;
       default:
         break;
@@ -190,7 +237,7 @@ export function useRoomAttention() {
   }, []);
 
   const attention = useMemo(
-    () => roomAttentionList(rooms, unread, approvals, activeRoomId),
+    () => roomAttentionList(rooms, unread, approvals.index, activeRoomId, approvals.snapshotRooms),
     [rooms, unread, approvals, activeRoomId],
   );
   return { attention, observe, viewing };

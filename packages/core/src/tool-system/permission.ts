@@ -69,6 +69,12 @@ export interface ApprovalRouteTarget {
   generation: number;
 }
 
+export interface ClientHostedToolAuthority {
+  label: string;
+  route: ApprovalRouteTarget;
+  isAuthorized(): boolean;
+}
+
 export interface ApprovalConnectionHandler {
   requestApproval(
     request: ApprovalRequest,
@@ -147,6 +153,15 @@ export class ApprovalRouter {
     return (
       current?.connectionId === target.connectionId && current.generation === target.generation
     );
+  }
+
+  resolveFor(
+    target: ApprovalRouteTarget,
+    request: ApprovalRequest,
+    options?: ApprovalRequestOptions,
+  ): Promise<ApprovalResult> | null {
+    if (target.sessionId !== request.sessionId || !this.matches(target)) return null;
+    return this.handlers.get(target.connectionId)?.requestApproval(request, target, options) ?? null;
   }
 
   current(sessionId: string): ApprovalRouteTarget | null {
@@ -1907,9 +1922,10 @@ export class PermissionClassifier {
     toolName: string,
     args: Record<string, unknown>,
     hostApproval = false,
+    onceOnly = false,
   ): PermissionDecision {
     // bypassPermissions mode overrides everything
-    if (this.defaultMode === "bypassPermissions") return "allow";
+    if (this.defaultMode === "bypassPermissions" && !onceOnly) return "allow";
 
     // Check explicit rules (ordered by specificity)
     for (const rule of this.rules) {
@@ -1964,7 +1980,11 @@ export class PermissionClassifier {
     toolName: string,
     args: Record<string, unknown>,
     reason?: string,
-    opts?: { sessionId?: string; signal?: AbortSignal },
+    opts?: {
+      sessionId?: string;
+      signal?: AbortSignal;
+      clientTool?: { route: ApprovalRouteTarget; router: ApprovalRouter | undefined };
+    },
   ): Promise<ApprovalResult> {
     if (this.defaultMode === "dontAsk") {
       this.log.info("permission.auto_deny", {
@@ -1978,7 +1998,7 @@ export class PermissionClassifier {
         reason: "permission policy does not allow prompting",
       };
     }
-    if (this.defaultMode === "bypassPermissions") {
+    if (this.defaultMode === "bypassPermissions" && !opts?.clientTool) {
       this.log.info("permission.auto_allow", {
         cat: "permission",
         tool: toolName,
@@ -2020,16 +2040,23 @@ export class PermissionClassifier {
     try {
       const baseDescription = this.describeToolCall(toolName, args);
       const description = reason ? `${baseDescription}\n\nReason:\n${reason}` : baseDescription;
-      result = await this.approvalBackend.requestApproval(
-        {
-          ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
-          toolName,
-          args,
-          description,
-          riskLevel,
-        },
-        opts?.signal ? { signal: opts.signal } : undefined,
-      );
+      const request: ApprovalRequest = {
+        ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
+        ...(opts?.clientTool ? { clientHosted: true } : {}),
+        toolName,
+        args,
+        description,
+        riskLevel,
+      };
+      const options = opts?.signal ? { signal: opts.signal } : undefined;
+      if (opts?.clientTool) {
+        const { route, router } = opts.clientTool;
+        const prompt = router?.resolveFor(route, request, options);
+        result = prompt ? await prompt : { approved: false, failure: "owner_lost" };
+        if (result.approved) result = { approved: true };
+      } else {
+        result = await this.approvalBackend.requestApproval(request, options);
+      }
     } catch (err) {
       span.fail(err, { tool: toolName });
       this.emitApprovalEvent({

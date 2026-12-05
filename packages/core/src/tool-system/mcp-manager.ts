@@ -6,6 +6,7 @@
 
 import { hostApprovalTools, toolsWithHostApproval } from "./host-mcp-servers.js";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { ManagedMcpStdioTransport } from "./mcp-stdio-transport.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type {
@@ -29,6 +30,7 @@ import {
 import { ENV_ALLOWLIST } from "../runtime/spawn-common.js";
 import { mkdir, readdir, unlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { join } from "node:path";
 import { diagnoseMcpStdioMissingCommand, previewPath } from "./mcp-stdio-diagnostics.js";
 import type { ToolContext } from "./context.js";
@@ -82,6 +84,7 @@ interface McpRunBinding {
   abort: AbortController;
   operations: Set<Promise<unknown>>;
   release?: Promise<void>;
+  registryView?: { registry: ToolRegistry; allowedServers?: ReadonlySet<string> };
 }
 type BoundMcpWorkspace = McpWorkspaceScope & { [MCP_RUN_SCOPE]?: McpRunBinding };
 
@@ -124,6 +127,29 @@ function connectionFailureReason(error: unknown): string {
 }
 
 class McpInitializationError extends Error {}
+
+async function discoverMcpTools(
+  client: Client,
+  signal: AbortSignal,
+  timeout: number,
+): Promise<McpTool[]> {
+  const tools: McpTool[] = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  for (let page = 0; page < MAX_MCP_LIST_PAGES; page++) {
+    const result = boundedMcpResult(
+      await client.listTools(cursor ? { cursor } : undefined, { signal, timeout }),
+    );
+    tools.push(...result.tools);
+    boundedMcpResult({ tools });
+    validateMcpCursor(result.nextCursor);
+    if (!result.nextCursor) return tools;
+    if (seen.has(result.nextCursor)) break;
+    seen.add(result.nextCursor);
+    cursor = result.nextCursor;
+  }
+  throw new Error("MCP tools pagination exceeded its bounded cursor traversal");
+}
 
 interface PendingMcpConnection {
   server: string;
@@ -763,6 +789,10 @@ export class MCPManager {
   private static instance: MCPManager | null = null;
   private connections = new Map<string, MCPConnection>();
   private registeredToolsByServer = new Map<string, Set<string>>();
+  private scopedToolRegistrations = new WeakMap<
+    object,
+    { tool: McpTool; approvalConnection?: MCPConnection }
+  >();
   private desiredServerNames: Set<string> | null = null;
   /** Concurrent handshakes share only an identical server + cwd + root scope. */
   private connecting = new Map<string, PendingMcpConnection>();
@@ -1254,9 +1284,55 @@ export class MCPManager {
       config.elicitation ? { name, mode: config.elicitation } : undefined,
     );
     let connectionClosed = false;
+    const catalogAbort = new AbortController();
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    let refreshing = false;
+    let catalogDirty = false;
+    const scheduleCatalogRefresh = () => {
+      const connection = this.connections.get(key);
+      if (
+        !catalogDirty ||
+        connection?.client !== client ||
+        connectionClosed ||
+        refreshing ||
+        refreshTimer ||
+        !client.getServerCapabilities()?.tools?.listChanged
+      )
+        return;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = undefined;
+        catalogDirty = false;
+        refreshing = true;
+        const refreshSignal = AbortSignal.any([
+          catalogAbort.signal,
+          AbortSignal.timeout(timeoutMs),
+        ]);
+        void discoverMcpTools(client, refreshSignal, timeoutMs)
+          .then((tools) => {
+            if (refreshSignal.aborted || this.connections.get(key) !== connection) return;
+            this.registerDiscoveredTools(name, client, key, tools);
+            this.refreshScopedToolRegistries(connection);
+          })
+          .catch(() => {
+            if (catalogAbort.signal.aborted) return;
+            logger.warn("mcp.tool_list_refresh_failed", { server: name });
+          })
+          .finally(() => {
+            refreshing = false;
+            scheduleCatalogRefresh();
+          });
+      }, 50);
+      refreshTimer.unref();
+    };
+    client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+      catalogDirty = true;
+      scheduleCatalogRefresh();
+    });
     const priorCloseHandler = client.onclose;
     client.onclose = () => {
       connectionClosed = true;
+      if (refreshTimer) clearTimeout(refreshTimer);
+      catalogAbort.abort();
       const connection = this.connections.get(key);
       if (connection?.client === client) {
         connection.closed = true;
@@ -1302,7 +1378,7 @@ export class MCPManager {
     let timeoutHandle: NodeJS.Timeout | undefined;
     let onAbort: (() => void) | undefined;
     const attemptAbort = new AbortController();
-    const discoveredTools: McpTool[] = [];
+    let discoveredTools: McpTool[] = [];
     const priorErrorHandler = client.onerror;
     try {
       await new Promise<void>((resolve, reject) => {
@@ -1332,24 +1408,8 @@ export class MCPManager {
           await client.connect(transport, { signal: attemptAbort.signal, timeout: timeoutMs });
           logStage("initialized");
           logStage("discovering_tools");
-          if (!client.getServerCapabilities()?.tools) return;
-          let cursor: string | undefined;
-          const seen = new Set<string>();
-          for (let page = 0; page < MAX_MCP_LIST_PAGES; page += 1) {
-            const result = boundedMcpResult(
-              await client.listTools(cursor ? { cursor } : undefined, {
-                signal: attemptAbort.signal,
-                timeout: timeoutMs,
-              }),
-            );
-            discoveredTools.push(...result.tools);
-            boundedMcpResult({ tools: discoveredTools });
-            validateMcpCursor(result.nextCursor);
-            if (!result.nextCursor) break;
-            if (seen.has(result.nextCursor) || page === MAX_MCP_LIST_PAGES - 1)
-              throw new Error("MCP tools pagination exceeded its bounded cursor traversal");
-            seen.add(result.nextCursor);
-            cursor = result.nextCursor;
+          if (client.getServerCapabilities()?.tools) {
+            discoveredTools = await discoverMcpTools(client, attemptAbort.signal, timeoutMs);
           }
         })().then(resolve, reject);
       });
@@ -1404,14 +1464,15 @@ export class MCPManager {
       await client.close();
       throw connectionCancelled();
     }
-    this.connections.set(key, {
+    const connection: MCPConnection = {
       client,
       serverName: name,
       transport,
       scope,
       config,
       identity: identity.identity,
-    });
+    };
+    this.connections.set(key, connection);
     // Publish only after the entire initialization has succeeded. A cancelled
     // or timed-out tools/list cannot expose a partially initialized connection.
     try {
@@ -1431,6 +1492,7 @@ export class MCPManager {
       return;
     }
 
+    scheduleCatalogRefresh();
     logger.info("mcp.connected", { server: name });
   }
 
@@ -1444,11 +1506,28 @@ export class MCPManager {
     tools: McpTool[],
   ): void {
     const connection = this.connections.get(connectionKey);
-    if (connection) connection.tools = new Map(tools.map((tool) => [tool.name, tool]));
-
-    for (const tool of tools) {
-      const registered = buildRegisteredTool(serverName, tool, client.getServerVersion?.()?.name);
-
+    const catalog = new Map<string, McpTool>();
+    const registrations = new Map<string, { tool: McpTool; definition: RegisteredTool }>();
+    for (const incoming of tools) {
+      const prior = connection?.tools?.get(incoming.name);
+      const tool = prior && isDeepStrictEqual(prior, incoming) ? prior : incoming;
+      const definition = buildRegisteredTool(serverName, tool, client.getServerVersion?.()?.name);
+      if (registrations.has(definition.name)) throw new Error("Duplicate MCP tool registration");
+      catalog.set(tool.name, tool);
+      registrations.set(definition.name, { tool, definition });
+    }
+    // Complete the entire bounded list before swapping the catalog.
+    if (connection) connection.tools = catalog;
+    for (const { tool, definition: registered } of registrations.values()) {
+      const existing = this.toolRegistry.getTool(registered.name);
+      if (existing && existing.source !== "mcp") continue;
+      const registration = this.toolRegistry.registrationOf(registered.name);
+      if (
+        registration &&
+        !this.scopedToolRegistrations.has(registration) &&
+        isDeepStrictEqual(existing, registered)
+      )
+        continue;
       this.toolRegistry.registerTool(registered, (args, ctx) =>
         this.executeRegisteredTool(serverName, tool.name, args, ctx),
       );
@@ -1612,12 +1691,30 @@ export class MCPManager {
     );
   }
 
+  private refreshScopedToolRegistries(connection: MCPConnection): void {
+    for (const binding of this.runBindings) {
+      if (!binding.active || !binding.registryView) continue;
+      const { registry, allowedServers } = binding.registryView;
+      if (allowedServers && !allowedServers.has(connection.serverName)) continue;
+      try {
+        if (this.findConnection(connection.serverName, binding.context) === connection)
+          this.syncToolsToRegistry(registry, binding.context, allowedServers);
+      } catch {
+        logger.warn("mcp.tool_registry_refresh_failed", { server: connection.serverName });
+      }
+    }
+  }
+
   /** Refresh an engine's fork after pool discovery; retain all non-MCP tools. */
   syncToolsToRegistry(
     registry: ToolRegistry,
     workspace?: McpWorkspaceScope,
     allowedServers?: ReadonlySet<string>,
   ): void {
+    const binding = (workspace as BoundMcpWorkspace | undefined)?.[MCP_RUN_SCOPE];
+    if (binding?.manager === this && binding.active) {
+      binding.registryView = { registry, allowedServers };
+    }
     const available = new Set<string>();
     for (const serverName of this.listServers()) {
       if (allowedServers && !allowedServers.has(serverName)) continue;
@@ -1634,11 +1731,21 @@ export class MCPManager {
         const existing = registry.getTool(registered.name);
         if (existing && existing.source !== "mcp") continue;
         available.add(registered.name);
-        const expected = approved?.has(tool.name) ? conn : undefined;
+        const approvalConnection = approved?.has(tool.name) ? conn : undefined;
+        const current = registry.registrationOf(registered.name);
+        const previous = current && this.scopedToolRegistrations.get(current);
+        if (
+          previous &&
+          previous.tool === tool &&
+          previous.approvalConnection === approvalConnection
+        )
+          continue;
         registry.registerTool(registered, (args, ctx) =>
-          this.executeRegisteredTool(serverName, tool.name, args, ctx, expected),
+          this.executeRegisteredTool(serverName, tool.name, args, ctx, approvalConnection, tool),
         );
-        if (expected) toolsWithHostApproval.add(registry.registrationOf(registered.name)!);
+        const registration = registry.registrationOf(registered.name)!;
+        this.scopedToolRegistrations.set(registration, { tool, approvalConnection });
+        if (approvalConnection) toolsWithHostApproval.add(registration);
       }
     }
     for (const tool of registry.getToolDefinitions()) {
@@ -1653,6 +1760,7 @@ export class MCPManager {
     args: Record<string, unknown>,
     ctx?: ToolContext,
     expected?: MCPConnection,
+    expectedTool?: McpTool,
   ): Promise<ToolSuccess> {
     return this.connectionRequest(
       serverName,
@@ -1664,6 +1772,8 @@ export class MCPManager {
         const tool = connection.tools?.get(toolName);
         if (!tool)
           throw new Error(`MCP tool "${toolName}" is not available in the current workspace.`);
+        if (expectedTool && tool !== expectedTool && !isDeepStrictEqual(tool, expectedTool))
+          throw new Error("The MCP tool changed. Observe the available tools again.");
         const callResult = await connection.client.callTool(
           {
             name: toolName,
@@ -1778,6 +1888,8 @@ export class MCPManager {
       signal,
       workspace,
       async (conn, signal) => {
+        if (conn.client.getServerCapabilities?.()?.tools?.listChanged && !conn.tools?.has(toolName))
+          throw new Error("MCP tool is not available on the selected connection");
         // Forward the run's abort signal so a user Stop cancels an in-flight MCP
         // call promptly instead of blocking until the SDK's default request timeout.
         // (The SDK still enforces its default timeout when no signal is provided.)

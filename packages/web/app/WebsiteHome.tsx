@@ -419,6 +419,19 @@ export function WebsiteHome() {
                 网页版项目在云端运行。桌面端围绕你的本地项目工作，并提供桌面面板、扩展与自动化入口。文件和配置属于对应的工作环境，不会因为登录同一账号就自动迁移。
               </p>
             </details>
+            <details id="mac-upgrade">
+              <summary>Mac 上的旧版怎么升级到 0.12？</summary>
+              <p>
+                0.12 需要 macOS 13.5 或更高版本。从 0.10.1 或自签名候选版首次升级到 Apple
+                公证版时，请先保存草稿并退出旧版。在
+                <a href={`${repository}/releases`} target="_blank" rel="noreferrer">
+                  发布页
+                </a>
+                下载 DMG（Apple 芯片选 arm64，Intel 选不带 arm64
+                的文件），将应用拖入「应用程序」并替换旧版。 用原 macOS
+                账户打开即可读取会话和设置。使用电脑操控时，按系统提示重新授予辅助功能和录屏权限。
+              </p>
+            </details>
             <details>
               <summary>可以阅读源码或自行运行吗？</summary>
               <p>

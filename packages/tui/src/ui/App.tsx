@@ -185,6 +185,7 @@ export function App({
     }),
     [fullscreen],
   );
+  const [vimEnabled, setVimEnabled] = useState(false);
   const [input, setInput] = useState(prefill ?? "");
   const [queuedInputs, setQueuedInputs] = useState<string[]>([]);
   const entryCount = useSyncExternalStore(chatStore.subscribe, chatStore.getEntryCount);
@@ -1908,6 +1909,7 @@ export function App({
         setSessionId,
         queryGuard,
         voiceInput,
+        vimInput: { enabled: vimEnabled, set: setVimEnabled },
         addStatus,
         addMessage,
         setNextContext: (text: string) => {
@@ -2095,6 +2097,7 @@ export function App({
       setSessionId,
       currentEffort,
       voiceInput,
+      vimEnabled,
       tasks,
       clearTaskSnapshots,
       exit,
@@ -2268,6 +2271,7 @@ export function App({
         input={input}
         setInput={setInput}
         dictationRevision={dictationRevision}
+        vimEnabled={vimEnabled}
         handleSubmit={handleSubmit}
         commands={commandDefs}
         isRunning={isRunning}

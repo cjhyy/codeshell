@@ -1,3 +1,4 @@
+import { PATH_SCOPED, roomApprovalCard, useRoomApprovalReview } from "./roomApprovalReview.js";
 import { useRemoteGoalControls } from "./useRemoteGoalControls.js";
 import { RemoteTerminalChannel } from "./remoteTerminalChannel.js";
 import {
@@ -166,6 +167,7 @@ export interface RemoteApp {
   approvals: PendingApproval[];
   /** CLI rooms not being viewed that have unread output or pending approvals. */
   roomAttention?: RoomAttention[];
+  roomApprovalReview?: Omit<ReturnType<typeof useRoomApprovalReview>, "observe">;
   /** Child Sessions and controls for the selected live native child. */
   subagents?: RemoteSubagents;
   permissionMode: PermissionMode;
@@ -305,16 +307,6 @@ export type MobileSessionCreateTarget =
 /** How long a 一直等 waits for Core's deadline-free republish before it reports failure. */
 const KEEP_WAITING_ACK_MS = 15_000;
 
-const PATH_SCOPED = new Set([
-  "Read",
-  "Edit",
-  "Write",
-  "NotebookEdit",
-  "Glob",
-  "Grep",
-  "ApplyPatch",
-]);
-
 export interface RemoteAppOptions {
   /** Browser host features may observe notifications without opening a second
    * transport or changing the session/room reducer's ownership. */
@@ -425,6 +417,11 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       ) => boolean)
     | null
   >(null);
+  const {
+    observe: observeRoomReview,
+    close: closeRoomReview,
+    ...roomReview
+  } = useRoomApprovalReview(sendRef);
   const connectionGenerationRef = useRef(0);
   /** Image PUTs in flight; a lost connection aborts them so sending recovers. */
   const uploadAbortsRef = useRef(new Set<AbortController>());
@@ -1171,6 +1168,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         return;
       if (outputClient.observe(event)) return;
       observeRoomAttention(event, activeRoomIdRef.current);
+      observeRoomReview(event);
       observeSubagents(event);
       switch (event.type) {
         case "auth.ok":
@@ -1799,7 +1797,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           break;
         case "room.error": {
           const card =
-            event.approvalRequestId && sentCcApprovalsRef.current.take(event.approvalRequestId);
+            event.approvalRequestId &&
+            sentCcApprovalsRef.current.take(event.approvalRequestId, event.roomId);
           if (card) {
             // The CLI still waits for this answer: give the card back with the reason.
             if (card.roomId === activeRoomIdRef.current && event.roomId === card.roomId)
@@ -2086,49 +2085,16 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             !!event.req.modeChange?.openRequestId &&
             event.req.modeChange.openRequestId === pendingCcOpenRef.current?.requestId;
           if (event.roomId !== activeRoomIdRef.current && !forPendingOpen) break;
-          const summarized = summarizeApproval(
-            event.req.input as Record<string, unknown> | undefined,
-            undefined,
-          );
-          const hostModeCard = event.req.purpose === "room-permission-mode";
-          const risk = hostModeCard ? ("high" as const) : summarized.risk;
-          const summary =
-            hostModeCard && event.req.modeChange
-              ? `${event.req.modeChange.cwd} · ${event.req.modeChange.fromMode ?? "新打开"} → ${event.req.modeChange.toMode}`
-              : summarized.summary;
-          // AskUserQuestion is parsed in main → `askUser` carries the question +
-          // option labels. Render a choice card; the chosen label is sent back as
-          // the decision's `answer` (main bakes it into the CLI's `answers`
-          // record). CC AskUser always allows a free-text "Other", so optionsOnly
-          // stays false.
-          const askUser = event.req.askUser;
           setApprovals((prev) =>
-            prev.some((p) => p.requestId === event.req.requestId)
+            prev.some((p) => p.roomId === event.roomId && p.requestId === event.req.requestId)
               ? prev
-              : [
-                  ...prev,
-                  {
-                    requestId: event.req.requestId,
-                    roomId: event.roomId,
-                    toolName: event.req.displayName ?? event.req.toolName,
-                    description: askUser?.question ?? event.req.description ?? "",
-                    summary: askUser ? askUser.question : summary,
-                    risk,
-                    options: askUser?.options,
-                    optionsOnly: false,
-                    ...(askUser?.questions && askUser.questions.length > 1
-                      ? { questions: askUser.questions }
-                      : {}),
-                    pathScoped: PATH_SCOPED.has(event.req.toolName),
-                    ...(hostModeCard ? { purpose: "room-permission-mode" as const } : {}),
-                  },
-                ],
+              : [...prev, roomApprovalCard(event.roomId, event.req)],
           );
           break;
         }
         case "ccRoom.approvalResolved":
-          sentCcApprovalsRef.current.take(event.requestId);
-          clearApproval(event.requestId);
+          sentCcApprovalsRef.current.take(event.requestId, event.roomId);
+          clearApproval(event.requestId, { requestId: event.requestId, roomId: event.roomId });
           break;
         default:
           break;
@@ -2142,6 +2108,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       clearSessionUnread,
       clearSessionCatalog,
       observeRoomAttention,
+      observeRoomReview,
       observeSubagents,
       roomPager,
       rememberRoomMessages,
@@ -2333,6 +2300,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     onResyncNeeded: requestActiveResync,
   });
   sendRef.current = socket.send;
+  useEffect(() => {
+    if (socket.status !== "online") closeRoomReview();
+  }, [socket.status, closeRoomReview]);
   connectionGenerationRef.current = socket.connectionGeneration;
   useEffect(
     () => terminal.bind(socket.send, socket.status === "online", socket.connectionGeneration),
@@ -3011,7 +2981,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
 
   const respondCcApproval = useCallback(
     (roomId: string, requestId: string, decision: CcApprovalDecision) => {
-      const a = approvalsRef.current.find((p) => p.requestId === requestId);
+      const matches = (p: PendingApproval) => p.roomId === roomId && p.requestId === requestId;
+      const a = approvalsRef.current.find(matches);
       if (!a) return; // approve-once: already resolved
       // An unsent response never reaches the CLI, which is still waiting.
       // Keep the card so the user can retry once the connection recovers.
@@ -3020,8 +2991,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         return;
       }
       sentCcApprovalsRef.current.remember(a);
-      approvalsRef.current = approvalsRef.current.filter((p) => p.requestId !== requestId);
-      setApprovals((prev) => prev.filter((p) => p.requestId !== requestId));
+      approvalsRef.current = approvalsRef.current.filter((p) => !matches(p));
+      setApprovals((prev) => prev.filter((p) => !matches(p)));
     },
     [setNotice, socket],
   );
@@ -3304,7 +3275,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   useEffect(() => {
     if (socket.status !== "online") return;
     setLoadingKey("rooms", true);
-    socket.send({ type: "room.list" });
+    socket.send({ type: "room.list", includePendingApprovals: true });
     // Pull the disk project list on connect; main re-broadcasts room.projects.ok
     // on every disk change, so a desktop add/remove/pin reaches us live too.
     socket.send({ type: "room.projects" });
@@ -3418,6 +3389,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     activeRoomId,
     approvals,
     roomAttention,
+    roomApprovalReview: { ...roomReview, close: closeRoomReview },
     subagents,
     permissionMode,
     runtimeModels,

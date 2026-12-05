@@ -1,3 +1,4 @@
+import { translatedPoint, windowTranslation } from "./companion-layout.js";
 import type { MimiCompanionState, MimiCompanionWork } from "../../shared/mimi-companion.js";
 import type { RunOutcome } from "./computer-activity-bus.js";
 import type { CompanionNotice, CompanionOperation } from "./cua-activity-server.js";
@@ -43,10 +44,9 @@ export interface ChoreographerHost {
 // A target in a window known to be covered or closed is not drawn on: it
 // would land on whatever the user has in front.
 const trustedTarget = (event: CompanionOperation) =>
-  (event.targetSource === "native-cursor" ||
-    event.targetSource === "element" ||
-    event.targetSource === "pixel") &&
-  !event.visibility
+  event.targetSource === "native-cursor" ||
+  event.targetSource === "element" ||
+  event.targetSource === "pixel"
     ? event.target
     : undefined;
 
@@ -56,12 +56,13 @@ export class CompanionChoreographer {
   private readonly active = new Map<string, CompanionOperation>();
   private readonly captures = new Set<string>();
   private idleTimer: unknown;
-  private placed: { target?: Point; avoidRect?: Rect } = {};
+  private placed: { target?: Point; avoidRect?: Rect; windowKey?: string; operationId?: string } =
+    {};
   private current: CompanionActivity;
+  private closedCue?: string;
   private disposed = false;
   private held = new Set<string>();
   private refused?: { reason: NonNullable<MimiCompanionWork["refused"]>; timer: unknown };
-  private steps = 0;
   /** Latest tracker verdict per window, `${pid}:${windowId}`. */
   private readonly windows = new Map<string, "hidden" | "closed" | undefined>();
 
@@ -81,14 +82,18 @@ export class CompanionChoreographer {
   /** What the character should show about the work's situation. */
   get work(): MimiCompanionWork | undefined {
     const operation = this.active.get(this.current.id);
-    const key =
-      operation?.pid && operation.windowId ? `${operation.pid}:${operation.windowId}` : "";
-    const visibility = key ? this.windows.get(key) : undefined;
+    const placementWindow =
+      this.placed.operationId === this.current.id ? this.placed.windowKey : undefined;
+    const visibility =
+      this.closedCue === this.current.id
+        ? "closed"
+        : operation
+          ? this.visibilityOf(operation)
+          : placementWindow && this.windows.get(placementWindow);
     const work: MimiCompanionWork = {
       ...(this.held.size ? { held: true } : {}),
       ...(this.refused ? { refused: this.refused.reason } : {}),
       ...(visibility ? { visibility } : {}),
-      ...(this.steps ? { steps: this.steps } : {}),
     };
     return Object.keys(work).length ? work : undefined;
   }
@@ -117,37 +122,69 @@ export class CompanionChoreographer {
       this.windows.set(key, hidden);
       while (this.windows.size > 32) this.windows.delete(this.windows.keys().next().value!);
       const operation = this.active.get(this.current.id);
-      const current = operation && `${operation.pid}:${operation.windowId}` === key;
-      // The window moved (or its frame is first known): everything anchored to
-      // it moves with it, so the character and highlights stay on the work.
-      if (current && !hidden && notice.frame && !this.host.suppressed()) {
-        const from = operation.window;
-        const dx = from ? notice.frame.x - from.x : 0;
-        const dy = from ? notice.frame.y - from.y : 0;
-        const shift = <T extends { x: number; y: number }>(value?: T) =>
-          value && { ...value, x: value.x + dx, y: value.y + dy };
+      const current =
+        operation && operation.pid === notice.pid && operation.windowId === notice.windowId;
+      // A window can move while another operation or the human owns the stage.
+      // Keep every matching operation current so a resumed gesture uses the
+      // new field location. Only the visible operation moves the character.
+      for (const [id, active] of this.active) {
+        if (active.pid !== notice.pid || active.windowId !== notice.windowId) continue;
+        if (hidden) {
+          if (!was && active.action === "drag")
+            this.active.set(id, { ...active, target: undefined, avoidRect: undefined });
+          continue;
+        }
+        if (!notice.frame) continue;
+        const delta = windowTranslation(active.window, notice.frame);
+        if (active.window && delta && !delta.x && !delta.y && !was) continue;
         const moved = {
-          ...operation,
-          window: { ...notice.frame },
-          target: shift(operation.target),
-          avoidRect: shift(operation.avoidRect),
+          ...active,
+          window: notice.frame,
+          target: translatedPoint(active.target, delta),
+          avoidRect: translatedPoint(active.avoidRect, delta),
         };
-        this.active.set(operation.id, moved);
-        if (dx || dy || !from || was)
-          this.place(
-            moved.target,
-            moved.targetSource === "element" ? moved.avoidRect : this.placed.avoidRect,
-            {
-              window: moved.window,
-              element: moved.element,
-              elementFrame: moved.avoidRect,
-              appId: moved.appId,
-            },
-          );
+        this.active.set(id, moved);
+        if (id !== this.current.id || this.host.suppressed()) continue;
+        this.place(
+          moved.target,
+          moved.targetSource === "element"
+            ? moved.avoidRect
+            : translatedPoint(this.placed.avoidRect, delta),
+          {
+            window: moved.window,
+            element: moved.element,
+            elementFrame: moved.avoidRect,
+            appId: moved.appId,
+          },
+          moved,
+        );
       }
       // The window she is working in went out of sight: stay where she is
       // instead of standing on the window now in front of it.
-      if (hidden && !was && current && !this.host.suppressed()) this.place(undefined);
+      // A close can arrive after the input's end, while its last target is
+      // still placed. Clear by window so a later operation keeps its target.
+      const ownsPlacement = this.placed.windowKey === key;
+      const currentPlacement = ownsPlacement && this.placed.operationId === this.current.id;
+      if (hidden === "closed" && (current || currentPlacement)) this.closedCue = this.current.id;
+      if (
+        (hidden === "closed" && ownsPlacement) ||
+        (hidden && !was && (currentPlacement || (current && !this.host.suppressed())))
+      ) {
+        this.place(undefined);
+        // Keep the owner so an ended gesture stays hidden until its window
+        // returns, without restoring its old target afterward.
+        if (hidden === "hidden") {
+          this.placed = { windowKey: key, operationId: this.current.id };
+          this.expireCoveredPlacement();
+        }
+      } else if (notice.visibility === "moved" && currentPlacement && !operation) {
+        // A finished edit can still be settling on screen. Its old control
+        // is no longer there and there is no active input to follow.
+        this.place(undefined);
+      } else if (!hidden && was === "hidden" && currentPlacement && !operation) {
+        this.clearIdle();
+        this.placed = {};
+      }
     } else return;
     this.host.publish();
   }
@@ -160,6 +197,7 @@ export class CompanionChoreographer {
   /** The human took over: drop the current gesture and its target. */
   interrupt(id = "human"): void {
     this.clearIdle();
+    this.closedCue = undefined;
     this.current = { id, action: "idle", phase: "end", startedAt: this.host.now() };
     this.placed = {};
   }
@@ -168,12 +206,14 @@ export class CompanionChoreographer {
     if (this.disposed) return;
     if (event.phase === "update") return this.update(event);
     if (event.phase === "start") {
-      const known =
-        event.pid && event.windowId
-          ? this.windows.get(`${event.pid}:${event.windowId}`)
-          : undefined;
-      if (known && !event.visibility) event = { ...event, visibility: known };
-      this.active.set(event.id, { ...event, target: trustedTarget(event) });
+      const hidden = this.visibilityOf(event);
+      // Keep a field's window-relative location while it is covered. Pointer
+      // readings taken from the foreground are meaningful only while visible.
+      const target =
+        hidden && (event.action === "drag" || event.targetSource === "native-cursor")
+          ? undefined
+          : trustedTarget(event);
+      this.active.set(event.id, { ...event, target });
       if (event.capture) {
         this.captures.add(event.id);
         await this.host.hideForCapture();
@@ -182,25 +222,32 @@ export class CompanionChoreographer {
       // Read-only metadata probes must not erase the input target or cut off
       // the gesture that the input is still completing.
       if (event.action === "observe") return;
-      this.steps++;
       if (this.host.suppressed()) return;
       this.host.beginGesture();
       this.clearIdle();
-      // Pointer input waits for this operation's native cursor update.
-      if (event.action !== "key")
+      // An untargeted key can change the active tab or dialog. Keep the
+      // character nearby, but wait for its own cursor before placing a target.
+      if (event.action !== "key" || (target && event.targetSource === "element")) {
         this.place(
-          trustedTarget(event),
-          event.targetSource === "element" ? event.avoidRect : undefined,
+          hidden ? undefined : target,
+          !hidden && event.targetSource === "element" ? event.avoidRect : undefined,
           {
             window: event.window,
             element: event.element,
             elementFrame: event.avoidRect,
             appId: event.appId,
           },
+          event,
         );
+      } else if (this.placed.target) {
+        this.place(undefined);
+      }
       this.current = {
         id: event.id,
         action: event.action,
+        ...(event.clickVariant ? { clickVariant: event.clickVariant } : {}),
+        ...(event.valueWrite ? { valueWrite: true as const } : {}),
+        ...(event.scrollDirection ? { scrollDirection: event.scrollDirection } : {}),
         phase: "start",
         startedAt: this.host.now(),
       };
@@ -208,17 +255,14 @@ export class CompanionChoreographer {
       this.active.delete(event.id);
       this.captures.delete(event.id);
       // A failed tool call is not a failed task; the run outcome decides that.
-      if (this.current.id === event.id) this.endThenNext();
+      if (this.current.id === event.id) this.endThenNext(event.failed);
     }
     this.host.publish();
   }
 
   run(run: { sessionId: string; outcome: RunOutcome }): void {
     if (this.disposed) return;
-    if (this.active.size === 0) {
-      this.steps = 0;
-      this.held.clear();
-    }
+    if (this.active.size === 0) this.held.clear();
     if (this.host.suppressed() || run.outcome === "cancelled" || this.active.size > 0) return;
     this.clearIdle();
     const id = `run:${run.sessionId}:${this.host.now()}`;
@@ -246,53 +290,129 @@ export class CompanionChoreographer {
   private update(event: CompanionOperation): void {
     const previous = this.active.get(event.id);
     if (!previous || previous.capture || !event.target) return;
-    const key = previous.pid && previous.windowId ? `${previous.pid}:${previous.windowId}` : "";
-    if (key && this.windows.get(key)) return;
-    this.active.set(event.id, { ...previous, target: event.target, avoidRect: event.avoidRect });
+    if (this.visibilityOf(previous)) return;
+    let nextTarget = event.target;
+    if (event.targetSource === "pixel") {
+      // A hidden or resized pickup loses its geometry. Do not revive it with
+      // the old drop point. A translated window preserves the same gesture.
+      if (previous.action !== "drag" || !previous.target || !previous.window || !event.window)
+        return;
+      const target = translatedPoint(
+        event.target,
+        windowTranslation(event.window, previous.window),
+      );
+      if (!target) return;
+      nextTarget = target;
+    }
+    this.active.set(event.id, { ...previous, target: nextTarget, avoidRect: event.avoidRect });
     if (this.host.suppressed() || this.current.id !== event.id) return;
-    // Native cursor snapshots refine the existing operation's target; they
+    if (previous.action === "drag")
+      this.current = { ...this.current, dragDurationMs: event.dragDurationMs };
+    // Native cursor samples and a dispatched drag's destination refine the target; they
     // must not replay its gesture or release a capture held by another call.
     const { target, avoidRect } = this.placed;
     const retainedInput =
       event.action === "key" &&
       target &&
       avoidRect &&
-      target.x === event.target.x &&
-      target.y === event.target.y
+      target.x === nextTarget.x &&
+      target.y === nextTarget.y
         ? avoidRect
         : undefined;
-    this.place(event.target, event.avoidRect ?? retainedInput, {
-      window: previous.window,
-      element: previous.element,
-      elementFrame: previous.avoidRect,
-      appId: previous.appId,
-    });
+    this.place(
+      nextTarget,
+      event.avoidRect ?? retainedInput,
+      {
+        window: previous.window,
+        element: previous.element,
+        elementFrame: previous.avoidRect,
+        appId: previous.appId,
+      },
+      previous,
+    );
     this.host.publish();
   }
 
   /** The operation ended: the next one still running takes over at once;
    * otherwise the ended one stays current (the renderer shows it settle). */
-  private endThenNext(): void {
+  private endThenNext(failed?: boolean): void {
     this.clearIdle();
     const next = [...this.active.values()]
       .reverse()
       .find((candidate) => !candidate.capture && candidate.action !== "observe");
     if (!next) {
-      this.current = { ...this.current, phase: "end" };
+      if (failed && this.placed.operationId === this.current.id) {
+        // Keep the owner so a late window-close notice can still match this action.
+        const { windowKey, operationId } = this.placed;
+        this.place(undefined);
+        this.placed = { windowKey, operationId };
+      }
+      this.current = {
+        ...this.current,
+        phase: "end",
+        ...(failed ? { failed: true } : {}),
+      };
+      this.expireCoveredPlacement();
       return;
     }
-    this.current = { id: next.id, action: next.action, phase: "start", startedAt: this.host.now() };
-    if (!this.host.suppressed())
-      this.place(next.target, next.avoidRect, {
-        window: next.window,
-        element: next.element,
-        elementFrame: next.avoidRect,
-        appId: next.appId,
-      });
+    this.current = {
+      id: next.id,
+      action: next.action,
+      ...(next.clickVariant ? { clickVariant: next.clickVariant } : {}),
+      ...(next.valueWrite ? { valueWrite: true as const } : {}),
+      ...(next.scrollDirection ? { scrollDirection: next.scrollDirection } : {}),
+      phase: "start",
+      startedAt: this.host.now(),
+    };
+    if (!this.host.suppressed()) {
+      const hidden = this.visibilityOf(next);
+      this.place(
+        hidden ? undefined : next.target,
+        hidden ? undefined : next.avoidRect,
+        {
+          window: next.window,
+          element: next.element,
+          elementFrame: next.avoidRect,
+          appId: next.appId,
+        },
+        next,
+      );
+    }
   }
 
-  private place(point: Point | undefined, reserved?: Rect, scene?: CompanionPlacementScene): void {
-    this.placed = { target: point, avoidRect: reserved };
+  private visibilityOf(operation: CompanionOperation): CompanionOperation["visibility"] {
+    const key = `${operation.pid}:${operation.windowId}`;
+    return this.windows.has(key) ? this.windows.get(key) : operation.visibility;
+  }
+
+  private expireCoveredPlacement(): void {
+    const placement = this.placed;
+    if (
+      this.current.phase !== "end" ||
+      placement.operationId !== this.current.id ||
+      !placement.windowKey ||
+      this.windows.get(placement.windowKey) !== "hidden"
+    )
+      return;
+    // Once the input ends the native watcher can go idle before a window returns.
+    this.clearIdle();
+    this.idleTimer = this.host.setTimer(() => {
+      this.idleTimer = undefined;
+      if (this.placed !== placement) return;
+      this.placed = {};
+      this.host.publish();
+    }, RUN_END_RESET_MS);
+  }
+
+  private place(
+    point: Point | undefined,
+    reserved?: Rect,
+    scene?: CompanionPlacementScene,
+    owner?: Pick<CompanionOperation, "id" | "pid" | "windowId">,
+  ): void {
+    const windowKey =
+      point && owner?.pid && owner.windowId ? `${owner.pid}:${owner.windowId}` : undefined;
+    this.placed = { target: point, avoidRect: reserved, windowKey, operationId: owner?.id };
     this.host.place(point, reserved, scene);
   }
 
