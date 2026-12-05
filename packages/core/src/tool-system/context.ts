@@ -190,6 +190,10 @@ export interface SubAgentSpawnRequest {
 }
 
 export interface SubAgentSpawner {
+  prepareWorktree?(
+    agentId: string,
+    signal?: AbortSignal,
+  ): Promise<import("../types.js").SubAgentWorktree>;
   /**
    * Run a sub-agent synchronously. Returns its text output and the child's
    * session id. The session id equals the request's `agentId` on a cold start
@@ -224,6 +228,7 @@ export interface SubAgentSpawnResult {
   sessionId: string;
   /** Complete billed usage returned by the child Engine run. */
   usage?: TokenUsage;
+  deliveryId?: string;
 }
 
 /**

@@ -2743,6 +2743,8 @@ export class Engine {
       workspaceContext,
       permissionMode: runPermissionMode,
       modelPool: this.modelPool,
+      subAgentWorktree: this.composition.engine.sessionWorkspaces[0]?.value.subAgentWorktree,
+      recordDelivery: (...args) => this.sessionManager.recordSubAgentDelivery(...args),
       parentStream: options?.onStream,
       appendParentSubagent: (agentId, description) => {
         getSession().transcript.appendSubagent(agentId, undefined, description);

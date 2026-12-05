@@ -228,6 +228,7 @@ const expectedRuntimeExportsByPartition = {
     "reportBackgroundWorkChange",
     "cancelBackgroundWorkForUI",
     "findActiveBackgroundJobForExternalSession",
+    "readBackgroundJobDelivery",
     "markBackgroundJobInterruptedForUI",
     "dropBackgroundJobHistoryForSession",
     "BackgroundContinuationController",

@@ -132,6 +132,7 @@ export interface AgentMessage {
   lastHeartbeat?: number;
   text?: string;
   error?: string;
+  delivery?: { childSessionId: string; id: string };
   startedAt: number;
   endedAt?: number;
   /** Tool calls made by this subagent, in arrival order. */
