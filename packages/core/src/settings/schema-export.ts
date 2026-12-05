@@ -11,9 +11,9 @@
  * write it explicitly during startup as a best-effort editor aid.
  */
 
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { zodToJsonSchema } from "zod-to-json-schema";
+import { writeFileAtomic } from "../utils/file-mutex.js";
 import { SettingsSchema } from "./schema.js";
 
 /**
@@ -26,15 +26,10 @@ export function settingsJsonSchema(): Record<string, unknown> {
 }
 
 /**
- * Write the schema to `<dir>/settings.schema.json` using the same atomic
- * tmp-file + rename dance as SettingsManager.atomicWriteJson, so a concurrent
- * reader never sees a half-written file. Returns the absolute output path.
+ * Atomically write the schema to `<dir>/settings.schema.json` and return its path.
  */
 export function writeSettingsSchemaFile(dir: string): string {
   const out = join(dir, "settings.schema.json");
-  mkdirSync(dirname(out), { recursive: true });
-  const tmp = `${out}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, JSON.stringify(settingsJsonSchema(), null, 2), "utf-8");
-  renameSync(tmp, out);
+  writeFileAtomic(out, JSON.stringify(settingsJsonSchema(), null, 2));
   return out;
 }

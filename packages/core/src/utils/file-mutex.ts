@@ -20,8 +20,17 @@
  * means a writer that creates the file for the first time is still serialized.
  */
 
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import {
+  closeSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  openSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { readBoundedRegularFile } from "./bounded-file.js";
 import { lockSync } from "./lockfile.js";
@@ -147,17 +156,43 @@ export function replaceFileAtomically(tmp: string, target: string): void {
   }
 }
 
-/** Stage to a unique temp file, then rename — never a partially written target. */
-export function writeFileAtomic(file: string, contents: string, mode?: number): void {
-  mkdirSync(dirname(file), { recursive: true });
-  // Unique per writer: a shared `.tmp` name lets two writers clobber each
-  // other's staging file even while both hold different locks.
-  const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+export interface AtomicWriteOptions {
+  mode?: number;
+  /** Fail with EEXIST if the destination is already present. */
+  exclusive?: boolean;
+  /** Set false when the caller creates and validates its own parent directory. */
+  createParent?: boolean;
+}
+
+/** Publish the completed contents with a single filesystem operation. */
+export function writeFileAtomic(
+  file: string,
+  contents: string | Uint8Array,
+  options?: number | AtomicWriteOptions,
+): void {
+  const {
+    mode,
+    exclusive,
+    createParent = true,
+  } = typeof options === "number" ? { mode: options } : (options ?? {});
+  const parent = dirname(file);
+  if (createParent) mkdirSync(parent, { recursive: true });
+  const temporary = join(parent, `.${randomUUID()}.tmp`);
+  const fd = openSync(temporary, "wx", mode);
   try {
-    writeFileSync(tmp, contents, mode === undefined ? "utf-8" : { encoding: "utf-8", mode });
-    replaceFileAtomically(tmp, file);
+    try {
+      writeFileSync(fd, contents, "utf8");
+    } finally {
+      closeSync(fd);
+    }
+    if (exclusive) linkSync(temporary, file);
+    else replaceFileAtomically(temporary, file);
   } finally {
-    rmSync(tmp, { force: true });
+    try {
+      rmSync(temporary, { force: true });
+    } catch {
+      // Cleanup must preserve the original error or the successful publication.
+    }
   }
 }
 

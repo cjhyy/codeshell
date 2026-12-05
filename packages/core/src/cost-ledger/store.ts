@@ -1,14 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import {
-  existsSync,
-  linkSync,
-  opendirSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-  type Dir,
-} from "node:fs";
+import { existsSync, opendirSync, type Dir } from "node:fs";
 import { join, resolve } from "node:path";
+import { writeFileAtomic } from "../utils/file-mutex.js";
 import type { StorageDatabase } from "../storage/driver.js";
 import type { TokenUsage } from "../types.js";
 import type { UsageOwner } from "./context.js";
@@ -662,34 +655,17 @@ export class UsageLedger {
   private persist(receipt: UsageReceipt, exclusive = false): "written" | "exists" | "failed" {
     if (!this.root) return "written";
     const location = receiptDirectory(this.root, receipt.sessionId);
-    const temporary = join(location.directory, `.${receipt.requestId}.${randomUUID()}.tmp`);
     try {
       ensureReceiptDirectory(location);
       const raw = JSON.stringify(receipt);
       if (Buffer.byteLength(raw) > MAX_RECEIPT_BYTES)
         throw new Error("Usage receipt exceeds limit");
-      writeFileSync(temporary, raw, { mode: 0o600, flag: "wx" });
       const target = join(location.directory, `${receipt.requestId}.json`);
-      if (exclusive) {
-        linkSync(temporary, target);
-        unlinkSync(temporary);
-      } else renameSync(temporary, target);
+      writeFileAtomic(target, raw, { mode: 0o600, exclusive, createParent: false });
       return "written";
     } catch (error) {
-      if (exclusive && (error as NodeJS.ErrnoException).code === "EEXIST") {
-        try {
-          unlinkSync(temporary);
-        } catch {
-          /* Already removed. */
-        }
-        return "exists";
-      }
+      if (exclusive && (error as NodeJS.ErrnoException).code === "EEXIST") return "exists";
       this.persistenceErrors++;
-      try {
-        unlinkSync(temporary);
-      } catch {
-        /* May not have been created. */
-      }
       return "failed";
     }
   }

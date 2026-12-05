@@ -13,7 +13,6 @@
 import {
   mkdirSync,
   existsSync,
-  writeFileSync,
   appendFileSync,
   closeSync,
   chmodSync,
@@ -23,14 +22,13 @@ import {
   fstatSync,
   openSync,
   readSync,
-  renameSync,
   rmSync,
   lstatSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { randomUUID } from "node:crypto";
 import { readBoundedRegularFile } from "../utils/bounded-file.js";
+import { writeFileAtomic } from "../utils/file-mutex.js";
 import type { RunStore } from "./RunStore.js";
 import { assertSafeRunFileId, assertSafeRunId } from "./ids.js";
 import type {
@@ -90,16 +88,7 @@ export class FileRunStore implements RunStore {
     if (Buffer.byteLength(serialized, "utf8") > MAX_RUN_JSON_BYTES) {
       throw new Error(`Run JSON exceeds ${MAX_RUN_JSON_BYTES} bytes`);
     }
-    const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
-    try {
-      writeFileSync(tmp, serialized, { encoding: "utf-8", mode: 0o600, flag: "wx" });
-      // Atomic rename — prevents partial writes on crash
-      renameSync(tmp, filePath);
-    } catch (err) {
-      // Don't leave a dangling .tmp behind on a failed write/rename.
-      rmSync(tmp, { force: true });
-      throw err;
-    }
+    writeFileAtomic(filePath, serialized, { mode: 0o600, createParent: false });
   }
 
   private readJson<T>(filePath: string): T | null {

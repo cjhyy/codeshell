@@ -6,6 +6,7 @@
  * consumers should import from `@cjhyy/code-shell-core` instead.
  */
 
+export { writeFileAtomic, type AtomicWriteOptions } from "./utils/file-mutex.js";
 export { composeRunSystemPrompt } from "./engine/run-context.js";
 export {
   ModelTraceStore,
@@ -69,7 +70,11 @@ export {
   type MemoryOrchestratorOptions,
 } from "./services/memory-orchestrator.js";
 export { auxCachedRequest } from "./llm/aux-prompt-cache.js";
-export { MEMORY_CLOSURE_IDLE_MS, planMemoryClosure, withMemoryClosureLease } from "./services/memory-closure.js";
+export {
+  MEMORY_CLOSURE_IDLE_MS,
+  planMemoryClosure,
+  withMemoryClosureLease,
+} from "./services/memory-closure.js";
 // Engine context stays on local disk; remote clients and exports leave it out.
 export {
   isContextEvent,
