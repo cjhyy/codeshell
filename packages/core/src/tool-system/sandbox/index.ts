@@ -30,6 +30,14 @@ export interface SandboxConfig {
   writableRoots: string[];
   deniedReads: string[];
   network: SandboxNetworkPolicy;
+  profile?: "offline-shell";
+}
+
+/** Reapply the profile after combining settings with a per-run mode. */
+export function enforceSandboxProfile(config: SandboxConfig): SandboxConfig {
+  return config.profile === "offline-shell"
+    ? { ...config, mode: config.mode === "off" ? "auto" : config.mode, network: "deny" }
+    : config;
 }
 
 export interface SandboxBackend {
@@ -199,11 +207,12 @@ export async function resolveSandboxBackend(
   config: SandboxConfig,
   cwd: string,
 ): Promise<SandboxBackend> {
-  const expanded = expandConfig(config, cwd);
+  const policy = enforceSandboxProfile(config);
+  const expanded = expandConfig(policy, cwd);
   const caps = detectSandboxCapabilities();
 
   let chosen: "off" | "seatbelt" | "bwrap";
-  switch (config.mode) {
+  switch (policy.mode) {
     case "off":
       chosen = "off";
       break;
@@ -233,6 +242,12 @@ export async function resolveSandboxBackend(
       if (caps.seatbelt) chosen = "seatbelt";
       else if (caps.bwrap) chosen = "bwrap";
       else {
+        if (policy.profile === "offline-shell")
+          throw new SandboxUnavailableError(
+            "auto",
+            process.platform,
+            "The offline shell profile requires an available OS sandbox.",
+          );
         chosen = "off";
         warnAutoDowngrade();
       }
