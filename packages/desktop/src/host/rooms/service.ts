@@ -97,7 +97,7 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
   return {
     history,
     async workbench(
-      action: Extract<WorkbenchRoomCall, { op: "list" | "create" | "send" | "respond" }> |
+      action: Extract<WorkbenchRoomCall, { op: "list" | "create" | "send" | "respond" | "takeOver" }> |
         { op: "open" | "settings" | "close" | "end"; roomId: string },
       document: import("./workbench.js").RoomDocument,
       signal: AbortSignal,

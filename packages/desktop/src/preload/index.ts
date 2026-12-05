@@ -1844,12 +1844,6 @@ contextBridge.exposeInMainWorld("codeshell", {
       kind: "claude-code" | "codex",
       source?: { jobId: string; sourceSessionId: string },
     ) => ipcRenderer.invoke("ccRoom:openLinkedSession", externalSessionId, cwd, kind, source),
-    takeOverLinkedSession: (
-      roomId: string,
-      externalSessionId: string,
-      cwd: string,
-      kind: "claude-code" | "codex",
-    ) => ipcRenderer.invoke("ccRoom:takeOverLinkedSession", roomId, externalSessionId, cwd, kind),
     subscribeTranscript: (
       roomId: string,
       cwd: string,
