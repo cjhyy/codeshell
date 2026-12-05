@@ -6,7 +6,13 @@ import { backgroundShellManager } from "../runtime/background-shell.js";
 import { backgroundWaitRef } from "../runtime/background-wait.js";
 import { BackgroundParkLedger } from "../session/background-park-ledger.js";
 import { createFakeEngine } from "../testing/create-fake-engine.js";
-import { NotificationQueue } from "../tool-system/builtin/agent-notifications.js";
+import {
+  NotificationQueue,
+  notificationQueue,
+} from "../tool-system/builtin/agent-notifications.js";
+import { asyncAgentRegistry } from "../tool-system/builtin/agent-registry.js";
+import { backgroundJobRegistry } from "../tool-system/builtin/background-jobs.js";
+import { waitBackgroundTool } from "../tool-system/builtin/background-wait.js";
 import { BackgroundParkHost } from "./background-park.js";
 import { wakeSessionForBackgroundResults } from "./background-result-wakeup.js";
 import { ChatSessionManager } from "./chat-session-manager.js";
@@ -242,6 +248,100 @@ test("the host wakes exactly once with the selected receipt and retains unrelate
   } finally {
     host.close();
     await backgroundShellManager.killSession(sessionId);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a mixed wait survives a cold start after the registered owners finish", async () => {
+  const { root } = createFixture();
+  const persistence = {
+    fileForSession: (id: string) => join(root, id, "pending.json"),
+    listSessionIds: () => [sessionId],
+  };
+  const wakeups: string[] = [];
+  const host = new BackgroundParkHost(root, notificationQueue, (id) => wakeups.push(id));
+  const coldMailbox = new NotificationQueue();
+  const cold = new BackgroundParkHost(root, coldMailbox, (id) => wakeups.push(id));
+  notificationQueue.reset();
+  notificationQueue.attachPersistence(persistence);
+  try {
+    asyncAgentRegistry.register({
+      agentId: "parked-child",
+      sessionId,
+      description: "child",
+      observeOnly: true,
+      status: "running",
+      startedAt: Date.now(),
+      abort: () => {},
+    });
+    backgroundJobRegistry.start("parked-job", sessionId, "movie", {
+      kind: "video",
+      observeOnly: true,
+    });
+    const childRef = asyncAgentRegistry.waitRef("parked-child", sessionId)!;
+    const jobRef = backgroundJobRegistry.waitRef("parked-job", sessionId)!;
+    let activate: (() => boolean) | undefined;
+    const args = {
+      targets: [childRef, jobRef].map((work_ref) => ({ work_ref, until: "terminal" })),
+      match: "all",
+      mode: "park",
+      timeout_ms: 5_000,
+    };
+    const context = {
+      cwd: root,
+      sessionId,
+      originClientMessageId: origin,
+      armBackgroundPark: (request: Parameters<ReturnType<typeof host.prepare>>[0]) => {
+        const armed = host.prepare(sessionId, origin)(request);
+        activate = armed?.activate;
+        return armed?.id;
+      },
+    };
+    expect(
+      JSON.parse(await waitBackgroundTool(args, { ...context, sessionId: "different" })),
+    ).toEqual({ status: "unavailable" });
+    expect(activate).toBeUndefined();
+    expect(JSON.parse(await waitBackgroundTool(args, context)).status).toBe("parked");
+    expect(activate?.()).toBe(true);
+    host.update(sessionId);
+    expect(host.status(sessionId)).toBe("waiting");
+
+    asyncAgentRegistry.markCompleted("parked-child", "child result");
+    host.update(sessionId);
+    expect(host.status(sessionId)).toBe("waiting");
+    backgroundJobRegistry.finish("parked-job", { status: "failed", finalText: "render refused" });
+    expect(notificationQueue.hasPendingDelivery(sessionId)).toBe(false);
+    expect(notificationQueue.drainAll(sessionId)).toEqual([]);
+    host.close();
+    notificationQueue.attachPersistence(null);
+    notificationQueue.reset();
+    asyncAgentRegistry.reset();
+    backgroundJobRegistry.reset();
+
+    coldMailbox.attachPersistence(persistence);
+    expect(coldMailbox.restorePersistedSessions()).toEqual([]);
+    cold.update(sessionId);
+    expect(wakeups).toEqual([sessionId]);
+    const claim = cold.claim(sessionId, root)!;
+    expect(claim.message).toContain(
+      JSON.stringify({
+        status: "satisfied",
+        targets: [
+          { work_ref: childRef, status: "completed" },
+          { work_ref: jobRef, status: "failed" },
+        ],
+      }),
+    );
+    expect(claim.begin()).toBe(true);
+    claim.accept();
+    expect(cold.claim(sessionId, root)).toBeUndefined();
+  } finally {
+    host.close();
+    cold.close();
+    notificationQueue.attachPersistence(null);
+    notificationQueue.reset();
+    asyncAgentRegistry.reset();
+    backgroundJobRegistry.reset();
     rmSync(root, { recursive: true, force: true });
   }
 });

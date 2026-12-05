@@ -296,3 +296,41 @@ test("unsupported waits and over-budget requests fail without subscribing", asyn
   expect(await run({ timeout_ms: 10_001 })).toEqual({ status: "invalid_request" });
   expect(await run({ targets: Array(17).fill(target) })).toEqual({ status: "invalid_request" });
 });
+
+test("an unconfirmed observed job cancellation cannot satisfy either wait mode", async () => {
+  notificationQueue.reset(sessionId);
+  const id = "unconfirmed-cancellation";
+  backgroundJobRegistry.start(id, sessionId, "fixture", {
+    kind: "drive-agent",
+    observeOnly: true,
+    abort: async () => {
+      throw new Error("no owner confirmation");
+    },
+  });
+  const reference = backgroundJobRegistry.waitRef(id, sessionId)!;
+  expect(await backgroundJobRegistry.cancel(id)).toBe(true);
+  expect(notificationQueue.observedResult(sessionId, reference)).toBeUndefined();
+  expect(await wait([reference])).toEqual({
+    status: "unavailable",
+    targets: [{ work_ref: reference, status: "unavailable" }],
+  });
+  const result = await waitBackgroundTool(
+    {
+      targets: [{ work_ref: reference, until: "terminal" }],
+      mode: "park",
+      match: "all",
+      timeout_ms: 1000,
+    },
+    {
+      ...ctx,
+      originClientMessageId: "origin",
+      armBackgroundPark: () => {
+        throw new Error("must not park for a terminal unknown");
+      },
+    },
+  );
+  expect(JSON.parse(result)).toEqual({
+    status: "unavailable",
+    targets: [{ work_ref: reference, status: "unavailable" }],
+  });
+});

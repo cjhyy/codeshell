@@ -15,6 +15,7 @@
  * "no video provider configured" message) rather than half-working.
  */
 
+import { randomUUID } from "node:crypto";
 import { writeFile, mkdir } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import type { ToolDefinition } from "../../types.js";
@@ -110,6 +111,12 @@ export const generateVideoToolDef: ToolDefinition = {
   inputSchema: {
     type: "object",
     properties: {
+      background_behavior: {
+        type: "string",
+        enum: ["observe_only"],
+        description:
+          "Record the local job result for WaitBackground without an automatic follow-up.",
+      },
       prompt: { type: "string", description: "Description of the video to generate" },
       provider: {
         type: "string",
@@ -322,6 +329,10 @@ export async function generateVideoTool(
   }
   const cwd = ctx?.cwd ?? process.cwd();
   const sessionId = ctx?.sessionId;
+  const observeOnly = args.background_behavior === "observe_only";
+  if (observeOnly && !sessionId) {
+    return "Error: GenerateVideo background_behavior=observe_only requires an owning session.";
+  }
   const preferKind = typeof args.provider === "string" && args.provider ? args.provider : undefined;
   const overrideModel = typeof args.model === "string" && args.model ? args.model : undefined;
   const image =
@@ -402,7 +413,7 @@ export async function generateVideoTool(
   // engine anymore; its completion notification wakes the idle session (server
   // maybeWakeIdleSession). The registry is keyed by the fal jobId namespaced so
   // two providers can't collide.
-  const jobKey = `video-${jobId}`;
+  const jobKey = observeOnly ? `video-${randomUUID()}` : `video-${jobId}`;
   const promptPreview = prompt.length > 80 ? `${prompt.slice(0, 80)}…` : prompt;
   const controller = new AbortController();
   let abortKind: "cancelled" | "timeout" | undefined;
@@ -413,7 +424,7 @@ export async function generateVideoTool(
   };
   const onTurnAbort = (): void => abortTask("cancelled");
   if (ctx?.signal?.aborted) onTurnAbort();
-  else ctx?.signal?.addEventListener("abort", onTurnAbort, { once: true });
+  else if (!observeOnly) ctx?.signal?.addEventListener("abort", onTurnAbort, { once: true });
   const totalTimer = setTimeout(() => abortTask("timeout"), maxPollMs);
   const polling = pollToCompletion(
     adapter,
@@ -427,9 +438,12 @@ export async function generateVideoTool(
     () => abortKind,
     maxPollMs,
     requestTimeoutMs,
+    observeOnly,
   );
   backgroundJobRegistry.start(jobKey, sessionId ?? "", `生成视频中:${promptPreview}`, {
     kind: "video",
+    observeOnly,
+    originClientMessageId: ctx?.originClientMessageId,
     abort: async () => {
       abortTask("cancelled");
       return await polling;
@@ -444,7 +458,7 @@ export async function generateVideoTool(
       clearTimeout(totalTimer);
       ctx?.signal?.removeEventListener("abort", onTurnAbort);
     });
-  ctx?.runYield?.request("background_notification");
+  if (!observeOnly) ctx?.runYield?.request("background_notification");
 
   const workRef = backgroundJobRegistry.waitRef(jobKey, sessionId);
   return [
@@ -453,8 +467,14 @@ export async function generateVideoTool(
     ...(workRef ? [`work_ref: ${workRef}`] : []),
     `prompt: ${prompt}`,
     ``,
-    `It will be saved into .code-shell/generated_videos/ and you'll be notified automatically when it finishes.`,
-    `If you have no other work right now, END YOUR TURN — the system wakes you when the video is ready. NEVER run \`sleep\` or poll the provider yourself.`,
+    ...(observeOnly
+      ? [
+          "The file will be saved into .code-shell/generated_videos/. Continue independent work or use WaitBackground with the work_ref.",
+        ]
+      : [
+          "It will be saved into .code-shell/generated_videos/ and you'll be notified automatically when it finishes.",
+          "If you have no other work right now, END YOUR TURN — the system wakes you when the video is ready. NEVER run \`sleep\` or poll the provider yourself.",
+        ]),
   ].join("\n");
 }
 
@@ -470,13 +490,17 @@ async function pollToCompletion(
   getAbortKind: () => "cancelled" | "timeout" | undefined,
   totalTimeoutMs: number,
   perRequestTimeoutMs: number,
+  observeOnly: boolean,
 ): Promise<BackgroundJobOutcome> {
+  const notify: (...args: Parameters<typeof notifyVideo>) => void = observeOnly
+    ? () => {}
+    : notifyVideo;
   let knownVideoUrl: string | undefined;
 
   const retainedUrlOutcome = (): BackgroundJobOutcome | undefined => {
     if (!knownVideoUrl) return undefined;
     const msg = `Video rendered successfully, but the local download did not finish. Download it from ${knownVideoUrl}`;
-    notifyVideo(sessionId, "completed", prompt, undefined, undefined, knownVideoUrl);
+    notify(sessionId, "completed", prompt, undefined, undefined, knownVideoUrl);
     return { status: "completed", finalText: msg };
   };
 
@@ -487,11 +511,11 @@ async function pollToCompletion(
     }
     if (getAbortKind() === "timeout") {
       const msg = `video job ${jobId} timed out after ${Math.round(totalTimeoutMs / 1000)}s`;
-      notifyVideo(sessionId, "failed", prompt, undefined, msg);
+      notify(sessionId, "failed", prompt, undefined, msg);
       return { status: "failed", finalText: msg };
     }
     const msg = "Local waiting stopped; the remote service may still be rendering the video.";
-    notifyVideo(sessionId, "cancelled", prompt, undefined, msg);
+    notify(sessionId, "cancelled", prompt, undefined, msg);
     return { status: "cancelled", finalText: msg };
   };
 
@@ -505,11 +529,11 @@ async function pollToCompletion(
       );
       if (signal.aborted) return abortOutcome();
       if (!res.ok) {
-        notifyVideo(sessionId, "failed", prompt, undefined, res.error);
+        notify(sessionId, "failed", prompt, undefined, res.error);
         return { status: "failed", finalText: res.error };
       }
       if (res.status === "failed") {
-        notifyVideo(sessionId, "failed", prompt, undefined, res.error);
+        notify(sessionId, "failed", prompt, undefined, res.error);
         return { status: "failed", finalText: res.error };
       }
       if (res.status === "succeeded") {
@@ -536,7 +560,7 @@ async function pollToCompletion(
     if (!dl.ok) {
       const retained = retainedUrlOutcome();
       if (retained) return retained;
-      notifyVideo(sessionId, "failed", prompt, undefined, dl.error);
+      notify(sessionId, "failed", prompt, undefined, dl.error);
       return { status: "failed", finalText: dl.error };
     }
     knownVideoUrl = dl.url ?? knownVideoUrl;
@@ -545,13 +569,16 @@ async function pollToCompletion(
     if (signal.aborted) return abortOutcome();
     const path = join(dir, `${Date.now()}.${dl.ext || "mp4"}`);
     await writeFile(path, dl.bytes, { signal });
-    notifyVideo(sessionId, "completed", prompt, path, undefined, knownVideoUrl);
-    return { status: "completed", finalText: path };
+    notify(sessionId, "completed", prompt, path, undefined, knownVideoUrl);
+    return {
+      status: "completed",
+      finalText: observeOnly && knownVideoUrl ? `${path} (source URL: ${knownVideoUrl})` : path,
+    };
   } catch (err) {
     const retained = retainedUrlOutcome();
     if (retained) return retained;
     if (signal.aborted) return abortOutcome();
-    notifyVideo(sessionId, "failed", prompt, undefined, (err as Error).message);
+    notify(sessionId, "failed", prompt, undefined, (err as Error).message);
     return { status: "failed", finalText: (err as Error).message };
   }
 }

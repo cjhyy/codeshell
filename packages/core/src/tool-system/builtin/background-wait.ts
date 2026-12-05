@@ -27,7 +27,7 @@ export const waitBackgroundToolDef: ToolDefinition = {
     "to 10 seconds for all or any of the specified references to reach a terminal state. Pass the " +
     "exact work_ref from a launch receipt or action=list. A satisfied wait can include failures " +
     "or cancellations. Timing out or stopping the wait does not stop the work. On a supported " +
-    "interactive host, park can wait up to one hour for Shell work launched with observe_only.",
+    "interactive host, park can wait up to one hour for work launched with observe_only.",
   inputSchema: {
     type: "object",
     properties: {
@@ -85,6 +85,33 @@ function currentTarget(
   if (kind === "shell") return shells.waitSnapshot(id, sessionId);
   const entry = kind === "subagent" ? asyncAgentRegistry.get(id) : backgroundJobRegistry.get(id);
   return ownedSnapshot(kind, id, entry, sessionId);
+}
+
+function isObservedOwner(
+  { kind, id }: NonNullable<ReturnType<typeof readBackgroundWaitRef>>,
+  ref: string,
+  sessionId: string,
+  shells: typeof backgroundShellManager,
+): boolean {
+  if (kind === "shell") return shells.isObservedWait(id, sessionId, ref);
+  const entry = kind === "subagent" ? asyncAgentRegistry.get(id) : backgroundJobRegistry.get(id);
+  return (
+    entry?.sessionId === sessionId &&
+    entry.observeOnly === true &&
+    backgroundWaitRef(kind, id, entry) === ref
+  );
+}
+
+/** The host can establish liveness from its own registry. Terminal proof comes
+ * from the persisted receipt, even if the owner is still in memory. */
+export function readLiveObservedBackgroundWait(
+  sessionId: string,
+  ref: string,
+): BackgroundWaitSnapshot | undefined {
+  const target = readBackgroundWaitRef(ref);
+  if (!target || !isObservedOwner(target, ref, sessionId, backgroundShellManager)) return;
+  const current = currentTarget(target.kind, target.id, sessionId, backgroundShellManager);
+  return current?.status === "running" ? current : undefined;
 }
 
 function listTargets(sessionId: string, shells: typeof backgroundShellManager) {
@@ -157,10 +184,9 @@ export async function waitBackgroundTool(
   }
   const readTarget = (
     ref: string,
-    { kind, id }: NonNullable<ReturnType<typeof readBackgroundWaitRef>>,
+    target: NonNullable<ReturnType<typeof readBackgroundWaitRef>>,
   ) => {
-    const current = currentTarget(kind, id, sessionId, shells);
-    if (current?.work_ref === ref) return current;
+    const current = currentTarget(target.kind, target.id, sessionId, shells);
     const receipt = notificationQueue.observedResult(sessionId, ref)?.payload;
     if (receipt) {
       return {
@@ -169,6 +195,16 @@ export async function waitBackgroundTool(
         ...(receipt.exitCode !== undefined ? { exit_code: receipt.exitCode } : {}),
         ...(receipt.signal ? { signal: receipt.signal } : {}),
       };
+    }
+    if (current?.work_ref === ref) {
+      if (
+        current.status !== "running" &&
+        (target.kind !== "shell" || mode === "park") &&
+        isObservedOwner(target, ref, sessionId, shells)
+      ) {
+        return { work_ref: ref, status: "unavailable" as const };
+      }
+      return current;
     }
   };
   const snapshot = () =>
@@ -190,9 +226,8 @@ export async function waitBackgroundTool(
       ctx.signal?.aborted ||
       Array.from(references).some(
         ([ref, target]) =>
-          target.kind !== "shell" ||
-          (!shells.isObservedWait(target.id, sessionId, ref) &&
-            !notificationQueue.observedResult(sessionId, ref)),
+          !isObservedOwner(target, ref, sessionId, shells) &&
+          !notificationQueue.observedResult(sessionId, ref),
       )
     )
       return JSON.stringify({ status: "unsupported", mode });
