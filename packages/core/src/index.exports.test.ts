@@ -209,6 +209,7 @@ const expectedRuntimeExportsByPartition = {
     "bindCronToRunManager",
     "isCronExpression",
     "parseCronExpression",
+    "parsePluginAutomationInput",
     "nextCronTime",
     "validateSchedule",
     "validateJobTiming",

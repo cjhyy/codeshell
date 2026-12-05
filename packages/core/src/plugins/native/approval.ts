@@ -222,6 +222,7 @@ export function approvePlugin(target: string, beforeCommit?: () => void): Plugin
 const hostCapabilityFields = {
   notifications: "approvedNativeNotificationDigest",
   external: "approvedNativeExternalDigest",
+  automations: "approvedNativeAutomationDigest",
 } as const;
 export type NativePluginHostCapability = keyof typeof hostCapabilityFields;
 
@@ -302,6 +303,7 @@ export function revokePlugin(target: string, beforeCommit?: () => void): PluginA
             "approvedContentDigest",
             "approvedNativeNotificationDigest",
             "approvedNativeExternalDigest",
+            "approvedNativeAutomationDigest",
           ] as const) {
             if (entry[field] !== undefined) {
               delete entry[field];

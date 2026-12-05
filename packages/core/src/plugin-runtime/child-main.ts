@@ -11,7 +11,11 @@
 import { join } from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { pathToFileURL } from "node:url";
-import type { PluginContext, PluginHostCapabilities } from "../plugin-sdk.js";
+import type {
+  PluginAutomationSummary,
+  PluginContext,
+  PluginHostCapabilities,
+} from "../plugin-sdk.js";
 import {
   DEFAULT_HOOK_TIMEOUT_MS,
   DEFAULT_TOOL_TIMEOUT_MS,
@@ -62,7 +66,7 @@ let background: { controller: AbortController; started: Promise<unknown[]> } | u
 let leaving = false;
 let hostCapabilities: readonly PluginHostCapability[] = [];
 let nextHostCall = 0;
-const hostCalls = new Map<number, (error?: string) => void>();
+const hostCalls = new Map<number, (error?: string, result?: unknown) => void>();
 const invocation = new AsyncLocalStorage<number>();
 
 function send(message: PluginToWorkerMessage): void {
@@ -70,27 +74,31 @@ function send(message: PluginToWorkerMessage): void {
   if (process.connected) process.send?.(message);
 }
 
-function hostCall(capability: PluginHostCapability, method: string, input: unknown): Promise<void> {
+function hostCall<T = void>(
+  capability: PluginHostCapability,
+  method: string,
+  input: unknown,
+): Promise<T> {
   const invocationId = invocation.getStore();
   const signal = (invocationId === undefined ? background?.controller : running.get(invocationId))
     ?.signal;
   if (!hostCapabilities.includes(capability) || !signal || signal.aborted)
     return Promise.reject(new PluginError("PERMISSION_DENIED", "Host capability is unavailable"));
-  if (capability === "external" && invocationId === undefined)
+  if (capability !== "notifications" && invocationId === undefined)
     return Promise.reject(
-      new PluginError("SESSION_REQUIRED", "External actions require a running tool"),
+      new PluginError("SESSION_REQUIRED", "This Host action requires a running tool"),
     );
   if (hostCalls.size >= 16 || !fitsPluginMessage(input))
     return Promise.reject(new PluginError("RATE_LIMITED", "Too many pending Host calls"));
   return new Promise((resolve, reject) => {
     const id = ++nextHostCall;
     const abort = () => finish("CANCELLED");
-    const finish = (error?: string) => {
+    const finish = (error?: string, result?: unknown) => {
       if (!hostCalls.delete(id)) return;
       signal.removeEventListener("abort", abort);
       if (error)
         reject(new PluginError(error, "Host action was refused or could not be confirmed"));
-      else resolve();
+      else resolve(result as T);
     };
     hostCalls.set(id, finish);
     signal.addEventListener("abort", abort, { once: true });
@@ -103,6 +111,10 @@ const hostProviders: PluginHostCapabilities = {
   external: Object.freeze({
     openUrl: (input) => hostCall("external", "openUrl", input),
     revealPath: (input) => hostCall("external", "revealPath", input),
+  }),
+  automations: Object.freeze({
+    list: () => hostCall<PluginAutomationSummary[]>("automations", "list", {}),
+    create: (input) => hostCall<PluginAutomationSummary>("automations", "create", input),
   }),
 };
 
@@ -481,7 +493,7 @@ process.on("message", (raw: WorkerToPluginMessage) => {
       send({ t: "pong", id: raw.id });
       break;
     case "host-call-result":
-      hostCalls.get(raw.id)?.(raw.error);
+      hostCalls.get(raw.id)?.(raw.error, raw.result);
       break;
   }
 });

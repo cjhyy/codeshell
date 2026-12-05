@@ -27,6 +27,7 @@ import { writeFileAtomic } from "../utils/file-mutex.js";
 import { buildSandboxEnv, groupAlive, killProcessGroup } from "../runtime/spawn-common.js";
 import { nativePluginHostCapabilityGranted } from "../plugins/native/approval.js";
 import type { PluginHostAuthority } from "./host-authority.js";
+import { preparePluginAutomationCall } from "./automation-host-action.js";
 import {
   approvePluginExternalAction,
   type PluginInvocationHostContext,
@@ -130,7 +131,7 @@ interface PendingCall {
   sent: boolean;
   hostContext?: PluginInvocationHostContext;
   hostLifetime?: AbortController;
-  externalPending?: boolean;
+  sessionActionPending?: boolean;
 }
 
 function defaultEntry(): string {
@@ -478,6 +479,7 @@ export class PluginProcess {
     const { installKey, hostGrant } = this.spec;
     const host = this.options.callHost;
     let error: string | undefined;
+    let result: unknown;
     try {
       if (
         !host ||
@@ -499,14 +501,17 @@ export class PluginProcess {
           method: "send",
           input: raw.input,
         });
-      } else if (raw.capability === "external") {
+      } else if (raw.capability === "external" || raw.capability === "automations") {
         const context = call?.hostContext;
         const lifetime = call?.hostLifetime;
         if (!call?.sent || !context || !lifetime) throw new Error("SESSION_REQUIRED");
-        if (call.externalPending) throw new Error("RATE_LIMITED");
-        call.externalPending = true;
+        if (call.sessionActionPending) throw new Error("RATE_LIMITED");
+        call.sessionActionPending = true;
         try {
-          const action = await approvePluginExternalAction(
+          const capability = raw.capability;
+          const prepare =
+            capability === "external" ? approvePluginExternalAction : preparePluginAutomationCall;
+          const action = await prepare(
             installKey,
             digest,
             raw.method,
@@ -514,16 +519,18 @@ export class PluginProcess {
             {
               ...context,
               assertCurrent: () => {
-                if (!this.accepting || !this.availableHostCapabilities().includes("external"))
+                if (!this.accepting || !this.availableHostCapabilities().includes(capability))
                   throw new Error("PERMISSION_DENIED");
                 context.assertCurrent();
               },
             },
             lifetime.signal,
           );
-          await host(action);
+          const value = await host(action);
+          if (capability === "automations") result = value;
+          if (!fitsPluginMessage(result)) throw new Error("OPERATION_FAILED");
         } finally {
-          call.externalPending = false;
+          call.sessionActionPending = false;
         }
       } else {
         throw new Error("NOT_SUPPORTED");
@@ -534,7 +541,7 @@ export class PluginProcess {
           ? failure.message
           : "OPERATION_FAILED";
     }
-    this.post({ t: "host-call-result", id: raw.id, error });
+    this.post({ t: "host-call-result", id: raw.id, ...(error ? { error } : { result }) });
   }
 
   private onMessage(raw: PluginToWorkerMessage): void {

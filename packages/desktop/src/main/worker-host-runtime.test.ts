@@ -113,12 +113,12 @@ describe("Desktop worker Host adapter", () => {
     };
     invoke(1);
     granted = false;
-    await Promise.resolve();
+    await new Promise((done) => setImmediate(done));
     expect(replies.at(-1)?.error?.message).toBe("PERMISSION_DENIED");
     granted = true;
     invoke(2);
     ++generation;
-    await Promise.resolve();
+    await new Promise((done) => setImmediate(done));
     expect(replies).toHaveLength(1);
     expect(notices).toHaveLength(0);
     invoke(3, "invalid\ntitle");

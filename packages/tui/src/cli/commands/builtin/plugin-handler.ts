@@ -55,6 +55,8 @@ const USAGE = [
   "  /plugin native revoke-notifications <install-key>",
   "  /plugin native grant-external <install-key>",
   "  /plugin native revoke-external <install-key>",
+  "  /plugin native grant-automations <install-key>",
+  "  /plugin native revoke-automations <install-key>",
   "  /plugin hooks list",
   "  /plugin hooks diff <plugin-or-install-key>",
   "  /plugin hooks approve <plugin-or-install-key>",
@@ -265,15 +267,13 @@ export async function runPluginCommand(
 
   if (sub === "native") {
     const op = args[1] ?? "list";
-    if (
-      op === "grant-notifications" || op === "revoke-notifications" ||
-      op === "grant-external" || op === "revoke-external"
-    ) {
+    const capabilityCommand = /^(grant|revoke)-(notifications|external|automations)$/.exec(op);
+    if (capabilityCommand) {
       const installKey = args[2];
       if (!installKey) return `Usage: /plugin native ${op} <install-key>`;
       try {
-        const grant = op.startsWith("grant-");
-        const capability = op.endsWith("-external") ? "external" : "notifications";
+        const grant = capabilityCommand[1] === "grant";
+        const capability = capabilityCommand[2] as "notifications" | "external" | "automations";
         setNativePluginHostCapability(installKey, capability, grant);
         return `${grant ? "Granted" : "Revoked"} desktop ${capability} for ${installKey}`;
       } catch (error) {

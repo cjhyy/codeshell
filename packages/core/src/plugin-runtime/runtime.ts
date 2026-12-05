@@ -500,7 +500,7 @@ export class NativePluginRuntime {
     manifest: NativePluginManifest,
     snapshotDigest: string,
   ): PluginProcessSpec {
-    const hostCapabilities = (["notifications", "external"] satisfies PluginHostCapability[])
+    const hostCapabilities = (["notifications", "external", "automations"] satisfies PluginHostCapability[])
       .filter((name) => manifest.hostCapabilities.includes(name));
     return {
       moduleId: candidate.moduleId,
