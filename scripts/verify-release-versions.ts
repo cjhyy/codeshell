@@ -9,6 +9,9 @@ import {
   packageManifestPath,
   type PublishManifest,
 } from "./package-release-audit-config";
+import { collectReleaseChangelogErrors } from "./release-changelog";
+
+export { collectReleaseChangelogErrors } from "./release-changelog";
 
 const DEFAULT_REPO_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const CORE_VERSION_FILE = "packages/core/src/version.ts";
@@ -31,17 +34,6 @@ function discoverWorkspaceManifestPaths(repoRoot: string): string[] {
       .map((entry) => `packages/${entry.name}/package.json`)
       .filter((path) => existsSync(join(repoRoot, path))),
   ].sort();
-}
-
-export function collectReleaseChangelogErrors(
-  version: string,
-  repoRoot = DEFAULT_REPO_ROOT,
-): string[] {
-  const path = join(repoRoot, "CHANGELOG.md");
-  if (!existsSync(path)) return ["CHANGELOG.md is missing"];
-  const notes = readFileSync(path, "utf8");
-  const heading = new RegExp(String.raw`^## \[${escapeRegex(version)}\](?: - [^\n]+)?\s*$`, "m");
-  return heading.test(notes) ? [] : [`CHANGELOG.md must contain a ## [${version}] release heading`];
 }
 
 export function collectReleaseVersionErrors(

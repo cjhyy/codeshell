@@ -437,12 +437,19 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: read installation notes from the release tag
+      - name: read the changelog and installation notes from the release tag
         uses: actions/checkout@v7
         with:
           persist-credentials: false
           sparse-checkout-cone-mode: false
-          sparse-checkout: /docs/release-install-notes.md
+          sparse-checkout: |
+            /CHANGELOG.md
+            /docs/release-install-notes.md
+            /scripts/release-changelog.ts
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
 
       - name: download all artifacts
         uses: actions/download-artifact@v8
@@ -468,9 +475,10 @@ jobs:
 
           # Create the release if absent (idempotent across re-runs).
           if ! gh release view "$TAG" >/dev/null 2>&1; then
+            bun run scripts/release-changelog.ts "${TAG#v}" > "$RUNNER_TEMP/codeshell-release-notes.md"
             gh release create "$TAG" \
               --title "$TAG" \
-              --notes-file docs/release-install-notes.md \
+              --notes-file "$RUNNER_TEMP/codeshell-release-notes.md" \
               "${PRERELEASE[@]}"
           fi
 
