@@ -183,6 +183,10 @@ test("listing and waiting refuse another session and an earlier execution with a
   const foreign = backgroundJobRegistry.waitRef("other", "another-session")!;
   expect(JSON.parse(await waitBackgroundTool({ action: "list" }, ctx))).toEqual({
     status: "listed",
+    capabilities: {
+      conditions: supportsOwnedServiceReadiness() ? ["terminal", "ready"] : ["terminal"],
+      modes: ["bounded"],
+    },
     targets: [{ work_id: "same-id", kind: "job", work_ref: previous, status: "running" }],
   });
   expect(await wait([foreign])).toEqual({ status: "unavailable" });
@@ -374,30 +378,40 @@ test.skipIf(!supportsOwnedServiceReadiness())(
       ctx,
     );
     const text = typeof result === "string" ? result : result.ok ? result.result : result.error;
-    const workRef = /^work_ref: (\S+)$/m.exec(text)?.[1]!;
-    const readinessRef = /^readiness_ref: (\S+)$/m.exec(text)?.[1]!;
-    expect(workRef).toBeDefined();
-    expect(readinessRef).toBeDefined();
+    const workRef = /^work_ref: (\S+)$/m.exec(text)?.[1];
+    const readinessRef = /^readiness_ref: (\S+)$/m.exec(text)?.[1];
+    if (!workRef || !readinessRef) throw new Error("Missing references for the managed service.");
+    const list = { action: "list" };
+    expect(JSON.parse(await waitBackgroundTool(list, ctx))).toMatchObject({
+      capabilities: { conditions: ["terminal", "ready"] },
+      targets: [{ work_ref: workRef, readiness_ref: readinessRef, status: "running" }],
+    });
+    expect(
+      JSON.parse(await waitBackgroundTool(list, { ...ctx, sessionId: "different" })),
+    ).toMatchObject({ targets: [] });
+    const offline: ToolContext = {
+      ...ctx,
+      sandbox: {
+        name: "seatbelt",
+        network: "deny",
+        wrap: () => {
+          throw new Error("must reject before probing");
+        },
+      },
+    };
+    const offlineList = JSON.parse(await waitBackgroundTool(list, offline));
+    expect(offlineList.capabilities.conditions).toEqual(["terminal"]);
+    expect(offlineList.targets[0]?.readiness_ref).toBeUndefined();
     const request = readinessRequest(workRef, readinessRef);
     expect(
       JSON.parse(await waitBackgroundTool(request, { ...ctx, sessionId: "different" })),
     ).toEqual({
       status: "unavailable",
     });
-    expect(
-      JSON.parse(
-        await waitBackgroundTool(request, {
-          ...ctx,
-          sandbox: {
-            name: "seatbelt",
-            network: "deny",
-            wrap: () => {
-              throw new Error("must reject before probing");
-            },
-          },
-        }),
-      ),
-    ).toEqual({ status: "unsupported", until: "ready" });
+    expect(JSON.parse(await waitBackgroundTool(request, offline))).toEqual({
+      status: "unsupported",
+      until: "ready",
+    });
     expect(JSON.parse(await waitBackgroundTool(request, ctx))).toEqual({
       status: "satisfied",
       targets: [{ work_ref: workRef, status: "ready" }],
