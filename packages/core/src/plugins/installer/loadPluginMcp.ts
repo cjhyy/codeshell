@@ -278,6 +278,7 @@ function applyOverride(
   if (!override) return pluginConfig;
   const supplement: MCPServerOverride = {};
   if (override.enabled !== undefined) supplement.enabled = override.enabled;
+  if (override.required !== undefined) supplement.required = override.required;
   if (override.allowedTools !== undefined) supplement.allowedTools = override.allowedTools;
   if (override.disabledTools !== undefined) supplement.disabledTools = override.disabledTools;
   if (override.connectTimeoutMs !== undefined)

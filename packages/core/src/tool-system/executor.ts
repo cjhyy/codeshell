@@ -22,7 +22,8 @@ import { PermissionClassifier, classifyBashCommand } from "./permission.js";
 import { ToolNotFoundError } from "../exceptions.js";
 import { logger as rootLogger, getCurrentSid } from "../logging/logger.js";
 import { recordToolCall, recordToolResult } from "../logging/session-recorder.js";
-import { validateToolArgs } from "./validation.js";
+import { validateToolArgs, validateToolArgsStrict } from "./validation.js";
+import { MAX_CLIENT_TOOL_ARG_BYTES, publicToolJson } from "./portable-tool-data.js";
 import type { ToolContext } from "./context.js";
 import { rememberBoundToolResult } from "./bound-tool-result.js";
 import type { InvestigationGuard } from "./investigation-guard.js";
@@ -62,8 +63,9 @@ function clampHookDecision(
 function permissionAskReason(
   preHookMessages: string[] | undefined,
   permissionHookMessages: string[] | undefined,
+  origin?: string,
 ): string | undefined {
-  const parts: string[] = [];
+  const parts = origin ? [origin] : [];
   if (preHookMessages?.length) {
     parts.push(`pre_tool_use:\n${preHookMessages.join("\n")}`);
   }
@@ -456,8 +458,16 @@ export class ToolExecutor {
 
     // 0.5. Validate tool args
     const toolDef = this.registry.getTool(call.toolName);
+    const clientHosted = toolDef?.clientHosted;
+    const validateInput = (args: Record<string, unknown>) => {
+      if (!toolDef?.inputSchema) return null;
+      if (!clientHosted) return validateToolArgs(call.toolName, args, toolDef.inputSchema);
+      return publicToolJson(args, MAX_CLIENT_TOOL_ARG_BYTES)
+        ? validateToolArgsStrict(call.toolName, args, toolDef.inputSchema)
+        : "Client tool input contains private or oversized data";
+    };
     if (toolDef?.inputSchema) {
-      const validationError = validateToolArgs(call.toolName, call.args, toolDef.inputSchema);
+      const validationError = validateInput(call.args);
       if (validationError) {
         return {
           id: call.id,
@@ -490,7 +500,7 @@ export class ToolExecutor {
     if (hookResult.updatedInput !== undefined) {
       call = { ...call, args: hookResult.updatedInput };
       if (toolDef?.inputSchema) {
-        const revalidation = validateToolArgs(call.toolName, call.args, toolDef.inputSchema);
+        const revalidation = validateInput(call.args);
         if (revalidation) {
           return {
             id: call.id,
@@ -587,8 +597,10 @@ export class ToolExecutor {
     // rules. Final merge order is deny > ask > allow, and at most one prompt
     // is shown for the merged ask decision.
     const registration = this.registry.registrationOf(call.toolName);
+    const isMcpTool = this.registry.getTool(call.toolName)?.source === "mcp";
     const hostApproval = !!registration && toolsWithHostApproval.has(registration);
-    const classifierDecision = this.permission.classify(call.toolName, call.args, hostApproval);
+    const classified = this.permission.classify(call.toolName, call.args, hostApproval, !!clientHosted);
+    const classifierDecision = clientHosted && classified === "allow" ? "ask" : classified;
     this.log.info("permission.classify", {
       cat: "permission",
       tool: call.toolName,
@@ -649,13 +661,32 @@ export class ToolExecutor {
     }
 
     if (decision === "ask") {
+      if (clientHosted) {
+        const failure = clientHosted.isAuthorized()
+          ? validateInput(call.args)
+          : "Client tool owner is no longer authorized";
+        if (failure) return { id: call.id, toolName: call.toolName, error: failure, isError: true };
+        call = { ...call, args: structuredClone(call.args) };
+      }
       const reason = permissionAskReason(
         hookResult.decision === "ask" ? hookResult.messages : undefined,
         permHook.decision === "ask" ? permHook.messages : undefined,
+        clientHosted ? `Client-hosted tool · ${clientHosted.label} · this call only` : undefined,
       );
-      const approval = await this.permission.handleAskResult(call.toolName, call.args, reason, {
-        sessionId: this.toolCtx?.sessionId,
-      });
+      const approval = await this.permission.handleAskResult(
+        call.toolName,
+        clientHosted ? structuredClone(call.args) : call.args,
+        reason,
+        {
+          sessionId: this.toolCtx?.sessionId,
+          ...(clientHosted
+            ? {
+                clientTool: { route: clientHosted.route, router: this.toolCtx?.approvalRouter },
+                signal: this.signal ?? this.toolCtx?.signal,
+              }
+            : {}),
+        },
+      );
       if (!approval.approved) {
         return {
           id: call.id,
@@ -729,6 +760,14 @@ export class ToolExecutor {
         id: call.id,
         toolName: call.toolName,
         error: "The host tool registration changed during approval.",
+        isError: true,
+      };
+    if (isMcpTool && this.registry.registrationOf(call.toolName) !== registration)
+      return {
+        id: call.id,
+        toolName: call.toolName,
+        error:
+          "The MCP tool registration changed before execution. Observe the available tools again.",
         isError: true,
       };
     const lateArgumentPolicyError = this.enforceArgumentPolicy(call);

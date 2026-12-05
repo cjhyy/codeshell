@@ -12,6 +12,9 @@ import { legacyProjectAuthority, type CloudAccountAuthority } from "./control-au
 import { resolveSafe } from "../mobile-remote/mobile-static.js";
 import { contentTypeFor } from "../static-files.js";
 import { createDockerProjectProvider, resolveProjectRuntimeLimits } from "./docker-provider.js";
+import { dispatchGitHubOneShot } from "./one-shot-github.js";
+import { OneShotScheduler } from "./one-shot-scheduler.js";
+import { OneShotTasks, type OneShotTaskConfig } from "./one-shot.js";
 import { ProjectManager } from "./manager.js";
 import { createProjectRuntimeProxy } from "./proxy.js";
 import { ProjectRegistry, ProjectRegistryError } from "./registry.js";
@@ -25,6 +28,7 @@ export interface ProjectControlServerOptions {
   remoteLink?: RemoteLinkConfiguration;
   staticRootDir?: string;
   runtimeImage?: string;
+  oneShotTasks?: OneShotTaskConfig;
   /** Trusted operator configuration, never accepted from project requests. */
   runtimeSeccompProfile?: string;
   /** Administrator-owned runtime resources; project requests cannot override these. */
@@ -126,9 +130,20 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
   let provider: ProjectRuntimeProvider | undefined;
   let server: ReturnType<typeof createServer> | undefined;
   let shuttingDown = false;
+  let tasks: OneShotTasks | undefined;
+  let schedules: OneShotScheduler | undefined;
   try {
+    if (options.oneShotTasks) {
+      tasks = new OneShotTasks(
+        join(options.dataDir, "one-shot-tasks"),
+        registry.installationId,
+        options.oneShotTasks,
+      );
+      await tasks.recover();
+    }
     const onRevoke = (sessionId: string, ownerId?: string) => {
       if (shuttingDown) return;
+      tasks?.revokeSession(sessionId);
       void proxy?.revokeOwner(sessionId).catch(async () => {
         if (shuttingDown) return;
         // Transports are already closed. If inner revocation fails, terminate
@@ -235,6 +250,18 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
         json(response, 200, { status: "ok", mode: "project-sandbox", runtime: "docker" });
         return;
       }
+      const github = options.oneShotTasks?.github;
+      if (pathname === "/api/v1/one-shot-webhooks/github" && github && tasks) {
+        if (url.search || request.method !== "POST")
+          throw new ProjectRegistryError(405, "Invalid GitHub webhook request");
+        const receipt = await dispatchGitHubOneShot(request, github, tasks);
+        if (receipt) json(response, 202, { id: receipt.id, state: receipt.state });
+        else {
+          response.writeHead(204, { "Cache-Control": "no-store" });
+          response.end();
+        }
+        return;
+      }
       if (await auth.handle(request, response)) return;
       if (await transport.handle(request, response)) return;
       if (
@@ -249,6 +276,37 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
         json(response, 200, describeEnvironment(registry.installationId, "project-host"));
         return;
       }
+      const taskRoute = /^\/api\/v1\/one-shot-tasks\/([^/]+)(\/cancel)?$/.exec(pathname);
+      if ((taskRoute || pathname === "/api/v1/one-shot-tasks") && tasks) {
+        if (url.search) throw new ProjectRegistryError(400, "Unexpected task query");
+        if (!auth.isOriginAllowed(request))
+          throw new ProjectRegistryError(403, "Invalid request origin");
+        const session = await auth.authenticate(request);
+        if (!session) throw new ProjectRegistryError(401, "Sign in first");
+        await auth.revalidate(session);
+        const owner = "kind" in session ? session.ownerId : session.username;
+        if (request.method === "GET" && !taskRoute) {
+          json(response, 200, { tasks: await tasks.list(owner) });
+          return;
+        }
+        if (!taskRoute) throw new ProjectRegistryError(405, "Invalid task method");
+        const id = taskRoute[1]!;
+        if (request.method === "GET" && !taskRoute[2]) {
+          json(response, 200, { task: await tasks.get(owner, id) });
+          return;
+        }
+        if (request.method === "POST" && taskRoute[2]) {
+          json(response, 200, { task: await tasks.cancel(owner, id) });
+          return;
+        }
+        if (request.method === "POST" && !taskRoute[2]) {
+          const body = await readBody(request);
+          const task = await tasks.start(owner, id, body, () => auth.revalidate(session), session.id);
+          json(response, 202, { task });
+          return;
+        }
+        throw new ProjectRegistryError(405, "Invalid task method");
+      }
       if (pathname === "/api/v1/projects" || pathname.startsWith("/api/v1/projects/")) {
         if (!auth.isOriginAllowed(request)) throw new ProjectRegistryError(403, "请求来源无效。");
         const session = await auth.authenticate(request);
@@ -261,6 +319,9 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
             runtime: "docker",
             ...availability,
             projects: projects.list(session),
+            ...(tasks?.allowed("kind" in session ? session.ownerId : session.username)
+              ? { oneShotTasks: true }
+              : {}),
           });
           return;
         }
@@ -367,6 +428,10 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
       throw new Error("Missing project listener address");
     const host = ["0.0.0.0", "::"].includes(options.host) ? "127.0.0.1" : options.host;
     listeningOrigin = `http://${host.includes(":") ? `[${host}]` : host}:${address.port}`;
+    if (tasks && options.oneShotTasks?.schedules?.length) {
+      schedules = new OneShotScheduler(options.oneShotTasks.schedules, tasks);
+      schedules.start();
+    }
     let closing: Promise<void> | undefined;
     return {
       url: listeningOrigin,
@@ -383,7 +448,7 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
             // fallback; a real stop failure must still reject close().
             auth.close?.();
             await transport.close().catch(() => {});
-            await projects.close();
+            await Promise.all([projects.close(), schedules?.close(), tasks?.close()]);
           } finally {
             listener.closeAllConnections();
             try {
@@ -401,6 +466,8 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
     server?.closeAllConnections();
     try {
       await proxy?.close().catch(() => {});
+      await schedules?.close().catch(() => {});
+      await tasks?.close().catch(() => {});
       await (manager ? manager.close() : provider?.close())?.catch(() => {});
     } finally {
       registry.close();

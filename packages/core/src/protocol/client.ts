@@ -45,6 +45,21 @@ import { EventEmitter } from "node:events";
 import { logger } from "../logging/logger.js";
 import type { RunBehaviorMode } from "../engine/run-types.js";
 import type { GoalConfig } from "../goal/lifecycle.js";
+import { ClientToolPeer } from "./client-tools-peer.js";
+import {
+  parseClientToolDeclarations,
+  type ClientToolDeclaration,
+  type ClientToolHandler,
+} from "./client-tool-contract.js";
+import { validateToolArgsStrict } from "../tool-system/validation.js";
+
+export type {
+  ClientToolCall,
+  ClientToolDeclaration,
+  ClientToolGrant,
+  ClientToolHandler,
+  ClientToolResult,
+} from "./client-tool-contract.js";
 
 // ─── Event Types ────────────────────────────────────────────────────
 
@@ -78,6 +93,7 @@ export interface AgentRunOptions {
   behaviorMode?: RunBehaviorMode;
   preset?: string;
   kind?: SessionKind;
+  clientTools?: readonly ClientToolDeclaration[];
 }
 
 // ─── Client ─────────────────────────────────────────────────────────
@@ -87,13 +103,20 @@ export type BackgroundAgentCompletedHandler = (
   event: BackgroundAgentCompletedEvent,
 ) => void;
 
+interface ClientToolRunBinding {
+  sessionId: string;
+  declarations: readonly ClientToolDeclaration[];
+}
+
 export class AgentClient {
   private transport: Transport;
+  private readonly clientToolPeer?: ClientToolPeer;
   private emitter = new EventEmitter();
   private pendingRequests = new Map<
     string | number,
     {
       onResponse?: () => void;
+      clientTools?: ClientToolRunBinding;
       resolve: (result: unknown) => void;
       reject: (error: Error) => void;
     }
@@ -112,10 +135,21 @@ export class AgentClient {
     (envelope: AgentStreamEventNotification) => void
   >();
 
-  constructor(options: { transport: Transport }) {
+  constructor(options: { transport: Transport; handleClientTool?: ClientToolHandler }) {
     this.transport = options.transport;
+    if (options.handleClientTool)
+      this.clientToolPeer = new ClientToolPeer(this.transport, options.handleClientTool, (call) => {
+        const binding = this.pendingRequests.get(call.runRequestId)?.clientTools;
+        const declaration = binding?.declarations.find((tool) => tool.name === call.name);
+        return (
+          binding?.sessionId === call.sessionId &&
+          !!declaration &&
+          validateToolArgsStrict(call.name, call.args, declaration.inputSchema) === null
+        );
+      });
 
     this.transport.onMessage((msg) => {
+      if (this.clientToolPeer?.receive(msg)) return;
       if (isResponse(msg)) {
         this.handleResponse(msg);
       } else if (isNotification(msg)) {
@@ -518,8 +552,21 @@ export class AgentClient {
   ): Promise<unknown> {
     return new Promise((resolve, reject) => {
       const req = createRequest(method, params);
-      this.pendingRequests.set(req.id, { onResponse, resolve, reject });
-      this.transport.send(req);
+      let clientTools: ClientToolRunBinding | undefined;
+      if (method === Methods.Run && params?.clientTools !== undefined) {
+        if (!this.clientToolPeer || typeof params.sessionId !== "string" || !params.sessionId)
+          throw new Error("Client tools require a handler and an explicit session");
+        const declarations = parseClientToolDeclarations(params.clientTools);
+        clientTools = { sessionId: params.sessionId, declarations };
+        req.params = { ...params, clientTools: structuredClone(declarations) };
+      }
+      this.pendingRequests.set(req.id, { onResponse, resolve, reject, clientTools });
+      try {
+        this.transport.send(req);
+      } catch (error) {
+        this.pendingRequests.delete(req.id);
+        reject(error);
+      }
     });
   }
 
@@ -528,6 +575,7 @@ export class AgentClient {
     if (!pending) return;
 
     this.pendingRequests.delete(res.id);
+    this.clientToolPeer?.endRun(res.id);
 
     // Emit before resolving/rejecting: Promise continuations run in a later
     // microtask, while the transport may synchronously parse the next queued
@@ -641,6 +689,7 @@ export class AgentClient {
   }
 
   close(): void {
+    this.clientToolPeer?.close();
     // Reject all pending requests
     for (const [, pending] of this.pendingRequests) {
       pending.reject(new Error("Client closed"));

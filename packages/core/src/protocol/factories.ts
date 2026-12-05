@@ -30,8 +30,11 @@ import { Engine, type EngineConfig } from "../engine/engine.js";
 import { AgentServer } from "./server.js";
 import { AgentClient } from "./client.js";
 import type { Transport } from "./transport.js";
+import type { ClientToolGrant, ClientToolHandler } from "./client-tool-contract.js";
 
 export interface CreateServerOptions {
+  /** Explicit grant tied to this server transport and its allowed sessions. */
+  clientToolGrant?: ClientToolGrant;
   /**
    * Transport the server reads requests from and writes notifications to.
    * Pair it with the matching client transport from
@@ -91,7 +94,11 @@ export function createServer(options: CreateServerOptions): ServerHandle {
     ...options.engineOverrides,
   };
   const engine = new Engine(config);
-  const server = new AgentServer({ engine, transport: options.transport });
+  const server = new AgentServer({
+    engine,
+    transport: options.transport,
+    clientToolGrant: options.clientToolGrant,
+  });
 
   return {
     server,
@@ -103,6 +110,7 @@ export function createServer(options: CreateServerOptions): ServerHandle {
 }
 
 export interface CreateClientOptions {
+  handleClientTool?: ClientToolHandler;
   /** Transport paired with the server's. */
   transport: Transport;
 }
@@ -114,5 +122,5 @@ export interface CreateClientOptions {
  * stream-event filters here without breaking embedders.
  */
 export function createClient(options: CreateClientOptions): AgentClient {
-  return new AgentClient({ transport: options.transport });
+  return new AgentClient(options);
 }

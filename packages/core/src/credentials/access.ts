@@ -12,6 +12,7 @@ import {
 } from "./types.js";
 import { CredentialStore } from "./store.js";
 import { subscribeToLocalCredentialChanges } from "./change-subscription.js";
+import { linkExecutionFence } from "../links/execution-fence.js";
 import {
   formatNetscapeCookies,
   parseCookieJar,
@@ -212,6 +213,47 @@ export function createIpcCredentialAccess(
   transport.onMessage((msg: RpcMessage) => {
     if ("method" in msg && msg.method === "desktop/credentialSnapshot") {
       applySnapshot(msg.params);
+      return;
+    }
+    if ("method" in msg && msg.method === "desktop/linkCleanupDrain") {
+      const { token, ids, credentials } = (msg.params ?? {}) as Record<string, unknown>;
+      if (
+        typeof token !== "string" ||
+        !Array.isArray(ids) ||
+        ids.length > 256 ||
+        !ids.every((id) => typeof id === "string")
+      )
+        return;
+      void linkExecutionFence
+        .exclusive(ids, async (drained) => {
+          const incoming = credentials as Partial<CredentialSnapshot> | undefined;
+          if (
+            !incoming ||
+            typeof incoming.revision !== "number" ||
+            !Number.isSafeInteger(incoming.revision) ||
+            !Array.isArray(incoming.entries)
+          )
+            return false;
+          applySnapshot(incoming);
+          const userEntry = snapshot.entries.find((entry) => entry.cwd === undefined);
+          if (
+            snapshot.revision < incoming.revision ||
+            !userEntry ||
+            userEntry.readableFull === false ||
+            userEntry.full.some((item) => ids.includes(item.id) && !item.meta?.linkCleanupDisabled)
+          )
+            return false;
+          await drained;
+          return true;
+        })
+        .catch(() => false)
+        .then((ok) => {
+          transport.send({
+            jsonrpc: "2.0",
+            method: "desktop/linkCleanupDrained",
+            params: { token, ok },
+          });
+        });
       return;
     }
     if (!("id" in msg) || "method" in msg) return;
