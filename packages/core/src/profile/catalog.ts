@@ -9,15 +9,8 @@
  *
  * 本模块只做**读取与校验**，克隆/更新由 host 驱动（涉及网络与磁盘写入）。
  */
-import {
-  closeSync,
-  constants,
-  existsSync,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-} from "node:fs";
+import { readBoundedRegularFile } from "../utils/bounded-file.js";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { WorkspaceProfileSchema, type WorkspaceProfile } from "./types.js";
 
@@ -179,21 +172,6 @@ export function parseHumansManifest(raw: string): HumansManifest {
   };
 }
 
-function readBoundedRegularFile(path: string, maxBytes: number): string {
-  const pathInfo = lstatSync(path);
-  if (pathInfo.isSymbolicLink() || !pathInfo.isFile() || pathInfo.size > maxBytes) {
-    throw new Error("not a bounded regular file");
-  }
-  const descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-  try {
-    const opened = fstatSync(descriptor);
-    if (!opened.isFile() || opened.size > maxBytes) throw new Error("not a bounded regular file");
-    return readFileSync(descriptor, "utf8");
-  } finally {
-    closeSync(descriptor);
-  }
-}
-
 /** 读取一个已克隆的数字人仓库目录。 */
 export function readCatalogFromDir(dir: string, sourceRepo: string): CatalogReadResult {
   const manifestPath = join(dir, "humans.json");
@@ -203,7 +181,9 @@ export function readCatalogFromDir(dir: string, sourceRepo: string): CatalogRead
 
   let manifest: HumansManifest;
   try {
-    manifest = parseHumansManifest(readBoundedRegularFile(manifestPath, MAX_MANIFEST_BYTES));
+    manifest = parseHumansManifest(
+      readBoundedRegularFile(manifestPath, MAX_MANIFEST_BYTES).toString("utf8"),
+    );
   } catch (error) {
     return {
       entries: [],
@@ -224,7 +204,7 @@ export function readCatalogFromDir(dir: string, sourceRepo: string): CatalogRead
     const profilePath = join(dir, "humans", item.name, "profile.json");
     try {
       const profile = WorkspaceProfileSchema.parse(
-        JSON.parse(readBoundedRegularFile(profilePath, MAX_PROFILE_BYTES)),
+        JSON.parse(readBoundedRegularFile(profilePath, MAX_PROFILE_BYTES).toString("utf8")),
       );
       entries.push({
         profile,

@@ -24,17 +24,14 @@ import {
   readFileSync,
   readSync,
   statSync,
-  writeFileSync,
-  renameSync,
-  rmSync,
 } from "node:fs";
-import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { validateJobTiming, type CronJob } from "./scheduler.js";
 import { logger } from "../logging/logger.js";
 import { CronStoreOwner } from "./store-owner.js";
 import { CronTriggerJournal, type CronTrigger } from "./trigger-journal.js";
+import { writeFileAtomic } from "../utils/file-mutex.js";
 import { lockSync } from "../utils/lockfile.js";
 
 interface CronSnapshot {
@@ -547,21 +544,10 @@ export class CronStore {
     this.prepareDirectory();
 
     const snapshot: CronSnapshot = { version: 1, jobs: normalized };
-    // Unique tmp name so a concurrent writer can't clobber our staging file.
-    const tmp = `${this.file}.${process.pid}.${randomUUID()}.tmp`;
-    try {
-      writeFileSync(tmp, JSON.stringify(snapshot, null, 2) + "\n", {
-        encoding: "utf-8",
-        mode: 0o600,
-      });
-      renameSync(tmp, this.file);
-    } finally {
-      try {
-        rmSync(tmp, { force: true });
-      } catch {
-        // Preserve the original persistence error.
-      }
-    }
+    writeFileAtomic(this.file, JSON.stringify(snapshot, null, 2) + "\n", {
+      mode: 0o600,
+      createParent: false,
+    });
   }
 
   private prepareDirectory(): string {

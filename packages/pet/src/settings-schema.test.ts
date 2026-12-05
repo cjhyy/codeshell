@@ -1,5 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import { SettingsSchema as CoreSettingsSchema, settingsJsonSchema } from "@cjhyy/code-shell-core";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  SettingsSchema as CoreSettingsSchema,
+  settingsJsonSchema,
+  writeSettingsSchemaFile,
+} from "@cjhyy/code-shell-core";
 import { PetSettingsSchema } from "./settings-schema.js";
 
 const SettingsSchema = CoreSettingsSchema.extend({ pet: PetSettingsSchema });
@@ -13,6 +20,17 @@ describe("pet settings (Mimi global-view external-session visibility)", () => {
     };
     expect(extended.definitions.CodeShellSettings.properties).toHaveProperty("pet");
     expect(extended.definitions.CodeShellSettings.properties).toHaveProperty("permissions");
+  });
+
+  it("writes the Pet fields in the editor schema alongside the Core fields", () => {
+    const directory = mkdtempSync(join(tmpdir(), "codeshell-pet-schema-"));
+    try {
+      const fields = { pet: PetSettingsSchema };
+      const path = writeSettingsSchemaFile(join(directory, "config"), fields);
+      expect(JSON.parse(readFileSync(path, "utf-8"))).toEqual(settingsJsonSchema(fields));
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it("pet external-session toggles default to false and validate booleans", () => {
