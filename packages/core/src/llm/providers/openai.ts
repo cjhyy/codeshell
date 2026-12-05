@@ -551,7 +551,11 @@ export class OpenAIClient extends LLMClientBase {
       // Once a delta escaped, a transparent retry would concatenate separate
       // answers/tool calls. Let the turn loop revoke that attempt and perform
       // its explicit non-streaming fallback instead.
-      { signal: options.signal, shouldRetry: () => !emittedOutput },
+      {
+        signal: options.signal,
+        maxAttempts: options.maxAttempts,
+        shouldRetry: () => !emittedOutput,
+      },
     );
   }
 
@@ -612,6 +616,10 @@ export class OpenAIClient extends LLMClientBase {
       async (signal) => {
         try {
           const invoke = { logicalCallId: options.requestBoundaryId };
+          const requestOptions = {
+            signal,
+            ...(options.maxAttempts === undefined ? {} : { maxRetries: 0 }),
+          };
           const onChunk = options.stream ? options.onChunk : undefined;
           let response: Response | undefined;
           if (onChunk) {
@@ -619,7 +627,7 @@ export class OpenAIClient extends LLMClientBase {
             const stream = await withProviderRequestProjection(
               "openai-responses",
               request,
-              () => this.client.responses.create(request, { signal }),
+              () => this.client.responses.create(request, requestOptions),
               invoke,
             );
             let sequence = -1;
@@ -658,7 +666,7 @@ export class OpenAIClient extends LLMClientBase {
             response = await withProviderRequestProjection(
               "openai-responses",
               request,
-              () => this.client.responses.create(request, { signal }),
+              () => this.client.responses.create(request, requestOptions),
               invoke,
             );
           }
@@ -671,6 +679,7 @@ export class OpenAIClient extends LLMClientBase {
           recordModelTraceAttemptResult(result);
           if (onChunk) {
             for (const tool of result.toolCalls) {
+              emitted = true;
               onChunk({
                 type: "tool_use_start",
                 toolCall: { id: tool.id, toolName: tool.toolName },
@@ -685,7 +694,11 @@ export class OpenAIClient extends LLMClientBase {
           this.handleApiError(error);
         }
       },
-      { signal: options.signal, shouldRetry: () => !emitted },
+      {
+        signal: options.signal,
+        maxAttempts: options.maxAttempts,
+        shouldRetry: () => !emitted,
+      },
     );
   }
 
@@ -890,7 +903,10 @@ export class OpenAIClient extends LLMClientBase {
         () =>
           this.client.chat.completions.create(
             requestBody as unknown as OpenAI.ChatCompletionCreateParamsNonStreaming,
-            { signal: requestSignal ?? options.signal },
+            {
+              signal: requestSignal ?? options.signal,
+              ...(options.maxAttempts === undefined ? {} : { maxRetries: 0 }),
+            },
           ),
         { logicalCallId: options.requestBoundaryId },
       );
@@ -931,7 +947,10 @@ export class OpenAIClient extends LLMClientBase {
         () =>
           this.client.chat.completions.create(
             requestBody as unknown as OpenAI.ChatCompletionCreateParamsStreaming,
-            { signal: sdkSignal },
+            {
+              signal: sdkSignal,
+              ...(options.maxAttempts === undefined ? {} : { maxRetries: 0 }),
+            },
           ),
         { logicalCallId: options.requestBoundaryId },
       );

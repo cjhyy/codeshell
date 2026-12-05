@@ -19,6 +19,28 @@ function textConversation(rounds: number): Message[] {
 }
 
 describe("ContextManager hybrid token estimation", () => {
+  it("discards persisted actual usage only when the new wire schema differs", () => {
+    const messages = textConversation(2);
+    const original = new ContextManager({ maxTokens: 1_000_000 });
+    const oldSchema = "a".repeat(64);
+    const newSchema = "b".repeat(64);
+    original.setRequestToolSchemaDigest(oldSchema);
+    const anchor = original.recordActualUsage(7500, messages.length, messages);
+    expect(anchor?.toolSchemaDigest).toBe(oldSchema);
+
+    const resumed = new ContextManager({ maxTokens: 1_000_000 });
+    resumed.seedActualUsage(anchor);
+    expect(resumed.setRequestToolSchemaDigest(oldSchema)).toBe(false);
+    expect(resumed.checkLimits(messages).tokens).toBe(7500);
+    expect(resumed.setRequestToolSchemaDigest(newSchema)).toBe(true);
+    expect(resumed.checkLimits(messages).promptTokensSource).toBe("heuristic_estimate");
+    expect(resumed.getActualUsageAnchor()).toBeUndefined();
+    expect(resumed.seedActualUsage(anchor)).toBeUndefined();
+    expect(resumed.recordActualUsage(6000, messages.length, messages)?.toolSchemaDigest).toBe(
+      newSchema,
+    );
+  });
+
   it("labels no-anchor checkLimits estimates as heuristic low confidence", () => {
     const mgr = new ContextManager({ maxTokens: 1_000_000 });
     const messages = textConversation(2);

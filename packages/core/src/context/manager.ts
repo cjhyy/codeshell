@@ -171,6 +171,8 @@ export class ContextManager {
   private lastActualAtMessageCount: number | undefined;
   /** Heuristic token estimate for the same messages as lastActualTokens. */
   private lastActualAnchorEstimate: number | undefined;
+  private lastActualToolSchemaDigest?: string;
+  private currentToolSchemaDigest?: string;
   private lastActualRecordedAt: number | undefined;
   private lastActualProvider: string | undefined;
   private lastActualModel: string | undefined;
@@ -223,12 +225,7 @@ export class ContextManager {
   recordNotesCompaction(beforeMessages: Message[], afterMessages: Message[]): void {
     const before = this.estimateTokensHybrid(beforeMessages);
     this.lastSummary = undefined;
-    this.lastActualTokens = undefined;
-    this.lastActualAtMessageCount = undefined;
-    this.lastActualAnchorEstimate = undefined;
-    this.lastActualRecordedAt = undefined;
-    this.lastActualProvider = undefined;
-    this.lastActualModel = undefined;
+    this.clearActualUsageAnchor();
     this.suppressNoOpMicroSummaryUntilCompact = false;
     this.reportCompact({
       strategy: "notes",
@@ -236,6 +233,27 @@ export class ContextManager {
       after: estimateTokens(afterMessages),
       historyChanged: true,
     });
+  }
+
+  /** Calibrated usage belongs to the wire schema the provider saw. */
+  setRequestToolSchemaDigest(digest: string): boolean {
+    this.currentToolSchemaDigest = digest;
+    if (!this.lastActualToolSchemaDigest || this.lastActualToolSchemaDigest === digest) {
+      if (this.lastActualTokens !== undefined) this.lastActualToolSchemaDigest = digest;
+      return false;
+    }
+    this.clearActualUsageAnchor();
+    return true;
+  }
+
+  private clearActualUsageAnchor(): void {
+    this.lastActualTokens = undefined;
+    this.lastActualAtMessageCount = undefined;
+    this.lastActualAnchorEstimate = undefined;
+    this.lastActualRecordedAt = undefined;
+    this.lastActualProvider = undefined;
+    this.lastActualModel = undefined;
+    this.lastActualToolSchemaDigest = undefined;
   }
 
   /**
@@ -253,6 +271,7 @@ export class ContextManager {
       messageCount,
       ...(estimateAtAnchor !== undefined ? { estimateAtAnchor } : {}),
       recordedAt: Date.now(),
+      toolSchemaDigest: this.currentToolSchemaDigest,
     });
   }
 
@@ -270,12 +289,25 @@ export class ContextManager {
       return undefined;
     }
 
+    const schemaDigest =
+      typeof anchor.toolSchemaDigest === "string" && /^[0-9a-f]{64}$/.test(anchor.toolSchemaDigest)
+        ? anchor.toolSchemaDigest
+        : undefined;
+    if (
+      schemaDigest &&
+      this.currentToolSchemaDigest &&
+      schemaDigest !== this.currentToolSchemaDigest
+    ) {
+      return undefined;
+    }
+
     this.lastActualTokens = anchor.promptTokens;
     this.lastActualAtMessageCount = anchor.messageCount;
     this.lastActualAnchorEstimate = anchor.estimateAtAnchor;
     this.lastActualRecordedAt = positiveFinite(anchor.recordedAt) ? anchor.recordedAt : Date.now();
     this.lastActualProvider = anchor.provider;
     this.lastActualModel = anchor.model;
+    this.lastActualToolSchemaDigest = schemaDigest ?? this.currentToolSchemaDigest;
 
     return this.getActualUsageAnchor();
   }
@@ -297,6 +329,9 @@ export class ContextManager {
       recordedAt: this.lastActualRecordedAt,
       ...(this.lastActualProvider ? { provider: this.lastActualProvider } : {}),
       ...(this.lastActualModel ? { model: this.lastActualModel } : {}),
+      ...(this.lastActualToolSchemaDigest
+        ? { toolSchemaDigest: this.lastActualToolSchemaDigest }
+        : {}),
     };
   }
 
