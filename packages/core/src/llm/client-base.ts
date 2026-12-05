@@ -149,7 +149,12 @@ export abstract class LLMClientBase {
   /** Host accounting wrapper; provider wire parameters are unchanged. */
   withUsageAccounting<T>(options: CreateMessageOptions, operation: () => Promise<T>): Promise<T> {
     const track = () =>
-      withUsageAttempt(this.usageIdentity(), options.billingEnabled !== false, operation);
+      withUsageAttempt(
+        this.usageIdentity(),
+        options.billingEnabled !== false,
+        operation,
+        options.requestBoundaryId,
+      );
     return options.usagePurpose ? withUsagePurpose(options.usagePurpose, track) : track();
   }
 

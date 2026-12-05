@@ -3689,9 +3689,7 @@ export class Engine {
         },
         recordCumulativeUsage,
         onAgentUsage: (usage) => options?.onAgentProgress?.({ type: "usage", usage }),
-        recordCacheReadDiagnostics: (sample) => {
-          this.recordCacheReadDiagnostics(sid, sample);
-        },
+        recordCacheReadDiagnostics: (sample) => this.recordCacheReadDiagnostics(sid, sample),
         recordContextUsageAnchor: (anchor) => {
           session.state.contextUsageAnchor = {
             ...anchor,
@@ -4622,7 +4620,7 @@ export class Engine {
     return true;
   }
 
-  private recordCacheReadDiagnostics(sessionId: string, sample: PromptCacheDiagnosticSample): void {
+  private recordCacheReadDiagnostics(sessionId: string, sample: PromptCacheDiagnosticSample) {
     const result = this.promptCacheDiagnostics.record(sessionId, sample);
     if (result.kind === "scope_changed") {
       logger.info("engine.cache_scope_changed", {
@@ -4640,15 +4638,18 @@ export class Engine {
     }
     if (result.kind !== "drop") return;
 
+    const previousCacheReadTokens = result.previous.cacheReadTokens;
+    const currentCacheReadTokens = result.current.cacheReadTokens;
     logger.warn("engine.cache_read_drop", {
       sessionId,
-      previousCacheReadTokens: result.previous.cacheReadTokens,
-      currentCacheReadTokens: result.current.cacheReadTokens,
+      previousCacheReadTokens,
+      currentCacheReadTokens,
       dropRatio: result.dropRatio,
       previousPrefix: result.previous.fingerprint,
       currentPrefix: result.current.fingerprint,
       ...promptCacheDropLogFields(result.attribution),
     });
+    return { previousCacheReadTokens, currentCacheReadTokens, attribution: result.attribution };
   }
 
   private getSettingsManager(): SettingsManager {

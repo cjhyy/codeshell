@@ -1,11 +1,12 @@
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installLocalNetworkGuard } from "../../../../scripts/runtime-cost-smoke-isolation.mjs";
+import type { UsageReceipt } from "../cost-ledger/types.js";
 import type { CreateMessageOptions } from "../llm/types.js";
 import type { LLMResponse, StreamEvent, TokenUsage } from "../types.js";
 import { installPromptPrefixGuard } from "../testing/prompt-prefix-guard.js";
@@ -42,6 +43,7 @@ const cleanups: Array<() => Promise<void> | void> = [];
 const calls: Array<{ model: string; purpose: string; sessionId: string }> = [];
 let primaryCalls = 0;
 let mainPromptTokens = 1000;
+let mainCacheReadTokens: number | undefined;
 let summarizeTool = false;
 let auxiliaryGate: ReturnType<typeof gate> | undefined;
 let primaryGate: ReturnType<typeof gate> | undefined;
@@ -76,7 +78,7 @@ class Client extends LLMClientBase {
           promptTokens: mainPromptTokens,
           completionTokens: 20,
           totalTokens: mainPromptTokens + 20,
-          cacheReadTokens: mainPromptTokens * 0.8,
+          cacheReadTokens: mainCacheReadTokens ?? mainPromptTokens * 0.8,
         };
     this.recordUsage(usage, options);
     const useTool = !auxiliary && summarizeTool && primaryCalls++ === 0;
@@ -99,6 +101,7 @@ afterEach(async () => {
   calls.length = 0;
   primaryCalls = 0;
   mainPromptTokens = 1000;
+  mainCacheReadTokens = undefined;
   summarizeTool = false;
   auxiliaryGate = undefined;
   primaryGate = undefined;
@@ -317,4 +320,57 @@ test("an auxiliary response settling during the next run preserves cache counts 
   expect(calls.filter((call) => call.purpose === "context_package")).toEqual([
     { model, purpose: "context_package", sessionId: sid },
   ]);
+});
+
+test("the foreground receipt records its own bounded cache-drop attribution", async () => {
+  const root = directory();
+  const sid = "cache-receipt-session";
+  const value = engine(root);
+  const opts = { sessionId: sid, behaviorMode: "quiet-cache-fixture" };
+  expect((await value.run("First private fixture message", opts)).reason).toBe("completed");
+  await value.summarizeContextPackage(
+    [{ role: "user", content: "Private auxiliary fixture message" }],
+    undefined,
+    sid,
+  );
+  mainCacheReadTokens = 0;
+  expect((await value.run("Second private fixture message", opts)).reason).toBe("completed");
+
+  const folder = join(root, "sessions", sid, "usage");
+  const raw = readdirSync(folder).map((file) => readFileSync(join(folder, file), "utf8"));
+  const receipts: UsageReceipt[] = raw.map((document) => JSON.parse(document));
+  expect(receipts).toHaveLength(3);
+  expect(raw.join("\n")).not.toMatch(
+    /private fixture message|Private auxiliary|synthetic-fixture-key/,
+  );
+  const foreground = receipts.filter((receipt) => receipt.purpose === "main");
+  const hot = foreground.find((receipt) => receipt.usage?.cacheReadTokens === 800);
+  const cold = foreground.find((receipt) => receipt.usage?.cacheReadTokens === 0);
+  expect(hot?.promptCache).toMatchObject({
+    requestKind: "primary",
+    fingerprint: {
+      version: 1,
+      systemHash: expect.stringMatching(/^[0-9a-f]{16}$/),
+      toolsHash: expect.stringMatching(/^[0-9a-f]{16}$/),
+      configHash: expect.stringMatching(/^[0-9a-f]{16}$/),
+      cacheScopeHash: expect.stringMatching(/^[0-9a-f]{16}$/),
+    },
+  });
+  expect(hot?.promptCache?.drop).toBeUndefined();
+  expect(cold?.promptCache).toMatchObject({
+    requestKind: "primary",
+    drop: {
+      previousCacheReadTokens: 800,
+      currentCacheReadTokens: 0,
+      attribution: { cause: expect.any(String), changedPrefixes: expect.any(Array) },
+    },
+  });
+  expect(
+    receipts.find((receipt) => receipt.purpose === "context_package")?.promptCache,
+  ).toBeUndefined();
+  expect(value.getUsageSummary({ scope: "session", sessionId: sid })).toMatchObject({
+    requests: 3,
+    promptTokens: 2500,
+    cacheReadTokens: 800,
+  });
 });

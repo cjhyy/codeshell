@@ -25,6 +25,7 @@ import {
 import { summarizeReceipts } from "./summary.js";
 import type {
   ExternalBilledUsage,
+  PromptCacheUsageDiagnostic,
   UsageIdentity,
   UsageQuery,
   UsageReceipt,
@@ -358,6 +359,12 @@ export class UsageLedger {
   finish(receipt: UsageReceipt, outcome: "completed" | "failed"): void {
     receipt.outcome = outcome;
     receipt.settledAt = this.now();
+    this.persist(receipt);
+  }
+
+  recordPromptCache(receipt: UsageReceipt, promptCache: PromptCacheUsageDiagnostic): void {
+    if (receipt.outcome !== "completed" || receipt.transmission === "not-sent") return;
+    receipt.promptCache = promptCache;
     this.persist(receipt);
   }
 
