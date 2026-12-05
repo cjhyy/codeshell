@@ -173,7 +173,7 @@ export const driveAgentToolDef: ToolDefinition = {
         type: "array",
         items: { type: "string" },
         description:
-          "Optional existing directories outside cwd that a read-only diagnostic run may inspect (for example, a transcript directory). Requires permissionMode:'default'; writable modes are rejected so this cannot silently widen their write scope. Claude Code receives these via --add-dir; all CLIs also receive the canonical paths in the prompt.",
+          "Optional existing directories to inspect. Paths outside the authority root require permissionMode:'default'. A writable worktree run resolves these under its isolated checkout. Claude Code receives these via --add-dir; all CLIs receive the canonical paths in the prompt.",
       },
       permissionMode: {
         type: "string",
@@ -609,10 +609,6 @@ function resolveAdditionalReadDirs(
   if (!Array.isArray(raw)) {
     return { directories: [], error: "additionalReadDirs must be an array of strings" };
   }
-  // Resolution and containment share one base — the caller's workspace, same
-  // as resolveAttachmentPaths. A worktree-isolated run rebinds its execution
-  // cwd, but a directory inside the caller's own workspace is still an
-  // authorized read, not a widening.
   const containmentRoot = realpathSync(cwd);
   const seen = new Set<string>();
   const directories: string[] = [];
@@ -1329,9 +1325,13 @@ export function makeDriveAgentTool(
       return `Error: ${resolvedAttachmentPaths.error}`;
     }
     const attachmentPaths = resolvedAttachmentPaths.paths;
+    // Claude's native directory grant follows the driver permission mode.
+    // An isolated writer can only grant directories inside its actual checkout.
+    const additionalReadRoot =
+      isolation === "worktree" && isWritableRun ? cwd : attachmentSourceCwd;
     const resolvedAdditionalReadDirs = resolveAdditionalReadDirs(
       args.additionalReadDirs,
-      attachmentSourceCwd,
+      additionalReadRoot,
       permissionMode,
     );
     if (resolvedAdditionalReadDirs.error) {
