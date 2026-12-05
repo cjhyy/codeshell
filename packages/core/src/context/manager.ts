@@ -180,6 +180,7 @@ export class ContextManager {
   private transcriptPath: string | undefined;
   /** Cache-warmth key for a session without a transcript path (see rewrite-gate.ts). */
   private sessionWarmthKey: string | undefined;
+  private promptCacheRoute: string | undefined;
   private promptPrefixScope: string | undefined;
   /** Notified whenever any compaction tier fires, including microcompact. */
   private onCompact: OnCompactFn | undefined;
@@ -477,9 +478,23 @@ export class ContextManager {
     this.publishLocalWarmth();
   }
 
-  /** Key under which this session's cache warmth is shared across instances. */
+  /** Restore a successful primary request stamp validated for this run's route. */
+  setPromptCacheRoute(route: string, lastRequestAt?: number): void {
+    if (this.promptCacheRoute !== route) this.localLastRequestAt = undefined;
+    this.promptCacheRoute = route;
+    if (lastRequestAt === undefined || !Number.isSafeInteger(lastRequestAt) || lastRequestAt < 0)
+      return;
+    const now = this.now();
+    if (lastRequestAt <= now && now - lastRequestAt <= this.config.promptCacheTtlMs)
+      this.noteModelRequestCompleted(lastRequestAt);
+  }
+
+  /** Key under which this session and provider route share warmth across instances. */
   private warmthKey(): string | undefined {
-    return this.transcriptPath ?? this.sessionWarmthKey;
+    const key = this.transcriptPath ?? this.sessionWarmthKey;
+    return key === undefined || this.promptCacheRoute === undefined
+      ? key
+      : JSON.stringify([key, this.promptCacheRoute]);
   }
 
   private publishLocalWarmth(): void {

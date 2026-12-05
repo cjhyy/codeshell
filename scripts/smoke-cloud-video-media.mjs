@@ -102,30 +102,40 @@ export async function reopenCloudVideoPanel(page) {
 }
 
 export async function openCloudVideoResult({ page, frame, rendered, setStep }) {
-  const preview = page.getByRole("region", { name: "文件预览", exact: true });
-  const openResult = async () => {
+  const result = rendered.result?.result ?? rendered.result;
+  const assetId = result.video.id;
+  assert.match(assetId, /^asset-[a-f0-9]{64}$/);
+  const preview = page.locator('section.panel-host-preview[aria-label="文件预览"]').filter({
+    has: page.locator(`video[src$="/resources/${assetId}"],video[src*="/resources/${assetId}?"]`),
+  });
+  const openResult = async (prefix) => {
+    setStep(`${prefix}-activate`);
     await frame
       .locator(`[data-job-id="${rendered.id}"]`)
       .getByRole("button", { name: "预览与保存", exact: true })
-      .click({ timeout: 30_000 });
-    await preview.waitFor({ timeout: 30_000 });
+      // The iframe click opens a parent workbench route. Observe that route's
+      // actual video instead of waiting on navigation in the child frame.
+      .click({ timeout: 30_000, noWaitAfter: true });
+    setStep(`${prefix}-visible`);
+    await preview.waitFor({ state: "visible", timeout: 30_000 });
   };
-  setStep("video-media-preview");
   try {
-    await openResult();
+    await openResult("video-media-preview");
   } catch (error) {
     if (error?.name !== "TimeoutError") throw error;
+    // The click may have activated the parent route before Playwright reported
+    // its timeout. Keep that view when it already has the exact requested video.
+    if (await preview.isVisible()) return { frame, preview };
     setStep("video-media-preview-reopen");
-    // A preview is read-only. Rebind the Panel once and reopen the very same
-    // completed job, so a stalled preview never triggers a second render.
     const reopened = await reopenCloudVideoPanel(page);
     frame = reopened.frame;
+    setStep("video-media-preview-recover-job");
     const recovered = await reopened.call("tasks.get", { id: rendered.id });
     assert.equal(recovered.id, rendered.id);
     assert.equal(recovered.status, "succeeded");
     assert.deepEqual(recovered.result, rendered.result);
     await frame.locator(".editor-export-jobs-trigger").click({ timeout: 30_000 });
-    await openResult();
+    await openResult("video-media-preview-recovered");
     console.log("PASS: reopened the same verified cloud Video render using a fresh Panel binding");
   }
   return { frame, preview };
@@ -219,9 +229,15 @@ export async function verifyCloudVideoMedia({ page, frame, call, readDocument, u
         (video) => video.readyState >= 1 && video.videoWidth === 320 && video.videoHeight === 180,
       ),
   );
-  const pending = page.waitForEvent("download");
-  await preview.getByRole("link", { name: "保存到此设备", exact: true }).click();
-  const saved = await readFile(await (await pending).path());
+  setStep("video-media-save");
+  const [download] = await Promise.all([
+    page.waitForEvent("download", { timeout: 30_000 }),
+    preview
+      .locator("a[download]")
+      .filter({ hasText: /^保存到此设备$/ })
+      .click({ timeout: 30_000 }),
+  ]);
+  const saved = await readFile(await download.path());
   assert.equal(`asset-${createHash("sha256").update(saved).digest("hex")}`, result.video.id);
   console.log(
     "PASS: cloud Video renders actual MP4, decodes the preview and saves exact verified output bytes",

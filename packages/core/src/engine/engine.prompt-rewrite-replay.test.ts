@@ -11,6 +11,11 @@ import type { CreateMessageOptions } from "../llm/types.js";
 import type { LLMResponse, Message, TranscriptEvent, StreamEvent } from "../types.js";
 import { readOutputJournal } from "../session/output-journal.js";
 import { Transcript } from "../session/transcript.js";
+import {
+  promptCacheLastRequestAt,
+  resetPromptCacheWarmthForTests,
+} from "../context/rewrite-gate.js";
+import { toolCacheIdentity } from "./tool-cache-cycle.js";
 import { installPromptPrefixGuard } from "../testing/prompt-prefix-guard.js";
 
 installPromptPrefixGuard({ beforeEach, afterEach });
@@ -19,6 +24,7 @@ const provider = "fake-engine-prompt-rewrite";
 const reminderCanary = "LOCAL_ONLY_STREAM_REMINDER_D672";
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
 const requestsByModel = new Map<string, Message[][]>();
+const onPrimaryRequestByModel = new Map<string, () => void>();
 
 class FakeClient extends LLMClientBase {
   protected initClient(): void {}
@@ -31,6 +37,7 @@ class FakeClient extends LLMClientBase {
       usage: { promptTokens: 100, completionTokens: 1, totalTokens: 101 },
     };
     if (options.systemPrompt.includes("Working directory:")) {
+      onPrimaryRequestByModel.get(this.model)?.();
       requestsByModel.get(this.model)!.push(JSON.parse(JSON.stringify(options.messages)));
     }
     this.recordUsage(response.usage!, options);
@@ -47,9 +54,9 @@ describe("Engine replays a hook-rewritten prompt as the model saw it", () => {
   let prevCodeShellHome: string | undefined;
   let model: string;
 
-  const newEngine = (): Engine => {
+  const newEngine = (baseUrl?: string): Engine => {
     const engine = new Engine({
-      llm: { provider, model, apiKey: "test" } as never,
+      llm: { provider, model, apiKey: "test", baseUrl } as never,
       cwd: repo,
       sessionStorageDir: sessions,
       enabledBuiltinTools: [],
@@ -88,11 +95,56 @@ describe("Engine replays a hook-rewritten prompt as the model saw it", () => {
 
   afterEach(() => {
     requestsByModel.delete(model);
+    onPrimaryRequestByModel.delete(model);
     if (prevHome === undefined) delete process.env.HOME;
     else process.env.HOME = prevHome;
     if (prevCodeShellHome === undefined) delete process.env.CODE_SHELL_HOME;
     else process.env.CODE_SHELL_HOME = prevCodeShellHome;
     for (const dir of [repo, sessions, home]) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("restores the saved route warmth before the first resumed provider call", async () => {
+    const sessionId = "s-durable-warmth";
+    const opts = { sessionId, cwd: repo };
+    const first = newEngine();
+    expect((await first.run("first task", opts)).reason).toBe("completed");
+    const manager = first.getSessionManager();
+    const selection = manager.readSessionState(sessionId)?.toolSelection;
+    expect(selection?.lastRequestAt).toBeGreaterThan(0);
+    expect(selection?.cacheIdentity).toMatch(/^[a-f0-9]{64}$/u);
+    const path = manager.resume(sessionId).transcript.getFilePath();
+    const oldKey = JSON.stringify([path, selection!.cacheIdentity]);
+    await first.dispose();
+    resetPromptCacheWarmthForTests();
+    expect(promptCacheLastRequestAt(oldKey)).toBeUndefined();
+
+    const resumed = newEngine();
+    let reopenedAt: number | undefined;
+    let primaryCalls = 0;
+    onPrimaryRequestByModel.set(model, () => {
+      primaryCalls++;
+      reopenedAt = promptCacheLastRequestAt(oldKey);
+    });
+    expect((await resumed.run("resume", opts)).reason).toBe("completed");
+    expect(primaryCalls).toBe(1);
+    expect(reopenedAt).toBe(selection!.lastRequestAt);
+    await resumed.dispose();
+
+    resetPromptCacheWarmthForTests();
+    const baseUrl = "http://127.0.0.1:9/v1";
+    const changed = newEngine(baseUrl);
+    const newKey = JSON.stringify([path, toolCacheIdentity({ provider, model, baseUrl })]);
+    expect(newKey).not.toBe(oldKey);
+    let rotatedAt: number | undefined;
+    onPrimaryRequestByModel.set(model, () => {
+      primaryCalls++;
+      rotatedAt = promptCacheLastRequestAt(newKey);
+    });
+    expect((await changed.run("after route change", opts)).reason).toBe("completed");
+    expect(primaryCalls).toBe(2);
+    expect(rotatedAt).toBeUndefined();
+    expect(promptCacheLastRequestAt(newKey)).toBeGreaterThan(0);
+    await changed.dispose();
   });
 
   it("the first request after a restart extends the previous process's last request", async () => {
