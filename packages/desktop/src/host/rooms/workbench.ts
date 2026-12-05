@@ -17,7 +17,7 @@ import { roomSettingsState, openRoomSettings } from "../../main/cc-room/room-set
 import type { ApprovalDecision } from "../../main/cc-room/approval-bridge.js";
 import type { createOwnedRooms } from "./runtime.js";
 import type { CcRoomSettingsRequest, MobilePermissionMode } from "../../shared/mobile-remote.js";
-import type { WorkbenchRoomEdits } from "../../shared/workbench-rooms.js";
+import type { RoomTranscriptSubscribe, WorkbenchRoomEdits } from "../../shared/workbench-rooms.js";
 type Owned = ReturnType<typeof createOwnedRooms>;
 export type WorkbenchRoomCall =
   | { op: "list" }
@@ -38,14 +38,7 @@ export type WorkbenchRoomCall =
     }
   | { op: "linked"; sessionId: string; cwd: string; kind: RoomKind; source?: unknown }
   | ({ op: "takeOver" } & WorkbenchRoomEdits["rooms/takeOverLinkedSession"]["input"])
-  | {
-      op: "subscribe";
-      roomId: string;
-      sessionId: string;
-      cwd: string;
-      kind: RoomKind;
-      limit?: number;
-    };
+  | ({ op: "subscribe" } & RoomTranscriptSubscribe);
 export interface RoomDocument {
   id: number;
   key: string;
@@ -168,15 +161,23 @@ export function workbenchRoomActions(
             call.kind,
           );
         case "subscribe": {
+          const target = { externalSessionId: call.sessionId, cwd: call.cwd, kind: call.kind };
           let path: string;
           try {
             path = await paths.requirePath(call.cwd);
           } catch {
-            path = await access.requireSubscription(doc.key, call.roomId, {
-              externalSessionId: call.sessionId,
-              cwd: call.cwd,
-              kind: call.kind,
-            });
+            doc.assertCurrent();
+            if (call.recoverySource) {
+              const restored = await access.open(doc.key, call.recoverySource, target, (verified) => {
+                doc.assertCurrent();
+                if (!rooms.matches(call.roomId, verified.cwd, verified.externalSessionId, verified.kind))
+                  throw Error("cc-room transcript recovery does not match the opened room");
+                return { roomId: call.roomId, cwd: verified.cwd };
+              });
+              path = restored.cwd;
+            } else {
+              path = await access.requireSubscription(doc.key, call.roomId, target);
+            }
           }
           doc.assertCurrent();
           if (!rooms.matches(call.roomId, path, call.sessionId, call.kind))
