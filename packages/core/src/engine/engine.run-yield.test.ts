@@ -100,46 +100,63 @@ function modelRounds(events: StreamEvent[]): number {
 }
 
 describe("Engine tool run yield gating", () => {
-  it("commits a prepared wait only when the native turn reaches the park boundary", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "engine-prepared-wait-"));
-    let committed = 0;
-    const engine = makeEngine(
-      dir,
-      registerYieldProvider("fake-prepared-wait").provider,
-      { headless: false },
-      [],
-      (_engine, ctx) => {
-        expect(
-          ctx?.armBackgroundPark?.({
-            origin: "origin",
-            cwd: dir,
-            permissionMode: "default",
-            refs: ["fixture-reference"],
-            match: "all",
-            timeoutMs: 1000,
+  it.each([true, false])(
+    "publishes the receipt only for a committed park (activate=%s)",
+    async (activated) => {
+      const dir = mkdtempSync(join(tmpdir(), "engine-prepared-wait-"));
+      let committed = 0;
+      const events: StreamEvent[] = [];
+      const engine = makeEngine(
+        dir,
+        registerYieldProvider(`fake-prepared-wait-${activated}`).provider,
+        { headless: false },
+        [],
+        (_engine, ctx) => {
+          expect(
+            ctx?.armBackgroundPark?.({
+              origin: "origin",
+              cwd: dir,
+              permissionMode: "default",
+              refs: ["fixture-reference"],
+              match: "all",
+              timeoutMs: 1000,
+            }),
+          ).toBe("wait-fixture");
+          expect(committed).toBe(0);
+        },
+      );
+      try {
+        const result = await engine.run("wait for the work", {
+          sessionId: "prepared-wait",
+          clientMessageId: "origin",
+          onStream: (event) => events.push(event),
+          prepareBackgroundPark: () => ({
+            id: "wait-fixture",
+            activate: () => {
+              committed++;
+              return activated;
+            },
           }),
-        ).toBe("wait-fixture");
-        expect(committed).toBe(0);
-      },
-    );
-    try {
-      const result = await engine.run("wait for the work", {
-        clientMessageId: "origin",
-        prepareBackgroundPark: () => ({
-          id: "wait-fixture",
-          activate: () => {
-            committed++;
-            return true;
-          },
-        }),
-      });
-      expect(result.completionKind).toBe("background_wait");
-      expect(committed).toBe(1);
-    } finally {
-      await engine.dispose();
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+        });
+        const expectedKind = activated ? "background_wait" : undefined;
+        const expectedId = activated ? "wait-fixture" : undefined;
+        expect(result.completionKind).toBe(expectedKind);
+        expect(result.backgroundWaitId).toBe(expectedId);
+        const [terminal] = turnCompletes(events);
+        expect(terminal?.completionKind).toBe(expectedKind);
+        expect(terminal?.backgroundWaitId).toBe(expectedId);
+        expect(modelRounds(events)).toBe(activated ? 1 : 2);
+        const receipt = Transcript.loadFromFile(
+          join(dir, "sessions", "prepared-wait", "transcript.jsonl"),
+        ).findRunResultByClientMessageId("origin");
+        expect(receipt?.backgroundWaitId).toBe(expectedId);
+        expect(committed).toBe(1);
+      } finally {
+        await engine.dispose();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("keeps reused caller options free of previous run stream wrappers", async () => {
     const dir = mkdtempSync(join(tmpdir(), "engine-reused-options-"));
@@ -332,6 +349,7 @@ describe("Engine tool run yield gating", () => {
             ? result
             : receipt.findRunResultByClientMessageId("yield-submit");
         expect(observed).toMatchObject({ reason: "completed", completionKind: "background_wait" });
+        expect(observed?.backgroundWaitId).toBeUndefined();
         const replayed = await engine.run("start async work", {
           cwd: dir,
           sessionId: "yield-receipt",

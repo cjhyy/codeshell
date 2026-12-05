@@ -270,6 +270,7 @@ export interface ExternalFileChangesRecord {
 }
 
 export type ToolRunYieldReason = "background_notification" | "reply_committed";
+export type ToolRunYieldReceipt = boolean | { waitId: string };
 
 /**
  * Run-scoped handoff from a trusted tool to the owning turn loop. Distinct
@@ -282,6 +283,8 @@ export interface ToolRunYieldController {
   peek(reason: ToolRunYieldReason): boolean;
   /** Clear one pending reason; true if it was pending. */
   consume(reason: ToolRunYieldReason): boolean;
+  /** Committed durable waits also return their Host-issued identity. */
+  consumeWithReceipt?(reason: ToolRunYieldReason): ToolRunYieldReceipt;
 }
 
 export interface ToolContext {
