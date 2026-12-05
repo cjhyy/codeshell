@@ -10,7 +10,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { CloudProjectManager } from "./CloudProjectManager";
+import { CloudProjectManager, type CloudSandboxSource } from "./CloudProjectManager";
 import { useT } from "../i18n";
 import { useCloudDialogFocus, type CloudFocusLease } from "./useCloudDialogFocus";
 import type { CloudProjectBinding } from "../../shared/project-runtime";
@@ -22,13 +22,14 @@ interface Props {
   onOpenChange: (open: boolean) => void;
   onCreateLocal: () => Promise<void>;
   cloudBindings?: CloudProjectBinding[];
+  sandboxSource?: CloudSandboxSource;
   onOpenCloudProject?: (binding: CloudProjectBinding) => Promise<void>;
 }
 
 /** Own the chooser lifecycle shared by App's sidebar, composer and native menu. */
 export function useNewProjectDialog(
   onCreateLocal: () => Promise<void>,
-  cloud: Pick<Props, "cloudBindings" | "onOpenCloudProject"> = {},
+  cloud: Pick<Props, "cloudBindings" | "onOpenCloudProject" | "sandboxSource"> = {},
 ) {
   const [open, setOpen] = useState(false);
   const openNewProject = useCallback(() => setOpen(true), []);
@@ -56,6 +57,7 @@ export function NewProjectDialog({
   onOpenChange,
   onCreateLocal,
   cloudBindings = [],
+  sandboxSource,
   onOpenCloudProject,
 }: Props) {
   const { t } = useT();
@@ -258,6 +260,7 @@ export function NewProjectDialog({
                 )}
               <fieldset disabled={busy} className="min-w-0">
                 <CloudProjectManager
+                  sandboxSource={sandboxSource}
                   initialAddress={address}
                   onBusyChange={cloudBusy}
                   onSignIn={() => {

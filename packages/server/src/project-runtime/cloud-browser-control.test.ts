@@ -27,7 +27,7 @@ const pause = () => {
   return { promise, release };
 };
 
-async function fixture() {
+async function fixture(forkAccount?: string) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cs-cloud-browser-control-")));
   writeFileSync(join(root, "index.html"), "<title>Account workbench</title>");
   const tickets = new Map<string, CloudAccountPrincipal>();
@@ -92,6 +92,13 @@ async function fixture() {
   await new Promise<void>((resolve) => inner.listen(0, "127.0.0.1", resolve));
   const innerUrl = `http://127.0.0.1:${(inner.address() as { port: number }).port}`;
   confinement.allow(innerUrl);
+  let oneShotOwner: string | undefined;
+  if (forkAccount) {
+    const registry = new ProjectRegistry(root, Date.now, { multiAccountOrigin: accountOrigin });
+    oneShotOwner = registry.ensureAccountOwner(accountOrigin, forkAccount);
+    registry.close();
+  }
+  const forkInputs: unknown[] = [];
   const server = await startProjectControlServer({
     host: "127.0.0.1",
     port: 0,
@@ -99,6 +106,33 @@ async function fixture() {
     staticRootDir: root,
     publicOrigin,
     accountMode: "multi-account",
+    ...(oneShotOwner
+      ? {
+          oneShotTasks: {
+            image: "sha256:" + "a".repeat(64),
+            owners: [oneShotOwner],
+            async issueModelLease(request) {
+              forkInputs.push(request.source);
+              return {
+                name: "fixture",
+                token: "fixture-token",
+                baseUrl: "https://models.invalid/v1",
+                git: {
+                  url: "https://git.invalid/owner/project",
+                  base: "refs/heads/topic",
+                  authorization: "Bearer fixture",
+                },
+              };
+            },
+            async command(args) {
+              if (args[0] === "create") return "a".repeat(64);
+              if (args[0] === "inspect") return "0";
+              if (args[0] === "start") return '{"type":"result","text":"forked"}';
+              return "";
+            },
+          },
+        }
+      : {}),
     accountAuthority: {
       accountOrigin,
       async redeem(ticket, installationId) {
@@ -245,6 +279,7 @@ async function fixture() {
     running,
     stopped,
     innerRequests,
+    forkInputs,
     holdRedeem: (value?: Promise<void>) => {
       holdRedeem = value;
     },
@@ -747,4 +782,84 @@ test("multi-account startup refuses legacy state unchanged and does not mint a H
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("native sandbox forks redeem a separate ticket and remain scoped to the registered account", async () => {
+  const accountId = randomUUID();
+  const f = await fixture(accountId);
+  const person = f.identity(accountId);
+  const endpoint = "/api/v1/one-shot-fork";
+  const headers = { Origin: publicOrigin };
+  const capability = await f.request(
+    endpoint + "/capabilities",
+    "GET",
+    undefined,
+    undefined,
+    headers,
+  );
+  expect(await capability.json()).toMatchObject({
+    mode: "sandbox-fork",
+    accountOrigin,
+    cloudOrigin: publicOrigin,
+  });
+  const denied = await f.request(
+    endpoint + "/access",
+    "POST",
+    { ticket: f.issue(f.identity()) },
+    undefined,
+    headers,
+  );
+  expect(denied.status).toBe(403);
+  const ticket = f.issue(person);
+  const access = await f.request(endpoint + "/access", "POST", { ticket }, undefined, headers);
+  expect(await access.json()).toEqual({ oneShotTasks: true });
+  expect(access.headers.get("set-cookie")).toBeNull();
+  expect(
+    (await f.request(endpoint + "/access", "POST", { ticket }, undefined, headers)).status,
+  ).toBe(401);
+  const fork = {
+    ref: "refs/heads/topic",
+    commit: "a".repeat(40),
+    sourceRange: { sessionId: "native", fromEventId: "start", toEventId: "end" },
+    sourceEventCount: 2,
+  };
+  const taskId = randomUUID();
+  const { cookie } = await f.login(person);
+  expect(
+    (
+      await f.request(
+        "/api/v1/one-shot-tasks/" + taskId,
+        "POST",
+        { prompt: "Continue", context: "Handoff", repository: "owner/project", fork },
+        cookie,
+      )
+    ).status,
+  ).toBe(403);
+  const submitted = await f.request(
+    endpoint + "/tasks/" + taskId,
+    "POST",
+    {
+      ticket: f.issue(person),
+      prompt: "Continue",
+      context: "Handoff",
+      repository: "owner/project",
+      fork,
+    },
+    undefined,
+    headers,
+  );
+  expect(submitted.status).toBe(202);
+  expect(await submitted.json()).toMatchObject({ task: { id: taskId } });
+  let receipt: { task: { state: string; journal?: string } } | undefined;
+  for (let attempt = 0; attempt < 25; attempt++) {
+    const response = await f.request("/api/v1/one-shot-tasks/" + taskId, "GET", undefined, cookie);
+    expect(response.status).toBe(200);
+    receipt = await response.json();
+    if (receipt?.task.state === "succeeded") break;
+    await Bun.sleep(10);
+  }
+  expect(f.forkInputs).toEqual([{ ref: fork.ref, commit: fork.commit }]);
+  expect(receipt).toMatchObject({
+    task: { state: "succeeded", journal: '{"type":"result","text":"forked"}' },
+  });
 });

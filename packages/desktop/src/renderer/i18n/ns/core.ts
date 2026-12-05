@@ -37,6 +37,11 @@ export const core = {
       legacy: "旧记录 · 外部代理",
     },
     cloudManager: {
+      forkSandbox: "转到一次性沙箱",
+      forkObjective: "沙箱任务",
+      forkContext: "将发送到云端的交接摘要",
+      useSessionContext: "填入当前会话摘要",
+      forkReceipt: "云端任务 {{id}}",
       accountUnavailable: "无法读取账号状态，请重新打开云端管理。",
       signIn: "登录云账号后连接云端服务。",
       invalidAddress: "请输入不含路径或登录令牌的 HTTPS 服务地址。",
@@ -261,6 +266,11 @@ export const core = {
       legacy: "Legacy · external agent",
     },
     cloudManager: {
+      forkSandbox: "Fork to a one-shot sandbox",
+      forkObjective: "Sandbox objective",
+      forkContext: "Handoff summary to send",
+      useSessionContext: "Use current Session context",
+      forkReceipt: "Cloud task {{id}}",
       accountUnavailable: "Account status is unavailable. Reopen cloud management.",
       signIn: "Sign in to your cloud account to connect to a cloud service.",
       invalidAddress: "Enter an HTTPS service origin without a path or login token.",
