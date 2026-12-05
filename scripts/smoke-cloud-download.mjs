@@ -225,7 +225,6 @@ export async function verifyCloudDownload({
 
   async function browserRun(action) {
     const browser = await chromium.launch({ channel: "chromium", chromiumSandbox: true });
-    const contexts = [];
     const pages = [];
     const errors = [];
     let approving = false;
@@ -252,7 +251,6 @@ export async function verifyCloudDownload({
         viewport: { width, height: 844 },
         hasTouch: width < 600,
       });
-      contexts.push(context);
       const page = await context.newPage();
       pages.push(page);
       page.on("pageerror", (error) => errors.push(error.message));
@@ -281,7 +279,7 @@ export async function verifyCloudDownload({
         async () => /20\d{2}/.test(await frame.locator("#installed-ytdlp-version").textContent()),
         "Container yt-dlp was not detected",
       );
-      return { page, context, frame };
+      return { page, frame };
     }
     try {
       const result = await action(open);
@@ -340,11 +338,19 @@ export async function verifyCloudDownload({
       ]);
       return requested === "true" ? job : false;
     }, "Cloud browser did not start a real download");
-    const logout = await desktop.context.request.post(`${serverUrl}/api/v1/auth/logout`, {
-      headers: { Origin: serverUrl },
-      data: {},
+    console.log("Cloud Download: running task and upstream request confirmed");
+    // Keep the logout in the guarded browser's own origin and cookie jar.
+    const logout = await desktop.page.evaluate(async () => {
+      const response = await fetch("/api/v1/auth/logout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const status = await fetch("/api/v1/auth/status", { cache: "no-store" });
+      return { logoutStatus: response.status, authenticated: (await status.json()).authenticated };
     });
-    assert.equal(logout.status(), 200);
+    assert.deepEqual(logout, { logoutStatus: 200, authenticated: false });
+    console.log("Cloud Download: initiating login revoked");
     await desktop.page.close();
     assert.equal((await findFixtureJob(started.id))?.status, "running");
     await docker([
@@ -358,6 +364,7 @@ export async function verifyCloudDownload({
       const current = await findFixtureJob(started.id);
       return current?.status === "completed" ? current : false;
     }, "Cloud task failed to survive the initiating device's logout");
+    console.log("Cloud Download: original task completed after logout");
     assert.equal(job.attempt, 1);
     assert.equal(job.files.length, 1);
     const result = job.files[0];
