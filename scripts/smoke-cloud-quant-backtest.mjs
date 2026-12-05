@@ -124,12 +124,13 @@ export async function verifyCloudQuantBacktest({
       const iframe = page.locator("iframe.panel-host-frame");
       await iframe.waitFor();
       const frame = await (await iframe.elementHandle()).contentFrame();
+      // Research initializes project storage when its tab is activated.
+      await frame.locator("#module-tab-research").click();
       await frame.locator("#backtest-storage-reload").waitFor({ state: "attached" });
       await until(
         () => frame.locator("#backtest-storage-reload").isEnabled(),
         "Quant project configuration did not load",
       );
-      await frame.locator("#module-tab-research").click();
       await frame.locator("#research-advanced-loader > summary").click();
       return { context, page, frame };
     }
