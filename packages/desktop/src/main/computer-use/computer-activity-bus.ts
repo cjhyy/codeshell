@@ -1,5 +1,6 @@
 import type { BrowserPanelPointer } from "../../shared/browser-panel-pointer.js";
 import type { CompanionNotice, CompanionOperation } from "./cua-activity-server.js";
+import { hasInputTargetCue } from "./cua-activity.js";
 
 export type RunOutcome = "completed" | "failed" | "cancelled";
 
@@ -46,8 +47,7 @@ export class ComputerActivityBus {
     };
   }
 
-  /** Resolves immediately, except for a capture start: that resolves once the
-   * character has handled it (hidden itself), so the screenshot excludes it. */
+  /** Captures wait for hiding. Targeted inputs wait for a visible cue. */
   publish(event: CompanionOperation): Promise<void> {
     if (event.sessionId) this.trackSession(event.sessionId);
     if (event.phase === "update") {
@@ -75,8 +75,9 @@ export class ComputerActivityBus {
       this.queue[index]!.done?.();
       this.queue.splice(index, 1);
     }
-    const capture = event.phase === "start" && event.capture;
-    const settled = capture
+    const waitForPresentation =
+      (event.phase === "start" && event.capture) || hasInputTargetCue(event);
+    const settled = waitForPresentation
       ? new Promise<void>((resolve) => this.queue.push({ event, done: resolve }))
       : (this.queue.push({ event }), Promise.resolve());
     void this.drain();

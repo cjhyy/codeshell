@@ -60,10 +60,11 @@ export function offeredApproveOptions(
   envelope: { source?: string; request: object },
   allowScopes: boolean,
 ): ApproveOption[] {
-  if (!allowScopes) return options.filter((o) => o.scope === "once");
-  if (envelope.source !== "external-runtime") return options;
-  if ((envelope.request as { onceOnly?: unknown }).onceOnly === true)
+  const request = envelope.request as { onceOnly?: unknown; clientHosted?: unknown };
+  if (!allowScopes || request.clientHosted === true)
     return options.filter((o) => o.scope === "once");
+  if (envelope.source !== "external-runtime") return options;
+  if (request.onceOnly === true) return options.filter((o) => o.scope === "once");
   return options.filter((o) => o.scope !== "project");
 }
 

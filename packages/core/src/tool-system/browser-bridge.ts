@@ -271,6 +271,8 @@ export interface BrowserInspectResult {
 }
 
 export interface BrowserBridge {
+  /** Reattach the transport to the exact owned page, under the current Run. */
+  recoverTransport?(signal: AbortSignal): Promise<boolean>;
   /** Reveal the exact task-owned browser target so the user can complete a
    * login, 2FA, CAPTCHA, or another interaction that requires human control. */
   requestHumanTakeover?(id?: string, reason?: BrowserTakeoverReason): Promise<BrowserResult>;

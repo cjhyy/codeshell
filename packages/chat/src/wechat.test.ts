@@ -14,6 +14,74 @@ import {
 } from "./wechat.js";
 
 describe("personal WeChat ClawBot", () => {
+  test("sends authenticated typing status using the current recipient's context and only its ticket", async () => {
+    const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const adapter = new WechatAdapter(
+      { accountId: "typing-fixture", token: "fixture-token" },
+      {
+        stateStore: memoryStore({
+          contextTokens: { owner: "owner-context", other: "other-context" },
+        }),
+        fetch: async (input, init) => {
+          const path = new URL(String(input)).pathname;
+          expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture-token");
+          const body = JSON.parse(String(init?.body));
+          calls.push({ path, body });
+          return Response.json(
+            path.endsWith("getconfig")
+              ? { ret: 0, typing_ticket: body.ilink_user_id + "-ticket" }
+              : { ret: 0 },
+          );
+        },
+      },
+    );
+    await adapter.setTyping("owner", true);
+    await adapter.setTyping("owner", false);
+    expect(calls.map(({ path }) => path)).toEqual([
+      "/ilink/bot/getconfig",
+      "/ilink/bot/sendtyping",
+      "/ilink/bot/sendtyping",
+    ]);
+    expect(calls[0]?.body).toMatchObject({
+      ilink_user_id: "owner",
+      context_token: "owner-context",
+      base_info: { channel_version: expect.any(String) },
+    });
+    expect(
+      calls.slice(1).map(({ body }) => [body.ilink_user_id, body.typing_ticket, body.status]),
+    ).toEqual([
+      ["owner", "owner-ticket", 1],
+      ["owner", "owner-ticket", 2],
+    ]);
+  });
+
+  test("renders a whole WeChat message before chunking and preserves already-rendered code", async () => {
+    const chunks: Array<{ text: string; id: string }> = [];
+    const adapter = new WechatAdapter(
+      { accountId: "format-test", token: "fixture" },
+      {
+        stateStore: memoryStore({ contextTokens: { owner: "context" } }),
+        fetch: async (_url, init) => {
+          const { msg } = JSON.parse(String(init?.body));
+          chunks.push({ text: msg.item_list[0].text_item.text, id: msg.client_id });
+          return Response.json({ ret: 0 });
+        },
+      },
+    );
+    const body = "**" + "中".repeat(8_001) + "**";
+    await adapter.send(
+      "owner",
+      { text: body, button: { text: "**查看**", url: "https://example.test/a_b" } },
+      { clientId: "test" },
+    );
+    expect(chunks.map((c) => c.text).join("")).toEqual(
+      "中".repeat(8_001) + "\n\n查看: https://example.test/a_b",
+    );
+    expect(chunks.map((c) => c.id)).toEqual(["test-0", "test-1"]);
+    await adapter.send("owner", { text: "**literal**", textFormat: "plain" });
+    expect(chunks.at(-1)?.text).toEqual("**literal**");
+  });
+
   test("logs in through Tencent's QR flow and returns reusable credentials", async () => {
     const qrUrls: string[] = [];
     const statuses: string[] = [];

@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import type {
   Browser,
   ConnectionTransport,
-} from "puppeteer-core/lib/esm/puppeteer/puppeteer-core-browser.js";
+} from "puppeteer-core/lib/puppeteer/puppeteer-core-browser.js";
 import type { PuppeteerBrowserDriver } from "../../browser-library/puppeteer-browser-driver.js";
 import { saveBrowserDownload } from "./electron-download.js";
 import { captureElectronPage } from "./electron-screenshot.js";
@@ -227,7 +227,7 @@ export function getElectronBrowser(wc: WebContents): Promise<PuppeteerBrowserDri
   const timer = setTimeout(() => invalidate(target, true), CONNECT_TIMEOUT_MS);
   const opening = (async () => {
     const [{ connect, ExtensionTransport }, { PuppeteerBrowserDriver }] = await Promise.all([
-      import("puppeteer-core/lib/esm/puppeteer/puppeteer-core-browser.js"),
+      import("puppeteer-core/lib/puppeteer/puppeteer-core-browser.js"),
       import("../../browser-library/puppeteer-browser-driver.js"),
     ]);
     if (!target.active) throw new Error(PAUSED);

@@ -1,4 +1,6 @@
-import type { ChatMiddleware } from "./chat-gateway.js";
+import { markdownToPlainText } from "./plain-text.js";
+import type { MimiGatewayTyping } from "./mimi-gateway-typing.js";
+import type { ChatContext, ChatMiddleware } from "./chat-gateway.js";
 import {
   channelCapabilities,
   supportsOutgoingAttachment,
@@ -24,6 +26,7 @@ export interface CodeShellRemoteCommandsOptions {
 }
 
 export interface MimiPetChatOptions {
+  typing?: MimiGatewayTyping;
   desktop: Pick<DesktopControlClient, "petChat">;
   /** Enabled adapters whose declared capabilities back first-level Gateway discovery. */
   channels?: readonly ChannelAdapter[];
@@ -135,7 +138,7 @@ export function createMimiPetChat(options: MimiPetChatOptions): ChatMiddleware {
   const anonymousAccounts = new WeakMap<object, number>();
   let nextAnonymousAccount = 0;
   const configuredChannels = options.channels ?? [];
-  return async ({ message, adapter, reply }) => {
+  const handle = async ({ message, adapter, reply }: ChatContext, typingRequestId?: string) => {
     if (!message.text.trim() && !message.attachments?.length) return;
     let account = adapter.accountId;
     if (!account) {
@@ -155,6 +158,7 @@ export function createMimiPetChat(options: MimiPetChatOptions): ChatMiddleware {
           message,
           channelCapabilities(adapter),
           configuredChannels,
+          typingRequestId,
         );
       } else {
         const cached = replies.get(cacheKey);
@@ -170,6 +174,7 @@ export function createMimiPetChat(options: MimiPetChatOptions): ChatMiddleware {
             message,
             channelCapabilities(adapter),
             configuredChannels,
+            typingRequestId,
           );
           const entry: MimiCachedReply = {
             outgoing: pending,
@@ -229,6 +234,14 @@ export function createMimiPetChat(options: MimiPetChatOptions): ChatMiddleware {
       if (cacheEntry?.sendTask === sendTask) cacheEntry.sendTask = undefined;
     }
   };
+  return async (context) => {
+    const request = options.typing?.register(context.adapter, context.message);
+    try {
+      await handle(context, request?.id);
+    } finally {
+      request?.finish();
+    }
+  };
 }
 
 async function buildMimiOutgoingReplies(
@@ -236,10 +249,12 @@ async function buildMimiOutgoingReplies(
   message: ChannelMessage,
   capabilities: ChannelCapabilities,
   configuredChannels: readonly ChannelAdapter[],
+  typingRequestId?: string,
 ): Promise<OutgoingMessage[]> {
   const attachments = await materializeChatAttachments(message.attachments);
   const result = await options.desktop.petChat({
     message: message.text,
+    ...(typingRequestId && { typingRequestId }),
     ...(attachments.length > 0 ? { attachments } : {}),
     origin: {
       channel: message.channel,
@@ -252,12 +267,16 @@ async function buildMimiOutgoingReplies(
     },
   });
   if (result.suppressReply) return [];
+  const plain = capabilities.outbound.textFormat === "plain";
+  const body = result.text || "Mimi Pet 已处理，但没有返回文字内容。";
   const chunks = splitNotificationTextForChannel(
-    result.text || "Mimi Pet 已处理，但没有返回文字内容。",
+    plain ? markdownToPlainText(body) : body,
     message.channel,
     capabilities,
   );
-  const outgoing = chunks.map((text): OutgoingMessage => ({ text }));
+  const outgoing = chunks.map(
+    (text): OutgoingMessage => ({ text, ...(plain && { textFormat: "plain" }) }),
+  );
   const last = outgoing.at(-1)!;
   const button = normalizePetReplyButton(result.button);
   if (button) last.button = button;
@@ -304,9 +323,12 @@ function gatewayChannelCatalog(
  * Desktop whose strict validator predates a key would reject the whole catalog.
  */
 export function wireChannelCapabilities(capabilities: ChannelCapabilities): ChannelCapabilities {
-  if (capabilities.outbound.idempotentSend === undefined) return capabilities;
-  const { idempotentSend: _hostOnly, ...outbound } = capabilities.outbound;
-  return { ...capabilities, outbound };
+  // Older peers accept additive boolean flags, but reject unknown string-valued fields.
+  const { idempotentSend: _hostOnly, textFormat, ...outbound } = capabilities.outbound;
+  return {
+    ...capabilities,
+    outbound: { ...outbound, ...(textFormat === "plain" && { plainText: true }) },
+  };
 }
 
 function normalizePetReplyButton(value: unknown): OutgoingMessage["button"] | undefined {

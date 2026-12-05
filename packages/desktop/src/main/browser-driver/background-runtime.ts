@@ -349,6 +349,15 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
     };
 
     return {
+      recoverTransport: (signal) =>
+        queue(async (epoch) => {
+          if (signal.aborted || !entry.target) return false;
+          checkControl(epoch);
+          const target = entry.target;
+          target.driver = await this.deps.resumeDriver(target.host.webContents);
+          checkControl(epoch);
+          return !signal.aborted && entry.target === target;
+        }),
       requestHumanTakeover: () =>
         safely<BrowserResult>(async () => {
           checkLease();

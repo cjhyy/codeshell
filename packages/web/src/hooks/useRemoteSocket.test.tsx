@@ -577,6 +577,40 @@ describe("useRemoteSocket resync", () => {
     await hook.unmount();
   });
 
+  test("a notification tap reauthenticates before synchronizing on the replacement socket", async () => {
+    setupBrowser();
+    localStorage.setItem("cs.deviceId", "phone");
+    localStorage.setItem("cs.deviceSecret", "device-secret");
+    const sync: string[] = [];
+    const hook = await renderHook(() =>
+      useRemoteSocket({ onResyncNeeded: (reason) => sync.push(reason) }),
+    );
+    const first = FakeWebSocket.instances[0]!;
+    await act(async () => {
+      first.open();
+      first.message({ type: "auth.ok", device: { id: "phone", name: "Phone" } });
+      await flushMicrotasks();
+    });
+    sync.length = 0;
+    await act(async () => {
+      hook.result.current.reauthenticate();
+      await flushMicrotasks();
+    });
+    expect(first.readyState).toBe(FakeWebSocket.CLOSED);
+    const next = FakeWebSocket.instances[1]!;
+    await act(async () => {
+      next.open();
+      await flushMicrotasks();
+    });
+    expect(next.sent.map((raw) => JSON.parse(raw).type)).toEqual(["auth.device"]);
+    expect(sync).toEqual([]);
+    await act(async () => {
+      next.message({ type: "auth.ok", device: { id: "phone", name: "Phone" } });
+      await flushMicrotasks();
+    });
+    expect(sync).toEqual(["online"]);
+    await hook.unmount();
+  });
   test("reconnectNow skips the backoff wait after a drop and is a no-op while online", async () => {
     setupBrowser();
     const hook = await renderHook(() => useRemoteSocket({}));

@@ -67,4 +67,4 @@ export * from "./account/features.js";
 
 export { normalizeCloudDisplayName, normalizeCloudUsername } from "./account/profile.js";
 
-export { readBrowserTakeover, takeoverReasons, takeoverStates } from "./lib/browser-takeover.js";
+export { readBrowserTakeover } from "./lib/browser-takeover.js";

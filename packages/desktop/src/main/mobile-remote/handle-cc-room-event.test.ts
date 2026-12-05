@@ -236,6 +236,7 @@ test("a failed approval response reports its room and approval so the card can r
       throw new Error("bridge unavailable");
     },
     pendingRequests: () => [],
+    pendingToolIdsByRoom: () => new Map(),
   };
   await handleCcRoomEvent(f.ctx, {
     type: "ccRoom.respondApproval",

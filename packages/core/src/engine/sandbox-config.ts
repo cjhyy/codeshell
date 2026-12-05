@@ -9,7 +9,12 @@
  * effect. This bridges settings → run config.
  * See memory project_10_review_bug_list #9.
  */
-import { defaultSandboxConfig, type SandboxConfig, type SandboxMode } from "../tool-system/sandbox/index.js";
+import {
+  defaultSandboxConfig,
+  enforceSandboxProfile,
+  type SandboxConfig,
+  type SandboxMode,
+} from "../tool-system/sandbox/index.js";
 
 /** The shape of settings.sandbox (all fields optional). */
 export interface SettingsSandbox {
@@ -17,6 +22,7 @@ export interface SettingsSandbox {
   network?: "allow" | "deny";
   writableRoots?: string[];
   deniedReads?: string[];
+  profile?: SandboxConfig["profile"];
 }
 
 /**
@@ -36,18 +42,18 @@ export function resolveSandboxConfig(
   globalSandbox: SettingsSandbox | undefined,
   headless: boolean,
 ): SandboxConfig {
-  if (configSandbox) return configSandbox;
-
   const layer = projectSandbox?.mode ? projectSandbox : globalSandbox?.mode ? globalSandbox : undefined;
-  if (layer?.mode) {
-    const base = defaultSandboxConfig(layer.mode);
-    return {
-      mode: layer.mode,
-      network: layer.network ?? base.network,
-      writableRoots: layer.writableRoots ?? base.writableRoots,
-      deniedReads: layer.deniedReads ?? base.deniedReads,
-    };
-  }
-
-  return defaultSandboxConfig(headless ? "auto" : "off");
+  const defaults = defaultSandboxConfig(layer?.mode ?? (headless ? "auto" : "off"));
+  const selected =
+    configSandbox ??
+    (layer?.mode
+      ? {
+          mode: layer.mode,
+          network: layer.network ?? defaults.network,
+          writableRoots: layer.writableRoots ?? defaults.writableRoots,
+          deniedReads: layer.deniedReads ?? defaults.deniedReads,
+        }
+      : defaults);
+  const profile = configSandbox?.profile ?? globalSandbox?.profile ?? projectSandbox?.profile;
+  return profile ? enforceSandboxProfile({ ...selected, profile }) : selected;
 }
