@@ -1,7 +1,8 @@
 import { petProfileParams, petRuntimeWorld } from "./test-utils/pet-run-world.js";
 import { describe, expect, test } from "bun:test";
 import { BUILTIN_CHANNEL_CAPABILITIES } from "@cjhyy/code-shell-chat";
-import { serializePetWorldJson, validatePetRunParams } from "@cjhyy/code-shell-pet";
+import { validatePetRunParams } from "@cjhyy/code-shell-pet";
+import { serializePetWorldJson } from "@cjhyy/code-shell-pet/protocol";
 import { sessionSelectorId } from "@cjhyy/code-shell-pet/disclosure";
 import type { DesktopPetProjectionSnapshot } from "./pet-state-aggregator";
 import {

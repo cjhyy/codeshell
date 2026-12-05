@@ -2,11 +2,10 @@ import { createHash } from "node:crypto";
 import { SessionManager, type EngineResult } from "@cjhyy/code-shell-core";
 import {
   MAX_MIMI_LEDGER_CONTEXT_LENGTH,
-  MAX_RUNTIME_CONTEXT_LENGTH,
   PET_BEHAVIOR_PROFILE,
-  readPetWorldContext,
   validatePetRunParams,
 } from "@cjhyy/code-shell-pet";
+import { MAX_RUNTIME_CONTEXT_LENGTH, readPetWorldContext } from "@cjhyy/code-shell-pet/protocol";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
 import type { ExternalRuntimeControl } from "../external-runtime-control.js";
 import type { ExternalRuntimeToolPreset } from "../external-runtime-tool-presets.js";

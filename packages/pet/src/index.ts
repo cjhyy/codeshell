@@ -37,11 +37,6 @@ export {
   type PetRunOptions,
 } from "./run-params.js";
 export { SessionIndex } from "./session-index.js";
-export {
-  MAX_RUNTIME_CONTEXT_LENGTH,
-  readPetWorldContext,
-  serializePetWorldJson,
-} from "./world-json.js";
 export { PendingDecisionIndex, safePendingTitle } from "./pending-decision-index.js";
 export {
   PET_BEHAVIOR_PROFILE,

@@ -6,6 +6,11 @@
  * host-side validators and limits for notice rules.
  */
 export {
+  MAX_RUNTIME_CONTEXT_LENGTH,
+  readPetWorldContext,
+  serializePetWorldJson,
+} from "./world-json.js";
+export {
   GET_PET_PROJECTION_SNAPSHOT_METHOD,
   PET_PROJECTION_DELTA_METHOD,
   PET_REPORT_TO_MIMI_METHOD,
