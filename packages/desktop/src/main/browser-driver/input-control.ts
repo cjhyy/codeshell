@@ -1,3 +1,4 @@
+import type { BrowserPanelPointer } from "../../shared/browser-panel-pointer.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -6,6 +7,21 @@ import type { DesktopInputControl } from "../computer-use/computer-use-control.j
 import type { BrowserActionRequest } from "./automation-host.js";
 
 let installed: DesktopInputControl | undefined;
+let unsubscribeGate: (() => void) | undefined;
+export function browserPanelInputActive(): boolean {
+  const scope = requests.getStore();
+  return !!scope && !scope.signal.aborted;
+}
+
+export function hideBrowserPanelPointer(sessionId: string): void {
+  installed?.bus.publishPanelPointer(undefined, sessionId);
+}
+
+export function publishBrowserPanelPointer(pointer: BrowserPanelPointer): void {
+  const scope = requests.getStore();
+  if (scope && !scope.signal.aborted) installed?.bus.publishPanelPointer(pointer, scope.sessionId);
+}
+
 const requests = new AsyncLocalStorage<{ sessionId?: string; signal: AbortSignal }>();
 const actions: Partial<Record<BrowserActionRequest["action"], MimiCompanionAction>> = {
   click: "click",
@@ -23,7 +39,12 @@ const actions: Partial<Record<BrowserActionRequest["action"], MimiCompanionActio
 const stopped = "Browser input stopped. Resume input in CodeShell to start another action.";
 
 export function installBrowserInputControl(control: DesktopInputControl | undefined): void {
+  unsubscribeGate?.();
+  installed?.bus.publishPanelPointer();
   installed = control;
+  unsubscribeGate = control?.gate.subscribe((state) => {
+    if (state.holdAll) control.bus.publishPanelPointer();
+  });
 }
 
 export function browserInputSignal(): AbortSignal | undefined {

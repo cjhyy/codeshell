@@ -1568,6 +1568,7 @@ export interface CodeshellApi
   /** Popout: subscribe to the broadcast anchor state. Returns unsubscribe. */
   onBrowserAnchorsState(cb: (anchors: unknown[]) => void): () => void;
   /** A page link wanted a new window; main routes it here to open as a new tab. */
+  onBrowserPanelPointer(cb: (pointer: import("../shared/browser-panel-pointer.js").BrowserPanelPointer) => void): () => void;
   onBrowserOpenTab(cb: (payload: { url: string; bucket?: string }) => void): () => void;
   /** A rendered local .html preview followed a web link (payload names the preview URL). */
   onHtmlPreviewOpenUrl?(cb: (payload: { preview: string; url: string }) => void): () => void;
