@@ -79,6 +79,7 @@ try {
       "ccRoom:send",
       "ccRoom:respondApproval",
       "ccRoom:roomHistory",
+      "ccRoom:takeOverLinkedSession",
     ])
       ipcMain.removeHandler(name);
   });
@@ -86,6 +87,12 @@ try {
     async ({ id, cwd }) => {
       const { rooms, ccRoom } = window.codeshell;
       const observed = await rooms.open(id);
+      const rejectedTakeover = await ccRoom
+        .takeOverLinkedSession(id, "missing-fixture-thread", cwd, "codex")
+        .then(
+          () => null,
+          (error) => String(error),
+        );
       const send = await rooms.send(id, "observe-only");
       const ccSend = await ccRoom.send(id, "observe-only");
       const denied = await ccRoom.respondApproval(id, "absent", {
@@ -109,6 +116,7 @@ try {
       const reopened = await rooms.open(id);
       return {
         observed,
+        rejectedTakeover,
         send,
         ccSend,
         denied,
@@ -125,6 +133,7 @@ try {
     { id, cwd },
   );
   assert.equal(result.observed.status, "observing");
+  assert.match(result.rejectedTakeover, /linked session transcript was not found/);
   assert.equal(result.send, false);
   assert.equal(result.ccSend, false);
   assert.equal(result.denied, false);
@@ -157,7 +166,7 @@ try {
   assert.equal(await readFile(historyFile, "utf8"), lines);
   await fixture.assertWorker(app, { requireWorker: false });
   console.log(
-    "PASS workbench Room routes: durable create, list, settings, two send entry points, open, close, session end, approval and both history contracts with native handlers removed",
+    "PASS workbench Room routes: durable create, list, settings, two send entry points, open, close, session end, approval, linked takeover validation and both history contracts with native handlers removed",
   );
 } finally {
   try {

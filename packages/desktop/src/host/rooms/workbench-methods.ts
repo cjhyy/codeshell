@@ -114,5 +114,20 @@ export function workbenchRoomMethods(owner: () => Owner): [string, DesktopHostMe
         decision: params.decision as ApprovalDecision,
       });
     }),
+    route(
+      "rooms/takeOverLinkedSession",
+      ["roomId", "sessionId", "cwd", "kind"],
+      (rooms, params, context) => {
+        if (params.kind !== "claude-code" && params.kind !== "codex")
+          throw new InvalidParams("Invalid linked session kind");
+        return action(rooms, context, {
+          op: "takeOver",
+          roomId: roomId(params),
+          sessionId: textArgument(params.sessionId),
+          cwd: textArgument(params.cwd),
+          kind: params.kind,
+        });
+      },
+    ),
   ];
 }
