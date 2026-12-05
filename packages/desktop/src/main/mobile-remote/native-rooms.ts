@@ -24,7 +24,8 @@ export function bindNativeRooms(
     uploads,
     document: host.documentSignal,
     confirm: confirmOnDesktop,
-    listBackground: createTaskInboxBackgroundHost({ worker: getBridge, hosted: hostedBackground }).list,
+    listBackground: createTaskInboxBackgroundHost({ worker: getBridge, hosted: hostedBackground })
+      .list,
     projects,
     publish(event) {
       const publishToWindows = (channel: string, data: unknown) => {
@@ -46,6 +47,10 @@ export function bindNativeRooms(
           });
           break;
         case "ccRoom.approvalRequest":
+          remote.notifyPairedPhones(
+            "approval",
+            JSON.stringify([event.roomId, event.req.requestId]),
+          );
           publishToWindows("ccRoom:approvalRequest", { roomId: event.roomId, ...event.req });
           break;
         case "ccRoom.approvalResolved":
