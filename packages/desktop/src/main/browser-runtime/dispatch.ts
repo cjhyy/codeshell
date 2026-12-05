@@ -1,4 +1,7 @@
-import { BrowserTimeoutRecovery } from "./timeout-recovery.js";
+import {
+  releaseBrowserDownloads,
+  withBrowserDownloads,
+} from "../browser-driver/electron-download.js";
 import { runBrowserInput } from "../browser-driver/input-control.js";
 /** Runtime-only dispatch for interactive engine sessions. */
 
@@ -15,6 +18,7 @@ import { browserRuntime, type BrowserRuntimeLike } from "./runtime.js";
 import { builtInTabClaimBackend } from "./built-in-handoff.js";
 import { interactiveBrowserRuntimeOwner } from "./dispatch-owner.js";
 import { sessionPanelTabs, type SessionPanelTabs } from "./session-tabs.js";
+import { BrowserTimeoutRecovery } from "./timeout-recovery.js";
 
 export { interactiveBrowserRuntimeOwner } from "./dispatch-owner.js";
 
@@ -67,7 +71,7 @@ function succeeded(resultJson: string): boolean {
 
 // Positive ownership: unknown or released child bindings cannot allocate a target.
 // Pending calls retain this object after removal, so cancellation cannot expire.
-const activeChildOwners = new Map<string, { released: boolean }>();
+const activeChildOwners = new Map<string, { sessionId: string; released: boolean }>();
 function childOwner(sessionId: string, child: ChildBrowserHost): string {
   return `${interactiveBrowserRuntimeOwner(sessionId)}:child:${child.sourceSessionId}:${child.bindingId}`;
 }
@@ -75,7 +79,7 @@ function childOwner(sessionId: string, child: ChildBrowserHost): string {
 /** The worker emits activation only after obtaining the child's writer lease. */
 export function activateChildBrowserRuntime(sessionId: string, child: ChildBrowserHost): void {
   const owner = childOwner(sessionId, child);
-  if (!activeChildOwners.has(owner)) activeChildOwners.set(owner, { released: false });
+  if (!activeChildOwners.has(owner)) activeChildOwners.set(owner, { sessionId, released: false });
 }
 
 /** Release only the target allocated by this child run, including a resumed run. */
@@ -88,6 +92,7 @@ export function releaseChildBrowserRuntime(
   const lifetime = activeChildOwners.get(owner);
   if (lifetime) lifetime.released = true;
   activeChildOwners.delete(owner);
+  releaseBrowserDownloads(owner);
   runtime.close(owner);
 }
 
@@ -113,6 +118,13 @@ function browserRun(sessionId: string): AbortController {
 export function forgetBrowserRun(sessionId: string): void {
   browserRuns.get(sessionId)?.abort();
   browserRuns.delete(sessionId);
+  releaseBrowserDownloads(interactiveBrowserRuntimeOwner(sessionId));
+  for (const [owner, child] of activeChildOwners) {
+    if (child.sessionId !== sessionId) continue;
+    child.released = true;
+    activeChildOwners.delete(owner);
+    releaseBrowserDownloads(owner);
+  }
   agentOpenedPanelTabs.delete(sessionId);
   ownTabOwners.delete(interactiveBrowserRuntimeOwner(sessionId));
 }
@@ -365,8 +377,12 @@ export async function dispatchInteractiveBrowserRuntimeAction(
   child?: ChildBrowserHost,
   panel: SessionPanelTabs = sessionPanelTabs,
 ): Promise<string> {
-  return runBrowserInput(sessionId, request.action, (globalStop) =>
-    dispatchWithInputControl(sessionId, request, runtime, child, panel, globalStop),
+  const owner = child ? childOwner(sessionId, child) : interactiveBrowserRuntimeOwner(sessionId);
+  if (child && !activeChildOwners.has(owner)) return result(false, "TARGET_CLOSED", "child browser run has ended");
+  return withBrowserDownloads(owner, request, () =>
+    runBrowserInput(sessionId, request.action, (globalStop) =>
+      dispatchWithInputControl(sessionId, request, runtime, child, panel, globalStop),
+    ),
   );
 }
 

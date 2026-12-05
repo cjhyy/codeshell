@@ -94,6 +94,7 @@ export interface BrowserActionRequest {
     | "selectOption"
     | "upload"
     | "download"
+    | "downloadStatus"
     | "insertText"
     | "respondToDialog"
     | "pressKey"
@@ -105,6 +106,8 @@ export interface BrowserActionRequest {
     | "requestPanelAccess"
     | "resumeControl"
     | "inspect";
+  downloadId?: string;
+  cancelDownload?: boolean;
   inspect?: BrowserInspectOptions;
   accept?: boolean;
   ref?: string;

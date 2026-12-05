@@ -74,6 +74,8 @@ export function parseBrowserActionLine(
         : {}),
     request: {
       action: a.action as BrowserActionRequest["action"],
+      ...(typeof a.downloadId === "string" ? { downloadId: a.downloadId } : {}),
+      ...(a.cancelDownload === true ? { cancelDownload: true } : {}),
       ref: a.ref as string | undefined,
       text: a.text as string | undefined,
       url: a.url as string | undefined,

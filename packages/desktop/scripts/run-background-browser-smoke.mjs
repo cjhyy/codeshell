@@ -6,7 +6,7 @@ import electron from "electron";
 
 const home = mkdtempSync(join(tmpdir(), "cs-browser-smoke-"));
 try {
-  const run = spawnSync(electron, ["out/smoke-background-browser.mjs"], {
+  const run = spawnSync(electron, ["out/smoke-background-browser.mjs", ...process.argv.slice(2)], {
     stdio: "inherit",
     env: { ...process.env, CODESHELL_BROWSER_SMOKE_HOME: home },
   });
