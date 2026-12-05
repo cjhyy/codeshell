@@ -118,3 +118,27 @@ test("foreign staged files are refused before notifying; a steered input consume
   });
   expect(receipts).toEqual([]);
 });
+
+test("passes the live reply handle only to the internal admission callback", async () => {
+  const { commands, deps } = fixture({ ok: false, code: "invalid-command" });
+  const admitted: string[] = [];
+  const id = "0e30a9a8-0863-4a79-bc71-f4a9be880832";
+  await expect(
+    runMimiGatewayTurn(
+      { ...input, typingRequestId: id },
+      {
+        ...deps,
+        admitTyping(handle, origin) {
+          admitted.push(handle + ":" + origin.target);
+        },
+      },
+    ),
+  ).rejects.toThrow();
+  expect(admitted).toEqual([]);
+  const command = commands[0];
+  expect(command?.type).toBe("chat");
+  if (command?.type !== "chat") throw Error("Missing chat admission");
+  expect(JSON.stringify(command)).not.toContain(id);
+  command.onAdmitted?.();
+  expect(admitted).toEqual([id + ":" + input.origin!.target]);
+});

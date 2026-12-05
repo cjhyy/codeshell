@@ -316,5 +316,5 @@ export function bindImGateway(
       void close().catch(() => {});
     },
   );
-  return { close };
+  return { close, admitTyping: gate.admitTyping.bind(gate) };
 }
