@@ -209,7 +209,7 @@ const manifestSchema = z
     taskFamily: DatasetInputSchema.shape.taskFamily,
     verdictPolicySuiteVersion: z.literal(VERDICT_POLICY_SUITE_VERSION),
     cases: DatasetInputSchema.shape.cases,
-    caseHashes: z.record(hashSchema),
+    caseHashes: z.record(z.string(), hashSchema),
     summary: z
       .object({
         dev: countSchema,

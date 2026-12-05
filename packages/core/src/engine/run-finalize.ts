@@ -266,6 +266,7 @@ export async function finalizeRunSuccess(args: {
         ...originalResult,
         reason: unverified ? "unverified_write" : "batch_incomplete",
         completionKind: undefined,
+        backgroundWaitId: undefined,
         text: verificationNotice,
         messages,
       }
@@ -451,11 +452,16 @@ export async function finalizeRunSuccess(args: {
   });
 
   // Emit completion
+  const backgroundWait =
+    result.completionKind === "background_wait" && result.backgroundWaitId
+      ? { backgroundWaitId: result.backgroundWaitId }
+      : {};
   options?.onStream?.({
     type: "turn_complete",
     reason: result.reason,
     text: result.text,
     ...(result.completionKind ? { completionKind: result.completionKind } : {}),
+    ...backgroundWait,
   });
 
   // Structured results the active profile's run services reported, keyed
@@ -481,6 +487,7 @@ export async function finalizeRunSuccess(args: {
     text: result.text,
     reason: result.reason,
     ...(result.completionKind ? { completionKind: result.completionKind } : {}),
+    ...backgroundWait,
     ...(result.reason === "completed" && result.modelStop ? { modelStop: result.modelStop } : {}),
     goalTermination: firstGoalTermination,
     sessionId: session.state.sessionId,

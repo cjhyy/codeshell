@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { backgroundWaitRef } from "../../runtime/background-wait.js";
 
 import {
   NotificationQueue,
@@ -44,6 +45,43 @@ function result(workId = "worker", sequenceSource = "child"): ResultEnvelopeDraf
     },
   };
 }
+
+it("bounds persisted observation receipts without draining them or dropping legacy deliveries", () => {
+  const root = tempRoot();
+  const queue = new NotificationQueue();
+  queue.attachPersistence(persistence(root));
+  const legacy = queue.enqueue(result());
+  const references: string[] = [];
+  for (let index = 0; index < 65; index++) {
+    const id = `shell-${index}`;
+    const workRef = backgroundWaitRef("shell", id, {});
+    references.push(workRef);
+    queue.enqueue(
+      {
+        agentId: id,
+        workRef,
+        delivery: "observe-only",
+        workKind: "shell",
+        status: "completed",
+        description: "observed",
+        enqueuedAt: 100 + index,
+      },
+      "parent",
+    );
+  }
+  const restarted = new NotificationQueue();
+  restarted.attachPersistence(persistence(root));
+  expect(restarted.restorePersistedSessions()).toEqual(["parent"]);
+  expect(restarted.getSnapshot("parent")).toHaveLength(65);
+  expect(restarted.observedResult("parent", references[0]!)).toBeUndefined();
+  expect(restarted.observedResult("parent", references.at(-1)!)).toBeDefined();
+  const claim = restarted.claimResults("parent");
+  expect(claim?.results).toEqual([legacy!]);
+  expect(claim?.acknowledge()).toBe(true);
+  expect(restarted.drainAll("parent")).toEqual([]);
+  expect(restarted.getSnapshot("parent")).toHaveLength(64);
+  expect(restarted.hasPendingDelivery("parent")).toBe(false);
+});
 
 afterEach(() => {
   for (const root of tempRoots.splice(0)) rmSync(root, { recursive: true, force: true });

@@ -48,7 +48,9 @@ describe("RunEnvironmentResolver", () => {
       managedOfflineShell: true,
       config: { mode: "auto", network: "deny", profile: "offline-shell" },
     });
+    expect(resolver.allowsBackgroundReadiness(run.cwd)).toBe(false);
     managed = false;
+    expect(resolver.allowsBackgroundReadiness(run.cwd)).toBe(true);
     await expect(resolver.resolveConfiguredSandbox(run.cwd, policy.config)).rejects.toMatchObject({
       code: "SANDBOX_UNAVAILABLE",
     });

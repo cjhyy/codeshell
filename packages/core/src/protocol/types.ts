@@ -275,6 +275,7 @@ export interface RunResult {
   text: string;
   reason: TerminalReason;
   completionKind?: import("../types.js").TurnCompletionKind;
+  backgroundWaitId?: string;
   modelStop?: import("../types.js").TurnOutcome["modelStop"];
   sessionId: string;
   turnCount: number;

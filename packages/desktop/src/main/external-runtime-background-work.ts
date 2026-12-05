@@ -31,8 +31,7 @@ export function createExternalRuntimeBackgroundWork(
   return {
     subscribe: (listener) => agentNotificationBus.subscribe(listener),
     claimResults: (sessionId) => notificationQueue.claimResults(sessionId),
-    hasPending: (sessionId) =>
-      notificationQueue.getSnapshot(sessionId).some((item) => item.kind === "result"),
+    hasPending: (sessionId) => notificationQueue.hasWakeableResults(sessionId),
     // An external provider turn cannot yield like the native Engine's runYield,
     // so a Bash shell explicitly launched with wait_for_exit is finite work too.
     // Services (background_behavior=continue) never park the Goal.
