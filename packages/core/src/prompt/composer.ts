@@ -7,7 +7,7 @@
  */
 
 import type { ToolDefinition, Message } from "../types.js";
-import { SectionCache, type PromptSection } from "./section-cache.js";
+import { SectionCache, type PromptSection, type ResolvedPromptSection } from "./section-cache.js";
 import { scanInstructions, combineInstructions, type ScanOptions } from "./instruction-scanner.js";
 import { dateChangeNotice, resolveSessionDates, type SessionDates } from "./session-date.js";
 import { MemoryManager } from "../session/memory.js";
@@ -22,7 +22,11 @@ import {
   type ContextListParts,
   type ContextSection,
 } from "../context/context-ledger.js";
-import { resolveAgentPreset, buildPresetSystemPrompt, type AgentPreset } from "../preset/index.js";
+import {
+  resolveAgentPreset,
+  buildPresetSystemPromptWithSections,
+  type AgentPreset,
+} from "../preset/index.js";
 import type { BuiltinTool } from "../tool-system/builtin/index.js";
 import type { CapabilityDynamicContextProvider } from "../capabilities/index.js";
 import { capabilityContextSections } from "./capability-context.js";
@@ -148,6 +152,11 @@ type NormalizedComposerOptions = Omit<ComposerOptions, "workspace"> & {
   workspace: WorkspaceContext;
 };
 
+export interface ComposedSystemPrompt {
+  text: string;
+  sections: ResolvedPromptSection[];
+}
+
 export class PromptComposer {
   /** Startup snapshot for hosts that send one instruction block for the lifetime of a session. */
   static memoryIndexSnapshot(
@@ -180,9 +189,23 @@ export class PromptComposer {
     tools: ToolDefinition[],
     behaviorToolNames = this.options.behaviorToolNames,
   ): Promise<string> {
-    const sections = this.getSections(tools, behaviorToolNames);
-    const resolved = await this.sectionCache.resolve(sections);
-    return resolved.join("\n\n");
+    return (await this.buildSystemPromptWithSections(tools, behaviorToolNames)).text;
+  }
+
+  async buildSystemPromptWithSections(
+    tools: ToolDefinition[],
+    behaviorToolNames = this.options.behaviorToolNames,
+  ): Promise<ComposedSystemPrompt> {
+    let behavior: ResolvedPromptSection[] = [];
+    const sections = await this.sectionCache.resolveNamed(
+      this.getSections(tools, behaviorToolNames, (parts) => {
+        behavior = parts;
+      }),
+    );
+    return {
+      text: sections.map(({ text }) => text).join("\n\n"),
+      sections: sections.flatMap((section) => (section.name === "behavior" ? behavior : [section])),
+    };
   }
 
   /**
@@ -378,6 +401,7 @@ export class PromptComposer {
   private getSections(
     tools: ToolDefinition[],
     behaviorToolNames: readonly string[] | undefined,
+    describeBehavior: (sections: ResolvedPromptSection[]) => void,
   ): PromptSection[] {
     const sections: PromptSection[] = [];
 
@@ -439,12 +463,14 @@ export class PromptComposer {
       cacheBreak: true,
       compute: () => {
         const preset = this.options.preset ?? resolveAgentPreset();
-        return buildPresetSystemPrompt(preset, {
+        const behavior = buildPresetSystemPromptWithSections(preset, {
           activeToolNames,
           platform: process.platform,
           promptSections: this.options.capabilityPromptSections,
           toolCatalog: this.options.toolCatalog,
         });
+        describeBehavior(behavior.sections);
+        return behavior.text;
       },
     });
 

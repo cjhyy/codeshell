@@ -46,7 +46,9 @@ import type { GoalJudgeRuntimeContext } from "../hooks/goal-stop-hook.js";
 import { buildGoalJudgeRuntimeContext } from "./goal-judge-context.js";
 import {
   hashPromptMessages,
+  type DescribePromptCacheHead,
   type PromptCacheDiagnosticSample,
+  type PromptCacheRequestSections,
   type PromptMessageDigest,
 } from "./prompt-cache-diagnostics.js";
 import { wrapHookMessages } from "../hooks/inject.js";
@@ -187,6 +189,7 @@ export interface TurnLoopDeps {
   transcript: Transcript;
   systemPrompt: string;
   getSystemPrompt?: (tools: import("../types.js").ToolDefinition[]) => Promise<string>;
+  describePromptCacheHead?: DescribePromptCacheHead;
   tools: import("../types.js").ToolDefinition[];
   /** One frozen active snapshot per model step, including retries and continuation. */
   getTools?: () => import("../types.js").ToolDefinition[];
@@ -332,6 +335,7 @@ export class TurnLoop {
   private streamedToolIds = new Set<string>();
   /** Hash chain of the latest primary/continuation request, taken at dispatch. */
   private lastRequestMessageChain?: PromptMessageDigest[];
+  private lastRequestSections?: PromptCacheRequestSections;
   /**
    * Turn-scoped child logger set at the top of each loop iteration. Class
    * methods invoked inside the iteration (callModelWithFallback,
@@ -1024,9 +1028,24 @@ export class TurnLoop {
 
   /** Hash what is about to be sent: later in-place edits must not alter it. */
   private noteRequestDispatched(messages: readonly Message[]): void {
-    this.lastRequestMessageChain = this.deps.recordCacheReadDiagnostics
-      ? hashPromptMessages(messages)
-      : undefined;
+    if (!this.deps.recordCacheReadDiagnostics) return;
+    this.lastRequestMessageChain = hashPromptMessages(
+      messages,
+      this.deps.model.getPromptDiagnosticKey?.(),
+    );
+    this.lastRequestSections = undefined;
+    const description = this.deps.describePromptCacheHead?.(this.deps.systemPrompt);
+    if (!description) return;
+    const userContext = description.userContextMessage;
+    const index = userContext
+      ? messages.findIndex(
+          (message) => message.role === userContext.role && message.content === userContext.content,
+        )
+      : -1;
+    this.lastRequestSections = {
+      systemSections: description.systemSections,
+      userContextHash: this.lastRequestMessageChain[index]?.hash,
+    };
   }
 
   private recordResponseUsage(
@@ -1043,6 +1062,7 @@ export class TurnLoop {
       const fingerprint = this.deps.model.getPromptPrefixFingerprint(
         this.deps.systemPrompt,
         this.currentTools,
+        this.lastRequestSections,
       );
       const drop = this.deps.recordCacheReadDiagnostics({
         usage,
