@@ -27,6 +27,16 @@ export interface SubAgentContinuation {
 
 // ─── Content & Messages ───────────────────────────────────────────
 
+export interface OpenAIResponsesReplay {
+  version: 1;
+  connection: string;
+  items: Array<
+    | { kind: "message"; text: string }
+    | { kind: "call"; id: string; name: string; arguments: string }
+    | { kind: "reasoning"; id: string; encrypted: string }
+  >;
+}
+
 export interface ContentBlock {
   type: "text" | "tool_use" | "tool_result" | "image" | "reasoning";
   text?: string;
@@ -47,6 +57,7 @@ export interface ContentBlock {
   // DeepSeek thinking-mode payload that must be echoed back verbatim
   // on the next request, alongside the assistant's content/tool_calls.
   reasoningContent?: string;
+  openaiResponsesReplay?: OpenAIResponsesReplay;
 }
 
 export interface Message {
@@ -1163,6 +1174,8 @@ export type StreamCallback = (event: StreamEvent) => void | Promise<void>;
 export interface LLMConfig {
   provider: string;
   model: string;
+  /** Native Responses transport, explicitly selected by a model connection. */
+  openaiApi?: "responses";
   /** Selected ModelPool/connection key. Re-resolved at run boundaries after hot reload. */
   modelKey?: string;
   /** Explicit per-model catalog capability; false overrides family rules too. */
@@ -1252,6 +1265,7 @@ export interface LLMResponse {
   // Must be threaded back into the next request unchanged or the
   // upstream API rejects the call with HTTP 400.
   reasoningContent?: string;
+  openaiResponsesReplay?: OpenAIResponsesReplay;
 }
 
 export interface LLMStreamChunk {
