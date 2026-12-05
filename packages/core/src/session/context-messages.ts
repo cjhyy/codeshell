@@ -38,6 +38,8 @@ export interface HookReminderEventData {
    * own earlier verdicts as part of the conversation it judges.
    */
   goalStopBlock?: true;
+  /** A budget or guard hint scoped to the run that emitted it. */
+  expiresWithRun?: true;
 }
 
 export type ContextMessageMark =
@@ -138,6 +140,7 @@ export function readHookReminderData(event: TranscriptEvent): HookReminderEventD
     ...(sessionStart ? { sessionStart } : {}),
     ...(promptSubmit ? { promptSubmit } : {}),
     ...(raw.goalStopBlock === true ? { goalStopBlock: true as const } : {}),
+    ...(raw.expiresWithRun === true ? { expiresWithRun: true as const } : {}),
   };
 }
 
