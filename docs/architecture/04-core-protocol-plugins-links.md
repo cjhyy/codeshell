@@ -164,6 +164,8 @@
 | 上下文          | `context_compact`(strategy micro/summary/window/snip/emergency/compacted/range/notes)、`context_transfer`、`memory_recalled`                                                                                  |
 | 错误            | `error`                                                                                                                                                                                                       |
 
+`CONTRACTS.toolExecutionEvents` 版本 1 增加可选的 `tool_execution_settled` 流事件。桌面、Web、手机和 TUI 可按 `toolCallId` 提前更新工具状态。该事件只包含状态和计时等元数据，工具输出及模型回放仍由后续 `tool_result` 提供。原 `agentProtocol` 版本保持为 `"1"`。
+
 `ChatSession.pump()` 会在 `session_started` 时捕获 `runId/clientMessageId` 并盖到同一 run 的后续事件上（子 agent 事件 `agentId` 不覆盖；`steer_injected` 保留自身 clientMessageId）。
 
 ### 1.4 传输

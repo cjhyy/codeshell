@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HookRegistry } from "../hooks/registry.js";
+import { logger } from "../logging/logger.js";
 import type {
   ApprovalRequest,
   ApprovalResult,
@@ -93,6 +94,32 @@ describe("ToolExecutor permission hook hardening", () => {
   afterEach(() => {
     rmSync(workspace, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
+  });
+
+  it("times the approval decision without recording denied tool arguments or a handler start", async () => {
+    const { executor, didRun } = makeExecutor({
+      rules: [rule("ask")],
+      approvalBackend: backendWith({ approved: false }),
+    });
+    const debug = spyOn(logger, "debug").mockImplementation(() => {});
+    try {
+      expect((await runProbe(executor, "/fixture-private-input")).isError).toBe(true);
+      expect(didRun()).toBe(false);
+      const fields = debug.mock.calls.find(([name]) => name === "tool.timing")?.[1];
+      expect(fields).toMatchObject({
+        toolCallId: "call-1",
+        outcome: "denied",
+        enqueuedAt: expect.any(Number),
+        approvalStartedAt: expect.any(Number),
+        approvalResolvedAt: expect.any(Number),
+        settledAt: expect.any(Number),
+      });
+      expect(fields?.executionStartedAt).toBeUndefined();
+      expect(fields?.executionSettledAt).toBeUndefined();
+      expect(JSON.stringify(fields)).not.toContain("fixture-private-input");
+    } finally {
+      debug.mockRestore();
+    }
   });
 
   it("rejects pre_tool_use allow when the classifier denies the call", async () => {

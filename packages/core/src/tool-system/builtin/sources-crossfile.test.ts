@@ -459,14 +459,21 @@ test("metadata resume checks a monotonic deadline before starting any child", as
     if (data.args?.resource) started++;
     return {};
   });
-  const { result } = executor({ hooks });
-  let calls = 0;
-  const clock = spyOn(performance, "now").mockImplementation(() => (++calls <= 2 ? 0 : 30_001));
+  const { result, permission } = executor({ hooks });
+  const classify = permission.classify.bind(permission);
+  let time = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => time);
+  const preview = spyOn(permission, "classify").mockImplementation((...args) => {
+    // Expire during the first source authorization check, before the metadata read returns.
+    if (args[0] === "ReadSource" && typeof args[1].resource === "string") time = 30_001;
+    return classify(...args);
+  });
   try {
     const output = await run(result);
     expect(output.error).toContain("computation deadline");
     expect(started).toBe(0);
   } finally {
+    preview.mockRestore();
     clock.mockRestore();
   }
 });

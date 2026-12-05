@@ -362,6 +362,7 @@ export async function finalizeRunSuccess(args: {
         firstUserText,
         result.text,
         recordExternalBilledUsage,
+        options?.signal,
       )
         .then((title) => {
           if (title) {

@@ -32,6 +32,7 @@ import type { LiveChildState } from "../tool-system/builtin/agent-registry.js";
 import { newTurnId } from "./turn-state.js";
 import { outputUserMessage } from "./run-output-user-message.js";
 import { measureRequestContext } from "./request-context-sizes.js";
+import { toolSchemaDigest } from "../tool-system/tool-surface-generations.js";
 import { ModelFacade, type ModelCallRecordingOptions } from "./model-facade.js";
 import { formatFriendlyError } from "./friendly-error.js";
 import { ToolExecutor } from "../tool-system/executor.js";
@@ -48,7 +49,7 @@ import {
 } from "./prompt-cache-diagnostics.js";
 import { wrapHookMessages } from "../hooks/inject.js";
 import { Transcript } from "../session/transcript.js";
-import { ContextLimitError } from "../exceptions.js";
+import { ContextLimitError, LLMQuotaError } from "../exceptions.js";
 import { logger } from "../logging/logger.js";
 import { checkTokenBudget, createBudgetTracker } from "./token-budget.js";
 import { StreamingToolQueue } from "./streaming-tool-queue.js";
@@ -56,7 +57,7 @@ import { resolveStablePrefixMessageCount } from "./stable-prefix.js";
 import { estimateTokens } from "../context/compaction.js";
 import { ImageHistoryWindow } from "../context/image-history-window.js";
 import { classifyStop, isTruncatedStop } from "../llm/stop-reason.js";
-import { isAbortError } from "../llm/client-base.js";
+import { isAbortError, isClientError } from "../llm/client-base.js";
 import { crossedReactiveThreshold } from "./reactive-threshold.js";
 import { COMPLETE_GOAL_TOOL_NAME } from "../tool-system/builtin/complete-goal.js";
 import { goalJudgeConversation, type HookReminderEventData } from "../session/context-messages.js";
@@ -916,6 +917,7 @@ export class TurnLoop {
                 runId: diagnostic.runId,
                 step: this.turnCount,
                 requestId,
+                ...this.deps.runToolSurface?.describeRequest(tools),
                 ...sample,
               });
             } catch {
@@ -1277,6 +1279,9 @@ export class TurnLoop {
             count: this.sensitiveToolResultRedactions.size,
           });
         } else {
+          this.calibrateRequestToolSchema(
+            this.deps.runToolSurface?.requestSnapshot() ?? this.currentTools,
+          );
           // Context management (async — may trigger LLM summarization)
           messages = await this.manageContextMessages(messages);
           markGap("contextMs");
@@ -1348,6 +1353,14 @@ export class TurnLoop {
         // Tool queue is created before the call, but enqueue happens only after
         // the complete LLMResponse is available below.
         const streamingQueue = new StreamingToolQueue(this.deps.toolExecutor, {
+          onSettled: (toolCallId, settlement) =>
+            this.config.onStream?.({
+              type: "tool_execution_settled",
+              toolCallId,
+              batchId: assistantMessageId,
+              ...settlement,
+            }),
+
           // Once a trusted reply tool commits the authoritative host response,
           // later sequential calls from the same model batch must not execute.
           // Concurrency-safe calls may already be running; drain still awaits
@@ -2007,15 +2020,23 @@ export class TurnLoop {
             this.sensitiveToolResultRedactions.set(result.id, transcriptResult);
           }
 
-          this.deps.transcript.appendToolResult(
-            result.id,
-            result.toolName,
-            transcriptResult,
-            result.error,
-            result.sensitive ? undefined : result.contentBlocks,
-          );
-
-          this.config.onStream?.({ type: "tool_result", result: streamResult });
+          const timing = streamingQueue.takeTiming(result.id);
+          try {
+            this.deps.transcript.appendToolResult(
+              result.id,
+              result.toolName,
+              transcriptResult,
+              result.error,
+              result.sensitive ? undefined : result.contentBlocks,
+            );
+            if (timing && !this.deps.transcript.flushFailed?.()) timing.mark("resultCommittedAt");
+            if (this.config.onStream) {
+              this.config.onStream({ type: "tool_result", result: streamResult });
+              timing?.mark("publishedAt");
+            }
+          } finally {
+            timing?.report();
+          }
         }
         // The model facade already persisted every tool_use of the response,
         // including calls the cap dropped. Close those durably so replay and
@@ -2453,17 +2474,24 @@ export class TurnLoop {
     };
   }
 
-  /**
-   * Call model with streaming fallback.
-   * If streaming fails, emit tombstone and retry non-streaming.
-   */
+  private calibrateRequestToolSchema(
+    tools: readonly import("../types.js").ToolDefinition[],
+  ): string {
+    const digest = toolSchemaDigest(tools);
+    if (this.deps.contextManager.setRequestToolSchemaDigest?.(digest)) {
+      this.deps.ctxOverheadStore.set(this.deps.sessionId, 0);
+    }
+    return digest;
+  }
+
   private async refreshModelToolPrefix(): Promise<void> {
     const tools =
       this.deps.getTools?.() ?? this.deps.runToolSurface?.requestSnapshot() ?? this.deps.tools;
     const previousTools = this.modelStepTools ?? this.deps.tools;
     const behaviorToolNames = this.deps.runToolSurface?.behaviorSnapshot();
-    const toolsChanged =
-      tools !== previousTools && JSON.stringify(tools) !== JSON.stringify(previousTools);
+    const digest = this.calibrateRequestToolSchema(tools);
+    const toolsChanged = tools !== previousTools && digest !== toolSchemaDigest(previousTools);
+    if (toolsChanged) this.deps.ctxOverheadStore.set(this.deps.sessionId, 0);
     const behaviorChanged =
       behaviorToolNames !== this.modelStepBehaviorToolNames &&
       JSON.stringify(behaviorToolNames) !== JSON.stringify(this.modelStepBehaviorToolNames);
@@ -2498,6 +2526,11 @@ export class TurnLoop {
   private async callModelWithFallback(messages: Message[], assistantMessageId: string) {
     this.placeVolatileContext(messages);
     this.noteRequestDispatched(messages);
+    const attemptBudget = this.deps.model.createAttemptBudget?.();
+    const recordingOptions = () => ({
+      ...this.modelCallRecordingOptions(messages, assistantMessageId),
+      attemptBudget,
+    });
     const revokePartialStream = () => {
       this.config.onStream?.({ type: "tombstone", messageId: assistantMessageId });
       // Streamed tool placeholders have not executed or entered the durable
@@ -2542,7 +2575,7 @@ export class TurnLoop {
         this.currentTools,
         this.toolIdentityStream(wrappedStream),
         this.config.signal,
-        this.modelCallRecordingOptions(messages, assistantMessageId),
+        recordingOptions(),
       );
     } catch (err) {
       // If it's a context or rate limit error, don't fallback — propagate
@@ -2586,6 +2619,13 @@ export class TurnLoop {
 
       // Streaming might have partially emitted — send tombstone to revoke
       revokePartialStream();
+      if (
+        attemptBudget?.hasCapacity() === false ||
+        isClientError(err) ||
+        err instanceof LLMQuotaError
+      ) {
+        throw err;
+      }
       this.currentTurnLog.warn("turn.streaming_fallback", {
         cat: "turn",
         error: (err as Error).message,
@@ -2597,7 +2637,7 @@ export class TurnLoop {
         messages,
         this.currentTools,
         this.config.signal,
-        this.modelCallRecordingOptions(messages, assistantMessageId),
+        recordingOptions(),
       );
       // A failed stream's slot was revoked above. Reopen it for the successful
       // replacement so delta-based clients receive the same text/reasoning as

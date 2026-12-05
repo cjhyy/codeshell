@@ -17,6 +17,36 @@ import {
   type TurnEndMessage,
 } from "./types";
 
+test("tool settlement updates one pending card and leaves its result for canonical delivery", () => {
+  const slow = { id: "slow", toolName: "Read", args: {} };
+  const fast = { id: "fast", toolName: "Read", args: {} };
+  let state = applyStreamEvent(INITIAL_STATE, { type: "tool_use_start", toolCall: slow });
+  state = applyStreamEvent(state, { type: "tool_use_start", toolCall: fast });
+  state = applyStreamEvent(state, {
+    type: "tool_execution_settled",
+    toolCallId: fast.id,
+    batchId: "batch",
+    outcome: "completed",
+    elapsedMs: 2,
+    settledAt: 10,
+  });
+  expect(state.messages.filter((item) => item.kind === "tool")).toMatchObject([
+    { id: "slow", status: "running" },
+    { id: "fast", status: "succeeded", durationMs: 2 },
+  ]);
+  expect(
+    state.messages.find((item) => item.kind === "tool" && item.id === fast.id),
+  ).not.toHaveProperty("result");
+  state = applyStreamEvent(state, {
+    type: "tool_result",
+    result: { id: fast.id, toolName: fast.toolName, result: "canonical result" },
+  });
+  expect(state.messages.find((item) => item.kind === "tool" && item.id === fast.id)).toHaveProperty(
+    "result",
+    "canonical result",
+  );
+});
+
 describe("steer_injected → user bubble (引导不打断注入)", () => {
   test("appends the steered text as a user message in the feed", () => {
     const s = applyStreamEvent(INITIAL_STATE, {

@@ -1,8 +1,8 @@
 # bench/
 
-Local performance benches for `packages/tui/src/render`. Not run in CI. Output is plain text
-to stdout, one table row per measurement plus auxiliary counters
-(`bytes_written`, `frame_count`, `write_count`).
+Local performance benches for terminal rendering and the agent runtime. The rendering benches
+print one table row per measurement and report bytes, frames, and writes. The runtime baseline
+prints JSON.
 
 ## Run
 
@@ -22,6 +22,17 @@ to stdout, one table row per measurement plus auxiliary counters
 | `render-wheel.bench.ts`     | 100 `scrollBy` steps over 10k transcript | Each step includes a 20 ms throttle/paint settle wait                    |
 
 Baselines are recorded in `packages/tui/src/render/README.md` under "Perf baselines".
+
+## Runtime baseline
+
+    bun run --filter @cjhyy/code-shell-link build
+    bun bench/runtime.bench.ts 9
+
+The runtime benchmark uses the in-process SDK against a synthetic provider transport and an
+isolated settings directory. It runs one warm-up followed by the requested number of samples.
+The JSON report includes p50 and p95 for provider fixture delay, fast and slow tool execution,
+and publication after the fast handler returns. It counts auxiliary tool-summary requests.
+The settlement metric is null when the host has no per-tool settlement event.
 
 ## Interpretation guide
 
