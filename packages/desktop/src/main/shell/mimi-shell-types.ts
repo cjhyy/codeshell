@@ -25,7 +25,7 @@ type TaskInbox = ReturnType<typeof createDesktopTaskInbox>;
 type MobileControls = ReturnType<Mobile["registerIpc"]>;
 export interface MimiShellOptions
   extends
-    Pick<Mobile, "pendingMobileApprovals" | "mobileOrchestrator">,
+    Pick<Mobile, "pendingMobileApprovals" | "mobileOrchestrator" | "mobileRemote">,
     Pick<MobileControls, "startMobileRemote" | "stopMobileRemote" | "getMobileRemoteGatewayStatus">,
     Pick<
       TaskInbox,

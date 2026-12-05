@@ -925,6 +925,9 @@ export const extensions = {
         remoteReadOnly: "此连接由项目配置管理。",
         eyebrow: "LINKS",
         overviewTitle: "连接你的工作应用",
+        cleanupLegacy: "清理旧版连接",
+        cleanupLegacyDone:
+          "已移除 {{removed}} 个连接，{{changed}} 个连接有变更，{{remoteCleanupPending}} 项远端撤销待处理。",
         localFirst: "独立连接",
         connectedCount: "已连接",
         localConnectedCount: "本地",
@@ -2255,6 +2258,9 @@ export const extensions = {
         remoteReadOnly: "This connection is managed by project configuration.",
         eyebrow: "LINKS",
         overviewTitle: "Connect your work apps",
+        cleanupLegacy: "Clean up legacy connections",
+        cleanupLegacyDone:
+          "Removed {{removed}} connections. {{changed}} changed and {{remoteCleanupPending}} remote revocations remain pending.",
         localFirst: "Independent connections",
         connectedCount: "Connected",
         localConnectedCount: "Local",

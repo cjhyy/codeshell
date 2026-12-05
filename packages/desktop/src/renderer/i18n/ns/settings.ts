@@ -317,6 +317,10 @@ export const settingsNs = {
         seatbeltDesc: "macOS 沙箱",
         bwrapDesc: "Linux Bubblewrap",
         mode: "模式",
+        profile: "权限配置",
+        profileConfigured: "按沙箱设置执行",
+        profileOfflineShell: "离线 Bash 沙箱",
+        profileOfflineShellHint: "限制 Bash 及其后台任务的网络访问。没有 OS 沙箱时，拒绝启动本轮会话。全局开启后适用于所有项目。",
         network: "网络",
         networkAllow: "允许访问网络",
         networkDeny: "拒绝网络访问",
@@ -936,6 +940,8 @@ export const settingsNs = {
         toolPolicyTitle: "工具级策略",
         toolPolicyDesc:
           "名称必须与服务器返回的原始 MCP 工具名完全一致。allow 为空表示不限制；deny 始终最后生效。",
+        requiredLabel: "启动任务时必须连接此服务",
+        requiredHint: "服务启用时，连接或初始化失败会阻止任务运行。",
         allowedToolsLabel: "只允许这些工具（每行一个）",
         allowedToolsHint: "留空允许全部；填写后，未列出的工具不会展示，也无法直接调用。",
         disabledToolsLabel: "禁用这些工具（每行一个）",
@@ -1590,6 +1596,10 @@ export const settingsNs = {
         seatbeltDesc: "macOS sandbox",
         bwrapDesc: "Linux Bubblewrap",
         mode: "Mode",
+        profile: "Permission profile",
+        profileConfigured: "Use sandbox settings",
+        profileOfflineShell: "Offline Bash sandbox",
+        profileOfflineShellHint: "Disable network access for Bash and its background jobs. The turn is blocked if no OS sandbox is available. A global profile applies to every project.",
         network: "Network",
         networkAllow: "Allow network access",
         networkDeny: "Deny network access",
@@ -2265,6 +2275,9 @@ export const settingsNs = {
         toolPolicyTitle: "Per-tool policy",
         toolPolicyDesc:
           "Names must exactly match the raw MCP tool names returned by the server. An empty allowlist means unrestricted; deny always wins.",
+        requiredLabel: "Require this server to start a task",
+        requiredHint:
+          "When enabled, a connection or initialization failure prevents the task from running.",
         allowedToolsLabel: "Allow only these tools (one per line)",
         allowedToolsHint:
           "Leave empty to allow all. Once set, unlisted tools are hidden and cannot be called directly.",

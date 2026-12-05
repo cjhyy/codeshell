@@ -6,3 +6,4 @@ export {
   type OperationLedgerRequest,
   type OperationLedgerTransport,
 } from "./operations/host-transport.js";
+export { OperationErrorBudget } from "./operations/error-budget.js";

@@ -50,6 +50,7 @@ export async function dispatchGatewayPetChat(
           sessionId,
           message: request.message,
           origin: request.origin,
+          ...(request.typingRequestId && { typingRequestId: request.typingRequestId }),
           handoff: decisionReply?.handoff,
           attachments,
         },

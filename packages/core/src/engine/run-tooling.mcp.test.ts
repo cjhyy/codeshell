@@ -133,6 +133,44 @@ describe("shared MCP pool supplies each run's local registry", () => {
     }
   });
 
+  test("required servers gate a run until initialization succeeds", async () => {
+    const registry = new ToolRegistry({ builtinTools: [] });
+    const pool = new MCPManager(registry);
+    const engineForConnect = {};
+    const broken = { name: "fixture", command: "/missing-required-mcp", required: true };
+    const context = { cwd: directory } as ToolContext;
+    const args = {
+      mcpDisabled: false,
+      getManager: () => pool,
+      setManager: () => {},
+      runtimePool: pool,
+      toolRegistry: registry,
+      toolContext: context,
+      engineForConnect,
+      emitNotificationHook: () => {},
+    };
+    try {
+      await expect(connectRunMcp({ ...args, mcpServers: { fixture: broken } })).rejects.toThrow(
+        /Required MCP servers failed to initialize\.\n- "fixture":/,
+      );
+      expect([...context.mcpServerFailures!.keys()]).toEqual(["fixture"]);
+
+      for (const disabled of [
+        { mcpDisabled: false, mcpServers: { fixture: { ...broken, enabled: false } } },
+        { mcpDisabled: true, mcpServers: { fixture: broken } },
+      ]) {
+        expect((await connectRunMcp({ ...args, ...disabled })).size).toBe(0);
+      }
+
+      const fixtureConfig = { ...broken, command: process.execPath, args: [fixture] };
+      const failures = await connectRunMcp({ ...args, mcpServers: { fixture: fixtureConfig } });
+      expect(failures.size).toBe(0);
+      expect(registry.listTools()).toEqual([expect.stringMatching(/^mcp_fixture_echo_/)]);
+    } finally {
+      await pool.disconnectAll();
+    }
+  });
+
   test("tools connected after the Engine fork become discoverable and executable", async () => {
     const shared = new ToolRegistry({ builtinTools: ["ToolSearch"] });
     const local = shared.fork();

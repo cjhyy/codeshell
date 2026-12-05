@@ -6,6 +6,13 @@ import type { EngineConfig, EngineResult } from "./types.js";
 import type { LiveChildState } from "../tool-system/builtin/agent-registry.js";
 import type { LegacyPetWorkspaceOption } from "../types.js";
 import type { SessionMessageTarget } from "../session/session-message.js";
+import type { RegisteredTool } from "../types.js";
+import type { BuiltinToolFn } from "../tool-system/builtin/index.js";
+
+export interface RunToolRegistration {
+  definition: RegisteredTool;
+  execute: BuiltinToolFn;
+}
 
 /**
  * Open string id naming a registered {@link RunBehaviorProfile}. The literal
@@ -130,6 +137,8 @@ export {
 } from "../composition/behavior-profiles.js";
 
 export interface EngineRunOptions {
+  /** Host-owned implementations discarded with this turn. */
+  registeredRunTools?: readonly RunToolRegistration[];
   /** The top-level loop now accepts steering for this exact run. */
   onSteerReady?: () => void;
   /** Host-resolved configured text connection, immutable for this run. */

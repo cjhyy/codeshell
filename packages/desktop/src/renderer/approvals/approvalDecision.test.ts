@@ -103,6 +103,11 @@ describe("offeredApproveOptions", () => {
     ).toEqual(["once"]);
     // The mark is Main's; a native request cannot be narrowed by tool arguments.
     expect(offeredApproveOptions(all, envelope(undefined, { onceOnly: true }), true)).toEqual(all);
+    expect(
+      offeredApproveOptions(all, envelope(undefined, { clientHosted: true }), true).map(
+        (option) => option.scope,
+      ),
+    ).toEqual(["once"]);
     expect(offeredApproveOptions(all, envelope(undefined), false).map((o) => o.scope)).toEqual([
       "once",
     ]);
