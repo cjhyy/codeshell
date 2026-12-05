@@ -428,6 +428,7 @@ const mobileShell = createMobileGatewayShell({
   },
   getBridge: () => bridge,
   getExternalRuntimeControl: () => externalRuntime.control,
+  removeSession: (id) => deleteDesktopSession(id),
   externalRuntimeMirror: externalRuntime.mirror,
   getExternalRuntimeApprovals: () => externalRuntime.approvals,
   getExternalRuntimeModels: () => externalRuntimeModelService.list(),
@@ -789,6 +790,13 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
         await initialWindowReady;
         signal.throwIfAborted();
         return nativeMimiScheduler.effect(rule, due);
+      },
+      notifyBrowserHandoff: (sessionId, receipt) => {
+        void desktopNotifications.notifyAutomationBrowserHandoff(
+          desktopNotifier,
+          sessionId,
+          receipt.id,
+        );
       },
       deliver: async (event) => {
         await initialWindowReady;

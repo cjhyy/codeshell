@@ -1,3 +1,4 @@
+import { PREFERENCE_PATH, validContextRevision } from "@cjhyy/code-shell-web/account";
 import { request } from "node:https";
 import type { ConnectionOptions } from "node:tls";
 import { isRelayOrigin } from "../remote-relay/protocol.js";
@@ -116,6 +117,7 @@ export interface CloudAccountRequest {
   method?: "GET" | "POST" | "DELETE" | "PATCH";
   body?: unknown;
   token?: string;
+  preferenceRevision?: string;
   signal?: AbortSignal;
 }
 export type CloudAccountTransport = (input: CloudAccountRequest) => Promise<unknown>;
@@ -125,7 +127,15 @@ export function createCloudAccountTransport(ca?: ConnectionOptions["ca"]): Cloud
   return (input) => {
     if (!isRelayOrigin(input.origin) || !/^\/api\/v1\/(?:account|remote-hosts)\//.test(input.path))
       return Promise.reject(new Error("无效的云服务地址。"));
-    if (input.method === "PATCH" && input.path !== "/api/v1/account/profile")
+    const preferenceWrite =
+      input.method === "PATCH" && input.path === "/api/v1/account" + PREFERENCE_PATH;
+    if (
+      preferenceWrite
+        ? !validContextRevision(input.preferenceRevision)
+        : input.preferenceRevision !== undefined
+    )
+      return Promise.reject(new Error("账号偏好版本无效。"));
+    if (input.method === "PATCH" && input.path !== "/api/v1/account/profile" && !preferenceWrite)
       return Promise.reject(new Error("云账号资料请求无效。"));
     if (
       input.method === "DELETE" &&
@@ -136,7 +146,11 @@ export function createCloudAccountTransport(ca?: ConnectionOptions["ca"]): Cloud
     )
       return Promise.reject(new Error("无效的云账号撤销请求。"));
     const maxResponseBytes =
-      input.method === "GET" && input.path === "/api/v1/account/links" ? 1_048_576 : 16_384;
+      input.method === "GET" && input.path === "/api/v1/account/links"
+        ? 1_048_576
+        : input.method === "GET" && input.path === "/api/v1/account/context"
+          ? 128 * 1024
+          : 16_384;
     return new Promise((resolve, reject) => {
       const bytes = input.body === undefined ? undefined : Buffer.from(JSON.stringify(input.body));
       const req = request(
@@ -148,6 +162,7 @@ export function createCloudAccountTransport(ca?: ConnectionOptions["ca"]): Cloud
           headers: {
             Origin: input.origin,
             Accept: "application/json",
+            ...(preferenceWrite && { "If-Match": `"${input.preferenceRevision}"` }),
             ...(input.token ? { Authorization: `Bearer ${input.token}` } : {}),
             ...(bytes
               ? { "Content-Type": "application/json", "Content-Length": bytes.length }
@@ -168,7 +183,17 @@ export function createCloudAccountTransport(ca?: ConnectionOptions["ca"]): Cloud
               let code: unknown;
               try {
                 const value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-                if (value && typeof value === "object" && !Array.isArray(value)) code = value.error;
+                if (value && typeof value === "object" && !Array.isArray(value)) {
+                  code = value.error;
+                  if (
+                    preferenceWrite &&
+                    res.statusCode === 412 &&
+                    code === "context_revision_mismatch"
+                  ) {
+                    resolve({ error: code, module: value.module });
+                    return;
+                  }
+                }
               } catch {
                 // Invalid error bodies retain their HTTP status and safe fallback text.
               }

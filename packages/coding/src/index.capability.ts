@@ -24,6 +24,7 @@ import {
   switchSessionWorkspaceToolDef,
 } from "./tools/worktree.js";
 import { branchExists, isGitWorktreeRoot } from "./git/worktree.js";
+import { subAgentWorktree } from "./git/worktree/subagent.js";
 import { checkQuotaTool, checkQuotaToolDef } from "./tools/check-quota.js";
 import {
   DRIVE_AGENT_TOOL_TIMEOUT_MS,
@@ -365,6 +366,7 @@ const CODING_FILE_HISTORY = [
 const CODING_SESSION_WORKSPACE = {
   validateRoot: (root: string) => isGitWorktreeRoot(root),
   branchExists: (mainRoot: string, branch: string) => branchExists(mainRoot, branch),
+  subAgentWorktree,
 } as const;
 
 function codingAdjustToolSelection(names: Set<string>, context: { host?: string }): void {

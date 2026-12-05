@@ -1,25 +1,12 @@
 import { describe, test, expect } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { drainBackgroundNotifications, hasRunningBackgroundWork } from "./drain-notifications.js";
 import {
   asyncAgentRegistry,
   backgroundJobRegistry,
+  notificationQueue,
   type NotificationItem,
 } from "@cjhyy/code-shell-core/internal";
-
-// Minimal fakes for the two process-global singletons the drainer consults.
-function fakeQueue(items: NotificationItem[]) {
-  let drained = false;
-  return {
-    drainAll(_sid: string): NotificationItem[] {
-      if (drained) return [];
-      drained = true;
-      return items;
-    },
-    get wasDrained() {
-      return drained;
-    },
-  };
-}
 
 function item(over: Partial<NotificationItem> = {}): NotificationItem {
   return {
@@ -85,58 +72,79 @@ describe("drainBackgroundNotifications", () => {
     expect(hasRunningBackgroundWork(root)).toBe(false);
   });
 
-  test("returns enqueued items and drains the queue atomically", async () => {
-    const queue = fakeQueue([item(), item({ agentId: "a2" })]);
-    const out = await drainBackgroundNotifications("sid", {
-      queue,
-      hasRunning: () => false,
-      wait: false,
-    });
-    expect(out).toHaveLength(2);
-    expect(queue.wasDrained).toBe(true);
+  test("with wait=false drains only this session while its job is still active", async () => {
+    const sessionId = randomUUID();
+    const otherSession = randomUUID();
+    const jobId = randomUUID();
+    backgroundJobRegistry.start(jobId, sessionId, "still running");
+    try {
+      notificationQueue.enqueue(item({ agentId: "first" }), sessionId);
+      notificationQueue.enqueue(item({ agentId: "second" }), sessionId);
+      notificationQueue.enqueue(item({ agentId: "unrelated" }), otherSession);
+      const out = await drainBackgroundNotifications(sessionId, { wait: false });
+      expect(out.map(({ agentId }) => agentId)).toEqual(["first", "second"]);
+      expect(hasRunningBackgroundWork(sessionId)).toBe(true);
+      expect(notificationQueue.drainAll(sessionId)).toEqual([]);
+      expect(notificationQueue.drainAll(otherSession).map(({ agentId }) => agentId)).toEqual([
+        "unrelated",
+      ]);
+    } finally {
+      backgroundJobRegistry.finish(jobId, { status: "completed" });
+      notificationQueue.drainAll(sessionId);
+      notificationQueue.drainAll(otherSession);
+    }
   });
 
-  test("with wait=false it does not wait even if agents are running", async () => {
-    const queue = fakeQueue([]);
-    const start = performance.now();
-    const out = await drainBackgroundNotifications("sid", {
-      queue,
-      hasRunning: () => true, // would block forever if respected
-      wait: false,
-      timeoutMs: 5000,
+  test("wakes before the next timer on terminal agent and job events", async () => {
+    const sessionId = randomUUID();
+    const jobId = randomUUID();
+    const agentId = randomUUID();
+    asyncAgentRegistry.register({
+      agentId,
+      description: "agent",
+      status: "running",
+      startedAt: 0,
+      abort: () => {},
+      sessionId,
     });
-    expect(out).toEqual([]);
-    expect(performance.now() - start).toBeLessThan(200);
+    backgroundJobRegistry.start(jobId, sessionId, "job");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const pending = drainBackgroundNotifications(sessionId, { timeoutMs: 1000 });
+      let drained = false;
+      void pending.then(() => {
+        drained = true;
+      });
+      backgroundJobRegistry.finish(jobId, { status: "completed" });
+      await new Promise<void>((resolve) => queueMicrotask(resolve));
+      expect(drained).toBe(false);
+      asyncAgentRegistry.markCompleted(agentId);
+      notificationQueue.enqueue(item({ agentId }), sessionId);
+      const nextTimer = new Promise<"timer">((resolve) => {
+        timer = setTimeout(() => resolve("timer"), 0);
+      });
+      const out = await Promise.race([pending, nextTimer]);
+      expect(out).not.toBe("timer");
+      if (out !== "timer") expect(out.map((entry) => entry.agentId)).toEqual([agentId]);
+    } finally {
+      clearTimeout(timer);
+      asyncAgentRegistry.markCompleted(agentId);
+      backgroundJobRegistry.finish(jobId, { status: "completed" });
+      notificationQueue.drainAll(sessionId);
+    }
   });
 
-  test("with wait=true it polls until no agents are running, then drains", async () => {
-    let ticks = 0;
-    const late = [item({ agentId: "late" })];
-    const queue = fakeQueue(late);
-    const out = await drainBackgroundNotifications("sid", {
-      queue,
-      // running for the first couple polls, then settles.
-      hasRunning: () => ++ticks < 3,
-      wait: true,
-      timeoutMs: 2000,
-      pollMs: 5,
-    });
-    expect(out.map((i) => i.agentId)).toEqual(["late"]);
-  });
-
-  test("with wait=true it gives up at the timeout and still drains what arrived", async () => {
-    const queue = fakeQueue([item({ agentId: "partial" })]);
-    const start = performance.now();
-    const out = await drainBackgroundNotifications("sid", {
-      queue,
-      hasRunning: () => true, // never settles
-      wait: true,
-      timeoutMs: 40,
-      pollMs: 5,
-    });
-    const elapsed = performance.now() - start;
-    expect(elapsed).toBeGreaterThanOrEqual(35);
-    // It still drains whatever the queue held at timeout.
-    expect(out.map((i) => i.agentId)).toEqual(["partial"]);
+  test("drains partial results at the deadline and leaves outstanding work active", async () => {
+    const sessionId = randomUUID();
+    const jobId = randomUUID();
+    backgroundJobRegistry.start(jobId, sessionId, "still running");
+    try {
+      notificationQueue.enqueue(item({ agentId: "partial" }), sessionId);
+      const out = await drainBackgroundNotifications(sessionId, { timeoutMs: 20 });
+      expect(out.map((entry) => entry.agentId)).toEqual(["partial"]);
+      expect(hasRunningBackgroundWork(sessionId)).toBe(true);
+    } finally {
+      backgroundJobRegistry.finish(jobId, { status: "completed" });
+    }
   });
 });

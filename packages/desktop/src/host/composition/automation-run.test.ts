@@ -48,7 +48,7 @@ beforeEach(() => {
     call: async <T>(method: string, input: unknown) => {
       events.push(method);
       if (method === "browser/open") {
-        expect(input).toBe("complete");
+        expect(input).toEqual({ jobId: "complete", sessionId: "session-complete" });
         return "native-lease" as T;
       }
       if (method === "browser/action")

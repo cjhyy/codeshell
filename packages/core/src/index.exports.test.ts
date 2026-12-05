@@ -145,6 +145,7 @@ const expectedRuntimeExportsByPartition = {
     "withMemoryClosureLease",
     "auxCachedRequest",
     "isEphemeralSessionState",
+    "isExecutionEventQuery",
     "sanitizeContent",
   ],
   // Hosts strip engine context text from what leaves the machine.

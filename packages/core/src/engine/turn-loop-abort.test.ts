@@ -115,6 +115,24 @@ const toolResp = (): LLMResponse => ({
 });
 
 describe("TurnLoop abort propagation", () => {
+  it("a cancelled host handoff exits before context management or a model request", async () => {
+    const handoff = Promise.withResolvers<{ cancelled: true }>();
+    let callsToManage = 0;
+    const { deps, calls } = makeDeps([toolResp()], { manageAsyncSpy: () => callsToManage++ });
+    const loop = new TurnLoop(deps, {
+      maxTurns: 2,
+      maxToolCallsPerTurn: 1,
+      pendingHostInput: () => handoff.promise,
+    });
+    const run = loop.run([{ role: "user", content: "go" }]);
+    await Promise.resolve();
+    expect(calls()).toBe(0);
+    handoff.resolve({ cancelled: true });
+    expect((await run).reason).toBe("aborted_streaming");
+    expect(callsToManage).toBe(0);
+    expect(calls()).toBe(0);
+  });
+
   it("stops at the loop top when the signal is already aborted (no model call)", async () => {
     const controller = new AbortController();
     controller.abort();

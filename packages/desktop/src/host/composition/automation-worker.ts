@@ -1,3 +1,4 @@
+import { AutomationHandoff } from "./automation-handoff.js";
 import { workerData, type MessagePort } from "node:worker_threads";
 import { resolveWritePolicy, type CronJob } from "@cjhyy/code-shell-core/internal";
 import { buildDesktopAutomationRunner } from "../../main/automation-host.js";
@@ -12,7 +13,7 @@ const host = new CronPeer(nodeCronPort(port), (method, input, signal) => {
   admitted = true;
   const job = input as CronJob;
   if (job.resumeSessionId) throw new Error("A continuation requires its active session");
-  let needsHuman = false;
+  const handoff = new AutomationHandoff();
   const runner = buildDesktopAutomationRunner(
     (sessionId, event) => host.notify("output", { sessionId, event }),
     (meta) => host.notify("session", meta),
@@ -23,16 +24,19 @@ const host = new CronPeer(nodeCronPort(port), (method, input, signal) => {
         visibility,
         backendKind: "in-app",
         canReveal: false,
-        bridge: browserActionBridge(async <T>(request): Promise<T> => {
-          signal.throwIfAborted();
-          if (needsHuman) throw new Error("Automation blocked awaiting human input");
-          const reply = await host.call<T>("browser/action", request, signal);
-          if (reply && typeof reply === "object") {
-            const state = reply as { code?: string; needsHuman?: string };
-            needsHuman = !!state.needsHuman || state.code === "NEEDS_HUMAN";
-          }
-          return reply;
-        }),
+        // The scheduler holds its Engine at the next model boundary.
+        bridge: browserActionBridge(
+          async <T>(request): Promise<T> => {
+            signal.throwIfAborted();
+            if (handoff.blockedWithoutCard)
+              throw new Error("Automation blocked awaiting human input");
+            const reply = await host.call<T>("browser/action", request, signal);
+            handoff.observe(reply);
+            return reply;
+          },
+          undefined,
+          { schedulerOwnsHandoff: true },
+        ),
         show: async () => {
           throw new Error("Automation requires human input");
         },
@@ -53,6 +57,19 @@ const host = new CronPeer(nodeCronPort(port), (method, input, signal) => {
     () =>
       (id, scope = "full", approval) =>
         host.call("browser/credential", { id, scope, approval }, signal),
+    (publish, runSignal) => {
+      const active = runSignal ? AbortSignal.any([signal, runSignal]) : signal;
+      return handoff.pending(
+        (takeoverId) =>
+          host.call(
+            "browser/action",
+            { action: "takeoverStatus", takeoverId, timeoutMs: 8_000 },
+            active,
+          ),
+        publish,
+        active,
+      );
+    },
   );
   return runner({
     job,
@@ -60,7 +77,7 @@ const host = new CronPeer(nodeCronPort(port), (method, input, signal) => {
     ...resolveWritePolicy(job.permissionLevel),
     signal,
   }).then((result) =>
-    needsHuman
+    handoff.blockedWithoutCard
       ? { text: "Automation blocked awaiting human input", reason: "needs-human" }
       : result,
   );

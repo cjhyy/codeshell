@@ -7,27 +7,33 @@ import { join } from "node:path";
 import { LLMClientBase } from "../llm/client-base.js";
 import { registerProvider } from "../llm/client-factory.js";
 import type { CreateMessageOptions } from "../llm/types.js";
-import type { LLMResponse, StreamEvent } from "../types.js";
+import type { LLMResponse, StreamEvent, ToolCall } from "../types.js";
 import type { ToolContext, ToolRunYieldReason } from "../tool-system/context.js";
 import { Engine } from "./engine.js";
 import { Transcript } from "../session/transcript.js";
 
 /** Per-test provider whose call #1 requests YieldTool; every later call is a
  *  plain final answer. A closure counter keeps tests isolated from each other. */
-function registerYieldProvider(name: string, gate?: Promise<void>): { provider: string } {
+function registerYieldProvider(
+  name: string,
+  fixture: { gate?: Promise<void>; goalCall?: ToolCall } = {},
+): { provider: string } {
   let count = 0;
   class RunYieldClient extends LLMClientBase {
     protected initClient(): void {}
 
     async createMessage(options: CreateMessageOptions): Promise<LLMResponse> {
-      await gate;
+      await fixture.gate;
       const usage = { promptTokens: 10, completionTokens: 1, totalTokens: 11 };
       this.recordUsage(usage, options);
       count += 1;
       if (count === 1) {
         return {
           text: "launching",
-          toolCalls: [{ id: "tool-1", toolName: "YieldTool", args: {} }],
+          toolCalls: [
+            { id: "tool-1", toolName: "YieldTool", args: {} },
+            ...(fixture.goalCall ? [fixture.goalCall] : []),
+          ],
           stopReason: "tool_use",
           usage,
         };
@@ -42,16 +48,17 @@ function registerYieldProvider(name: string, gate?: Promise<void>): { provider: 
 function makeEngine(
   dir: string,
   provider: string,
-  opts: { headless: boolean; isSubAgent?: boolean },
+  opts: { headless: boolean; isSubAgent?: boolean; goalTool?: "complete_goal" | "cancel_goal" },
   reason: ToolRunYieldReason | ToolRunYieldReason[] = "background_notification",
   onYieldToolRun?: (engine: Engine, ctx: ToolContext | undefined) => void,
 ): Engine {
+  const goalTools = opts.goalTool ? [opts.goalTool] : [];
   const engine = new Engine({
     llm: { provider, model: `${provider}-model`, apiKey: "test" } as never,
     cwd: dir,
-    modules: [initialToolsFixtureModule(["YieldTool"])],
+    modules: [initialToolsFixtureModule(["YieldTool", ...goalTools])],
     sessionStorageDir: join(dir, "sessions"),
-    enabledBuiltinTools: [],
+    enabledBuiltinTools: goalTools,
     maxTurns: 3,
     headless: opts.headless,
     ...(opts.isSubAgent ? { isSubAgent: true } : {}),
@@ -194,12 +201,12 @@ describe("Engine tool run yield gating", () => {
     const newStarted = Promise.withResolvers<void>();
     const older = makeEngine(
       dir,
-      registerYieldProvider("fake-concurrent-old", oldGate.promise).provider,
+      registerYieldProvider("fake-concurrent-old", { gate: oldGate.promise }).provider,
       { headless: false },
     );
     const newer = makeEngine(
       dir,
-      registerYieldProvider("fake-concurrent-new", newGate.promise).provider,
+      registerYieldProvider("fake-concurrent-new", { gate: newGate.promise }).provider,
       { headless: false },
     );
     const runs: Array<Promise<unknown>> = [];
@@ -523,6 +530,68 @@ describe("Engine tool run yield gating", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it.each(["complete", "cancel", "steer", "park"] as const)(
+    "keeps Goal control and the committed reply in order for %s",
+    async (scenario) => {
+      const dir = mkdtempSync(join(tmpdir(), `engine-goal-reply-${scenario}-`));
+      const goalTool = scenario === "cancel" ? "cancel_goal" : "complete_goal";
+      const sessionId = `goal-reply-${scenario}`;
+      const events: StreamEvent[] = [];
+      const { provider } = registerYieldProvider(`fake-goal-reply-${scenario}`, {
+        goalCall: {
+          id: "goal-control",
+          toolName: goalTool,
+          args:
+            scenario === "cancel"
+              ? { confirm: true, reason: "user asked to stop the Goal" }
+              : { summary: "finished" },
+        },
+      });
+      const engine = makeEngine(
+        dir,
+        provider,
+        { headless: false, goalTool },
+        scenario === "park" ? ["reply_committed", "background_notification"] : "reply_committed",
+        (eng) => {
+          if (scenario === "steer")
+            expect(eng.enqueueSteer(sessionId, "one follow-up", "steer-1").accepted).toBe(true);
+        },
+      );
+      try {
+        const result = await engine.run(
+          scenario === "cancel" ? "Stop pursuing this Goal" : "Finish this Goal",
+          { cwd: dir, sessionId, goal: "finish the task", onStream: (event) => events.push(event) },
+        );
+        const state = engine.getSessionManager().readSessionState(sessionId);
+        expect(events.filter((event) => event.type === "tool_result")).toContainEqual(
+          expect.objectContaining({
+            result: expect.objectContaining({ toolName: goalTool, result: expect.any(String) }),
+          }),
+        );
+        expect(result.reason).toBe("completed");
+        expect(modelRounds(events)).toBe(scenario === "steer" ? 2 : 1);
+        if (scenario === "park") {
+          expect(turnCompletes(events)[0]?.completionKind).toBe("background_wait");
+          expect(engine.getGoal(sessionId)?.objective).toBe("finish the task");
+          expect(state?.goalLifecycle?.phase).not.toBe("terminal");
+        } else {
+          expect(engine.getGoal(sessionId)).toBeUndefined();
+          expect(state?.goalLifecycle).toMatchObject({
+            phase: "terminal",
+            terminal: { reason: scenario === "cancel" ? "cancelled" : "completed" },
+          });
+          if (scenario === "cancel") {
+            expect(turnCompletes(events)[0]?.completionKind).toBe("goal_control_stop");
+          }
+          if (scenario === "steer") expect(result.text).toBe("finished after yield");
+        }
+      } finally {
+        await engine.dispose();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("keeps the background_wait park when the same batch also committed a reply", async () => {
     const dir = mkdtempSync(join(tmpdir(), "engine-reply-bg-"));

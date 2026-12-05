@@ -13,7 +13,12 @@ import {
 import { runAgentOnce, type AgentRunResult } from "../cc-orchestrator/external-agent-driver.js";
 import { runCodexWorkerOnce } from "./drive-agent-codex-worker.js";
 import { driveChangedFiles } from "./drive-agent-changed-files.js";
-import { snapshotDriveGitState, type DriveGitBaseline } from "./drive-agent-git-changes.js";
+import {
+  captureDriveWorktreeDelivery,
+  resolveDriveWorkspaceRoot,
+  snapshotDriveGitState,
+  type DriveGitBaseline,
+} from "./drive-agent-git-changes.js";
 import { initialAgentProgress } from "../cc-orchestrator/external-agent-progress.js";
 import { claudeAdapter, codexAdapter } from "../cc-orchestrator/agent-adapter.js";
 import { readExternalChangedFiles } from "../cc-orchestrator/external-agent-changes.js";
@@ -168,7 +173,7 @@ export const driveAgentToolDef: ToolDefinition = {
         type: "array",
         items: { type: "string" },
         description:
-          "Optional existing directories outside cwd that a read-only diagnostic run may inspect (for example, a transcript directory). Requires permissionMode:'default'; writable modes are rejected so this cannot silently widen their write scope. Claude Code receives these via --add-dir; all CLIs also receive the canonical paths in the prompt.",
+          "Optional existing directories to inspect. Paths outside the authority root require permissionMode:'default'. A writable worktree run resolves these under its isolated checkout. Claude Code receives these via --add-dir; all CLIs receive the canonical paths in the prompt.",
       },
       permissionMode: {
         type: "string",
@@ -309,14 +314,6 @@ function driveIncludeArg(value: unknown): { patterns?: string[]; error?: string 
     return { error: "include must be an array of non-empty gitignore-style patterns" };
   }
   return { patterns: value.map((item) => String(item).trim()) };
-}
-
-async function resolveDriveWorkspaceRoot(cwd: string): Promise<string> {
-  try {
-    return await findGitRoot(cwd);
-  } catch {
-    return normalizeCwdPath(cwd);
-  }
 }
 
 function hasRunningDriveWriter(workspaceCwd: string, workspaceRoot: string): boolean {
@@ -612,10 +609,6 @@ function resolveAdditionalReadDirs(
   if (!Array.isArray(raw)) {
     return { directories: [], error: "additionalReadDirs must be an array of strings" };
   }
-  // Resolution and containment share one base — the caller's workspace, same
-  // as resolveAttachmentPaths. A worktree-isolated run rebinds its execution
-  // cwd, but a directory inside the caller's own workspace is still an
-  // authorized read, not a widening.
   const containmentRoot = realpathSync(cwd);
   const seen = new Set<string>();
   const directories: string[] = [];
@@ -840,6 +833,14 @@ function attachDriveCompletion(params: {
           /* Observation failure must never prevent cleanup or completion. */
         }
       }
+      const delivery =
+        jobStatus === "running" && !r.isError && worktree?.gitBaseline?.head
+          ? await captureDriveWorktreeDelivery(
+              workspaceRoot,
+              worktree.session,
+              worktree.gitBaseline.head,
+            )
+          : undefined;
       // Observation adds an async gap: cancellation/Session teardown may have
       // changed ownership since the runner settled. Never revive a removed job.
       const settledStatus = backgroundJobRegistry.get(jobId)?.status;
@@ -944,6 +945,9 @@ function attachDriveCompletion(params: {
         ccSessionId: r.sessionId || undefined,
         ...(changedFiles.length ? { changedFiles } : {}),
         ...(lifecycle ? { worktreeLifecycle: lifecycle.action } : {}),
+        ...(delivery && !failed && lifecycle?.action !== "discarded"
+          ? { worktreeDelivery: delivery }
+          : {}),
       });
     })
     .catch((err) => {
@@ -1321,9 +1325,13 @@ export function makeDriveAgentTool(
       return `Error: ${resolvedAttachmentPaths.error}`;
     }
     const attachmentPaths = resolvedAttachmentPaths.paths;
+    // Claude's native directory grant follows the driver permission mode.
+    // An isolated writer can only grant directories inside its actual checkout.
+    const additionalReadRoot =
+      isolation === "worktree" && isWritableRun ? cwd : attachmentSourceCwd;
     const resolvedAdditionalReadDirs = resolveAdditionalReadDirs(
       args.additionalReadDirs,
-      attachmentSourceCwd,
+      additionalReadRoot,
       permissionMode,
     );
     if (resolvedAdditionalReadDirs.error) {

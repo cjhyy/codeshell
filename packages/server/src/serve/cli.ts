@@ -198,6 +198,7 @@ export async function runServeCli(argv: string[] = process.argv.slice(2)): Promi
           remoteLink: parsed.remoteLink,
           staticRootDir,
           runtimeImage: parsed.runtimeImage,
+          runtimeSeccompProfile: parsed.runtimeSeccompProfile,
           oneShotTasks: oneShotTasksFromEnvironment(),
         })
       : await startHeadlessServer({

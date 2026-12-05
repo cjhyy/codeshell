@@ -2747,6 +2747,8 @@ export class Engine {
       workspaceContext,
       permissionMode: runPermissionMode,
       modelPool: this.modelPool,
+      subAgentWorktree: this.composition.engine.sessionWorkspaces[0]?.value.subAgentWorktree,
+      recordDelivery: (...args) => this.sessionManager.recordSubAgentDelivery(...args),
       parentStream: options?.onStream,
       appendParentSubagent: (agentId, description) => {
         getSession().transcript.appendSubagent(agentId, undefined, description);
@@ -3742,6 +3744,7 @@ export class Engine {
         // getting re-blocked by the stop-hook until it's done, and the 100
         // interactive default would silently truncate a long objective. The
         // real backstops are the goal token/time budgets + maxStopBlocks.
+        pendingHostInput: options?.pendingHostInput,
         maxTurns: this.resolveRunMaxTurns(normalizedGoal, profileMaxTurns),
         // Consecutive stop-block cap: config override > goal.maxStopBlocks >
         // GOAL_DEFAULT_MAX_STOP_BLOCKS(25). The old hardcoded 8 was too tight

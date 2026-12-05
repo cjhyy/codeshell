@@ -252,7 +252,8 @@ try {
   }
   const lock = await json(join(installed, "package-lock.json"));
   for (const [path, item] of Object.entries(lock.packages)) {
-    if (path.includes("node_modules/@cjhyy/")) {
+    // Match the installed package itself, including nested Host copies.
+    if (/(?:^|\/)node_modules\/@cjhyy\/[^/]+$/.test(path)) {
       assert.ok(!item.link, `Unexpected package link: ${path}`);
       assert.ok(
         !item.resolved || item.resolved.startsWith("file:vendor/"),

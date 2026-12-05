@@ -6,6 +6,7 @@
  */
 import type { LLMClientBase } from "../llm/client-base.js";
 import type { TokenUsage } from "../types.js";
+import { optionalAuxiliaryRequests } from "./optional-auxiliary-requests.js";
 
 const SYSTEM_PROMPT =
   "You generate a very short title (≤6 words, no quotes, no trailing punctuation) " +
@@ -30,25 +31,31 @@ export async function buildSessionTitle(
   firstUserText: string,
   firstAssistantText: string,
   recordBilledUsage?: (usage: TokenUsage) => void,
+  signal?: AbortSignal,
 ): Promise<string | null> {
-  try {
-    const prompt =
-      `User: ${firstUserText.slice(0, 2000)}\n\n` +
-      `Assistant: ${firstAssistantText.slice(0, 2000)}\n\n` +
-      `Title:`;
-    const resp = await client.createMessage({
-      systemPrompt: SYSTEM_PROMPT,
-      messages: [{ role: "user", content: prompt }],
-      tools: [],
-      maxTokens: 64,
-      requestVisible: false,
-      usagePurpose: "title",
-      reasoning: { mode: "off" },
-    });
-    if (resp.usage) recordBilledUsage?.(resp.usage);
-    const title = clean(resp.text ?? "");
-    return title.length > 0 ? title : null;
-  } catch {
-    return null;
-  }
+  const title = await optionalAuxiliaryRequests.submit(
+    client,
+    "title",
+    signal,
+    async (requestSignal) => {
+      const prompt =
+        `User: ${firstUserText.slice(0, 2000)}\n\n` +
+        `Assistant: ${firstAssistantText.slice(0, 2000)}\n\n` +
+        `Title:`;
+      const resp = await client.createMessage({
+        systemPrompt: SYSTEM_PROMPT,
+        messages: [{ role: "user", content: prompt }],
+        tools: [],
+        maxTokens: 64,
+        signal: requestSignal,
+        maxAttempts: 1,
+        requestVisible: false,
+        usagePurpose: "title",
+        reasoning: { mode: "off" },
+      });
+      if (resp.usage) recordBilledUsage?.(resp.usage);
+      return clean(resp.text ?? "") || null;
+    },
+  );
+  return title ?? null;
 }

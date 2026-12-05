@@ -1,3 +1,4 @@
+import { readBrowserActivity } from "../browser-runtime/activity.js";
 import type { OwnedOutputHint } from "../../shared/output-audiences.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
@@ -377,6 +378,44 @@ export class MobileOutputRecovery {
       }
     }
     if (event.type === "session.history") return this.readLegacyHistory(event);
+    if (event.type === "session.browserActivity") {
+      const binding = this.bindings.get(viewer);
+      const current = () =>
+        this.bindings.get(viewer) === binding &&
+        binding?.sessionId === event.sessionId &&
+        binding?.recoveryId === event.recoveryId &&
+        binding?.deviceId === event.deviceId &&
+        this.deps.authenticated?.(viewer, event.deviceId) === true;
+      if (!current() || !binding?.authority) return false;
+      const reply = (page: Awaited<ReturnType<typeof readBrowserActivity>>) =>
+        this.deps.reply(viewer, {
+          type: event.type,
+          sessionId: event.sessionId,
+          recoveryId: event.recoveryId,
+          requestId: event.requestId,
+          page,
+        });
+      if (this.readingViewers.has(viewer) || this.activeReads >= 8) {
+        reply(null);
+        return false;
+      }
+      this.readingViewers.add(viewer);
+      this.activeReads++;
+      try {
+        if ((await this.deps.authority(event.sessionId)) !== binding.authority || !current())
+          return false;
+        const page = await readBrowserActivity(event.sessionId, event.ids);
+        if ((await this.deps.authority(event.sessionId)) !== binding.authority || !current())
+          return false;
+        reply(page);
+      } catch {
+        if (current()) reply(null);
+      } finally {
+        this.readingViewers.delete(viewer);
+        this.activeReads--;
+      }
+      return true;
+    }
     if (event.type === "session.historyView" || event.type === "session.historyDetail")
       return this.readHistory(event);
     if (event.type === "session.legacyBase") return this.readBase(event);

@@ -1,3 +1,5 @@
+import type { ToolExecutionOutcome } from "./stream-event.js";
+
 /** Display-only history views. These are not partial journals or replayable commands. */
 export interface MobileHistoryAttachment {
   name: string;
@@ -28,6 +30,7 @@ export type MobileHistoryItem =
     }
   | {
       kind: "tool";
+      browserTakeover?: import("../tool-system/browser-bridge.js").BrowserTakeoverReceipt;
       id: string;
       name: string;
       args?: Record<string, unknown>;
@@ -37,6 +40,9 @@ export type MobileHistoryItem =
       done: boolean;
       agentId?: string;
       detailRef?: string;
+      /** Live reducer metadata, omitted from the paged history wire view. */
+      sourceRunId?: string;
+      executionOutcome?: ToolExecutionOutcome;
       /** Only an explicit same-run/turn/source identity permits display grouping. */ activityGroupKey?: string;
     }
   | {

@@ -12,8 +12,8 @@
     },
     "./package.json": "./package.json",
     "./account": {
-      "types": "./dist/account/features.d.ts",
-      "import": "./dist/account/features.js"
+      "types": "./dist/account/index.d.ts",
+      "import": "./dist/account/index.js"
     },
     "./account-profile": {
       "types": "./dist/account/profile.d.ts",

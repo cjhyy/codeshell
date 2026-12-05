@@ -60,6 +60,7 @@ type MobileShellOptions = Required<
   panel: Pick<PanelAppBridge, "sharedToolJobs" | "authorizePanelDirectory">;
   automations: WebService["automations"];
   resolveProjectScope: WebService["resolveProjectScope"];
+  removeSession: NonNullable<WebService["removeSession"]>;
   onPanelsChanged: NonNullable<WebService["onPanelsChanged"]>;
   prepareGitHubLink: PrepareAccountGitHubLink;
 };
@@ -96,6 +97,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
       authorizePanelDirectory: (app, projectPath, workspacePath) =>
         options.panel.authorizePanelDirectory(app, projectPath, workspacePath),
       getBridge,
+      removeSession: options.removeSession,
       captureRemoteAuthority: () => requireLinkAccountAccess(captureLinkAccount),
       remoteLink: () => deploymentRemoteLink(() => requireLinkAccountAccess(captureLinkAccount)),
       onPanelsChanged: options.onPanelsChanged,

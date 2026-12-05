@@ -14,7 +14,7 @@ import * as syncFs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
 import { randomUUID } from "node:crypto";
-import { SettingsSchema } from "@cjhyy/code-shell-core";
+import { PetNotificationSettingsSchema } from "@cjhyy/code-shell-pet/settings";
 import { acquireFileLock } from "@cjhyy/code-shell-core/internal";
 import { normalizeWorktreeBranchPrefix } from "@cjhyy/code-shell-capability-coding";
 
@@ -139,9 +139,7 @@ export async function writeSettings(
   assertSafePatch(patch);
   const notifications = isPlainRecord(patch.pet) ? patch.pet.notifications : undefined;
   if (isPlainRecord(notifications) && notifications.openHosts != null) {
-    const parsed = SettingsSchema.shape.pet
-      .unwrap()
-      .shape.notifications.safeParse({ openHosts: notifications.openHosts });
+    const parsed = PetNotificationSettingsSchema.safeParse({ openHosts: notifications.openHosts });
     if (!parsed.success || !parsed.data?.openHosts)
       throw new Error("Enter at most 32 valid company domains, such as git.example.com.");
   }

@@ -137,6 +137,11 @@ export {
 } from "../composition/behavior-profiles.js";
 
 export interface EngineRunOptions {
+  /** A trusted host may park between model rounds while the user owns a resource.
+   * The tool result has already been recorded and its execution timer has ended. */
+  pendingHostInput?: (
+    signal?: AbortSignal,
+  ) => Promise<{ input: string } | { cancelled: true }> | undefined;
   prepareBackgroundPark?: import("../runtime/background-wait.js").PrepareBackgroundPark;
   /** Host-owned implementations discarded with this turn. */
   registeredRunTools?: readonly RunToolRegistration[];
@@ -267,7 +272,9 @@ export interface ChildEngineRunner {
       EngineRunOptions,
       "signal" | "onStream" | "sessionId" | "subAgentContinuation" | "toolAllowlist"
     >,
-  ): Promise<Pick<EngineResult, "text" | "sessionId" | "usage">>;
+  ): Promise<
+    Pick<EngineResult, "text" | "sessionId" | "usage"> & Partial<Pick<EngineResult, "reason">>
+  >;
 }
 
 export interface RunScopedDisposer {

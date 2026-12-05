@@ -999,9 +999,16 @@ try {
   failed = true;
   primaryFailure = error;
   console.error(`Docker sandbox smoke failed: ${JSON.stringify(summarizeFailure(error))}`);
+  let dockerTrace;
+  try {
+    dockerTrace = guardedFixture?.controllerTrace();
+  } catch {
+    // The controller may have failed before it opened its private receipt.
+  }
   console.log(
     JSON.stringify({
       smokeProgress: summarizeSmokeProgress(smokeStage, child),
+      dockerTrace,
       rpcDiagnostics: [...rpcClients].map(([label, rpc]) => summarizeRpc(label, rpc)),
     }),
   );

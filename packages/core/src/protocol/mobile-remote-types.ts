@@ -108,6 +108,13 @@ export type MobileImageAttachment =
 
 export type MobileAttachmentSummary = MobileImageBase;
 
+export interface BrowserActivityPage {
+  title: string;
+  url: string;
+  /** JPEG, available only to the owning desktop or a paired viewer. */
+  thumbnail?: string;
+}
+
 export type MobileClientEvent =
   | {
       type: "push.set";
@@ -157,6 +164,13 @@ export type MobileClientEvent =
       requestId: string;
       ref: string;
       cursor?: string;
+    }
+  | {
+      type: "session.browserActivity";
+      sessionId: string;
+      recoveryId: string;
+      requestId: string;
+      ids: string[];
     }
   | { type: "session.outputRecovery.plan"; sessionId: string; requestId: string }
   | {
@@ -257,7 +271,7 @@ export type MobileClientEvent =
   // ── Capability controls ──────────────────────────────────────────────────
   | { type: "permission.setMode"; sessionId?: string; mode: PermissionMode }
   | { type: "model.set"; model: string }
-  | { type: "runtime.models" }
+  | { type: "runtime.models"; sessionId?: string; requestId?: string }
   | {
       type: "goal.extend";
       requestId?: string;
@@ -462,6 +476,13 @@ export type MobileServerEvent =
       result: import("./mobile-history-view-types.js").MobileHistoryDetailResult;
     }
   | {
+      type: "session.browserActivity";
+      sessionId: string;
+      recoveryId: string;
+      requestId: string;
+      page: BrowserActivityPage | null;
+    }
+  | {
       type: "auth.ok";
       device: TrustedDevicePublic;
       capabilities?: {
@@ -472,6 +493,7 @@ export type MobileServerEvent =
         legacyBasePages?: 1;
         outputJournalPageFrames?: 2048;
         historyView?: 1;
+        browserActivity?: 1;
         turnQueue?: 1;
         goalControls?: 1;
       };
@@ -504,6 +526,7 @@ export type MobileServerEvent =
         legacyBasePages?: 1;
         outputJournalPageFrames?: 2048;
         historyView?: 1;
+        browserActivity?: 1;
         turnQueue?: 1;
         goalControls?: 1;
       };
@@ -667,6 +690,8 @@ export type MobileServerEvent =
   | { type: "model.current"; model: string; available?: string[] }
   | {
       type: "runtime.models.ok";
+      requestId?: string;
+      nativeCatalog?: { sessionId: string; connections: Array<{ id: string; label: string }> };
       models: Array<{
         key: string;
         label: string;

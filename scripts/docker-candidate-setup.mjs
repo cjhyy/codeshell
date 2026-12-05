@@ -31,6 +31,7 @@ import {
 } from "./docker-candidate-adapter.mjs";
 import { candidateRuntimeModules } from "./docker-candidate-controller.mjs";
 import { fixturePorts } from "./docker-candidate-netns.mjs";
+import { summarizeCandidateDockerTrace } from "./smoke-project-diagnostics.mjs";
 import {
   validateCandidateChromiumArguments,
   validateCandidateDriverDocker,
@@ -634,6 +635,16 @@ export async function createDockerCandidateFixture({
           mode: 0o600,
         });
       },
+      controllerTrace() {
+        return summarizeCandidateDockerTrace(
+          parseRows(
+            candidateFile(controllerPolicy.receipt, {
+              privateFile: true,
+              maximum: 4 * 1024 * 1024,
+            }).bytes,
+          ),
+        );
+      },
       writeSuccessReceipt(evidenceDir) {
         const driver = parseRows(
           candidateFile(join(privateRoot, "driver.jsonl"), {
@@ -642,7 +653,7 @@ export async function createDockerCandidateFixture({
           }).bytes,
         );
         const controller = parseRows(
-          candidateFile(join(privateRoot, "controller.jsonl"), {
+          candidateFile(controllerPolicy.receipt, {
             privateFile: true,
             maximum: 4 * 1024 * 1024,
           }).bytes,

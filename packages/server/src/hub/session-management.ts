@@ -1,14 +1,8 @@
 import { listHubSessionEntries } from "./indexed-session-list.js";
 import type { SessionIndex } from "../session-index.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import {
-  SessionFileError,
-  readSessionFileSync,
-} from "@cjhyy/code-shell-host/session-files";
-import {
-  withoutContextEvents,
-  withoutLocalContextState,
-} from "@cjhyy/code-shell-core/internal";
+import { SessionFileError, readSessionFileSync } from "@cjhyy/code-shell-host/session-files";
+import { withoutContextEvents, withoutLocalContextState } from "@cjhyy/code-shell-core/internal";
 import { join, resolve } from "node:path";
 import { SessionManager, type SessionState } from "@cjhyy/code-shell-core";
 import { replayTranscript, transcriptUserDisplay } from "@cjhyy/code-shell-web/transcript-replay";
@@ -20,7 +14,7 @@ const MAX_EXPORT_BYTES = 32 * 1024 * 1024;
 const MAX_STATE_BYTES = 1024 * 1024;
 const SAFE_ID = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/;
 
-class SessionRequestError extends Error {
+export class SessionRequestError extends Error {
   constructor(
     readonly status: number,
     message: string,
@@ -28,6 +22,11 @@ class SessionRequestError extends Error {
     super(message);
   }
 }
+
+export type HubSessionRemoval = (
+  sessionId: string,
+  withCurrentSession: (action: () => void | Promise<void>) => Promise<void>,
+) => Promise<void>;
 
 function safeSessionId(sessionId: string): void {
   if (!SAFE_ID.test(sessionId) || sessionId.includes(".."))
@@ -110,6 +109,7 @@ export function createHubSessions(options: {
   dataDir: string;
   isAuthorized: (req: IncomingMessage) => Promise<boolean>;
   isRunning: (sessionId: string) => boolean;
+  remove?: HubSessionRemoval;
   onChanged: (sessionId: string) => void;
   sessionIndex?: () => SessionIndex;
 }) {
@@ -119,6 +119,7 @@ export function createHubSessions(options: {
     strictMutations: true,
   });
   const cwd = resolve(options.cwd);
+  const removals = new Set<string>();
   let activeExports = 0;
 
   function owned(sessionId: string): SessionState {
@@ -240,6 +241,7 @@ export function createHubSessions(options: {
         throw new SessionRequestError(400, "会话标识无效。");
       }
       const state = owned(sessionId);
+      if (removals.has(sessionId)) throw new SessionRequestError(409, "会话正在删除。");
       if (!match[2] && req.method === "GET") {
         const customTitles = await titles.listTitles();
         if (!(await options.isAuthorized(req))) throw new SessionRequestError(401, "请重新登录。");
@@ -283,6 +285,7 @@ export function createHubSessions(options: {
         const input = await readBody(req);
         if (!(await options.isAuthorized(req))) throw new SessionRequestError(401, "请重新登录。");
         owned(sessionId);
+        if (removals.has(sessionId)) throw new SessionRequestError(409, "会话正在删除。");
         if ("title" in input) {
           if (Object.keys(input).some((key) => key !== "title" && key !== "expectedTitle"))
             throw new SessionRequestError(400, "每次只修改一个会话属性。");
@@ -302,6 +305,10 @@ export function createHubSessions(options: {
             throw new SessionRequestError(400, "用于比较的原标题无效，请重新读取会话。");
           await titles.setTitle(sessionId, input.title.trim(), {
             expectedTitle: input.expectedTitle as string | null | undefined,
+            beforeCommit: () => {
+              if (removals.has(sessionId)) throw new SessionRequestError(409, "会话正在删除。");
+              owned(sessionId);
+            },
           });
         } else if (Object.keys(input).length === 1 && typeof input.archived === "boolean") {
           if (options.isRunning(sessionId))
@@ -310,6 +317,32 @@ export function createHubSessions(options: {
         } else throw new SessionRequestError(400, "不支持这个会话属性。");
         options.onChanged(sessionId);
         hubJson(res, 200, { ok: true });
+      } else if (!match[2] && req.method === "DELETE" && options.remove) {
+        removals.add(sessionId);
+        try {
+          await options.remove(sessionId, async (action) => {
+            if (!(await options.isAuthorized(req)))
+              throw new SessionRequestError(401, "请重新登录。");
+            if (owned(sessionId).startedAt !== state.startedAt)
+              throw new SessionRequestError(409, "会话已变化，请刷新后重试。");
+            if (options.isRunning(sessionId))
+              throw new SessionRequestError(409, "请等待当前任务完成后再删除会话。");
+            return action();
+          });
+          // The record is already gone. A title-store failure must not turn
+          // that committed deletion into a failed or retryable response.
+          await titles
+            .setTitle(sessionId, "", {
+              beforeCommit: () => {
+                if (manager.exists(sessionId)) throw new Error("Session was recreated");
+              },
+            })
+            .catch(() => {});
+          options.onChanged(sessionId);
+          hubJson(res, 200, { ok: true });
+        } finally {
+          removals.delete(sessionId);
+        }
       } else throw new SessionRequestError(405, "不支持这个请求方式。");
     } catch (cause) {
       hubJson(
@@ -325,7 +358,7 @@ export function createHubSessions(options: {
               ? "另一设备已修改标题。你的草稿已保留，请读取最新标题后再确认保存。"
               : cause instanceof SessionRequestError
                 ? cause.message
-                : "会话操作失败，原有记录仍保留在服务器。",
+                : "会话操作失败，请刷新会话列表后重试。",
         },
       );
     } finally {

@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine } from "@cjhyy/code-shell-core";
-import { createRunComposition, writeLastMessage } from "./run.js";
+import { writeLastMessage } from "./run.js";
+import { createTerminalComposition } from "./terminal-composition.js";
 
 let dir: string;
 
@@ -36,9 +37,9 @@ describe("writeLastMessage (--output-last-message)", () => {
   });
 });
 
-describe("headless run product composition", () => {
+describe("terminal product composition", () => {
   test("uses the coding default preset and exposes DriveAgent", () => {
-    const composition = createRunComposition();
+    const composition = createTerminalComposition();
     const engine = new Engine({
       llm: { provider: "openai", model: "test", apiKey: "test" },
       composition,

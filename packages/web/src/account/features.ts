@@ -2,6 +2,7 @@
 export const ACCOUNT_FEATURE_IDS = [
   "links.remote",
   "cloud.projects",
+  "cloud.chat",
   "relay.phone",
   "devices.dispatch",
   "devices.directory",
@@ -22,24 +23,67 @@ export type AccountFeaturePendingReason =
   | "relay_disconnected"
   | "service_unreachable"
   | "storage_error";
+export interface AccountChatFeatureParams {
+  streaming: true;
+  stop: true;
+  attachments: {
+    maxFiles: number;
+    maxBytes: number;
+    maxTextBytes: number;
+    textTypes: Array<"text/plain" | "text/markdown">;
+    imageTypes: Array<"image/png" | "image/jpeg">;
+    imageProviders: Array<"openai" | "openrouter">;
+  };
+}
+type AccountFeatureParams = { cloudOrigin?: string } & Partial<AccountChatFeatureParams>;
 export interface AccountFeature {
   version: number;
   enabled: boolean;
   reason?: AccountFeatureReason;
-  params?: { cloudOrigin?: string };
+  params?: AccountFeatureParams;
 }
 export type AccountFeatureMap = Partial<Record<AccountFeatureId, AccountFeature>>;
 export interface AccountFeatureView {
   id: AccountFeatureId;
   state: "hidden" | "sign-in" | "pending" | "ready";
   reason?: AccountFeaturePendingReason;
-  params?: { cloudOrigin?: string };
+  params?: AccountFeatureParams;
 }
 export type AccountFeatureSnapshot = Record<AccountFeatureId, AccountFeatureView>;
 const object = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
+
+function knownList<const T extends string>(value: unknown, known: readonly T[]): T[] | undefined {
+  if (!Array.isArray(value) || value.length > known.length) return;
+  const items = known.filter((item) => value.includes(item));
+  if (items.length === value.length) return items;
+}
+
+function limit(value: unknown, upperBound: number): number | undefined {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= upperBound)
+    return value;
+}
+
+function chatFeatureParams(input: unknown): AccountChatFeatureParams | undefined {
+  const params = object(input);
+  const files = object(params?.attachments);
+  if (params?.streaming !== true || params.stop !== true || !files) return;
+  const maxFiles = limit(files.maxFiles, 4);
+  const maxBytes = limit(files.maxBytes, 512 * 1024);
+  const maxTextBytes = limit(files.maxTextBytes, Math.min(48 * 1024, maxBytes ?? 0));
+  const textTypes = knownList(files.textTypes, ["text/plain", "text/markdown"]);
+  const imageTypes = knownList(files.imageTypes, ["image/png", "image/jpeg"]);
+  const imageProviders = knownList(files.imageProviders, ["openai", "openrouter"]);
+  if (!maxFiles || !maxBytes || !maxTextBytes || !textTypes || !imageTypes || !imageProviders)
+    return;
+  return {
+    streaming: true,
+    stop: true,
+    attachments: { maxFiles, maxBytes, maxTextBytes, textTypes, imageTypes, imageProviders },
+  };
+}
 
 export function isAccountFeatureId(value: unknown): value is AccountFeatureId {
   return typeof value === "string" && (ACCOUNT_FEATURE_IDS as readonly string[]).includes(value);
@@ -82,6 +126,11 @@ export function parseAccountFeatures(raw: unknown): AccountFeatureMap {
       const origin = accountPublicOrigin(object(entry.params)?.cloudOrigin);
       if (!origin) continue;
       feature.params = { cloudOrigin: origin };
+    }
+    if (id === "cloud.chat" && entry.enabled) {
+      const params = chatFeatureParams(entry.params);
+      if (!params) continue;
+      feature.params = params;
     }
     result[id] = feature;
   }

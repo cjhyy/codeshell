@@ -672,6 +672,22 @@ try {
   console.log(
     "PASS: restart preserves administrator, login sessions and conversation history; real Worker resumes it",
   );
+  const disposableId = "hub-smoke-delete";
+  const disposable = await rpc.request("agent/run", {
+    sessionId: disposableId,
+    task: "SMOKE_DELETE: create an isolated disposable conversation.",
+  });
+  assert.equal(disposable.reason, "completed");
+  const disposableDir = join(dataDir, "worker/sessions", disposableId);
+  assert.ok(existsSync(join(disposableDir, "transcript.jsonl")));
+  const disposableUrl = `${server.url}/api/v1/sessions/${disposableId}`;
+  const disposableHeaders = { cookie: loginCookie, origin: server.url };
+  const deleted = await fetch(disposableUrl, { method: "DELETE", headers: disposableHeaders });
+  assert.equal(deleted.status, 200, await deleted.text());
+  assert.equal(existsSync(disposableDir), false);
+  assert.equal((await fetch(disposableUrl, { headers: disposableHeaders })).status, 404);
+  assert.ok(existsSync(join(dataDir, "worker/sessions", sessionId, "state.json")));
+  console.log("PASS: the real Worker closes an owned conversation before Hub removes its history");
   rpc.ws.close();
   await stop(server.child);
   const guards = readFileSync(join(isolatedHome, "hub-smoke-guards.jsonl"), "utf8")

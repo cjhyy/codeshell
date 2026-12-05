@@ -33,6 +33,14 @@ describe("frozen behavior instructions follow the tool-cache cycle", () => {
       const initial = await composer.buildSystemPrompt(surface.snapshot());
       expect(initial).toContain("## Browser automation");
       expect(initial).toContain(loadSection("control-surfaces"));
+      for (const instruction of [
+        "Hand the control to the user",
+        "Ask at the point of commitment",
+        "Use the user's existing direction",
+        "Proceed directly",
+      ])
+        expect(initial.split("**" + instruction + "**")).toHaveLength(2);
+      expect(initial).toContain("Get confirmation before entering sensitive information");
       expect(initial).toContain("\nToolSearch\n");
       surface.select([browser.name]);
       surface.updateCatalog([discovery]);

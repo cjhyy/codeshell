@@ -23,6 +23,7 @@ import { ExternalRuntimeViews, observedLifecycle } from "./external-runtime-view
 import { ExternalRuntimeProfileControl } from "./external-runtime-profile-control.js";
 import {
   createExternalRuntimeToolSurface,
+  externalConfiguredMcpOptions,
   externalToolHostContext,
   externalRuntimePermissionPolicy,
 } from "./external-runtime-tool-profile.js";
@@ -886,10 +887,13 @@ export class ExternalRuntimeLifecycle {
     // Main supplies the trust decision for this project root. An untrusted
     // project cannot supply permission rules to the runtime.
     const projectTrusted = authority.projectTrusted;
+    const configuredMcp =
+      projectTrusted && this.areHostToolsEnabled() && !request.planMode && !toolProfile;
 
     const { registry, exposure, mimiTools, managerReadNotice, goalToolsAvailable, presetRules } =
       createExternalRuntimeToolSurface({
         toolProfile: toolProfile,
+        configuredMcp,
         hostToolsEnabled: this.areHostToolsEnabled(),
         planMode: request.planMode === true,
         sessionId: request.sessionId,
@@ -1251,6 +1255,7 @@ export class ExternalRuntimeLifecycle {
         pathAccess: fullAccess ? "full" : "default",
         presetRules,
         projectTrusted,
+        ...externalConfiguredMcpOptions(configuredMcp),
         planMode: request.planMode === true,
         // This is the same trusted Desktop scope used by its native stdio
         // Engine. projectTrusted still filters executable project permission rules.

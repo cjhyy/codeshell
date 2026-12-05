@@ -18,6 +18,7 @@ import type {
 import { isMcpToolNameAllowed, isRegisteredMcpToolAllowed } from "./mcp-tool-policy.js";
 import type { HookRegistry } from "../hooks/registry.js";
 import { ToolRegistry } from "./registry.js";
+import { ToolTiming } from "./tool-timing.js";
 import { PermissionClassifier, classifyBashCommand } from "./permission.js";
 import { ToolNotFoundError } from "../exceptions.js";
 import { logger as rootLogger, getCurrentSid } from "../logging/logger.js";
@@ -165,7 +166,10 @@ export class ToolExecutor {
   async executeSingle(
     callIn: ToolCall,
     constraint?: { pinnedInput?: string; assertAuthorized?: () => void },
+    batchTiming?: ToolTiming,
   ): Promise<ToolResult> {
+    const timing = batchTiming ?? new ToolTiming(callIn);
+    timing.mark("dequeuedAt");
     const id = randomUUID();
     const startedAt = Date.now();
     let effectiveInput = callIn.args;
@@ -182,12 +186,15 @@ export class ToolExecutor {
     try {
       const result = await this.executeSingleAuthorized(callIn, constraint, {
         id,
+        timing,
         onEffectiveInput: (args) => {
           effectiveInput = args;
           recordModelTraceEvent({ ...event(), status: "running" });
         },
       });
       isError = result.isError === true;
+      if (this.signal?.aborted) timing.settle("cancelled");
+      else timing.settleResult(isError);
       recordModelTraceEvent({
         ...event(),
         endedAt: Date.now(),
@@ -199,6 +206,7 @@ export class ToolExecutor {
       if (result.isError) await this.toolCtx?.operations?.onToolFailure?.();
       return result;
     } catch (error) {
+      timing.settle(this.signal?.aborted ? "cancelled" : "failed");
       recordModelTraceEvent({
         ...event(),
         endedAt: Date.now(),
@@ -218,6 +226,7 @@ export class ToolExecutor {
           });
         }
       }
+      if (!batchTiming) timing.report();
     }
   }
 
@@ -296,7 +305,11 @@ export class ToolExecutor {
       // allowlist is injected after hooks, before permission classification.
       if (call.toolName === "MCPTool" || call.toolName === "ReadMcpResource") {
         const server = String((call.args as Record<string, unknown>).server ?? "");
-        if (!allowed.has(server)) {
+        const discovery =
+          call.toolName === "MCPTool" &&
+          this.toolCtx.configuredMcpTools !== undefined &&
+          call.args.tool === undefined;
+        if (!allowed.has(server) && !(discovery && call.args.server === undefined)) {
           return {
             id: call.id,
             toolName: call.toolName,
@@ -304,7 +317,7 @@ export class ToolExecutor {
             isError: true,
           };
         }
-        if (call.toolName === "MCPTool") {
+        if (call.toolName === "MCPTool" && !discovery) {
           const tool = String((call.args as Record<string, unknown>).tool ?? "");
           if (!isMcpToolNameAllowed(this.toolCtx.mcpToolPolicies, server, tool)) {
             return {
@@ -363,8 +376,8 @@ export class ToolExecutor {
 
   private async executeSingleAuthorized(
     callIn: ToolCall,
-    constraint?: { pinnedInput?: string; assertAuthorized?: () => void },
-    trace?: { id: string; onEffectiveInput: (args: ToolCall["args"]) => void },
+    constraint: { pinnedInput?: string; assertAuthorized?: () => void } | undefined,
+    trace: { id: string; timing: ToolTiming; onEffectiveInput: (args: ToolCall["args"]) => void },
   ): Promise<ToolResult> {
     // Local `call` so we can rewrite args via pre_tool_use updatedInput
     // without mutating the caller's object.
@@ -486,6 +499,7 @@ export class ToolExecutor {
       signal: this.signal ?? this.toolCtx?.signal,
     });
     if (hookResult.decision === "deny") {
+      trace.timing.settle("denied");
       return {
         id: call.id,
         toolName: call.toolName,
@@ -652,6 +666,7 @@ export class ToolExecutor {
     }
 
     if (decision === "deny") {
+      trace.timing.settle("denied");
       return {
         id: call.id,
         toolName: call.toolName,
@@ -673,21 +688,24 @@ export class ToolExecutor {
         permHook.decision === "ask" ? permHook.messages : undefined,
         clientHosted ? `Client-hosted tool · ${clientHosted.label} · this call only` : undefined,
       );
-      const approval = await this.permission.handleAskResult(
-        call.toolName,
-        clientHosted ? structuredClone(call.args) : call.args,
-        reason,
-        {
-          sessionId: this.toolCtx?.sessionId,
-          ...(clientHosted
-            ? {
-                clientTool: { route: clientHosted.route, router: this.toolCtx?.approvalRouter },
-                signal: this.signal ?? this.toolCtx?.signal,
-              }
-            : {}),
-        },
+      const approval = await trace.timing.approve(() =>
+        this.permission.handleAskResult(
+          call.toolName,
+          clientHosted ? structuredClone(call.args) : call.args,
+          reason,
+          {
+            sessionId: this.toolCtx?.sessionId,
+            ...(clientHosted
+              ? {
+                  clientTool: { route: clientHosted.route, router: this.toolCtx?.approvalRouter },
+                  signal: this.signal ?? this.toolCtx?.signal,
+                }
+              : {}),
+          },
+        ),
       );
       if (!approval.approved) {
+        trace.timing.settle("denied");
         return {
           id: call.id,
           toolName: call.toolName,
@@ -795,12 +813,13 @@ export class ToolExecutor {
     const sid = getCurrentSid();
     recordToolCall(sid, { id: call.id, toolName: call.toolName, args: call.args });
     const toolStartedAt = Date.now();
-    trace?.onEffectiveInput(call.args);
+    trace.onEffectiveInput(call.args);
     let result: ToolResult;
     const delegatedSessionId = this.toolCtx?.sessionId;
     try {
       result = await this.registry.executeTool(call.toolName, call.args, {
         signal: this.signal,
+        timing: trace.timing,
         ctx: this.toolCtx
           ? {
               ...this.toolCtx,
@@ -845,7 +864,7 @@ export class ToolExecutor {
                       }
                     : undefined,
                 );
-                nested.parentTraceEventId = trace?.id;
+                nested.parentTraceEventId = trace.id;
                 nested.setInvestigationGuard(this.guard);
                 nested.setTaskGuard(this.taskGuard);
                 nested.setLogger(this.log);

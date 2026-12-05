@@ -58,6 +58,8 @@ export interface BrowserPageDialog {
 }
 
 export interface BrowserSnapshot {
+  /** The host has parked this run for a human on the same page. */
+  takeover?: BrowserTakeoverReceipt;
   dialog?: BrowserPageDialog;
   code?: BrowserResultCode;
   /** Partial observations must say which content could not be inspected. */
@@ -105,7 +107,32 @@ export interface BrowserScrollState {
   atEnd: boolean;
 }
 
+export interface BrowserDownloadReceipt {
+  id: string;
+  filename: string;
+  state: "running" | "completed" | "cancelled" | "failed";
+  receivedBytes: number;
+  totalBytes?: number;
+  /** Present only once the completed file has been verified on disk. */
+  path?: string;
+}
+
+export type BrowserTakeoverReason = "login" | "verification" | "user-request" | "other";
+export interface BrowserTakeoverReceipt {
+  id: string;
+  reason: BrowserTakeoverReason;
+  state: "waiting" | "returned" | "cancelled";
+  title: string;
+  url: string;
+}
+
 export interface BrowserResult {
+  takeover?: BrowserTakeoverReceipt;
+  /** Fresh, ordinary observation after the human returned this exact tab. */
+  resumedSnapshot?: BrowserSnapshot;
+  download?: BrowserDownloadReceipt;
+  /** A click has finished while the host is still matching its download event. */
+  pendingDownload?: string;
   ok: boolean;
   /** Stable machine-readable outcome; detail remains for the model/user. */
   code?: BrowserResultCode;
@@ -246,11 +273,14 @@ export interface BrowserInspectResult {
 }
 
 export interface BrowserBridge {
+  /** Bind native display capture to a tool id without including it in the model result. */
+  forActivity?(toolCallId: string): BrowserBridge;
   /** Reattach the transport to the exact owned page, under the current Run. */
   recoverTransport?(signal: AbortSignal): Promise<boolean>;
   /** Reveal the exact task-owned browser target so the user can complete a
    * login, 2FA, CAPTCHA, or another interaction that requires human control. */
-  requestHumanTakeover?(): Promise<BrowserResult>;
+  requestHumanTakeover?(id?: string, reason?: BrowserTakeoverReason): Promise<BrowserResult>;
+  takeoverStatus?(id: string, waitMs: number, cancel?: boolean): Promise<BrowserResult>;
   /** Explicitly resume automation after the user has finished manual control. */
   resumeControl?(): Promise<BrowserResult>;
   /** Ask the user to grant the BrowserPanel tab they are looking at. Only the
@@ -260,11 +290,12 @@ export interface BrowserBridge {
   inspect?(options: BrowserInspectOptions): Promise<BrowserInspectResult>;
   respondToDialog?(ref: string, accept: boolean, text?: string): Promise<BrowserResult>;
   snapshot(): Promise<BrowserSnapshot>;
-  click(ref: string): Promise<BrowserResult>;
+  click(ref: string, downloadId?: string): Promise<BrowserResult>;
   type(ref: string, text: string): Promise<BrowserResult>;
   /** Insert literal text at the selection in the referenced editable field. */
   upload?(ref: string): Promise<BrowserResult>;
-  download?(ref: string): Promise<BrowserResult>;
+  download?(ref: string, downloadId?: string): Promise<BrowserResult>;
+  downloadStatus?(id: string, waitMs?: number, cancel?: boolean): Promise<BrowserResult>;
   insertText?(ref: string, text: string): Promise<BrowserResult>;
   /**
    * Load a URL in the session's current tab. `show: "panel"` asks the host to
