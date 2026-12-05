@@ -99,7 +99,7 @@ export function createNativePluginNotifications(
         ++rate.used;
         rates.set(installKey, rate);
         showSystemNotification({ title, subtitle: installKey, body });
-        dlog("plugin", "plugin.notification.accepted", { installKey });
+        dlog("bridge", "plugin.notification.accepted", { installKey });
         reply();
       })
       .catch(() => reply("OPERATION_FAILED"));
