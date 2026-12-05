@@ -1,3 +1,4 @@
+import { setAccountUILanguage } from "../src/lib/uiLanguage.js";
 import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import React, { act } from "react";
@@ -310,6 +311,38 @@ async function fixture(
     },
   };
 }
+
+test("a mounted guest receives the effective language without a new grant and reads the same locale", async () => {
+  ensureMiniDom();
+  setAccountUILanguage("en");
+  try {
+    const view = await fixture();
+    const prepares = () =>
+      view.requests.filter((request) => request.url.pathname.endsWith("/prepare"));
+    expect(prepares().map((request) => request.body.locale)).toEqual(["en-US"]);
+    await view.ready();
+    await view.call("context.get", {}, "read-English");
+    expect(
+      view.replies.find((reply) => reply.data.requestId === "read-English")?.data.result.locale,
+    ).toBe("en-US");
+    await act(async () => {
+      setAccountUILanguage("zh");
+      await flushMicrotasks();
+    });
+    expect(
+      view.replies.filter((reply) => reply.data.event === "context.changed").at(-1)?.data.payload
+        .locale,
+    ).toBe("zh-CN");
+    await view.call("context.get", {}, "read-Chinese");
+    expect(
+      view.replies.find((reply) => reply.data.requestId === "read-Chinese")?.data.result.locale,
+    ).toBe("zh-CN");
+    expect(prepares()).toHaveLength(1);
+    await view.unmount();
+  } finally {
+    setAccountUILanguage(undefined);
+  }
+});
 
 test("recording chooser fixes the project, refuses concurrent requests, and aborts on unmount", async () => {
   setApiProject(projectA);
