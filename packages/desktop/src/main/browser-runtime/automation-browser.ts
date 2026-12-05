@@ -1,3 +1,4 @@
+import { withBrowserDownloads, releaseBrowserDownloads } from "../browser-driver/electron-download.js";
 import { runBrowserInput } from "../browser-driver/input-control.js";
 import { readDesktopCookie } from "../credential-file-client.js";
 import { isRestorableCookieJar, restoreCookiesToBrowser } from "../credentials-service.js";
@@ -97,7 +98,7 @@ export class AutomationBrowsers {
     if (!job) throw new Error("Automation browser run ended");
     signal.throwIfAborted();
     job.used = true;
-    const result = await runBrowserInput(undefined, request.action, async (globalStop) => {
+    const result = await withBrowserDownloads(token, request, () => runBrowserInput(undefined, request.action, async (globalStop) => {
       const current = globalStop ? AbortSignal.any([signal, globalStop]) : signal;
       if (job.credential && !(await job.credential).ok)
         throw new Error("Job Cookie credential incomplete");
@@ -122,12 +123,13 @@ export class AutomationBrowsers {
       } finally {
         current.removeEventListener("abort", cancel);
       }
-    });
+    }));
     return JSON.parse(result);
   }
 
   close(token: unknown): void {
     if (typeof token !== "string" || !this.leases.has(token)) return;
+    releaseBrowserDownloads(token);
     this.leases.get(token)!.lease.release();
     this.leases.delete(token);
     backgroundBrowserRuntime.close(token);

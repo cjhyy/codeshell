@@ -32,6 +32,7 @@ import type {
   BrowserTab,
   BrowserWaitCondition,
 } from "../browser-bridge.js";
+import { downloadMessage, performDownloadClick } from "./browser-downloads.js";
 import { renderElementList } from "../browser-bridge.js";
 import { toolContextSupportsVision } from "../model-vision.js";
 import type { ContentBlock } from "../../types.js";
@@ -39,7 +40,7 @@ import type { ContentBlock } from "../../types.js";
 const NO_BROWSER = "Error: browser automation runtime is not available in this host session.";
 
 type BrowserToolContext = Pick<ToolContext, "browser" | "modelSupportsVision" | "signal"> &
-  Partial<Pick<ToolContext, "llmConfig">>;
+  Partial<Pick<ToolContext, "llmConfig" | "sessionId">>;
 
 function bridge(ctx?: BrowserToolContext) {
   return ctx?.browser;
@@ -362,7 +363,8 @@ export const browserActToolDef: ToolDefinition = {
     "- click {ref}: click an element.\n" +
     "- accept_dialog / dismiss_dialog {ref, text?}: answer the exact dialog in the latest snapshot. Optional text is only for accepting a prompt. Check the origin and the user’s authorization for the underlying action.\n" +
     "- upload {ref}: ask the user to choose a local file for this file input. Wait for their selection.\n" +
-    "- download {ref}: click a download control and return the completed file path.\n" +
+    "- download {ref}: start a host-owned download. Small files return a path. A running receipt includes the id and bytes. Continue other work; a background result arrives on completion.\n" +
+    "- download_status / wait_download / cancel_download {downloadId}: check, briefly wait for, or cancel this session’s transfer.\n" +
     "- set_value {ref, text}: replace the whole value of an input or editable field " +
     "(focuses first). `type` is the same action under its older name.\n" +
     "- select {ref, value}: choose an option in a NATIVE <select> (value = option " +
@@ -399,6 +401,9 @@ export const browserActToolDef: ToolDefinition = {
         enum: [
           "click",
           "download",
+          "download_status",
+          "wait_download",
+          "cancel_download",
           "upload",
           "accept_dialog",
           "dismiss_dialog",
@@ -466,6 +471,7 @@ export const browserActToolDef: ToolDefinition = {
           additionalProperties: false,
         },
       },
+      downloadId: { type: "string", description: "Download receipt id for status, wait or cancellation" },
       timeout_ms: { type: "number", description: "Max wait in ms (default 30000) — wait" },
       tabId: {
         type: "string",
@@ -485,6 +491,14 @@ export async function browserActTool(
   const action = args.action as string;
   const ref = args.ref as string | undefined;
   const tabId = args.tabId as string | undefined;
+
+  if (["download_status", "wait_download", "cancel_download"].includes(action)) {
+    if (!b.downloadStatus || typeof args.downloadId !== "string" || !args.downloadId)
+      return "Error: this action requires a supported browser and a downloadId";
+    const reply = await b.downloadStatus(args.downloadId, action === "wait_download" ? 15_000 : action === "cancel_download" ? 3_000 : 0, action === "cancel_download");
+    if (!reply.ok || !reply.download) return `Error: ${reply.detail ?? "Unknown download"}`;
+    return downloadMessage(reply.download);
+  }
 
   // Optional tabId on a non-tab action → switch to that tab first, then act.
   if (tabId && action !== "switch_tab" && action !== "list_tabs") {
@@ -514,18 +528,20 @@ export async function browserActTool(
       )
         return "Error: each step requires an allowed action, its fields and an exact element ref";
       let completed = 0;
+      const downloads: string[] = [];
       for (const step of steps) {
-        if (ctx?.signal?.aborted) return `Stopped after ${completed}/${steps.length} steps`;
+        if (ctx?.signal?.aborted) return [`Stopped after ${completed}/${steps.length} steps`, ...downloads].join("\n");
         try {
           const reply = await browserActTool(step, ctx);
+          if (reply.startsWith("Download")) downloads.push(reply);
           if (reply.startsWith("Error"))
-            return `Stopped after ${completed}/${steps.length} steps: ${reply}`;
+            return [`Stopped after ${completed}/${steps.length} steps: ${reply}`, ...downloads].join("\n");
         } catch (error) {
-          return `Stopped after ${completed}/${steps.length} acknowledged steps: ${String(error)}. Observe before retrying.`;
+          return [`Stopped after ${completed}/${steps.length} acknowledged steps: ${String(error)}. Observe before retrying.`, ...downloads].join("\n");
         }
         completed++;
       }
-      return `Completed ${completed}/${steps.length} steps`;
+      return [`Completed ${completed}/${steps.length} steps`, ...downloads].join("\n");
     }
     case "upload": {
       if (!ref || !b.upload)
@@ -538,7 +554,8 @@ export async function browserActTool(
     case "download": {
       if (!ref || !b.download)
         return "Error: download requires an element ref and a supported browser";
-      const receipt = await b.download(ref);
+      const receipt = await performDownloadClick(b, ref, true, ctx?.sessionId);
+      if (receipt.download) return (receipt.download.state === "failed" ? "Error: " : "") + downloadMessage(receipt.download);
       return receipt.ok
         ? `Downloaded to ${receipt.detail}`
         : browserFailure(receipt, "download failed", true);
@@ -614,7 +631,8 @@ export async function browserActTool(
     }
     case "click": {
       if (!ref) return "Error: ref is required for click";
-      const r = await b.click(ref);
+      const r = await performDownloadClick(b, ref, false, ctx?.sessionId);
+      if (r.download) return (r.download.state === "failed" ? "Error: " : "") + downloadMessage(r.download);
       if (r.ok) return `Clicked ${ref}${r.detail ? ` — ${r.detail}` : ""}`;
       return r.staleRef ? STALE(ref) : browserFailure(r, "click failed", true);
     }

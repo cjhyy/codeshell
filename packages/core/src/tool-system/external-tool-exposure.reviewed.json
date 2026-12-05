@@ -386,7 +386,7 @@
     "kind": "host-loopback",
     "status": "exposed",
     "reason": "Click / type / interact — the mutating third of the browser surface, and the one that combines with InjectCredential to act as the logged-in user. Exposed on the product owner's call, under the same ToolExecutor rules as every other entry here.",
-    "contractFingerprint": "c19449c8775863d60f505c3e3447cac9e6d5712a93216989b97b9cb594cb93a0"
+    "contractFingerprint": "0557218fcc63bd68e8b214c2106c0299835868f7f91f41a3a6afbbb912a0f4f3"
   },
   {
     "tool": "browser_inspect",

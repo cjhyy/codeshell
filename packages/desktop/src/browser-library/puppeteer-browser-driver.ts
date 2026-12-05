@@ -72,8 +72,9 @@ export interface PuppeteerBrowserDriverOptions {
   saveDownload?: (
     click: () => Promise<void>,
     signal: AbortSignal,
-    href?: string,
-  ) => Promise<string>;
+    href: string | undefined,
+    required: boolean,
+  ) => Promise<BrowserResult>;
   captureScreenshot?: (request: PuppeteerScreenshotRequest) => Promise<BrowserImageData>;
   documentNamespace?: string;
   actionTimeoutMs?: number;
@@ -286,7 +287,7 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
   }
 
   click(ref: string): Promise<BrowserResult> {
-    return this.actOnRef(ref, (handle) => handle.click());
+    return this.options.saveDownload ? this.clickForDownload(ref, false) : this.actOnRef(ref, (handle) => handle.click());
   }
 
   upload(ref: string): Promise<BrowserResult> {
@@ -322,10 +323,14 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
     });
   }
 
-  async download(ref: string): Promise<BrowserResult> {
+  download(ref: string): Promise<BrowserResult> {
+    return this.clickForDownload(ref, true);
+  }
+
+  private async clickForDownload(ref: string, required: boolean): Promise<BrowserResult> {
     const save = this.options.saveDownload;
     if (!save) return { ok: false, detail: "Downloads unavailable" };
-    let path: string | undefined;
+    let transfer: BrowserResult | undefined;
     const result = await this.actOnRef(ref, async (handle, signal) => {
       const href = await handle.evaluate((element) => {
         const link = element.closest("a[href]");
@@ -334,9 +339,9 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
           : undefined;
       });
       signal.throwIfAborted();
-      path = await save(() => handle.click(), signal, href);
+      transfer = await save(() => handle.click(), signal, href, required);
     });
-    return result.ok ? { ...result, detail: path } : result;
+    return result.ok && transfer ? { ...result, ...transfer } : result;
   }
 
   hover(ref: string): Promise<BrowserResult> {

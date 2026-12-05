@@ -863,6 +863,7 @@ export type {
   BrowserElement,
   BrowserIdentity,
   BrowserPageDialog,
+  BrowserDownloadReceipt,
   BrowserSnapshot,
   BrowserResult,
   BrowserResultCode,
