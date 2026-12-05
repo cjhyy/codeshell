@@ -2,7 +2,10 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer, type AddressInfo } from "node:net";
+import { once } from "node:events";
 import { BackgroundShellManager } from "../../runtime/background-shell.js";
+import { supportsOwnedServiceReadiness } from "../../runtime/owned-service-readiness.js";
 import type { ToolContext } from "../context.js";
 import { ToolRegistry } from "../registry.js";
 import { asyncAgentRegistry } from "./agent-registry.js";
@@ -333,4 +336,145 @@ test("an unconfirmed observed job cancellation cannot satisfy either wait mode",
     status: "unavailable",
     targets: [{ work_ref: reference, status: "unavailable" }],
   });
+});
+
+async function openFixtureSocket() {
+  const listener = createServer((socket) => socket.destroy());
+  const opened = once(listener, "listening");
+  listener.listen(0, "127.0.0.1");
+  await opened;
+  return {
+    port: (listener.address() as AddressInfo).port,
+    close: () => new Promise<void>((resolve) => listener.close(() => resolve())),
+  };
+}
+
+function readinessRequest(workRef: string, readinessRef: string, timeoutMs = 3_000) {
+  return {
+    mode: "bounded",
+    match: "all",
+    timeout_ms: timeoutMs,
+    targets: [{ work_ref: workRef, until: "ready", readiness_ref: readinessRef }],
+  };
+}
+
+test.skipIf(!supportsOwnedServiceReadiness())(
+  "returns readiness only for the exact managed loopback service",
+  async () => {
+    const socket = await openFixtureSocket();
+    await socket.close();
+    const command = `node -e 'require("node:net").createServer(s => s.destroy()).listen(${socket.port}, "127.0.0.1")'`;
+    const result = await bashTool(
+      {
+        command,
+        run_in_background: true,
+        background_behavior: "observe_only",
+        service_port: socket.port,
+      },
+      ctx,
+    );
+    const text = typeof result === "string" ? result : result.ok ? result.result : result.error;
+    const workRef = /^work_ref: (\S+)$/m.exec(text)?.[1]!;
+    const readinessRef = /^readiness_ref: (\S+)$/m.exec(text)?.[1]!;
+    expect(workRef).toBeDefined();
+    expect(readinessRef).toBeDefined();
+    const request = readinessRequest(workRef, readinessRef);
+    expect(
+      JSON.parse(await waitBackgroundTool(request, { ...ctx, sessionId: "different" })),
+    ).toEqual({
+      status: "unavailable",
+    });
+    expect(
+      JSON.parse(
+        await waitBackgroundTool(request, {
+          ...ctx,
+          sandbox: {
+            name: "seatbelt",
+            network: "deny",
+            wrap: () => {
+              throw new Error("must reject before probing");
+            },
+          },
+        }),
+      ),
+    ).toEqual({ status: "unsupported", until: "ready" });
+    expect(JSON.parse(await waitBackgroundTool(request, ctx))).toEqual({
+      status: "satisfied",
+      targets: [{ work_ref: workRef, status: "ready" }],
+    });
+    const running = shells.listForSession(sessionId)[0]!;
+    expect(running.status).toBe("running");
+    await shells.kill(running.shellId);
+    expect(JSON.parse(await waitBackgroundTool(request, ctx))).toMatchObject({
+      status: "condition_unreachable",
+      targets: [{ work_ref: workRef, status: "condition_unreachable" }],
+    });
+  },
+);
+
+test.skipIf(!supportsOwnedServiceReadiness())(
+  "an unrelated listener cannot satisfy managed readiness",
+  async () => {
+    const socket = await openFixtureSocket();
+    try {
+      const spawned = shells.spawnBackground({
+        command: 'node -e "setTimeout(() => {}, 10000)"',
+        cwd: ctx.cwd!,
+        sessionId,
+        observeOnly: true,
+        servicePort: socket.port,
+      });
+      if (!spawned.ok) throw new Error(spawned.error);
+      const workRef = shells.waitSnapshot(spawned.shellId, sessionId)!.work_ref;
+      const readinessRef = shells.readinessRef(spawned.shellId, sessionId, workRef)!;
+      const result = await waitBackgroundTool(readinessRequest(workRef, readinessRef, 450), ctx);
+      expect(JSON.parse(result)).toEqual({
+        status: "timed_out",
+        targets: [{ work_ref: workRef, status: "running" }],
+      });
+    } finally {
+      await socket.close();
+    }
+  },
+);
+
+test.skipIf(!supportsOwnedServiceReadiness())("a finished shell cannot become ready", async () => {
+  const spawned = shells.spawnBackground({
+    command: "exit 7",
+    cwd: ctx.cwd!,
+    sessionId,
+    observeOnly: true,
+    servicePort: 39999,
+  });
+  if (!spawned.ok) throw new Error(spawned.error);
+  const workRef = shells.waitSnapshot(spawned.shellId, sessionId)!.work_ref;
+  const readinessRef = shells.readinessRef(spawned.shellId, sessionId, workRef)!;
+  expect(
+    JSON.parse(await waitBackgroundTool(readinessRequest(workRef, readinessRef), ctx)),
+  ).toEqual({
+    status: "condition_unreachable",
+    targets: [{ work_ref: workRef, status: "condition_unreachable", exit_code: 7 }],
+  });
+});
+
+test("an offline shell cannot register a host-side readiness probe", () => {
+  const spawn = shells.spawnBackground({
+    command: "exit 0",
+    cwd: ctx.cwd!,
+    sessionId,
+    observeOnly: true,
+    servicePort: 31009,
+    sandbox: {
+      name: "seatbelt",
+      network: "deny",
+      wrap: () => {
+        throw new Error("must reject before spawn");
+      },
+    },
+  });
+  expect(spawn).toEqual({
+    ok: false,
+    error: "Owned loopback readiness is unavailable for this shell.",
+  });
+  expect(shells.listForSession(sessionId)).toEqual([]);
 });

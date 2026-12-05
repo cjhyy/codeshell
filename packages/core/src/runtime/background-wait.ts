@@ -4,7 +4,14 @@ import type { WorkspaceContext } from "../workspace/workspace-context.js";
 export const MAX_BACKGROUND_PARK_MS = 60 * 60 * 1_000;
 
 export type BackgroundWaitKind = "shell" | "subagent" | "job";
-export type BackgroundWaitState = "running" | "completed" | "failed" | "cancelled" | "unavailable";
+export type BackgroundWaitState =
+  | "running"
+  | "ready"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "unavailable"
+  | "condition_unreachable";
 
 export interface BackgroundWaitSnapshot {
   work_ref: string;
@@ -39,7 +46,7 @@ export function readBackgroundWaitRef(
 }
 
 export type BackgroundWaitResult = {
-  status: "satisfied" | "timed_out" | "cancelled" | "unavailable";
+  status: "satisfied" | "timed_out" | "cancelled" | "unavailable" | "condition_unreachable";
   targets: BackgroundWaitSnapshot[];
 };
 
@@ -51,11 +58,16 @@ export function resolveBackgroundWait(
 ): BackgroundWaitResult | undefined {
   if (aborted) return { status: "cancelled", targets };
   const finished = targets.filter(
-    ({ status }) => status === "completed" || status === "failed" || status === "cancelled",
+    ({ status }) =>
+      status === "ready" || status === "completed" || status === "failed" || status === "cancelled",
   ).length;
   const unavailable = targets.filter(({ status }) => status === "unavailable").length;
   if (match === "any" ? finished > 0 : finished === targets.length)
     return { status: "satisfied", targets };
+  const unreachable = targets.filter(({ status }) => status === "condition_unreachable").length;
+  if (unreachable > 0 && (match === "all" || unreachable + unavailable === targets.length)) {
+    return { status: "condition_unreachable", targets };
+  }
   if (expired) return { status: "timed_out", targets };
   if (match === "any" ? unavailable === targets.length : unavailable > 0)
     return { status: "unavailable", targets };

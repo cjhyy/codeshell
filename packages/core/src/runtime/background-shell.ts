@@ -1,5 +1,11 @@
 import { reportBackgroundWorkChange } from "./background-work-lifecycle.js";
 import { backgroundWaitRef, type BackgroundWaitSnapshot } from "./background-wait.js";
+import { randomUUID } from "node:crypto";
+import {
+  isServicePort,
+  supportsOwnedServiceReadiness,
+  verifyOwnedService,
+} from "./owned-service-readiness.js";
 /**
  * BackgroundShellManager — session-scoped registry + lifecycle for
  * fire-and-forget background shells (design §4).
@@ -140,6 +146,7 @@ export interface SpawnBackgroundOptions {
    */
   waitForExit?: boolean;
   observeOnly?: boolean;
+  servicePort?: number;
 }
 
 export type SpawnResult = { ok: true; shellId: string } | { ok: false; error: string };
@@ -166,6 +173,7 @@ interface InternalShell extends Omit<BgShell, "totalBytes"> {
   killSettled?: boolean;
   waitOutcome?: BackgroundWaitSnapshot["status"];
   suppressReceipt?: boolean;
+  readiness?: { ref: string; port: number };
 }
 
 let shellCounter = 0;
@@ -208,6 +216,17 @@ export class BackgroundShellManager {
   private shells = new Map<string, InternalShell>();
 
   spawnBackground(opts: SpawnBackgroundOptions): SpawnResult {
+    if (opts.servicePort !== undefined) {
+      if (!opts.observeOnly || !isServicePort(opts.servicePort)) {
+        return {
+          ok: false,
+          error: "Service readiness requires observe_only and a valid loopback port.",
+        };
+      }
+      if (opts.sandbox?.network === "deny" || !supportsOwnedServiceReadiness()) {
+        return { ok: false, error: "Owned loopback readiness is unavailable for this shell." };
+      }
+    }
     // Defense-in-depth: sessionId becomes a directory under bgShellsRoot()
     // (`join(root, sessionId)`, below). It's engine-generated/validated today,
     // but a `..`/separator/empty id would write the shell log + record OUTSIDE
@@ -373,6 +392,9 @@ export class BackgroundShellManager {
       portScanBuf: "",
       waitForExit: opts.waitForExit === true,
       observeOnly: opts.observeOnly === true,
+      ...(opts.servicePort !== undefined
+        ? { readiness: { ref: `tcp1.${randomUUID()}`, port: opts.servicePort } }
+        : {}),
     };
     this.shells.set(shellId, sh);
     reportBackgroundWorkChange("shell", sh.shellId, sh);
@@ -511,6 +533,37 @@ export class BackgroundShellManager {
       ...(status !== "running" && shell.exitCode !== null ? { exit_code: shell.exitCode } : {}),
       ...(status !== "running" && shell.signal !== null ? { signal: shell.signal } : {}),
     };
+  }
+
+  readinessRef(shellId: string, sessionId: string, workRef: string): string | undefined {
+    const entry = this.shells.get(shellId);
+    if (entry?.sessionId === sessionId && backgroundWaitRef("shell", shellId, entry) === workRef)
+      return entry.readiness?.ref;
+  }
+
+  async checkReadiness(
+    shellId: string,
+    sessionId: string,
+    workRef: string,
+    readinessRef: string,
+    signal: AbortSignal,
+  ): Promise<BackgroundWaitSnapshot> {
+    const read = (): BackgroundWaitSnapshot | undefined => {
+      if (this.readinessRef(shellId, sessionId, workRef) !== readinessRef) return;
+      const shell = this.waitSnapshot(shellId, sessionId);
+      if (!shell || shell.status === "unavailable") return;
+      return shell.status === "running" ? shell : { ...shell, status: "condition_unreachable" };
+    };
+    const unavailable: BackgroundWaitSnapshot = { work_ref: workRef, status: "unavailable" };
+    const before = read();
+    if (before?.status !== "running") return before ?? unavailable;
+    const entry = this.shells.get(shellId);
+    if (!entry?.readiness) return unavailable;
+    const verified = await verifyOwnedService(entry.pgid, entry.readiness.port, signal);
+    const after = read();
+    return verified && after?.status === "running"
+      ? { ...after, status: "ready" }
+      : (after ?? unavailable);
   }
 
   isObservedWait(shellId: string, sessionId: string, reference: string): boolean {
