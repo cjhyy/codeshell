@@ -54,6 +54,14 @@ export interface RewriteBatchDecisionInput {
   forced?: boolean;
 }
 
+export function isPromptCacheWarm(
+  lastRequestAt: number | undefined,
+  now: number,
+  ttlMs: number,
+): boolean {
+  return lastRequestAt !== undefined && lastRequestAt <= now && now - lastRequestAt <= ttlMs;
+}
+
 /** Why a pending batch may be applied now, or `undefined` to keep deferring. */
 export function decideRewriteBatch(
   input: RewriteBatchDecisionInput,
@@ -61,8 +69,7 @@ export function decideRewriteBatch(
   // A hard bound keeps the request valid for the provider; the cache yields.
   if (input.forced) return "hard_cap";
   // Without a usable successful request stamp, there is no known warmth.
-  if (input.lastRequestAt === undefined || input.lastRequestAt > input.now) return "cold";
-  if (input.now - input.lastRequestAt > input.promptCacheTtlMs) return "cold";
+  if (!isPromptCacheWarm(input.lastRequestAt, input.now, input.promptCacheTtlMs)) return "cold";
   const worthIt = Math.max(input.minSavedTokens, input.savedRatio * input.totalTokens);
   if (input.pendingSavedTokens >= worthIt) return "worth_it";
   // Pressure: snip/window/summary are about to rewrite history regardless;

@@ -448,6 +448,43 @@ export function planLedgerEmission(
   };
 }
 
+/** A cold rewrite must keep context the owner has not provided again. */
+export function planLedgerRepack(
+  sections: readonly ContextSection[],
+  previous: LedgerState,
+  snapshotText: string,
+): LedgerEmission | undefined {
+  if (
+    sections.some((section) => {
+      const known = own(previous.sections, section.key);
+      return section.unchanged && known && !known.snapshotOnly;
+    })
+  ) {
+    return undefined;
+  }
+
+  const current = [...sections];
+  for (const [key, state] of Object.entries(previous.sections)) {
+    if (!state.snapshotOnly) continue;
+    const index = current.findIndex((section) => section.key === key);
+    if (index !== -1 && !current[index]!.unchanged) continue;
+    // Section content escapes these delimiters before it is framed. Verify
+    // the digest before using text recovered from an older transcript.
+    const opening = `\n<context-section key="${key}">\n`;
+    const start = snapshotText.indexOf(opening);
+    if (start === -1) return undefined;
+    const body = start + opening.length;
+    const end = snapshotText.indexOf("\n</context-section>", body);
+    if (end === -1) return undefined;
+    const text = snapshotText.slice(body, end);
+    if (digest(text) !== state.digest) return undefined;
+    const retained: ContextSection = { key, text, compare: "snapshot-only" };
+    if (index === -1) current.push(retained);
+    else current[index] = retained;
+  }
+  return planLedgerEmission(current, undefined);
+}
+
 /**
  * Snapshot-only sections stay as the latest snapshot showed them, and a
  * section not provided this run stays as last told: the model was told

@@ -2,11 +2,12 @@
  * Run context as append-only history.
  *
  * Providers cache request prefixes, so context that was once sent must stay
- * where it is, byte for byte. A run therefore never replaces the previous
- * run's context: it appends what the model has not been told yet (a full
+ * where it is, byte for byte, while the cache is warm. A run appends what
+ * the model has not been told yet (a full
  * snapshot the first time, item-level updates afterwards, nothing when
  * nothing changed) and persists that message to the transcript, so a session
- * resumed in another process sends the same prefix.
+ * resumed in another process sends the same prefix. A cold ledger with enough
+ * accumulated updates can replace its old prefix with a fresh snapshot.
  *
  * What the model "has been told" is the state stored on the latest ledger
  * event — trusted only while the messages it was built from are still in the
@@ -16,10 +17,12 @@
 import {
   parseLedgerState,
   planLedgerEmission,
+  planLedgerRepack,
   serializeLedgerState,
   type ContextSection,
   type LedgerState,
 } from "../context/context-ledger.js";
+import { estimateStringTokens } from "../context/token-counter.js";
 import { wrapHookMessages } from "../hooks/inject.js";
 import {
   contextMessageMark,
@@ -68,6 +71,8 @@ export function runtimeContextMessage(text: string | undefined): Message | null 
 
 interface LedgerChain {
   state: LedgerState;
+  snapshotText: string | undefined;
+  updateTokens: number;
   /** The latest snapshot event and every update after it. */
   eventIds: string[];
 }
@@ -76,19 +81,29 @@ interface LedgerChain {
 function readLedgerChain(transcript: Transcript): LedgerChain | undefined {
   const events = transcript.getEvents("message");
   let state: LedgerState | undefined;
+  let updateTokens = 0;
   const eventIds: string[] = [];
   for (let index = events.length - 1; index >= 0; index -= 1) {
-    const data = readContextLedgerData(events[index]!);
+    const event = events[index]!;
+    const data = readContextLedgerData(event);
     if (!data) continue;
     if (state === undefined) {
       state = parseLedgerState(data.state);
       // An unreadable latest state is no state: start over with a snapshot.
       if (state === undefined) return undefined;
     }
-    eventIds.push(events[index]!.id);
-    if (data.kind === "snapshot") return { state, eventIds };
+    eventIds.push(event.id);
+    const text = typeof event.data.content === "string" ? event.data.content : undefined;
+    if (data.kind === "snapshot") return { state, eventIds, snapshotText: text, updateTokens };
+    if (text !== undefined) updateTokens += estimateStringTokens(text);
   }
   return undefined;
+}
+
+function removeLedgerMessages(messages: Message[]): void {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (contextMessageMark(messages[index]!)?.kind === "ledger") messages.splice(index, 1);
+  }
 }
 
 export interface RunContextLedger {
@@ -112,6 +127,8 @@ export function createRunContextLedger(args: {
    */
   scope?: string;
   sessionId?: string;
+  /** An already-cold cache can absorb a rewrite without losing a warm prefix. */
+  canRepack?: () => boolean;
 }): RunContextLedger {
   const { transcript, sections, scope } = args;
   // Only this run appends ledger events while it is active.
@@ -126,9 +143,7 @@ export function createRunContextLedger(args: {
       const revoke =
         chain?.state.scope !== undefined && scope !== undefined && chain.state.scope !== scope;
       if (revoke) {
-        for (let index = messages.length - 1; index >= 0; index -= 1) {
-          if (contextMessageMark(messages[index]!)?.kind === "ledger") messages.splice(index, 1);
-        }
+        removeLedgerMessages(messages);
         notePromptPrefixRewrite(args.sessionId, "workspace_root_changed");
         chain = undefined;
       }
@@ -138,6 +153,39 @@ export function createRunContextLedger(args: {
         if (mark?.kind === "ledger") present.add(mark.eventId);
       }
       const told = chain?.eventIds.every((id) => present.has(id)) ? chain : undefined;
+      if (
+        told?.snapshotText &&
+        args.canRepack?.() &&
+        told.updateTokens > 2 * estimateStringTokens(told.snapshotText)
+      ) {
+        const replacement = planLedgerRepack(sections, told.state, told.snapshotText);
+        if (replacement) {
+          const snapshotScope = scope ?? told.state.scope;
+          const state =
+            snapshotScope === undefined
+              ? replacement.state
+              : { ...replacement.state, scope: snapshotScope };
+          const text = replacement.kind === "none" ? "" : replacement.text;
+          const event = transcript.appendReplacingContextLedgerSnapshot(
+            text,
+            serializeLedgerState(state),
+          );
+          if (event) {
+            removeLedgerMessages(messages);
+            notePromptPrefixRewrite(args.sessionId, "context_ledger_repacked");
+            chain = { state, eventIds: [event.id], snapshotText: text, updateTokens: 0 };
+            if (!text) return undefined;
+            const message: Message = { role: "user", content: text };
+            markContextMessage(message, {
+              kind: "ledger",
+              eventId: event.id,
+              emission: "snapshot",
+            });
+            messages.push(message);
+            return message;
+          }
+        }
+      }
       const emission = planLedgerEmission(sections, told?.state);
       const state = scope === undefined ? emission.state : { ...emission.state, scope };
       const revocation = revoke ? { revokesEarlier: true as const } : {};
@@ -160,6 +208,11 @@ export function createRunContextLedger(args: {
       chain = {
         state,
         eventIds: emission.kind === "update" && told ? [...told.eventIds, event.id] : [event.id],
+        snapshotText: emission.kind === "update" ? told?.snapshotText : emission.text,
+        updateTokens:
+          emission.kind === "update"
+            ? (told?.updateTokens ?? 0) + estimateStringTokens(emission.text)
+            : 0,
       };
       return message;
     },

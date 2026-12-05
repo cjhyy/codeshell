@@ -30,6 +30,8 @@ export type PromptPrefixRewrite =
   | "run_reminder_expired"
   /** The workspace changed: context told for the old one was revoked (run-context-ledger.ts). */
   | "workspace_root_changed"
+  /** A cold context ledger was replaced by one fresh snapshot. */
+  | "context_ledger_repacked"
   /** Context-limit recovery dropped the oldest rounds. */
   | "context_limit_recovery"
   /** A truncated reply continued: the trailing assistant text is re-sent longer. */
