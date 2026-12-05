@@ -67,6 +67,40 @@ async function fixture(onAuthorize?: (cwd: string, call: number) => boolean) {
   return { root, cwd, request, origin };
 }
 
+test("workspace mentions return relative names, follow directory prefixes and recheck the read grant", async () => {
+  let authorized = true;
+  const { cwd, origin } = await fixture(() => authorized);
+  mkdirSync(join(cwd, "src", "views"), { recursive: true });
+  writeFileSync(join(cwd, "src", "views", "Account Panel.tsx"), "private file contents");
+  writeFileSync(join(cwd, "Account.ts"), "source");
+  writeFileSync(join(cwd, ".env"), "private");
+  const find = (q: string, grant = true) =>
+    fetch(origin + "/api/v1/files/mentions?q=" + encodeURIComponent(q), {
+      headers: grant ? { authorization: "Bearer fixture" } : {},
+    });
+  const result = await (await find("account")).json();
+  expect(result.files).toEqual([
+    { path: "Account.ts", kind: "file" },
+    { path: "src/views/Account Panel.tsx", kind: "file" },
+  ]);
+  expect((await (await find("src/views/")).json()).files).toEqual([result.files[1]]);
+  expect((await (await find("env")).json()).files).toEqual([]);
+  expect((await find("account", false)).status).toBe(401);
+  authorized = false;
+  expect((await find("account")).status).toBe(401);
+});
+test("mention selection is bounded and stays within its server-selected workspace", async () => {
+  const { cwd, origin } = await fixture();
+  for (let i = 0; i < 18; ++i) writeFileSync(join(cwd, "report-" + i), "document");
+  const url = origin + "/api/v1/files/mentions?q=report";
+  const result = await (await fetch(url, { headers: { authorization: "Bearer fixture" } })).json();
+  expect(result.truncated).toBe(true);
+  expect(result.files).toHaveLength(12);
+  expect(result.files.every((item: { path: string }) => /^report-[0-9]+$/.test(item.path))).toBe(
+    true,
+  );
+});
+
 function sparseFile(path: string, bytes: number, tail = "") {
   const fd = openSync(path, "w");
   try {

@@ -40,6 +40,13 @@ export class ApprovalLeases {
     });
   }
 
+  hasSession(sessionId: string): boolean {
+    for (const { approval } of this.entries.values()) {
+      if (approval.sessionId === sessionId) return true;
+    }
+    return false;
+  }
+
   get(requestId: string): HubApproval | undefined {
     return this.entries.get(requestId)?.approval;
   }
