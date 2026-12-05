@@ -25,6 +25,7 @@ import { ApprovalCard } from "./ApprovalCard";
 import { RoomApprovalInbox } from "./RoomApprovalInbox";
 import { MobileMessageDraft } from "./message-draft";
 import { ChatSettings } from "./ChatSettings";
+import { PhonePanelBrowser } from "./PhonePanelBrowser";
 import { CliSessionBrowser } from "./CliSessionBrowser";
 import { ImageAttachments } from "./ImageAttachments";
 import { colors, ui } from "./theme";
@@ -159,6 +160,11 @@ function PhoneWorkspace({
         onLogout={logout}
         onSwitchHost={() => onDisconnect()}
       />
+      {origin && app.status === "online" && view === "sessions" ? (
+        <View style={{ paddingHorizontal: 12, paddingBottom: 6 }}>
+          <PhonePanelBrowser key={origin} origin={origin} workspace={app.activeCwd ?? undefined} />
+        </View>
+      ) : null}
       {app.notice ? <Text style={styles.notice}>{app.notice}</Text> : null}
       {view === "sessions" ? (
         <SessionList
