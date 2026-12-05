@@ -9,6 +9,7 @@ import {
   hashPromptMessages,
   promptCacheDropHint,
   promptCacheDropLogFields,
+  promptCacheSectionFingerprints,
   hashSystemPrompt,
   hashToolDefinitions,
   type PromptCacheDiagnosticSample,
@@ -678,4 +679,37 @@ describe("prompt cache diagnostics", () => {
       });
     });
   });
+});
+
+it("identifies a changed prompt section and the instruction head independently", () => {
+  const original = [
+    { name: "runtime_header", text: "local private path" },
+    { name: "session_brief", text: "first confidential brief" },
+  ];
+  const updated = [original[0]!, { name: "session_brief", text: "next confidential brief" }];
+  const before = fingerprint({
+    version: 2,
+    systemSections: promptCacheSectionFingerprints(original, KEY),
+    userContextHash: "initial",
+  });
+  const after = fingerprint({
+    version: 2,
+    systemHash: "changed",
+    systemSections: promptCacheSectionFingerprints(updated, KEY),
+    userContextHash: "revised",
+  });
+  const result = diffPromptPrefix(before, after);
+  expect(result).toEqual({
+    changedPrefixes: ["system"],
+    cause: "system_changed",
+    changedSystemSections: ["session_brief"],
+    userContextChanged: true,
+  });
+  expect(JSON.stringify([before, after, result])).not.toMatch(/local private path|confidential/);
+  const reordered = {
+    ...before,
+    systemHash: "reordered",
+    systemSections: [...before.systemSections!].reverse(),
+  };
+  expect(diffPromptPrefix(before, reordered)).toMatchObject({ systemSectionOrderChanged: true });
 });

@@ -2,6 +2,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Message, TokenUsage, ToolDefinition } from "../types.js";
+import type { ResolvedPromptSection } from "../prompt/section-cache.js";
 import { codeShellHome } from "../utils/paths.js";
 
 const DIAGNOSTIC_KEY_BYTES = 32;
@@ -90,11 +91,24 @@ export const PROMPT_CACHE_STICKINESS_AUDIT: Readonly<
 };
 
 export interface PromptPrefixFingerprint {
-  version: 1;
+  version: 1 | 2;
   cacheScopeHash: string;
   systemHash: string;
   toolsHash: string;
   configHash: string;
+  systemSections?: readonly { name: string; hash: string }[];
+  userContextHash?: string;
+}
+
+export type DescribePromptCacheHead = (
+  systemPrompt: string,
+) =>
+  | { systemSections: readonly ResolvedPromptSection[]; userContextMessage: Message | null }
+  | undefined;
+
+export interface PromptCacheRequestSections {
+  systemSections: readonly ResolvedPromptSection[];
+  userContextHash?: string;
 }
 
 /** One request message, reduced to what attribution needs. Never the text. */
@@ -144,6 +158,9 @@ export interface PromptCacheDropAttribution {
     | "multiple_prefixes_changed"
     | "message_prefix_changed"
     | "no_tracked_prefix_change";
+  changedSystemSections?: string[];
+  systemSectionOrderChanged?: true;
+  userContextChanged?: true;
   /** Present when both compared samples carried a message chain. */
   messages?: PromptMessageChainDiff;
 }
@@ -225,6 +242,16 @@ export function createPromptPrefixFingerprint(
     toolsHash: hashToolDefinitions(tools, key),
     configHash: hmac(["config-v1", configIdentity], key),
   };
+}
+
+export function promptCacheSectionFingerprints(
+  sections: readonly ResolvedPromptSection[],
+  key: Uint8Array,
+): NonNullable<PromptPrefixFingerprint["systemSections"]> {
+  return sections.slice(0, 64).map(({ name, text }, index) => ({
+    name: /^[a-zA-Z0-9:_-]{1,64}$/u.test(name) ? name : `section-${index + 1}`,
+    hash: hmac(["system-section-v2", name, text], key),
+  }));
 }
 
 /**
@@ -360,7 +387,27 @@ export function diffPromptPrefix(
           : changedPrefixes[0] === "tools"
             ? "tools_changed"
             : "config_changed";
-  return { changedPrefixes, cause };
+  const before = previous.systemSections;
+  const after = current.systemSections;
+  const attribution: PromptCacheDropAttribution = { changedPrefixes, cause };
+  if (before && after) {
+    const names = new Set([...before, ...after].map(({ name }) => name));
+    const changedSystemSections = [...names].filter((name) => {
+      const hashes = (sections: typeof before) =>
+        sections
+          .filter((section) => section.name === name)
+          .map(({ hash }) => hash)
+          .join(",");
+      return hashes(before) !== hashes(after);
+    });
+    if (changedSystemSections.length > 0) {
+      attribution.changedSystemSections = changedSystemSections;
+    } else if (before.some(({ name }, index) => after[index]?.name !== name)) {
+      attribution.systemSectionOrderChanged = true;
+    }
+    if (previous.userContextHash !== current.userContextHash) attribution.userContextChanged = true;
+  }
+  return attribution;
 }
 
 export type PromptCacheRecordResult =
@@ -478,6 +525,11 @@ export function promptCacheDropLogFields(
   return {
     cause: attribution.cause,
     changedPrefixes: attribution.changedPrefixes,
+    ...(attribution.changedSystemSections
+      ? { changedSystemSections: attribution.changedSystemSections }
+      : {}),
+    ...(attribution.systemSectionOrderChanged ? { systemSectionOrderChanged: true } : {}),
+    ...(attribution.userContextChanged ? { userContextChanged: true } : {}),
     ...attribution.messages,
     hint: promptCacheDropHint(attribution),
   };
