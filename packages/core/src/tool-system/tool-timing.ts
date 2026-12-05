@@ -1,4 +1,5 @@
 import { logger } from "../logging/logger.js";
+import type { ToolExecutionOutcome, ToolExecutionSettlement } from "../protocol/stream-event.js";
 import type { ToolCall } from "../types.js";
 
 type Point =
@@ -12,12 +13,10 @@ type Point =
   | "resultCommittedAt"
   | "publishedAt";
 
-type Outcome = "completed" | "failed" | "denied" | "skipped" | "cancelled";
-
 export class ToolTiming {
   private readonly wall: Partial<Record<Point, number>> = {};
   private readonly clock: Partial<Record<Point, number>> = {};
-  private outcome?: Outcome;
+  private outcome?: ToolExecutionOutcome;
 
   private readonly id: string;
   private readonly tool: string;
@@ -58,7 +57,7 @@ export class ToolTiming {
     }
   }
 
-  settle(outcome: Outcome): void {
+  settle(outcome: ToolExecutionOutcome): void {
     if (outcome === "cancelled" || this.outcome === undefined) this.outcome = outcome;
     this.mark("settledAt");
   }
@@ -67,6 +66,14 @@ export class ToolTiming {
     this.settle(
       error ? (this.wall.executionStartedAt === undefined ? "skipped" : "failed") : "completed",
     );
+  }
+
+  readSettlement(): ToolExecutionSettlement | undefined {
+    const { settledAt } = this.wall;
+    const elapsedMs = this.duration("enqueuedAt", "settledAt");
+    if (this.outcome && settledAt !== undefined && elapsedMs !== undefined) {
+      return { outcome: this.outcome, settledAt, elapsedMs };
+    }
   }
 
   private duration(from: Point, to: Point): number | undefined {

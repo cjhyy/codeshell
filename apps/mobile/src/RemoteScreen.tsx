@@ -394,7 +394,11 @@ function ChatView({
         ref={list}
         style={{ flex: 1 }}
         data={app.chat.items}
-        keyExtractor={(item) => item.id}
+        keyExtractor={(item) =>
+          item.kind === "tool" && (item.sourceRunId || item.agentId)
+            ? JSON.stringify([item.sourceRunId, item.agentId, item.id])
+            : item.id
+        }
         renderItem={({ item }) => <ChatItemView item={item} />}
         onScroll={onScroll}
         scrollEventThrottle={64}

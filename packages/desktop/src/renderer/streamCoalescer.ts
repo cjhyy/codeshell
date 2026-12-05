@@ -60,6 +60,7 @@ export function createEventCoalescer(onFlushBatch: FlushBatch, intervalMs = 50) 
       case "assistant_message":
       case "turn_complete":
       case "tool_use_start":
+      case "tool_execution_settled":
       case "tool_result":
       case "agent_start":
       case "agent_end":
