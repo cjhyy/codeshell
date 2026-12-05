@@ -45,7 +45,6 @@ test("native Room confirmation verifies the current document and discards a deci
     throw Error("Unexpected fixture call");
   };
   const rooms = new NativeRooms(unused, {
-    document: unused,
     workbenchDocument(identity) {
       if (roomWorkbenchKey(identity) !== approval.requesterKey) throw Error("Workbench was revoked");
       return document.signal;

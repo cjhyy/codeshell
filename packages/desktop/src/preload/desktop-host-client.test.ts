@@ -114,22 +114,14 @@ test("auxiliary windows and a rolled-back domain use the original IPC handler", 
   await expect(routeLocalProviders(client, ipc, "host")()).rejects.toThrow("reconnecting");
 });
 
-test("linked Room takeover uses the negotiated Host and never falls back after disconnect", async () => {
+test("linked Room takeover requires a workbench Host and distinguishes lost delivery", async () => {
   const { client } = clientWithStatus();
-  const calls: unknown[][] = [];
   const result = { roomId: "room_fixture", status: "running", mode: "default", cwd: "/registered" };
-  const ipc = {
-    invoke: async (...args: unknown[]) => {
-      calls.push(args);
-      return result;
-    },
-  };
-  const { ccRoom } = createWorkbenchRooms(ipc, client);
+  const { ccRoom } = createWorkbenchRooms(client);
   const args = ["room_fixture", "thread", "/registered", "codex"] as const;
-  // The original handler remains available for a Host that lacks this method.
+  await expect(createWorkbenchRooms().ccRoom.takeOverLinkedSession(...args)).rejects.toThrow("was not sent");
   await attach(client);
-  expect(await ccRoom.takeOverLinkedSession(...args)).toEqual(result);
-  expect(calls).toEqual([["ccRoom:takeOverLinkedSession", ...args]]);
+  await expect(ccRoom.takeOverLinkedSession(...args)).rejects.toThrow("was not sent");
 
   const method = "rooms/takeOverLinkedSession";
   const port = await attach(client, { ...capabilities, methods: [...capabilities.methods, method] });
@@ -149,7 +141,6 @@ test("linked Room takeover uses the negotiated Host and never falls back after d
   client.disconnect("reconnecting");
   expect(await interrupted).toMatchObject({ message: expect.stringContaining("delivery is unknown") });
   await expect(ccRoom.takeOverLinkedSession(...args)).rejects.toThrow("was not sent");
-  expect(calls).toHaveLength(1);
 });
 
 test("a Room subscription restores only a confirmed observation on the same document", async () => {
@@ -163,13 +154,7 @@ test("a Room subscription restores only a confirmed observation on the same docu
       "rooms/unsubscribeTranscript",
     ],
   };
-  const legacyCalls: unknown[][] = [];
-  const rooms = createWorkbenchRooms({
-    async invoke(...args: unknown[]) {
-      legacyCalls.push(args);
-      throw Error("Unexpected native fallback");
-    },
-  }, client);
+  const rooms = createWorkbenchRooms(client);
   const failures: unknown[] = [];
   const resumed: string[] = [];
   rooms.onTranscriptRecovery((event) => failures.push(event));
@@ -222,7 +207,6 @@ test("a Room subscription restores only a confirmed observation on the same docu
   await list;
   expect(resumed).toEqual([roomId]);
   expect(failures).toEqual([]);
-  expect(legacyCalls).toEqual([]);
 });
 
 test("a new binding supersedes in-flight replies from the previous port", async () => {

@@ -29,7 +29,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * The settings schema's own `pet.notifications` validator: it holds the
  * bounds, and drops (rather than rejects) any malformed field.
  */
-const NOTIFICATIONS_SCHEMA = SettingsSchema.shape.pet.removeDefault().shape.notifications;
+const NOTIFICATIONS_SCHEMA = SettingsSchema.shape.pet.unwrap().shape.notifications;
 type StoredPetNotifications = NonNullable<ReturnType<typeof NOTIFICATIONS_SCHEMA.parse>>;
 
 function storedNotifications(userSettings: unknown): StoredPetNotifications {

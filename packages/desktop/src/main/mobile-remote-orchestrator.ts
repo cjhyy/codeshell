@@ -128,7 +128,7 @@ export interface MobileRemoteOrchestratorDeps {
   getExternalRuntimeApprovals?: () => ExternalRuntimeApprovals | null;
   /** Host authority for external CLI room permission modes. */
   roomModes?: RoomModeAuthority;
-  /** Desktop's linked-session project gate (shared with ccRoom:takeOverLinkedSession). */
+  /** Desktop's linked-session project gate (shared with ccRoom.takeOverLinkedSession). */
   requireLinkedSessionPath?: (cwd: unknown) => Promise<string>;
   /** Send an IPC payload to every live desktop window. */
   broadcastToWindows: (channel: string, payload: unknown) => void;
