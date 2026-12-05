@@ -1,0 +1,216 @@
+import { randomUUID } from "node:crypto";
+import { lstatSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { z } from "zod";
+import { mutateJsonFile, readBoundedJsonFile } from "../utils/file-mutex.js";
+import { assertSafeSessionId } from "./session-paths.js";
+import {
+  MAX_BACKGROUND_PARK_MS,
+  MAX_READINESS_TARGETS,
+  readBackgroundWaitRef,
+  type BackgroundParkRequest,
+} from "../runtime/background-wait.js";
+
+const LEASE_MS = 30_000;
+const CONTROL_BYTES = 32 * 1024;
+
+const recordSchema = z
+  .object({
+    version: z.literal(1),
+    id: z.string().uuid(),
+    incarnation: z.string().min(1).max(200),
+    origin: z.string().min(1).max(512),
+    cwd: z.string().min(1).max(8_192),
+    workspaceKey: z.string().max(4_096).optional(),
+    permissionMode: z.enum(["default", "dontAsk", "plan"]),
+    refs: z.array(z.string().min(1).max(750)).min(1).max(16),
+    readiness: z.record(z.string(), z.string().regex(/^tcp1\.[0-9a-f-]{36}$/)).optional(),
+    match: z.enum(["all", "any"]),
+    createdAt: z.number().int().nonnegative(),
+    deadline: z.number().int().nonnegative(),
+    revision: z.number().int().positive(),
+    stage: z.enum(["prepared", "armed", "ready", "claimed", "dispatching", "consumed", "revoked"]),
+    result: z.string().max(16_384).optional(),
+    leaseUntil: z.number().int().nonnegative().optional(),
+  })
+  .refine(({ refs, readiness }) => {
+    const targets = Object.keys(readiness ?? {});
+    return (
+      targets.length <= MAX_READINESS_TARGETS &&
+      targets.every((ref) => refs.includes(ref) && readBackgroundWaitRef(ref)?.kind === "shell")
+    );
+  });
+
+export type ParkRecord = z.infer<typeof recordSchema>;
+
+function parse(raw: string | undefined): ParkRecord | undefined {
+  if (raw === undefined) return;
+  return recordSchema.parse(JSON.parse(raw));
+}
+
+/** One record per durable Session. Claims use the same filesystem CAS as mailbox writes. */
+export class BackgroundParkLedger {
+  private readonly directory: string;
+
+  constructor(
+    private readonly root: string,
+    private readonly now: () => number = Date.now,
+  ) {
+    this.directory = join(root, ".background-waits");
+  }
+
+  sessions(): string[] {
+    try {
+      return readdirSync(this.directory, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && !entry.name.endsWith(".lock"))
+        .map((entry) => entry.name);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+  }
+
+  private file(sessionId: string): string {
+    assertSafeSessionId(sessionId);
+    return join(this.directory, sessionId, "wait.json");
+  }
+
+  private incarnation(sessionId: string): string | undefined {
+    const directory = join(this.root, sessionId);
+    try {
+      const stat = lstatSync(directory, { bigint: true });
+      if (!stat.isDirectory()) return;
+      const raw = readBoundedJsonFile(join(directory, "state.json"), 4 * 1024 * 1024);
+      if (!raw) return;
+      const state = JSON.parse(raw) as {
+        sessionId?: unknown;
+        startedAt?: unknown;
+        archivedAt?: unknown;
+      };
+      if (
+        state.sessionId !== sessionId ||
+        !Number.isSafeInteger(state.startedAt) ||
+        typeof state.archivedAt === "number"
+      )
+        return;
+      return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}:${state.startedAt}`;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+
+  read(sessionId: string): ParkRecord | undefined {
+    const current = parse(readBoundedJsonFile(this.file(sessionId), CONTROL_BYTES));
+    if (current && current.incarnation === this.incarnation(sessionId)) return current;
+  }
+
+  prepare(sessionId: string, input: BackgroundParkRequest): ParkRecord | undefined {
+    if (
+      !Number.isSafeInteger(input.timeoutMs) ||
+      input.timeoutMs < 1 ||
+      input.timeoutMs > MAX_BACKGROUND_PARK_MS
+    )
+      return;
+    return this.mutate(sessionId, (old, incarnation) => {
+      if (old && old.stage !== "revoked" && old.stage !== "consumed") return;
+      const { timeoutMs, ...request } = input;
+      const createdAt = this.now();
+      return recordSchema.parse({
+        version: 1,
+        id: randomUUID(),
+        incarnation,
+        ...request,
+        createdAt,
+        deadline: createdAt + timeoutMs,
+        revision: 1,
+        stage: "prepared",
+      });
+    });
+  }
+
+  activate(sessionId: string, expected: ParkRecord): ParkRecord | undefined {
+    return this.transition(sessionId, expected, (row) =>
+      row.stage === "prepared" ? { ...row, stage: "armed" } : undefined,
+    );
+  }
+
+  revoke(sessionId: string, origin?: string): boolean {
+    if (!this.read(sessionId)) return false;
+    return !!this.mutate(sessionId, (row) =>
+      row &&
+      (!origin || row.origin === origin) &&
+      row.stage !== "consumed" &&
+      row.stage !== "revoked"
+        ? { ...row, stage: "revoked", revision: row.revision + 1 }
+        : undefined,
+    );
+  }
+
+  ready(sessionId: string, expected: ParkRecord, result: string): ParkRecord | undefined {
+    return this.transition(sessionId, expected, (row) =>
+      row.stage === "armed" ? { ...row, stage: "ready", result } : undefined,
+    );
+  }
+
+  claim(sessionId: string, expected: ParkRecord, result = expected.result): ParkRecord | undefined {
+    const now = this.now();
+    return this.transition(sessionId, expected, (row) =>
+      row.stage === "ready" || (row.stage === "claimed" && (row.leaseUntil ?? 0) <= now)
+        ? { ...row, stage: "claimed", result, leaseUntil: now + LEASE_MS }
+        : undefined,
+    );
+  }
+
+  rearmReadiness(sessionId: string, expected: ParkRecord): ParkRecord | undefined {
+    return this.transition(sessionId, expected, (row) =>
+      row.readiness && (row.stage === "ready" || row.stage === "claimed")
+        ? { ...row, stage: "armed", result: undefined, leaseUntil: undefined }
+        : undefined,
+    );
+  }
+
+  beginDispatch(sessionId: string, expected: ParkRecord): ParkRecord | undefined {
+    return this.transition(sessionId, expected, (row) =>
+      row.stage === "claimed" && (row.leaseUntil ?? 0) > this.now()
+        ? { ...row, stage: "dispatching", leaseUntil: undefined }
+        : undefined,
+    );
+  }
+
+  finish(sessionId: string, expected: ParkRecord): ParkRecord | undefined {
+    return this.transition(sessionId, expected, (row) =>
+      row.stage === "dispatching" ? { ...row, stage: "consumed" } : undefined,
+    );
+  }
+
+  private transition(
+    sessionId: string,
+    expected: Pick<ParkRecord, "id" | "revision">,
+    update: (row: ParkRecord) => ParkRecord | undefined,
+  ): ParkRecord | undefined {
+    return this.mutate(sessionId, (row) => {
+      if (!row || row.id !== expected.id || row.revision !== expected.revision) return;
+      const next = update(row);
+      if (next) return { ...next, revision: row.revision + 1 };
+    });
+  }
+
+  private mutate(
+    sessionId: string,
+    update: (row: ParkRecord | undefined, incarnation: string) => ParkRecord | undefined,
+  ): ParkRecord | undefined {
+    return mutateJsonFile(this.file(sessionId), {
+      parse,
+      mutation: (previous) => {
+        const incarnation = this.incarnation(sessionId);
+        if (!incarnation) return {};
+        const row = previous?.incarnation === incarnation ? previous : undefined;
+        const value = update(row, incarnation);
+        return value ? { value, result: value } : {};
+      },
+      serialize: (value) => JSON.stringify(recordSchema.parse(value)) + "\n",
+      mode: 0o600,
+      maxBytes: CONTROL_BYTES,
+    });
+  }
+}

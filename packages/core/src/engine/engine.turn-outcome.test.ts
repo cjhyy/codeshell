@@ -221,11 +221,11 @@ describe("a module's bookkeeping tool", () => {
 });
 
 describe("bookkeeping tools", () => {
-  it("core declares the tools that ask the user or load a schema", () => {
+  it("core declares the tools that ask the user, load a schema, or wait for work", () => {
     expect(
       BUILTIN_TOOLS.filter((tool) => tool.definition.bookkeeping === true)
         .map((tool) => tool.definition.name)
         .sort(),
-    ).toEqual(["AskUserQuestion", "AskUserQuestionAsync", "ToolSearch"]);
+    ).toEqual(["AskUserQuestion", "AskUserQuestionAsync", "ToolSearch", "WaitBackground"]);
   });
 });

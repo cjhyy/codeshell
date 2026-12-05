@@ -1,5 +1,5 @@
 {
-  "baselineCommit": "906b28147b5b18de2075fb02ef8244f71ff06757",
+  "baselineCommit": "b4836a1ba405957b7dbe4b0b0d3375283ea0ab28",
   "snapshot": {
     "version": 1,
     "modules": [
@@ -134,6 +134,15 @@
       },
       {
         "name": "ListShells",
+        "moduleId": "core",
+        "exposure": "preset-tags",
+        "presetTags": [
+          "harness-min",
+          "general"
+        ]
+      },
+      {
+        "name": "WaitBackground",
         "moduleId": "core",
         "exposure": "preset-tags",
         "presetTags": [

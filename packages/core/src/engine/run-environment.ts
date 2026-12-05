@@ -62,7 +62,15 @@ export class RunEnvironmentResolver {
   }
 
   resolveSandboxPolicy(run: RunEnvironmentInput) {
-    const { cwd } = run;
+    const policy = this.resolveSandboxPolicyForCwd(run.cwd, run.sandboxMode);
+    return { ...policy, config: appendWorkspaceRoots(policy.config, run) };
+  }
+
+  allowsBackgroundReadiness(cwd: string): boolean {
+    return this.resolveSandboxPolicyForCwd(cwd).config.network !== "deny";
+  }
+
+  private resolveSandboxPolicyForCwd(cwd: string, mode?: SandboxMode) {
     const config = this.deps.config();
     const readSandbox = (scope: "managed" | "user" | "project", path?: string) => {
       try {
@@ -76,19 +84,15 @@ export class RunEnvironmentResolver {
     const projectSandbox = config.isSubAgent ? undefined : readSandbox("project", cwd);
     const managedOfflineShell =
       config.settingsScope !== "isolated" && readSandbox("managed")?.profile === "offline-shell";
-    if (
-      run.sandboxMode !== undefined &&
-      !["off", "auto", "seatbelt", "bwrap"].includes(run.sandboxMode)
-    )
+    if (mode !== undefined && !["off", "auto", "seatbelt", "bwrap"].includes(mode))
       throw new Error("Invalid run sandboxMode");
-    const policy = resolveSandboxConfig(
+    return resolveSandboxConfig(
       config.sandbox,
       projectSandbox,
       globalSandbox,
       config.headless === true,
-      { mode: run.sandboxMode, managedOfflineShell },
+      { mode, managedOfflineShell },
     );
-    return { ...policy, config: appendWorkspaceRoots(policy.config, run) };
   }
 
   resolveSandbox(run: RunEnvironmentInput): Promise<SandboxBackend> {
