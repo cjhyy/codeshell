@@ -76,15 +76,16 @@ export class HostWorkbenchPorts {
     return this.windows.has(contents);
   }
 
-  assertIdentity(identity: DesktopHostIdentity): void {
+  assertIdentity(identity: DesktopHostIdentity): Sender {
     for (const window of this.windows.values()) {
       if (window.contents.id !== identity.webContentsId || !window.requestedFrame) continue;
-      const live = this.identity({ sender: window.contents, senderFrame: window.requestedFrame });
+      const sender = { sender: window.contents, senderFrame: window.requestedFrame };
+      const live = this.identity(sender);
       if (
         live.frameToken === identity.frameToken &&
         live.frameGeneration === identity.frameGeneration
       )
-        return;
+        return sender;
     }
     throw new Error("Workbench document was revoked");
   }

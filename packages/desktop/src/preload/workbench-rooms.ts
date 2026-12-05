@@ -50,6 +50,12 @@ export function createWorkbenchRooms(ipc: Pick<IpcRenderer, "invoke">, host?: De
         write("rooms/respond", { roomId, requestId, decision }, () =>
           ipc.invoke("ccRoom:respondApproval", roomId, requestId, decision),
         ),
+      openSession: (
+        ...[sessionId, cwd, mode, kind, settings]: Parameters<CodeshellApi["ccRoom"]["openSession"]>
+      ) =>
+        write("rooms/openSession", { sessionId, cwd, mode, kind, settings }, () =>
+          ipc.invoke("ccRoom:openSession", sessionId, cwd, mode, kind, settings),
+        ),
       takeOverLinkedSession: (
         ...[roomId, sessionId, cwd, kind]: Parameters<
           CodeshellApi["ccRoom"]["takeOverLinkedSession"]
@@ -68,6 +74,7 @@ export function createWorkbenchRooms(ipc: Pick<IpcRenderer, "invoke">, host?: De
       CodeshellApi["ccRoom"],
       | "settingsState"
       | "closeSession"
+      | "openSession"
       | "send"
       | "respondApproval"
       | "roomHistory"
