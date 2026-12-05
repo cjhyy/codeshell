@@ -131,8 +131,8 @@ export function runSystemPromptTail(args: {
     parts.push({ name: "profile_stable_context", text: `<${stableTag}>${text}</${stableTag}>` });
   }
   const tag = args.profile?.runtimeContextTag;
-  if (args.profile?.runtimeContextPlacement === "dynamic") {
-    // Stable sentence only: the block itself rides the volatile context message.
+  if (args.profile?.buildRunContextReminder || args.profile?.runtimeContextPlacement === "dynamic") {
+    // The profile places current status outside the stable system prompt.
     if (tag)
       parts.push({
         name: "profile_context_guidance",
