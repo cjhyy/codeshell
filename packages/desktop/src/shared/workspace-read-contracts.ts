@@ -27,6 +27,13 @@ export interface WorkspaceReadContracts {
   "review/availability": Read<"getReviewAvailability", Session>;
   "review/status": Read<"getReviewStatus", Session>;
   "review/diff": Read<"getReviewDiff", Session & { request: ReviewGitDiffRequest }>;
+  "review/independentHistory": Read<"listIndependentReviews", Session>;
+  "review/independentFix": Read<
+    "prepareIndependentReviewFix",
+    Session & { reportId: string; finding: number }
+  >;
+  "review/independent": Read<"runIndependentReview", Session & { request: ReviewAiPromptRequest }>;
+  "review/cancelIndependent": Read<"cancelIndependentReview", Session>;
   "review/prompt": Read<"prepareReviewPrompt", Session & { request: ReviewAiPromptRequest }>;
   "review/commits": Read<"getReviewRecentCommits", Session & { limit?: number }>;
 }

@@ -28,6 +28,9 @@ import { REVIEW_SCOPES, type ReviewScope } from "../diff/reviewScope";
 import type { ReviewGitCommit, ReviewGitDiffRequest } from "../../preload/types";
 import { useT } from "../i18n/I18nProvider";
 import { groupReviewSnapshot, selectReviewSnapshot } from "../diff/reviewSnapshot";
+import type { IndependentReviewRecord } from "../../shared/review.js";
+import { requestComposerSeed } from "../chat/composerSeed";
+import { useIndependentReview } from "./useIndependentReview";
 import { useReviewPrompt } from "./useReviewPrompt";
 
 const ALL_FILES_VALUE = "all";
@@ -233,19 +236,62 @@ export function ReviewPanel({
     ],
   );
   const aiReview = useReviewPrompt(sessionId, reviewContext);
-  const prepareReview = (): void => {
-    // Without a turn snapshot, a file list cannot reconstruct a past turn.
-    if (activeScope === "turn" && !hasReviewableTurnDiff) return;
-    void aiReview.prepare(
-      activeScope === "turn"
-        ? {
-            kind: "snapshot",
-            diff: selectReviewSnapshot(turnDiff!, activeTurnFileSel),
-            label: activeTurnFileSel ?? undefined,
-            instructions,
-          }
-        : { kind: "git", scope: reviewRequest, instructions },
+  const independent = useIndependentReview(sessionId, reviewContext);
+  const [reports, setReports] = useState<IndependentReviewRecord[]>([]);
+  const [fixError, setFixError] = useState("");
+  const currentReviewContext = useRef(reviewContext);
+  currentReviewContext.current = reviewContext;
+  const finishedReport = independent.state?.phase === "done" ? independent.state.result : undefined;
+  useEffect(() => {
+    if (!sessionId || !showReviewOptions || !window.codeshell.listIndependentReviews) return;
+    let current = true;
+    setReports([]);
+    void window.codeshell.listIndependentReviews(sessionId).then(
+      (saved) => {
+        if (current) setReports(saved);
+      },
+      () => {},
     );
+    return () => {
+      current = false;
+    };
+  }, [sessionId, showReviewOptions, finishedReport?.id]);
+  const seedFix = async (reportId: string, finding: number) => {
+    if (!sessionId) return;
+    setFixError("");
+    try {
+      const { prompt } = await window.codeshell.prepareIndependentReviewFix(
+        sessionId,
+        reportId,
+        finding,
+      );
+      if (currentReviewContext.current !== reviewContext) return;
+      if (!requestComposerSeed({ text: prompt, source: "code-review", sessionId }))
+        throw new Error(t("panels.review.independentFixUnavailable"));
+    } catch (error) {
+      if (currentReviewContext.current === reviewContext)
+        setFixError(error instanceof Error ? error.message : String(error));
+    }
+  };
+  const buildRequest = () => {
+    if (activeScope === "turn") {
+      if (!hasReviewableTurnDiff) return undefined;
+      return {
+        kind: "snapshot" as const,
+        diff: selectReviewSnapshot(turnDiff!, activeTurnFileSel),
+        label: activeTurnFileSel ?? undefined,
+        instructions,
+      };
+    }
+    return { kind: "git" as const, scope: reviewRequest, instructions };
+  };
+  const prepareReview = (): void => {
+    const request = buildRequest();
+    if (request) void aiReview.prepare(request);
+  };
+  const startIndependentReview = (): void => {
+    const request = buildRequest();
+    if (request) void independent.run(request);
   };
 
   if (!gitAvailable && !hasTurnSnapshot) return null;
@@ -453,6 +499,90 @@ export function ReviewPanel({
                 : "panels.review.addReviewDraft",
             )}
           </Button>
+          {independent.state?.phase === "running" ? (
+            <Button size="sm" variant="ghost" onClick={independent.cancel}>
+              {t("panels.review.cancelIndependent")}
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={startIndependentReview}
+              disabled={activeScope === "turn" && !hasReviewableTurnDiff}
+            >
+              {t("panels.review.runIndependent")}
+            </Button>
+          )}
+          {reports.length > 0 && independent.state?.phase !== "running" && (
+            <SimpleSelect
+              size="sm"
+              ariaLabel={t("panels.review.independentHistory")}
+              placeholder={t("panels.review.independentHistory")}
+              value={finishedReport?.id ?? ""}
+              options={reports.map((report) => ({
+                value: report.id,
+                label: new Date(report.createdAt).toLocaleString(),
+              }))}
+              onChange={(id) => {
+                const report = reports.find((item) => item.id === id);
+                if (report) independent.restore(report);
+              }}
+            />
+          )}
+          {fixError && (
+            <p role="alert" className="text-xs text-status-err">
+              {fixError}
+            </p>
+          )}
+          {independent.state?.phase === "error" && (
+            <p role="alert" className="text-xs text-status-err">
+              {independent.state.error}
+            </p>
+          )}
+          {independent.state?.phase === "done" && (
+            <div aria-live="polite" className="max-h-64 overflow-auto text-xs">
+              <p className="text-muted-foreground">
+                {t("panels.review.independentCoverage", {
+                  completedBatches: independent.state.result.completedBatches,
+                  failedBatches: independent.state.result.failedBatches,
+                  skippedHunks: independent.state.result.skippedHunks,
+                  filesWithoutHunks: independent.state.result.filesWithoutHunks,
+                })}
+              </p>
+              {independent.state.result.findings.length > 0 && (
+                <ul className="mt-2 space-y-2">
+                  {independent.state.result.findings.map((finding, index) => (
+                    <li key={index} className="space-y-1 border-l border-border pl-2">
+                      <p className="font-medium">
+                        {finding.priority} {finding.title}
+                      </p>
+                      <p className="font-mono text-muted-foreground">
+                        {finding.rootId} / {finding.path}:{finding.line} ·{" "}
+                        {t(
+                          finding.side === "before"
+                            ? "panels.review.independentBefore"
+                            : "panels.review.independentAfter",
+                        )}
+                      </p>
+                      <p>{finding.scenario}</p>
+                      <p>{finding.remedy}</p>
+                      {finishedReport?.scope &&
+                        reports.some(({ id }) => id === finishedReport.id) && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => void seedFix(finishedReport.id, index)}
+                          >
+                            {t("panels.review.independentFix")}
+                          </Button>
+                        )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
           {aiReview.phase === "error" && (
             <p role="alert" className="text-xs text-status-err">
               {aiReview.error}

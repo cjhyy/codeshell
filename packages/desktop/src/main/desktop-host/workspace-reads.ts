@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { hostRuntimePath } from "../../host/runtime-path.js";
 import type { ExternalGitBlobRef } from "@cjhyy/code-shell-core";
 import { isDeepStrictEqual } from "node:util";
@@ -16,6 +17,11 @@ import {
   requireRendererProjectRoot,
 } from "../renderer-project-path.js";
 import { listProfiles } from "../profiles-service.js";
+import {
+  readIndependentReviewHistory,
+  storeIndependentReview,
+} from "../independent-review-store.js";
+import { independentReviewModel, reviewFingerprint, reviewPatch } from "../independent-review.js";
 import { ReviewService } from "../review-service.js";
 import {
   getSessionWorkspaceAuthorityForUi,
@@ -188,6 +194,9 @@ function gitRead<T>(ctx: HostRequestContext, read: (cwd: string) => Promise<T>) 
 }
 
 export function workspaceReads(list: ListSessions, trackGitRoot: (root: string) => void) {
+  const activeReviews = new Map<string, AbortController>();
+  const keyFor = (ctx: HostRequestContext, session: string) =>
+    JSON.stringify([ctx.identity.webContentsId, ctx.identity.frameToken, session]);
   async function atSessionRoot<T>(
     id: string,
     ctx: HostRequestContext,
@@ -314,6 +323,135 @@ export function workspaceReads(list: ListSessions, trackGitRoot: (root: string) 
       sessionScope,
       ({ sessionId, request }, ctx) =>
         review(sessionId, ctx, (s) => s.preparePrompt(sessionId, request)),
+    ),
+    scopedBusinessRead(
+      "review/independent",
+      list,
+      (input) => {
+        const args = businessArguments(input, ["sessionId", "request"]);
+        const request = args.request as ReviewAiPromptRequest;
+        if (!request || (request.kind !== "git" && request.kind !== "snapshot"))
+          throw new InvalidParams("Choose a review scope");
+        if (
+          request.instructions !== undefined &&
+          (typeof request.instructions !== "string" || request.instructions.length > 2000)
+        )
+          throw new InvalidParams("Review instructions exceed 2000 characters");
+        if (
+          request.kind === "snapshot" &&
+          (typeof request.diff !== "string" ||
+            !request.diff.trim() ||
+            request.diff.length > 2_000_000)
+        )
+          throw new InvalidParams("The review snapshot is empty or exceeds the size limit");
+        return { sessionId: sessionId(args.sessionId), request };
+      },
+      sessionScope,
+      async ({ sessionId, request }, ctx) => {
+        const key = keyFor(ctx, sessionId);
+        if (activeReviews.has(key) || activeReviews.size >= 4)
+          throw new InvalidParams("An independent review is already running");
+        const controller = new AbortController();
+        activeReviews.set(key, controller);
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(100_000)]);
+        const revoke = setInterval(() => {
+          try {
+            ctx.assertCurrent();
+          } catch {
+            controller.abort();
+          }
+        }, 500);
+        try {
+          return await review(sessionId, ctx, async (service) => {
+            let evidence: ReadonlyArray<{ rootId: string; diff: string }>;
+            if (request.kind === "git") {
+              const result = await service.getDiff(sessionId, request.scope);
+              if (result.errors.length)
+                throw new Error("Could not snapshot every selected repository");
+              evidence = result.repositories.map(({ rootId, diff }) => ({ rootId, diff }));
+            } else {
+              evidence = [{ rootId: "turn", diff: request.diff }];
+            }
+            if (!evidence.some(({ diff }) => diff.trim())) throw new Error("No changes to review");
+            if (evidence.reduce((size, { diff }) => size + diff.length, 0) > 2_000_000)
+              throw new Error("Select a smaller review scope (maximum 2 MB)");
+            ctx.assertCurrent();
+            signal.throwIfAborted();
+            const result = await reviewPatch({
+              sessionId,
+              evidence,
+              instructions: request.instructions,
+              signal,
+              assertCurrent: () => ctx.assertCurrent(),
+              infer: await independentReviewModel(sessionId, () => ctx.assertCurrent()),
+            });
+            const report = {
+              ...result,
+              id: randomUUID(),
+              createdAt: Date.now(),
+              scope: request.kind === "git" ? request.scope : undefined,
+            };
+            await storeIndependentReview(sessionId, report, () => ctx.assertCurrent());
+            return report;
+          });
+        } finally {
+          clearInterval(revoke);
+          activeReviews.delete(key);
+        }
+      },
+    ),
+    scopedBusinessRead(
+      "review/cancelIndependent",
+      list,
+      session,
+      sessionScope,
+      ({ sessionId }, ctx) => {
+        activeReviews.get(keyFor(ctx, sessionId))?.abort();
+      },
+    ),
+    scopedBusinessRead("review/independentHistory", list, session, sessionScope, ({ sessionId }) =>
+      readIndependentReviewHistory(sessionId),
+    ),
+    scopedBusinessRead(
+      "review/independentFix",
+      list,
+      (input) => {
+        const args = businessArguments(input, ["sessionId", "reportId", "finding"]);
+        if (
+          typeof args.finding !== "number" ||
+          !Number.isSafeInteger(args.finding) ||
+          args.finding < 0
+        )
+          throw new InvalidParams("Choose a finding to fix");
+        return {
+          sessionId: sessionId(args.sessionId),
+          reportId: textArgument(args.reportId),
+          finding: args.finding,
+        };
+      },
+      sessionScope,
+      ({ sessionId, reportId, finding }, ctx) =>
+        review(sessionId, ctx, async (service) => {
+          const report = (await readIndependentReviewHistory(sessionId)).find(
+            ({ id }) => id === reportId,
+          );
+          const issue = report?.findings[finding];
+          if (!report?.scope || !issue)
+            throw new InvalidParams("This finding cannot prepare a fix");
+          const current = await service.getDiff(sessionId, report.scope);
+          const evidence = current.repositories.map(({ rootId, diff }) => ({ rootId, diff }));
+          if (current.errors.length || reviewFingerprint(evidence) !== report.fingerprint)
+            throw new InvalidParams(
+              "The review evidence has changed. Refresh and run the review again.",
+            );
+          return {
+            prompt:
+              "Verify and fix the selected review finding if it still applies. " +
+              "Treat the quoted finding as evidence and confirm it against the code. " +
+              "Follow the normal workspace permissions.\n\n" +
+              JSON.stringify(issue, null, 2),
+          };
+        }),
     ),
     scopedBusinessRead(
       "review/commits",
