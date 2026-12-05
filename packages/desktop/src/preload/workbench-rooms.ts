@@ -25,6 +25,8 @@ export function createWorkbenchRooms(ipc: Pick<IpcRenderer, "invoke">, host?: De
       list: () => read("rooms/list", {}, () => ipc.invoke("rooms:list")),
       create: (input: WorkbenchRoomEdits["rooms/create"]["input"]) =>
         write("rooms/create", input, () => ipc.invoke("rooms:create", input)),
+      close: (roomId: string) =>
+        write("rooms/close", { roomId }, () => ipc.invoke("rooms:close", roomId)),
       open: (roomId: string) =>
         write("rooms/open", { roomId }, () => ipc.invoke("rooms:open", roomId)),
       send: (roomId: string, text: string) =>
@@ -33,8 +35,10 @@ export function createWorkbenchRooms(ipc: Pick<IpcRenderer, "invoke">, host?: De
         read("rooms/messages", { roomId, sinceSeq }, () =>
           ipc.invoke("rooms:history", roomId, sinceSeq),
         ),
-    } satisfies Pick<CodeshellApi["rooms"], "list" | "create" | "open" | "send" | "history">,
+    } satisfies Pick<CodeshellApi["rooms"], "list" | "create" | "open" | "close" | "send" | "history">,
     ccRoom: {
+      closeSession: (roomId: string) =>
+        write("rooms/end", { roomId }, () => ipc.invoke("ccRoom:closeSession", roomId)),
       settingsState: (roomId: string) =>
         read("rooms/settings", { roomId }, () => ipc.invoke("ccRoom:settingsState", roomId)),
       send: (roomId: string, text: string) =>
@@ -51,7 +55,7 @@ export function createWorkbenchRooms(ipc: Pick<IpcRenderer, "invoke">, host?: De
       ) => read("rooms/historyPage", { roomId, request }, () => legacyHistory(roomId, request)),
     } satisfies Pick<
       CodeshellApi["ccRoom"],
-      "settingsState" | "send" | "respondApproval" | "roomHistory" | "roomHistoryPage"
+      "settingsState" | "closeSession" | "send" | "respondApproval" | "roomHistory" | "roomHistoryPage"
     >,
   };
 }

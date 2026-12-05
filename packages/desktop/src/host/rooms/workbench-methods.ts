@@ -93,6 +93,12 @@ export function workbenchRoomMethods(owner: () => Owner): [string, DesktopHostMe
     route("rooms/open", ["roomId"], (rooms, params, context) =>
       action(rooms, context, { op: "open", roomId: roomId(params) }),
     ),
+    route("rooms/close", ["roomId"], (rooms, params, context) =>
+      action(rooms, context, { op: "close", roomId: roomId(params) }),
+    ),
+    route("rooms/end", ["roomId"], (rooms, params, context) =>
+      action(rooms, context, { op: "end", roomId: roomId(params) }),
+    ),
     route("rooms/send", ["roomId", "text"], (rooms, params, context) => {
       if (typeof params.text !== "string" || params.text.length > 512 * 1024)
         throw new InvalidParams("Invalid room message");

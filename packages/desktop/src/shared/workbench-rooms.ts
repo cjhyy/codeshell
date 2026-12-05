@@ -27,6 +27,8 @@ export interface WorkbenchRoomEdits {
     input: { roomId: string };
     result: { status: "running" | "observing" | "missing" };
   };
+  "rooms/close": { input: { roomId: string }; result: void };
+  "rooms/end": { input: { roomId: string }; result: void };
   "rooms/send": { input: { roomId: string; text: string }; result: boolean };
   "rooms/respond": {
     input: { roomId: string; requestId: string; decision: unknown };
@@ -37,6 +39,8 @@ export function isWorkbenchRoomEdit(name: string): name is keyof WorkbenchRoomEd
   return (
     name === "rooms/create" ||
     name === "rooms/open" ||
+    name === "rooms/close" ||
+    name === "rooms/end" ||
     name === "rooms/send" ||
     name === "rooms/respond"
   );
