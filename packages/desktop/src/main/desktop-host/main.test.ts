@@ -1,11 +1,91 @@
 import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
+import { realpathSync } from "node:fs";
 import type { MessageChannelMain, UtilityProcess, WebContents, WebFrameMain } from "electron";
+import type { RoomModeApproval } from "../cc-room/room-mode-authority.js";
 import { DesktopHostIpc, type DesktopHostControl } from "../../shared/desktop-host-protocol.js";
 import { DesktopHostWorkerClient } from "./main-worker.js";
 import type { WorkerCommand, WorkerNotice } from "./worker-wire.js";
 import { DesktopHostSupervisor } from "./main-supervisor.js";
 import { HostWorkbenchPorts } from "./main-workbenches.js";
+import { NativeRooms } from "./rooms-client.js";
+import { roomWorkbenchKey } from "../../shared/workbench-rooms.js";
+
+test("native Room confirmation verifies the current document and discards a decision after navigation", async () => {
+  const caller = {
+    windowKind: "workbench",
+    webContentsId: 2,
+    frameToken: "fixture",
+    frameGeneration: 1,
+  } as const;
+  const document = new AbortController();
+  const dialog = Promise.withResolvers<{ approved: boolean }>();
+  const entered = Promise.withResolvers<AbortSignal>();
+  const owners: Array<number | undefined> = [];
+  const cwd = realpathSync(process.cwd());
+  const action = {
+    op: "openSession",
+    sessionId: "cli-session",
+    kind: "codex",
+    cwd,
+    mode: "bypassPermissions",
+    settings: { roomId: "room_fixture" },
+  };
+  const approval: RoomModeApproval = {
+    requestId: "mode-id",
+    roomId: action.settings.roomId,
+    sessionId: action.sessionId,
+    cwd,
+    kind: "codex",
+    toMode: "bypassPermissions",
+    requesterKey: roomWorkbenchKey(caller),
+    revision: 1,
+  };
+  const unused = () => {
+    throw Error("Unexpected fixture call");
+  };
+  const rooms = new NativeRooms(unused, {
+    workbenchDocument(identity) {
+      if (roomWorkbenchKey(identity) !== approval.requesterKey) throw Error("Workbench was revoked");
+      return document.signal;
+    },
+    async confirm(_item, requester, signal) {
+      owners.push(requester.ownerWebContentsId);
+      entered.resolve(signal);
+      return dialog.promise;
+    },
+    remote: {
+      hasAuthenticatedViewer: unused,
+      isTrustedDevice: unused,
+      sendToViewer: unused,
+      sendToDevice: unused,
+      broadcast: unused,
+      onlineDeviceIds: unused,
+    },
+    uploads: { claim: unused, retain: unused, discard: unused, release: unused, finalize: unused },
+    listBackground: unused,
+    projects: unused,
+    publish: unused,
+  });
+  const request = { action, approval, caller };
+  function confirm(input: unknown) {
+    return rooms.handle("rooms/confirmWorkbench", input, new AbortController().signal);
+  }
+  await expect(confirm({ ...request, caller: { ...caller, frameGeneration: 2 } })).rejects.toThrow(
+    "Workbench was revoked",
+  );
+  await expect(confirm({ ...request, approval: { ...approval, roomId: "other-room" } })).rejects.toThrow(
+    "Room approval changed",
+  );
+  expect(owners).toEqual([]);
+  const decision = confirm(request).catch((error: unknown) => error);
+  const signal = await entered.promise;
+  expect(owners).toEqual([caller.webContentsId]);
+  document.abort(Error("Document navigated"));
+  expect(signal.aborted).toBe(true);
+  dialog.resolve({ approved: true });
+  expect(await decision).toMatchObject({ message: "Document navigated" });
+});
 
 class TestChild extends EventEmitter {
   messages: unknown[] = [];

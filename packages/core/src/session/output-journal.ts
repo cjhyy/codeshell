@@ -52,6 +52,7 @@ import {
 import { capturePersistentFileIdentity } from "./persistent-file-identity.js";
 import { hasHistoricalOutputGap } from "./output-history-gap.js";
 import { replaceFileAtomically } from "../utils/file-mutex.js";
+import { stampOutputDescriptor, stampOutputFileStats } from "./output-journal-file-stamp.js";
 
 const MAX_JOURNAL_BYTES = 128 * 1024 * 1024;
 const MAX_RECORD_BYTES = 256 * 1024;
@@ -103,8 +104,7 @@ const outputSize = (fd: OutputFile): number =>
   typeof fd === "number" ? fstatSync(fd).size : fd.currentSize();
 function fileStamp(fd: OutputFile): string {
   if (typeof fd !== "number") return fd.stamp();
-  const stat = fstatSync(fd, { bigint: true });
-  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  return stampOutputDescriptor(fd);
 }
 /**
  * Cheap identity of everything owner verification reads: the canonical root,
@@ -120,7 +120,7 @@ function metadataStamp(path: string): string {
   try {
     const at = lstatSync(path, { bigint: true });
     if (at.isSymbolicLink()) return "symlink";
-    return `${at.dev}:${at.ino}:${at.size}:${at.mtimeNs}:${at.ctimeNs}`;
+    return stampOutputFileStats(at);
   } catch (cause) {
     if ((cause as NodeJS.ErrnoException).code === "ENOENT") return "absent";
     throw cause;

@@ -112,6 +112,20 @@ function PhoneWorkspace({
     onDisconnect();
   };
 
+  if (app.accountAccessRequired) {
+    return (
+      <View style={[ui.screen, styles.center, { paddingTop: insets.top }]}>
+        <Text style={ui.title}>账号中继授权已结束</Text>
+        <Text style={[ui.muted, styles.centerText]}>
+          回到连接页，在账号电脑列表里用 Passkey 获取新的 App 连接链接。
+        </Text>
+        <Pressable style={ui.button} onPress={() => onDisconnect()}>
+          <Text style={ui.buttonText}>回到连接页</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
   if (app.status === "unpaired") {
     return (
       <View style={[ui.screen, styles.center, { paddingTop: insets.top }]}>

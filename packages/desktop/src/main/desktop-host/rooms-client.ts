@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
-import type { IpcMainInvokeEvent } from "electron";
 import type {
   MobileServerEvent,
   MobileUploadService,
@@ -13,10 +12,14 @@ import type { RoomModeApproval } from "../cc-room/room-mode-authority.js";
 import type { confirmOnDesktop } from "../cc-room/room-mode-ipc.js";
 import type { AuthenticatedMobileClientEvent } from "../mobile-remote/handle-client-event.js";
 import type { DriveAgentTranscriptAccess } from "../cc-room/drive-agent-transcript-access.js";
-type Origin = { key: string; owner: number; action: WorkbenchRoomCall; signal: AbortSignal };
+import {
+  isDesktopHostIdentity,
+  type DesktopHostIdentity,
+} from "../../shared/desktop-host-protocol.js";
+import { roomWorkbenchKey } from "../../shared/workbench-rooms.js";
 type Upload = { device: string; callers: Set<string>; retainedUntil: number; claim?: string };
 type Effects = {
-  document(event: IpcMainInvokeEvent): AbortSignal;
+  workbenchDocument(identity: DesktopHostIdentity): AbortSignal;
   remote: Pick<
     RemoteHostManager,
     | "hasAuthenticatedViewer"
@@ -30,6 +33,7 @@ type Effects = {
   confirm: typeof confirmOnDesktop;
   listBackground: ConstructorParameters<typeof DriveAgentTranscriptAccess>[0];
   projects(device: string): Promise<void>;
+  transcriptEnded?(roomId: string): void;
   publish(event: RoomRuntimeEvent): void;
 };
 const allowedReplies = new Set([
@@ -52,10 +56,6 @@ const allowedReplies = new Set([
 import { RoomObservers } from "./room-observers.js";
 export class NativeRooms {
   private readonly observers = new RoomObservers();
-  private readonly links = new Map<
-    string,
-    Map<string, Extract<WorkbenchRoomCall, { op: "linked" }>>
-  >();
   private resumeViews = false;
   private readonly openRooms = new Set<string>();
   private rootIdentity?: { peer: PrivateHostPeer; value: Promise<string> };
@@ -109,8 +109,6 @@ export class NativeRooms {
       );
     }
   }
-  private readonly documents = new WeakMap<AbortSignal, string>();
-  private readonly flows = new Map<string, Origin>();
   private readonly viewers = new Map<string, { device: string; active: AbortController }>();
   private readonly tickets = new Map<string, Upload>();
   constructor(
@@ -118,75 +116,6 @@ export class NativeRooms {
     private readonly deps: Effects,
     private readonly ready?: (signal: AbortSignal) => Promise<void>,
   ) {}
-  async desktop(event: IpcMainInvokeEvent, action: WorkbenchRoomCall) {
-    const signal = this.deps.document(event);
-    await this.ready?.(signal);
-    signal.throwIfAborted();
-    let key = this.documents.get(signal);
-    if (!key) {
-      key = "desktop:" + randomUUID();
-      this.documents.set(signal, key);
-      signal.addEventListener(
-        "abort",
-        () => {
-          this.observers.remove(key!);
-          this.links.delete(key!);
-          try {
-            this.peer().notify("rooms/release", key);
-          } catch {
-            /* Disconnected owner has been revoked. */
-          }
-        },
-        { once: true },
-      );
-    }
-    const document = key;
-    if (action.op === "unsubscribe") this.observers.remove(document, action.roomId);
-    if (action.op === "end" || action.op === "close")
-      this.links.get(document)?.delete(action.roomId);
-    if (action.op === "subscribe") {
-      const source = this.links.get(document)?.get(action.roomId);
-      return this.observers.subscribe(document, action.roomId, async (resume, active) => {
-        const sig = AbortSignal.any([signal, active]);
-        if (resume && source) {
-          const opened = (await this.invoke(event, document, source, sig)) as { roomId: string };
-          if (opened?.roomId !== action.roomId) throw Error("Room observation changed");
-        }
-        sig.throwIfAborted();
-        return this.invoke(event, document, action, sig);
-      });
-    }
-    const result = await this.invoke(event, document, action, signal);
-    if (
-      action.op === "linked" &&
-      action.source !== undefined &&
-      typeof (result as { roomId?: string })?.roomId === "string"
-    ) {
-      const links = this.links.get(document) ?? new Map();
-      this.links.set(document, links);
-      links.set((result as { roomId: string }).roomId, action);
-    }
-    return result;
-  }
-  private async invoke(
-    event: IpcMainInvokeEvent,
-    key: string,
-    action: WorkbenchRoomCall,
-    signal: AbortSignal,
-  ) {
-    this.deps.document(event).throwIfAborted();
-    const peer = this.peer();
-    const flow = randomUUID(),
-      owner = event.sender.id;
-    this.flows.set(flow, { key, owner, action, signal });
-    try {
-      const value = await peer.call("rooms/desktop", { flow, key, owner, action }, signal);
-      signal.throwIfAborted();
-      return value;
-    } finally {
-      this.flows.delete(flow);
-    }
-  }
   async root() {
     const signal = AbortSignal.timeout(15000);
     await this.ready?.(signal);
@@ -292,7 +221,6 @@ export class NativeRooms {
         tab.active = new AbortController();
       else this.left(viewer);
     }
-    this.flows.clear();
     // A physical submit could have won the race. Leave uncertain claimed
     // uploads to the receiver's expiry instead of guessing their disposition.
     this.tickets.clear();
@@ -307,6 +235,37 @@ export class NativeRooms {
           this.deps.remote.hasAuthenticatedViewer(viewer, device))
     )
       throw Error("Room requester disconnected");
+  }
+  private async confirm(
+    action: Extract<WorkbenchRoomCall, { op: "openSession" }>,
+    key: string,
+    owner: number,
+    approval: RoomModeApproval,
+    signal: AbortSignal,
+  ) {
+    if (
+      action.mode !== "bypassPermissions" ||
+      approval?.requesterKey !== key ||
+      approval.toMode !== "bypassPermissions" ||
+      approval.sessionId !== action.sessionId ||
+      approval.kind !== (action.kind ?? "claude-code") ||
+      (action.settings && approval.roomId !== action.settings.roomId)
+    )
+      throw Error("Room approval changed");
+    if ((await realpath(action.cwd)) !== approval.cwd) throw Error("Room directory changed");
+    signal.throwIfAborted();
+    const result = await this.deps.confirm(
+      approval,
+      {
+        key,
+        channel: "desktop",
+        ownerWebContentsId: owner,
+        assertCurrent: () => signal.throwIfAborted(),
+      },
+      signal,
+    );
+    signal.throwIfAborted();
+    return result;
   }
   async handle(method: string, input: unknown, signal: AbortSignal) {
     signal.throwIfAborted();
@@ -356,47 +315,27 @@ export class NativeRooms {
       }
       throw Error("Room upload is no longer current");
     }
-    const origin = this.flows.get(String(raw.flow));
-    if (!origin) throw Error("Unknown room document");
-    const active = AbortSignal.any([origin.signal, signal]);
-    active.throwIfAborted();
-    if (
-      method === "rooms/background" &&
-      (origin.action.op === "linked" || origin.action.op === "subscribe")
-    ) {
+    if (method === "rooms/backgroundWorkbench") {
+      if (!isDesktopHostIdentity(raw.caller)) throw Error("Invalid workbench transcript requester");
+      const active = AbortSignal.any([this.deps.workbenchDocument(raw.caller), signal]);
+      active.throwIfAborted();
       const list = await this.deps.listBackground();
       active.throwIfAborted();
       return list;
     }
-    if (
-      method === "rooms/confirm" &&
-      origin.action.op === "openSession" &&
-      origin.action.mode === "bypassPermissions"
-    ) {
-      const approval = raw.approval as RoomModeApproval;
-      if (
-        approval?.requesterKey !== origin.key ||
-        approval.toMode !== "bypassPermissions" ||
-        approval.sessionId !== origin.action.sessionId ||
-        approval.kind !== (origin.action.kind ?? "claude-code") ||
-        (origin.action.settings && approval.roomId !== origin.action.settings.roomId)
-      )
-        throw Error("Room approval changed");
-      if ((await realpath(origin.action.cwd)) !== approval.cwd)
-        throw Error("Room directory changed");
-      active.throwIfAborted();
-      const result = await this.deps.confirm(
-        approval,
-        {
-          key: origin.key,
-          channel: "desktop",
-          ownerWebContentsId: origin.owner,
-          assertCurrent: () => active.throwIfAborted(),
-        },
+    if (method === "rooms/confirmWorkbench") {
+      const { caller } = raw;
+      const action = raw.action as WorkbenchRoomCall | undefined;
+      if (!isDesktopHostIdentity(caller) || action?.op !== "openSession")
+        throw Error("Invalid workbench Room confirmation");
+      const active = AbortSignal.any([this.deps.workbenchDocument(caller), signal]);
+      return this.confirm(
+        action,
+        roomWorkbenchKey(caller),
+        caller.webContentsId,
+        raw.approval as RoomModeApproval,
         active,
       );
-      active.throwIfAborted();
-      return result;
     }
     throw Error("Invalid room effect");
   }
@@ -409,7 +348,7 @@ export class NativeRooms {
       }
       if (event?.type === "room.closed") {
         this.observers.ended(event.roomId);
-        for (const links of this.links.values()) links.delete(event.roomId);
+        this.deps.transcriptEnded?.(event.roomId);
       }
       if (
         event &&

@@ -78,13 +78,13 @@ export type CapabilityOverride = z.infer<typeof CapabilityOverrideSchema>;
 
 export const CapabilityOverridesSchema = z
   .object({
-    skills: z.record(CapabilityOverrideSchema).optional(),
-    plugins: z.record(CapabilityOverrideSchema).optional(),
-    agents: z.record(CapabilityOverrideSchema).optional(),
-    mcp: z.record(CapabilityOverrideSchema).optional(),
-    builtin: z.record(CapabilityOverrideSchema).optional(),
+    skills: z.record(z.string(), CapabilityOverrideSchema).optional(),
+    plugins: z.record(z.string(), CapabilityOverrideSchema).optional(),
+    agents: z.record(z.string(), CapabilityOverrideSchema).optional(),
+    mcp: z.record(z.string(), CapabilityOverrideSchema).optional(),
+    builtin: z.record(z.string(), CapabilityOverrideSchema).optional(),
     /** Per-project Pet capability preferences layered over the user baseline. */
-    pet: z.record(CapabilityOverrideSchema).optional(),
+    pet: z.record(z.string(), CapabilityOverrideSchema).optional(),
     /**
      * Per-hook overlay for PLUGIN-provided hooks, keyed by
      * `pluginHookKey()` (`<plugin>:<RawEvent>:<command>`). Finer-grained
@@ -92,7 +92,7 @@ export const CapabilityOverridesSchema = z
      * hook for this project only. Only "off" is meaningful today — plugin
      * hooks have no global disable list to force back "on" from.
      */
-    pluginHooks: z.record(CapabilityOverrideSchema).optional(),
+    pluginHooks: z.record(z.string(), CapabilityOverrideSchema).optional(),
   })
   .optional();
 export type CapabilityOverrides = z.infer<typeof CapabilityOverridesSchema>;
@@ -125,7 +125,7 @@ export const SettingsSchema = z
           })
           .optional(),
       })
-      .default({}),
+      .prefault({}),
 
     /**
      * Toggle background auto-update. When true (default), code-shell checks
@@ -253,7 +253,7 @@ export const SettingsSchema = z
           .optional()
           .catch(undefined),
       })
-      .default({}),
+      .prefault({}),
 
     /**
      * Image generation is a general capability, decoupled from LLM providers
@@ -377,7 +377,7 @@ export const SettingsSchema = z
         /** Background-task model (replaces auxModelKey). */
         auxText: z.string().optional(),
       })
-      .default({}),
+      .prefault({}),
 
     /** Host session preference, independent of the native model connection default. */
     sessionDefaults: z
@@ -400,14 +400,14 @@ export const SettingsSchema = z
           .array(
             z.object({
               tool: z.string(),
-              argsPattern: z.record(z.string()).optional(),
+              argsPattern: z.record(z.string(), z.string()).optional(),
               decision: z.enum(["allow", "deny", "ask"]),
               reason: z.string().optional(),
             }),
           )
           .default([]),
       })
-      .default({}),
+      .prefault({}),
 
     context: z
       .object({
@@ -442,20 +442,20 @@ export const SettingsSchema = z
             "低于该比例不做 microcompact，保留早期工具输出、保住 prompt cache 前缀。默认 0.7。",
           ),
       })
-      .default({}),
+      .prefault({}),
 
     session: z
       .object({
         storageDir: z.string().optional(),
         maxHistory: z.number().default(100),
       })
-      .default({}),
+      .prefault({}),
 
     worktree: z
       .object({
         branchPrefix: WorktreeBranchPrefixSchema.default(DEFAULT_WORKTREE_BRANCH_PREFIX),
       })
-      .default({}),
+      .prefault({}),
 
     // The record key IS the server name at runtime (MCPManager.connectAll
     // uses Object.entries keys; desktop's persist strips the `name` field and
@@ -483,6 +483,7 @@ export const SettingsSchema = z
           );
         },
         z.record(
+          z.string(),
           z.object({
             // Always present here: the preprocess above backfills it from the
             // record key, so a stored entry that omits `name` (the common
@@ -490,15 +491,15 @@ export const SettingsSchema = z
             name: z.string(),
             command: z.string().optional(),
             args: z.array(z.string()).optional(),
-            env: z.record(z.string()).optional(),
+            env: z.record(z.string(), z.string()).optional(),
             url: z.string().optional(),
             transport: z.enum(["stdio", "sse", "streamable-http", "inprocess"]).optional(),
-            headers: z.record(z.string()).optional(),
+            headers: z.record(z.string(), z.string()).optional(),
             // Codex-style env-secret handling: store env-var NAMES, read the
             // secret from process.env at connect time (never plaintext here).
             envVars: z.array(z.string()).optional(), // (stdio) forward these env vars
             bearerTokenEnvVar: z.string().optional(), // (HTTP) → Authorization: Bearer <env value>
-            envHeaders: z.record(z.string()).optional(), // (HTTP) header-name → env-var-name
+            envHeaders: z.record(z.string(), z.string()).optional(), // (HTTP) header-name → env-var-name
             credentialRef: z.string().optional(), // (HTTP) id of a stored credential → Bearer, resolved at connect time
             // Codex-style on/off switch. Absent or true → connected; only
             // literal false disables. Filtered in MCPManager.connectAll.
@@ -510,11 +511,11 @@ export const SettingsSchema = z
             connectRetries: z.number().int().min(0).max(MAX_MCP_CONNECT_RETRIES).optional(),
             // Opt-in: deliver MCP image content to vision models inline.
             inlineImages: z.boolean().optional(),
-            elicitation: z.literal("form").optional(),
+            elicitation: z.enum(["form", "url", "form-and-url"]).optional(),
           }),
         ),
       )
-      .default({}),
+      .prefault({}),
 
     /**
      * User policy/supplements for PLUGIN-provided MCP servers, keyed by the
@@ -525,6 +526,7 @@ export const SettingsSchema = z
      */
     mcpServerOverrides: z
       .record(
+        z.string(),
         z
           .object({
             enabled: z.boolean().optional(),
@@ -533,15 +535,15 @@ export const SettingsSchema = z
             disabledTools: McpToolNameListSchema.optional(),
             connectTimeoutMs: z.number().int().min(1).max(MAX_MCP_CONNECT_TIMEOUT_MS).optional(),
             connectRetries: z.number().int().min(0).max(MAX_MCP_CONNECT_RETRIES).optional(),
-            env: z.record(z.string()).optional(),
+            env: z.record(z.string(), z.string()).optional(),
             envVars: z.array(z.string()).optional(),
             credentialRef: z.string().optional(),
             bearerTokenEnvVar: z.string().optional(),
-            envHeaders: z.record(z.string()).optional(),
+            envHeaders: z.record(z.string(), z.string()).optional(),
           })
           .strict(),
       )
-      .default({}),
+      .prefault({}),
 
     /**
      * Skill names hidden from the LLM. Names include the full
@@ -576,7 +578,7 @@ export const SettingsSchema = z
      * Legacy per-project Panel App policy. `on` is read as an explicit binding
      * during migration; new writes use panelAppBindings.
      */
-    panelAppOverrides: z.record(CapabilityOverrideSchema).default({}),
+    panelAppOverrides: z.record(z.string(), CapabilityOverrideSchema).default({}),
 
     /**
      * Sub-agent role names (the `name` in .code-shell/agents/*.md) to
@@ -651,7 +653,7 @@ export const SettingsSchema = z
         compatFileNames: z.array(z.string()).default(["CLAUDE.md", "AGENTS.md"]),
         ignoreGitBoundary: z.boolean().default(false),
       })
-      .default({}),
+      .prefault({}),
 
     search: z
       .object({
@@ -666,7 +668,7 @@ export const SettingsSchema = z
          * readers keep working.
          */
         providers: z
-          .record(
+          .partialRecord(
             z.enum(["serper", "tavily", "searxng"]),
             z.object({
               apiKey: z.string().optional(),
@@ -684,13 +686,13 @@ export const SettingsSchema = z
           )
           .optional(),
       })
-      .default({}),
+      .prefault({}),
 
     output: z
       .object({
         format: z.enum(["text", "json", "jsonl", "stream-json"]).default("text"),
       })
-      .default({}),
+      .prefault({}),
 
     /**
      * Image attachment handling. Sub-fields:
@@ -746,7 +748,7 @@ export const SettingsSchema = z
      * they are values the user typed deliberately, a different trust class from
      * the host process.env passthrough the deny machinery guards against.
      */
-    env: z.record(z.string()).optional(),
+    env: z.record(z.string(), z.string()).optional(),
 
     /**
      * Project-local environment profile. Mirrors Codex's local-environment
@@ -773,7 +775,7 @@ export const SettingsSchema = z
             windows: z.string().optional(),
           })
           .optional(),
-        env: z.record(z.string()).optional(),
+        env: z.record(z.string(), z.string()).optional(),
       })
       .optional(),
 

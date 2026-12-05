@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { createHmac } from "node:crypto";
+import { createHmac, generateKeyPairSync, sign } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { PUBLIC } from "@microsoft/teams.api";
+import type { App } from "@microsoft/teams.apps";
+import { TeamsAdapter } from "./teams.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import type { ChannelMessage } from "./channel.js";
@@ -7,6 +12,145 @@ import { LineAdapter } from "./line.js";
 import { WhatsAppAdapter } from "./whatsapp.js";
 
 describe("webhook adapters", () => {
+  test("Teams requires the configured bot identity and does not dispatch anonymous messages", async () => {
+    expect(() => new TeamsAdapter({ appId: "", appPassword: "secret" })).toThrow("identity");
+    expect(() => new TeamsAdapter({ appId: "app", appPassword: "" })).toThrow("identity");
+    expect(
+      () => new TeamsAdapter({ appId: "app", appPassword: "secret", appType: "SingleTenant" }),
+    ).toThrow("tenant ID");
+    const adapter = new TeamsAdapter({ appId: "app", appPassword: "secret" });
+    const response = fakeResponse();
+    let handled = false;
+    await adapter.handleWebhook(
+      fakeRequest(Buffer.from('{"type":"message"}'), "POST", adapter.webhookPath),
+      response.value,
+      async () => {
+        handled = true;
+      },
+      1024,
+    );
+    expect(response.statusCode()).toBe(401);
+    expect(handled).toBe(false);
+  });
+
+  test("Teams routes concurrent signed messages and replies to their original activities", async () => {
+    const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const keys = createServer((request, response) => {
+      if (request.url !== "/keys") {
+        response.writeHead(404).end();
+        return;
+      }
+      response.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({
+          keys: [{ ...publicKey.export({ format: "jwk" }), kid: "test", use: "sig", alg: "RS256" }],
+        }),
+      );
+    });
+    await new Promise<void>((resolve) => keys.listen(0, "127.0.0.1", resolve));
+    try {
+      const appId = "bot-fixture";
+      const serviceUrl = "https://teams.example.invalid/amer/";
+      const adapter = new TeamsAdapter({ appId, appPassword: "fixture" });
+      const { app } = adapter as unknown as { app: App };
+      await app.server.initialize({
+        credentials: app.credentials,
+        cloud: {
+          ...PUBLIC,
+          openIdMetadataUrl: `http://127.0.0.1:${(keys.address() as AddressInfo).port}/openidconfiguration`,
+        },
+      });
+      const encode = (obj: object) => Buffer.from(JSON.stringify(obj)).toString("base64url");
+      const data = [
+        encode({ alg: "RS256", kid: "test" }),
+        encode({
+          iss: PUBLIC.tokenIssuer,
+          aud: appId,
+          serviceurl: serviceUrl,
+          exp: Math.floor(Date.now() / 1000) + 60,
+        }),
+      ].join(".");
+      const authorization = `Bearer ${data}.${sign("RSA-SHA256", Buffer.from(data), privateKey).toString("base64url")}`;
+      const replies: { url: string; body: any }[] = [];
+      app.api.http.post = (async (url: string, body: unknown) => {
+        replies.push({ url, body });
+      }) as typeof app.api.http.post;
+      let entered!: () => void;
+      const firstEntered = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const messages: ChannelMessage[] = [];
+      async function post(id: string) {
+        const activity = {
+          type: "message",
+          channelId: "msteams",
+          id,
+          serviceUrl,
+          locale: "en-US",
+          recipient: { id: appId },
+          from: { id: id + "-sender" },
+          conversation: { id: "room:1", conversationType: "personal" },
+          text: "<at>Bot</at> hello <at>Ada</at>",
+          entities: [
+            { type: "mention", mentioned: { id: appId }, text: "<at>Bot</at>" },
+            { type: "mention", mentioned: { id: "ada" }, text: "<at>Ada</at>" },
+          ],
+        };
+        const response = fakeResponse();
+        await adapter.handleWebhook(
+          fakeRequest(Buffer.from(JSON.stringify(activity)), "POST", adapter.webhookPath, {
+            authorization,
+          }),
+          response.value,
+          async (message) => {
+            messages.push(message);
+            if (id === "first") {
+              entered();
+              await released;
+            }
+            await adapter.send(message.target, { text: id });
+          },
+          4096,
+        );
+        expect(response.statusCode()).toBe(200);
+      }
+      const first = post("first");
+      await Promise.race([
+        firstEntered,
+        first.then(() => {
+          throw new Error("first handler did not run");
+        }),
+      ]);
+      try {
+        await post("second");
+      } finally {
+        release();
+        await first;
+      }
+      expect(messages.map(({ messageId, text }) => [messageId, text])).toEqual([
+        ["first", "hello <at>Ada</at>"],
+        ["second", "hello <at>Ada</at>"],
+      ]);
+      for (const { url, body } of replies) {
+        expect(url).toBe(serviceUrl + "v3/conversations/room%3A1/activities/" + body.text);
+        expect(body).toMatchObject({
+          replyToId: body.text,
+          from: { id: appId },
+          recipient: { id: body.text + "-sender" },
+          locale: "en-US",
+        });
+      }
+      expect(replies.map(({ body }) => body.text)).toEqual(["second", "first"]);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        keys.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
+  });
+
   test("LINE validates the raw-body signature before dispatching a text message", async () => {
     const body = Buffer.from(
       JSON.stringify({

@@ -3,6 +3,7 @@
 // hash of its history key so renderer-chosen keys never become paths.
 import { createHash } from "node:crypto";
 import {
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -11,7 +12,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { gunzipSync, gzip, gzipSync } from "node:zlib";
@@ -48,6 +49,17 @@ export function restoreBanner(savedAt: number): string {
   const d = new Date(savedAt);
   const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   return `${RESET}\r\n\x1b[2m──── ${stamp} ────\x1b[0m\r\n`;
+}
+
+// Kept outside the renderer-supplied PTY history key grammar.
+export function remoteHistoryKey(id: string): string {
+  return "remote/" + id;
+}
+
+export interface RemoteTerminalRecord {
+  id: string;
+  cwd: string;
+  startedAt: number;
 }
 
 export interface TerminalHistoryStoreOptions {
@@ -90,6 +102,63 @@ export class TerminalHistoryStore {
       const p = this.path(key);
       const savedAt = statSync(p).mtimeMs;
       return { text: gunzipSync(readFileSync(p)).toString("utf8"), savedAt };
+    } catch {
+      return null;
+    }
+  }
+
+  /** A phone-created shell has no saved dock tab to supply its scrollback key. */
+  rememberRemote(record: RemoteTerminalRecord): void {
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    const name = this.path(remoteHistoryKey(record.id)) + ".remote.json";
+    const tmp = name + "." + process.pid + "." + tmpSeq++ + ".tmp";
+    writeFileSync(tmp, JSON.stringify(record), { mode: 0o600 });
+    renameSync(tmp, name);
+  }
+
+  private remoteRecord(raw: string, name: string): RemoteTerminalRecord | null {
+    const record = JSON.parse(raw) as RemoteTerminalRecord;
+    return typeof record?.id === "string" &&
+      record.id.startsWith("term:remote::") &&
+      typeof record.cwd === "string" &&
+      Number.isFinite(record.startedAt) &&
+      this.fileName(remoteHistoryKey(record.id)) + ".remote.json" === name
+      ? record
+      : null;
+  }
+
+  async remoteHistory(cwd: string): Promise<RemoteTerminalRecord[]> {
+    if (!this.swept) {
+      this.swept = true;
+      this.sweep();
+    }
+    let names: string[];
+    try {
+      names = await readdir(this.dir);
+    } catch {
+      return [];
+    }
+    const records: RemoteTerminalRecord[] = [];
+    for (const name of names) {
+      if (!name.endsWith(".gz.remote.json")) continue;
+      try {
+        const record = this.remoteRecord(await readFile(join(this.dir, name), "utf8"), name);
+        if (!record || record.cwd !== cwd) continue;
+        await access(this.path(remoteHistoryKey(record.id)));
+        records.push(record);
+      } catch {
+        /* A concurrent sweep may have removed it. */
+      }
+    }
+    return records;
+  }
+
+  loadRemote(id: string, cwd: string): { text: string; savedAt: number } | null {
+    const key = remoteHistoryKey(id);
+    const name = this.fileName(key) + ".remote.json";
+    try {
+      const record = this.remoteRecord(readFileSync(join(this.dir, name), "utf8"), name);
+      return record?.id === id && record.cwd === cwd ? this.load(key) : null;
     } catch {
       return null;
     }
@@ -139,6 +208,7 @@ export class TerminalHistoryStore {
   private removeFile(key: string): void {
     try {
       rmSync(this.path(key), { force: true });
+      rmSync(this.path(key) + ".remote.json", { force: true });
     } catch {
       /* best effort */
     }
@@ -157,6 +227,7 @@ export class TerminalHistoryStore {
     const rm1 = (name: string) => {
       try {
         rmSync(join(this.dir, name), { force: true });
+        if (name.endsWith(".gz")) rmSync(join(this.dir, name + ".remote.json"), { force: true });
       } catch {
         /* best effort */
       }
@@ -165,6 +236,14 @@ export class TerminalHistoryStore {
       try {
         if (name.endsWith(".tmp")) {
           if (now - statSync(join(this.dir, name)).mtimeMs > TMP_MIN_AGE_MS) rm1(name);
+          continue;
+        }
+        if (name.endsWith(".gz.remote.json")) {
+          if (
+            !existsSync(join(this.dir, name.slice(0, -".remote.json".length))) &&
+            now - statSync(join(this.dir, name)).mtimeMs > this.ttlMs
+          )
+            rm1(name);
           continue;
         }
         if (!name.endsWith(".gz")) continue;

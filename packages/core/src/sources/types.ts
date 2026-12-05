@@ -30,7 +30,7 @@ export const SourceDefinitionSchema = z.object({
     .refine((value) => !value.includes("\0"))
     .optional(),
   /** 按 kind 的 adapter 配置（如 mcp-resource: { server }）。 */
-  adapterConfig: z.record(z.unknown()).default({}),
+  adapterConfig: z.record(z.string(), z.unknown()).default({}),
   /** 指向全局 CredentialStore 的 id；local-files/mock 不需要。 */
   credentialRef: z
     .string()

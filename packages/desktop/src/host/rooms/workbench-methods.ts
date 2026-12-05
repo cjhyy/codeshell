@@ -8,10 +8,12 @@ import {
   WorkerCommandError,
   type DesktopHostMethod,
 } from "../../main/desktop-host/server.js";
-import type {
-  WorkbenchRoomCreate,
-  WorkbenchRoomEdits,
-  WorkbenchRoomReads,
+import {
+  roomWorkbenchKey,
+  type RoomTranscriptTarget,
+  type WorkbenchRoomCreate,
+  type WorkbenchRoomEdits,
+  type WorkbenchRoomReads,
 } from "../../shared/workbench-rooms.js";
 import type { hostedRooms } from "./service.js";
 
@@ -20,6 +22,17 @@ type Params = Record<string, unknown>;
 function roomId(params: Params): string {
   if (!isValidRoomId(params.roomId)) throw new InvalidParams("Invalid room id");
   return params.roomId;
+}
+function transcriptTarget(params: Params): RoomTranscriptTarget {
+  const kind = params.kind;
+  if (kind !== "claude-code" && kind !== "codex")
+    throw new InvalidParams("Invalid linked session kind");
+  return { sessionId: textArgument(params.sessionId), cwd: textArgument(params.cwd), kind };
+}
+function transcriptSource(value: unknown) {
+  if (value === undefined) return undefined;
+  const { jobId, sourceSessionId } = businessArguments(value, ["jobId", "sourceSessionId"]);
+  return { jobId: textArgument(jobId), sourceSessionId: textArgument(sourceSessionId) };
 }
 
 export function workbenchRoomMethods(owner: () => Owner): [string, DesktopHostMethod][] {
@@ -53,12 +66,12 @@ export function workbenchRoomMethods(owner: () => Owner): [string, DesktopHostMe
     ];
   }
   function action(rooms: Owner, ctx: HostRequestContext, call: Parameters<Owner["workbench"]>[0]) {
-    const { webContentsId: id, frameToken, frameGeneration } = ctx.identity;
     return rooms.workbench(
       call,
       {
-        id,
-        key: JSON.stringify([id, frameToken, frameGeneration]),
+        id: ctx.identity.webContentsId,
+        key: roomWorkbenchKey(ctx.identity),
+        identity: ctx.identity,
         assertCurrent: ctx.assertCurrent,
       },
       ctx.documentSignal,
@@ -114,5 +127,66 @@ export function workbenchRoomMethods(owner: () => Owner): [string, DesktopHostMe
         decision: params.decision as ApprovalDecision,
       });
     }),
+    route(
+      "rooms/openSession",
+      ["sessionId", "cwd", "mode", "kind", "settings"],
+      (rooms, params, context) => {
+        const { kind, mode, settings } = params;
+        if (kind !== undefined && kind !== "claude-code" && kind !== "codex")
+          throw new InvalidParams("Invalid CLI kind");
+        if (mode !== "default" && mode !== "acceptEdits" && mode !== "bypassPermissions")
+          throw new InvalidParams("Invalid permission mode");
+        return action(rooms, context, {
+          op: "openSession",
+          sessionId: textArgument(params.sessionId),
+          cwd: textArgument(params.cwd),
+          mode,
+          kind,
+          settings: settings as WorkbenchRoomEdits["rooms/openSession"]["input"]["settings"],
+        });
+      },
+    ),
+    route(
+      "rooms/openLinkedSession",
+      ["sessionId", "cwd", "kind", "source"],
+      (rooms, params, context) =>
+        action(rooms, context, {
+          op: "linked",
+          ...transcriptTarget(params),
+          source: transcriptSource(params.source),
+        }),
+    ),
+    route(
+      "rooms/subscribeTranscript",
+      ["roomId", "sessionId", "cwd", "kind", "limit", "recoverySource"],
+      (rooms, params, context) => {
+        const limit = params.limit;
+        if (
+          limit !== undefined &&
+          (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > 500)
+        )
+          throw new InvalidParams("Invalid transcript history limit");
+        return action(rooms, context, {
+          op: "subscribe",
+          roomId: roomId(params),
+          ...transcriptTarget(params),
+          limit,
+          recoverySource: transcriptSource(params.recoverySource),
+        });
+      },
+    ),
+    route("rooms/unsubscribeTranscript", ["roomId"], (rooms, params, context) =>
+      action(rooms, context, { op: "unsubscribe", roomId: roomId(params) }),
+    ),
+    route(
+      "rooms/takeOverLinkedSession",
+      ["roomId", "sessionId", "cwd", "kind"],
+      (rooms, params, context) =>
+        action(rooms, context, {
+          op: "takeOver",
+          roomId: roomId(params),
+          ...transcriptTarget(params),
+        }),
+    ),
   ];
 }

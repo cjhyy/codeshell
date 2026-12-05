@@ -4,9 +4,11 @@ import { join } from "node:path";
 import { sessionsRoot } from "@cjhyy/code-shell-core";
 import type { ClaimedMobileUpload } from "@cjhyy/code-shell-server/mobile-remote";
 import type { ActivityHistoryWorker } from "../../main/activity-history-worker-client.js";
+import { RoomObservers } from "../../main/desktop-host/room-observers.js";
 import type { AuthenticatedMobileClientEvent } from "../../main/mobile-remote/handle-client-event.js";
 import type { ExternalRuntimeModelEntry } from "../../shared/external-runtime-models.js";
 import type { ReadCcRoom } from "../../shared/cc-room-reads.js";
+import type { DesktopHostIdentity } from "../../shared/desktop-host-protocol.js";
 import type { RoomHistoryRequest } from "@cjhyy/code-shell-server/mobile-remote";
 import type { PrivateHostPeer } from "../native-peer.js";
 import { roomPhoneActions } from "./phone.js";
@@ -19,33 +21,35 @@ export interface RoomHostSources {
   read: (signal: AbortSignal) => ReadCcRoom;
   models(): Promise<ExternalRuntimeModelEntry[]>;
 }
-export type RoomDesktopRequest = {
-  key: string;
-  owner: number;
-  flow: string;
-  action: WorkbenchRoomCall;
-};
 export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: RoomHostSources) {
-  const running = new AsyncLocalStorage<{ signal: AbortSignal; desktop?: RoomDesktopRequest }>();
+  const running = new AsyncLocalStorage<{
+    signal: AbortSignal;
+    workbench?: { caller: DesktopHostIdentity; action: WorkbenchRoomCall };
+  }>();
   const life = new AbortController();
+  const observations = new RoomObservers();
+  const documents = new WeakSet<AbortSignal>();
   const currentSignal = () => running.getStore()?.signal ?? life.signal;
   const owned = createOwnedRooms({
     directory: join(data, "mobile-remote"),
     sessions: sessionsRoot(),
     createAgent: sources.createAgent,
     externalRuntimeModels: sources.models,
-    confirm(approval, requester, signal) {
-      const entry = running.getStore()?.desktop;
-      if (!entry || entry.action.op !== "openSession" || entry.key !== requester.key)
+    confirm(approval, _requester, signal) {
+      const view = running.getStore()?.workbench;
+      if (view?.action.op !== "openSession")
         throw Error("Room confirmation no longer belongs to a window");
       return peer().call(
-        "rooms/confirm",
-        { flow: entry.flow, approval },
+        "rooms/confirmWorkbench",
+        { caller: view.caller, action: view.action, approval },
         AbortSignal.any([signal, currentSignal()]),
       );
     },
     emit(event) {
-      if (event.type === "room.closed") desktop.forgetRoom(event.roomId);
+      if (event.type === "room.closed") {
+        observations.ended(event.roomId);
+        desktop.forgetRoom(event.roomId);
+      }
       if (event.type === "room.message") phone.observed(event.roomId, event.msg);
       peer().notify("rooms/event", event);
     },
@@ -65,10 +69,10 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
       }),
   };
   const desktop = workbenchRoomActions(owned, () => {
-    const entry = running.getStore()?.desktop;
-    if (!entry || !(entry.action.op === "linked" || entry.action.op === "subscribe"))
+    const view = running.getStore()?.workbench;
+    if (view?.action.op !== "linked" && view?.action.op !== "subscribe")
       throw Error("No transcript observation request");
-    return peer().call("rooms/background", { flow: entry.flow }, currentSignal());
+    return peer().call("rooms/backgroundWorkbench", { caller: view.caller }, currentSignal());
   });
   const upload = (action: string, device: string, id: string, claimId?: string) =>
     peer().call<void>("rooms/upload", { action, device, id, claimId });
@@ -97,40 +101,46 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
   return {
     history,
     async workbench(
-      action: Extract<WorkbenchRoomCall, { op: "list" | "create" | "send" | "respond" }> |
-        { op: "open" | "settings" | "close" | "end"; roomId: string },
-      document: import("./workbench.js").RoomDocument,
+      action: WorkbenchRoomCall,
+      document: import("./workbench.js").RoomDocument & { identity: DesktopHostIdentity },
       signal: AbortSignal,
     ) {
       await hostRuntimePath.ready;
       const active = AbortSignal.any([signal, life.signal]);
-      const assertCurrent = () => {
-        active.throwIfAborted();
-        document.assertCurrent();
+      active.throwIfAborted();
+      document.assertCurrent();
+      if (!documents.has(signal)) {
+        const { key } = document;
+        documents.add(signal);
+        signal.addEventListener("abort", () => {
+          observations.remove(key);
+          desktop.release(key);
+        }, { once: true, signal: life.signal });
+      }
+      const invoke = async (scope: AbortSignal) => {
+        const assertCurrent = () => {
+          scope.throwIfAborted();
+          document.assertCurrent();
+        };
+        assertCurrent();
+        const workbench = { caller: document.identity, action };
+        const value = await running.run({ signal: scope, workbench }, () =>
+          desktop.run(action, { ...document, assertCurrent }),
+        );
+        assertCurrent();
+        return value;
       };
-      assertCurrent();
-      const value = await running.run({ signal: active }, () =>
-        desktop.run(action, { ...document, assertCurrent }),
-      );
-      assertCurrent();
-      return value;
+      if (action.op === "subscribe")
+        return observations.subscribe(document.key, action.roomId, (_resume, pending) =>
+          invoke(AbortSignal.any([active, pending])),
+        );
+      if (action.op === "unsubscribe") observations.remove(document.key, action.roomId);
+      return invoke(active);
     },
     async run(method: string, raw: unknown, signal: AbortSignal) {
       await hostRuntimePath.ready;
       const active = AbortSignal.any([signal, life.signal]);
       active.throwIfAborted();
-      if (method === "rooms/desktop") {
-        const entry = raw as RoomDesktopRequest;
-        if (!entry?.key || !entry.flow || !Number.isSafeInteger(entry.owner) || !entry.action)
-          throw Error("Invalid room document");
-        return running.run({ desktop: entry, signal: active }, () =>
-          desktop.run(entry.action, {
-            id: entry.owner,
-            key: entry.key,
-            assertCurrent: () => active.throwIfAborted(),
-          }),
-        );
-      }
       if (method === "rooms/phone")
         return running.run({ signal: active }, () =>
           phone.handle(raw as AuthenticatedMobileClientEvent, active),
@@ -147,7 +157,6 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
       )
         phone.presence(key);
       if (typeof key !== "string") return;
-      if (method === "rooms/release") desktop.release(key);
       if (method === "rooms/left") phone.left(key);
       if (method === "rooms/cancel") phone.cancel(key);
     },
