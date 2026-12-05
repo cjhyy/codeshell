@@ -14,8 +14,8 @@ const messages = {
     "The previous connection could not be removed. You can choose a computer again.",
   ],
   invalidPairing: [
-    "请使用桌面端「手机遥控」生成的配对链接。公网地址需要 HTTPS。",
-    "Use a pairing link from Mobile Remote on the desktop. Public addresses require HTTPS.",
+    "请使用桌面配对链接或账号页生成的 App 连接链接。公网地址需要 HTTPS。",
+    "Use a desktop pairing link or an app connection link from your account. Public addresses require HTTPS.",
   ],
   noCamera: [
     "没有相机权限，可以改为粘贴配对链接。",
@@ -46,13 +46,13 @@ const messages = {
     "Explore sample conversations and approvals without pairing.",
   ],
   demoStart: ["体验本地演示", "Try the local demo"],
-  pasteAddress: ["或粘贴配对链接 / 电脑地址", "Or paste a pairing link or computer address"],
+  pasteAddress: ["或粘贴配对链接、App 连接链接或电脑地址", "Or paste a pairing link, app connection link, or computer address"],
   pairingLink: ["配对链接", "Pairing link"],
   connect: ["连接", "Connect"],
   otherNetwork: ["电脑在其他网络？", "Computer on another network?"],
   relayInstructions: [
-    "在浏览器登录同一账号，用 Passkey 连接已开启中继的电脑。",
-    "Sign in to the same account in your browser, then use your passkey to connect to a computer with relay enabled.",
+    "在浏览器登录同一账号，选择已开启中继的电脑，用 Passkey 生成 App 连接链接。复制链接后回到此页粘贴。",
+    "Sign in to the same account in your browser, choose a computer with relay enabled, and use your passkey to generate an app connection link. Paste that link here.",
   ],
   openBrowserFailed: [
     "无法打开浏览器，请访问 codeshell.site/app。",
