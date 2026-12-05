@@ -2007,15 +2007,23 @@ export class TurnLoop {
             this.sensitiveToolResultRedactions.set(result.id, transcriptResult);
           }
 
-          this.deps.transcript.appendToolResult(
-            result.id,
-            result.toolName,
-            transcriptResult,
-            result.error,
-            result.sensitive ? undefined : result.contentBlocks,
-          );
-
-          this.config.onStream?.({ type: "tool_result", result: streamResult });
+          const timing = streamingQueue.takeTiming(result.id);
+          try {
+            this.deps.transcript.appendToolResult(
+              result.id,
+              result.toolName,
+              transcriptResult,
+              result.error,
+              result.sensitive ? undefined : result.contentBlocks,
+            );
+            if (timing && !this.deps.transcript.flushFailed?.()) timing.mark("resultCommittedAt");
+            if (this.config.onStream) {
+              this.config.onStream({ type: "tool_result", result: streamResult });
+              timing?.mark("publishedAt");
+            }
+          } finally {
+            timing?.report();
+          }
         }
         // The model facade already persisted every tool_use of the response,
         // including calls the cap dropped. Close those durably so replay and
