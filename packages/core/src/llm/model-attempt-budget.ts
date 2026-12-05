@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import { markCurrentUsageAttemptNotSent } from "../cost-ledger/context.js";
 
 export class ModelAttemptBudgetError extends Error {
@@ -14,16 +15,24 @@ export class ModelAttemptBudgetError extends Error {
 
 /** One model step owns the budget across streaming and non-streaming calls. */
 export class ModelAttemptBudget {
+  readonly logicalRequestId = randomUUID();
   private attempts: number;
   private readonly deadline: AbortSignal;
 
-  constructor(attempts: number, timeoutMs: number) {
-    this.attempts = attempts;
+  constructor(
+    private readonly maxAttempts: number,
+    timeoutMs: number,
+  ) {
+    this.attempts = maxAttempts;
     this.deadline = AbortSignal.timeout(timeoutMs);
   }
 
   get remaining(): number {
     return this.attempts;
+  }
+
+  get usedAttempts(): number {
+    return this.maxAttempts - this.attempts;
   }
 
   hasCapacity(): boolean {

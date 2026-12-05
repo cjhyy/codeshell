@@ -16,6 +16,7 @@ import {
   currentModelAttemptBudget,
   withModelAttemptBudget,
 } from "./model-attempt-budget.js";
+import { observeRequestTiming, requestTimingFetch } from "./request-timing.js";
 import { refreshOpenRouterCatalogOnMiss } from "../data/openrouter-sync.js";
 import {
   recordOwnedUsage,
@@ -82,7 +83,9 @@ export abstract class LLMClientBase {
     this.imageDetail = defaults?.imageDetail;
     this.fetch = usageTrackingFetch(
       requestBoundaryFetch(
-        modelTraceFetch(budgetedModelFetch(defaults?.fetch ?? globalThis.fetch)),
+        modelTraceFetch(
+          budgetedModelFetch(requestTimingFetch(defaults?.fetch ?? globalThis.fetch)),
+        ),
         currentUsageAttempt,
         markCurrentUsageAttemptNotSent,
       ),
@@ -101,21 +104,23 @@ export abstract class LLMClientBase {
     if (typeof original !== "function" || accountingWrappers.has(original)) return;
     const wrapped = (options: CreateMessageOptions) =>
       withModelAttemptBudget(options.attemptBudget, () =>
-        withModelTrace(
-          {
-            provider: this.provider,
-            providerKind: this.config.providerKind ?? this.provider,
-            model: this.model,
-            temperature: this.temperature,
-            maxTokens: this.maxTokens,
-            parameters: {
-              reasoning: this.config.reasoning,
-              extraBody: this.config.extraBody,
-              serviceTier: this.config.serviceTier,
+        observeRequestTiming(this.provider, options, (observed) =>
+          withModelTrace(
+            {
+              provider: this.provider,
+              providerKind: this.config.providerKind ?? this.provider,
+              model: this.model,
+              temperature: this.temperature,
+              maxTokens: this.maxTokens,
+              parameters: {
+                reasoning: this.config.reasoning,
+                extraBody: this.config.extraBody,
+                serviceTier: this.config.serviceTier,
+              },
             },
-          },
-          options,
-          () => this.withUsageAccounting(options, () => original.call(this, options)),
+            observed,
+            () => this.withUsageAccounting(observed, () => original.call(this, observed)),
+          ),
         ),
       );
     accountingWrappers.add(wrapped);
