@@ -4,6 +4,7 @@
 
 import { assistantHistoryContent } from "./assistant-history-content.js";
 import type { LLMClientBase } from "../llm/client-base.js";
+import { ModelAttemptBudget } from "../llm/model-attempt-budget.js";
 import { randomUUID } from "node:crypto";
 import {
   withModelRequestBoundary,
@@ -30,6 +31,7 @@ import {
 } from "./prompt-cache-diagnostics.js";
 
 export interface ModelCallRecordingOptions {
+  attemptBudget?: ModelAttemptBudget;
   observeDispatch?: (
     requestId: string,
     system: string,
@@ -115,6 +117,9 @@ export class ModelFacade {
     signal?: AbortSignal,
     recordingOptions?: ModelCallRecordingOptions,
   ): Promise<LLMResponse> {
+    const attemptBudget = recordingOptions?.attemptBudget;
+    attemptBudget?.assertCapacity();
+    if (attemptBudget) signal = attemptBudget.signal(signal);
     const startMs = Date.now();
     const msgCount = messages.length;
 
@@ -146,6 +151,7 @@ export class ModelFacade {
           recordingOptions?.observeDispatch?.(reqId, systemPrompt, tools, messages);
           return this.client.createMessage({
             requestBoundaryId: reqId,
+            ...(attemptBudget ? { attemptBudget, maxAttempts: attemptBudget.remaining } : {}),
             diagnosticRedactions: recordingOptions?.sensitiveToolResultRedactions,
             systemPrompt,
             messages,
@@ -185,6 +191,7 @@ export class ModelFacade {
           });
         },
       );
+      attemptBudget?.assertDeadline();
     } catch (err) {
       recordLLMError(sid, reqId, err, Date.now() - startMs);
       throw err;
@@ -230,6 +237,9 @@ export class ModelFacade {
     signal?: AbortSignal,
     recordingOptions?: ModelCallRecordingOptions,
   ): Promise<LLMResponse> {
+    const attemptBudget = recordingOptions?.attemptBudget;
+    attemptBudget?.assertCapacity();
+    if (attemptBudget) signal = attemptBudget.signal(signal);
     const startMs = Date.now();
     const msgCount = messages.length;
 
@@ -260,6 +270,7 @@ export class ModelFacade {
           recordingOptions?.observeDispatch?.(reqId, systemPrompt, tools, messages);
           return this.client.createMessage({
             requestBoundaryId: reqId,
+            ...(attemptBudget ? { attemptBudget, maxAttempts: attemptBudget.remaining } : {}),
             diagnosticRedactions: recordingOptions?.sensitiveToolResultRedactions,
             systemPrompt,
             messages,
@@ -274,6 +285,7 @@ export class ModelFacade {
           });
         },
       );
+      attemptBudget?.assertDeadline();
     } catch (err) {
       recordLLMError(sid, reqId, err, Date.now() - startMs);
       throw err;
@@ -307,6 +319,18 @@ export class ModelFacade {
 
     this.recordResponse(response);
     return response;
+  }
+
+  createAttemptBudget(): ModelAttemptBudget {
+    const configuredAttempts = this.client.retryMaxAttempts;
+    const configuredTimeout = this.client.timeout;
+    const attempts =
+      Number.isSafeInteger(configuredAttempts) && configuredAttempts > 0 ? configuredAttempts : 3;
+    const timeoutMs = Number.isFinite(configuredTimeout) ? configuredTimeout * 2 : 120_000;
+    return new ModelAttemptBudget(
+      attempts,
+      Math.min(2_147_483_647, Math.max(120_000, Math.ceil(timeoutMs))),
+    );
   }
 
   /** Optional summarize function for tool use summaries. */

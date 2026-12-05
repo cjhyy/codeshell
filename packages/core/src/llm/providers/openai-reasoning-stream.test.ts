@@ -5,6 +5,7 @@ import type { StreamEvent } from "../../types.js";
 import { ModelFacade } from "../../engine/model-facade.js";
 import { Transcript } from "../../session/transcript.js";
 import { OpenAIClient } from "./openai.js";
+import { ModelAttemptBudget } from "../model-attempt-budget.js";
 
 function send(
   res: ServerResponse,
@@ -345,6 +346,66 @@ for (const first of ["thinking", "text", "tool"] as const) {
     }
   });
 }
+
+test("unused attempts cannot restart a model step after its shared deadline expires", async () => {
+  let requests = 0;
+  const server = await fixture((_req, res) => {
+    requests += 1;
+    res.end();
+  });
+  try {
+    const facade = new ModelFacade(server.client(), Transcript.inMemory("attempt-deadline"));
+    const attemptBudget = new ModelAttemptBudget(3, 5);
+    const signal = attemptBudget.signal();
+    if (!signal.aborted) await once(signal, "abort");
+    await expect(
+      facade.callWithoutStreaming("fixture", [], [], undefined, { attemptBudget }),
+    ).rejects.toThrow("deadline expired");
+    expect(attemptBudget.remaining).toBe(3);
+    expect(requests).toBe(0);
+  } finally {
+    await server.close();
+  }
+});
+
+test("streaming and fallback share the same physical attempt budget", async () => {
+  let requests = 0;
+  const server = await fixture(async (_req, res) => {
+    if (++requests === 1) {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      send(res, { content: "partial" });
+      await Bun.sleep(25);
+      res.destroy();
+      return;
+    }
+    res.writeHead(503, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: { message: "replacement unavailable" } }));
+  });
+  try {
+    const facade = new ModelFacade(
+      server.client("openai", 3),
+      Transcript.inMemory("attempt-budget"),
+    );
+    const attemptBudget = facade.createAttemptBudget();
+    const recording = { attemptBudget };
+    const events: StreamEvent[] = [];
+    await expect(
+      facade.call("fixture", [], [], (event) => events.push(event), undefined, recording),
+    ).rejects.toThrow();
+    expect(events).toContainEqual(expect.objectContaining({ type: "text_delta", text: "partial" }));
+    expect(attemptBudget.remaining).toBe(2);
+    await expect(
+      facade.callWithoutStreaming("fixture", [], [], undefined, recording),
+    ).rejects.toThrow();
+    expect(attemptBudget.remaining).toBe(0);
+    await expect(
+      facade.callWithoutStreaming("fixture", [], [], undefined, recording),
+    ).rejects.toThrow("attempt budget exhausted");
+    expect(requests).toBe(3);
+  } finally {
+    await server.close();
+  }
+});
 
 test("still retries transient stream errors before the first visible delta", async () => {
   let requests = 0;
