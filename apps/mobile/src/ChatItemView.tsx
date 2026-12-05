@@ -2,6 +2,7 @@ import { memo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { ChatItem } from "@codeshell/web/lib/streamReducer";
 import { colors, ui } from "./theme";
+import { MarkdownBody } from "./MarkdownBody";
 
 const TOOL_RESULT_PREVIEW = 600;
 
@@ -84,11 +85,7 @@ export const ChatItemView = memo(function ChatItemView({ item }: { item: ChatIte
         <View style={styles.block}>
           {item.agentId ? <Text style={styles.agentTag}>子任务</Text> : null}
           {item.reasoning ? <Reasoning text={item.reasoning} /> : null}
-          {item.text ? (
-            <Text style={ui.text} selectable>
-              {item.text}
-            </Text>
-          ) : null}
+          {item.text ? <MarkdownBody text={item.text} done={item.done} /> : null}
         </View>
       );
     case "tool":

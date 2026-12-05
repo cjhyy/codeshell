@@ -21,6 +21,8 @@ try {
   const events = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const uploaded = [];
+  const externalRequests = [];
+  let stream;
   const fixtureImage = Buffer.concat([
     Buffer.from("89504e470d0a1a0a", "hex"),
     Buffer.alloc(300_000, 21),
@@ -28,7 +30,10 @@ try {
   await page.route("**/*", (route) => {
     const request = route.request();
     const target = new URL(request.url());
-    if (target.origin !== url.origin) return route.abort();
+    if (target.origin !== url.origin) {
+      externalRequests.push(target.origin);
+      return route.abort();
+    }
     if (target.pathname.startsWith("/api/mobile/uploads/") && request.method() === "PUT") {
       const id = target.pathname.split("/").at(-1);
       uploaded.push({ id, bytes: request.postDataBuffer() });
@@ -39,6 +44,7 @@ try {
   let tickets = 0;
   await page.routeWebSocket("**/ws", (ws) => {
     const send = (frame) => ws.send(JSON.stringify(frame));
+    stream = (seq, event) => send({ type: "session.stream", sessionId: "book", seq, event });
     ws.onMessage((data) => {
       const frame = JSON.parse(data);
       events.push(frame);
@@ -147,9 +153,41 @@ try {
     { id: "image-ticket-1", bytes: fixtureImage },
     { id: "image-ticket-2", bytes: fixtureImage },
   ]);
+  assert.equal(typeof stream, "function");
+  stream(1, { type: "stream_request_start", turnNumber: 1 });
+  stream(2, { type: "text_delta", text: "## 正在整理 Markdown\n\n**中文** 与 English" });
+  await page.getByRole("heading", { name: "正在整理 Markdown" }).waitFor();
+  const longLine = "const longLine = " + JSON.stringify("mixed 中文 text ".repeat(24)) + ";";
+  stream(3, {
+    type: "text_delta",
+    text:
+      "\n\n```ts\n" +
+      longLine +
+      "\n```\n\n" +
+      "| 项目 | Status | 数量 |\n| --- | --- | ---: |\n| 测试 | Ready | 3 |\n\n" +
+      "[公开文档](https://example.test/) [不安全链接](javascript:alert(1))\n\n" +
+      "![外部图像](https://example.test/pixel.png)",
+  });
+  const code = page.getByLabel("代码块");
+  const table = page.getByLabel("表格");
+  await code.getByText(longLine, { exact: true }).waitFor();
+  await table.getByText("Ready", { exact: true }).waitFor();
+  assert.ok(await code.evaluate((el) => el.scrollWidth > el.clientWidth));
+  assert.ok(await table.evaluate((el) => el.scrollWidth > el.clientWidth));
+  assert.equal(
+    await code
+      .getByText(longLine, { exact: true })
+      .evaluate((el) => getComputedStyle(el).userSelect),
+    "text",
+  );
+  await page.getByRole("link", { name: "公开文档" }).waitFor();
+  assert.equal(await page.getByRole("link", { name: "不安全链接" }).count(), 0);
+  stream(4, { type: "turn_complete", reason: "completed" });
+  await page.getByRole("heading", { name: "正在整理 Markdown" }).waitFor();
+  assert.deepEqual(externalRequests, []);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: phone sent model and permissions, cancelled bypass, and retried an expired image upload.",
+    "PASS: phone sent model and permissions, cancelled bypass, and retried an expired image upload, and rendered streaming Markdown.",
   );
 } finally {
   await browser.close();

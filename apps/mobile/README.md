@@ -9,8 +9,8 @@ the platform glue (`src/platform.ts`) live here.
 Version 1.0.1. LAN pairing, session list, history, new chat,
 streamed replies, tool cards, approvals / AskUser options, stop, reconnect and
 resume after restart. Add images from Photos or Files. Each turn supports up to
-four images, with a 10 MiB limit per image and a 20 MiB total. Markdown rendering,
-in-app relay, push notifications, and Panels remain in the mobile roadmap. The connection screen can open the account workbench in the system browser for Passkey-based relay.
+four images, with a 10 MiB limit per image and a 20 MiB total. Assistant replies render Markdown with selectable text, code blocks, and tables.
+In-app relay, push notifications, and Panels remain in the mobile roadmap. The connection screen can open the account workbench in the system browser for Passkey-based relay.
 
 ## Layout
 
