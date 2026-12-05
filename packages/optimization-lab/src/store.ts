@@ -92,7 +92,7 @@ const StateSchema = z
     grantRevision: z.number().int().nonnegative().safe(),
     controlRevision: z.number().int().nonnegative().safe(),
     stopRequested: z.boolean(),
-    data: z.record(z.unknown()),
+    data: z.record(z.string(), z.unknown()),
   })
   .strict();
 export interface ExperimentSnapshot {

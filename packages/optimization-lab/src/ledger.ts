@@ -133,7 +133,7 @@ const EventSchema = z
     operationId: identity.nullable(),
     attemptId: identity.nullable(),
     role: RoleSchema.nullable(),
-    payload: z.record(z.unknown()),
+    payload: z.record(z.string(), z.unknown()),
     previousHash: z
       .string()
       .regex(/^[a-f0-9]{64}$/)
