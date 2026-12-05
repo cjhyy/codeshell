@@ -266,6 +266,12 @@ export const agentToolDef: ToolDefinition = {
         type: "number",
         description: "Maximum turns for the sub-agent (default: 15)",
       },
+      background_behavior: {
+        type: "string",
+        enum: ["observe_only"],
+        description:
+          "For run_in_background=true, record the result for WaitBackground without an automatic follow-up.",
+      },
       run_in_background: {
         type: "boolean",
         description:
@@ -445,6 +451,10 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
 
   const maxTurns = (args.max_turns as number) || overrides.maxTurns || 15;
   const runInBackground = args.run_in_background === true;
+  const observeOnly = args.background_behavior === "observe_only";
+  if (observeOnly && (!runInBackground || !ctx?.sessionId)) {
+    return "Error: Agent background_behavior=observe_only requires run_in_background=true and an owning session.";
+  }
   const agentId = nanoid(8);
   const parentStream = spawner.parentStream;
   const continuation: SubAgentContinuation | undefined = ctx.sessionId
@@ -493,6 +503,7 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
       // Tag with the spawning session so the parent Engine.run waits only on
       // its own background agents (hasRunningForSession).
       sessionId: ctx?.sessionId,
+      ...(observeOnly ? { observeOnly } : {}),
       childSessionId: agentId,
       runtimeGeneration,
       progress: progressTracker.current(),
@@ -592,8 +603,8 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
           return;
         }
         const transitioned = liveLease
-          ? asyncAgentRegistry.completeTerminal(agentId, "completed", liveLease)
-          : (asyncAgentRegistry.markCompleted(agentId), true);
+          ? asyncAgentRegistry.completeTerminal(agentId, "completed", liveLease, text)
+          : (asyncAgentRegistry.markCompleted(agentId, text), true);
         if (!transitioned) return;
         // External-readable copy of the result (tail / cross-session history).
         // Best-effort; never blocks the completion path.
@@ -610,7 +621,7 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
         // missing-session branch is only reachable from ad-hoc tool calls
         // outside Engine.run() (notably tests) — we log and drop rather
         // than crash the agent path.
-        if (ctx?.sessionId) {
+        if (ctx?.sessionId && !observeOnly) {
           notificationQueue.enqueue(
             {
               agentId,
@@ -622,7 +633,7 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
             },
             ctx.sessionId,
           );
-        } else {
+        } else if (!ctx?.sessionId) {
           logger.warn("agent_completion_without_session", {
             agentId,
             name,
@@ -670,8 +681,8 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
           return;
         }
         const transitioned = liveLease
-          ? asyncAgentRegistry.completeTerminal(agentId, "failed", liveLease)
-          : (asyncAgentRegistry.markFailed(agentId), true);
+          ? asyncAgentRegistry.completeTerminal(agentId, "failed", liveLease, err.message)
+          : (asyncAgentRegistry.markFailed(agentId, err.message), true);
         if (!transitioned) return;
         void writeAgentOutputFile(agentId, {
           status: "failed",
@@ -680,7 +691,7 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
           name,
           onError: (m, meta) => logger.warn(m, meta),
         });
-        if (ctx?.sessionId) {
+        if (ctx?.sessionId && !observeOnly) {
           notificationQueue.enqueue(
             {
               agentId,
@@ -692,7 +703,7 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
             },
             ctx.sessionId,
           );
-        } else {
+        } else if (!ctx?.sessionId) {
           logger.warn("agent_completion_without_session", {
             agentId,
             name,
@@ -711,7 +722,7 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
     // Mark the foreground completion as waiting for this child's notification.
     // The Engine consumes the marker only after the whole tool batch finishes,
     // and suppresses it for headless/sub-agent runs that cannot be woken later.
-    ctx.runYield?.request("background_notification");
+    if (!observeOnly) ctx.runYield?.request("background_notification");
     const workRef = asyncAgentRegistry.waitRef(agentId, ctx.sessionId);
     return [
       `Async agent launched successfully.`,
@@ -720,8 +731,12 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
       `description: ${description}`,
       ``,
       agentFollowUpHint(agentId),
-      `The agent is working in the background. You will be notified automatically when it completes.`,
-      `Briefly tell the user what you launched and end your response. Do not generate any other text — agent results will arrive in a subsequent message.`,
+      ...(observeOnly
+        ? ["Continue with independent work or use WaitBackground with the work_ref."]
+        : [
+            "The agent is working in the background. You will be notified automatically when it completes.",
+            "Briefly tell the user what you launched and end your response. Do not generate any other text — agent results will arrive in a subsequent message.",
+          ]),
       `If you need to stop it: AgentCancel(agent_id="${agentId}").`,
     ].join("\n");
   }
@@ -1315,7 +1330,13 @@ export async function agentStatusTool(
     `description: ${e.description}`,
     `duration: ${dur.toFixed(1)}s`,
   ];
-  if (e.status === "completed") {
+  if (e.observeOnly && e.status !== "running" && e.status !== "cancelling") {
+    const ref = asyncAgentRegistry.waitRef(agentId, e.sessionId);
+    const receipt =
+      ref && e.sessionId ? notificationQueue.observedResult(e.sessionId, ref)?.payload : undefined;
+    const result = receipt?.finalText ?? receipt?.error;
+    if (result) lines.push("", result);
+  } else if (e.status === "completed") {
     lines.push(
       "",
       "(completed — result was delivered to the conversation when the agent finished)",

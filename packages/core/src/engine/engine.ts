@@ -1269,6 +1269,10 @@ export class Engine {
     this.config.injectCredentialToBrowser = fn;
   }
 
+  allowsBackgroundReadiness(cwd: string): boolean {
+    return this.runEnvironmentResolver.allowsBackgroundReadiness(cwd);
+  }
+
   /**
    * Whether this engine runs unattended (no interactive human). Used by the
    * in-process AgentServer to decide whether to wire an interactive askUser.

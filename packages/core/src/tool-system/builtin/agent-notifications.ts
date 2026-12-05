@@ -18,6 +18,7 @@ import {
 import { logger } from "../../logging/logger.js";
 import type { BackgroundAgentCompletedEvent, StreamEvent } from "../../types.js";
 import { mutateJsonFile } from "../../utils/file-mutex.js";
+import { readBackgroundWaitRef } from "../../runtime/background-wait.js";
 
 export type NotificationAuthority = "user" | "agent" | "system" | "policy";
 
@@ -29,7 +30,7 @@ export interface NotificationEndpoint {
 
 export type DirectionDelivery = "next-safe-point" | "interrupt-and-redrive";
 export type ProgressDelivery = "observe-only";
-export type ResultDelivery = "idle-drain";
+export type ResultDelivery = "idle-drain" | "observe-only";
 
 export type AgentProgressPhase =
   | "starting"
@@ -69,6 +70,7 @@ export interface ProgressPayload {
 
 export interface ResultPayload {
   workId: string;
+  workRef?: string;
   name?: string;
   description: string;
   status: "completed" | "failed" | "cancelled";
@@ -254,6 +256,8 @@ export type NotificationItem = {
   name?: string;
   description: string;
   status: "completed" | "failed" | "cancelled";
+  delivery?: ResultDelivery;
+  workRef?: string;
   workKind?: "agent" | "shell" | "video" | "cc";
   command?: string;
   exitCode?: number;
@@ -274,6 +278,7 @@ type Listener = () => void;
 const EMPTY: readonly NotificationEnvelope[] = Object.freeze([]);
 const PERSISTENCE_SCHEMA_VERSION = 1;
 const MAX_PERSISTED_BYTES = 16 * 1024 * 1024;
+const MAX_OBSERVED_RESULTS = 64;
 
 interface PersistedNotificationResults {
   schemaVersion: typeof PERSISTENCE_SCHEMA_VERSION;
@@ -323,6 +328,7 @@ function isResultPayload(value: unknown): value is ResultPayload {
     return false;
   }
   if (!Number.isFinite(value.finishedAt)) return false;
+  if (value.workRef !== undefined && typeof value.workRef !== "string") return false;
   if (
     !isOptionalString(value.name) ||
     !isOptionalString(value.finalText) ||
@@ -353,12 +359,34 @@ function isResultPayload(value: unknown): value is ResultPayload {
   );
 }
 
+function validObservedResult(payload: ResultPayload): boolean {
+  if (!payload.workRef || payload.workRef.length > 750) return false;
+  const target = readBackgroundWaitRef(payload.workRef);
+  const kind = { shell: "shell", agent: "subagent", video: "job", cc: "job" } as const;
+  return target?.id === payload.workId && target.kind === kind[payload.workKind];
+}
+
+function isWakeableResult(item: NotificationEnvelope): item is ResultEnvelope {
+  return item.kind === "result" && item.delivery === "idle-drain";
+}
+
+function retainObservedTail<T extends NotificationEnvelope>(items: T[]): T[] {
+  const observed = items.filter(
+    (item) => item.kind === "result" && item.delivery === "observe-only",
+  );
+  if (observed.length <= MAX_OBSERVED_RESULTS) return items;
+  const retained = new Set(observed.slice(-MAX_OBSERVED_RESULTS));
+  return items.filter(
+    (item) => item.kind !== "result" || item.delivery !== "observe-only" || retained.has(item),
+  );
+}
+
 function isPersistedResultEnvelope(value: unknown): value is ResultEnvelope {
   if (!isRecord(value)) return false;
   if (
     value.schemaVersion !== 1 ||
     value.kind !== "result" ||
-    value.delivery !== "idle-drain" ||
+    (value.delivery !== "idle-drain" && value.delivery !== "observe-only") ||
     !isValidSessionId(value.id) ||
     !isEndpoint(value.from) ||
     !isEndpoint(value.to) ||
@@ -369,6 +397,7 @@ function isPersistedResultEnvelope(value: unknown): value is ResultEnvelope {
   ) {
     return false;
   }
+  if (value.delivery === "observe-only" && !validObservedResult(value.payload)) return false;
   if (value.teamId !== undefined || !isOptionalString(value.correlationId)) return false;
   return (
     value.runtimeGeneration === undefined ||
@@ -420,9 +449,10 @@ function legacyItemToDraft(item: NotificationItem, sessionId: string): ResultEnv
       authority,
     },
     to: { sessionId, authority: "system" },
-    delivery: "idle-drain",
+    delivery: item.delivery ?? "idle-drain",
     payload: {
       workId: item.agentId,
+      ...(item.workRef ? { workRef: item.workRef } : {}),
       ...(item.name !== undefined ? { name: item.name } : {}),
       description: item.description,
       status: item.status,
@@ -509,7 +539,7 @@ export class NotificationQueue {
     for (const sessionId of this.persistence?.listSessionIds?.() ?? []) {
       if (!isValidSessionId(sessionId) || this.restoredSessions.has(sessionId)) continue;
       this.restorePersistedSession(sessionId);
-      if (this.resultSnapshot(sessionId).length > 0) restored.push(sessionId);
+      if (this.hasWakeableResults(sessionId)) restored.push(sessionId);
     }
     return restored;
   }
@@ -606,7 +636,7 @@ export class NotificationQueue {
     ]);
     const restored = valid.filter((item) => !ids.has(item.id));
     if (restored.length === 0) return 0;
-    this.buckets.set(sessionId, [...restored, ...bucket]);
+    this.buckets.set(sessionId, retainObservedTail([...restored, ...bucket]));
     for (const envelope of restored) this.reseedSequence(envelope);
     this.notify();
     return restored.length;
@@ -639,6 +669,14 @@ export class NotificationQueue {
     }
     if (!isStrictDirectionDraft(draft)) {
       logger.warn("notification_queue.invalid_direction_draft");
+      return undefined;
+    }
+    if (
+      draft.kind === "result" &&
+      draft.delivery === "observe-only" &&
+      !validObservedResult(draft.payload)
+    ) {
+      logger.warn("notification_queue.invalid_observed_result");
       return undefined;
     }
 
@@ -689,7 +727,12 @@ export class NotificationQueue {
       this.sequenceRoutes.delete(oldest);
       this.sequences.delete(oldest);
     }
-    this.buckets.set(envelope.to.sessionId, [...next, envelope]);
+    this.buckets.set(
+      envelope.to.sessionId,
+      envelope.kind === "result" && envelope.delivery === "observe-only"
+        ? retainObservedTail([...next, envelope])
+        : [...next, envelope],
+    );
     if (envelope.kind === "result") {
       this.persistAddedResults(envelope.to.sessionId, [envelope]);
     }
@@ -708,6 +751,25 @@ export class NotificationQueue {
     this.restorePersistedSession(sessionId);
     return this.buckets.get(sessionId) ?? EMPTY;
   };
+
+  hasWakeableResults(sessionId: string): boolean {
+    return this.getSnapshot(sessionId).some(isWakeableResult);
+  }
+
+  hasPendingDelivery(sessionId: string): boolean {
+    return this.getSnapshot(sessionId).some(
+      (item) => item.kind !== "result" || item.delivery === "idle-drain",
+    );
+  }
+
+  observedResult(sessionId: string, workRef: string): ResultEnvelope | undefined {
+    return this.getSnapshot(sessionId).find(
+      (item): item is ResultEnvelope =>
+        item.kind === "result" &&
+        item.delivery === "observe-only" &&
+        item.payload.workRef === workRef,
+    );
+  }
 
   drain(
     sessionId: string,
@@ -735,9 +797,9 @@ export class NotificationQueue {
     return drained;
   }
 
-  /** Compatibility consumer: only terminal results, never direction/progress. */
+  /** Compatibility consumer for results that may be delivered to the model. */
   drainAll(sessionId: string): ResultEnvelope[] {
-    return this.drain(sessionId, (item) => item.kind === "result") as ResultEnvelope[];
+    return this.drain(sessionId, isWakeableResult) as ResultEnvelope[];
   }
 
   /**
@@ -749,9 +811,9 @@ export class NotificationQueue {
     if (!isValidSessionId(sessionId) || this.resultClaims.has(sessionId)) return undefined;
     this.restorePersistedSession(sessionId);
     const bucket = this.buckets.get(sessionId) ?? [];
-    const results = bucket.filter((item): item is ResultEnvelope => item.kind === "result");
+    const results = bucket.filter(isWakeableResult);
     if (results.length === 0) return undefined;
-    const retained = bucket.filter((item) => item.kind !== "result");
+    const retained = bucket.filter((item) => !isWakeableResult(item));
     if (retained.length) this.buckets.set(sessionId, retained);
     else this.buckets.delete(sessionId);
     const claim: NotificationResultClaim = {
@@ -796,7 +858,7 @@ export class NotificationQueue {
       (item) => item.kind === "result" && item.to.sessionId === sessionId && !ids.has(item.id),
     );
     if (restored.length === 0) return 0;
-    this.buckets.set(sessionId, [...restored, ...bucket]);
+    this.buckets.set(sessionId, retainObservedTail([...restored, ...bucket]));
     for (const envelope of restored) this.reseedSequence(envelope);
     this.persistAddedResults(sessionId, restored);
     this.notify();
@@ -867,12 +929,6 @@ export class NotificationQueue {
     this.notify();
   }
 
-  private resultSnapshot(sessionId: string): ResultEnvelope[] {
-    return (this.buckets.get(sessionId) ?? []).filter(
-      (item): item is ResultEnvelope => item.kind === "result",
-    );
-  }
-
   private persistAddedResults(sessionId: string, results: readonly ResultEnvelope[]): void {
     if (results.length === 0) return;
     const file = this.persistence?.fileForSession(sessionId) ?? null;
@@ -889,7 +945,7 @@ export class NotificationQueue {
         // Always return the validated state: parse may have quarantined a
         // mixed-validity file, in which case even a duplicate add must reseed
         // the active path with the valid rows.
-        return merged;
+        return retainObservedTail(merged);
       });
     } catch (error) {
       logger.error("notification_queue.persistence_write_failed", {

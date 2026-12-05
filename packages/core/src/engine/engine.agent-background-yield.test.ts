@@ -41,7 +41,12 @@ async function until(predicate: () => boolean): Promise<void> {
   }
 }
 
-function harness(options: { explicit: boolean; headless?: boolean; mixedBatch?: boolean }) {
+function harness(options: {
+  explicit: boolean;
+  headless?: boolean;
+  mixedBatch?: boolean;
+  observeOnly?: boolean;
+}) {
   const directory = mkdtempSync(join(tmpdir(), "agent-background-yield-"));
   const provider = `agent-background-yield-${++providerSequence}`;
   let launched = false;
@@ -71,6 +76,7 @@ function harness(options: { explicit: boolean; headless?: boolean; mixedBatch?: 
               prompt: "Read the document",
               description: "Read document",
               ...(options.explicit ? { run_in_background: true } : {}),
+              ...(options.observeOnly ? { background_behavior: "observe_only" } : {}),
             },
           },
         ];
@@ -164,6 +170,29 @@ function harness(options: { explicit: boolean; headless?: boolean; mixedBatch?: 
 }
 
 describe("Agent background completion boundaries", () => {
+  test("an observed Agent lets its parent proceed and keeps one receipt outside model delivery", async () => {
+    const h = harness({ explicit: true, observeOnly: true });
+    try {
+      const run = await h.engine.run("Launch an independent check", {
+        onStream: (event) => h.events.push(event),
+      });
+      expect(h.mainRequests()).toBe(2);
+      expect(run.text).toContain("still running");
+      const [child] = asyncAgentRegistry.listForSession(run.sessionId);
+      const ref = asyncAgentRegistry.waitRef(child!.agentId, run.sessionId)!;
+      h.finish(FINAL_RESULT);
+      await until(() => notificationQueue.observedResult(run.sessionId, ref) !== undefined);
+      expect(notificationQueue.observedResult(run.sessionId, ref)).toMatchObject({
+        payload: { workKind: "agent", status: "completed", finalText: FINAL_RESULT },
+      });
+      expect(notificationQueue.getSnapshot(run.sessionId)).toHaveLength(1);
+      expect(notificationQueue.hasWakeableResults(run.sessionId)).toBe(false);
+      expect(notificationQueue.drainAll(run.sessionId)).toEqual([]);
+    } finally {
+      await h.close();
+    }
+  });
+
   for (const explicit of [false, true]) {
     test(`${explicit ? "explicit background" : "automatic timeout"} waits first and completes only after the result notification`, async () => {
       const h = harness({ explicit });

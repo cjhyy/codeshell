@@ -52,6 +52,25 @@ async function until(pred: () => boolean, timeoutMs = 3000): Promise<void> {
 }
 
 describe("GenerateVideo", () => {
+  test("observed video receipts bind to the exact local job and stay out of automatic delivery", async () => {
+    __setVideoProviderForTests(new FakeVideoProvider({ succeedAfterPolls: 1, bytes: "MP4DATA" }));
+    const started = await generateVideoTool(
+      { prompt: "local test video", pollIntervalMs: 10, background_behavior: "observe_only" },
+      ctx(),
+    );
+    const reference = /^work_ref: (\S+)$/m.exec(started)?.[1];
+    expect(reference).toBeDefined();
+    await until(() => notificationQueue.observedResult("s-vid", reference!) !== undefined);
+    const receipt = notificationQueue.observedResult("s-vid", reference!)?.payload;
+    expect(receipt).toMatchObject({ workKind: "video", status: "completed" });
+    const [job] = backgroundJobRegistry.listForSession("s-vid");
+    expect(receipt?.workId).toBe(job?.jobId);
+    expect(receipt?.finalText).toContain(".code-shell/generated_videos/");
+    expect(notificationQueue.getSnapshot("s-vid")).toHaveLength(1);
+    expect(notificationQueue.hasPendingDelivery("s-vid")).toBe(false);
+    expect(notificationQueue.drainAll("s-vid")).toEqual([]);
+  });
+
   test("returns immediately with a job handle, polls in background, writes file + notifies", async () => {
     // Inject a fake provider that succeeds on the 2nd poll. Tiny poll interval.
     __setVideoProviderForTests(new FakeVideoProvider({ succeedAfterPolls: 1, bytes: "MP4DATA" }));
