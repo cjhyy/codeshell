@@ -23,6 +23,7 @@ import { ApprovalCard } from "./ApprovalCard";
 import { RoomApprovalInbox } from "./RoomApprovalInbox";
 import { MobileMessageDraft } from "./message-draft";
 import { ChatSettings } from "./ChatSettings";
+import { ImageAttachments } from "./ImageAttachments";
 import { colors, ui } from "./theme";
 
 const STATUS_LABEL: Record<RemoteApp["status"], string> = {
@@ -78,6 +79,12 @@ function PhoneWorkspace({
     copiedText?: string;
   }>();
   const drafts = useRef(new Map<string, MobileMessageDraft>());
+  useEffect(() => {
+    const activeDrafts = drafts.current;
+    return () => {
+      for (const draft of activeDrafts.values()) draft.dispose();
+    };
+  }, []);
   const [, refreshDraft] = useReducer((revision: number) => revision + 1, 0);
   const view = selection ? "chat" : "sessions";
   const sessionId = selection?.id ?? app.activeSessionId;
@@ -349,6 +356,7 @@ function ChatView({
   const list = useRef<FlatList>(null);
   const atBottom = useRef(true);
   const { text: draft, sending } = composer;
+  const hasInput = Boolean(draft.trim() || composer.attachments.length);
   const running = app.chat.run === "running" || app.chat.run === "waiting";
   const approvals = app.approvals.filter(
     (a) => !a.sessionId || !app.activeSessionId || a.sessionId === app.activeSessionId,
@@ -480,6 +488,13 @@ function ChatView({
           onNewNativeSession={onNewNativeSession}
         />
       )}
+      {onNewNativeSession && (
+        <ImageAttachments
+          draft={composer}
+          online={app.status === "online"}
+          onChange={refreshDraft}
+        />
+      )}
       <View style={[styles.composer, { paddingBottom: Math.max(bottomInset, 8) }]}>
         <TextInput
           style={[ui.input, styles.composerInput]}
@@ -493,7 +508,7 @@ function ChatView({
           multiline
           accessibilityLabel="消息输入框"
         />
-        {running && !draft.trim() ? (
+        {running && !hasInput ? (
           <Pressable
             style={[ui.button, styles.sendButton, { backgroundColor: colors.err }]}
             onPress={app.stopRun}
@@ -505,10 +520,10 @@ function ChatView({
             style={[
               ui.button,
               styles.sendButton,
-              (!draft.trim() || app.status !== "online") && { opacity: 0.5 },
+              (!hasInput || app.status !== "online") && { opacity: 0.5 },
             ]}
             onPress={send}
-            disabled={!draft.trim() || app.status !== "online" || sending}
+            disabled={!hasInput || app.status !== "online" || sending}
             accessibilityLabel="发送"
           >
             <Text style={ui.buttonText}>{sending ? "…" : "发送"}</Text>
