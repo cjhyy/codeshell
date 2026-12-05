@@ -129,3 +129,99 @@ test("hand off the original composer to its own Host draft without clearing newe
   expect(draft.reconcile(app, "A")).toBe(false);
   expect(draft.text).toBe("new message");
 });
+
+test("an uncertain receipt retries the original model and permissions", async () => {
+  const draft = new MobileMessageDraft();
+  draft.edit("continue");
+  draft.model = { kind: "native", id: "local-text", label: "Local text" };
+  await draft.send(
+    async (input) => {
+      expect(input.nativeConnectionId).toBe("local-text");
+      expect(input.permissionMode).toBe("acceptEdits");
+      input.onUncertain?.("original-intent");
+      return false;
+    },
+    "A",
+    refresh,
+    "acceptEdits",
+  );
+  expect(draft.deliveryUncertain).toBe(true);
+  draft.model = { kind: "external", id: "codex/model", label: "Codex" };
+  await draft.send(
+    async (input) => {
+      expect(input.clientMessageId).toBe("original-intent");
+      expect(input.nativeConnectionId).toBe("local-text");
+      expect(input.modelKey).toBeUndefined();
+      expect(input.permissionMode).toBe("acceptEdits");
+      return true;
+    },
+    "A",
+    refresh,
+    "default",
+  );
+  expect(draft.deliveryUncertain).toBe(false);
+});
+
+test("image-only drafts retain files after rejection and release them on acceptance", async () => {
+  const draft = new MobileMessageDraft();
+  let disposed = 0;
+  const image = {
+    clientId: "picture",
+    file: new File([new Uint8Array([1, 2, 3])], "phone.png", { type: "image/png" }),
+    dispose: () => {
+      disposed++;
+    },
+  };
+  draft.addImages([image]);
+  await draft.send(
+    async (input) => {
+      expect(input.text).toBe("");
+      expect(input.attachments[0]).toBe(image);
+      return false;
+    },
+    "A",
+    refresh,
+  );
+  expect(draft.attachments).toEqual([image]);
+  expect(disposed).toBe(0);
+  await draft.send(
+    async (input) => {
+      expect(input.attachments[0]).toBe(image);
+      return true;
+    },
+    "A",
+    refresh,
+  );
+  expect(draft.attachments).toEqual([]);
+  expect(disposed).toBe(1);
+});
+
+test("a CLI draft identifies its bound room on the shared send path", async () => {
+  const draft = new MobileMessageDraft();
+  draft.edit("continue the external transcript");
+  await draft.send(
+    async (input) => {
+      expect(input.expectedRoomId).toBe("codex-room");
+      expect(input.expectedSessionId).toBeUndefined();
+      input.onUncertain?.("room-message-1");
+      return false;
+    },
+    "codex-room",
+    refresh,
+    "default",
+    "room",
+  );
+  expect(draft.deliveryUncertain).toBe(true);
+  await draft.send(
+    async (input) => {
+      expect(input.expectedRoomId).toBe("codex-room");
+      expect(input.clientMessageId).toBe("room-message-1");
+      return true;
+    },
+    "codex-room",
+    refresh,
+    "default",
+    "room",
+  );
+  expect(draft.text).toBe("");
+});

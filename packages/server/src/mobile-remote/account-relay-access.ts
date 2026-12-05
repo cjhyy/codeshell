@@ -73,6 +73,7 @@ interface AccountAccess {
 }
 
 export interface CapturedAccountRelayAccess {
+  clientKind?: "native-app";
   deviceId: string;
   isAuthorized: () => boolean;
   /** Existing owner-scoped capabilities follow fresh grants for the same UV authority. */
@@ -312,6 +313,7 @@ export class AccountRelayAccessGate {
       return;
     }
     return {
+      ...(grant.clientKind ? { clientKind: grant.clientKind } : {}),
       deviceId: grant.principal.deviceId,
       isAuthorized,
       isCapabilityAuthorized: () => this.principalCurrent(grant.principal),
@@ -326,6 +328,7 @@ export class AccountRelayAccessGate {
     const grant = token && this.grants.get(token);
     if (!access || !grant || !access.isAuthorized()) return;
     return {
+      ...(grant.clientKind ? { clientKind: grant.clientKind } : {}),
       deviceId: grant.principal.deviceId,
       secretHash: grant.principal.secretHash,
       expiresAt: grant.expiresAt,

@@ -7,7 +7,7 @@ import { prepareAgentRunMetadata } from "../agent-run-metadata.js";
 import type { SessionCwdIndexEntry } from "../session-cwd-index.js";
 import { MobileExternalRuntimeCommands } from "./external-runtime-commands.js";
 import { MobileNativeSubmissions } from "./native-submissions.js";
-import { prepareMobileNativeModel } from "./native-model.js";
+import { answerMobileModelCatalog, prepareMobileNativeModel } from "./native-model.js";
 import { BUILTIN_CATALOG, createWorkspaceContext } from "@cjhyy/code-shell-core/internal";
 import { MobilePermissionModes } from "./permission-modes.js";
 import { fenceMobileRunAdmissionsOnStop } from "./run-admission.js";
@@ -1589,4 +1589,46 @@ test("a paired cold Goal read rechecks the original viewer before delivering its
       message: "Viewer left",
     },
   ]);
+});
+
+test("native model catalogs only read the selected Session's configuration", async () => {
+  const h = nativeModelHarness();
+  let authorized = true;
+  h.ctx.remote.hasAuthenticatedViewer = () => true;
+  h.ctx.remote.sendToViewer = (_viewer, reply) => {
+    h.replies.push(reply);
+  };
+  h.ctx.externalCommands!.authorizeNative = async (viewer, device, sessionId) => {
+    expect([viewer, device, sessionId]).toEqual(["tab", "phone-1", "session-1"]);
+    if (!authorized) throw new Error("retired viewer");
+    return h.authority;
+  };
+  const event = {
+    type: "runtime.models" as const,
+    requestId: "list-1",
+    viewerId: "tab",
+    deviceId: "phone-1",
+    sessionId: "session-1",
+  };
+  const reads: string[] = [];
+  const read = (_id: string, cwd: string) => {
+    reads.push(cwd);
+    return h.config;
+  };
+  await answerMobileModelCatalog(h.ctx, event, read);
+  expect(h.replies).toEqual([
+    {
+      type: "runtime.models.ok",
+      requestId: "list-1",
+      models: [],
+      nativeCatalog: {
+        sessionId: "session-1",
+        connections: [{ id: "native-text", label: "custom-owned-model" }],
+      },
+    },
+  ]);
+  authorized = false;
+  await answerMobileModelCatalog(h.ctx, { ...event, requestId: "list-2" }, read);
+  expect(h.replies.at(-1)).toEqual({ type: "runtime.models.ok", requestId: "list-2", models: [] });
+  expect(reads).toEqual(["/worktree"]);
 });

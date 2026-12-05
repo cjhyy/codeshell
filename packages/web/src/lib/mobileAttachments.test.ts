@@ -114,3 +114,44 @@ describe("prepareMobileAttachments", () => {
     ).rejects.toThrow(/format/i);
   });
 });
+
+test("native image retries with a fresh ticket and uploads bytes rather than a device path", async () => {
+  const size = MOBILE_INLINE_IMAGE_BYTES + 1;
+  const payload = new Uint8Array(size).fill(17).buffer;
+  let tickets = 0;
+  const input = [
+    {
+      clientId: "native-fixture",
+      file: {
+        kind: "native-image" as const,
+        name: "手机照片.png",
+        type: "image/png" as const,
+        size,
+        arrayBuffer: async () => payload,
+      },
+    },
+  ];
+  const prepare = () =>
+    prepareMobileAttachments(input, {
+      beginUpload: async ({ clientId }) => {
+        const uploadId = "ticket-" + ++tickets;
+        return { clientId, uploadId, putUrl: "/api/mobile/uploads/" + uploadId, expiresAt: 0 };
+      },
+      fetch: async (url, init) => {
+        expect(String(url)).toBe("/api/mobile/uploads/ticket-" + tickets);
+        expect(init?.body).toBe(payload);
+        return new Response(null, { status: tickets === 1 ? 401 : 201 });
+      },
+    });
+  await expect(prepare()).rejects.toThrow("Image upload failed (401)");
+  expect(await prepare()).toEqual([
+    {
+      clientId: "native-fixture",
+      name: "手机照片.png",
+      mime: "image/png",
+      size,
+      transport: "upload",
+      uploadId: "ticket-2",
+    },
+  ]);
+});
