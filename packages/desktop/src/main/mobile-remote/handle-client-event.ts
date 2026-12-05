@@ -44,7 +44,7 @@ import {
   type MobileOutputHistoryService,
 } from "./output-history-commands.js";
 import { captureMobileHistoryWrite, submitMobileHistoryWrite } from "./output-history-chat.js";
-import { prepareMobileNativeModel } from "./native-model.js";
+import { answerMobileModelCatalog, prepareMobileNativeModel } from "./native-model.js";
 import type { MobileNativeSubmissions } from "./native-submissions.js";
 import { captureMobileRunAdmission, cancelMobileRunAdmissions } from "./run-admission.js";
 
@@ -386,17 +386,11 @@ export async function handleClientEvent(
       !ctx.remote.hasAuthenticatedViewer(event.viewerId, event.deviceId)
     )
       return;
-    try {
-      const models = (await ctx.externalRuntimeModels?.()) ?? [];
-      if (ctx.remote.hasAuthenticatedViewer(event.viewerId, event.deviceId))
-        ctx.remote.sendToViewer(event.viewerId, { type: "runtime.models.ok", models });
-    } catch {
-      ctx.remote.sendToViewer(event.viewerId, {
-        type: "runtime.models.ok",
-        models: [],
-        message: "暂时无法读取桌面的外部运行时模型。请稍后刷新。",
-      });
-    }
+    await answerMobileModelCatalog(ctx, {
+      ...event,
+      viewerId: event.viewerId,
+      deviceId: event.deviceId,
+    });
     return;
   }
   // ── Child transcripts and controls for the currently selected native Session ──
@@ -874,7 +868,8 @@ export async function handleClientEvent(
     }
     const sessionId = selectedSessionId;
     const pending = await ctx.pendingApprovals.find(sessionId, event.approvalId);
-    if (event.viewerId && deviceId && !ctx.remote.hasAuthenticatedViewer(event.viewerId,deviceId)) return;
+    if (event.viewerId && deviceId && !ctx.remote.hasAuthenticatedViewer(event.viewerId, deviceId))
+      return;
     if (
       !pending ||
       (event.connectionId !== undefined && event.connectionId !== pending.connectionId) ||
@@ -935,7 +930,8 @@ export async function handleClientEvent(
     const pending = ctx.externalCommands?.isExternal(sessionId, event.viewerId)
       ? undefined
       : await ctx.pendingApprovals.find(sessionId, event.approvalId);
-    if (event.viewerId && deviceId && !ctx.remote.hasAuthenticatedViewer(event.viewerId,deviceId)) return;
+    if (event.viewerId && deviceId && !ctx.remote.hasAuthenticatedViewer(event.viewerId, deviceId))
+      return;
     if (
       !pending ||
       (event.connectionId !== undefined && event.connectionId !== pending.connectionId) ||
