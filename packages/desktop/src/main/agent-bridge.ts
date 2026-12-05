@@ -65,7 +65,7 @@ import { resolveNoRepoCwd } from "./no-repo-cwd.js";
 export { resolveNoRepoCwd } from "./no-repo-cwd.js";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { app, BrowserWindow, ipcMain, shell } from "electron";
+import { app, BrowserWindow, ipcMain } from "electron";
 import { desktopManagedRuntimeRoot } from "./managed-runtime-service.js";
 import { dlog } from "./desktop-logger.js";
 import {
@@ -77,6 +77,7 @@ import { composeWorkerModuleEnv, readUserFeatureFlags } from "./capability-modul
 import { ChildBrowserWorkerLifetime } from "./browser-runtime/child-browser-lifetime.js";
 import { consumeSessionIndexNotification } from "./desktop-host/session-index-changes.js";
 import { parseWorkerLine, type ParsedWorkerLine } from "./worker-line.js";
+import { handleMcpUrlElicitation } from "./mcp-url-elicitation-host.js";
 import { WebConfigurationGate } from "./web-configuration-gate.js";
 import { SessionSnapshotStore, type Snapshot, type SnapshotEntry } from "./SessionSnapshotStore.js";
 import { assertOutputHistoryWriteAvailable } from "./session-output-history-lease.js";
@@ -123,7 +124,6 @@ import {
 import {
   SessionOutputCoverageStore,
   needsIndependentOutput,
-  parseMcpElicitationUrl,
   readOutputJournal,
 } from "@cjhyy/code-shell-core/internal";
 import type {
@@ -651,7 +651,7 @@ export class AgentBridge implements PetStateBridge {
     if (consumeSessionIndexNotification(parsedLine.message, this.onSessionsChanged)) return;
     this.webConfiguration.observe(line, parsedLine);
     this.updateTentativeRunLifecycle(line, parsedLine);
-    if (this.maybeHandleMcpUrlElicitation(parsedLine)) return;
+    if (handleMcpUrlElicitation(parsedLine, this.core)) return;
     if (this.workerHost.intercept(line, parsedLine)) return;
     // Reload the Desktop scheduler after worker-owned cron changes.
     if (this.maybeHandleCronChanged(line, parsedLine)) return;
@@ -1290,30 +1290,6 @@ export class AgentBridge implements PetStateBridge {
         });
       }
       this.core.sendLine(buildBrowserActionReply(parsed, resultJson));
-    })();
-    return true;
-  }
-
-  /** URL-mode consent is handled before the worker request can reach a renderer. */
-  private maybeHandleMcpUrlElicitation(line: ParsedWorkerLine): boolean {
-    const parsed = line.message as
-      | { id?: unknown; method?: string; params?: { url?: unknown } }
-      | undefined;
-    if (parsed?.method !== "desktop/mcpElicitationOpen") return false;
-    const id = parsed.id;
-    if (typeof id !== "string" || !/^mcp-url-[A-Za-z0-9_-]{21}$/.test(id)) return true;
-    const generation = this.workerGeneration();
-    void (async () => {
-      let result = false;
-      try {
-        const url = parseMcpElicitationUrl(parsed.params?.url);
-        await shell.openExternal(url.href);
-        result = true;
-      } catch {
-        // The full authorization URL stays out of diagnostic messages.
-      }
-      if (generation === this.workerGeneration())
-        this.core.sendLine(JSON.stringify({ jsonrpc: "2.0", id, result }));
     })();
     return true;
   }
