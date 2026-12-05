@@ -44,6 +44,8 @@ export function listSessionEntries(
     archived?: boolean;
     rootsOnly?: boolean;
     before?: { lastActiveAt: number; sessionId: string };
+    /** Stop before opening any state older than this activity cutoff. */
+    since?: number;
     filter?: (entry: Readonly<SessionListEntry>) => boolean;
   },
   storage?: {
@@ -117,7 +119,7 @@ export function listSessionEntries(
   candidates.sort((a, b) => b.lastActiveAt - a.lastActiveAt || a.dir.localeCompare(b.dir));
   const sessions: SessionListEntry[] = [];
   for (const c of candidates) {
-    if (sessions.length >= limit) break;
+    if (sessions.length >= limit || (opts?.since !== undefined && c.lastActiveAt < opts.since)) break;
     try {
       // The cursor uses candidate metadata only. Older pages must not reopen
       // every preceding state file before reaching their first eligible row.

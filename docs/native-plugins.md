@@ -48,6 +48,10 @@ refuses a registration the manifest did not announce.
 The plugin's own name (the part of the install key before `@`) must match
 `^[a-z][a-z0-9-]{0,31}$`, because it is embedded in every public name.
 
+## Author commands
+
+Create a skeleton with `code-shell plugin init <directory>`, check its registrations with `plugin validate`, and replay a recorded event with `plugin test-hook`. Run `plugin dev <directory>` for live updates and a local debugger. The [author guide and examples](../packages/coding/plugin-authoring/AUTHOR.md) ship with the coding package.
+
 ## Writing the entry
 
 ```ts

@@ -213,6 +213,12 @@ export function setTrust(
   });
 }
 
+/** A detached worker has no Main-process trust cache. Read the latest durable decision. */
+export function getPersistedTrustSync(projectPath: string): TrustLevel | "unknown" {
+  if (!validTrustPath(projectPath)) return "unknown";
+  return loadForMutation(file)[canonicalTrustPath(projectPath)] ?? "unknown";
+}
+
 /** Synchronous, fail-closed lookup used by the agent bridge's ordered IPC path. */
 export function getTrustCachedSync(projectPath: string): TrustLevel | "unknown" {
   if (!validTrustPath(projectPath)) return "unknown";

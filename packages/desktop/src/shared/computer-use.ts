@@ -50,6 +50,7 @@ export const DEFAULT_COMPUTER_USE_PREFERENCES: ComputerUsePreferences = {
 
 export interface ComputerUseSettingsStatus {
   enabled: boolean;
+  needsUpgradeConsent?: boolean;
   active: boolean;
   driverAvailable: boolean;
   packaged: boolean;

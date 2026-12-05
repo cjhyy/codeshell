@@ -17,7 +17,7 @@ import {
   queryArchiveRange,
   queryArchiveMarker,
 } from "./sessions.js";
-import { queryUsage, queryTools } from "./usage-tools.js";
+import { queryUsage, queryTools, queryHooks } from "./usage-tools.js";
 
 /** Map lookup never treats Object.prototype names as built-in queries. */
 export const builtinQueryHandlers: ReadonlyMap<string, BuiltinQueryHandler> = new Map<
@@ -43,4 +43,5 @@ export const builtinQueryHandlers: ReadonlyMap<string, BuiltinQueryHandler> = ne
   ["archive_marker", queryArchiveMarker],
   ["usage", queryUsage],
   ["tools", queryTools],
+  ["hooks", queryHooks],
 ]);

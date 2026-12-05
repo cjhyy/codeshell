@@ -195,6 +195,60 @@ describe("useRemoteApp Host turn queue", () => {
     }
   });
 
+  test.each(["draft", "delivered"])(
+    "an uncertain input settles as %s without replay",
+    async (outcome) => {
+      const { hook, ws, sent } = await connected();
+      try {
+        let pending!: Promise<boolean>;
+        await act(async () => {
+          pending = hook.result.current.sendChat({ text: "lost receipt", attachments: [] });
+          await flushMicrotasks();
+        });
+        const id = sent().find((event) => event.type === "chat.send")!.clientMessageId;
+        const own = { ...entry("row", "lost receipt"), clientMessageId: id, status: "uncertain" };
+        await act(async () => {
+          ws.message({
+            type: "chat.uncertain",
+            sessionId: "s-1",
+            clientMessageId: id,
+            message: "unknown",
+          });
+          ws.message(state([own], 1));
+          await flushMicrotasks();
+        });
+        expect(await pending).toBe(false);
+        const users = () => hook.result.current.chat.items.filter((item) => item.kind === "user");
+        expect(users()).toHaveLength(0);
+        if (outcome === "draft") {
+          await act(async () => {
+            ws.message(state([{ ...own, status: "draft" }], 2));
+            await flushMicrotasks();
+          });
+          expect(users()).toHaveLength(0);
+          await act(async () => {
+            hook.result.current.retryQueuedTurn?.("row");
+            await flushMicrotasks();
+          });
+          expect(sent().filter((e) => e.type === "queue.retry")).toEqual([
+            { type: "queue.retry", target, entryId: "row" },
+          ]);
+        }
+        await act(async () => {
+          ws.message({ type: "chat.accepted", sessionId: "different", clientMessageId: id });
+          ws.message({ type: "chat.accepted", sessionId: "s-1", clientMessageId: id });
+          ws.message(state([], 3));
+          ws.message({ type: "chat.accepted", sessionId: "s-1", clientMessageId: id });
+          await flushMicrotasks();
+        });
+        expect(users()).toMatchObject([{ text: "lost receipt", clientMessageId: id }]);
+        expect(sent().filter((e) => e.type === "chat.send")).toHaveLength(1);
+      } finally {
+        await hook.unmount();
+      }
+    },
+  );
+
   test("controls name the exact visible conversation", async () => {
     const { hook, sent } = await connected();
     try {

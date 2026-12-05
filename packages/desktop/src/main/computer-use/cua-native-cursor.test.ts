@@ -181,7 +181,10 @@ describe("native CUA cursor side channel", () => {
     expect(JSON.stringify(server.requests)).not.toContain("private");
   });
 
-  test("an element write that moves the agent cursor becomes the next click's baseline", async () => {
+  test.each([
+    ["set_value", "type"],
+    ["click", "working"],
+  ] as const)("unplaced %s updates the cursor baseline", async (tool, action) => {
     let position = { x: 10, y: 20 };
     const server = await daemon((input, reply) =>
       reply(response(state(input.args.session || input.session_id, position))),
@@ -203,19 +206,19 @@ describe("native CUA cursor side channel", () => {
     });
     cleanups.push(() => bridge.close());
     initialized(bridge);
-    const write: CuaActivityEvent = {
+    const unplaced: CuaActivityEvent = {
       id: "action:1",
-      action: "type",
+      action,
       phase: "start",
       capture: false,
     };
-    await begin(bridge, write, {
+    await begin(bridge, unplaced, {
       method: "tools/call",
-      params: { name: "set_value", arguments: { element_token: "t1", value: "private" } },
+      params: { name: tool, arguments: { element_token: "t1", value: "private" } },
     });
-    // The driver glides its cursor to the written field.
+    // The driver glides its cursor to the first operation's element.
     position = { x: 516, y: 477 };
-    await bridge.finish(write.id, false);
+    await bridge.finish(unplaced.id, false);
     expect(emitted).toEqual([]);
     const click: CuaActivityEvent = {
       id: "action:2",

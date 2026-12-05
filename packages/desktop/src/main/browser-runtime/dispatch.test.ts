@@ -13,6 +13,8 @@ import {
 } from "./dispatch.js";
 import { builtInTabClaimBackend } from "./built-in-handoff.js";
 import type { SessionPanelTabs } from "./session-tabs.js";
+import { installBrowserInputControl } from "../browser-driver/input-control.js";
+import { createDesktopInputControl } from "../computer-use/computer-use-control.js";
 
 function runtimeDispatchTestBridge(overrides: Partial<BrowserBridge> = {}): BrowserBridge {
   return {
@@ -772,6 +774,8 @@ describe("the panel tabs of a Session's browser", () => {
 
 test("an owned runtime reconnects once without replay and a newly started Run has its own allowance", async () => {
   const session = "owned-browser-timeout-test";
+  const control = createDesktopInputControl({ idleSeconds: () => 10, log() {} });
+  installBrowserInputControl(control);
   let inputs = 0;
   let reconnected = 0;
   const bridge = runtimeDispatchTestBridge({
@@ -803,6 +807,10 @@ test("an owned runtime reconnects once without replay and a newly started Run ha
     dispatchInteractiveBrowserRuntimeAction(session, { action: "click", ref: "old-ref" }, runtime);
   try {
     expect(JSON.parse(await click()).code).toBe("TIMEOUT");
+    control.stopInput("test");
+    expect(JSON.parse(await click()).code).toBe("BLOCKED");
+    expect(inputs).toBe(1);
+    control.resumeInput("test");
     expect(JSON.parse(await click()).detail).toContain("Take a fresh snapshot");
     expect(JSON.parse(await click()).blocker).toMatchObject({ scope: "run" });
     expect(JSON.parse(await click()).blocker).toMatchObject({ scope: "run" });
@@ -813,5 +821,7 @@ test("an owned runtime reconnects once without replay and a newly started Run ha
     expect(inputs).toBe(4);
   } finally {
     forgetBrowserRun(session);
+    installBrowserInputControl(undefined);
+    await control.close();
   }
 });

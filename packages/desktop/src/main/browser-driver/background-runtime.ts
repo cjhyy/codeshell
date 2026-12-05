@@ -558,6 +558,19 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
             ),
           failResult,
         ),
+      respondToDialog: (ref, accept, text) =>
+        safely(
+          () =>
+            use(async (target) =>
+              allowed(target)
+                ? (target.driver.respondToDialog?.(ref, accept, text) ?? {
+                    ok: false,
+                    detail: "Page dialogs unavailable",
+                  })
+                : { ok: false, detail: deniedDetail(target) },
+            ),
+          failResult,
+        ),
       pressKey: (key, ref) =>
         safely(
           () =>

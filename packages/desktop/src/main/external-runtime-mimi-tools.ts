@@ -3,6 +3,11 @@ import type { BuiltinToolExposure } from "@cjhyy/code-shell-core/extension";
 import {
   NOTIFY_ME_TOOL_NAME,
   REPORT_TO_MIMI_TOOL_NAME,
+  REQUEST_MIMI_DELIVERY_TOOL_NAME,
+  requestMimiDeliveryAvailability,
+  requestMimiDeliveryTool,
+  requestMimiDeliveryToolDef,
+  type NoticeRuleHostRequester,
   notifyMeAvailability,
   notifyMeTool,
   notifyMeToolDef,
@@ -16,22 +21,25 @@ import type { HostActionHandler } from "./host-action-dispatch.js";
 
 /**
  * Mimi's handlers in Desktop Main, called in-process for an external runtime
- * (there is no worker or protocol observer between them). Either may be absent.
+ * (there is no worker or protocol observer between them). Handlers are optional during startup.
  */
 export interface ExternalRuntimeMimiHost {
+  readNotice?: NoticeRuleHostRequester;
   /** The NotifyMe host action (`PET_RULE_UPSERT_ACTION`, `PetNoticeWiring.upsertRule`). */
   upsertRule?: HostActionHandler;
   /** The one-way ReportToMimi event (`AgentBridge.publishPetReport`). */
   report?: (event: PetReportToMimiEvent) => void;
 }
 
-/** Main's handlers as they exist now; undefined when neither is available. */
+/** Main's handlers that are available for this start. */
 export function externalRuntimeMimiHost(
   notices: { upsertRule: HostActionHandler } | null | undefined,
   bridge: { publishPetReport(params: unknown): void } | null | undefined,
+  readNotice?: NoticeRuleHostRequester,
 ): ExternalRuntimeMimiHost | undefined {
-  if (!notices && !bridge) return undefined;
+  if (!notices && !bridge && !readNotice) return undefined;
   return {
+    ...(readNotice && { readNotice }),
     ...(notices ? { upsertRule: (sid, args) => notices.upsertRule(sid, args) } : {}),
     ...(bridge ? { report: (event) => bridge.publishPetReport(event) } : {}),
   };
@@ -47,11 +55,12 @@ function mimiTool(
   definition: typeof notifyMeToolDef,
   availability: BuiltinToolExposure["availability"],
 ): { definition: RegisteredTool; exposure: BuiltinToolExposure } {
+  const delivery = definition.name === REQUEST_MIMI_DELIVERY_TOOL_NAME;
   return {
     definition: {
       ...definition,
       source: "builtin",
-      permissionDefault: "allow",
+      permissionDefault: delivery ? "ask" : "allow",
       isReadOnly: false,
       isConcurrencySafe: false,
       // Talking to the owner or Mimi is not work on the task.
@@ -59,25 +68,28 @@ function mimiTool(
     },
     exposure: {
       presetTags: [],
-      defaultPermissionRules: [{ tool: definition.name, decision: "allow" }],
+      defaultPermissionRules: delivery ? [] : [{ tool: definition.name, decision: "allow" }],
       availability,
       external: {
         kind: "host-loopback",
         status: "exposed",
         requires: "mimi-host",
-        reason: EXTERNAL_MIMI_REASON,
+        reason: delivery
+          ? "Requests delivery on the owner-authorized channel from the bound work Session after the normal ask permission. Main validates the recipient and artifacts. An accepted request is not a delivery receipt."
+          : EXTERNAL_MIMI_REASON,
       },
     },
   };
 }
 
-/** The reviewed external declarations of the pet's NotifyMe and ReportToMimi. */
+/** Reviewed declarations for ordinary work Sessions that call Mimi. */
 export const EXTERNAL_MIMI_TOOL_CATALOG: readonly {
   definition: RegisteredTool;
   exposure: BuiltinToolExposure;
 }[] = [
   mimiTool(notifyMeToolDef, notifyMeAvailability),
   mimiTool(reportToMimiToolDef, reportToMimiAvailability),
+  mimiTool(requestMimiDeliveryToolDef, requestMimiDeliveryAvailability),
 ];
 
 export interface ExternalMimiToolBinding {
@@ -105,8 +117,9 @@ export function registerExternalMimiTools(
     const execute =
       name === NOTIFY_ME_TOOL_NAME && host.upsertRule
         ? notifyMeExecutor(binding, host.upsertRule)
-        : name === REPORT_TO_MIMI_TOOL_NAME && host.report
-          ? reportExecutor(binding, host.report)
+        : host.report &&
+            (name === REPORT_TO_MIMI_TOOL_NAME || name === REQUEST_MIMI_DELIVERY_TOOL_NAME)
+          ? reportExecutor(binding, host.report, name)
           : undefined;
     if (!execute) continue;
     registry.unregisterTool(name);
@@ -142,12 +155,15 @@ function notifyMeExecutor(
 function reportExecutor(
   binding: ExternalMimiToolBinding,
   report: (event: PetReportToMimiEvent) => void,
+  name: string,
 ): Executor {
   return async (args, ctx) => {
     binding.assertActive();
     if (ctx?.sessionId !== binding.sessionId)
-      return "Error: ReportToMimi requires a valid current Session.";
-    return reportToMimiTool(args, ctx, report);
+      return `Error: ${name} requires a valid current Session.`;
+    return name === REQUEST_MIMI_DELIVERY_TOOL_NAME
+      ? requestMimiDeliveryTool(args, ctx, report)
+      : reportToMimiTool(args, ctx, report);
   };
 }
 
@@ -159,6 +175,8 @@ export function externalMimiToolInstructions(names: readonly string[]): string |
         '(for example "微信告诉我" / "tell me on WeChat when done"), call NotifyMe once and ' +
         "tell them exactly what it returned; CodeShell sends the notice itself when the " +
         "turn or Goal ends, so do not send one yourself.",
+    names.includes(REQUEST_MIMI_DELIVERY_TOOL_NAME) &&
+      "When the owner explicitly asks this work Session to send specific content to WeChat, use RequestMimiDelivery once. Relay its acceptance without claiming delivery.",
     names.includes(REPORT_TO_MIMI_TOOL_NAME) &&
       "Use ReportToMimi to hand Mimi (the owner's assistant) a result, status or question " +
         "from this Session, for example for work Mimi delegated here.",

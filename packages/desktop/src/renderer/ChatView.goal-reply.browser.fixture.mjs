@@ -22,6 +22,11 @@ import {ToastProvider} from './ui/ToastProvider';import {saveUILanguage} from '.
 import {applyTheme,saveTheme} from './theme';
 const noop=()=>{};
 window.codeshell={sttAvailable:async()=>({available:false}),listPluginCommands:async()=>[],onPluginCommandsChanged:()=>noop,listSkills:async()=>[],inspectAttachments:async()=>[],getProjectGitBranches:async()=>({isRepo:true,current:'main',branches:['main']}),localFileExists:async()=>true,sessionFileExists:async()=>true,readImageDataUrl:async()=>null,openPath:async(...args)=>{window.calls.push(['open',...args]);return ''},log:noop};
+window.codeshell.listBackgroundWork=async(id,opts)=>{
+ window.calls.push(['background-work',id,opts.scope]);
+ const row=(jobId,owner,finalText)=>({kind:'job',jobId,description:'Review draft',status:'completed',startedAt:1,finishedAt:2,finalText,sourceSession:{sessionId:owner,shortId:owner,current:id===owner}});
+ return {items:[row('review-a','session-a','First record'),row('review-b','session-b','Wrong owner record'),row('review-b','session-a','Second record')]};
+};
 window.addEventListener('codeshell:open-file',event=>window.calls.push(['file',event.detail]));
 const question='请按 100% 显示查看当前原尺寸对照：[查看对照图](/fixture/compare.png)。这处效果在实际编辑时是否仍明显不一致？请回复“这处可接受”，或指出具体异常位置。';
 const initialGoal={objective:'优化设计工作台，一直优化到没有太多样式差异',goalId:'goal-one',revision:2,round:3,paused:false,setAtMs:Date.now()-251174000,activeMs:65000,waitingForUser:question};
@@ -35,7 +40,7 @@ const details={
  consent:()=>({waitingDetail:{level:'consent'}}),
 };
 const history=[{kind:'user',id:'human',text:'优化设计工作台'},{kind:'assistant',id:'assistant',text:'已完成当前对照，请确认这处效果。',done:true}];
-function Fixture({width=760,height=800,legacy=false,longQuestion=false,sendFailure='none',detail='none'}){
+function Fixture({width=760,height=800,legacy=false,longQuestion=false,sendFailure='none',detail='none',taskWait=false}){
  const [session,setSession]=React.useState('session-a');
  const [draft,setDraft]=React.useState('');
  const [goal,setGoal]=React.useState(()=>({...initialGoal,...(legacy?{activeMs:undefined}:{}),...(longQuestion?{waitingForUser:question+' 很长的问题内容。'.repeat(100)}:{}),...details[detail](longQuestion?question+' 很长的问题内容。'.repeat(100):question)}));
@@ -45,7 +50,8 @@ function Fixture({width=760,height=800,legacy=false,longQuestion=false,sendFailu
  const [failure,setFailure]=React.useState(sendFailure);const pendingFailure=React.useRef(null);
  const send=(text,opts)=>{window.calls.push(['send',text,opts]);if(failure==='reject')return Promise.reject(new Error('Fixture send rejected'));setBusy(true);setGoal(previous=>({...previous,openQuestion:undefined,openDetail:undefined,waitingForUser:undefined,clockSinceMs:Date.now()}));if(failure==='optimistic')return new Promise((_,reject)=>{pendingFailure.current=()=>{setBusy(false);setGoal(goal);reject(new Error('Fixture launch rejected'))}});};
  window.fixture={draft:()=>draft,setSession,setGoal,setBusy,setOpenAsk,setFailure,rejectPending:()=>pendingFailure.current?.(),goal:()=>goal};
- const messages=openAsk?[...history,{kind:'ask_user',id:'ask',requestId:'owned-ask',question:'真正的 AskUser 问题',options:[{label:'继续'},{label:'停止'}]}]:history;
+ const waiting={kind:'goal_progress',id:'wait',goalId:'goal-one',round:3,status:'not_met',waiting:{sinceMs:Date.now(),tasks:[{kind:'job',id:'review-a',label:'Review draft'},{kind:'job',id:'review-b',label:'Review draft'}]}};
+ const messages=taskWait?[...history,waiting]:openAsk?[...history,{kind:'ask_user',id:'ask',requestId:'owned-ask',question:'真正的 AskUser 问题',options:[{label:'继续'},{label:'停止'}]}]:history;
  return <main data-fixture-pane style={{position:'fixed',top:0,left:0,width,height,overflow:'hidden',display:'flex',flexDirection:'column'}}>
  <ChatView messages={messages} onSend={send} onQueueInput={queue} pendingGoalAnswer={pendingGoalAnswer} onCancelGoalAnswer={()=>setPendingGoalAnswer(undefined)} onStop={()=>setBusy(false)} onAskUserAnswer={(id,answer)=>window.calls.push(['ask',id,answer])} busy={busy} liveTurnActive={busy} permissionMode='default' onPermissionChange={noop} modelOptions={[{key:'fixture',label:'Fixture model',provider:'fixture',supportsVision:true}]} activeModelKey='fixture' onModelChange={noop} draft={draft} onDraftChange={setDraft} attachments={[]} onAttachmentsChange={noop} variant='main' activeProjectId='fixture' engineSessionId={session} sendBucket={session} goalEnabled activeGoal={goal} onGoalToggle={noop} onGoalPausedChange={paused=>setGoal(previous=>({...previous,paused}))} onUpdateGoal={noop} onDeleteGoal={noop} contextTokens={0} projects={[]} onSelectProject={noop} onAddProject={noop} configurationTarget={{projectId:'fixture'}} configurationAvailable conversationRoot='/fixture' conversationRootId='root' conversationRootStatus='ok'/>
  </main>;
@@ -142,6 +148,33 @@ async function check(name, test) {
   console.log("PASS " + name);
 }
 try {
+  await check("the waiting marker opens the exact task in the source session", async () => {
+    const page = await mount({ taskWait: true });
+    try {
+      const buttons = page
+        .locator("[data-goal-wait]")
+        .getByRole("button", { name: "Review draft", exact: true });
+      assert.equal(await buttons.count(), 2);
+      await buttons.nth(1).click();
+      const dialog = page.getByRole("dialog", { name: "Review draft" });
+      await dialog.getByText("Second record", { exact: true }).waitFor();
+      assert.equal(await dialog.getByText("First record", { exact: true }).count(), 0);
+      assert.equal(await dialog.getByText("Wrong owner record", { exact: true }).count(), 0);
+      assert.ok(
+        await page.evaluate(() =>
+          window.calls.some(
+            (row) => row[0] === "background-work" && row[1] === "session-a" && row[2] === "session",
+          ),
+        ),
+      );
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      await buttons.first().click();
+      await dialog.getByText("First record", { exact: true }).waitFor();
+    } finally {
+      await page.close();
+    }
+  });
   await check(
     "the question is shown once with one input box; clock freezes and local image link opens",
     async () => {

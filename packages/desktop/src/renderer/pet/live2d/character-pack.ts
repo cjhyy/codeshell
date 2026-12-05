@@ -1,4 +1,8 @@
-import { COMPANION_CELL, type MimiCompanionState } from "../../../shared/mimi-companion";
+import {
+  COMPANION_CELL,
+  companionWidth,
+  type MimiCompanionState,
+} from "../../../shared/mimi-companion";
 
 /** Moves a character pack can add on top of the base atlas. Each is bound to
  * a surface the stage model put the character on (see stage-model). */
@@ -90,7 +94,7 @@ export function packMove(
 /** True when the target is left of the character's centre. */
 export function packFacesLeft(state: MimiCompanionState): boolean {
   if (!state.target) return false;
-  return state.target.x < state.position.x + (state.size * 0.7) / 2;
+  return state.target.x < state.position.x + companionWidth(state.size) / 2;
 }
 
 /** Background and transform that draw `frame` of `move` with its feet on the

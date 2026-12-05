@@ -1,3 +1,4 @@
+import { runBrowserInput } from "../browser-driver/input-control.js";
 import { readDesktopCookie } from "../credential-file-client.js";
 import { isRestorableCookieJar, restoreCookiesToBrowser } from "../credentials-service.js";
 import { prepareAutomationPartition } from "./automation-profile-migration.js";
@@ -96,25 +97,33 @@ export class AutomationBrowsers {
     if (!job) throw new Error("Automation browser run ended");
     signal.throwIfAborted();
     job.used = true;
-    if (job.credential && !(await job.credential).ok)
-      throw new Error("Job Cookie credential incomplete");
-    signal.throwIfAborted();
-    if (this.leases.get(token) !== job) throw new Error("Automation browser run ended");
-    const cancel = () => backgroundBrowserRuntime.cancelPending(token);
-    signal.addEventListener("abort", cancel, { once: true });
-    try {
-      if (
-        ["requestTakeover", "resumeControl", "upload", "requestPanelAccess"].includes(
-          request.action,
+    const result = await runBrowserInput(undefined, request.action, async (globalStop) => {
+      const current = globalStop ? AbortSignal.any([signal, globalStop]) : signal;
+      if (job.credential && !(await job.credential).ok)
+        throw new Error("Job Cookie credential incomplete");
+      current.throwIfAborted();
+      if (this.leases.get(token) !== job) throw new Error("Automation browser run ended");
+      const cancel = () => backgroundBrowserRuntime.cancelPending(token);
+      current.addEventListener("abort", cancel, { once: true });
+      try {
+        if (
+          ["requestTakeover", "resumeControl", "upload", "requestPanelAccess"].includes(
+            request.action,
+          )
         )
-      )
-        return { ok: false, code: "NEEDS_HUMAN", detail: "This unattended job needs human input." };
-      const result = await dispatchBrowserBridgeAction(request, job.lease.bridge);
-      signal.throwIfAborted();
-      return JSON.parse(result);
-    } finally {
-      signal.removeEventListener("abort", cancel);
-    }
+          return JSON.stringify({
+            ok: false,
+            code: "NEEDS_HUMAN",
+            detail: "This unattended job needs human input.",
+          });
+        const reply = await dispatchBrowserBridgeAction(request, job.lease.bridge);
+        current.throwIfAborted();
+        return reply;
+      } finally {
+        current.removeEventListener("abort", cancel);
+      }
+    });
+    return JSON.parse(result);
   }
 
   close(token: unknown): void {

@@ -16,6 +16,12 @@ const { compile } = tailwindRequire("@tailwindcss/node");
 const { Scanner } = tailwindRequire("@tailwindcss/oxide");
 const output = process.env.CODESHELL_PET_SETTINGS_QA_DIR || "/tmp/codeshell-pet-settings-qa";
 await mkdir(output, { recursive: true });
+// Stub the preload catalog with distinct voices so a cross-character write is visible.
+const PET_PERSONA_PRESETS = Object.fromEntries(["Mimi", "Shiro", "Maki"].map((name) => {
+  const id = name.toLowerCase();
+  return [id, { id, name, appearance: id + "-sprite", personality: name + " personality",
+    speakingStyle: name + " voice", examples: name + " examples" }];
+}));
 const source = `
 import React from 'react';
 import {createRoot} from 'react-dom/client';
@@ -26,10 +32,12 @@ import {saveUILanguage} from './uiLanguage';
 import {ToastProvider} from './ui/ToastProvider';
 import {applyTheme} from './theme';
 let reads=[],writes=[],settings={responseLanguage:'中文',userProfile:'Existing profile',communicationStyle:'Concise',customInstructions:'Existing instructions'};
+let persona={preset:"follow-character",overrides:{}}, personaWrites=[];
 window.fixture={
+  get personaWrites(){return personaWrites;},get persona(){return persona;},
   get reads(){return reads.length},get writes(){return writes.map(({value})=>value)},
   finishRead(index,success){const operation=reads[index];if(!operation)throw new Error('Missing read');
-    if(success)operation.resolve({pet:{personalization:structuredClone(settings)}});
+    if(success)operation.resolve({pet:{personalization:structuredClone(settings),persona:structuredClone(persona)}});
     else operation.reject(new Error('Fixture settings read denied: '+'LongIdentifier'.repeat(40)));},
   finishWrite(index,success){const operation=writes[index];if(!operation)throw new Error('Missing write');
     if(success){settings=structuredClone(operation.value);operation.resolve();}else operation.reject(new Error('Fixture settings write denied'));},
@@ -51,9 +59,20 @@ const notices={channels:[{id:'wechat',label:'个人微信 '+'LongChannelName'.re
 const presence={visible:true,mode:'docked',effectiveMode:'docked',size:200,appearance:'mimi-sprite',shown:'docked',movingAvailable:true,previewing:false};
 window.codeshell={
   getSettings:scope=>{if(scope!=='user')throw new Error('Wrong settings scope');return new Promise((resolve,reject)=>reads.push({resolve,reject}));},
-  updateSettings:(scope,patch)=>{if(scope!=='user')throw new Error('Wrong write scope');return new Promise((resolve,reject)=>writes.push({value:structuredClone(patch.pet.personalization),resolve,reject}));},
+  updateSettings:(scope,patch)=>{if(scope!=='user')throw new Error('Wrong write scope');
+    if(patch.pet.persona){
+      const update=patch.pet.persona;personaWrites.push(structuredClone(update));
+      if(update.preset)persona.preset=update.preset;
+      for(const [id,fields] of Object.entries(update.overrides??{})){
+        const saved=persona.overrides[id]??={};
+        for(const [key,value] of Object.entries(fields)){if(value===null)delete saved[key];else saved[key]=value;}
+      }
+      return Promise.resolve();
+    }
+    return new Promise((resolve,reject)=>writes.push({value:structuredClone(patch.pet.personalization),resolve,reject}));},
   log:()=>{},
   pet:{
+    personaEditor:value=>({presets:${JSON.stringify(PET_PERSONA_PRESETS)}, settings:structuredClone(value??{preset:"follow-character",overrides:{}})}),
     getNoticesState:async()=>structuredClone(notices),onNoticesChanged:()=>()=>{},setSystemNoticeRule:async patch=>({...notices.systemRule,...patch}),updateNoticeRule:async()=>({ok:true}),
     listMemories:async()=>[{id:'m1',text:'Likes concise updates',source:'user'},{id:'m2',text:'Works on CodeShell',source:'auto'}],
     listJournal:async()=>[],onMemoriesChanged:()=>()=>{},onJournalChanged:()=>()=>{},
@@ -298,6 +317,40 @@ try {
       });
       await page.close();
     }
+  const characterPage = await mount(390, "zh", "light");
+  await characterPage.evaluate(() => window.fixture.finishRead(1, true));
+  const character = characterPage.locator("[data-pet-persona]");
+  await character.waitFor();
+  assert.equal(await character.getAttribute("data-pet-persona"), "mimi");
+  const choose = async (name) => {
+    await characterPage.locator("#pet-persona-preset").click();
+    await characterPage.getByRole("option", { name, exact: true }).click();
+  };
+  await choose("Shiro");
+  const style = characterPage.locator("#pet-persona-speakingStyle");
+  assert.equal(await style.inputValue(), PET_PERSONA_PRESETS.shiro.speakingStyle);
+  await style.fill("先用一句话答我");
+  await choose("Maki");
+  assert.equal(await style.inputValue(), PET_PERSONA_PRESETS.maki.speakingStyle);
+  await style.fill("请用短句");
+  await choose("Shiro");
+  assert.equal(await style.inputValue(), "先用一句话答我");
+  await characterPage.getByRole("button", {name: "恢复 Shiro 的预设"}).click();
+  assert.equal(await style.inputValue(), PET_PERSONA_PRESETS.shiro.speakingStyle);
+  await choose("Maki");
+  assert.equal(await style.inputValue(), "请用短句");
+  await characterPage.waitForFunction(() => window.fixture.persona.preset === "maki" &&
+    window.fixture.persona.overrides.maki.speakingStyle === "请用短句" &&
+    !window.fixture.persona.overrides.shiro.speakingStyle);
+  await characterPage.evaluate(() => window.leaveFixture());
+  await characterPage.locator("#left-page").waitFor();
+  await characterPage.evaluate(() => window.reopenFixture());
+  await characterPage.waitForFunction(() => window.fixture.reads === 4);
+  await characterPage.evaluate(() => window.fixture.finishRead(3, true));
+  await characterPage.locator('[data-pet-persona="maki"]').waitFor();
+  assert.equal(await style.inputValue(), "请用短句");
+  await characterPage.close();
+
   // Leaving the page flushes a debounce to its original draft and handles rejection.
   const page = await mount(390, "zh", "light");
   await page.evaluate(() => window.fixture.finishRead(1, true));

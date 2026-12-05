@@ -303,6 +303,11 @@ function lazyBrowserBridge(resolve: () => Promise<BrowserBridge>): BrowserBridge
       (await resolve()).waitForLoad(timeoutMs, condition),
     hover: async (ref) => (await resolve()).hover(ref),
     selectOption: async (ref, value) => (await resolve()).selectOption(ref, value),
+    respondToDialog: async (ref, accept, text) =>
+      (await resolve()).respondToDialog?.(ref, accept, text) ?? {
+        ok: false,
+        detail: "Page dialogs unavailable",
+      },
     pressKey: async (key, ref) => (await resolve()).pressKey(key, ref),
     fetchImages: async (refs) => (await resolve()).fetchImages(refs),
     screenshot: async (ref) => (await resolve()).screenshot(ref),

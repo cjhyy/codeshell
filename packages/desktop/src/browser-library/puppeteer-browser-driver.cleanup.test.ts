@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
-import type { Page } from "puppeteer-core/lib/esm/puppeteer/puppeteer-core-browser.js";
+import type { Page } from "puppeteer-core/lib/puppeteer/puppeteer-core-browser.js";
 import { PuppeteerBrowserDriver } from "./puppeteer-browser-driver.js";
 
 describe("Puppeteer observation handle cleanup", () => {
@@ -154,7 +154,10 @@ describe("Puppeteer observation handle cleanup", () => {
       const first = await f.driver.snapshot();
       expect(first.elements).toHaveLength(2);
       expect(first.warnings?.[0]).toContain("child frame 1 did not respond");
-      // The next observation must not wait for the abandoned child operation.
+      // Keep the frozen child on the page. A repeated observation must still reach the main document.
+      const partial = await f.driver.snapshot();
+      expect(partial.elements).toHaveLength(2);
+      expect(partial.warnings).toEqual(["child frame 1 has not finished its earlier observation"]);
       f.driver.page.frames = () => [main!];
       const next = await f.driver.snapshot();
       expect(next.elements).toHaveLength(2);

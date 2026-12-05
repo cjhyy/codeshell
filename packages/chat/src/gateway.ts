@@ -1,3 +1,4 @@
+import { markdownToPlainText } from "./plain-text.js";
 import type { ChatMiddleware } from "./chat-gateway.js";
 import {
   channelCapabilities,
@@ -252,12 +253,16 @@ async function buildMimiOutgoingReplies(
     },
   });
   if (result.suppressReply) return [];
+  const plain = capabilities.outbound.textFormat === "plain";
+  const body = result.text || "Mimi Pet 已处理，但没有返回文字内容。";
   const chunks = splitNotificationTextForChannel(
-    result.text || "Mimi Pet 已处理，但没有返回文字内容。",
+    plain ? markdownToPlainText(body) : body,
     message.channel,
     capabilities,
   );
-  const outgoing = chunks.map((text): OutgoingMessage => ({ text }));
+  const outgoing = chunks.map(
+    (text): OutgoingMessage => ({ text, ...(plain && { textFormat: "plain" }) }),
+  );
   const last = outgoing.at(-1)!;
   const button = normalizePetReplyButton(result.button);
   if (button) last.button = button;
@@ -304,9 +309,12 @@ function gatewayChannelCatalog(
  * Desktop whose strict validator predates a key would reject the whole catalog.
  */
 export function wireChannelCapabilities(capabilities: ChannelCapabilities): ChannelCapabilities {
-  if (capabilities.outbound.idempotentSend === undefined) return capabilities;
-  const { idempotentSend: _hostOnly, ...outbound } = capabilities.outbound;
-  return { ...capabilities, outbound };
+  // Older peers accept additive boolean flags, but reject unknown string-valued fields.
+  const { idempotentSend: _hostOnly, textFormat, ...outbound } = capabilities.outbound;
+  return {
+    ...capabilities,
+    outbound: { ...outbound, ...(textFormat === "plain" && { plainText: true }) },
+  };
 }
 
 function normalizePetReplyButton(value: unknown): OutgoingMessage["button"] | undefined {

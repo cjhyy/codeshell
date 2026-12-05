@@ -433,9 +433,13 @@ describe("attachment durability", () => {
       expect(recovered.status().deadLetters).toBe(1);
       expect(await recovered.enqueue("line@one", message)).toBe("duplicate");
       expect(await recovered.enqueue("line@two", message)).toBe("queued");
-      await waitUntil(() => persistedPending(path) === 0);
+      // The queue commits the terminal state before unlinking delivered bytes.
+      await waitUntil(
+        () => persistedPending(path) === 0 && readdirSync(path + ".attachments").length === 1,
+      );
       expect(accounts).toEqual(["line@two"]);
-      expect(readdirSync(path + ".attachments")).toHaveLength(1);
+      const [dead] = JSON.parse(readFileSync(path, "utf8")).deadLetters;
+      expect(readdirSync(path + ".attachments")).toEqual([dead.spooled[0].file]);
     } finally {
       await recovered.stop();
     }

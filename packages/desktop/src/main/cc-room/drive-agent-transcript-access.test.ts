@@ -197,7 +197,13 @@ describe("DriveAgent transcript observation authority", () => {
     ]) {
       await expect(f.access.requireSubscription(10, "room-1", target)).rejects.toThrow();
     }
-    f.access.forgetRoom(10, "room-1");
+    await f.access.open(11, f.source, f.target, f.open);
+    await f.access.open(11, f.source, f.target, (target) => ({ roomId: "room-2", cwd: target.cwd }));
+    const inFlight = f.access.requireSubscription(10, "room-1", f.target);
+    f.access.forgetRoom("room-1");
+    await expect(inFlight).rejects.toThrow();
+    await expect(f.access.requireSubscription(11, "room-1", f.target)).rejects.toThrow();
+    await expect(f.access.requireSubscription(11, "room-2", f.target)).resolves.toBe(f.cwd);
     await expect(f.access.requireSubscription(10, "room-1", f.target)).rejects.toThrow();
     await f.access.open(10, f.source, f.target, f.open);
     f.access.forgetSender(10);

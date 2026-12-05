@@ -80,7 +80,7 @@ async function seedFixture() {
   );
   await writeFile(
     join(isolated.codeShellHome, "settings.json"),
-    `${JSON.stringify({ autoUpdates: false, featureFlags: { optimization_lab: false } }, null, 2)}\n`,
+    `${JSON.stringify({ autoUpdates: false, featureFlags: { computer_use_cua: true, optimization_lab: false } }, null, 2)}\n`,
     { mode: 0o600 },
   );
   await writeFile(
@@ -261,6 +261,103 @@ async function screenshot(win, filename) {
   const output = join(screenshotDir, filename);
   await win.screenshot({ path: output, fullPage: true, animations: "disabled", scale: "css" });
   console.log(`settings visual: ${output}`);
+}
+
+async function checkWorkbenchWrites(app, win) {
+  // If the workbench falls back to Main, these writes fail even if the disk
+  // contents would otherwise look right. This app and HOME are test fixtures.
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler("settings:set");
+    ipcMain.removeHandler("settings:setConfiguration");
+  });
+  await win.evaluate(async () => {
+    const [project] = await window.codeshell.projectRegistry.list();
+    await Promise.all([
+      window.codeshell.updateSettings("user", { e2eDirectFirst: true }),
+      window.codeshell.updateSettings("user", { e2eDirectSecond: true }),
+      window.codeshell.updateConfigurationSettings({projectId: project.id}, {e2eProjectDirect: true}),
+    ]);
+  });
+  const read = async (dir) => JSON.parse(await readFile(join(dir,"settings.json"),"utf8"));
+  const user = await read(isolated.codeShellHome);
+  const project = await read(join(projectPath,".code-shell"));
+  assert(user.e2eDirectFirst && user.e2eDirectSecond, "Concurrent user patches did not both reach storage");
+  assert(project.e2eProjectDirect && !user.e2eProjectDirect, "Project patch landed in the wrong scope");
+  console.log("PASS workbench settings: two concurrent user patches and a project write with both legacy handlers removed");
+}
+
+async function checkWorkbenchCatalogEdits(app, win) {
+  await app.evaluate(({ ipcMain }) => {
+    for (const name of [
+      "capabilities:setEnabled",
+      "capabilities:setOverride",
+      "catalog:save",
+      "catalog:delete",
+      "sources:catalogSave",
+      "sources:catalogDelete",
+      "sources:bindProject",
+      "sources:unbindProject",
+      "sources:deleteProjectUpload",
+    ])
+      ipcMain.removeHandler(name);
+  });
+  const upload = "direct-catalog-fixture.txt";
+  const uploads = join(projectPath, ".code-shell", "uploads");
+  await mkdir(uploads, { recursive: true });
+  await writeFile(join(uploads, upload), "disposable fixture", { flag: "wx" });
+  const result = await win.evaluate(async (file) => {
+    const api = window.codeshell;
+    const [project] = await api.projectRegistry.list();
+    const id = "catalog-route-fixture";
+    const added = await api.saveCatalogEntry({
+      id,
+      tag: "text",
+      adapterKind: "openai",
+      displayName: "Catalog fixture",
+      description: "Local test entry",
+      defaultBaseUrl: "https://fixture.invalid/v1",
+    });
+    const origin = (await api.getCatalogOrigins())[id];
+    const deleted = await api.deleteCatalogEntry(id);
+    await api.saveSourceCatalog({ id, kind: "mcp-resource", label: "Catalog fixture" });
+    await api.bindProjectSource(project.id, {
+      sourceId: id,
+      scopes: ["resources"],
+      readPolicy: "ask",
+    });
+    const bound = await api.projectSourceAccess(project.id);
+    await api.unbindProjectSource(project.id, id);
+    await api.deleteSourceCatalog(id);
+    await api.deleteProjectUpload(project.id, file);
+    const after = await api.projectSourceAccess(project.id);
+    const target = { projectId: project.id };
+    const capability = (await api.listCapabilities(null)).find(
+      (item) => item.kind === "builtin" && item.enabled,
+    );
+    if (!capability) throw new Error("Missing enabled builtin in fixture");
+    await api.setCapabilityEnabled(null, capability.id, false);
+    const disabled = (await api.listCapabilities(null)).find((item) => item.id === capability.id);
+    await api.setCapabilityOverride(target, capability.id, "on");
+    const inProject = (await api.listCapabilities(target)).find(
+      (item) => item.id === capability.id,
+    );
+    return {
+      model: added.ok && origin === "user" && deleted.ok && deleted.removed,
+      source:
+        bound.bindings.some((b) => b.sourceId === id) &&
+        !after.bindings.some((b) => b.sourceId === id) &&
+        !(await api.listSourceCatalog()).some((source) => source.id === id),
+      upload:
+        bound.uploads.some((item) => item.name === file) &&
+        !after.uploads.some((item) => item.name === file),
+      capability: disabled?.enabled === false && inProject?.enabled === true,
+    };
+  }, upload);
+  for (const [area, passed] of Object.entries(result))
+    assert(passed, "Workbench catalog edit failed: " + area);
+  console.log(
+    "PASS workbench catalog: nine direct writes with legacy handlers removed, including project bindings and upload deletion",
+  );
 }
 
 async function checkShortcuts(win) {
@@ -573,6 +670,28 @@ require("node:module").syncBuiltinESMExports();
   await assertNoHorizontalOverflow(win, "global settings");
   await screenshot(win, "settings-global.png");
 
+  if (process.platform === "darwin") {
+    await win.locator('[data-settings-module="computer-use"]:visible').click();
+    const keepOff = win.getByRole("button", { name: /保持关闭|Keep turned off/ });
+    await keepOff.waitFor({ state: "visible" });
+    const status = () => win.evaluate(() => window.codeshell.computerUse.status());
+    const before = await status();
+    assert(
+      before.needsUpgradeConsent && !before.enabled && !before.active,
+      "Legacy grants started computer use",
+    );
+    await keepOff.click();
+    await keepOff.waitFor({ state: "hidden" });
+    const flags = JSON.parse(
+      await readFile(join(isolated.codeShellHome, "settings.json"), "utf8"),
+    ).featureFlags;
+    assert(
+      flags.computer_use_cua_global === false && !("computer_use_cua" in flags),
+      "The upgrade choice was not persisted",
+    );
+    await win.locator('[data-settings-module="general"]:visible').click();
+  }
+
   const search = win.getByRole("searchbox", { name: /搜索设置|Search settings/i });
   await search.fill("MCP");
   await win.getByRole("button", { name: /MCP/i }).waitFor({ state: "visible" });
@@ -605,6 +724,8 @@ require("node:module").syncBuiltinESMExports();
   await checkNativePluginSwitch(win, "user");
   await checkDataSourceAdds(app, win);
   await checkShortcuts(win);
+  await checkWorkbenchWrites(app, win);
+  await checkWorkbenchCatalogEdits(app, win);
 
   await win.getByRole("button", { name: /外观|Appearance/i }).click();
   await win.getByRole("heading", { name: /外观|Appearance/i }).waitFor({ state: "visible" });

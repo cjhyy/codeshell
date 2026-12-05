@@ -13,10 +13,18 @@ import type {
 } from "../../shared/computer-use.js";
 import { parsePreferencesPatch } from "./computer-use-preferences.js";
 
+export function computerUseConsent(flags: Readonly<Record<string, unknown>>) {
+  return {
+    enabled: flags.computer_use_cua_global === true,
+    needsUpgradeConsent:
+      flags.computer_use_cua === true && !Object.hasOwn(flags, "computer_use_cua_global"),
+  };
+}
+
 export interface ComputerUseSettingsDependencies {
   ipcMain: Pick<IpcMain, "handle">;
   isMainWindow(sender: WebContents): boolean;
-  getEnabled(): boolean;
+  readConsent(): ReturnType<typeof computerUseConsent>;
   saveEnabled(enabled: boolean): void;
   isActive(): boolean;
   driverAvailable(): boolean;
@@ -74,7 +82,7 @@ export function registerComputerUseSettingsIpc(deps: ComputerUseSettingsDependen
   ): Promise<ComputerUseSettingsStatus> => {
     const permissions = current ?? (await deps.permissions.status());
     return {
-      enabled: deps.getEnabled(),
+      ...deps.readConsent(),
       active: deps.isActive(),
       driverAvailable: deps.driverAvailable(),
       packaged: deps.packaged,
@@ -106,10 +114,9 @@ export function registerComputerUseSettingsIpc(deps: ComputerUseSettingsDependen
       // Revocation must not wait for a separate application to answer a status
       // probe. Persist and stop first; only the returned UI status may wait.
       if (!enabled) {
-        if (deps.getEnabled()) {
-          deps.saveEnabled(false);
-          changed = true;
-        }
+        const consent = deps.readConsent();
+        if (consent.enabled || consent.needsUpgradeConsent) deps.saveEnabled(false);
+        if (consent.enabled) changed = true;
         await deps.stop();
         return status();
       }
@@ -118,7 +125,7 @@ export function registerComputerUseSettingsIpc(deps: ComputerUseSettingsDependen
       if (!deps.driverAvailable()) throw new Error("未找到电脑操作驱动。");
       // Re-check the owner after the asynchronous read, before persisting.
       owner(event);
-      if (enabled !== deps.getEnabled()) {
+      if (enabled !== deps.readConsent().enabled) {
         deps.saveEnabled(enabled);
         changed = true;
       }
@@ -129,7 +136,7 @@ export function registerComputerUseSettingsIpc(deps: ComputerUseSettingsDependen
     owner(event);
     const permission = kind(value);
     return mutate(async () => {
-      if (!deps.getEnabled()) throw new Error("请先启用电脑操作。");
+      if (!deps.readConsent().enabled) throw new Error("请先启用电脑操作。");
       return status(await deps.permissions.request(permission));
     });
   });

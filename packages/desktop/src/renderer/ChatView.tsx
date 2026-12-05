@@ -1054,11 +1054,9 @@ export function ChatView({
     return () => ro.disconnect();
   }, [measureComposer]);
 
-  // Busy no longer disables the textarea: Enter queues input for the next turn.
-  // Manual compaction is the exception because it is an uncancellable RPC, not
-  // an agent turn, so we block composer edits/actions until it settles.
+  // Compaction holds delivery for this conversation while its composer stays editable.
   const controlsDisabled = composerDisabled || busy || compacting || expandingPluginCommand;
-  const inputDisabled = composerDisabled || compacting || expandingPluginCommand;
+  const inputDisabled = composerDisabled || expandingPluginCommand;
   // The goal's open question is answered here, in the one composer. A blocking
   // ask_user card goes first; the goal question then waits its turn.
   const goalQuestion = goalQuestionOf(activeGoal);
@@ -1290,7 +1288,7 @@ export function ChatView({
   };
 
   const submit = (): void => {
-    if (composerDisabled || compacting || expandingPluginCommand) return;
+    if (inputDisabled) return;
     if (commandRequest && commandResult?.request !== commandRequest) {
       pendingSlashSubmit.current = { owner: draftOwner, draft };
       return;
@@ -1301,13 +1299,13 @@ export function ChatView({
       return;
     }
     const loopInvocation = parseLoopSlashInvocation(draft, slashCommands);
-    if (loopInvocation && busy) {
+    if (loopInvocation && (busy || compacting)) {
       toast({ message: t("chat.slash.loopBusy"), variant: "error" });
       return;
     }
     // Some embedded variants (quick chat) intentionally do not support the
     // main session's queued-input pipeline. Keep the draft intact while busy.
-    if (busy && !onQueueInput) return;
+    if ((busy || compacting) && !onQueueInput) return;
     const text = draft.trim();
     const hasImages = attachments.length > 0;
     const hasAnchors = anchors.length > 0;
@@ -1355,7 +1353,7 @@ export function ChatView({
     const answerKey = answering ? questionKey : undefined;
     const linkSubmission = rememberLinkSubmission(text, answering ? sendBucket : undefined);
     const routeOpts = { ...(sendBucket ? { bucket: sendBucket } : {}), ...linkSubmission };
-    if (busy && (!answerKey || runAttachments.length > 0))
+    if (compacting || (busy && (!answerKey || runAttachments.length > 0)))
       onQueueInput?.(withAnchors, {
         ...routeOpts,
         goalReplyKey: answerKey,
@@ -1423,7 +1421,7 @@ export function ChatView({
     origin: "paste" | "os-drop" | "picker",
     selection?: AttachmentSelection | null,
   ) => {
-    if (composerDisabled || compacting) return;
+    if (composerDisabled) return;
     if (files.length === 0) return;
     if (!localRuntime) {
       await onSelectRemoteFiles?.(files);
@@ -1564,7 +1562,6 @@ export function ChatView({
   };
 
   const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    if (compacting) return;
     captureMentionEditSelection(e.currentTarget);
     const imageFiles = filesFromClipboard(e.clipboardData?.items ?? null);
     if (imageFiles.length === 0) return;
@@ -1580,7 +1577,7 @@ export function ChatView({
     files: File[],
     origin: "os-drop" | "picker",
   ): Promise<void> => {
-    if (composerDisabled || compacting || files.length === 0) return;
+    if (composerDisabled || files.length === 0) return;
     if (!localRuntime) {
       await onSelectRemoteFiles?.(files);
       return;
@@ -1972,7 +1969,7 @@ export function ChatView({
   // A drag is acceptable if it's an OS file drop OR an internal file-panel
   // image drag (carries our custom path MIME — TODO 2.1).
   const dragHasAcceptable = (dt: DataTransfer | null): boolean => {
-    if (composerDisabled || compacting) return false;
+    if (composerDisabled) return false;
     if (!dt) return false;
     if (Array.from(dt.items ?? []).some((it) => it.kind === "file")) return true;
     return localRuntime && Array.from(dt.types ?? []).includes(CODESHELL_PATH_DND_MIME);
@@ -1998,7 +1995,6 @@ export function ChatView({
   const onChatDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setDragOver(false);
-    if (compacting) return;
     // Internal file-panel drag. Image → native image attachment; everything
     // else → a literal local-path reference, matching desktop/CLI semantics.
     const draggedPath = e.dataTransfer?.getData(CODESHELL_PATH_DND_MIME);
@@ -2185,6 +2181,14 @@ export function ChatView({
                   }
                 />
               ))}
+            </div>
+          )}
+          {compacting && (
+            <div role="status" className="mx-auto flex w-full items-center gap-3 px-3 py-2 text-xs text-muted-foreground">
+              <span aria-hidden="true" className="h-px flex-1 bg-border" />
+              <Loader2 aria-hidden="true" size={13} className="motion-safe:animate-spin" />
+              {t("chat.composer.compacting")}
+              <span aria-hidden="true" className="h-px flex-1 bg-border" />
             </div>
           )}
           {/* Show ALL queued items: guide drains the whole queue at once. */}
@@ -2602,13 +2606,6 @@ export function ChatView({
               }}
             />
 
-            {compacting && (
-              <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
-                <Loader2 size={12} className="animate-spin" />
-                <span>{t("chat.composer.compacting")}</span>
-              </div>
-            )}
-
             <div className="@container/composer-controls mt-1 min-h-8 w-full min-w-0">
               <div
                 className={cn(
@@ -2630,7 +2627,7 @@ export function ChatView({
                           : t("chat.composer.addFileNoVisionTitle")
                       }
                       onClick={() => fileInputRef.current?.click()}
-                      disabled={controlsDisabled}
+                      disabled={composerDisabled || busy || expandingPluginCommand}
                     >
                       <Paperclip size={14} />
                     </Button>
@@ -2713,7 +2710,6 @@ export function ChatView({
                       // Disabled while transcribing, OR when no provider is configured
                       // (and not mid-recording — never block stopping an active take).
                       disabled={
-                        compacting ||
                         voiceState === "transcribing" ||
                         (!sttAvailable && voiceState === "idle")
                       }
@@ -2794,7 +2790,7 @@ export function ChatView({
                       <Square size={14} fill="currentColor" />
                     </Button>
                   )}
-                  {!busy && !compacting && (
+                  {!busy && (
                     <Button
                       type="button"
                       variant="ghost"
@@ -2810,8 +2806,8 @@ export function ChatView({
                         composerDisabled ||
                         (attachments.length > 0 && !activeSupportsVision)
                       }
-                      aria-label={t("chat.composer.send")}
-                      title={t("chat.composer.sendTitle")}
+                      aria-label={t(compacting ? "chat.composer.queueAfterCompact" : "chat.composer.send")}
+                      title={t(compacting ? "chat.composer.queueAfterCompact" : "chat.composer.sendTitle")}
                     >
                       <ArrowUp size={16} />
                     </Button>

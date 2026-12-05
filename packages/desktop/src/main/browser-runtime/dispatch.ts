@@ -1,4 +1,5 @@
 import { BrowserTimeoutRecovery } from "./timeout-recovery.js";
+import { runBrowserInput } from "../browser-driver/input-control.js";
 /** Runtime-only dispatch for interactive engine sessions. */
 
 import { browserActionBridge } from "../../shared/browser-action-bridge.js";
@@ -364,14 +365,27 @@ export async function dispatchInteractiveBrowserRuntimeAction(
   child?: ChildBrowserHost,
   panel: SessionPanelTabs = sessionPanelTabs,
 ): Promise<string> {
-  const { signal } = browserRun(sessionId);
-  let recoveryRun = timeoutRecovery.get(signal);
+  return runBrowserInput(sessionId, request.action, (globalStop) =>
+    dispatchWithInputControl(sessionId, request, runtime, child, panel, globalStop),
+  );
+}
+
+async function dispatchWithInputControl(
+  sessionId: string,
+  request: BrowserActionRequest,
+  runtime: BrowserRuntimeLike,
+  child: ChildBrowserHost | undefined,
+  panel: SessionPanelTabs,
+  globalStop?: AbortSignal,
+): Promise<string> {
+  const run = browserRun(sessionId).signal;
+  let recoveryRun = timeoutRecovery.get(run);
   if (!recoveryRun) {
     recoveryRun = { targets: new Map(), end: new AbortController() };
-    timeoutRecovery.set(signal, recoveryRun);
+    timeoutRecovery.set(run, recoveryRun);
   }
-  const recoverySignal = AbortSignal.any([signal, recoveryRun.end.signal]);
-
+  const runSignals = [run, recoveryRun.end.signal];
+  const signal = AbortSignal.any(globalStop ? [...runSignals, globalStop] : runSignals);
   if (signal.aborted) return stopped(request);
   const ownerId = child ? childOwner(sessionId, child) : interactiveBrowserRuntimeOwner(sessionId);
   const lifetime = child ? activeChildOwners.get(ownerId) : undefined;
@@ -456,7 +470,7 @@ export async function dispatchInteractiveBrowserRuntimeAction(
     const targets = recoveryRun.targets;
     let recovery = targets.get(ownerId);
     if (!recovery) targets.set(ownerId, (recovery = new BrowserTimeoutRecovery()));
-    const resultJson = await recovery.run(request.action, lease.bridge, recoverySignal, () =>
+    const resultJson = await recovery.run(request.action, lease.bridge, signal, () =>
       dispatchBrowserBridgeAction(request, lease.bridge),
     );
 
