@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import { syncBuiltinESMExports } from "node:module";
@@ -113,7 +113,7 @@ function directory() {
   return root;
 }
 
-function engine(root: string, withSummaryTool = false) {
+function engine(root: string, withSummaryTool = false, allowInstructions = false) {
   const value = new Engine({
     llm: { provider, providerKind: "openai", model, apiKey: "synthetic-fixture-key" },
     cwd: root,
@@ -128,7 +128,7 @@ function engine(root: string, withSummaryTool = false) {
       {
         id: "quiet-cache-fixture",
         disableHooks: true,
-        disableInstructions: true,
+        disableInstructions: !allowInstructions,
         disableMemoryContext: true,
         disableMcp: true,
         disableSessionTitle: true,
@@ -349,13 +349,20 @@ test("the foreground receipt records its own bounded cache-drop attribution", as
   expect(hot?.promptCache).toMatchObject({
     requestKind: "primary",
     fingerprint: {
-      version: 1,
+      version: 2,
       systemHash: expect.stringMatching(/^[0-9a-f]{16}$/),
       toolsHash: expect.stringMatching(/^[0-9a-f]{16}$/),
       configHash: expect.stringMatching(/^[0-9a-f]{16}$/),
       cacheScopeHash: expect.stringMatching(/^[0-9a-f]{16}$/),
     },
   });
+  expect(hot?.promptCache?.fingerprint.systemSections).toEqual(
+    expect.arrayContaining([
+      { name: "runtime_header", hash: expect.stringMatching(/^[a-f0-9]{16}$/u) },
+      { name: "preset:harness-base", hash: expect.stringMatching(/^[a-f0-9]{16}$/u) },
+    ]),
+  );
+  expect(hot?.promptCache?.fingerprint.userContextHash).toBeUndefined();
   expect(hot?.promptCache?.drop).toBeUndefined();
   expect(cold?.promptCache).toMatchObject({
     requestKind: "primary",
@@ -373,4 +380,45 @@ test("the foreground receipt records its own bounded cache-drop attribution", as
     promptTokens: 2500,
     cacheReadTokens: 800,
   });
+});
+
+test("the Session receipt fingerprints the instruction head through edits and restart", async () => {
+  const root = directory();
+  const instructionFile = join(root, "CODESHELL.md");
+  writeFileSync(instructionFile, "# Fixture\nKeep instruction fixture secret v1.\n");
+  const sid = "instruction-head-receipts";
+  const first = engine(root, false, true);
+  const opts = { sessionId: sid, behaviorMode: "quiet-cache-fixture" };
+  expect((await first.run("First plain user message", opts)).reason).toBe("completed");
+
+  writeFileSync(instructionFile, "# Fixture\nKeep instruction fixture secret v2.\n");
+  mainCacheReadTokens = 0;
+  expect((await first.run("Second plain user message", opts)).reason).toBe("completed");
+  await first.dispose();
+  const restarted = engine(root, false, true);
+  mainCacheReadTokens = 500;
+  expect((await restarted.run("Continue after restart", opts)).reason).toBe("completed");
+  expect(
+    (await restarted.run("Start another Session", { ...opts, sessionId: "separate-fingerprint" }))
+      .reason,
+  ).toBe("completed");
+
+  function readReceipts(sessionId: string): UsageReceipt[] {
+    const folder = join(root, "sessions", sessionId, "usage");
+    const raw = readdirSync(folder).map((file) => readFileSync(join(folder, file), "utf8"));
+    expect(raw.join("\n")).not.toMatch(/plain user message|instruction fixture secret/);
+    return raw.map((document) => JSON.parse(document));
+  }
+  const receipts = readReceipts(sid);
+  const before = receipts.find((receipt) => receipt.usage?.cacheReadTokens === 800)?.promptCache;
+  const edited = receipts.find((receipt) => receipt.usage?.cacheReadTokens === 0)?.promptCache;
+  const reopened = receipts.find((receipt) => receipt.usage?.cacheReadTokens === 500)?.promptCache;
+  const other = readReceipts("separate-fingerprint")[0]?.promptCache;
+  expect(before?.fingerprint.userContextHash).toMatch(/^[a-f0-9]{16}$/u);
+  expect(edited?.fingerprint.userContextHash).toMatch(/^[a-f0-9]{16}$/u);
+  expect(edited?.fingerprint.userContextHash).not.toBe(before?.fingerprint.userContextHash);
+  expect(edited?.drop?.attribution.userContextChanged).toBe(true);
+  expect(reopened?.fingerprint).toEqual(edited?.fingerprint);
+  expect(other?.fingerprint.userContextHash).not.toBe(reopened?.fingerprint.userContextHash);
+  expect(other?.fingerprint.systemHash).not.toBe(reopened?.fingerprint.systemHash);
 });

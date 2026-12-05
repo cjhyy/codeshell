@@ -9,7 +9,8 @@
  */
 
 import type { PermissionRule } from "../types.js";
-import { loadSections } from "../prompt/section-loader.js";
+import { loadSection } from "../prompt/section-loader.js";
+import type { ResolvedPromptSection } from "../prompt/section-cache.js";
 import {
   deriveBuiltinPresetExposure,
   deriveToolGatedPromptSections,
@@ -271,6 +272,13 @@ export function buildPresetSystemPrompt(
   preset: AgentPreset,
   optionsOrActiveToolNames?: BuildPresetSystemPromptOptions | readonly string[],
 ): string {
+  return buildPresetSystemPromptWithSections(preset, optionsOrActiveToolNames).text;
+}
+
+export function buildPresetSystemPromptWithSections(
+  preset: AgentPreset,
+  optionsOrActiveToolNames?: BuildPresetSystemPromptOptions | readonly string[],
+): { text: string; sections: ResolvedPromptSection[] } {
   let sections = preset.promptSections;
   const options: BuildPresetSystemPromptOptions = isActiveToolNamesList(optionsOrActiveToolNames)
     ? { activeToolNames: optionsOrActiveToolNames }
@@ -285,12 +293,15 @@ export function buildPresetSystemPrompt(
       return !gate || gate.some((t) => active.has(t));
     });
   }
-  return [
-    loadSections(sections, options.promptSections),
-    platformShellGuidance(options.platform ?? process.platform),
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+  const parts = sections.map((name) => ({
+    name: `preset:${name}`,
+    text: loadSection(name, options.promptSections),
+  }));
+  const shell = platformShellGuidance(options.platform ?? process.platform);
+  // Empty configured parts still occupy their original separator positions.
+  const text = [parts.map(({ text }) => text).join("\n\n"), shell].filter(Boolean).join("\n\n");
+  if (shell) parts.push({ name: "preset-platform-shell", text: shell });
+  return { text, sections: parts };
 }
 
 /**

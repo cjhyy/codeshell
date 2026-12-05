@@ -9,24 +9,30 @@ export interface PromptSection {
   cacheBreak?: boolean;
 }
 
+export interface ResolvedPromptSection {
+  name: string;
+  text: string;
+}
+
 export class SectionCache {
   private cache = new Map<string, string>();
 
   async resolve(sections: PromptSection[]): Promise<string[]> {
-    const results: string[] = [];
+    return (await this.resolveNamed(sections)).map(({ text }) => text);
+  }
 
+  async resolveNamed(sections: PromptSection[]): Promise<ResolvedPromptSection[]> {
+    const results: ResolvedPromptSection[] = [];
     for (const section of sections) {
-      if (!section.cacheBreak && this.cache.has(section.name)) {
-        results.push(this.cache.get(section.name)!);
-        continue;
+      const { name, cacheBreak } = section;
+      let text = cacheBreak ? undefined : this.cache.get(name);
+      if (text === undefined) {
+        text = await section.compute();
+        this.cache.set(name, text);
       }
-
-      const value = await section.compute();
-      this.cache.set(section.name, value);
-      results.push(value);
+      if (text) results.push({ name, text });
     }
-
-    return results.filter(Boolean);
+    return results;
   }
 
   invalidate(name?: string): void {

@@ -89,7 +89,7 @@ import {
   estimateTokens,
   clampContextRatios as clampContextRatiosImpl,
 } from "../context/compaction.js";
-import { PromptComposer } from "../prompt/composer.js";
+import { PromptComposer, type ComposedSystemPrompt } from "../prompt/composer.js";
 import {
   SessionManager,
   isEphemeralSessionState,
@@ -176,6 +176,7 @@ import { detectPastedNoise } from "../utils/task-sanitizer.js";
 import {
   PromptCacheDiagnosticRecorder,
   promptCacheDropLogFields,
+  type DescribePromptCacheHead,
   type PromptCacheDiagnosticSample,
 } from "./prompt-cache-diagnostics.js";
 import { EngineRuntime } from "./runtime.js";
@@ -206,7 +207,7 @@ import {
 } from "./run-tooling.js";
 import {
   createRunContextManager,
-  composeRunSystemPrompt,
+  runSystemPromptTail,
   runtimeContextDynamicText,
 } from "./run-context.js";
 import {
@@ -2047,6 +2048,7 @@ export class Engine {
             llmClient,
             fullSystemPrompt,
             rebuildSystemPrompt,
+            describePromptCacheHead,
             runContextLedger,
             volatileContextMsg,
             userContextMsg,
@@ -2114,6 +2116,7 @@ export class Engine {
             auxSummaryClient,
             fullSystemPrompt,
             rebuildSystemPrompt,
+            describePromptCacheHead,
             toolDefs,
             claimClientMessageId,
             releaseClientMessageId,
@@ -2450,6 +2453,7 @@ export class Engine {
     llmClient: Awaited<ReturnType<typeof createLLMClient>>;
     fullSystemPrompt: string;
     rebuildSystemPrompt: (tools: import("../types.js").ToolDefinition[]) => Promise<string>;
+    describePromptCacheHead: DescribePromptCacheHead;
     runContextLedger: RunContextLedger;
     /** The profile's non-durable runtime context: never persisted, removed after the run. */
     volatileContextMsg: Message | null;
@@ -2474,7 +2478,7 @@ export class Engine {
       llmClientPromise,
       // System prompt is the STABLE prefix only — skills, memory and capability
       // context ride the context ledger so they never bust the cached prefix.
-      promptComposer.buildSystemPrompt(toolDefs),
+      promptComposer.buildSystemPromptWithSections(toolDefs),
       promptComposer.buildDynamicContextSections(),
     ]);
     // Context is append-only history: this run adds what changed since the
@@ -2505,25 +2509,39 @@ export class Engine {
         (snapshot) => `# Frozen Skill: ${snapshot.name} (${snapshot.revision})\n${snapshot.body}`,
       )
       .join("\n\n");
-    const finishSystemPrompt = (basePrompt: string) =>
-      composeRunSystemPrompt({
-        baseSystemPrompt: [
-          args.getBehaviorToolNames().includes("SaveContextNote")
-            ? `${basePrompt}\n\n${loadSection("context-notes")}`
-            : basePrompt,
-          frozenInstructions,
-        ]
-          .filter(Boolean)
-          .join("\n\n"),
-        profile,
-        profileParams,
-      });
+    let promptHead: ComposedSystemPrompt;
+    const finishSystemPrompt = (basePrompt: ComposedSystemPrompt) => {
+      const notes = args.getBehaviorToolNames().includes("SaveContextNote")
+        ? loadSection("context-notes")
+        : undefined;
+      const core = [
+        notes !== undefined ? `${basePrompt.text}\n\n${notes}` : basePrompt.text,
+        frozenInstructions,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+      const tail = runSystemPromptTail({ profile, profileParams });
+      promptHead = {
+        text: [core, ...tail.map(({ text }) => text)].join("\n\n"),
+        sections: [
+          ...basePrompt.sections,
+          ...(notes !== undefined ? [{ name: "context_notes", text: notes }] : []),
+          ...(frozenInstructions ? [{ name: "frozen_skills", text: frozenInstructions }] : []),
+          ...tail,
+        ],
+      };
+      return promptHead.text;
+    };
     const fullSystemPrompt = finishSystemPrompt(baseSystemPrompt);
     const rebuildSystemPrompt = async (tools: import("../types.js").ToolDefinition[]) =>
       finishSystemPrompt(
-        await promptComposer.buildSystemPrompt(tools, args.getBehaviorToolNames()),
+        await promptComposer.buildSystemPromptWithSections(tools, args.getBehaviorToolNames()),
       );
     const userContextMsg = promptComposer.buildUserContextMessage();
+    const describePromptCacheHead: DescribePromptCacheHead = (systemPrompt) =>
+      promptHead.text === systemPrompt
+        ? { systemSections: promptHead.sections, userContextMessage: userContextMsg }
+        : undefined;
     // Changed instructions rebuild the head: the whole history after it misses.
     this.userContextHeads.note(session.state.sessionId, userContextMsg);
     const { retained: retainedContextMessages, runStartMessage } = assembleRunMessages({
@@ -2559,6 +2577,7 @@ export class Engine {
       llmClient,
       fullSystemPrompt,
       rebuildSystemPrompt,
+      describePromptCacheHead,
       runContextLedger,
       volatileContextMsg,
       userContextMsg,
@@ -2849,6 +2868,7 @@ export class Engine {
     auxSummaryClient: Awaited<ReturnType<typeof createLLMClient>>;
     fullSystemPrompt: string;
     rebuildSystemPrompt: (tools: import("../types.js").ToolDefinition[]) => Promise<string>;
+    describePromptCacheHead: DescribePromptCacheHead;
     toolDefs: import("../types.js").ToolDefinition[];
     claimClientMessageId: (
       bundle: SessionBundle,
@@ -2886,6 +2906,7 @@ export class Engine {
       auxSummaryClient,
       fullSystemPrompt,
       rebuildSystemPrompt,
+      describePromptCacheHead,
       toolDefs,
       claimClientMessageId,
       releaseClientMessageId,
@@ -3061,6 +3082,7 @@ export class Engine {
       session,
       fullSystemPrompt,
       rebuildSystemPrompt,
+      describePromptCacheHead,
       toolDefs,
       sid,
       options,
@@ -3516,6 +3538,7 @@ export class Engine {
     session: SessionBundle;
     fullSystemPrompt: string;
     rebuildSystemPrompt: (tools: import("../types.js").ToolDefinition[]) => Promise<string>;
+    describePromptCacheHead: DescribePromptCacheHead;
     toolDefs: import("../types.js").ToolDefinition[];
     sid: string;
     options: EngineRunOptions | undefined;
@@ -3549,6 +3572,7 @@ export class Engine {
       session,
       fullSystemPrompt,
       rebuildSystemPrompt,
+      describePromptCacheHead,
       toolDefs,
       sid,
       options,
@@ -3617,6 +3641,7 @@ export class Engine {
         transcript: session.transcript,
         systemPrompt: fullSystemPrompt,
         getSystemPrompt: rebuildSystemPrompt,
+        describePromptCacheHead,
         tools: toolDefs,
         getTools: toolCtx.refreshRunTools,
         runToolSurface: toolCtx.runToolSurface,

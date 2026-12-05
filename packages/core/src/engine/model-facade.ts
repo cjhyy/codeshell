@@ -27,8 +27,11 @@ import { sanitizeMessages } from "../logging/sanitize-messages.js";
 import { cacheHitRateFromUsage } from "../session/usage.js";
 import {
   createPromptPrefixFingerprint,
+  promptCacheSectionFingerprints,
+  type PromptCacheRequestSections,
   type PromptPrefixFingerprint,
 } from "./prompt-cache-diagnostics.js";
+import { sessionPromptDiagnosticKey } from "./session-prompt-diagnostic-key.js";
 
 export interface ModelCallRecordingOptions {
   observeDispatch?: (
@@ -99,9 +102,14 @@ export class ModelFacade {
     ).getEffectivePromptCacheStrategy?.();
   }
 
+  getPromptDiagnosticKey(): Uint8Array {
+    return sessionPromptDiagnosticKey(this.transcript);
+  }
+
   getPromptPrefixFingerprint(
     systemPrompt: string,
     tools: readonly ToolDefinition[],
+    sections?: PromptCacheRequestSections,
   ): PromptPrefixFingerprint {
     const client = this.client as LLMClientBase & {
       getPromptCacheConfigIdentity?: () => Readonly<Record<string, unknown>>;
@@ -112,12 +120,21 @@ export class ModelFacade {
       model: client.model ?? "unknown",
       identityVersion: "legacy-client-v1",
     };
-    return createPromptPrefixFingerprint(
-      systemPrompt,
-      tools,
-      client.getPromptCacheConfigIdentity?.() ?? fallbackIdentity,
-      client.getPromptCacheScopeIdentity?.() ?? fallbackIdentity,
-    );
+    const key = this.getPromptDiagnosticKey();
+    return {
+      ...createPromptPrefixFingerprint(
+        systemPrompt,
+        tools,
+        client.getPromptCacheConfigIdentity?.() ?? fallbackIdentity,
+        client.getPromptCacheScopeIdentity?.() ?? fallbackIdentity,
+        key,
+      ),
+      version: 2,
+      ...(sections && {
+        systemSections: promptCacheSectionFingerprints(sections.systemSections, key),
+        ...(sections.userContextHash ? { userContextHash: sections.userContextHash } : {}),
+      }),
+    };
   }
 
   async call(
