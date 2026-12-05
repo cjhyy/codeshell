@@ -227,7 +227,7 @@ try {
   assert.ok(await card.isVisible());
   reports.push("approval-jump-bar");
 
-  // Appearance: explicit dark persists across reloads; system removes the override.
+  // Appearance: explicit dark persists across reloads; system restores the OS theme.
   const appearance = sidebar.getByRole("group", { name: "外观", exact: true });
   const bodyColor = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   const light = await bodyColor();
@@ -250,7 +250,7 @@ try {
   await shot(page, "after-desktop-1280-dark");
   await appearance.getByRole("button", { name: "跟随系统", exact: true }).click();
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), undefined);
-  assert.equal(await page.evaluate(() => localStorage.getItem("codeshell.web.theme")), null);
+  assert.equal(await page.evaluate(() => localStorage.getItem("codeshell.web.theme")), "system");
   assert.equal(await bodyColor(), light);
   reports.push("theme-toggle");
 
