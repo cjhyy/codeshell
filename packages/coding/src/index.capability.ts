@@ -64,10 +64,8 @@ export const CODING_TOOLS: readonly BuiltinTool[] = [
       isReadOnly: false,
       isConcurrencySafe: false,
       timeoutMs: DRIVE_AGENT_TOOL_TIMEOUT_MS,
-      pathPolicy: [
-        { kind: "arg", arg: "attachmentPaths", operation: "read" },
-        { kind: "arg", arg: "additionalReadDirs", operation: "read" },
-      ],
+      // Resolve and authorize the actual directories inside the driver.
+      pathPolicyExempt: true,
     },
     driveAgentTool,
     {
@@ -109,10 +107,7 @@ export const CODING_TOOLS: readonly BuiltinTool[] = [
       isReadOnly: false,
       isConcurrencySafe: false,
       timeoutMs: DRIVE_AGENT_TOOL_TIMEOUT_MS,
-      pathPolicy: [
-        { kind: "arg", arg: "attachmentPaths", operation: "read" },
-        { kind: "arg", arg: "additionalReadDirs", operation: "read" },
-      ],
+      pathPolicyExempt: true,
     },
     driveClaudeCodeTool,
     { presetTags: ["general", "terminal-coding"], availability: unavailableInQuickChat },

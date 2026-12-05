@@ -17,8 +17,8 @@ import { snapshotDriveGitState, type DriveGitBaseline } from "./drive-agent-git-
 import { initialAgentProgress } from "../cc-orchestrator/external-agent-progress.js";
 import { claudeAdapter, codexAdapter } from "../cc-orchestrator/agent-adapter.js";
 import { readExternalChangedFiles } from "../cc-orchestrator/external-agent-changes.js";
-import { existsSync, realpathSync, statSync } from "node:fs";
-import { extname, isAbsolute, relative, resolve, sep } from "node:path";
+import { existsSync } from "node:fs";
+import { extname, resolve } from "node:path";
 import {
   externalAgentSessionStore,
   type ExternalAgentSessionBinding,
@@ -35,6 +35,12 @@ import {
   type WorktreeSession,
 } from "../git/worktree.js";
 import { codingToolService } from "../capability-runtime.js";
+import {
+  authorizeDrivePaths,
+  isPathInside,
+  resolveAdditionalReadDirs,
+  resolveAttachmentPaths,
+} from "./drive-agent-paths.js";
 import {
   drivePermissionLaunchNote,
   prepareDriveRunPermissions,
@@ -129,7 +135,10 @@ export const driveAgentToolDef: ToolDefinition = {
         description:
           "Optional model override, passed through to `claude --model` / `codex exec --model`. Omit to use the CLI default; only pass when the user explicitly requests a model.",
       },
-      cwd: { type: "string", description: "Working directory the run operates in." },
+      cwd: {
+        type: "string",
+        description: "Working directory, relative to the current session when not absolute.",
+      },
       isolation: {
         type: "string",
         enum: ["current", "worktree", "none"],
@@ -168,7 +177,7 @@ export const driveAgentToolDef: ToolDefinition = {
         type: "array",
         items: { type: "string" },
         description:
-          "Optional existing directories outside cwd that a read-only diagnostic run may inspect (for example, a transcript directory). Requires permissionMode:'default'; writable modes are rejected so this cannot silently widen their write scope. Claude Code receives these via --add-dir; all CLIs also receive the canonical paths in the prompt.",
+          "Optional existing directories to inspect. Paths outside the authority root require permissionMode:'default'. A writable worktree run resolves these under its isolated checkout. Claude Code receives these via --add-dir; all CLIs receive the canonical paths in the prompt.",
       },
       permissionMode: {
         type: "string",
@@ -572,81 +581,6 @@ function argSignal(args: Record<string, unknown>): AbortSignal | undefined {
 
 function startRun(runner: Runner, opts: Parameters<Runner>[0]): Promise<AgentRunResult> {
   return Promise.resolve().then(() => runner(opts));
-}
-
-function resolveAttachmentPaths(raw: unknown, cwd: string): { paths: string[]; error?: string } {
-  if (raw === undefined) return { paths: [] };
-  if (!Array.isArray(raw))
-    return { paths: [], error: "attachmentPaths must be an array of strings" };
-  const cwdReal = realpathSync(cwd);
-  const paths: string[] = [];
-  for (const item of raw) {
-    if (typeof item !== "string" || !item.trim()) {
-      return { paths: [], error: "attachmentPaths must contain only non-empty strings" };
-    }
-    const candidate = isAbsolute(item) ? item : resolve(cwd, item);
-    if (!existsSync(candidate)) return { paths: [], error: `attachment path not found: ${item}` };
-    const real = realpathSync(candidate);
-    const rel = relative(cwdReal, real);
-    if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`)) {
-      return { paths: [], error: `attachment path is outside cwd: ${item}` };
-    }
-    const info = statSync(real);
-    if (!info.isFile()) return { paths: [], error: `attachment path is not a file: ${item}` };
-    paths.push(real);
-  }
-  return { paths };
-}
-
-function isPathInside(root: string, candidate: string): boolean {
-  const rel = relative(root, candidate);
-  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`));
-}
-
-function resolveAdditionalReadDirs(
-  raw: unknown,
-  cwd: string,
-  permissionMode: PermMode,
-): { directories: string[]; error?: string } {
-  if (raw === undefined) return { directories: [] };
-  if (!Array.isArray(raw)) {
-    return { directories: [], error: "additionalReadDirs must be an array of strings" };
-  }
-  // Resolution and containment share one base — the caller's workspace, same
-  // as resolveAttachmentPaths. A worktree-isolated run rebinds its execution
-  // cwd, but a directory inside the caller's own workspace is still an
-  // authorized read, not a widening.
-  const containmentRoot = realpathSync(cwd);
-  const seen = new Set<string>();
-  const directories: string[] = [];
-  for (const item of raw) {
-    if (typeof item !== "string" || !item.trim()) {
-      return {
-        directories: [],
-        error: "additionalReadDirs must contain only non-empty strings",
-      };
-    }
-    const candidate = isAbsolute(item) ? item : resolve(cwd, item);
-    if (!existsSync(candidate)) {
-      return { directories: [], error: `additional read directory not found: ${item}` };
-    }
-    const real = realpathSync(candidate);
-    if (!statSync(real).isDirectory()) {
-      return { directories: [], error: `additional read path is not a directory: ${item}` };
-    }
-    if (!isPathInside(containmentRoot, real) && permissionMode !== "default") {
-      return {
-        directories: [],
-        error:
-          "additionalReadDirs outside cwd require permissionMode:'default'; refusing to widen a writable DriveAgent run",
-      };
-    }
-    if (!seen.has(real)) {
-      seen.add(real);
-      directories.push(real);
-    }
-  }
-  return { directories };
 }
 
 const DRIVE_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
@@ -1189,24 +1123,34 @@ export function makeDriveAgentTool(
       return `Error: cannot start a background ${cliName} job without a session — its result notification would be dropped. Retry with background:false, or ensure the tool runs inside a session.`;
     }
     const callerSignal = ctx?.signal ?? argSignal(args);
-    const rawRequestedCwd =
-      typeof args.cwd === "string" && args.cwd.trim()
-        ? args.cwd
-        : typeof ctx?.cwd === "string" && ctx.cwd
-          ? ctx.cwd
-          : process.cwd();
-    const requestedCwd = normalizeCwdPath(rawRequestedCwd);
-    const requestedWorkspaceRoot = await resolveDriveWorkspaceRoot(requestedCwd);
+    const sessionCwd = normalizeCwdPath(ctx?.cwd || process.cwd());
+    const requestedIsolation = driveIsolationArg(args.isolation);
+    const sessionStore = options.sessionStore ?? externalAgentSessionStore;
+    const binding = resumeSessionId ? sessionStore.get(cli, resumeSessionId) : undefined;
+    const requestedCwd = normalizeCwdPath(
+      resolve(sessionCwd, typeof args.cwd === "string" && args.cwd.trim() ? args.cwd : "."),
+    );
+    let cwd = binding
+      ? normalizeCwdPath(binding.cwd)
+      : requestedIsolation === "current" && ctx?.cwd
+        ? sessionCwd
+        : requestedCwd;
     const declaredEffectiveWorkspaceCwd =
       typeof args.effectiveWorkspaceCwd === "string" && args.effectiveWorkspaceCwd.trim()
-        ? normalizeCwdPath(args.effectiveWorkspaceCwd)
+        ? normalizeCwdPath(resolve(sessionCwd, args.effectiveWorkspaceCwd))
         : undefined;
-    const conflictCwd = declaredEffectiveWorkspaceCwd ?? requestedCwd;
+    const conflictCwd = declaredEffectiveWorkspaceCwd ?? cwd;
+    const managesWorktree =
+      (!resumeSessionId && requestedIsolation === "worktree") ||
+      (binding?.worktreePath !== undefined && binding.worktreeBranch !== undefined);
+    const cwdAccess = isWritableRun || managesWorktree ? "write" : "read";
+    const blocked = await authorizeDrivePaths([cwd, conflictCwd], cwdAccess, ctx);
+    if (blocked) return blocked;
+    const requestedWorkspaceRoot = await resolveDriveWorkspaceRoot(cwd);
     const conflictWorkspaceRoot =
-      conflictCwd === requestedCwd
+      conflictCwd === cwd
         ? requestedWorkspaceRoot
         : await resolveDriveWorkspaceRoot(conflictCwd);
-    const requestedIsolation = driveIsolationArg(args.isolation);
     const hasParallelWriter =
       !resumeSessionId &&
       isWritableRun &&
@@ -1215,12 +1159,7 @@ export function makeDriveAgentTool(
     let isolation: DriveIsolation =
       requestedIsolation ??
       (hasParallelWriter && canAutoIsolateEffectiveWorkspace ? "worktree" : "none");
-    let cwd =
-      isolation === "current" && typeof ctx?.cwd === "string" && ctx.cwd
-        ? normalizeCwdPath(ctx.cwd)
-        : requestedCwd;
-    let workspaceRoot =
-      cwd === requestedCwd ? requestedWorkspaceRoot : await resolveDriveWorkspaceRoot(cwd);
+    let workspaceRoot = requestedWorkspaceRoot;
     let managedWorktree: ManagedDriveWorktree | undefined;
     const includeArg = driveIncludeArg(args.include);
     if (includeArg.error) return `Error: ${includeArg.error}`;
@@ -1233,12 +1172,10 @@ export function makeDriveAgentTool(
         : resumeSessionId
           ? "keep"
           : driveCleanupArg(undefined);
-    const sessionStore = options.sessionStore ?? externalAgentSessionStore;
     let resumeNote = "";
     if (resumeSessionId) {
-      const binding = sessionStore.get(cli, resumeSessionId);
       if (binding) {
-        const storedCwd = normalizeCwdPath(binding.cwd);
+        const storedCwd = cwd;
         if (!isExistingDirectory(storedCwd)) {
           const branchStillExists =
             !!binding.worktreeBranch &&
@@ -1252,7 +1189,6 @@ export function makeDriveAgentTool(
         isolation = binding.isolation ?? (binding.worktreePath ? "worktree" : "current");
         workspaceRoot = binding.workspaceRoot ?? storedCwd;
         if (storedCwd !== requestedCwd) {
-          cwd = storedCwd;
           resumeNote = `Note: resume session ${resumeSessionId} is bound to stored cwd ${storedCwd}; ignoring requested cwd ${requestedCwd}.`;
           logger.info("drive_agent.resume_forced_stored_cwd", {
             cat: "cc",
@@ -1261,8 +1197,6 @@ export function makeDriveAgentTool(
             requestedCwd,
             storedCwd,
           });
-        } else {
-          cwd = storedCwd;
         }
         if (binding.worktreePath && binding.worktreeBranch) {
           const session: WorktreeSession = {
@@ -1287,6 +1221,10 @@ export function makeDriveAgentTool(
     }
 
     if (!resumeSessionId && isolation === "worktree") {
+      if (workspaceRoot !== cwd) {
+        const blocked = await authorizeDrivePaths([workspaceRoot], "write", ctx);
+        if (blocked) return blocked;
+      }
       try {
         managedWorktree = await prepareDriveWorktree({
           cwd,
@@ -1321,16 +1259,29 @@ export function makeDriveAgentTool(
       return `Error: ${resolvedAttachmentPaths.error}`;
     }
     const attachmentPaths = resolvedAttachmentPaths.paths;
+    // Claude's native directory grant follows the driver permission mode.
+    // An isolated writer can only grant directories inside its actual checkout.
+    const additionalReadRoot =
+      isolation === "worktree" && isWritableRun ? cwd : attachmentSourceCwd;
     const resolvedAdditionalReadDirs = resolveAdditionalReadDirs(
       args.additionalReadDirs,
-      attachmentSourceCwd,
-      permissionMode,
+      additionalReadRoot,
+      isWritableRun,
     );
     if (resolvedAdditionalReadDirs.error) {
       safeFinalizeDriveWorktree(managedWorktree);
       return `Error: ${resolvedAdditionalReadDirs.error}`;
     }
     const additionalReadDirs = resolvedAdditionalReadDirs.directories;
+    const unreadable = await authorizeDrivePaths(
+      [...attachmentPaths, ...additionalReadDirs],
+      "read",
+      ctx,
+    );
+    if (unreadable) {
+      safeFinalizeDriveWorktree(managedWorktree);
+      return unreadable;
+    }
     const imagePaths =
       cli === "codex"
         ? attachmentPaths.filter((path) => DRIVE_IMAGE_EXTS.has(extname(path).toLowerCase()))

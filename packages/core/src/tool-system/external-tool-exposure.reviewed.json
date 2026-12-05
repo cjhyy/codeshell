@@ -65,7 +65,7 @@
     "kind": "self-contained",
     "status": "exposed",
     "reason": "Delegates one bounded task to an installed Codex/Claude CLI. External sessions may detach it only when the Desktop host promises to drain the completion queue and inject a continuation into the same Session; other hosts fail closed and require foreground execution. The child CLI does not inherit this host bridge, which bounds nesting at one level; the outer call still requires the normal DriveAgent approval.",
-    "contractFingerprint": "d5a9b5e9fcdad154c35dbdfc42df55eba61de451fc0f91de17f80b99f8bad9d1"
+    "contractFingerprint": "6a2bf8049aa56fc62ad9d7d907801569c74225bd9a0d2e0dcd0c97c0cc61a426"
   },
   {
     "tool": "DriveAgentJobs",
