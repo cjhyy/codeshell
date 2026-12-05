@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -17,7 +18,10 @@ import {
   candidateMissingContainer,
 } from "../scripts/docker-candidate-adapter.mjs";
 import { validateCandidateNativeArguments } from "../scripts/docker-candidate-native-argv.mjs";
-import { downloadFixtureInstaller } from "../scripts/smoke-cloud-download.mjs";
+import {
+  downloadFixtureInstaller,
+  downloadFixtureReceiptSource,
+} from "../scripts/smoke-cloud-download.mjs";
 
 test("static Panel inventory accepts the frozen Video bundle size but remains bounded at 16 MiB", () => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), "candidate-panel-inventory-")));
@@ -89,6 +93,12 @@ test("driver Docker fixture rejects arbitrary targets, shell, config, privilege 
   ).toBe("exec");
   expect(
     validateCandidateDriverDocker(
+      ["exec", names.container, "node", "-e", downloadFixtureReceiptSource],
+      policy,
+    ).kind,
+  ).toBe("exec");
+  expect(
+    validateCandidateDriverDocker(
       ["exec", "-i", names.container, ...downloadFixtureInstaller("a".repeat(64))],
       policy,
     ).kind,
@@ -103,6 +113,39 @@ test("driver Docker fixture rejects arbitrary targets, shell, config, privilege 
     ["exec", "--network", "host", names.container, "node", "-e", "0"],
   ])
     expect(() => validateCandidateDriverDocker(args, policy)).toThrow("refused");
+});
+
+test("download acceptance reads only the real panel service receipt for the fixture URL", () => {
+  const directory = mkdtempSync(join(tmpdir(), "candidate-download-service-"));
+  const match = "a1de6837-ce16-4d5c-a320-180b9cb38b58";
+  const other = "7fd72c35-cf18-498b-9bb7-f06705d59cca";
+  const source = downloadFixtureReceiptSource.replace(
+    '"/workspace/.mimi-download-cli/jobs"',
+    JSON.stringify(join(directory, "jobs")),
+  );
+  const read = () => JSON.parse(execFileSync("node", ["-e", source], { encoding: "utf8" }));
+  try {
+    expect(read()).toEqual([]);
+    const fixture = {
+      source: "panel",
+      url: "http://127.0.0.1:18793/first.mp4",
+      status: "running",
+      attempt: 1,
+      files: [],
+      privateData: "hidden",
+    };
+    for (const [id, record] of [
+      [match, fixture],
+      [other, { ...fixture, source: "cli" }],
+    ] as const) {
+      const jobPath = join(directory, "jobs", id);
+      mkdirSync(jobPath, { recursive: true });
+      writeFileSync(join(jobPath, "task.json"), JSON.stringify({ id, ...record }));
+    }
+    expect(read()).toEqual([{ id: match, status: "running", attempt: 1, files: [] }]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("private Docker environment does not inherit model, proxy, Docker registry or Node injection variables", () => {

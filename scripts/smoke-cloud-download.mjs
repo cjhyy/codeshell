@@ -12,8 +12,51 @@ const { chromium } = createRequire(new URL("../packages/desktop/package.json", i
 );
 
 // Fixed fixture entry bytes are exported for the controller's immutable entryHashes.
-export const downloadFixtureServerSource =
-  'import {createServer} from "node:http"; import {readFileSync,writeFileSync} from "node:fs"; const bytes=readFileSync("/workspace/fixture/source.mp4"); createServer((req,res)=>{if(!["/first.mp4","/second.mp4"].includes(req.url)){res.writeHead(404).end();return;} res.writeHead(200,{"content-type":"video/mp4","content-length":bytes.length}); res.flushHeaders(); const timer=setTimeout(()=>res.end(bytes),5000); res.on("close",()=>clearTimeout(timer));}).listen(18793,"127.0.0.1",()=>writeFileSync("/workspace/fixture/ready","ready"));';
+const fixtureUrl = "http://127.0.0.1:18793/first.mp4";
+const fixtureStarted = "/workspace/fixture/requested";
+const fixtureReleased = "/workspace/fixture/release";
+export const downloadFixtureServerSource = `
+import { createServer } from "node:http";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+const bytes = readFileSync("/workspace/fixture/source.mp4");
+createServer((req, res) => {
+  if (!["/first.mp4", "/second.mp4"].includes(req.url)) return res.writeHead(404).end();
+  res.writeHead(200, { "content-type": "video/mp4", "content-length": bytes.length });
+  if (req.method === "HEAD") return res.end();
+  res.flushHeaders();
+  if (req.url === "/second.mp4") {
+    const timer = setTimeout(() => res.end(bytes), 5000);
+    res.on("close", () => clearTimeout(timer));
+    return;
+  }
+  writeFileSync(${JSON.stringify(fixtureStarted)}, "requested");
+  const end = Date.now() + 75000;
+  const timer = setInterval(() => {
+    if (existsSync(${JSON.stringify(fixtureReleased)})) res.end(bytes);
+    else if (Date.now() >= end) res.destroy();
+  }, 50);
+  res.on("close", () => clearInterval(timer));
+}).listen(18793, "127.0.0.1", () => writeFileSync("/workspace/fixture/ready", "ready"));`;
+
+// The public-link form submits to the reviewed Panel service rather than tasks.start.
+// Read only the corresponding synthetic receipt from the isolated project container.
+export const downloadFixtureReceiptSource = [
+  'const {readdirSync, readFileSync} = require("node:fs");',
+  'const directory = "/workspace/.mimi-download-cli/jobs";',
+  "const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;",
+  "let records; try { records = readdirSync(directory, {withFileTypes: true}); }",
+  'catch (error) { if (error.code !== "ENOENT") throw error; records = []; }',
+  "const matches = [];",
+  "for (const entry of records) {",
+  "if (!entry.isDirectory() || !uuid.test(entry.name)) continue;",
+  'let job; try { job = JSON.parse(readFileSync(`${directory}/${entry.name}/task.json`, "utf8")); }',
+  'catch (error) { if (error.code === "ENOENT") continue; throw error; }',
+  `if (job.id !== entry.name || job.source !== "panel" || job.url !== ${JSON.stringify(fixtureUrl)}) continue;`,
+  "matches.push({id: job.id, status: job.status, attempt: job.attempt,",
+  "files: job.files.map(({path, sha256}) => ({path, sha256}))});",
+  "}",
+  "process.stdout.write(JSON.stringify(matches));",
+].join(" ");
 
 /** The candidate driver accepts one-line Node arguments and binary fixture stdin. */
 export function downloadFixtureInstaller(sha256) {
@@ -22,12 +65,12 @@ export function downloadFixtureInstaller(sha256) {
     'const fs = require("node:fs"), crypto = require("node:crypto");',
     'const parts = []; process.stdin.on("data", part => parts.push(part));',
     'process.stdin.on("end", () => {',
-    'const bytes = Buffer.concat(parts);',
+    "const bytes = Buffer.concat(parts);",
     'if (crypto.createHash("sha256").update(bytes).digest("hex") !== process.argv[1])',
     'throw new Error("Downloader hash mismatch");',
     'fs.mkdirSync("/data/panel-bin", { recursive: true });',
     'fs.writeFileSync("/data/panel-bin/yt-dlp", bytes, { flag: "wx", mode: 0o755 });',
-    '});',
+    "});",
   ].join(" ");
   return ["node", "-e", source, sha256];
 }
@@ -154,6 +197,32 @@ export async function verifyCloudDownload({
   );
   assert.ok(original.length > 500);
 
+  async function findFixtureJob(id) {
+    const matches = JSON.parse(
+      await docker(["exec", container, "node", "-e", downloadFixtureReceiptSource]),
+    );
+    assert.ok(matches.length <= 1, "A single browser click must create at most one download job");
+    const job = matches[0];
+    if (id && job) assert.equal(job.id, id);
+    if (job && ["failed", "cancelled", "interrupted"].includes(job.status))
+      throw new Error("The reviewed download worker stopped before completion");
+    return job;
+  }
+
+  async function waitForPreview(client, id) {
+    await client.frame.locator('[data-tab="history"]').click();
+    const record = client.frame.locator(`.history-item[data-history-id="cli:${id}"]`);
+    await record.locator('[data-history-shortcut="play"]').click();
+    const preview = client.page.getByRole("region", { name: "文件预览", exact: true });
+    await preview.waitFor();
+    await until(
+      () =>
+        preview.locator("video").evaluate((video) => video.readyState >= 1 && video.videoWidth > 0),
+      "Cloud preview could not decode video",
+    );
+    return preview;
+  }
+
   async function browserRun(action) {
     const browser = await chromium.launch({ channel: "chromium", chromiumSandbox: true });
     const contexts = [];
@@ -212,12 +281,7 @@ export async function verifyCloudDownload({
         async () => /20\d{2}/.test(await frame.locator("#installed-ytdlp-version").textContent()),
         "Container yt-dlp was not detected",
       );
-      const call = (method, params = {}) =>
-        frame.evaluate(({ method, params }) => window.codeshellPanel.call(method, params), {
-          method,
-          params,
-        });
-      return { page, context, frame, call };
+      return { page, context, frame };
     }
     try {
       const result = await action(open);
@@ -262,13 +326,19 @@ export async function verifyCloudDownload({
     const capabilities = await desktop.frame.evaluate(() => window.codeshellPanel.getContext());
     assert.equal(capabilities.capabilities.tasks.ownership, "project");
     assert.equal(capabilities.capabilities.tasks.continuesAfterLogout, true);
-    await desktop.frame.locator("#url-input").fill("http://127.0.0.1:18793/first.mp4");
+    await desktop.frame.locator("#url-input").fill(fixtureUrl);
     await desktop.frame.locator("#download-button").click();
     const started = await until(async () => {
-      const jobs = await desktop.call("tasks.list");
-      const job = jobs.find((item) => item.entry.name === "download-runtime");
-      if (job?.status === "failed") throw new Error(JSON.stringify(job.error));
-      return job?.status === "running" ? job : false;
+      const job = await findFixtureJob();
+      if (job?.status !== "running") return false;
+      const requested = await docker([
+        "exec",
+        container,
+        "node",
+        "-e",
+        `process.stdout.write(String(require("node:fs").existsSync(${JSON.stringify(fixtureStarted)})))`,
+      ]);
+      return requested === "true" ? job : false;
     }, "Cloud browser did not start a real download");
     const logout = await desktop.context.request.post(`${serverUrl}/api/v1/auth/logout`, {
       headers: { Origin: serverUrl },
@@ -276,18 +346,24 @@ export async function verifyCloudDownload({
     });
     assert.equal(logout.status(), 200);
     await desktop.page.close();
+    assert.equal((await findFixtureJob(started.id))?.status, "running");
+    await docker([
+      "exec",
+      container,
+      "node",
+      "-e",
+      `require("node:fs").writeFileSync(${JSON.stringify(fixtureReleased)}, "release", {flag: "wx"})`,
+    ]);
     const job = await until(async () => {
-      const current = await mobile.call("tasks.get", { id: started.id });
-      if (["failed", "cancelled", "interrupted"].includes(current.status))
-        throw new Error(JSON.stringify(current));
-      return current.status === "succeeded" ? current : false;
+      const current = await findFixtureJob(started.id);
+      return current?.status === "completed" ? current : false;
     }, "Cloud task failed to survive the initiating device's logout");
-    await mobile.frame.waitForFunction(
-      () => document.querySelectorAll('.queue-item[data-state="completed"]').length === 1,
-    );
-    assert.equal(job.result.artifacts.length, 1);
-    const artifact = job.result.artifacts[0];
-    const path = artifact.published.path;
+    assert.equal(job.attempt, 1);
+    assert.equal(job.files.length, 1);
+    const result = job.files[0];
+    assert.match(result.path, /^\/workspace\/[^/\r\n]+\.mp4$/);
+    assert.equal(result.sha256, createHash("sha256").update(original).digest("hex"));
+    const path = result.path.slice("/workspace/".length);
     const file = await request(
       `/p/${projectId}/api/v1/files/content?path=${encodeURIComponent(path)}`,
     );
@@ -297,15 +373,7 @@ export async function verifyCloudDownload({
         .status,
       404,
     );
-    await mobile.frame.locator('[data-tab="history"]').click();
-    await mobile.frame.locator('[data-history-shortcut="play"]').first().click();
-    const preview = mobile.page.getByRole("region", { name: "文件预览", exact: true });
-    await preview.waitFor();
-    await until(
-      () =>
-        preview.locator("video").evaluate((video) => video.readyState >= 1 && video.videoWidth > 0),
-      "Cloud preview could not decode video",
-    );
+    const preview = await waitForPreview(mobile, job.id);
     const previewUrl = await preview.locator("video").getAttribute("src");
     assert.ok(previewUrl.startsWith(`/p/${projectId}/api/v1/panels/runtime/`));
     const savedPromise = mobile.page.waitForEvent("download");
@@ -324,16 +392,13 @@ export async function verifyCloudDownload({
     console.log(
       "PASS: real Docker Download, separate 1440/390px logins, initiating logout, shared task completion, project isolation, H264 browser preview and exact downloaded bytes",
     );
-    return { id: job.id, path, assetId: artifact.assetId };
+    return { job, path };
   });
   return async () =>
     browserRun(async (open) => {
       const mobile = await open(390);
-      const restored = await mobile.call("tasks.get", { id: completed.id });
-      assert.equal(restored.status, "succeeded");
-      assert.equal(restored.result.artifacts[0].assetId, completed.assetId);
-      const list = await mobile.call("tasks.list");
-      assert.equal(list.filter((job) => job.entry.name === "download-runtime").length, 1);
+      const restored = await findFixtureJob(completed.job.id);
+      assert.deepEqual(restored, completed.job);
       assert.deepEqual(
         Buffer.from(
           await (
@@ -344,14 +409,7 @@ export async function verifyCloudDownload({
         ),
         original,
       );
-      await mobile.frame.locator('[data-tab="history"]').click();
-      await mobile.frame.locator('[data-history-shortcut="play"]').first().click();
-      const preview = mobile.page.getByRole("region", { name: "文件预览", exact: true });
-      await preview.waitFor();
-      await until(
-        () => preview.locator("video").evaluate((video) => video.videoWidth > 0),
-        "Restored cloud resource did not play",
-      );
+      await waitForPreview(mobile, restored.id);
       console.log(
         "PASS: Docker project restart retains the exact Download task, file and playable resource without resubmission",
       );
