@@ -5,17 +5,10 @@
  * similar to the /dream command but running automatically.
  */
 
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-} from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { resolveMemoryBaseDir } from "../session/memory.js";
+import { readBoundedRegularFile } from "../utils/bounded-file.js";
 import { mutateJsonFile } from "../utils/file-mutex.js";
 
 export interface AutoDreamConfig {
@@ -50,22 +43,12 @@ function getStateFile(baseDir?: string): string {
 
 function loadState(baseDir?: string): DreamState {
   const stateFile = getStateFile(baseDir);
-  let descriptor: number | undefined;
   try {
-    const pathInfo = lstatSync(stateFile);
-    if (pathInfo.isSymbolicLink() || !pathInfo.isFile() || pathInfo.size > MAX_DREAM_STATE_BYTES) {
-      return { lastDreamAt: null, sessionsSinceLastDream: 0 };
-    }
-    descriptor = openSync(stateFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    const opened = fstatSync(descriptor);
-    if (!opened.isFile() || opened.size > MAX_DREAM_STATE_BYTES) {
-      return { lastDreamAt: null, sessionsSinceLastDream: 0 };
-    }
-    return parseDreamState(readFileSync(descriptor, "utf-8"));
+    return parseDreamState(
+      readBoundedRegularFile(stateFile, MAX_DREAM_STATE_BYTES).toString("utf8"),
+    );
   } catch {
     return { lastDreamAt: null, sessionsSinceLastDream: 0 };
-  } finally {
-    if (descriptor !== undefined) closeSync(descriptor);
   }
 }
 

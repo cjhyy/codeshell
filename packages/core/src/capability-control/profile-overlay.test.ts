@@ -91,6 +91,30 @@ describe("effectiveProjectOverrides", () => {
     });
   });
 
+  test("merges an extension bucket per token between the direct layers only", () => {
+    const settings = new SettingsManager(cwd, "full");
+    settings.saveProjectSetting(
+      "profile",
+      { active: "review", overrides: { "workspace-notices": { portableOnly: "on" } } },
+      cwd,
+    );
+    settings.saveProjectSetting(
+      "capabilityOverrides",
+      { "workspace-notices": { mention: "on", digest: "on" } },
+      cwd,
+    );
+    settings.saveLocalSetting(
+      "capabilityOverrides",
+      { "workspace-notices": { mention: "off", weekly: "on" } },
+      cwd,
+    );
+    expect(
+      effectiveProjectOverrides(settings, cwd, { "workspace-notices": { portableOnly: "on" } }),
+    ).toEqual({
+      "workspace-notices": { mention: "off", digest: "on", weekly: "on" },
+    });
+  });
+
   test("no cwd → undefined; no overrides at all → undefined", () => {
     const settings = new SettingsManager(cwd, "full");
     expect(effectiveProjectOverrides(settings, undefined)).toBeUndefined();

@@ -7,13 +7,12 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
-  renameSync,
   promises as fs,
   unlinkSync,
-  writeFileSync,
   type Stats,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { writeFileAtomic } from "../utils/file-mutex.js";
 import { deriveModelTraceCallType, isModelTraceCallType } from "./classification.js";
 import type {
   ModelTraceConfig,
@@ -547,13 +546,10 @@ export class ModelTraceStore {
     if (!this.directorySafe(directory, true))
       throw new Error("Model trace storage must contain only owned directories");
     if (process.platform !== "win32") chmodSync(directory, 0o700);
-    const temporary = join(directory, `.${randomUUID()}.tmp`);
-    try {
-      writeFileSync(temporary, JSON.stringify(value), { mode: 0o600, flag: "wx" });
-      renameSync(temporary, join(directory, name));
-    } finally {
-      if (existsSync(temporary)) unlinkSync(temporary);
-    }
+    writeFileAtomic(join(directory, name), JSON.stringify(value), {
+      mode: 0o600,
+      createParent: false,
+    });
   }
   private directorySafe(directory: string, create = false): boolean {
     const suffix = relative(this.storageDir, directory);

@@ -1,4 +1,4 @@
-import { SettingsSchema } from "@cjhyy/code-shell-core";
+import { PetNotificationSettingsSchema } from "@cjhyy/code-shell-pet/settings";
 import type { PetNotificationSettingsView } from "../../shared/pet-notices.js";
 import { DEFAULT_MAX_P0_PER_HOUR, DEFAULT_MAX_PER_HOUR } from "./pet-notice-policy.js";
 import { errorText, type NoticeRouterSettings } from "./pet-notice-types.js";
@@ -29,12 +29,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * The settings schema's own `pet.notifications` validator: it holds the
  * bounds, and drops (rather than rejects) any malformed field.
  */
-const NOTIFICATIONS_SCHEMA = SettingsSchema.shape.pet.unwrap().shape.notifications;
-type StoredPetNotifications = NonNullable<ReturnType<typeof NOTIFICATIONS_SCHEMA.parse>>;
+type StoredPetNotifications = NonNullable<ReturnType<typeof PetNotificationSettingsSchema.parse>>;
 
 function storedNotifications(userSettings: unknown): StoredPetNotifications {
   const pet = isRecord(userSettings) ? userSettings.pet : undefined;
-  const parsed = NOTIFICATIONS_SCHEMA.safeParse(isRecord(pet) ? pet.notifications : undefined);
+  const parsed = PetNotificationSettingsSchema.safeParse(
+    isRecord(pet) ? pet.notifications : undefined,
+  );
   return (parsed.success ? parsed.data : undefined) ?? {};
 }
 
@@ -101,7 +102,7 @@ export function parsePetNotificationSettings(userSettings: unknown): PetNotifica
  */
 export function notificationsWriteProblem(write: Record<string, unknown>): string | undefined {
   const present = Object.fromEntries(Object.entries(write).filter(([, value]) => value !== null));
-  const parsed = NOTIFICATIONS_SCHEMA.safeParse(present);
+  const parsed = PetNotificationSettingsSchema.safeParse(present);
   const kept = (parsed.success ? parsed.data : undefined) ?? {};
   for (const [key, value] of Object.entries(present))
     if (canonical((kept as Record<string, unknown>)[key]) !== canonical(value)) return key;

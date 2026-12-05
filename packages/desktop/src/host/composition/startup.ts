@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { userHome, writeSettingsSchemaFile } from "@cjhyy/code-shell-core";
+import { PetSettingsSchema } from "@cjhyy/code-shell-pet/settings";
 import {
   cleanupAttachments,
   cleanupSessionAttachments,
@@ -23,7 +24,7 @@ async function knownWorkspaces(): Promise<string[]> {
 export const startupOperations = {
   "startup/workspaces": knownWorkspaces,
   "startup/settingsSchema"() {
-    writeSettingsSchemaFile(join(userHome(), ".code-shell"));
+    writeSettingsSchemaFile(join(userHome(), ".code-shell"), { pet: PetSettingsSchema });
   },
   "startup/quickChats": () => cleanupStaleQuickChatSessions(),
   async "startup/cleanupAttachments"({ sessionId }, grant) {

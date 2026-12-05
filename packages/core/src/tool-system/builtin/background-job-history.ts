@@ -1,14 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import {
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { writeFileAtomic } from "../../utils/file-mutex.js";
 import { codeShellHome } from "../../utils/paths.js";
 import type {
   BackgroundJobEntry,
@@ -170,7 +163,6 @@ export class BackgroundJobHistory {
   }
 
   private writeSnapshot(snapshot: StoredSnapshot): void {
-    let temporary: string | undefined;
     try {
       const file = this.file(snapshot.jobId);
       let existed = false;
@@ -187,20 +179,10 @@ export class BackgroundJobHistory {
         changedFiles: snapshot.changedFiles?.slice(0, 100),
       });
       if (Buffer.byteLength(data) > MAX_SNAPSHOT_BYTES) return;
-      temporary = `${file}.${randomUUID()}.tmp`;
-      writeFileSync(temporary, data, { mode: 0o600, flag: "wx" });
-      renameSync(temporary, file);
+      writeFileAtomic(file, data, { mode: 0o600, createParent: false });
       if (!existed) this.prune();
     } catch {
       // History is optional. A filesystem failure must not fail a running job.
-    } finally {
-      if (temporary) {
-        try {
-          rmSync(temporary, { force: true });
-        } catch {
-          /* best effort */
-        }
-      }
     }
   }
 

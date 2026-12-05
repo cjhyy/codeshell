@@ -9,8 +9,8 @@
  * No remote source this version (design doc §5).
  */
 
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { readBoundedRegularFile } from "../utils/bounded-file.js";
 import { userHome } from "../utils/paths.js";
 import { logger } from "../logging/logger.js";
 import { BUILTIN_CATALOG } from "./builtin.js";
@@ -33,18 +33,13 @@ export function userCatalogPath(): string {
  */
 export function loadUserCatalog(): CatalogEntry[] {
   const path = userCatalogPath();
-  let descriptor: number | undefined;
   try {
-    const metadata = lstatSync(path);
-    if (metadata.isSymbolicLink() || !metadata.isFile() || metadata.size > MAX_USER_CATALOG_BYTES) {
-      throw new Error("model catalog must be a bounded regular file");
-    }
-    descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    const opened = fstatSync(descriptor);
-    if (!opened.isFile() || opened.size > MAX_USER_CATALOG_BYTES) {
-      throw new Error("model catalog must be a bounded regular file");
-    }
-    const parsed = JSON.parse(readFileSync(descriptor, "utf-8"));
+    const raw = readBoundedRegularFile(
+      path,
+      MAX_USER_CATALOG_BYTES,
+      "model catalog must be a bounded regular file",
+    );
+    const parsed = JSON.parse(raw.toString("utf8"));
     const result = userCatalogFileSchema.safeParse(parsed);
     if (!result.success) {
       logger.warn("model_catalog_user_invalid", { path, issues: result.error.issues.length });
@@ -55,8 +50,6 @@ export function loadUserCatalog(): CatalogEntry[] {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
     logger.warn("model_catalog_user_read_failed", { path, error: (err as Error).message });
     return [];
-  } finally {
-    if (descriptor !== undefined) closeSync(descriptor);
   }
 }
 

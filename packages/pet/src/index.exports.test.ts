@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import * as capabilityApi from "./index.capability.js";
 import * as protocolApi from "./index.protocol.js";
+import * as settingsApi from "./settings-schema.js";
 import * as teamApi from "./index.team.js";
 import type {
   BoundChannel as _BoundChannel,
@@ -64,6 +65,10 @@ describe("Pet package public entry contracts", () => {
       "DIGITAL_HUMAN_TEAM_ID_RE",
       "parseDigitalHumanTeam",
     ]);
+    expect(Object.keys(settingsApi).sort()).toEqual([
+      "PetNotificationSettingsSchema",
+      "PetSettingsSchema",
+    ]);
 
     expect(capabilityApi.createPetModule).toBe(rootApi.createPetModule);
     expect(capabilityApi.PET_MANAGER_TOOL_CATALOG).toBe(rootApi.PET_MANAGER_TOOL_CATALOG);
@@ -110,6 +115,10 @@ describe("Pet package public entry contracts", () => {
         types: "./dist/index.disclosure.d.ts",
         import: "./dist/index.disclosure.js",
       },
+      "./settings": {
+        types: "./dist/settings-schema.d.ts",
+        import: "./dist/settings-schema.js",
+      },
     });
     expect(rootTsconfig.compilerOptions.paths["@cjhyy/code-shell-pet/capability"]).toEqual([
       "packages/pet/src/index.capability.ts",
@@ -122,6 +131,9 @@ describe("Pet package public entry contracts", () => {
     ]);
     expect(rootTsconfig.compilerOptions.paths["@cjhyy/code-shell-pet/disclosure"]).toEqual([
       "packages/pet/src/index.disclosure.ts",
+    ]);
+    expect(rootTsconfig.compilerOptions.paths["@cjhyy/code-shell-pet/settings"]).toEqual([
+      "packages/pet/src/settings-schema.ts",
     ]);
     expect(rootTsconfig.compilerOptions.paths["@cjhyy/code-shell-pet/*"]).toBeUndefined();
   });

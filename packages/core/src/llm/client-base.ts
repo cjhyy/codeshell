@@ -10,7 +10,7 @@ import { logger } from "../logging/logger.js";
 import { requestBoundaryFetch } from "../model-request-boundary/context.js";
 import { currentUsageAttempt, markCurrentUsageAttemptNotSent } from "../cost-ledger/context.js";
 import { modelTraceFetch, withModelTrace } from "../model-traces/context.js";
-import { refreshOpenRouterCatalogOnMiss } from "../data/openrouter-sync.js";
+import { refreshOpenRouterCatalogOnMiss } from "../utils/openrouter-sync.js";
 import {
   recordOwnedUsage,
   usageTrackingFetch,

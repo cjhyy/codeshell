@@ -114,6 +114,20 @@ describe("capabilityOverrides", () => {
     expect(parsed.capabilityOverrides?.pet?.showExternalCodexSessions).toBe("on");
   });
 
+  it("keeps extension buckets in direct settings and excludes them from portable profiles", () => {
+    const extension = { reporting: "on" };
+    const parsed = SettingsSchema.parse({
+      capabilityOverrides: { "workspace-notices": extension, invalid: { reporting: "maybe" } },
+      profile: {
+        active: "review",
+        overrides: { "workspace-notices": extension, skills: { audit: "on" } },
+      },
+    });
+    expect(parsed.capabilityOverrides?.["workspace-notices"]).toEqual(extension);
+    expect(parsed.capabilityOverrides?.invalid).toBeUndefined();
+    expect(parsed.profile?.overrides).toEqual({ skills: { audit: "on" } });
+  });
+
   it("absent capabilityOverrides stays undefined (zero-regression)", () => {
     const parsed = SettingsSchema.parse({});
     expect(parsed.capabilityOverrides).toBeUndefined();
@@ -242,156 +256,5 @@ describe("mcpServerOverrides (plugin MCP user policy and credentials)", () => {
         },
       }),
     ).toThrow();
-  });
-});
-
-describe("pet settings (Mimi global-view external-session visibility)", () => {
-  it("pet external-session toggles default to false and validate booleans", () => {
-    const parsed = SettingsSchema.parse({});
-    expect(parsed.pet).toEqual({
-      showExternalCodexSessions: false,
-      showExternalClaudeSessions: false,
-      memoryAutoExtract: true,
-    });
-    expect(
-      SettingsSchema.parse({ pet: { showExternalCodexSessions: true } }).pet
-        ?.showExternalCodexSessions,
-    ).toBe(true);
-  });
-
-  it("keeps the delegated Work Session permission mode and drops unknown values", () => {
-    for (const mode of ["inherit", "auto", "ask"]) {
-      expect(
-        SettingsSchema.parse({ pet: { delegatedPermissionMode: mode } }).pet
-          ?.delegatedPermissionMode,
-      ).toBe(mode);
-    }
-    // Absent (= inherit) stays absent; a bad value never rejects the file.
-    expect(SettingsSchema.parse({}).pet?.delegatedPermissionMode).toBeUndefined();
-    const parsed = SettingsSchema.parse({
-      pet: { delegatedPermissionMode: "bypass", memoryAutoExtract: false },
-    });
-    expect(parsed.pet?.delegatedPermissionMode).toBeUndefined();
-    expect(parsed.pet?.memoryAutoExtract).toBe(false);
-  });
-
-  it("accepts bounded Mimi-only personalization independently of agent settings", () => {
-    const parsed = SettingsSchema.parse({
-      pet: {
-        personalization: {
-          responseLanguage: "简体中文",
-          userProfile: "叫我 Maki",
-          communicationStyle: "亲切、简洁、直接",
-          customInstructions: "工作汇报先说结论",
-        },
-      },
-      agent: { responseLanguage: "English" },
-    });
-
-    expect(parsed.pet?.personalization).toEqual({
-      responseLanguage: "简体中文",
-      userProfile: "叫我 Maki",
-      communicationStyle: "亲切、简洁、直接",
-      customInstructions: "工作汇报先说结论",
-    });
-    expect(parsed.agent.responseLanguage).toBe("English");
-  });
-
-  it("keeps bounded notification preferences", () => {
-    const notifications = {
-      quietHours: { start: "22:30", end: "07:00", enabled: false },
-      maxPerHour: 60,
-      maxP0PerHour: 120,
-      mergeWindowSec: 0,
-      presenceIdleSec: 1_800,
-      delegatedFromDesktop: "desktop",
-    };
-    expect(SettingsSchema.parse({ pet: { notifications } }).pet?.notifications).toEqual(
-      notifications,
-    );
-    // null is the writer's "delete": it means the host default, not "off".
-    expect(
-      SettingsSchema.parse({ pet: { notifications: { quietHours: null } } }).pet?.notifications
-        ?.quietHours,
-    ).toBeUndefined();
-    // Absent stays absent: defaults belong to the host, not the file.
-    expect(SettingsSchema.parse({}).pet?.notifications).toBeUndefined();
-  });
-
-  it("drops out-of-range notification fields without rejecting the settings file", () => {
-    const parsed = SettingsSchema.parse({
-      agent: { responseLanguage: "English" },
-      pet: {
-        memoryAutoExtract: false,
-        notifications: {
-          quietHours: { start: "24:00", end: "08:00" },
-          maxPerHour: 0,
-          maxP0PerHour: 121,
-          mergeWindowSec: 3_601,
-          presenceIdleSec: 29,
-          delegatedFromDesktop: "im",
-        },
-      },
-    });
-    expect(parsed.pet?.memoryAutoExtract).toBe(false);
-    expect(parsed.agent.responseLanguage).toBe("English");
-    expect(Object.values(parsed.pet?.notifications ?? {}).every((v) => v === undefined)).toBe(true);
-    expect(
-      SettingsSchema.parse({ pet: { notifications: { maxPerHour: 1.5 } } }).pet?.notifications
-        ?.maxPerHour,
-    ).toBeUndefined();
-    expect(
-      SettingsSchema.parse({ pet: { notifications: "loud" } }).pet?.notifications,
-    ).toBeUndefined();
-  });
-
-  it("keeps the briefs, heartbeat and digest slots, dropping bad parts one by one", () => {
-    const proactive = {
-      briefs: { morning: { enabled: true, time: "08:45" }, evening: { enabled: false } },
-      heartbeat: { enabled: true, activeHours: { start: "10:00", end: "21:30" } },
-      digestSlots: ["12:00", "18:00"],
-    };
-    expect(SettingsSchema.parse({ pet: { notifications: proactive } }).pet?.notifications).toEqual(
-      proactive,
-    );
-    const parsed = SettingsSchema.parse({
-      pet: {
-        notifications: {
-          maxPerHour: 5,
-          briefs: { morning: { enabled: "yes", time: "9:00" }, evening: { time: "18:15" } },
-          heartbeat: { enabled: true, activeHours: { start: "10:00", end: "26:00" } },
-          digestSlots: ["12:00", "1200"],
-        },
-      },
-    }).pet?.notifications;
-    expect(parsed?.maxPerHour).toBe(5);
-    // Each malformed leaf falls back on its own; the rest of the object is kept.
-    expect(parsed?.briefs).toEqual({ morning: {}, evening: { time: "18:15" } });
-    expect(parsed?.heartbeat).toEqual({ enabled: true });
-    // A slot list is one value: any malformed slot (or more than six) drops the list.
-    expect(parsed?.digestSlots).toBeUndefined();
-    expect(
-      SettingsSchema.parse({
-        pet: {
-          notifications: {
-            digestSlots: ["01:00", "02:00", "03:00", "04:00", "05:00", "06:00", "07:00"],
-          },
-        },
-      }).pet?.notifications?.digestSlots,
-    ).toBeUndefined();
-  });
-
-  it("keeps a snooze end instant and drops a malformed one alone", () => {
-    const until = Date.UTC(2026, 10, 12, 7, 0);
-    expect(
-      SettingsSchema.parse({ pet: { notifications: { snoozeUntil: until } } }).pet?.notifications,
-    ).toEqual({ snoozeUntil: until });
-    for (const bad of [-1, 0, 1.5, "soon", true]) {
-      const parsed = SettingsSchema.parse({
-        pet: { notifications: { maxPerHour: 4, snoozeUntil: bad } },
-      }).pet?.notifications;
-      expect(parsed?.snoozeUntil).toBeUndefined();
-      expect(parsed?.maxPerHour).toBe(4);
-    }
   });
 });
