@@ -164,6 +164,7 @@ port.on("message", ({ id, method, input, permit }: ActivityHistoryWorkerRequest)
         await setTitle(id, title, () => claimBusinessCommit(permit!));
       } else if (method === "list") value = history.list(input);
       else if (method === "sessions") value = history.sessions(input);
+      else if (method === "executionEvents") value = await history.executionEvents(input);
       else if (method === "get") value = history.get(input);
       else if (method === "getConfig") value = history.getConfig();
       else if (method === "setConfig")

@@ -14,7 +14,11 @@ import {
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { writeFileAtomic } from "../utils/file-mutex.js";
 import { deriveModelTraceCallType, isModelTraceCallType } from "./classification.js";
+import { isExecutionEventQuery } from "./execution-events.js";
 import type {
+  ExecutionEventPage,
+  ExecutionEventQuery,
+  ExecutionEventSummary,
   ModelTraceConfig,
   ModelTraceConfigPatch,
   ModelTraceEvent,
@@ -480,6 +484,84 @@ export class ModelTraceStore {
       })
       .sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
   }
+  /** Scan on demand, including historical event-only runs that have no request summary.
+   * The Host supplies the visibility predicate before projection or pagination. */
+  async executionEvents(
+    query: ExecutionEventQuery = {},
+    visible: (event: ModelTraceEvent) => boolean = () => true,
+  ): Promise<ExecutionEventPage> {
+    if (!isExecutionEventQuery(query)) throw new Error("Invalid execution event query");
+    const limit = query.limit ?? 50;
+    const root = join(this.storageDir, "events");
+    const directories = query.traceId ? [key(query.traceId)] : await this.directoryEntries(root);
+    const cutoff = Date.now() - this.getConfig().retentionDays * 86_400_000;
+    const matches: Array<{ cursor: string; item: ExecutionEventSummary }> = [];
+    const newestFirst = () =>
+      matches.sort((a, b) => (a.cursor < b.cursor ? 1 : a.cursor > b.cursor ? -1 : 0));
+    for (const directory of directories) {
+      if (!/^[a-f0-9]{64}$/.test(directory)) continue;
+      const path = join(root, directory);
+      for (const name of await this.directoryEntries(path)) {
+        if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
+        const event = (await this.readStoredJson(join(path, name), MAX_RECORD_BYTES))?.value;
+        if (
+          !event ||
+          !Number.isSafeInteger(event.startedAt) ||
+          event.startedAt < cutoff ||
+          !validId(event.id) ||
+          !validId(event.traceId) ||
+          key(event.traceId) !== directory ||
+          key(event.id) + ".json" !== name ||
+          (query.traceId
+            ? event.traceId !== query.traceId ||
+              !["tool", "approval", "lifecycle"].includes(event.kind)
+            : event.kind !== "lifecycle") ||
+          (query.sessionId !== undefined && query.sessionId !== event.sessionId) ||
+          (query.withoutSession && validId(event.sessionId)) ||
+          (event.workspacePath !== undefined && typeof event.workspacePath !== "string") ||
+          typeof event.name !== "string" ||
+          typeof event.status !== "string" ||
+          !visible(event)
+        )
+          continue;
+        const cursor =
+          String(event.startedAt).padStart(16, "0") + "-" + directory + name.slice(0, 64);
+        if (query.cursor && cursor >= query.cursor) continue;
+        const {
+          id,
+          traceId,
+          runId,
+          sessionId,
+          kind,
+          name: eventName,
+          startedAt,
+          endedAt,
+          status,
+        } = event;
+        matches.push({
+          cursor,
+          item: {
+            id,
+            traceId,
+            ...(validId(runId) ? { runId } : {}),
+            ...(validId(sessionId) ? { sessionId } : {}),
+            kind,
+            name: eventName,
+            startedAt,
+            ...(Number.isFinite(endedAt) ? { endedAt } : {}),
+            status,
+          },
+        });
+        // Bound metadata in memory even when the retained event history is large.
+        if (matches.length >= 2 * (limit + 1)) newestFirst().length = limit + 1;
+      }
+    }
+    newestFirst();
+    return {
+      items: matches.slice(0, limit).map((row) => row.item),
+      ...(matches.length > limit ? { nextCursor: matches[limit - 1]!.cursor } : {}),
+    };
+  }
   /** Exact recorder lookup; continuations may retain an earlier safe span snapshot. */
   getEvent(traceId: string, id: string): ModelTraceEvent | null {
     if (!validId(traceId) || !validId(id)) throw new Error("Invalid model trace event ID");
@@ -614,7 +696,7 @@ export class ModelTraceStore {
       };
       const step = async () => {
         try {
-          const policy = await this.readRetentionJson(join(this.storageDir, "config.json"), 4096);
+          const policy = await this.readStoredJson(join(this.storageDir, "config.json"), 4096);
           const cutoff = Date.now() - retentionDays(policy?.value) * 86_400_000;
           for (let count = 0; count < 8; count++) {
             const next = await candidates.next();
@@ -659,7 +741,7 @@ export class ModelTraceStore {
     }
   }
 
-  private async retentionEntries(directory: string): Promise<string[]> {
+  private async directoryEntries(directory: string): Promise<string[]> {
     try {
       return (await this.directorySafeAsync(directory)) ? await fs.readdir(directory) : [];
     } catch {
@@ -667,7 +749,7 @@ export class ModelTraceStore {
     }
   }
 
-  private async readRetentionJson(
+  private async readStoredJson(
     file: string,
     maxBytes: number,
   ): Promise<{ value: any; info: Stats } | null> {
@@ -740,10 +822,10 @@ export class ModelTraceStore {
     directory?: string;
   }> {
     const startedByName = new Map<string, { startedAt: number; mtimeMs: number }>();
-    for (const name of await this.retentionEntries(join(this.storageDir, "summaries"))) {
+    for (const name of await this.directoryEntries(join(this.storageDir, "summaries"))) {
       if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
       const file = join(this.storageDir, "summaries", name);
-      const row = await this.readRetentionJson(file, MAX_SUMMARY_BYTES);
+      const row = await this.readStoredJson(file, MAX_SUMMARY_BYTES);
       if (!row) continue;
       if (Number.isFinite(row.value?.startedAt))
         startedByName.set(name, { startedAt: row.value.startedAt, mtimeMs: row.info.mtimeMs });
@@ -752,7 +834,7 @@ export class ModelTraceStore {
     // A crash between atomic writes can leave a body without its summary. Inspect
     // orphan or newly replaced bodies independently; normal retention only reads
     // small summaries and stats the corresponding immutable body.
-    for (const name of await this.retentionEntries(join(this.storageDir, "records"))) {
+    for (const name of await this.directoryEntries(join(this.storageDir, "records"))) {
       if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
       const file = join(this.storageDir, "records", name);
       try {
@@ -762,7 +844,7 @@ export class ModelTraceStore {
         const cached = startedByName.get(name);
         let startedAt = cached?.startedAt;
         if (!cached || info.mtimeMs >= cached.mtimeMs) {
-          const row = await this.readRetentionJson(file, MAX_RECORD_BYTES);
+          const row = await this.readStoredJson(file, MAX_RECORD_BYTES);
           if (!row) continue;
           startedAt = row.value?.startedAt;
           info = row.info;
@@ -772,13 +854,13 @@ export class ModelTraceStore {
         /* The record may have been replaced or pruned. */
       }
     }
-    for (const name of await this.retentionEntries(join(this.storageDir, "events"))) {
+    for (const name of await this.directoryEntries(join(this.storageDir, "events"))) {
       if (!/^[a-f0-9]{64}$/.test(name)) continue;
       const directory = join(this.storageDir, "events", name);
-      for (const name of await this.retentionEntries(directory)) {
+      for (const name of await this.directoryEntries(directory)) {
         if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
         const file = join(directory, name);
-        const event = await this.readRetentionJson(file, MAX_RECORD_BYTES);
+        const event = await this.readStoredJson(file, MAX_RECORD_BYTES);
         // Preserve unreadable/corrupt event bytes as before. Each attempted read
         // awaits actual I/O, so corruption cannot turn this into a synchronous scan.
         if (event?.value) yield { file, startedAt: event.value.startedAt, info: event.info };
