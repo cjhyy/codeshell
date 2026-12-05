@@ -21,6 +21,7 @@ breaking.
 
 - macOS builds are signed with Apple Developer ID and notarized for Apple Silicon and Intel. Follow the current installation instructions when upgrading from an older signing identity. Enable Computer Use again in Settings if you use it after upgrading.
 - Desktop Workbench can take over and manage a Claude Code or Codex room. It shows when a disconnected runtime leaves the delivery status of a message unknown.
+- Desktop Workbench can group related sessions into a Focus item, track an acceptance checklist, and link back to evidence in those sessions.
 - Web registration needs a username and password. Profile settings show active sessions and login methods. Administrators can see registrations in the past seven days on compatible Account services.
 - Mobile 1.0.1 adds a browser entry for account relay, limits HTTP pairing to local addresses, and saves pairing credentials for the exact Host origin. Scan a new pairing code once when upgrading.
 - The self-hosted Docker image includes the Host workspace and locked dependency patches.
