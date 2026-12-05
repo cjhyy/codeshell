@@ -14,8 +14,7 @@ import {
 import type { PetOutboundTargetOption } from "./outbound-message.js";
 import { MAX_MIMI_LEDGER_CONTEXT_LENGTH } from "./world-ledger.js";
 import { MAX_PENDING_PET_DELEGATIONS } from "./pending-delegations.js";
-
-export const MAX_RUNTIME_CONTEXT_LENGTH = 32_768;
+import { MAX_RUNTIME_CONTEXT_LENGTH, readPetWorldContext } from "./world-json.js";
 /** Reusable Sessions inactive longer than this are trimmed from the turn snapshot. */
 const STALE_REUSABLE_SESSION_THRESHOLD_MS = 180 * 24 * 60 * 60 * 1000;
 const MAX_WORKSPACES = 64;
@@ -487,15 +486,18 @@ function isPendingNotice(value: unknown): boolean {
   );
 }
 
-function validateRuntimeContext(value: unknown, label: string): string | null {
-  if (typeof value !== "string" || value.length > MAX_RUNTIME_CONTEXT_LENGTH) {
-    return `${label} must be bounded JSON`;
-  }
+function validateRuntimeContext(value: unknown, label: string, structured: boolean): string | null {
   let parsed: unknown;
-  try {
-    parsed = JSON.parse(value) as unknown;
-  } catch {
-    return `${label} must be valid JSON`;
+  if (typeof value === "string") {
+    if (value.length > MAX_RUNTIME_CONTEXT_LENGTH) return `${label} must be bounded JSON`;
+    try {
+      parsed = JSON.parse(value) as unknown;
+    } catch {
+      return `${label} must be valid JSON`;
+    }
+  } else {
+    parsed = structured && readPetWorldContext(value, MAX_RUNTIME_CONTEXT_LENGTH);
+    if (!parsed) return `${label} must be bounded JSON`;
   }
   if (!isRecord(parsed)) return `${label} must be a JSON object`;
   const notices = parsed.pendingNotices;
@@ -581,6 +583,7 @@ export function validatePetRunParams(params: Record<string, unknown>): string | 
     const error = validateRuntimeContext(
       runtimeContext,
       hasCanonicalRuntimeContext ? "profileParams.runtimeContext" : "petRuntimeContext",
+      hasCanonicalRuntimeContext,
     );
     if (error) return error;
   }
@@ -589,17 +592,7 @@ export function validatePetRunParams(params: Record<string, unknown>): string | 
     profileParams !== undefined &&
     Object.prototype.hasOwnProperty.call(profileParams, "ledgerContext")
   ) {
-    const ledgerContext = profileParams.ledgerContext;
-    let parsed: unknown;
-    try {
-      parsed =
-        typeof ledgerContext === "string" && ledgerContext.length <= MAX_MIMI_LEDGER_CONTEXT_LENGTH
-          ? JSON.parse(ledgerContext)
-          : undefined;
-    } catch {
-      parsed = undefined;
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    if (!readPetWorldContext(profileParams.ledgerContext, MAX_MIMI_LEDGER_CONTEXT_LENGTH)) {
       return `profileParams.ledgerContext must be a JSON object of at most ${MAX_MIMI_LEDGER_CONTEXT_LENGTH} characters`;
     }
   }

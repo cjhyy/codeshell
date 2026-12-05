@@ -1,6 +1,7 @@
+import { petProfileParams, petRuntimeWorld } from "./test-utils/pet-run-world.js";
 import { describe, expect, test } from "bun:test";
 import { BUILTIN_CHANNEL_CAPABILITIES } from "@cjhyy/code-shell-chat";
-import { validatePetRunParams } from "@cjhyy/code-shell-pet";
+import { serializePetWorldJson, validatePetRunParams } from "@cjhyy/code-shell-pet";
 import { sessionSelectorId } from "@cjhyy/code-shell-pet/disclosure";
 import type { DesktopPetProjectionSnapshot } from "./pet-state-aggregator";
 import {
@@ -115,8 +116,8 @@ describe("PetDispatchService", () => {
         requestWorker: async (_method, params) => {
           // Durable lists travel in profileParams.ledgerContext, the rest per turn.
           managerWorld = {
-            ...JSON.parse(String(params.petRuntimeContext)),
-            ...JSON.parse(String((params.profileParams as Record<string, unknown>).ledgerContext)),
+            ...petRuntimeWorld(params),
+            ...(petProfileParams(params).ledgerContext as Record<string, unknown>),
           };
           return { ok: true, result: { text: "shared tasks" } };
         },
@@ -362,13 +363,13 @@ describe("PetDispatchService", () => {
     expect(String(request?.params.task)).toContain("What is running?");
     expect(String(request?.params.task)).not.toContain("<pet-world>");
     expect(String(request?.params.task)).not.toContain("requestId");
-    const ledger = String((request?.params.profileParams as Record<string, unknown>).ledgerContext);
+    const ledger = JSON.stringify(petProfileParams(request?.params).ledgerContext);
     expect(ledger).toContain('"runState":"running"');
     expect(ledger).toContain('"taskId":"pet-task-one"');
-    expect(String(request?.params.petRuntimeContext)).toContain(
+    expect(JSON.stringify(petRuntimeWorld(request?.params))).toContain(
       '"currentMessageSource":{"kind":"im-gateway","channel":"telegram"}',
     );
-    expect(request?.params.petWorkspaces).toEqual([
+    expect(petProfileParams(request?.params).workspaces).toEqual([
       expect.objectContaining({ id: "no-workspace", name: "No workspace" }),
       expect.objectContaining({ name: "CodeShell", description: "/work/codeshell" }),
     ]);
@@ -417,7 +418,7 @@ describe("PetDispatchService", () => {
       },
     });
     expect(calls).toEqual(["take", "started", "run"]);
-    const world = JSON.parse(String(request?.params.petRuntimeContext)) as {
+    const world = petRuntimeWorld(request?.params) as {
       pendingNotices: { kind: string; title?: string; body: string }[];
     };
     expect(world.pendingNotices).toHaveLength(10);
@@ -478,7 +479,7 @@ describe("PetDispatchService", () => {
       { kind: "desktop" },
     ]);
     for (const params of requests) {
-      const world = JSON.parse(String(params.petRuntimeContext)) as {
+      const world = petRuntimeWorld(params) as {
         recentProactive: { about: string; notices: unknown[] };
       };
       expect(world.recentProactive.about).toContain("you (Mimi) sent this owner earlier");
@@ -588,7 +589,7 @@ describe("PetDispatchService", () => {
         clientMessageId: "desktop:one",
       }),
     ).toMatchObject({ ok: true, type: "chat", result: { text: "desktop answer" } });
-    expect(String(request?.params.petRuntimeContext)).toContain(
+    expect(JSON.stringify(petRuntimeWorld(request?.params))).toContain(
       '"currentMessageSource":{"kind":"desktop","channel":"mimi"}',
     );
     expect(request?.params.profileParams).not.toHaveProperty("gatewayReply");
@@ -607,7 +608,7 @@ describe("PetDispatchService", () => {
       },
       worker: {
         requestWorker: async (_method, params) => {
-          const workspace = (params.petWorkspaces as Array<{ id: string; name: string }>).find(
+          const workspace = (petProfileParams(params).workspaces as Array<{ id: string; name: string }>).find(
             (candidate) => candidate.name === "CodeShell",
           )!;
           return {
@@ -684,7 +685,7 @@ describe("PetDispatchService", () => {
       },
       worker: {
         requestWorker: async (_method, params) => {
-          const workspace = (params.petWorkspaces as Array<{ id: string; name: string }>).find(
+          const workspace = (petProfileParams(params).workspaces as Array<{ id: string; name: string }>).find(
             (candidate) => candidate.name === "CodeShell",
           )!;
           const task = String(params.task);
@@ -814,10 +815,10 @@ describe("PetDispatchService", () => {
       "pet-closure:pet-task-finished:1:completed:",
     );
     expect(String(request?.params.task)).toContain("Decide the next manager action");
-    expect(String(request?.params.petRuntimeContext)).toContain(
+    expect(JSON.stringify(petRuntimeWorld(request?.params))).toContain(
       '"summary":"P0 是收口 Pet 外部 Session 接入。"',
     );
-    expect(String(request?.params.petRuntimeContext)).not.toContain('"summary":"模型处理中"');
+    expect(JSON.stringify(petRuntimeWorld(request?.params))).not.toContain('"summary":"模型处理中"');
   });
 
   test("executes only Mimi's explicit closure attachment request and replays that intent", async () => {
@@ -919,12 +920,12 @@ describe("PetDispatchService", () => {
     expect((request?.params.profileParams as Record<string, unknown>).hostActions).toEqual([
       "gatewayReply",
     ]);
-    expect(String(request?.params.petRuntimeContext)).toContain(
+    expect(JSON.stringify(petRuntimeWorld(request?.params))).toContain(
       '"currentMessageSource":{"kind":"im-gateway","channel":"wechat"}',
     );
     // The route's limits ride with the capability, since GatewayReply's definition is static.
     expect(
-      JSON.parse(String(request?.params.petRuntimeContext)).currentMessageCapabilities,
+      petRuntimeWorld(request?.params).currentMessageCapabilities,
     ).toMatchObject({
       gatewayReply: {
         tool: "GatewayReply",
@@ -981,7 +982,7 @@ describe("PetDispatchService", () => {
       },
       worker: {
         requestWorker: async (_method, params) => {
-          const workspace = (params.petWorkspaces as Array<{ id: string; name: string }>).find(
+          const workspace = (petProfileParams(params).workspaces as Array<{ id: string; name: string }>).find(
             (candidate) => candidate.name === "CodeShell",
           )!;
           return {
@@ -1164,7 +1165,7 @@ describe("PetDispatchService", () => {
       },
       worker: {
         requestWorker: async (_method, params) => {
-          exposedWorkspaces = params.petWorkspaces;
+          exposedWorkspaces = petProfileParams(params).workspaces;
           return { ok: true, result: { text: "自动续办已到上限，请你确认下一步。" } };
         },
       },
@@ -1312,7 +1313,7 @@ describe("PetDispatchService", () => {
       },
       worker: {
         requestWorker: async (_method, params) => {
-          const workspace = (params.petWorkspaces as Array<{ id: string; name: string }>).find(
+          const workspace = (petProfileParams(params).workspaces as Array<{ id: string; name: string }>).find(
             (candidate) => candidate.name === "Downloads",
           )!;
           return {
@@ -1399,7 +1400,7 @@ describe("PetDispatchService", () => {
       },
       worker: {
         requestWorker: async (_method, params) => {
-          const workspace = (params.petWorkspaces as Array<{ id: string; name: string }>)[0]!;
+          const workspace = (petProfileParams(params).workspaces as Array<{ id: string; name: string }>)[0]!;
           return {
             ok: true,
             result: {
@@ -1598,7 +1599,7 @@ describe("PetDispatchService", () => {
       },
       worker: {
         requestWorker: async (_method, params) => {
-          const workspace = (params.petWorkspaces as Array<{ id: string; name: string }>).find(
+          const workspace = (petProfileParams(params).workspaces as Array<{ id: string; name: string }>).find(
             (candidate) => candidate.name === "CodeShell",
           )!;
           return {
@@ -1652,7 +1653,7 @@ describe("PetDispatchService", () => {
       },
       worker: {
         requestWorker: async (_method, params) => {
-          const workspace = (params.petWorkspaces as Array<{ id: string; name: string }>).find(
+          const workspace = (petProfileParams(params).workspaces as Array<{ id: string; name: string }>).find(
             (candidate) => candidate.name === "CodeShell",
           )!;
           return {
@@ -1717,7 +1718,7 @@ describe("PetDispatchService", () => {
       },
       worker: {
         requestWorker: async (_method, params) => {
-          const workspace = (params.petWorkspaces as Array<{ id: string; name: string }>).find(
+          const workspace = (petProfileParams(params).workspaces as Array<{ id: string; name: string }>).find(
             (candidate) => candidate.name === "CodeShell",
           )!;
           return {
@@ -1777,7 +1778,7 @@ describe("PetDispatchService", () => {
         },
         worker: {
           requestWorker: async (_method, params) => {
-            const workspace = (params.petWorkspaces as Array<{ id: string; name: string }>).find(
+            const workspace = (petProfileParams(params).workspaces as Array<{ id: string; name: string }>).find(
               (candidate) => candidate.name === "CodeShell",
             )!;
             return {
@@ -1905,7 +1906,7 @@ describe("PetDispatchService", () => {
               },
             };
           }
-          const workspace = (params.petWorkspaces as Array<{ id: string; name: string }>).find(
+          const workspace = (petProfileParams(params).workspaces as Array<{ id: string; name: string }>).find(
             (candidate) => candidate.name === "CodeShell",
           )!;
           return {
@@ -1975,7 +1976,7 @@ describe("PetDispatchService", () => {
       expect(workerParams[1]![key]).toEqual(workerParams[0]![key]);
     }
     expect(validatePetRunParams(workerParams[1]!)).toBeNull();
-    const receiptWorld = JSON.parse(String(workerParams[1]!.petRuntimeContext));
+    const receiptWorld = petRuntimeWorld(workerParams[1]!);
     expect(receiptWorld).toMatchObject({
       currentMessageSource: { kind: "im-gateway", channel: "wechat" },
       delegationLaunchReceipt: {
@@ -2018,7 +2019,7 @@ describe("PetDispatchService", () => {
         ],
         worker: {
           requestWorker: async (_method, params) => {
-            const workspaces = params.petWorkspaces as Array<{ name: string; id: string }>;
+            const workspaces = petProfileParams(params).workspaces as Array<{ name: string; id: string }>;
             const workspace = (name: string) => workspaces.find((entry) => entry.name === name)!.id;
             const stale = { workspaceId: workspace("Video"), objective: "已经撤回的旧任务" };
             return {
@@ -2085,8 +2086,8 @@ describe("PetDispatchService", () => {
       worker: {
         requestWorker: async (_method, params) => {
           if (params.injected) {
-            const runtime = String(params.petRuntimeContext);
-            runtimeLength = runtime.length;
+            const runtime = JSON.stringify(petRuntimeWorld(params));
+            runtimeLength = serializePetWorldJson(petRuntimeWorld(params))!.length;
             receiptWorld = JSON.parse(runtime);
             return {
               ok: true,
@@ -2101,7 +2102,7 @@ describe("PetDispatchService", () => {
               extensions: {
                 pet: {
                   workDelegations: Array.from({ length: 8 }, (_, index) => ({
-                    workspaceId: (params.petWorkspaces as Array<{ id: string }>)[0]!.id,
+                    workspaceId: (petProfileParams(params).workspaces as Array<{ id: string }>)[0]!.id,
                     objective: `${index}: ${"request detail ".repeat(550)}`,
                   })),
                 },
@@ -2169,7 +2170,7 @@ describe("PetDispatchService", () => {
                 text: "我会派发任务。",
                 reason: "completed",
                 petWorkDelegation: {
-                  workspaceId: (params.petWorkspaces as Array<{ id: string }>)[0]!.id,
+                  workspaceId: (petProfileParams(params).workspaces as Array<{ id: string }>)[0]!.id,
                   objective: "修复登录",
                 },
                 extensions: {
@@ -2264,8 +2265,8 @@ describe("PetDispatchService", () => {
         requestWorker: async (_method, params) => {
           task = String(params.task);
           // Both parts of the world: per turn and the durable lists.
-          runtimeContext = `${String(params.petRuntimeContext)}\n${String(
-            (params.profileParams as Record<string, unknown> | undefined)?.ledgerContext ?? "",
+          runtimeContext = `${JSON.stringify(petRuntimeWorld(params))}\n${String(
+            JSON.stringify(petProfileParams(params).ledgerContext ?? {}),
           )}`;
           return { ok: true, result: { text: "safe" } };
         },
@@ -2293,8 +2294,8 @@ describe("PetDispatchService", () => {
       worker: {
         requestWorker: async (_method, params) => {
           // Both parts of the world: per turn and the durable lists.
-          runtimeContext = `${String(params.petRuntimeContext)}\n${String(
-            (params.profileParams as Record<string, unknown> | undefined)?.ledgerContext ?? "",
+          runtimeContext = `${JSON.stringify(petRuntimeWorld(params))}\n${String(
+            JSON.stringify(petProfileParams(params).ledgerContext ?? {}),
           )}`;
           return { ok: true, result: { text: "hi" } };
         },
@@ -2376,7 +2377,7 @@ describe("PetDispatchService", () => {
         requestWorker: async (_method, params) => {
           task = String(params.task);
           stableContext = String((params.profileParams as Record<string, unknown>).stableContext);
-          runtimeContext = String(params.petRuntimeContext);
+          runtimeContext = JSON.stringify(petRuntimeWorld(params));
           return { ok: true, result: { text: "hi" } };
         },
       },
@@ -2600,7 +2601,7 @@ describe("PetDispatchService", () => {
       },
       worker: {
         requestWorker: async (_method, params) => {
-          const workspace = (params.petWorkspaces as Array<{ id: string; name: string }>).find(
+          const workspace = (petProfileParams(params).workspaces as Array<{ id: string; name: string }>).find(
             (candidate) => candidate.name === "CodeShell",
           )!;
           return {
@@ -2707,9 +2708,7 @@ describe("PetDispatchService", () => {
       "memory",
       "mobileRemote",
     ]);
-    const world = JSON.parse(
-      (params?.profileParams as Record<string, string>).runtimeContext,
-    ) as Record<string, unknown>;
+    const world = petRuntimeWorld(params);
     expect(world.memories).toEqual([{ id: "mem-1", text: "喜欢暗色主题" }]);
     expect(world.mobileRemote).toEqual({ running: true });
 
@@ -2760,13 +2759,11 @@ describe("PetDispatchService", () => {
         },
       }),
     ).toMatchObject({ ok: true, type: "chat" });
-    const runtimeContext = String(
-      (params?.profileParams as Record<string, unknown>).runtimeContext,
-    );
-    expect(runtimeContext.length).toBeLessThanOrEqual(32_768);
-    expect(params?.petRuntimeContext).toBe(runtimeContext);
+    const world = petRuntimeWorld(params) as { memories?: typeof memories };
+    expect(serializePetWorldJson(world)?.length).toBeLessThanOrEqual(32_768);
+    expect(params).not.toHaveProperty("petRuntimeContext");
+    expect(params).not.toHaveProperty("petWorkspaces");
     expect(validatePetRunParams(params ?? {})).toBeNull();
-    const world = JSON.parse(runtimeContext) as { memories?: typeof memories };
     expect(world.memories?.[0]).toEqual(memories[0]);
     expect(world.memories?.length).toBeGreaterThan(1);
     expect(world.memories?.length).toBeLessThan(24);
@@ -2787,7 +2784,7 @@ describe("PetDispatchService", () => {
           const profile = requestParams.profileParams as Record<string, unknown>;
           profiles.push(profile);
           declared.push(profile.hostActions);
-          contexts.push(JSON.parse(String(profile.runtimeContext)) as Record<string, unknown>);
+          contexts.push(profile.runtimeContext as Record<string, unknown>);
           return { ok: true, result: { text: "ok" } };
         },
       },
@@ -3418,10 +3415,10 @@ describe("PetDispatchService", () => {
     });
     expect(String(request?.params.task)).toContain("call GatewayReply exactly once");
     expect(String(request?.params.task)).toContain("Do not search for a Mimi Session id");
-    expect(String(request?.params.petRuntimeContext)).toContain(
+    expect(JSON.stringify(petRuntimeWorld(request?.params))).toContain(
       '"sessionReport":{"reportId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"',
     );
-    expect(String(request?.params.petRuntimeContext)).not.toContain("owner-conversation");
+    expect(JSON.stringify(petRuntimeWorld(request?.params))).not.toContain("owner-conversation");
     expect(executed).toEqual([
       {
         text: "漫画已经生成，我发给你了。",
@@ -3476,10 +3473,10 @@ describe("PetDispatchService", () => {
 
     expect(request?.method).toBe("agent/run");
     expect(String(request?.params.task)).toContain("No external reply route is attached");
-    expect(String(request?.params.petRuntimeContext)).toContain(
+    expect(JSON.stringify(petRuntimeWorld(request?.params))).toContain(
       '"sessionReport":{"reportId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","sourceSessionId":"ordinary-session"',
     );
-    expect(String(request?.params.petRuntimeContext)).not.toContain("currentMessageSource");
+    expect(JSON.stringify(petRuntimeWorld(request?.params))).not.toContain("currentMessageSource");
     expect(request?.params.profileParams).not.toHaveProperty("hostActions");
     expect(executed).toBe(0);
     expect(result).toEqual({
@@ -3555,7 +3552,7 @@ describe("PetDispatchService", () => {
       hostActions: ["outboundMessage"],
       outboundTargets: [{ id: "owner-wechat-context", channel: "wechat" }],
     });
-    expect(String(request?.params.petRuntimeContext)).toContain(
+    expect(JSON.stringify(petRuntimeWorld(request?.params))).toContain(
       '"deliveryRequest":{"channel":"wechat"}',
     );
     expect(executed).toEqual([{ targetId: "owner-wechat-context", text: "新版本已经发布。" }]);
@@ -4615,7 +4612,7 @@ test("unused steers are revoked before the read-only delegation receipt starts",
               extensions: {
                 pet: {
                   workDelegation: {
-                    workspaceId: (params.petWorkspaces as Array<{ id: string }>)[0]!.id,
+                    workspaceId: (petProfileParams(params).workspaces as Array<{ id: string }>)[0]!.id,
                     objective: "work",
                   },
                 },
@@ -4706,7 +4703,7 @@ test.each(["launch", "cancel"] as const)(
                   action === "launch"
                     ? {
                         workDelegation: {
-                          workspaceId: (params.petWorkspaces as Array<{ id: string }>)[0]!.id,
+                          workspaceId: (petProfileParams(params).workspaces as Array<{ id: string }>)[0]!.id,
                           objective: "work",
                         },
                       }

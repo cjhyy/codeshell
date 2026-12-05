@@ -1,3 +1,4 @@
+import { petProfileParams, petRuntimeWorld } from "./test-utils/pet-run-world.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -71,7 +72,7 @@ describe("Mimi host-grounded recall input", () => {
       },
       worker: {
         requestWorker: async (_method, params) => {
-          worlds.push(JSON.parse(String(params.petRuntimeContext)));
+          worlds.push(petRuntimeWorld(params));
           expect(params.sessionId).toBe("mimi-shared");
           return { ok: true, result: { text: "Ready" } };
         },
@@ -178,7 +179,7 @@ describe("Mimi host-grounded recall input", () => {
       worker: {
         requestWorker: async (_method, params) => {
           if (params.injected) return { ok: true, result: { text: "Accepted" } };
-          const workspace = (params.petWorkspaces as Array<{ id: string }>)[0]!;
+          const workspace = (petProfileParams(params).workspaces as Array<{ id: string }>)[0]!;
           return {
             ok: true,
             result: {

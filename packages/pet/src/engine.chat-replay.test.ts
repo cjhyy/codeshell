@@ -551,25 +551,22 @@ describe("Mimi mocked multi-turn chat replay", () => {
 
   test("reuses the Mimi source ledger and records an explicit capability change", async () => {
     const replay = createReplay(() => ({ text: "收到", toolCalls: [] }));
-    const runtimeContext = (generation: number) =>
-      JSON.stringify({
-        generation,
-        observedAt: generation,
-        workerState: "active",
-        currentMessageSource: {
-          kind: "im-gateway",
-          channel: "wechat",
-          accountId: "private-account",
-        },
-        currentMessageCapabilities: { gatewayReply: { allowedRoots: ["/private/reply-root"] } },
-        mobileRemote: { running: true, passcodeSet: false, url: "https://private.invalid" },
-      });
+    const runtimeContext = (generation: number) => ({
+      generation,
+      observedAt: generation,
+      workerState: "active",
+      currentMessageSource: {
+        kind: "im-gateway",
+        channel: "wechat",
+        accountId: "private-account",
+      },
+      currentMessageCapabilities: { gatewayReply: { allowedRoots: ["/private/reply-root"] } },
+      mobileRemote: { running: true, passcodeSet: false, url: "https://private.invalid" },
+    });
     await replay.run("第一条消息", { runtimeContext: runtimeContext(1) });
     await replay.run("第二条消息", { runtimeContext: runtimeContext(2) });
     await replay.run("切回桌面", {
-      runtimeContext: JSON.stringify({
-        currentMessageSource: { kind: "desktop", channel: "mimi" },
-      }),
+      runtimeContext: { currentMessageSource: { kind: "desktop", channel: "mimi" } },
       hostActions: [],
       gatewayReply: undefined,
     });
