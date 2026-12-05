@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import type { Engine, EngineResult } from "../engine/engine.js";
 import type { EngineRunOptions } from "../engine/run-types.js";
 import type { StreamEvent } from "../types.js";
+import { backgroundWaitRef } from "../runtime/background-wait.js";
 import { NotificationQueue } from "../tool-system/builtin/agent-notifications.js";
 import { createWorkspaceContext } from "../workspace/workspace-context.js";
 import { ChatSessionManager } from "./chat-session-manager.js";
@@ -68,6 +69,33 @@ async function fixture() {
 }
 
 describe("asynchronous authority for background-result wakeups", () => {
+  test("an observed shell receipt remains available without scheduling or entering a model turn", async () => {
+    const f = await fixture();
+    const legacy = f.notificationMailbox.drainAll("source");
+    const workRef = backgroundWaitRef("shell", "observed-shell", {});
+    const observed = f.notificationMailbox.enqueue(
+      {
+        agentId: "observed-shell",
+        description: "observation-only completion",
+        status: "completed",
+        workKind: "shell",
+        delivery: "observe-only",
+        workRef,
+        enqueuedAt: 2,
+      },
+      "source",
+    );
+    const options = { ...f.options, resolveWorkspace: async () => ({}) };
+    expect(await wakeSessionForBackgroundResults(options)).toBe(false);
+    expect(f.runs).toHaveLength(0);
+    expect(f.notificationMailbox.restoreResults("source", legacy)).toBe(1);
+    expect(await wakeSessionForBackgroundResults(options)).toBe(true);
+    expect(f.runs).toHaveLength(1);
+    expect(f.runs[0]?.task).toContain("Facts already collected");
+    expect(f.runs[0]?.task).not.toContain("observation-only completion");
+    expect(f.notificationMailbox.observedResult("source", workRef)).toEqual(observed!);
+  });
+
   test("the wake run's session_started says it is a background wake", async () => {
     const f = await fixture();
     f.session.engine.run = (async (_task: string, options: EngineRunOptions) => {

@@ -52,6 +52,7 @@ export interface TurnOpts {
   injected?: boolean;
   /** Stable id for this user-intent; forwarded to Engine.run for idempotency. */
   clientMessageId?: string;
+  prepareBackgroundPark?: EngineRunOptions["prepareBackgroundPark"];
   /** Host-issued authority for an operation batch, scoped to this queued turn. */
   operationBatchToken?: string;
   /** Host-authored team brief persisted by the native session. */
@@ -210,6 +211,12 @@ export class ChatSession {
     this.currentEngine = replacement;
   }
 
+  private revokeBackgroundPark?: () => void;
+
+  setBackgroundParkFence(revoke: () => void): void {
+    this.revokeBackgroundPark = revoke;
+  }
+
   enqueueTurn(task: string, opts: TurnOpts): Promise<EngineResult> {
     if (opts.configuredModel && this.isBusy())
       return Promise.reject(
@@ -217,8 +224,10 @@ export class ChatSession {
       );
     this.lastActivityAt = Date.now();
     // Only user input can lift Stop; a background event is not new consent.
-    if (!opts.injected && (opts.trigger === "user" || !opts.trigger))
+    if (!opts.injected && (opts.trigger === "user" || !opts.trigger)) {
+      this.revokeBackgroundPark?.();
       this.cancelledSinceLastTurn = false;
+    }
     return new Promise((resolve, reject) => {
       this.queue.push({
         task,
@@ -319,6 +328,7 @@ export class ChatSession {
    * are always rejected regardless.
    */
   cancel(): void {
+    this.revokeBackgroundPark?.();
     this.cancellationGeneration += 1;
     // Mark the in-flight turn as user-cancelled so pump()'s catch resolves it
     // as a clean aborted result rather than rejecting (→ UI Error).
@@ -345,6 +355,7 @@ export class ChatSession {
   /** Stop this exact turn while preserving unrelated queued work. */
   cancelActiveTurn(clientMessageId: string): boolean {
     if (!this.matchesActiveTurn(clientMessageId)) return false;
+    this.revokeBackgroundPark?.();
     this.cancellationGeneration += 1;
     this.cancelledActive = true;
     this.cancelledSinceLastTurn = true;
@@ -539,8 +550,10 @@ export class ChatSession {
     if (!next) return;
     // Scoped cancellation can preserve a previously queued successor. Starting
     // it re-enables its own background wakeups just like a fresh enqueue does.
-    if (!next.opts.injected && (next.opts.trigger === "user" || !next.opts.trigger))
+    if (!next.opts.injected && (next.opts.trigger === "user" || !next.opts.trigger)) {
+      this.revokeBackgroundPark?.();
       this.cancelledSinceLastTurn = false;
+    }
     this.active = next;
     this.settlePromise = new Promise<void>((resolve) => {
       this.resolveSettled = resolve;
@@ -592,6 +605,7 @@ export class ChatSession {
         disableGoal: next.opts.disableGoal,
         injected: next.opts.injected,
         clientMessageId: next.opts.clientMessageId,
+        prepareBackgroundPark: next.opts.prepareBackgroundPark,
         operationBatchToken: next.opts.operationBatchToken,
         sessionBrief: next.opts.sessionBrief,
         archiveBeforeCurrentTurn: next.opts.archiveBeforeCurrentTurn,
