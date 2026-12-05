@@ -14,6 +14,7 @@ function fakeClient(text: string, opts?: { throws?: boolean }): LLMClientBase {
   return {
     provider: "fake",
     model: "fake",
+    getAuxiliaryConnectionKey: () => "isolated-title-fixture",
     createMessage: async () => {
       if (opts?.throws) throw new Error("boom");
       return {
