@@ -80,7 +80,58 @@ export async function verifyCloudSourcePlayback({ frame, assetId, kind, until })
   }
 }
 
-export async function verifyCloudVideoMedia({ page, frame, call, readDocument, until }) {
+export async function reopenCloudVideoPanel(page) {
+  await page.getByRole("button", { name: "返回面板", exact: true }).click();
+  await page
+    .locator(".panels-card")
+    .filter({ has: page.locator("small", { hasText: /^video-studio$/ }) })
+    .getByRole("button", { name: "打开面板", exact: true })
+    .click();
+  const iframe = page.locator("iframe.panel-host-frame");
+  await iframe.waitFor();
+  const frame = await (await iframe.elementHandle()).contentFrame();
+  await frame.locator("#editor-workspace").waitFor({ timeout: 150000 });
+  return {
+    frame,
+    call: (method, params = {}) =>
+      frame.evaluate(({ method, params }) => window.codeshellPanel.call(method, params), {
+        method,
+        params,
+      }),
+  };
+}
+
+export async function openCloudVideoResult({ page, frame, rendered, setStep }) {
+  const preview = page.getByRole("region", { name: "文件预览", exact: true });
+  const openResult = async () => {
+    await frame
+      .locator(`[data-job-id="${rendered.id}"]`)
+      .getByRole("button", { name: "预览与保存", exact: true })
+      .click({ timeout: 30_000 });
+    await preview.waitFor({ timeout: 30_000 });
+  };
+  setStep("video-media-preview");
+  try {
+    await openResult();
+  } catch (error) {
+    if (error?.name !== "TimeoutError") throw error;
+    setStep("video-media-preview-reopen");
+    // A preview is read-only. Rebind the Panel once and reopen the very same
+    // completed job, so a stalled preview never triggers a second render.
+    const reopened = await reopenCloudVideoPanel(page);
+    frame = reopened.frame;
+    const recovered = await reopened.call("tasks.get", { id: rendered.id });
+    assert.equal(recovered.id, rendered.id);
+    assert.equal(recovered.status, "succeeded");
+    assert.deepEqual(recovered.result, rendered.result);
+    await frame.locator(".editor-export-jobs-trigger").click({ timeout: 30_000 });
+    await openResult();
+    console.log("PASS: reopened the same verified cloud Video render using a fresh Panel binding");
+  }
+  return { frame, preview };
+}
+
+export async function verifyCloudVideoMedia({ page, frame, call, readDocument, until, setStep }) {
   const original = audioFixture();
   await frame.locator("[data-editor-media-input]").setInputFiles({
     name: "cloud-source.wav",
@@ -115,6 +166,7 @@ export async function verifyCloudVideoMedia({ page, frame, call, readDocument, u
     "PASS: cloud Video imports actual WAV bytes and persists native-inspected source metadata",
   );
   await verifyCloudSourcePlayback({ frame, assetId: asset.id, kind: "audio", until });
+  setStep("video-media-render");
   await frame.locator(`[data-add-asset="${asset.id}"]`).click();
   await frame.locator('[data-action="export"]').first().click();
   const dialog = frame.locator("#editor-workspace .ew-dialog[open]");
@@ -156,10 +208,10 @@ export async function verifyCloudVideoMedia({ page, frame, call, readDocument, u
   const result = rendered.result?.result ?? rendered.result;
   assert.equal(result.verified, true);
   assert.match(result.video.id, /^asset-[a-f0-9]{64}$/);
-  const row = frame.locator(`[data-job-id="${rendered.id}"]`);
-  await row.getByRole("button", { name: "预览与保存", exact: true }).click();
-  const preview = page.getByRole("region", { name: "文件预览", exact: true });
-  await preview.waitFor();
+  const opened = await openCloudVideoResult({ page, frame, rendered, setStep });
+  const { preview } = opened;
+  frame = opened.frame;
+  setStep("video-media-delivery");
   await until(() =>
     preview
       .locator("video")
@@ -174,6 +226,7 @@ export async function verifyCloudVideoMedia({ page, frame, call, readDocument, u
   console.log(
     "PASS: cloud Video renders actual MP4, decodes the preview and saves exact verified output bytes",
   );
+  setStep("video-media-import-render");
   // Re-import the actual output, then play it in the editor (not the outer workbench viewer).
   await page.getByRole("button", { name: "关闭预览", exact: true }).click();
   await frame.locator("[data-editor-media-input]").setInputFiles({
