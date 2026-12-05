@@ -128,7 +128,6 @@ test("a one-shot run with a background notice still gets its title", async () =>
     }),
     usageBaseline: state.tokenUsage,
     userContextMsg: null,
-    dynamicContextMsg: null,
     setCompactedMessages: () => {},
     setLastMessages: () => {},
     options: { onStream: (event) => events.push(event) },

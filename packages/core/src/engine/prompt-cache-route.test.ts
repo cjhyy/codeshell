@@ -52,7 +52,7 @@ function done(): LLMResponse {
 }
 
 describe("TurnLoop follows the client's effective cache strategy", () => {
-  test("after a fallback the volatile message stops moving to the request tail", async () => {
+  test("observes provider fallback once without rewriting the pending prefix", async () => {
     let strategy: PromptCacheStrategy = "openai-hybrid";
     const requests: Message[][] = [];
     let calls = 0;
@@ -64,7 +64,6 @@ describe("TurnLoop follows the client's effective cache strategy", () => {
       return calls >= 3 ? { ...done(), toolCalls: [], stopReason: "stop" } : done();
     };
     const fallbacks: number[] = [];
-    const volatile: Message = { role: "user", content: "VOLATILE_RUNTIME_CONTEXT" };
     const deps = {
       model: {
         call,
@@ -109,20 +108,12 @@ describe("TurnLoop follows the client's effective cache strategy", () => {
     const result = await new TurnLoop(deps, {
       maxTurns: 5,
       maxToolCallsPerTurn: 5,
-      volatileContextMessages: [volatile],
-      volatileContextAtTail: true,
       onPromptCacheFallback: () => fallbacks.push(calls),
-    }).run([volatile, task]);
+    }).run([task]);
 
     expect(result.reason).toBe("completed");
     expect(requests.length).toBe(3);
-    // First request: explicit route, the volatile message rides the tail.
-    expect(requests[0]!.at(-1)).toBe(volatile);
-    // Afterwards it stays where the first request put it.
-    for (const request of requests.slice(1)) {
-      expect(request.indexOf(volatile)).toBe(1);
-      expect(request.slice(0, 2)).toEqual(requests[0]!);
-    }
+    expect(requests.every((request) => request[0] === task)).toBe(true);
     expect(fallbacks).toEqual([1]);
   });
 });

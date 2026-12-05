@@ -15,7 +15,7 @@ import type { PetOutboundTargetOption } from "./outbound-message.js";
 import { MAX_MIMI_LEDGER_CONTEXT_LENGTH } from "./world-ledger.js";
 import { MAX_PENDING_PET_DELEGATIONS } from "./pending-delegations.js";
 
-const MAX_RUNTIME_CONTEXT_LENGTH = 32_768;
+export const MAX_RUNTIME_CONTEXT_LENGTH = 32_768;
 /** Reusable Sessions inactive longer than this are trimmed from the turn snapshot. */
 const STALE_REUSABLE_SESSION_THRESHOLD_MS = 180 * 24 * 60 * 60 * 1000;
 const MAX_WORKSPACES = 64;

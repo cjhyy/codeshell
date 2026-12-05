@@ -34,6 +34,7 @@ import type { Transcript } from "../session/transcript.js";
 import type { Message } from "../types.js";
 import { replayEventIdOf } from "./rollover-context.js";
 import { notePromptPrefixRewrite } from "../utils/prompt-prefix-events.js";
+import { persistContextReminder } from "./context-reminders.js";
 
 /**
  * Whole-text sections the engine adds to the composer's own. `dateChange` is
@@ -55,18 +56,6 @@ export function engineContextSections(args: {
     { key: "date", text: args.dateChange ?? "" },
   ];
   return sections.filter((section) => Boolean(section.text));
-}
-
-/**
- * A profile's "dynamic" runtime context is declared non-durable: it must not
- * reach the transcript and an earlier run's status must not stay visible. It
- * therefore stays out of the ledger and remains a per-run volatile message.
- * It starts at the tail; on a route with explicit cache breakpoints the turn
- * loop keeps it there for every request (engine/volatile-context-tail.ts), so
- * removing it next run costs no cached history at all.
- */
-export function runtimeContextMessage(text: string | undefined): Message | null {
-  return text ? { role: "user", content: [{ type: "text", text }] } : null;
 }
 
 interface LedgerChain {
@@ -317,8 +306,8 @@ export function injectHookReminder(args: {
 /**
  * Lay out a run's message list around the history it resumed: the user
  * context at the head, the hook reminder before the user task, the context
- * ledger's snapshot or update after it, and a non-durable runtime context
- * message (if the profile has one) last. Mutates `messages`.
+ * ledger's snapshot or update after it, and the profile's run context last.
+ * Mutates `messages`.
  *
  * Returns `retained`, the messages a notes rollover must re-attach
  * (instructions and the hook reminders in effect; ledger messages are not
@@ -337,7 +326,7 @@ export function assembleRunMessages(args: {
   /** See {@link injectHookReminder}. */
   previousPromptSubmit?: readonly string[];
   ledger: RunContextLedger;
-  volatileContextMsg: Message | null;
+  runContextReminder?: string;
 }): { retained: Message[]; runStartMessage: Message | undefined } {
   // The user task is the last message; everything before it is resumed history.
   const historyCount = args.messages.length - 1;
@@ -346,7 +335,12 @@ export function assembleRunMessages(args: {
   // Prepend userContext (CLAUDE.md) as first message (sync, fast)
   if (args.userContextMsg) args.messages.unshift(args.userContextMsg);
   args.ledger.sync(args.messages);
-  if (args.volatileContextMsg) args.messages.push(args.volatileContextMsg);
+  if (args.runContextReminder) {
+    const message: Message = { role: "user", content: args.runContextReminder };
+    persistContextReminder(args.transcript, message, { runContext: true, expiresWithRun: true });
+    args.messages.push(message);
+    reminders.push(message);
+  }
   return {
     retained: [...(args.userContextMsg ? [args.userContextMsg] : []), ...reminders],
     runStartMessage,

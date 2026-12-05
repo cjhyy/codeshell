@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Engine } from "@cjhyy/code-shell-core";
+import { Engine, Transcript } from "@cjhyy/code-shell-core";
 import {
   LLMClientBase,
   registerProvider,
@@ -33,7 +33,7 @@ interface Replay {
   summaries: CreateMessageOptions[];
 }
 
-/** The pet world rides the volatile context message, not the system prompt. */
+/** The pet world is carried in model messages outside the stable system prompt. */
 function visibleWorld(options: CreateMessageOptions): string {
   return JSON.stringify(options.messages);
 }
@@ -495,7 +495,7 @@ describe("Mimi mocked multi-turn chat replay", () => {
     expect(result.petWorkDelegation).toBeUndefined();
   });
 
-  test("refreshes non-durable status without losing earlier user constraints or re-delegating a complaint", async () => {
+  test("expires turn context without losing earlier user constraints or re-delegating a complaint", async () => {
     const replay = createReplay((_options, round) =>
       call("GatewayReply", {
         text:
@@ -522,7 +522,8 @@ describe("Mimi mocked multi-turn chat replay", () => {
     expect(visibleWorld(latest)).toContain('\\"status\\":\\"paused\\"');
     expect(visibleWorld(latest)).not.toContain('\\"status\\":\\"running\\"');
     expect(JSON.stringify(latest.messages)).toContain("只整理说明，不发布");
-    // Only the final (volatile) message carries the world; history never does.
+    // The previous turn's reminder is retained on disk and dropped from the
+    // current model view. The new reminder appears after this run's user task.
     expect(JSON.stringify(latest.messages.slice(0, -1))).not.toContain("release-ledger");
     expect(result.petWorkDelegation).toBeUndefined();
     expect(result.extensions?.pet).toEqual({
@@ -533,9 +534,60 @@ describe("Mimi mocked multi-turn chat replay", () => {
         },
       ],
     });
-    expect(
-      readFileSync(join(replay.sessionsRootDir, "mimi-replay", "transcript.jsonl"), "utf8"),
-    ).not.toContain("release-ledger");
+    const path = join(replay.sessionsRootDir, "mimi-replay", "transcript.jsonl");
+    const transcript = Transcript.loadFromFile(path);
+    const reminders = transcript
+      .getEvents("message")
+      .filter((event) => String(event.data.content).includes("release-ledger"));
+    expect(reminders).toHaveLength(2);
+    for (const event of reminders) {
+      expect(event.data).toMatchObject({
+        injected: true,
+        hookReminder: { runContext: true, expiresWithRun: true },
+      });
+    }
+    expect(JSON.stringify(transcript.toConversationMessages())).not.toContain("release-ledger");
+  });
+
+  test("reuses the Mimi source ledger and records an explicit capability change", async () => {
+    const replay = createReplay(() => ({ text: "收到", toolCalls: [] }));
+    const runtimeContext = (generation: number) =>
+      JSON.stringify({
+        generation,
+        observedAt: generation,
+        workerState: "active",
+        currentMessageSource: {
+          kind: "im-gateway",
+          channel: "wechat",
+          accountId: "private-account",
+        },
+        currentMessageCapabilities: { gatewayReply: { allowedRoots: ["/private/reply-root"] } },
+        mobileRemote: { running: true, passcodeSet: false, url: "https://private.invalid" },
+      });
+    await replay.run("第一条消息", { runtimeContext: runtimeContext(1) });
+    await replay.run("第二条消息", { runtimeContext: runtimeContext(2) });
+    await replay.run("切回桌面", {
+      runtimeContext: JSON.stringify({
+        currentMessageSource: { kind: "desktop", channel: "mimi" },
+      }),
+      hostActions: [],
+      gatewayReply: undefined,
+    });
+    const transcript = Transcript.loadFromFile(
+      join(replay.sessionsRootDir, "mimi-replay", "transcript.jsonl"),
+    );
+    const sourceEvents = transcript
+      .getEvents("message")
+      .filter((event) => String(event.data.content).includes('key="capability-mimi-source"'));
+    expect(sourceEvents).toHaveLength(2);
+    expect(String(sourceEvents[0]?.data.content)).toContain('"tool":"GatewayReply"');
+    expect(String(sourceEvents[1]?.data.content)).toContain('"currentMessageCapabilities":{}');
+    expect(String(sourceEvents[1]?.data.content)).toContain('"hostActions":[]');
+    const raw = JSON.stringify(transcript.getEvents());
+    for (const privateValue of ["private-account", "private/reply-root", "private.invalid"]) {
+      expect(raw).not.toContain(privateValue);
+      expect(JSON.stringify(replay.replay.rounds)).not.toContain(privateValue);
+    }
   });
 
   test("saves a corrected working note, refreshes context, and checks history before one Gateway reply", async () => {
@@ -576,6 +628,11 @@ describe("Mimi mocked multi-turn chat replay", () => {
     expect(JSON.stringify(contextAfterRollover.messages)).toContain("<context-note>");
     expect(visibleWorld(contextAfterRollover)).toContain('\\"status\\":\\"paused\\"');
     expect(visibleWorld(contextAfterRollover)).not.toContain('\\"status\\":\\"running\\"');
+    expect(
+      contextAfterRollover.messages.filter((message) =>
+        String(message.content).includes("release-note-ledger"),
+      ),
+    ).toHaveLength(1);
     const results = toolResults(replay.events);
     expect(results.map((entry) => entry.toolName)).toEqual([
       "GatewayReply",
@@ -591,13 +648,20 @@ describe("Mimi mocked multi-turn chat replay", () => {
     });
     expect(result.petWorkDelegation).toBeUndefined();
     expect(replay.engine.getSessionManager().readSessionKind("mimi-replay")).toBe("pet");
-    const transcript = readFileSync(
+    const transcript = Transcript.loadFromFile(
       join(replay.sessionsRootDir, "mimi-replay", "transcript.jsonl"),
-      "utf8",
     );
-    expect(transcript).toContain(original);
-    expect(transcript).toContain('"type":"context_checkpoint"');
-    expect(transcript).not.toContain("release-note-ledger");
+    expect(JSON.stringify(transcript.getEvents("message"))).toContain(original);
+    expect(JSON.stringify(transcript.toConversationMessages())).not.toContain(
+      "release-note-ledger",
+    );
+    expect(transcript.getEvents("context_checkpoint")).toHaveLength(1);
+    expect(
+      transcript
+        .getEvents("message")
+        .findLast((event) => String(event.data.content).includes("release-note-ledger"))?.data
+        .hookReminder,
+    ).toMatchObject({ runContext: true, expiresWithRun: true, beforeEventId: expect.any(String) });
   });
 
   test("two injected instructions add then revise independent work in the same workspace and replay the final list once", async () => {

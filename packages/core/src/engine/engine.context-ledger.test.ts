@@ -49,7 +49,6 @@ class FakeLedgerClient extends LLMClientBase {
         options.systemPrompt,
         options.tools ?? [],
         options.messages,
-        () => false,
       ),
     );
     scenario.requests.push(JSON.parse(JSON.stringify(options.messages)) as Message[]);
