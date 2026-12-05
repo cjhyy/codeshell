@@ -358,6 +358,7 @@ describe("native plugin runtime", () => {
       id: "fixture",
       name: "Recall",
       schedule: "5m",
+      timezone: "UTC",
       enabled: true,
       once: false,
       nextRun: null,
@@ -391,7 +392,7 @@ describe("native plugin runtime", () => {
     expect(calls).toHaveLength(1);
     expect(
       await perform({ job }, async (approval) => {
-        expect(approval.args).toMatchObject({ ...job, permissionLevel: "read-only" });
+      expect(approval.args).toMatchObject({ ...job, permissionLevel: "read-only", timezone: "UTC" });
         return { approved: true };
       }),
     ).toEqual({ ok: true, result: JSON.stringify(summary) });

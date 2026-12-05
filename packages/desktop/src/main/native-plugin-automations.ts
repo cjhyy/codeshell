@@ -14,8 +14,8 @@ import {
 } from "./automation-service.js";
 
 function publicAutomation(job: AutomationSummary): PluginAutomationSummary {
-  const { id, name, schedule, enabled, once, nextRun } = job;
-  return { id, name, schedule, enabled, once, nextRun };
+  const { id, name, schedule, timezone, enabled, once, nextRun } = job;
+  return { id, name, schedule, timezone: timezone ?? "UTC", enabled, once, nextRun };
 }
 
 /** Resolve workspace and optional resume ownership from the active Session. */

@@ -39,7 +39,7 @@ export function parsePluginAutomationInput(value: unknown): PluginAutomationInpu
     name,
     schedule,
     prompt,
-    timezone,
+    timezone: timezone ?? "UTC",
     once: once ?? false,
     continueInSession: continueInSession ?? false,
     permissionLevel: permissionLevel ?? "read-only",
