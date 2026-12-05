@@ -20,9 +20,23 @@ try {
   const errors = [];
   const events = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.route("**/*", (route) =>
-    new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort(),
-  );
+  const uploaded = [];
+  const fixtureImage = Buffer.concat([
+    Buffer.from("89504e470d0a1a0a", "hex"),
+    Buffer.alloc(300_000, 21),
+  ]);
+  await page.route("**/*", (route) => {
+    const request = route.request();
+    const target = new URL(request.url());
+    if (target.origin !== url.origin) return route.abort();
+    if (target.pathname.startsWith("/api/mobile/uploads/") && request.method() === "PUT") {
+      const id = target.pathname.split("/").at(-1);
+      uploaded.push({ id, bytes: request.postDataBuffer() });
+      return route.fulfill({ status: id === "image-ticket-1" ? 401 : 201 });
+    }
+    return route.continue();
+  });
+  let tickets = 0;
   await page.routeWebSocket("**/ws", (ws) => {
     const send = (frame) => ws.send(JSON.stringify(frame));
     ws.onMessage((data) => {
@@ -67,6 +81,16 @@ try {
             },
           });
           break;
+        case "attachment.upload.begin": {
+          const uploadId = `image-ticket-${++tickets}`;
+          reply("attachment.upload.ready", {
+            clientId: frame.clientId,
+            uploadId,
+            putUrl: "/api/mobile/uploads/" + uploadId,
+            expiresAt: Date.now() + 60_000,
+          });
+          break;
+        }
         case "chat.send":
           reply("chat.accepted", { clientMessageId: frame.clientMessageId, attachments: [] });
           break;
@@ -100,9 +124,29 @@ try {
   assert.equal(sent[0].sessionId, "book");
   assert.equal(sent[0].nativeConnectionId, "fixture-text");
   assert.equal(sent[0].permissionMode, "acceptEdits");
+  const choosingFile = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "选择图片文件" }).click();
+  const chooser = await choosingFile;
+  await chooser.setFiles({ name: "fixture.png", mimeType: "image/png", buffer: fixtureImage });
+  await page.getByText("fixture.png", { exact: true }).waitFor();
+  await page.getByLabel("发送", { exact: true }).click();
+  await page.getByText("Image upload failed (401)", { exact: false }).waitFor();
+  await page.getByText("fixture.png", { exact: true }).waitFor();
+  assert.equal(events.filter((event) => event.type === "chat.send").length, 1);
+
+  await page.getByLabel("发送", { exact: true }).click();
+  await page.getByText("fixture.png", { exact: true }).waitFor({ state: "hidden" });
+  const imageOnly = events.filter((event) => event.type === "chat.send").at(-1);
+  assert.equal(imageOnly.text, "");
+  assert.equal(imageOnly.sessionId, "book");
+  assert.equal(imageOnly.attachments[0].uploadId, "image-ticket-2");
+  assert.deepEqual(uploaded, [
+    { id: "image-ticket-1", bytes: fixtureImage },
+    { id: "image-ticket-2", bytes: fixtureImage },
+  ]);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: phone sent the selected model and permissions and did not apply the cancelled bypass.",
+    "PASS: phone sent model and permissions, cancelled bypass, and retried an expired image upload.",
   );
 } finally {
   await browser.close();

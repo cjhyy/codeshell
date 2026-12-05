@@ -55,6 +55,14 @@
           "backgroundColor": "#F6F6EF"
         }
       ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "选择要发给当前对话的图片",
+          "cameraPermission": "扫描电脑上的配对二维码",
+          "microphonePermission": false
+        }
+      ],
       "expo-secure-store",
       "./plugins/with-lan-transport.cjs"
     ],

@@ -161,3 +161,37 @@ test("an uncertain receipt retries the original model and permissions", async ()
   );
   expect(draft.deliveryUncertain).toBe(false);
 });
+
+test("image-only drafts retain files after rejection and release them on acceptance", async () => {
+  const draft = new MobileMessageDraft();
+  let disposed = 0;
+  const image = {
+    clientId: "picture",
+    file: new File([new Uint8Array([1, 2, 3])], "phone.png", { type: "image/png" }),
+    dispose: () => {
+      disposed++;
+    },
+  };
+  draft.addImages([image]);
+  await draft.send(
+    async (input) => {
+      expect(input.text).toBe("");
+      expect(input.attachments[0]).toBe(image);
+      return false;
+    },
+    "A",
+    refresh,
+  );
+  expect(draft.attachments).toEqual([image]);
+  expect(disposed).toBe(0);
+  await draft.send(
+    async (input) => {
+      expect(input.attachments[0]).toBe(image);
+      return true;
+    },
+    "A",
+    refresh,
+  );
+  expect(draft.attachments).toEqual([]);
+  expect(disposed).toBe(1);
+});

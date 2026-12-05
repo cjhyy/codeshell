@@ -1,9 +1,18 @@
+import {
+  MOBILE_MAX_ATTACHMENTS,
+  MOBILE_MAX_ATTACHMENT_TOTAL_BYTES,
+  type MobileComposerAttachment,
+} from "@codeshell/web/lib/mobileAttachments";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 
 type SendOptions = Pick<
   Parameters<RemoteApp["sendChat"]>[0],
   "modelKey" | "nativeConnectionId" | "permissionMode"
 >;
+
+export interface PhoneImage extends MobileComposerAttachment {
+  dispose?(): void;
+}
 
 export type PhoneModelChoice =
   | { kind: "native"; id: string; label: string }
@@ -13,6 +22,7 @@ export type PhoneModelChoice =
 export class MobileMessageDraft {
   text = "";
   sending = false;
+  attachments: PhoneImage[] = [];
   private revision = 0;
   model?: PhoneModelChoice;
   private uncertain?: { id: string; options: SendOptions };
@@ -25,6 +35,43 @@ export class MobileMessageDraft {
     if (this.text === text) return;
     this.text = text;
     this.revision++;
+    this.uncertain = undefined;
+  }
+
+  addImages(images: PhoneImage[]): void {
+    if (!images.length) return;
+    const all = [...this.attachments, ...images];
+    if (
+      this.sending ||
+      this.deliveryUncertain ||
+      all.length > MOBILE_MAX_ATTACHMENTS ||
+      all.reduce((bytes, image) => bytes + image.file.size, 0) > MOBILE_MAX_ATTACHMENT_TOTAL_BYTES
+    ) {
+      for (const image of images) image.dispose?.();
+      throw new Error("每条消息最多添加 4 张图片，共 20 MB。发送或等待回执时请稍候。");
+    }
+    this.attachments = all;
+    this.revision++;
+  }
+
+  removeImage(id: string): void {
+    if (this.sending || this.deliveryUncertain) return;
+    const found = this.attachments.find((image) => image.clientId === id);
+    if (!found) return;
+    this.attachments = this.attachments.filter((image) => image !== found);
+    found.dispose?.();
+    this.revision++;
+  }
+
+  dispose(): void {
+    const images = this.attachments;
+    this.attachments = [];
+    for (const image of images) image.dispose?.();
+  }
+
+  private clearDelivered(): void {
+    this.dispose();
+    this.edit("");
     this.uncertain = undefined;
   }
 
@@ -45,7 +92,7 @@ export class MobileMessageDraft {
       (item) => item.kind === "user" && item.clientMessageId === id,
     );
     if (!listed && !delivered) return false;
-    this.edit("");
+    this.clearDelivered();
     return true;
   }
 
@@ -56,7 +103,7 @@ export class MobileMessageDraft {
     permissionMode?: RemoteApp["permissionMode"],
   ) {
     const text = this.text.trim();
-    if (!text || this.sending) return;
+    if ((!text && !this.attachments.length) || this.sending) return;
     const revision = this.revision;
     const options = this.uncertain?.options ?? {
       ...(this.model?.kind === "native" ? { nativeConnectionId: this.model.id } : {}),
@@ -69,7 +116,7 @@ export class MobileMessageDraft {
       const ok = await sendChat({
         text,
         expectedSessionId: sessionId,
-        attachments: [],
+        attachments: this.attachments,
         clientMessageId: this.uncertain?.id,
         ...options,
         onUncertain: (id) => {
@@ -79,7 +126,7 @@ export class MobileMessageDraft {
           if (revision === this.revision) this.uncertain = undefined;
         },
       });
-      if (ok && revision === this.revision) this.edit("");
+      if (ok && revision === this.revision) this.clearDelivered();
     } finally {
       this.sending = false;
       refresh();
