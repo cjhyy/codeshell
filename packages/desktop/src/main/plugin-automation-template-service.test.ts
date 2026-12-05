@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +12,7 @@ describe("plugin automation template service", () => {
   let home: string;
   let project: string;
   let installPath: string;
-  let previousHome: string | undefined;
+  let restoreHome: () => void;
   let scheduler: CronScheduler;
 
   const authorityDeps = () => ({
@@ -31,12 +32,12 @@ describe("plugin automation template service", () => {
   });
 
   beforeEach(() => {
-    previousHome = process.env.HOME;
+
     home = mkdtempSync(join(tmpdir(), "plugin-automation-home-"));
     project = mkdtempSync(join(tmpdir(), "plugin-automation-project-"));
     installPath = join(home, ".code-shell", "plugins", "review-plugin");
     mkdirSync(installPath, { recursive: true });
-    process.env.HOME = home;
+    restoreHome = setTestHome(home);
     scheduler = new CronScheduler();
     scheduler.setExecutionEnabled(false);
     setAutomationScheduler(scheduler);
@@ -84,8 +85,7 @@ describe("plugin automation template service", () => {
   afterEach(() => {
     scheduler.stopAll();
     setAutomationScheduler(null);
-    if (previousHome === undefined) delete process.env.HOME;
-    else process.env.HOME = previousHome;
+    restoreHome();
     rmSync(home, { recursive: true, force: true });
     rmSync(project, { recursive: true, force: true });
   });

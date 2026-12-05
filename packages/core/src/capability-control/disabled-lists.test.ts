@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,16 +15,16 @@ import { computeEffectiveDisabledLists } from "./disabled-lists.js";
 describe("computeEffectiveDisabledLists", () => {
   let home: string;
   let cwd: string;
-  let prevHome: string | undefined;
+  let restoreHome: () => void;
 
   beforeEach(() => {
-    prevHome = process.env.HOME;
+
     home = mkdtempSync(join(tmpdir(), "cs-eff-home-"));
     cwd = mkdtempSync(join(tmpdir(), "cs-eff-cwd-"));
-    process.env.HOME = home;
+    restoreHome = setTestHome(home);
   });
   afterEach(() => {
-    process.env.HOME = prevHome;
+    restoreHome();
     rmSync(home, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
   });

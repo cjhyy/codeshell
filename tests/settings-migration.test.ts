@@ -1,3 +1,4 @@
+import { setTestHome } from "./helpers/test-home.js";
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -5,17 +6,15 @@ import { join } from "node:path";
 import { SettingsManager } from "../packages/core/src/settings/manager.js";
 
 let tmpHome: string;
-let origHome: string | undefined;
+let restoreHome: () => void;
 
 beforeEach(() => {
   tmpHome = mkdtempSync(join(tmpdir(), "sm-"));
-  origHome = process.env.HOME;
-  process.env.HOME = tmpHome;
+  restoreHome = setTestHome(tmpHome);
 });
 
 afterEach(() => {
-  if (origHome === undefined) delete process.env.HOME;
-  else process.env.HOME = origHome;
+  restoreHome();
   rmSync(tmpHome, { recursive: true, force: true });
 });
 

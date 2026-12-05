@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../tests/helpers/test-home.js";
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -6,15 +7,13 @@ import { appendOnboardingResult } from "./onboarding.js";
 
 describe("appendOnboardingResult (unified catalog)", () => {
   let home: string;
-  let prevHome: string | undefined;
+  let restoreHome: () => void;
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), "cs-onboard-"));
-    prevHome = process.env.HOME;
-    process.env.HOME = home;
+    restoreHome = setTestHome(home);
   });
   afterEach(() => {
-    if (prevHome === undefined) delete process.env.HOME;
-    else process.env.HOME = prevHome;
+    restoreHome();
     rmSync(home, { recursive: true, force: true });
   });
 

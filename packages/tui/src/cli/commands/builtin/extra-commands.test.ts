@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../../../../tests/helpers/test-home.js";
 import { describe, it, expect } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -13,8 +14,8 @@ import { clearAuthSettingsFile, extraCommands, loginConfigureParams } from "./ex
 describe("/skills", () => {
   it("shows a bound Panel package Skill without opening the Panel, respecting disable and binding", async () => {
     const root = mkdtempSync(join(tmpdir(), "codeshell-tui-panel-skills-"));
-    const previousHome = process.env.HOME;
-    process.env.HOME = join(root, "home");
+    const home = join(root, "home");
+    const restoreHome = setTestHome(home);
     try {
       const source = join(root, "source");
       const cwd = join(root, "workspace");
@@ -69,14 +70,13 @@ describe("/skills", () => {
       );
 
       writeFileSync(
-        join(process.env.HOME, ".code-shell/settings.json"),
+        join(home, ".code-shell/settings.json"),
         JSON.stringify({ disabledPanelApps: [id] }),
       );
       await command.execute("", ctx);
       expect(statuses.at(-1)).toContain("No skills found");
     } finally {
-      if (previousHome === undefined) delete process.env.HOME;
-      else process.env.HOME = previousHome;
+      restoreHome();
       invalidateSkillCache();
       rmSync(root, { recursive: true, force: true });
     }

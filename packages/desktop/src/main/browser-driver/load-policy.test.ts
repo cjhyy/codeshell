@@ -6,6 +6,8 @@ import {
   _setPolicySettingsPathForTest,
   loadBrowserAutomationPolicy,
 } from "./load-policy.js";
+import { readSettings, resolveSettingsPath, writeSettings } from "../settings-service.js";
+import { resolveNoRepoCwd } from "../no-repo-cwd.js";
 import { isDomainAllowed } from "./policy.js";
 
 describe("browser automation policy loader", () => {
@@ -25,6 +27,28 @@ describe("browser automation policy loader", () => {
 
   test("an absent policy keeps the user-present permissive default", () => {
     expect(isDomainAllowed("https://example.com", loadBrowserAutomationPolicy())).toBe(true);
+  });
+
+  test("switching profiles immediately uses that profile's desktop settings and browser policy", async () => {
+    const previousProfile = process.env.CODE_SHELL_HOME;
+    _setPolicySettingsPathForTest(null);
+    try {
+      const profiles = ["first", "second"].map((name) => join(root, name));
+      for (const [i, profile] of profiles.entries()) {
+        process.env.CODE_SHELL_HOME = profile;
+        const settings = { browserAutomation: { allowedDomains: [`site-${i}.test`] } };
+        expect(resolveSettingsPath("user")).toBe(join(profile, "settings.json"));
+        expect(resolveNoRepoCwd()).toBe(join(profile, "no-repo"));
+        await writeSettings("user", settings);
+        expect(await readSettings("user")).toEqual(settings);
+        expect(loadBrowserAutomationPolicy().allowedDomains).toEqual(settings.browserAutomation.allowedDomains);
+      }
+      process.env.CODE_SHELL_HOME = profiles[0]!;
+      expect(loadBrowserAutomationPolicy().allowedDomains).toEqual(["site-0.test"]);
+    } finally {
+      if (previousProfile === undefined) delete process.env.CODE_SHELL_HOME;
+      else process.env.CODE_SHELL_HOME = previousProfile;
+    }
   });
 
   test("loads and normalizes valid exact and suffix domains", () => {
