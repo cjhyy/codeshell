@@ -296,7 +296,11 @@ export class ToolExecutor {
       // allowlist is injected after hooks, before permission classification.
       if (call.toolName === "MCPTool" || call.toolName === "ReadMcpResource") {
         const server = String((call.args as Record<string, unknown>).server ?? "");
-        if (!allowed.has(server)) {
+        const discovery =
+          call.toolName === "MCPTool" &&
+          this.toolCtx.configuredMcpTools !== undefined &&
+          call.args.tool === undefined;
+        if (!allowed.has(server) && !(discovery && call.args.server === undefined)) {
           return {
             id: call.id,
             toolName: call.toolName,
@@ -304,7 +308,7 @@ export class ToolExecutor {
             isError: true,
           };
         }
-        if (call.toolName === "MCPTool") {
+        if (call.toolName === "MCPTool" && !discovery) {
           const tool = String((call.args as Record<string, unknown>).tool ?? "");
           if (!isMcpToolNameAllowed(this.toolCtx.mcpToolPolicies, server, tool)) {
             return {

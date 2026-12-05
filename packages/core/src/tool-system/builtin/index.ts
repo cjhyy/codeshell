@@ -71,6 +71,7 @@ import {
 import { cronListToolDef } from "./cron-list.definition.js";
 import { skillToolDef, skillTool } from "./skill.js";
 import {
+  configuredMcpExposure,
   mcpToolDef,
   mcpToolExecute,
   listMcpResourcesToolDef,
@@ -915,7 +916,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
       isConcurrencySafe: true,
     },
     execute: mcpToolExecute,
-    exposure: expose(HARNESS_TAGS),
+    exposure: expose(HARNESS_TAGS, configuredMcpExposure),
   },
   {
     definition: {

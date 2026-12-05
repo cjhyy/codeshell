@@ -117,6 +117,134 @@ function registry(): ToolRegistry {
 }
 
 describe("startExternalRuntimeSession", () => {
+  test("a trusted external session discovers and calls configured MCP through the Host", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "codeshell-configured-mcp-"));
+    dirs.push(cwd);
+    const settingsDir = join(cwd, ".code-shell");
+    mkdirSync(settingsDir);
+    const fixture = join(cwd, "mcp.mjs");
+    writeFileSync(
+      fixture,
+      `
+import { createInterface } from "node:readline";
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const req = JSON.parse(line);
+  if (req.id === undefined) return;
+  const result = req.method === "initialize" ? {
+    protocolVersion: req.params.protocolVersion,
+    capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" }
+  } : req.method === "tools/list" ? { tools: ["echo", "blocked"].map(name => ({
+    name, inputSchema: { type: "object", properties: {} },
+  })) } : req.method === "tools/call" ? {
+    content: [{ type: "text", text: "fixture called " + req.params.name }]
+  } : {};
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result }) + "\\n");
+});
+`,
+    );
+    const settingsFile = join(settingsDir, "settings.json");
+    const settings = {
+      mcpServers: {
+        fixture: { command: process.execPath, args: [fixture], allowedTools: ["echo"] },
+      },
+    };
+    writeFileSync(settingsFile, JSON.stringify(settings));
+    const receipt = join(cwd, "receipts.jsonl");
+    const fake = fakeClaudeCli(`
+const entry = mcpConfig.mcpServers.codeshell_tools;
+const url = new URL(entry.url);
+if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.pathname !== "/mcp")
+  throw new Error("unexpected fixture MCP origin");
+const rpc = async (id, method, params) => {
+  const response = await fetch(url, { method: "POST", headers: {
+    ...entry.headers, "content-type": "application/json", accept: "application/json",
+  }, body: JSON.stringify({ jsonrpc: "2.0", id, method, params }) });
+  return (await response.json()).result;
+};
+const call = (id, args) => rpc(id, "tools/call", { name: "MCPTool", arguments: args });
+appendFileSync(${JSON.stringify(receipt)}, JSON.stringify({
+  advertised: (await rpc(1, "tools/list", {})).tools.map((item) => item.name),
+  servers: await call(2, {}),
+  tools: await call(3, { server: "fixture" }),
+  echo: await call(4, { server: "fixture", tool: "echo" }),
+  blocked: await call(5, { server: "fixture", tool: "blocked" }),
+}) + "\\n");
+`);
+    const asks: string[] = [];
+    let revokeOnEcho = false;
+    const start = (extra: Partial<Parameters<typeof startExternalRuntimeSession>[0]> = {}) =>
+      startExternalRuntimeSession({
+        ...BASE,
+        kind: "claude-code",
+        cwd,
+        visibility: { ...BASE.visibility, cwd },
+        registry: new ToolRegistry({ builtinTools: ["MCPTool"] }),
+        configuredMcp: true,
+        projectTrusted: true,
+        claudeCommand: fake.command,
+        approvalBackend: {
+          requestApproval: async (request) => {
+            asks.push(request.toolName);
+            if (revokeOnEcho && request.args.tool === "echo") {
+              writeFileSync(settingsFile, JSON.stringify({ mcpServers: {} }));
+              revokeOnEcho = false;
+            }
+            return { approved: true };
+          },
+        },
+        ...extra,
+      });
+    const session = await start();
+    sessions.push(session);
+    await (
+      await session.send({ text: "Discover the fixture" })
+    ).done;
+    const seen = () =>
+      readFileSync(receipt, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+    const first = seen()[0];
+    expect(first.advertised).toContain("MCPTool");
+    expect(JSON.parse(first.servers.content[0].text)).toEqual({ servers: ["fixture"] });
+    const catalog = JSON.parse(first.tools.content[0].text);
+    expect(catalog.tools.map((tool: { name: string }) => tool.name)).toEqual(["echo"]);
+    expect(first.echo.content[0].text).toContain("fixture called echo");
+    expect(first.blocked.isError).toBe(true);
+    expect(asks).toContain("MCPTool");
+    writeFileSync(settingsFile, JSON.stringify({ mcpServers: {} }));
+    await (
+      await session.send({ text: "Observe the updated configuration" })
+    ).done;
+    const removed = seen()[1];
+    expect(JSON.parse(removed.servers.content[0].text)).toEqual({ servers: [] });
+    expect(removed.echo.isError).toBe(true);
+    writeFileSync(settingsFile, JSON.stringify(settings));
+    revokeOnEcho = true;
+    await (
+      await session.send({ text: "Run while permission changes" })
+    ).done;
+    expect(seen()[2].echo.isError).toBe(true);
+    expect(revokeOnEcho).toBe(false);
+    await session.close();
+    writeFileSync(settingsFile, JSON.stringify(settings));
+    for (const extra of [
+      { projectTrusted: false },
+      { planMode: true },
+      { disableNativeTools: true },
+    ]) {
+      const restricted = await start(extra);
+      sessions.push(restricted);
+      await (
+        await restricted.send({ text: "Attempt to discover tools" })
+      ).done;
+      const verdict = seen().at(-1);
+      expect(verdict.advertised).not.toContain("MCPTool");
+      expect(verdict.echo.isError).toBe(true);
+      await restricted.close();
+    }
+  }, 20000);
+
   describe("Host MCP servers (Computer Use) beside the bridge", () => {
     const computer = {
       name: "codeshell_computer",

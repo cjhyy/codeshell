@@ -3397,8 +3397,10 @@ describe("ExternalRuntimeService", () => {
     const exposure = starts[0]!.exposure as { toolNames: Set<string>; argsPatterns: unknown };
     expect([...exposure.toolNames]).toEqual([
       ...FIRST_PHASE_EXPOSURE.toolNames,
+      "MCPTool",
       ...EXTERNAL_GOAL_TOOLS,
     ]);
+    expect(starts[0]?.configuredMcp).toBe(true);
     expect(exposure.argsPatterns).toBe(FIRST_PHASE_EXPOSURE.argsPatterns);
     const registry = starts[0]!.registry as {
       getToolDefinitions(): Array<{ name: string }>;

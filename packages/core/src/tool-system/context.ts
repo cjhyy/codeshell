@@ -30,6 +30,7 @@ import type { SessionWorkspace } from "../types.js";
 import type { ApprovalRouter } from "./permission.js";
 import type { ChildWriterLease, LiveChildControl } from "./builtin/agent-registry.js";
 import type { McpToolPolicy } from "./mcp-tool-policy.js";
+import type { ConfiguredMcpTools } from "./session-configured-mcp.js";
 import type { SessionContextNotes } from "../context/notes.js";
 import type { RunToolSurface } from "./run-tool-surface.js";
 
@@ -244,6 +245,7 @@ export interface ToolVisibilityContext {
   host?: string;
   /** A browser bridge is wired for this run, independent of the host's name. */
   hasBrowserAutomation?: boolean;
+  configuredMcpHost?: boolean;
   isSubAgent?: boolean;
   /** Top-level Session this run belongs to: its own id, or the parent's for a sub-agent. */
   rootSessionId?: string;
@@ -609,6 +611,8 @@ export interface ToolContext {
    * no gating (sub-agents / tests whose registries carry no MCP tools).
    */
   allowedMcpServers?: Set<string>;
+  /** Host-owned configured MCP operations bound to one tool invocation. */
+  configuredMcpTools?: ConfiguredMcpTools;
   /** Host-controlled initialization failures for this run's workspace only. */
   mcpServerFailures?: ReadonlyMap<string, string>;
   /**

@@ -169,6 +169,14 @@
     "contractFingerprint": "1a15792c4afa970c1e94e65077b8169ee3b67cca219ac0b2cf39048e7d1e54e5"
   },
   {
+    "tool": "MCPTool",
+    "kind": "self-contained",
+    "status": "exposed",
+    "requires": "configured-mcp-host",
+    "reason": "A trusted session Host owns the configured MCP connection and checks the server, tool and approval against current policy.",
+    "contractFingerprint": "c2fd518cc26f646d099c82b713fc0e0cafaf61537d51815324bc9beff63e2706"
+  },
+  {
     "tool": "ManageFollowUp",
     "kind": "host-loopback",
     "status": "exposed",
