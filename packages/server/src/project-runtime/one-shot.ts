@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { OneShotRepositoryLease } from "./one-shot-git.js";
-import { ProjectRegistryError } from "./registry.js";
+import { ProjectRegistryError } from "./control-error.js";
 
 const taskIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const namespaceLabel = "io.codeshell.one-shot.installation";
