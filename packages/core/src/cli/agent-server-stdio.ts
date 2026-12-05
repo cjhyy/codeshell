@@ -46,6 +46,7 @@ import { validateSettings, type ValidatedSettings } from "../settings/schema.js"
 import { AgentServer } from "../protocol/server.js";
 import { StdioTransport } from "../protocol/transport.js";
 import { createGoalControlClaimClient } from "../protocol/goal-control-admission.js";
+import { createPluginNotificationAuthority } from "../plugin-runtime/notification-authority.js";
 import { createNotification, Methods } from "../protocol/types.js";
 import { setCronChangedSink, setCronCreateAuthority } from "../tool-system/builtin/cron.js";
 import { setModelCatalogChangedSink } from "../tool-system/builtin/edit-model-catalog.js";
@@ -127,11 +128,14 @@ const documentParserExecutable = documentRuntimeRoot
 // Start serving protocol methods with the host modules. Session Engines wait for
 // the approved declarations on their first open and capture one immutable generation.
 const hostModules = await loadConfiguredAgentModules();
+let pluginNotifications: ReturnType<typeof createPluginNotificationAuthority> | undefined;
 const nativePlugins = nativePluginsRequested()
   ? await startWorkerNativePlugins({
       hostKind: "desktop",
       modules: hostModules,
       deferInitial: true,
+      sendNotification: (input) =>
+        pluginNotifications?.send(input) ?? Promise.reject(new Error("NOT_SUPPORTED")),
     })
   : undefined;
 const composition =
@@ -452,6 +456,7 @@ registerOpenRouterCatalogCache(join(codeShellHome(), "cache", "openrouter-models
 
 const stdioTransport = new StdioTransport(process.stdin, process.stdout);
 const goalControlClaims = createGoalControlClaimClient(stdioTransport);
+if (nativePlugins) pluginNotifications = createPluginNotificationAuthority(stdioTransport);
 if (process.env.CODE_SHELL_NOTIFY_SESSION_INDEX === "1") {
   observeBackgroundWorkChange((change) =>
     stdioTransport.send(createNotification("host/backgroundWorkChanged", { ...change })),
@@ -552,6 +557,7 @@ installGracefulShutdown(
       // Release outstanding Main roundtrips before awaiting active Engine runs.
       requestSigner?.dispose?.();
       goalControlClaims.dispose();
+      pluginNotifications?.close();
       try {
         await agentServer.close();
       } finally {

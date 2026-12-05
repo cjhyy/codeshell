@@ -12,6 +12,7 @@ export interface DesktopWorkerHostHandlers {
   /** Generic `__host_action__` loopback (ProtocolObserverHost.requestHostAction). */
   hostAction(line: string, parsedLine: ParsedWorkerLine): boolean;
   automation(line: string, parsedLine: ParsedWorkerLine): boolean;
+  pluginCapability?(line: string, parsedLine: ParsedWorkerLine): boolean;
   sendLine(line: string): void;
 }
 
@@ -25,6 +26,7 @@ export function createDesktopWorkerHost(handlers: DesktopWorkerHostHandlers) {
     __host_action__: handlers.hostAction,
     "desktop/operationBatch": handlers.operationBatch,
     "desktop/automationCreate": handlers.automation,
+    ...(handlers.pluginCapability && { "desktop/capability": handlers.pluginCapability }),
   };
   for (const method of [
     "credentialResolve",

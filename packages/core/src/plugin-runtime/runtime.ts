@@ -13,6 +13,7 @@
 
 import { join } from "node:path";
 import { compileComposition } from "../composition/compiler.js";
+import type { PluginNotificationAuthority } from "./notification-authority.js";
 import type { AgentModule, PluginAgentModule, ResolvedComposition } from "../composition/types.js";
 import { readInstalledPlugins } from "../plugins/installedPlugins.js";
 import {
@@ -110,6 +111,7 @@ export interface NativePluginStatus {
 
 export interface NativePluginRuntimeOptions {
   hostKind: string;
+  sendNotification?: PluginNotificationAuthority;
   /** The host's own modules; plugin modules must compile alongside them. */
   baseModules: readonly AgentModule[];
   /** Plugins switched off for a session; without a session, the user-level list. */
@@ -473,6 +475,7 @@ export class NativePluginRuntime {
     // In use from now on: snapshot collection measures age from the last start.
     touchNativeSnapshot(spec.root);
     return new PluginProcess(spec, {
+      sendNotification: this.options.sendNotification,
       developmentLog:
         this.options.development?.installKey === spec.installKey
           ? this.options.development.log
@@ -488,6 +491,7 @@ export class NativePluginRuntime {
     candidate: Candidate,
     root: string,
     manifest: NativePluginManifest,
+    snapshotDigest: string,
   ): PluginProcessSpec {
     return {
       moduleId: candidate.moduleId,
@@ -500,6 +504,9 @@ export class NativePluginRuntime {
       pidDir: this.pidDir,
       apiVersion: manifest.apiVersion,
       hostKind: this.options.hostKind,
+      notificationDigest: manifest.hostCapabilities.includes("notifications")
+        ? snapshotDigest
+        : undefined,
     };
   }
 
@@ -561,7 +568,7 @@ export class NativePluginRuntime {
     }
     const unusable = nativeManifestProblem(candidate.installKey, read.manifest);
     if (unusable) throw new Error(unusable.error);
-    const spec = this.specFor(candidate, snapshot.root, read.manifest);
+    const spec = this.specFor(candidate, snapshot.root, read.manifest, snapshot.digest);
     const onExit: { current?: (reason: PluginExitReason) => void } = {};
     const process = this.createProcess(spec, (reason) => onExit.current?.(reason));
     const declarations = await process.start();

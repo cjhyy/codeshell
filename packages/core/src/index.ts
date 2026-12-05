@@ -573,8 +573,10 @@ export {
 export {
   approvePlugin,
   listNativePlugins,
+  nativePluginNotificationsGranted,
   reviewNativePlugin,
   revokePlugin,
+  setNativePluginNotifications,
   type NativePluginReview,
   type NativePluginState,
   type NativePluginSurface,
