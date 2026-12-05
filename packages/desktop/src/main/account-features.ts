@@ -70,18 +70,19 @@ export function registerAccountFeatureIpc(options: {
       throw new Error("账号功能仅允许桌面主窗口访问。");
   };
   const handlers = {
-    "accountFeatures:snapshot": (event) => {
+    "accountFeatures:request": (event, action) => {
       owner(event);
-      return options.service.snapshot();
-    },
-    "accountFeatures:refresh": (event, origin) => {
-      owner(event);
-      return options.service.refresh(origin);
+      if (action?.op === "snapshot") return options.service.snapshot();
+      if (
+        action?.op === "refresh" &&
+        (action.origin === undefined || typeof action.origin === "string")
+      )
+        return options.service.refresh(action.origin);
+      throw Error("账号功能请求无效。");
     },
   } satisfies AccountFeatureHandlers;
   const { ipcMain } = options;
-  ipcMain.handle("accountFeatures:snapshot", handlers["accountFeatures:snapshot"]);
-  ipcMain.handle("accountFeatures:refresh", handlers["accountFeatures:refresh"]);
+  ipcMain.handle("accountFeatures:request", handlers["accountFeatures:request"]);
   const unsubscribe = options.service.onChanged((snapshot) => {
     for (const window of options.windows())
       if (!window.isDestroyed() && !window.webContents.isDestroyed())
@@ -90,8 +91,7 @@ export function registerAccountFeatureIpc(options: {
   return {
     dispose() {
       unsubscribe();
-      options.ipcMain.removeHandler("accountFeatures:snapshot");
-      options.ipcMain.removeHandler("accountFeatures:refresh");
+      options.ipcMain.removeHandler("accountFeatures:request");
     },
   };
 }

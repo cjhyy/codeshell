@@ -1,11 +1,20 @@
+import {
+  useWorkbenchLanguage,
+  currentWorkbenchText,
+  type WorkbenchText,
+} from "./workbench-i18n.js";
 import React from "react";
 import "./approval-jump-bar.css";
 
 /** Copy for the jump bar: blocking approvals stop the run, async questions do not. */
-export function approvalJumpLabel(count: number, blocking: number): string {
+export function approvalJumpLabel(
+  count: number,
+  blocking: number,
+  translate: WorkbenchText = currentWorkbenchText,
+): string {
   return blocking > 0
-    ? `${blocking > 99 ? "99+" : blocking} 项操作等待你确认`
-    : `${count > 99 ? "99+" : count} 个问题可稍后回答`;
+    ? translate("jumpApprovals", { count: blocking > 99 ? "99+" : blocking })
+    : translate("jumpQuestions", { count: count > 99 ? "99+" : count });
 }
 
 /**
@@ -52,6 +61,7 @@ export function ApprovalJumpBar({
   blocking: number;
   target: React.RefObject<HTMLElement | null>;
 }) {
+  const { translate } = useWorkbenchLanguage();
   const jump = () => {
     const node = target.current;
     if (!node) return;
@@ -63,9 +73,9 @@ export function ApprovalJumpBar({
   return (
     <div className={`approval-jump${blocking ? " blocking" : ""}`} role="status">
       <span className="approval-jump-dot" aria-hidden="true" />
-      <span>{approvalJumpLabel(count, blocking)}</span>
+      <span>{approvalJumpLabel(count, blocking, translate)}</span>
       <button type="button" onClick={jump}>
-        查看
+        {translate("view")}
       </button>
     </div>
   );

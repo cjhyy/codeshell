@@ -31,21 +31,47 @@ export function parseThemePreference(value: unknown): ThemePreference {
   return value === "light" || value === "dark" ? value : "system";
 }
 
-export function loadThemePreference(storage = defaultStorage()): ThemePreference {
+let accountTheme: ThemePreference | undefined;
+export function deviceThemePreference(storage = defaultStorage()): ThemePreference | undefined {
   try {
-    return parseThemePreference(storage?.getItem(THEME_STORAGE_KEY));
+    const value = storage?.getItem(THEME_STORAGE_KEY);
+    return value === "light" || value === "dark" || value === "system" ? value : undefined;
   } catch {
-    return "system";
+    return undefined;
   }
+}
+
+export function loadThemePreference(storage = defaultStorage()): ThemePreference {
+  return deviceThemePreference(storage) ?? accountTheme ?? "system";
 }
 
 export function saveThemePreference(preference: ThemePreference, storage = defaultStorage()): void {
   try {
-    if (preference === "system") storage?.removeItem(THEME_STORAGE_KEY);
-    else storage?.setItem(THEME_STORAGE_KEY, preference);
+    storage?.setItem(THEME_STORAGE_KEY, preference);
   } catch {
-    /* The choice still applies to this page; it just does not persist. */
+    /* The current page still applies the selection. */
   }
+}
+
+export function followAccountTheme(storage = defaultStorage()): void {
+  try {
+    storage?.removeItem(THEME_STORAGE_KEY);
+  } catch {
+    /* Storage may be read only. */
+  }
+  publishTheme(loadThemePreference(storage));
+}
+
+export function setAccountTheme(preference: ThemePreference | undefined): void {
+  if (accountTheme === preference) return;
+  accountTheme = preference;
+  publishTheme(loadThemePreference());
+}
+
+function publishTheme(preference: ThemePreference): void {
+  applyThemePreference(preference);
+  if (typeof window !== "undefined")
+    window.dispatchEvent(new CustomEvent(THEME_CHANGE_EVENT, { detail: preference }));
 }
 
 export function systemPrefersDark(): boolean {
@@ -91,8 +117,7 @@ export function applyThemePreference(
 /** Persist, apply and announce a new choice to every mounted toggle. */
 export function setThemePreference(preference: ThemePreference): void {
   saveThemePreference(preference);
-  applyThemePreference(preference);
-  window.dispatchEvent(new CustomEvent(THEME_CHANGE_EVENT, { detail: preference }));
+  publishTheme(preference);
 }
 
 /** Apply the stored choice before first paint and follow other tabs' changes. */

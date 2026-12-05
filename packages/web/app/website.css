@@ -1060,3 +1060,20 @@ dialog.workbench-dialog:has(.admin-console) {
 .workbench-dialog .admin-heading h1 {
   font-size: 20px;
 }
+
+.account-preferences > label {
+  display: grid;
+  gap: 6px;
+  max-width: 28rem;
+}
+.account-preferences select {
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 7px 10px;
+}
+.account-preferences p {
+  margin: 0;
+}

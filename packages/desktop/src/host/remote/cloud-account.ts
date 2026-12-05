@@ -7,6 +7,7 @@ import {
   type CloudAccountLogin,
   type CloudAccountLinksRequest,
   type CloudAccountProfileRequest,
+  type NativeContextRequest,
 } from "@cjhyy/code-shell-server/account";
 import type { PrivateHostPeer } from "../native-peer.js";
 
@@ -20,7 +21,8 @@ export type CloudAction =
   | { op: "github"; input: CloudAccountGitHubLogin }
   | { op: "links"; input: CloudAccountLinksRequest }
   | { op: "profile"; input: CloudAccountProfileRequest }
-  | { op: "overview"; identity: AccountIdentity };
+  | { op: "overview"; identity: AccountIdentity }
+  | { op: "context"; input: NativeContextRequest };
 export interface NativeCloudRequest {
   flow: string;
   action: CloudAction;
@@ -113,6 +115,8 @@ export class HostedCloudAccount {
           return m.manageLinks(action.input, current);
         case "profile":
           return m.profile(action.input, current);
+        case "context":
+          return m.context(action.input, current, scoped);
         case "overview":
           return m.overview(action.identity, current, scoped);
         case "cancel":

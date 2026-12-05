@@ -8,6 +8,7 @@ import type { TerminalCommands } from "../shared/pty.js";
 import { DesktopHostClient, desktopHostRoutes, routeLocalProviders } from "./desktop-host-client";
 import { accountFeaturesApi } from "./account-features-api.js";
 import { createOperationBatchApi } from "./operation-batch-api.js";
+import { desktopPreferenceApi } from "./account-preferences.js";
 import { cloudAccountApi } from "./cloud-account-api.js";
 import { accountDeviceApi } from "./account-device-api.js";
 import { cloudEnvironmentApi } from "./cloud-environment-api.js";
@@ -840,10 +841,7 @@ contextBridge.exposeInMainWorld("codeshell", {
     includeToolHistory?: boolean;
     summary?: string;
     quickChatClaimId?: string;
-  }) =>
-    rpc("agent/forkSession", params).then(
-      rpcResult<ForkSessionResult>,
-    ),
+  }) => rpc("agent/forkSession", params).then(rpcResult<ForkSessionResult>),
   compactSession: (sessionId: string) =>
     rpc("agent/query", { type: "compact", sessionId }).then(rpcResult) as Promise<{
       type: "compact";
@@ -970,6 +968,7 @@ contextBridge.exposeInMainWorld("codeshell", {
     autoDeleteWorktreesGraceMins: number;
   }) => ipcRenderer.invoke("git:setPrefs", prefs),
   cloudAccount: cloudAccountApi,
+  accountPreferences: desktopPreferenceApi,
   accountFeatures: accountFeaturesApi,
   accountDevices: accountDeviceApi,
   cloudEnvironment: cloudEnvironmentApi,
@@ -1396,8 +1395,12 @@ contextBridge.exposeInMainWorld("codeshell", {
   inspectGithubSkill: (url: string, existingNames?: string[]) =>
     ipcRenderer.invoke("skills:inspectGithub", url, existingNames),
   installFromGithub: (input: unknown) => ipcRenderer.invoke("skills:installFromGithub", input),
-  probeMcpServers: (cfgs: unknown, force?: boolean, target?: RendererConfigurationTarget | null, scope?: "user" | "project") =>
-    ipcRenderer.invoke("mcp:probe", cfgs, force, target, scope),
+  probeMcpServers: (
+    cfgs: unknown,
+    force?: boolean,
+    target?: RendererConfigurationTarget | null,
+    scope?: "user" | "project",
+  ) => ipcRenderer.invoke("mcp:probe", cfgs, force, target, scope),
   approvePluginHooks: (installKey: string): Promise<PluginHookApprovalResult[]> =>
     ipcRenderer.invoke("hooks:approvePlugin", installKey),
   revokePluginHooks: (installKey: string): Promise<PluginHookApprovalResult[]> =>

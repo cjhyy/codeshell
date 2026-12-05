@@ -145,7 +145,7 @@ await context.route("**/*", async (route) => {
     return reply(
       `<button id="pick" style="min-height:44px">更改目录</button><p id="result">original-directory</p><script>
       const id=${JSON.stringify(id)};let counter=0;window.hostConfirmCount=0;
-      addEventListener('message',e=>{if(e.data?.event==='host.confirm')hostConfirmCount++;if(e.data?.type==='codeshell-panel:response'){document.querySelector('#result').textContent=JSON.stringify(e.data.result??e.data.error)}});
+      addEventListener('message',e=>{if(e.data?.event==='context.changed'){document.documentElement.dataset.locale=e.data.payload.locale;document.documentElement.dataset.theme=e.data.payload.theme;}if(e.data?.event==='host.confirm')hostConfirmCount++;if(e.data?.type==='codeshell-panel:response'){document.querySelector('#result').textContent=JSON.stringify(e.data.result??e.data.error)}});
       document.querySelector('#pick').onclick=()=>parent.postMessage({type:'codeshell-panel:call',instanceId:id,requestId:'call-'+(++counter),method:'filesystem.pickDirectory',params:{}},'*');
       parent.postMessage({type:'codeshell-panel:ready',instanceId:id},'*');</script>`,
       200,
@@ -316,6 +316,31 @@ try {
   ]) {
     await page.setViewportSize(viewport);
     await open();
+    if (viewport.width === 390 && sourceArg < 0) {
+      // A sibling tab updates the explicit device preference while the embedded
+      // guest and its directory request remain mounted in the original tab.
+      const instanceCount = instances.size;
+      const peer = await context.newPage();
+      try {
+        await peer.goto(origin + "/fixture.css");
+        await peer.evaluate(() => window.localStorage.setItem("codeshell.uiLanguage", "en"));
+        await page.emulateMedia({ colorScheme: "dark" });
+        const guest = page.frameLocator("iframe");
+        await guest
+          .locator('html[data-locale="en-US"][data-theme="dark"]')
+          .waitFor({ state: "attached" });
+        assert.equal(instances.size, instanceCount);
+        assert.ok(await picker().isVisible());
+        await peer.evaluate(() => window.localStorage.removeItem("codeshell.uiLanguage"));
+        await page.emulateMedia({ colorScheme: "light" });
+        await guest
+          .locator('html[data-locale="zh-CN"][data-theme="light"]')
+          .waitFor({ state: "attached" });
+        assert.equal(instances.size, instanceCount);
+      } finally {
+        await peer.close();
+      }
+    }
     const list = page.locator(".panel-directory-scroll");
     await list.getByRole("button").first().waitFor();
     await page.screenshot({

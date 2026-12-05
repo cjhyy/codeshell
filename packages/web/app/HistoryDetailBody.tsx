@@ -1,4 +1,5 @@
 import React from "react";
+import { currentWorkbenchText, useWorkbenchLanguage } from "./workbench-i18n.js";
 import type { HistoryDetail, HistoryDetailLoader } from "./workbench-types.js";
 
 /** Mounted only while a detail is expanded; closing retires late results and releases its body. */
@@ -15,6 +16,7 @@ export function HistoryDetailBody({
   preview?: React.ReactNode;
   children: (detail?: HistoryDetail) => React.ReactNode;
 }) {
+  const { translate } = useWorkbenchLanguage();
   const [attempt, setAttempt] = React.useState(0);
   const [state, setState] = React.useState<
     | { status: "loading" }
@@ -30,7 +32,7 @@ export function HistoryDetailBody({
     void Promise.resolve()
       .then(() => {
         if (!current) return;
-        if (!loader.current) throw new Error("当前连接无法读取详情，请重新连接后重试。");
+        if (!loader.current) throw new Error(currentWorkbenchText("historyDetailDisconnected"));
         return loader.current(reference);
       })
       .then(
@@ -42,7 +44,9 @@ export function HistoryDetailBody({
             setState({
               status: "error",
               message:
-                error instanceof Error ? error.message.slice(0, 500) : "读取详情失败，请重试。",
+                error instanceof Error
+                  ? error.message.slice(0, 500)
+                  : currentWorkbenchText("historyDetailFailed"),
             });
         },
       );
@@ -57,7 +61,7 @@ export function HistoryDetailBody({
       <>
         {preview}
         <p className="message-detail-status" role="status">
-          正在读取详情…
+          {translate("loadingDetails")}
         </p>
       </>
     );
@@ -71,11 +75,11 @@ export function HistoryDetailBody({
           className="library-button"
           onClick={() => setAttempt((value) => value + 1)}
         >
-          重试读取详情
+          {translate("retryDetails")}
         </button>
         {reload && (
           <button type="button" className="library-button" onClick={reload}>
-            重新载入会话
+            {translate("reloadSession")}
           </button>
         )}
       </div>

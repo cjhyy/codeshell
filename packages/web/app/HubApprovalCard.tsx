@@ -1,4 +1,5 @@
 import React from "react";
+import { useWorkbenchLanguage } from "./workbench-i18n.js";
 import type { ApprovalRequestPayload } from "./protocol.js";
 import { summarizeApproval } from "../src/lib/riskClassify.js";
 import { recommendedAskAnswer, recommendedAskLabels } from "../src/lib/messageMappers.js";
@@ -21,6 +22,7 @@ export function HubApprovalCard({
   /** Drop a model question's auto-resolve deadline (一直等); rejects on failure. */
   onKeepWaiting?: (payload: ApprovalRequestPayload) => Promise<void>;
 }) {
+  const { translate } = useWorkbenchLanguage();
   const [answer, setAnswer] = React.useState("");
   const [selected, setSelected] = React.useState<number[]>([]);
   const isAskUser = payload.request.toolName === "__ask_user__";
@@ -82,7 +84,9 @@ export function HubApprovalCard({
   return (
     <div className="approval" hidden={hidden}>
       <div className="approval-title">
-        {isAskUser ? "Agent 提问" : `工具审批：${payload.request.toolName}`}
+        {isAskUser
+          ? translate("agentQuestion")
+          : translate("toolApproval", { tool: payload.request.toolName })}
         {!isAskUser ? <em> · {risk}</em> : null}
       </div>
       {payload.request.description ? (
@@ -90,23 +94,25 @@ export function HubApprovalCard({
       ) : null}
       {countdown !== undefined ? (
         <span className="muted approval-countdown">
-          <span role="timer">{autoResolveText(countdown - now, recommended)}</span>
+          <span role="timer">{autoResolveText(countdown - now, recommended, translate)}</span>
           <button className="library-button" disabled={locked} onClick={keepWaiting}>
-            一直等
+            {translate("waitIndefinitely")}
           </button>
         </span>
       ) : deadline !== undefined ? (
         <span className="muted">
           {expired
-            ? `已超时，不能再${isAskUser ? "回答" : "处理"}`
-            : `${formatRemaining(deadline - now)} 后${isAskUser ? "未回答将自动跳过" : "未处理将自动拒绝"}`}
+            ? translate(isAskUser ? "approvalExpiredQuestion" : "approvalExpiredAction")
+            : translate(isAskUser ? "approvalTimeoutSkip" : "approvalTimeoutDeny", {
+                time: formatRemaining(deadline - now),
+              })}
         </span>
       ) : null}
       {!isAskUser ? (
         <>
           <div className="approval-summary">{summary}</div>
           <details className="approval-raw">
-            <summary>原始参数</summary>
+            <summary>{translate("rawArguments")}</summary>
             <pre className="approval-args">{JSON.stringify(payload.request.args, null, 2)}</pre>
           </details>
         </>
@@ -114,10 +120,10 @@ export function HubApprovalCard({
       {isAskUser ? (
         <>
           {payload.request.args.asynchronous === true ? (
-            <span className="muted">可以稍后回答，任务会继续处理。</span>
+            <span className="muted">{translate("questionDoesNotPause")}</span>
           ) : null}
           {choices.length ? (
-            <div className="approval-options" role="group" aria-label="回答选项">
+            <div className="approval-options" role="group" aria-label={translate("answerOptions")}>
               {choices.map((choice, index) =>
                 multiSelect ? (
                   <label className="approval-option" key={`${choice.label}:${index}`}>
@@ -137,7 +143,7 @@ export function HubApprovalCard({
                     <span>
                       <span>
                         {choice.label}
-                        {recommendedLabels.includes(choice.label) ? "（推荐）" : ""}
+                        {recommendedLabels.includes(choice.label) ? translate("recommended") : ""}
                       </span>
                       {choice.description ? (
                         <span className="approval-option-description">{choice.description}</span>
@@ -153,7 +159,7 @@ export function HubApprovalCard({
                   >
                     <span>
                       {choice.label}
-                      {recommendedLabels.includes(choice.label) ? "（推荐）" : ""}
+                      {recommendedLabels.includes(choice.label) ? translate("recommended") : ""}
                     </span>
                     {choice.description ? (
                       <span className="approval-option-description">{choice.description}</span>
@@ -166,9 +172,9 @@ export function HubApprovalCard({
           {!optionsOnly ? (
             <textarea
               className="approval-answer"
-              aria-label="自定义回答"
+              aria-label={translate("customAnswer")}
               value={answer}
-              placeholder="输入回答…"
+              placeholder={translate("answerPlaceholder")}
               onChange={(e) => {
                 keepWaiting();
                 setAnswer(e.target.value);
@@ -186,7 +192,7 @@ export function HubApprovalCard({
       ) : null}
       {busy ? (
         <span className="muted" role="status">
-          设备正在处理此审批…
+          {translate("approvalInFlight")}
         </span>
       ) : null}
       <div className="approval-actions">
@@ -196,11 +202,11 @@ export function HubApprovalCard({
             disabled={locked || (isAskUser && !submittedAnswer)}
             onClick={() => onDecide(payload, true, isAskUser ? submittedAnswer : undefined)}
           >
-            {isAskUser ? "回答" : "允许"}
+            {isAskUser ? translate("answer") : translate("allow")}
           </button>
         ) : null}
         <button className="stop" disabled={locked} onClick={() => onDecide(payload, false)}>
-          {skippable ? "跳过" : "拒绝"}
+          {skippable ? translate("skip") : translate("deny")}
         </button>
       </div>
     </div>

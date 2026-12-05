@@ -85,9 +85,12 @@ export function AppearanceSection() {
       if (event.key === "codeshell.theme-pack" || event.key === null) sync();
       if (event.key === "codeshell.theme" || event.key === null) setTheme(loadTheme());
     };
+    const effectiveTheme = () => setTheme(loadTheme());
+    window.addEventListener("codeshell:theme-preference-changed", effectiveTheme);
     window.addEventListener("storage", storage);
     window.addEventListener("codeshell:theme-pack-changed", sync);
     return () => {
+      window.removeEventListener("codeshell:theme-preference-changed", effectiveTheme);
       window.removeEventListener("storage", storage);
       window.removeEventListener("codeshell:theme-pack-changed", sync);
     };

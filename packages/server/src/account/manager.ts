@@ -1,3 +1,8 @@
+import {
+  nativeContextInput,
+  readOrPatchNativeContext,
+  type NativeContextRequest,
+} from "./context.js";
 import { readAccountFeatures } from "@cjhyy/code-shell-web/account";
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -203,6 +208,7 @@ export class CloudAccountManager {
       revision: this.nativeRevision,
       generation: this.generation,
       expiresAt: this.saved?.refreshTokenExpiresAt ?? 0,
+      ...(this.state === "signed-in" && this.saved && { rootSessionId: this.saved.sessionId }),
       status,
     };
   }
@@ -248,6 +254,28 @@ export class CloudAccountManager {
       account,
       features: readAccountFeatures(value),
     };
+  }
+  async context(
+    raw: NativeContextRequest,
+    authorized: () => boolean = () => true,
+    signal?: AbortSignal,
+  ) {
+    const input = nativeContextInput(raw);
+    const loading = this.load();
+    if (loading) await loading;
+    const { accountOrigin: origin, accountId } = input.subject;
+    const lease = this.captureRootAccount(origin, accountId, authorized);
+    const root = this.saved!.sessionId;
+    if (input.op === "patch" && input.root !== root) throw Error("账号会话已改变。");
+    const scope = signal ? AbortSignal.any([lease.signal, signal]) : lease.signal;
+    scope.throwIfAborted();
+    const token = await this.getCredential(origin, accountId, scope);
+    lease.current();
+    scope.throwIfAborted();
+    const result = await readOrPatchNativeContext(this.request, input, root, token, scope);
+    lease.current();
+    scope.throwIfAborted();
+    return result;
   }
   /** Public service discovery never reads or changes this device's account authority. */
   async capabilities(origin: string, signal?: AbortSignal): Promise<CloudAccountCapabilities> {

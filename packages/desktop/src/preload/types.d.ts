@@ -1600,6 +1600,7 @@ export interface CodeshellApi
   /** Open a cloud workbench in a browser-only native window, isolated from local projects. */
   cloudAccount: CloudAccountApi;
   accountFeatures: AccountFeaturesApi;
+  accountPreferences: import("../shared/account-preferences.js").DesktopPreferenceApi;
   accountDevices: AccountDeviceApi;
   cloudEnvironment: CloudEnvironmentApi;
   openCloudWorkbench: CloudWorkbenchApi;

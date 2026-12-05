@@ -1,3 +1,4 @@
+import { useWorkbenchLanguage } from "./workbench-i18n.js";
 import React from "react";
 import { createPortal } from "react-dom";
 import "./model-choice-picker.css";
@@ -15,12 +16,12 @@ export function ModelChoicePicker({
   label,
   value,
   choices,
-  placeholder = "选择模型连接",
+  placeholder: placeholderOverride,
   disabled,
   className = "",
   triggerRef,
   searchable = true,
-  closeLabel = "关闭模型选择",
+  closeLabel: closeLabelOverride,
   descriptionId,
   title,
   status,
@@ -40,6 +41,9 @@ export function ModelChoicePicker({
   status?: string;
   onChange(value: string): void;
 }) {
+  const { translate } = useWorkbenchLanguage();
+  const placeholder = placeholderOverride ?? translate("manageChooseModelConnection");
+  const closeLabel = closeLabelOverride ?? translate("manageCloseModelPicker");
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
   const [visibleCount, setVisibleCount] = React.useState(80);
@@ -185,8 +189,8 @@ export function ModelChoicePicker({
               <input
                 className="model-choice-search"
                 type="search"
-                aria-label="搜索模型"
-                placeholder="搜索模型或运行时"
+                aria-label={translate("manageSearchModels")}
+                placeholder={translate("manageSearchModelsOrRuntimes")}
                 value={query}
                 onChange={(event) => {
                   setQuery(event.target.value);
@@ -247,12 +251,12 @@ export function ModelChoicePicker({
                   className="model-choice-more"
                   onClick={() => setVisibleCount((count) => count + 80)}
                 >
-                  显示更多模型（还有 {filtered.length - visibleCount} 项）
+                  {translate("manageMoreModels", { 0: filtered.length - visibleCount })}
                 </button>
               )}
               {!filtered.length && (
                 <p className="model-choice-empty" role="status">
-                  没有匹配的模型
+                  {translate("manageNoMatchingModels")}
                 </p>
               )}
             </div>

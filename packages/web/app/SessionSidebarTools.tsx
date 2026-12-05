@@ -1,3 +1,4 @@
+import { useWorkbenchLanguage } from "./workbench-i18n.js";
 import React from "react";
 import type { SessionSummary } from "./protocol.js";
 import "./session-sidebar-tools.css";
@@ -132,6 +133,7 @@ export function SessionSidebarHeader({
   grouped: boolean;
   renderSession: (session: SessionSummary) => React.ReactNode;
 }) {
+  const { translate } = useWorkbenchLanguage();
   if (!total && !sidebar.query) return null;
   const empty =
     !!sidebar.query &&
@@ -146,8 +148,8 @@ export function SessionSidebarHeader({
         </svg>
         <input
           type="search"
-          aria-label="搜索对话"
-          placeholder="搜索对话"
+          aria-label={translate("searchConversations")}
+          placeholder={translate("searchConversations")}
           value={sidebar.query}
           onChange={(event) => sidebar.setQuery(event.target.value)}
           onKeyDown={(event) => {
@@ -160,16 +162,16 @@ export function SessionSidebarHeader({
       </div>
       {empty ? (
         <p className="session-search-empty" role="status">
-          没有匹配“{sidebar.query.trim()}”的对话
+          {translate("noMatchingQuery", { query: sidebar.query.trim() })}
         </p>
       ) : null}
       {sidebar.pinned.length ? (
         <>
           <div className="rail-section-label history-label pinned-label">
-            <span>置顶</span>
+            <span>{translate("pinned")}</span>
             <span>{sidebar.pinned.length}</span>
           </div>
-          <ul className="sessions pinned-sessions" aria-label="置顶对话">
+          <ul className="sessions pinned-sessions" aria-label={translate("pinnedConversations")}>
             {sidebar.pinned.map(renderSession)}
           </ul>
         </>
@@ -183,13 +185,14 @@ export function SessionSidebarHeader({
  * button). Its name deliberately omits the title so row-name queries stay unique.
  */
 export function SessionPinButton({ pinned, onToggle }: { pinned: boolean; onToggle: () => void }) {
+  const { translate } = useWorkbenchLanguage();
   return (
     <button
       type="button"
       className="session-pin"
       aria-pressed={pinned}
-      aria-label={pinned ? "取消置顶此对话" : "置顶此对话"}
-      title={pinned ? "取消置顶" : "置顶"}
+      aria-label={pinned ? translate("unpinThisConversation") : translate("pinThisConversation")}
+      title={translate(pinned ? "unpin" : "pin")}
       onClick={(event) => {
         event.stopPropagation();
         onToggle();
