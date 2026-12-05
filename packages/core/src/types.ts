@@ -1307,6 +1307,8 @@ export interface MCPServerConfig {
    * UI toggle can flip it back on. See connectAll().
    */
   enabled?: boolean;
+  /** Stop a native Run if this enabled server fails to initialize. */
+  required?: boolean;
   /**
    * Exact MCP tool-name allowlist. Undefined exposes every discovered tool;
    * an empty list exposes none. `disabledTools` is applied afterwards.
@@ -1341,6 +1343,8 @@ export interface MCPServerConfig {
 export interface MCPServerOverride {
   /** Per-server user policy. Allows one server to be disabled without disabling its owner plugin. */
   enabled?: boolean;
+  /** Stop a native Run if this enabled plugin server fails to initialize. */
+  required?: boolean;
   /** User policy layered over the plugin server's reviewed connection identity. */
   allowedTools?: string[];
   disabledTools?: string[];

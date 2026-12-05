@@ -72,9 +72,13 @@ describe("mergePluginMcpServers", () => {
       "startup:invalid": { command: "test", connectTimeoutMs: 120_001 },
     });
     const merged = mergePluginMcpServers({}, [], {
-      "startup:valid": { connectTimeoutMs: 80_000, connectRetries: 0 },
+      "startup:valid": { required: true, connectTimeoutMs: 80_000, connectRetries: 0 },
     });
-    expect(merged["startup:valid"]).toMatchObject({ connectTimeoutMs: 80_000, connectRetries: 0 });
+    expect(merged["startup:valid"]).toMatchObject({
+      required: true,
+      connectTimeoutMs: 80_000,
+      connectRetries: 0,
+    });
     expect(merged["startup:invalid"]).toBeUndefined();
   });
 
