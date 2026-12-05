@@ -334,6 +334,7 @@ export interface ContextUsageAnchor {
   recordedAt: number;
   provider?: string;
   model?: string;
+  toolSchemaDigest?: string;
 }
 
 /** Provenance for a user-visible session fork. Optional on legacy sessions. */
