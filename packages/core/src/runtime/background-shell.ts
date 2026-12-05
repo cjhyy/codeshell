@@ -52,6 +52,7 @@ import type { SandboxBackend } from "../tool-system/sandbox/index.js";
 import { codeShellHome } from "../utils/paths.js";
 
 export type BgShellStatus = "starting" | "running" | "exited" | "killed" | "orphaned";
+export type BackgroundWakePolicy = "automatic" | "explicit" | "none";
 
 /** Per-session soft cap on background shells (design §7 — fork-bomb guard). */
 export const MAX_SHELLS_PER_SESSION = 16;
@@ -579,6 +580,13 @@ export class BackgroundShellManager {
       entry.sessionId === sessionId &&
       backgroundWaitRef("shell", shellId, entry) === reference
     );
+  }
+
+  wakePolicy(shellId: string, sessionId: string): BackgroundWakePolicy {
+    const shell = this.shells.get(shellId);
+    if (shell?.sessionId !== sessionId) return "none";
+    if (shell.observeOnly) return "explicit";
+    return shell.waitForExit ? "automatic" : "none";
   }
 
   /** Raw retained output (no cleaning) — test/UI helper. */
