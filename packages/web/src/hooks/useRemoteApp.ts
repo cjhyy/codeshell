@@ -1,3 +1,4 @@
+import { useRuntimeModelCatalog } from "./useRuntimeModelCatalog.js";
 import { PATH_SCOPED, roomApprovalCard, useRoomApprovalReview } from "./roomApprovalReview.js";
 import { useRemoteGoalControls } from "./useRemoteGoalControls.js";
 import { RemoteTerminalChannel } from "./remoteTerminalChannel.js";
@@ -57,7 +58,11 @@ import {
   type RoomHistoryWindow,
 } from "./roomHistoryPaging.js";
 import type { RoomAttention } from "./roomAttention.js";
-import { useRemoteSubagents, useSubagentNavigation, type RemoteSubagents } from "./useRemoteSubagents.js";
+import {
+  useRemoteSubagents,
+  useSubagentNavigation,
+  type RemoteSubagents,
+} from "./useRemoteSubagents.js";
 import {
   prepareMobileAttachments,
   type MobileComposerAttachment,
@@ -175,7 +180,8 @@ export interface RemoteApp {
   nativeModelSelection?: boolean;
   runtimeModelsLoading?: boolean;
   runtimeModelsError?: string;
-  refreshRuntimeModels?: () => void;
+  refreshRuntimeModels?: (sessionId?: string) => void;
+  nativeModelCatalog?: Extract<MobileServerEvent, { type: "runtime.models.ok" }>["nativeCatalog"];
   loading: {
     sessions: boolean;
     sessionHistory: boolean;
@@ -337,7 +343,15 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     sessionListCursorRef.current = null;
     sessionListRequestRef.current = undefined;
   }, []);
-  const [runtimeModels, setRuntimeModels] = useState<MobileRuntimeModel[]>([]);
+  const {
+    runtimeModels,
+    nativeModelCatalog,
+    runtimeModelsLoading,
+    runtimeModelsError,
+    request: requestModelCatalog,
+    accept: acceptModelCatalog,
+    reset: resetModelCatalog,
+  } = useRuntimeModelCatalog();
   const [nativeModelSelection, setNativeModelSelection] = useState(false);
   const nativeModelSelectionRef = useRef(false);
   const [ccRoomModelSelection, setCcRoomModelSelection] = useState(false);
@@ -347,8 +361,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const [turnQueues, setTurnQueues] = useState<TurnQueueStates>({});
   const turnQueuesRef = useRef<TurnQueueStates>(turnQueues);
   const queuedLocalMessagesRef = useRef(new QueuedLocalMessages());
-  const [runtimeModelsLoading, setRuntimeModelsLoading] = useState(false);
-  const [runtimeModelsError, setRuntimeModelsError] = useState<string>();
   const [unreadSessionIds, setUnreadSessionIds] = useState<Set<string>>(() => new Set());
   const [activeSessionId, setActiveSessionId] = useState<string | undefined>();
   const [sessionCreationFailures, setSessionCreationFailures] = useState(0);
@@ -1887,9 +1899,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           // the phone UI yet; handled explicitly so it isn't a silent default.)
           break;
         case "runtime.models.ok":
-          setRuntimeModels(event.models);
-          setRuntimeModelsLoading(false);
-          setRuntimeModelsError(event.message);
+          acceptModelCatalog(event, activeRoomIdRef.current ? undefined : boundSessionRef.current);
           break;
         case "approval.request": {
           // Legacy server-shaped approval (kept for back-compat).
@@ -2232,7 +2242,14 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         clearApprovalsIfTerminal([params.event]);
       }
     },
-    [addApproval, clearApproval, clearApprovalsIfTerminal, sessionCwdById, streamBatcher],
+    [
+      acceptModelCatalog,
+      addApproval,
+      clearApproval,
+      clearApprovalsIfTerminal,
+      sessionCwdById,
+      streamBatcher,
+    ],
   );
 
   const requestActiveResync = useCallback(() => {
@@ -3253,22 +3270,19 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   useEffect(() => viewing(activeRoomId), [viewing, activeRoomId]);
   useSubagentNavigation(subagents, socket, activeSessionId, activeRoomId);
   const activeCwd = activeRoom?.cwd || activeSessionCwd;
-  const refreshRuntimeModels = useCallback(() => {
-    if (socket.status !== "online") return;
-    setRuntimeModelsError(undefined);
-    setRuntimeModelsLoading(socket.send({ type: "runtime.models" }));
-  }, [socket.status, socket.send]);
+  const refreshRuntimeModels = useCallback(
+    (sessionId?: string) => {
+      if (socket.status !== "online") return;
+      requestModelCatalog(
+        socket.send,
+        sessionId === boundSessionRef.current && !activeRoomIdRef.current ? sessionId : undefined,
+      );
+    },
+    [socket.status, socket.send, requestModelCatalog],
+  );
   useEffect(() => {
-    if (!runtimeModelsLoading) return;
-    const timeout = setTimeout(() => {
-      setRuntimeModelsLoading(false);
-      setRuntimeModelsError("无法读取外部模型，请重试或更新桌面端。");
-    }, 15_000);
-    return () => clearTimeout(timeout);
-  }, [runtimeModelsLoading]);
-  useEffect(() => {
-    if (socket.status !== "online") setRuntimeModelsLoading(false);
-  }, [socket.status]);
+    if (socket.status !== "online") resetModelCatalog();
+  }, [socket.status, resetModelCatalog]);
   const activeContextCwd = projectForCwd(activeCwd, projects)?.path ?? activeCwd;
   activeCwdRef.current = activeContextCwd;
 
@@ -3397,6 +3411,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     runtimeModelsLoading,
     runtimeModelsError,
     refreshRuntimeModels,
+    nativeModelCatalog,
     loading,
     notice,
     ...(activeRoomId

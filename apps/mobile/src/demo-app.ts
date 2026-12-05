@@ -37,7 +37,22 @@ export type PhoneApp = Pick<
   | "sendChat"
   | "stopRun"
   | "respondApproval"
-> & { loading: Pick<RemoteApp["loading"], "sessions" | "sessionHistory"> };
+> &
+  Partial<
+    Pick<
+      RemoteApp,
+      | "runtimeModels"
+      | "runtimeModelsLoading"
+      | "runtimeModelsError"
+      | "nativeModelSelection"
+      | "nativeModelCatalog"
+      | "refreshRuntimeModels"
+      | "permissionMode"
+      | "setPermissionMode"
+      | "outputHistoryFailed"
+      | "activeCwd"
+    >
+  > & { loading: Pick<RemoteApp["loading"], "sessions" | "sessionHistory"> };
 
 interface DemoRoom {
   meta: MobileSessionMeta;

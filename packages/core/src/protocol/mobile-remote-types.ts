@@ -248,7 +248,7 @@ export type MobileClientEvent =
   // ── Capability controls ──────────────────────────────────────────────────
   | { type: "permission.setMode"; sessionId?: string; mode: PermissionMode }
   | { type: "model.set"; model: string }
-  | { type: "runtime.models" }
+  | { type: "runtime.models"; sessionId?: string; requestId?: string }
   | {
       type: "goal.extend";
       requestId?: string;
@@ -655,6 +655,8 @@ export type MobileServerEvent =
   | { type: "model.current"; model: string; available?: string[] }
   | {
       type: "runtime.models.ok";
+      requestId?: string;
+      nativeCatalog?: { sessionId: string; connections: Array<{ id: string; label: string }> };
       models: Array<{
         key: string;
         label: string;

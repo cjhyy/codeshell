@@ -1,3 +1,5 @@
+import type { MobileClientEvent } from "@cjhyy/code-shell-server/mobile-remote";
+import type { OrchestratorCtx } from "./handle-client-event.js";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import {
   configuredTextModelSnapshot,
@@ -36,4 +38,61 @@ export function prepareMobileNativeModel(
         throw new Error("会话或模型配置已更新，请核对选择后重新发送。");
     },
   };
+}
+
+/** Project only selectable text connection IDs and names from this Session's configuration. */
+export function listMobileNativeModels(
+  sessionId: string,
+  authority: NativeAuthority,
+  read: typeof readConfiguration = readConfiguration,
+) {
+  authority.assertCurrent();
+  const source = read(sessionId, authority.cwd);
+  const connections = (source.settings.modelConnections ?? []).flatMap((connection) => {
+    if (connection.tag !== "text") return [];
+    try {
+      configuredTextModelSnapshot(connection.id, source);
+    } catch {
+      return [];
+    }
+    const provider = source.catalog.find((item) => item.id === connection.catalogId);
+    const preset = provider?.modelPresets?.find((item) => item.value === connection.model);
+    return [{ id: connection.id, label: preset?.label ?? connection.model }];
+  });
+  authority.assertCurrent();
+  return { sessionId, connections };
+}
+
+export async function answerMobileModelCatalog(
+  ctx: Pick<OrchestratorCtx, "remote" | "externalRuntimeModels" | "externalCommands">,
+  event: Extract<MobileClientEvent, { type: "runtime.models" }> & {
+    viewerId: string;
+    deviceId: string;
+  },
+  read: typeof readConfiguration = readConfiguration,
+) {
+  const { viewerId, deviceId, sessionId, requestId } = event;
+  const external = await Promise.resolve()
+    .then(() => ctx.externalRuntimeModels?.() ?? [])
+    .then(
+      (models) => ({ models }),
+      () => ({ models: [], message: "暂时无法读取桌面的外部运行时模型。请稍后刷新。" }),
+    );
+  if (!ctx.remote.hasAuthenticatedViewer(viewerId, deviceId)) return;
+  let nativeCatalog;
+  if (sessionId && ctx.externalCommands) {
+    try {
+      const authority = await ctx.externalCommands.authorizeNative(viewerId, deviceId, sessionId);
+      nativeCatalog = listMobileNativeModels(sessionId, authority, read);
+    } catch {
+      // The external catalog is useful even when this Session's native authority changed.
+    }
+  }
+  if (!ctx.remote.hasAuthenticatedViewer(viewerId, deviceId)) return;
+  ctx.remote.sendToViewer(viewerId, {
+    type: "runtime.models.ok",
+    ...external,
+    ...(requestId ? { requestId } : {}),
+    ...(nativeCatalog ? { nativeCatalog } : {}),
+  });
 }
