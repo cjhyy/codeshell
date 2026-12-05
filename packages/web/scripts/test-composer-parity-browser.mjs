@@ -77,6 +77,7 @@ const calls = [];
 const blocked = [];
 const errors = [];
 let uploaded = 0;
+let finishCompact;
 const send = (socket, id, result, error) => {
   if (socket.readyState === WebSocket.OPEN)
     socket.send(JSON.stringify({ jsonrpc: "2.0", id, ...(error ? { error } : { result }) }));
@@ -93,6 +94,17 @@ const server = createServer((request, response) => {
       `<!doctype html><html lang="zh-CN"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>${styles}</style><div id="root"></div><script>${scripts}</script></html>`,
     );
   }
+  if (url.pathname === "/api/v1/files/mentions") {
+    if (url.searchParams.get("workspace") !== "/owned") return json({}, 403);
+    const term = url.searchParams.get("q");
+    if (term === "lag")
+      return setTimeout(() => json({ files: [{ path: "stale.txt", kind: "file" }] }), 300);
+    const files =
+      term === "diagram" || term === "docs/"
+        ? [{ path: "docs/Diagram review.md", kind: "file" }]
+        : [];
+    return json({ files, truncated: false });
+  }
   if (url.pathname === "/api/v1/environment") return json({}, 404);
   if (url.pathname === "/api/v1/configuration")
     return json({
@@ -100,7 +112,11 @@ const server = createServer((request, response) => {
       defaults: {},
       connections: [],
       catalog: [],
-      skills: [],
+      skills: [
+        { name: "notes", description: "Owned notes", source: "project", enabled: true },
+        { name: "notes:review", description: "Owned review", source: "plugin", enabled: true },
+        { name: "notes:disabled", description: "Disabled", source: "user", enabled: false },
+      ],
       mcpServers: [],
       restartRequired: false,
     });
@@ -124,6 +140,11 @@ sockets.on("connection", (socket) => {
     const request = JSON.parse(String(raw));
     calls.push(request);
     const { id, method, params } = request;
+    if (method === "agent/query" && params.type === "compact") {
+      finishCompact = () =>
+        send(socket, id, { type: "compact", data: { before: 400, after: 180 } });
+      return;
+    }
     if (method === "agent/query" && params.type === "sessions")
       return send(socket, id, { type: "sessions", data: [session] });
     if (method === "agent/query" && params.type === "session_detail")
@@ -213,6 +234,34 @@ try {
   reports.push("enter-answers-question");
 
   const input = page.getByRole("textbox", { name: "任务内容", exact: true });
+  await input.fill("/com");
+  const slash = page.getByRole("listbox", { name: "斜杠命令" });
+  await slash.getByRole("option", { name: "/compact 压缩当前会话上下文" }).waitFor();
+  await input.press("Tab");
+  assert.equal(await input.inputValue(), "/compact");
+  assert.equal(finishCompact, undefined);
+  await input.press("Enter");
+  await until(() => !!finishCompact, "compact request");
+  const request = calls.filter((call) => call.params?.type === "compact");
+  assert.equal(request.length, 1);
+  assert.deepEqual(request[0].params, { type: "compact", sessionId: "first" });
+  await input.fill("new draft while compacting");
+  await input.press("Enter");
+  assert.equal(calls.filter((call) => call.method === "agent/run").length, 0);
+  finishCompact();
+  await page
+    .getByText("会话已压缩，估算上下文从 400 减至 180 个 token。", { exact: true })
+    .waitFor();
+  assert.equal(await input.inputValue(), "new draft while compacting");
+  await input.fill("/compact extra");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await page
+    .getByText("请单独输入 /compact，并保留附件供下一条消息使用。", { exact: true })
+    .waitFor();
+  assert.equal(await input.inputValue(), "/compact extra");
+  assert.equal(calls.filter((call) => call.params?.type === "compact").length, 1);
+  await input.fill("");
+  reports.push("slash-compacts-selected-session-and-preserves-new-draft");
   const code = page.locator(".message-code-block pre code");
   await code.locator(".hljs-keyword").first().waitFor();
   assert.equal(await code.textContent(), "export const ready = true;\n");
@@ -280,6 +329,48 @@ try {
   assert.equal(await input.inputValue(), "Owned draft survives settings");
   await input.fill("");
   reports.push("appearance-and-shortcut-settings-return-to-draft");
+  const mentions = page.getByRole("listbox", { name: "提及技能或项目文件" });
+  await input.fill("contact user@notes");
+  assert.equal(await mentions.count(), 0);
+  await input.fill("Start @no tail");
+  await input.evaluate((node) => {
+    node.setSelectionRange(9, 9);
+  });
+  await input.press("ArrowLeft");
+  await input.press("ArrowRight");
+  await mentions.waitFor();
+  assert.equal(await mentions.getByRole("option").count(), 2);
+  await input.press("ArrowDown");
+  await input.press("Enter");
+  assert.equal(await input.inputValue(), "Start @notes:review  tail");
+  assert.equal(await input.evaluate((node) => node.selectionStart), "Start @notes:review ".length);
+  await input.fill("@not");
+  await mentions.waitFor();
+  await input.press("Escape");
+  assert.equal(await mentions.count(), 0);
+  assert.equal(await input.inputValue(), "@not");
+  await input.fill(" @no");
+  await mentions.getByRole("option", { name: "@notes Owned notes", exact: true }).click();
+  assert.equal(await input.inputValue(), " @notes ");
+  assert.equal(calls.filter((call) => call.method === "agent/run").length, 0);
+  await input.fill("");
+  reports.push("scoped-enabled-skill-mentions-respect-caret-and-send");
+  const slow = page.waitForRequest((req) => new URL(req.url()).searchParams.get("q") === "lag");
+  await input.fill("@lag");
+  await slow;
+  await input.press("Escape");
+  await input.fill("clarified draft");
+  await input.waitFor({ state: "visible" });
+  await input.fill("查看 @diagram");
+  const file = mentions.getByRole("option", { name: "@docs/Diagram review.md 文件", exact: true });
+  await file.waitFor();
+  await input.press("Tab");
+  assert.equal(await input.inputValue(), "查看 @docs/Diagram review.md ");
+  assert.equal(calls.filter((call) => call.method === "agent/run").length, 0);
+  await input.fill("@docs/");
+  await file.click();
+  assert.equal(await input.inputValue(), "@docs/Diagram review.md ");
+  reports.push("project-files-use-scoped-search-and-preserve-path-with-spaces");
   // Pasted files become attachments; pasted text stays text.
   await input.evaluate((node) => {
     const data = new DataTransfer();
@@ -313,20 +404,24 @@ try {
   reports.push("drop-file-attaches");
 
   // An IME confirmation (Safari: keyCode 229, isComposing false) must not send.
-  await input.fill("中文输入");
+  await input.fill("中文输入 @docs/Diagram review.md @no");
+  await mentions.waitFor();
   await input.evaluate((node) => {
     const init = { key: "Enter", keyCode: 229, bubbles: true, cancelable: true };
     node.dispatchEvent(new KeyboardEvent("keydown", init));
   });
   await page.waitForTimeout(100);
   assert.equal(calls.filter((call) => call.method === "agent/run").length, 0);
-  assert.equal(await input.inputValue(), "中文输入");
+  assert.equal(await input.inputValue(), "中文输入 @docs/Diagram review.md @no");
+  await input.press("Tab");
+  assert.equal(await input.inputValue(), "中文输入 @docs/Diagram review.md @notes ");
   await input.press("Enter");
   await until(
     () => calls.some((call) => call.method === "agent/run"),
     "a plain Enter must still send",
   );
   const run = calls.find((call) => call.method === "agent/run").params;
+  assert.equal(run.task, "中文输入 @docs/Diagram review.md @notes");
   assert.equal(run.uploadIds.length, 2);
   reports.push("ime-enter-guard-and-send-with-attachments");
 

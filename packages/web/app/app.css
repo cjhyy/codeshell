@@ -1582,3 +1582,39 @@ button.ghost:hover:not(:disabled) {
 .command-dialog [role="option"]:hover {
   background: var(--hover);
 }
+
+.composer:has(.composer-mentions) {
+  position: relative;
+}
+.composer-mentions {
+  position: absolute;
+  z-index: 3;
+  inset: auto 0 calc(100% + 4px);
+  overflow-y: auto;
+  max-height: min(32vh, 18rem);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  padding: 4px;
+}
+.composer-mentions button {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.composer-mentions button[aria-selected="true"],
+.composer-mentions button:hover {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+.composer-mentions button span {
+  color: var(--muted);
+  font-size: 0.85em;
+}

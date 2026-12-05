@@ -24,6 +24,8 @@ import { RemoteTerminal } from "./RemoteTerminal.js";
 import { PanelSessionBar } from "./PanelSessionBar.js";
 import type { ManagedPanel } from "../src/panels.js";
 import { OutputHistoryRecoveryExit } from "../src/components/OutputHistoryRecovery.js";
+import { isCompactInvocation } from "./useSessionCompaction.js";
+import { ComposerInput } from "./ComposerInput.js";
 import { connectionModelLabel } from "./configuration.js";
 import { MessageContent } from "./MessageContent.js";
 import { SubagentRowButton } from "./SubagentView.js";
@@ -586,6 +588,11 @@ export function Workbench({
     linkedSession?.preview ||
     (openedPanel?.sessionId ? openedPanel.sessionTitle : translate("noLinkedConversation"));
   const send = () => {
+    if (controller.compaction && isCompactInvocation(draft)) {
+      controller.compaction.submit();
+      composerHistory.reset();
+      return;
+    }
     if (controller.send()) {
       composerHistory.reset();
       latest.resume();
@@ -604,6 +611,7 @@ export function Workbench({
     uploading ||
     controller.uncertain ||
     !!controller.sendBlockedReason ||
+    !!controller.compaction?.pending ||
     controller.readOnly;
   const draftEmpty = !draft.trim() && !files.length;
   const sendDisabled = sendBlocked || draftEmpty;
@@ -1608,8 +1616,24 @@ export function Workbench({
                   ) : null}
                 </div>
               ) : null}
-              <textarea
-                ref={textareaRef}
+              <ComposerInput
+                inputRef={textareaRef}
+                scope={JSON.stringify([controller.workspaceKey, activeId])}
+                skills={
+                  hub && workspaceCwd && configuration?.workspace.path === workspaceCwd
+                    ? configuration.skills
+                    : undefined
+                }
+                workspace={
+                  hub && workspaceCwd && configuration?.workspace.path === workspaceCwd
+                    ? { workspace: workspaceCwd, projectId: getApiProject() }
+                    : undefined
+                }
+                compact={controller.compaction?.available && !files.length}
+                onComplete={(next) => {
+                  composerHistory.reset();
+                  controller.setDraft(next);
+                }}
                 aria-label={translate("taskInput")}
                 value={draft}
                 disabled={controller.readOnly}
@@ -1743,6 +1767,9 @@ export function Workbench({
                               ? translate("questionsLater")
                               : "")}
                 </span>
+                {controller.compaction?.message && (
+                  <span role="status">{controller.compaction.message}</span>
+                )}
                 <span className="composer-submit-group">
                   {queueing ? (
                     <button

@@ -9,6 +9,40 @@ import { managementMessages } from "./management-i18n.js";
 const messages = {
   ...managementMessages,
   ...resourceMessages,
+  compactCommand: ["压缩当前会话上下文", "Compact the current conversation"],
+  compactRunning: ["正在压缩会话…", "Compacting conversation…"],
+  compactInvalidResult: ["压缩结果无法读取。", "The compaction result could not be read."],
+  compactCompleted: [
+    "会话已压缩，估算上下文从 {before} 减至 {after} 个 token。",
+    "Conversation compacted from an estimated {before} to {after} tokens.",
+  ],
+  compactUnneeded: ["当前会话无需压缩。", "This conversation does not need compaction."],
+  compactUncertain: [
+    "连接已中断，压缩结果待核实。",
+    "The connection dropped. The compaction result is unknown.",
+  ],
+  compactFailed: ["压缩失败：{error}", "Compaction failed: {error}"],
+  compactStandalone: [
+    "请单独输入 /compact，并保留附件供下一条消息使用。",
+    "Enter /compact on its own and keep attachments for the next message.",
+  ],
+  compactNeedsConversation: [
+    "发送第一条消息后才能压缩此会话。",
+    "Send a message before compacting this conversation.",
+  ],
+  compactNeedsReady: [
+    "请等待连接和当前会话就绪后再压缩。",
+    "Wait for the connection and conversation to be ready.",
+  ],
+  mentionDirectory: ["目录", "Directory"],
+  mentionFile: ["文件", "File"],
+  mentionFailed: ["无法读取项目文件。", "Could not read project files."],
+  mentionRefine: [
+    "输入更完整的文件名或目录可缩小范围。",
+    "Type more of the filename or directory to narrow results.",
+  ],
+  slashOptions: ["斜杠命令", "Slash commands"],
+  mentionOptions: ["提及技能或项目文件", "Mention a skill or project file"],
   panelTargetChanged: [
     "当前工作区或对话已经变化，请先打开面板关联的对话，再返回面板发送。",
     "The workspace or conversation changed. Open the conversation linked to this panel, then return to send the task.",
