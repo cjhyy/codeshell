@@ -2,6 +2,7 @@ import { WebsiteWordmark } from "./WebsiteWordmark.js";
 import React from "react";
 import { AuthGate } from "./AuthGate.js";
 import { App } from "./App.js";
+import type { CloudProjectTool } from "./CloudWorkbenchPage.js";
 import { CloudChat } from "./CloudChat.js";
 import { ProjectsGate } from "./ProjectsGate.js";
 import { EnvironmentApiContext } from "./EnvironmentMenu.js";
@@ -490,7 +491,10 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
   };
   const taskMode =
     plainChat && new URL(window.location.href).searchParams.get("target") === "tasks";
-  const selectDestination = (destination: "cloud" | "choose" | "chat" | "tasks") => {
+  const selectDestination = (
+    destination: "cloud" | "choose" | "chat" | "tasks",
+    projectTool?: CloudProjectTool,
+  ) => {
     const current = new URL(window.location.href);
     if (plainChat && route.kind === "workbench") {
       const mode = taskMode ? "tasks" : "chat";
@@ -511,10 +515,18 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
     ])
       next.searchParams.delete(selection);
     if (destination === "chat") next.searchParams.delete("target");
-    else next.searchParams.set("target", destination);
+    else
+      next.searchParams.set(
+        "target",
+        destination === "cloud" && publicWebsite ? "projects" : destination,
+      );
     if (destination === "chat" || destination === "tasks") {
       const id = lastConversation[destination];
       if (id) next.searchParams.set(destination === "tasks" ? "task" : "chat", id);
+    }
+    if (destination === "cloud" && projectTool) {
+      next.searchParams.set("view", projectTool === "skills" ? "settings" : projectTool);
+      if (projectTool === "skills") next.searchParams.set("section", "skills");
     }
     if (current.href === next.href) return;
     setComputerTarget(undefined);
@@ -723,8 +735,11 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
             onChat={() => selectDestination("chat")}
             onComputers={openComputers}
             identity={identity!}
+            onAccountSettings={() => go({ kind: "account", section: "profile" })}
             onProjects={
-              cloudFeature.state === "ready" ? () => selectDestination("cloud") : undefined
+              cloudFeature.state === "ready"
+                ? (tool) => selectDestination("cloud", tool)
+                : undefined
             }
             renderAccountControl={(navigation) => (
               <WebsiteRuntimeAccountMenu
@@ -753,6 +768,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
             key={identity}
             allowLegacy={false}
             autoEnterSingle
+            onSkipSetup={publicWebsite ? () => selectDestination("chat") : undefined}
             startCreatedProject
             canRequest={() => account.workspaceActive(identity!)}
             onAuthLost={() => {

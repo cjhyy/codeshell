@@ -291,8 +291,8 @@ try {
     await composer.fill("");
     if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
     await page.getByRole("button", { name: "云端项目", exact: true }).click();
-    await page.getByRole("heading", { name: "为第一个想法，建一个工作区" }).waitFor();
-    assert.equal(new URL(page.url()).searchParams.get("target"), "cloud");
+    await page.getByRole("heading", { name: "云端项目", exact: true }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("target"), "projects");
     await shot(page, `cloud-first-workspace-${width}`);
     await page.getByRole("button", { name: "我的电脑", exact: true }).click();
     await page.getByRole("heading", { name: "我的电脑", exact: true }).waitFor();
@@ -328,7 +328,28 @@ try {
     );
   }
   const deep = await mount(1440, "/app?target=cloud");
-  await deep.page.getByRole("heading", { name: "为第一个想法，建一个工作区" }).waitFor();
+  await deep.page.getByLabel("任务内容", { exact: true }).waitFor();
+  assert.ok(
+    !deep.calls.some(
+      (call) => call.path.endsWith("/cloud-tickets") || call.path.startsWith("/api/v1/projects"),
+    ),
+  );
+  await deep.page.getByRole("button", { name: "Skills", exact: true }).click();
+  await deep.page.getByRole("heading", { name: "Skills", exact: true }).waitFor();
+  assert.ok(
+    !deep.calls.some(
+      (call) => call.path.endsWith("/cloud-tickets") || call.path.startsWith("/api/v1/projects"),
+    ),
+  );
+  await deep.page.getByRole("button", { name: "打开云端项目", exact: true }).click();
+  await deep.page.getByRole("button", { name: "直接聊天", exact: true }).waitFor();
+  const projectTools = new URL(deep.page.url()).searchParams;
+  assert.equal(projectTools.get("target"), "projects");
+  assert.equal(projectTools.get("view"), "settings");
+  assert.equal(projectTools.get("section"), "skills");
+  await deep.page.getByRole("button", { name: "直接聊天", exact: true }).click();
+  await deep.page.getByLabel("任务内容", { exact: true }).waitFor();
+  assert.ok(!deep.calls.some((call) => call.path === "/api/v1/projects" && call.method === "POST"));
   assert.ok(!deep.calls.some((call) => call.path === "/api/v1/account/web/remote-hosts"));
   const stale = await mount();
   await stale.page.getByRole("button", { name: "连接 我的 MacBook", exact: true }).waitFor();

@@ -395,8 +395,8 @@ test("an empty website Cloud account can skip setup without creating or mounting
       skipped++;
     },
   });
-  expect(text(view.tree)).toContain("创建云端项目是可选的");
-  await click(button(view.tree, "暂不创建"));
+  expect(text(view.tree)).toContain("需要在云端保存项目文件或使用终端时");
+  await click(button(view.tree, "直接聊天"));
   expect(skipped).toBe(1);
   expect(view.requests.some((item) => item.init?.method === "POST")).toBe(false);
   expect(view.child).toBeUndefined();

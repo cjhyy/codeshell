@@ -284,7 +284,7 @@ test("anonymous administrator visits preserve the safe login destination", async
 });
 
 test("a mounted workspace continues renewing while admin and account pages retain its draft", async () => {
-  const view = await mount("https://codeshell.site/app?target=cloud", "cloud", {
+  const view = await mount("https://codeshell.site/app?target=projects", "cloud", {
     role: "admin",
     cloudSessionMs: 31000,
   });
@@ -326,7 +326,7 @@ test("a mounted workspace continues renewing while admin and account pages retai
 });
 
 test("navigation during a delayed Cloud renewal does not revoke the mounted workspace", async () => {
-  const view = await mount("https://codeshell.site/app?target=cloud", "cloud", {
+  const view = await mount("https://codeshell.site/app?target=projects", "cloud", {
     role: "admin",
     cloudSessionMs: 31000,
   });
@@ -377,7 +377,7 @@ test("navigation during a delayed Cloud renewal does not revoke the mounted work
 });
 
 test("choosing another destination retires the Cloud workspace before account navigation", async () => {
-  const view = await mount("https://codeshell.site/app?target=cloud", "cloud", {
+  const view = await mount("https://codeshell.site/app?target=projects", "cloud", {
     role: "admin",
     cloudSessionMs: 31000,
   });
