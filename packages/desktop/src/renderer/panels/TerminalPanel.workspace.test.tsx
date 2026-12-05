@@ -8,6 +8,7 @@ import { translate } from "../i18n/translate";
 let focusCalls = 0;
 
 class FakeTerminal {
+  options = { disableStdin: false, cursorBlink: true };
   cols = 80;
   rows = 24;
   buffer = { active: { getLine: () => undefined } };
@@ -170,6 +171,58 @@ describe("TerminalPanel workspace root", () => {
 });
 
 describe("TerminalPanel sub-tabs", () => {
+  test("phone-created shells appear without switching tabs, then reopen with the same id as history", async () => {
+    const id = "term:remote::phone-1";
+    let live = true;
+    let refresh: (() => void) | undefined;
+    const attached: Array<{ sessionId: string; remoteId: string; cwd?: string }> = [];
+    const detached: string[] = [];
+    let exists = false;
+    Object.assign(window.codeshell, {
+      ptyRemoteList: async () => (exists ? [{ id, live, startedAt: 1 }] : []),
+      onPtyRemoteCatalogChanged: (cb: () => void) => {
+        refresh = cb;
+        return () => {
+          refresh = undefined;
+        };
+      },
+      ptyRemoteAttach: async (input: (typeof attached)[number]) => {
+        attached.push(input);
+        return { ok: true, live };
+      },
+      ptyRemoteDetach: async (handle: string) => {
+        detached.push(handle);
+      },
+    });
+    await act(async () => {
+      root?.render(<TerminalPanel cwd="/repo" bucket="my-session" tabId="terminal-1" />);
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      exists = true;
+      refresh?.();
+      await flushMicrotasks();
+    });
+    expect(attached).toHaveLength(0);
+    const select = buttonLabelled(container, translate("zh", "panels.terminal.remoteTerminals"))!;
+    expect(select).toBeDefined();
+    await act(async () => {
+      reactProps(select).onChange({ target: { value: id } });
+      await flushMicrotasks();
+    });
+    expect(attached).toMatchObject([{ remoteId: id, cwd: "/repo" }]);
+    await act(async () => {
+      live = false;
+      refresh?.();
+      await flushMicrotasks();
+    });
+    expect(attached).toHaveLength(2);
+    expect(detached).toContain(attached[0]!.sessionId);
+    expect(attached[1]!.sessionId).not.toBe(attached[0]!.sessionId);
+    expect(starts).toHaveLength(1);
+    expect(kills).toEqual([]);
+  });
+
   test("restores every saved terminal and starts each with its history key", async () => {
     await act(async () => {
       root?.render(
