@@ -45,6 +45,7 @@ import { assertSafeSessionId, SessionManager, sessionsRoot } from "../session/se
 import { validateSettings, type ValidatedSettings } from "../settings/schema.js";
 import { AgentServer } from "../protocol/server.js";
 import { StdioTransport } from "../protocol/transport.js";
+import { createGoalControlClaimClient } from "../protocol/goal-control-admission.js";
 import { createNotification, Methods } from "../protocol/types.js";
 import { setCronChangedSink, setCronCreateAuthority } from "../tool-system/builtin/cron.js";
 import { setModelCatalogChangedSink } from "../tool-system/builtin/edit-model-catalog.js";
@@ -450,6 +451,7 @@ cronScheduler.loadJobs();
 registerOpenRouterCatalogCache(join(codeShellHome(), "cache", "openrouter-models.json"));
 
 const stdioTransport = new StdioTransport(process.stdin, process.stdout);
+const goalControlClaims = createGoalControlClaimClient(stdioTransport);
 if (process.env.CODE_SHELL_NOTIFY_SESSION_INDEX === "1") {
   observeBackgroundWorkChange((change) =>
     stdioTransport.send(createNotification("host/backgroundWorkChanged", { ...change })),
@@ -518,6 +520,7 @@ const goalDiskReader = new SessionManager(
 const agentServer = new AgentServer({
   chatManager,
   transport: stdioTransport,
+  claimGoalControl: goalControlClaims.claim,
   composition,
   workspaceBridge: workspaceBridgeEnabled,
   panelBridge: true,
@@ -548,6 +551,7 @@ installGracefulShutdown(
     async close() {
       // Release outstanding Main roundtrips before awaiting active Engine runs.
       requestSigner?.dispose?.();
+      goalControlClaims.dispose();
       try {
         await agentServer.close();
       } finally {
