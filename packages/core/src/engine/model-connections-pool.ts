@@ -62,6 +62,7 @@ export function modelEntriesFromConnections(
       key: inst.id,
       configuredConnectionId: inst.id,
       provider: clientProvider(entry),
+      ...(entry.protocol === "openai-responses" ? { openaiApi: "responses" } : {}),
       providerKind: entry.adapterKind,
       model: resolved.model,
       ...(preset?.supportsVision !== undefined ? { supportsVision: preset.supportsVision } : {}),
