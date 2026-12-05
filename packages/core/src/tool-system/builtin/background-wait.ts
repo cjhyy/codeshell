@@ -2,7 +2,10 @@ import { backgroundShellManager } from "../../runtime/background-shell.js";
 import { observeBackgroundWorkChange } from "../../runtime/background-work-lifecycle.js";
 import {
   backgroundWaitRef,
+  backgroundParkWorkspaceKey,
+  MAX_BACKGROUND_PARK_MS,
   readBackgroundWaitRef,
+  resolveBackgroundWait,
   waitForBackgroundWork,
   type BackgroundWaitKind,
   type BackgroundWaitSnapshot,
@@ -23,8 +26,8 @@ export const waitBackgroundToolDef: ToolDefinition = {
     "List references for background shells, subagents and jobs owned by this session, or wait up " +
     "to 10 seconds for all or any of the specified references to reach a terminal state. Pass the " +
     "exact work_ref from a launch receipt or action=list. A satisfied wait can include failures " +
-    "or cancellations. Timing out or stopping the wait does not stop the work. Service readiness " +
-    "and durable parking are not supported by the bounded wait.",
+    "or cancellations. Timing out or stopping the wait does not stop the work. On a supported " +
+    "interactive host, park can wait up to one hour for Shell work launched with observe_only.",
   inputSchema: {
     type: "object",
     properties: {
@@ -45,7 +48,12 @@ export const waitBackgroundToolDef: ToolDefinition = {
       },
       match: { type: "string", enum: ["all", "any"] },
       mode: { type: "string", enum: ["bounded", "park"] },
-      timeout_ms: { type: "integer", minimum: 1, maximum: MAX_TIMEOUT_MS },
+      timeout_ms: {
+        type: "integer",
+        minimum: 1,
+        maximum: MAX_BACKGROUND_PARK_MS,
+        description: "Up to 10 seconds for bounded mode or one hour for park.",
+      },
     },
     additionalProperties: false,
   },
@@ -117,15 +125,16 @@ export async function waitBackgroundTool(
     return JSON.stringify({ status: "listed", targets: listTargets(sessionId, shells) });
   }
   const { targets, match, mode, timeout_ms: timeoutMs } = args;
-  if (mode === "park") return JSON.stringify({ status: "unsupported", mode });
+  if (mode === "park" && !ctx.armBackgroundPark)
+    return JSON.stringify({ status: "unsupported", mode });
   if (
     (args.action !== undefined && args.action !== "wait") ||
-    mode !== "bounded" ||
+    (mode !== "bounded" && mode !== "park") ||
     (match !== "all" && match !== "any") ||
     typeof timeoutMs !== "number" ||
     !Number.isSafeInteger(timeoutMs) ||
     timeoutMs < 1 ||
-    timeoutMs > MAX_TIMEOUT_MS ||
+    timeoutMs > (mode === "park" ? MAX_BACKGROUND_PARK_MS : MAX_TIMEOUT_MS) ||
     !Array.isArray(targets) ||
     targets.length === 0 ||
     targets.length > MAX_TARGETS
@@ -171,6 +180,37 @@ export async function waitBackgroundTool(
   // Reject an unknown or foreign reference even when match=any could succeed.
   if (Array.from(references).some(([ref, target]) => !readTarget(ref, target)))
     return JSON.stringify({ status: "unavailable" });
+
+  if (mode === "park") {
+    const permissionMode = ctx.permissionMode ?? "default";
+    if (
+      !ctx.originClientMessageId ||
+      !ctx.cwd ||
+      (permissionMode !== "default" && permissionMode !== "dontAsk" && permissionMode !== "plan") ||
+      ctx.signal?.aborted ||
+      Array.from(references).some(
+        ([ref, target]) =>
+          target.kind !== "shell" ||
+          (!shells.isObservedWait(target.id, sessionId, ref) &&
+            !notificationQueue.observedResult(sessionId, ref)),
+      )
+    )
+      return JSON.stringify({ status: "unsupported", mode });
+    const outcome = resolveBackgroundWait(snapshot(), match);
+    if (outcome) return JSON.stringify(outcome);
+    const waitId = ctx.armBackgroundPark?.({
+      origin: ctx.originClientMessageId,
+      cwd: ctx.cwd,
+      workspaceKey: backgroundParkWorkspaceKey(ctx.workspace),
+      permissionMode,
+      refs: Array.from(references.keys()),
+      match,
+      timeoutMs,
+    });
+    return JSON.stringify(
+      waitId ? { status: "parked", wait_id: waitId } : { status: "unavailable" },
+    );
+  }
 
   const result = await waitForBackgroundWork({
     snapshot,

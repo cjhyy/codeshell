@@ -530,6 +530,8 @@ export interface ToolContext {
    * model-authored status polling while no new evidence can exist yet.
    */
   runYield?: ToolRunYieldController;
+  armBackgroundPark?: (request: import("../runtime/background-wait.js").BackgroundParkRequest) =>
+    string | undefined;
   /**
    * Increments before each model request of this run. Calls that see the same
    * value come from one model response, so a tool can tell whether the model

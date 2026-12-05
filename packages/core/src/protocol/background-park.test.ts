@@ -1,0 +1,247 @@
+import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { backgroundShellManager } from "../runtime/background-shell.js";
+import { backgroundWaitRef } from "../runtime/background-wait.js";
+import { BackgroundParkLedger } from "../session/background-park-ledger.js";
+import { createFakeEngine } from "../testing/create-fake-engine.js";
+import { NotificationQueue } from "../tool-system/builtin/agent-notifications.js";
+import { BackgroundParkHost } from "./background-park.js";
+import { wakeSessionForBackgroundResults } from "./background-result-wakeup.js";
+import { ChatSessionManager } from "./chat-session-manager.js";
+
+const sessionId = "parked-shell";
+const origin = "original-user-message";
+
+function createFixture() {
+  const root = mkdtempSync(join(tmpdir(), "codeshell-park-"));
+  const directory = join(root, sessionId);
+  const writeSession = () => {
+    mkdirSync(directory, { mode: 0o700 });
+    writeFileSync(join(directory, "state.json"), JSON.stringify({ sessionId, startedAt: 10 }));
+  };
+  writeSession();
+  return { root, directory, writeSession };
+}
+
+function observe(queue: NotificationQueue, id: string, ref: string) {
+  return queue.enqueue(
+    {
+      agentId: id,
+      workKind: "shell",
+      workRef: ref,
+      delivery: "observe-only",
+      description: "exact Shell receipt",
+      status: "failed",
+      exitCode: 7,
+      enqueuedAt: Date.now(),
+    },
+    sessionId,
+  );
+}
+
+test("a discarded pre-dispatch lease is reclaimed once and a dispatched lease is never replayed", () => {
+  const { root } = createFixture();
+  let now = 1_000;
+  const clock = () => now;
+  const first = new BackgroundParkLedger(root, clock);
+  const restarted = new BackgroundParkLedger(root, clock);
+  try {
+    const request = {
+      cwd: root,
+      origin,
+      permissionMode: "default" as const,
+      refs: [backgroundWaitRef("shell", "fixture", {})],
+      match: "all" as const,
+      timeoutMs: 100,
+    };
+    const prepared = first.prepare(sessionId, request)!;
+    const armed = first.activate(sessionId, prepared)!;
+    const ready = first.ready(sessionId, armed, '{"status":"timed_out"}')!;
+    const original = first.claim(sessionId, ready)!;
+    expect(restarted.claim(sessionId, original)).toBeUndefined();
+    now += 31_000;
+    const reclaimed = restarted.claim(sessionId, restarted.read(sessionId)!)!;
+    expect(reclaimed.id).toBe(original.id);
+    expect(first.beginDispatch(sessionId, original)).toBeUndefined();
+    const dispatch = restarted.beginDispatch(sessionId, reclaimed)!;
+    now += 60_000;
+    expect(first.claim(sessionId, dispatch)).toBeUndefined();
+    expect(restarted.finish(sessionId, dispatch)?.stage).toBe("consumed");
+    expect(first.claim(sessionId, dispatch)).toBeUndefined();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a new Session at the same path and an unrelated Stop cannot claim the original wait", () => {
+  const { root, directory, writeSession } = createFixture();
+  const ledger = new BackgroundParkLedger(root);
+  try {
+    const row = ledger.prepare(sessionId, {
+      cwd: root,
+      origin,
+      permissionMode: "default",
+      refs: [backgroundWaitRef("shell", "fixture", {})],
+      match: "any",
+      timeoutMs: 1_000,
+    })!;
+    expect(ledger.revoke(sessionId, "wrong-origin")).toBe(false);
+    rmSync(directory, { recursive: true, force: true });
+    writeSession();
+    expect(ledger.read(sessionId)).toBeUndefined();
+    expect(ledger.activate(sessionId, row)).toBeUndefined();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("restart settles an expired wait once even with no completion in the mailbox", () => {
+  const { root } = createFixture();
+  const ledger = new BackgroundParkLedger(root, () => 0);
+  const reference = backgroundWaitRef("shell", "lost-shell", {});
+  const mailbox = new NotificationQueue();
+  const deliveries: string[] = [];
+  const host = new BackgroundParkHost(root, mailbox, (id) => {
+    const delivery = host.claim(id, root);
+    if (!delivery?.begin()) return;
+    deliveries.push(delivery.message);
+    delivery.accept();
+  });
+  try {
+    const row = ledger.prepare(sessionId, {
+      cwd: root,
+      origin,
+      permissionMode: "default",
+      refs: [reference],
+      match: "all",
+      timeoutMs: 1,
+    })!;
+    expect(ledger.activate(sessionId, row)?.stage).toBe("armed");
+    host.restore();
+    host.restore();
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0]).toContain('"status":"timed_out"');
+    expect(deliveries[0]).toContain('"status":"unavailable"');
+    expect(ledger.read(sessionId)?.stage).toBe("consumed");
+  } finally {
+    host.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a completion after the durable deadline does not overwrite the timeout", () => {
+  const { root } = createFixture();
+  const ledger = new BackgroundParkLedger(root, () => 0);
+  const reference = backgroundWaitRef("shell", "late-shell", {});
+  const mailbox = new NotificationQueue();
+  const deliveries: string[] = [];
+  const host = new BackgroundParkHost(root, mailbox, (id) => {
+    const delivery = host.claim(id, root);
+    if (!delivery?.begin()) return;
+    deliveries.push(delivery.message);
+    delivery.accept();
+  });
+  try {
+    const row = ledger.prepare(sessionId, {
+      cwd: root,
+      origin,
+      permissionMode: "default",
+      refs: [reference],
+      match: "any",
+      timeoutMs: 1,
+    })!;
+    ledger.activate(sessionId, row);
+    observe(mailbox, "late-shell", reference);
+    host.restore();
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0]).toContain('"status":"timed_out"');
+    expect(deliveries[0]).not.toContain('"exit_code":7');
+  } finally {
+    host.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the host wakes exactly once with the selected receipt and retains unrelated observations", async () => {
+  const { root } = createFixture();
+  const mailbox = new NotificationQueue();
+  const pending = new Set<Promise<boolean>>();
+  const ran: string[] = [];
+  const engine = createFakeEngine({
+    getSessionManager: undefined,
+    prepareSessionCloseFinalization: undefined,
+    dispose: undefined,
+    isHeadless: () => false,
+    isGoalContinuationBlocked: () => false,
+    run: async (task, options) => {
+      expect(options?.permissionMode).toBe("dontAsk");
+      ran.push(task);
+      return {
+        text: "finished",
+        reason: "completed",
+        sessionId,
+        turnCount: 1,
+        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      };
+    },
+  });
+  const manager = new ChatSessionManager({ runtime: {} as never, engineFactory: () => engine });
+  const session = await manager.getOrCreate(sessionId, { cwd: root });
+  const host = new BackgroundParkHost(root, mailbox, () => {
+    pending.add(
+      wakeSessionForBackgroundResults({
+        sessionId,
+        manager,
+        rehydrate: async () => session,
+        approvalRouter: {} as never,
+        notificationMailbox: mailbox,
+        backgroundPark: host,
+        resolveWorkspace: async () => ({ cwd: root }),
+        onStream() {},
+      }),
+    );
+  });
+  session.setBackgroundParkFence(() => host.revoke(sessionId));
+  const shell = backgroundShellManager.spawnBackground({
+    sessionId,
+    cwd: root,
+    command: 'node -e "setTimeout(() => {}, 30000)"',
+    observeOnly: true,
+  });
+  if (!shell.ok) throw new Error(shell.error);
+  try {
+    const target = backgroundShellManager.waitSnapshot(shell.shellId, sessionId)!;
+    const prepared = host.prepare(
+      sessionId,
+      origin,
+    )({
+      cwd: root,
+      origin,
+      permissionMode: "dontAsk",
+      refs: [target.work_ref],
+      match: "all",
+      timeoutMs: 10_000,
+    })!;
+    expect(prepared.activate()).toBe(true);
+    const unrelated = backgroundWaitRef("shell", "other-shell", {});
+    observe(mailbox, "other-shell", unrelated);
+    host.update(sessionId);
+    expect(pending.size).toBe(0);
+    expect(host.status(sessionId)).toBe("waiting");
+    observe(mailbox, shell.shellId, target.work_ref);
+    host.update(sessionId);
+    expect(await Promise.all(pending)).toContain(true);
+    host.update(sessionId);
+    expect(ran).toHaveLength(1);
+    expect(ran[0]).toContain(target.work_ref);
+    expect(ran[0]).not.toContain(unrelated);
+    expect(host.status(sessionId)).toBe("inactive");
+    expect(mailbox.observedResult(sessionId, unrelated)).toBeDefined();
+  } finally {
+    host.close();
+    await backgroundShellManager.killSession(sessionId);
+    rmSync(root, { recursive: true, force: true });
+  }
+});

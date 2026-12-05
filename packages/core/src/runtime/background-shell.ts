@@ -513,6 +513,15 @@ export class BackgroundShellManager {
     };
   }
 
+  isObservedWait(shellId: string, sessionId: string, reference: string): boolean {
+    const entry = this.shells.get(shellId);
+    return (
+      entry?.observeOnly === true &&
+      entry.sessionId === sessionId &&
+      backgroundWaitRef("shell", shellId, entry) === reference
+    );
+  }
+
   /** Raw retained output (no cleaning) — test/UI helper. */
   readOutputRaw(shellId: string): string | undefined {
     return this.shells.get(shellId)?.ring.readAll();
