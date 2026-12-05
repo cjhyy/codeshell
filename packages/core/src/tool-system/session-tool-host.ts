@@ -583,7 +583,7 @@ export function createSessionToolHost(options: CreateSessionToolHostOptions): Se
           : {}),
       };
       if (configuredMcp && call.name === "MCPTool") {
-        let initialServers;
+        let initialServers: Readonly<Record<string, MCPServerConfig>>;
         try {
           initialServers = readSessionToolPolicy(policyOptions).mcpServers;
         } catch (error) {
