@@ -376,3 +376,44 @@ test("call category queries filter only authorized metadata before call and sess
   ])
     expect((await f.request("/sessions" + query)).status).toBe(400);
 });
+
+test("event-only executions and scoped timelines are reachable through authenticated HTTP", async () => {
+  const f = await fixture();
+  const store = new ModelTraceStore({ storageDir: f.storageDir });
+  const event = {
+    traceId: "only/事件",
+    kind: "lifecycle" as const,
+    name: "execution",
+    startedAt: Date.now(),
+    status: "cancelled",
+    inputState: "recorded" as const,
+    input: "private contents",
+    outputState: "not-recorded" as const,
+  };
+  for (const [id, workspacePath] of [
+    ["mine", f.cwd],
+    ["foreign", f.other],
+    ["unknown", undefined],
+  ] as const)
+    store.writeEvent({ ...event, id, workspacePath });
+  f.setScopes([{ workspacePath: f.other, sourcePrefix: "panel:" }]);
+  const path = "/executions/events";
+  expect((await f.request(path, "GET", false)).status).toBe(401);
+  for (const suffix of ["", "?traceId=" + encodeURIComponent(event.traceId)]) {
+    const result = await (await f.request(path + suffix)).json();
+    expect(result.items.map((e: any) => e.id)).toEqual(["mine"]);
+    expect(JSON.stringify(result)).not.toContain("private contents");
+  }
+  for (const suffix of [
+    "?workspacePath=foreign",
+    "?limit=201",
+    "?cursor=bad",
+    "?model=any",
+    "?withoutSession=true&sessionId=s",
+  ])
+    expect((await f.request(path + suffix)).status).toBe(400);
+  let validations = 0;
+  f.setScopeResolver(() => (++validations === 1 ? [{ workspacePath: f.other }] : []));
+  expect((await f.request(path)).status).toBe(401);
+  await store.flushMaintenance();
+});

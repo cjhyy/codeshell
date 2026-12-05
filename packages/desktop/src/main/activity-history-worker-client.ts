@@ -142,6 +142,9 @@ export class ActivityHistoryWorker {
   sessions(query?: unknown): Promise<ReturnType<TraceHistory["sessions"]>> {
     return this.request("sessions", query);
   }
+  executionEvents(query?: unknown): ReturnType<TraceHistory["executionEvents"]> {
+    return this.request("executionEvents", query);
+  }
   get(id: unknown): Promise<ReturnType<TraceHistory["get"]>> {
     return this.request("get", id);
   }

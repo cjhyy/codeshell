@@ -17,7 +17,7 @@ export interface ActivityReads {
 type History = ReturnType<typeof createTraceHistoryService>;
 type Trace<K extends keyof History> = {
   input: Parameters<History[K]>[0];
-  result: ReturnType<History[K]>;
+  result: Awaited<ReturnType<History[K]>>;
 };
 type PrivateReads = {
   [K in Exclude<keyof ActivityReads, "activity/searchTranscripts">]: {
@@ -29,6 +29,7 @@ export interface ActivityOperations extends PrivateReads {
   "activity/setTitle": { input: { id: string; title: string }; result: void };
   "trace/list": Trace<"list">;
   "trace/sessions": Trace<"sessions">;
+  "trace/executionEvents": Trace<"executionEvents">;
   "trace/get": Trace<"get">;
   "trace/config": { input: undefined; result: ReturnType<History["getConfig"]> };
   "trace/setConfig": Trace<"setConfig">;
