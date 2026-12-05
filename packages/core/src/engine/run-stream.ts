@@ -133,6 +133,16 @@ export function buildWrappedOnStream(args: {
   };
   const onStream: StreamCallback = (event) => {
     event = stampStreamEvent(args.prepareEvent?.(event) ?? event);
+    if (
+      args.outputJournal &&
+      (event.type === "tool_use_start" ||
+        event.type === "tool_use_args_delta" ||
+        event.type === "tool_execution_settled" ||
+        event.type === "tool_result") &&
+      !event.agentId
+    ) {
+      event = { ...event, runId: args.outputJournal.getRunId() };
+    }
     if (!("agentId" in event && event.agentId) && args.outputJournal?.allowLateMetadata?.(event))
       return userOnStream?.({ ...event, outputCursor: undefined });
     if (event.outputCursor)

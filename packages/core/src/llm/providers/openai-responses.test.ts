@@ -139,3 +139,51 @@ test("Responses streaming ignores duplicated deltas and never executes incomplet
   expect(result.toolCalls).toEqual([]);
   expect(result.stopReason).toBe("length");
 });
+
+test.each([false, true])("Responses honors one transport attempt with stream=%s", async (stream) => {
+  let attempts = 0;
+  const client = new OpenAIClient(config, {
+    fetch: async () => {
+      attempts++;
+      return Response.json({ error: { message: "fixture unavailable" } }, { status: 503 });
+    },
+  });
+  await expect(
+    client.createMessage({
+      systemPrompt: "fixture",
+      messages: [{ role: "user", content: "request" }],
+      stream,
+      onChunk: () => {},
+      maxAttempts: 1,
+    }),
+  ).rejects.toThrow("fixture unavailable");
+  expect(attempts).toBe(1);
+});
+
+test("Responses does not retry after publishing a tool event", async () => {
+  let attempts = 0;
+  const event = {
+    type: "response.completed",
+    sequence_number: 1,
+    response: { status: "completed", output: calls, usage },
+  };
+  const client = new OpenAIClient(config, {
+    fetch: async () => {
+      attempts++;
+      return new Response(`data: ${JSON.stringify(event)}\n\n`, {
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    },
+  });
+  await expect(
+    client.createMessage({
+      systemPrompt: "fixture",
+      messages: [{ role: "user", content: "request" }],
+      stream: true,
+      onChunk: (chunk) => {
+        if (chunk.type === "tool_use_start") throw new Error("consumer stopped");
+      },
+    }),
+  ).rejects.toThrow("consumer stopped");
+  expect(attempts).toBe(1);
+});

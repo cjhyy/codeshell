@@ -87,6 +87,38 @@ const childStart: StreamEvent = {
 const batchFlushed = () => new Promise((done) => setTimeout(done, 30));
 
 describe("run stream background output boundaries", () => {
+  test("tool settlement is journaled before transport without a canonical tool result", () => {
+    const f = fixture({
+      onStream: (event) => {
+        if (event.type !== "tool_execution_settled") return;
+        const last = readOutputJournal(f.root, f.id).frames.at(-1);
+        const { outputCursor, ...recorded } = event;
+        expect(last?.event).toEqual(recorded);
+        expect(last?.runId).toBe(f.runId);
+        expect(last?.cursor).toBe(outputCursor);
+      },
+    });
+    f.wrapped({
+      type: "tool_use_start",
+      toolCall: { id: "fixture-tool", toolName: "Read", args: {} },
+    });
+    f.wrapped({
+      type: "tool_execution_settled",
+      toolCallId: "fixture-tool",
+      batchId: "fixture-batch",
+      outcome: "completed",
+      settledAt: Date.now(),
+      elapsedMs: 2,
+    });
+    expect(f.events.at(-1)).toMatchObject({
+      type: "tool_execution_settled",
+      runId: f.runId,
+    });
+    expect(f.session.transcript.getEvents().some((event) => event.type === "tool_result")).toBe(
+      false,
+    );
+  });
+
   test("late parent text and thinking are rejected without marking recovery incomplete", () => {
     const f = fixture();
     f.wrapped({ type: "text_delta", text: "parent output" });

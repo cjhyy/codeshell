@@ -225,6 +225,16 @@ function asStreamEvent(
   return null;
 }
 
+function toolIdentity(event: Record<string, unknown>, id: string) {
+  const agentId = typeof event.agentId === "string" ? event.agentId : undefined;
+  const runId = typeof event.runId === "string" ? event.runId : undefined;
+  return {
+    key: runId || agentId ? JSON.stringify([runId, agentId, id]) : id,
+    matches: (item: ChatItem): item is Extract<ChatItem, { kind: "tool" }> =>
+      item.kind === "tool" && item.id === id && item.agentId === agentId && item.sourceRunId === runId,
+  };
+}
+
 export function reduceStream(state: ChatState, raw: unknown): ChatState {
   const unwrapped = asStreamEvent(raw);
   if (!unwrapped) return state;
@@ -326,11 +336,11 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
         | { id: string; toolName: string; args?: Record<string, unknown>; summary?: string }
         | undefined;
       if (!call) return s;
-      // Idempotent: a duplicate start for the same call id is a no-op.
-      if (s.items.some((i) => i.kind === "tool" && i.id === call.id)) return s;
+      const owner = toolIdentity(event, call.id);
+      if (s.items.some(owner.matches)) return s;
       // A tool_result may have arrived BEFORE this start (out-of-order); apply
       // the buffered orphan now so the card isn't stuck open with no result.
-      const orphan = s.orphanResults?.[call.id];
+      const orphan = s.orphanResults?.[owner.key];
       const item: ChatItem = {
         kind: "tool",
         id: call.id,
@@ -342,10 +352,11 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
         result: orphan?.result,
         error: orphan?.error,
         agentId: event.agentId as string | undefined,
+        ...(typeof event.runId === "string" ? { sourceRunId: event.runId } : {}),
       };
       let orphanResults = s.orphanResults;
       if (orphan) {
-        const { [call.id]: _used, ...restOrphans } = s.orphanResults!;
+        const { [owner.key]: _used, ...restOrphans } = s.orphanResults!;
         orphanResults = Object.keys(restOrphans).length > 0 ? restOrphans : undefined;
       }
       // External providers may emit a whole turn under one request start.
@@ -375,14 +386,39 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
       const callId = event.toolCallId as string | undefined;
       const delta = event.args as Record<string, unknown> | undefined;
       if (!callId || !delta) return s;
+      const owner = toolIdentity(event, callId);
       return {
         ...s,
         items: s.items.map((i) =>
-          i.kind === "tool" && i.id === callId
-            ? { ...i, args: { ...(i.args ?? {}), ...delta } }
+          owner.matches(i) ? { ...i, args: { ...(i.args ?? {}), ...delta } }
             : i,
         ),
       };
+    }
+
+    case "tool_execution_settled": {
+      const { toolCallId, outcome } = event;
+      if (
+        typeof toolCallId !== "string" ||
+        (outcome !== "completed" &&
+          outcome !== "failed" &&
+          outcome !== "denied" &&
+          outcome !== "skipped" &&
+          outcome !== "cancelled")
+      )
+        return s;
+      const owner = toolIdentity(event, toolCallId);
+      const index = s.items.findIndex((item) => owner.matches(item) && !item.done);
+      const item = s.items[index];
+      if (item?.kind !== "tool") return s;
+      const items = s.items.slice();
+      items[index] = {
+        ...item,
+        done: true,
+        error: outcome !== "completed",
+        executionOutcome: outcome,
+      };
+      return { ...s, items };
     }
 
     case "tool_result": {
@@ -390,8 +426,18 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
         | { id: string; result?: string; error?: string; isError?: boolean }
         | undefined;
       if (!result) return s;
-      const matched = s.items.some((i) => i.kind === "tool" && i.id === result.id);
-      if (!matched) {
+      const owner = toolIdentity(event, result.id);
+      const agentId = typeof event.agentId === "string" ? event.agentId : undefined;
+      let target = s.items.find(owner.matches);
+      if (!target && typeof event.runId === "string") {
+        // A projected legacy page may have an open card without a run stamp.
+        const candidates = s.items.filter((item) =>
+          item.kind === "tool" && item.id === result.id && item.agentId === agentId,
+        );
+        const legacy = candidates.length === 1 ? candidates[0] : undefined;
+        if (legacy?.kind === "tool" && !legacy.done && !legacy.sourceRunId) target = legacy;
+      }
+      if (!target) {
         // tool_result arrived before its tool_use_start (out-of-order) — buffer it
         // so tool_use_start can apply it, instead of silently dropping (which would
         // leave the card stuck done:false with no result).
@@ -399,7 +445,7 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
           ...s,
           orphanResults: {
             ...(s.orphanResults ?? {}),
-            [result.id]: {
+            [owner.key]: {
               result: stripSystemReminders(result.result ?? result.error ?? ""),
               error: Boolean(result.isError || result.error),
             },
@@ -409,9 +455,9 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
       return {
         ...s,
         items: s.items.map((i) =>
-          i.kind === "tool" && i.id === result.id
+          i === target
             ? {
-                ...i,
+                ...target,
                 done: true,
                 result: stripSystemReminders(result.result ?? result.error ?? ""),
                 error: Boolean(result.isError || result.error),

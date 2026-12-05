@@ -18,6 +18,7 @@ import {
   toToolExecutionResult,
 } from "./builtin/index.js";
 import type { ToolContext } from "./context.js";
+import type { ToolTiming } from "./tool-timing.js";
 import { validateToolMetadata } from "./validate-tool-metadata.js";
 import { assertPublicToolName } from "./tool-name.js";
 import { onceDispose, type Dispose } from "../utils/dispose.js";
@@ -190,7 +191,7 @@ export class ToolRegistry {
   async executeTool(
     name: string,
     args: Record<string, unknown>,
-    options?: { timeoutMs?: number; signal?: AbortSignal; ctx?: ToolContext },
+    options?: { timeoutMs?: number; signal?: AbortSignal; ctx?: ToolContext; timing?: ToolTiming },
   ): Promise<ToolResult> {
     const tool = this.tools.get(name);
     if (!tool) {
@@ -329,7 +330,9 @@ export class ToolRegistry {
     };
 
     try {
-      const rawResult = await Promise.race([executor(argsWithSignal, ctx), aborted]);
+      const handler = () => executor(argsWithSignal, ctx);
+      const running = options?.timing ? options.timing.execute(handler) : handler();
+      const rawResult = await Promise.race([running, aborted]);
       const result = toToolExecutionResult(rawResult);
       if (childController.signal.aborted) {
         throw childController.signal.reason instanceof Error
