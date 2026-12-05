@@ -3615,6 +3615,7 @@ export class AgentServer {
       upload: (ref) => call("upload", { ref }),
       download: (ref) => call("download", { ref }),
       insertText: (ref, text) => call("insertText", { ref, text }),
+      respondToDialog: (ref, accept, text) => call("respondToDialog", { ref, accept, text }),
       pressKey: (key, ref) => call("pressKey", { key, ref }),
       fetchImages: (refs) => call("fetchImages", { refs }),
       screenshot: (ref) => call("screenshot", { ref }),
