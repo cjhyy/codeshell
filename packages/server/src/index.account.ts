@@ -10,3 +10,8 @@ export * from "./account/cloud-types.js";
 export * from "./account/feature-service.js";
 export * from "./account/native-store.js";
 export * from "./account/cli.js";
+export {
+  nativeContextInput,
+  type NativeContextRequest,
+  type NativeContextResult,
+} from "./account/context.js";

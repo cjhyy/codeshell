@@ -1,3 +1,4 @@
+import { DesktopAccountPreferences } from "./desktop-account-preferences.js";
 import type { CloudEffects } from "./desktop-host/cloud-effects.js";
 import type { NativeRemoteClient } from "./desktop-host/remote-client.js";
 import {
@@ -42,6 +43,7 @@ export function createDesktopRemoteServices(options: {
     | "decryptStringAsync"
   >;
   windows: () => Iterable<BrowserWindow>;
+  displayWindows?: () => Iterable<BrowserWindow>;
   openExternal: (url: string) => Promise<void>;
   prepareGitHubLink?: PrepareAccountGitHubLink;
   host: RemoteHostManager;
@@ -67,6 +69,7 @@ export function createDesktopRemoteServices(options: {
     activateRelay: async (identity, authorized) => {
       await accountFeatures.refresh();
       const offered = accountFeatures.snapshot();
+      if (authorized()) preferenceService.activate(identity);
       if (
         offered["devices.dispatch"].state === "hidden" &&
         offered["relay.phone"].state === "hidden"
@@ -87,6 +90,7 @@ export function createDesktopRemoteServices(options: {
       if (failed?.status === "rejected") throw failed.reason;
     },
     changed: (status) => {
+      preferenceService.reconcile();
       for (const window of options.windows())
         if (!window.isDestroyed()) window.webContents.send("cloudAccount:statusChanged", status);
     },
@@ -131,8 +135,60 @@ export function createDesktopRemoteServices(options: {
       "relay.phone",
       "devices.dispatch",
       "devices.directory",
+      "sync.preferences",
     ],
     local: (status) => accountLocalConditions(status, mobileRemoteController.relayStatus()),
+  });
+  const preferenceService = new DesktopAccountPreferences(
+    cloudAccountManager,
+    () => accountFeatures.snapshot()["sync.preferences"].state === "ready",
+    (view) => {
+      for (const window of options.windows()) {
+        if (!window.isDestroyed() && !window.webContents.isDestroyed())
+          window.webContents.send("accountPreferences:changed", view);
+      }
+      const display = preferenceService.display();
+      for (const window of options.displayWindows?.() ?? []) {
+        if (!window.isDestroyed() && !window.webContents.isDestroyed())
+          window.webContents.send("accountPreferences:displayChanged", display);
+      }
+    },
+  );
+  const unsubscribePreferences = accountFeatures.onChanged((snapshot) => {
+    preferenceService.availability(snapshot["sync.preferences"].state);
+  });
+  options.ipcMain.handle("accountPreferences:request", (event, action: unknown) => {
+    if (
+      !event.sender.isDestroyed() &&
+      event.senderFrame === event.sender.mainFrame &&
+      typeof action === "object" &&
+      action !== null &&
+      "op" in action &&
+      action.op === "display" &&
+      [...options.windows(), ...(options.displayWindows?.() ?? [])].some(
+        (w) => !w.isDestroyed() && w.webContents === event.sender,
+      )
+    ) {
+      return preferenceService.display();
+    }
+    if (
+      event.sender.isDestroyed() ||
+      event.senderFrame !== event.sender.mainFrame ||
+      ![...options.windows()].some((w) => !w.isDestroyed() && w.webContents === event.sender)
+    )
+      throw Error("账号偏好仅允许工作台窗口访问。");
+    const read = () =>
+      preferenceService.request(
+        action as import("../shared/account-preferences.js").DesktopPreferenceAction,
+      );
+    return options.documentSignal
+      ? cloudAccountManager.withDocument(options.documentSignal(event), read)
+      : read();
+  });
+  options.app?.once("will-quit", () => {
+    unsubscribePreferences();
+    preferenceService.clear();
+    options.ipcMain.removeHandler("accountPreferences:request");
   });
   registerAccountFeatureIpc({
     ipcMain: options.ipcMain,

@@ -416,6 +416,12 @@ let prepareAccountGitHubLink:
   | ReturnType<typeof registerRemoteLinkIpc>["prepareGitHubLink"]
   | undefined = undefined;
 const mobileShell = createMobileGatewayShell({
+  displayWindows: () => [
+    ...mimiShell.windows(),
+    ...BrowserWindow.getAllWindows().filter(
+      (win) => !win.isDestroyed() && browserWindows.isBrowserPopout(win.webContents),
+    ),
+  ],
   host: desktopHost,
   mainDirectory: __dirname,
   mainWindows,

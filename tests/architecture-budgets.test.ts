@@ -563,7 +563,8 @@ describe("architecture growth budgets", () => {
       "packages/web/src/index.ts": 26,
       // Optional pure-Node account entry shared by Desktop, TUI and serve.
       // Existing Desktop implementations moved here; no Core SDK authority added.
-      "packages/server/src/index.account.ts": 11,
+      // Native preferences expose a fixed read/patch projection bound to the current account.
+      "packages/server/src/index.account.ts": 12,
     };
     for (const [path, budget] of Object.entries(exportBudgets)) {
       expect(matches(path, /^export /gm), path).toBeLessThanOrEqual(budget);

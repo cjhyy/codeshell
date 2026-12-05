@@ -7,14 +7,125 @@ import {
   THEME_CHANGE_EVENT,
   type ThemePreference,
 } from "./theme.js";
+import {
+  followAccountUILanguage,
+  languageLabel,
+  saveUILanguage,
+  type UILanguage,
+} from "../src/lib/uiLanguage.js";
+import { useDeviceLanguage, useWebsiteLanguage } from "./website-language.js";
 
-const themes: { value: ThemePreference; label: string }[] = [
-  { value: "system", label: "跟随系统" },
-  { value: "light", label: "浅色" },
-  { value: "dark", label: "深色" },
-];
+const labels = {
+  zh: {
+    appearance: "外观偏好",
+    language: "界面语言",
+    account: "同步到账号",
+    device: "仅此设备",
+    inherit: "跟随账号",
+    default: "使用产品默认值",
+    system: "跟随系统",
+    light: "浅色",
+    dark: "深色",
+    source: {
+      device: "当前设置来自此设备",
+      account: "当前设置来自账号",
+      default: "当前使用产品默认设置",
+    },
+    saving: "正在保存账号偏好…",
+    loading: "正在读取账号偏好…",
+    unavailable: "此账号当前无法同步偏好。",
+    refresh: "重新读取",
+    conflict: "账号在另一端有变更。要保存刚才的选择吗？",
+    overwrite: "保存我的选择",
+    accept: "使用账号当前值",
+  },
+  en: {
+    appearance: "Appearance preferences",
+    language: "Interface language",
+    account: "Sync to account",
+    device: "This device only",
+    inherit: "Follow account",
+    default: "Use product default",
+    system: "Use system setting",
+    light: "Light",
+    dark: "Dark",
+    source: {
+      device: "Using this device’s setting",
+      account: "Using your account setting",
+      default: "Using the product default",
+    },
+    saving: "Saving account preferences…",
+    loading: "Loading account preferences…",
+    unavailable: "Preference sync is unavailable for this account.",
+    refresh: "Reload",
+    conflict: "Your account changed on another device. Keep your edit?",
+    overwrite: "Save my choice",
+    accept: "Use current account value",
+  },
+};
+
+function PreferenceSection<T extends string>({
+  title,
+  text,
+  choices,
+  account,
+  device,
+  canEdit,
+  setAccount,
+  setDevice,
+}: {
+  title: string;
+  text: typeof labels.zh;
+  choices: readonly { value: T; label: string }[];
+  account?: T;
+  device?: T;
+  canEdit: boolean;
+  setAccount: (choice: T | null) => void;
+  setDevice: (choice: T | null) => void;
+}) {
+  const heading = React.useId();
+  const options = choices.map(({ value, label }) => (
+    <option key={value} value={value}>
+      {label}
+    </option>
+  ));
+  return (
+    <section className="website-settings-card account-preferences" aria-labelledby={heading}>
+      <h2 id={heading}>{title}</h2>
+      <label>
+        {text.account}
+        <select
+          value={account ?? ""}
+          disabled={!canEdit}
+          onChange={(e) =>
+            setAccount(choices.find((c) => c.value === e.target.value)?.value ?? null)
+          }
+        >
+          <option value="">{text.default}</option>
+          {options}
+        </select>
+      </label>
+      <label>
+        {text.device}
+        <select
+          value={device ?? ""}
+          onChange={(e) =>
+            setDevice(choices.find((c) => c.value === e.target.value)?.value ?? null)
+          }
+        >
+          <option value="">{text.inherit}</option>
+          {options}
+        </select>
+      </label>
+      <p>{text.source[device ? "device" : account ? "account" : "default"]}</p>
+    </section>
+  );
+}
+
 export function AccountPreferencesSettings() {
   const { preferences } = useAccountSession();
+  const text = labels[useWebsiteLanguage()];
+  const deviceLanguage = useDeviceLanguage();
   const [device, setDevice] = React.useState(deviceThemePreference);
   React.useEffect(() => {
     const change = () => setDevice(deviceThemePreference());
@@ -26,70 +137,61 @@ export function AccountPreferencesSettings() {
   const account = module?.status === "ready" ? module.data : {};
   const canEdit =
     !!module && module.status !== "unavailable" && !preferences.saving && !preferences.uncertain;
-  const themeOptions = themes.map((item) => (
-    <option key={item.value} value={item.value}>
-      {item.label}
-    </option>
-  ));
   return (
-    <section
-      className="website-settings-card account-preferences"
-      aria-labelledby="account-preferences-title"
-    >
-      <h2 id="account-preferences-title">外观偏好</h2>
-      <label>
-        同步到账号
-        <select
-          value={account.themeMode ?? ""}
-          disabled={!canEdit}
-          onChange={(e) =>
-            void preferences.save({ themeMode: (e.target.value || null) as ThemePreference | null })
-          }
-        >
-          <option value="">使用产品默认值</option>
-          {themeOptions}
-        </select>
-      </label>
-      <label>
-        仅此设备
-        <select
-          value={device ?? ""}
-          onChange={(e) => {
-            if (!e.target.value) followAccountTheme();
-            else setThemePreference(e.target.value as ThemePreference);
-          }}
-        >
-          <option value="">跟随账号</option>
-          {themeOptions}
-        </select>
-      </label>
-      <p>当前外观来自{device ? "此设备" : account.themeMode ? "账号" : "产品默认值"}</p>
-      {preferences.saving && <p role="status">正在保存账号偏好…</p>}
-      {preferences.loading && <p role="status">正在读取账号偏好…</p>}
-      {module?.status === "unavailable" && <p role="status">此账号当前无法同步偏好。</p>}
+    <>
+      <PreferenceSection<ThemePreference>
+        title={text.appearance}
+        text={text}
+        account={account.themeMode}
+        device={device}
+        canEdit={canEdit && !preferences.conflict}
+        choices={[
+          { value: "system", label: text.system },
+          { value: "light", label: text.light },
+          { value: "dark", label: text.dark },
+        ]}
+        setAccount={(themeMode) => void preferences.save({ themeMode })}
+        setDevice={(value) => (value ? setThemePreference(value) : followAccountTheme())}
+      />
+      <PreferenceSection<UILanguage>
+        title={text.language}
+        text={text}
+        account={account.uiLanguage}
+        device={deviceLanguage}
+        canEdit={canEdit && !preferences.conflict}
+        choices={[
+          { value: "zh", label: languageLabel("zh") },
+          { value: "en", label: languageLabel("en") },
+        ]}
+        setAccount={(uiLanguage) => void preferences.save({ uiLanguage })}
+        setDevice={(value) => (value ? saveUILanguage(value) : followAccountUILanguage())}
+      />
+      {preferences.saving && <p role="status">{text.saving}</p>}
+      {preferences.loading && <p role="status">{text.loading}</p>}
+      {module?.status === "unavailable" && <p role="status">{text.unavailable}</p>}
       {preferences.error && (
         <div role="status">
           {preferences.error}{" "}
           <button className="website-button" onClick={() => void preferences.refresh()}>
-            重新读取
+            {text.refresh}
           </button>
         </div>
       )}
       {preferences.conflict && (
         <div role="status">
-          <p>账号在另一端有变更。要保存刚才的选择吗？</p>
+          <p>{text.conflict}</p>
           <button
             className="website-button"
             disabled={!canEdit}
             onClick={() => void preferences.save(preferences.conflict!)}
           >
-            保存我的选择
+            {text.overwrite}
           </button>
           <button className="website-button" onClick={preferences.keepRemote}>
-            使用账号当前值
+            {text.accept}
           </button>
         </div>
       )}
-    </section>
+    </>
   );
 }
