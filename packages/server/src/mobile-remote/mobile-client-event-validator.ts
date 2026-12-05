@@ -188,6 +188,10 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
             event.cwds.every(boundedPath)));
       break;
     case "room.list":
+      valid =
+        event.includePendingApprovals === undefined ||
+        typeof event.includePendingApprovals === "boolean";
+      break;
     case "room.projects":
       valid = true;
       break;
@@ -288,6 +292,12 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
             (event.limit as number) >= 1 &&
             (event.limit as number) <= 500)) &&
         (event.cursor === undefined || (event.page === true && event.sinceSeq === undefined));
+      break;
+    case "ccRoom.inspectApproval":
+      valid =
+        boundedString(event.roomId, MAX_ID_LENGTH) &&
+        boundedString(event.requestId, MAX_ID_LENGTH) &&
+        boundedString(event.readId, MAX_ID_LENGTH);
       break;
     case "ccRoom.probe":
       valid =

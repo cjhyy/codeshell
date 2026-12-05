@@ -31,6 +31,7 @@ export interface MimiShellOptions
       TaskInbox,
       "listAllDiskSessions" | "archiveDiskSession" | "taskInboxService" | "markSessionTaskDirty"
     > {
+  appearance(): string;
   externalRuntime: ReturnType<typeof createExternalRuntimeModule>;
   imGatewayService: NativeImGateway;
   nativeMimiScheduler: NativeMimiScheduler;

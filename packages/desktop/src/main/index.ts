@@ -262,6 +262,7 @@ const externalRuntime = createNativeExternalRuntime({
   continued: (id) => userContinuedTask(id),
   goalRead: (id) => void mimiRuntime.notices?.reconcileGoalNotices(id),
   notices: () => mimiRuntime.notices,
+  readNotice: () => mimiRuntime.readNotice,
 });
 const desktopModules = createDesktopModuleRegistry([externalRuntime]);
 const resolvePanelProjectScope = createDesktopPanelProjectScopeResolver({
@@ -584,6 +585,7 @@ async function createWindow(): Promise<BrowserWindow> {
       }
     });
     await mimiRuntime.start(bridge, loadRenderer, {
+      appearance: mimiShell.appearance,
       externalRuntime,
       imGatewayService,
       nativeMimiScheduler,

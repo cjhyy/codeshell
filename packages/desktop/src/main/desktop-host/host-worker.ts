@@ -1,9 +1,11 @@
+import { basename } from "node:path";
+import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
 import { isRootMigrationReply } from "../../shared/project-migration.js";
 import { hostRuntimePath } from "../../host/runtime-path.js";
 import type { PetProjectionSnapshotResult } from "@cjhyy/code-shell-pet";
 import { prepareAgentRunMetadata } from "../agent-run-metadata.js";
 import { rendererRunFactReader } from "./renderer-run-facts.js";
-import { WorkerCommandError } from "./server.js";
+import { WorkerCommandError, type DesktopHostServer } from "./server.js";
 import { routeAudienceOutput } from "../../host/composition/output-audiences.js";
 import type { OutputAudiences } from "../../shared/output-audiences.js";
 import type { WorkbenchAdmission, WorkbenchRequest } from "./ingress-wire.js";
@@ -24,6 +26,7 @@ export function bindHostWorker(
   observers: {
     output?: HostOutput;
     historyFence?: OutputHistoryFence;
+    observeMobileRun?: DesktopHostServer["observeMobileRun"];
     sessionOwner?: (sessionId: string) => number | null;
     runOperations?: HostRunOperations;
     observeWorkerLine?(line: ParsedWorkerLine): void;
@@ -279,7 +282,51 @@ export function bindHostWorker(
             });
           return;
         }
-        core.sendLine(message.line);
+        const params = frame?.params as
+          | {
+              sessionId?: string;
+              task?: string;
+              clientMessageId?: string;
+              attachments?: InputAttachmentMeta[];
+            }
+          | undefined;
+        const sessionId = params?.sessionId;
+        if (
+          message.mobileChat &&
+          frame?.method === "agent/run" &&
+          typeof frame.id === "string" &&
+          typeof sessionId === "string" &&
+          typeof params?.task === "string" &&
+          typeof params.clientMessageId === "string" &&
+          observers.observeMobileRun
+        ) {
+          const release = observers.observeMobileRun(frame.id, sessionId, {
+            type: "session_user_message",
+            sessionId,
+            text: params.task,
+            clientMessageId: params.clientMessageId,
+            attachments: params.attachments?.map((attachment) => ({
+              name: attachment.originalName ?? basename(attachment.path),
+              path: attachment.relPath ?? attachment.path,
+              absPath: attachment.absPath,
+              mime: attachment.mime,
+              size: attachment.size,
+            })),
+          });
+          // Keep forwarding the ordinary RPC reply to Main. Stream output goes through
+          // the asynchronous journal and must be published before the view expires.
+          void core
+            .request("agent/run", frame.params, {
+              id: frame.id,
+              timeoutMs: 0,
+              failFast: true,
+              settleOnExit: true,
+              consume: false,
+              meta: { origin: "mobile", producer: "mobile-chat" },
+            })
+            .then(() => observers.output?.drain())
+            .finally(release);
+        } else core.sendLine(message.line);
       }
     }
   });

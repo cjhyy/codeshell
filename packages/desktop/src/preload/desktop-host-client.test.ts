@@ -420,6 +420,35 @@ test("workbench settings use one document-bound write and never replay a missing
   expect(fallbackCalls).toBe(1);
 });
 
+test("catalog edits distinguish unsent writes and unknown delivery without replaying either", async () => {
+  const { client } = clientWithStatus();
+  let calls = 0;
+  const legacy = async () => {
+    calls++;
+    return { ok: true };
+  };
+  const input = { id: "fixture" };
+  await attach(client);
+  await client.writeWorkbench("models/deleteEntry", input, legacy);
+  const host = await attach(client, {
+    ...capabilities,
+    methods: [...capabilities.methods, "models/deleteEntry"],
+  });
+  const dispatched = client.writeWorkbench("models/deleteEntry", input, legacy);
+  const request = await nextRequest(host);
+  expect([request.method, request.params]).toEqual(["models/deleteEntry", input]);
+  host.postMessage({ jsonrpc: "2.0", id: request.id, result: { ok: false, error: "not found" } });
+  expect(await dispatched).toEqual({ ok: false, error: "not found" });
+  const pending = client.writeWorkbench("models/deleteEntry", input, legacy);
+  await nextRequest(host);
+  client.disconnect("reconnecting");
+  await expect(pending).rejects.toThrow("delivery is unknown");
+  await expect(client.writeWorkbench("models/deleteEntry", input, legacy)).rejects.toThrow(
+    "was not sent",
+  );
+  expect(calls).toBe(1);
+});
+
 test("external turns use the bound document across a long turn and never replay on disconnect", async () => {
   const { client } = clientWithStatus(15);
   let fallbacks = 0;

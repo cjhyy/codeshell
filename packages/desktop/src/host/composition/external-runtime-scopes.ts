@@ -11,7 +11,7 @@ interface StartScope {
   mainRoot: string;
   owner?: number;
   port: HostedExternalRuntimePort;
-  capabilities: { notify: boolean; report: boolean; browser: boolean };
+  capabilities: { notify: boolean; report: boolean; readNotice?: boolean; browser: boolean };
   preparing: boolean;
 }
 

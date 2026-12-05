@@ -16,7 +16,7 @@ afterEach(async () => {
   if (originalBridge) Object.defineProperty(window, "codeshell", originalBridge);
 });
 
-test("a queued follow-up is sent when its conversation finishes in the background", async () => {
+test.each(["run", "compaction"])("delivers a queued follow-up when its background %s finishes", async (work) => {
   ensureMiniDom();
   originalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   originalBridge = Object.getOwnPropertyDescriptor(window, "codeshell");
@@ -52,7 +52,7 @@ test("a queued follow-up is sent when its conversation finishes in the backgroun
   saveSessionIndex(null, index);
   const A = `${NO_REPO_KEY}::A`;
   const B = `${NO_REPO_KEY}::B`;
-  const busyKeys = new Set([A]);
+  const busyKeys = new Set(work === "run" ? [A] : []);
   const params: Parameters<typeof useRunController>[0] = {
     shell: { t: ((key: string) => key) as any, lang: "en", toast: noop, setView: noop },
     session: {
@@ -99,7 +99,7 @@ test("a queued follow-up is sent when its conversation finishes in the backgroun
       downgradeRunQueueRef: { current: Promise.resolve() } as any,
       queuedSeqRef: { current: 0 },
       busySinceRef: { current: new Map() },
-      compactingBucketsRef: { current: new Set() },
+      compactingBucketsRef: { current: new Set(work === "compaction" ? [A] : []) },
       setCompactingBuckets: noop,
     },
     transcript: { dispatch: noop, state: INITIAL_STATE, transcriptsRef: { current: {} } },
@@ -117,6 +117,7 @@ test("a queued follow-up is sent when its conversation finishes in the backgroun
   expect(runs).toEqual([]);
 
   // A's run ends in the background.
+  params.runtime.compactingBucketsRef.current = new Set();
   busyKeys.delete(A);
   params.runtime = { ...params.runtime, busyKeys: new Set(busyKeys) };
   await act(async () => {

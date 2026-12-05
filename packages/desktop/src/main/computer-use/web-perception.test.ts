@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  browserTabResponse,
   modelFacingResponse,
   sparseWebArea,
   WINDOW_STATE_TIMEOUT_MS,
@@ -42,11 +43,56 @@ describe("web perception", () => {
     expect(withReadBudget({ jsonrpc: "2.0", id: 1, method: "tools/list" })).toBeUndefined();
   });
 
+  test("duplicate AX strips collapse while identical titles in distinct tabs stay selectable", () => {
+    const rows = Array.from({ length: 12 }, (_, i) => ({
+      role: "AXRadioButton",
+      subrole: "AXTabButton",
+      element_index: i,
+      element_token: `s00000001:${i}`,
+      title: i % 3 === 1 ? "NASA" : "Same title",
+      frame: { x: (i % 3) * 50, y: 0, w: 50, h: 30 },
+      selected: i % 3 === 1,
+    }));
+    const view = (elements: typeof rows, search: string) => {
+      const result = browserTabResponse(
+        { result: { structuredContent: { elements, snapshot_id: "s00000001" } } },
+        search,
+        true,
+      );
+      return (
+        result.result as {
+          structuredContent: { observed_tabs: number; tabs: { element_token: string }[] };
+        }
+      ).structuredContent;
+    };
+    expect(view(rows, "NASA")).toMatchObject({
+      observed_tabs: 3,
+      tabs: [{ element_token: "s00000001:1" }],
+    });
+    expect(view(rows, "same").tabs.map((t) => t.element_token)).toEqual([
+      "s00000001:0",
+      "s00000001:2",
+    ]);
+    expect(view(rows, "same")).toHaveProperty(
+      "selection_hint",
+      expect.stringContaining("invoke_menu"),
+    );
+    expect(view(rows, "NASA")).not.toHaveProperty("selection_hint");
+    expect(view(rows, "absent")).not.toHaveProperty("selection_hint");
+    expect(view(rows.slice(0, 8), "").observed_tabs).toBe(3);
+    rows[10]!.title = "different tab";
+    expect(view(rows, "").observed_tabs).toBe(12);
+  });
+
   test("only an empty web area is sparse", () => {
     expect(sparseWebArea(result(web(0)))).toBe(true);
     expect(sparseWebArea(result(web(2)))).toBe(true);
     // Grandchildren count: one direct child holding the rest of the page.
     expect(sparseWebArea(result(web(5)))).toBe(false);
+    expect(
+      sparseWebArea(result([...web(5), { element_index: 8, parent_index: 1, role: "AXWebArea" }])),
+    ).toBe(false);
+    expect(sparseWebArea({ structuredContent: { elements: web(1), truncated: true } })).toBe(false);
     expect(sparseWebArea(result([{ element_index: 0, role: "AXWindow" }]))).toBe(false);
     expect(sparseWebArea(result(web(0), true))).toBe(false);
     expect(sparseWebArea({ content: [] })).toBe(false);
@@ -87,6 +133,11 @@ describe("element geometry for presentation", () => {
       expect(withGeometry(call("get_window_state", args))).toBeUndefined();
     expect(withGeometry(call("run_steps", { steps: [] }))).toBeUndefined();
     expect(
+      withGeometry(
+        call("run_steps", { steps: [], observe: { include_accessibility_tree: false } }),
+      ),
+    ).toBeUndefined();
+    expect(
       withGeometry(call("run_steps", { steps: [], observe: { tree_format: "elements" } })),
     ).toBeUndefined();
     expect(withGeometry(call("click", {}))).toBeUndefined();
@@ -100,8 +151,11 @@ describe("element geometry for presentation", () => {
       content: [{ type: "text", text: `header\n${tree}` }],
       structuredContent: {
         snapshot_id: "s00000001",
+        tree_format: "both",
         tree_markdown: tree,
         elements: [{ element_index: 1 }],
+        observations: [{ role: "AXStaticText", label: "Doc" }],
+        observations_truncated: false,
       },
     },
   };
@@ -111,14 +165,26 @@ describe("element geometry for presentation", () => {
     expect(facing.result).toMatchObject({ structuredContent: { snapshot_id: "s00000001" } });
     const structured = (facing.result as { structuredContent: Record<string, unknown> })
       .structuredContent;
+    expect(structured.tree_format).toBe("markdown");
     expect(structured).not.toHaveProperty("elements");
+    expect(structured).not.toHaveProperty("observations");
+    expect(structured).not.toHaveProperty("observations_truncated");
     expect(structured).not.toHaveProperty("tree_markdown");
     expect(windowResponse.result.structuredContent.elements).toHaveLength(1);
+    // A caller that requested structured rows keeps them, including display-only rows.
+    const explicit = modelFacingResponse(windowResponse, undefined, true)!;
+    expect(explicit.result).toMatchObject({
+      structuredContent: {
+        tree_format: "both",
+        observations: windowResponse.result.structuredContent.observations,
+      },
+    });
     // External CLIs keep the structured tree; they may read only that copy.
     const external = modelFacingResponse(windowResponse, "window", false)!;
     expect(
       (external.result as { structuredContent: Record<string, unknown> }).structuredContent,
     ).toHaveProperty("tree_markdown", tree);
+    expect(external.result).not.toHaveProperty("structuredContent.observations");
   });
 
   test("a tree the text does not carry is kept, and a response needing no change is not rebuilt", () => {

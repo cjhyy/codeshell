@@ -85,7 +85,7 @@ export interface ExternalRuntimeServiceDeps {
   userTurnStarted?: (sessionId: string) => void;
   /** Drop any prompt still on screen for a session that is going away. */
   cancelApprovals?: (sessionId: string) => void;
-  /** Mimi's handlers in Main (NotifyMe, ReportToMimi); read at each start, with Host tools on. */
+  /** Mimi's work-session reporting and owner-turn notice handlers, bound at runtime start. */
   mimiTools?: () => ExternalRuntimeMimiHost | undefined;
   /** Enables real DriveAgent background delivery for external runtimes. */
   backgroundWork?: ExternalRuntimeBackgroundWorkDelivery;

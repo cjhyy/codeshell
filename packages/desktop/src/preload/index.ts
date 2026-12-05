@@ -1,3 +1,5 @@
+import type { WorkbenchEdits, WorkbenchEdit } from "../shared/workbench-edits.js";
+import { createWorkbenchRooms } from "./workbench-rooms.js";
 import { createCcRoomReads } from "./cc-room-reads.js";
 import { createConfigurationReads } from "./configuration-reads.js";
 import { DesktopHostIpc } from "../shared/desktop-host-protocol";
@@ -91,9 +93,6 @@ import type {
 import { createNativePluginsApi } from "./native-plugins-api";
 import { forwardAgentSideEffectEvent } from "./agent-side-effect-events";
 type CcAskUser = Extract<MobileServerEvent, { type: "ccRoom.approvalRequest" }>["req"]["askUser"];
-
-const invokeRoomHistory = (roomId: string, request: unknown) =>
-  ipcRenderer.invoke("ccRoom:roomHistory", roomId, request);
 
 /** One background shell as surfaced to the dock panel (TODO 3.2). Mirrors core
  *  BgShell's public shape; renderer-local since the renderer can't import core. */
@@ -566,6 +565,15 @@ function externalRequest<T>(
 }
 
 const configurationHost = desktopHostRoutes.configuration === "host" ? desktopHost : undefined;
+const workbenchRooms = createWorkbenchRooms(ipcRenderer, configurationHost);
+function writeWorkbench<K extends WorkbenchEdit>(
+  method: K,
+  input: WorkbenchEdits[K]["input"],
+  legacy: () => Promise<WorkbenchEdits[K]["result"]>,
+) {
+  return configurationHost ? configurationHost.writeWorkbench(method, input, legacy) : legacy();
+}
+
 function routeTerminal<K extends keyof TerminalCommands>(
   method: K,
   params: TerminalCommands[K]["input"],
@@ -610,7 +618,7 @@ contextBridge.exposeInMainWorld("codeshell", {
     };
   },
   ...createProfilePluginExportApi(ipcRenderer),
-  ...createProfileMemoryPromotionApi(ipcRenderer),
+  ...createProfileMemoryPromotionApi(ipcRenderer, configurationHost),
   /** Main-process platform, exposed explicitly so renderer layout doesn't infer it from UA strings. */
   platform: process.platform,
   hasWindowTitleBarOverlay:
@@ -1006,16 +1014,17 @@ contextBridge.exposeInMainWorld("codeshell", {
   undoTurn: (sessionId: string) => ipcRenderer.invoke("files:undoTurn", sessionId),
   redoTurn: (sessionId: string) => ipcRenderer.invoke("files:redoTurn", sessionId),
   saveMemory: (input: Parameters<CodeshellApi["saveMemory"]>[0]) =>
-    ipcRenderer.invoke("memory:save", input),
-  deleteMemory: (level: string, scope: string, name: string, cwd?: string, profileName?: string) =>
-    ipcRenderer.invoke("memory:delete", level, scope, name, cwd, profileName),
+    writeWorkbench("memory/save", input, () => ipcRenderer.invoke("memory:save", input)),
+  deleteMemory: (level: import("./types").MemoryLevel, scope: import("./types").MemoryScope, name: string, cwd?: string, profileName?: string) =>
+    writeWorkbench("memory/delete", { level, scope, name, cwd, profileName }, () => ipcRenderer.invoke("memory:delete", level, scope, name, cwd, profileName)),
   // 审批门 (pending global memories)
-  approvePendingMemory: (name: string) => ipcRenderer.invoke("memory:pending:approve", name),
-  demotePendingMemory: (name: string) => ipcRenderer.invoke("memory:pending:demote", name),
-  rejectPendingMemory: (name: string) => ipcRenderer.invoke("memory:pending:reject", name),
+  approvePendingMemory: (name: string) => writeWorkbench("memory/approve", { name }, () => ipcRenderer.invoke("memory:pending:approve", name)),
+  demotePendingMemory: (name: string) => writeWorkbench("memory/demote", { name }, () => ipcRenderer.invoke("memory:pending:demote", name)),
+  rejectPendingMemory: (name: string) => writeWorkbench("memory/reject", { name }, () => ipcRenderer.invoke("memory:pending:reject", name)),
   promoteMemoryToGlobal: (cwd: string, name: string) =>
-    ipcRenderer.invoke("memory:promote", cwd, name),
-  runDream: (level: string, cwd?: string) => ipcRenderer.invoke("memory:dream", level, cwd),
+    writeWorkbench("memory/promote", { cwd, name }, () => ipcRenderer.invoke("memory:promote", cwd, name)),
+  runDream: (level: "user" | "project", cwd?: string) =>
+    writeWorkbench("memory/dream", { level, cwd }, () => ipcRenderer.invoke("memory:dream", level, cwd)),
   /** Authoritative no-repo conversation cwd (~/.code-shell/no-repo) from main.
    *  Renderer must use this, never recompute homedir() itself. */
   noRepoCwd: (): Promise<string> => ipcRenderer.invoke("no-repo:cwd"),
@@ -1138,12 +1147,20 @@ contextBridge.exposeInMainWorld("codeshell", {
     id: string,
     on: boolean,
     opts?: { scope?: "user" | "project" },
-  ) => ipcRenderer.invoke("capabilities:setEnabled", target, id, on, opts),
+  ) => {
+    const scope = opts?.scope ?? "user";
+    const legacy = () => ipcRenderer.invoke("capabilities:setEnabled", target, id, on, opts);
+    if (scope === "user" && target === null)
+      return writeWorkbench("capabilities/setEnabled", { scope, target, id, on: Boolean(on) }, legacy);
+    if (scope === "project" && target)
+      return writeWorkbench("capabilities/setEnabled", { scope, target, id, on: Boolean(on) }, legacy);
+    return Promise.reject(new Error("Invalid capability scope or target"));
+  },
   setCapabilityOverride: (
     target: RendererConfigurationTarget,
     id: string,
     state: "inherit" | "on" | "off",
-  ) => ipcRenderer.invoke("capabilities:setOverride", target, id, state),
+  ) => writeWorkbench("capabilities/setOverride", { target, id, state }, () => ipcRenderer.invoke("capabilities:setOverride", target, id, state)),
   linkedFileSources: {
     snapshot: (projectId: string) => ipcRenderer.invoke("sources:linkedFiles:snapshot", projectId),
     add: (
@@ -1166,18 +1183,18 @@ contextBridge.exposeInMainWorld("codeshell", {
       ipcRenderer.invoke("sources:collections:delete", id, revision),
   },
   saveSourceCatalog: (definition: import("@cjhyy/code-shell-core").SourceDefinition) =>
-    ipcRenderer.invoke("sources:catalogSave", definition),
-  deleteSourceCatalog: (id: string) => ipcRenderer.invoke("sources:catalogDelete", id),
+    writeWorkbench("sources/save", { definition }, () => ipcRenderer.invoke("sources:catalogSave", definition)),
+  deleteSourceCatalog: (id: string) => writeWorkbench("sources/delete", { id }, () => ipcRenderer.invoke("sources:catalogDelete", id)),
   bindProjectSource: (
     projectId: string,
     binding: import("@cjhyy/code-shell-core").WorkspaceSourceBinding,
-  ) => ipcRenderer.invoke("sources:bindProject", projectId, binding),
+  ) => writeWorkbench("sources/bind", { projectId, binding }, () => ipcRenderer.invoke("sources:bindProject", projectId, binding)),
   unbindProjectSource: (projectId: string, sourceId: string) =>
-    ipcRenderer.invoke("sources:unbindProject", projectId, sourceId),
+    writeWorkbench("sources/unbind", { projectId, sourceId }, () => ipcRenderer.invoke("sources:unbindProject", projectId, sourceId)),
   pickAndUploadProjectSources: (projectId: string) =>
     ipcRenderer.invoke("sources:pickAndUploadProject", projectId),
   deleteProjectUpload: (projectId: string, name: string) =>
-    ipcRenderer.invoke("sources:deleteProjectUpload", projectId, name),
+    writeWorkbench("sources/deleteUpload", { projectId, name }, () => ipcRenderer.invoke("sources:deleteProjectUpload", projectId, name)),
   activateProfile: (target: RendererConfigurationTarget, name: string) =>
     ipcRenderer.invoke("profiles:activate", target, name),
   deactivateProfile: (target: RendererConfigurationTarget) =>
@@ -1384,8 +1401,8 @@ contextBridge.exposeInMainWorld("codeshell", {
   invalidateMcpProbeCache: (name?: string) => ipcRenderer.invoke("mcp:invalidate", name),
   probeSearch: (input: unknown) => ipcRenderer.invoke("search:probe", input),
   probeImage: (input: unknown) => ipcRenderer.invoke("image:probe", input),
-  saveCatalogEntry: (entry: unknown) => ipcRenderer.invoke("catalog:save", entry),
-  deleteCatalogEntry: (id: string) => ipcRenderer.invoke("catalog:delete", id),
+  saveCatalogEntry: (entry: unknown) => writeWorkbench("models/saveEntry", { entry }, () => ipcRenderer.invoke("catalog:save", entry)),
+  deleteCatalogEntry: (id: string) => writeWorkbench("models/deleteEntry", { id }, () => ipcRenderer.invoke("catalog:delete", id)),
   setTrust: (path: string, level: "trusted" | "untrusted") =>
     ipcRenderer.invoke("trust:set", path, level),
   notify: (opts: { title: string; body?: string; subtitle?: string }) =>
@@ -1787,15 +1804,8 @@ contextBridge.exposeInMainWorld("codeshell", {
 
   // ── Rooms (resident Claude Code sessions; dual-ended with the phone) ──
   rooms: {
-    list: () => ipcRenderer.invoke("rooms:list"),
+    ...workbenchRooms.rooms,
     projects: () => ipcRenderer.invoke("rooms:projects"),
-    create: (input: { name?: string; cwd: string; permissionMode?: string }) =>
-      ipcRenderer.invoke("rooms:create", input),
-    open: (roomId: string) => ipcRenderer.invoke("rooms:open", roomId),
-    close: (roomId: string) => ipcRenderer.invoke("rooms:close", roomId),
-    send: (roomId: string, text: string) => ipcRenderer.invoke("rooms:send", roomId, text),
-    history: (roomId: string, sinceSeq?: number) =>
-      ipcRenderer.invoke("rooms:history", roomId, sinceSeq),
     onMessage: (cb: Parameters<CodeshellApi["rooms"]["onMessage"]>[0]): (() => void) => {
       const h = (_e: IpcRendererEvent, env: Parameters<typeof cb>[0]) => cb(env);
       ipcRenderer.on("room:message", h);
@@ -1806,6 +1816,7 @@ contextBridge.exposeInMainWorld("codeshell", {
   // ── CC rooms (external `claude` CLI orchestration) ──
   ccRoom: {
     ...createCcRoomReads(ipcRenderer, configurationHost),
+    ...workbenchRooms.ccRoom,
     openSession: (
       claudeSessionId: string,
       cwd: string,
@@ -1813,7 +1824,6 @@ contextBridge.exposeInMainWorld("codeshell", {
       kind?: "claude-code" | "codex",
       settings?: Parameters<CodeshellApi["ccRoom"]["openSession"]>[4],
     ) => ipcRenderer.invoke("ccRoom:openSession", claudeSessionId, cwd, mode, kind, settings),
-    settingsState: (roomId: string) => ipcRenderer.invoke("ccRoom:settingsState", roomId),
     openLinkedSession: (
       externalSessionId: string,
       cwd: string,
@@ -1826,14 +1836,6 @@ contextBridge.exposeInMainWorld("codeshell", {
       cwd: string,
       kind: "claude-code" | "codex",
     ) => ipcRenderer.invoke("ccRoom:takeOverLinkedSession", roomId, externalSessionId, cwd, kind),
-    send: (roomId: string, text: string) => ipcRenderer.invoke("ccRoom:send", roomId, text),
-    respondApproval: (roomId: string, requestId: string, decision: unknown) =>
-      ipcRenderer.invoke("ccRoom:respondApproval", roomId, requestId, decision),
-    roomHistory: (roomId: string, sinceSeq?: number) => invokeRoomHistory(roomId, sinceSeq),
-    roomHistoryPage: (
-      roomId: string,
-      request: { sinceSeq?: number; cursor?: string; limit?: number },
-    ) => invokeRoomHistory(roomId, request),
     subscribeTranscript: (
       roomId: string,
       cwd: string,
@@ -1843,7 +1845,6 @@ contextBridge.exposeInMainWorld("codeshell", {
     ) => ipcRenderer.invoke("ccRoom:subscribeTranscript", roomId, cwd, sessionId, kind, limit),
     unsubscribeTranscript: (roomId: string) =>
       ipcRenderer.invoke("ccRoom:unsubscribeTranscript", roomId),
-    closeSession: (roomId: string) => ipcRenderer.invoke("ccRoom:closeSession", roomId),
     onTranscriptRecovery: (cb: (event: { roomId: string; message: string }) => void) => {
       const listener = (
         _event: Electron.IpcRendererEvent,
