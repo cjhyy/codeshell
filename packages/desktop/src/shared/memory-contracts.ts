@@ -30,14 +30,14 @@ export interface MemoryOperations {
   "memory/reject": { input: { name: string }; result: boolean };
   "memory/promote": { input: { cwd: string; name: string }; result: string | null };
   "memory/previewProfilePromotion": {
-    input: { owner: number; value: PreviewProfileMemoryPromotionInput };
+    input: { owner: number | string; value: PreviewProfileMemoryPromotionInput };
     result: ProfileMemoryPromotionReview;
   };
   "memory/commitProfilePromotion": {
-    input: { owner: number; value: CommitProfileMemoryPromotionInput };
+    input: { owner: number | string; value: CommitProfileMemoryPromotionInput };
     result: ProfileMemoryPromotionResult;
   };
-  "memory/discardProfilePromotion": { input: { owner: number }; result: void };
+  "memory/discardProfilePromotion": { input: { owner: number | string }; result: void };
   "memory/dream": {
     input: { level: "user" | "project"; cwd?: string };
     result: { ran: boolean; summary: string };
@@ -46,3 +46,32 @@ export interface MemoryOperations {
 export type PrivateMemoryReads = {
   [K in keyof MemoryReads]: { input: MemoryReads[K]["params"]; result: MemoryReads[K]["result"] };
 };
+
+/** Fields accepted from a workbench document. Storage validates the domain payload before committing. */
+export const workbenchMemoryFields = {
+  "memory/save": [
+    "level",
+    "scope",
+    "name",
+    "description",
+    "type",
+    "content",
+    "cwd",
+    "profileName",
+    "pinned",
+    "id",
+    "origin",
+  ],
+  "memory/delete": ["level", "scope", "name", "cwd", "profileName"],
+  "memory/approve": ["name"],
+  "memory/demote": ["name"],
+  "memory/reject": ["name"],
+  "memory/promote": ["cwd", "name"],
+  "memory/dream": ["level", "cwd"],
+} as const satisfies Partial<{
+  [K in keyof MemoryOperations]: readonly (keyof MemoryOperations[K]["input"])[];
+}>;
+export type WorkbenchMemoryMethod = keyof typeof workbenchMemoryFields;
+export function isWorkbenchMemoryMethod(method: string): method is WorkbenchMemoryMethod {
+  return Object.hasOwn(workbenchMemoryFields, method);
+}

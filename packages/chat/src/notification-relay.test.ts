@@ -2,10 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ChannelAdapter } from "./channel.js";
-import type {
-  NotificationDeliveryProgressState,
-  NotificationDeliveryProgressStore,
+import { BUILTIN_CHANNEL_CAPABILITIES, type ChannelAdapter } from "./channel.js";
+import {
+  notificationTargetProgressKey,
+  type NotificationDeliveryProgressState,
+  type NotificationDeliveryProgressStore,
 } from "./notification-progress.js";
 import {
   createDesktopNotificationHandler,
@@ -51,6 +52,38 @@ describe("expiring, revocable events with stable client ids", () => {
     };
     return { adapter, sends };
   }
+
+  test("preserves pre-upgrade chunk indices and formats new WeChat notifications before splitting", async () => {
+    const context = { streamId: "f".repeat(32) };
+    const key = event.deliveryKey.slice(0, 32) + ":0";
+    const targetKey = notificationTargetProgressKey(owner.channel, owner.target);
+    let saved: NotificationDeliveryProgressState | undefined = {
+      version: 3,
+      events: { [key]: { chunks: { [targetKey]: 1 }, attachments: {} } },
+    };
+    const progressStore: NotificationDeliveryProgressStore = {
+      load: async () => saved && structuredClone(saved),
+      save: async (state) => {
+        saved = structuredClone(state);
+      },
+    };
+    const sent: string[] = [];
+    const adapter: ChannelAdapter = {
+      channel: "wechat",
+      capabilities: BUILTIN_CHANNEL_CAPABILITIES.wechat,
+      run: async () => {},
+      send: async (_target, message) => {
+        sent.push(message.text);
+      },
+    };
+    const text = "**" + "中".repeat(8_001) + "**";
+    const handle = createDesktopNotificationHandler([adapter], [owner], { progressStore });
+    await handle({ ...event, text }, context);
+    expect(sent).toEqual([text.slice(8_000)]);
+    sent.length = 0;
+    await handle({ ...event, text, deliveryKey: "f".repeat(64) }, context);
+    expect(sent).toEqual(["中".repeat(8_000), "中"]);
+  });
 
   test("a retried copy reuses the client id of the failed send", async () => {
     const { adapter, sends } = wechat(1);

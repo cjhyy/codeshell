@@ -1988,7 +1988,6 @@ describe("PetDispatchService", () => {
     const receiptWorld = JSON.parse(String(workerParams[1]!.petRuntimeContext));
     expect(receiptWorld).toMatchObject({
       currentMessageSource: { kind: "im-gateway", channel: "wechat" },
-      personalization: { responseLanguage: "简体中文", communicationStyle: "简洁" },
       delegationLaunchReceipt: {
         requestedCount: 1,
         startedCount: 0,
@@ -1997,6 +1996,12 @@ describe("PetDispatchService", () => {
         error: "Mimi failed to start the delegated Work Session: queue rejected",
       },
     });
+    const receiptVoice = (workerParams[1]!.profileParams as Record<string, unknown>).stableContext;
+    expect(receiptVoice).toBe(
+      (workerParams[0]!.profileParams as Record<string, unknown>).stableContext,
+    );
+    expect(receiptVoice).toContain("简体中文");
+    expect(receiptWorld).not.toHaveProperty("personalization");
     expect(receiptWorld).not.toHaveProperty("currentMessageCapabilities");
     expect(executed).toEqual([
       { kind: "gatewayReply", payload: { text: feedbackText } },
@@ -2370,6 +2375,7 @@ describe("PetDispatchService", () => {
   test("injects fresh Mimi-only personalization without changing the user task", async () => {
     let task = "";
     let runtimeContext = "";
+    let stableContext = "";
     const service = new PetDispatchService({
       metadata: { ensure: async () => ({ petSessionId: "pet-one" }) },
       aggregator: {
@@ -2379,7 +2385,7 @@ describe("PetDispatchService", () => {
       worker: {
         requestWorker: async (_method, params) => {
           task = String(params.task);
-          // Personalization is per turn: the per-turn world alone.
+          stableContext = String((params.profileParams as Record<string, unknown>).stableContext);
           runtimeContext = String(params.petRuntimeContext);
           return { ok: true, result: { text: "hi" } };
         },
@@ -2395,12 +2401,9 @@ describe("PetDispatchService", () => {
 
     await service.dispatch({ type: "chat", message: "整理一下工作" });
     expect(task).toBe("整理一下工作");
-    expect(JSON.parse(runtimeContext).personalization).toEqual({
-      responseLanguage: "简体中文",
-      userProfile: "叫我 Maki",
-      communicationStyle: "亲切但简洁",
-      customInstructions: "汇报先说结论",
-    });
+    expect(JSON.parse(runtimeContext)).not.toHaveProperty("personalization");
+    for (const text of ["简体中文", "叫我 Maki", "亲切但简洁", "汇报先说结论"])
+      expect(stableContext).toContain(text);
   });
 
   test("passes the turn's client message id to beginTurn so a boundary can key on it", async () => {

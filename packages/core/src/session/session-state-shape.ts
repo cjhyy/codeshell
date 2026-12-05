@@ -25,7 +25,7 @@ export function isEphemeralSessionState(
 }
 
 export function normalizedSessionKind(kind: unknown): SessionKind {
-  return kind === "pet" ? "pet" : "work";
+  return typeof kind === "string" && kind.length > 0 ? kind : "work";
 }
 
 export function isSessionWorkspace(value: unknown): value is SessionWorkspace {
