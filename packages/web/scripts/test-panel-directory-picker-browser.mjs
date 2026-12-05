@@ -309,6 +309,40 @@ async function swipe(target) {
   await session.detach();
 }
 try {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open();
+  await picker().getByRole("button", { name: "取消", exact: true }).click();
+  await picker().waitFor({ state: "hidden" });
+  const chat = page.getByRole("region", { name: "对话", exact: true });
+  const composer = page.getByRole("textbox", { name: "任务内容", exact: true });
+  const panelFrame = page.locator(".panel-host-frame");
+  const expand = page.getByRole("button", { name: "展开面板", exact: true });
+  const dock = page.getByRole("button", { name: "停靠面板", exact: true });
+  await expand.waitFor();
+  const panelSource = await panelFrame.getAttribute("src");
+  const initialInstances = sequence;
+  const chatBounds = await chat.boundingBox();
+  const panelBounds = await panelFrame.boundingBox();
+  assert.ok(chatBounds && panelBounds && chatBounds.x + chatBounds.width <= panelBounds.x);
+  assert.equal(await composer.inputValue(), "Retained unsent draft");
+  await composer.fill("Draft edited beside the panel");
+  await expand.click();
+  await chat.waitFor({ state: "hidden" });
+  await panelFrame.waitFor({ state: "visible" });
+  await dock.click();
+  await chat.waitFor({ state: "visible" });
+  assert.equal(await composer.inputValue(), "Draft edited beside the panel");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await chat.waitFor({ state: "hidden" });
+  await panelFrame.waitFor({ state: "visible" });
+  assert.equal(await expand.count(), 0);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await chat.waitFor({ state: "visible" });
+  assert.equal(await composer.inputValue(), "Draft edited beside the panel");
+  assert.equal(await panelFrame.getAttribute("src"), panelSource);
+  assert.equal(sequence, initialInstances);
+  reports.push({ panelDocksAndExpands: true, resizePreservesPanelAndDraft: true });
+
   for (const viewport of [
     { width: 390, height: 844 },
     { width: 320, height: 568 },

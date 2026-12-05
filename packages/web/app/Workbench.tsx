@@ -20,6 +20,7 @@ import { HubSessions, useHistoryActionFocus } from "./HubSessions.js";
 import { HubLinks } from "./HubLinks.js";
 import { HubPanels } from "./HubPanels.js";
 import { PanelHost } from "./PanelHost.js";
+import { usePanelDock } from "./usePanelDock.js";
 import { RemoteTerminal } from "./RemoteTerminal.js";
 import { PanelSessionBar } from "./PanelSessionBar.js";
 import type { ManagedPanel } from "../src/panels.js";
@@ -190,6 +191,8 @@ export function Workbench({
     !!openedPanel &&
     route.panel?.id === openedPanel.panel.id &&
     route.panel.revision === openedPanel.panel.revision;
+  const panelDock = usePanelDock(panelVisible, !!route.preview || !!controller.subagentView);
+  const chatVisible = view === "chat" || panelDock.docked;
   React.useEffect(() => {
     setNavigationDirty(pageDirty || (panelVisible && panelDirty));
   }, [pageDirty, panelVisible, panelDirty, setNavigationDirty]);
@@ -227,7 +230,7 @@ export function Workbench({
     scope: JSON.stringify([controller.workspaceKey, activeId]),
     connection,
     loading: Boolean(controller.loading),
-    active: view === "chat",
+    active: chatVisible,
     approvalCount: controller.approvals.length,
   });
   const transcript = useTranscriptWindow({
@@ -581,12 +584,6 @@ export function Workbench({
       if (operation === bindingOperation.current) setBindingPending("");
     }
   };
-  const linkedSession = sessions.find((item) => item.sessionId === openedPanel?.sessionId);
-  const linkedTitle =
-    linkedSession?.customTitle ||
-    linkedSession?.title ||
-    linkedSession?.preview ||
-    (openedPanel?.sessionId ? openedPanel.sessionTitle : translate("noLinkedConversation"));
   const send = () => {
     if (controller.compaction && isCompactInvocation(draft)) {
       controller.compaction.submit();
@@ -1089,192 +1086,206 @@ export function Workbench({
         </div>
       </aside>
 
-      <main className="workbench-main" inert={narrow && sidebarOpen ? true : undefined}>
-        <header className={plainChat ? "workbench-topbar conversation-topbar" : "workbench-topbar"}>
-          <button
-            ref={sidebarToggleRef}
-            className="icon-button"
-            aria-label={sidebarOpen ? translate("collapseSidebar") : translate("expandSidebar")}
-            aria-expanded={sidebarOpen}
-            aria-keyshortcuts="Meta+B Control+B"
-            aria-controls="workbench-sidebar"
-            onClick={() => setSidebarOpen((open) => !open)}
+      <main
+        className={panelDock.docked ? "workbench-main workbench-dock-layout" : "workbench-main"}
+        inert={narrow && sidebarOpen ? true : undefined}
+      >
+        <div className="workbench-chrome">
+          <header
+            className={plainChat ? "workbench-topbar conversation-topbar" : "workbench-topbar"}
           >
-            <WorkbenchIcon name="sidebar" />
-          </button>
-          {navigation.backLabel ? (
-            <button className="workbench-back" type="button" onClick={navigation.back}>
-              <span aria-hidden="true">←</span>
-              <span>{navigation.backLabel}</span>
-            </button>
-          ) : null}
-          {plainChat && onCloudTasks && onChat ? (
-            <nav className="conversation-modes" aria-label={translate("workModes")}>
-              <button
-                aria-current={!taskMode ? "page" : undefined}
-                onClick={() => taskMode && leaveWorkspace(onChat)}
-              >
-                {translate("chat")}
-              </button>
-              <button
-                aria-current={taskMode ? "page" : undefined}
-                onClick={() => !taskMode && leaveWorkspace(onCloudTasks)}
-              >
-                {translate("cloudTasks")}
-              </button>
-            </nav>
-          ) : plainChat ? (
-            <span className="topbar-title">{currentTitle}</span>
-          ) : (
-            <div className="topbar-context">
-              <span
-                className="topbar-project"
-                aria-label={translate("currentProject")}
-                title={projectName ?? workspaceName}
-              >
-                {projectName ?? workspaceName}
-              </span>
-              <span className="topbar-title" title={currentTitle}>
-                {currentTitle}
-              </span>
-            </div>
-          )}
-          {controller.statusBadges?.length ? (
-            <span className="topbar-badges">
-              {controller.statusBadges.map((badge) => (
-                <span key={badge.label} className={`topbar-badge ${badge.tone ?? "neutral"}`}>
-                  {badge.label}
-                </span>
-              ))}
-            </span>
-          ) : null}
-          {!plainChat && (
-            <span
-              className="connection-pill"
-              title={translate("workspaceConnection", { host: hostLabel, status: connectionLabel })}
-            >
-              <span className={`dot ${connection}`} />
-              <span>{connection === "open" ? hostLabel : connectionLabel}</span>
-            </span>
-          )}
-        </header>
-        {hub &&
-        (view === "panels" || view === "panel") &&
-        controller.selectProject &&
-        controller.projects?.length ? (
-          <label className="panel-project-switcher">
-            <span>{translate("currentProject")}</span>
-            <select
-              aria-label={translate("choosePanelProject")}
-              value={controller.selectedProjectId ?? ""}
-              disabled={connection !== "open" || !!bindingPending}
-              title={
-                controller.projects.find(
-                  (project) => (project.id ?? project.path) === controller.selectedProjectId,
-                )?.name ?? workspaceName
-              }
-              onChange={(event) => {
-                const selected = event.target.value;
-                if (!selected || selected === controller.selectedProjectId) return;
-                requestNavigation(() => {
-                  const current = currentController.current;
-                  if (
-                    current.connection !== "open" ||
-                    !current.selectProject ||
-                    selected === current.selectedProjectId ||
-                    !current.projects?.some((project) => (project.id ?? project.path) === selected)
-                  )
-                    return;
-                  if (!confirmPanelReplacement()) return;
-                  panelEntrySession.current = undefined;
-                  navigation.replace({ view: "panels" });
-                  current.selectProject(selected);
-                  closeMobileSidebar();
-                });
-              }}
-            >
-              {!controller.projects.some(
-                (project) => (project.id ?? project.path) === controller.selectedProjectId,
-              ) ? (
-                <option value={controller.selectedProjectId ?? ""} disabled>
-                  {workspaceName}
-                </option>
-              ) : null}
-              {controller.projects.map((project) => (
-                <option key={project.id ?? project.path} value={project.id ?? project.path}>
-                  {project.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : null}
-        {panelVisible && openedPanel ? (
-          <PanelSessionBar
-            sessionId={openedPanel.sessionId}
-            title={linkedTitle}
-            sessions={sessions.filter((item) => !workspaceCwd || item.cwd === workspaceCwd)}
-            disabled={connection !== "open" || panelDirty || !!bindingPending}
-            pending={bindingPending}
-            error={bindingError}
-            canSelect={!!controller.selectPanelSession}
-            onSelect={(id) => void changePanelSession(id)}
-            onNew={controller.newPanelSession ? () => void changePanelSession(null) : undefined}
-            onOpen={
-              openedPanel.sessionId
-                ? () => openSession(openedPanel.sessionId!)
-                : !controller.newPanelSession
-                  ? () => openConversation(() => {})
-                  : undefined
-            }
-          />
-        ) : null}
-        {openedPanel && !panelVisible && panelDirty ? (
-          <div className="banner" role="status">
-            {translate("panelNeedsAttention")}
-            <button className="ghost" onClick={showPanel}>
-              {translate("returnToPanel")}
-            </button>
-          </div>
-        ) : null}
-        {workerNote ? <div className="banner">{workerNote}</div> : null}
-        {replayNote ? <div className="banner">{replayNote}</div> : null}
-        {error ? (
-          <div className="banner form-error" role="alert">
-            {error}
             <button
-              className="ghost"
-              aria-label={translate("dismissError")}
-              onClick={controller.clearError}
+              ref={sidebarToggleRef}
+              className="icon-button"
+              aria-label={sidebarOpen ? translate("collapseSidebar") : translate("expandSidebar")}
+              aria-expanded={sidebarOpen}
+              aria-keyshortcuts="Meta+B Control+B"
+              aria-controls="workbench-sidebar"
+              onClick={() => setSidebarOpen((open) => !open)}
             >
-              ×
+              <WorkbenchIcon name="sidebar" />
             </button>
-          </div>
-        ) : null}
-        {otherApprovals.length ? (
-          <div className="banner">
-            {translate("approvalsElsewhere")}
-            {otherApprovals.map((a) => (
-              <button className="ghost" key={a.id} onClick={() => void openSession(a.sessionId!)}>
-                {translate("openNamed", { name: a.label ?? a.sessionId!.slice(0, 8) })}
+            {navigation.backLabel ? (
+              <button className="workbench-back" type="button" onClick={navigation.back}>
+                <span aria-hidden="true">←</span>
+                <span>{navigation.backLabel}</span>
               </button>
-            ))}
-          </div>
-        ) : null}
-        {showConnectionStatus && <ConnectionBanner controller={controller} />}
-        {view !== "chat" && approvals.length > 0 ? (
-          <div className="banner">
-            {blockingApprovals.length
-              ? translate("conversationNeedsApproval")
-              : translate("conversationHasQuestions")}
-            <button className="ghost" onClick={() => requestNavigation(() => setView("chat"))}>
-              {translate("returnToConversation")}
-            </button>
-          </div>
-        ) : null}
+            ) : null}
+            {plainChat && onCloudTasks && onChat ? (
+              <nav className="conversation-modes" aria-label={translate("workModes")}>
+                <button
+                  aria-current={!taskMode ? "page" : undefined}
+                  onClick={() => taskMode && leaveWorkspace(onChat)}
+                >
+                  {translate("chat")}
+                </button>
+                <button
+                  aria-current={taskMode ? "page" : undefined}
+                  onClick={() => !taskMode && leaveWorkspace(onCloudTasks)}
+                >
+                  {translate("cloudTasks")}
+                </button>
+              </nav>
+            ) : plainChat ? (
+              <span className="topbar-title">{currentTitle}</span>
+            ) : (
+              <div className="topbar-context">
+                <span
+                  className="topbar-project"
+                  aria-label={translate("currentProject")}
+                  title={projectName ?? workspaceName}
+                >
+                  {projectName ?? workspaceName}
+                </span>
+                <span className="topbar-title" title={currentTitle}>
+                  {currentTitle}
+                </span>
+              </div>
+            )}
+            {controller.statusBadges?.length ? (
+              <span className="topbar-badges">
+                {controller.statusBadges.map((badge) => (
+                  <span key={badge.label} className={`topbar-badge ${badge.tone ?? "neutral"}`}>
+                    {badge.label}
+                  </span>
+                ))}
+              </span>
+            ) : null}
+            {!plainChat && (
+              <span
+                className="connection-pill"
+                title={translate("workspaceConnection", {
+                  host: hostLabel,
+                  status: connectionLabel,
+                })}
+              >
+                <span className={`dot ${connection}`} />
+                <span>{connection === "open" ? hostLabel : connectionLabel}</span>
+              </span>
+            )}
+          </header>
+          {hub &&
+          (view === "panels" || view === "panel") &&
+          controller.selectProject &&
+          controller.projects?.length ? (
+            <label className="panel-project-switcher">
+              <span>{translate("currentProject")}</span>
+              <select
+                aria-label={translate("choosePanelProject")}
+                value={controller.selectedProjectId ?? ""}
+                disabled={connection !== "open" || !!bindingPending}
+                title={
+                  controller.projects.find(
+                    (project) => (project.id ?? project.path) === controller.selectedProjectId,
+                  )?.name ?? workspaceName
+                }
+                onChange={(event) => {
+                  const selected = event.target.value;
+                  if (!selected || selected === controller.selectedProjectId) return;
+                  requestNavigation(() => {
+                    const current = currentController.current;
+                    if (
+                      current.connection !== "open" ||
+                      !current.selectProject ||
+                      selected === current.selectedProjectId ||
+                      !current.projects?.some(
+                        (project) => (project.id ?? project.path) === selected,
+                      )
+                    )
+                      return;
+                    if (!confirmPanelReplacement()) return;
+                    panelEntrySession.current = undefined;
+                    navigation.replace({ view: "panels" });
+                    current.selectProject(selected);
+                    closeMobileSidebar();
+                  });
+                }}
+              >
+                {!controller.projects.some(
+                  (project) => (project.id ?? project.path) === controller.selectedProjectId,
+                ) ? (
+                  <option value={controller.selectedProjectId ?? ""} disabled>
+                    {workspaceName}
+                  </option>
+                ) : null}
+                {controller.projects.map((project) => (
+                  <option key={project.id ?? project.path} value={project.id ?? project.path}>
+                    {project.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          {panelVisible && openedPanel ? (
+            <PanelSessionBar
+              sessionId={openedPanel.sessionId}
+              sessionTitle={openedPanel.sessionTitle}
+              sessions={sessions}
+              workspaceCwd={workspaceCwd}
+              disabled={connection !== "open" || panelDirty || !!bindingPending}
+              pending={bindingPending}
+              error={bindingError}
+              canSelect={!!controller.selectPanelSession}
+              dock={panelDock}
+              onSelect={(id) => void changePanelSession(id)}
+              onNew={controller.newPanelSession ? () => void changePanelSession(null) : undefined}
+              onOpen={
+                openedPanel.sessionId
+                  ? () => openSession(openedPanel.sessionId!)
+                  : !controller.newPanelSession
+                    ? () => openConversation(() => {})
+                    : undefined
+              }
+            />
+          ) : null}
+          {openedPanel && !panelVisible && panelDirty ? (
+            <div className="banner" role="status">
+              {translate("panelNeedsAttention")}
+              <button className="ghost" onClick={showPanel}>
+                {translate("returnToPanel")}
+              </button>
+            </div>
+          ) : null}
+          {workerNote ? <div className="banner">{workerNote}</div> : null}
+          {replayNote ? <div className="banner">{replayNote}</div> : null}
+          {error ? (
+            <div className="banner form-error" role="alert">
+              {error}
+              <button
+                className="ghost"
+                aria-label={translate("dismissError")}
+                onClick={controller.clearError}
+              >
+                ×
+              </button>
+            </div>
+          ) : null}
+          {otherApprovals.length ? (
+            <div className="banner">
+              {translate("approvalsElsewhere")}
+              {otherApprovals.map((a) => (
+                <button className="ghost" key={a.id} onClick={() => void openSession(a.sessionId!)}>
+                  {translate("openNamed", { name: a.label ?? a.sessionId!.slice(0, 8) })}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          {showConnectionStatus && <ConnectionBanner controller={controller} />}
+          {!chatVisible && approvals.length > 0 ? (
+            <div className="banner">
+              {blockingApprovals.length
+                ? translate("conversationNeedsApproval")
+                : translate("conversationHasQuestions")}
+              <button className="ghost" onClick={() => requestNavigation(() => setView("chat"))}>
+                {translate("returnToConversation")}
+              </button>
+            </div>
+          ) : null}
+        </div>
         {view === "chat" ? controller.subagentView : null}
         <section
           className={`chat${showWelcome ? " chat-empty" : ""}${empty && controller.loading ? " chat-loading-empty" : ""}`}
-          hidden={view !== "chat" || !!controller.subagentView}
+          hidden={!chatVisible || !!controller.subagentView}
           aria-label={translate("conversation")}
         >
           <div className="message-viewport">
