@@ -1,3 +1,4 @@
+import { expireRunContextReminders } from "./context-reminders.js";
 import { remoteRunLedger } from "../operations/host-transport.js";
 import { rebaseToolSelection, isToolCacheCompaction } from "./tool-cache-cycle.js";
 import {
@@ -2526,6 +2527,7 @@ export class Engine {
     const userContextMsg = promptComposer.buildUserContextMessage();
     // Changed instructions rebuild the head: the whole history after it misses.
     this.userContextHeads.note(session.state.sessionId, userContextMsg);
+    expireRunContextReminders(messages, session.state.sessionId);
     const { retained: retainedContextMessages, runStartMessage } = assembleRunMessages({
       messages,
       transcript: session.transcript,
