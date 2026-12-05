@@ -1,5 +1,5 @@
 import { mkdirSync } from "node:fs";
-import { homedir } from "node:os";
+import { codeShellHome } from "@cjhyy/code-shell-core";
 import { join } from "node:path";
 import { requireRendererProjectPrimary } from "./renderer-project-path.js";
 import {
@@ -38,7 +38,7 @@ const defaultDeps: RendererConfigurationAuthorityDeps = {
   resolveSessionAuthority: getSessionWorkspaceAuthorityForUi,
   requireUsableSessionAuthority: requireUsableSessionRootAuthority,
   resolveNoRepoCwd: () => {
-    const cwd = join(homedir(), ".code-shell", "no-repo");
+    const cwd = join(codeShellHome(), "no-repo");
     mkdirSync(cwd, { recursive: true });
     return cwd;
   },

@@ -212,7 +212,7 @@ sudo systemctl restart codeshell
 
 - `--data-dir`：Hub 账号、设备登录、Worker 会话和运行数据。
 - Workspace：项目文件、项目 Skills、已发送附件和 `.code-shell/settings.local.json` 等项目配置。
-- 运行服务的系统用户的 `$HOME/.code-shell`：用户级 `settings.json`、Link `credentials.json`、Skills、插件及其登记信息。使用 CLI 连接时，还需按相应 CLI 的规则保存其用户配置。如果这些文件已位于 `--data-dir` 内，不必重复归档；额外配置的 `CODE_SHELL_HOME` 或插件资源目录也应按实际位置保留。
+- 用户级 `settings.json` 和 `settings.managed.json` 从 `CODE_SHELL_HOME` 读取，默认目录是 `$HOME/.code-shell`。切换到已有数据目录时，备份该目录中实际使用的配置。系统用户的 `$HOME/.code-shell` 还包含 Link `credentials.json`、Skills、插件及其登记信息。使用 CLI 连接时，还需按相应 CLI 的规则保存其用户配置。如果这些文件已位于 `--data-dir` 内，不必重复归档；额外配置的 `CODE_SHELL_HOME` 或插件资源目录也应按实际位置保留。
 - 部署配置和代码版本：systemd 服务文件、`/etc/codeshell/server.env`，以及使用 HTTPS 时的 Caddy 配置。
 
 **`--data-dir` 不会移动 `$HOME`，也不会把用户级模型、Skills 和插件自动复制到其中。** 例如本机默认数据目录为 `~/.code-shell/serve`，只备份它会遗漏同级的 `settings.json` 和 `skills`。前面的 systemd 示例将服务用户 home 设为 `/var/lib/codeshell`，所以备份该目录也包含该用户的 `.code-shell`。

@@ -20,5 +20,5 @@ export function userHome(): string {
  * with throwaway test sessions (the rm-usage/test-model sidebar junk).
  */
 export function codeShellHome(): string {
-  return process.env.CODE_SHELL_HOME || join(homedir(), ".code-shell");
+  return process.env.CODE_SHELL_HOME || join(userHome() || homedir(), ".code-shell");
 }

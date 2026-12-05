@@ -35,6 +35,7 @@
 import { constants, realpathSync, existsSync, readFileSync, statSync, readdirSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { homedir } from "node:os";
+import { codeShellHome } from "../utils/paths.js";
 import { SettingsManager } from "../settings/manager.js";
 import { basename, dirname, join, parse, relative, sep } from "node:path";
 import { readInstalledPlugins } from "../plugins/installedPlugins.js";
@@ -672,6 +673,15 @@ function matchProtectedPath(
     const full = safeRealpath(join(home, rel));
     if (isInsideDir(resolved, full) && !(root && isInsideDir(root, full))) {
       return { label: "~/" + rel, scope: dirPrefix(full) };
+    }
+  }
+
+  // A relocated profile may be inside an ordinary workspace and have no
+  // .code-shell path component. Keep the same write approval as the default.
+  if (process.env.CODE_SHELL_HOME) {
+    const profile = safeRealpath(codeShellHome());
+    if (isInsideDir(resolved, profile) && !(root && isInsideDir(root, profile))) {
+      return { label: "CODE_SHELL_HOME", scope: dirPrefix(profile) };
     }
   }
 

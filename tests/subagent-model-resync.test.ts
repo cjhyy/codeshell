@@ -1,3 +1,4 @@
+import { setTestHome } from "./helpers/test-home.js";
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -9,7 +10,7 @@ import { Engine } from "../packages/core/src/engine/engine.ts";
 // settings don't leak in.
 let home: string;
 let cwd: string;
-let prevHome: string | undefined;
+let restoreHome: () => void;
 
 const settings = {
   credentials: [
@@ -36,16 +37,16 @@ const settings = {
 };
 
 beforeEach(() => {
-  prevHome = process.env.HOME;
+
   home = mkdtempSync(join(tmpdir(), "subagent-home-"));
   cwd = mkdtempSync(join(tmpdir(), "subagent-cwd-"));
   mkdirSync(join(home, ".code-shell"), { recursive: true });
   writeFileSync(join(home, ".code-shell", "settings.json"), JSON.stringify(settings));
-  process.env.HOME = home;
+  restoreHome = setTestHome(home);
 });
 
 afterEach(() => {
-  process.env.HOME = prevHome;
+  restoreHome();
   rmSync(home, { recursive: true, force: true });
   rmSync(cwd, { recursive: true, force: true });
 });

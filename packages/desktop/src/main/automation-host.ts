@@ -16,6 +16,7 @@
  */
 
 import {
+  codeShellHome,
   Engine,
   type EngineConfig,
   SettingsManager,
@@ -35,7 +36,6 @@ import {
   type WorkspaceContext,
 } from "@cjhyy/code-shell-core/internal";
 import { mkdirSync, statSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { resolveProjectRoot } from "@cjhyy/code-shell-capability-coding/git";
 import { readAutomationMemory, appendAutomationMemory } from "./automationMemory.js";
@@ -183,7 +183,7 @@ function existingDirectory(cwd: string): boolean {
 }
 
 function automationNoRepoCwd(): string {
-  const cwd = join(homedir(), ".code-shell", "no-repo");
+  const cwd = join(codeShellHome(), "no-repo");
   mkdirSync(cwd, { recursive: true });
   return cwd;
 }

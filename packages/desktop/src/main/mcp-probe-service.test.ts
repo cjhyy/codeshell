@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
@@ -36,13 +37,12 @@ const { CredentialStore, PlaintextCipher, getDefaultCredentialCipher, setDefault
 const { mcpProbeDigest, probeMcpServer, invalidateMcpProbeCache } =
   await import("./mcp-probe-service.js");
 const { probeHubMcp } = await import("../../../server/src/hub/mcp-probe.js");
-let directory: string, oldHome: string | undefined;
+let directory: string, restoreHome: () => void;
 let previousCipher: EncryptionCipher;
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "desktop-probe-production-"));
-  oldHome = process.env.HOME;
-  process.env.HOME = join(directory, "home");
-  mkdirSync(process.env.HOME);
+  restoreHome = setTestHome(join(directory, "home"));
+  mkdirSync(join(directory, "home"));
   previousCipher = getDefaultCredentialCipher();
   setDefaultCredentialCipher(new PlaintextCipher());
   status = 200;
@@ -51,8 +51,7 @@ beforeEach(() => {
 afterEach(() => {
   try {
     invalidateMcpProbeCache();
-    if (oldHome === undefined) delete process.env.HOME;
-    else process.env.HOME = oldHome;
+    restoreHome();
     rmSync(directory, { recursive: true, force: true });
   } finally {
     setDefaultCredentialCipher(previousCipher);
