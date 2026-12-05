@@ -6,7 +6,11 @@ import { CredentialStore } from "../credentials/store.js";
 import { PlaintextCipher, type EncryptionCipher } from "../credentials/cipher.js";
 import type { Credential } from "../credentials/types.js";
 import { OperationLedger, type OperationPlan } from "../operations/ledger.js";
-import { cleanupLegacyLinkConnections, previewLegacyLinkCleanup } from "./legacy-cleanup.js";
+import {
+  cleanupLegacyLinkConnections,
+  cleanupLegacyLinkConnectionsOnline,
+  previewLegacyLinkCleanup,
+} from "./legacy-cleanup.js";
 import { allowsLinkAction } from "./authority.js";
 
 const roots: string[] = [];
@@ -146,6 +150,81 @@ test("unknown write barrier survives direct deletion and new connection/session"
       receipt.id
     ].state,
   ).toBe("unknown");
+});
+
+test("online cleanup fences old grants and waits for an admitted write before deleting", async () => {
+  const f = fixture();
+  f.store.save("user", local());
+  const ledger = new OperationLedger(f.operations);
+  const plan: OperationPlan = {
+    sessionId: "old-online-session",
+    intentId: "old-online-intent",
+    service: "github",
+    action: "create_issue",
+    channel: "link",
+    account: { id: null, connectionId: "old-local" },
+    target: { repo: "repo" },
+    parameters: {},
+    postcondition: {},
+  };
+  let settle!: () => void;
+  const settled = new Promise<void>((resolve) => {
+    settle = resolve;
+  });
+  const cleanup = cleanupLegacyLinkConnectionsOnline({
+    store: f.store,
+    scope: "full",
+    operationRoots: [f.operations],
+    drainDisabledConnections: async (entries) => {
+      expect(entries).toEqual([
+        { id: "old-local", scope: "user", provider: "github", remote: false },
+      ]);
+      await settled;
+      // Simulate an admitted operation finishing while the Host waits for its lease.
+      const receipt = ledger.prepare(plan);
+      const claim = ledger.claim(receipt.id);
+      ledger.settle(receipt.id, claim.receipt.attemptId, "unknown");
+    },
+  });
+  expect(f.store.resolve("old-local")?.meta?.linkCleanupDisabled).toBe(true);
+  settle();
+  await expect(cleanup).resolves.toMatchObject({ removed: [{ id: "old-local" }] });
+  expect(f.store.resolve("old-local")).toBeUndefined();
+  const reopened = new OperationLedger(f.operations);
+  const next = reopened.prepare({
+    ...plan,
+    sessionId: "new-online-session",
+    intentId: "new-online-intent",
+    account: { id: "new-account", connectionId: "new-connection" },
+  });
+  expect(reopened.claim(next.id).claimed).toBe(false);
+});
+
+test("online cleanup retains the disabled record if its Host drain fails and can resume", async () => {
+  const f = fixture();
+  f.store.save("user", local());
+  const options = {
+    store: f.store,
+    scope: "full" as const,
+    operationRoots: [f.operations],
+  };
+  await expect(
+    cleanupLegacyLinkConnectionsOnline({
+      ...options,
+      async drainDisabledConnections() {
+        throw new Error("worker did not settle");
+      },
+    }),
+  ).rejects.toThrow("worker did not settle");
+  expect(f.store.resolve("old-local")?.meta?.linkCleanupDisabled).toBe(true);
+  await expect(
+    cleanupLegacyLinkConnectionsOnline({
+      ...options,
+      async drainDisabledConnections(entries) {
+        expect(entries.map((entry) => entry.id)).toEqual(["old-local"]);
+      },
+    }),
+  ).resolves.toMatchObject({ removed: [{ id: "old-local" }] });
 });
 
 test("unreadable layers and missing operation roots fail without deleting credentials", () => {
