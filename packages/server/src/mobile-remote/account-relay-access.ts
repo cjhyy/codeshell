@@ -29,6 +29,7 @@ function requestToken(request: IncomingMessage): string | undefined {
 export interface AccountRelayBinding {
   authorizationKind: "passkey-remote";
   sourceKind: "browser" | "device";
+  clientKind?: "native-app";
   sourceHostId?: string;
   authorizationId: string;
   accountId: string;
@@ -66,11 +67,13 @@ interface AccountPrincipal {
 
 interface AccountAccess {
   principal: AccountPrincipal;
+  clientKind?: "native-app";
   expiresAt: number;
   timer: ReturnType<typeof setTimeout>;
 }
 
 export interface CapturedAccountRelayAccess {
+  clientKind?: "native-app";
   deviceId: string;
   isAuthorized: () => boolean;
   /** Existing owner-scoped capabilities follow fresh grants for the same UV authority. */
@@ -164,7 +167,7 @@ export class AccountRelayAccessGate {
     );
   }
 
-  async exchange(handoff: string) {
+  async exchange(handoff: string, clientKind?: "native-app") {
     const provider = this.provider;
     const generation = this.generation;
     const digest = createHash("sha256").update(handoff).digest("hex");
@@ -187,6 +190,7 @@ export class AccountRelayAccessGate {
         !binding ||
         typeof binding !== "object" ||
         binding.authorizationKind !== "passkey-remote" ||
+        binding.clientKind !== clientKind ||
         !["browser", "device"].includes(binding.sourceKind) ||
         (binding.sourceKind === "device" &&
           (typeof binding.sourceHostId !== "string" ||
@@ -231,6 +235,7 @@ export class AccountRelayAccessGate {
         binding.environmentId,
         binding.sourceKind,
         binding.sourceHostId ?? null,
+        binding.clientKind ?? null,
       ]);
       let principal = this.principals.get(key);
       if (
@@ -266,6 +271,7 @@ export class AccountRelayAccessGate {
       principal.tokens.add(hostAccessToken);
       this.grants.set(hostAccessToken, {
         principal,
+        clientKind,
         expiresAt,
         timer,
       });
@@ -283,11 +289,20 @@ export class AccountRelayAccessGate {
     }
   }
 
-  capture(request: IncomingMessage): CapturedAccountRelayAccess | undefined {
+  capture(
+    request: IncomingMessage,
+    clientKind?: "native-app",
+  ): CapturedAccountRelayAccess | undefined {
+    if (
+      clientKind &&
+      (request.headers.cookie !== undefined ||
+        request.headers["x-codeshell-host-access"] === undefined)
+    )
+      return;
     const token = requestToken(request);
     if (!token) return;
     const grant = this.grants.get(token);
-    if (!grant) return;
+    if (!grant || grant.clientKind !== clientKind) return;
     const isAuthorized = () =>
       this.principalCurrent(grant.principal) &&
       this.grants.get(token) === grant &&
@@ -298,6 +313,7 @@ export class AccountRelayAccessGate {
       return;
     }
     return {
+      ...(grant.clientKind ? { clientKind: grant.clientKind } : {}),
       deviceId: grant.principal.deviceId,
       isAuthorized,
       isCapabilityAuthorized: () => this.principalCurrent(grant.principal),
@@ -312,6 +328,7 @@ export class AccountRelayAccessGate {
     const grant = token && this.grants.get(token);
     if (!access || !grant || !access.isAuthorized()) return;
     return {
+      ...(grant.clientKind ? { clientKind: grant.clientKind } : {}),
       deviceId: grant.principal.deviceId,
       secretHash: grant.principal.secretHash,
       expiresAt: grant.expiresAt,
@@ -321,9 +338,10 @@ export class AccountRelayAccessGate {
     };
   }
 
-  revokeRequest(request: IncomingMessage): void {
+  revokeRequest(request: IncomingMessage, clientKind?: "native-app"): void {
     const token = requestToken(request);
-    if (token && this.capture(request)) this.retirePrincipal(this.grants.get(token)!.principal);
+    if (token && this.capture(request, clientKind))
+      this.retirePrincipal(this.grants.get(token)!.principal);
   }
 
   async projects(access: CapturedAccountRelayAccess) {

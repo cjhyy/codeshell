@@ -14,6 +14,7 @@ import type { MobileSessionMeta } from "@cjhyy/code-shell-core";
 export type PhoneApp = Pick<
   RemoteApp,
   | "status"
+  | "accountAccessRequired"
   | "deviceName"
   | "chat"
   | "sessions"
@@ -33,6 +34,7 @@ export type PhoneApp = Pick<
   | "approvals"
   | "logout"
   | "reconnectNow"
+  | "mobilePush"
   | "refreshSessions"
   | "newSession"
   | "selectSession"

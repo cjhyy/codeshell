@@ -13,6 +13,16 @@ import { createHubSkills } from "../hub/skills-management.js";
 import type { TrustedDeviceStore } from "../mobile-remote/trusted-device-store.js";
 import type { TrustedDevicePublic } from "../mobile-remote/types.js";
 import { createSessionHttpResponses } from "../session-http-responses.js";
+import {
+  isOpaquePanelEntry,
+  isPanelRoute,
+  isPhonePanelEntryPage,
+  isPhonePanelRelayRoute,
+  PANEL_ENTRY_API,
+  PHONE_PANEL_ENTRY_HEADER,
+  PHONE_PANEL_OPENED_HEADER,
+  PHONE_PANEL_RELAY_TTL,
+} from "./phone-panel-relay.js";
 
 const COOKIE = "cs_desktop_session";
 const SESSION_TTL = 30 * 60_000;
@@ -20,13 +30,6 @@ const MAX_SESSIONS = 512;
 const MAX_WORKSPACES = 32;
 const PANEL_TICKET_TTL = 30_000;
 const MAX_PANEL_TICKETS = 128;
-const PANEL_ENTRIES = "/api/v1/desktop/panel-entry";
-const PANEL_PATH = "/api/v1/panels";
-
-function isPanelRoute(method: string | undefined, path: string): boolean {
-  return (method === "GET" && path === PANEL_PATH) || path.startsWith(PANEL_PATH + "/runtime/");
-}
-
 export interface DesktopWebRequestContext {
   deviceId: string;
   sessionId: string;
@@ -76,6 +79,12 @@ export interface DesktopWebApiOptions {
 }
 
 export interface DesktopWebHttpApi {
+  /** Account relay may admit a Panel page without giving its WebView the native credential. */
+  captureRelayPanel?: (
+    request: IncomingMessage,
+    response: ServerResponse,
+    baseUrl: string,
+  ) => { deviceId: string; isAuthorized: () => boolean } | undefined;
   /**
    * Optional independent authorization for GET/HEAD Panel assets and rendered
    * .html file previews. A handler may
@@ -95,6 +104,7 @@ export interface DesktopWebHttpApi {
       isCapabilityAuthorized?: () => boolean;
       /** Account handoffs may authenticate only their own short-lived device. */
       accessDeviceId?: string;
+      nativeAccountRelay?: boolean;
     },
   ) => Promise<boolean>;
   /** Reopen after RemoteHostManager.stop(), without reviving previous cookies. */
@@ -108,6 +118,7 @@ interface BrowserSession {
   deviceId: string;
   expiresAt: number;
   panelWorkspace?: string;
+  relayAccess?: () => boolean;
 }
 
 interface RequestIdentity {
@@ -232,7 +243,7 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
   const sessions = new Map<string, BrowserSession>();
   const panelTickets = new Map<
     string,
-    { deviceId: string; workspace: string; expiresAt: number }
+    { deviceId: string; workspace: string; expiresAt: number; relayAccess?: () => boolean }
   >();
   const responses = createSessionHttpResponses();
   const identities = new WeakMap<IncomingMessage, RequestIdentity>();
@@ -266,7 +277,7 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
     if (closed || !token) return;
     const session = sessions.get(token);
     if (!session) return;
-    if (session.expiresAt <= now()) {
+    if (session.expiresAt <= now() || session.relayAccess?.() === false) {
       dropSession(token);
       return;
     }
@@ -417,14 +428,20 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
     };
   }
 
-  function setCookie(response: ServerResponse, token: string, secure: boolean): void {
+  function setCookie(
+    response: ServerResponse,
+    token: string,
+    secure: boolean,
+    lifetime = ttl,
+  ): void {
     response.setHeader(
       "set-cookie",
-      `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${token ? Math.floor(ttl / 1000) : 0}${secure ? "; Secure" : ""}`,
+      `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${token ? Math.floor(lifetime / 1000) : 0}${secure ? "; Secure" : ""}`,
     );
   }
 
-  function createSession(deviceId: string, panelWorkspace?: string) {
+  function createSession(deviceId: string, panelWorkspace?: string, relayAccess?: () => boolean) {
+    const lifetime = relayAccess ? Math.min(ttl, PHONE_PANEL_RELAY_TTL) : ttl;
     for (const [key, session] of sessions) if (session.expiresAt <= now()) dropSession(key);
     const own = [...sessions].filter(
       ([, session]) =>
@@ -438,11 +455,12 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
     const session: BrowserSession = {
       id: randomUUID(),
       deviceId,
-      expiresAt: now() + ttl,
+      expiresAt: now() + lifetime,
+      relayAccess,
       ...(panelWorkspace ? { panelWorkspace } : {}),
     };
     sessions.set(token, session);
-    return { token, session };
+    return { token, session, lifetime };
   }
 
   return {
@@ -466,6 +484,38 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
       workspaces.clear();
       await Promise.allSettled([...entries.map((entry) => entry.close()), options.onClose?.()]);
     },
+    captureRelayPanel(request, response, baseUrl) {
+      if (closed || !isPhonePanelRelayRoute(request)) return;
+      try {
+        if (sameOrigin(request, baseUrl).protocol !== "https:") return;
+      } catch {
+        return;
+      }
+      const ticket = request.headers[PHONE_PANEL_ENTRY_HEADER];
+      let token = cookieToken(request);
+      if (ticket !== undefined) {
+        if (!isPhonePanelEntryPage(request) || !isOpaquePanelEntry(ticket)) return;
+        const grant = panelTickets.get(ticket);
+        if (
+          !grant?.relayAccess ||
+          grant.expiresAt <= now() ||
+          !grant.relayAccess() ||
+          !options.devices.isEphemeralDevice(grant.deviceId)
+        )
+          return;
+        panelTickets.delete(ticket);
+        const opened = createSession(grant.deviceId, grant.workspace, grant.relayAccess);
+        token = opened.token;
+        setCookie(response, token, true, opened.lifetime);
+        response.setHeader(PHONE_PANEL_OPENED_HEADER, "1");
+      }
+      const scoped = principal(token)?.session;
+      if (!scoped?.relayAccess || !scoped.panelWorkspace) return;
+      return {
+        deviceId: scoped.deviceId,
+        isAuthorized: () => principal(token)?.session === scoped,
+      };
+    },
     handleCapabilityAsset: handleFilePreview,
     async handle(request, response, context) {
       const url = new URL(request.url ?? "/", "http://localhost");
@@ -485,7 +535,7 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
         const origin = sameOrigin(request, context.baseUrl);
         const secure = origin.protocol === "https:";
         const token = cookieToken(request);
-        if (request.method === "POST" && url.pathname === PANEL_ENTRIES) {
+        if (request.method === "POST" && url.pathname === PANEL_ENTRY_API) {
           const input = await credentials(request);
           const device = options.devices.authenticate(input.deviceId, input.secretHash);
           if (
@@ -510,21 +560,26 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
           if (panelTickets.size >= MAX_PANEL_TICKETS)
             throw new HubConfigurationError(429, "同时打开的面板过多，请稍后重试。");
           const ticket = randomBytes(32).toString("base64url");
+          const relayAccess = context.nativeAccountRelay ? context.isAccessAuthorized : undefined;
           panelTickets.set(ticket, {
             deviceId: device.id,
             workspace,
             expiresAt: now() + PANEL_TICKET_TTL,
+            relayAccess,
           });
+          // The outer relay records the same one-use ticket and strips this private header.
+          if (relayAccess) response.setHeader(PHONE_PANEL_ENTRY_HEADER, ticket);
           json(response, 200, { ticket });
           return true;
         }
-        if (request.method === "POST" && url.pathname === PANEL_ENTRIES + "/consume") {
+        if (request.method === "POST" && url.pathname === PANEL_ENTRY_API + "/consume") {
           const { ticket } = await readJsonObject(request);
-          if (typeof ticket !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(ticket))
+          if (!isOpaquePanelEntry(ticket))
             throw new HubConfigurationError(401, "面板入口已失效，请重新打开。");
           const grant = panelTickets.get(ticket);
           if (
             !grant ||
+            grant.relayAccess !== undefined ||
             grant.expiresAt <= now() ||
             closed ||
             generation !== requestGeneration ||

@@ -1,5 +1,6 @@
 import type { PhoneMessageKey, PhoneTranslate } from "./phone-messages";
 import { PhoneLanguageControl, usePhoneLanguage } from "./phone-language";
+import { MobilePushSettings, useNotificationOpen } from "./MobilePushSettings";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -59,6 +60,7 @@ export function RemoteScreen({
   onDisconnect: (reason?: string) => void;
 }) {
   const app = useRemoteApp({ sessionCatalog: "all" });
+  useNotificationOpen(app.reauthenticate ?? app.reconnectNow);
   return <PhoneWorkspace app={app} origin={origin} onDisconnect={onDisconnect} />;
 }
 
@@ -129,10 +131,27 @@ function PhoneWorkspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [app.status]);
 
-  const logout = () => {
+  const [disconnectError, setDisconnectError] = useState("");
+  const logout = async () => {
+    if (app.mobilePush && !(await app.mobilePush.update(null))) {
+      setDisconnectError(t("pushDisconnectFailed"));
+      return;
+    }
     app.logout();
     onDisconnect();
   };
+
+  if (app.accountAccessRequired) {
+    return (
+      <View style={[ui.screen, styles.center, { paddingTop: insets.top }]}>
+        <Text style={ui.title}>{t("relayExpired")}</Text>
+        <Text style={[ui.muted, styles.centerText]}>{t("relayReconnect")}</Text>
+        <Pressable style={ui.button} onPress={() => onDisconnect()}>
+          <Text style={ui.buttonText}>{t("backToConnect")}</Text>
+        </Pressable>
+      </View>
+    );
+  }
 
   if (app.status === "unpaired") {
     return (
@@ -165,6 +184,15 @@ function PhoneWorkspace({
           <PhonePanelBrowser key={origin} origin={origin} workspace={app.activeCwd ?? undefined} />
         </View>
       ) : null}
+      {origin && (
+        <MobilePushSettings
+          push={app.mobilePush}
+          online={app.status === "online"}
+          visible={view === "sessions"}
+          origin={origin}
+        />
+      )}
+      {disconnectError ? <Text style={styles.notice}>{disconnectError}</Text> : null}
       {app.notice ? <Text style={styles.notice}>{app.notice}</Text> : null}
       {view === "sessions" ? (
         <SessionList

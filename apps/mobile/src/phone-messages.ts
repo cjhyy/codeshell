@@ -1,6 +1,52 @@
 import type { UILanguage } from "@codeshell/web/lib/uiLanguage";
 
 const messages = {
+  relayExpired: ["账号中继授权已结束", "Account relay access expired"],
+  relayReconnect: [
+    "回到连接页，在账号电脑列表里用 Passkey 获取新的 App 连接链接。",
+    "Return to the connection page and use your passkey to get a new app connection link from your account's computer list.",
+  ],
+  backToConnect: ["回到连接页", "Back to connection"],
+  pushDisconnectFailed: [
+    "关闭后台通知失败，请重连后再断开。",
+    "Could not disable background notifications. Reconnect before disconnecting.",
+  ],
+  pushRefreshFailed: [
+    "通知地址更新失败，请重连后再试。",
+    "Could not update the notification address. Reconnect to try again.",
+  ],
+  pushPermissionSyncFailed: [
+    "无法同步系统通知权限，请重连。",
+    "Could not sync system notification permissions. Reconnect to try again.",
+  ],
+  pushAddressUnavailable: [
+    "无法读取设备通知地址。",
+    "Could not read the device notification address.",
+  ],
+  pushDisableFailed: [
+    "关闭失败，请重连后再试。",
+    "Could not disable notifications. Reconnect to try again.",
+  ],
+  pushTitle: ["审批与提醒", "Approvals and reminders"],
+  pushPermissionDisabled: [
+    "系统通知权限未开启，可以在系统设置中更改。",
+    "Allow notifications in your system settings.",
+  ],
+  pushRegisterFailed: [
+    "这台电脑未能登记设备通知地址。",
+    "This computer could not register the notification address.",
+  ],
+  pushSetupFailed: [
+    "后台通知设置失败，请检查设备和推送配置。",
+    "Could not set up background notifications. Check the device and push configuration.",
+  ],
+  pushUpdating: ["正在更新后台通知…", "Updating background notifications…"],
+  pushOn: ["审批与提醒通知 · 已开启", "Approvals and reminders · On"],
+  pushOff: ["审批与提醒通知 · 已关闭", "Approvals and reminders · Off"],
+  pushUnsupported: [
+    "当前连接不支持后台通知",
+    "Background notifications are unavailable for this connection",
+  ],
   panels: ["面板", "Panels"],
   panelOpenFailed: [
     "无法打开这台电脑的面板，请确认电脑已更新并重新连接。",
@@ -14,8 +60,8 @@ const messages = {
     "The previous connection could not be removed. You can choose a computer again.",
   ],
   invalidPairing: [
-    "请使用桌面端「手机遥控」生成的配对链接。公网地址需要 HTTPS。",
-    "Use a pairing link from Mobile Remote on the desktop. Public addresses require HTTPS.",
+    "请使用桌面配对链接或账号页生成的 App 连接链接。公网地址需要 HTTPS。",
+    "Use a desktop pairing link or an app connection link from your account. Public addresses require HTTPS.",
   ],
   noCamera: [
     "没有相机权限，可以改为粘贴配对链接。",
@@ -46,13 +92,16 @@ const messages = {
     "Explore sample conversations and approvals without pairing.",
   ],
   demoStart: ["体验本地演示", "Try the local demo"],
-  pasteAddress: ["或粘贴配对链接 / 电脑地址", "Or paste a pairing link or computer address"],
+  pasteAddress: [
+    "或粘贴配对链接、App 连接链接或电脑地址",
+    "Or paste a pairing link, app connection link, or computer address",
+  ],
   pairingLink: ["配对链接", "Pairing link"],
   connect: ["连接", "Connect"],
   otherNetwork: ["电脑在其他网络？", "Computer on another network?"],
   relayInstructions: [
-    "在浏览器登录同一账号，用 Passkey 连接已开启中继的电脑。",
-    "Sign in to the same account in your browser, then use your passkey to connect to a computer with relay enabled.",
+    "在浏览器登录同一账号，选择已开启中继的电脑，用 Passkey 生成 App 连接链接。复制链接后回到此页粘贴。",
+    "Sign in to the same account in your browser, choose a computer with relay enabled, and use your passkey to generate an app connection link. Paste that link here.",
   ],
   openBrowserFailed: [
     "无法打开浏览器，请访问 codeshell.site/app。",

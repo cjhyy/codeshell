@@ -1,4 +1,5 @@
 import { useRuntimeModelCatalog } from "./useRuntimeModelCatalog.js";
+import { useRemotePush, type RemotePushSettings } from "./useRemotePush.js";
 import { PATH_SCOPED, roomApprovalCard, useRoomApprovalReview } from "./roomApprovalReview.js";
 import { useRemoteGoalControls } from "./useRemoteGoalControls.js";
 import { RemoteTerminalChannel } from "./remoteTerminalChannel.js";
@@ -139,6 +140,8 @@ export interface PendingApproval {
 }
 
 export interface RemoteApp {
+  reauthenticate?: () => void;
+  mobilePush?: RemotePushSettings;
   status: ConnStatus;
   accessRequired?: boolean;
   accountAccessRequired?: boolean;
@@ -434,6 +437,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       ) => boolean)
     | null
   >(null);
+  const { settings: mobilePush, observe: observePush, cancel: cancelPush } = useRemotePush(sendRef);
   const {
     observe: observeRoomReview,
     close: closeRoomReview,
@@ -1122,6 +1126,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const onServerEvent = useCallback(
     (event: MobileServerEvent) => {
       streamBatcher.flush();
+      if (observePush(event)) return;
       if (terminal.accept(event)) return;
       const unsent = unsentCreatedSessionRef.current;
       const source = unsent ?? replacementSourceRef.current;
@@ -2128,6 +2133,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       clearSessionCatalog,
       observeRoomAttention,
       observeRoomReview,
+      observePush,
       observeSubagents,
       roomPager,
       rememberRoomMessages,
@@ -2325,6 +2331,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     onRawLine,
     onResyncNeeded: requestActiveResync,
   });
+  useEffect(() => cancelPush, [socket.connectionGeneration, cancelPush]);
   sendRef.current = socket.send;
   useEffect(() => {
     if (socket.status !== "online") closeRoomReview();
@@ -3397,6 +3404,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     resumeTurnQueue,
     clearTurnQueue,
     status: socket.status,
+    reauthenticate: socket.reauthenticate,
+    mobilePush: socket.status === "online" ? mobilePush : undefined,
     emptySessionReplacement,
     retryEmptySessionReplacement,
     accessRequired: socket.accessRequired,

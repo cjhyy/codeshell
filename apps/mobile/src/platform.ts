@@ -10,6 +10,7 @@
  * Credentials are namespaced by Host origin, so pairing a second computer never
  * presents the first computer's device secret.
  */
+import { NativeAccountRelay } from "./account-relay";
 import { hostStorageKey, parseHostInput, type HostTarget } from "./host-target";
 import { AppState, Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -78,9 +79,12 @@ class HydratedStore implements RemoteKeyValueStore {
   }
 }
 
-export async function loadLastHost(): Promise<string | null> {
+export async function loadLastHost(): Promise<HostTarget | null> {
   const saved = await AsyncStorage.getItem(LAST_HOST_KEY);
-  return saved ? (parseHostInput(saved)?.origin ?? null) : null;
+  if (!saved) return null;
+  if (!saved.startsWith("relay:")) return parseHostInput(saved);
+  const target = parseHostInput(saved.slice("relay:".length));
+  return target?.origin.startsWith("https:") ? { origin: target.origin, accountRelay: {} } : null;
 }
 
 export async function forgetLastHost(): Promise<void> {
@@ -91,13 +95,29 @@ export async function forgetLastHost(): Promise<void> {
 export async function installHostPlatform(target: HostTarget): Promise<void> {
   const store = new HydratedStore(target.origin);
   await store.hydrate();
-  await AsyncStorage.setItem(LAST_HOST_KEY, target.origin);
+  let account: NativeAccountRelay | undefined;
+  if (target.accountRelay) {
+    if (!secureStoreUsable) throw new Error("请在 CodeShell App 中打开此账号连接。");
+    const key = hostStorageKey(target.origin, "accountRelay");
+    account = new NativeAccountRelay(target.origin, {
+      read: () => SecureStore.getItemAsync(key),
+      save: (value) => SecureStore.setItemAsync(key, value),
+      clear: () => SecureStore.deleteItemAsync(key),
+    });
+    await account.initialize(target.accountRelay.ticket);
+  }
+  await AsyncStorage.setItem(LAST_HOST_KEY, account ? `relay:${target.origin}` : target.origin);
   let pairingToken = target.pairingToken ?? null;
 
   const platform: RemotePlatform = {
     hostOrigin: () => target.origin,
-    // The account relay bootstrap is cookie/page based; the app pairs directly.
-    accountRelay: () => false,
+    accountRelay: () => !!account,
+    ...(account
+      ? {
+          nativeAccountRelay: account,
+          openWebSocket: account.openWebSocket.bind(account),
+        }
+      : {}),
     storage: () => store,
     isHidden: () => AppState.currentState === "background",
     subscribeLifecycle(handlers) {
@@ -124,8 +144,9 @@ export async function installHostPlatform(target: HostTarget): Promise<void> {
     clearPairingToken: () => {
       pairingToken = null;
     },
-    fetch: (input, init) =>
-      globalThis.fetch(typeof input === "string" ? hostUrl(input) : input, init),
+    fetch:
+      account?.fetch ??
+      ((input, init) => globalThis.fetch(typeof input === "string" ? hostUrl(input) : input, init)),
     describeDevice: () =>
       [Device.modelName ?? Device.osName ?? "Phone", "CodeShell App"].filter(Boolean).join(" · "),
     legacyPlatform: () => "",

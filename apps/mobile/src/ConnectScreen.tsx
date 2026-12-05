@@ -29,6 +29,7 @@ export function ConnectScreen({
       return;
     }
     setError(undefined);
+    setText("");
     onConnect(target);
   };
 

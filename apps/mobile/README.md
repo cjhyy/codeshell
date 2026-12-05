@@ -9,9 +9,20 @@ the platform glue (`src/platform.ts`) live here.
 Version 1.0.1. LAN pairing, session list, history, new chat,
 streamed replies, tool cards, approvals / AskUser options, stop, reconnect and
 resume after restart. Add images from Photos or Files. Each turn supports up to
-four images, with a 10 MiB limit per image and a 20 MiB total. Assistant replies render Markdown with selectable text, code blocks, and tables.
-Open Claude Code and Codex transcripts by project. You can review a read-only transcript, confirm takeover, and continue in the original CLI session.
-In-app relay, push notifications, and Panels remain in the mobile roadmap. The connection screen can open the account workbench in the system browser for Passkey-based relay.
+four images, with a 10 MiB limit per image and a 20 MiB total. Assistant replies
+render Markdown with selectable text, code blocks, and tables. Open Claude Code
+and Codex transcripts by project, confirm takeover, and continue in the
+original CLI session. Choose Chinese, English, or the system language.
+
+To connect across networks, generate an App connection link with a passkey from
+the account computer list and paste it into the phone. Open installed,
+Web-compatible workspace Panels in the App over LAN or account relay.
+
+## Approval and reminder notifications
+
+On an enrolled Host, use the switch on the phone's session list to receive generic background notices. The phone registers its native token after OS permission and pairing. Tapping a notice authenticates the active Host connection before refreshing. The switch is unavailable when the Host has no push gateway. The Host operator provisions the gateway origin and its private credential file. [Gateway setup](https://github.com/cjhyy/codeshell-services/blob/main/docs/mobile-push.md)
+
+For native Android distribution, set `CODESHELL_ANDROID_GOOGLE_SERVICES_FILE` to the Firebase client JSON for `com.cjhyy.codeshell.mobile`. The APNs entitlement defaults to production for TestFlight and distribution. Set `CODESHELL_APNS_ENVIRONMENT=sandbox` for development signing with an APNs-enabled provisioning profile.
 
 ## Layout
 
@@ -68,4 +79,4 @@ To exercise the offline demo, export the web platform and serve the exported dir
 
 Use `npm ci`, run the typecheck, then `npx expo export --platform ios --platform android` for the release bundles. Inspect the generated native permissions with `npx expo config --type introspect`. For an installable build use the existing bundle identifiers in app.json and the publisher's signing account. On a phone, check local-network permission, QR scanning, manual entry after denying camera, relaunch after pairing, switching an offline Host, and opening the account workbench in the system browser. Signing and store submission are separate from the bundle export.
 
-The 1.0.1 candidate uses build 3 on both platforms. Generate the Android and iOS projects with `npx expo prebuild --no-install` in a clean checkout. The production Android manifest removes microphone, shared storage, system overlay and vibration permissions. iOS declares camera and local network usage. For store review, tap **体验本地演示** on the connection screen. Open **确认活动海报** to allow or reject a sample approval, or start a **新对话** to send a message and stop the simulated reply. **退出演示** clears the sample workspace. The demo works offline without an account, camera access, or a paired computer. To review a live connection, pair with a Desktop Host on the same Wi-Fi using its one-time QR code or pairing link. Account-based remote access opens the official workbench in the system browser and requires a registered computer and a Passkey.
+The 1.0.1 candidate uses build 3 on both platforms. Generate the Android and iOS projects with `npx expo prebuild --no-install` in a clean checkout. The production Android manifest removes microphone, shared storage, system overlay and vibration permissions. iOS declares camera and local network usage. For store review, tap **体验本地演示** on the connection screen. Open **确认活动海报** to allow or reject a sample approval, or start a **新对话** to send a message and stop the simulated reply. **退出演示** clears the sample workspace. The demo works offline without an account, camera access, or a paired computer. To review a live connection, pair with a Desktop Host on the same Wi-Fi using its one-time QR code or pairing link. For account relay, sign in to the official computer list in the system browser, choose a registered computer with remote access enabled, and use a Passkey to generate an App connection link. Copy the one-use link and paste it into the App within one minute. The App renews the connection while the approved account session remains valid.

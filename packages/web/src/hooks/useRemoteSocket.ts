@@ -41,6 +41,7 @@ export interface RemoteSocket {
   logout: () => void;
   /** Skip the backoff wait and reconnect now (the "立即重连" action). No-op once stopped. */
   reconnectNow: () => void;
+  reauthenticate: () => void;
 }
 
 export interface RemoteSocketHandlers {
@@ -70,7 +71,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
   const retryRef = useRef(0);
   const closedByUs = useRef(false);
   const stopSocket = useRef<(() => void) | undefined>(undefined);
-  const reconnectRef = useRef<(() => void) | undefined>(undefined);
+  const reconnectRef = useRef<((reauthenticate?: boolean) => void) | undefined>(undefined);
   const statusRef = useRef<ConnStatus>(status);
   statusRef.current = status;
   // Keep latest handlers without retriggering the connect effect.
@@ -160,9 +161,10 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
     };
 
     /** Force an immediate reconnect (network back / tab visible again). */
-    const reconnectNow = (): void => {
+    const reconnectNow = (reauthenticate = false): void => {
       if (closedByUs.current) return;
       if (accountSession && accountExpiresAt <= Date.now() + 30_000) accountRenewalRequired = true;
+      if (reauthenticate && wsRef.current) retire(wsRef.current, false);
       const ws = wsRef.current;
       if (
         !accountRenewalRequired &&
@@ -221,7 +223,14 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
       // A proactive renewal keeps the old socket usable until its replacement
       // credential is ready. Reconnection then uses the existing read-only resync.
       if (wsRef.current) retire(wsRef.current, false);
-      const ws = new WebSocket(hostWebSocketUrl());
+      let ws: WebSocket;
+      try {
+        const url = hostWebSocketUrl();
+        ws = remotePlatform().openWebSocket?.(url) ?? new WebSocket(url);
+      } catch {
+        scheduleReconnect();
+        return;
+      }
       let pairingFallback: { token: string; name: string; secretHash: string } | undefined;
       const clearPairingUrl = () => remotePlatform().clearPairingToken();
       wsRef.current = ws;
@@ -440,6 +449,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
     };
   }, []);
 
+  const reauthenticate = useCallback(() => reconnectRef.current?.(true), []);
   const reconnectNow = useCallback(() => reconnectRef.current?.(), []);
 
   return {
@@ -453,5 +463,6 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
     send,
     logout,
     reconnectNow,
+    reauthenticate,
   };
 }
