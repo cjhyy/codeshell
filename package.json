@@ -83,6 +83,7 @@
     "node-pty@1.1.0": "patches/node-pty@1.1.0.patch"
   },
   "overrides": {
+    "builder-util-runtime": "9.7.1",
     "react": "19.2.6",
     "proxy-addr": "2.0.8",
     "tar": "8.1.2"

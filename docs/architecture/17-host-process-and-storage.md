@@ -332,6 +332,8 @@ Electron 45 废弃了同步的 `safeStorage` 接口。0.12 的 Desktop 凭据路
 
 **把系统门槛送到旧客户端。** 0.11 的 `electron-updater@6.8.3` 在提示更新前把清单顶层的 `minimumSystemVersion` 与 `os.release()` 比较。缺字段会放行，非法 semver 会告警后放行。builder 25 和本次核对的 26.18.1 都只用 `mac.minimumSystemVersion` 设置 App 的最低版本，须另行生成清单字段。[旧更新器比较逻辑](https://github.com/electron-userland/electron-builder/blob/electron-updater%406.8.3/packages/electron-updater/src/AppUpdater.ts)
 
+兼容性测试继续加载 `electron-updater@6.8.3` 的更新器和渠道选择代码，Release 清单从本地夹具读取。仓库统一使用 `builder-util-runtime@9.7.1`，旧版测试别名也使用这一运行时。[上游安全公告](https://github.com/advisories/GHSA-p2f4-r6v6-j797)
+
 1. 在 Desktop 打包配置设置 `build.mac.minimumSystemVersion = "13.5"`。mac 任务打包后校验 arm64、x64 两个 App 的 `LSMinimumSystemVersion` 均为 `13.5`，并核对随包运行时和原生模块的部署目标。
 2. 在双架构 ZIP 和更新清单都已生成、上传 Actions 工件之前，解析 `latest-mac.yml`，幂等写入顶层字段 `minimumSystemVersion: "22.6.0"`。校验重新读取的值、目标版本、两个架构的 ZIP 文件名和 SHA-512。缺失、重复或不匹配即停止发布。Windows/Linux 清单沿用自己的平台规则。用旧客户端的 6.8.3 回归边界：本次单独调用其比较函数，门槛为 `22.6.0` 时，Darwin 21.6.0、22.5.0 均被拦截，22.6.0、23.0.0 均放行；非法值会放行。
 3. 正常发布和恢复发布共用上述清单校验。恢复流程在 `collectReleaseAssets` 中检验原始工件，只对 0.12 这条升级线及后继适用版本启用新规则，仍可恢复旧标签。如果未来上传独立的 `rc-mac.yml`，两条发布流程的白名单和校验须同时覆盖它。[发布工作流](../../.github/workflows/release.yml) · [恢复工件校验](../../scripts/validate-release-recovery.cjs)
