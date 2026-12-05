@@ -1,3 +1,5 @@
+import { PersonaFields, pendingPersonaWrites } from "./PersonaFields";
+import type { PetPersonaEditorData } from "../../../preload/pet-api";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -13,6 +15,7 @@ import { useToast } from "../../ui/ToastProvider";
 import { DelegatedPermissionCard } from "./DelegatedPermissionCard";
 import {
   petPersonalizationFromSettings,
+  petPersonaSettingValue,
   petPersonalizationSettingsPatch,
   type PetPersonalization,
 } from "../../../shared/pet-settings";
@@ -39,7 +42,8 @@ function personalizationDraft(value: PetPersonalization): PetPersonalizationDraf
   };
 }
 
-function PetPersonalizationForm() {
+function PetPersonalizationForm({ appearance }: { appearance?: string }) {
+  const [persona, setPersona] = useState<PetPersonaEditorData | null>(null);
   const { t } = useT();
   const toast = useToast();
   const [draft, setDraft] = useState<PetPersonalizationDraft>(EMPTY_PERSONALIZATION);
@@ -75,12 +79,13 @@ function PetPersonalizationForm() {
     setLoadState("loading");
     setLoadError("");
     try {
-      await personalizationWrites;
+      await Promise.all([personalizationWrites, pendingPersonaWrites()]);
       const settings = await window.codeshell.getSettings("user");
       if (!alive.current || generation !== loadGeneration.current) return;
       const next = personalizationDraft(petPersonalizationFromSettings(settings));
       draftRef.current = next;
       setDraft(next);
+      setPersona(window.codeshell.pet.personaEditor?.(petPersonaSettingValue(settings)) ?? null);
       setLoadState("ready");
     } catch (cause) {
       if (!alive.current || generation !== loadGeneration.current) return;
@@ -134,6 +139,9 @@ function PetPersonalizationForm() {
               {t("ext.common.retry")}
             </Button>
           </div>
+        )}
+        {loadState === "ready" && persona && (
+          <PersonaFields initial={persona} appearance={appearance} />
         )}
         <div className="grid gap-2">
           <Label htmlFor="pet-response-language">{t("pet.settings.responseLanguageLabel")}</Label>
@@ -217,6 +225,7 @@ function PetPersonalizationForm() {
 }
 
 export interface ConversationSectionProps {
+  appearance?: string;
   activeModelKey: string | null;
   modelOptions: ModelOption[];
   hasModelOverride: boolean;
@@ -226,6 +235,7 @@ export interface ConversationSectionProps {
 
 /** 对话: Mimi's manager-chat model, delegated-work permissions and personalization. */
 export function ConversationSection({
+  appearance,
   activeModelKey,
   modelOptions,
   hasModelOverride,
@@ -268,7 +278,7 @@ export function ConversationSection({
         </CardContent>
       </Card>
       <DelegatedPermissionCard />
-      <PetPersonalizationForm />
+      <PetPersonalizationForm appearance={appearance} />
     </>
   );
 }

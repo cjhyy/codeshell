@@ -292,7 +292,7 @@ const DEFAULT_ATOMS: Record<string, AtomSpec> = {
     [{ at: 0 }, { at: 0.4, dx: 6, rotate: 4 }, { at: 0.6, dx: 6, rotate: 4 }, { at: 1 }],
     fixed(1200),
   ),
-  keycaps: emit("keycap", 3, 0.08, 700, "contact", { every: 600 }),
+  keycaps: emit("keycap", 2, 0.06, 520, "body", { every: 600 }),
   notes: emit("note", 2, 0.05, 1200, "body", { every: 1500 }),
   dust: emit("dust", 6, 0.08, 500, "feet", { beat: "land" }),
   sparks: emit("spark", 8, 0.2, 450, "contact"),
@@ -425,7 +425,7 @@ const DEFAULT_RULES: RuleSpec[] = [
       action: "key",
     },
   ),
-  R("perform", "scroll", "look bob@during scroll-trail@during scan@during" + RUN, {
+  R("perform", "scroll", "look scroll-trail@during scan@during" + RUN, {
     action: "scroll",
   }),
   R("perform", "drag", "fly lean-into-move@during drag-path@during dust@arrive" + RUN, {
@@ -466,7 +466,7 @@ const DEFAULT_RULES: RuleSpec[] = [
 export const DEFAULT_MOTION_PROFILE: MotionProfile = {
   personality: { exaggeration: 0.5 },
   timing: {
-    travelMinMs: 480,
+    travelMinMs: 160,
     travelMaxMs: 800,
     msPerPoint: 0.75,
     performMs: 600,

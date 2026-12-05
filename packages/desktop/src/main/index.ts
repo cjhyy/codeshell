@@ -585,12 +585,14 @@ async function createWindow(): Promise<BrowserWindow> {
       }
     });
     await mimiRuntime.start(bridge, loadRenderer, {
+      appearance: mimiShell.appearance,
       externalRuntime,
       imGatewayService,
       nativeMimiScheduler,
       mainWindows,
       appRendererNavigation,
       mobileOrchestrator,
+      mobileRemote,
       pendingMobileApprovals,
       taskInboxService,
       markSessionTaskDirty,
@@ -797,6 +799,8 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
         }
         const notification = automationLifecycleNotification(event);
         if (!notification) return;
+        if (notification.deliveryKey)
+          mobileRemote.notifyPairedPhones("reminder", notification.deliveryKey);
         await publishGatewayControlEvent(notification);
         desktopNotifications.notifyMissedAutomation(desktopNotifier, notification, event);
       },
@@ -1195,7 +1199,9 @@ taskInboxDisposers.push(
     bridge: () => bridge,
   }),
 );
-backgroundWork.registerBackgroundWorkIpc(ipcMain, mainWindows, () => bridge, { hosted: () => externalRuntime.control?.hostedBackground });
+backgroundWork.registerBackgroundWorkIpc(ipcMain, mainWindows, () => bridge, {
+  hosted: () => externalRuntime.control?.hostedBackground,
+});
 registerNativePluginIpc(ipcMain, mainWindows, () => bridge, resolveNoRepoCwd);
 const operationScope = {
   host: desktopHost,

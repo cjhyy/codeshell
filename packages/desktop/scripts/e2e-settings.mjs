@@ -286,6 +286,80 @@ async function checkWorkbenchWrites(app, win) {
   console.log("PASS workbench settings: two concurrent user patches and a project write with both legacy handlers removed");
 }
 
+async function checkWorkbenchCatalogEdits(app, win) {
+  await app.evaluate(({ ipcMain }) => {
+    for (const name of [
+      "capabilities:setEnabled",
+      "capabilities:setOverride",
+      "catalog:save",
+      "catalog:delete",
+      "sources:catalogSave",
+      "sources:catalogDelete",
+      "sources:bindProject",
+      "sources:unbindProject",
+      "sources:deleteProjectUpload",
+    ])
+      ipcMain.removeHandler(name);
+  });
+  const upload = "direct-catalog-fixture.txt";
+  const uploads = join(projectPath, ".code-shell", "uploads");
+  await mkdir(uploads, { recursive: true });
+  await writeFile(join(uploads, upload), "disposable fixture", { flag: "wx" });
+  const result = await win.evaluate(async (file) => {
+    const api = window.codeshell;
+    const [project] = await api.projectRegistry.list();
+    const id = "catalog-route-fixture";
+    const added = await api.saveCatalogEntry({
+      id,
+      tag: "text",
+      adapterKind: "openai",
+      displayName: "Catalog fixture",
+      description: "Local test entry",
+      defaultBaseUrl: "https://fixture.invalid/v1",
+    });
+    const origin = (await api.getCatalogOrigins())[id];
+    const deleted = await api.deleteCatalogEntry(id);
+    await api.saveSourceCatalog({ id, kind: "mcp-resource", label: "Catalog fixture" });
+    await api.bindProjectSource(project.id, {
+      sourceId: id,
+      scopes: ["resources"],
+      readPolicy: "ask",
+    });
+    const bound = await api.projectSourceAccess(project.id);
+    await api.unbindProjectSource(project.id, id);
+    await api.deleteSourceCatalog(id);
+    await api.deleteProjectUpload(project.id, file);
+    const after = await api.projectSourceAccess(project.id);
+    const target = { projectId: project.id };
+    const capability = (await api.listCapabilities(null)).find(
+      (item) => item.kind === "builtin" && item.enabled,
+    );
+    if (!capability) throw new Error("Missing enabled builtin in fixture");
+    await api.setCapabilityEnabled(null, capability.id, false);
+    const disabled = (await api.listCapabilities(null)).find((item) => item.id === capability.id);
+    await api.setCapabilityOverride(target, capability.id, "on");
+    const inProject = (await api.listCapabilities(target)).find(
+      (item) => item.id === capability.id,
+    );
+    return {
+      model: added.ok && origin === "user" && deleted.ok && deleted.removed,
+      source:
+        bound.bindings.some((b) => b.sourceId === id) &&
+        !after.bindings.some((b) => b.sourceId === id) &&
+        !(await api.listSourceCatalog()).some((source) => source.id === id),
+      upload:
+        bound.uploads.some((item) => item.name === file) &&
+        !after.uploads.some((item) => item.name === file),
+      capability: disabled?.enabled === false && inProject?.enabled === true,
+    };
+  }, upload);
+  for (const [area, passed] of Object.entries(result))
+    assert(passed, "Workbench catalog edit failed: " + area);
+  console.log(
+    "PASS workbench catalog: nine direct writes with legacy handlers removed, including project bindings and upload deletion",
+  );
+}
+
 async function checkShortcuts(win) {
   await win.getByRole("button", { name: /键盘快捷键|Keyboard shortcuts/i }).click();
   const heading = win.getByRole("heading", { name: /键盘快捷键|Keyboard shortcuts/i, level: 1 });
@@ -651,6 +725,7 @@ require("node:module").syncBuiltinESMExports();
   await checkDataSourceAdds(app, win);
   await checkShortcuts(win);
   await checkWorkbenchWrites(app, win);
+  await checkWorkbenchCatalogEdits(app, win);
 
   await win.getByRole("button", { name: /外观|Appearance/i }).click();
   await win.getByRole("heading", { name: /外观|Appearance/i }).waitFor({ state: "visible" });

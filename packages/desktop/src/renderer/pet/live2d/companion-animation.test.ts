@@ -104,6 +104,13 @@ describe("companion action presentation", () => {
     expect(companionActionLabel({ ...state, element: "link" })).toBe("打开链接");
     expect(companionActionLabel({ ...state, element: "other" })).toBe("点击");
     expect(companionActionLabel(state)).toBe("点击");
+    expect(
+      companionActionLabel({
+        ...state,
+        element: "slider",
+        activity: { ...state.activity, action: "working" },
+      }),
+    ).toBe("调节滑块");
   });
 
   test("steps back for the human only while computer use is under way", () => {
@@ -413,16 +420,26 @@ describe("director timeline", () => {
     runId: "r",
   });
 
+  test("a dispatched drag traverses the drop path over the requested duration", () => {
+    const { send, at, director } = setup();
+    send({ type: "op-start", id: "drag", action: "drag", target: { x: 0, y: 0 }, runId: "r" });
+    send({ type: "op-move", id: "drag", target: { x: 120, y: 0 }, durationMs: 850 });
+    expect(at(1_425).kind).toBe("travel");
+    expect(director.positionAt().x).toBeCloseTo(60);
+    expect(at(1_850).kind).toBe("perform");
+    expect(director.positionAt().x).toBe(120);
+  });
+
   test("a one-shot travels first and performs on arrival", () => {
     const { send, at } = setup();
     const travel = send(click("a", 400));
     expect(travel.kind).toBe("travel");
-    expect(travel.durationMs).toBe(480); // 400 × 0.75 = 300, clamped to travelMinMs
-    expect(travel.beats.find((b) => b.name === "land")!.atMs).toBe(480);
-    expect(at(1_479).kind).toBe("travel");
-    const perform = at(1_480);
+    expect(travel.durationMs).toBe(300); // 400 × 0.75 ms/point
+    expect(travel.beats.find((b) => b.name === "land")!.atMs).toBe(300);
+    expect(at(1_299).kind).toBe("travel");
+    const perform = at(1_300);
     expect(perform.kind).toBe("perform");
-    expect(perform.startedAt).toBe(1_480);
+    expect(perform.startedAt).toBe(1_300);
     expect(perform.durationMs).toBe(P.timing.performMs);
   });
 
@@ -430,8 +447,8 @@ describe("director timeline", () => {
     const { send, at } = setup();
     send(click("a", 400));
     send({ type: "op-end", id: "a" });
-    expect(at(1_480 + 600).kind).toBe("ready");
-    expect(at(1_480 + 600 + 2_999).kind).toBe("ready");
+    expect(at(1_300 + 600).kind).toBe("ready");
+    expect(at(1_300 + 600 + 2_999).kind).toBe("ready");
     const next = send(click("b", 800));
     expect(next.kind).toBe("travel");
     expect(next.context.step).toBe(2);
@@ -451,12 +468,38 @@ describe("director timeline", () => {
     expect(send({ type: "op-end", id: "t" }).kind).toBe("ready");
   });
 
+  test("a field write that finishes in transit does not start typing on arrival", () => {
+    const { send, at } = setup();
+    send({ type: "op-start", id: "t", action: "type", target: { x: 600, y: 0 } });
+    at(1_020);
+    send({ type: "op-end", id: "t" });
+    expect(at(1_449).kind).toBe("travel");
+    const arrival = at(1_450);
+    expect(arrival.kind).toBe("ready");
+    expect(arrival.to).toEqual({ x: 600, y: 0 });
+    expect(at(1_700).kind).toBe("ready");
+  });
+
+  test("a rejected key ends at the live position and leaves the run ready", () => {
+    const { send, at } = setup();
+    send({ type: "op-start", id: "key", action: "key", target: { x: 400, y: 0 } });
+    expect(at(1_200).kind).toBe("travel");
+    const where = { x: 250, y: 16 };
+    const ready = send({ type: "op-end", id: "key", failed: true, from: where });
+    expect(ready).toMatchObject({ kind: "ready", from: where, to: where });
+    expect(at(1_500).kind).toBe("ready");
+    const next = send(click("next", 500));
+    expect(next.from).toEqual(where);
+    expect(next.context.step).toBe(2);
+  });
+
   test("a new intent mid-trip starts from the current position and is marked for retarget", () => {
     const { send, at } = setup();
-    send(click("a", 800)); // 600 ms trip
+    expect(send(click("a", 800)).opId).toBe("a"); // 600 ms trip
     at(1_300);
     const again = send(click("b", 0));
     expect(again.interrupted).toBe(true);
+    expect(again.opId).toBe("b");
     expect(again.from.x).toBeCloseTo(400, 0);
   });
 
@@ -475,6 +518,27 @@ describe("director timeline", () => {
     expect(20_000 - resumed.startedAt).toBe(200);
     expect(at(20_000 + 399).kind).toBe("travel");
     expect(at(20_000 + 400).kind).toBe("perform");
+  });
+
+  test("cancelling a click leaves it finished after releasing the stopped hold", () => {
+    const { send, at } = setup();
+    send(click("a", 400));
+    expect(at(1_300).kind).toBe("perform");
+    send({ type: "op-end", id: "a" });
+    const position = { x: 398, y: 0 };
+    send({ type: "cancel", from: position });
+    expect(send({ type: "hold", held: true }).kind).toBe("hold");
+    at(1_400);
+    send({ type: "op-end", id: "a" });
+    expect(send({ type: "hold", held: false })).toMatchObject({
+      kind: "rest",
+      to: position,
+      context: { runId: "idle", step: 0 },
+    });
+    const next = send(click("b", 800));
+    expect(next.opId).toBe("b");
+    expect(next.from).toEqual(position);
+    expect(next.context.step).toBe(1);
   });
 
   test("hidden goes to the background and back; finale lasts finaleMs", () => {
@@ -634,6 +698,25 @@ describe("compositor", () => {
         .map((i) => i.atom.name)
         .sort(),
     ).toEqual(["outline", "pill"]);
+  });
+
+  test("contact effects finish at their own click while the next click begins", () => {
+    const click = composition({ action: "click", element: "button", repeat: 3 });
+    const first = { x: 100, y: 120 };
+    const second = { x: 224, y: 120 };
+    const old = applyComposition([], click, { id: 1, startedAt: 0 }, 0, first);
+    const live = applyComposition(old, click, { id: 2, startedAt: 250 }, 250, second);
+    const frame = composeFrame(live, 470, { rest: second });
+    expect(
+      frame.fx.filter(({ atom }) => atom.name === "impact-star").map(({ origin }) => origin),
+    ).toEqual([second, first]);
+    expect(frame.sfx.map(({ origin }) => origin)).toEqual([second, first]);
+    expect(frame.particles.filter(({ shape }) => shape === "spark")).toContainEqual(
+      expect.objectContaining({ origin: first }),
+    );
+    expect(frame.particles.filter(({ shape }) => shape === "spark")).toContainEqual(
+      expect.objectContaining({ origin: second }),
+    );
   });
 
   test("particles stay within the global cap, newest kept", () => {

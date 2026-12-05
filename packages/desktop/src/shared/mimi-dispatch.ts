@@ -25,6 +25,7 @@ export type NativeMimiServices = Required<
   >
 > & {
   hostCwd: string;
+  appearance?(): string;
   remoteContext(): ReturnType<
     typeof import("../main/pet/pet-memory-host.js").petRemoteMemoryContext
   >;
@@ -36,4 +37,4 @@ export interface DispatchConfiguration {
 type ChatCommand = Extract<PetDispatchCommand, { type: "chat" }>;
 export type WiredMimiCommand =
   | Exclude<PetDispatchCommand, ChatCommand>
-  | (Omit<ChatCommand, "pendingNotices"> & { noticeSource?: string });
+  | (Omit<ChatCommand, "pendingNotices" | "onAdmitted"> & { noticeSource?: string });

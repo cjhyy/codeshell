@@ -1,3 +1,5 @@
+import { realpath } from "node:fs/promises";
+import { homedir } from "node:os";
 import { hostRuntimePath } from "../runtime-path.js";
 import type { ListSessions } from "../../shared/disk-session-query.js";
 import { isDesktopSessionId } from "../../shared/disk-session-query.js";
@@ -15,6 +17,10 @@ import { TerminalHistoryStore } from "../../main/terminal-history-store.js";
 import {
   assertValidPtySessionId,
   configureTerminalHistory,
+  onRemoteTerminalCatalogChanged,
+  sharedTerminalsForDirectory,
+  attachDesktopToRemote,
+  detachDesktopFromRemote,
   ptyKill,
   ptyKillAll,
   ptyReapDestroyed,
@@ -62,7 +68,68 @@ export function hostedTerminals(
     }
     return current;
   }
+  const stopCatalog = onRemoteTerminalCatalogChanged(() => {
+    for (const id of owners.keys()) host().notifyWindow(id, "pty/remoteCatalogChanged", {});
+  });
+  async function sharedDirectory(ctx: HostRequestContext, raw: unknown): Promise<string> {
+    await hostRuntimePath.ready;
+    const noRepo = resolveNoRepoCwd();
+    const directory = raw === undefined ? noRepo : textArgument(raw);
+    const allowed = await requireRendererProjectPath(directory);
+    // A phone with no selected project opens its terminal in the user's home.
+    const scope = allowed === (await realpath(noRepo)) ? await realpath(homedir()) : allowed;
+    ctx.assertCurrent();
+    return scope;
+  }
   const methods = new Map<string, DesktopHostMethod>([
+    [
+      "pty/remoteList",
+      {
+        async run(ctx, params) {
+          const { cwd } = businessArguments(params, ["cwd"]);
+          const scope = await sharedDirectory(ctx, cwd);
+          owner(ctx);
+          const entries = await sharedTerminalsForDirectory(scope);
+          ctx.assertCurrent();
+          return entries;
+        },
+      },
+    ],
+    [
+      "pty/remoteAttach",
+      {
+        async run(ctx, params) {
+          const { sessionId, remoteId, cwd, cols, rows } = businessArguments(params, [
+            "sessionId",
+            "remoteId",
+            "cwd",
+            "cols",
+            "rows",
+          ]);
+          assertValidPtySessionId(sessionId);
+          assertValidPtySessionId(remoteId);
+          const scope = await sharedDirectory(ctx, cwd);
+          return attachDesktopToRemote(owner(ctx), {
+            sessionId,
+            remoteId,
+            cwd: scope,
+            cols: dimensions(cols),
+            rows: dimensions(rows),
+          });
+        },
+      },
+    ],
+    [
+      "pty/remoteDetach",
+      {
+        run(ctx, params) {
+          const { sessionId } = businessArguments(params, ["sessionId"]);
+          assertValidPtySessionId(sessionId);
+          ctx.assertCurrent();
+          detachDesktopFromRemote(owner(ctx), sessionId);
+        },
+      },
+    ],
     [
       "pty/start",
       {
@@ -180,7 +247,9 @@ export function hostedTerminals(
       ptyReapDestroyed();
     },
     close() {
+      stopCatalog();
       owners.clear();
+      ptyReapDestroyed();
       ptyKillAll();
     },
   };

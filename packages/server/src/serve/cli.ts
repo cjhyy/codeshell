@@ -11,6 +11,7 @@ import { join, resolve } from "node:path";
 import { existsSync } from "node:fs";
 import { startHeadlessServer } from "./headless-server.js";
 import { startProjectControlServer } from "../project-runtime/control-server.js";
+import { oneShotTasksFromEnvironment } from "../project-runtime/one-shot-config.js";
 import { configureModelTracing } from "@cjhyy/code-shell-core/internal";
 
 interface CliArgs {
@@ -197,7 +198,7 @@ export async function runServeCli(argv: string[] = process.argv.slice(2)): Promi
           remoteLink: parsed.remoteLink,
           staticRootDir,
           runtimeImage: parsed.runtimeImage,
-          runtimeSeccompProfile: parsed.runtimeSeccompProfile,
+          oneShotTasks: oneShotTasksFromEnvironment(),
         })
       : await startHeadlessServer({
           host: parsed.host,

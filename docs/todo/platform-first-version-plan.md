@@ -5,6 +5,21 @@
 
 每批由 Codex 实现、验证、提交，再交主控安排 Claude Code 审查；Codex 修复并复审通过后才继续下一批。不得以计划、fixture 或接口声明代替生产接线和真实环境验收。
 
+## 0.12 执行对表（D19）
+
+以 0.12 路线图为准。Desktop 的独立 Host 和可复用的 `packages/host` 各有现成消费者。下表列出每项的接续入口与剩余交付。后文的原始批次记录保留作历史证据。
+
+| 原项 | 0.12 已有入口 | 剩余交付与验收 |
+| --- | --- | --- |
+| 8b、11 输出与协议 | 工作台已用 journal cursor 补输出、epoch 与 stateVersion 补待审批。Hub 有独立的回放缓存。[Desktop 输出](../../packages/desktop/src/main/desktop-host/output-methods.ts) · [Hub 回放](../../packages/server/src/hub/run-replay.ts) | 两种续传分别测试。对齐 Hub 的 cursor 和快照回退，补通用 AgentServer、TUI 的版本协商与 v1 兼容；沿用工作台现有协议。 |
+| 9 凭据、MCP OAuth | 两个宿主共用 skills、MCP 探测与 Session 文件服务。[共享服务](../../packages/host/src/services) | 核对凭据与 OAuth 的存储、加密与刷新归属，分别验证 Desktop 和 serve 的账号隔离。 |
+| 10 单一调度者 | HO-7 已合入定时任务 worker 和共享调度。Node 与 Bun 选出同一执行者，接管后原任务只执行一次。[共享调度 #549](https://github.com/cjhyy/codeshell/pull/549) | 从平台待建清单移除。正式候选沿用 HO-7 的双宿主验收。 |
+| 12、13、S2-B 权限与执行 | Core 工具、浏览器和受约束的原生进程各有权限入口。[工具执行器](../../packages/core/src/tool-system/executor.ts) · [浏览器策略](../../packages/desktop/src/main/browser-driver/policy.ts) | 逐入口对齐授权、拒绝和取消。report-only 把静态预检、单次实际观察和结果未知分开记录，再验收 enforce。 |
+| 14 兼容矩阵 | CI 已运行多个 Node 版本、Windows 及独立包契约。[CI](../../.github/workflows/ci.yml) | 补宿主、客户端、扩展的跨版本组合，覆盖 v1 回退、失效 cursor 和权限撤销。 |
+| S2-A、S3-B 桌面与 Panel | 主进程已有分域 shell，外部运行时已由 Host 承载。[Shell](../../packages/desktop/src/main/shell) · [外部运行时迁移](external-runtime-host-migration-20261203.md) | 跟踪 HO-8 尚存的主进程调用，分别验收 Web、手机、Panel 的真实客户端。复用现有 Host 域与 Panel 能力声明。 |
+| S2-C、S2-D 多端在线 | 关闭最后窗口后的常驻交给第 17 章。手机沿用 RN/Expo。账号中继、可信设备及原生客户端已有入口。[中继权限](../../packages/server/src/mobile-remote/account-relay-access.ts) · [手机](../../apps/mobile) | 补已连接设备的防休眠；按 FE-10 用真机验证派活、审批、断网恢复和 Panel 操作，按 MO/RL 验收实际推送和签名包。Capacitor 从待建清单移除。 |
+| S3-A、C、D 生态与运行环境 | 插件系统已有宿主生命周期；D2 已将云端交付限定为账号对话与一次性任务。[平台架构](../architecture/16-platform-consolidation.md) | 补扩展签名与兼容验收、一次性容器取消和资源销毁，分别记录 Linux 与云资源实测。本机独立守护进程仍需评估开机自启和原生打包。 |
+
 ## S1 已合批：3–7（PR189 已审查、CI/宿主验证后合入）
 
 - [x] 3. 从 protocol/server.ts 抽请求分发和输入校验到 dispatch.ts，保持 v1 wire，降低架构行数预算；验收旧协议路由与非法输入。
@@ -21,7 +36,7 @@
   - [x] 8a. 首批纯服务/ownership：Desktop 与 Hub skills inventory、MCP probe、Session FS 真实共用 Host；MCP SDK 仅由 Core internal 窄连接接口承担。Hub 独有的模型连接测试迁 Host ownership，Desktop metadata 和 Core model-fetcher 保持原语义。首轮已提交并经 CC 审查、宿主补验；同一 CC 第二轮已关闭旧 P1/其余 finding，env 脱敏与 Desktop JSON 日志两个 P2 加宿主暴露的隐私/cipher/Unicode fixture 回归本轮修复，见[复审清单](evidence/host-shared-services-cc-review-20261015.md)；仍待同一 CC 复审、正常宿主/新 head CI，勾选仅表示首版已实现。
   - [x] PR188 三个非阻断 P2 修复与定向回归，CC 已确认 closed，见[修复清单](platform-pr188-followups.md)。
 - [ ] 9. 1.3 凭据与 MCP OAuth 迁 host，由 adapter 注入 cipher；依赖 1.1。serve 同等能力，去掉 local 特例，验证凭据隔离。
-- [ ] 10. 1.4 单 automation 执行器，共享锁/单 owner；依赖 1.1。同机两宿主只触发一次，serve automationCreate 可用。
+- [x] 10. 单 automation 执行器由 HO-7 交付，见上方对表。
 - [ ] 11. Protocol v2：Schema 与客户端生成、版本协商、Session/Turn/Item、typed host/*、journal cursor 输出续传及 stateVersion 宿主状态续传、client/* 反向请求、TUI 真切换；保留 v1 兼容并覆盖断连、租约、非法 cursor。
   - 第 17 章 L2 先在 Desktop 专用端口复用 Core JSON-RPC 信封，要求 `initialize` 并公布 `links/listLocalProviders`，Host 通过 `app/getVersion` 向 Main 取版本。端口重连后重新握手。通用 AgentServer 的 v2 能力和 TUI 切换仍由第 11 项跟踪。
 - [ ] 8b. 后置输出回放去重。依赖第 11 项的 journal cursor / stateVersion 契约，以及第 17 章 L5 对输出续传和宿主状态续传的接入与验收。之后把 Desktop snapshot 与 Hub seq/epoch 改为 journal cursor 缓存，验证不漏不重与快照回退。
@@ -31,14 +46,14 @@
 
 S1 出口：Desktop/serve 共用会话、凭据、automation；TUI 在 v2 生产链路运行，策略接线与 report-only 验证有可复查证据。
 
-## S2 多端批次（未实施）
+## S2 多端批次
 
 - [ ] S2-A：1.6 拆 Desktop index 为领域注册模块，下调 index 预算至 1500；Desktop renderer 与 Web 真切 v2，手机编排 1.5 依赖两类续传和 client/*，验收旧 UI 行为及重连。
 - [ ] S2-B：ExecutionService enforce，验证工具/浏览器/process.native 权限、取消与沙箱结果，不扩权降级。
-- [ ] S2-C：保持在线与轻量常驻、薄云端票据中继/配对设备表/独立推送网关、Capacitor 首版。第 17 章 L2 负责 macOS、Windows、Linux 关闭最后窗口后保留 App 与 Host、新窗口重新握手、显式退出清理。连接时阻止睡眠以及中继、网关、移动端交付仍由本项实施与验收。
+- [ ] S2-C：保持在线与轻量常驻、薄云端票据中继/配对设备表/独立推送网关、RN/Expo 手机端。第 17 章 L2 负责 macOS、Windows、Linux 关闭最后窗口后保留 App 与 Host、新窗口重新握手、显式退出清理。连接时阻止睡眠以及中继、网关、移动端交付仍由本项实施与验收。
 - [ ] S2-D：手机派任务、审批、断网恢复、电脑 Panel 操作端到端验收；services/panel 跨仓业务与推送证书、签名 App、真机、Linux 目标分别列出代码 fixture 和真实环境验收，未具备真实条件不得标完成。
 
-## S3 生态与沙箱批次（未实施）
+## S3 生态与沙箱批次
 
 - [ ] S3-A：统一扩展清单、签名与兼容审核；真实发布/安装与 fixture 分开验收。
 - [ ] S3-B：Browser Panel runtime，迁移其余 HostService（pet/task-inbox/im-gateway/cc-room/external-runtime/operation batch）；按 capability 声明不可用项。

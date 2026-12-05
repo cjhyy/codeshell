@@ -76,7 +76,8 @@ export class DriveAgentTranscriptAccess {
       !observed ||
       observed.externalSessionId !== target.externalSessionId ||
       observed.kind !== target.kind ||
-      (await canonicalDirectory(target.cwd)) !== observed.cwd
+      (await canonicalDirectory(target.cwd)) !== observed.cwd ||
+      this.observations.get(senderId)?.get(roomId) !== observed
     ) {
       throw new Error("DriveAgent transcript subscription has no matching observation");
     }
@@ -87,8 +88,12 @@ export class DriveAgentTranscriptAccess {
     this.observations.delete(senderId);
   }
 
-  forgetRoom(senderId: string | number, roomId: string): void {
-    this.observations.get(senderId)?.delete(roomId);
+  /** Ending the room revokes observations opened by any document or transport. */
+  forgetRoom(roomId: string): void {
+    for (const [owner, rooms] of this.observations) {
+      rooms.delete(roomId);
+      if (rooms.size === 0) this.observations.delete(owner);
+    }
   }
 }
 

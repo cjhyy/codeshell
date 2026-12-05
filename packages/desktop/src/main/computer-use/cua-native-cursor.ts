@@ -153,7 +153,7 @@ export class CuaNativeCursorBridge {
   private readonly confirmedPositions = new Map<string, CursorState["position"]>();
   private readonly lastKnown = new Map<string, CursorState["position"]>();
   private readonly deferred = new Set<string>();
-  /** Non-pointer writes (set_value) that may still move the agent cursor. */
+  /** Input without a cursor cue may still move the driver's cursor. */
   private readonly baselines = new Map<string, string | undefined>();
   private readonly lastAction = new Map<string, string | undefined>();
   private readonly timeoutMs: number;
@@ -230,9 +230,12 @@ export class CuaNativeCursorBridge {
     // real OS pointer for the independent agent-cursor registry.
     if (args.scope === "desktop" || object(args.target)?.kind === "desktop") return;
     const session = typeof args.session === "string" && args.session ? args.session : undefined;
-    if (!POSITIONED_TOOLS.has(params.name)) {
-      // An element write glides the cursor too. Its destination must become the
-      // baseline, or the next pointer action would publish it as its own target.
+    const followsCursor =
+      POSITIONED_TOOLS.has(params.name) &&
+      (event.action !== "working" || params.name === "move_cursor");
+    if (!followsCursor) {
+      // Preserve the driver's destination as a baseline without placing Mimi
+      // there. Otherwise the next pointer action can pick up this old position.
       if (event.action !== "observe") this.baselines.set(event.id, session);
       return;
     }

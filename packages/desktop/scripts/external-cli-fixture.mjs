@@ -97,6 +97,11 @@ process.stdin.on("end", async () => {
     try {
       instructions = readFileSync(option("--append-system-prompt-file"), "utf8");
     } catch {}
+    if (step.expectPersona) {
+      record.personaMatched = instructions.includes("<mimi_persona>") &&
+        instructions.includes("Character: " + step.expectPersona.name) &&
+        instructions.includes(step.expectPersona.voice) && !input.includes(step.expectPersona.voice);
+    }
     const goal = /goalId: ([0-9a-f-]{36}); revision: (\\d+)/.exec(input + "\\n" + instructions);
     record.goal = goal ? { goalId: goal[1], revision: Number(goal[2]) } : null;
     record.prompt = input.slice(0, 400);

@@ -1,3 +1,4 @@
+import { MobilePushSettings, useNotificationOpen } from "./MobilePushSettings";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -16,9 +17,11 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRemoteApp, type RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import type { MobileSessionMeta } from "@cjhyy/code-shell-core";
+import { useDemoApp, type PhoneApp } from "./demo-app";
 import { ChatItemView } from "./ChatItemView";
 import { SubagentScreen } from "./SubagentScreen";
 import { ApprovalCard } from "./ApprovalCard";
+import { RoomApprovalInbox } from "./RoomApprovalInbox";
 import { MobileMessageDraft } from "./message-draft";
 import { colors, ui } from "./theme";
 
@@ -51,6 +54,24 @@ export function RemoteScreen({
   onDisconnect: (reason?: string) => void;
 }) {
   const app = useRemoteApp();
+  useNotificationOpen(app.reauthenticate ?? app.reconnectNow);
+  return <PhoneWorkspace app={app} origin={origin} onDisconnect={onDisconnect} />;
+}
+
+export function DemoScreen({ onExit }: { onExit: () => void }) {
+  const app = useDemoApp();
+  return <PhoneWorkspace app={app} onDisconnect={onExit} />;
+}
+
+function PhoneWorkspace({
+  app,
+  origin,
+  onDisconnect,
+}: {
+  app: PhoneApp;
+  origin?: string;
+  onDisconnect: (reason?: string) => void;
+}) {
   const insets = useSafeAreaInsets();
   const [selection, setSelection] = useState<{ id?: string; creationFailures: number }>();
   const drafts = useRef(new Map<string, MobileMessageDraft>());
@@ -81,10 +102,29 @@ export function RemoteScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [app.status]);
 
-  const logout = () => {
+  const [disconnectError, setDisconnectError] = useState("");
+  const logout = async () => {
+    if (app.mobilePush && !(await app.mobilePush.update(null))) {
+      setDisconnectError("关闭后台通知失败，请重连后再断开。");
+      return;
+    }
     app.logout();
     onDisconnect();
   };
+
+  if (app.accountAccessRequired) {
+    return (
+      <View style={[ui.screen, styles.center, { paddingTop: insets.top }]}>
+        <Text style={ui.title}>账号中继授权已结束</Text>
+        <Text style={[ui.muted, styles.centerText]}>
+          回到连接页，在账号电脑列表里用 Passkey 获取新的 App 连接链接。
+        </Text>
+        <Pressable style={ui.button} onPress={() => onDisconnect()}>
+          <Text style={ui.buttonText}>回到连接页</Text>
+        </Pressable>
+      </View>
+    );
+  }
 
   if (app.status === "unpaired") {
     return (
@@ -114,6 +154,15 @@ export function RemoteScreen({
         onLogout={logout}
         onSwitchHost={() => onDisconnect()}
       />
+      {origin && (
+        <MobilePushSettings
+          push={app.mobilePush}
+          online={app.status === "online"}
+          visible={view === "sessions"}
+          origin={origin}
+        />
+      )}
+      {disconnectError ? <Text style={styles.notice}>{disconnectError}</Text> : null}
       {app.notice ? <Text style={styles.notice}>{app.notice}</Text> : null}
       {view === "sessions" ? (
         <SessionList
@@ -157,8 +206,8 @@ function Header({
   onLogout,
   onSwitchHost,
 }: {
-  app: RemoteApp;
-  origin: string;
+  app: PhoneApp;
+  origin?: string;
   view: "sessions" | "chat";
   onBack: () => void;
   onLogout: () => void;
@@ -182,11 +231,14 @@ function Header({
         <View style={ui.row}>
           <View style={[styles.dot, { backgroundColor: online ? colors.ok : colors.warn }]} />
           <Text style={ui.muted} numberOfLines={1}>
-            {STATUS_LABEL[app.status]} · {origin.replace(/^https?:\/\//, "")}
+            {origin
+              ? STATUS_LABEL[app.status] + " · " + origin.replace(/^https?:\/\//, "")
+              : "本地演示 · 示例数据"}
           </Text>
         </View>
       </View>
-      {online &&
+      {origin &&
+      online &&
       view === "chat" &&
       app.activeSessionId &&
       !app.activeRoomId &&
@@ -200,7 +252,11 @@ function Header({
           <Text style={styles.headerAction}>子代理</Text>
         </Pressable>
       ) : null}
-      {!online ? (
+      {!origin ? (
+        <Pressable onPress={onSwitchHost} hitSlop={8} accessibilityRole="button">
+          <Text style={styles.headerAction}>退出演示</Text>
+        </Pressable>
+      ) : !online ? (
         <View style={ui.row}>
           <Pressable onPress={onSwitchHost} hitSlop={6} accessibilityRole="button">
             <Text style={[styles.headerAction, { marginRight: 12 }]}>换电脑</Text>
@@ -218,7 +274,7 @@ function Header({
   );
 }
 
-function SessionList({ app, onOpen }: { app: RemoteApp; onOpen: (id?: string) => void }) {
+function SessionList({ app, onOpen }: { app: PhoneApp; onOpen: (id?: string) => void }) {
   const renderItem = useCallback(
     ({ item }: { item: MobileSessionMeta }) => {
       const unread = app.unreadSessionIds.has(item.id);
@@ -257,6 +313,7 @@ function SessionList({ app, onOpen }: { app: RemoteApp; onOpen: (id?: string) =>
       </Pressable>
       <FlatList
         data={app.sessions}
+        ListHeaderComponent={<RoomApprovalInbox app={app} />}
         keyExtractor={(s) => s.id}
         renderItem={renderItem}
         refreshControl={
@@ -288,7 +345,7 @@ function ChatView({
   refreshDraft,
   bottomInset,
 }: {
-  app: RemoteApp;
+  app: PhoneApp;
   sessionId: string;
   composer: MobileMessageDraft;
   refreshDraft: () => void;

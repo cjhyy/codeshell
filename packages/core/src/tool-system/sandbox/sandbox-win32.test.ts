@@ -22,6 +22,16 @@ describe("sandbox on Windows (P5)", () => {
     expect(backend.name).toBe("off");
   });
 
+  test("the offline shell profile requires a backend even when the requested mode is off", async () => {
+    setPlatform("win32");
+    await expect(
+      resolveSandboxBackend(
+        { ...defaultSandboxConfig("off"), profile: "offline-shell" },
+        "C:\\proj",
+      ),
+    ).rejects.toMatchObject({ code: "SANDBOX_UNAVAILABLE", mode: "auto" });
+  });
+
   test("defaultSandboxConfig uses the OS temp dir on Windows, not /tmp", () => {
     expect(defaultSandboxTempRoots("win32", "C:\\Users\\runner\\AppData\\Local\\Temp")).toEqual([
       "C:\\Users\\runner\\AppData\\Local\\Temp",

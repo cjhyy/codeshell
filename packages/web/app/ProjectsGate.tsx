@@ -1,3 +1,4 @@
+import { OneShotTaskPanel } from "./OneShotTaskPanel.js";
 import { EnvironmentMenu } from "./EnvironmentMenu.js";
 import React from "react";
 import { api, ApiError } from "./auth.js";
@@ -19,6 +20,7 @@ interface ProjectSnapshot {
   runtime: "docker";
   projects: RuntimeProject[];
   available: boolean;
+  oneShotTasks?: boolean;
   error?: string;
 }
 
@@ -456,6 +458,7 @@ export function ProjectsGate({
       ) : null}
       {snapshot ? (
         <>
+          {snapshot.oneShotTasks === true && <OneShotTaskPanel />}
           {!snapshot.available ? (
             <div className="form-error" role="alert">
               {startCreatedProject ? (

@@ -10,7 +10,18 @@
 import { useEffect, useState } from "react";
 import { Ansi, Box, Text, useInput } from "../../render/index.js";
 
+import {
+  createVimState,
+  nextCharacter,
+  previousCharacter,
+  processVimKey,
+  type VimState,
+} from "../vim-mode.js";
+
 interface TextInputProps {
+  vim?: VimState;
+  onVim?: (state: VimState) => void;
+  running?: boolean;
   value: string;
   onChange: (value: string) => void;
   onSubmit?: (value: string) => void;
@@ -61,6 +72,9 @@ export default function TextInput({
   hint,
   mask = false,
   cursorResetCounter,
+  vim,
+  onVim,
+  running,
 }: TextInputProps) {
   // Cursor is owned by this component. We previously had a `useEffect` that
   // snapped cursorOffset back to `value.length` whenever `value` changed —
@@ -90,18 +104,56 @@ export default function TextInput({
 
   useInput((input, key) => {
     if (!focus) return;
+    if (vim && onVim && !key.ctrl && (!key.meta || key.escape) && !(key.escape && running)) {
+      if (key.return && vim.mode === "normal") {
+        onVim({ ...createVimState(), register: vim.register, lineRegister: vim.lineRegister });
+        onSubmit?.(value);
+        return;
+      }
+      const name = key.escape
+        ? "escape"
+        : key.return
+          ? "return"
+          : key.backspace
+            ? "backspace"
+            : input;
+      const char = key.leftArrow
+        ? "h"
+        : key.rightArrow
+          ? "l"
+          : key.upArrow
+            ? "k"
+            : key.downArrow
+              ? "j"
+              : input;
+      const result = processVimKey(name, char, value, { ...vim, cursor: cursorOffset });
+      if (result.consumed) {
+        onVim(
+          result.action === "submit"
+            ? { ...createVimState(), register: vim.register, lineRegister: vim.lineRegister }
+            : result.state,
+        );
+        if (result.text !== value) onChange(result.text);
+        setCursorOffset(result.state.cursor);
+        if (result.action === "submit") onSubmit?.(result.text);
+        return;
+      }
+    }
 
     if (key.return) {
+      if (vim && onVim)
+        onVim({ ...createVimState(), register: vim.register, lineRegister: vim.lineRegister });
       onSubmit?.(value);
       return;
     }
 
     if (key.backspace) {
       if (cursorOffset > 0) {
-        const before = value.slice(0, cursorOffset - 1);
+        const previous = vim ? previousCharacter(value, cursorOffset) : cursorOffset - 1;
+        const before = value.slice(0, previous);
         const after = value.slice(cursorOffset);
         onChange(before + after);
-        setCursorOffset(cursorOffset - 1);
+        setCursorOffset(previous);
       }
       return;
     }
@@ -120,7 +172,9 @@ export default function TextInput({
         // Alt+Left / Ctrl+Left: word jump
         setCursorOffset(wordBoundaryLeft(value, cursorOffset));
       } else {
-        setCursorOffset(Math.max(0, cursorOffset - 1));
+        setCursorOffset(
+          vim ? previousCharacter(value, cursorOffset) : Math.max(0, cursorOffset - 1),
+        );
       }
       return;
     }
@@ -130,7 +184,9 @@ export default function TextInput({
         // Alt+Right / Ctrl+Right: word jump
         setCursorOffset(wordBoundaryRight(value, cursorOffset));
       } else {
-        setCursorOffset(Math.min(value.length, cursorOffset + 1));
+        setCursorOffset(
+          vim ? nextCharacter(value, cursorOffset) : Math.min(value.length, cursorOffset + 1),
+        );
       }
       return;
     }
@@ -223,6 +279,20 @@ export default function TextInput({
     return <Ansi>{DIM_ON + placeholder + DIM_OFF}</Ansi>;
   }
 
+  // Highlight the whole selected range across lines, including complete graphemes.
+  const lo = vim?.mode === "visual" ? Math.min(vim.visualStart, cursorOffset) : cursorOffset;
+  const end = vim?.mode === "visual" ? Math.max(vim.visualStart, cursorOffset) : cursorOffset;
+  const highlightEnd = vim
+    ? nextCharacter(displayValue, end)
+    : Math.min(displayValue.length, end + 1);
+  function paintLine(line: string, start: number): string {
+    if (!focus) return line;
+    if (end < start || lo > start + line.length) return line;
+    const from = Math.max(0, lo - start);
+    const to = Math.min(line.length, highlightEnd - start);
+    return line.slice(0, from) + INV_ON + (line.slice(from, to) || " ") + INV_OFF + line.slice(to);
+  }
+
   // Multiline rendering — show each line with cursor
   if (isMultiline) {
     const lines = displayValue.split("\n");
@@ -235,26 +305,11 @@ export default function TextInput({
           const lineEnd = lineStart + line.length;
           charsSoFar = lineEnd + 1; // +1 for the \n
 
-          const cursorInLine = cursorOffset >= lineStart && cursorOffset <= lineEnd;
-          const localCursor = cursorOffset - lineStart;
           const prefix = lineIdx === 0 ? "" : "  ";
-
-          if (focus && cursorInLine) {
-            const before = line.slice(0, localCursor);
-            const cursorChar = line[localCursor] ?? " ";
-            const after = line.slice(localCursor + 1);
-            return (
-              <Box key={lineIdx}>
-                <Text dim>{prefix}</Text>
-                <Ansi>{before + INV_ON + cursorChar + INV_OFF + after}</Ansi>
-              </Box>
-            );
-          }
-
           return (
             <Box key={lineIdx}>
               <Text dim>{prefix}</Text>
-              <Ansi>{line}</Ansi>
+              <Ansi>{paintLine(line, lineStart)}</Ansi>
             </Box>
           );
         })}
@@ -264,20 +319,12 @@ export default function TextInput({
   }
 
   // Single-line rendering
-  const before = displayValue.slice(0, cursorOffset);
-  const cursorChar = displayValue[cursorOffset] ?? " ";
-  const after = displayValue.slice(cursorOffset + 1);
-
   // Show hint only when cursor is at the end and there's no text after it.
   // Mid-edit hints would visually collide with the rest of the input.
   const showHint = focus && hint && cursorOffset === value.length;
 
   if (focus) {
-    return (
-      <Ansi>
-        {before + INV_ON + cursorChar + INV_OFF + after + (showHint ? DIM_ON + hint + DIM_OFF : "")}
-      </Ansi>
-    );
+    return <Ansi>{paintLine(displayValue, 0) + (showHint ? DIM_ON + hint + DIM_OFF : "")}</Ansi>;
   }
   return <Ansi>{displayValue}</Ansi>;
 }

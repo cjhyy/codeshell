@@ -13,7 +13,7 @@ import { patchOrphanedToolUses } from "./patch-orphaned-tools.js";
 import type { ParsedTask } from "./parse-task.js";
 import type { buildRunUserMessageContent } from "./run-image-input.js";
 import type { EngineConfig, EngineResult } from "./types.js";
-import type { EngineRunOptions } from "./run-types.js";
+import type { EngineRunOptions, RunBehaviorProfile } from "./run-types.js";
 
 export interface OpenRunSessionArgs {
   sessionManager: SessionManager;
@@ -23,6 +23,7 @@ export interface OpenRunSessionArgs {
   userMessageContent: ReturnType<typeof buildRunUserMessageContent>;
   cwd: string;
   sessionKind: SessionKind;
+  transcriptReplay?: RunBehaviorProfile["transcriptReplay"];
   sessionWorkspaceProfile: string | undefined;
   projectBinding?: SessionProjectBinding;
   /** Standing brief resent by the host each turn until the Session persists it. */
@@ -106,7 +107,7 @@ export function openRunSession(
 
   if (options?.sessionId && args.sessionManager.exists(options.sessionId)) {
     resumedFromDisk = true;
-    session = args.sessionManager.resumeForRun(options.sessionId);
+    session = args.sessionManager.resumeForRun(options.sessionId, args.transcriptReplay);
     if (continuation) {
       const persisted = parseSubAgentContinuation(
         session.state.subAgentContinuation,
