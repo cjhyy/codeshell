@@ -18,6 +18,14 @@ const COOKIE = "cs_desktop_session";
 const SESSION_TTL = 30 * 60_000;
 const MAX_SESSIONS = 512;
 const MAX_WORKSPACES = 32;
+const PANEL_TICKET_TTL = 30_000;
+const MAX_PANEL_TICKETS = 128;
+const PANEL_ENTRIES = "/api/v1/desktop/panel-entry";
+const PANEL_PATH = "/api/v1/panels";
+
+function isPanelRoute(method: string | undefined, path: string): boolean {
+  return (method === "GET" && path === PANEL_PATH) || path.startsWith(PANEL_PATH + "/runtime/");
+}
 
 export interface DesktopWebRequestContext {
   deviceId: string;
@@ -99,6 +107,7 @@ interface BrowserSession {
   id: string;
   deviceId: string;
   expiresAt: number;
+  panelWorkspace?: string;
 }
 
 interface RequestIdentity {
@@ -167,9 +176,7 @@ function cookieToken(request: IncomingMessage): string | undefined {
   return tokens.length === 1 && /^[A-Za-z0-9_-]{43}$/.test(tokens[0]!) ? tokens[0] : undefined;
 }
 
-async function credentials(
-  request: IncomingMessage,
-): Promise<{ deviceId: string; secretHash: string }> {
+async function readJsonObject(request: IncomingMessage): Promise<Record<string, unknown>> {
   if (request.headers["content-type"]?.split(";", 1)[0]?.trim() !== "application/json")
     throw new HubConfigurationError(415, "请求必须使用 JSON 格式。");
   const declared = Number(request.headers["content-length"] ?? 0);
@@ -191,22 +198,29 @@ async function credentials(
     } catch {
       throw new HubConfigurationError(400, "设备认证格式无效。");
     }
-    if (
-      !input ||
-      Array.isArray(input) ||
-      Object.keys(input).some((key) => !["deviceId", "secretHash"].includes(key)) ||
-      typeof input.deviceId !== "string" ||
-      !input.deviceId ||
-      input.deviceId.length > 512 ||
-      typeof input.secretHash !== "string" ||
-      !input.secretHash ||
-      input.secretHash.length > 4096
-    )
+    if (!input || typeof input !== "object" || Array.isArray(input))
       throw new HubConfigurationError(400, "设备认证格式无效。");
-    return { deviceId: input.deviceId, secretHash: input.secretHash };
+    return input;
   } finally {
     clearTimeout(timeout);
   }
+}
+
+async function credentials(
+  request: IncomingMessage,
+): Promise<{ deviceId: string; secretHash: string }> {
+  const input = await readJsonObject(request);
+  if (
+    Object.keys(input).some((key) => !["deviceId", "secretHash"].includes(key)) ||
+    typeof input.deviceId !== "string" ||
+    !input.deviceId ||
+    input.deviceId.length > 512 ||
+    typeof input.secretHash !== "string" ||
+    !input.secretHash ||
+    input.secretHash.length > 4096
+  )
+    throw new HubConfigurationError(400, "设备认证格式无效。");
+  return { deviceId: input.deviceId, secretHash: input.secretHash };
 }
 
 /** HTTP facade over existing Desktop storage and worker callbacks; never starts a worker. */
@@ -216,6 +230,10 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
   if (!Number.isSafeInteger(ttl) || ttl < 1000 || ttl > 24 * 60 * 60_000)
     throw new Error("Desktop HTTP session lifetime must be between one second and one day");
   const sessions = new Map<string, BrowserSession>();
+  const panelTickets = new Map<
+    string,
+    { deviceId: string; workspace: string; expiresAt: number }
+  >();
   const responses = createSessionHttpResponses();
   const identities = new WeakMap<IncomingMessage, RequestIdentity>();
   const workspaces = new Map<string, ReturnType<typeof createServices>>();
@@ -406,11 +424,34 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
     );
   }
 
+  function createSession(deviceId: string, panelWorkspace?: string) {
+    for (const [key, session] of sessions) if (session.expiresAt <= now()) dropSession(key);
+    const own = [...sessions].filter(
+      ([, session]) =>
+        session.deviceId === deviceId &&
+        Boolean(session.panelWorkspace) === Boolean(panelWorkspace),
+    );
+    const limit = panelWorkspace ? 2 : 8;
+    while (own.length >= limit) dropSession(own.shift()![0]);
+    while (sessions.size >= MAX_SESSIONS) dropSession(sessions.keys().next().value!);
+    const token = randomBytes(32).toString("base64url");
+    const session: BrowserSession = {
+      id: randomUUID(),
+      deviceId,
+      expiresAt: now() + ttl,
+      ...(panelWorkspace ? { panelWorkspace } : {}),
+    };
+    sessions.set(token, session);
+    return { token, session };
+  }
+
   return {
     start() {
       closed = false;
     },
     revokeDevice(deviceId) {
+      for (const [ticket, grant] of panelTickets)
+        if (grant.deviceId === deviceId) panelTickets.delete(ticket);
       for (const [token, session] of sessions)
         if (session.deviceId === deviceId) dropSession(token);
     },
@@ -418,6 +459,7 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
       if (closed) return;
       closed = true;
       generation++;
+      panelTickets.clear();
       for (const session of sessions.values()) cancelSession(session);
       sessions.clear();
       const entries = [...workspaces.values()];
@@ -443,6 +485,64 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
         const origin = sameOrigin(request, context.baseUrl);
         const secure = origin.protocol === "https:";
         const token = cookieToken(request);
+        if (request.method === "POST" && url.pathname === PANEL_ENTRIES) {
+          const input = await credentials(request);
+          const device = options.devices.authenticate(input.deviceId, input.secretHash);
+          if (
+            !options.handleExtra ||
+            !device ||
+            (context.accessDeviceId && context.accessDeviceId !== device.id) ||
+            (options.devices.isEphemeralDevice(device.id) && context.accessDeviceId !== device.id)
+          )
+            throw new HubConfigurationError(401, "设备未配对或已被撤销，请在桌面重新配对。");
+          const workspace = await options.resolveWorkspace(workspaceInput(request, url), device.id);
+          if (
+            closed ||
+            generation !== requestGeneration ||
+            context.isAccessAuthorized?.() === false ||
+            !options.devices.listDevices().some((row) => row.id === device.id && !row.revokedAt)
+          )
+            throw new HubConfigurationError(401, "设备连接已失效，请重新连接桌面。");
+          if (!workspace || !isAbsolute(workspace))
+            throw new HubConfigurationError(403, "只能访问桌面已知的项目或会话工作区。");
+          for (const [ticket, grant] of panelTickets)
+            if (grant.expiresAt <= now()) panelTickets.delete(ticket);
+          if (panelTickets.size >= MAX_PANEL_TICKETS)
+            throw new HubConfigurationError(429, "同时打开的面板过多，请稍后重试。");
+          const ticket = randomBytes(32).toString("base64url");
+          panelTickets.set(ticket, {
+            deviceId: device.id,
+            workspace,
+            expiresAt: now() + PANEL_TICKET_TTL,
+          });
+          json(response, 200, { ticket });
+          return true;
+        }
+        if (request.method === "POST" && url.pathname === PANEL_ENTRIES + "/consume") {
+          const { ticket } = await readJsonObject(request);
+          if (typeof ticket !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(ticket))
+            throw new HubConfigurationError(401, "面板入口已失效，请重新打开。");
+          const grant = panelTickets.get(ticket);
+          if (
+            !grant ||
+            grant.expiresAt <= now() ||
+            closed ||
+            generation !== requestGeneration ||
+            context.isAccessAuthorized?.() === false ||
+            (context.accessDeviceId && context.accessDeviceId !== grant.deviceId) ||
+            (options.devices.isEphemeralDevice(grant.deviceId) &&
+              context.accessDeviceId !== grant.deviceId) ||
+            !options.devices
+              .listDevices()
+              .some((row) => row.id === grant.deviceId && !row.revokedAt)
+          )
+            throw new HubConfigurationError(401, "面板入口已失效，请重新打开。");
+          panelTickets.delete(ticket);
+          const entry = createSession(grant.deviceId, grant.workspace);
+          setCookie(response, entry.token, secure);
+          json(response, 200, { workspace: grant.workspace });
+          return true;
+        }
         if (request.method === "POST" && url.pathname === "/api/v1/desktop/session") {
           const input = await credentials(request);
           if (closed || requestGeneration !== generation)
@@ -457,7 +557,11 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
           )
             throw new HubConfigurationError(401, "设备未配对或已被撤销，请在桌面重新配对。");
           const existing = principal(token);
-          if (token && existing?.session.deviceId === device.id) {
+          if (
+            token &&
+            existing?.session.deviceId === device.id &&
+            !existing.session.panelWorkspace
+          ) {
             // Tabs share a cookie and WebSocket reconnects exchange it again.
             // Keep owner-scoped probes and Link authorizations alive across that handshake.
             existing.session.expiresAt = now() + ttl;
@@ -467,14 +571,9 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
           }
           // Re-exchange replaces only this browser's cookie. Other tabs/devices remain signed in.
           if (token) dropSession(token);
-          for (const [key, session] of sessions) if (session.expiresAt <= now()) dropSession(key);
-          const own = [...sessions].filter(([, session]) => session.deviceId === device.id);
-          while (own.length >= 8) dropSession(own.shift()![0]);
-          while (sessions.size >= MAX_SESSIONS) dropSession(sessions.keys().next().value!);
-          const nextToken = randomBytes(32).toString("base64url");
-          const session = { id: randomUUID(), deviceId: device.id, expiresAt: now() + ttl };
-          sessions.set(nextToken, session);
-          setCookie(response, nextToken, secure);
+          const entry = createSession(device.id);
+          setCookie(response, entry.token, secure);
+          const { session } = entry;
           json(response, 200, status(session, device));
           return true;
         }
@@ -502,6 +601,9 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
         if (!current || !token)
           throw new HubConfigurationError(401, "设备连接已失效，请重新连接桌面。");
         responses.track(current.session.id, response);
+        const panelWorkspace = current.session.panelWorkspace;
+        if (panelWorkspace && !isPanelRoute(request.method, url.pathname))
+          throw new HubConfigurationError(403, "此设备会话仅用于面板。");
         if (url.pathname === "/api/v1/environment" && request.method === "GET") {
           const id = await environmentIdentity(options.dataDir);
           if (
@@ -514,7 +616,14 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
           json(response, 200, describeEnvironment(id, "desktop", options.accountComputers?.()));
           return true;
         }
-        const input = workspaceInput(request, url);
+        const requestedWorkspace = workspaceInput(request, url);
+        if (
+          panelWorkspace &&
+          requestedWorkspace !== undefined &&
+          requestedWorkspace !== panelWorkspace
+        )
+          throw new HubConfigurationError(403, "此面板会话仅用于其原始工作区。");
+        const input = panelWorkspace ?? requestedWorkspace;
         const cwd = await options.resolveWorkspace(input, current.device.id);
         if (
           closed ||
@@ -523,7 +632,7 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
           principal(token)?.session !== current.session
         )
           throw new HubConfigurationError(401, "设备连接已失效，请重新连接桌面。");
-        if (!cwd || !isAbsolute(cwd))
+        if (!cwd || !isAbsolute(cwd) || (panelWorkspace && cwd !== panelWorkspace))
           throw new HubConfigurationError(403, "只能访问桌面已知的项目或会话工作区。");
         identities.set(request, {
           token,
@@ -537,7 +646,7 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
         const services = servicesFor(cwd);
         services.active++;
         try {
-          if (await services.handle(request, response)) return true;
+          if (!panelWorkspace && (await services.handle(request, response))) return true;
           if (
             await options.handleExtra?.(request, response, {
               deviceId: current.device.id,

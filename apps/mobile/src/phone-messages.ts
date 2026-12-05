@@ -1,6 +1,12 @@
 import type { UILanguage } from "@codeshell/web/lib/uiLanguage";
 
 const messages = {
+  panels: ["面板", "Panels"],
+  panelOpenFailed: [
+    "无法打开这台电脑的面板，请确认电脑已更新并重新连接。",
+    "Could not open Panels on this computer. Check that it is up to date and reconnect.",
+  ],
+  retry: ["重试", "Try again"],
   language: ["界面语言", "App language"],
   followSystem: ["跟随系统", "Follow system"],
   forgetFailed: [
