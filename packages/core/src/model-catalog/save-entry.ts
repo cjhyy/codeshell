@@ -15,6 +15,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  writeFileSync,
 } from "node:fs";
 import { dirname } from "node:path";
 import { catalogEntrySchema, userCatalogFileSchema, type CatalogEntry } from "./types.js";
@@ -66,7 +67,7 @@ function readExistingCatalog(path: string): { raw: string; entries: CatalogEntry
 
 function writeBackup(path: string, raw: string): boolean {
   try {
-    writeFileAtomic(path, raw, { mode: 0o600, exclusive: true, createParent: false });
+    writeFileSync(path, raw, { encoding: "utf8", mode: 0o600, flag: "wx" });
     return true;
   } catch {
     return false;
