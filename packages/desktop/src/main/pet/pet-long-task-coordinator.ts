@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import {
   buildPetLongTaskContext,
   petLongTaskResumePrompt,
+  petLongTaskClosureKey,
   type PetLongTask,
+  type PetClosureClaim,
   type PetLongTaskClosureDecision,
   type PetLongTaskCompletionTarget,
   type PetLongTaskContinuationDecision,
@@ -228,6 +230,8 @@ export class PetLongTaskCoordinator {
   private readonly now: () => number;
   private unsubscribeProjection?: () => void;
   private started = false;
+  private startupClosures?: Map<string, string>;
+  private restoreGeneration = 0;
   private readonly lastProgressAt = new Map<string, number>();
   private readonly closedNotifications = new Map<string, Promise<void>>();
   private readonly workMemoryNotifications = new Map<string, Promise<void>>();
@@ -237,10 +241,36 @@ export class PetLongTaskCoordinator {
     this.now = options.now ?? Date.now;
   }
 
-  async start(options?: { alreadyLoaded: boolean }): Promise<void> {
+  async start(options?: { alreadyLoaded: boolean; backgroundReports?: boolean }): Promise<void> {
     if (this.started) return;
     this.started = true;
-    if (!options?.alreadyLoaded) await this.options.store.load();
+    const generation = ++this.restoreGeneration;
+    const pending = options?.backgroundReports ? new Map<string, string>() : undefined;
+    this.startupClosures = pending;
+    try {
+      await this.restore(options?.alreadyLoaded === true);
+    } finally {
+      if (this.startupClosures === pending) this.startupClosures = undefined;
+    }
+    if (pending) {
+      // The window can accept input once its durable state and live projection
+      // agree. A historical report can take an entire model turn.
+      void this.replayClosures(pending, generation).catch((error) =>
+        this.options.onBackgroundError?.("startup-reports", error),
+      );
+    }
+  }
+
+  private async replayClosures(pending: Map<string, string>, generation: number): Promise<void> {
+    for (const [taskId, key] of pending) {
+      if (!this.started || generation !== this.restoreGeneration) return;
+      const latest = this.options.store.get(taskId);
+      if (latest && petLongTaskClosureKey(latest) === key) await this.notifyClosed(latest);
+    }
+  }
+
+  private async restore(alreadyLoaded: boolean): Promise<void> {
+    if (!alreadyLoaded) await this.options.store.load();
     for (const task of this.options.store.getSnapshot().tasks) {
       if (!wasClosedWhileWaitingForBackgroundResult(task)) continue;
       const completedAt = task.completedAt ?? task.updatedAt;
@@ -285,9 +315,20 @@ export class PetLongTaskCoordinator {
     await this.reconcile(await this.options.projection.getSnapshot());
   }
 
+  async changeClosureClaim(
+    taskId: string,
+    kind: "closure-claimed" | "closure-released",
+    claim: PetClosureClaim,
+    expectedRevision?: number,
+  ): Promise<PetLongTask> {
+    return this.options.store.transition(taskId, { kind, claim, expectedRevision, at: this.now() });
+  }
+
   async recordClosureDecision(
     taskId: string,
     decision: Pick<PetLongTaskClosureDecision, "key" | "text"> & {
+      claim?: PetClosureClaim;
+      expectedRevision?: number;
       replyAttachmentPaths?: string[];
       replyButton?: { text: string; url: string };
       continuation?: PetLongTaskContinuationDecision;
@@ -1267,6 +1308,10 @@ export class PetLongTaskCoordinator {
 
   private async notifyClosed(task: PetLongTask): Promise<void> {
     if (!isTerminal(task)) return;
+    if (this.startupClosures) {
+      this.startupClosures.set(task.id, petLongTaskClosureKey(task));
+      return;
+    }
     // Goal verdicts precede end hooks and the Session's idle boundary. Keep the
     // durable closure pending until that exact run has finished; never wait on
     // the per-session stream queue that must process its remaining events.
@@ -1279,7 +1324,7 @@ export class PetLongTaskCoordinator {
       (session.runState === "running" || session.runState === "queued")
     )
       return;
-    const key = `${task.id}:${task.attempt}:${task.status}`;
+    const key = petLongTaskClosureKey(task);
     if (!task.closureRecordedAt) {
       const existing = this.closedNotifications.get(key);
       if (existing) {

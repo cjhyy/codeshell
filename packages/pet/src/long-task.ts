@@ -43,6 +43,8 @@ export interface PetLongTaskArtifact {
 
 /** Host-owned delivery route for a proactive completion receipt. */
 export interface PetLongTaskCompletionTarget {
+  accountId?: string;
+  threadId?: string;
   kind: "im-gateway";
   channel: string;
   target: string;
@@ -133,6 +135,8 @@ export interface PetLongTask {
   workMemoryRecordedAt?: number;
   /** Durable Mimi closure decision, persisted before any continuation side effect. */
   closureDecision?: PetLongTaskClosureDecision;
+  /** A foreground chat reserved this terminal result but has not committed a reply. */
+  closureClaim?: PetClosureClaim;
   /** Latest assistant-authored result/checkpoint, kept separate from UI progress text. */
   resultSummary?: string;
   summary?: string;
@@ -154,7 +158,16 @@ export interface PetLongTaskContinuationDecision {
   executionBackend?: PetWorkExecutionBackend;
 }
 
+export interface PetClosureClaim {
+  key: string;
+  userMessageId: string;
+  managerSessionId: string;
+  holder: string;
+}
+
 export interface PetLongTaskClosureDecision {
+  /** The notice router owns the reply to this inbound message once committed. */
+  replyTo?: Pick<PetClosureClaim, "userMessageId" | "managerSessionId">;
   key: string;
   text: string;
   decidedAt: number;
@@ -249,6 +262,12 @@ type PetLongTaskTransitionInput =
       attemptStartedAt: number;
       reason: string;
     }
+  | {
+      kind: "closure-claimed" | "closure-released";
+      at: number;
+      claim: PetClosureClaim;
+      expectedRevision?: number;
+    }
   | { kind: "interrupted"; at: number; reason: string }
   | {
       kind: "completed";
@@ -260,6 +279,8 @@ type PetLongTaskTransitionInput =
   | { kind: "cancelled"; at: number; reason?: string }
   | {
       kind: "closure-decided";
+      expectedRevision?: number;
+      claim?: PetClosureClaim;
       at: number;
       key: string;
       text: string;
@@ -281,6 +302,11 @@ type PetLongTaskTransitionInput =
       attempt?: number;
       status?: PetLongTaskStatus;
     };
+
+/** Stable identity shared by settlement, continuation and notice delivery for one attempt. */
+export function petLongTaskClosureKey(task: Pick<PetLongTask, "id" | "attempt" | "status">): string {
+  return `${task.id}:${task.attempt}:${task.status}`;
+}
 
 const TERMINAL = new Set<PetLongTaskStatus>(["completed", "failed", "cancelled"]);
 
@@ -326,6 +352,10 @@ function normalizeReplyButton(value: unknown): { text: string; url: string } | u
   return { text: record.text.trim(), url: record.url };
 }
 
+function validRouteScope(value: unknown, limit: number): value is string {
+  return typeof value === "string" && !!value.trim() && value.length <= limit && !/[\u0000-\u001f\u007f]/u.test(value);
+}
+
 /**
  * Canonical IM completion route, or undefined when it is not addressable.
  * Shared with host stores that persist the same route shape so field limits
@@ -339,6 +369,8 @@ export function normalizePetLongTaskCompletionTarget(
   const channel = typeof record.channel === "string" ? record.channel.trim().toLowerCase() : "";
   const target = typeof record.target === "string" ? record.target.trim() : "";
   if (
+    (record.accountId !== undefined && !validRouteScope(record.accountId, 128)) ||
+    (record.threadId !== undefined && !validRouteScope(record.threadId, 256)) ||
     record.kind !== "im-gateway" ||
     !/^[a-z0-9_-]{1,32}$/u.test(channel) ||
     !target ||
@@ -363,6 +395,8 @@ export function normalizePetLongTaskCompletionTarget(
     kind: "im-gateway",
     channel,
     target,
+    ...(record.accountId && { accountId: record.accountId }),
+    ...(record.threadId && { threadId: record.threadId }),
     ...(typeof record.senderId === "string" &&
     record.senderId.trim() &&
     record.senderId.length <= 4_096 &&
@@ -497,8 +531,47 @@ export function transitionPetLongTask(
         transition.clientMessageId !== current.clientMessageId))
   )
     return current;
+  if (transition.kind === "closure-claimed" || transition.kind === "closure-released") {
+    const { claim } = transition;
+    if (
+      (transition.expectedRevision !== undefined &&
+        transition.expectedRevision !== current.revision) ||
+      !validClosureClaim(claim) ||
+      claim.key !== petLongTaskClosureKey(current) ||
+      current.status === "cancelled" ||
+      !TERMINAL.has(current.status) ||
+      current.closureRecordedAt !== undefined ||
+      current.closureDecision?.key === claim.key
+    )
+      return current;
+    if (
+      transition.kind === "closure-claimed"
+        ? current.closureClaim !== undefined
+        : !sameClosureClaim(current.closureClaim, claim)
+    ) {
+      return current;
+    }
+    // This is an admission lease. It must not add a user-visible progress
+    // event or change the terminal time used to order completed tasks.
+    return {
+      ...current,
+      revision: current.revision + 1,
+      closureClaim: transition.kind === "closure-claimed" ? { ...claim } : undefined,
+    };
+  }
+  if (
+    transition.kind === "closure-decided" &&
+    (!sameClosureClaim(current.closureClaim, transition.claim) ||
+      (transition.expectedRevision !== undefined &&
+        transition.expectedRevision !== current.revision))
+  )
+    return current;
   if (transition.kind === "result-updated" && (current.status !== "completed" || !current.runId))
     return current;
+  if (
+    (transition.kind === "closure-decided" || transition.kind === "continuation-started") &&
+    (!TERMINAL.has(current.status) || transition.key !== petLongTaskClosureKey(current))
+  ) return current;
   if (transition.kind === "closure-decided" && current.closureDecision?.key === transition.key) {
     return current;
   }
@@ -609,6 +682,12 @@ export function transitionPetLongTask(
         return current;
       Object.assign(next, {
         status: transition.terminalStatus ?? current.status,
+        ...(transition.terminalStatus &&
+          transition.terminalStatus !== current.status && {
+            closureClaim: undefined,
+            closureDecision: undefined,
+            closureRecordedAt: undefined,
+          }),
         ...(summary ? { resultSummary: summary, summary } : {}),
         ...(transition.terminalStatus === "failed"
           ? { lastError: summary, completedAt: transition.at }
@@ -731,6 +810,7 @@ export function transitionPetLongTask(
         closureRecordedAt: undefined,
         workMemoryRecordedAt: undefined,
         closureDecision: undefined,
+        closureClaim: undefined,
         waitingFor: undefined,
         nextAction: "Retry from the existing work session and checkpoint",
         lastError: undefined,
@@ -806,6 +886,7 @@ export function transitionPetLongTask(
         closureRecordedAt: undefined,
         workMemoryRecordedAt: undefined,
         closureDecision: undefined,
+        closureClaim: undefined,
         waitingFor: bounded(transition.reason, 500),
         nextAction: "Resume from the durable work session",
         lastError: undefined,
@@ -878,6 +959,7 @@ export function transitionPetLongTask(
     case "cancelled":
       Object.assign(next, {
         status: "cancelled",
+        closureClaim: undefined,
         phase: "finalizing",
         completedAt: transition.at,
         waitingFor: undefined,
@@ -922,7 +1004,14 @@ export function transitionPetLongTask(
         return current;
       }
       Object.assign(next, {
+        closureClaim: undefined,
         closureDecision: {
+          ...(transition.claim && {
+            replyTo: {
+              userMessageId: transition.claim.userMessageId,
+              managerSessionId: transition.claim.managerSessionId,
+            },
+          }),
           key,
           text,
           decidedAt: transition.at,
@@ -1089,6 +1178,24 @@ function parseEvent(value: unknown): PetLongTaskEvent | null {
   };
 }
 
+function validClosureClaim(value: unknown): value is PetClosureClaim {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const fields = value as Record<string, unknown>;
+  return ["key", "holder", "userMessageId", "managerSessionId"].every((name) =>
+    validRouteScope(fields[name], 512),
+  );
+}
+
+function sameClosureClaim(a?: PetClosureClaim, b?: PetClosureClaim): boolean {
+  if (!a || !b) return a === b;
+  return (
+    a.key === b.key &&
+    a.holder === b.holder &&
+    a.userMessageId === b.userMessageId &&
+    a.managerSessionId === b.managerSessionId
+  );
+}
+
 function parseClosureDecision(value: unknown): PetLongTaskClosureDecision | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
@@ -1168,6 +1275,19 @@ function parseClosureDecision(value: unknown): PetLongTaskClosureDecision | unde
     key: record.key.trim().slice(0, 512),
     text: record.text.trim().slice(0, MAX_PET_LONG_TASK_SUMMARY_LENGTH),
     decidedAt: record.decidedAt,
+    ...(record.replyTo &&
+    typeof record.replyTo === "object" &&
+    "userMessageId" in record.replyTo &&
+    validRouteScope(record.replyTo.userMessageId, 512) &&
+    "managerSessionId" in record.replyTo &&
+    validRouteScope(record.replyTo.managerSessionId, 512)
+      ? {
+          replyTo: {
+            userMessageId: record.replyTo.userMessageId,
+            managerSessionId: record.replyTo.managerSessionId,
+          },
+        }
+      : {}),
     ...(replyAttachmentPaths ? { replyAttachmentPaths } : {}),
     ...(replyButton ? { replyButton } : {}),
     ...(continuation ? { continuation } : {}),
@@ -1264,6 +1384,7 @@ export function parsePetLongTask(value: unknown): PetLongTask | null {
       ? { workMemoryRecordedAt: record.workMemoryRecordedAt }
       : {}),
     ...(closureDecision ? { closureDecision } : {}),
+    ...(validClosureClaim(record.closureClaim) ? { closureClaim: { ...record.closureClaim } } : {}),
     ...(typeof record.resultSummary === "string"
       ? { resultSummary: record.resultSummary.slice(0, MAX_PET_LONG_TASK_SUMMARY_LENGTH) }
       : {}),

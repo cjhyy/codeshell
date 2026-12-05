@@ -30,6 +30,11 @@ import {
 } from "./mobile-remote.js";
 import { gatewayAvailability, gatewayTool, gatewayToolDef } from "./gateway.js";
 import { sessionsAvailability, sessionsTool, sessionsToolDef } from "./sessions-tool.js";
+import {
+  taskReceiptChoiceDef,
+  taskReceiptChoiceTool,
+  taskReceiptChoiceAvailable,
+} from "./task-receipt-choice.js";
 import { currentTimeAvailability, currentTimeTool, currentTimeToolDef } from "./current-time.js";
 import {
   bindConversationSessionAvailability,
@@ -594,8 +599,9 @@ function buildPetParts(
           availability: sendMessageAvailability,
         },
       },
-      // Mimi's own notice tools (design §4.7). Reads ask the host synchronously;
-      // changes are deferred host actions on both native and external runtimes.
+      // Only the owning native turn can settle its attached task receipt.
+      noticeTool(taskReceiptChoiceDef, false, taskReceiptChoiceTool, taskReceiptChoiceAvailable),
+      // Mimi notice reads and deferred changes also run through the external Host catalog.
       noticeTool(delegatedTasksToolDef, true, (args, ctx) =>
         delegatedTasksTool(args, ctx, noticeReader(ctx)),
       ),

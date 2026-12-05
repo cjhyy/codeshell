@@ -65,6 +65,50 @@ describe("long-task closure", () => {
     expect(current.wiring.ruleStore.list()[0]!.state).toBe("spent");
   });
 
+  test("a chat-owned reply uses the exact IM route once and keeps the successor rule", async () => {
+    current = harness();
+    const route = {
+      kind: "im-gateway" as const,
+      channel: "wechat",
+      target: "chat-9",
+      accountId: "acct",
+      threadId: "thread",
+      senderId: "owner",
+      isDirectMessage: true,
+    };
+    await current.handler(SID, upsertArgs());
+    const task = longTask({ completionTarget: route });
+    await current.wiring.notifyTaskClosed(task, {
+      answeredInChat: true,
+      continued: true,
+      text: "我已继续核对。",
+    });
+    await current.wiring.notifyTaskClosed(task, {
+      answeredInChat: true,
+      continued: true,
+      text: "我已继续核对。",
+    });
+    expect(current.published).toHaveLength(1);
+    expect(current.published[0]).toMatchObject({
+      text: "我已继续核对。",
+      target: { channel: "wechat", target: "chat-9", accountId: "acct", threadId: "thread" },
+    });
+    expect(current.wiring.ruleStore.activeForSession(SID)).toHaveLength(1);
+  });
+
+  test("a desktop chat-owned reply is already visible and spends the finished task rule", async () => {
+    current = harness();
+    await current.handler(SID, upsertArgs({ channel: "lark" }));
+    await current.wiring.notifyTaskClosed(longTask(), {
+      answeredInChat: true,
+      text: "已经在聊天显示",
+    });
+    expect(current.published).toEqual([]);
+    expect(current.submitted).toEqual([]);
+    expect(current.desktop).toEqual([]);
+    expect(current.wiring.ruleStore.activeForSession(SID)).toEqual([]);
+  });
+
   test("a desktop-started task uses the rule's channel for the owner", async () => {
     current = harness();
     await current.handler(SID, upsertArgs({ channel: "lark" }));
