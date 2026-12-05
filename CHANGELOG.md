@@ -15,6 +15,7 @@ breaking.
 - Desktop code review can review a patch in batches in a separate read-only session. Findings link to the lines in the reviewed patch, and a repair can be checked against the updated patch.
 - Web can start one-shot cloud tasks. Authorized GitHub events and configured schedules can also start tasks. Finished tasks retain their results and logs after the container is removed.
 - MCP can request structured form replies or ask permission to open an authorization page. The native runtime updates the available tools when a server reports changes.
+- Trusted Codex and Claude Code sessions can call CodeShell-configured MCP tools through the Host under the session's tool and approval policies.
 - OpenAI model connections can opt in to the native Responses API, with local replay of tool results and encrypted reasoning supplied by the provider.
 - Native sessions can wait for background work or a service they started, then resume when the selected condition is met. Long waits can resume from a persisted receipt.
 - On iOS and Android, demo mode is available before pairing. Pairing help is available before granting camera access.
@@ -31,6 +32,9 @@ breaking.
 ### Fixed
 
 - On iOS and Android, reconnecting preserves the selected conversation. Retrying an unconfirmed send reuses its message ID, and late acknowledgements preserve later edits.
+- `code-shell run` returns when its tracked background work settles. At the deadline, it reports pending work and includes any results already available.
+- Writable DriveAgent runs resolve extra directories inside their isolated worktree.
+- Goal completion and confirmed cancellation are saved when the same tool batch commits a host reply.
 
 ### Panel source revisions
 
