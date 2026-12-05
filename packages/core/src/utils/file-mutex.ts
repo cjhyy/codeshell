@@ -30,7 +30,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { readBoundedRegularFile } from "./bounded-file.js";
 import { lockSync } from "./lockfile.js";
@@ -177,7 +177,8 @@ export function writeFileAtomic(
   } = typeof options === "number" ? { mode: options } : (options ?? {});
   const parent = dirname(file);
   if (createParent) mkdirSync(parent, { recursive: true });
-  const temporary = join(parent, `.${randomUUID()}.tmp`);
+  // Crash recovery identifies staged manifests by their target name.
+  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
   const fd = openSync(temporary, "wx", mode);
   try {
     try {
