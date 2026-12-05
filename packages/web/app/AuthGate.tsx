@@ -1,6 +1,6 @@
 import { EnvironmentMenu } from "./EnvironmentMenu.js";
 import React from "react";
-import { App } from "./App.js";
+import { App } from "./deferred-pages.js";
 import { ProjectsGate } from "./ProjectsGate.js";
 import { CloudAccountControls } from "./CloudAccountControls.js";
 import {
