@@ -40,12 +40,6 @@ class FakeClock {
   }
 }
 
-/** Let fire-and-forget work (a timer's flush) finish: wait until `done` or give up. */
-async function until(done: () => boolean): Promise<void> {
-  for (let tries = 0; tries < 200 && !done(); tries += 1)
-    await new Promise((resolve) => setTimeout(resolve, 1));
-}
-
 let dir: string;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "pet-notice-digest-"));
@@ -63,6 +57,8 @@ function setup(now: number, settings: NoticeRouterSettings) {
     localHourKey: (ms) => String(Math.floor((ms + 8 * HOUR) / HOUR)),
   });
   const im: Array<{ kind: string; body: string }> = [];
+  let signalDelivery!: () => void;
+  const delivered = new Promise<void>((resolve) => { signalDelivery = resolve; });
   const router = new PetNoticeRouter({
     now: () => clock.now,
     setTimeout: clock.setTimeout,
@@ -78,12 +74,13 @@ function setup(now: number, settings: NoticeRouterSettings) {
       desktop: () => undefined,
       im: async (_channel, _target, body, _key, payload) => {
         im.push({ kind: payload.kind, body });
+        signalDelivery();
         return { accepted: true };
       },
     },
     log: () => undefined,
   });
-  return { clock, ledger, router, im };
+  return { clock, ledger, router, im, delivered };
 }
 
 let seq = 0;
@@ -298,10 +295,10 @@ describe("a snooze held by the digest", () => {
     await h.router.submit(notice());
     await h.router.submit(notice());
     h.clock.advance(at(11, 59));
-    await until(() => h.im.length > 0);
+    expect(h.clock.pendingAt()).toEqual([at(12)]);
     expect(h.im).toEqual([]);
     h.clock.advance(at(12));
-    await until(() => h.im.length > 0);
+    await h.delivered;
     expect(h.im.map((call) => call.kind)).toEqual(["digest"]);
     expect(h.im[0]!.body).toBe(
       "你不在时：\n- 「Task " + (seq - 1) + "」做完了\n- 「Task " + seq + "」做完了",
@@ -319,7 +316,7 @@ describe("a snooze held by the digest", () => {
     await after.router.recover();
     expect(after.clock.pendingAt()).toEqual([at(12)]);
     after.clock.advance(at(12));
-    await until(() => after.im.length > 0);
+    await after.delivered;
     expect(after.im.map((call) => call.kind)).toEqual(["digest"]);
     expect(before.im).toEqual([]);
   });

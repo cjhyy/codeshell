@@ -120,6 +120,8 @@ export interface NativePluginRuntimeOptions {
   onCompositionChanged?(): void;
   /** False keeps the startup declaration set, while approval changes still take effect. */
   liveGenerations?: boolean;
+  /** Attach a local debugger to the explicitly selected plugin in an author host. */
+  development?: { installKey: string; log(line: string): void };
   /** Test seams. */
   entry?: string;
   setupTimeoutMs?: number;
@@ -471,6 +473,10 @@ export class NativePluginRuntime {
     // In use from now on: snapshot collection measures age from the last start.
     touchNativeSnapshot(spec.root);
     return new PluginProcess(spec, {
+      developmentLog:
+        this.options.development?.installKey === spec.installKey
+          ? this.options.development.log
+          : undefined,
       entry: this.options.entry,
       setupTimeoutMs: this.options.setupTimeoutMs,
       pingTimeoutMs: this.options.pingTimeoutMs,

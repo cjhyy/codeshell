@@ -62,6 +62,9 @@ export function workbenchRoomActions(
 ) {
   const access = new DriveAgentTranscriptAccess(list, paths.readLocal);
   return {
+    forgetRoom(roomId: string) {
+      access.forgetRoom(roomId);
+    },
     release(key: string) {
       access.forgetSender(key);
       rooms.transcripts.unsubscribeSubscriber(key);
@@ -102,7 +105,6 @@ export function workbenchRoomActions(
         case "close":
           if (call.op === "end") rooms.transcripts.endRoom(call.roomId);
           m.close(call.roomId);
-          access.forgetRoom(doc.key, call.roomId);
           return;
         case "send":
           if (typeof call.text !== "string" || call.text.length > 512 * 1024)

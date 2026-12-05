@@ -18,8 +18,10 @@ function statusLabel(entry: MobileTurnQueueEntry, index: number, paused: boolean
       return "等待中";
     case "failed":
       return "未执行";
+    case "draft":
+      return "待重发的草稿";
     case "uncertain":
-      return "无法确认是否已执行";
+      return "等待核对送达记录";
     default:
       return paused ? "已暂停" : index === 0 ? "下一条" : `第 ${index + 1} 条`;
   }
@@ -32,7 +34,7 @@ function pausedNote(paused: NonNullable<WorkbenchTurnQueue["state"]>["paused"]):
     case "failed":
       return "有消息被拒绝、没有执行，其余消息已暂停。可重试或移除。";
     case "uncertain":
-      return "有消息无法确认是否已执行，其余消息已暂停。请核对记录后移除它，不会自动重发。";
+      return "有消息无法确认是否已执行，其余消息已暂停。本轮结束后会核对记录。";
     default:
       return "当前任务结束后按顺序执行，不会打断正在运行的任务。";
   }
@@ -143,14 +145,14 @@ export function TurnQueueList({ queue }: { queue: WorkbenchTurnQueue }) {
                 ) : null}
               </div>
               <span className="turn-queue-item-actions">
-                {entry.status === "failed" ? (
+                {entry.status === "failed" || (entry.status === "draft" && entry.ownDevice) ? (
                   <button
                     type="button"
                     className="turn-queue-action"
                     disabled={!queue.online}
                     onClick={() => queue.retry(entry.id)}
                   >
-                    重试
+                    {entry.status === "draft" ? "重新发送" : "重试"}
                   </button>
                 ) : null}
                 <button

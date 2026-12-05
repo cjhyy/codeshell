@@ -25,6 +25,8 @@ export type RunBehaviorMode = string;
 export interface RunBehaviorProfile {
   /** Profile-owned diagnostic event emitted for foreground provider dispatches when locally enabled. */
   contextSizeEvent?: string;
+  /** A verified full-history archive can bound model replay while audit readers keep every event. */
+  transcriptReplay?: "full" | "after-archive";
   id: string;
   /** Default context policy; explicit Engine/settings choices take precedence. */
   contextStrategy?: "summary" | "notes";
@@ -82,6 +84,8 @@ export interface RunBehaviorProfile {
    * and profileParams.runtimeContext (a string) are present.
    */
   runtimeContextTag?: string;
+  /** Optional owner-configured, bounded section shared by all turns using these preferences. */
+  stableContextTag?: string;
   /** Heading line above the runtime-context block. */
   runtimeContextHeading?: string;
   /**

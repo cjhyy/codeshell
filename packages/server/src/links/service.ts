@@ -17,6 +17,10 @@ import {
   type Credential,
   type LocalLinkValidationResult,
 } from "@cjhyy/code-shell-core";
+import {
+  cleanupLegacyLinkConnectionsOnline,
+  type LegacyLinkCleanupEntry,
+} from "@cjhyy/code-shell-core/internal";
 import { listDesktopLinkProviders } from "./catalog.js";
 import {
   authorizationDiagnosticFailure,
@@ -161,6 +165,11 @@ export interface LinkServiceOptions {
   };
   withMutation?: <T>(write: () => Promise<T>) => Promise<T>;
   onChanged?: () => void | Promise<void>;
+  /** Direct-store Hosts may enable maintenance after wiring all affected worker leases. */
+  legacyCleanup?: {
+    operationRoots: readonly string[];
+    drainDisabledConnections(entries: readonly LegacyLinkCleanupEntry[]): Promise<void>;
+  };
   now?: () => number;
   /** Trusted Host configuration; never accepted from a browser request. */
   remoteLink?: () => RemoteLinkConfiguration | undefined;
@@ -2262,6 +2271,28 @@ export function createLinkService(options: LinkServiceOptions = {}) {
         jobs.delete(id);
       }
   }
+  async function cleanupLegacyConnections(context: LinkOperationContext) {
+    const maintenance = options.legacyCleanup;
+    if (!maintenance || options.credentials) throw new LinkServiceError(503, "unavailable");
+    const cleanup = async () => {
+      await authorize(context);
+      try {
+        return await cleanupLegacyLinkConnectionsOnline({
+          ...maintenance,
+          store,
+          scope: "full",
+          async drainDisabledConnections(entries) {
+            await options.onChanged?.();
+            await maintenance.drainDisabledConnections(entries);
+            await authorize(context);
+          },
+        });
+      } finally {
+        await options.onChanged?.();
+      }
+    };
+    return options.withMutation ? options.withMutation(cleanup) : cleanup();
+  }
   function close(): void {
     closed = true;
     clearInterval(cleanupTimer);
@@ -2304,6 +2335,7 @@ export function createLinkService(options: LinkServiceOptions = {}) {
     retryRemoteCleanup,
     authorization,
     cancelAuthorization,
+    cleanupLegacyConnections,
     cancelOwner,
     close,
   };

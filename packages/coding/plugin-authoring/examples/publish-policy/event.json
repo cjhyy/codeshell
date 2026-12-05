@@ -1,0 +1,7 @@
+{
+  "name": "pre_tool_use",
+  "isSubAgent": false,
+  "data": {
+    "toolName": "publish_note"
+  }
+}

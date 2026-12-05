@@ -181,8 +181,13 @@ export function assertNsisPreflight(snapshot) {
 }
 
 export function assertInstalledRegistration(snapshot, installation, version, initial) {
-  assertSnapshotPaths(snapshot);
   assertNoNamedApp(snapshot);
+  assertNsisRegistrationContents(snapshot, installation, version, initial);
+}
+
+/** The updater may already have relaunched the newly registered application. */
+export function assertNsisRegistrationContents(snapshot, installation, version, initial) {
+  assertSnapshotPaths(snapshot);
   assert.deepEqual(snapshot.knownFolders, initial.knownFolders, "Actual KnownFolders changed");
   const rows = expectedRegistryRows();
   assert.equal(snapshot.registry.length, rows.length);

@@ -350,6 +350,10 @@ export function useRunController({
     options: Parameters<typeof sendTurn>[1] = {},
   ): Promise<void> => {
     const bucket = options.bucket ?? activeBucket;
+    if (compactingBucketsRef.current.has(bucket)) {
+      queueInput(text, { ...options, bucket });
+      return;
+    }
     const key = options.goalReplyKey;
     if (key && recoveryBlocksRef.current.has(bucket))
       throw new Error("Recover the conversation before answering this Goal question.");
@@ -963,10 +967,13 @@ export function useRunController({
       });
   };
 
+  // setCompactingForKey replaces this set and schedules a render on both RPC outcomes.
+  const compactingBuckets = compactingBucketsRef.current;
+
   // Answer the open question first. A requested relay merges the remaining
   // follow-ups; otherwise those messages each get their own turn.
   const sendNextQueued = (bucket: string): void => {
-    if (recoveryBlocksRef.current.has(bucket)) return;
+    if (compactingBucketsRef.current.has(bucket) || recoveryBlocksRef.current.has(bucket)) return;
     const isRelay = relayingBuckets.has(bucket);
     const entries = queuedInputs[bucket] ?? [];
     const item = entries[0];
@@ -1047,7 +1054,7 @@ export function useRunController({
   };
 
   useEffect(() => {
-    if (!activeSessionId || recoveryBlocksRef.current.has(activeBucket)) return;
+    if (!activeSessionId || compactingBucketsRef.current.has(activeBucket) || recoveryBlocksRef.current.has(activeBucket)) return;
     const queued = queuedInputs[activeBucket];
     if (!queued || queued.length === 0) return;
 
@@ -1122,21 +1129,21 @@ export function useRunController({
 
     // !busy: no live run in the viewed conversation; send its next queued turn.
     sendNextQueued(activeBucket);
-  }, [busy, activeBucket, activeSessionId, queuedInputs, relayingBuckets, state.activeGoal]);
+  }, [busy, activeBucket, activeSessionId, queuedInputs, relayingBuckets, state.activeGoal, compactingBuckets]);
 
   // A queued follow-up belongs to its conversation, not to the view. When a
   // background conversation's run ends (external runtimes cannot steer, so
   // they always wait for this), send its next serialized turn there.
   useEffect(() => {
     for (const bucket of Object.keys(queuedInputs)) {
-      if (bucket === activeBucket || busyKeys.has(bucket) || recoveryBlocksRef.current.has(bucket))
+      if (bucket === activeBucket || busyKeys.has(bucket) || compactingBucketsRef.current.has(bucket) || recoveryBlocksRef.current.has(bucket))
         continue;
       if (!queuedInputs[bucket]?.length || quickChatSessionIdFromBucket(bucket)) continue;
       if (!parsePanelBucket(bucket).sessionId) continue;
       sendNextQueued(bucket);
       return; // one bucket per pass: its queue update re-runs this effect
     }
-  }, [activeBucket, busyKeys, queuedInputs, relayingBuckets]);
+  }, [activeBucket, busyKeys, queuedInputs, relayingBuckets, compactingBuckets]);
 
   const newQueuedId = (): string =>
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -1217,7 +1224,7 @@ export function useRunController({
     } = {},
   ): void => {
     const bucket = forceOpts.bucket ?? activeBucket;
-    if (recoveryBlocksRef.current.has(bucket)) {
+    if (compactingBucketsRef.current.has(bucket) || recoveryBlocksRef.current.has(bucket)) {
       queueInput(text, forceOpts);
       return;
     }
@@ -1284,7 +1291,7 @@ export function useRunController({
   // QUEUE's default — see the auto-send effect — so this button is the explicit
   // INTERRUPT entry, matching the composer 引导 button.)
   const guideActiveQueuedInput = (): void => {
-    if (recoveryBlocksRef.current.has(activeBucket)) return;
+    if (compactingBucketsRef.current.has(activeBucket) || recoveryBlocksRef.current.has(activeBucket)) return;
     const queued = queuedInputs[activeBucket];
     if (!queued || queued.length === 0) return;
     revokeSteeredForRelay();

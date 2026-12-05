@@ -9,14 +9,28 @@ const RISK_LABEL = { low: "低风险", medium: "中风险", high: "高风险" } 
 export function ApprovalCard({
   approval,
   respond,
+  respondQuestions,
 }: {
   approval: PendingApproval;
   respond: RemoteApp["respondApproval"];
+  respondQuestions?: (answers: Record<string, string>) => void;
 }) {
   const [answer, setAnswer] = useState("");
-  const isQuestion = approval.toolName === "__ask_user__";
+  const isQuestion =
+    approval.toolName === "__ask_user__" ||
+    approval.toolName === "AskUserQuestion" ||
+    !!approval.options?.length;
   const risk = approval.risk as keyof typeof RISK_COLOR;
 
+  if (approval.questions?.length && respondQuestions) {
+    return (
+      <RoomQuestions
+        questions={approval.questions}
+        submit={respondQuestions}
+        reject={() => respond(approval.requestId, "reject")}
+      />
+    );
+  }
   if (approval.questions?.length) {
     return (
       <View style={styles.card}>
@@ -104,6 +118,87 @@ export function ApprovalCard({
           </>
         )}
       </View>
+    </View>
+  );
+}
+
+function RoomQuestions({
+  questions,
+  submit,
+  reject,
+}: {
+  questions: NonNullable<PendingApproval["questions"]>;
+  submit: (answers: Record<string, string>) => void;
+  reject: () => void;
+}) {
+  const [choices, setChoices] = useState<Record<string, string[]>>({});
+  const [written, setWritten] = useState<Record<string, string>>({});
+  const answers = Object.fromEntries(
+    questions.map((q) => [
+      q.question,
+      [...(choices[q.question] ?? []), (written[q.question] ?? "").trim()]
+        .filter(Boolean)
+        .join(", "),
+    ]),
+  );
+  const complete = questions.every((q) => answers[q.question]?.length);
+  return (
+    <View style={styles.card}>
+      {questions.map((q) => (
+        <View key={q.question} style={{ gap: 6, marginBottom: 12 }}>
+          <Text style={ui.title}>{q.question}</Text>
+          {q.options.map((option) => {
+            const picked = choices[q.question] ?? [];
+            const selected = picked.includes(option);
+            return (
+              <Pressable
+                key={option}
+                style={ui.ghostButton}
+                accessibilityRole={q.multiSelect ? "checkbox" : "radio"}
+                accessibilityState={{ checked: selected }}
+                onPress={() => {
+                  setChoices((current) => ({
+                    ...current,
+                    [q.question]: selected
+                      ? picked.filter((v) => v !== option)
+                      : q.multiSelect
+                        ? [...picked, option]
+                        : [option],
+                  }));
+                  if (!q.multiSelect) setWritten((current) => ({ ...current, [q.question]: "" }));
+                }}
+              >
+                <Text style={ui.ghostText}>
+                  {selected ? "✓ " : ""}
+                  {option}
+                </Text>
+              </Pressable>
+            );
+          })}
+          <TextInput
+            style={ui.input}
+            value={written[q.question] ?? ""}
+            accessibilityLabel={q.question + "，其他回答"}
+            placeholder="其他回答"
+            onChangeText={(text) => {
+              setWritten((current) => ({ ...current, [q.question]: text }));
+              if (!q.multiSelect && text.trim())
+                setChoices((current) => ({ ...current, [q.question]: [] }));
+            }}
+          />
+        </View>
+      ))}
+      <Pressable
+        style={ui.button}
+        disabled={!complete}
+        accessibilityRole="button"
+        onPress={() => submit(answers)}
+      >
+        <Text style={ui.buttonText}>提交全部回答</Text>
+      </Pressable>
+      <Pressable style={ui.ghostButton} accessibilityRole="button" onPress={reject}>
+        <Text style={ui.ghostText}>拒绝</Text>
+      </Pressable>
     </View>
   );
 }

@@ -1,119 +1,116 @@
-/**
- * Voice mode — STT (speech-to-text) and TTS (text-to-speech) integration.
- *
- * STT: Uses Whisper API via OpenRouter (or local whisper.cpp)
- * TTS: Uses system speech synthesis (macOS `say`, Linux `espeak`)
- */
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
 
-import { execSync, spawn } from "node:child_process";
+const execute = promisify(execFile);
 
-export interface VoiceConfig {
-  sttProvider?: "whisper-api" | "local";
-  ttsProvider?: "system" | "none";
-  apiKey?: string;
-  baseUrl?: string;
-}
-
-let _enabled = false;
-let _config: VoiceConfig = {};
-
-export function isVoiceEnabled(): boolean {
-  return _enabled;
-}
-
-export function enableVoice(config?: VoiceConfig): void {
-  _enabled = true;
-  _config = config ?? {};
-}
-
-export function disableVoice(): void {
-  _enabled = false;
-}
-
-// ─── TTS (Text-to-Speech) ────────────────────────────────────────
-
-/**
- * Speak text using system TTS.
- */
-export function speak(text: string): void {
-  if (!_enabled) return;
-  if (_config.ttsProvider === "none") return;
-
-  const platform = process.platform;
+/** Capture only the requested interval from the default input, in 16 kHz mono PCM. */
+async function record(seconds: number, signal: AbortSignal): Promise<Buffer> {
+  const dir = await mkdtemp(join(tmpdir(), "codeshell-dictation-"));
+  const file = join(dir, "recording.wav");
+  const candidates = [
+    ...(process.platform === "linux"
+      ? [
+          {
+            program: "arecord",
+            args: [
+              "-q",
+              "-f",
+              "S16_LE",
+              "-r",
+              "16000",
+              "-c",
+              "1",
+              "-d",
+              String(seconds),
+              "-t",
+              "wav",
+              file,
+            ],
+          },
+        ]
+      : []),
+    {
+      program: "sox",
+      args: [
+        "-q",
+        "-d",
+        "-r",
+        "16000",
+        "-c",
+        "1",
+        "-b",
+        "16",
+        "-e",
+        "signed-integer",
+        file,
+        "trim",
+        "0",
+        String(seconds),
+      ],
+    },
+  ];
   try {
-    if (platform === "darwin") {
-      // macOS: use `say` command (non-blocking)
-      const child = spawn("say", [text], { stdio: "ignore", detached: true });
-      child.unref();
-    } else if (platform === "linux") {
-      // Linux: use espeak (non-blocking)
-      const child = spawn("espeak", [text], { stdio: "ignore", detached: true });
-      child.unref();
-    } else if (platform === "win32") {
-      // Windows: use PowerShell
-      const child = spawn("powershell", [
-        "-Command",
-        `Add-Type -AssemblyName System.Speech; ` +
-        `$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer; ` +
-        `$synth.Speak('${text.replace(/'/g, "''")}')`,
-      ], { stdio: "ignore", detached: true });
-      child.unref();
+    for (const { program, args } of candidates) {
+      signal.throwIfAborted();
+      try {
+        await execute(program, args, {
+          signal,
+          timeout: (seconds + 5) * 1000,
+          maxBuffer: 65536,
+          windowsHide: true,
+        });
+      } catch (error) {
+        signal.throwIfAborted();
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw new Error(
+          `Could not record from the default microphone with ${program}. Check its input device and microphone permission.`,
+          { cause: error },
+        );
+      }
+      const { size } = await stat(file);
+      if (size <= 44 || size > seconds * 32000 + 65536)
+        throw new Error("The microphone returned an empty or invalid recording.");
+      return await readFile(file);
     }
-  } catch {
-    // TTS not available
+    throw new Error(
+      process.platform === "linux"
+        ? "Install arecord (alsa-utils) or SoX to record from the microphone."
+        : "Install SoX to record from the microphone.",
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 }
 
-/**
- * Stop any currently speaking TTS.
- */
-export function stopSpeaking(): void {
-  try {
-    if (process.platform === "darwin") {
-      execSync("killall say 2>/dev/null", { timeout: 3000 });
-    } else if (process.platform === "linux") {
-      execSync("killall espeak 2>/dev/null", { timeout: 3000 });
-    }
-  } catch {
-    // Nothing speaking
-  }
-}
-
-// ─── STT (Speech-to-Text) ────────────────────────────────────────
-
-/**
- * Check if audio recording is available.
- */
-export function isRecordingAvailable(): boolean {
-  try {
-    if (process.platform === "darwin") {
-      execSync("which rec 2>/dev/null || which sox 2>/dev/null", { timeout: 3000 });
-      return true;
-    }
-    if (process.platform === "linux") {
-      execSync("which arecord 2>/dev/null || which sox 2>/dev/null", { timeout: 3000 });
-      return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Record audio and transcribe via Whisper API.
- * Returns the transcribed text.
- *
- * Note: Full implementation requires audio capture setup.
- * This is a stub that shows the architecture.
- */
-export async function recordAndTranscribe(_durationSeconds = 10): Promise<string> {
-  if (!_config.apiKey) {
-    return "Error: API key required for voice transcription. Set in settings.";
-  }
-  // Stub: In a full implementation, this would:
-  // 1. Record audio to a temp file using sox/arecord
-  // 2. Send to Whisper API via OpenRouter
-  // 3. Return transcribed text
-  return "Voice transcription is not yet fully implemented. Use text input.";
+export async function dictate(
+  cwd: string,
+  seconds: number,
+  signal: AbortSignal,
+  status: (message: string) => void,
+): Promise<string> {
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > 60)
+    throw new Error("Choose a duration from 1 to 60 seconds.");
+  const { resolveTranscribeProvider, transcribe } = await import("@cjhyy/code-shell-core/internal");
+  signal.throwIfAborted();
+  const provider = resolveTranscribeProvider(cwd);
+  if (!provider) throw new Error("Configure an audio transcription connection in settings first.");
+  status(
+    `Recording ${seconds}s for ${provider.model} at ${new URL(provider.creds.baseUrl).origin}. Use /voice cancel to discard.`,
+  );
+  const audio = await record(seconds, signal);
+  signal.throwIfAborted();
+  status("Transcribing the recording…");
+  const result = await transcribe({
+    audio,
+    mimeType: "audio/wav",
+    filename: "dictation.wav",
+    model: provider.model,
+    creds: provider.creds,
+    signal: AbortSignal.any([signal, AbortSignal.timeout(90000)]),
+  });
+  if (!result.ok) throw new Error(result.error);
+  return result.text.trim();
 }

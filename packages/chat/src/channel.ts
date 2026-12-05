@@ -16,6 +16,8 @@ export interface ChannelCapabilities {
   };
   outbound: {
     text: true;
+    /** Absent on legacy adapters and equivalent to markdown. */
+    textFormat?: "plain" | "markdown";
     /**
      * Whether the adapter supports an owner-addressed send outside the current
      * reply call. Platform prerequisites may still apply; for example WeChat
@@ -57,12 +59,14 @@ function capabilities(
     direct?: boolean;
     idempotentSend?: boolean;
     typing?: boolean;
+    textFormat?: "plain" | "markdown";
   } = {},
 ): ChannelCapabilities {
   return {
     inbound: { text: true, attachments: inboundAttachments },
     outbound: {
       text: true,
+      ...(options.textFormat && { textFormat: options.textFormat }),
       proactive: options.proactive ?? true,
       direct: options.direct ?? false,
       ...(options.typing && { typing: true }),
@@ -92,6 +96,7 @@ export const BUILTIN_CHANNEL_CAPABILITIES = {
     direct: true,
     idempotentSend: true,
     typing: true,
+    textFormat: "plain",
   }),
   matrix: capabilities("link", ALL_ATTACHMENT_KINDS, ALL_ATTACHMENT_KINDS, { direct: true }),
   mattermost: capabilities("link", ALL_ATTACHMENT_KINDS, ALL_ATTACHMENT_KINDS, { direct: true }),
@@ -135,6 +140,8 @@ export interface ChannelMessage {
 
 export interface OutgoingMessage {
   text: string;
+  /** Complete text was rendered before transport chunking. Preserve code literals verbatim. */
+  textFormat?: "plain";
   title?: string;
   button?: {
     text: string;

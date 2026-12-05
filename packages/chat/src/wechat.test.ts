@@ -55,6 +55,33 @@ describe("personal WeChat ClawBot", () => {
     ]);
   });
 
+  test("renders a whole WeChat message before chunking and preserves already-rendered code", async () => {
+    const chunks: Array<{ text: string; id: string }> = [];
+    const adapter = new WechatAdapter(
+      { accountId: "format-test", token: "fixture" },
+      {
+        stateStore: memoryStore({ contextTokens: { owner: "context" } }),
+        fetch: async (_url, init) => {
+          const { msg } = JSON.parse(String(init?.body));
+          chunks.push({ text: msg.item_list[0].text_item.text, id: msg.client_id });
+          return Response.json({ ret: 0 });
+        },
+      },
+    );
+    const body = "**" + "中".repeat(8_001) + "**";
+    await adapter.send(
+      "owner",
+      { text: body, button: { text: "**查看**", url: "https://example.test/a_b" } },
+      { clientId: "test" },
+    );
+    expect(chunks.map((c) => c.text).join("")).toEqual(
+      "中".repeat(8_001) + "\n\n查看: https://example.test/a_b",
+    );
+    expect(chunks.map((c) => c.id)).toEqual(["test-0", "test-1"]);
+    await adapter.send("owner", { text: "**literal**", textFormat: "plain" });
+    expect(chunks.at(-1)?.text).toEqual("**literal**");
+  });
+
   test("logs in through Tencent's QR flow and returns reusable credentials", async () => {
     const qrUrls: string[] = [];
     const statuses: string[] = [];

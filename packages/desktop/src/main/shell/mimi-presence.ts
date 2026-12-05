@@ -285,6 +285,7 @@ export function createMimiPresenceShell(deps: {
   }
   return {
     windows: petSurfaceWindows,
+    appearance: () => mimiPresenceOwner.snapshot().appearance,
     registerIpc,
     start,
     dispose() {

@@ -66,10 +66,10 @@ describe("Desktop composed external exposure review", () => {
       [...deriveExternalToolExposure(registry, { goalController: true }).toolNames].sort(),
     ).toEqual(original);
     expect([...deriveExternalToolExposure(registry, { mimiHost: true }).toolNames].sort()).toEqual(
-      [...original, "NotifyMe", "ReportToMimi"].sort(),
+      [...original, "NotifyMe", "ReportToMimi", "RequestMimiDelivery"].sort(),
     );
     // The bookkeeping flag rides on the registration (an "OK, I'll tell you" turn is idle).
-    for (const name of ["NotifyMe", "ReportToMimi"])
+    for (const name of ["NotifyMe", "ReportToMimi", "RequestMimiDelivery"])
       expect(registry.getTool(name)?.bookkeeping).toBe(true);
   });
 
@@ -91,7 +91,14 @@ describe("Desktop composed external exposure review", () => {
     expect(
       [...deriveExternalToolExposure(managerOnly, { mimiHost: true }).toolNames].sort(),
     ).toEqual(managers);
-    for (const name of ["Bash", "Read", "DriveAgent", "NotifyMe", "ReportToMimi"])
+    for (const name of [
+      "Bash",
+      "Read",
+      "DriveAgent",
+      "NotifyMe",
+      "ReportToMimi",
+      "RequestMimiDelivery",
+    ])
       expect(deriveExternalToolExposure(managerOnly, { mimiHost: true }).toolNames.has(name)).toBe(
         false,
       );

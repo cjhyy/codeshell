@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import puppeteer from "puppeteer-core/lib/esm/puppeteer/puppeteer-core.js";
-import type { Browser, Page } from "puppeteer-core/lib/esm/puppeteer/puppeteer-core-browser.js";
+import puppeteer from "puppeteer-core";
+import type { Browser, Page } from "puppeteer-core/lib/puppeteer/puppeteer-core-browser.js";
 import { PuppeteerBrowserDriver } from "./puppeteer-browser-driver.js";
 import { encodeReadCursor, hashText, normalizePageText, parseReadCursor } from "./page-utils.js";
 
@@ -93,6 +93,61 @@ async function withPage(run: (page: Page, driver: PuppeteerBrowserDriver) => Pro
 
 describe("Puppeteer exact-node BrowserBridge", () => {
   beforeAll(startBrowser);
+  test.skipIf(!executablePath)(
+    "an unresponsive cross-site child leaves the main page and its sibling readable, and recovers",
+    async () => {
+      await withPage(async (page, driver) => {
+        await page.setRequestInterception(true);
+        page.on("request", (request) => {
+          const url = new URL(request.url());
+          const body =
+            url.hostname === "child.fixture-b.test"
+              ? "<button>Paused child</button>"
+              : url.pathname === "/sibling"
+                ? "<button>Healthy sibling</button>"
+                : '<button>Main document</button><iframe src="http://child.fixture-b.test/"></iframe><iframe src="/sibling"></iframe>';
+          void request.respond({ status: 200, contentType: "text/html", body });
+        });
+        await page.goto("http://main.fixture-a.test/", { waitUntil: "load" });
+        const frame = page.frames().find((f) => f.url() === "http://child.fixture-b.test/")!;
+        expect(frame.client).not.toBe(page.mainFrame().client);
+        const session = frame.client;
+        await session.send("Debugger.enable");
+        await session.send("Debugger.pause");
+        try {
+          const partial = await driver.snapshot();
+          expect(partial.elements.map((el) => el.name)).toEqual([
+            "Main document",
+            "Healthy sibling",
+          ]);
+          expect(partial.warnings?.some((warning) => warning.includes("did not respond"))).toBe(
+            true,
+          );
+          const repeat = await driver.snapshot();
+          expect(repeat.warnings?.some((warning) => warning.includes("earlier observation"))).toBe(
+            true,
+          );
+          expect(repeat.elements.map((el) => el.name)).toEqual([
+            "Main document",
+            "Healthy sibling",
+          ]);
+        } finally {
+          await session.send("Debugger.resume");
+          await session.send("Debugger.disable");
+        }
+        for (let attempt = 0; attempt < 20; attempt++) {
+          const recovered = await driver.snapshot();
+          if (recovered.elements.some((el) => el.name === "Paused child")) {
+            expect(recovered.warnings).toBeUndefined();
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        throw new Error("Resumed child did not return to the snapshot");
+      });
+    },
+    15_000,
+  );
   test.skipIf(!executablePath)(
     "inserts at the current selection and preserves surrounding text",
     async () => {

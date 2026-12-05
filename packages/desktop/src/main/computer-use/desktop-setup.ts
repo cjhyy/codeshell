@@ -1,3 +1,4 @@
+import { installBrowserInputControl } from "../browser-driver/input-control.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
@@ -17,6 +18,7 @@ import {
   type ComputerUsePermissionsOptions,
 } from "./permissions.js";
 import {
+  computerUseConsent,
   registerComputerUseSettingsIpc,
   type ComputerUseSettingsDependencies,
 } from "./settings-ipc.js";
@@ -34,6 +36,8 @@ import {
 } from "./mimi-companion-host.js";
 import {
   createComputerUseControl,
+  createDesktopInputControl,
+  type DesktopInputControl,
   stopShortcutBinding,
   type ComputerUseControl,
 } from "./computer-use-control.js";
@@ -48,6 +52,7 @@ import type { MimiCompanionRect } from "../../shared/mimi-companion.js";
 
 let companion: MimiCompanionHost | undefined;
 let control: ComputerUseControl | undefined;
+let input: DesktopInputControl | undefined;
 let movingUnavailableReason: string | undefined = "电脑操作尚未初始化";
 let preferences: ComputerUsePreferencesStore | undefined;
 let unsubscribePreferences: (() => void) | undefined;
@@ -64,22 +69,26 @@ export function mimiMovingUnavailableReason(): string | undefined {
 
 /** Execution gate controls for Mimi surfaces other than the moving character. */
 export function getComputerUseInputControl() {
-  return inputControl(control);
+  return inputControl(input);
 }
 
 /** Close the character first, then the execution gate and its socket. */
 export async function closeComputerUse(): Promise<void> {
   const previousCompanion = companion;
   const previousControl = control;
+  const previousInput = input;
+  input = undefined;
+  installBrowserInputControl(undefined);
   companion = undefined;
   control = undefined;
   movingUnavailableReason = "电脑操作已关闭";
   setComputerUseControl(undefined);
   await previousCompanion?.close();
-  await previousControl?.close();
+  if (previousControl) await previousControl.close();
+  else await previousInput?.close();
 }
 
-function inputControl(current: ComputerUseControl | undefined) {
+function inputControl(current: DesktopInputControl | undefined) {
   return current
     ? {
         status: () => current.inputStatus(),
@@ -119,6 +128,27 @@ export async function initializeDesktopComputerUse(options: {
   const appProfilesDir = options.app.isPackaged
     ? join(options.resourcesPath, "packages", "desktop", "resources", "computer-use", "apps")
     : join(options.app.getAppPath(), "resources", "computer-use", "apps");
+  input = createDesktopInputControl({
+    log: options.log,
+    idleSeconds: () => powerMonitor.getSystemIdleTime(),
+    shortcut: stopShortcutBinding({
+      native: {
+        register: (accelerator, callback) => globalShortcut.register(accelerator, callback),
+        unregister: (accelerator) => globalShortcut.unregister(accelerator),
+      },
+      env: options.env,
+      isPackaged: options.app.isPackaged,
+      // macOS accepts the same accelerator from every process; one instance claims it.
+      lock: (namespace) => createStopShortcutLock({ file: stopShortcutLockFile(namespace) }),
+    }),
+    notifyStopped: () => {
+      showSystemNotification({
+        title: "已停止电脑操作",
+        body: "AI 不会再发送键盘或鼠标输入。在 Mimi 菜单或设置里点“继续”才会恢复。",
+      });
+    },
+  });
+  installBrowserInputControl(input);
   if (options.platform === "darwin") {
     const helper = resolveComputerUseBundle({
       env: options.env,
@@ -154,30 +184,16 @@ export async function initializeDesktopComputerUse(options: {
       },
       async (app) => isControlHostApplication(app.bundle) && (await options.pendingApproval()),
     );
-    control = await createComputerUseControl({
-      grants,
-      appPath: options.app.getAppPath(),
-      appProfilesDir,
-      executablePath: process.execPath,
-      log: options.log,
-      idleSeconds: () => powerMonitor.getSystemIdleTime(),
-      shortcut: stopShortcutBinding({
-        native: {
-          register: (accelerator, callback) => globalShortcut.register(accelerator, callback),
-          unregister: (accelerator) => globalShortcut.unregister(accelerator),
-        },
-        env: options.env,
-        isPackaged: options.app.isPackaged,
-        // macOS accepts the same accelerator from every process; one instance claims it.
-        lock: (namespace) => createStopShortcutLock({ file: stopShortcutLockFile(namespace) }),
-      }),
-      notifyStopped: () => {
-        showSystemNotification({
-          title: "已停止电脑操作",
-          body: "AI 不会再发送键盘或鼠标输入。在 Mimi 菜单或设置里点“继续”才会恢复。",
-        });
+    control = await createComputerUseControl(
+      {
+        grants,
+        appPath: options.app.getAppPath(),
+        appProfilesDir,
+        executablePath: process.execPath,
+        log: options.log,
       },
-    }).catch((error) => {
+      input,
+    ).catch((error) => {
       // Without the gate there is no proxy, and the driver is not offered at all.
       options.log("computer_use_control_failed", { error: String(error) });
       return undefined;
@@ -217,7 +233,7 @@ export async function initializeDesktopComputerUse(options: {
   );
   const applyPreferences = () => {
     const current = preferences!.get();
-    control?.gate.setYieldToUser(current.yieldToUser);
+    input?.gate.setYieldToUser(current.yieldToUser);
     companion?.setPreferences({
       highlights: current.highlights,
       motion: current.motion,
@@ -257,7 +273,7 @@ export async function initializeDesktopComputerUse(options: {
   registerComputerUseSettingsIpc({
     ipcMain: options.ipcMain,
     isMainWindow: options.isMainWindow,
-    getEnabled: () => readUserFeatureFlags(options.cwd()).computer_use_cua_global === true,
+    readConsent: () => computerUseConsent(readUserFeatureFlags(options.cwd())),
     saveEnabled: (enabled) => {
       const cwd = options.cwd();
       new SettingsManager(cwd, "full").mutateSettingsForScope("user", cwd, (current) => {
@@ -279,7 +295,7 @@ export async function initializeDesktopComputerUse(options: {
     packaged: options.app.isPackaged,
     permissions,
     companion: options.companionSettings,
-    input: inputControl(control),
+    input: inputControl(input),
     preferences,
     stop: resetCuaComputerUse,
     restart: () => {

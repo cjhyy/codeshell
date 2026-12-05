@@ -74,3 +74,44 @@ export interface ReviewAiPromptResult {
   /** The draft explicitly reports incomplete coverage when this is true. */
   truncated: boolean;
 }
+
+export interface IndependentReviewFinding {
+  priority: "P1" | "P2" | "P3";
+  title: string;
+  scenario: string;
+  remedy: string;
+  rootId: string;
+  path: string;
+  side: "before" | "after";
+  line: number;
+}
+
+export interface IndependentReviewResult {
+  progress?: {
+    version: 1;
+    totalBatches: number;
+    completed: number[];
+    failed: number[];
+  };
+  fingerprint: string;
+  findings: IndependentReviewFinding[];
+  completedBatches: number;
+  skippedHunks: number;
+  filesWithoutHunks: number;
+  failedBatches: number;
+  findingsLimited?: boolean;
+}
+
+export interface IndependentReviewRecord extends IndependentReviewResult {
+  id: string;
+  createdAt: number;
+  updatedAt?: number;
+  instructions?: string;
+  scope?: ReviewGitDiffRequest;
+}
+
+export interface IndependentFindingRecheck {
+  status: "resolved" | "still-present" | "evidence-changed";
+  detail?: string;
+  line?: number;
+}
