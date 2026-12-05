@@ -290,6 +290,13 @@ ipcRenderer.on(
   },
 );
 
+ipcRenderer.on(
+  "browser:reveal-guest",
+  (_event, payload: { sessionId: string; bucket: string; guestId: number }) => {
+    window.dispatchEvent(new CustomEvent("codeshell:reveal-browser-guest", { detail: payload }));
+  },
+);
+
 ipcRenderer.on("agent:streamEvent", (_e: IpcRendererEvent, env: unknown) => {
   const envelope = normalizeStreamEnvelope(env);
   if (envelope) streamListeners.forEach((cb) => cb(envelope as StreamEventEnvelope));
@@ -1740,6 +1747,11 @@ contextBridge.exposeInMainWorld("codeshell", {
   },
   /** A page link wanted a new window (target=_blank / window.open); main routes
    *  it here so the browser panel opens it as a new tab. Returns unsubscribe. */
+  onBrowserPanelPointer: (callback: (pointer: import("../shared/browser-panel-pointer.js").BrowserPanelPointer) => void) => {
+    const receive = (_event: unknown, pointer: Parameters<typeof callback>[0]) => callback(pointer);
+    ipcRenderer.on("browser:panelPointer", receive);
+    return () => ipcRenderer.removeListener("browser:panelPointer", receive);
+  },
   onBrowserOpenTab: (cb: (payload: { url: string; bucket?: string }) => void): (() => void) => {
     const h = (_e: IpcRendererEvent, payload: { url: string; bucket?: string }) => cb(payload);
     ipcRenderer.on("browser:open-tab", h);
@@ -1771,6 +1783,10 @@ contextBridge.exposeInMainWorld("codeshell", {
   }) => ipcRenderer.send("browser:guest-attached", payload),
   revokeBuiltInBrowserFromRuntime: (sessionId: string) =>
     ipcRenderer.invoke("browser-runtime:revoke-built-in", sessionId),
+  browserActivity: (sessionId: string, ids: string[]) =>
+    ipcRenderer.invoke("browser-runtime:activity", sessionId, ids),
+  browserTakeover: (sessionId: string, id: string, action: "status" | "open" | "return") =>
+    ipcRenderer.invoke("browser-runtime:takeover", sessionId, id, action),
   getBuiltInBrowserRuntimeHandoff: (sessionId: string) =>
     ipcRenderer.invoke("browser-runtime:handoff-status", sessionId),
   /** From a popout: ask the owner (main window) to remove an anchor by id. */

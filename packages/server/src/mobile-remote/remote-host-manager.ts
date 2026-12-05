@@ -861,7 +861,7 @@ export class RemoteHostManager extends EventEmitter {
                 ...(this.turnQueueAdvertised ? { turnQueue: 1 as const } : {}),
                 ...(this.goalControlsEnabled ? { goalControls: 1 as const } : {}),
                 ...(this.opts.outputJournal && this.opts.historyView
-                  ? { historyView: 1 as const }
+                  ? { historyView: 1 as const, browserActivity: 1 as const }
                   : {}),
                 ...(this.opts.outputJournal && this.opts.legacyBasePages
                   ? { legacyBasePages: 1 as const }
@@ -908,7 +908,7 @@ export class RemoteHostManager extends EventEmitter {
                 ...(this.turnQueueAdvertised ? { turnQueue: 1 as const } : {}),
                 ...(this.goalControlsEnabled ? { goalControls: 1 as const } : {}),
                 ...(this.opts.outputJournal && this.opts.historyView
-                  ? { historyView: 1 as const }
+                  ? { historyView: 1 as const, browserActivity: 1 as const }
                   : {}),
                 ...(this.opts.outputJournal && this.opts.legacyBasePages
                   ? { legacyBasePages: 1 as const }

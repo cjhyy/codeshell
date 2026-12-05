@@ -13,6 +13,7 @@ import type { BrowserBridge, BrowserIdentity, BrowserSnapshot } from "@cjhyy/cod
 interface InAppTargetPool {
   acquire(options: { ownerId: string; partition: string; initialUrl?: string; title?: string }): {
     bridge: BrowserRuntimeBackendLease["bridge"];
+    takeoverContents?(): import("electron").WebContents | undefined;
     show(): Promise<void>;
     hide(): void;
     release(): void;
@@ -74,6 +75,7 @@ export class InAppBrowserBackend implements BrowserRuntimeBackend {
         sourceKind: "builtin-task-window",
       }),
       canReveal: true,
+      takeoverContents: () => lease.takeoverContents?.(),
       show: () => lease.show(),
       hide: () => lease.hide(),
       release: () => lease.release(),

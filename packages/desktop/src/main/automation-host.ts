@@ -253,6 +253,10 @@ export function buildDesktopAutomationRunner(
   sessionFinished?: (id: string) => Promise<void>,
   operations?: Pick<HostRunOperations, "open">,
   credentialForWorkspace?: (cwd: string) => EngineConfig["injectCredentialToBrowser"],
+  pendingHostInput?: (
+    publish: (event: unknown) => void,
+    signal?: AbortSignal,
+  ) => Promise<{ input: string } | { cancelled: true }> | undefined,
 ): CronRunner {
   return async (req): Promise<CronRunResult> => {
     const workspace = await resolveDesktopAutomationWorkspace(req.job);
@@ -329,6 +333,14 @@ export function buildDesktopAutomationRunner(
         // Confine writes/shell to the workspace per the job's tier — defense in
         // depth on top of the approval backend (§5.6 #9).
         sandbox: defaultSandboxConfig(req.sandboxMode),
+        // Isolated jobs use the minimal Engine preset. Expose only the browser
+        // bound to this run, with the same permission and discovery gates.
+        enabledBuiltinTools: [
+          "browser_navigate",
+          "browser_observe",
+          "browser_act",
+          "browser_inspect",
+        ],
         browserBridge: browserLease.bridge,
         injectCredentialToBrowser: credentialForWorkspace?.(jobCwd),
         ...(operations && {
@@ -401,6 +413,7 @@ export function buildDesktopAutomationRunner(
           onStream,
           signal: req.signal,
           clientMessageId,
+          pendingHostInput: pendingHostInput && ((signal) => pendingHostInput(onStream, signal)),
         });
         return { text: result.text, reason: result.reason };
       } catch (err) {

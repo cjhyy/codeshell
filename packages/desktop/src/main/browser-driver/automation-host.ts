@@ -81,6 +81,7 @@ export function releaseGuest(id: number): void {
 
 /** The action shape the worker sends (args of the __browser_action__ request). */
 export interface BrowserActionRequest {
+  activityId?: string;
   action:
     | "snapshot"
     | "click"
@@ -102,12 +103,16 @@ export interface BrowserActionRequest {
     | "screenshot"
     | "listTabs"
     | "switchTab"
+    | "takeoverStatus"
     | "requestTakeover"
     | "requestPanelAccess"
     | "resumeControl"
     | "inspect";
   downloadId?: string;
   cancelDownload?: boolean;
+  takeoverId?: string;
+  reason?: import("@cjhyy/code-shell-core").BrowserTakeoverReason;
+  cancelTakeover?: boolean;
   inspect?: BrowserInspectOptions;
   accept?: boolean;
   ref?: string;

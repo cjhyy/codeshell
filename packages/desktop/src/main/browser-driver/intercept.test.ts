@@ -466,3 +466,11 @@ describe("buildHostActionReply", () => {
     });
   });
 });
+
+test("a worker browser handoff and its long poll retain the same receipt and owner", () => {
+  const takeoverId = "efc4acc2-a6c4-4029-b89e-17fa2558e8de";
+  const start = { action: "requestTakeover", takeoverId, reason: "verification" };
+  expect(parseBrowserActionLine(browserActionLine(start))?.request).toMatchObject(start);
+  const poll = { action: "takeoverStatus", takeoverId, timeoutMs: 8000, cancelTakeover: true };
+  expect(parseBrowserActionLine(browserActionLine(poll))?.request).toMatchObject(poll);
+});

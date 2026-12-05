@@ -32,6 +32,7 @@ import type {
   BrowserTab,
   BrowserWaitCondition,
 } from "../browser-bridge.js";
+import { requestBrowserTakeover } from "./browser-takeover.js";
 import { downloadMessage, performDownloadClick } from "./browser-downloads.js";
 import { renderElementList } from "../browser-bridge.js";
 import { toolContextSupportsVision } from "../model-vision.js";
@@ -40,10 +41,11 @@ import type { ContentBlock } from "../../types.js";
 const NO_BROWSER = "Error: browser automation runtime is not available in this host session.";
 
 type BrowserToolContext = Pick<ToolContext, "browser" | "modelSupportsVision" | "signal"> &
-  Partial<Pick<ToolContext, "llmConfig" | "sessionId">>;
+  Partial<Pick<ToolContext, "llmConfig" | "sessionId" | "toolCallId">>;
 
 function bridge(ctx?: BrowserToolContext) {
-  return ctx?.browser;
+  const browser = ctx?.browser;
+  return ctx?.toolCallId && browser?.forActivity ? browser.forActivity(ctx.toolCallId) : browser;
 }
 
 const STALE = (ref: string) =>
@@ -232,6 +234,7 @@ export async function browserObserveTool(
   switch (mode) {
     case "snapshot": {
       const snap = await b.snapshot();
+      if (snap.takeover) return "Browser handoff: " + JSON.stringify(snap.takeover);
       if (snap.detail) return observationFailure(snap, "snapshot failed", args, ctx);
       const header = `URL: ${snap.url}${snap.title ? `\nTitle: ${snap.title}` : ""}${renderIdentity(snap.identity)}`;
       if (snap.dialog)
@@ -376,11 +379,11 @@ export const browserActToolDef: ToolDefinition = {
     "- wait {timeout_ms?, selector?, text?, state?}: wait for DOM readiness, or a visible/hidden " +
     "main-document target. text is a visible substring; selector scopes it to observed CSS elements. " +
     "Prefer a specific target for slow/dynamic pages. This does not inspect iframe/canvas text.\n" +
-    "- request_takeover: reveal your background tab in a window so the user can " +
+    "- request_takeover {reason?}: give the user control; wait for the handoff card before using the browser again. Reveal your background tab in a window so the user can " +
     "complete login, 2FA, CAPTCHA, or another required manual step. Use only when the " +
     "user asks to see the page or human interaction is required. A panel tab is already " +
     "visible: this only releases control of it; follow the host's visibility result.\n" +
-    "- resume_control: resume after the user confirms their manual step is finished. " +
+    "- resume_control: for older hosts without a handoff card, resume after the user confirms their manual step is finished. " +
     "Then take a new snapshot; all previous element refs have expired.\n" +
     "- list_tabs: list every tab of this conversation's browser — your background tab " +
     "and the tabs in the user's browser panel — with tabId, where each lives, which one " +
@@ -471,7 +474,15 @@ export const browserActToolDef: ToolDefinition = {
           additionalProperties: false,
         },
       },
-      downloadId: { type: "string", description: "Download receipt id for status, wait or cancellation" },
+      reason: {
+        type: "string",
+        enum: ["login", "verification", "user-request", "other"],
+        description: "Why the user needs control (request_takeover).",
+      },
+      downloadId: {
+        type: "string",
+        description: "Download receipt id for status, wait or cancellation",
+      },
       timeout_ms: { type: "number", description: "Max wait in ms (default 30000) — wait" },
       tabId: {
         type: "string",
@@ -592,13 +603,15 @@ export async function browserActTool(
         : `Error: ${r.detail ?? "could not resume browser control"}`;
     }
     case "request_takeover": {
-      if (!b.requestHumanTakeover) {
-        return "Error: this Browser Runtime cannot reveal its page for user takeover";
-      }
-      const r = await b.requestHumanTakeover();
-      return r.ok
-        ? `Browser control handed to the user${r.detail ? ` — ${r.detail}` : ""}`
-        : `Error: ${r.detail ?? "could not reveal Browser Runtime"}`;
+      const reason = args.reason ?? "other";
+      if (
+        reason !== "login" &&
+        reason !== "verification" &&
+        reason !== "user-request" &&
+        reason !== "other"
+      )
+        return "Error: invalid handoff reason";
+      return requestBrowserTakeover(b, ctx?.sessionId, reason);
     }
     case "request_panel_access": {
       if (!b.requestPanelAccess) {
@@ -731,8 +744,8 @@ export const browserNavigateToolDef: ToolDefinition = {
     "drives it there, for when the user wants to watch or asked you to open something for " +
     "them (a tab you opened this way is reused; a page the user has open is never replaced); " +
     'show:"hidden" returns to your background tab. browser_act(request_takeover) reveals ' +
-    "the background tab when the user needs to sign in. After the user finishes, call " +
-    "browser_act(resume_control), then browser_observe to inspect the page. " +
+    "the background tab when the user needs to sign in. Wait for the handoff card to be returned " +
+    "and continue from the fresh snapshot. " +
     "Waits a bounded time for the page to load and reports whether it finished; when it is " +
     "still loading, wait for a specific target before reading it.",
   inputSchema: {

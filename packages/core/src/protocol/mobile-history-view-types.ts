@@ -30,6 +30,7 @@ export type MobileHistoryItem =
     }
   | {
       kind: "tool";
+      browserTakeover?: import("../tool-system/browser-bridge.js").BrowserTakeoverReceipt;
       id: string;
       name: string;
       args?: Record<string, unknown>;

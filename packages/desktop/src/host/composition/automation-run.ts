@@ -104,9 +104,9 @@ export class HostAutomationRuns {
     let ended = false;
     let cap: OperationCap | undefined;
     let token: Promise<string> | undefined;
-    const runToken = () => {
+    const runToken = (sessionId: string) => {
       signal.throwIfAborted();
-      return (token ??= native.call<string>("browser/open", job.id, signal));
+      return (token ??= native.call<string>("browser/open", { jobId: job.id, sessionId }, signal));
     };
     const peer = new CronPeer(
       nodeCronPort(port1),
@@ -116,7 +116,11 @@ export class HostAutomationRuns {
         if (method === "operation" && cap && isOperationLedgerRequest(input)) return cap.run(input);
         if (!meta) throw new Error("Automation session unavailable");
         if (method === "browser/action") {
-          return native.call(method, { token: await runToken(), request: input }, active);
+          return native.call(
+            method,
+            { token: await runToken(meta.sessionId), request: input },
+            active,
+          );
         }
         if (method === "browser/credential") {
           const workspace = await resolveDesktopAutomationWorkspace(job);
@@ -125,7 +129,7 @@ export class HostAutomationRuns {
           const { id, scope, approval } = input as Record<string, unknown>;
           return native.call(
             method,
-            { token: await runToken(), cwd: workspace.cwd, id, scope, approval },
+            { token: await runToken(meta.sessionId), cwd: workspace.cwd, id, scope, approval },
             active,
           );
         }

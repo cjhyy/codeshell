@@ -791,6 +791,13 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
         signal.throwIfAborted();
         return nativeMimiScheduler.effect(rule, due);
       },
+      notifyBrowserHandoff: (sessionId, receipt) => {
+        void desktopNotifications.notifyAutomationBrowserHandoff(
+          desktopNotifier,
+          sessionId,
+          receipt.id,
+        );
+      },
       deliver: async (event) => {
         await initialWindowReady;
         if (event.type !== "job_start") {
