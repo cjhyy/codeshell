@@ -8,6 +8,7 @@ import {
   type CloudSandboxFork,
 } from "../account/cloud-sandbox-fork.js";
 import type { OneShotGitHubConfig } from "./one-shot-github.js";
+import type { OneShotSchedule } from "./one-shot-scheduler.js";
 import type { OneShotRepositoryLease } from "./one-shot-git.js";
 import { ProjectRegistryError } from "./control-error.js";
 
@@ -39,6 +40,7 @@ export interface OneShotTaskConfig {
   /** Explicit installation owners permitted to start tasks. */
   owners: readonly string[];
   github?: OneShotGitHubConfig;
+  schedules?: readonly OneShotSchedule[];
   /** A trusted operator broker grants a task-scoped, short-lived model credential. */
   issueModelLease?: (
     identity: {
@@ -101,6 +103,8 @@ export class OneShotTasks {
           ["host", "bridge", "docker_gwbridge", "default"].includes(config.network)))
     )
       throw new Error("One-shot tasks require a pinned image and an isolated Docker network");
+    if (config.schedules?.length && !config.issueModelLease)
+      throw new Error("Scheduled one-shot tasks require task-scoped model credentials");
   }
 
   allowed(owner: string): boolean {

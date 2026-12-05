@@ -220,7 +220,7 @@ const URL_SECRET_QS_RE =
   /([?&](?:key|api_key|apikey|access_token|token|auth|sig|signature)=)[^&#\s]+/gi;
 
 const REDACTED = "[redacted]";
-const MAX_DEPTH = 10;
+export const MAX_SECRET_REDACTION_DEPTH = 10;
 
 function isSecretKey(key: string): boolean {
   return SECRET_KEY_RE.test(key);
@@ -245,7 +245,7 @@ function redactSecretsInString(s: string): string {
  */
 export function redactSecrets<T>(value: T, depth = 0): T {
   if (value === null || value === undefined) return value;
-  if (depth > MAX_DEPTH) return value;
+  if (depth > MAX_SECRET_REDACTION_DEPTH) return value;
 
   const t = typeof value;
   if (t === "string") return redactSecretsInString(value as unknown as string) as unknown as T;

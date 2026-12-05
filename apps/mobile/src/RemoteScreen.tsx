@@ -1,3 +1,4 @@
+import { MobilePushSettings, useNotificationOpen } from "./MobilePushSettings";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -53,6 +54,7 @@ export function RemoteScreen({
   onDisconnect: (reason?: string) => void;
 }) {
   const app = useRemoteApp();
+  useNotificationOpen(app.reauthenticate ?? app.reconnectNow);
   return <PhoneWorkspace app={app} origin={origin} onDisconnect={onDisconnect} />;
 }
 
@@ -100,7 +102,12 @@ function PhoneWorkspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [app.status]);
 
-  const logout = () => {
+  const [disconnectError, setDisconnectError] = useState("");
+  const logout = async () => {
+    if (app.mobilePush && !(await app.mobilePush.update(null))) {
+      setDisconnectError("关闭后台通知失败，请重连后再断开。");
+      return;
+    }
     app.logout();
     onDisconnect();
   };
@@ -133,6 +140,15 @@ function PhoneWorkspace({
         onLogout={logout}
         onSwitchHost={() => onDisconnect()}
       />
+      {origin && (
+        <MobilePushSettings
+          push={app.mobilePush}
+          online={app.status === "online"}
+          visible={view === "sessions"}
+          origin={origin}
+        />
+      )}
+      {disconnectError ? <Text style={styles.notice}>{disconnectError}</Text> : null}
       {app.notice ? <Text style={styles.notice}>{app.notice}</Text> : null}
       {view === "sessions" ? (
         <SessionList
@@ -207,7 +223,8 @@ function Header({
           </Text>
         </View>
       </View>
-      {origin && online &&
+      {origin &&
+      online &&
       view === "chat" &&
       app.activeSessionId &&
       !app.activeRoomId &&

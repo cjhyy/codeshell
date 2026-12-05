@@ -13,6 +13,7 @@ import { resolveSafe } from "../mobile-remote/mobile-static.js";
 import { contentTypeFor } from "../static-files.js";
 import { createDockerProjectProvider, resolveProjectRuntimeLimits } from "./docker-provider.js";
 import { dispatchGitHubOneShot } from "./one-shot-github.js";
+import { OneShotScheduler } from "./one-shot-scheduler.js";
 import { OneShotTasks, type OneShotTaskConfig } from "./one-shot.js";
 import { ProjectManager } from "./manager.js";
 import { createProjectRuntimeProxy } from "./proxy.js";
@@ -130,6 +131,7 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
   let server: ReturnType<typeof createServer> | undefined;
   let shuttingDown = false;
   let tasks: OneShotTasks | undefined;
+  let schedules: OneShotScheduler | undefined;
   try {
     if (options.oneShotTasks) {
       tasks = new OneShotTasks(
@@ -459,6 +461,10 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
       throw new Error("Missing project listener address");
     const host = ["0.0.0.0", "::"].includes(options.host) ? "127.0.0.1" : options.host;
     listeningOrigin = `http://${host.includes(":") ? `[${host}]` : host}:${address.port}`;
+    if (tasks && options.oneShotTasks?.schedules?.length) {
+      schedules = new OneShotScheduler(options.oneShotTasks.schedules, tasks);
+      schedules.start();
+    }
     let closing: Promise<void> | undefined;
     return {
       url: listeningOrigin,
@@ -475,7 +481,7 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
             // fallback; a real stop failure must still reject close().
             auth.close?.();
             await transport.close().catch(() => {});
-            await Promise.all([projects.close(), tasks?.close()]);
+            await Promise.all([projects.close(), schedules?.close(), tasks?.close()]);
           } finally {
             listener.closeAllConnections();
             try {
@@ -493,6 +499,7 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
     server?.closeAllConnections();
     try {
       await proxy?.close().catch(() => {});
+      await schedules?.close().catch(() => {});
       await tasks?.close().catch(() => {});
       await (manager ? manager.close() : provider?.close())?.catch(() => {});
     } finally {

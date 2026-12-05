@@ -111,6 +111,8 @@ export type { InputAttachmentKind, InputAttachmentOrigin, InputAttachmentMeta } 
 
 /** Start an agent run with a user task. */
 export interface RunParams {
+  /** Offered only for this turn, subject to a server-owned connection grant. */
+  clientTools?: readonly import("./client-tool-contract.js").ClientToolDeclaration[];
   /** Request a private readiness receipt once this run can accept agent/steer. */
   notifySteerReady?: boolean;
   /** Diagnostic origin label only; Hosts author this independently of Panel JSON. */
