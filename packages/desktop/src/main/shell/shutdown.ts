@@ -6,7 +6,6 @@ import { dlog } from "../desktop-logger.js";
 import { cookieCredentialAutoRefresh } from "../cookie-credential-auto-refresh.js";
 import { getCuaDriverHost } from "../computer-use/service.js";
 import { closeComputerUse } from "../computer-use/desktop-setup.js";
-import { chromeExtensionRuntimeService } from "../browser-runtime/index.js";
 
 type Stop = () => void | Promise<unknown>;
 export function registerNativeShutdown(options: {
@@ -58,7 +57,6 @@ export function registerNativeShutdown(options: {
         externalRuntimeShutdown,
         cookieRefreshShutdown,
         options.panelAppBridge.shutdownMedia(),
-        chromeExtensionRuntimeService.stop(),
         cuaDriverShutdown,
         closeComputerUse(),
       ]);

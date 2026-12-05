@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createConnection } from "node:net";
+import { CuaActivityTracker } from "./cua-activity.js";
 import {
   createCuaActivityServer,
   parseCompanionNotice,
@@ -7,6 +8,43 @@ import {
   type CompanionNotice,
   type CompanionOperation,
 } from "./cua-activity-server";
+
+test("a scroll carries its four possible directions through the activity channel", () => {
+  const tracker = new CuaActivityTracker("scroll");
+  for (const direction of ["up", "down", "left", "right"]) {
+    const event = tracker.begin({
+      id: direction,
+      method: "tools/call",
+      params: { name: "scroll", arguments: { direction } },
+    });
+    expect(parseCompanionOperation(event)?.scrollDirection).toBe(direction);
+    expect(parseCompanionOperation({ ...event, action: "click" })).not.toHaveProperty(
+      "scrollDirection",
+    );
+    expect(
+      parseCompanionOperation({ ...event, scrollDirection: "arbitrary text" }),
+    ).not.toHaveProperty("scrollDirection");
+  }
+});
+
+test("only click starts carry the allowed click variants", () => {
+  const tracker = new CuaActivityTracker("clicks");
+  for (const [id, name, args, variant] of [
+    ["simple", "click", {}, undefined],
+    ["double", "double_click", {}, "double"],
+    ["pair", "click", { count: 2 }, "double"],
+    ["menu", "right_click", {}, "context"],
+    ["right", "click", { button: "right" }, "context"],
+  ] as const) {
+    const event = tracker.begin({ id, method: "tools/call", params: { name, arguments: args } });
+    expect(parseCompanionOperation(event)?.clickVariant).toBe(variant);
+    expect(parseCompanionOperation({ ...event, phase: "end" })?.clickVariant).toBeUndefined();
+    expect(parseCompanionOperation({ ...event, action: "scroll" })?.clickVariant).toBeUndefined();
+    expect(
+      parseCompanionOperation({ ...event, clickVariant: "arbitrary text" })?.clickVariant,
+    ).toBeUndefined();
+  }
+});
 
 test("activity payload contains only bounded presentation metadata", () => {
   const value = parseCompanionOperation({
@@ -98,14 +136,22 @@ test("native target updates stay inside the active operation and disconnect rele
     send({ ...update, phase: "start", target: undefined });
     send({ ...update, action: "type" }); // Nor change its semantic identity.
     send(update);
-    send({ ...update, id: "cleared", phase: "start" });
-    send({ ...update, id: "cleared", target: { x: 100, y: 300 }, avoidRect: undefined });
+    const drag = {
+      ...update,
+      id: "cleared",
+      action: "drag",
+      targetSource: "pixel",
+      window: { x: 0, y: 0, width: 480, height: 400 },
+    };
+    send({ ...drag, phase: "start" });
+    send({ ...drag, target: { x: 100, y: 300 }, avoidRect: undefined, dragDurationMs: 850 });
     const deadline = Date.now() + 1_000;
     while (replies < 6 && Date.now() < deadline) await Bun.sleep(5);
     expect(replies).toBe(6);
     expect(events.map((event) => event.phase)).toEqual(["start", "update", "start", "update"]);
     expect(events[1]?.avoidRect).toEqual(update.avoidRect);
     expect(events[3]?.avoidRect).toBeUndefined();
+    expect(events[3]?.dragDurationMs).toBe(850);
     socket.destroy();
     await server.close();
     expect(events.find((event) => event.id === "operation" && event.phase === "end")).toMatchObject(
@@ -314,8 +360,18 @@ test("start events carry window id, pixel source, batch size and hidden visibili
     undefined,
     undefined,
   ]);
-  // A pixel never refines an update: only the native cursor does.
+  // Only a dispatched drag can update a pixel target, in its observed window.
   expect(parseCompanionOperation({ ...start, phase: "update" })).toBeNull();
+  const drop = { ...start, action: "drag", phase: "update" };
+  expect(parseCompanionOperation(drop)).toBeNull();
+  const window = { x: -100, y: 40, width: 800, height: 600 };
+  expect(parseCompanionOperation({ ...drop, window, dragDurationMs: 10_001 })).toBeNull();
+  expect(parseCompanionOperation({ ...start, window, dragDurationMs: 500 })).toBeNull();
+  expect(parseCompanionOperation({ ...drop, window, dragDurationMs: 850 })).toMatchObject({
+    dragDurationMs: 850,
+    window,
+    targetSource: "pixel",
+  });
 });
 
 test("notices are bounded, need authentication and reach onNotice", async () => {

@@ -19,6 +19,9 @@ export interface TrustedDevice {
   id: string;
   name: string;
   secretHash: string;
+  pushRevision?: string;
+  pushOptedIn?: boolean;
+  pushSubscription?: { handle: string; expiresAt: number };
   createdAt: number;
   lastSeenAt?: number;
   revokedAt?: number;
@@ -106,6 +109,12 @@ export type MobileImageAttachment =
 export type MobileAttachmentSummary = MobileImageBase;
 
 export type MobileClientEvent =
+  | {
+      type: "push.set";
+      requestId: string;
+      refresh?: true;
+      registration: { platform: "ios" | "android"; token: string } | null;
+    }
   | { type: "auth.device"; deviceId: string; secretHash: string }
   | { type: "pair.complete"; token: string; name: string; secretHash: string }
   | {
@@ -231,6 +240,13 @@ export type MobileClientEvent =
       parentSessionId: string;
       sessionId: string;
     }
+  | ({
+      type: "session.subagentControl";
+      requestId: string;
+      parentSessionId: string;
+      sessionId: string;
+      attempt: string;
+    } & ({ action: "stop" } | { action: "guide"; prompt: string }))
   | {
       type: "session.sync";
       sessionId: string;
@@ -268,7 +284,8 @@ export type MobileClientEvent =
       expectedRevision?: number;
     }
   // ── Rooms (resident external-agent sessions) ──────────────────────────
-  | { type: "room.list" }
+  | { type: "room.list"; includePendingApprovals?: boolean }
+  | { type: "ccRoom.inspectApproval"; roomId: string; requestId: string; readId: string }
   | { type: "room.projects" }
   | {
       type: "room.create";
@@ -399,6 +416,7 @@ export type MobileTurnQueueEntryStatus =
   | "dispatching"
   | "waiting"
   | "failed"
+  | "draft"
   | "uncertain";
 
 export interface MobileTurnQueueEntry {
@@ -428,6 +446,7 @@ export interface MobileTurnQueueState {
 }
 
 export type MobileServerEvent =
+  | { type: "push.state"; requestId: string; state: "enabled" | "disabled" | "failed" }
   | {
       type: "session.historyView";
       sessionId: string;
@@ -448,6 +467,7 @@ export type MobileServerEvent =
       capabilities?: {
         nativeModelSelection?: 1;
         ccRoomModelSelection?: 1;
+        mobilePush?: { enabled: boolean };
         outputJournal?: 1;
         legacyBasePages?: 1;
         outputJournalPageFrames?: 2048;
@@ -479,6 +499,7 @@ export type MobileServerEvent =
       capabilities?: {
         nativeModelSelection?: 1;
         ccRoomModelSelection?: 1;
+        mobilePush?: { enabled: boolean };
         outputJournal?: 1;
         legacyBasePages?: 1;
         outputJournalPageFrames?: 2048;
@@ -611,9 +632,17 @@ export type MobileServerEvent =
       requestId: string;
       parentSessionId: string;
       sessionId: string;
+      control?: MobileSubagentControl;
       /** Same envelopes as session.history.ok. */
       events: unknown[];
       error?: string;
+    }
+  | {
+      type: "session.subagentControl.ok";
+      requestId: string;
+      parentSessionId: string;
+      sessionId: string;
+      status: "stopping" | "queued" | "stale" | "unknown";
     }
   | {
       type: "session.snapshot";
@@ -691,42 +720,13 @@ export type MobileServerEvent =
       /** The CLI already accepted this input; it must not be retried as rejected. */
       uncertain?: true;
     }
+  | { type: "ccRoom.approvalRequest"; roomId: string; req: MobileRoomApprovalRequest }
   | {
-      type: "ccRoom.approvalRequest";
+      type: "ccRoom.inspectedApproval";
       roomId: string;
-      req: {
-        requestId: string;
-        toolName: string;
-        displayName?: string;
-        input: unknown;
-        description?: string;
-        /** Set only on Host-generated cards (never on CLI tool approvals). */
-        purpose?: "room-permission-mode";
-        /** Binding of a Host room permission-mode card, for display/correlation. */
-        modeChange?: {
-          sessionId: string;
-          kind: "claude-code" | "codex";
-          cwd: string;
-          fromMode?: PermissionMode;
-          toMode: PermissionMode;
-          /** Echo of the requesting view's ccRoom.openSession requestId. */
-          openRequestId?: string;
-        };
-        /** AskUserQuestion only: parsed prompt + option labels for a choice card.
-         * `questions` lists every question when the request asks more than one. */
-        askUser?: {
-          question: string;
-          header?: string;
-          options: string[];
-          multiSelect: boolean;
-          questions?: Array<{
-            question: string;
-            header?: string;
-            options: string[];
-            multiSelect: boolean;
-          }>;
-        };
-      };
+      requestId: string;
+      readId: string;
+      req?: MobileRoomApprovalRequest;
     }
   | {
       type: "ccRoom.probe.ok";
@@ -799,6 +799,12 @@ export type MobileServerEvent =
       message: string;
     };
 
+/** One live child attempt; consumed by a stop or direction. */
+export interface MobileSubagentControl {
+  attempt: string;
+  canGuide: boolean;
+}
+
 /** A child Session (subagent) as Desktop's subagent list shows it. */
 export interface MobileSubagentSummary {
   sessionId: string;
@@ -821,6 +827,40 @@ export interface MobileTerminalInfo {
   rows: number;
 }
 
+interface MobileRoomApprovalRequest {
+  requestId: string;
+  toolName: string;
+  displayName?: string;
+  input: unknown;
+  description?: string;
+  /** Set only on Host-generated cards (never on CLI tool approvals). */
+  purpose?: "room-permission-mode";
+  /** Binding of a Host room permission-mode card, for display/correlation. */
+  modeChange?: {
+    sessionId: string;
+    kind: "claude-code" | "codex";
+    cwd: string;
+    fromMode?: PermissionMode;
+    toMode: PermissionMode;
+    /** Echo of the requesting view's ccRoom.openSession requestId. */
+    openRequestId?: string;
+  };
+  /** AskUserQuestion only: parsed prompt + option labels for a choice card.
+   * `questions` lists every question when the request asks more than one. */
+  askUser?: {
+    question: string;
+    header?: string;
+    options: string[];
+    multiSelect: boolean;
+    questions?: Array<{
+      question: string;
+      header?: string;
+      options: string[];
+      multiSelect: boolean;
+    }>;
+  };
+}
+
 export interface RoomPublic {
   id: string;
   name: string;
@@ -834,6 +874,8 @@ export interface RoomPublic {
   open: boolean;
   /** True when the room is bound for transcript observation and cannot send. */
   observing: boolean;
+  /** IDs of unresolved CLI approvals at catalog time. Omitted by older Hosts and unsolicited lists. */
+  pendingApprovalIds?: string[];
   /** External CLI session/thread id bound to the room, when there is one. */
   sessionId?: string;
 }

@@ -35,7 +35,6 @@ describe("MemoryOrchestrator scope routing (global vs project dream store)", () 
       const projectDir = "/tmp/routing-project";
       const orchestrator = new MemoryOrchestrator({
         projectDir,
-        // recallTtlDays omitted → no sweep interferes
         callLLM: async (_system, prompt) => {
           if (prompt.includes("session summariser")) return "[]";
           return JSON.stringify([
@@ -109,7 +108,7 @@ describe("MemoryOrchestrator scope routing (global vs project dream store)", () 
     }
   });
 
-  it("recallTtlDays prunes a stale project memory at end of run", async () => {
+  it("closure trashes an expired automatic project dream entry", async () => {
     const base = mkdtempSync(join(tmpdir(), "cs-mem-route-ttl-"));
     const prevHome = process.env.CODE_SHELL_HOME;
     process.env.CODE_SHELL_HOME = base;
@@ -118,23 +117,23 @@ describe("MemoryOrchestrator scope routing (global vs project dream store)", () 
     try {
       const projectDir = "/tmp/routing-ttl-project";
       // seed a stale project memory directly
-      const seed = new MemoryManager({ baseDir: base, projectDir, scope: "user" });
+      const seed = new MemoryManager({ baseDir: base, projectDir, scope: "dream" });
       seed.save({
         name: "ancient",
         description: "d",
         type: "project",
         content: "c",
-        lastUsed: "2000-01-01T00:00:00.000Z",
+        origin: "auto",
+        createdAt: "2000-01-01T00:00:00.000Z",
       });
 
       const orchestrator = new MemoryOrchestrator({
         projectDir,
-        recallTtlDays: 30,
         callLLM: async () => "[]", // no new extractions
       });
       const result = await orchestrator.run([{ role: "user", content: "x" }], "s1");
       expect(result.pruned).toContain("ancient");
-      const left = new MemoryManager({ baseDir: base, projectDir, scope: "user" })
+      const left = new MemoryManager({ baseDir: base, projectDir, scope: "dream" })
         .loadAll()
         .map((e) => e.name);
       expect(left).not.toContain("ancient");

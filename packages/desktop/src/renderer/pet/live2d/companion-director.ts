@@ -36,8 +36,9 @@ export type DirectorInput =
   | OperationStart
   /** The same operation's landing point was refined (native cursor): replan
    * the trip without counting a new step or a repeat. */
-  | { type: "op-move"; id: string; target: Point; from?: Point }
-  | { type: "op-end"; id: string; failed?: boolean }
+  | { type: "op-move"; id: string; target: Point; from?: Point; durationMs?: number }
+  | { type: "op-end"; id: string; failed?: boolean; from?: Point }
+  | { type: "cancel"; from?: Point }
   | { type: "visibility"; visible: boolean }
   | { type: "hold"; held: boolean }
   | { type: "outcome"; outcome: RunOutcome }
@@ -122,15 +123,27 @@ export class CompanionDirector {
       case "op-move":
         if (this.op?.start.id !== input.id) break;
         this.op.start = { ...this.op.start, target: input.target, from: input.from };
-        this.plan(this.op.start, now);
+        this.plan(this.op.start, now, input.durationMs);
         break;
       case "op-end":
         if (this.op?.start.id !== input.id) break;
+        if (input.failed) {
+          this.op = undefined;
+          if (this.visible)
+            this.main = this.ready(this.frozeAt ?? now, input.from ?? this.positionAt(now));
+          break;
+        }
         this.op.ended = true;
         // A sustained operation ends its perform; a one-shot plays out its gesture.
         if (this.main.kind === "perform" && this.main.opId === input.id && this.op.sustained)
           this.main = this.ready(this.frozeAt ?? now);
         break;
+      case "cancel": {
+        const at = input.from ?? this.positionAt(now);
+        this.op = this.run = undefined;
+        this.main = this.make("rest", now, null, at, at);
+        break;
+      }
       case "visibility": {
         if (input.visible === this.visible) break;
         this.visible = input.visible;
@@ -158,7 +171,7 @@ export class CompanionDirector {
           this.holdSeg = this.make("hold", now, null, at, at, { stage: "early" });
         } else {
           this.holdSeg = undefined;
-          this.resumed = true;
+          this.resumed = this.op !== undefined;
           this.thaw(now);
         }
         break;
@@ -251,7 +264,7 @@ export class CompanionDirector {
   }
 
   /** Travel to the operation's point (or perform in place when already there). */
-  private plan(input: OperationStart, now: number) {
+  private plan(input: OperationStart, now: number, travelDurationMs?: number) {
     if (!this.visible) return; // stays parked; returning flies to this target
     now = this.frozeAt ?? now; // while frozen, the new plan waits at the freeze point
     const from = input.from ?? this.positionAt(now);
@@ -259,7 +272,7 @@ export class CompanionDirector {
     const interrupted =
       this.main.kind === "travel" && now < this.main.startedAt + (this.main.durationMs ?? 0);
     const distance = Math.hypot(to.x - from.x, to.y - from.y);
-    if (distance < 4) {
+    if (distance < 4 || travelDurationMs === 0) {
       this.main = this.perform(now, to);
       return;
     }
@@ -267,11 +280,12 @@ export class CompanionDirector {
     const dy = to.y - from.y;
     const direction: Direction =
       Math.abs(dx) >= Math.abs(dy) ? (dx < 0 ? "left" : "right") : dy < 0 ? "up" : "down";
-    this.main = this.make("travel", now, this.travelMs(from, to), from, to, {
+    this.main = this.make("travel", now, travelDurationMs ?? this.travelMs(from, to), from, to, {
       ...this.opFeatures(),
       distance: Math.round(distance),
       direction,
     });
+    this.main.opId = input.id;
     if (interrupted) this.main.interrupted = true;
   }
 
@@ -289,16 +303,17 @@ export class CompanionDirector {
 
   private perform(at: number, where = this.main.to): Segment {
     const op = this.op;
-    if (!op) return this.ready(at);
+    // A value write or scroll can finish during the trip. Settle at the
+    // target without replaying work that has already ended.
+    if (!op || (op.sustained && op.ended)) return this.ready(at);
     const t = this.profile.timing;
-    const duration = op.sustained && !op.ended ? null : t.performMs;
+    const duration = op.sustained ? null : t.performMs;
     const seg = this.make("perform", at, duration, where, where, this.opFeatures());
     seg.opId = op.start.id;
     seg.beats = op.sustained
       ? [
           { name: "arrive", atMs: 0 },
           { name: "during", atMs: 0 },
-          ...(duration ? [{ name: "end", atMs: duration }] : []),
         ]
       : [
           { name: "arrive", atMs: 0 },
@@ -308,8 +323,7 @@ export class CompanionDirector {
     return seg;
   }
 
-  private ready(at: number): Segment {
-    const to = this.main.to;
+  private ready(at: number, to = this.main.to): Segment {
     return this.run
       ? this.make("ready", at, this.profile.timing.readyTimeoutMs, to, to)
       : this.make("rest", at, null, to, to);

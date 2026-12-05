@@ -476,16 +476,23 @@ export class BackgroundShellManager {
    * yield a provider turn (external runtimes) waits on this instead of
    * continuing a Goal while it runs. Services (continue) never count.
    */
-  hasExitWaitForSession(sessionId: string): boolean {
+  private *exitWaits(sessionId: string) {
     for (const shell of this.shells.values()) {
       if (
         shell.sessionId === sessionId &&
         shell.waitForExit &&
         (shell.status === "running" || shell.status === "starting")
       )
-        return true;
+        yield shell;
     }
-    return false;
+  }
+
+  hasExitWaitForSession(sessionId: string): boolean {
+    return !this.exitWaits(sessionId).next().done;
+  }
+
+  listExitWaitsForSession(sessionId: string): BgShell[] {
+    return Array.from(this.exitWaits(sessionId), (shell) => this.toPublic(shell));
   }
 
   listForSession(sessionId: string): BgShell[] {

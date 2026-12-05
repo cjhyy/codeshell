@@ -20,6 +20,7 @@ import {
 import { isRemoteLinkCredential, RemoteLinkError } from "./remote.js";
 import { getLinkStatus } from "./status.js";
 import { allowsLinkAction, linkAuthoritySnapshot } from "./authority.js";
+import { linkExecutionFence } from "./execution-fence.js";
 import { FigmaContentUnavailableError, UnsupportedFigmaFileTypeError } from "./figma.js";
 import { LinkProviderResponseTooLargeError } from "./http.js";
 import {
@@ -540,7 +541,9 @@ async function executeLinkAction(
     if (!stillConnected()) throw new Error(`${provider.displayName} connection was disconnected`);
     signal.throwIfAborted();
   };
+  const leave = linkExecutionFence.admit(connection.credential.id);
   try {
+    if (!leave) throw new Error("Link connection is being cleaned up");
     assertConnected();
     let data: unknown;
     const execute = async (): Promise<unknown> => {
@@ -757,6 +760,7 @@ async function executeLinkAction(
     });
   } finally {
     unsubscribe?.();
+    leave?.();
   }
 }
 

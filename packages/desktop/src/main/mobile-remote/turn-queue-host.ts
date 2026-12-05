@@ -85,6 +85,12 @@ export interface MobileTurnQueueHostDeps {
    * retiring process) and never counts Host-held turns.
    */
   room(roomId: string): { observing: boolean; mode?: PermissionMode; busy: boolean } | undefined;
+  releaseReconciled?(sessionId: string, clientMessageId: string): void;
+  inputEvidence?(
+    entry: Readonly<TurnQueueEntry<QueuedTurn>>,
+    sentAt: number,
+    terminalSeen: boolean,
+  ): Promise<"delivered" | "absent" | "unknown">;
   /** Replay through the ORIGINAL submit path and report its admission reply. */
   submit(dispatch: QueuedDispatch): Promise<TurnQueueDispatchResult>;
   intervalMs?: number;
@@ -294,6 +300,28 @@ export class MobileTurnQueueHost {
     this.queue = new MobileTurnQueue<QueuedTurn>({
       isBusy: (target) => this.isBusy(target),
       canDispatch: (entry) => this.gate(entry),
+      evidence: deps.inputEvidence,
+      reconciled: (entry, result) => {
+        const target = entry.target;
+        if (target.kind === "session")
+          deps.releaseReconciled?.(target.sessionId, entry.clientMessageId);
+        if (result !== "delivered") return;
+        this.discardUploads(entry);
+        deps.remote.sendToDevice(
+          entry.deviceId,
+          target.kind === "session"
+            ? {
+                type: "chat.accepted",
+                sessionId: target.sessionId,
+                clientMessageId: entry.clientMessageId,
+              }
+            : {
+                type: "room.accepted",
+                roomId: target.roomId,
+                clientMessageId: entry.clientMessageId,
+              },
+        );
+      },
       dispatch: (entry) => {
         const { event, session, roomMode } = entry.payload;
         const { queue: _queue, viewerId: _viewerId, ...rest } = event;
@@ -341,7 +369,9 @@ export class MobileTurnQueueHost {
    */
   observeRoomMessage(roomId: string, message: unknown): void {
     const msg = (message ?? {}) as { from?: unknown; type?: unknown };
-    if (msg.from !== "user") void this.queue.pump({ kind: "room", roomId });
+    if (msg.from === "agent" && msg.type === "turn_end")
+      this.queue.terminal({ kind: "room", roomId });
+    else if (msg.from !== "user") void this.queue.pump({ kind: "room", roomId });
   }
 
   /** Pending (including failed/uncertain) turns exist: no permission-mode change. */
@@ -512,7 +542,7 @@ export class MobileTurnQueueHost {
         outcome = this.queue.cancel(target, control.entryId);
         break;
       case "queue.retry":
-        outcome = this.queue.retry(target, control.entryId);
+        outcome = this.queue.retry(target, control.entryId, deviceId);
         break;
       case "queue.resume":
         outcome = this.queue.resume(target);

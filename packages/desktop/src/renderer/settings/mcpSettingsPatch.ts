@@ -11,6 +11,7 @@ export interface McpSettingsPatchInput {
   credentialRef?: string;
   envHeaders?: Record<string, string>;
   enabled?: boolean;
+  required?: boolean;
   allowedTools?: string[];
   disabledTools?: string[];
 }
@@ -29,6 +30,7 @@ const MCP_SERVER_SETTINGS_FIELDS = [
   "credentialRef",
   "envHeaders",
   "enabled",
+  "required",
   "allowedTools",
   "disabledTools",
 ] as const satisfies readonly McpSettingsField[];

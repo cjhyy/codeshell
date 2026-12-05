@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, screen, session, type WebContents } from "
 import { join } from "node:path";
 import {
   companionSize,
+  companionWidth,
   MIMI_COMPANION_DEFAULT_SIZE,
   MIMI_DEFAULT_APPEARANCE,
   type MimiAppearance,
@@ -11,6 +12,7 @@ import {
   type MimiCompanionState,
 } from "../../shared/mimi-companion.js";
 import { CompanionChoreographer, type CompanionPlacementScene } from "./companion-choreographer.js";
+import { hasInputTargetCue, targetCueTimeoutMs } from "./cua-activity.js";
 import type { AppProfileIndex } from "./app-profiles.js";
 import { clearsFieldAtOnce, stagePlacement } from "./stage-model.js";
 import { windowAtPoint } from "./window-at-point.js";
@@ -129,6 +131,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
   };
 
   let window: BrowserWindow | undefined;
+  let transparentForCapture = false;
   let creating: Promise<void> | undefined;
   let creationEpoch = 0;
   let disposed = false;
@@ -139,6 +142,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
   let previewTimers: Array<ReturnType<typeof setTimeout>> = [];
   let previewExpiry: ReturnType<typeof setTimeout> | undefined;
   let chatRelease: ReturnType<typeof setTimeout> | undefined;
+  let pendingTarget: { id: string; finish(): void } | undefined;
   let captureBarrier: Promise<void> = Promise.resolve();
   let display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   if (anchor) display = screen.getDisplayNearestPoint(anchor);
@@ -182,12 +186,14 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
   function normalizeAnchor() {
     if (!anchor) return;
     display = screen.getDisplayNearestPoint({
-      x: Math.round(anchor.x + size * 0.35),
+      x: Math.round(anchor.x + companionWidth(size) / 2),
       y: Math.round(anchor.y + size / 2),
     });
     const area = display.workArea;
     anchor = {
-      x: Math.round(Math.max(area.x, Math.min(area.x + area.width - size * 0.7, anchor.x))),
+      x: Math.round(
+        Math.max(area.x, Math.min(area.x + area.width - companionWidth(size), anchor.x)),
+      ),
       y: Math.round(Math.max(area.y, Math.min(area.y + area.height - size, anchor.y))),
     };
   }
@@ -210,9 +216,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       visible: presenting && !choreographer.capturing && !placement.obstructed && !disposed,
       appearance,
       ...placement,
-      // Working on a control draws the character smaller; where the human put
-      // it, it keeps the size they chose.
-      size: (!anchor && placement.size) || size,
+      size,
       chosenSize: size,
       windowOrigin: { x: bounds.x, y: bounds.y },
       humanActive,
@@ -256,7 +260,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     return {
       x: Math.round(origin.x + current.position.x),
       y: Math.round(origin.y + current.position.y),
-      width: Math.round(current.size * 0.7),
+      width: Math.round(companionWidth(current.size)),
       height: Math.round(current.size),
     };
   }
@@ -279,21 +283,48 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     hooks.onAnchorChange?.(pinned && anchor ? { ...anchor } : undefined);
   };
 
+  function canPaintTarget(surface: MimiCompanionState, id: string): boolean {
+    return (
+      ready &&
+      !error &&
+      surface.visible &&
+      !!surface.target &&
+      surface.activity.id === id &&
+      surface.activity.phase === "start" &&
+      !surface.humanActive &&
+      !surface.work?.visibility &&
+      !surface.work?.held &&
+      !surface.control?.stopped &&
+      surface.preferences?.highlights !== false
+    );
+  }
+
   function publish() {
     syncCapture();
     if (!window || window.isDestroyed() || disposed) return;
     const next = state();
+    // A previously rendered frame can arrive after a gate or visibility
+    // transition. Release the wait before it can acknowledge the old surface.
+    if (pendingTarget && !canPaintTarget(next, pendingTarget.id)) pendingTarget.finish();
     window.webContents.send("mimiCompanion:state", next);
     // The only place this window becomes visible: only while presented. A
     // capture turns a shown window transparent rather than hiding it, so it
     // keeps its place in the window order and on every Space.
-    if (presenting && ready && !error && choreographer.capturing && window.isVisible()) {
-      window.setOpacity(0);
+    const shown = window.isVisible();
+    if (presenting && ready && !error && choreographer.capturing && shown) {
+      if (!transparentForCapture) {
+        window.setOpacity(0);
+        transparentForCapture = true;
+      }
     } else if (presenting && next.visible && ready && !error) {
-      window.setOpacity(1);
-      if (!window.isVisible()) window.showInactive();
-      elevate(window);
-    } else window.hide();
+      if (transparentForCapture) {
+        window.setOpacity(1);
+        transparentForCapture = false;
+      }
+      // Showing a macOS panel again orders it to the front. Ordinary state
+      // updates should only repaint its content; the show event owns elevation.
+      if (!shown) window.showInactive();
+    } else if (shown) window.hide();
   }
 
   function chatInFront(): boolean {
@@ -368,6 +399,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
         },
       });
       window = win;
+      transparentForCapture = false;
       win.setIgnoreMouseEvents(true, { forward: true });
       win.setFocusable(false);
       elevate(win);
@@ -465,13 +497,33 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
   }
 
   const unsubscribeBus = options.bus.subscribe({
-    onOperation: (event) => (disposed ? undefined : choreographer.receive(event)),
+    onOperation: async (event) => {
+      if (disposed) return;
+      await choreographer.receive(event);
+      if (!hasInputTargetCue(event) || !window?.isVisible() || !canPaintTarget(state(), event.id))
+        return;
+      // Input can continue if the compositor is asleep or the surface goes away.
+      return new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          pendingTarget = undefined;
+          resolve();
+        };
+        const timer = setTimeout(finish, targetCueTimeoutMs(event.action));
+        pendingTarget = { id: event.id, finish };
+      });
+    },
     onRun: (run) => choreographer.run(run),
     onNotice: (notice) => choreographer.notice(notice),
   });
   const unsubscribeGate = options.gate.subscribe(() => publish());
   const ownOverlay = (sender: WebContents, frame: unknown) =>
     !sender.isDestroyed() && window?.webContents === sender && frame === sender.mainFrame;
+  const onTargetPainted = (event: Electron.IpcMainEvent, id: unknown) => {
+    if (pendingTarget && pendingTarget.id === id && ownOverlay(event.sender, event.senderFrame))
+      pendingTarget.finish();
+  };
+  ipcMain.on("mimiCompanion:targetPainted", onTargetPainted);
   ipcMain.handle("mimiCompanion:state", (event) => {
     if (!ownOverlay(event.sender, event.senderFrame)) throw new Error("Invalid companion surface");
     return state();
@@ -498,11 +550,11 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     }
     const focused = BrowserWindow.getFocusedWindow();
     const next = !!focused && chatSurfaces.has(focused.webContents);
-    if (chatting === next) {
-      if (window?.isVisible()) elevate(window);
-      return;
-    }
+    const changed = chatting !== next;
     chatting = next;
+    const shouldFloat = !chatInFront();
+    if (window?.isVisible() && window.isAlwaysOnTop() !== shouldFloat) elevate(window);
+    if (!changed) return;
     if (chatRelease) clearTimeout(chatRelease);
     chatRelease = undefined;
     if (chatting) {
@@ -618,12 +670,14 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
   const onMove = (event: Electron.IpcMainEvent, point: unknown) => {
     if (!ownOverlay(event.sender, event.senderFrame) || !dragging || !validPoint(point)) return;
     const next = screen.getDisplayNearestPoint({
-      x: Math.round(point.x + size * 0.35),
+      x: Math.round(point.x + companionWidth(size) / 2),
       y: Math.round(point.y + size / 2),
     });
     const area = next.workArea;
     anchor = {
-      x: Math.round(Math.max(area.x, Math.min(area.x + area.width - size * 0.7, point.x))),
+      x: Math.round(
+        Math.max(area.x, Math.min(area.x + area.width - companionWidth(size), point.x)),
+      ),
       y: Math.round(Math.max(area.y, Math.min(area.y + area.height - size, point.y))),
     };
     pinned = true;
@@ -647,7 +701,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
   /** The app window under her feet (never CodeShell's own), if any. */
   function appUnderFeet(): Promise<{ pid: number; app: string } | undefined> {
     if (!anchor) return Promise.resolve(undefined);
-    const feet = { x: anchor.x + size * 0.35, y: anchor.y + size * 0.9 };
+    const feet = { x: anchor.x + companionWidth(size) / 2, y: anchor.y + size * 0.9 };
     try {
       const ownPids = new Set([process.pid, ...app.getAppMetrics().map((metric) => metric.pid)]);
       return windowAtPoint(feet, ownPids).catch(() => undefined);
@@ -794,6 +848,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
   function withdraw(): void {
     stopPointerSampling();
     presenting = false;
+    pendingTarget?.finish();
     creationEpoch++;
     creating = undefined;
     cancelPreview();
@@ -836,7 +891,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       }
       display = selected;
       anchor = {
-        x: display.workArea.x + display.workArea.width * 0.68 - size * 0.35,
+        x: display.workArea.x + display.workArea.width * 0.68 - companionWidth(size) / 2,
         y: display.workArea.y + display.workArea.height * 0.5 - size / 2,
       };
       pinned = true;
@@ -951,7 +1006,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       };
       publish();
     },
-    /** Visual feet in global DIP, using the size actually drawn (working scale included). */
+    /** Visual feet in global DIP, using the selected size. */
     feet(): { x: number; y: number } | undefined {
       if (window && !window.isDestroyed() && presenting) {
         const current = state();
@@ -998,6 +1053,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     },
     async close() {
       disposed = true;
+      pendingTarget?.finish();
       stopPointerSampling();
       presenting = false;
       cancelPreview();
@@ -1010,6 +1066,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       ipcMain.removeListener("mimiCompanion:resize", onResize);
       ipcMain.removeHandler("mimiCompanion:state");
       ipcMain.removeListener("mimiCompanion:ready", onReady);
+      ipcMain.removeListener("mimiCompanion:targetPainted", onTargetPainted);
       ipcMain.removeListener("mimiCompanion:interaction", onInteraction);
       ipcMain.removeListener("mimiCompanion:move", onMove);
       ipcMain.removeListener("mimiCompanion:follow", onFollow);

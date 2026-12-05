@@ -172,10 +172,14 @@ export class ClaudeEventTranslator {
   }
 
   private onSystem(message: Record<string, unknown>): StreamEvent[] {
-    if (str(message.subtype) !== "init") return [];
+    if (
+      str(message.subtype) !== "init" ||
+      message.parent_tool_use_id != null ||
+      this.sessionStarted
+    )
+      return [];
     const runtimeSessionId = str(message.session_id);
     if (runtimeSessionId) this.runtimeSessionId = runtimeSessionId;
-    if (this.sessionStarted) return [];
     this.sessionStarted = true;
     if (!runtimeSessionId) return [];
     // promptTokens is unknown at init; the field is required, and 0 is honest

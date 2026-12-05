@@ -93,6 +93,15 @@ describe("MCP editor settings patches", () => {
     });
   });
 
+  test("sets and clears the required flag through the settings writer", async () => {
+    const defaults = { command: "fixture-tool" };
+    expect(await saveThroughJson(defaults, { ...defaults, required: true })).toEqual({
+      ...defaults,
+      required: true,
+    });
+    expect(await saveThroughJson({ ...defaults, required: true }, defaults)).toEqual(defaults);
+  });
+
   test("restricts override patches to the requested supplemental fields", () => {
     const patch = buildMcpSettingsPatch(
       { command: "ignored", url: "https://ignored.invalid", enabled: false, env: { KEEP: "x" } },

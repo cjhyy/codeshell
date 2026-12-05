@@ -16,6 +16,7 @@ export async function prepareConfinedElectronFixture({
   guardReceiptReady = () => true,
   receiptDirectory = isolated.home,
   enableWorkerCrash = false,
+  hostProbeModule,
 }) {
   isolated.home = await realpath(isolated.home);
   isolated.codeShellHome = join(isolated.home, ".code-shell");
@@ -135,6 +136,7 @@ const { withOwnedAccountDiscovery } = (await import(${JSON.stringify(new URL("./
 https.request = withOwnedAccountDiscovery(https.request.bind(https));
 syncBuiltinESMExports();
 await import(${JSON.stringify(pathToFileURL(workerSpawnGuard).href)});
+${hostProbeModule ? `await import(${JSON.stringify(hostProbeModule)});` : ""}
 await import(${JSON.stringify(pathToFileURL(join(appDir, "out/main/desktop-host.mjs")).href)});`,
     { mode: 0o600 },
   );

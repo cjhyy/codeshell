@@ -1,3 +1,4 @@
+import { checkPageDialogs } from "./check-page-dialogs.js";
 /**
  * Real-Electron smoke for the unattended browser path.
  *
@@ -37,6 +38,13 @@ async function listen(): Promise<{
   close: () => Promise<void>;
 }> {
   const server = createServer((request, response) => {
+    if (request.url === "/dialog-panel") {
+      response.writeHead(200, { "content-type": "text/html" });
+      response.end(
+        '<webview partition="dialog-panel" src="/" style="width:700px;height:450px"></webview>',
+      );
+      return;
+    }
     if (request.url === "/old-account") {
       response.writeHead(200, { "content-type": "text/html" });
       response.end(
@@ -266,6 +274,7 @@ async function main(): Promise<void> {
     }
     if (panelOpened) throw new Error("background action unexpectedly opened the browser panel");
 
+    const dialogs = await checkPageDialogs(page.url, contents!, lease.bridge);
     const [before] = await lease.bridge.listTabs();
     lease.release();
     await new Promise((resolve) => setTimeout(resolve, 1_100));
@@ -326,6 +335,7 @@ async function main(): Promise<void> {
         automationAccountIsolation: true,
         previousJobLoginAndWebStorage: true,
         keyboardShortcut: true,
+        dialogs,
         targetRecovery: true,
         userCloseStopsRun: true,
       }),

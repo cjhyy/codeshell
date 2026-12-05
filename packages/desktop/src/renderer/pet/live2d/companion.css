@@ -145,16 +145,58 @@ body,
   animation: mimi-touch 500ms ease-out both;
 }
 
+.mimi-target__second-tap {
+  position: absolute;
+  inset: -4px;
+  border: 2px solid #f6aa4b;
+  border-radius: 50%;
+  opacity: 0;
+  animation: mimi-second-tap 240ms ease-out 105ms forwards;
+}
+
+.mimi-scene--still .mimi-target__second-tap {
+  opacity: 1;
+}
+
+.mimi-target__menu {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 12px;
+  height: 11px;
+  transform: translate(-50%, -50%);
+  color: #8b4c23;
+  background: repeating-linear-gradient(to bottom, currentColor 0 2px, transparent 2px 4px);
+  border-radius: 1px;
+}
+
 .mimi-target--scroll {
   color: #b05a18;
   background: #fff3dc;
   text-align: center;
   line-height: 23px;
   font-size: 20px;
+  animation: none;
+  transition: opacity 150ms ease-out;
 }
 
 .mimi-target--drag {
   border-style: dashed;
+  animation: none;
+  transition:
+    opacity 200ms ease-out,
+    left var(--mimi-drag-travel, 0ms) linear,
+    top var(--mimi-drag-travel, 0ms) linear;
+}
+
+.mimi-target--drag[data-phase="end"],
+.mimi-target--scroll[data-phase="end"] {
+  opacity: 0;
+}
+
+.mimi-scene--still .mimi-target--drag,
+.mimi-scene--still .mimi-target--scroll {
+  transition: none;
 }
 
 .mimi-keyboard {
@@ -188,6 +230,14 @@ body,
   opacity: 0.8;
 }
 
+.mimi-keyboard--settling i {
+  animation: none;
+}
+
+.mimi-scene[aria-hidden="true"] * {
+  animation-play-state: paused !important;
+}
+
 .mimi-scene--still * {
   animation: none !important;
 }
@@ -200,6 +250,17 @@ body,
   to {
     opacity: 0.25;
     transform: scale(1.2);
+  }
+}
+
+@keyframes mimi-second-tap {
+  from {
+    opacity: 0.9;
+    transform: scale(0.8);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.5);
   }
 }
 
@@ -460,10 +521,18 @@ body,
   pointer-events: auto;
 }
 
+.mimi-pose-image {
+  position: relative;
+}
+
+.mimi-pose-image,
 .mimi-pose {
-  display: block;
   width: 100%;
   height: 100%;
+}
+
+.mimi-pose {
+  display: block;
   max-width: none;
   transform: scaleX(var(--mimi-pose-flip, 1));
   filter: drop-shadow(0 6px 6px #1c23352e);
@@ -487,16 +556,17 @@ body,
     drop-shadow(0 5px 5px #1c23351a);
 }
 
-.mimi-pose--pop {
+/* The image mirrors about its centre. The arrival scale uses the pose anchor. */
+.mimi-pose-image--pop {
   animation: mimi-pose-pop 200ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 @keyframes mimi-pose-pop {
   from {
-    transform: scaleX(var(--mimi-pose-flip, 1)) scale(0.86, 0.9);
+    transform: scale(0.86, 0.9);
   }
   to {
-    transform: scaleX(var(--mimi-pose-flip, 1)) scale(1);
+    transform: scale(1);
   }
 }
 
@@ -587,53 +657,33 @@ body,
     transform: translateY(-2.5%) rotate(1.4deg);
   }
 }
+.mimi-field-seat {
+  position: absolute;
+  height: 2px;
+  border-radius: 2px;
+  background: #8f9dbb;
+  box-shadow: 0 1px 0 #ffffffa6;
+  pointer-events: none;
+}
 .mimi-typing {
   position: absolute;
-  width: 0;
-  height: 0;
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  grid-template-rows: repeat(2, 1fr);
+  gap: 1px;
+  padding: 2px 3px;
+  box-sizing: border-box;
+  border: 1px solid #728099;
+  border-radius: 3px;
+  background: #becbdd;
+  box-shadow: 0 2px 0 #68788f;
+  transform: translateX(-50%) perspective(90px) rotateX(18deg);
   pointer-events: none;
 }
 .mimi-typing i {
-  position: absolute;
-  left: -7px;
-  bottom: 0;
-  width: 14px;
-  height: 12px;
-  border-radius: 3px;
-  background: #fff;
-  border: 2px solid #ef4f86;
-  box-shadow: 0 2px 0 #b8325f;
-  opacity: 0;
-  animation: mimi-keycap 1100ms ease-out infinite;
-}
-.mimi-typing i:nth-child(1) {
-  --mimi-key-x: -78px;
-}
-.mimi-typing i:nth-child(2) {
-  --mimi-key-x: 64px;
-  animation-delay: 275ms;
-}
-.mimi-typing i:nth-child(3) {
-  --mimi-key-x: -52px;
-  animation-delay: 550ms;
-}
-.mimi-typing i:nth-child(4) {
-  --mimi-key-x: 86px;
-  animation-delay: 825ms;
-}
-@keyframes mimi-keycap {
-  0% {
-    opacity: 0;
-    transform: translate(calc(var(--mimi-key-x) * 0.3), 0) scale(0.5);
-  }
-  15% {
-    opacity: 1;
-    transform: translate(calc(var(--mimi-key-x) * 0.45), -12px) scale(1);
-  }
-  100% {
-    opacity: 0;
-    transform: translate(var(--mimi-key-x), -40px) scale(0.8) rotate(18deg);
-  }
+  border-radius: 1px;
+  background: #f8fbff;
+  animation: mimi-key 630ms ease-in-out infinite;
 }
 @keyframes mimi-hold-bounce {
   50% {
@@ -648,13 +698,13 @@ body,
     transform: rotate(3deg);
   }
 }
-/* Wind up, snap through the contact beat, settle. */
+/* Wind up, land on the contact point, then settle around it. */
 @keyframes mimi-hold-strike {
   0% {
     transform: translateX(calc(var(--mimi-pose-flip, 1) * -8%)) scale(0.96);
   }
   35% {
-    transform: translateX(calc(var(--mimi-pose-flip, 1) * 4%)) scale(1.06, 0.95);
+    transform: translateX(0) scale(1.06, 0.95);
   }
   100% {
     transform: none;
@@ -696,10 +746,22 @@ body,
   }
 }
 
-/* The pose itself says what she is doing; keep the label for assistive tech
- * and show it only for errors and stops. */
-.mimi-companion[data-appearance="shiro-sprite"] .mimi-companion__activity:not([data-notice]),
-.mimi-companion[data-appearance="maki-sprite"] .mimi-companion__activity:not([data-notice]) {
+/* Show the scroll direction on the character when there is no screen target. */
+.mimi-companion__activity[data-scroll-direction] {
+  transition: opacity 150ms ease-out;
+}
+
+.mimi-companion__activity[data-scroll-direction][data-phase="end"] {
+  opacity: 0;
+}
+
+.mimi-scene--still .mimi-companion__activity[data-scroll-direction] {
+  transition: none;
+}
+
+/* Keep ordinary action labels available to assistive tech. */
+.mimi-companion[data-pose-actor]
+  .mimi-companion__activity:not([data-notice], [data-scroll-direction]) {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -741,9 +803,6 @@ body,
   opacity: 0.85;
   animation: mimi-work-in 180ms ease-out;
 }
-.mimi-work__outline[data-tone="wait"] {
-  animation: mimi-work-breathe 1.6s ease-in-out infinite;
-}
 .mimi-work__pill {
   border: 0;
   height: auto !important;
@@ -760,14 +819,6 @@ body,
     600 11px/16px system-ui,
     sans-serif;
   white-space: nowrap;
-  transform-origin: 50% 0;
-  animation: mimi-work-flip 260ms cubic-bezier(0.2, 1.3, 0.5, 1);
-}
-@keyframes mimi-work-flip {
-  from {
-    opacity: 0;
-    transform: perspective(200px) rotateX(-90deg);
-  }
 }
 .mimi-work__lock-on {
   animation: mimi-work-in 120ms ease-out;
@@ -810,7 +861,6 @@ body,
 .mimi-work__focus-glow {
   border-radius: 6px;
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--tone) 45%, transparent);
-  animation: mimi-work-breathe 1.2s ease-in-out infinite;
 }
 .mimi-work__ripple::before {
   content: "";
@@ -849,11 +899,6 @@ body,
     opacity: 0;
   }
 }
-@keyframes mimi-work-breathe {
-  50% {
-    opacity: 0.45;
-  }
-}
 @keyframes mimi-work-lock {
   from {
     transform: scale(2.2);
@@ -889,6 +934,11 @@ body,
   transform-origin: 50% 90%;
   will-change: transform;
 }
+.mimi-companion__scroll-pose {
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 90%;
+}
 .mimi-fx-layer {
   position: absolute;
   inset: 0;
@@ -910,8 +960,8 @@ body,
   background: rgba(150, 140, 130, 0.55);
 }
 .mimi-fx--particle[data-shape="keycap"] {
-  width: 12px;
-  height: 11px;
+  width: 7px;
+  height: 6px;
   border-radius: 3px;
   background: #fff;
   box-shadow:

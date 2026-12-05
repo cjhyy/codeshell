@@ -10,6 +10,12 @@ on:
   # showed the tests were fine and the invocation size was not.
   workflow_dispatch:
 
+# Only the latest revision of a PR needs its required checks. Each main push
+# keeps its own run because release validation looks up the exact commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # Standard §S7 + Gate 4: the gates this workflow protects are
 #   - safety guards (engine-bypass scan, sandbox tests, SSRF tests)
 #   - correctness (chat-session isolation, cwd consistency)
@@ -18,6 +24,48 @@ on:
 # Anything that goes red here blocks merges to main.
 
 jobs:
+  docker-runtime:
+    name: Docker runtime image
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the root Dockerfile
+        run: docker build --tag codeshell-runtime:ci .
+      - name: Start the shipped Hub and load its web app
+        run: |
+          container=$(docker run --detach --network none --health-interval=2s --health-start-period=2s codeshell-runtime:ci)
+          trap 'docker rm --force --volumes "$container" >/dev/null' EXIT
+          for attempt in {1..30}; do
+            state=$(docker inspect --format '{{.State.Status}} {{.State.Health.Status}}' "$container")
+            case "$state" in
+              'running healthy') break ;;
+              'running starting') sleep 2 ;;
+              *) echo "Hub failed to start ($state)" >&2; exit 1 ;;
+            esac
+          done
+          test "$state" = 'running healthy'
+          docker exec -i "$container" node --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          const base = "http://127.0.0.1:8790";
+          const get = path => fetch(new URL(path, base), { signal: AbortSignal.timeout(5000) });
+          const health = await (await get("/health")).json();
+          assert.equal(health.status, "ok");
+          assert.equal(health.mode, "hub");
+          const shell = await get("/");
+          assert.equal(shell.status, 200);
+          const html = await shell.text();
+          const script = html.match(/<script [^>]*src="(\/assets\/[^"]+\.js)"/)?.[1];
+          assert.ok(script, "Expected the bundled web app's entry script");
+          const asset = await get(script);
+          assert.equal(asset.status, 200);
+          assert.match(asset.headers.get("content-type") ?? "", /javascript/);
+          JS
+      - name: Verify one-shot Docker completion and cancellation
+        run: |
+          docker build --target one-shot-task --tag codeshell-one-shot:ci .
+          node scripts/smoke-one-shot-docker.mjs codeshell-one-shot:ci
+
   guards:
     name: guards (engine-bypass + lint)
     runs-on: ubuntu-latest
@@ -446,6 +494,9 @@ jobs:
       - name: test core plugins in their own Bun process
         if: matrix.shard == 'core-rest'
         run: bun scripts/test-directory-batches.ts packages/core/src/plugins
+      - name: exercise the packaged native plugin author CLI
+        if: matrix.shard == 'core-rest'
+        run: node scripts/run-isolated-node-smoke.mjs scripts/smoke-native-plugin-authoring.mjs
       - name: test the native plugin runtime in its own Bun process
         if: matrix.shard == 'core-rest'
         run: node scripts/run-bun-test-shard.mjs --timeout 30000 packages/core/src/plugin-runtime
@@ -655,6 +706,8 @@ jobs:
         run: |
           bun run build
           bun run --cwd packages/desktop build
+      - name: Recover after source write, legacy projection, in-flight transaction and quarantine
+        run: bun run test:host-storage-crashes
       # The managed Cloud window exercises the production Chromium sandbox.
       # Configure only the locked Electron package's SUID helper on this runner.
       - name: Configure Electron sandbox helper
@@ -667,6 +720,9 @@ jobs:
           test "$(stat -c '%u %a' "$electron_sandbox")" = '0 4755'
       - name: verify compiled sandbox preload dependencies
         run: node packages/desktop/scripts/check-sandbox-preloads.mjs
+      - name: recover idle session memory across competing Host workers
+        timeout-minutes: 2
+        run: node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/smoke-startup-memory.mjs
       - name: exercise worker, Desktop Web Panel task and CUA proxy with Electron Node
         timeout-minutes: 3
         run: xvfb-run -a node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/smoke-electron-runtime.mjs

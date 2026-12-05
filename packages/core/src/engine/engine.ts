@@ -135,7 +135,6 @@ import { userHome } from "../utils/paths.js";
 import { getCredentialAccess } from "../credentials/access.js";
 import type { CapabilityOverride, CapabilityOverrides } from "../settings/schema.js";
 import {
-  isFeatureEnabled,
   resolveFeatureFlags,
   type FeatureFlagName,
   type FeatureFlagOverrides,
@@ -183,6 +182,7 @@ import { buildRunUserMessageContent, prepareRunImageInput } from "./run-image-in
 import { type EngineRunOptions, type RunBehaviorProfile } from "./run-types.js";
 import { createSubAgentSpawner } from "./subagent-spawner.js";
 import { AuxiliaryPipeline, sameLlmIdentity } from "./auxiliary-pipeline.js";
+import { withMemoryClosureLease } from "../services/memory-closure.js";
 import { MemorySegments } from "./memory-segments.js";
 import { PermissionController } from "./permission-controller.js";
 import { buildPromptComposerConfig } from "./run-setup.js";
@@ -201,6 +201,7 @@ import {
   snapshotRunMcpServers,
   assembleRunToolDefs,
   initializeRunToolSurface,
+  registerRunTools,
 } from "./run-tooling.js";
 import {
   createRunContextManager,
@@ -801,6 +802,7 @@ export class Engine {
       this.memorySegments = new MemorySegments({
         pipeline: this.auxiliaryPipeline,
         scheduler: () => this.runtime?.memoryClosures,
+        withLease: (id, close) => withMemoryClosureLease(config.sessionStorageDir ?? sessionsRoot(), id, close),
         unattended: config.isSubAgent === true || config.origin === "automation",
         readCursor: (sessionId) => this.sessionManager.readSessionState(sessionId)?.memoryCursor,
         writeCursor: (sessionId, memoryCursor) => {
@@ -1738,6 +1740,7 @@ export class Engine {
         userMessageContent,
         cwd,
         sessionKind,
+        transcriptReplay: profile?.transcriptReplay,
         sessionWorkspaceProfile,
         projectBinding: authoritativeWorkspaceContext
           ? {
@@ -1952,7 +1955,9 @@ export class Engine {
         // the archived view rather than waiting until the following turn.
         messages =
           this.compactedMessagesBySession.get(session.state.sessionId) ??
-          this.sessionManager.resumeForRun(session.state.sessionId).transcript.toMessages();
+          this.sessionManager
+            .resumeForRun(session.state.sessionId, profile?.transcriptReplay)
+            .transcript.toMessages();
         const archived = { before, after: estimateTokens(messages) };
         if (archived.before > archived.after) {
           options.onStream?.({
@@ -2000,6 +2005,7 @@ export class Engine {
               });
 
           const sid = session.state.sessionId;
+          registerRunTools(this.activeRunScope!, this.toolRegistry, options?.registeredRunTools);
           const { contextManager, llmClientPromise, toolExecutor } =
             this.wireRunContextAndPermission({
               session,
@@ -2116,16 +2122,14 @@ export class Engine {
               foldRunUsage({ promptTokens: 0, completionTokens: 0, totalTokens: 0 }, getRunUsage());
             this.runningSession.ownCacheUsage = accounting.getRunCacheUsage;
           }
-          if (this.memorySegmentClosureEnabled()) {
-            this.memorySegments.runStarted({
-              session,
-              runId,
-              cwd,
-              primaryClient: llmClient,
-              recordBilledUsage: recordExternalBilledUsage,
-              memoryDisabled: profile?.disableMemoryPipeline === true,
-            });
-          }
+          this.memorySegments.runStarted({
+            session,
+            runId,
+            cwd,
+            primaryClient: llmClient,
+            recordBilledUsage: recordExternalBilledUsage,
+            memoryDisabled: profile?.disableMemoryPipeline === true,
+          });
 
           // Run start → first model step: session claim, context, hooks, prompt
           // and the initial cost-state checkpoint. One line per run.
@@ -2276,7 +2280,13 @@ export class Engine {
       auxSummaryClient,
       recordExternalBilledUsage,
       runMemoryPipeline: (transcript, sessionId, runCwd, client, record) =>
-        this.runMemoryPipeline(transcript, sessionId, runCwd, client, record),
+        this.memorySegments.runEnded({
+          transcript,
+          sessionId,
+          cwd: runCwd,
+          primaryClient: client,
+          recordBilledUsage: record,
+        }),
       updatePersistedSessionState: (s, patch) =>
         this.updatePersistedSessionState(s, patch, sourceRunId),
       persistFinalRunState: (state) => this.persistFinalRunState(state),
@@ -2768,6 +2778,7 @@ export class Engine {
     // no OS backend is available) + the network policy. Without this you can't
     // tell whether shell commands were isolated /网络放没放. One line per run.
     logger.info("sandbox.resolved", {
+      profile: sandboxConfig.profile,
       mode: sandboxConfig.mode,
       backend: sandboxBackend.name,
       isolated: sandboxBackend.name !== "off",
@@ -3407,12 +3418,17 @@ export class Engine {
     // cwd. Recomputed every message, so configuring a key takes effect on the
     // NEXT message without a restart. Tools with no guard entry are always kept.
     let ownedToolSelection: SessionState["toolSelection"];
+    const privateToolSurface = Boolean(options?.registeredRunTools?.length);
     let routedTools = "";
     const toolDefs = initializeRunToolSurface(
       toolCtx,
       options?.toolAllowlist !== undefined || profile?.allowedToolNames
         ? undefined
-        : this.preset.initialToolNames,
+        : this.preset.initialToolNames &&
+          [
+            ...this.preset.initialToolNames,
+            ...(options?.registeredRunTools ?? []).map(({ definition }) => definition.name),
+          ],
       () =>
         assembleRunToolDefs({
           toolRegistry: this.toolRegistry,
@@ -3435,23 +3451,27 @@ export class Engine {
         taskText,
         policy: this.preset.initialToolRouting,
         injected: options?.injected === true,
-        selection: session.state.toolSelection,
-        onSelectionChanged: (selection) => {
-          session.state.toolSelection = ownedToolSelection = selection;
-        },
+        selection: privateToolSurface ? undefined : session.state.toolSelection,
+        onSelectionChanged: privateToolSurface
+          ? undefined
+          : (selection) => {
+              session.state.toolSelection = ownedToolSelection = selection;
+            },
         onPreloadedTools: (text) => (routedTools = text),
       },
     );
     const surface = toolCtx.runToolSurface!;
-    this.lastToolCache = {
-      sessionId: session.state.sessionId,
-      rebase: () => {
-        toolCtx.refreshRunToolEligibility?.();
-        surface.rebase();
-        return surface.getSelection();
-      },
-    };
-    if (this.runningSession?.state === session.state) {
+    this.lastToolCache = privateToolSurface
+      ? undefined
+      : {
+          sessionId: session.state.sessionId,
+          rebase: () => {
+            toolCtx.refreshRunToolEligibility?.();
+            surface.rebase();
+            return surface.getSelection();
+          },
+        };
+    if (!privateToolSurface && this.runningSession?.state === session.state) {
       this.runningSession.ownToolSelection = () => {
         // Our snapshots are immutable and already validated. Validate only an
         // externally replaced value, preserving damaged/future state verbatim.
@@ -3792,39 +3812,6 @@ export class Engine {
     fallback: Awaited<ReturnType<typeof createLLMClient>>,
   ): Promise<Awaited<ReturnType<typeof createLLMClient>>> {
     return this.auxiliaryPipeline.resolveAuxClient(fallback);
-  }
-
-  /**
-   * A run ended with memory allowed. With segment closure on, extraction waits
-   * for the work segment to end (memory-segments.ts); with it off, the whole
-   * transcript window is re-read after every run.
-   */
-  private async runMemoryPipeline(
-    transcript: import("../session/transcript.js").Transcript,
-    sessionId: string,
-    cwd: string,
-    primaryClient: Awaited<ReturnType<typeof createLLMClient>>,
-    recordBilledUsage?: (usage: TokenUsage) => void,
-  ): Promise<void> {
-    const args = { transcript, sessionId, cwd, primaryClient, recordBilledUsage };
-    if (this.memorySegmentClosureEnabled()) return this.memorySegments.runEnded(args);
-    return this.auxiliaryPipeline.runMemoryPipeline(
-      transcript,
-      sessionId,
-      cwd,
-      primaryClient,
-      recordBilledUsage,
-    );
-  }
-
-  /** Read for unattended Engines too, so turning the flag off restores every legacy path. */
-  private memorySegmentClosureEnabled(): boolean {
-    try {
-      const settings = this.getSettingsManager().get() as { featureFlags?: FeatureFlagOverrides };
-      return isFeatureEnabled(settings.featureFlags, "memory_segment_closure");
-    } catch {
-      return isFeatureEnabled(undefined, "memory_segment_closure");
-    }
   }
 
   getToolRegistry(): ToolRegistry {

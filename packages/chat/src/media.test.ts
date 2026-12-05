@@ -1,3 +1,7 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { lookup, LookupAddress } from "node:dns";
+import { mediaLookup } from "./media-transport.js";
 import { describe, expect, test } from "bun:test";
 import {
   downloadRemoteAttachment,
@@ -83,6 +87,7 @@ describe("shared channel media", () => {
   test("does not forward platform credentials across redirect origins", async () => {
     const authorizations: Array<string | null> = [];
     const fetchFn = (async (_url: string | URL | Request, init?: RequestInit) => {
+      expect((init as { dispatcher?: unknown }).dispatcher).toBeDefined();
       authorizations.push(new Headers(init?.headers).get("authorization"));
       if (authorizations.length === 1) {
         return new Response(null, {
@@ -149,4 +154,47 @@ describe("shared channel media", () => {
     expect(first).toBe(1);
     expect(second).toBe(2);
   });
+});
+
+test("passes the vetted resolver answers directly to the socket connector", async () => {
+  const records = [
+    { family: 4, address: "1.1.1.1" },
+    { family: 6, address: "2606:4700:4700::1111" },
+  ];
+  const fakeLookup = (
+    _host: string,
+    options: unknown,
+    done: (error: null, addresses: LookupAddress[]) => void,
+  ) => {
+    expect(options).toEqual({ all: true, verbatim: true });
+    done(null, records);
+  };
+  const lookupForSocket = mediaLookup(fakeLookup as typeof lookup);
+  function resolveForSocket(family: number): Promise<string | LookupAddress[]> {
+    return new Promise((resolve, reject) =>
+      lookupForSocket("fixture.invalid", { all: true, family }, (error, result) =>
+        error ? reject(error) : resolve(result),
+      ),
+    );
+  }
+  expect(await resolveForSocket(0)).toEqual(records);
+  expect(await resolveForSocket(4)).toEqual([records[0]]);
+  records.push({ family: 6, address: "::1" });
+  await expect(resolveForSocket(4)).rejects.toThrow("私有网络");
+});
+
+test("streams a configured self-hosted attachment using the real HTTP client", async () => {
+  const server = createServer((_request, response) => response.end(Buffer.from([1, 3, 5])));
+  await new Promise<void>((resolve, reject) =>
+    server.once("error", reject).listen(0, "127.0.0.1", resolve),
+  );
+  try {
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/fixture`;
+    expect(await downloadRemoteAttachment(fetch, url, { allowPrivateNetwork: true })).toEqual(
+      Uint8Array.from([1, 3, 5]),
+    );
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

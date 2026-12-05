@@ -24,6 +24,7 @@ export function browserActionBridge(
     waitForLoad: (timeoutMs, condition) => call({ action: "waitForLoad", timeoutMs, condition }),
     hover: (ref) => call({ action: "hover", ref }),
     selectOption: (ref, value) => call({ action: "selectOption", ref, value }),
+    respondToDialog: (ref, accept, text) => call({ action: "respondToDialog", ref, accept, text }),
     pressKey: (key, ref) => call({ action: "pressKey", key, ref }),
     fetchImages: (refs) => call({ action: "fetchImages", refs }),
     screenshot: (ref) => call({ action: "screenshot", ref }),

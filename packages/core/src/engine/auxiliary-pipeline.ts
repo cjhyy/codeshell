@@ -6,19 +6,16 @@ import type { ModelPool } from "../llm/model-pool.js";
 import type { SettingsManager } from "../settings/manager.js";
 import type { ToolRegistry } from "../tool-system/registry.js";
 import type { ToolContext } from "../tool-system/context.js";
-import type { Transcript } from "../session/transcript.js";
 import { logger } from "../logging/logger.js";
 import { MemoryOrchestrator } from "../services/memory-orchestrator.js";
 import { runDreamConsolidation } from "../services/dream-consolidation.js";
 import {
   planMemoryClosure,
-  toMemoryTranscriptMessage,
   type MemoryCursor,
 } from "../services/memory-closure.js";
 import { resolveAuxKey } from "./aux-key.js";
 import { auxCachedRequest } from "../llm/aux-prompt-cache.js";
 import type { CumulativeUsageCounters } from "../session/usage.js";
-import { contextMessageMark } from "../session/context-messages.js";
 import type { EngineConfig } from "./types.js";
 import type { UsagePurpose } from "../cost-ledger/types.js";
 
@@ -44,6 +41,7 @@ export interface MemoryClosureInput {
   cwd: string;
   primaryClient: EngineLlmClient;
   recordBilledUsage?: (usage: TokenUsage) => void;
+  assertCurrent?: () => void;
   readCursor: () => MemoryCursor | undefined;
   writeCursor: (cursor: MemoryCursor) => void;
   /** Why it runs now: straight after a run, after the quiet period, or on resume. */
@@ -195,36 +193,6 @@ export class AuxiliaryPipeline {
     }
   }
 
-  async runMemoryPipeline(
-    transcript: Transcript,
-    sessionId: string,
-    cwd: string,
-    primaryClient: EngineLlmClient,
-    recordBilledUsage?: (usage: TokenUsage) => void,
-  ): Promise<void> {
-    try {
-      const llmClient = await this.resolveExtractionClient(primaryClient);
-      // Engine context (memory index, skills, hook reminders) is not conversation:
-      // it must neither count as activity nor be extracted back into memory.
-      const messages = transcript
-        .toMessages()
-        .filter(
-          (message) =>
-            (message.role === "user" || message.role === "assistant") &&
-            contextMessageMark(message) === undefined,
-        );
-      if (messages.length < 8) return;
-
-      const orchestrator = this.memoryOrchestrator(llmClient, sessionId, cwd, recordBilledUsage);
-      await orchestrator.run(messages.map(toMemoryTranscriptMessage), sessionId);
-    } catch (error) {
-      logger.warn("engine.memory_pipeline_failed", {
-        sessionId,
-        error: (error as Error).message,
-      });
-    }
-  }
-
   /**
    * Extract memories from the stretch of conversation that follows the
    * session's memory cursor, if a person typed something in it, then move the
@@ -253,8 +221,10 @@ export class AuxiliaryPipeline {
         sessionId,
         input.cwd,
         input.recordBilledUsage,
+        input.assertCurrent,
       ).run(plan.transcript, sessionId);
       if (result.completed && window.through) {
+        input.assertCurrent?.();
         input.writeCursor({ v: 1, ...window.through, closedAt: Date.now() });
       }
       logger.info("memory.closure", {
@@ -276,9 +246,11 @@ export class AuxiliaryPipeline {
     sessionId: string,
     cwd: string,
     recordBilledUsage?: (usage: TokenUsage) => void,
+    assertCurrent?: () => void,
   ): MemoryOrchestrator {
     const memories = this.readMemoriesConfig();
     return new MemoryOrchestrator({
+      assertCurrent,
       callLLM: async (systemPrompt, userMessage, options) => {
         const response = await llmClient.createMessage({
           systemPrompt,

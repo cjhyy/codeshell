@@ -4,9 +4,15 @@ import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { MimiCompanionAction } from "../../shared/mimi-companion.js";
+import {
+  isMimiScrollDirection,
+  type MimiClickVariant,
+  type MimiCompanionAction,
+  type MimiScrollDirection,
+} from "../../shared/mimi-companion.js";
 import {
   CUA_ELEMENT_KINDS,
+  isDragDurationMs,
   parseCuaAvoidRect,
   type CuaAvoidRect,
   type CuaElementKind,
@@ -17,6 +23,12 @@ import type { InputGateState, InputLane, InputRefusalReason } from "./input-gate
 export interface CompanionOperation {
   id: string;
   action: MimiCompanionAction;
+  clickVariant?: MimiClickVariant;
+  /** Whole-field replacement at an observed text control. */
+  valueWrite?: true;
+  scrollDirection?: MimiScrollDirection;
+  /** Requested duration of the dispatched pixel drag, in milliseconds. */
+  dragDurationMs?: number;
   phase: "start" | "update" | "end";
   target?: { x: number; y: number };
   targetSource?: "native-cursor" | "element" | "pixel";
@@ -127,10 +139,15 @@ export function parseCompanionOperation(value: unknown): CompanionOperation | nu
       return null;
     target = { x: point.x, y: point.y };
   }
+  const dragDestination =
+    input.phase === "update" && input.action === "drag" && input.targetSource === "pixel";
   if (
     input.phase === "update" &&
-    (!target || input.capture || input.targetSource !== "native-cursor")
+    (!target || input.capture || (!dragDestination && input.targetSource !== "native-cursor"))
   )
+    return null;
+  const dragDurationMs = input.dragDurationMs;
+  if (dragDurationMs !== undefined && (!dragDestination || !isDragDurationMs(dragDurationMs)))
     return null;
   const avoidRect = parseCuaAvoidRect(input.avoidRect);
   if (input.avoidRect !== undefined && !avoidRect) return null;
@@ -139,18 +156,30 @@ export function parseCompanionOperation(value: unknown): CompanionOperation | nu
     input.batch && typeof input.batch === "object"
       ? (input.batch as { total?: unknown }).total
       : undefined;
-  const frame = start ? parseCuaAvoidRect(input.window) : undefined;
-  if (start && input.window !== undefined && !frame) return null;
+  const frame = start || dragDestination ? parseCuaAvoidRect(input.window) : undefined;
+  if ((dragDestination || (start && input.window !== undefined)) && !frame) return null;
   return {
     id: input.id,
     action: input.action as MimiCompanionAction,
+    ...(start && input.action === "type" && input.valueWrite === true
+      ? { valueWrite: true as const }
+      : {}),
+    ...(start &&
+    input.action === "click" &&
+    (input.clickVariant === "double" || input.clickVariant === "context")
+      ? { clickVariant: input.clickVariant }
+      : {}),
+    ...(start && input.action === "scroll" && isMimiScrollDirection(input.scrollDirection)
+      ? { scrollDirection: input.scrollDirection }
+      : {}),
     phase: input.phase,
     capture: input.capture,
+    ...(dragDurationMs !== undefined ? { dragDurationMs } : {}),
     ...(target ? { target } : {}),
     ...(avoidRect ? { avoidRect } : {}),
     ...(input.targetSource === "native-cursor" ||
-    ((input.targetSource === "element" || input.targetSource === "pixel") &&
-      input.phase === "start")
+    (input.targetSource === "element" && start) ||
+    (input.targetSource === "pixel" && (start || dragDestination))
       ? { targetSource: input.targetSource }
       : {}),
     ...(input.failed === true ? { failed: true } : {}),
@@ -336,6 +365,7 @@ export async function createCuaActivityServer(
                   ...started,
                   target: parsed.target,
                   targetSource: parsed.targetSource,
+                  dragDurationMs: parsed.dragDurationMs,
                   // An absent rectangle revokes the previous candidate rather
                   // than letting a stale input field survive an updated point.
                   avoidRect: parsed.avoidRect,

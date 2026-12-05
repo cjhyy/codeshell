@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useState } from "react";
+import React, { lazy, memo, Suspense, useEffect, useState } from "react";
 import {
   CircleDot,
   CheckCircle2,
@@ -7,9 +7,23 @@ import {
   Hourglass,
   MessageCircleQuestion,
 } from "lucide-react";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import type { GoalProgressMessage } from "../types";
 import { useT } from "../i18n/I18nProvider";
+
+const TaskDetail = lazy(async () => ({
+  default: (await import("../panels/BackgroundShellPanel")).BackgroundShellPanel,
+}));
+type WaitingTask = NonNullable<NonNullable<GoalProgressMessage["waiting"]>["tasks"]>[number];
+function isTaskLink(task: WaitingTask): task is WaitingTask & { id: string } {
+  return (
+    typeof task.id === "string" &&
+    task.id.length > 0 &&
+    task.id.length <= 256 &&
+    ["job", "shell", "subagent"].includes(task.kind)
+  );
+}
 
 /** Options the "再续" button passes up — mirrors core's GoalExtension. */
 export interface GoalExtendOpts {
@@ -53,7 +67,9 @@ const EXTEND_STOP_BLOCKS = 15;
 function GoalProgressViewImpl({
   message,
   onExtend,
+  sessionId,
 }: {
+  sessionId?: string | null;
   message: GoalProgressMessage;
   /** Extend the running goal (TODO 3.1). opts target the nearest ceiling. */
   onExtend?: (opts: GoalExtendOpts) => void;
@@ -64,6 +80,11 @@ function GoalProgressViewImpl({
   // id), and the reducer replaces/prunes this marker once the run advances, so
   // no persistent "already extended" state is needed.
   const [clicked, setClicked] = useState(false);
+  const [selectedTask, setSelectedTask] = useState<{
+    sessionId: string;
+    task: WaitingTask & { id: string };
+  }>();
+  const detail = selectedTask?.sessionId === sessionId && selectedTask?.task;
   // An open background wait ticks; an ended one is fixed at its duration.
   const waitOpen = !!message.waiting && message.waitEndedAtMs === undefined;
   const [now, setNow] = useState(() => Date.now());
@@ -77,6 +98,7 @@ function GoalProgressViewImpl({
   if (message.waiting) {
     const elapsed = formatWaitDuration((message.waitEndedAtMs ?? now) - message.waiting.sinceMs);
     const tasks = message.waiting.tasks ?? [];
+    const hasLinks = !!sessionId && tasks.some(isTaskLink);
     const taskTitle =
       tasks.length > 0
         ? [t("msg.goal.waitingTasksTitle"), ...tasks.map((task) => `• ${task.label}`)].join("\n")
@@ -93,7 +115,43 @@ function GoalProgressViewImpl({
             elapsed,
           })}
         </span>
-        {tasks.length > 0 && (
+        {hasLinks && (
+          <span className="flex min-w-0 flex-wrap gap-x-2">
+            {tasks.map((task, index) =>
+              isTaskLink(task) ? (
+                <button
+                  key={task.kind + ":" + task.id}
+                  type="button"
+                  className="max-w-full truncate text-primary underline-offset-2 hover:underline"
+                  title={task.label}
+                  onClick={() => setSelectedTask({ sessionId: sessionId!, task })}
+                >
+                  {task.label}
+                </button>
+              ) : (
+                <span key={index}>{task.label}</span>
+              ),
+            )}
+          </span>
+        )}
+        {detail && sessionId && (
+          <Dialog
+            open
+            onOpenChange={(open) => {
+              if (!open) setSelectedTask(undefined);
+            }}
+          >
+            <DialogContent aria-describedby={undefined} className="flex max-h-[80vh] flex-col">
+              <DialogHeader>
+                <DialogTitle>{detail.label}</DialogTitle>
+              </DialogHeader>
+              <Suspense fallback={null}>
+                <TaskDetail sessionId={sessionId} target={detail} />
+              </Suspense>
+            </DialogContent>
+          </Dialog>
+        )}
+        {!hasLinks && tasks.length > 0 && (
           <span className="truncate text-muted-foreground/80" title={taskTitle}>
             —{" "}
             {tasks.length === 1

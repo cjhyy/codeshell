@@ -8,7 +8,6 @@ import { build as viteBuild } from "vite";
 import esbuild from "esbuild";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildChromeExtension } from "./build-chrome-extension.js";
 import { buildComputerUseApp } from "./build-computer-use-app.js";
 import { buildDesktopMain } from "./build-main.js";
 
@@ -54,11 +53,10 @@ async function main(): Promise<void> {
     buildPreload(),
     buildRenderer(),
     buildMobile(),
-    buildChromeExtension(),
     buildComputerUseApp(),
   ]);
   // eslint-disable-next-line no-console
-  console.log("[build] main, preload, renderer, mobile, and Chrome extension OK");
+  console.log("[build] main, preload, renderer, and mobile OK");
 }
 
 main().catch((err) => {

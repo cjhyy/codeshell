@@ -1,3 +1,5 @@
+import { workbenchEditLabel, type WorkbenchEdits, type WorkbenchEdit } from "../shared/workbench-edits.js";
+import type { ShellBusinessOperations } from "../shared/shell-business-contracts";
 import type { ExternalWorkbenchMethod } from "../shared/external-runtime-rpc";
 import type { TerminalCommands, TerminalEvents } from "../shared/pty.js";
 import type { DesktopAgentMethod } from "../shared/desktop-agent-methods";
@@ -37,6 +39,8 @@ const serviceDeadlines: ReadonlySet<keyof DesktopBusinessReads> = new Set([
   "skills/checkUpdate",
   // A background-model call; only the workbench's 整理 button sends it.
   "mimi/recentSummary",
+  "review/independent",
+  "review/independentRecheck",
 ]);
 
 // Each migrated domain keeps its original IPC handler available for rollback.
@@ -95,6 +99,7 @@ export class DesktopHostClient {
   private approvalRead = 0;
   private approvals?: { epoch: string; stateVersion: number; pending: ApprovalRequestEnvelope[] };
   private readonly terminalData = new Set<(message: TerminalEvents["pty/data"]) => void>();
+  private readonly terminalCatalog = new Set<() => void>();
   private readonly terminalViewers = new Set<
     (message: TerminalEvents["pty/remoteViewers"]) => void
   >();
@@ -143,6 +148,20 @@ export class DesktopHostClient {
     this.port = port;
     port.onmessage = ({ data }: MessageEvent<unknown>) => {
       if (this.port !== port) return;
+      if (
+        this.status === "ready" &&
+        this.methods.has("pty/remoteList") &&
+        data &&
+        typeof data === "object" &&
+        "jsonrpc" in data &&
+        data.jsonrpc === "2.0" &&
+        !("id" in data) &&
+        "method" in data &&
+        data.method === "pty/remoteCatalogChanged"
+      ) {
+        for (const cb of this.terminalCatalog) cb();
+        return;
+      }
       if (
         this.status === "ready" &&
         this.methods.has("pty/start") &&
@@ -279,7 +298,12 @@ export class DesktopHostClient {
     const error = rpcError(code, `Desktop Host ${status}: connection closed`);
     for (const request of this.pending.values()) {
       clearTimeout(request.timeout);
-      request.reject(error);
+      let reason = error;
+      if (request.method === "settings/patch")
+        reason = rpcError(code, "Settings delivery is unknown. Reconnect and read settings again.");
+      const edit = workbenchEditLabel(request.method);
+      if (edit) reason = rpcError(code, `${edit} delivery is unknown. Reconnect and reload the current state.`);
+      request.reject(reason);
     }
     this.pending.clear();
     this.activeReads = 0;
@@ -300,6 +324,7 @@ export class DesktopHostClient {
     }
     if (this.status === status) return;
     this.status = status;
+    if (status === "ready") for (const cb of this.terminalCatalog) cb();
     for (const listener of this.listeners) {
       try {
         listener(status);
@@ -342,7 +367,15 @@ export class DesktopHostClient {
   }
   onTerminalViewers(cb: (p: TerminalEvents["pty/remoteViewers"]) => void) {
     this.terminalViewers.add(cb);
-    return () => { this.terminalViewers.delete(cb); };
+    return () => {
+      this.terminalViewers.delete(cb);
+    };
+  }
+  onTerminalCatalogChanged(cb: () => void) {
+    this.terminalCatalog.add(cb);
+    return () => {
+      this.terminalCatalog.delete(cb);
+    };
   }
   onTerminalExit(cb: (p: TerminalEvents["pty/exit"]) => void) {
     this.terminalExit.add(cb);
@@ -359,12 +392,12 @@ export class DesktopHostClient {
     const port = this.port;
     if (this.status !== "ready" || !port || !this.methods.has(method))
       throw rpcError(DesktopHostErrors.reconnecting, "Terminal Host unavailable");
-    const { sessionId } = params;
+    const sessionId = "sessionId" in params ? params.sessionId : undefined;
     const slot =
-      method === "pty/start"
+      sessionId && (method === "pty/start" || method === "pty/remoteAttach")
         ? (this.terminals.get(sessionId) ?? { live: false, pending: 0 })
         : undefined;
-    if (slot) {
+    if (slot && sessionId) {
       slot.pending++;
       this.terminals.set(sessionId, slot);
     }
@@ -373,10 +406,18 @@ export class DesktopHostClient {
         ? await legacy()
         : ((await this.request(port, method, { ...params })) as TerminalCommands[K]["result"]);
       if (this.port !== port) throw rpcError(DesktopHostErrors.revoked, "Terminal Host changed");
-      if (slot && (result as { ok?: boolean } | undefined)?.ok && this.terminals.get(sessionId) === slot) slot.live = true;
+      if (
+        slot &&
+        sessionId &&
+        (result as { ok?: boolean } | undefined)?.ok &&
+        this.terminals.get(sessionId) === slot
+      ) {
+        slot.live = method !== "pty/remoteAttach" || (result as { live?: boolean }).live === true;
+      }
+      if (method === "pty/remoteDetach" && sessionId) this.terminals.delete(sessionId);
       return result;
     } finally {
-      if (slot) {
+      if (slot && sessionId) {
         slot.pending--;
         if (slot.pending === 0 && !slot.live && this.terminals.get(sessionId) === slot)
           this.terminals.delete(sessionId);
@@ -415,15 +456,45 @@ export class DesktopHostClient {
   }
 
   private async workbenchPort(
-    method: "agent/subscribe" | "agent/pendingApprovals" | DesktopAgentMethod | ExternalWorkbenchMethod,
+    method: "agent/subscribe" | "agent/pendingApprovals" | DesktopAgentMethod | ExternalWorkbenchMethod | "settings/patch" | WorkbenchEdit,
   ): Promise<MessagePort | undefined> {
     // Historical v1 Main handlers are a compatibility path for a Host that
     // never offered this capability. Once negotiated, keep its document grant.
     if (this.initialPort) await this.initialPort;
     if (this.status === "ready" && this.methods.has(method) && this.port) return this.port;
-    if (this.negotiatedMethods.has(method))
-      throw rpcError(DesktopHostErrors.reconnecting, `Desktop Host ${this.status}`);
+    if (this.negotiatedMethods.has(method)) {
+      const edit = workbenchEditLabel(method);
+      throw rpcError(DesktopHostErrors.reconnecting, edit
+        ? `${edit} was not sent: Host is unavailable.` : `Desktop Host ${this.status}`);
+    }
     return undefined;
+  }
+
+  async patchSettings(input: ShellBusinessOperations["settings/patch"]["input"], legacy: () => Promise<void>): Promise<void> {
+    const port = await this.workbenchPort("settings/patch");
+    if (!port) return legacy();
+    if (port !== this.port) throw rpcError(DesktopHostErrors.revoked, "Settings were not sent: document changed");
+    const response = await this.exchange(port, "settings/patch", input, 0);
+    if (response.error) {
+      const { code, message } = response.error;
+      throw rpcError(code, code === DesktopHostErrors.revoked ? "Settings delivery is unknown. Read settings again." : message);
+    }
+  }
+
+  async writeWorkbench<K extends WorkbenchEdit>(
+    method: K,
+    input: WorkbenchEdits[K]["input"],
+    legacy: () => Promise<WorkbenchEdits[K]["result"]>,
+  ): Promise<WorkbenchEdits[K]["result"]> {
+    const port = await this.workbenchPort(method);
+    if (!port) return legacy();
+    if (port !== this.port) throw rpcError(DesktopHostErrors.revoked, `${workbenchEditLabel(method)} was not sent: document changed.`);
+    const response = await this.exchange(port, method, { ...input }, 0);
+    if (response.error) {
+      const { code, message } = response.error;
+      throw rpcError(code, code === DesktopHostErrors.revoked ? `${workbenchEditLabel(method)} delivery is unknown. Reload the current state.` : message);
+    }
+    return response.result as WorkbenchEdits[K]["result"];
   }
 
   async externalRuntime<T>(
@@ -644,7 +715,10 @@ export class DesktopHostClient {
       } catch (error) {
         this.pending.delete(id);
         clearTimeout(timeout);
-        reject(error);
+        const edit = workbenchEditLabel(method);
+        reject(edit
+          ? rpcError(DesktopHostErrors.revoked, `${edit} was not sent: unable to post the request.`)
+          : error);
       }
     });
   }

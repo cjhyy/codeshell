@@ -1,3 +1,9 @@
+import {
+  WorkbenchCommands,
+  useWorkbenchCommandKeys,
+  type CommandView,
+  type WorkbenchCommand,
+} from "./WorkbenchCommands.js";
 import { NavigationPrompt } from "./NavigationPrompt.js";
 import { EnvironmentMenu } from "./EnvironmentMenu.js";
 import React from "react";
@@ -33,7 +39,12 @@ import { TurnQueueList } from "./TurnQueueList.js";
 import { WebsiteSetupSteps } from "./WebsiteSetupSteps.js";
 import { ProjectSessionNavigation } from "./ProjectSessionNavigation.js";
 import { SessionLoadingState } from "./SessionLoadingState.js";
-import { ConnectionBanner, submitsOnEnter, useComposerFileTransfer } from "./composer-input.js";
+import {
+  ConnectionBanner,
+  submitsOnEnter,
+  useComposerFileTransfer,
+  useComposerHistory,
+} from "./composer-input.js";
 import type { SessionSummary } from "./protocol.js";
 import { sessionStatusLabel, WorkbenchIcon } from "./workbench-icons.js";
 import { ThemeToggle } from "./ThemeToggle.js";
@@ -143,6 +154,14 @@ export function Workbench({
     refreshConfiguration,
     session,
   } = controller;
+  const composerHistory = useComposerHistory(
+    JSON.stringify([controller.workspaceKey, activeId]),
+    !controller.loading && (!chat.sessionId || chat.sessionId === activeId) ? chat.items : [],
+    draft,
+    controller.setDraft,
+  );
+  const workbenchRoot = React.useRef<HTMLDivElement>(null);
+  const [commandView, setCommandView] = React.useState<CommandView | null>(null);
   const navigationSessions = controller.navigationSessions ?? sessions;
   const sessionSidebar = useSessionSidebar(controller.workspaceKey, sessions, navigationSessions);
   const hub = controller.workspaceApi;
@@ -601,7 +620,10 @@ export function Workbench({
     linkedSession?.preview ||
     (openedPanel?.sessionId ? openedPanel.sessionTitle : "未关联对话");
   const send = () => {
-    if (controller.send()) latest.resume();
+    if (controller.send()) {
+      composerHistory.reset();
+      latest.resume();
+    }
   };
   const stop = controller.stop;
   const approvals = controller.approvals.filter((a) => !a.sessionId || a.sessionId === activeId);
@@ -670,6 +692,43 @@ export function Workbench({
     view === "activity" ||
     view === "links" ||
     (view === "settings" && settingsSection !== "skills");
+  const toggleWorkbenchSidebar = () => setSidebarOpen((open) => !open);
+  useWorkbenchCommandKeys(
+    workbenchRoot,
+    setCommandView,
+    toggleWorkbenchSidebar,
+    sessions,
+    openSession,
+  );
+  const commands: WorkbenchCommand[] = [
+    { id: "new", title: taskMode ? "新任务" : "新对话", run: startNewSession },
+    { id: "sessions", title: "搜索对话", run: () => setCommandView("sessions") },
+    { id: "sidebar", title: sidebarOpen ? "收起侧栏" : "展开侧栏", run: toggleWorkbenchSidebar },
+  ];
+  if (hub) {
+    commands.push({
+      id: "appearance",
+      title: "外观",
+      run: () => openSettings("appearance", "chat"),
+    });
+    commands.push({
+      id: "shortcuts",
+      title: "键盘快捷键",
+      run: () => openSettings("shortcuts", "chat"),
+    });
+    commands.push({ id: "files", title: "项目文件", run: () => openFiles() });
+    commands.push({ id: "settings", title: "模型设置", run: () => openSettings("models", "chat") });
+  }
+  if (controller.terminal)
+    commands.push({
+      id: "terminal",
+      title: "打开终端",
+      run: () =>
+        requestNavigation(() => {
+          setView("terminal");
+          closeMobileSidebar();
+        }),
+    });
   const newSessionButton = (
     <button className="nav-button new-chat-button" onClick={startNewSession}>
       <WorkbenchIcon name="plus" />
@@ -677,7 +736,17 @@ export function Workbench({
     </button>
   );
   return (
-    <div className={`shell${sidebarOpen ? " sidebar-open" : ""}`}>
+    <div ref={workbenchRoot} className={`shell${sidebarOpen ? " sidebar-open" : ""}`}>
+      {commandView && (
+        <WorkbenchCommands
+          key={commandView}
+          view={commandView}
+          commands={commands}
+          sessions={sessions}
+          onSession={openSession}
+          onClose={() => setCommandView(null)}
+        />
+      )}
       {narrow && sidebarOpen ? (
         <div
           ref={sidebarBackdropRef}
@@ -738,6 +807,16 @@ export function Workbench({
             />
           )}
           <nav className="workbench-nav" aria-label="主要功能">
+            <button
+              type="button"
+              className="nav-button"
+              aria-haspopup="dialog"
+              aria-keyshortcuts="Meta+K Control+K"
+              onClick={() => setCommandView("commands")}
+            >
+              <WorkbenchIcon name="search" />
+              <span>命令面板</span>
+            </button>
             {plainChat && newSessionButton}
             {!plainChat && onChat && (
               <button className="nav-button" onClick={() => leaveWorkspace(onChat)}>
@@ -1011,6 +1090,7 @@ export function Workbench({
             className="icon-button"
             aria-label={sidebarOpen ? "收起侧栏" : "展开侧栏"}
             aria-expanded={sidebarOpen}
+            aria-keyshortcuts="Meta+B Control+B"
             aria-controls="workbench-sidebar"
             onClick={() => setSidebarOpen((open) => !open)}
           >
@@ -1532,10 +1612,12 @@ export function Workbench({
                         : "描述你的任务，或提出一个问题…"
                 }
                 onChange={(event) => {
+                  composerHistory.reset();
                   controller.setDraft(event.target.value);
                 }}
                 onPaste={fileTransfer.onPaste}
                 onKeyDown={(event) => {
+                  composerHistory.onKeyDown(event);
                   if (submitsOnEnter(event, window.matchMedia("(max-width: 760px)").matches)) {
                     event.preventDefault();
                     send();

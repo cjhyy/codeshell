@@ -341,6 +341,14 @@ try {
     );
     await page.getByRole("link", { name: "使用邀请码注册" }).first().waitFor();
     await shot(page, `${prefix}-00-home`);
+    const migration = page.locator("#mac-upgrade");
+    await migration.locator("summary").click();
+    await migration.getByText(/Apple 芯片选 arm64/).waitFor();
+    assert.equal(
+      await migration.getByRole("link", { name: "发布页" }).getAttribute("href"),
+      "https://github.com/cjhyy/codeshell/releases",
+    );
+    await migration.locator("summary").click();
     await page.getByRole("button", { name: "产品与内容", exact: true }).click();
     await page
       .getByRole("heading", { name: "让讨论，有可以接着做的成果。", exact: true })

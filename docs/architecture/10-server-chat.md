@@ -37,7 +37,6 @@ flowchart LR
     PCS["startProjectControlServer<br/>(--runtime docker)"]
   end
   Worker["agent-server-stdio<br/>(core 引擎 worker 子进程)"]
-  ChatCLI["code-shell-chat CLI<br/>(packages/chat)"]
 
   Phone -- "LAN / cloudflared / relay<br/>HTTP+WS /mobile /ws /api/v1" --> RHM
   Phone -. HTTPS .-> Relay -. "wss 数据流" .-> RC -- "127.0.0.1 TCP" --> RHM
@@ -47,9 +46,7 @@ flowchart LR
   Browser -- "HTTP /api/v1 + WS /ws" --> HS
   HS -- WorkerBridgeCore --> Worker
   PCS -- "/p/&lt;id&gt;/* 代理" --> HS
-  IM --> ChatCLI
   IM --> IMS
-  ChatCLI -- "Bearer token<br/>desktop-control.json" --> CTL
   IMS --> CTL
 ```
 
@@ -58,7 +55,7 @@ flowchart LR
 | 包                         | 一句话                                                                                                                                                                                                 | 进程形态                                                                           |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
 | `@cjhyy/code-shell-server` | 纯 Node（零 Electron）的**远程传输层**：HTTP+WS 宿主、配对/口令/Hub 账户、cloudflared 隧道、设备 Relay、上传、Panel 运行时、Link 授权、Docker 项目沙箱、以及驱动 engine worker 的 `WorkerBridgeCore`。 | 既作为库被 Desktop main 内嵌，也通过 `code-shell-serve` 独立运行                   |
-| `@cjhyy/code-shell-chat`   | **传输无关的多 IM 网关**：12 个渠道 adapter + 中间件链 + 持久化 inbox；可选 `./codeshell` 子入口通过 loopback HTTP 控制面把消息交给 Desktop 的 Mimi（Pet）或绑定的 Work Session。                      | 被 Desktop main 内嵌（`im-gateway-service.ts`），或 `code-shell-chat` CLI 独立运行 |
+| `@cjhyy/code-shell-chat`   | **传输无关的多 IM 网关**：12 个渠道 adapter + 中间件链 + 持久化 inbox；可选 `./codeshell` 子入口通过 loopback HTTP 控制面把消息交给 Desktop 的 Mimi（Pet）或绑定的 Work Session。                      | 被 Desktop main 内嵌（`im-gateway-service.ts`），也可作为 SDK 嵌入第三方应用 |
 
 ---
 
@@ -941,10 +938,10 @@ flowchart LR
 
 ### 7.1 package.json
 
-- `@cjhyy/code-shell-chat` `0.9.45`，`type: module`，`engines.node >=20.10`，描述：_A standalone, transport-agnostic multi-channel chat gateway for Node.js and Bun._
+- `@cjhyy/code-shell-chat`，`type: module`，`engines.node >=20.10`，描述：_A standalone, transport-agnostic multi-channel chat gateway for Node.js and Bun._
 - **不依赖任何 `@cjhyy/*` 包**——与 CodeShell 的唯一耦合是 loopback HTTP 控制协议（`protocol.ts`）。
-- 第三方 SDK（精确版本钉死）：`@larksuiteoapi/node-sdk 1.71.0`、`@slack/socket-mode 2.0.7`、`@slack/web-api 7.19.0`、`@wecom/aibot-node-sdk 1.0.7`、`botbuilder 4.23.3`（Teams）、`dingtalk-stream 2.1.6-beta.1`、`discord.js 14.26.5`、`qrcode 1.5.4`、`qrcode-terminal 0.12.0`、`ws 8.21.0`（Mattermost）。
-- 脚本：`build`、`typecheck`、`test: bun test src`、`dev: bun run src/cli.ts`。
+- 第三方 SDK（精确版本钉死）：`@larksuiteoapi/node-sdk 1.71.0`、`@slack/socket-mode 2.0.7`、`@slack/web-api 7.19.0`、`@wecom/aibot-node-sdk 1.0.7`、`@microsoft/teams.apps` 和 `@microsoft/teams.api` 2.0.12（Teams）、`dingtalk-stream 2.1.6-beta.1`、`discord.js 14.26.5`、`qrcode 1.5.4`、`ipaddr.js`、`undici`、`ws 8.23.0`（Mattermost）。
+- 脚本：`build`、`typecheck`、`test: bun test src`。
 
 ### 7.2 exports
 
@@ -955,17 +952,9 @@ flowchart LR
 | `./factory`              | `adapter-factory.ts` | `createChannelAdapterAsync`/`createChannelAdapter`（按需 import 单个 adapter 模块）                                                                                                                                                         |
 | `./telegram` … `./teams` | 各 adapter           | 12 个渠道各自独立入口，避免一次加载全部 SDK                                                                                                                                                                                                 |
 
-### 7.3 bin
+### 7.3 运行入口
 
-`code-shell-chat` → `cli.ts`：
-
-```
-code-shell-chat [--config /path/config.json]                 # 运行网关
-code-shell-chat wechat login [--config …] [--credentials-dir …]  # 个人微信扫码登录
-code-shell-chat service install|uninstall|status [--config …]   # launchd / systemd --user / schtasks
-code-shell-chat ingress print --host chat.example.com [--format caddy|nginx]  # 生成 webhook 反代配置
-code-shell-chat canary [--config …] [--timeout-ms …]           # 各平台连通性冒烟
-```
+CodeShell Desktop 从「凭证 → Link → CodeShell Chat Gateway」管理网关；第三方宿主通过包的 SDK 创建 `ChatGateway`。从旧版独立进程迁移的步骤见 [Chat 包说明](../../packages/chat/README.md)。
 
 ## 8. 文件清单（chat/src，非测试）
 
@@ -990,7 +979,6 @@ code-shell-chat canary [--config …] [--timeout-ms …]           # 各平台�
 | `attachments.ts`            |     93 | `materializeChatAttachments`：allowlist 之后才真正 `load()` 字节（≤4 个、单个 10MiB、总 20MiB）→ base64                                                                                                                                                            |
 | `lifecycle.ts`              |     28 | `waitForAbort`、`formatOutgoingMarkdown`、`dispatchSafely`                                                                                                                                                                                                         |
 | `platform-canary.ts`        |     86 | `runPlatformCanary`：每渠道等用户发 `/canary <nonce>` 并回复                                                                                                                                                                                                       |
-| `cli.ts`                    |    320 | CLI 组合根（见 §10.1）                                                                                                                                                                                                                                             |
 | `codeshell.ts` / `index.ts` | 7 / 13 | barrel                                                                                                                                                                                                                                                             |
 | `telegram.ts`               |    362 | Bot API long polling `getUpdates`                                                                                                                                                                                                                                  |
 | `discord.ts`                |    182 | discord.js Gateway；斜杠命令                                                                                                                                                                                                                                       |
@@ -1005,7 +993,7 @@ code-shell-chat canary [--config …] [--timeout-ms …]           # 各平台�
 | `mattermost.ts`             |    213 | REST v4 + `/api/v4/websocket`                                                                                                                                                                                                                                      |
 | `line.ts`                   |    152 | Webhook `/webhooks/line`（`x-line-signature` HMAC-SHA256），Push API                                                                                                                                                                                               |
 | `whatsapp.ts`               |    314 | Webhook `/webhooks/whatsapp`（`x-hub-signature-256`、`hub.verify_token` 握手），Graph API                                                                                                                                                                          |
-| `teams.ts`                  |    314 | Webhook `/webhooks/teams`，botbuilder `CloudAdapter` + `ConfigurationBotFrameworkAuthentication`（JWT）                                                                                                                                                            |
+| `teams.ts`                  |    314 | Webhook `/webhooks/teams`，Microsoft Teams SDK `HttpServer`（JWT）                                                                                                                                                            |
 | `vendor.d.ts`               |      6 | 第三方类型补丁                                                                                                                                                                                                                                                     |
 
 ## 9. 关键抽象与函数
@@ -1052,13 +1040,13 @@ interface WebhookChannelAdapter extends ChannelAdapter {
 | `start()`                     | `:121`          | 有 `path` 则 `load()` 持久记录、`sweepOrphanedSpool()`，然后 `pump()`                                                                                                                                                                                                                                                                                          |
 | `enqueue(adapterId, message)` | `:148`          | dedupeKey=`channel\0target\0senderId\0messageId`（`:595`）；在 mutation 锁内检查 completed/pending/preparing 去重与 `maxPending` 背压（抛 `DeliveryBackpressureError`）→ 锁外 `spoolAttachments`（把 `load()` 的字节写到 `<inbox>.attachments/<uuid>.<n>`）→ 等同 target 前一条准备完毕（保序）→ 入 `pending`，可持久则 `persist()` → `pump()`；返回 `"queued" | "duplicate"` |
 | `pump()`                      | `:241`          | `inFlight < maxConcurrent` 且同 target `< maxPerTarget` 才取下一条；为最早的延迟记录设定时器                                                                                                                                                                                                                                                                   |
-| `process(entry)`              | `:270`          | `deliver(adapterId, message)`；成功或 `UnroutableDeliveryError` 为终态（记录 completed dedupe、先持久化**再**删 spool）；否则 `attempts++`、`nextAttemptAt = now + min(retryMaxMs, base·2^(n-1))`                                                                                                                                                              |
-| `persist()` / `load()`        | `:537` / `:482` | 单 JSON 文件 `{version:1, pending, completed}`，≤64MiB，completed ≤100000，`O_NOFOLLOW`/真实目录校验                                                                                                                                                                                                                                                           |
-| `status()`                    | `:139`          | `{pending, inFlight, delayed}`                                                                                                                                                                                                                                                                                                                                 |
+| `process(entry)`              | `:270`          | `deliver(adapterId, message)`；成功后记录 completed 并清理 spool；不可路由或达到尝试上限（默认 12 次）时，原子转入死信并保留已缓存附件；暂时失败时 `attempts++`、`nextAttemptAt = now + min(retryMaxMs, base·2^(n-1))`                                                                                                                                                              |
+| `persist()` / `load()`        | `:537` / `:482` | 单 JSON 文件 `{version:1, pending, completed, deadLetters?}`，活跃数据 ≤64MiB，死信元数据另限 8MiB，completed ≤100000，`O_NOFOLLOW`/真实目录校验                                                                                                                                                                                                                                                           |
+| `status()`                    | `:139`          | `{pending, inFlight, delayed, deadLetters}`                                                                                                                                                                                                                                                                                                                                 |
 
 ### 9.4 CodeShell 中间件（`gateway.ts`）
 
-CLI/Desktop 装配顺序（`cli.ts:97-110`、`desktop/src/main/im-gateway-service.ts:473-544`）：
+Desktop 装配顺序（`desktop/src/main/im-gateway-service.ts:473-544`）：
 
 ```
 allowlist → rateLimit → createCodeShellRemoteCommands → createBoundSessionChat → createMimiPetChat
@@ -1069,7 +1057,7 @@ allowlist → rateLimit → createCodeShellRemoteCommands → createBoundSession
 | `parseGatewayCommand(text)`                   | `:109` | 只认首词 `/open` `/close` `/status`（去掉 `@botname`）；**自然语言一律交给 Mimi**（`parseGatewayIntent` 注释说明故意移除了正则别名）                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `createCodeShellRemoteCommands({desktop})`    | `:54`  | `/open` → `desktop.open()`（`POST /v1/open`）→ 回复公网 URL + 按钮 + （支持图片时）配对二维码 PNG；`/close`；`/status` → `formatStatus`；`DesktopControlUnavailableError` → “桌面端未在线”                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `createMimiPetChat({desktop, channels})`      | `:129` | 终端中间件：`materializeChatAttachments` → `desktop.petChat({message, attachments, origin:{channel, target, senderId, isDirectMessage, messageId, capabilities, channels}})` → `splitNotificationTextForChannel` 分片 → 最后一片挂按钮/附件 → 逐片 `reply`。**回复缓存**（key=`channel\0target\0sender\0messageId`，≤2048）：DeliveryQueue 因 `adapter.send` 失败重投同一消息时，不会重新跑 Mimi，并从 `nextSendIndex` 续发；共享 `sendTask` 防止并发重投重复发送（`:196-221`）。`DesktopControlUnavailableError` 被**重新抛出**以触发 inbox 重试；`DesktopControlOperationError` 则回复错误文本 |
-| `MIMI_MIN_CONCURRENT_MESSAGES_PER_TARGET = 4` | `:39`  | CLI 把 `maxPerTarget` 至少设为 4，让同会话后续消息能被宿主以 steer 并入正在进行的 Mimi 回合（`result.suppressReply`）                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `MIMI_MIN_CONCURRENT_MESSAGES_PER_TARGET = 4` | `:39`  | Desktop 把 `maxPerTarget` 至少设为 4，让同会话后续消息能被宿主以 steer 并入正在进行的 Mimi 回合（`result.suppressReply`）                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 ### 9.5 `createBoundSessionChat`（`bound-session-chat.ts:65`）
 
@@ -1101,7 +1089,7 @@ descriptor 默认 `~/.code-shell/im-gateway/desktop-control.json`（`config.ts:1
 `createDesktopNotificationHandler(adapters, targets, {progressStore, authorizeTarget})` 返回 `watchEvents` 的 handler：
 
 1. `validateDesktopNotificationEvent(event)`。
-2. 目标：`event.target`（来源会话，如 `session.reply`）优先，否则配置的 `notifications` 目标；**每次发送前** `authorizeTarget` 重新读取配置确认仍在 allowlist（CLI 中 `cli.ts:122-128` 每次 `loadGatewayConfig`）；全部被撤销视为已处理（不阻塞后续事件）。
+2. 目标：`event.target`（来源会话，如 `session.reply`）优先，否则配置的 `notifications` 目标；**每次发送前** `authorizeTarget` 重新读取配置确认仍在 allowlist；全部被撤销视为已处理（不阻塞后续事件）。
 3. `eventKey = deliveryKey 前 32 位 + ":0"`（跨 Desktop 重启稳定）或 `streamId:id`；`progress.begin(eventKey)`。
 4. 每目标：`splitNotificationTextForChannel` 分片，从 `progress.chunkIndex` 续发；仅 `combinesTextAndAttachmentsAtomically` 的 adapter（discord/slack/mattermost/teams）把附件并入最后一片，其余逐个附件单独发送并单独记进度——保证媒体失败不会重复已被接受的文本。
 5. 任一目标失败 → `AggregateError` → `watchEvents` 不推进游标、退避重试；进度文件保证重试不重复。
@@ -1110,11 +1098,11 @@ descriptor 默认 `~/.code-shell/im-gateway/desktop-control.json`（`config.ts:1
 
 ### 9.8 实例锁（`instance-lock.ts:52`）
 
-`acquireGatewayInstanceLock(path, owner)`：父目录必须真实目录（拒符号链接）；`openSync(path, "wx", 0o600)` 写入 `{version, pid, owner, token, startedAt}`；EEXIST 时读取现有记录，`process.kill(pid, 0)` 存活则抛 `GatewayAlreadyRunningError`（含持有者 pid/owner），否则删除 stale 锁重试（最多 3 次）；`release()` 只在 token 仍是自己时删除。**CLI 与 Desktop 内嵌网关使用同一个 `~/.code-shell/im-gateway/gateway.lock`**（`desktop/src/main/im-gateway-service.ts:456`），二者互斥。
+`acquireGatewayInstanceLock(path, owner)`：父目录必须真实目录（拒符号链接）；`openSync(path, "wx", 0o600)` 写入 `{version, pid, owner, token, startedAt}`；EEXIST 时读取现有记录，`process.kill(pid, 0)` 存活则抛 `GatewayAlreadyRunningError`（含持有者 pid/owner），否则删除 stale 锁重试（最多 3 次）；`release()` 只在 token 仍是自己时删除。**Desktop 网关持有 `~/.code-shell/im-gateway/gateway.lock`**（`desktop/src/main/im-gateway-service.ts:456`），防止重复消费。
 
 ### 9.9 配置（`config.ts`）
 
-- 路径：`--config` > `CODE_SHELL_IM_GATEWAY_CONFIG` > `~/.code-shell/im-gateway/config.json`（`:192`）；非 Windows 下权限必须无 group/other 位（`:308-313`）；≤4MiB。
+- 路径：显式配置路径 > `CODE_SHELL_IM_GATEWAY_CONFIG` > `~/.code-shell/im-gateway/config.json`（`:192`）；非 Windows 下权限必须无 group/other 位（`:308-313`）；≤4MiB。
 - 结构 `GatewayConfig`（`:136`）：`channels[]`（每渠道 `allowedTargetIds`/`allowedUserIds` + 凭据，凭据可由 `CODE_SHELL_<CHANNEL>_*` 环境变量覆盖，如 `CODE_SHELL_TELEGRAM_BOT_TOKEN` `:413`）、`desktop{descriptorPath, autoLaunch(默认 true), command, args, startupTimeoutMs}`、`webhook{host 127.0.0.1, port 8787, maxBodyBytes}`、`runtime{lockPath, inboxPath, eventCursorPath, maxPending 1000, maxConcurrent 4, maxPerTarget 1, maxMessagesPerUserPerMinute 20, adapterRestart*}`、`notifications[{channel, target}]`。
 - 至少一个渠道，否则抛错（`:316-320`）。
 
@@ -1128,37 +1116,18 @@ descriptor 默认 `~/.code-shell/im-gateway/desktop-control.json`（`config.ts:1
 | 飞书 Lark  | `LarkAdapter` `lark.ts:13`             | `lark.WSClient` 长连接 `run` `:30`                     | `im.message.receive_v1`                                                                      | `im.v1.message.create` `send` `:63`；资源 `messageResource.get`         | `chat_type==="p2p"`                                  | 支持自定义 `domain`（国际版）                                                                                                                                                |
 | 钉钉       | `DingTalkAdapter` `dingtalk.ts:56`     | `dingtalk-stream` `DWClient` `TOPIC_ROBOT` `run` `:71` | 仅文本                                                                                       | POST 入站消息携带的 `sessionWebhook`（`text`/`actionCard`）`send` `:92` | `conversationType==="1"`                             | `sessionWebhook` 只存内存 ⇒ **无入站就无法主动推送**；handler 失败也回 `SUCCESS` ack                                                                                         |
 | 企业微信   | `WeComAdapter` `wecom.ts:27`           | `@wecom/aibot-node-sdk` `WSClient` `run` `:42`         | 文本/图片/文件/视频                                                                          | `send` `:82`                                                            | `chattype==="single"`                                | 按钮降级为链接                                                                                                                                                               |
-| 个人微信   | `WechatAdapter` `wechat.ts:181`        | iLink long polling `ilink/bot/getupdates` `run` `:256` | 文本+全媒体（CDN 解密下载）                                                                  | `ilink/bot/sendmessage`、`getuploadurl` 上传 `send` `:347`              | `!raw.group_id`                                      | 需 `code-shell-chat wechat login` 扫码；持久 `contextTokens[target]` 才能主动推送；同账号单 poller（`liveWechatAdapters`）；批次未全部接收则保留游标重投；`-14` 提示重新登录 |
+| 个人微信   | `WechatAdapter` `wechat.ts:181`        | iLink long polling `ilink/bot/getupdates` `run` `:256` | 文本+全媒体（CDN 解密下载）                                                                  | `ilink/bot/sendmessage`、`getuploadurl` 上传 `send` `:347`              | `!raw.group_id`                                      | 需在 Desktop 网关设置中扫码；持久 `contextTokens[target]` 才能主动推送；同账号单 poller（`liveWechatAdapters`）；批次未全部接收则保留游标重投；`-14` 提示重新登录 |
 | Matrix     | `MatrixAdapter` `matrix.ts:49`         | `/_matrix/client/v3/sync` long polling `run` `:59`     | `m.room.message`                                                                             | `send` `:88`                                                            | 未设置（视为非私聊）                                 | `since` 游标仅内存                                                                                                                                                           |
 | Mattermost | `MattermostAdapter` `mattermost.ts:38` | REST v4 + `/api/v4/websocket` `run` `:48`              | `posted` 事件                                                                                | 先上传文件再发 post `send` `:62`                                        | `channel_type==="D"`                                 | 原子组合                                                                                                                                                                     |
 | LINE       | `LineAdapter` `line.ts:22`             | **Webhook** `/webhooks/line` `handleWebhook` `:36`     | `x-line-signature` HMAC-SHA256（`timingSafeEqual` `:144-151`）；内容 `api-data.line.me`      | Push API `api.line.me/v2/bot/message/push` `send` `:112`                | `source.type==="user"`                               | 仅文本出站                                                                                                                                                                   |
 | WhatsApp   | `WhatsAppAdapter` `whatsapp.ts:54`     | **Webhook** `/webhooks/whatsapp` `handleWebhook` `:72` | GET `hub.verify_token` 握手（`:289-295`）；POST `x-hub-signature-256`（`:87`、`:305-313`）   | Graph API `/<phoneNumberId>/messages`、`/media` `send` `:123`           | `!message.group_id`                                  |                                                                                                                                                                              |
-| Teams      | `TeamsAdapter` `teams.ts:41`           | **Webhook** `/webhooks/teams` `handleWebhook` `:72`    | botbuilder `CloudAdapter` + `ConfigurationBotFrameworkAuthentication` 校验 Bot Framework JWT | `send` `:159`（只支持 inline data-URI 图片 ≤1MiB）                      | `conversationType==="personal"`                      | 原子组合                                                                                                                                                                     |
+| Teams      | `TeamsAdapter` `teams.ts:41`           | **Webhook** `/webhooks/teams` `handleWebhook` `:72`    | Microsoft Teams SDK `HttpServer` 校验 Bot Framework JWT | `send` `:159`（只支持 inline data-URI 图片 ≤1MiB）                      | `conversationType==="personal"`                      | 原子组合                                                                                                                                                                     |
 
 ## 10. 核心调用链（chat）
 
-### 10.1 CLI 启动（`cli.ts:44`）
+### 10.1 Desktop 启动
 
-```mermaid
-sequenceDiagram
-  participant Main as cli.ts main()
-  participant Cfg as loadGatewayConfig (config.ts 300)
-  participant Lock as acquireGatewayInstanceLock (instance-lock.ts 52)
-  participant F as createChannelAdapterAsync (adapter-factory.ts 66)
-  participant GW as ChatGateway
-  participant DC as DesktopControlClient
-  Main->>Cfg: loadGatewayConfig({configPath}) (:67)
-  Main->>Lock: lockPath (:68)
-  Main->>DC: new DesktopControlClient(config.desktop) (:74)
-  Main->>F: 每个 channel 动态 import + new XxxAdapter (:75-79)
-  Main->>GW: new ChatGateway({adapters, webhook, delivery:{path: inboxPath, maxPerTarget>=4}}) (:80)
-  Main->>GW: use(allowlist), use(rateLimit), use(remoteCommands), use(boundSession), use(mimiPetChat) (:97-110)
-  par
-    Main->>GW: gateway.run(signal) (:115) → DeliveryQueue.start → superviseAdapter×N (+ WebhookIngressServer)
-  and
-    Main->>DC: watchEvents(signal, createDesktopNotificationHandler(...), {checkpointPath}) (:116)
-  end
-```
+`im-gateway-service.ts` 加载用户配置并取得网关实例锁，创建启用渠道的 adapter，装配白名单、限流、远程控制、工作会话和 Mimi 中间件。网关恢复入站队列并启动各渠道的接收循环。Desktop 的事件监听器使用独立游标传递通知。
 
 ### 10.2 入站 IM 消息 → CodeShell → 回复
 
@@ -1204,7 +1173,7 @@ sequenceDiagram
 
 | 对端                    | 方式                                                                                                                                                                                                                                                        | 说明                                                                                                                                                                       |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/desktop` main | **内嵌**：`im-gateway-service.ts` 从 `@cjhyy/code-shell-chat` / `/codeshell` / `/factory` / `/dingtalk` 导入，自己 `new ChatGateway`（`:473`）、同样的中间件链（`:530-544`）、`watchEvents`（`:565`）；`index.ts:234` 复用 `materializeOutgoingAttachments` | 即使在 Desktop 进程内，网关也通过 `DesktopControlClient` 走 **loopback HTTP** 访问 `GatewayControlServer`（与独立 CLI 同一协议），宿主侧实现 `petChat/routeSession/events` |
+| `packages/desktop` main | **内嵌**：`im-gateway-service.ts` 从 `@cjhyy/code-shell-chat` / `/codeshell` / `/factory` / `/dingtalk` 导入，自己 `new ChatGateway`（`:473`）、同样的中间件链（`:530-544`）、`watchEvents`（`:565`）；`index.ts:234` 复用 `materializeOutgoingAttachments` | 即使在 Desktop 进程内，网关也通过 `DesktopControlClient` 走 **loopback HTTP** 访问 `GatewayControlServer`，宿主侧实现 `petChat/routeSession/events` |
 | `packages/pet`          | `pet/src/gateway.ts` 注释镜像 `ChannelCapabilities.outbound.proactive`                                                                                                                                                                                      | Pet 用渠道能力决定能否主动推送（类型级耦合，无 import）                                                                                                                    |
 | `packages/server`       | **无直接依赖**；`/open` 间接触发 Desktop 的 `MobileRemoteController.start({mode:"tunnel"})` → `RemoteHostManager` + `TunnelManager`，返回 `pairingUrl`                                                                                                      | server 包内没有任何对 chat 的引用                                                                                                                                          |
 | `packages/core`         | 无                                                                                                                                                                                                                                                          | chat 包完全独立，可作为通用 IM 网关库使用                                                                                                                                  |
@@ -1218,8 +1187,8 @@ sequenceDiagram
 5. **附件 spool 边界**：超过 `maxSpooledAttachmentBytes` 的附件只在内存（`persistent=false`），进程崩溃会丢（注释 `delivery-queue.ts:16-24` 说明了该权衡）。
 6. **媒体下载 SSRF 防护是字面量级**：`assertSafeMediaUrl`（`media.ts:141`）拒绝非 HTTPS、`localhost/.local/.internal`、私网 IP 字面量，跨源重定向剥离 `authorization/cookie`；但**不做 DNS 解析后的地址校验**，解析到私网的公网域名不会被拦截。
 7. **控制面信任根**：descriptor 文件（0600，owner-only 读取校验）里的 64-hex token + `127.0.0.1` 限定；同机任意能读该文件的进程即拥有 Desktop 控制权（打开公网隧道、与 Mimi 对话）。
-8. **CLI 与 Desktop 内嵌网关互斥**：共享 `gateway.lock`；锁的 stale 判断基于 `process.kill(pid,0)`，pid 复用时可能误判为仍在运行（需手动删除锁）。
-9. **Webhook 安全**：LINE/WhatsApp 用 HMAC + `timingSafeEqual`，WhatsApp GET 握手比对 `verifyToken`，Teams 交给 botbuilder JWT 校验；`WebhookIngressServer` 默认只绑 `127.0.0.1:8787`，对外需 `code-shell-chat ingress print` 生成的 Caddy/Nginx 只转发三个 webhook 路径。
+8. **网关实例互斥**：使用 `gateway.lock`；锁的 stale 判断基于 `process.kill(pid,0)`，pid 复用时可能误判为仍在运行（需手动删除锁）。
+9. **Webhook 安全**：LINE/WhatsApp 用 HMAC + `timingSafeEqual`，WhatsApp GET 握手比对 `verifyToken`，Teams 交给 Microsoft Teams SDK 校验 Bot Framework JWT；`WebhookIngressServer` 默认只绑 `127.0.0.1:8787`，对外需 `renderWebhookIngress` 生成的 Caddy/Nginx 只转发三个 webhook 路径。
 10. **自然语言不做正则意图**：只有显式 `/open /close /status` 被短路，其它全部交给 Mimi（与用户记忆“不要用正则匹配散文”一致，`gateway.ts:118-126`）。
 11. **“离开 Session”由宿主决定**：`bound-session-chat.ts` 头注释强调 `/mimi` 退出不能依赖模型，保证 Session 卡死时可脱身；超时视为“可能已接受”，交给 inbox 重试而**不**同时转给 Mimi，避免双重处理。
 12. **配置文件权限硬校验**：非 0600 直接拒绝启动（`config.ts:308-313`）；Windows 跳过该检查。

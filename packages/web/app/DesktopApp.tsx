@@ -5,7 +5,7 @@ import {
   type RemoteApp,
   type MobileSessionCreateTarget,
 } from "../src/hooks/useRemoteApp.js";
-import { admittedOwnIntents } from "../src/hooks/turnQueueState.js";
+import { hostOwnedComposerIntents } from "../src/hooks/turnQueueState.js";
 import { remoteDeviceCredential } from "../src/lib/accountRelaySession.js";
 import { projectForCwd, sameProjectPath } from "../src/lib/format.js";
 import {
@@ -548,8 +548,8 @@ export function useDesktopController(
         app.chat.items.some(
           (item) => item.kind === "user" && item.clientMessageId === intent.clientMessageId,
         ) ||
-        // The Host's own queue lists it: admitted even though chat.queued was lost.
-        (app.turnQueue && admittedOwnIntents(app.turnQueue).includes(intent.clientMessageId))
+        // The Host holds either the queued turn or its explicitly retryable draft.
+        (app.turnQueue && hostOwnedComposerIntents(app.turnQueue).includes(intent.clientMessageId))
       )
     )
       return;

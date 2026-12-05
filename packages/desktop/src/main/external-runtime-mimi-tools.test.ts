@@ -135,7 +135,7 @@ describe("external ReportToMimi", () => {
   test("hands one report for the bound Session to Main's observer", async () => {
     const reports: PetReportToMimiEvent[] = [];
     const { registry, names } = setup({ report: (event) => reports.push(event) });
-    expect(names).toEqual(["ReportToMimi"]);
+    expect(names).toEqual(["ReportToMimi", "RequestMimiDelivery"]);
     expect(registry.getTool("ReportToMimi")?.bookkeeping).toBe(true);
     const text = await run(registry, "ReportToMimi", { message: "迁移做完了" });
     expect(text).toStartWith("Report accepted");
@@ -159,12 +159,12 @@ describe("Main's Mimi handlers", () => {
       publishPetReport: (event) => published.push(event),
     })!;
     expect(reportOnly.upsertRule).toBeUndefined();
-    expect(setup(reportOnly).names).toEqual(["ReportToMimi"]);
+    expect(setup(reportOnly).names).toEqual(["ReportToMimi", "RequestMimiDelivery"]);
     const both = externalRuntimeMimiHost(
       { upsertRule: async () => savedReply },
       { publishPetReport: () => undefined },
     )!;
-    expect(setup(both).names).toEqual(["NotifyMe", "ReportToMimi"]);
+    expect(setup(both).names).toEqual(["NotifyMe", "ReportToMimi", "RequestMimiDelivery"]);
     expect(externalMimiToolInstructions([])).toBeUndefined();
     expect(externalMimiToolInstructions(["NotifyMe"])).toContain("call NotifyMe once");
     expect(externalMimiToolInstructions(["NotifyMe"])).not.toContain("ReportToMimi");
