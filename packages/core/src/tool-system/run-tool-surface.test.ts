@@ -11,6 +11,54 @@ function definition(name: string, description = `${name} purpose`): ToolDefiniti
 const names = (surface: RunToolSurface) => surface.snapshot().map((tool) => tool.name);
 
 describe("RunToolSurface", () => {
+  it("distinguishes catalog changes, selection and frozen wire schemas", () => {
+    const surface = new RunToolSurface([]);
+    const discovery = [definition("ToolSearch"), callToolDef];
+    surface.updateCatalog([...discovery, definition("Read"), definition("Write")]);
+    const observe = () => surface.describeRequest(surface.requestSnapshot());
+    const initial = observe();
+    expect(initial).toMatchObject({
+      catalogGeneration: 1,
+      activeSurfaceGeneration: 1,
+      change: "initial",
+    });
+    surface.updateCatalog([...discovery, definition("Read"), definition("Write")]);
+    expect(observe()).toEqual({ ...initial, change: "unchanged" });
+
+    surface.select(["Read"]);
+    expect(observe()).toEqual({ ...initial, activeSurfaceGeneration: 2, change: "selection" });
+    surface.updateCatalog([
+      ...discovery,
+      definition("Read"),
+      definition("Write", "changed description"),
+    ]);
+    expect(observe()).toEqual({
+      ...initial,
+      catalogGeneration: 2,
+      activeSurfaceGeneration: 2,
+      change: "catalog",
+    });
+
+    surface.rebase();
+    const rebased = observe();
+    expect(rebased).toMatchObject({
+      catalogGeneration: 2,
+      activeSurfaceGeneration: 3,
+      change: "schema",
+    });
+    expect(rebased.wireSchemaDigest).not.toBe(initial.wireSchemaDigest);
+
+    surface.updateCatalog([...discovery, definition("Write", "changed description")]);
+    const revoked = observe();
+    expect(revoked).toMatchObject({
+      catalogGeneration: 3,
+      activeSurfaceGeneration: 4,
+      change: "catalog",
+    });
+    expect(revoked.wireSchemaDigest).toBe(rebased.wireSchemaDigest);
+    expect(surface.isCallable("Read")).toBe(false);
+  });
+
   it("keeps discovered schemas out of the frozen provider prefix until rebase", () => {
     const changes: SessionToolSelection[] = [];
     const surface = new RunToolSurface([], {

@@ -1,4 +1,5 @@
 import type { SessionToolSelection, ToolDefinition } from "../types.js";
+import { ToolSurfaceGenerations } from "./tool-surface-generations.js";
 
 const MAX_NAMES = 4096;
 const MAX_FROZEN_DEFINITIONS_BYTES = 16 * 1024 * 1024;
@@ -134,6 +135,7 @@ export class RunToolSurface {
   private initialized = false;
   private catalog: readonly ToolDefinition[] = Object.freeze([]);
   private catalogByName = new Map<string, ToolDefinition>();
+  private readonly generations = new ToolSurfaceGenerations();
   private readonly onSelectionChanged?: (selection: SessionToolSelection) => void;
 
   constructor(
@@ -354,6 +356,13 @@ export class RunToolSurface {
       if (definition) definitions.push(definition);
     }
     return (this.frozenSnapshot = Object.freeze(definitions) as unknown as ToolDefinition[]);
+  }
+
+  describeRequest(wire: readonly ToolDefinition[]) {
+    const active = [...new Set([...this.topNames, ...this.discoveredNames])].filter((name) =>
+      this.catalogByName.has(name),
+    );
+    return this.generations.observe(this.catalog, wire, active);
   }
 
   /** Full wire catalog; deferred schemas never make a tool callable by themselves. */
