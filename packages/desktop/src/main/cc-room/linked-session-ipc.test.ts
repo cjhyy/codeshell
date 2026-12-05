@@ -2,24 +2,22 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { IpcMain, IpcMainInvokeEvent } from "electron";
-import type { RoomManager } from "@cjhyy/code-shell-server/mobile-remote";
+import type {
+  RoomHistoryPage,
+  RoomHistoryRequest,
+  RoomManager,
+  RoomMessage,
+} from "@cjhyy/code-shell-server/mobile-remote";
+import { workbenchRoomMethods } from "../../host/rooms/workbench-methods.js";
+import type { HostRequestContext } from "../desktop-host/authority.js";
+import type { RoomHistoryAccess } from "../../shared/room-history.js";
 import { RoomManager as DiskRoomManager } from "../../../../server/src/mobile-remote/room-manager.js";
-import {
-  openLinkedSessionFromIpc,
-  registerRoomHistoryIpc,
-  takeOverLinkedSessionFromIpc,
-} from "./linked-session-ipc.js";
-import {
-  openRoomSettings,
-  roomSettingsState,
-  registerRoomSettingsIpc,
-} from "./room-settings-ipc.js";
+import { openLinkedSessionFromIpc, takeOverLinkedSessionFromIpc } from "./linked-session-ipc.js";
+import { openRoomSettings, roomSettingsState } from "./room-settings-ipc.js";
 
 const historyRoots: string[] = [];
 
-test("native room settings preserve exact identity, validate input, and return Host-applied settings", async () => {
-  const handlers = new Map<string, (...args: any[]) => any>();
+test("workbench room settings preserve exact identity, validate input, and return Host-applied settings", async () => {
   const calls: any[] = [];
   const broadcasts: string[] = [];
   const meta = {
@@ -54,23 +52,7 @@ test("native room settings preserve exact identity, validate input, and return H
     },
     broadcastRoomState: (id) => broadcasts.push(id),
   };
-  registerRoomSettingsIpc(
-    { handle: (channel, fn) => void handlers.set(channel, fn) },
-    (event, action) => {
-      if (action.op === "settings")
-        return roomSettingsState(deps.roomManager, action.roomId) as any;
-      if (action.op !== "openSession") throw Error("unexpected request");
-      return openRoomSettings(deps, action, {
-        key: "desktop:" + event.sender.id,
-        channel: "desktop",
-        ownerWebContentsId: event.sender.id,
-        assertCurrent() {
-          if (event.sender.isDestroyed()) throw Error("window closed");
-        },
-      });
-    },
-  );
-  const state = handlers.get("ccRoom:settingsState")!({}, meta.id);
+  const state = roomSettingsState(deps.roomManager, meta.id);
   expect(state).toEqual({
     roomId: meta.id,
     sessionId: "thread-native",
@@ -82,15 +64,23 @@ test("native room settings preserve exact identity, validate input, and return H
     busyReason: "queued",
   });
   busy = undefined;
-  expect(handlers.get("ccRoom:settingsState")!({}, meta.id).busyReason).toBe("retiring");
+  expect(roomSettingsState(deps.roomManager, meta.id).busyReason).toBe("retiring");
   const invoke = (settings: unknown) =>
-    handlers.get("ccRoom:openSession")!(
-      { sender: { id: 7, isDestroyed: () => false } },
-      "thread-native",
-      "/tmp/project",
-      "default",
-      "codex",
-      settings,
+    openRoomSettings(
+      deps,
+      {
+        sessionId: "thread-native",
+        cwd: "/tmp/project",
+        mode: "default",
+        kind: "codex",
+        settings: settings as Parameters<typeof openRoomSettings>[1]["settings"],
+      },
+      {
+        key: "desktop:7",
+        channel: "desktop",
+        ownerWebContentsId: 7,
+        assertCurrent() {},
+      },
     );
   for (const invalid of [
     null,
@@ -126,22 +116,37 @@ afterEach(() => {
   for (const root of historyRoots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-function historyHandler(manager: Parameters<typeof registerRoomHistoryIpc>[1]) {
-  const handlers = new Map<string, Parameters<IpcMain["handle"]>[1]>();
-  registerRoomHistoryIpc(
-    {
-      handle: (name, handler) => {
-        handlers.set(name, handler);
-      },
+function historyHandler(manager: RoomHistoryAccess) {
+  const rooms = {
+    history: manager,
+    async workbench() {
+      throw Error("Unexpected Room write");
     },
-    manager,
-  );
-  expect([...handlers.keys()]).toEqual(["ccRoom:roomHistory"]);
-  return (roomId: string, request?: unknown) =>
-    handlers.get("ccRoom:roomHistory")!({} as IpcMainInvokeEvent, roomId, request);
+  };
+  const methods = new Map(workbenchRoomMethods(() => rooms));
+  const context: HostRequestContext = {
+    identity: {
+      webContentsId: 1,
+      frameToken: "fixture",
+      frameGeneration: 1,
+      windowKind: "workbench",
+    },
+    documentSignal: new AbortController().signal,
+    assertCurrent() {},
+  };
+  function invoke(roomId: string, request?: number): Promise<RoomMessage[]>;
+  function invoke(roomId: string, request: RoomHistoryRequest): Promise<RoomHistoryPage>;
+  function invoke(roomId: string, request: unknown): Promise<unknown>;
+  async function invoke(roomId: string, request?: unknown): Promise<unknown> {
+    if (request === undefined || typeof request === "number") {
+      return methods.get("rooms/messages")!.run(context, { roomId, sinceSeq: request });
+    }
+    return methods.get("rooms/historyPage")!.run(context, { roomId, request });
+  }
+  return invoke;
 }
 
-test("actual Main history registrar preserves legacy reads and resumes frozen pages across Host restart", async () => {
+test("Host history routes preserve cursor reads and resume frozen pages across restart", async () => {
   const root = mkdtempSync(join(tmpdir(), "cc-room-ipc-history-"));
   historyRoots.push(root);
   const manager = () =>
@@ -187,7 +192,7 @@ test("actual Main history registrar preserves legacy reads and resumes frozen pa
   await expect(resume(other.id, { cursor: first.nextCursor })).rejects.toThrow();
 });
 
-test("malformed page objects never enter either legacy read or filesystem pagination", async () => {
+test("malformed page objects never enter either history storage path", async () => {
   let calls = 0;
   const invoke = historyHandler({
     getMessages: () => {
@@ -217,7 +222,7 @@ test("malformed page objects never enter either legacy read or filesystem pagina
     { cursor: "x".repeat(2049) },
     { cursor: "x", sinceSeq: 0 },
   ]) {
-    await expect(invoke("room_one_two", request)).rejects.toThrow(/invalid room history request/);
+    await expect(invoke("room_one_two", request)).rejects.toThrow(/invalid room history request/i);
   }
   expect(calls).toBe(0);
 });

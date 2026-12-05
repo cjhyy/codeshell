@@ -386,7 +386,7 @@ describe("architecture growth budgets", () => {
         "packages/desktop/src/main/quota-ipc.ts": /handle\("quota:/g,
         "packages/desktop/src/main/cloud-account-ipc.ts": /handle\("cloudAccount:/g,
       }),
-    ).toBeLessThanOrEqual(440);
+    ).toBeLessThanOrEqual(424);
     // The three shared-terminal fallback channels are included in the total.
     expect(
       matches(
@@ -403,7 +403,7 @@ describe("architecture growth budgets", () => {
       countIpc("packages/desktop/src/preload", /\b(?:ipcRenderer|ipc)\.invoke\(/g, {
         "packages/desktop/src/preload/account-device-api.ts": /\binvoke(?:Raw)?\("/g,
       }),
-    ).toBeLessThanOrEqual(445);
+    ).toBeLessThanOrEqual(429);
     expect(matches("packages/desktop/src/preload/quota-api.ts", /ipc\.invoke\(/g)).toBe(3);
     expect(
       matches("packages/desktop/src/preload/account-device-api.ts", /\binvoke(?:Raw)?\("/g),

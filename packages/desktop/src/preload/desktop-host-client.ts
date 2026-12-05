@@ -43,7 +43,7 @@ const serviceDeadlines: ReadonlySet<keyof DesktopBusinessReads> = new Set([
   "review/independentRecheck",
 ]);
 
-// Each migrated domain keeps its original IPC handler available for rollback.
+// These domains keep their original IPC handlers available for rollback.
 export const desktopHostRoutes: Record<
   | "localLinkProviders"
   | "diskSessions"
@@ -484,10 +484,13 @@ export class DesktopHostClient {
   async writeWorkbench<K extends WorkbenchEdit>(
     method: K,
     input: WorkbenchEdits[K]["input"],
-    legacy: () => Promise<WorkbenchEdits[K]["result"]>,
+    legacy?: () => Promise<WorkbenchEdits[K]["result"]>,
   ): Promise<WorkbenchEdits[K]["result"]> {
     const port = await this.workbenchPort(method);
-    if (!port) return legacy();
+    if (!port) {
+      if (legacy) return legacy();
+      throw rpcError(DesktopHostErrors.reconnecting, `${workbenchEditLabel(method)} was not sent: Host is unavailable.`);
+    }
     if (port !== this.port) throw rpcError(DesktopHostErrors.revoked, `${workbenchEditLabel(method)} was not sent: document changed.`);
     const response = await this.exchange(port, method, { ...input }, 0);
     if (response.error) {

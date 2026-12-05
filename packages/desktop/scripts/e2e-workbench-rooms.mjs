@@ -75,26 +75,7 @@ try {
     }),
   );
   await win.waitForFunction(() => window.__roomsHostStatus === "ready");
-  await app.evaluate(({ dialog, ipcMain }) => {
-    for (const name of [
-      "rooms:list",
-      "rooms:create",
-      "rooms:open",
-      "rooms:close",
-      "rooms:send",
-      "rooms:history",
-      "ccRoom:settingsState",
-      "ccRoom:openSession",
-      "ccRoom:closeSession",
-      "ccRoom:send",
-      "ccRoom:respondApproval",
-      "ccRoom:roomHistory",
-      "ccRoom:takeOverLinkedSession",
-      "ccRoom:openLinkedSession",
-      "ccRoom:subscribeTranscript",
-      "ccRoom:unsubscribeTranscript",
-    ])
-      ipcMain.removeHandler(name);
+  await app.evaluate(({ dialog }) => {
     globalThis.__roomDialogs = [];
     dialog.showMessageBox = async (owner, options) => {
       globalThis.__roomDialogs.push({
@@ -272,7 +253,7 @@ try {
   );
   await fixture.assertWorker(app, { requireWorker: false });
   console.log(
-    "PASS workbench Room routes with native handlers removed, including linked transcript recovery across a real Host restart",
+    "PASS workbench Room routes and linked transcript recovery across a real Host restart",
   );
 } finally {
   try {
