@@ -131,19 +131,24 @@ export async function withMcpFormRequest<T>(
   };
   if (connection) connection.active = active;
   try {
-    return await work();
-  } catch (error) {
-    if (!(error instanceof UrlElicitationRequiredError)) throw error;
+    let forms: ElicitRequestURLParams[];
+    try {
+      return await work();
+    } catch (error) {
+      if (!(error instanceof UrlElicitationRequiredError)) throw error;
+      // SDK error data carries full authorization URLs. Keep it off the error chain.
+      forms = error.elicitations;
+    }
     if (
       !active.askUser ||
       active.prompting ||
       !connection?.openUrl ||
-      !error.elicitations.length ||
-      error.elicitations.length > 3
+      !forms.length ||
+      forms.length > 3
     )
       throw new Error("The MCP request requires browser authorization");
     active.prompting = true;
-    for (const form of error.elicitations) {
+    for (const form of forms) {
       const result = await openElicitation(
         form,
         connection.serverName,
