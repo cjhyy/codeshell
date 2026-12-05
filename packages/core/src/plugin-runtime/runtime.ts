@@ -13,7 +13,9 @@
 
 import { join } from "node:path";
 import { compileComposition } from "../composition/compiler.js";
-import type { PluginNotificationAuthority } from "./notification-authority.js";
+import type { PluginHostAuthority } from "./host-authority.js";
+import type { PluginInvocationHostContext } from "./external-host-action.js";
+import type { PluginHostCapability } from "./protocol.js";
 import type { AgentModule, PluginAgentModule, ResolvedComposition } from "../composition/types.js";
 import { readInstalledPlugins } from "../plugins/installedPlugins.js";
 import {
@@ -71,6 +73,11 @@ const NOT_THE_PLUGINS_FAULT: ReadonlySet<string> = new Set([
   "CANCELLED",
   "MESSAGE_TOO_LARGE",
   "BUSY",
+  "SESSION_REQUIRED",
+  "APPROVAL_DENIED",
+  "PERMISSION_DENIED",
+  "NOT_SUPPORTED",
+  "RATE_LIMITED",
 ]);
 
 /**
@@ -111,7 +118,7 @@ export interface NativePluginStatus {
 
 export interface NativePluginRuntimeOptions {
   hostKind: string;
-  sendNotification?: PluginNotificationAuthority;
+  callHost?: PluginHostAuthority;
   /** The host's own modules; plugin modules must compile alongside them. */
   baseModules: readonly AgentModule[];
   /** Plugins switched off for a session; without a session, the user-level list. */
@@ -225,7 +232,7 @@ class PluginSlot implements NativePluginCalls {
     kind: PluginInvocationKind,
     name: string,
     payload: unknown,
-    options: { timeoutMs: number; signal?: AbortSignal },
+    options: { timeoutMs: number; signal?: AbortSignal; hostContext?: PluginInvocationHostContext },
   ): Promise<unknown> {
     const refused = this.refusal();
     if (refused) throw refused;
@@ -475,7 +482,7 @@ export class NativePluginRuntime {
     // In use from now on: snapshot collection measures age from the last start.
     touchNativeSnapshot(spec.root);
     return new PluginProcess(spec, {
-      sendNotification: this.options.sendNotification,
+      callHost: this.options.callHost,
       developmentLog:
         this.options.development?.installKey === spec.installKey
           ? this.options.development.log
@@ -493,6 +500,8 @@ export class NativePluginRuntime {
     manifest: NativePluginManifest,
     snapshotDigest: string,
   ): PluginProcessSpec {
+    const hostCapabilities = (["notifications", "external"] satisfies PluginHostCapability[])
+      .filter((name) => manifest.hostCapabilities.includes(name));
     return {
       moduleId: candidate.moduleId,
       plugin: candidate.plugin,
@@ -504,8 +513,8 @@ export class NativePluginRuntime {
       pidDir: this.pidDir,
       apiVersion: manifest.apiVersion,
       hostKind: this.options.hostKind,
-      notificationDigest: manifest.hostCapabilities.includes("notifications")
-        ? snapshotDigest
+      hostGrant: hostCapabilities.length
+        ? { digest: snapshotDigest, capabilities: hostCapabilities }
         : undefined,
     };
   }

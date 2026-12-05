@@ -124,6 +124,7 @@ function installEntryOf(value: unknown): PluginInstallEntry | undefined {
     "approvedContentDigest",
     "approvedNativeDigest",
     "approvedNativeNotificationDigest",
+    "approvedNativeExternalDigest",
   ] as const) {
     const digest = raw[field];
     if (typeof digest === "string" && DIGEST_RE.test(digest)) entry[field] = digest;
