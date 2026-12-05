@@ -14,10 +14,12 @@ import {
   forkSourceSessionId,
   compactQuerySessionId,
   goalResumeSessionId,
+  isGoalControlMutation,
   quickChatForkRequest,
   quickChatRunRequest,
   quickChatRunSessionId,
 } from "../agent-bridge-fallback.js";
+import { dispatchWorkbenchGoalControl } from "../goal-control-admission.js";
 import { assertOutputHistoryWriteAvailable } from "../session-output-history-lease.js";
 import { observeRunStopFrame } from "../run-stop-signals.js";
 import {
@@ -44,6 +46,7 @@ interface RendererCommandDeps {
   claimSessionPanelOwner(sessionId: string, id: number): void;
   core: DesktopWorkerDriver;
   externalGoalRpcHandler?: ExternalGoalRpcHandler;
+  goalControlOwner: object;
   handleAgentRunMetadata(prepared: ReturnType<typeof prepareAgentRunMetadata>): string;
   publishFallbackReply(line: string): void;
   quickChatForkLifecycle?: QuickChatForkLifecycle;
@@ -153,14 +156,17 @@ export async function handleRendererCommand(
     }
     return;
   }
-  if (deps.externalGoalRpcHandler && isExternalGoalRequest(parsed)) {
-    const frame = sender.mainFrame;
-    const sameDocument = () =>
-      !sender.isDestroyed() && !frame.isDestroyed() && sender.mainFrame === frame;
-    const checkDocument = () => {
-      if (!sameDocument()) throw Error("Workbench document changed");
-      direct?.assertCurrent();
-    };
+  const goalDocument = isExternalGoalRequest(parsed) ? sender.mainFrame : undefined;
+  const sameDocument = () =>
+    !!goalDocument &&
+    !sender.isDestroyed() &&
+    !goalDocument.isDestroyed() &&
+    sender.mainFrame === goalDocument;
+  const checkDocument = () => {
+    if (!sameDocument()) throw Error("Workbench document changed");
+    direct?.assertCurrent();
+  };
+  if (deps.externalGoalRpcHandler && goalDocument) {
     try {
       const reply = await deps.externalGoalRpcHandler(parsed, sender.id, checkDocument);
       checkDocument();
@@ -252,6 +258,28 @@ export async function handleRendererCommand(
     if (goalResumeId) {
       deps.core.ensureWorker(deps.sessionsForFallback().readSessionMainRoot(goalResumeId));
     }
+  }
+
+  const goalSessionId = parsed.params?.sessionId;
+  if (
+    isGoalControlMutation(parsed.method) &&
+    typeof goalSessionId === "string" &&
+    goalSessionId &&
+    parsed.id !== undefined
+  ) {
+    const response = await dispatchWorkbenchGoalControl(
+      deps.goalControlOwner,
+      deps.core,
+      { ...parsed, method: parsed.method, id: parsed.id },
+      goalSessionId,
+      () => {
+        checkDocument();
+        assertOutputHistoryWriteAvailable(goalSessionId);
+      },
+      (frame, claim) => buildNoChildFallbackReply(frame, deps.sessionsForFallback(), claim),
+    );
+    if (sameDocument()) target.send("agent:msg", response);
+    return;
   }
 
   if (!deps.core.canSend()) {
