@@ -95,6 +95,7 @@ export interface BrowserActionRequest {
     | "upload"
     | "download"
     | "insertText"
+    | "respondToDialog"
     | "pressKey"
     | "fetchImages"
     | "screenshot"
@@ -105,6 +106,7 @@ export interface BrowserActionRequest {
     | "resumeControl"
     | "inspect";
   inspect?: BrowserInspectOptions;
+  accept?: boolean;
   ref?: string;
   text?: string;
   url?: string;
@@ -346,6 +348,12 @@ async function performBrowserAction(
           ? await driver.insertText(req.ref ?? "", req.text ?? "")
           : { ok: false, detail: "Text insertion unavailable" };
         break;
+      case "respondToDialog":
+        result =
+          typeof req.accept === "boolean" && req.ref && driver.respondToDialog
+            ? await driver.respondToDialog(req.ref, req.accept, req.text)
+            : { ok: false, detail: "Invalid or unsupported dialog response" };
+        break;
       case "pressKey":
         result = await driver.pressKey(req.key ?? "Enter", req.ref);
         break;
@@ -447,6 +455,12 @@ export async function dispatchBrowserBridgeAction(
         result = bridge.insertText
           ? await bridge.insertText(req.ref ?? "", req.text ?? "")
           : { ok: false, detail: "Text insertion unavailable" };
+        break;
+      case "respondToDialog":
+        result =
+          typeof req.accept === "boolean" && req.ref && bridge.respondToDialog
+            ? await bridge.respondToDialog(req.ref, req.accept, req.text)
+            : { ok: false, detail: "Invalid or unsupported dialog response" };
         break;
       case "pressKey":
         result = await bridge.pressKey(req.key ?? "Enter", req.ref);

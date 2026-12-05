@@ -37,10 +37,13 @@ import { mimiWorkView, type MimiWorkSnapshot } from "../../shared/mimi-work-memo
 import { ccRoomReads } from "../../host/composition/cc-room-reads.js";
 import { hostedMediaProtocol } from "../../host/composition/media-protocol.js";
 import { attachmentOperations } from "../../host/composition/attachments.js";
+import { workbenchRoomMethods } from "../../host/rooms/workbench-methods.js";
 import { hostedActivityHistory } from "../../host/composition/activity-history.js";
 import { backfillUsageIndex } from "../../host/composition/usage-index.js";
 import { ActivityHistoryWorker } from "../activity-history-worker-client.js";
 import { memoryReads } from "./memory-reads.js";
+import { workbenchMemoryPromotion } from "../../host/composition/workbench-memory-promotion.js";
+import { workbenchMemoryEdits } from "../../host/composition/workbench-memory-edits.js";
 import { memoryOperations } from "../../host/composition/memory.js";
 import { bindImGateway } from "../../host/im/gateway.js";
 import { bindRemoteServices } from "../../host/remote/service.js";
@@ -336,9 +339,9 @@ const callExternalRuntime: import("../../shared/external-runtime-rpc.js").CallEx
   if (!runtimeControl) throw Error("External runtime unavailable");
   return runtimeControl.call(route, input, signal);
 };
-const reserveWorkbenchCommit = (context: import("./authority.js").HostRequestContext) => {
+const reserveWorkbenchCommit = (context: import("./authority.js").HostRequestContext, abort?: () => void) => {
   if (!server) throw new Error("Desktop Host unavailable");
-  return server.reserveDocumentCommit(context.identity, context);
+  return server.reserveDocumentCommit(context.identity, context, abort);
 };
 const directSettings = workbenchSettings(
   storage,
@@ -346,6 +349,7 @@ const directSettings = workbenchSettings(
   reserveWorkbenchCommit,
   (requestId, effects) => parent.postMessage({ type: "settings-committed", requestId, effects }),
 );
+const memory = memoryOperations(storage, dreams);
 const summarizeFocus = createFocusSummaryService();
 const business = new HostBusinessCalls({
   ...startupOperations,
@@ -435,7 +439,7 @@ const business = new HostBusinessCalls({
   ...operations.methods,
   ...goalRecoveryOperations(storage),
   ...catalogEdits(storage),
-  ...memoryOperations(storage, dreams),
+  ...memory,
   ...projectTrustOperations(storage, externalTrust),
   "transcripts/mobileInput": async (input) =>
     (await (await storage).request<"delivered" | "absent" | "unknown">("transcripts/mobileInput", input)) ?? "unknown",
@@ -500,8 +504,9 @@ function failSessionOutput(error: unknown): never {
 const output = new HostOutput(
   Promise.resolve(outputLane),
   (frames) => {
-    for (const { envelope } of frames) {
-      server?.notifySession(envelope.sessionId, "agent/streamEvent", { ...envelope });
+    for (const frame of frames) {
+      const { envelope } = frame;
+      server?.notifyOutput(frame);
       mimiDispatch.observe(envelope);
       taskChanges.sessionEvent(
         envelope.sessionId,
@@ -621,6 +626,7 @@ parent.on("message", ({ data, ports }) => {
   ) {
     worker = bindHostWorker(ports[0], data, {
       sessionOwner: (id) => server?.sessionOwner(id) ?? null,
+      observeMobileRun: (requestId, id, input) => server!.observeMobileRun(requestId, id, input),
       historyFence,
       runOperations,
       output,
@@ -697,6 +703,8 @@ parent.on("message", ({ data, ports }) => {
         ...desktopHostMethods((options) => catalog.list(options)),
         ...taskHostReads(storage),
         ["settings/patch", directSettings.method],
+        ...workbenchMemoryEdits(memory, reserveWorkbenchCommit),
+        ...workbenchMemoryPromotion(business),
         ...workbenchCatalogEdits(storage, (options) => catalog.list(options), reserveWorkbenchCommit),
         ...externalRuntimeWorkbench(
           (request, current) => {
@@ -755,6 +763,10 @@ parent.on("message", ({ data, ports }) => {
         ),
         ...terminals.methods,
         ...roomReads.methods,
+        ...workbenchRoomMethods(() => {
+          if (!remote) throw Error("Room Host unavailable");
+          return remote.roomService();
+        }),
         ...configurationReads,
         ...memoryReads,
         ...activities.reads,

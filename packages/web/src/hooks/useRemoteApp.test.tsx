@@ -6771,6 +6771,127 @@ describe("useRemoteApp CLI room controls", () => {
 
   const other = { ...room, id: "room-other", name: "Other", sessionId: "thread-other" };
 
+  test("a fresh phone discovers a never-opened room approval and drops decisions missed offline", async () => {
+    const { hook, ws, sent } = await openRoom();
+    try {
+      expect(sent()).toContainEqual({ type: "room.list", includePendingApprovals: true });
+      const snapshot = (ids: string[]) =>
+        ws.message({
+          type: "room.list.ok",
+          rooms: [
+            { ...room, pendingApprovalIds: [] },
+            { ...other, pendingApprovalIds: ids },
+          ],
+        });
+      await act(async () => {
+        snapshot(["offline", "offline-2"]);
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.roomAttention?.[0]?.approvalIds).toEqual(["offline", "offline-2"]);
+      expect(hook.result.current.approvals).toEqual([]);
+      // A legacy broadcast supplies room metadata only. It must not clear the snapshot.
+      await act(async () => {
+        ws.message({ type: "room.list.ok", rooms: [room, other] });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.roomAttention?.[0]?.approvalIds).toHaveLength(2);
+      await act(async () => {
+        snapshot(["offline-2"]);
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.roomAttention?.[0]?.approvalIds).toEqual(["offline-2"]);
+      await act(async () => {
+        snapshot([]);
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.roomAttention).toEqual([]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("reviewing an unopened CLI approval reads one card, ignores stale replies and sends once", async () => {
+    const { hook, ws, sent } = await openRoom();
+    try {
+      const review = () => hook.result.current.roomApprovalReview!;
+      const post = async (event: Parameters<typeof ws.message>[0]) => {
+        await act(async () => {
+          ws.message(event);
+          await flushMicrotasks();
+        });
+      };
+      const last = () => sent().findLast((e) => e.type === "ccRoom.inspectApproval");
+      await post({
+        type: "room.list.ok",
+        rooms: [
+          { ...room, pendingApprovalIds: [] },
+          { ...other, pendingApprovalIds: ["a", "b"] },
+        ],
+      });
+      const opens = sent().filter((e) => e.type === "ccRoom.openSession").length;
+      await act(async () => {
+        review().inspect(other.id, "a");
+        await flushMicrotasks();
+      });
+      const a = last();
+      await act(async () => {
+        review().inspect(other.id, "b");
+        await flushMicrotasks();
+      });
+      const b = last();
+      const payload = (req: typeof a) => ({
+        ...req,
+        type: "ccRoom.inspectedApproval",
+        req: { requestId: req.requestId, toolName: "Read", input: { file_path: "sample" } },
+      });
+      await post(payload(a));
+      expect(review().review?.status).toBe("loading");
+      await post(payload(b));
+      // Two CLIs may reuse the same request id. Resolving the reviewed card
+      // must leave the visible conversation's own request answerable.
+      await post({ type: "ccRoom.approvalRequest", roomId: room.id, req: { requestId: "b", toolName: "Read", input: {} } });
+      expect(review().review?.card).toMatchObject({
+        roomId: other.id,
+        requestId: "b",
+        toolName: "Read",
+      });
+      expect(hook.result.current.approvals).toMatchObject([{ roomId: room.id, requestId: "b" }]);
+      await act(async () => {
+        review().respond(room.id, "b", { behavior: "allow" });
+        review().respond(other.id, "b", { behavior: "deny", message: "declined" });
+        review().respond(other.id, "b", { behavior: "allow" });
+        await flushMicrotasks();
+      });
+      expect(sent().filter((e) => e.type === "ccRoom.respondApproval")).toEqual([
+        {
+          type: "ccRoom.respondApproval",
+          roomId: other.id,
+          requestId: "b",
+          decision: { behavior: "deny", message: "declined" },
+        },
+      ]);
+      await post({
+        type: "ccRoom.approvalResolved",
+        roomId: room.id,
+        requestId: "other-request",
+        decision: { behavior: "deny", message: "different room" },
+      });
+      expect(review().review?.status).toBe("sending");
+      await post({
+        type: "ccRoom.approvalResolved",
+        roomId: other.id,
+        requestId: "b",
+        decision: { behavior: "deny", message: "declined" },
+      });
+      expect(review().review).toBeUndefined();
+      expect(hook.result.current.approvals).toMatchObject([{ roomId: room.id, requestId: "b" }]);
+      expect(hook.result.current.activeRoomId).toBe(room.id);
+      expect(sent().filter((e) => e.type === "ccRoom.openSession")).toHaveLength(opens);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("approvals of a room not being viewed become a bounded badge until resolved", async () => {
     const { hook, ws } = await openRoom();
     const otherApproval = (requestId: string) =>

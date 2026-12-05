@@ -1855,7 +1855,11 @@ export class AgentServer {
               : {}),
           } satisfies StreamEvent;
           this.observeSessionStream(sid, userMessageEvent);
-          this.notify(Methods.StreamEvent, { sessionId: sid, event: userMessageEvent });
+          this.notify(Methods.StreamEvent, {
+            sessionId: sid,
+            requestId: req.id,
+            event: userMessageEvent,
+          });
         }
         start.signal.throwIfAborted();
         const leaderId = params.clientMessageId;
@@ -1884,7 +1888,7 @@ export class AgentServer {
           onStream: (event: StreamEvent) => {
             acceptance.observe(event);
             this.observeSessionStream(sid, event);
-            this.notify(Methods.StreamEvent, { sessionId: sid, event });
+            this.notify(Methods.StreamEvent, { sessionId: sid, requestId: req.id, event });
           },
           clientMessageId:
             typeof params.clientMessageId === "string" ? params.clientMessageId : undefined,
@@ -2049,7 +2053,11 @@ export class AgentServer {
     const streamToClient = (raw: StreamEvent) => {
       const event = withRunTrigger(raw, "user");
       acceptance.observe(event);
-      this.notify(Methods.StreamEvent, { sessionId: params.sessionId ?? "", event });
+      this.notify(Methods.StreamEvent, {
+        sessionId: params.sessionId ?? "",
+        requestId: req.id,
+        event,
+      });
     };
 
     // TodoWrite emits task_update directly through ToolContext.streamCallback;
@@ -3607,6 +3615,7 @@ export class AgentServer {
       upload: (ref) => call("upload", { ref }),
       download: (ref) => call("download", { ref }),
       insertText: (ref, text) => call("insertText", { ref, text }),
+      respondToDialog: (ref, accept, text) => call("respondToDialog", { ref, accept, text }),
       pressKey: (key, ref) => call("pressKey", { key, ref }),
       fetchImages: (refs) => call("fetchImages", { refs }),
       screenshot: (ref) => call("screenshot", { ref }),

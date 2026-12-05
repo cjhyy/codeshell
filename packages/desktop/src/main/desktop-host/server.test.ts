@@ -17,6 +17,11 @@ import {
 } from "./server.js";
 
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
+import { workbenchRoomMethods } from "../../host/rooms/workbench-methods.js";
+import { workbenchMemoryPromotion } from "../../host/composition/workbench-memory-promotion.js";
+import { workbenchMemoryEdits } from "../../host/composition/workbench-memory-edits.js";
+import { memoryOperations } from "../../host/composition/memory.js";
+import type { HostDreamJobs } from "../../host/composition/dream-jobs.js";
 import { workbenchCatalogEdits } from "../../host/composition/workbench-catalog-edits.js";
 import { workbenchSettings } from "../../host/composition/workbench-settings.js";
 import { claimBusinessCommit } from "../../host/composition/business-calls.js";
@@ -436,6 +441,59 @@ test("unowned disk-history reads are withdrawn on ownership changes even after r
   fresh.release?.();
 });
 
+test("only the admitted phone request mirrors committed output from an unowned session", async () => {
+  const { server, a, b } = fixture();
+  server.setOwner(sessionId, null);
+  const start = a.messages.length;
+  const input = {
+    type: "session_user_message" as const,
+    text: "follow up",
+    clientMessageId: "phone-message",
+  };
+  const release = server.observeMobileRun("phone-rpc", sessionId, input);
+  const push = (
+    type: string,
+    requestId = "phone-rpc",
+    id = sessionId,
+    origin: "worker" | "owned" = "worker",
+  ) =>
+    server.notifyOutput({
+      origin,
+      requestId,
+      envelope: { sessionId: id, event: { type }, seq: 9, epoch: "epoch" },
+    });
+  push("hidden", "other-rpc");
+  push("hidden", "phone-rpc", "other-session");
+  push("hidden", "phone-rpc", sessionId, "owned");
+  expect(a.messages).toHaveLength(start);
+  for (const type of ["session_started", "text_delta", "turn_complete"]) push(type);
+  expect(a.messages.slice(start).map((frame) => (frame as RpcNotification).params?.event)).toEqual([
+    input,
+    { type: "session_started" },
+    { type: "text_delta" },
+    { type: "turn_complete" },
+  ]);
+  expect(b.messages.slice(-4)).toEqual(a.messages.slice(-4));
+  b.request(82, "session/use", { sessionId });
+  await tick();
+  expect(b.responses(82)[0]?.error?.code).toBe(revoked);
+  release();
+  push("after-release");
+  expect(a.messages).toHaveLength(start + 4);
+  for (const transition of ["owner", "deleting"]) {
+    server.observeMobileRun("phone-rpc", sessionId, input);
+    if (transition === "owner") {
+      server.setOwner(sessionId, 1);
+      server.setOwner(sessionId, null);
+    } else {
+      server.setDeleting(sessionId, true);
+      server.setDeleting(sessionId, false);
+    }
+    push("after-revocation");
+    expect(a.messages).toHaveLength(start + 4);
+  }
+});
+
 test("only trusted, live shared views receive root-owned output and they never gain a session mutation grant", async () => {
   const { server, a, b } = fixture();
   server.setStreamView(sessionId, true);
@@ -757,4 +815,153 @@ test("catalog grants exclude native pickers and revoke uncommitted document and 
   gates.shift()!();
   await tick();
   expect(commits).toEqual(["models/saveEntry"]);
+});
+
+test("memory writes revoke their storage permit and cancel the queued Dream when its document leaves", async () => {
+  const stored: string[] = [];
+  const writing = Promise.withResolvers<void>();
+  const db = {
+    async request(name: string, { permit }: { permit: Int32Array }) {
+      await writing.promise;
+      claimBusinessCommit(permit);
+      stored.push(name);
+      return { result: true };
+    },
+  } as unknown as StateStorage;
+  const entered = Promise.withResolvers<AbortSignal>();
+  const dreams = {
+    run(_input: unknown, { signal }: { signal: AbortSignal }) {
+      entered.resolve(signal);
+      return new Promise((_resolve, reject) =>
+        signal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true }),
+      );
+    },
+  } as unknown as HostDreamJobs;
+  const methods = new Map<string, DesktopHostMethod>();
+  const server = new DesktopHostServer("test", methods);
+  for (const [name, route] of workbenchMemoryEdits(
+    memoryOperations(Promise.resolve(db), dreams),
+    (ctx, abort) => server.reserveDocumentCommit(ctx.identity, ctx, abort),
+  ))
+    methods.set(name, route);
+  const port = connect(server, frame(4));
+  expect(methods.has("memory/discardProfilePromotion")).toBe(false);
+  port.request(1, "memory/delete", { owner: 7 });
+  port.request(2, "memory/dream", { level: "system" });
+  await tick();
+  expect(port.responses(1)[0]?.error?.code).toBe(-32602);
+  expect(port.responses(2)[0]?.error).toBeDefined();
+  port.request(3, "memory/dream", { level: "user" });
+  const signal = await entered.promise;
+  port.request(4, "memory/reject", { name: "owned-pending" });
+  await tick();
+  connect(server, frame(4, 2));
+  expect(signal.aborted).toBe(true);
+  writing.resolve();
+  await tick();
+  expect(stored).toEqual([]);
+});
+
+test("a profile memory confirmation belongs to one workbench document and one preview", async () => {
+  const owners = new Map<string, string>();
+  const commits: string[] = [];
+  const cleared: string[] = [];
+  const reviewId = "00000000-0000-4000-8000-000000000001";
+  const business = {
+    async run(_id: string, method: string, args: unknown) {
+      const { owner, value } = args as { owner: string; value: { reviewId?: string } };
+      if (method === "memory/previewProfilePromotion") {
+        owners.set(owner, reviewId);
+        return { reviewId };
+      }
+      if (method === "memory/discardProfilePromotion") {
+        cleared.push(owner);
+        owners.delete(owner);
+        return;
+      }
+      if (!owners.has(owner) || owners.get(owner) !== value.reviewId) throw Error("wrong review");
+      commits.push(owner);
+      return { profileName: "fixture" };
+    },
+    revoke() {},
+  };
+  const methods = new Map(workbenchMemoryPromotion(business, async () => "/registered"));
+  const server = new DesktopHostServer("test", methods);
+  const first = connect(server, frame(8));
+  const second = connect(server, frame(9));
+  const input = {
+    cwd: "/registered",
+    profileName: "fixture",
+    source: { scope: "user", id: "fixture" },
+    draft: { name: "copy", description: "", content: "owned source", type: "reference" },
+  };
+  first.request(1, "memory/previewProfilePromotion", { ...input, owner: 7 });
+  first.request(2, "memory/previewProfilePromotion", input);
+  await tick();
+  expect(first.responses(1)[0]?.error?.code).toBe(-32602);
+  expect(first.responses(2)[0]?.result).toEqual({ reviewId });
+  const confirm = { cwd: input.cwd, reviewId };
+  second.request(3, "memory/commitProfilePromotion", confirm);
+  await tick();
+  expect(second.responses(3)[0]?.error?.message).toContain("expired");
+  expect(owners.size).toBe(1);
+  const replacement = connect(server, frame(8, 2));
+  expect(owners.size).toBe(0);
+  replacement.request(4, "memory/commitProfilePromotion", confirm);
+  await tick();
+  expect(replacement.responses(4)[0]?.error?.message).toContain("expired");
+  replacement.request(5, "memory/previewProfilePromotion", input);
+  await tick();
+  replacement.request(6, "memory/commitProfilePromotion", confirm);
+  replacement.request(7, "memory/commitProfilePromotion", confirm);
+  await tick();
+  expect(replacement.responses(6)[0]?.result).toEqual({ profileName: "fixture" });
+  expect(replacement.responses(7)[0]?.error?.message).toContain("in progress");
+  expect(commits).toHaveLength(1);
+  expect(new Set(cleared).size).toBe(2);
+  expect(typeof commits[0]).toBe("string");
+});
+
+test("Room routes reject private authority fields and revoke a pending action with its workbench document", async () => {
+  const waiting = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<AbortSignal>();
+  const accepted: string[] = [];
+  const rooms: ReturnType<Parameters<typeof workbenchRoomMethods>[0]> = {
+    async workbench(call, document, signal) {
+      entered.resolve(signal);
+      await waiting.promise;
+      document.assertCurrent();
+      accepted.push(call.op);
+      return false;
+    },
+    history: {
+      getMessages: async () => [],
+      getHistoryPage: async () => {
+        throw Error("unexpected unvalidated page");
+      },
+    },
+  };
+  const server = new DesktopHostServer("test", new Map(workbenchRoomMethods(() => rooms)));
+  const port = connect(server, frame(5));
+  const roomId = "room_fixture_1";
+  port.request(1, "rooms/messages", { roomId, rootIdentity: "foreign" });
+  port.request(2, "rooms/historyPage", { roomId, request: { sinceSeq: 0, cursor: "frozen" } });
+  port.request(3, "rooms/send", { roomId, text: "message", owner: 6 });
+  port.request(4, "rooms/respond", {
+    roomId,
+    requestId: "approval",
+    decision: { behavior: "other" },
+  });
+  await tick();
+  port.request(6, "rooms/close", { roomId, flow: "untrusted" });
+  port.request(7, "rooms/end", { roomId: "../other" });
+  await tick();
+  for (const id of [1, 2, 3, 4, 6, 7]) expect(port.responses(id)[0]?.error?.code).toBe(-32602);
+  port.request(5, "rooms/send", { roomId, text: "pending" });
+  const signal = await entered.promise;
+  connect(server, frame(5, 2));
+  expect(signal.aborted).toBe(true);
+  waiting.resolve();
+  await tick();
+  expect(accepted).toEqual([]);
 });

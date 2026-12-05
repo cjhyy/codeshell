@@ -1902,6 +1902,46 @@ describe("host subscriptions and recovery", () => {
     },
   );
 
+  test("a fast phone follow-up remains visible and idle when its announcement arrives last", async () => {
+    const id = "pinned-1";
+    const bucket = bucketKey("project", id);
+    params.routing.engineToBucketRef.current.set(id, bucket);
+    const initial = transcriptsReducer(
+      {},
+      { type: "user_message", bucket, text: "First", clientMessageId: "first" },
+    );
+    hook = await renderHook(() => {
+      const [transcripts, dispatch] = useReducer(transcriptsReducer, initial);
+      params.services.dispatch = dispatch;
+      params.routing.transcriptsRef.current = transcripts;
+      useHostSubscriptions(params);
+    });
+    const meta = announcement(id);
+    const run = { runId: "native-run", clientMessageId: meta.clientMessageId };
+    await act(async () => {
+      const send = (event: unknown) => listeners.get("onStreamEvent")!({ sessionId: id, event });
+      send({
+        type: "session_user_message",
+        text: meta.prompt,
+        clientMessageId: meta.clientMessageId,
+      });
+      send({ ...run, type: "session_started", sessionId: id, promptTokens: 0 });
+      send({ ...run, type: "stream_request_start", turnNumber: 1, messageId: "phone-answer" });
+      send({ ...run, type: "text_delta", text: "Reply from phone" });
+      send({ ...run, type: "turn_complete", reason: "completed" });
+      listeners.get("onMobileSession")!(meta);
+      await flushMicrotasks();
+    });
+    const messages = params.routing.transcriptsRef.current[bucket]!.messages;
+    expect(
+      messages.filter((m) => m.kind === "user" && m.clientMessageId === meta.clientMessageId),
+    ).toHaveLength(1);
+    expect(messages).toContainEqual(
+      expect.objectContaining({ id: "phone-answer", text: "Reply from phone", done: true }),
+    );
+    expect(busy.has(bucket)).toBe(false);
+  });
+
   test("preserves a delegated run that starts and finishes before its sidebar placement resolves", async () => {
     const placement = deferred<unknown[]>();
     resolveCwds = () => placement.promise;

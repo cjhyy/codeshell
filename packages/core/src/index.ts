@@ -853,6 +853,7 @@ export type {
   BrowserBridge,
   BrowserElement,
   BrowserIdentity,
+  BrowserPageDialog,
   BrowserSnapshot,
   BrowserResult,
   BrowserResultCode,

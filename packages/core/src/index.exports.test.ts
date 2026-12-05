@@ -56,6 +56,7 @@ const expectedRuntimeExportsByPartition = {
     "isLegacyLinkConnection",
     "previewLegacyLinkCleanup",
     "cleanupLegacyLinkConnections",
+    "cleanupLegacyLinkConnectionsOnline",
   ],
   "model-request-boundary": [
     "ModelRequestKeyStore",
