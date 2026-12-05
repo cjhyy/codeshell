@@ -558,6 +558,14 @@ export const CONTRACTS = {
 | 本地到沙箱交接 | "fork 到沙箱"：推当前分支，用 `context_transfer` 带上下文摘要，在容器里起新 Session。两家竞品都没有这个方向                                                  |
 | 不做           | 持久云端工作区、云端 Panel 运行时、备份恢复、跨版本回滚、手机 × 云端 Panel 业务组合                                                                          |
 
+GitHub 入口为 `POST /api/v1/one-shot-webhooks/github`，在设置
+`CODE_SHELL_ONE_SHOT_GITHUB_CONFIG_FILE` 后启用。该文件由控制进程读取，权限为
+`0600`，包含共享 `secret` 和 `repositories` 列表。每项绑定 GitHub 的数字
+`repositoryId`、仓库别名 `repository`、Cloud `owner` 和允许触发的数字
+`actors`。可选的 `push` 对象指定 `ref` 和固定 `prompt`。Issue、PR 或评论中的
+`@codeshell` 触发同样受仓库和作者授权约束。控制进程先验证签名，再按签名覆盖的
+内容生成任务标识，重复投递复用任务。
+
 验收：在 Issue 里提及后，沙箱产出一个 PR，手机上收到通知并能看 journal；从桌面把一个会话 fork 到沙箱，关掉电脑后任务跑完。
 
 ---
