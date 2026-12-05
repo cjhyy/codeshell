@@ -1,3 +1,4 @@
+import { open } from "node:fs/promises";
 import {
   chmodSync,
   closeSync,
@@ -41,6 +42,10 @@ export class TrustedDeviceStore {
   /** Account handoffs never create durable pairing credentials, even after a crash. */
   private readonly ephemeral = new Map<string, { device: TrustedDevice; expiresAt: number }>();
 
+  private pushSnapshot?: {
+    version: string;
+    recipients: ReadonlyMap<string, NonNullable<TrustedDevice["pushSubscription"]>>;
+  };
   constructor(private readonly filePath: string) {}
 
   addEphemeralDevice(input: {
@@ -143,6 +148,89 @@ export class TrustedDeviceStore {
     });
   }
 
+  pushEnabled(id: string): boolean {
+    return this.readAll().some((d) => d.id === id && !d.revokedAt && d.pushOptedIn === true);
+  }
+
+  async pushRecipients(): Promise<
+    ReadonlyMap<string, NonNullable<TrustedDevice["pushSubscription"]>>
+  > {
+    // Pairing updates atomically replace the file, including updates by another Host process.
+    const fd = await open(
+      this.filePath,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    ).catch((error) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (!fd) return new Map();
+    try {
+      const stat = await fd.stat({ bigint: true });
+      if (!stat.isFile() || stat.size > BigInt(MAX_TRUSTED_DEVICE_FILE_BYTES))
+        throw new Error("Trusted device store is corrupt");
+      const version = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join("/");
+      if (this.pushSnapshot?.version === version) return this.pushSnapshot.recipients;
+      const recipients = new Map<string, NonNullable<TrustedDevice["pushSubscription"]>>();
+      for (const device of parseDevices(await fd.readFile("utf8"))) {
+        const sub = device.pushSubscription;
+        if (
+          !device.revokedAt &&
+          device.pushOptedIn === true &&
+          sub &&
+          typeof sub.handle === "string" &&
+          /^[\w-]{1,8192}$/.test(sub.handle) &&
+          isTimestamp(sub.expiresAt)
+        )
+          recipients.set(device.id, sub);
+      }
+      this.pushSnapshot = { version, recipients };
+      return recipients;
+    } finally {
+      await fd.close();
+    }
+  }
+
+  beginPushChange(id: string, disable: boolean, refresh = false): string | undefined {
+    return this.mutate((devices) => {
+      const device = devices.find((row) => row.id === id && !row.revokedAt);
+      if (!device) return { result: undefined, changed: false };
+      if (refresh && !device.pushOptedIn) return { result: undefined, changed: false };
+      const revision = randomUUID();
+      device.pushRevision = revision;
+      if (disable) {
+        delete device.pushSubscription;
+        delete device.pushOptedIn;
+      }
+      return { result: revision, changed: true };
+    });
+  }
+
+  commitPushChange(
+    id: string,
+    revision: string,
+    sub: NonNullable<TrustedDevice["pushSubscription"]>,
+  ): boolean {
+    return this.mutate((devices) => {
+      const device = devices.find(
+        (row) => row.id === id && !row.revokedAt && row.pushRevision === revision,
+      );
+      if (!device) return { result: false, changed: false };
+      device.pushSubscription = sub;
+      device.pushOptedIn = true;
+      return { result: true, changed: true };
+    });
+  }
+
+  expirePush(id: string, handle: string): void {
+    this.mutate((devices) => {
+      const device = devices.find(
+        (row) => row.id === id && row.pushSubscription?.handle === handle,
+      );
+      if (device) delete device.pushSubscription;
+      return { result: undefined, changed: !!device };
+    });
+  }
+
   listDevices(): TrustedDevicePublic[] {
     this.pruneEphemeral();
     return [...this.readAll(), ...[...this.ephemeral.values()].map((grant) => grant.device)].map(
@@ -181,6 +269,9 @@ export class TrustedDeviceStore {
     return this.mutate((devices) => {
       const device = devices.find((item) => item.id === id && !item.revokedAt);
       if (!device) return { result: false, changed: false };
+      delete device.pushSubscription;
+      delete device.pushRevision;
+      delete device.pushOptedIn;
       device.revokedAt = Date.now();
       return { result: true, changed: true };
     });
@@ -253,27 +344,11 @@ export class TrustedDeviceStore {
       }
       throw new Error("Trusted device store is corrupt", { cause: error });
     }
-    let parsed: unknown;
     try {
-      parsed = JSON.parse(readFileSync(descriptor, "utf-8"));
-    } catch (error) {
-      throw new Error("Trusted device store is corrupt", { cause: error });
+      return parseDevices(readFileSync(descriptor, "utf8"));
     } finally {
-      if (descriptor !== undefined) closeSync(descriptor);
+      closeSync(descriptor);
     }
-    if (
-      !Array.isArray(parsed) ||
-      parsed.length > MAX_TRUSTED_DEVICE_ROWS ||
-      !parsed.every(isTrustedDevice)
-    ) {
-      throw new Error("Trusted device store is corrupt");
-    }
-    const ids = new Set<string>();
-    for (const device of parsed) {
-      if (ids.has(device.id)) throw new Error("Trusted device store is corrupt");
-      ids.add(device.id);
-    }
-    return parsed;
   }
 
   private writeAll(devices: TrustedDevice[]): void {
@@ -338,6 +413,28 @@ export class TrustedDeviceStore {
       revokedAt: device.revokedAt,
     };
   }
+}
+
+function parseDevices(raw: string): TrustedDevice[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error("Trusted device store is corrupt", { cause: error });
+  }
+  if (
+    !Array.isArray(parsed) ||
+    parsed.length > MAX_TRUSTED_DEVICE_ROWS ||
+    !parsed.every(isTrustedDevice)
+  ) {
+    throw new Error("Trusted device store is corrupt");
+  }
+  const ids = new Set<string>();
+  for (const device of parsed) {
+    if (ids.has(device.id)) throw new Error("Trusted device store is corrupt");
+    ids.add(device.id);
+  }
+  return parsed;
 }
 
 function isTrustedDevice(value: unknown): value is TrustedDevice {

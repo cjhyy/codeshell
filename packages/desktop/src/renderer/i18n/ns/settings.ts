@@ -940,6 +940,8 @@ export const settingsNs = {
         toolPolicyTitle: "工具级策略",
         toolPolicyDesc:
           "名称必须与服务器返回的原始 MCP 工具名完全一致。allow 为空表示不限制；deny 始终最后生效。",
+        requiredLabel: "启动任务时必须连接此服务",
+        requiredHint: "服务启用时，连接或初始化失败会阻止任务运行。",
         allowedToolsLabel: "只允许这些工具（每行一个）",
         allowedToolsHint: "留空允许全部；填写后，未列出的工具不会展示，也无法直接调用。",
         disabledToolsLabel: "禁用这些工具（每行一个）",
@@ -2273,6 +2275,9 @@ export const settingsNs = {
         toolPolicyTitle: "Per-tool policy",
         toolPolicyDesc:
           "Names must exactly match the raw MCP tool names returned by the server. An empty allowlist means unrestricted; deny always wins.",
+        requiredLabel: "Require this server to start a task",
+        requiredHint:
+          "When enabled, a connection or initialization failure prevents the task from running.",
         allowedToolsLabel: "Allow only these tools (one per line)",
         allowedToolsHint:
           "Leave empty to allow all. Once set, unlisted tools are hidden and cannot be called directly.",

@@ -478,6 +478,16 @@ export async function connectRunMcp(args: {
     args.toolContext,
     args.retainRun !== undefined,
   );
+  const requiredFailures = [...failures].filter(
+    ([server]) => enabledServers[server]?.required === true,
+  );
+  if (requiredFailures.length > 0) {
+    args.toolContext?.signal?.throwIfAborted();
+    const details = requiredFailures.map(
+      ([server, error]) => `- ${JSON.stringify(server)}: ${error}`,
+    );
+    throw new Error(["Required MCP servers failed to initialize.", ...details].join("\n"));
+  }
   manager.syncToolsToRegistry(
     args.toolRegistry,
     args.toolContext,
