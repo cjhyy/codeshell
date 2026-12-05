@@ -381,12 +381,13 @@ to the desktop lifecycle; headless and cloud execution are deferred.
 | Pet package      | Mimi prompt, projection contract, generic `DelegateWork`, atomic discovery/action tools, and Pet long-task state                     |
 
 The Desktop team schema lives under `packages/desktop/src/shared`, not in Pet.
-The Pet runtime accepts closed Workspace and reusable-Session selectors, a
-bounded JSON `runtimeContext`, and the host-declared `hostActionKinds` (carried
-canonically as `profileParams.hostActions`). These inputs control delegation,
-trusted world state, and host-action tool visibility respectively. Its IPC, run
-parameters, delegation result, long-task ledger, and launch host still contain
-no digital-human routing field.
+The Pet runtime accepts closed Workspace and reusable-Session selectors,
+bounded `profileParams.runtimeContext` and `profileParams.ledgerContext`
+objects, and the host-declared `profileParams.hostActions`. The native Engine
+keeps durable lists and source status in the ledger and stores current-turn
+receipts in a marked reminder. The external runtime adapter renders both
+objects together for Codex or Claude Code. The runtime checks host-action
+authority when the tool is called.
 
 ## Security and recovery boundaries
 

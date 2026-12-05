@@ -41,6 +41,21 @@ describe("validatePetRunParams", () => {
     ).toBeNull();
   });
 
+  test("accepts bounded Host objects and keeps legacy runtime input string-only", () => {
+    const run = (profileParams: Record<string, unknown>) =>
+      validatePetRunParams({ behaviorMode: "pet", kind: "pet", profileParams });
+    expect(run({ runtimeContext: { version: 1 }, ledgerContext: { workspaces: [] } })).toBeNull();
+    expect(run({ runtimeContext: [], ledgerContext: {} })).toContain("runtimeContext");
+    expect(run({ runtimeContext: { text: "<".repeat(6_000) } })).toContain("runtimeContext");
+    expect(run({ ledgerContext: { text: "<".repeat(22_000) } })).toContain("ledgerContext");
+    expect(run({ runtimeContext: { pendingNotices: [{ body: "missing kind" }] } })).toContain(
+      "pendingNotices",
+    );
+    expect(
+      validatePetRunParams({ behaviorMode: "pet", kind: "pet", petRuntimeContext: {} }),
+    ).toContain("petRuntimeContext");
+  });
+
   test("bounds pendingNotices in the runtime context", () => {
     const run = (pendingNotices: unknown) =>
       validatePetRunParams({
