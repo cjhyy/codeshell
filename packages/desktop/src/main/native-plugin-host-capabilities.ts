@@ -229,7 +229,7 @@ export function createNativePluginHostCapabilities(
             /^(PATH_CHANGED|PERMISSION_DENIED|TIMEOUT|CANCELLED|SESSION_REQUIRED|NOT_SUPPORTED|RESULT_TOO_LARGE)$/.test(
               error.message,
             )
-            ? "PATH_CHANGED"
+            ? error.message
             : "OPERATION_FAILED",
         ),
       );
