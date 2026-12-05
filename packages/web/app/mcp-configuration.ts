@@ -1,3 +1,4 @@
+import { currentWorkbenchText } from "./workbench-i18n.js";
 import { api } from "./auth.js";
 import { apiUrl } from "./api-context.js";
 
@@ -115,19 +116,31 @@ function lines(value: string): string[] {
     .filter(Boolean);
 }
 
-export function mcpRowsPayload(rows: McpKeyRow[], label: string): Record<string, string | null> {
+export const mcpKeyLabels = {
+  env: "manageMcpEnvironment",
+  headers: "manageMcpHeaders",
+  envHeaders: "manageMcpEnvironmentHeaders",
+} as const;
+export type McpKeyField = keyof typeof mcpKeyLabels;
+
+export function mcpRowsPayload(
+  rows: McpKeyRow[],
+  field: McpKeyField,
+): Record<string, string | null> {
+  const label = currentWorkbenchText(mcpKeyLabels[field]);
   const result: Record<string, string | null> = {};
   const seen = new Set<string>();
   for (const row of rows) {
     if (!row.stored && row.removed) continue;
     const name = row.name.trim();
     if (["__proto__", "prototype", "constructor"].includes(name))
-      throw new Error(`${label}名称无效。`);
+      throw new Error(currentWorkbenchText("manageMcpInvalidName", { 0: label }));
     if (!name && !row.value && !row.stored) continue;
     if (!name || (!row.stored && !row.value))
-      throw new Error(`请完整填写${label}的名称和值，或移除空行。`);
-    const key = label === "环境变量" ? name : name.toLowerCase();
-    if (seen.has(key)) throw new Error(`${label}名称不能重复。`);
+      throw new Error(currentWorkbenchText("manageMcpIncompleteField", { 0: label }));
+    const key = field === "env" ? name : name.toLowerCase();
+    if (seen.has(key))
+      throw new Error(currentWorkbenchText("manageMcpDuplicateName", { 0: label }));
     seen.add(key);
     if (row.removed) result[name] = null;
     else if (row.value && row.value !== row.initialValue) result[name] = row.value;
@@ -174,12 +187,8 @@ export function mcpDraftPayload(draft: McpDraft, server?: HubMcpServer): Record<
     else if (draft.args.trim())
       payload.args = draft.args.split(/\r?\n/).filter((line) => line.length > 0);
   } else if (!server || draft.url.trim() !== server.url) payload.url = draft.url.trim();
-  for (const [field, label] of [
-    ["env", "环境变量"],
-    ["headers", "请求头"],
-    ["envHeaders", "环境变量请求头"],
-  ] as const) {
-    const value = mcpRowsPayload(draft[field], label);
+  for (const field of ["env", "headers", "envHeaders"] as const) {
+    const value = mcpRowsPayload(draft[field], field);
     if (Object.keys(value).length) payload[field] = value;
   }
   const envVars = lines(draft.envVars);
@@ -206,7 +215,7 @@ function checkConfiguration(value: HubMcpConfiguration): HubMcpConfiguration {
     !Array.isArray(value.servers) ||
     !Array.isArray(value.removed)
   )
-    throw new Error("服务端返回了无效的 MCP 配置，请刷新重试。");
+    throw new Error(currentWorkbenchText("manageInvalidMcpConfiguration"));
   return value;
 }
 
@@ -263,7 +272,7 @@ export async function probeMcpServer(name: string, signal?: AbortSignal): Promis
     signal,
   });
   if (result.name !== name || !["ok", "error", "cancelled"].includes(result.status))
-    throw new Error("服务端返回了无效的连接测试结果。");
+    throw new Error(currentWorkbenchText("manageInvalidMcpProbe"));
   return result;
 }
 export function cancelMcpProbe(

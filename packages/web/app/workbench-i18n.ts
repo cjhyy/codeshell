@@ -3,7 +3,10 @@ import { interpolate, type WebTranslateParams } from "../src/i18n/translate.js";
 import { loadUILanguage, type UILanguage } from "../src/lib/uiLanguage.js";
 import { useWebsiteLanguage } from "./website-language.js";
 
+import { managementMessages } from "./management-i18n.js";
+
 const messages = {
+  ...managementMessages,
   panelTargetChanged: [
     "当前工作区或对话已经变化，请先打开面板关联的对话，再返回面板发送。",
     "The workspace or conversation changed. Open the conversation linked to this panel, then return to send the task.",

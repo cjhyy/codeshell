@@ -15,6 +15,7 @@ const { build } = require("esbuild");
 const { chromium } = require("playwright");
 const out = await mkdtemp(path.join(tmpdir(), "codeshell-web-models-"));
 const source = `import React from 'react';import {createRoot} from 'react-dom/client';import {Workbench} from './Workbench';
+import {setAccountUILanguage} from '../src/lib/uiLanguage';window.setFixtureAccountLanguage=setAccountUILanguage;
 const noop=()=>{};const root=createRoot(document.getElementById('root'));
 function Fixture(){const [version,setVersion]=React.useState(0);window.refreshConfigurationFixture=()=>setVersion(n=>n+1);
 const controller={panelSessionId:undefined,host:'desktop',workspaceApi:true,connection:'open',activeId:'owned',chat:{items:[],run:'idle'},sessions:[],workspaceCwd:'/owned',workspaceName:'Owned workspace',workspaceKey:'owned',title:'New conversation',configuration:null,configurationVersion:version,sessionsVersion:0,draft:'',files:[],uploading:false,uploadBusy:false,hasUnsent:false,uncertain:false,running:false,localDrafts:[],approvals:[],approvalCount:()=>0,approvalContent:null,error:'',clearError:noop,setDraft:noop,removeFile:noop,selectSession:noop,newSession:noop,send:()=>false,stop:noop,addFiles:noop,refreshSessions:noop,refreshConfiguration:noop,onAuthLost:()=>window.authLost++};return <Workbench controller={controller}/>;}
@@ -126,7 +127,7 @@ async function mount(config = { width: 390, height: 360, theme: "light" }, confi
     colorScheme: config.theme,
     serviceWorkers: "block",
   });
-  const host = { configuration: snapshot(), mode: "reject", calls: [], pending: [] };
+  const host = { configuration: snapshot(), mode: "reject", calls: [], pending: [], reads: 0 };
   configure(host.configuration);
   await context.route("**/*", async (route) => {
     const request = route.request(),
@@ -142,11 +143,13 @@ async function mount(config = { width: 390, height: 360, theme: "light" }, confi
     }
     if (url.pathname === "/api/v1/environment" && request.method() === "GET")
       return route.fulfill({ status: 404, contentType: "application/json", body: "{}" });
-    if (url.pathname === "/api/v1/configuration" && request.method() === "GET")
+    if (url.pathname === "/api/v1/configuration" && request.method() === "GET") {
+      host.reads++;
       return route.fulfill({
         contentType: "application/json",
         body: JSON.stringify(host.configuration),
       });
+    }
     if (url.pathname === "/api/v1/configuration/connections" && request.method() === "PUT") {
       const body = request.postDataJSON();
       host.calls.push(body);
@@ -452,6 +455,30 @@ try {
       "high",
     );
     reports.push({ kind: "declared-parameters-explicit-save" });
+    await context.close();
+    currentPage = null;
+  }
+  {
+    const { page, context, host } = await mount({ width: 390, height: 640, theme: "light" });
+    currentPage = page;
+    await openExisting(page);
+    await model(page).fill("owned-draft-language-switch");
+    const reads = host.reads;
+    const original = await model(page).elementHandle();
+    await page.evaluate(() => window.setFixtureAccountLanguage("en"));
+    const english = editor(page).getByRole("textbox", { name: "Model name", exact: true });
+    await english.waitFor();
+    assert.equal(await english.inputValue(), "owned-draft-language-switch");
+    assert.equal(await english.evaluate((node, prior) => node === prior, original), true);
+    assert.equal(await focused(english), true);
+    await page.getByRole("heading", { name: "Models and connections", exact: true }).waitFor();
+    await editor(page).getByRole("button", { name: "Save connection", exact: true }).waitFor();
+    await page.evaluate(() => window.setFixtureAccountLanguage("zh"));
+    assert.equal(await model(page).inputValue(), "owned-draft-language-switch");
+    assert.equal(host.reads, reads);
+    assert.deepEqual(host.calls, []);
+    await original.dispose();
+    reports.push({ kind: "language-switch-keeps-model-editor" });
     await context.close();
     currentPage = null;
   }

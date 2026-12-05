@@ -1,3 +1,4 @@
+import { currentWorkbenchText, useWorkbenchLanguage } from "./workbench-i18n.js";
 import React from "react";
 import { api, ApiError } from "./auth.js";
 import { apiUrl, getApiProject } from "./api-context.js";
@@ -45,6 +46,7 @@ export function isHtmlPagePath(path: string): boolean {
  * directly. Like Codex's workspace HTML preview, source stays one click away.
  */
 function HtmlPagePreview({ path, onUnavailable }: { path: string; onUnavailable(): void }) {
+  const { translate } = useWorkbenchLanguage();
   const [src, setSrc] = React.useState<string | null>(null);
   const onUnavailableRef = React.useRef(onUnavailable);
   onUnavailableRef.current = onUnavailable;
@@ -70,7 +72,7 @@ function HtmlPagePreview({ path, onUnavailable }: { path: string; onUnavailable(
   if (!src)
     return (
       <p className="library-empty" role="status">
-        正在打开页面…
+        {translate("manageOpeningPage")}
       </p>
     );
   return (
@@ -107,6 +109,7 @@ export function HubFiles({
   onNavigate?: (location: WorkbenchFileLocation, replace?: boolean) => void;
   onBack?: () => void;
 }) {
+  const { translate } = useWorkbenchLanguage();
   const [folder, setFolder] = React.useState("");
   const [directory, setDirectory] = React.useState<{
     target: string;
@@ -146,9 +149,9 @@ export function HubFiles({
   const report = React.useCallback((cause: unknown) => {
     if (cause instanceof ApiError && cause.status === 401) {
       callback.current();
-      return "登录已失效，请重新登录。";
+      return currentWorkbenchText("manageFileAuthExpired");
     }
-    return cause instanceof Error ? cause.message : "文件读取失败，请重试。";
+    return cause instanceof Error ? cause.message : currentWorkbenchText("manageFileReadFailed");
   }, []);
 
   React.useEffect(() => {
@@ -305,8 +308,8 @@ export function HubFiles({
     <section ref={libraryRef} className="hub-library hub-files" aria-labelledby="hub-files-heading">
       <header className="library-heading">
         <div>
-          <h1 id="hub-files-heading">工作区文件</h1>
-          <p>查看任务生成的内容，下载到当前设备。</p>
+          <h1 id="hub-files-heading">{translate("workspaceFiles")}</h1>
+          <p>{translate("manageWorkspaceFilesDescription")}</p>
         </div>
         <button
           className="library-button"
@@ -316,12 +319,12 @@ export function HubFiles({
             if (previewPath !== null) openFile(previewPath);
           }}
         >
-          刷新
+          {translate("manageRefresh")}
         </button>
       </header>
-      <nav className="file-breadcrumbs" aria-label="文件位置">
+      <nav className="file-breadcrumbs" aria-label={translate("manageFileLocation")}>
         <button aria-current={!folder ? "location" : undefined} onClick={() => navigateFolder("")}>
-          工作区
+          {translate("manageWorkspace")}
         </button>
         {folder
           .split("/")
@@ -344,13 +347,13 @@ export function HubFiles({
           className="file-directory"
           tabIndex={-1}
           role="region"
-          aria-label={`文件夹：${folder || "工作区"}`}
+          aria-label={translate("manageFolderName", { 0: folder || translate("manageWorkspace") })}
         >
           <label className="library-search">
-            <span className="sr-only">筛选当前文件夹</span>
+            <span className="sr-only">{translate("manageFilterFolder")}</span>
             <input
               type="search"
-              placeholder="筛选当前文件夹…"
+              placeholder={translate("manageFilterFolderPlaceholder")}
               value={query}
               disabled={!currentDirectory}
               onChange={(event) => setQuery(event.target.value)}
@@ -359,11 +362,15 @@ export function HubFiles({
           <div className="file-entries" aria-busy={loading}>
             {loading ? (
               <p className="library-empty" role="status">
-                正在读取文件…
+                {translate("manageLoadingFiles")}
               </p>
             ) : directoryError ? (
               <div className="library-error file-read-error" role="alert">
-                <strong>无法读取“{folder || "工作区"}”</strong>
+                <strong>
+                  {translate("manageFolderUnreadable", {
+                    0: folder || translate("manageWorkspace"),
+                  })}
+                </strong>
                 <p>{directoryError}</p>
                 <button
                   className="library-button"
@@ -372,12 +379,12 @@ export function HubFiles({
                     setReload((value) => value + 1);
                   }}
                 >
-                  重新读取文件夹
+                  {translate("manageReloadFolder")}
                 </button>
               </div>
             ) : files.length === 0 ? (
               <p className="library-empty">
-                {query ? "没有匹配的文件。" : "这个文件夹还没有文件。"}
+                {query ? translate("manageNoMatchingFiles") : translate("manageEmptyFolder")}
               </p>
             ) : (
               files.map((entry) => (
@@ -396,21 +403,21 @@ export function HubFiles({
                   </span>
                   <span className="file-entry-name">{entry.name}</span>
                   <span className="file-entry-size">
-                    {entry.kind === "directory" ? "文件夹" : fileSize(entry.size)}
+                    {entry.kind === "directory" ? translate("manageFolder") : fileSize(entry.size)}
                   </span>
                 </button>
               ))
             )}
           </div>
           {currentDirectory?.truncated ? (
-            <p className="library-hint">这里只显示前 500 项。可以进入子文件夹继续查看。</p>
+            <p className="library-hint">{translate("manageFileListLimit")}</p>
           ) : null}
         </div>
         {previewPath !== null ? (
           <article
             ref={previewRef}
             className="file-preview"
-            aria-label={`文件预览：${previewPath}`}
+            aria-label={translate("manageFilePreviewName", { 0: previewPath })}
             aria-busy={previewLoading}
             tabIndex={-1}
             onKeyDown={(event) => {
@@ -434,30 +441,30 @@ export function HubFiles({
                     data-file-view-toggle=""
                     onClick={() => setHtmlSource((value) => !value)}
                   >
-                    {htmlSource ? "页面" : "源码"}
+                    {htmlSource ? translate("managePage") : translate("managePageSource")}
                   </button>
                 ) : null}
                 {preview ? (
                   <a className="library-button" href={workspaceFileUrl(preview.path)} download>
-                    下载
+                    {translate("manageDownload")}
                   </a>
                 ) : null}
                 <button className="library-button" onClick={returnToDirectory}>
-                  <span className="file-back-label">返回文件列表</span>
-                  <span className="file-close-label">关闭预览</span>
+                  <span className="file-back-label">{translate("manageReturnToFileList")}</span>
+                  <span className="file-close-label">{translate("manageClosePreview")}</span>
                 </button>
               </div>
             </header>
             {previewLoading ? (
               <p className="library-empty" role="status">
-                正在读取内容…
+                {translate("manageLoadingContents")}
               </p>
             ) : previewError ? (
               <div className="library-error file-read-error" role="alert">
-                <strong>无法预览“{previewPath}”</strong>
+                <strong>{translate("manageFilePreviewFailed", { 0: previewPath })}</strong>
                 <p>{previewError}</p>
                 <button className="library-button" onClick={() => openFile(previewPath)}>
-                  重新读取文件
+                  {translate("manageReloadFile")}
                 </button>
               </div>
             ) : preview && isHtmlPagePath(preview.path) && !htmlSource && !htmlUnavailable ? (
@@ -466,22 +473,22 @@ export function HubFiles({
               <>
                 {htmlUnavailable && isHtmlPagePath(preview.path) ? (
                   <p className="library-hint" role="status">
-                    这里无法渲染这个页面，已按源码显示。
+                    {translate("manageHtmlSourceFallback")}
                   </p>
                 ) : null}
                 <pre tabIndex={0}>{preview.content}</pre>
                 {preview.truncated ? (
-                  <p className="library-hint">预览显示前 512 KB，下载可获取完整内容。</p>
+                  <p className="library-hint">{translate("manageFilePreviewLimit")}</p>
                 ) : null}
               </>
             ) : preview?.kind === "image" ? (
               <img
                 src={workspaceFileUrl(preview.path, true)}
                 alt={preview.name}
-                onError={() => setPreviewError("图片无法预览，可以下载后打开。")}
+                onError={() => setPreviewError(translate("manageImageDownloadFallback"))}
               />
             ) : (
-              <div className="library-empty">这个文件暂不支持直接预览，可以下载后打开。</div>
+              <div className="library-empty">{translate("manageFileDownloadFallback")}</div>
             )}
           </article>
         ) : null}
