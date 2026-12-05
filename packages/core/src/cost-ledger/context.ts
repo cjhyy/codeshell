@@ -1,8 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
-import type { TokenUsage } from "../types.js";
+import type { LLMResponse, TokenUsage } from "../types.js";
 import type { UsageLedger } from "./store.js";
-import type { UsageIdentity, UsagePurpose, UsageReceipt } from "./types.js";
+import type {
+  PromptCacheUsageDiagnostic,
+  UsageIdentity,
+  UsagePurpose,
+  UsageReceipt,
+} from "./types.js";
 
 export interface UsageOwner {
   ledger: UsageLedger;
@@ -22,6 +27,40 @@ const attempts = new AsyncLocalStorage<{
   latest?: UsageReceipt;
   latestIdentity?: UsageAttemptIdentity;
 }>();
+
+type CompletedResponseReceipt = { owner: UsageOwner; receipt: UsageReceipt };
+interface UsageReceiptCapture {
+  logicalCallId: string;
+  completed?: CompletedResponseReceipt;
+}
+const receiptCaptures = new AsyncLocalStorage<UsageReceiptCapture>();
+const receiptsByResponse = new WeakMap<LLMResponse, CompletedResponseReceipt>();
+
+/** Join the chosen model response to its own physical attempt, outside the provider wire. */
+export async function withUsageReceiptCapture(
+  logicalCallId: string,
+  operation: () => Promise<LLMResponse>,
+): Promise<LLMResponse> {
+  const capture: UsageReceiptCapture = { logicalCallId };
+  const response = await receiptCaptures.run(capture, operation);
+  if (!capture.completed) return response;
+  // Clients may reuse response objects. Give this invocation its own identity.
+  const captured = { ...response };
+  receiptsByResponse.set(captured, capture.completed);
+  return captured;
+}
+
+export function recordResponsePromptCache(
+  response: LLMResponse,
+  promptCache: PromptCacheUsageDiagnostic,
+): void {
+  const completed = receiptsByResponse.get(response);
+  if (!completed) return;
+  receiptsByResponse.delete(response);
+  account(completed.owner, () =>
+    completed.owner.ledger.recordPromptCache(completed.receipt, promptCache),
+  );
+}
 
 type UsageAttemptIdentity = Pick<
   UsageReceipt,
@@ -72,6 +111,7 @@ export async function withUsageAttempt<T>(
   identity: UsageIdentity,
   enabled: boolean,
   operation: () => Promise<T>,
+  logicalCallId?: string,
 ): Promise<T> {
   const owner = currentUsageOwner();
   if (!owner || !enabled) return attempts.exit(operation);
@@ -89,6 +129,13 @@ export async function withUsageAttempt<T>(
         account(owner, () =>
           owner.ledger.finish(receipt, receipt.outcome === "failed" ? "failed" : "completed"),
         );
+      const capture = receiptCaptures.getStore();
+      if (logicalCallId && capture?.logicalCallId === logicalCallId) {
+        capture.completed =
+          call.latest?.outcome === "completed" && call.latest.transmission !== "not-sent"
+            ? { owner, receipt: call.latest }
+            : undefined;
+      }
       return result;
     } catch (error) {
       for (const receipt of call.receipts)

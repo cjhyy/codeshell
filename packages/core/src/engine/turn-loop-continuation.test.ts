@@ -124,7 +124,9 @@ describe("TurnLoop max-output continuation", () => {
   it("labels primary and continuation cache diagnostic samples", async () => {
     const { deps } = makeDeps([resp("part one ", "length"), resp("part two", "stop")]);
     const samples: any[] = [];
-    deps.recordCacheReadDiagnostics = (sample) => samples.push(sample);
+    deps.recordCacheReadDiagnostics = (sample) => {
+      samples.push(sample);
+    };
 
     await new TurnLoop(deps, config).run([{ role: "user", content: "go" }]);
 

@@ -4,6 +4,7 @@
 
 import { assistantHistoryContent } from "./assistant-history-content.js";
 import type { LLMClientBase } from "../llm/client-base.js";
+import { withUsageReceiptCapture } from "../cost-ledger/context.js";
 import { randomUUID } from "node:crypto";
 import {
   withModelRequestBoundary,
@@ -40,6 +41,18 @@ export interface ModelCallRecordingOptions {
   sensitiveToolResultRedactions?: ReadonlyMap<string, string>;
   /** Cache boundary metadata; scopeId and headId are filled in by the facade. */
   promptCache?: Omit<PromptCacheRequestContext, "scopeId" | "headId">;
+}
+
+function withModelResponseReceipt(
+  binding: ModelRequestBinding | undefined,
+  boundary: ModelCallRecordingOptions["requestBoundary"],
+  logicalCallId: string,
+  signal: AbortSignal | undefined,
+  call: (signal: AbortSignal | undefined) => Promise<LLMResponse>,
+): Promise<LLMResponse> {
+  return withUsageReceiptCapture(logicalCallId, () =>
+    withModelRequestBoundary(binding, { ...boundary, logicalCallId }, signal, call),
+  );
 }
 
 function nextReqId(): string {
@@ -138,9 +151,10 @@ export class ModelFacade {
 
     let response: LLMResponse;
     try {
-      response = await withModelRequestBoundary(
+      response = await withModelResponseReceipt(
         this.requestBinding,
-        { ...recordingOptions?.requestBoundary, logicalCallId: reqId },
+        recordingOptions?.requestBoundary,
+        reqId,
         signal,
         (requestSignal) => {
           recordingOptions?.observeDispatch?.(reqId, systemPrompt, tools, messages);
@@ -252,9 +266,10 @@ export class ModelFacade {
 
     let response: LLMResponse;
     try {
-      response = await withModelRequestBoundary(
+      response = await withModelResponseReceipt(
         this.requestBinding,
-        { ...recordingOptions?.requestBoundary, logicalCallId: reqId },
+        recordingOptions?.requestBoundary,
+        reqId,
         signal,
         (requestSignal) => {
           recordingOptions?.observeDispatch?.(reqId, systemPrompt, tools, messages);

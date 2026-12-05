@@ -1,3 +1,5 @@
+import { recordResponsePromptCache } from "../cost-ledger/context.js";
+import type { PromptCacheUsageDiagnostic } from "../cost-ledger/types.js";
 import { assistantHistoryContent } from "./assistant-history-content.js";
 import {
   resolveModelToolCalls,
@@ -224,7 +226,9 @@ export interface TurnLoopDeps {
    * Lightweight per-session prompt-cache diagnostic, owned by Engine because it
    * needs memory across TurnLoop instances.
    */
-  recordCacheReadDiagnostics?: (sample: PromptCacheDiagnosticSample) => void;
+  recordCacheReadDiagnostics?: (
+    sample: PromptCacheDiagnosticSample,
+  ) => PromptCacheUsageDiagnostic["drop"] | void;
   /** Persist the latest context-estimation anchor derived from provider usage. */
   recordContextUsageAnchor?: (anchor: ContextUsageAnchor) => void;
   /**
@@ -1023,23 +1027,27 @@ export class TurnLoop {
   }
 
   private recordResponseUsage(
-    usage: NonNullable<LLMResponse["usage"]>,
+    response: LLMResponse,
     requestKind: PromptCacheDiagnosticSample["requestKind"] = "primary",
     recordCacheDiagnostics = true,
   ): void {
+    const usage = response.usage;
+    if (!usage) return;
     this.currentRunUsage = addTokenUsage(this.currentRunUsage, usage);
     this.deps.onAgentUsage?.(usage);
     this.currentCumulativeUsage = this.deps.recordCumulativeUsage?.(usage);
     if (recordCacheDiagnostics && this.deps.recordCacheReadDiagnostics) {
-      this.deps.recordCacheReadDiagnostics({
+      const fingerprint = this.deps.model.getPromptPrefixFingerprint(
+        this.deps.systemPrompt,
+        this.currentTools,
+      );
+      const drop = this.deps.recordCacheReadDiagnostics({
         usage,
         requestKind,
-        fingerprint: this.deps.model.getPromptPrefixFingerprint(
-          this.deps.systemPrompt,
-          this.currentTools,
-        ),
+        fingerprint,
         ...(this.lastRequestMessageChain ? { messages: this.lastRequestMessageChain } : {}),
       });
+      recordResponsePromptCache(response, { requestKind, fingerprint, ...(drop ? { drop } : {}) });
     }
   }
 
@@ -1444,7 +1452,7 @@ export class TurnLoop {
 
         // Record the response once into user-run and whole-session counters.
         if (response!.usage?.promptTokens !== undefined) {
-          this.recordResponseUsage(response!.usage);
+          this.recordResponseUsage(response!);
           this.emitCtxFromUsage(response!.usage, messages);
         }
 
@@ -1589,7 +1597,7 @@ export class TurnLoop {
                 this.stopBlockCount = 0;
               }
               if (contResponse.usage?.promptTokens !== undefined) {
-                this.recordResponseUsage(contResponse.usage, "continuation");
+                this.recordResponseUsage(contResponse, "continuation");
                 continuedResponse = true;
               }
               if (this.goalTracker && contResponse.usage) {
@@ -2417,7 +2425,7 @@ export class TurnLoop {
         this.modelCallRecordingOptions(summaryMessages, undefined, false),
       );
       if (summaryResponse.usage?.promptTokens !== undefined) {
-        this.recordResponseUsage(summaryResponse.usage, "primary", false);
+        this.recordResponseUsage(summaryResponse, "primary", false);
         this.emitCtxFromUsage(summaryResponse.usage, summaryMessages);
       }
       if (this.goalTracker && summaryResponse.usage) {

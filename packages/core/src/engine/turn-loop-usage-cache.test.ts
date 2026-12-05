@@ -342,7 +342,9 @@ describe("TurnLoop usage_update carries cache tokens", () => {
   it("forwards a primary diagnostic sample with the effective prefix fingerprint", async () => {
     const { deps } = makeDeps([respWithCache()]);
     const samples: any[] = [];
-    deps.recordCacheReadDiagnostics = (sample) => samples.push(sample);
+    deps.recordCacheReadDiagnostics = (sample) => {
+      samples.push(sample);
+    };
 
     await new TurnLoop(deps, { maxTurns: 2, maxToolCallsPerTurn: 10 }).run([
       { role: "user", content: "hi" },
@@ -373,7 +375,9 @@ describe("TurnLoop usage_update carries cache tokens", () => {
   it("hashes the request messages at dispatch, not when usage is recorded", async () => {
     const { deps } = makeDeps([respWithCache()]);
     const samples: any[] = [];
-    deps.recordCacheReadDiagnostics = (sample) => samples.push(sample);
+    deps.recordCacheReadDiagnostics = (sample) => {
+      samples.push(sample);
+    };
     const realCall = deps.model.call.bind(deps.model);
     let sentChain: unknown;
     (deps.model as any).call = async (sys: string, messages: Message[], ...rest: unknown[]) => {
@@ -397,7 +401,9 @@ describe("TurnLoop usage_update carries cache tokens", () => {
   it("does not let the no-tools max-turn summary replace the primary cache baseline", async () => {
     const { deps } = makeDeps([respWithCache()]);
     const samples: any[] = [];
-    deps.recordCacheReadDiagnostics = (sample) => samples.push(sample);
+    deps.recordCacheReadDiagnostics = (sample) => {
+      samples.push(sample);
+    };
 
     await new TurnLoop(deps, { maxTurns: 0, maxToolCallsPerTurn: 10 }).run([
       { role: "user", content: "hi" },
