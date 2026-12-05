@@ -35,7 +35,7 @@ function lookup(tree: unknown, key: string): string | undefined {
 }
 
 /** Replace `{name}` placeholders with values from `params`; leaves unknown placeholders intact. */
-function interpolate(text: string, params?: WebTranslateParams): string {
+export function interpolate(text: string, params?: WebTranslateParams): string {
   if (!params) return text;
   return text.replace(/\{(\w+)\}/g, (whole, name: string) =>
     name in params ? String(params[name]) : whole,

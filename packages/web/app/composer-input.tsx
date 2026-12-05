@@ -1,3 +1,4 @@
+import { useWorkbenchLanguage } from "./workbench-i18n.js";
 import React from "react";
 import type { ChatItem } from "../src/lib/streamReducer.js";
 import type { WorkbenchController } from "./workbench-types.js";
@@ -147,15 +148,16 @@ export function useComposerFileTransfer(
 
 /** Connection status line; offers an immediate retry once the link is closed. */
 export function ConnectionBanner({ controller }: { controller: WorkbenchController }) {
+  const { translate } = useWorkbenchLanguage();
   const { connection } = controller;
   if (connection === "open") return null;
   return (
     <div className="banner" role="status">
       {controller.connectionMessage ||
-        `连接${connection === "connecting" ? "中…" : "已断开，重连中…"}`}
+        translate(connection === "connecting" ? "connectingNow" : "reconnectingNow")}
       {connection === "closed" && controller.retryConnection ? (
         <button className="ghost" onClick={() => controller.retryConnection?.()}>
-          立即重连
+          {translate("reconnectNow")}
         </button>
       ) : null}
     </div>

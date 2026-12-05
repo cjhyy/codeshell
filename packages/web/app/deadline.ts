@@ -1,4 +1,5 @@
 import React from "react";
+import { currentWorkbenchText, type WorkbenchText } from "./workbench-i18n.js";
 
 /** Re-render each second until `until` passes; no timer without a deadline. */
 export function useNow(until: number | undefined): number {
@@ -27,9 +28,13 @@ export function formatRemaining(ms: number): string {
 }
 
 /** Countdown wording for a model question that auto-resolves at its deadline. */
-export function autoResolveText(remainingMs: number, recommended: string | undefined): string {
+export function autoResolveText(
+  remainingMs: number,
+  recommended: string | undefined,
+  translate: WorkbenchText = currentWorkbenchText,
+): string {
   const time = formatRemaining(remainingMs);
   return recommended !== undefined
-    ? `${time} 后未回答将自动选择「${recommended}」`
-    : `${time} 后未回答将自动跳过`;
+    ? translate("approvalTimeoutRecommended", { time, answer: recommended })
+    : translate("approvalTimeoutSkip", { time });
 }
