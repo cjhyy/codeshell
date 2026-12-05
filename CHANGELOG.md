@@ -33,7 +33,7 @@ breaking.
 
 - On iOS and Android, reconnecting preserves the selected conversation. Retrying an unconfirmed send reuses its message ID, and late acknowledgements preserve later edits.
 - `code-shell run` returns when its tracked background work settles. At the deadline, it reports pending work and includes any results already available.
-- Writable DriveAgent runs resolve extra directories inside their isolated worktree.
+- DriveAgent checks the actual working directory against the caller's path permissions, including on resume. For writable runs in a worktree, extra directories resolve inside that checkout.
 - Goal completion and confirmed cancellation are saved when the same tool batch commits a host reply.
 
 ### Panel source revisions
