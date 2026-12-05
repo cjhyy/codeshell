@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { UsageReceipt } from "./types.js";
 import { fileURLToPath } from "node:url";
 import { installFixtureNetworkGuard } from "../../../../tests/helpers/network-fixture.js";
 const network = installFixtureNetworkGuard();
@@ -341,6 +342,60 @@ test("streamed billing survives a consumer error and a later fallback gets its o
   expect(ledger.summary().unknownUsageRequests).toBe(0);
 });
 
+test("a receipt diagnostic follows the successful transport retry and its own logical call", async () => {
+  const {
+    currentUsageAttempt,
+    recordOwnedUsage,
+    recordResponsePromptCache,
+    usageTrackingFetch,
+    withUsageAttempt,
+    withUsageReceiptCapture,
+  } = await import("./context.js");
+  const root = directory();
+  const ledger = new UsageLedger({ sessionsRoot: root });
+  const ids: string[] = [];
+  const tracked = usageTrackingFetch((async () => {
+    ids.push(currentUsageAttempt()!.requestId);
+    return ids.length === 1 ? new Response(null, { status: 429 }) : jsonResponse();
+  }) as typeof fetch);
+  const reused = { text: "response", stopReason: "stop" as const, toolCalls: [], usage };
+  const pending = (call: string) =>
+    withUsageReceiptCapture(call, () =>
+      withUsageOwner(ledger.owner("scope"), () =>
+        withUsageAttempt(
+          identity,
+          true,
+          async () => {
+            if (call === "primary") await tracked("http://localhost/first");
+            await tracked("http://localhost/success");
+            recordOwnedUsage(identity, usage);
+            return reused;
+          },
+          call,
+        ),
+      ),
+    );
+  const first = await pending("primary");
+  const second = await pending("second-call");
+  const fingerprint = {
+    version: 1 as const,
+    systemHash: "a".repeat(16),
+    toolsHash: "b".repeat(16),
+    configHash: "c".repeat(16),
+    cacheScopeHash: "d".repeat(16),
+  };
+  recordResponsePromptCache(second, { requestKind: "continuation", fingerprint });
+  recordResponsePromptCache(first, { requestKind: "primary", fingerprint });
+  const receipt = (id: string): UsageReceipt =>
+    JSON.parse(readFileSync(join(detached(root, "scope"), `${id}.json`), "utf8"));
+  expect(ids).toHaveLength(3);
+  expect(receipt(ids[0]!)).toMatchObject({ outcome: "failed", usage: null });
+  expect(receipt(ids[0]!).promptCache).toBeUndefined();
+  expect(receipt(ids[1]!).promptCache).toEqual({ requestKind: "primary", fingerprint });
+  expect(receipt(ids[2]!).promptCache).toEqual({ requestKind: "continuation", fingerprint });
+  expect(ledger.summary()).toMatchObject({ requests: 3, promptTokens: 200 });
+});
+
 test("disabled nested billing clears the parent's HTTP attempt context", async () => {
   const { withUsageAttempt, usageTrackingFetch, recordOwnedUsage } = await import("./context.js");
   const ledger = new UsageLedger();
@@ -371,8 +426,10 @@ test("identical SIDs in different identity stores stay separate in one Runtime",
 
 test("direct SDK construction accounts real localhost retry attempts and explicitly reported zero usage", async () => {
   const { OpenAIClient } = await import("../llm/providers/openai.js");
-  const { currentUsageAttempt } = await import("./context.js");
-  const ledger = new UsageLedger();
+  const { currentUsageAttempt, recordResponsePromptCache, withUsageReceiptCapture } =
+    await import("./context.js");
+  const root = directory();
+  const ledger = new UsageLedger({ sessionsRoot: root });
   const ids: string[] = [];
   let calls = 0;
   const server = Bun.serve({
@@ -400,8 +457,21 @@ test("direct SDK construction accounts real localhost retry attempts and explici
         }) as typeof fetch,
       },
     );
-    await withUsageOwner(ledger.owner("source"), () => client.createMessage(options));
+    const requestBoundaryId = "local-sdk-retry";
+    const response = await withUsageReceiptCapture(requestBoundaryId, () =>
+      withUsageOwner(ledger.owner("source"), () =>
+        client.createMessage({ ...options, requestBoundaryId }),
+      ),
+    );
+    const { createPromptPrefixFingerprint } = await import("../engine/prompt-cache-diagnostics.js");
+    const fingerprint = createPromptPrefixFingerprint("private prompt", [], {}, {});
+    recordResponsePromptCache(response, { requestKind: "primary", fingerprint });
+
     expect(calls).toBe(2);
+    const read = (id: string): UsageReceipt =>
+      JSON.parse(readFileSync(join(detached(root, "source"), `${id}.json`), "utf8"));
+    expect(read(ids[0]!).promptCache).toBeUndefined();
+    expect(read(ids[1]!).promptCache).toEqual({ requestKind: "primary", fingerprint });
     expect(new Set(ids).size).toBe(2);
     expect(ledger.summary().requests).toBe(2);
     expect(ledger.summary().unknownCostRequests).toBe(1);
