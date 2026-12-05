@@ -170,6 +170,14 @@ function sessions(): SessionManager {
   return sessionManagerSingleton;
 }
 
+export function readSessionReviewDelivery(
+  sessionId: string,
+  childSessionId: string,
+  deliveryId: string,
+) {
+  return sessions().readSubAgentDelivery(sessionId, childSessionId, deliveryId);
+}
+
 function projects(): ProjectStore {
   return projectStoreForTests ?? getProjectStore();
 }

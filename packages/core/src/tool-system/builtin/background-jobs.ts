@@ -27,8 +27,10 @@ import { normalizeCwdPath } from "../../utils/cwd-normalize.js";
 import { execFileSync } from "node:child_process";
 import { resolveGit } from "../../utils/exec.js";
 import { backgroundJobHistory, permissionProgressFields } from "./background-job-history.js";
+import type { SubAgentWorktree, SubAgentDelivery } from "../../types.js";
 import { notificationQueue } from "./agent-notifications.js";
 
+export type BackgroundWorktreeDelivery = SubAgentWorktree & Omit<SubAgentDelivery, "id">;
 function isValidSessionId(sid: unknown): sid is string {
   return typeof sid === "string" && sid.length > 0;
 }
@@ -121,6 +123,7 @@ export interface BackgroundJobEntry {
   worktreePath?: string;
   worktreeBranch?: string;
   worktreeBaseRef?: string;
+  worktreeDelivery?: BackgroundWorktreeDelivery;
   worktreeCleanup?: "auto" | "keep" | "detach" | "discard";
   worktreeBranchPrefix?: string;
   worktreeLifecycle?: "running" | "kept" | "detached" | "discarded" | "cleanup-failed";
@@ -138,6 +141,7 @@ export interface BackgroundJobOutcome {
   finalText?: string;
   ccSessionId?: string;
   changedFiles?: string[];
+  worktreeDelivery?: BackgroundWorktreeDelivery;
   worktreeLifecycle?: "running" | "kept" | "detached" | "discarded" | "cleanup-failed";
 }
 
@@ -241,6 +245,11 @@ class BackgroundJobRegistry {
   private persisted = new Set<string>();
   private lastPersistedAt = new Map<string, number>();
 
+  /** Read the fixed delivery for an exact persisted job identity. */
+  readDelivery(sessionId: string, jobId: string, startedAt: number) {
+    return backgroundJobHistory.readDelivery(sessionId, jobId, startedAt);
+  }
+
   /** Register a running job. Invalid sessionId is ignored (cannot be waited on). */
   start(
     jobId: string,
@@ -312,6 +321,7 @@ class BackgroundJobRegistry {
     if (outcome?.finalText !== undefined) entry.finalText = outcome.finalText;
     if (outcome?.ccSessionId !== undefined) entry.ccSessionId = outcome.ccSessionId;
     if (outcome?.changedFiles !== undefined) entry.changedFiles = outcome.changedFiles;
+    if (outcome?.worktreeDelivery !== undefined) entry.worktreeDelivery = outcome.worktreeDelivery;
     if (outcome?.worktreeLifecycle !== undefined) {
       entry.worktreeLifecycle = outcome.worktreeLifecycle;
     }

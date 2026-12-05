@@ -188,6 +188,7 @@ export function applyAgentEnd(
           text: event.text ?? flushed,
           textBuffer: "",
           error: event.error,
+          delivery: event.delivery,
           endedAt,
           toolCalls: m.toolCalls.map((tool) => sealToolWithoutResult(tool, toolEndedAt)),
         };

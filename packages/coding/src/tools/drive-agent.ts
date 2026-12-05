@@ -13,7 +13,12 @@ import {
 import { runAgentOnce, type AgentRunResult } from "../cc-orchestrator/external-agent-driver.js";
 import { runCodexWorkerOnce } from "./drive-agent-codex-worker.js";
 import { driveChangedFiles } from "./drive-agent-changed-files.js";
-import { snapshotDriveGitState, type DriveGitBaseline } from "./drive-agent-git-changes.js";
+import {
+  captureDriveWorktreeDelivery,
+  resolveDriveWorkspaceRoot,
+  snapshotDriveGitState,
+  type DriveGitBaseline,
+} from "./drive-agent-git-changes.js";
 import { initialAgentProgress } from "../cc-orchestrator/external-agent-progress.js";
 import { claudeAdapter, codexAdapter } from "../cc-orchestrator/agent-adapter.js";
 import { readExternalChangedFiles } from "../cc-orchestrator/external-agent-changes.js";
@@ -309,14 +314,6 @@ function driveIncludeArg(value: unknown): { patterns?: string[]; error?: string 
     return { error: "include must be an array of non-empty gitignore-style patterns" };
   }
   return { patterns: value.map((item) => String(item).trim()) };
-}
-
-async function resolveDriveWorkspaceRoot(cwd: string): Promise<string> {
-  try {
-    return await findGitRoot(cwd);
-  } catch {
-    return normalizeCwdPath(cwd);
-  }
 }
 
 function hasRunningDriveWriter(workspaceCwd: string, workspaceRoot: string): boolean {
@@ -840,6 +837,14 @@ function attachDriveCompletion(params: {
           /* Observation failure must never prevent cleanup or completion. */
         }
       }
+      const delivery =
+        jobStatus === "running" && !r.isError && worktree?.gitBaseline?.head
+          ? await captureDriveWorktreeDelivery(
+              workspaceRoot,
+              worktree.session,
+              worktree.gitBaseline.head,
+            )
+          : undefined;
       // Observation adds an async gap: cancellation/Session teardown may have
       // changed ownership since the runner settled. Never revive a removed job.
       const settledStatus = backgroundJobRegistry.get(jobId)?.status;
@@ -944,6 +949,9 @@ function attachDriveCompletion(params: {
         ccSessionId: r.sessionId || undefined,
         ...(changedFiles.length ? { changedFiles } : {}),
         ...(lifecycle ? { worktreeLifecycle: lifecycle.action } : {}),
+        ...(delivery && !failed && lifecycle?.action !== "discarded"
+          ? { worktreeDelivery: delivery }
+          : {}),
       });
     })
     .catch((err) => {
