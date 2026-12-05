@@ -102,6 +102,14 @@ export interface RunBehaviorProfile {
    */
   runtimeContextPlacement?: "system" | "dynamic";
   /**
+   * Build the model-visible status for this run. The profile owns projection
+   * and escaping. The engine persists it as an injected reminder, retains it
+   * through a within-run rollover, and drops it from the next run's history.
+   */
+  buildRunContextReminder?: (
+    profileParams: Readonly<Record<string, unknown>>,
+  ) => string | undefined;
+  /**
    * Per-run services injected into ToolContext.runScopedServices for tools
    * that share the profile's domain conventions. reportResult(key, value)
    * surfaces structured run output under EngineResult.extensions[profile.id].

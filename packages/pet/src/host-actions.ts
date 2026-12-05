@@ -284,7 +284,7 @@ export const gatewayReplyToolDef: ToolDefinition = {
     "attachments. The host and Gateway validate the exact route capability after the turn. " +
     "Use only attachment paths supplied by the user or trusted runtime context; never invent one. " +
     "The current route's text limit, accepted attachment kinds and limits, and button style are in " +
-    "currentMessageCapabilities.gatewayReply of the trusted runtime context; when it is absent, this " +
+    "currentMessageCapabilities.gatewayReply in the current Mimi source section or external runtime context; when it is absent, this " +
     "turn cannot reply through a Gateway. When gatewayReply.textFormat is plain, write plain text and keep links visible. " +
     "Tool acceptance is pending, not delivery, so do not repeat the reply in assistant text or " +
     "claim that it was sent.",

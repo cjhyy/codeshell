@@ -2536,6 +2536,7 @@ export class Engine {
       hooks: hookMessages,
       previousPromptSubmit: session.state.promptSubmitHookMessages,
       ledger: runContextLedger,
+      runContextReminder: profile?.buildRunContextReminder?.(profileParams),
       volatileContextMsg,
     });
     this.recordPromptSubmitHook(session, hookMessages);

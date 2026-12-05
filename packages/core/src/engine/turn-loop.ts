@@ -59,7 +59,11 @@ import { classifyStop, isTruncatedStop } from "../llm/stop-reason.js";
 import { isAbortError } from "../llm/client-base.js";
 import { crossedReactiveThreshold } from "./reactive-threshold.js";
 import { COMPLETE_GOAL_TOOL_NAME } from "../tool-system/builtin/complete-goal.js";
-import { goalJudgeConversation, type HookReminderEventData } from "../session/context-messages.js";
+import {
+  contextMessageMark,
+  goalJudgeConversation,
+  type HookReminderEventData,
+} from "../session/context-messages.js";
 import { moveVolatileContextToTail } from "./volatile-context-tail.js";
 import {
   notePromptMessageLeft,
@@ -927,9 +931,13 @@ export class TurnLoop {
         diagnostic && {
           observeDispatch: (requestId, system, tools, sent) => {
             try {
-              const sample = measureRequestContext(system, tools, sent, (m) =>
-                this.volatileContextMessages.has(m),
-              );
+              const sample = measureRequestContext(system, tools, sent, (message) => {
+                const mark = contextMessageMark(message);
+                return (
+                  this.volatileContextMessages.has(message) ||
+                  (mark?.kind === "hook-reminder" && mark.reminder.runContext === true)
+                );
+              });
               this.currentTurnLog.info(diagnostic.event, {
                 runId: diagnostic.runId,
                 step: this.turnCount,
