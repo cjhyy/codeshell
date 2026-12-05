@@ -363,6 +363,17 @@ CodeShell 已有 `Engine.registerCustomTool` 和 `SessionToolHost`，底层权�
 - owner 断线时请求 fail closed；所有权转移必须重新授权，不能由新订阅者自动接管；
 - 审批 UI 显示实际执行客户端、工具来源和授权 scope。
 
+原生 AgentServer 已支持连接级 `clientToolGrant`。宿主配置客户端名称和允许的
+Session，连接上的客户端通过 `AgentClient.run({ sessionId, task, clientTools })`
+为当前 Turn 声明工具。SDK 的 `createServer` 接收该授权，`createClient` 接收
+`handleClientTool(call, signal)`。工具名称使用 `Client_` 前缀，输入采用关闭额外字段的
+JSON Schema，输出使用有大小限制的 `{ content: [{ type: "text", text }] }`。
+
+ToolExecutor 在每次调用前向当前会话所属的连接请求单次批准。服务端对照连接、
+会话、轮次、工具 Item 和截止时间处理回复。取消、撤权或断开后，迟到的回复会被丢弃。
+动态工具随 Turn 结束释放，工具定义也不会进入会话的持久缓存目录。移动端、Panel App
+和普通远程连接需要宿主显式授予能力才能声明工具。
+
 ## 11. 不应照搬的部分
 
 ### 11.1 不把核心绑定到 OpenAI
