@@ -4,28 +4,42 @@ import { join } from "node:path";
 import { z } from "zod";
 import { mutateJsonFile, readBoundedJsonFile } from "../utils/file-mutex.js";
 import { assertSafeSessionId } from "./session-paths.js";
-import { MAX_BACKGROUND_PARK_MS, type BackgroundParkRequest } from "../runtime/background-wait.js";
+import {
+  MAX_BACKGROUND_PARK_MS,
+  MAX_READINESS_TARGETS,
+  readBackgroundWaitRef,
+  type BackgroundParkRequest,
+} from "../runtime/background-wait.js";
 
 const LEASE_MS = 30_000;
 const CONTROL_BYTES = 32 * 1024;
 
-const recordSchema = z.object({
-  version: z.literal(1),
-  id: z.string().uuid(),
-  incarnation: z.string().min(1).max(200),
-  origin: z.string().min(1).max(512),
-  cwd: z.string().min(1).max(8_192),
-  workspaceKey: z.string().max(4_096).optional(),
-  permissionMode: z.enum(["default", "dontAsk", "plan"]),
-  refs: z.array(z.string().min(1).max(750)).min(1).max(16),
-  match: z.enum(["all", "any"]),
-  createdAt: z.number().int().nonnegative(),
-  deadline: z.number().int().nonnegative(),
-  revision: z.number().int().positive(),
-  stage: z.enum(["prepared", "armed", "ready", "claimed", "dispatching", "consumed", "revoked"]),
-  result: z.string().max(16_384).optional(),
-  leaseUntil: z.number().int().nonnegative().optional(),
-});
+const recordSchema = z
+  .object({
+    version: z.literal(1),
+    id: z.string().uuid(),
+    incarnation: z.string().min(1).max(200),
+    origin: z.string().min(1).max(512),
+    cwd: z.string().min(1).max(8_192),
+    workspaceKey: z.string().max(4_096).optional(),
+    permissionMode: z.enum(["default", "dontAsk", "plan"]),
+    refs: z.array(z.string().min(1).max(750)).min(1).max(16),
+    readiness: z.record(z.string(), z.string().regex(/^tcp1\.[0-9a-f-]{36}$/)).optional(),
+    match: z.enum(["all", "any"]),
+    createdAt: z.number().int().nonnegative(),
+    deadline: z.number().int().nonnegative(),
+    revision: z.number().int().positive(),
+    stage: z.enum(["prepared", "armed", "ready", "claimed", "dispatching", "consumed", "revoked"]),
+    result: z.string().max(16_384).optional(),
+    leaseUntil: z.number().int().nonnegative().optional(),
+  })
+  .refine(({ refs, readiness }) => {
+    const targets = Object.keys(readiness ?? {});
+    return (
+      targets.length <= MAX_READINESS_TARGETS &&
+      targets.every((ref) => refs.includes(ref) && readBackgroundWaitRef(ref)?.kind === "shell")
+    );
+  });
 
 export type ParkRecord = z.infer<typeof recordSchema>;
 
@@ -138,11 +152,19 @@ export class BackgroundParkLedger {
     );
   }
 
-  claim(sessionId: string, expected: ParkRecord): ParkRecord | undefined {
+  claim(sessionId: string, expected: ParkRecord, result = expected.result): ParkRecord | undefined {
     const now = this.now();
     return this.transition(sessionId, expected, (row) =>
       row.stage === "ready" || (row.stage === "claimed" && (row.leaseUntil ?? 0) <= now)
-        ? { ...row, stage: "claimed", leaseUntil: now + LEASE_MS }
+        ? { ...row, stage: "claimed", result, leaseUntil: now + LEASE_MS }
+        : undefined,
+    );
+  }
+
+  rearmReadiness(sessionId: string, expected: ParkRecord): ParkRecord | undefined {
+    return this.transition(sessionId, expected, (row) =>
+      row.readiness && (row.stage === "ready" || row.stage === "claimed")
+        ? { ...row, stage: "armed", result: undefined, leaseUntil: undefined }
         : undefined,
     );
   }

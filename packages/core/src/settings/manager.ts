@@ -695,7 +695,7 @@ export class SettingsManager {
    * ${cwd}/.code-shell/settings.local.json. Only keys actually present in the
    * file are returned (defaults are not synthesized), so an absent file → {}.
    */
-  getForScope(scope: "user" | "project" | "local", cwd?: string): Partial<ValidatedSettings> {
+  getForScope(scope: "managed" | "user" | "project" | "local", cwd?: string): Partial<ValidatedSettings> {
     const path = this.scopeSettingsPath(scope, cwd ?? this.cwd);
     if (!path) return {};
     // Tool eligibility reads these layers before every tool call. Parsing and
@@ -725,7 +725,7 @@ export class SettingsManager {
    * an empty layer; use them when absence would change code-selection authority.
    */
   getRawForScope(
-    scope: "user" | "project" | "local",
+    scope: "managed" | "user" | "project" | "local",
     cwd?: string,
     options: { strict?: boolean } = {},
   ): Record<string, unknown> {
@@ -742,10 +742,11 @@ export class SettingsManager {
   }
 
   private scopeSettingsPath(
-    scope: "user" | "project" | "local",
+    scope: "managed" | "user" | "project" | "local",
     cwd: string,
     strict?: boolean,
   ): string | null {
+    if (scope === "managed") return join(this.userConfigDir(), "settings.managed.json");
     if (scope === "user") return join(this.userConfigDir(), "settings.json");
     return this.tryProjectSettingsPath(
       cwd,

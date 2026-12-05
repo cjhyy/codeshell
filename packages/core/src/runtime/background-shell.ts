@@ -541,6 +541,22 @@ export class BackgroundShellManager {
       return entry.readiness?.ref;
   }
 
+  readinessBoundary(
+    shellId: string,
+    sessionId: string,
+    workRef: string,
+    readinessRef: string,
+  ): BackgroundWaitSnapshot {
+    const shell =
+      this.readinessRef(shellId, sessionId, workRef) === readinessRef
+        ? this.waitSnapshot(shellId, sessionId)
+        : undefined;
+    if (!shell) return { work_ref: workRef, status: "unavailable" };
+    return shell.status === "running" || shell.status === "unavailable"
+      ? shell
+      : { ...shell, status: "condition_unreachable" };
+  }
+
   async checkReadiness(
     shellId: string,
     sessionId: string,
@@ -548,22 +564,12 @@ export class BackgroundShellManager {
     readinessRef: string,
     signal: AbortSignal,
   ): Promise<BackgroundWaitSnapshot> {
-    const read = (): BackgroundWaitSnapshot | undefined => {
-      if (this.readinessRef(shellId, sessionId, workRef) !== readinessRef) return;
-      const shell = this.waitSnapshot(shellId, sessionId);
-      if (!shell || shell.status === "unavailable") return;
-      return shell.status === "running" ? shell : { ...shell, status: "condition_unreachable" };
-    };
-    const unavailable: BackgroundWaitSnapshot = { work_ref: workRef, status: "unavailable" };
-    const before = read();
-    if (before?.status !== "running") return before ?? unavailable;
+    const before = this.readinessBoundary(shellId, sessionId, workRef, readinessRef);
     const entry = this.shells.get(shellId);
-    if (!entry?.readiness) return unavailable;
+    if (before.status !== "running" || !entry?.readiness) return before;
     const verified = await verifyOwnedService(entry.pgid, entry.readiness.port, signal);
-    const after = read();
-    return verified && after?.status === "running"
-      ? { ...after, status: "ready" }
-      : (after ?? unavailable);
+    const after = this.readinessBoundary(shellId, sessionId, workRef, readinessRef);
+    return verified && after.status === "running" ? { ...after, status: "ready" } : after;
   }
 
   isObservedWait(shellId: string, sessionId: string, reference: string): boolean {

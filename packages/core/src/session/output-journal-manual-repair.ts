@@ -35,6 +35,7 @@ import {
   type RepairAuthority,
   type RepairStorageManifest,
 } from "./output-journal-backup-format.js";
+import { stampOutputDescriptor as stamp } from "./output-journal-file-stamp.js";
 
 const MAX_FILE = 128 * 1024 * 1024;
 const flags = (mode: number) =>
@@ -49,10 +50,6 @@ function directory(path: string): fs.Stats {
     "Expected a real private directory",
   );
   return stat!;
-}
-function stamp(fd: number): string {
-  const stat = fs.fstatSync(fd, { bigint: true });
-  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 }
 function openFile(
   path: string,

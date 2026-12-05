@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { WorkspaceContext } from "../workspace/workspace-context.js";
 
 export const MAX_BACKGROUND_PARK_MS = 60 * 60 * 1_000;
+export const MAX_READINESS_TARGETS = 4;
 
 export type BackgroundWaitKind = "shell" | "subagent" | "job";
 export type BackgroundWaitState =
@@ -79,6 +80,7 @@ export interface BackgroundParkRequest {
   workspaceKey?: string;
   permissionMode: "default" | "dontAsk" | "plan";
   refs: string[];
+  readiness?: Record<string, string>;
   match: "all" | "any";
   timeoutMs: number;
 }
