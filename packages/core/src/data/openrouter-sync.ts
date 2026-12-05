@@ -7,9 +7,8 @@
  * re-runs scripts/sync-models.ts).
  */
 
-import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync } from "node:fs";
+import { writeFileAtomic } from "../utils/file-mutex.js";
 import {
   type OpenRouterModel,
   type RawOpenRouterPricing,
@@ -91,17 +90,6 @@ export interface CachedSyncResult extends SyncResult {
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
-function writeCacheAtomic(file: string, contents: string): void {
-  mkdirSync(dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(tmp, contents, "utf-8");
-    renameSync(tmp, file);
-  } finally {
-    rmSync(tmp, { force: true });
-  }
-}
-
 function readCachedCatalog(file: string): CatalogSnapshot | null {
   try {
     const snapshot = coerceSnapshot(JSON.parse(readFileSync(file, "utf8")));
@@ -141,7 +129,7 @@ export async function syncOpenRouterCatalogCached(
     if (snapshot.models.length === 0) throw new Error("empty OpenRouter catalog");
     setOpenRouterLookupSupplement(snapshot.models);
     try {
-      writeCacheAtomic(file, JSON.stringify(snapshot));
+      writeFileAtomic(file, JSON.stringify(snapshot));
     } catch {
       // The in-memory catalog is already current; the next start refetches.
     }

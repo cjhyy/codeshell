@@ -5,7 +5,6 @@
  * entries that survive across sessions.
  */
 
-import { randomUUID } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -16,11 +15,9 @@ import {
   openSync,
   readFileSync,
   readdirSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { writeFileAtomic } from "../utils/file-mutex.js";
 import { userHome } from "../utils/paths.js";
 import { sortSessionMemoriesByRecency } from "./session-memory-sort.js";
 import { joinMemoryPrompt, type MemoryPromptSegments } from "./memory-prompt-segments.js";
@@ -64,13 +61,7 @@ export function saveSessionMemory(entry: SessionMemoryEntry, baseDir?: string): 
   if (Buffer.byteLength(serialized, "utf8") > MAX_MEMORY_FILE_BYTES) {
     throw new Error("session memory is too large");
   }
-  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temporary, serialized, { encoding: "utf8", mode: 0o600, flag: "wx" });
-    renameSync(temporary, file);
-  } finally {
-    rmSync(temporary, { force: true });
-  }
+  writeFileAtomic(file, serialized, { mode: 0o600, createParent: false });
 }
 
 /**
