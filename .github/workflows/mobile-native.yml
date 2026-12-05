@@ -7,11 +7,16 @@ on:
         description: "Optional base64 DER RSA public certificate for encrypted unsigned builds"
         required: false
         type: string
+      testflight_source_sha:
+        description: "Optional exact green main commit to sign and upload to TestFlight (iOS only)"
+        required: false
+        type: string
   pull_request:
     paths:
       - "apps/mobile/**"
       - "packages/web/src/**"
       - "scripts/retry-mobile-download.sh"
+      - "scripts/sign-ios-testflight.sh"
       - ".github/workflows/mobile-native.yml"
 
 permissions:
@@ -20,14 +25,13 @@ permissions:
 jobs:
   build:
     name: Mobile release (${{ matrix.platform }})
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: android
-            runner: ubuntu-24.04
-          - platform: ios
-            runner: xcode-27
+        include: ${{ fromJSON(inputs.testflight_source_sha && '[{"platform":"ios","runner":"xcode-27"}]' || '[{"platform":"android","runner":"ubuntu-24.04"},{"platform":"ios","runner":"xcode-27"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 55
     defaults:
@@ -40,6 +44,27 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          ref: ${{ inputs.testflight_source_sha || github.sha }}
+          fetch-depth: ${{ inputs.testflight_source_sha && '0' || '1' }}
+      - if: github.event_name == 'workflow_dispatch' && inputs.testflight_source_sha
+        name: Verify the exact TestFlight source
+        working-directory: .
+        env:
+          SOURCE: ${{ inputs.testflight_source_sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE" =~ ^[a-f0-9]{40}$ && "$(git rev-parse HEAD)" == "$SOURCE" ]]
+          git merge-base --is-ancestor "$SOURCE" refs/remotes/origin/main
+          node scripts/require-green-ci.mjs "$SOURCE"
+      - if: github.event_name == 'workflow_dispatch' && inputs.testflight_source_sha
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: .testflight-tools
+          sparse-checkout: scripts/sign-ios-testflight.sh
+          sparse-checkout-cone-mode: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -86,7 +111,7 @@ jobs:
               assert "android.permission.POST_NOTIFICATIONS" in permissions
               assert not permissions.intersection("android.permission." + p for p in blocked)
           PY
-      - if: matrix.platform == 'ios'
+      - if: matrix.platform == 'ios' && !inputs.testflight_source_sha
         name: Archive iOS release and verify the embedded bundle
         working-directory: apps/mobile/ios
         run: |
@@ -102,7 +127,30 @@ jobs:
           fi
           test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.cjhyy.codeshell.mobile
 
-      - if: github.event_name == 'workflow_dispatch' && inputs.recipient_cert_der != ''
+      - if: github.event_name == 'workflow_dispatch' && inputs.testflight_source_sha
+        name: Install release pods
+        working-directory: apps/mobile/ios
+        run: bash "$GITHUB_WORKSPACE/scripts/retry-mobile-download.sh" pod install
+      - if: github.event_name == 'workflow_dispatch' && inputs.testflight_source_sha
+        name: Sign and export the iOS archive
+        working-directory: apps/mobile/ios
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          IOS_DISTRIBUTION_P12: ${{ secrets.IOS_DISTRIBUTION_P12 }}
+          IOS_DISTRIBUTION_P12_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}
+          IOS_APPSTORE_PROFILE: ${{ secrets.IOS_APPSTORE_PROFILE }}
+        run: bash "$GITHUB_WORKSPACE/.testflight-tools/scripts/sign-ios-testflight.sh"
+      - if: github.event_name == 'workflow_dispatch' && inputs.testflight_source_sha
+        name: Upload to App Store Connect for TestFlight
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          builds=("$RUNNER_TEMP"/testflight/*.ipa)
+          [[ ${#builds[@]} == 1 && -s "${builds[0]}" ]]
+          xcrun altool --upload-app --file "${builds[0]}" --type ios --username "$APPLE_ID" --password '@env:APPLE_APP_SPECIFIC_PASSWORD'
+      - if: github.event_name == 'workflow_dispatch' && inputs.recipient_cert_der != '' && !inputs.testflight_source_sha
         name: Encrypt the unsigned build for the dispatch recipient
         env:
           RECIPIENT_CERT_DER: ${{ inputs.recipient_cert_der }}
@@ -122,7 +170,7 @@ jobs:
           echo "Unsigned build SHA-256: $(shasum -a 256 "$build" | cut -d' ' -f1)"
           openssl smime -encrypt -binary -aes256 -outform DER -in "$build" \
             -out "$RUNNER_TEMP/mobile-$BUILD_PLATFORM.der" "$cert"
-      - if: github.event_name == 'workflow_dispatch' && inputs.recipient_cert_der != ''
+      - if: github.event_name == 'workflow_dispatch' && inputs.recipient_cert_der != '' && !inputs.testflight_source_sha
         uses: actions/upload-artifact@v4
         with:
           name: encrypted-mobile-${{ matrix.platform }}-${{ github.sha }}
