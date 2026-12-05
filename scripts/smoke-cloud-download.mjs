@@ -6,6 +6,7 @@ import { mkdir, readdir, readFile, writeFile, lstat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
+import { panelLifecycleFailure } from "./smoke-project-diagnostics.mjs";
 const { chromium } = createRequire(new URL("../packages/desktop/package.json", import.meta.url))(
   "playwright",
 );
@@ -13,6 +14,23 @@ const { chromium } = createRequire(new URL("../packages/desktop/package.json", i
 // Fixed fixture entry bytes are exported for the controller's immutable entryHashes.
 export const downloadFixtureServerSource =
   'import {createServer} from "node:http"; import {readFileSync,writeFileSync} from "node:fs"; const bytes=readFileSync("/workspace/fixture/source.mp4"); createServer((req,res)=>{if(!["/first.mp4","/second.mp4"].includes(req.url)){res.writeHead(404).end();return;} res.writeHead(200,{"content-type":"video/mp4","content-length":bytes.length}); res.flushHeaders(); const timer=setTimeout(()=>res.end(bytes),5000); res.on("close",()=>clearTimeout(timer));}).listen(18793,"127.0.0.1",()=>writeFileSync("/workspace/fixture/ready","ready"));';
+
+/** The candidate driver accepts one-line Node arguments and binary fixture stdin. */
+export function downloadFixtureInstaller(sha256) {
+  assert.match(sha256, /^[a-f0-9]{64}$/);
+  const source = [
+    'const fs = require("node:fs"), crypto = require("node:crypto");',
+    'const parts = []; process.stdin.on("data", part => parts.push(part));',
+    'process.stdin.on("end", () => {',
+    'const bytes = Buffer.concat(parts);',
+    'if (crypto.createHash("sha256").update(bytes).digest("hex") !== process.argv[1])',
+    'throw new Error("Downloader hash mismatch");',
+    'fs.mkdirSync("/data/panel-bin", { recursive: true });',
+    'fs.writeFileSync("/data/panel-bin/yt-dlp", bytes, { flag: "wx", mode: 0o755 });',
+    '});',
+  ].join(" ");
+  return ["node", "-e", source, sha256];
+}
 
 async function until(read, message, timeout = 90000) {
   const end = Date.now() + timeout;
@@ -66,31 +84,17 @@ export async function verifyCloudDownload({
     assert.equal(createHash("sha256").update(bytes).digest("hex"), metadata.sha256);
     // Write as the existing non-root container user; do not depend on Docker's
     // archive API across tmpfs mounts or change the production runtime image.
-    await docker(
-      [
-        "exec",
-        "-i",
-        container,
-        "node",
-        "-e",
-        `
-      const fs = require("node:fs"), crypto = require("node:crypto");
-      const parts = [];
-      process.stdin.on("data", part => parts.push(part));
-      process.stdin.on("end", () => {
-        const bytes = Buffer.concat(parts);
-        if (crypto.createHash("sha256").update(bytes).digest("hex") !== ${JSON.stringify(metadata.sha256)}) throw new Error("Downloader hash mismatch");
-        fs.mkdirSync("/data/panel-bin", { recursive: true });
-        fs.writeFileSync("/data/panel-bin/yt-dlp", bytes, { flag: "wx", mode: 0o755 });
+    try {
+      await docker(["exec", "-i", container, ...downloadFixtureInstaller(metadata.sha256)], {
+        input: bytes,
       });
-    `,
-      ],
-      { input: bytes },
-    );
-    const version = (
-      await docker(["exec", container, "/data/panel-bin/yt-dlp", "--ignore-config", "--version"])
-    ).trim();
-    assert.equal(version, metadata.version);
+      const version = (
+        await docker(["exec", container, "/data/panel-bin/yt-dlp", "--ignore-config", "--version"])
+      ).trim();
+      assert.equal(version, metadata.version);
+    } catch (error) {
+      throw panelLifecycleFailure(error, "video-download", "download-provider-install");
+    }
     await writeFile(
       join(evidenceDir, "cloud-download-provider.json"),
       JSON.stringify(metadata, null, 2),
