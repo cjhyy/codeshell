@@ -79,11 +79,13 @@
   ],
   "patchedDependencies": {
     "app-builder-lib@26.18.1": "patches/app-builder-lib@26.18.1.patch",
+    "node-gyp@12.4.0": "patches/node-gyp@12.4.0.patch",
     "node-pty@1.1.0": "patches/node-pty@1.1.0.patch"
   },
   "overrides": {
     "react": "19.2.6",
-    "proxy-addr": "2.0.8"
+    "proxy-addr": "2.0.8",
+    "tar": "8.1.2"
   },
   "repository": {
     "type": "git",
