@@ -813,7 +813,7 @@ export class MCPManager {
     const scope =
       selectedWorkspace?.askUser &&
       Object.values(servers).some(
-        (config) => config.enabled !== false && config.elicitation === "form",
+        (config) => config.enabled !== false && config.elicitation,
       )
         ? { ...baseScope, elicitationRunId: randomUUID() }
         : baseScope;
@@ -1251,7 +1251,7 @@ export class MCPManager {
 
     const client = createWorkspaceMcpClient(
       scope,
-      config.elicitation === "form" ? name : undefined,
+      config.elicitation ? { name, mode: config.elicitation } : undefined,
     );
     let connectionClosed = false;
     const priorCloseHandler = client.onclose;
@@ -1515,7 +1515,7 @@ export class MCPManager {
     snapshot: McpConnectionConfig,
   ): string {
     const connectionScope =
-      snapshot.config.elicitation === "form" ? scope : { ...scope, elicitationRunId: undefined };
+      snapshot.config.elicitation ? scope : { ...scope, elicitationRunId: undefined };
     return JSON.stringify([mcpConnectionKey(serverName, connectionScope), snapshot.identity]);
   }
 

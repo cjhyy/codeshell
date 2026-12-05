@@ -82,6 +82,7 @@ export { isEphemeralSessionState, listSessionEntries } from "./session/session-m
 export { descendantSessionIds, detachSessionUsage } from "./cost-ledger/receipt-files.js";
 export { reconcileUsageIndex } from "./cost-ledger/usage-index.js";
 export { sanitizeContent } from "./logging/sanitize-messages.js";
+export { parseMcpElicitationUrl } from "./tool-system/mcp-url-opener.js";
 export { McpResponseTooLargeError } from "./tool-system/mcp-results.js";
 export {
   assertMcpOAuthCredentialBinding,

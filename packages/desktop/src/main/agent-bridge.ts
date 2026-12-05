@@ -65,7 +65,7 @@ import { resolveNoRepoCwd } from "./no-repo-cwd.js";
 export { resolveNoRepoCwd } from "./no-repo-cwd.js";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { app, BrowserWindow, ipcMain } from "electron";
+import { app, BrowserWindow, ipcMain, shell } from "electron";
 import { desktopManagedRuntimeRoot } from "./managed-runtime-service.js";
 import { dlog } from "./desktop-logger.js";
 import {
@@ -123,6 +123,7 @@ import {
 import {
   SessionOutputCoverageStore,
   needsIndependentOutput,
+  parseMcpElicitationUrl,
   readOutputJournal,
 } from "@cjhyy/code-shell-core/internal";
 import type {
@@ -1365,6 +1366,24 @@ export class AgentBridge implements PetStateBridge {
         }
       | undefined;
     if (parsed === undefined) return false;
+    if (parsed.method === "desktop/mcpElicitationOpen") {
+      const id = parsed.id;
+      if (typeof id !== "string" || !/^mcp-url-[A-Za-z0-9_-]{21}$/.test(id)) return true;
+      const generation = this.workerGeneration();
+      void (async () => {
+        let result = false;
+        try {
+          const url = parseMcpElicitationUrl(parsed.params?.url);
+          await shell.openExternal(url.href);
+          result = true;
+        } catch {
+          // The full authorization URL stays out of diagnostic messages.
+        }
+        if (generation === this.workerGeneration())
+          this.core.sendLine(JSON.stringify({ jsonrpc: "2.0", id, result }));
+      })();
+      return true;
+    }
     if (
       parsed.method !== "desktop/credentialResolve" &&
       parsed.method !== "desktop/credentialMaterializeCookie" &&
