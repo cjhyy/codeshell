@@ -769,3 +769,65 @@ test("Desktop model history resolves related Panel scopes per paired device and 
   f.devices.revoke(f.device.id);
   expect((await f.request("/api/v1/model-traces", cookie)).status).toBe(401);
 });
+
+test("phone Panel entry is one-use, fixed to one workspace and revoked with its device", async () => {
+  let now = 10_000;
+  const f = await fixture({
+    now: () => now,
+    handleExtra(request, response, context) {
+      if (!request.url?.startsWith("/api/v1/panels")) return false;
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ workspace: context.cwd, deviceId: context.deviceId }));
+      return true;
+    },
+  });
+  const entryPage = await f.request("/mobile/?phonePanels=en");
+  expect(entryPage.headers.get("permissions-policy")).toContain("camera=()");
+  expect((await f.request("/mobile/")).headers.has("permissions-policy")).toBe(false);
+  const root = "/api/v1/desktop/panel-entry";
+  const panel = "/api/v1/panels";
+  const post = (path: string, body: Record<string, string>, origin = f.origin()) =>
+    f.request(path, undefined, {
+      method: "POST",
+      headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const credentials = { deviceId: f.device.id, secretHash: "synthetic-pairing-secret" };
+  const issue = (workspace: string) =>
+    post(root + "?workspace=" + encodeURIComponent(workspace), credentials);
+  const consume = (ticket: string) => post(root + "/consume", { ticket });
+
+  expect((await issue("/outside-the-projects")).status).toBe(403);
+  expect((await post(root, { ...credentials, secretHash: "invalid" })).status).toBe(401);
+  const expired = await (await issue(f.other)).json();
+  now += 30_001;
+  expect((await consume(expired.ticket)).status).toBe(401);
+
+  const issued = await issue(f.other);
+  expect(issued.status).toBe(200);
+  expect(issued.headers.has("set-cookie")).toBe(false);
+  const { ticket } = await issued.json();
+  expect((await post(root + "/consume", { ticket }, "http://different.invalid")).status).toBe(403);
+  const outcomes = await Promise.all([consume(ticket), consume(ticket)]);
+  expect(outcomes.map((reply) => reply.status).sort()).toEqual([200, 401]);
+  const consumed = outcomes.find((reply) => reply.status === 200)!;
+  expect(consumed.headers.get("set-cookie")).toContain("HttpOnly");
+  const cookie = consumed.headers.get("set-cookie")!.split(";", 1)[0]!;
+  expect(await (await f.request(panel, cookie)).json()).toEqual({
+    workspace: f.other,
+    deviceId: f.device.id,
+  });
+  expect((await f.request(panel + "?workspace=" + encodeURIComponent(f.cwd), cookie)).status).toBe(
+    403,
+  );
+  expect((await f.request(panel + "/install", cookie, { method: "POST" })).status).toBe(403);
+  expect((await f.request("/api/v1/environment", cookie)).status).toBe(403);
+  expect((await f.request(panel + "/runtime/prepare", cookie, { method: "POST" })).status).toBe(
+    200,
+  );
+
+  const unspent = await (await issue(f.other)).json();
+  f.devices.revoke(f.device.id);
+  expect((await f.request(panel, cookie)).status).toBe(401);
+  expect((await consume(unspent.ticket)).status).toBe(401);
+});

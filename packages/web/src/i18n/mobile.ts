@@ -2,6 +2,18 @@
 export const mobile = {
   zh: {
     mobile: {
+      cliControls: {
+        connect: "连接电脑后可调整。",
+        loadingSettings: "正在读取会话设置…",
+        observe: "只读查看中；接管后才能调整模型和权限。",
+        recoverHistory: "恢复会话记录后可调整。",
+        switchingModel: "正在切换模型，等待电脑确认…",
+        switchingPermission: "正在切换权限，等待电脑确认…",
+        loadingHistory: "正在读取会话记录…",
+        pendingApprovals: "先处理待确认的操作，再调整模型或权限。",
+        activeTask: "任务完成或停止后可调整模型和权限。",
+        queued: "有 {queued} 条排队消息，执行完或取消后可调整。",
+      },
       historyRecovery: {
         loadingProgress: "正在核对会话记录… {percent}%",
         detailUnavailable: "记录已更新或暂时不可用，请重新载入当前会话。",
@@ -212,6 +224,19 @@ export const mobile = {
   },
   en: {
     mobile: {
+      cliControls: {
+        connect: "Connect to the computer to change settings.",
+        loadingSettings: "Loading session settings…",
+        observe: "Take over the session to change its model or permissions.",
+        recoverHistory: "Recover session history to change settings.",
+        switchingModel: "Waiting for the computer to confirm the model change…",
+        switchingPermission: "Waiting for the computer to confirm the permission change…",
+        loadingHistory: "Loading session history…",
+        pendingApprovals: "Handle pending approvals to change the model or permissions.",
+        activeTask: "Complete or stop the task to change the model or permissions.",
+        queued:
+          "Wait for queued messages to finish or cancel them to change settings. Queued messages: {queued}.",
+      },
       historyRecovery: {
         loadingProgress: "Verifying conversation history… {percent}%",
         detailUnavailable:

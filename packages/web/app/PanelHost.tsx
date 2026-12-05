@@ -20,6 +20,12 @@ import { currentResolvedTheme } from "./theme.js";
 import "./panel-host.css";
 
 const ROOT = "/api/v1/panels/runtime";
+const PHONE_UNAVAILABLE_METHODS = new Set([
+  "external.open",
+  "resources.recordAudio",
+  "resources.recordVideo",
+  "resources.recordVideo.capabilities",
+]);
 interface PreparedPanel {
   instanceId: string;
   src: string;
@@ -55,6 +61,8 @@ export interface PanelHostProps {
   panel: ManagedPanel;
   sessionId?: string;
   busy: boolean;
+  locale?: "zh-CN" | "en-US";
+  embeddedOnPhone?: boolean;
   /** A retained guest keeps running while its workbench page is hidden. */
   active?: boolean;
   onClose: () => void;
@@ -170,6 +178,8 @@ export function PanelHost({
   panel,
   sessionId,
   busy,
+  locale = "zh-CN",
+  embeddedOnPhone = false,
   active = true,
   onClose,
   onAuthLost,
@@ -353,7 +363,9 @@ export function PanelHost({
         ...(Array.isArray(context.availableMethods)
           ? {
               availableMethods: context.availableMethods.filter(
-                (method) => method !== "resources.recordVideo" || capture.camera || capture.screen,
+                (method) =>
+                  !(embeddedOnPhone && PHONE_UNAVAILABLE_METHODS.has(method)) &&
+                  (method !== "resources.recordVideo" || capture.camera || capture.screen),
               ),
             }
           : {}),
@@ -675,6 +687,17 @@ export function PanelHost({
         reply(child, requestId, undefined, "面板方法无效。");
         return;
       }
+      if (embeddedOnPhone && PHONE_UNAVAILABLE_METHODS.has(data.method)) {
+        reply(
+          child,
+          requestId,
+          undefined,
+          locale === "en-US"
+            ? "This operation is unavailable in the phone Panel view."
+            : "手机面板不支持此操作。",
+        );
+        return;
+      }
       let payload: string;
       try {
         payload = JSON.stringify({ method: data.method, params: data.params });
@@ -940,7 +963,7 @@ export function PanelHost({
         revision: panel.revision,
         ...(sessionId ? { sessionId } : {}),
         theme: currentResolvedTheme(),
-        locale: "zh-CN",
+        locale,
       }),
       signal: prepareController.signal,
     })
@@ -1001,7 +1024,7 @@ export function PanelHost({
       callbacks.current.onDirtyChange?.(false);
       if (frameLifecycle.current === lifecycle) frameLifecycle.current = undefined;
     };
-  }, [panel.id, panel.revision, sessionId, reload]);
+  }, [panel.id, panel.revision, sessionId, reload, locale, embeddedOnPhone]);
 
   React.useEffect(() => {
     if (!prepared || !frame.current?.contentWindow) return;
@@ -1027,8 +1050,10 @@ export function PanelHost({
     >
       <header className="panel-host-heading">
         <div>
-          <h1>{panel.title["zh-CN"] || panel.title.default}</h1>
-          <p>v{panel.version} · 运行于当前工作区</p>
+          <h1>{(locale === "zh-CN" && panel.title["zh-CN"]) || panel.title.default}</h1>
+          <p>
+            v{panel.version} · {locale === "en-US" ? "Runs in this workspace" : "运行于当前工作区"}
+          </p>
         </div>
         <div className="panel-host-heading-actions">
           <button
@@ -1036,15 +1061,17 @@ export function PanelHost({
             onClick={() => {
               if (
                 window.confirm(
-                  "重新加载会丢失未保存的面板内容，并中止与当前面板关联的 AI 任务。确定继续？",
+                  locale === "en-US"
+                    ? "Reloading discards unsaved Panel changes and stops its AI tasks. Reload?"
+                    : "重新加载会丢失未保存的面板内容，并中止与当前面板关联的 AI 任务。确定继续？",
                 )
               )
                 setReload((value) => value + 1);
             }}
           >
-            重新加载
+            {locale === "en-US" ? "Reload" : "重新加载"}
           </button>
-          <button onClick={onClose}>返回面板</button>
+          <button onClick={onClose}>{locale === "en-US" ? "Back to Panels" : "返回面板"}</button>
         </div>
       </header>
       <div className="panel-host-status">

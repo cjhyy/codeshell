@@ -496,6 +496,16 @@ export class RemoteHostManager extends EventEmitter {
         // Match the route family exactly ("/mobile", "/mobile/…", "/mobile?…",
         // "/mobile#…") — NOT a sibling like "/mobilexyz", which falls to 404.
         if (req.url && /^\/mobile(?:[/?#]|$)/.test(req.url)) {
+          if (
+            pathname === "/mobile/" &&
+            new URL(req.url, "http://localhost").searchParams.has("phonePanels")
+          ) {
+            res.setHeader(
+              "permissions-policy",
+              "camera=(), microphone=(), geolocation=(), display-capture=(), usb=(), serial=(), payment=()",
+            );
+            res.setHeader("referrer-policy", "no-referrer");
+          }
           serveMobile(req, res, {
             rootDir: this.mobileRootDir,
             devUrl: publicAccess ? undefined : this.mobileDevUrl,
