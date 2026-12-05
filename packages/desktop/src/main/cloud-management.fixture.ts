@@ -25,8 +25,13 @@ assert.equal(process.env.NODE_ENV, "test");
 assert.ok(process.env.CODE_SHELL_TEST_HOME?.startsWith(`${process.env.HOME}/`));
 const { CloudAccountManager } = await import("./cloud-account-manager.js");
 const { CloudManagementManager } = await import("./cloud-management-manager.js");
-const { cloudManagementRequest, cloudProject, managedCloudGrant, managedCloudPartition } =
-  await import("./cloud-management-contract.js");
+const {
+  cloudManagementHostRequest,
+  cloudManagementRequest,
+  cloudProject,
+  managedCloudGrant,
+  managedCloudPartition,
+} = await import("./cloud-management-contract.js");
 const { CloudManagementHttpError } = await import("./cloud-management-http.js");
 const token = () => randomBytes(32).toString("base64url");
 const accountOrigin = "https://account.example",
@@ -207,6 +212,23 @@ const scenario = process.argv[2];
 try {
   if (scenario === "contract") {
     assert.deepEqual(cloudManagementRequest(request), request);
+    const fork = {
+      ...request,
+      action: "forkTask",
+      taskId: randomUUID(),
+      prompt: "Run the test suite",
+      context: "Owned fixture",
+      repository: "fixture/workspace",
+      fork: {
+        ref: "refs/heads/fixture",
+        commit: "a".repeat(40),
+        sourceRange: { sessionId: "session-1", fromEventId: "e1", toEventId: "e2" },
+        sourceEventCount: 2,
+      },
+    };
+    assert.throws(() => cloudManagementRequest(fork));
+    assert.deepEqual(cloudManagementHostRequest(fork), fork);
+    assert.throws(() => cloudManagementHostRequest({ ...fork, projectId }));
     for (const bad of [
       { ...request, path: "/global" },
       { ...request, cloudOrigin: "http://127.0.0.1" },

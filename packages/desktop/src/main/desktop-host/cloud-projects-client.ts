@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import {
-  cloudManagementRequest,
+  cloudManagementHostRequest,
   managedCloudGrant,
   managedCloudPartition,
-  type CloudManagementRequest,
-  type CloudManagementResult,
+  type CloudManagementHostRequest,
+  type CloudManagementHostResult,
 } from "@cjhyy/code-shell-server/account";
 import type { NativeCloudAccount } from "./cloud-client.js";
 import type { ManagedCloudWindows } from "../cloud-management-manager.js";
@@ -16,7 +16,7 @@ type Dependencies = {
   requireFeature(): void;
   onFeatureChange(listener: () => void): () => void;
 };
-type ProjectFlow = { input: CloudManagementRequest; current(): void };
+type ProjectFlow = { input: CloudManagementHostRequest; current(): void };
 export class NativeCloudProjects {
   private readonly flows = new Map<string, ProjectFlow>();
   private readonly partitions = new Map<string, { closing?: Promise<void> }>();
@@ -30,9 +30,9 @@ export class NativeCloudProjects {
     raw: unknown,
     authorized: () => boolean,
     document?: AbortSignal,
-  ): Promise<CloudManagementResult> {
+  ): Promise<CloudManagementHostResult> {
     if (this.closing) throw Error("云端管理正在关闭。");
-    const input = cloudManagementRequest(raw),
+    const input = cloudManagementHostRequest(raw),
       lease = this.deps.account.captureRootAccount(
         input.accountOrigin,
         input.accountId,
@@ -64,7 +64,7 @@ export class NativeCloudProjects {
     const flow = randomUUID();
     this.flows.set(flow, { input, current });
     try {
-      const result = await this.peer().call<CloudManagementResult>(
+      const result = await this.peer().call<CloudManagementHostResult>(
         "projects/manage",
         { flow, input },
         signal,
