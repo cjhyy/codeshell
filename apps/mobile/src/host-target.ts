@@ -1,6 +1,7 @@
 export interface HostTarget {
   origin: string;
   pairingToken?: string;
+  accountRelay?: { ticket?: string };
 }
 
 function allowsLocalHttp(host: string): boolean {
@@ -20,17 +21,26 @@ function allowsLocalHttp(host: string): boolean {
 /** Accept the Host's pairing URL, its mobile entry, or its bare origin. */
 export function parseHostInput(input: string): HostTarget | null {
   const text = input.trim();
-  if (text.length > 2048 || !/^https?:\/\//i.test(text) || /[\\\s\u0000-\u001f\u007f#]/u.test(text))
+  if (text.length > 2048 || !/^https?:\/\//i.test(text) || /[\\\s\u0000-\u001f\u007f]/u.test(text))
     return null;
   try {
     const url = new URL(text);
     if (
       url.username ||
       url.password ||
-      (url.protocol === "http:" && !allowsLocalHttp(url.hostname)) ||
-      !["/", "/mobile", "/mobile/"].includes(url.pathname)
+      (url.protocol === "http:" && !allowsLocalHttp(url.hostname))
     )
       return null;
+    if (url.pathname === "/__relay/claim/native" && url.protocol === "https:" && !url.search) {
+      const ticket = url.hash.slice(1);
+      if (
+        /^[A-Za-z0-9_-]{43}$/.test(ticket) &&
+        text === `${url.origin}/__relay/claim/native#${ticket}`
+      ) {
+        return { origin: url.origin, accountRelay: { ticket } };
+      }
+    }
+    if (text.includes("#") || !["/", "/mobile", "/mobile/"].includes(url.pathname)) return null;
     const params = Array.from(url.searchParams.entries());
     if (!params.length) return { origin: url.origin };
     const [name, token] = params[0];

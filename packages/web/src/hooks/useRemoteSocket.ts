@@ -223,7 +223,14 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
       // A proactive renewal keeps the old socket usable until its replacement
       // credential is ready. Reconnection then uses the existing read-only resync.
       if (wsRef.current) retire(wsRef.current, false);
-      const ws = new WebSocket(hostWebSocketUrl());
+      let ws: WebSocket;
+      try {
+        const url = hostWebSocketUrl();
+        ws = remotePlatform().openWebSocket?.(url) ?? new WebSocket(url);
+      } catch {
+        scheduleReconnect();
+        return;
+      }
       let pairingFallback: { token: string; name: string; secretHash: string } | undefined;
       const clearPairingUrl = () => remotePlatform().clearPairingToken();
       wsRef.current = ws;

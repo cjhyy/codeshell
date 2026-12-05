@@ -1,4 +1,5 @@
 import { deviceStore } from "./storage.js";
+import { remotePlatform } from "./platform.js";
 import { generateSecret } from "./deviceCredential.js";
 
 import {
@@ -35,7 +36,10 @@ export async function loadAccountRelayCredential(
   signal: AbortSignal,
   options: { renew?: boolean; expectedAccount?: boolean } = {},
 ): Promise<AccountRelayCredential | undefined> {
-  const result = await accountRelayBootstrap(signal, options.renew, options.expectedAccount);
+  const native = remotePlatform().nativeAccountRelay;
+  const result = native
+    ? await native.load(signal, options.renew ?? false)
+    : await accountRelayBootstrap(signal, options.renew, options.expectedAccount);
   if (result.kind === "ready") return result.credential;
   if (result.kind === "legacy") return;
   if (result.kind === "expired")
@@ -48,6 +52,8 @@ export async function loadAccountRelayCredential(
 
 export async function endAccountRelaySession(): Promise<void> {
   account = undefined;
+  const native = remotePlatform().nativeAccountRelay;
+  if (native) return native.logout();
   try {
     await fetch("/api/v1/relay/session/logout", {
       method: "POST",
