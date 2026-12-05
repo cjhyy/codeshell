@@ -1,3 +1,4 @@
+export { isExecutionEventQuery } from "./execution-events.js";
 export { ModelTraceStore, DEFAULT_MODEL_TRACE_CONFIG } from "./store.js";
 export { MODEL_TRACE_CALL_TYPES, isModelTraceCallType } from "./classification.js";
 export {
@@ -21,6 +22,9 @@ export type {
   ModelTraceListQuery,
   ModelTracePage,
   ModelTraceSessionSummary,
+  ExecutionEventQuery,
+  ExecutionEventSummary,
+  ExecutionEventPage,
   ModelTraceSessionPage,
   ModelTraceEvent,
   ModelTraceEventInput,

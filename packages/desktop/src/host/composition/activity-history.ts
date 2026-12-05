@@ -105,6 +105,7 @@ export function hostedActivityHistory(
       },
       "trace/list": (query) => worker.list(query),
       "trace/sessions": (query) => worker.sessions(query),
+      "trace/executionEvents": (query) => worker.executionEvents(query),
       "trace/get": (id) => worker.get(id),
       "trace/config": () => worker.getConfig(),
       "trace/setConfig": (patch, grant) => worker.setConfig(patch, grant.permit),

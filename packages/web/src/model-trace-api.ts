@@ -3,6 +3,8 @@ import type {
   ModelTraceEvent,
   ModelTraceListQuery,
   ModelTracePage,
+  ExecutionEventPage,
+  ExecutionEventQuery,
   ModelTraceSessionPage,
   ModelTraceRecord,
 } from "@cjhyy/code-shell-core/internal";
@@ -15,6 +17,8 @@ export type {
   ModelTraceListQuery,
   ModelTraceOutput,
   ModelTracePage,
+  ExecutionEventPage,
+  ExecutionEventQuery,
   ModelTraceSessionPage,
   ModelTraceRecord,
   ModelTraceStatus,
@@ -27,6 +31,7 @@ type RemoteModelTraceQuery = Omit<ModelTraceListQuery, "workspacePath" | "worksp
 export interface RemoteModelTraceApi {
   list(query?: RemoteModelTraceQuery): Promise<ModelTracePage>;
   sessions(query?: RemoteModelTraceQuery): Promise<ModelTraceSessionPage>;
+  executionEvents(query?: ExecutionEventQuery): Promise<ExecutionEventPage>;
   get(id: string): Promise<{ record: ModelTraceRecord; events: ModelTraceEvent[] } | null>;
   getConfig(): Promise<ModelTraceConfig>;
 }
@@ -52,6 +57,11 @@ export function createRemoteModelTraceApi(options: {
       return (await options.request(
         `/api/v1/model-traces/sessions${querySuffix(query)}`,
       )) as ModelTraceSessionPage;
+    },
+    async executionEvents(query = {}) {
+      return (await options.request(
+        `/api/v1/model-traces/executions/events${querySuffix(query)}`,
+      )) as ExecutionEventPage;
     },
     async get(id) {
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new Error("Invalid model trace id");
