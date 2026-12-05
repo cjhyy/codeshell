@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
-import { createServer, type Server } from "node:http";
+import { createServer, request as httpRequest, type Server } from "node:http";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import { createDesktopWebApi, type DesktopWebApiOptions } from "./http-api.js";
 import { RemoteHostManager } from "../mobile-remote/remote-host-manager.js";
 import { TrustedDeviceStore } from "../mobile-remote/trusted-device-store.js";
 import { AccessPasscode } from "../mobile-remote/access-passcode.js";
+import type { AccountRelayAccessProvider } from "../mobile-remote/account-relay-access.js";
 
 // This suite boots a native server. Renderer suites share Bun's process and
 // may have installed a mini DOM; preserve the production SDK browser guard.
@@ -160,6 +161,13 @@ async function fixture(overrides: Partial<DesktopWebApiOptions> = {}) {
     restart: async () => {
       await host.stop();
       started = await host.start({ host: "127.0.0.1", port: 0 });
+    },
+    startRelay: async (origin: string, provider: AccountRelayAccessProvider) => {
+      await host.stop();
+      host.setAccountRelayAccess(provider);
+      started = await host.start({ host: "127.0.0.1", port: 0, mode: "relay" });
+      host.setPublicBaseUrl(origin);
+      return started;
     },
   };
 }
@@ -768,4 +776,176 @@ test("Desktop model history resolves related Panel scopes per paired device and 
   ).toEqual(["worktree-call"]);
   f.devices.revoke(f.device.id);
   expect((await f.request("/api/v1/model-traces", cookie)).status).toBe(401);
+});
+
+test("phone Panel entry is one-use, fixed to one workspace and revoked with its device", async () => {
+  let now = 10_000;
+  const f = await fixture({
+    now: () => now,
+    handleExtra(request, response, context) {
+      if (!request.url?.startsWith("/api/v1/panels")) return false;
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ workspace: context.cwd, deviceId: context.deviceId }));
+      return true;
+    },
+  });
+  const entryPage = await f.request("/mobile/?phonePanels=en");
+  expect(entryPage.headers.get("permissions-policy")).toContain("camera=()");
+  expect((await f.request("/mobile/")).headers.has("permissions-policy")).toBe(false);
+  const root = "/api/v1/desktop/panel-entry";
+  const panel = "/api/v1/panels";
+  const post = (path: string, body: Record<string, string>, origin = f.origin()) =>
+    f.request(path, undefined, {
+      method: "POST",
+      headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const credentials = { deviceId: f.device.id, secretHash: "synthetic-pairing-secret" };
+  const issue = (workspace: string) =>
+    post(root + "?workspace=" + encodeURIComponent(workspace), credentials);
+  const consume = (ticket: string) => post(root + "/consume", { ticket });
+
+  expect((await issue("/outside-the-projects")).status).toBe(403);
+  expect((await post(root, { ...credentials, secretHash: "invalid" })).status).toBe(401);
+  const expired = await (await issue(f.other)).json();
+  now += 30_001;
+  expect((await consume(expired.ticket)).status).toBe(401);
+
+  const issued = await issue(f.other);
+  expect(issued.status).toBe(200);
+  expect(issued.headers.has("set-cookie")).toBe(false);
+  const { ticket } = await issued.json();
+  expect((await post(root + "/consume", { ticket }, "http://different.invalid")).status).toBe(403);
+  const outcomes = await Promise.all([consume(ticket), consume(ticket)]);
+  expect(outcomes.map((reply) => reply.status).sort()).toEqual([200, 401]);
+  const consumed = outcomes.find((reply) => reply.status === 200)!;
+  expect(consumed.headers.get("set-cookie")).toContain("HttpOnly");
+  const cookie = consumed.headers.get("set-cookie")!.split(";", 1)[0]!;
+  expect(await (await f.request(panel, cookie)).json()).toEqual({
+    workspace: f.other,
+    deviceId: f.device.id,
+  });
+  expect((await f.request(panel + "?workspace=" + encodeURIComponent(f.cwd), cookie)).status).toBe(
+    403,
+  );
+  expect((await f.request(panel + "/install", cookie, { method: "POST" })).status).toBe(403);
+  expect((await f.request("/api/v1/environment", cookie)).status).toBe(403);
+  expect((await f.request(panel + "/runtime/prepare", cookie, { method: "POST" })).status).toBe(
+    200,
+  );
+
+  const unspent = await (await issue(f.other)).json();
+  f.devices.revoke(f.device.id);
+  expect((await f.request(panel, cookie)).status).toBe(401);
+  expect((await consume(unspent.ticket)).status).toBe(401);
+});
+
+test("native relay opens Panels with a one-use Host ticket and a workspace-scoped cookie", async () => {
+  const f = await fixture({
+    resolveWorkspace(input) {
+      return input === workspace ? workspace : undefined;
+    },
+    handleExtra(request, response, context) {
+      if (request.url?.split("?", 1)[0] !== "/api/v1/panels") return false;
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ workspace: context.cwd, panels: [] }));
+      return true;
+    },
+  });
+  const workspace = f.other;
+  const origin = "https://phone-panel.example";
+  const { port } = await f.startRelay(origin, {
+    hostId: "fixture-host",
+    environmentId: "fixture-environment",
+    listProjects: async () => [],
+    redeem: async () => ({
+      authorizationKind: "passkey-remote",
+      clientKind: "native-app",
+      sourceKind: "browser",
+      authorizationId: "fixture-phone-authorization",
+      accountId: "fixture-account",
+      rootSessionId: "fixture-root",
+      hostId: "fixture-host",
+      environmentId: "fixture-environment",
+      leaseId: "fixture-lease",
+      expiresAt: Date.now() + 60_000,
+    }),
+  });
+  const visit = (
+    pathname: string,
+    headers: Record<string, string> = {},
+    body?: Record<string, string>,
+  ) =>
+    new Promise<{ status: number; headers: import("node:http").IncomingHttpHeaders; body: string }>(
+      (resolve, reject) => {
+        const request = httpRequest(
+          {
+            hostname: "127.0.0.1",
+            port,
+            path: pathname,
+            method: body ? "POST" : "GET",
+            headers: {
+              Host: new URL(origin).host,
+              Origin: origin,
+              ...headers,
+              ...(body ? { "content-type": "application/json" } : {}),
+            },
+          },
+          (response) => {
+            response.setEncoding("utf8");
+            let text = "";
+            response.on("data", (chunk) => (text += chunk));
+            response.on("error", reject);
+            response.on("end", () =>
+              resolve({ status: response.statusCode!, headers: response.headers, body: text }),
+            );
+          },
+        );
+        request.on("error", reject);
+        request.end(body && JSON.stringify(body));
+      },
+    );
+
+  const redemption = await visit("/api/v1/relay/session/native", {}, { handoff: "R".repeat(43) });
+  expect(redemption.status).toBe(200);
+  const { hostAccessToken, deviceId, secretHash } = JSON.parse(redemption.body);
+  const nativeHeaders = { "x-codeshell-host-access": hostAccessToken };
+  const issued = await visit(
+    "/api/v1/desktop/panel-entry?workspace=" + encodeURIComponent(workspace),
+    nativeHeaders,
+    { deviceId, secretHash },
+  );
+  expect(issued.status).toBe(200);
+  const { ticket } = JSON.parse(issued.body);
+  expect(issued.headers["x-codeshell-panel-entry"]).toEqual(ticket);
+  expect(issued.headers["set-cookie"]).toBeUndefined();
+  const page = "/mobile/?phonePanels=en";
+  const launchHeaders = { "x-codeshell-panel-entry": ticket };
+  expect(
+    (await visit("/api/v1/desktop/panel-entry/consume", nativeHeaders, { ticket })).status,
+  ).toBe(401);
+  expect((await visit("/mobile/?phonePanels=en&extra=1", launchHeaders)).status).not.toBe(200);
+  expect(
+    (await visit(page, { ...launchHeaders, Origin: "https://wrong.example" })).status,
+  ).not.toBe(200);
+
+  const opened = await visit(page, launchHeaders);
+  expect(opened.status).toBe(200);
+  expect(opened.headers["x-codeshell-panel-opened"]).toBe("1");
+  expect(opened.headers["set-cookie"]?.[0]).toContain(
+    "HttpOnly; SameSite=Strict; Max-Age=600; Secure",
+  );
+  expect(opened.body).not.toContain(hostAccessToken);
+  expect(opened.body).not.toContain(secretHash);
+  const cookie = { Cookie: opened.headers["set-cookie"]![0]!.split(";", 1)[0]! };
+  expect((await visit(page, launchHeaders)).headers["x-codeshell-panel-opened"]).toBeUndefined();
+  expect((await visit(page, cookie)).status).toBe(200);
+  expect(JSON.parse((await visit("/api/v1/panels", cookie)).body).workspace).toBe(workspace);
+  expect(
+    (await visit("/api/v1/panels?workspace=" + encodeURIComponent(f.cwd), cookie)).status,
+  ).toBe(403);
+  expect((await visit("/api/v1/environment", cookie)).status).toBe(401);
+
+  expect((await visit("/api/v1/relay/session/native/logout", nativeHeaders, {})).status).toBe(200);
+  expect((await visit("/api/v1/panels", cookie)).status).toBe(401);
 });
