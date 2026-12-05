@@ -12,6 +12,7 @@ import { legacyProjectAuthority, type CloudAccountAuthority } from "./control-au
 import { resolveSafe } from "../mobile-remote/mobile-static.js";
 import { contentTypeFor } from "../static-files.js";
 import { createDockerProjectProvider, resolveProjectRuntimeLimits } from "./docker-provider.js";
+import { OneShotTasks, type OneShotTaskConfig } from "./one-shot.js";
 import { ProjectManager } from "./manager.js";
 import { createProjectRuntimeProxy } from "./proxy.js";
 import { ProjectRegistry, ProjectRegistryError } from "./registry.js";
@@ -25,6 +26,7 @@ export interface ProjectControlServerOptions {
   remoteLink?: RemoteLinkConfiguration;
   staticRootDir?: string;
   runtimeImage?: string;
+  oneShotTasks?: OneShotTaskConfig;
   /** Trusted operator configuration, never accepted from project requests. */
   runtimeSeccompProfile?: string;
   /** Administrator-owned runtime resources; project requests cannot override these. */
@@ -126,9 +128,19 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
   let provider: ProjectRuntimeProvider | undefined;
   let server: ReturnType<typeof createServer> | undefined;
   let shuttingDown = false;
+  let tasks: OneShotTasks | undefined;
   try {
+    if (options.oneShotTasks) {
+      tasks = new OneShotTasks(
+        join(options.dataDir, "one-shot-tasks"),
+        registry.installationId,
+        options.oneShotTasks,
+      );
+      await tasks.recover();
+    }
     const onRevoke = (sessionId: string, ownerId?: string) => {
       if (shuttingDown) return;
+      tasks?.revoke(ownerId);
       void proxy?.revokeOwner(sessionId).catch(async () => {
         if (shuttingDown) return;
         // Transports are already closed. If inner revocation fails, terminate
@@ -249,6 +261,37 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
         json(response, 200, describeEnvironment(registry.installationId, "project-host"));
         return;
       }
+      const taskRoute = /^\/api\/v1\/one-shot-tasks\/([^/]+)(\/cancel)?$/.exec(pathname);
+      if ((taskRoute || pathname === "/api/v1/one-shot-tasks") && tasks) {
+        if (url.search) throw new ProjectRegistryError(400, "Unexpected task query");
+        if (!auth.isOriginAllowed(request))
+          throw new ProjectRegistryError(403, "Invalid request origin");
+        const session = await auth.authenticate(request);
+        if (!session) throw new ProjectRegistryError(401, "Sign in first");
+        await auth.revalidate(session);
+        const owner = "kind" in session ? session.ownerId : session.username;
+        if (request.method === "GET" && !taskRoute) {
+          json(response, 200, { tasks: await tasks.list(owner) });
+          return;
+        }
+        if (!taskRoute) throw new ProjectRegistryError(405, "Invalid task method");
+        const id = taskRoute[1]!;
+        if (request.method === "GET" && !taskRoute[2]) {
+          json(response, 200, { task: await tasks.get(owner, id) });
+          return;
+        }
+        if (request.method === "POST" && taskRoute[2]) {
+          json(response, 200, { task: await tasks.cancel(owner, id) });
+          return;
+        }
+        if (request.method === "POST" && !taskRoute[2]) {
+          const body = await readBody(request);
+          const task = await tasks.start(owner, id, body, () => auth.revalidate(session));
+          json(response, 202, { task });
+          return;
+        }
+        throw new ProjectRegistryError(405, "Invalid task method");
+      }
       if (pathname === "/api/v1/projects" || pathname.startsWith("/api/v1/projects/")) {
         if (!auth.isOriginAllowed(request)) throw new ProjectRegistryError(403, "请求来源无效。");
         const session = await auth.authenticate(request);
@@ -261,6 +304,9 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
             runtime: "docker",
             ...availability,
             projects: projects.list(session),
+            ...(tasks?.allowed("kind" in session ? session.ownerId : session.username)
+              ? { oneShotTasks: true }
+              : {}),
           });
           return;
         }
@@ -383,7 +429,7 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
             // fallback; a real stop failure must still reject close().
             auth.close?.();
             await transport.close().catch(() => {});
-            await projects.close();
+            await Promise.all([projects.close(), tasks?.close()]);
           } finally {
             listener.closeAllConnections();
             try {
@@ -401,6 +447,7 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
     server?.closeAllConnections();
     try {
       await proxy?.close().catch(() => {});
+      await tasks?.close().catch(() => {});
       await (manager ? manager.close() : provider?.close())?.catch(() => {});
     } finally {
       registry.close();
