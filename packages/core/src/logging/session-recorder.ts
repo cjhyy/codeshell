@@ -197,6 +197,7 @@ export function getVerboseLogDir(): string {
 export function recordSessionStart(
   sid: string,
   info: {
+    runId?: string;
     task?: string;
     cwd?: string;
     model?: string;
@@ -208,6 +209,7 @@ export function recordSessionStart(
   if (!ENABLED) return;
   write(sid, "engine", {
     type: "session_start",
+    runId: info.runId,
     pid: process.pid,
     argv: redactArgv(process.argv.slice(1)),
     cwd: info.cwd,
@@ -348,11 +350,12 @@ export function recordUIEvent(
 
 export function recordSessionEnd(
   sid: string,
-  info: { reason?: string; turns?: number; cost?: unknown; durationMs?: number },
+  info: { runId?: string; reason?: string; turns?: number; cost?: unknown; durationMs?: number },
 ): void {
   if (!ENABLED) return;
   write(sid, "engine", {
     type: "session_end",
+    runId: info.runId,
     reason: info.reason,
     turns: info.turns,
     durationMs: info.durationMs,

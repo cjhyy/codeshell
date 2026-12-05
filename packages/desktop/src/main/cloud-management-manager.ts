@@ -1,7 +1,11 @@
-import type { CloudManagementRequest, CloudManagementResult } from "../shared/cloud-management.js";
+import type {
+  CloudManagementHostRequest,
+  CloudManagementHostResult,
+} from "../shared/cloud-management.js";
 import type { CloudAccountManager } from "./cloud-account-manager.js";
 import {
-  cloudManagementRequest,
+  cloudId,
+  cloudManagementHostRequest,
   cloudObject,
   cloudProject,
   cloudManagementTarget,
@@ -23,6 +27,21 @@ export interface ManagedCloudWindows {
   }): Promise<{ address: string }>;
   close(partition: string): Promise<void>;
 }
+function forkReceipt(
+  value: unknown,
+  expected: string,
+): Extract<CloudManagementHostResult, { action: "forkTask" }> {
+  const task = cloudObject(cloudObject(value).task);
+  const taskId = cloudId(task.id);
+  const state = task.state;
+  if (
+    taskId !== expected ||
+    (state !== "running" && state !== "succeeded" && state !== "failed" && state !== "cancelled")
+  )
+    throw new Error("云端返回了其他沙箱任务，请重新加载。");
+  return { action: "forkTask", taskId, state };
+}
+
 interface Entry {
   key: string;
   grant: ManagedCloudGrant;
@@ -53,7 +72,7 @@ export class CloudManagementManager {
   private now() {
     return this.deps.now?.() ?? Date.now();
   }
-  private key(input: CloudManagementRequest) {
+  private key(input: CloudManagementHostRequest) {
     return JSON.stringify([input.cloudOrigin, input.accountOrigin, input.accountId]);
   }
   private newEntry(key: string, grant: ManagedCloudGrant, signal: AbortSignal): Entry {
@@ -131,9 +150,9 @@ export class CloudManagementManager {
     if (results.some((r) => r.status === "rejected"))
       throw new Error("云端窗口清理未完成，请重试退出。");
   }
-  manage(raw: unknown, authorized: () => boolean): Promise<CloudManagementResult> {
+  manage(raw: unknown, authorized: () => boolean): Promise<CloudManagementHostResult> {
     if (this.closed) throw new Error("云端管理正在关闭。");
-    const input = cloudManagementRequest(raw);
+    const input = cloudManagementHostRequest(raw);
     if (input.action !== "logout" && input.action !== "stop") this.deps.requireFeature?.();
     const lease = this.deps.account.captureRootAccount(
       input.accountOrigin,
@@ -152,11 +171,72 @@ export class CloudManagementManager {
       .catch(() => {});
     return pending;
   }
+  private async performBrowserSandbox(
+    input: Extract<CloudManagementHostRequest, { action: "list" | "forkTask" }>,
+    lease: ReturnType<CloudAccountManager["captureRootAccount"]>,
+    alive: () => void,
+    signal: AbortSignal,
+  ): Promise<CloudManagementHostResult> {
+    const origin = input.cloudOrigin;
+    const capability = cloudObject(
+      await this.request({
+        origin,
+        path: "/api/v1/one-shot-fork/capabilities",
+        method: "GET",
+        signal,
+      }),
+    );
+    if (
+      capability.version !== 1 ||
+      capability.mode !== "sandbox-fork" ||
+      capability.cloudOrigin !== origin ||
+      capability.accountOrigin !== input.accountOrigin
+    )
+      throw new Error("云端沙箱目标无效。");
+    alive();
+    const ticket = await lease.ticket(origin, cloudId(capability.installationId));
+    alive();
+    if (input.action === "list") {
+      const response = cloudObject(
+        await this.request({
+          origin,
+          path: "/api/v1/one-shot-fork/access",
+          method: "POST",
+          body: { ticket: ticket.ticket },
+          signal,
+        }),
+      );
+      alive();
+      if (response.oneShotTasks !== true) throw new Error("当前账号无法启动沙箱任务。");
+      return {
+        action: "list",
+        available: true,
+        projects: [],
+        oneShotTasks: true,
+        sandboxOnly: true,
+      };
+    }
+    const result = await this.request({
+      origin,
+      path: "/api/v1/one-shot-fork/tasks/" + input.taskId,
+      method: "POST",
+      signal,
+      body: {
+        ticket: ticket.ticket,
+        prompt: input.prompt,
+        context: input.context,
+        repository: input.repository,
+        fork: input.fork,
+      },
+    });
+    alive();
+    return forkReceipt(result, input.taskId);
+  }
   private async perform(
-    input: CloudManagementRequest,
+    input: CloudManagementHostRequest,
     key: string,
     lease: ReturnType<CloudAccountManager["captureRootAccount"]>,
-  ): Promise<CloudManagementResult> {
+  ): Promise<CloudManagementHostResult> {
     const alive = () => {
       if (this.closed) throw new Error("云端管理正在关闭。");
       lease.current();
@@ -180,15 +260,24 @@ export class CloudManagementManager {
       return { action: "logout", revoked: true };
     }
     if (!entry) {
-      const target = cloudManagementTarget(
-        await this.request({
+      let capabilities: unknown;
+      try {
+        capabilities = await this.request({
           origin: input.cloudOrigin,
           path: "/api/v1/cloud-management/capabilities",
           method: "GET",
           signal,
-        }),
-        input,
-      );
+        });
+      } catch (error) {
+        if (
+          (input.action === "list" || input.action === "forkTask") &&
+          error instanceof CloudManagementHttpError &&
+          [403, 404].includes(error.status)
+        )
+          return this.performBrowserSandbox(input, lease, alive, signal);
+        throw error;
+      }
+      const target = cloudManagementTarget(capabilities, input);
       alive();
       const ticket = await lease.ticket(target.cloudOrigin, target.installationId);
       alive();
@@ -226,7 +315,9 @@ export class CloudManagementManager {
     const path =
       input.action === "list" || input.action === "create"
         ? "/api/v1/projects"
-        : `/api/v1/projects/${input.projectId}/${input.action}`;
+        : input.action === "forkTask"
+          ? `/api/v1/one-shot-tasks/${input.taskId}`
+          : `/api/v1/projects/${input.projectId}/${input.action}`;
     try {
       const value = cloudObject(
         await this.request({
@@ -236,7 +327,19 @@ export class CloudManagementManager {
           token: entry.grant.token,
           ...(input.action === "list"
             ? {}
-            : { body: input.action === "create" ? { name: input.name } : {} }),
+            : {
+                body:
+                  input.action === "create"
+                    ? { name: input.name }
+                    : input.action === "forkTask"
+                      ? {
+                          prompt: input.prompt,
+                          context: input.context,
+                          repository: input.repository,
+                          fork: input.fork,
+                        }
+                      : {},
+              }),
           signal,
         }),
       );
@@ -261,8 +364,10 @@ export class CloudManagementManager {
           available: value.available,
           ...(value.error === undefined ? {} : { error: value.error as string }),
           projects,
+          ...(value.oneShotTasks === true ? { oneShotTasks: true as const } : {}),
         };
       }
+      if (input.action === "forkTask") return forkReceipt(value, input.taskId);
       const project = cloudProject(value.project);
       if (input.action !== "create" && project.id !== input.projectId)
         throw new Error("云端返回了其他项目，请重新加载。");

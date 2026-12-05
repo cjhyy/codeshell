@@ -1769,6 +1769,7 @@ export class Engine {
       this.pendingLlm = undefined;
     const {
       runId,
+      pendingRunInput,
       previousRunId,
       messages: openedMessages,
       freshImageMessage,
@@ -1909,12 +1910,7 @@ export class Engine {
       toolCtx.contextStrategy === "notes" ? new SessionContextNotes(session.transcript) : undefined;
     toolCtx.contextNotes = contextNotes;
 
-    // A host-owned time/topic boundary must be applied only after the current
-    // user message exists in the transcript (it is the exclusive end anchor),
-    // yet before this turn assembles prompts or calls the model. Doing this as
-    // a separate host query races both sides of that boundary: too early and
-    // the anchor is dead; too late and the first new-topic prompt still sees
-    // the entire old topic. Fail open to full history if summarization fails.
+    // Archive before prompt assembly, using the current input as the exclusive end anchor.
     if (options?.archiveBeforeCurrentTurn && options.clientMessageId) {
       notePromptPrefixRewrite(session.state.sessionId, "archive");
       try {
@@ -1936,7 +1932,12 @@ export class Engine {
             ...anchors,
             summary: options.archiveBeforeCurrentTurn.summary,
           });
-        } else if (!freshImageMessage && contextNotes && tryNotesRollover(contextNotes, messages)) {
+        } else if (
+          !pendingRunInput &&
+          !freshImageMessage &&
+          contextNotes &&
+          tryNotesRollover(contextNotes, messages)
+        ) {
           // The note covers its own cursor; any newer messages remain verbatim.
           this.rebaseSessionToolCache(session);
           this.compactedMessagesBySession.delete(session.state.sessionId);
@@ -1949,16 +1950,19 @@ export class Engine {
             summary: options.archiveBeforeCurrentTurn.fallbackSummary,
           });
         } else {
-          await this.archiveTurnRange(session.state.sessionId, { start: 0, end: 0 }, anchors);
+          await this.archiveTurnRange(
+            session.state.sessionId,
+            { start: 0, end: 0 },
+            anchors,
+            pendingRunInput ? runId : undefined,
+          );
         }
-        // openRunSession captured the pre-marker replay. Rebuild from the
-        // persisted marker so this very first post-boundary model call gets
-        // the archived view rather than waiting until the following turn.
+        // Rebuild from the persisted archive boundary for this run.
         messages =
           this.compactedMessagesBySession.get(session.state.sessionId) ??
           this.sessionManager
             .resumeForRun(session.state.sessionId, profile?.transcriptReplay)
-            .transcript.toMessages();
+            .transcript.toMessages(pendingRunInput ? runId : undefined);
         const archived = { before, after: estimateTokens(messages) };
         if (archived.before > archived.after) {
           options.onStream?.({
@@ -2090,11 +2094,7 @@ export class Engine {
           //    These are tiny throwaway outputs ("Wrote design doc") fired every turn;
           //    that high-frequency, low-stakes chore is exactly what aux is for.
           const auxSummaryClient = await this.resolveAuxClient(llmClient);
-          // Auto-compaction runs inside TurnLoop.manageAsync(), after the loop has
-          // initialized its run-scoped Goal tracker. The closure is wired before
-          // construction but cannot execute until turnLoop.run() starts.
-          // Assigned after the callbacks that close over it are constructed; they
-          // cannot run until turnLoop.run(), so definite assignment is intentional.
+          // Auto-compaction starts after TurnLoop initializes its Goal tracker.
           const {
             turnLoop,
             applyGoalTermination,
@@ -2132,6 +2132,10 @@ export class Engine {
             retainedContextMessages,
             runStartMessage,
           });
+          if (pendingRunInput) {
+            options?.signal?.throwIfAborted();
+            wrappedOnStream.admitRunInput(runId);
+          }
           if (this.runningSession?.runId === runId) {
             this.runningSession.ownUsage = () =>
               foldRunUsage({ promptTokens: 0, completionTokens: 0, totalTokens: 0 }, getRunUsage());
@@ -2146,8 +2150,6 @@ export class Engine {
             memoryDisabled: profile?.disableMemoryPipeline === true,
           });
 
-          // Run start → first model step: session claim, context, hooks, prompt
-          // and the initial cost-state checkpoint. One line per run.
           logger.info("engine.prep_timing", {
             sessionId: session.state.sessionId,
             totalMs: Math.round(performance.now() - prepStartedAt),
@@ -3148,6 +3150,7 @@ export class Engine {
       args;
 
     recordSessionStart(session.state.sessionId, {
+      runId: args.userMessageEventId,
       // Strip <codeshell-image> base64 payloads before they reach
       // <repo>/log/. Reader still sees the marker + byte count, just
       // not the bytes. Transcript persistence keeps the full payload.
@@ -4541,19 +4544,14 @@ export class Engine {
   }
 
   /**
-   * Archive a contiguous message window of a session into a single anchored
-   * summary, leaving everything outside the window untouched, and cache the
-   * result so a later forceCompact/resume reads the archived history. This is
-   * a generic range-archival facade over ContextManager.summarizeRange.
-   * Returns token stats before/after; equal before/after means the window was
-   * empty/unresolvable or the summary was rejected. With `anchors` the window
-   * comes from stable client-message-id anchors and the boundary is persisted
-   * (see resolveArchiveWindow); without them `range` indexes the cached list.
+   * Summarize one archived window and cache the result for later compaction or resume.
+   * Stable message anchors persist the boundary; otherwise `range` indexes the cache.
    */
   async archiveTurnRange(
     sessionId: string,
     range: { start: number; end: number },
     anchors?: ArchiveAnchors,
+    activePendingRunInput?: string,
   ): Promise<ArchiveRangeResult> {
     const effectiveSessionId = sessionId || this.lastSessionId;
     if (!effectiveSessionId) return { before: 0, after: 0, persisted: false };
@@ -4566,6 +4564,7 @@ export class Engine {
       range,
       anchors,
       anchors ? undefined : this.compactedMessagesBySession.get(effectiveSessionId),
+      activePendingRunInput,
     );
     if (!window) return unchangedArchiveStats(sourceMessages);
     const before = estimateTokens(sourceMessages);

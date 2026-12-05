@@ -459,6 +459,7 @@ for (const action of ["pause", "edit"] as const)
     const saved = new Map(PROVIDER_REGISTRY);
     let calls = 0;
     let providerCalls = 0;
+    const backgroundInput = "goal-admission-fixture-result";
     let starts = 0;
     const entered = deferred();
     const release = deferred();
@@ -490,6 +491,12 @@ for (const action of ["pause", "edit"] as const)
           return { text: "fixture", toolCalls: [], stopReason: "stop", usage };
         calls++;
         expect(action).toBe("edit");
+        expect(
+          request.messages.filter(
+            (message: { role: string; content: unknown }) =>
+              message.role === "user" && JSON.stringify(message.content).includes(backgroundInput),
+          ),
+        ).toHaveLength(1);
         expect(JSON.stringify(request)).not.toContain("OLD_GOAL_OBJECTIVE_SENTINEL");
         expect(engine.getGoal("wake-held")).toMatchObject({
           objective: "latest objective",
@@ -546,7 +553,7 @@ for (const action of ["pause", "edit"] as const)
       const original = notificationQueue.enqueue(
         {
           agentId: "job",
-          description: "result",
+          description: backgroundInput,
           finalText: "done",
           status: "completed",
           enqueuedAt: 1,
@@ -606,22 +613,39 @@ for (const action of ["pause", "edit"] as const)
           phase: "terminal",
           config: { objective: "latest objective" },
         });
-      // Known boundary: startup hold already has a durable input/run identity.
-      // A retry preserves that history and creates a second injected input; fixing
-      // projections/receipts together is tracked in TODO.md, not hidden by rollback.
       const persisted = session.engine.getSessionManager().resume(session.id);
+      const raw = persisted.transcript.getEvents();
+      const attempts = raw.filter(
+        (event) => event.type === "message" && event.data.pendingRunInput,
+      );
+      const admitted = raw.filter((event) => event.type === "run_input_admitted");
+      expect(attempts).toHaveLength(action === "edit" ? 2 : 1);
+      expect(new Set(attempts.map((event) => event.id)).size).toBe(attempts.length);
+      expect(admitted.map((event) => event.data.inputEventId)).toEqual(
+        action === "edit" ? [attempts[1].id] : [],
+      );
       // Engine context (ledger snapshot, hook reminders) is history but not input.
       const injected = persisted.transcript
         .toConversationMessages()
         .filter((m) => m.role === "user");
-      expect(injected).toHaveLength(action === "edit" ? 2 : 1);
-      if (action === "edit") expect(injected[0].content).toEqual(injected[1].content);
+      expect(injected.map((message) => message.content)).toEqual(
+        action === "edit" ? [attempts[1].data.content] : [],
+      );
       const { readOutputJournal } = await import("../packages/core/src/session/output-journal.js");
       const journal = readOutputJournal(join(cwd, "sessions"), session.id);
       expect(journal.status).toBe("ok");
       const inputs = journal.frames.filter((f) => f.event.type === "session_user_message");
-      expect(inputs).toHaveLength(action === "edit" ? 2 : 1);
-      expect(new Set(inputs.map((f) => f.event.runId)).size).toBe(inputs.length);
+      expect(inputs.map((frame) => frame.event.runId)).toEqual(
+        action === "edit" ? [attempts[1].id] : [],
+      );
+      expect(
+        journal.frames.some(
+          (frame) =>
+            frame.event.type === "turn_complete" &&
+            frame.event.reason === "aborted_streaming" &&
+            frame.event.runId === attempts[0].id,
+        ),
+      ).toBe(true);
     } finally {
       release.resolve();
       await manager.closeAllAsync();

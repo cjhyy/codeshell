@@ -105,3 +105,69 @@ test("one-shot keeps the result after container deletion", async () => {
     await rm(data, { recursive: true, force: true });
   }
 });
+
+test("an accepted sandbox fork survives revocation of the initiating Desktop session", async () => {
+  const data = await mkdtemp(join(tmpdir(), "one-shot-fork-"));
+  let start!: () => void;
+  const running = new Promise<void>((resolve) => {
+    start = resolve;
+  });
+  const fork = {
+    ref: "refs/heads/topic",
+    commit: "a".repeat(40),
+    sourceRange: { sessionId: "native", fromEventId: "start", toEventId: "end" },
+    sourceEventCount: 2,
+  };
+  const service = new OneShotTasks(data, "fixture", {
+    owners: [owner],
+    image,
+    async issueModelLease(request) {
+      expect(request.source).toEqual({ ref: fork.ref, commit: fork.commit });
+      return {
+        name: "fixture",
+        token: "secret",
+        baseUrl: "https://models.invalid/v1",
+        git: {
+          url: "https://git.invalid/owner/project",
+          base: fork.ref,
+          authorization: "Bearer fixture",
+        },
+      };
+    },
+    async command(args, signal, payload) {
+      if (args[0] === "create") return "a".repeat(64);
+      if (args[0] === "start") {
+        expect(JSON.parse(payload!).fork).toEqual(fork);
+        start();
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      }
+      return "";
+    },
+  });
+  try {
+    const submission = {
+      prompt: "Continue",
+      context: "Handoff",
+      repository: "owner/project",
+      fork,
+    };
+    await service.start(owner, taskId, submission, async () => {}, "desktop-login");
+    await running;
+    service.revokeSession("desktop-login");
+    expect((await service.get(owner, taskId)).state).toBe("running");
+    await expect(
+      service.start(
+        owner,
+        taskId,
+        { ...submission, fork: { ...fork, commit: "b".repeat(40) } },
+        async () => {},
+      ),
+    ).rejects.toThrow("another request");
+    expect((await service.cancel(owner, taskId)).state).toBe("cancelled");
+  } finally {
+    await service.close();
+    await rm(data, { recursive: true, force: true });
+  }
+});

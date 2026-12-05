@@ -279,6 +279,7 @@ export type TranscriptEventType =
   // added to model context; duplicate submits replay the original EngineResult
   // instead of returning a synthetic empty response.
   | "run_result"
+  | "run_input_admitted"
   | "goal_progress"
   // User interrupted the in-flight turn (pressed Stop). Persisted so a resume
   // can rebuild the renderer's "stopped" marker — without it the interrupted
