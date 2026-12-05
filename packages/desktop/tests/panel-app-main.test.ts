@@ -623,6 +623,12 @@ async function bindBridgeGuest(guestId: number, overrides: Record<string, unknow
   );
 }
 
+async function resolveTestExternalRuntimeAuthority(sessionId: string, workspaceHint: string) {
+  expect(sessionId).toBe("session-1");
+  expect(workspaceHint).toBe("/repo");
+  return { cwd: "/repo", mainRoot: "/repo", assertStartAuthority() {} };
+}
+
 describeIsolated("PanelAppBridge", () => {
   afterEach(() => {
     panelAppElectronMock.ipcHandlers.clear();
@@ -2873,6 +2879,7 @@ describeIsolated("PanelAppBridge", () => {
           captureExternalOutputSource: captureMockOutputSource,
           ingestExternalEvent: () => undefined,
         }) as any,
+      externalRuntimeStartContext: resolveTestExternalRuntimeAuthority,
       getExternalRuntimeControl: () =>
         ({
           isCompatible: () => false,
@@ -2953,6 +2960,7 @@ describeIsolated("PanelAppBridge", () => {
           ingestExternalEvent: (sessionId: string, event: unknown) =>
             ingested.push({ sessionId, event }),
         }) as any,
+      externalRuntimeStartContext: resolveTestExternalRuntimeAuthority,
       getExternalRuntimeControl: () =>
         ({
           isCompatible: () => false,
@@ -3004,6 +3012,7 @@ describeIsolated("PanelAppBridge", () => {
           captureExternalOutputSource: captureMockOutputSource,
           ingestExternalEvent: (_sessionId: string, event: unknown) => ingested.push(event),
         }) as any,
+      externalRuntimeStartContext: resolveTestExternalRuntimeAuthority,
       getExternalRuntimeControl: () =>
         ({
           isCompatible: () => true,
@@ -3057,6 +3066,7 @@ describeIsolated("PanelAppBridge", () => {
           captureExternalOutputSource: captureMockOutputSource,
           ingestExternalEvent: () => undefined,
         }) as any,
+      externalRuntimeStartContext: resolveTestExternalRuntimeAuthority,
       getExternalRuntimeControl: () =>
         ({
           isCompatible: () => true,
