@@ -844,6 +844,10 @@ contextBridge.exposeInMainWorld("codeshell", {
       type: "compact";
       data: { before: number; after: number; strategy: string };
     }>,
+  readRunPermissionProfile: (sessionId: string) =>
+    rpc("agent/query", { type: "permission_profile", sessionId })
+      .then(rpcResult<{ data: import("@cjhyy/code-shell-core").RunPermissionProfile | null }>)
+      .then(({ data }) => data),
   configure: (params: {
     sessionId?: string;
     model?: string;
