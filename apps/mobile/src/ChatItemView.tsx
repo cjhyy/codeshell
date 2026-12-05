@@ -4,6 +4,13 @@ import type { ChatItem } from "@codeshell/web/lib/streamReducer";
 import { colors, ui } from "./theme";
 
 const TOOL_RESULT_PREVIEW = 600;
+const TOOL_OUTCOME_LABELS = {
+  completed: "完成",
+  failed: "失败",
+  denied: "未获批准",
+  skipped: "已跳过",
+  cancelled: "已取消",
+} as const;
 
 function summarizeArgs(args: Record<string, unknown> | undefined): string {
   if (!args) return "";
@@ -18,7 +25,8 @@ function summarizeArgs(args: Record<string, unknown> | undefined): string {
 function ToolCard({ item }: { item: Extract<ChatItem, { kind: "tool" }> }) {
   const [open, setOpen] = useState(false);
   const detail = item.summary || summarizeArgs(item.args);
-  const status = !item.done ? "运行中" : item.error ? "失败" : "完成";
+  const outcomeLabel = item.executionOutcome && TOOL_OUTCOME_LABELS[item.executionOutcome];
+  const status = item.done ? (outcomeLabel ?? (item.error ? "失败" : "完成")) : "运行中";
   const statusColor = !item.done ? colors.warn : item.error ? colors.err : colors.ok;
   const result = item.result ?? "";
   return (

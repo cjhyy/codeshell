@@ -1348,6 +1348,14 @@ export class TurnLoop {
         // Tool queue is created before the call, but enqueue happens only after
         // the complete LLMResponse is available below.
         const streamingQueue = new StreamingToolQueue(this.deps.toolExecutor, {
+          onSettled: (toolCallId, settlement) =>
+            this.config.onStream?.({
+              type: "tool_execution_settled",
+              toolCallId,
+              batchId: assistantMessageId,
+              ...settlement,
+            }),
+
           // Once a trusted reply tool commits the authoritative host response,
           // later sequential calls from the same model batch must not execute.
           // Concurrency-safe calls may already be running; drain still awaits
@@ -2007,15 +2015,23 @@ export class TurnLoop {
             this.sensitiveToolResultRedactions.set(result.id, transcriptResult);
           }
 
-          this.deps.transcript.appendToolResult(
-            result.id,
-            result.toolName,
-            transcriptResult,
-            result.error,
-            result.sensitive ? undefined : result.contentBlocks,
-          );
-
-          this.config.onStream?.({ type: "tool_result", result: streamResult });
+          const timing = streamingQueue.takeTiming(result.id);
+          try {
+            this.deps.transcript.appendToolResult(
+              result.id,
+              result.toolName,
+              transcriptResult,
+              result.error,
+              result.sensitive ? undefined : result.contentBlocks,
+            );
+            if (timing && !this.deps.transcript.flushFailed?.()) timing.mark("resultCommittedAt");
+            if (this.config.onStream) {
+              this.config.onStream({ type: "tool_result", result: streamResult });
+              timing?.mark("publishedAt");
+            }
+          } finally {
+            timing?.report();
+          }
         }
         // The model facade already persisted every tool_use of the response,
         // including calls the cap dropped. Close those durably so replay and
