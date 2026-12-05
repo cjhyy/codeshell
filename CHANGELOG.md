@@ -30,6 +30,15 @@ breaking.
 
 - On iOS and Android, reconnecting preserves the selected conversation. Retrying an unconfirmed send reuses its message ID, and late acknowledgements preserve later edits.
 
+### Panel source revisions
+
+| Panel | Version | Source commit |
+| --- | --- | --- |
+| `design-studio` | `0.23.0` | [`6036db38c713ed9c84591c0ec9eb547af37249bd`](https://github.com/cjhyy/codeshell-panel-apps/tree/6036db38c713ed9c84591c0ec9eb547af37249bd/apps/design-studio) |
+| `job-hunt-hq` | `5.1.0` | [`6036db38c713ed9c84591c0ec9eb547af37249bd`](https://github.com/cjhyy/codeshell-panel-apps/tree/6036db38c713ed9c84591c0ec9eb547af37249bd/apps/job-hunt-hq) |
+| `quant-lab` | `0.51.0` | [`6036db38c713ed9c84591c0ec9eb547af37249bd`](https://github.com/cjhyy/codeshell-panel-apps/tree/6036db38c713ed9c84591c0ec9eb547af37249bd/apps/quant-lab) |
+| `video-download` | `0.24.3` | [`6036db38c713ed9c84591c0ec9eb547af37249bd`](https://github.com/cjhyy/codeshell-panel-apps/tree/6036db38c713ed9c84591c0ec9eb547af37249bd/apps/video-download) |
+
 ## [0.12.0-rc.6] - 2026-12-04
 
 ### Changed

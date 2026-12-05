@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { collectReleaseChangelogErrors } from "../scripts/verify-release-versions";
 import { renderReleaseNotes } from "../scripts/release-changelog";
+import { renderReleasePanelSources } from "../scripts/release-panel-sources";
 test("release notes require an exact version heading rather than a mention or prefix", () => {
   const root = mkdtempSync(join(tmpdir(), "release-notes-"));
   try {
@@ -52,6 +54,47 @@ test("published notes include the exact release and the installation guidance fr
       "## Changes\n\n### Added\r\n- Stable features\n\n## Installation\n\nExisting instructions.\n",
     );
     expect(() => renderReleaseNotes("0.12.1", root)).toThrow("## [0.12.1]");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Panel release notes describe the committed distribution snapshot", () => {
+  const root = mkdtempSync(join(tmpdir(), "release-panel-source-"));
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+  try {
+    git("init", "--quiet");
+    const panels = ["design-studio", "job-hunt-hq", "quant-lab", "video-download"];
+    for (const id of panels) {
+      const directory = join(root, "apps", id, ".codeshell-panel");
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, "panel.json"), JSON.stringify({ id, version: "1.0.0" }));
+    }
+    git("add", "apps");
+    git(
+      "-c",
+      "user.name=Release Test",
+      "-c",
+      "user.email=release@example.test",
+      "commit",
+      "-qm",
+      "fixtures",
+    );
+    const commit = git("rev-parse", "HEAD");
+    git("update-ref", "refs/remotes/origin/main", commit);
+    writeFileSync(
+      join(root, "apps/design-studio/.codeshell-panel/panel.json"),
+      JSON.stringify({ id: "design-studio", version: "2.0.0" }),
+    );
+
+    const table = renderReleasePanelSources(root);
+    expect(table).toBe(renderReleasePanelSources(root, commit));
+    for (const id of panels) {
+      expect(table).toContain(`| \`${id}\` | \`1.0.0\` |`);
+      expect(table).toContain(`/tree/${commit}/apps/${id})`);
+    }
+    expect(table.split("\n").filter((line) => line.startsWith("| `"))).toHaveLength(4);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
