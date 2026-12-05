@@ -24,7 +24,10 @@ import type { HookContext, HookResult } from "./events.js";
 import type { HookHandler } from "./registry.js";
 import type { LLMResponse, Message, TokenUsage } from "../types.js";
 import { isSameGoalVersion, normalizeGoal, type GoalConfig } from "../goal/lifecycle.js";
-import { listRunningBackgroundWork } from "../tool-system/builtin/background-work.js";
+import {
+  listRunningBackgroundWork,
+  type BackgroundWorkItem,
+} from "../tool-system/builtin/background-work.js";
 import { scrubSecrets } from "../utils/secret-scrubber.js";
 import { auxCachedRequest, type AuxPromptCachePlan } from "../llm/aux-prompt-cache.js";
 import type { PromptCacheRequestContext } from "../llm/prompt-cache.js";
@@ -155,7 +158,8 @@ const JUDGE_SYSTEM =
   "三态语义:" +
   "(1) met:true —— 目标已完全达成。" +
   "(2) waiting:true —— 目标尚未达成,但剩下唯一要做的事就是等一个【会结束的】后台任务完成" +
-  "(如下载、视频渲染、会退出的脚本),它完成后系统会自动唤醒你继续。此时应允许停下来等。" +
+  "(如下载、视频渲染、会退出的脚本),并且已标记为【完成后自动续跑】。" +
+  "标记为【需要显式等待】的任务须由主 agent 登记 WaitBackground，不能直接停下来等。" +
   "(3) 两者皆 false —— 目标未达成,且还有你能【主动去做】的事。" +
   "blockedOnUser(met 为 true 时必须为 false):目标未达成,且剩下每一步都必须先等【用户】回应" +
   "(授权、做决定、提供凭据或信息),agent 已在对话里向用户明确提出这个请求," +
@@ -408,14 +412,17 @@ function describeWaitingTasks(
 }
 
 /** Render the running background tasks for the judge prompt. */
-function renderBackgroundTasks(
-  items: { kind: string; description: string; detectedPort?: number }[],
-): string {
+function renderBackgroundTasks(items: BackgroundWorkItem[]): string {
   if (items.length === 0) return "(无)";
   const kindLabel: Record<string, string> = {
     subagent: "后台子代理",
     job: "后台任务",
     shell: "后台命令",
+  };
+  const wakeLabel = {
+    automatic: "完成后自动续跑",
+    explicit: "需要显式等待",
+    none: "没有声明等待退出",
   };
   return items
     .map((i) => {
@@ -430,7 +437,7 @@ function renderBackgroundTasks(
       // tell the judge so it doesn't classify it as a finite task to wait on.
       const portNote =
         i.detectedPort != null ? `(在 :${i.detectedPort} 监听端口,疑似常驻服务)` : "";
-      return `- [${kindLabel[i.kind] ?? i.kind}] ${description}${portNote}`;
+      return `- [${kindLabel[i.kind] ?? i.kind}] [${wakeLabel[i.wakePolicy]}] ${description}${portNote}`;
     })
     .join("\n");
 }
@@ -532,12 +539,8 @@ export function createGoalStopHook(opts: GoalStopHookOptions): HookHandler {
       return {};
     }
 
-    // Background work is no longer a mechanical short-circuit. Instead we list
-    // what's running and let the judge decide (s-mqe0ox7n-a8d11c26 bug): a
-    // boolean "has background work" can't tell a finite download/render (→ wait
-    // for the wakeup, allow stop) from a never-ending dev server (→ judge the
-    // goal normally). The judge sees each task's kind + command and returns a
-    // three-state verdict; `waiting:true` allows the stop without pushing.
+    // Give the judge the same delivery policy used to decide whether the goal
+    // can park. A registered WaitBackground yields before this hook runs.
     const runningWork =
       typeof sessionId === "string" && sessionId.length > 0
         ? listRunningBackgroundWork(sessionId)
@@ -896,29 +899,12 @@ export function createGoalStopHook(opts: GoalStopHookOptions): HookHandler {
       return { data: { goalVerdict: { met: true, gaps: "" } } };
     }
 
-    // waiting: goal not met, but the only remaining work is a FINITE background
-    // task that will wake the session on completion. Allow the stop (no push) —
-    // forcing continueSession here is exactly the busy-loop bug. The completion
-    // notification wakes the idle session (server maybeWakeIdleSession) and the
-    // goal is re-judged on that woken turn.
-    //
-    // GUARD: only honor `waiting` when real background work is actually running.
-    // If the judge hallucinates waiting:true with an empty task list, allowing
-    // the stop would silently abandon the goal — NOTHING would ever wake the
-    // session (no notification to drain). So a baseless `waiting` falls through
-    // to not_met (continueSession), where the model is nudged to keep working.
-    //
-    // A running sub-agent or registry job (DriveAgent / video) parks on its own,
-    // whatever the judge said. Those always end and always wake the session, so
-    // a stop now only defers the next judgment to when their result arrives.
-    // The judge tends to read `waiting` as "the goal lacks nothing but this
-    // task" and returns not_met whenever more work follows it; pushing the stop
-    // back then just loops the model through no-op "still waiting" rounds and
-    // status polls until the job ends (s-mw4q76at-82b430f2). Shells are not
-    // covered: a dev server never ends, so they stay with the judge.
-    const parksOnFiniteWork = runningWork.some((w) => w.kind !== "shell");
+    // Preserve automatic delivery for legacy finite launches. Observe-only work
+    // needs an explicit WaitBackground claim, which already yields the Run.
+    const wakeableWork = runningWork.filter((work) => work.wakePolicy === "automatic");
+    const parksOnFiniteWork = wakeableWork.some((work) => work.kind !== "shell");
     const gaps = verdict.gaps.trim();
-    if ((verdict.waiting || parksOnFiniteWork) && runningWork.length > 0) {
+    if ((verdict.waiting || parksOnFiniteWork) && wakeableWork.length > 0) {
       log.info("goal_stop.waiting_on_background_task", { cat: "goal", sessionId });
       const persistFailure = persistWaiting("background");
       if (persistFailure) return persistFailure;
@@ -927,7 +913,7 @@ export function createGoalStopHook(opts: GoalStopHookOptions): HookHandler {
           goalVerdict: {
             met: false,
             gaps,
-            waitingOnBackground: describeWaitingTasks(runningWork),
+            waitingOnBackground: describeWaitingTasks(wakeableWork),
           },
         },
       };
@@ -958,12 +944,15 @@ export function createGoalStopHook(opts: GoalStopHookOptions): HookHandler {
     const nudge = gaps
       ? `继续 —— 目标尚未达成。还差:${gaps}`
       : "继续 —— 目标尚未达成,请接着完成它。";
+    const explicitWaitHint = runningWork.some((work) => work.wakePolicy === "explicit")
+      ? "\n如果下一步依赖已启动的只观察任务，使用 WaitBackground(action=list) 获取 work_ref，并显式等待需要的目标。"
+      : "";
     const result: HookResult = {
       continueSession: true,
       messages: [
         verdict.blockedOnUser
           ? `${nudge}\n先看有没有不依赖用户回应就能推进的事;确实没有的话,用一句话向用户说明需要用户做什么,然后结束本轮,不要轮询或重复同样的说明。`
-          : nudge,
+          : nudge + explicitWaitHint,
       ],
       // Structured verdict for the UI — the loop emits goal_progress(not_met)
       // with this `gaps` instead of re-running the judge.

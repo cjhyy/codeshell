@@ -77,7 +77,7 @@ export class SessionOutputHistoryRecovery {
           entry.kind === "shell" ? entry.shell.status : entry.status,
         ),
       );
-      if (active || notificationQueue.getSnapshot(sessionId).length) throw new Error("busy");
+      if (active || notificationQueue.hasPendingDelivery(sessionId)) throw new Error("busy");
     }
   }
   private authority(sessionId: string, authorized: OutputHistoryRecoveryAuthorization) {

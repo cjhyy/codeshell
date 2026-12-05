@@ -15,7 +15,11 @@ import type {
   ToolDefinition,
 } from "../types.js";
 import type { SettingsScope } from "../settings/manager.js";
-import type { ToolContext } from "../tool-system/context.js";
+import type {
+  ToolContext,
+  ToolRunYieldReason,
+  ToolRunYieldReceipt,
+} from "../tool-system/context.js";
 import { ToolExecutor } from "../tool-system/executor.js";
 import { InvestigationGuard } from "../tool-system/investigation-guard.js";
 import { TaskGuard } from "../tool-system/task-guard.js";
@@ -270,7 +274,17 @@ export function buildRunToolContext(args: {
   reportResult: (key: string, value: unknown) => void;
 }): ToolContext {
   const { options, profile, profileParams } = args;
-  const pendingRunYield = new Set<import("../tool-system/context.js").ToolRunYieldReason>();
+  const pendingRunYield = new Set<ToolRunYieldReason>();
+  let preparedPark: { origin: string; id: string; activate(): boolean } | undefined;
+  const consumeRunYield = (reason: ToolRunYieldReason): ToolRunYieldReceipt => {
+    if (!pendingRunYield.delete(reason)) return false;
+    if (reason !== "background_notification" || !preparedPark) return true;
+    const park = preparedPark;
+    preparedPark = undefined;
+    return park.origin === toolCtx.originClientMessageId && park.activate()
+      ? { waitId: park.id }
+      : false;
+  };
   // sessionId is filled in after the session bundle is resolved below
   // (the session may be cold-started or resumed). Until then this is
   // intentionally shaped as a mutable local; we treat it as immutable
@@ -302,6 +316,16 @@ export function buildRunToolContext(args: {
     setCwd(nextCwd: string) {
       toolCtx.cwd = nextCwd;
     },
+    ...(options?.prepareBackgroundPark && {
+      armBackgroundPark(request: import("../runtime/background-wait.js").BackgroundParkRequest) {
+        if (preparedPark) return;
+        const prepared = options.prepareBackgroundPark?.(request);
+        if (!prepared) return;
+        preparedPark = { origin: request.origin, id: prepared.id, activate: prepared.activate };
+        pendingRunYield.add("background_notification");
+        return prepared.id;
+      },
+    }),
     runYield: {
       // Reasons accumulate independently — a batch may both commit a host
       // reply and launch background work; the turn loop decides precedence.
@@ -312,8 +336,9 @@ export function buildRunToolContext(args: {
         return pendingRunYield.has(reason);
       },
       consume(reason) {
-        return pendingRunYield.delete(reason);
+        return !!consumeRunYield(reason);
       },
+      consumeWithReceipt: consumeRunYield,
     },
     skillAllowlist:
       options?.skillAllowlist !== undefined

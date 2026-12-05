@@ -22,7 +22,11 @@ import {
   type ExternalCliKind,
 } from "./background-jobs.js";
 import { backgroundJobHistory, type BackgroundJobUnknownReason } from "./background-job-history.js";
-import { backgroundShellManager, type BgShell } from "../../runtime/background-shell.js";
+import {
+  backgroundShellManager,
+  type BackgroundWakePolicy,
+  type BgShell,
+} from "../../runtime/background-shell.js";
 import { codeShellHome } from "../../utils/paths.js";
 
 export type BackgroundWorkKind = "subagent" | "job" | "shell";
@@ -32,6 +36,7 @@ export interface BackgroundWorkItem {
   kind: BackgroundWorkKind;
   /** Human description for the judge (sub-agent task / video prompt / shell command). */
   description: string;
+  wakePolicy: BackgroundWakePolicy;
   /**
    * For kind === "shell": a port the shell is listening on, if detected. A
    * listening port is a strong signal the shell is a long-lived service (dev
@@ -51,12 +56,18 @@ export function listRunningBackgroundWork(sessionId: string): BackgroundWorkItem
         kind: "subagent",
         id: a.agentId,
         description: a.description || a.name || a.agentType || "(background sub-agent)",
+        wakePolicy: a.observeOnly ? "explicit" : "automatic",
       });
     }
   }
 
   for (const j of backgroundJobRegistry.listRunningForSession(sessionId)) {
-    items.push({ kind: "job", id: j.jobId, description: j.description || "(background job)" });
+    items.push({
+      kind: "job",
+      id: j.jobId,
+      description: j.description || "(background job)",
+      wakePolicy: j.observeOnly ? "explicit" : "automatic",
+    });
   }
 
   for (const s of backgroundShellManager.listForSession(sessionId)) {
@@ -65,6 +76,7 @@ export function listRunningBackgroundWork(sessionId: string): BackgroundWorkItem
         kind: "shell",
         id: s.shellId,
         description: s.command,
+        wakePolicy: backgroundShellManager.wakePolicy(s.shellId, sessionId),
         ...(s.detectedPort != null ? { detectedPort: s.detectedPort } : {}),
       });
     }
@@ -74,14 +86,14 @@ export function listRunningBackgroundWork(sessionId: string): BackgroundWorkItem
 }
 
 /**
- * Running work whose completion will wake `sessionId` again: background
- * sub-agents, registry jobs and shells declared `wait_for_exit`. Services
- * (`continue` shells) are excluded — they never report back.
+ * Running work eligible to drive another automatic continuation.
  */
 export function hasWakeBearingWork(sessionId: string): boolean {
   return (
-    asyncAgentRegistry.listForSession(sessionId).some((agent) => agent.status === "running") ||
-    backgroundJobRegistry.hasRunningForSession(sessionId) ||
+    asyncAgentRegistry
+      .listForSession(sessionId)
+      .some((agent) => agent.status === "running" && !agent.observeOnly) ||
+    backgroundJobRegistry.listRunningForSession(sessionId).some((job) => !job.observeOnly) ||
     backgroundShellManager.hasExitWaitForSession(sessionId)
   );
 }

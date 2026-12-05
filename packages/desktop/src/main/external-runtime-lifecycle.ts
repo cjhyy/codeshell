@@ -627,7 +627,7 @@ export class ExternalRuntimeLifecycle {
    */
   private maybeWakeForBackgroundWork(sessionId: string): void {
     if (
-      !this.deps.backgroundWork ||
+      !this.deps.backgroundWork?.hasPending(sessionId) ||
       this.backgroundWakeups.has(sessionId) ||
       !this.mayWakeForBackgroundWork(sessionId)
     )

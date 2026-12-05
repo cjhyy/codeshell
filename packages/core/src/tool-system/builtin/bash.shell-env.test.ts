@@ -2,6 +2,7 @@ import { describe, test, expect } from "bun:test";
 import { bashTool } from "./bash.js";
 import { createOffBackend } from "../sandbox/off.js";
 import type { ToolContext } from "../context.js";
+import { backgroundWaitRef } from "../../runtime/background-wait.js";
 
 // Beta cleanup end-to-end: a project's localEnvironment.env (ctx.shellEnv)
 // actually reaches a spawned command's environment via the real Bash tool.
@@ -32,6 +33,7 @@ describe("Bash honors ctx.shellEnv (localEnvironment.env)", () => {
 
   test("background Bash passes the same Host protocol to its process manager", async () => {
     let received: Record<string, string> | undefined;
+    const workRef = backgroundWaitRef("shell", "protocol-fixture", {});
     const out = await bashTool(
       { command: "echo protocol", run_in_background: true, background_behavior: "continue" },
       ctx({
@@ -42,10 +44,16 @@ describe("Bash honors ctx.shellEnv (localEnvironment.env)", () => {
             received = input.shellEnv;
             return { ok: true, shellId: "protocol-fixture" };
           },
+          waitSnapshot(shellId: string, sessionId: string) {
+            expect(shellId).toBe("protocol-fixture");
+            expect(sessionId).toBe("workspace-protocol-test");
+            return { work_ref: workRef, status: "running" };
+          },
         } as unknown as NonNullable<ToolContext["backgroundShells"]>,
       }),
     );
     expect(text(out)).toContain("shell_id: protocol-fixture");
+    expect(text(out)).toContain(`work_ref: ${workRef}`);
     expect(received?.CODESHELL_WORKSPACE_WRITE_PROTOCOL).toBe("1");
   });
 

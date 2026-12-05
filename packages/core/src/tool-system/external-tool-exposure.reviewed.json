@@ -4,14 +4,14 @@
     "kind": "self-contained",
     "status": "excluded",
     "reason": "Can spawn another agent, so an external runtime could recurse into itself, nest approvals, and escape concurrency/budget limits (§12.5). Unlike Bash or Browser, this is not a permission question: the recursion has no owner and no budget to charge, so exposing it would need a nesting model first.",
-    "contractFingerprint": "18b26b20ecb2cc8d79b97bb9067aebfb8498bcebf352238fdc1cb005f425a5ca"
+    "contractFingerprint": "259ae29eb708b0e34db1177c4c2cc4e2ff72f286938510006af4bdaa3771d11a"
   },
   {
     "tool": "Bash",
     "kind": "self-contained",
     "status": "exposed",
     "reason": "Same argument as Read, and it is the tool where it matters most: the runtime's own shell runs under the runtime's approval policy, which the user did not configure and cannot see. Routing a shell call through ToolExecutor puts it under the user's own permission rules and the approval UI. Note this does NOT remove the runtime's own shell — it adds a governed alternative.",
-    "contractFingerprint": "c9ca9b5756420f7e8c6a9ecc70952974286400999c6dcf689a61549c79d8bf3d"
+    "contractFingerprint": "6a46197657d5cebf184fec2f936106e87863444e6af113d77158c7eb2cf1d7f3"
   },
   {
     "tool": "BashOutput",
@@ -65,7 +65,7 @@
     "kind": "self-contained",
     "status": "exposed",
     "reason": "Delegates one bounded task to an installed Codex/Claude CLI. External sessions may detach it only when the Desktop host promises to drain the completion queue and inject a continuation into the same Session; other hosts fail closed and require foreground execution. The child CLI does not inherit this host bridge, which bounds nesting at one level; the outer call still requires the normal DriveAgent approval.",
-    "contractFingerprint": "ad1e57621ac0c07bda3e60e740f2df0249cfca9f9fdcbc0a0359ebe5a3c5d8c6"
+    "contractFingerprint": "d5a9b5e9fcdad154c35dbdfc42df55eba61de451fc0f91de17f80b99f8bad9d1"
   },
   {
     "tool": "DriveAgentJobs",
