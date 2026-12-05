@@ -50,7 +50,8 @@ export {
 } from "./settings/feature-flags.js";
 export type { FeatureFlagName, FeatureFlagOverrides } from "./settings/feature-flags.js";
 export { NOOP_COLORIZER, type Colorizer } from "./colorizer.js";
-export type { ToolContext } from "./tool-system/context.js";
+export type { ToolContext, ToolVisibilityContext } from "./tool-system/context.js";
+export { enforcePathPolicyWithApproval } from "./tool-system/path-policy.js";
 // The `panels` tool-context seam. A host that drives a session outside the
 // Engine (external Agent Runtime) has to supply this itself — on the native
 // path the worker's protocol server provides it. Type-only: core owns no
@@ -187,7 +188,6 @@ export type {
   ProtocolObserver,
   ProtocolObserverHost,
 } from "./tool-system/capability-module.js";
-export type { ToolVisibilityContext } from "./tool-system/context.js";
 export type { BuiltinToolExposure } from "./tool-system/builtin/index.js";
 export { ApprovalRouter } from "./tool-system/permission.js";
 
