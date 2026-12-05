@@ -1,3 +1,4 @@
+import { settleBrowserDownload } from "@cjhyy/code-shell-web";
 /**
  * Sub-agent lifecycle events (start, background handoff, heartbeat, end,
  * background completion) plus the shared background-completion text that
@@ -227,6 +228,19 @@ export function applyBackgroundAgentCompleted(
             state: event.status === "completed" ? "returned" : "cancelled",
           }),
       };
+      break;
+    }
+  }
+  if (agentId?.startsWith("browser-download-")) {
+    for (const [index, message] of msgs.entries()) {
+      if (message.kind !== "tool" || message.toolName !== "browser_act") continue;
+      const final = settleBrowserDownload(
+        message.result,
+        agentId,
+        event.finalText ?? event.description,
+      );
+      if (!final) continue;
+      msgs[index] = { ...message, result: final, summary: final };
       break;
     }
   }

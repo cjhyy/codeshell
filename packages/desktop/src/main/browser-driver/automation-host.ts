@@ -81,6 +81,7 @@ export function releaseGuest(id: number): void {
 
 /** The action shape the worker sends (args of the __browser_action__ request). */
 export interface BrowserActionRequest {
+  activityId?: string;
   action:
     | "snapshot"
     | "click"

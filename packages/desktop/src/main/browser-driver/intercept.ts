@@ -74,6 +74,9 @@ export function parseBrowserActionLine(
         : {}),
     request: {
       action: a.action as BrowserActionRequest["action"],
+      ...(typeof a.activityId === "string" && a.activityId.length <= 256
+        ? { activityId: a.activityId }
+        : {}),
       ...(typeof a.takeoverId === "string" ? { takeoverId: a.takeoverId } : {}),
       ...(typeof a.reason === "string"
         ? { reason: a.reason as BrowserActionRequest["reason"] }

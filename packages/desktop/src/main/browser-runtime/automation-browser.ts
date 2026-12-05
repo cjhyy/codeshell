@@ -1,3 +1,4 @@
+import { recordBrowserActivity } from "./activity.js";
 import type {
   BrowserTakeoverReason,
   BrowserTakeoverReceipt,
@@ -172,6 +173,17 @@ export class AutomationBrowsers {
               return JSON.stringify({ ...snapshot, takeover: handoff.takeover });
             }
           }
+          if (job.sessionId)
+            recordBrowserActivity(
+              job.sessionId,
+              request,
+              job.lease.takeoverContents?.(),
+              reply,
+              () =>
+                !current.aborted &&
+                this.leases.get(token) === job &&
+                !browserTakeovers.waiting(token),
+            );
           return reply;
         } finally {
           current.removeEventListener("abort", cancel);

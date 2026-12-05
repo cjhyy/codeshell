@@ -24,19 +24,19 @@ const host = new CronPeer(nodeCronPort(port), (method, input, signal) => {
         visibility,
         backendKind: "in-app",
         canReveal: false,
-        bridge: {
-          ...browserActionBridge(async <T>(request): Promise<T> => {
+        // The scheduler holds its Engine at the next model boundary.
+        bridge: browserActionBridge(
+          async <T>(request): Promise<T> => {
             signal.throwIfAborted();
             if (handoff.blockedWithoutCard)
               throw new Error("Automation blocked awaiting human input");
             const reply = await host.call<T>("browser/action", request, signal);
             handoff.observe(reply);
             return reply;
-          }),
-          // The scheduler holds this active run at its next model boundary. A
-          // second interactive background watcher would wake a different Engine.
-          takeoverStatus: undefined,
-        },
+          },
+          undefined,
+          { schedulerOwnsHandoff: true },
+        ),
         show: async () => {
           throw new Error("Automation requires human input");
         },

@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import type { ToolMessage } from "../types";
-import { readBrowserTakeover } from "@cjhyy/code-shell-web";
+import { browserActivityNeedsAttention, readBrowserTakeover } from "@cjhyy/code-shell-web";
 import { BrowserTakeoverCard } from "./BrowserTakeoverCard";
 import { Lightbox } from "../chat/Lightbox";
 import { ToolCardShell } from "./ToolCardShell";
@@ -34,6 +34,14 @@ export function BrowserToolCard({ message, onSelect, selected, turnEpoch, sessio
         sessionId={sessionId}
       />
     );
+
+  if (browserActivityNeedsAttention(message.result)) {
+    return (
+      <p className="px-2 py-1 break-all text-xs" role="status">
+        {message.result}
+      </p>
+    );
+  }
 
   const preview =
     images.length > 0 ? (

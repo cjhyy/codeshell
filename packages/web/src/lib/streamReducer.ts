@@ -1,3 +1,4 @@
+import { settleBrowserDownload } from "./browser-activity.js";
 /**
  * Mobile chat reducer: folds the worker→renderer JSON-RPC stream (the SAME
  * lines the desktop renderer receives, mirrored via RemoteHostManager.
@@ -740,6 +741,18 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
                   state: status === "completed" ? "returned" : "cancelled",
                 },
               };
+            if (
+              item.kind === "tool" &&
+              item.name === "browser_act" &&
+              typeof agentId === "string"
+            ) {
+              const final = settleBrowserDownload(
+                item.result,
+                agentId,
+                event.finalText ?? event.description,
+              );
+              if (final) return { ...item, result: final, summary: final };
+            }
             return item.kind === "subagent" && item.agentId === agentId
               ? { ...item, status }
               : item;

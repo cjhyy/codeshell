@@ -1,3 +1,5 @@
+import { guestRecordForId } from "../browser-driver/active-guest.js";
+import { recordBrowserActivity } from "./activity.js";
 import {
   releaseBrowserDownloads,
   withBrowserDownloads,
@@ -385,7 +387,8 @@ export async function dispatchInteractiveBrowserRuntimeAction(
   panel: SessionPanelTabs = sessionPanelTabs,
 ): Promise<string> {
   const owner = child ? childOwner(sessionId, child) : interactiveBrowserRuntimeOwner(sessionId);
-  if (child && !activeChildOwners.has(owner)) return result(false, "TARGET_CLOSED", "child browser run has ended");
+  if (child && !activeChildOwners.has(owner))
+    return result(false, "TARGET_CLOSED", "child browser run has ended");
   if (request.action === "takeoverStatus") {
     return JSON.stringify(
       await browserTakeovers.status(
@@ -466,7 +469,23 @@ async function dispatchWithInputControl(
     // Resolve the Session's selected tab, including an ended selection, before
     // every action. Takeover must preserve target continuity like any other.
     const route = await routeAcrossSessionTabs(sessionId, request, runtime, ownerId, panel, signal);
-    if ("done" in route) return route.done;
+    if ("done" in route) {
+      const claim = builtInTabClaimBackend.status(sessionId);
+      if (claim.granted && claim.guestId !== undefined) {
+        const id = claim.guestId;
+        recordBrowserActivity(
+          sessionId,
+          request,
+          guestRecordForId(id)?.guest,
+          route.done,
+          () =>
+            !signal.aborted &&
+            !browserTakeovers.waiting(ownerId) &&
+            builtInTabClaimBackend.status(sessionId).guestId === id,
+        );
+      }
+      return route.done;
+    }
     if (signal.aborted) return stopped(request);
     leavePanel = route.leavePanel === true;
     rememberOwnTab(ownerId);
@@ -536,6 +555,19 @@ async function dispatchWithInputControl(
     // Switching to the Session's own tab leaves the panel tab only once the
     // runtime has accepted the id, so a wrong id does not drop the selection.
     if (leavePanel && succeeded(resultJson)) builtInTabClaimBackend.clearSession(sessionId);
+    if (!child) {
+      const target = lease.takeoverContents?.();
+      recordBrowserActivity(
+        sessionId,
+        request,
+        target,
+        resultJson,
+        () =>
+          !signal.aborted &&
+          !browserTakeovers.waiting(ownerId) &&
+          !builtInTabClaimBackend.status(sessionId).granted,
+      );
+    }
     return resultJson;
   } finally {
     lease.release();

@@ -273,6 +273,8 @@ export interface BrowserInspectResult {
 }
 
 export interface BrowserBridge {
+  /** Bind native display capture to a tool id without including it in the model result. */
+  forActivity?(toolCallId: string): BrowserBridge;
   /** Reattach the transport to the exact owned page, under the current Run. */
   recoverTransport?(signal: AbortSignal): Promise<boolean>;
   /** Reveal the exact task-owned browser target so the user can complete a

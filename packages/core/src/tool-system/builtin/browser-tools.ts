@@ -41,10 +41,11 @@ import type { ContentBlock } from "../../types.js";
 const NO_BROWSER = "Error: browser automation runtime is not available in this host session.";
 
 type BrowserToolContext = Pick<ToolContext, "browser" | "modelSupportsVision" | "signal"> &
-  Partial<Pick<ToolContext, "llmConfig" | "sessionId">>;
+  Partial<Pick<ToolContext, "llmConfig" | "sessionId" | "toolCallId">>;
 
 function bridge(ctx?: BrowserToolContext) {
-  return ctx?.browser;
+  const browser = ctx?.browser;
+  return ctx?.toolCallId && browser?.forActivity ? browser.forActivity(ctx.toolCallId) : browser;
 }
 
 const STALE = (ref: string) =>

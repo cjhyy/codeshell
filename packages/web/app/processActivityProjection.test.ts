@@ -207,3 +207,32 @@ test("parallel agents keep pending work live without reviving an older user's un
     true,
   ]);
 });
+
+
+test("browser activity preserves its first key and takes only the following model sentence", () => {
+  const browser = (id: string, done = true): ChatItem => ({
+    kind: "tool",
+    id,
+    name: "browser_observe",
+    done,
+  });
+  const active = projectProcessActivity([browser("one", false)])[0];
+  const projected = projectProcessActivity([
+    browser("one"),
+    browser("two"),
+    assistant("reply", "Checked the page. Next step."),
+  ]);
+  expect(projected[0]).toMatchObject({
+    kind: "browser-activity",
+    id: active.id,
+    summary: "Checked the page.",
+    items: [{ id: "one" }, { id: "two" }],
+  });
+  expect(projected[1].kind).toBe("answer");
+  const separated = projectProcessActivity([browser("one"), tool("middle"), browser("two")]);
+  expect(separated.map((item) => item.kind)).toEqual([
+    "browser-activity",
+    "process",
+    "browser-activity",
+  ]);
+});

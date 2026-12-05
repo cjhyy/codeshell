@@ -11,6 +11,7 @@ import {
 import type { WorkbenchController } from "./workbench-types.js";
 import { AnswerContent } from "./AnswerContent.js";
 import { MessageContent, subagentStatusLabel } from "./MessageContent.js";
+import { BrowserActivity } from "./BrowserActivity.js";
 import { ProcessActivity } from "./ProcessActivity.js";
 import { projectProcessActivity } from "./processActivityProjection.js";
 import { ToolActivity } from "./ToolActivity.js";
@@ -116,6 +117,12 @@ function TranscriptItems({
             return (
               <div key={item.id} className="msg assistant">
                 <AnswerContent items={item.items} partial={item.partial} pending={item.pending} />
+              </div>
+            );
+          case "browser-activity":
+            return (
+              <div key={item.id} className="msg tool">
+                <BrowserActivity group={item} detailScope={scope} running={false} />
               </div>
             );
           case "process":

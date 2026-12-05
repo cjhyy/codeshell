@@ -1,3 +1,4 @@
+import { browserActivityNeedsAttention } from "../src/lib/browser-activity.js";
 import {
   readBrowserTakeover,
   takeoverReasons,
@@ -390,6 +391,13 @@ export const ToolMessage = React.memo(function ToolMessage({
         <div className="message-tool-summary">{handoff.url}</div>
       </section>
     );
+  if (item.name === "browser_act" && browserActivityNeedsAttention(item.result))
+    return (
+      <p className="message-tool-summary" role="status">
+        {item.result}
+      </p>
+    );
+
   const summary = toolDisplaySummary(item);
   const status = item.done ? (item.error ? "失败" : "已完成") : running ? "执行中" : "未完成";
   return (

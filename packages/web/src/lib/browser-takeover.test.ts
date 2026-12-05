@@ -24,7 +24,7 @@ test.each(["browser_act", "browser_observe"])(
     });
     s = reduceStream(s, { type: "tool_result", result: { id: "handoff-tool", result: text } });
     expect(s.items[0]).toMatchObject({ kind: "tool", browserTakeover: receipt });
-    expect(projectProcessActivity(s.items)[0].kind).toBe("tool");
+    expect(projectProcessActivity(s.items)[0].kind).toBe("browser-activity");
     s = reduceStream(s, {
       type: "background_agent_completed",
       agentId: "browser-handoff-other",
