@@ -2121,7 +2121,7 @@ export class TurnLoop {
         // may pend both; the park wins so the completion finds a parked run.
         const replyCommitted = this.deps.peekToolRunYield?.("reply_committed") === true;
         const backgroundWait = this.deps.peekToolRunYield?.("background_notification") === true;
-        if (replyCommitted || backgroundWait) {
+        if (backgroundWait) {
           // Close the current model turn before a queued steer re-drives it;
           // interrupt-and-redrive swaps the turn signal at this boundary.
           this.finalizeModelTurn();
@@ -2138,7 +2138,7 @@ export class TurnLoop {
           // Park before complete_goal so a single batch cannot launch
           // unfinished background work and simultaneously claim the enclosing
           // Goal is done.
-          const wait = backgroundWait ? this.takeBackgroundWait() : undefined;
+          const wait = this.takeBackgroundWait();
           if (wait) {
             tlog.info("turn.background_notification_wait", { cat: "turn" });
             messages = this.redactConsumedSensitiveToolResults(messages);
@@ -2149,12 +2149,11 @@ export class TurnLoop {
               ...wait,
             };
           }
-          if (replyCommitted && this.deps.consumeToolRunYield?.("reply_committed")) {
-            tlog.info("turn.reply_committed_stop", { cat: "turn" });
-            messages = this.redactConsumedSensitiveToolResults(messages);
-            return { text: finalText, reason: "completed", messages };
-          }
         }
+        // Lift the reply barrier for a queued steer, but first let successful
+        // Goal control from this batch settle before ending or re-driving.
+        const stopForCommittedReply =
+          replyCommitted && this.deps.consumeToolRunYield?.("reply_committed");
 
         // Goal mode P0: explicit completion. If the model called complete_goal,
         // it has DECLARED the goal done — short-circuit to "completed" WITHOUT
@@ -2243,6 +2242,14 @@ export class TurnLoop {
             content:
               "<system-reminder>cancel_goal 未能持久化删除状态；目标仍处于活动状态。请在会话状态恢复可写后重试。</system-reminder>",
           });
+        }
+
+        if (stopForCommittedReply) {
+          this.finalizeModelTurn();
+          if (await this.consumeQueuedSteer(messages, "finalize_backfill")) continue;
+          tlog.info("turn.reply_committed_stop", { cat: "turn" });
+          messages = this.redactConsumedSensitiveToolResults(messages);
+          return { text: finalText, reason: "completed", messages };
         }
 
         // Token budget check
