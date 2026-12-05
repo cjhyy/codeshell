@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
 import { isRelayOrigin } from "../remote-relay/protocol.js";
-import type { CloudManagementRequest, CloudProject } from "./cloud-types.js";
+import { parseCloudSandboxFork, validCloudForkRepository } from "./cloud-sandbox-fork.js";
+import type {
+  CloudManagementHostRequest,
+  CloudManagementRequest,
+  CloudProject,
+  CloudSandboxForkDraft,
+  CloudSandboxForkRequest,
+} from "./cloud-types.js";
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 export const cloudToken = (value: unknown): value is string =>
@@ -32,13 +39,58 @@ export function cloudOrigin(value: unknown): string {
   if (!isRelayOrigin(value) || (value as string).length > 2048) throw invalid();
   return value as string;
 }
-export function cloudManagementRequest(value: unknown): CloudManagementRequest {
+export { parseCloudSandboxFork, validCloudForkRef } from "./cloud-sandbox-fork.js";
+
+function forkText(value: unknown, limit: number): string {
+  if (typeof value !== "string" || !value.trim() || value.length > limit || value.includes("\0"))
+    throw invalid();
+  return value.trim();
+}
+
+export function cloudSandboxForkDraft(value: unknown): CloudSandboxForkDraft {
   const input = cloudObject(value);
-  const identity = {
+  const allowed = [
+    "action",
+    "accountOrigin",
+    "accountId",
+    "cloudOrigin",
+    "sessionId",
+    "taskId",
+    "prompt",
+    "context",
+  ];
+  if (
+    input.action !== "forkTask" ||
+    Object.keys(input).length !== allowed.length ||
+    !Object.keys(input).every((key) => allowed.includes(key)) ||
+    typeof input.sessionId !== "string" ||
+    !/^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/.test(input.sessionId) ||
+    input.sessionId.includes("..")
+  )
+    throw invalid();
+  return {
+    action: "forkTask",
+    accountOrigin: cloudOrigin(input.accountOrigin),
+    accountId: cloudId(input.accountId),
+    cloudOrigin: cloudOrigin(input.cloudOrigin),
+    sessionId: input.sessionId,
+    taskId: cloudId(input.taskId),
+    prompt: forkText(input.prompt, 1000),
+    context: forkText(input.context, 2000),
+  };
+}
+
+function managementIdentity(input: Record<string, unknown>) {
+  return {
     accountOrigin: cloudOrigin(input.accountOrigin),
     accountId: cloudId(input.accountId),
     cloudOrigin: cloudOrigin(input.cloudOrigin),
   };
+}
+
+export function cloudManagementRequest(value: unknown): CloudManagementRequest {
+  const input = cloudObject(value);
+  const identity = managementIdentity(input);
   let fields = ["accountOrigin", "accountId", "cloudOrigin", "action"];
   if (input.action === "create") fields = [...fields, "name"];
   else if (["start", "stop", "open"].includes(input.action as string))
@@ -59,6 +111,50 @@ export function cloudManagementRequest(value: unknown): CloudManagementRequest {
     projectId: cloudId(input.projectId),
   };
 }
+
+export function cloudSandboxForkRequest(value: unknown): CloudSandboxForkRequest {
+  const input = cloudObject(value);
+  const fields = [
+    "accountOrigin",
+    "accountId",
+    "cloudOrigin",
+    "action",
+    "taskId",
+    "prompt",
+    "context",
+    "repository",
+    "fork",
+  ];
+  if (
+    input.action !== "forkTask" ||
+    Object.keys(input).length !== fields.length ||
+    fields.some((key) => !Object.hasOwn(input, key)) ||
+    !validCloudForkRepository(input.repository)
+  )
+    throw invalid();
+  const params = {
+    prompt: forkText(input.prompt, 1000),
+    context: forkText(input.context, 2000),
+    repository: input.repository,
+    fork: parseCloudSandboxFork(input.fork),
+  };
+  if (Buffer.byteLength(JSON.stringify(params)) > 8000)
+    throw new Error("The sandbox handoff is too large. Shorten the task or summary.");
+  return {
+    ...managementIdentity(input),
+    action: "forkTask",
+    taskId: cloudId(input.taskId),
+    ...params,
+  };
+}
+
+export function cloudManagementHostRequest(value: unknown): CloudManagementHostRequest {
+  const input = cloudObject(value);
+  return input.action === "forkTask"
+    ? cloudSandboxForkRequest(input)
+    : cloudManagementRequest(input);
+}
+
 export function cloudProject(value: unknown): CloudProject {
   const row = cloudObject(value);
   if (!["stopped", "starting", "running", "stopping", "error"].includes(row.status as string))
@@ -102,7 +198,7 @@ export interface CloudManagementTicket {
 }
 export function cloudManagementTarget(
   value: unknown,
-  input: CloudManagementRequest,
+  input: CloudManagementHostRequest,
 ): CloudManagementTarget {
   const row = cloudObject(value);
   if (
@@ -139,7 +235,7 @@ export function cloudManagementTicket(
 }
 export function managedCloudGrant(
   value: unknown,
-  input: CloudManagementRequest,
+  input: CloudManagementHostRequest,
   now: number,
 ): ManagedCloudGrant {
   const row = cloudObject(value),

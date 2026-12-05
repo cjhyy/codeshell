@@ -1,4 +1,5 @@
 import { request } from "node:https";
+import { parseCloudSandboxFork } from "@cjhyy/code-shell-server/account";
 import type { ConnectionOptions } from "node:tls";
 import { cloudId, cloudObject, cloudOrigin, cloudToken } from "./cloud-management-contract.js";
 
@@ -24,6 +25,33 @@ export interface CloudManagementHttpRequest {
   signal?: AbortSignal;
 }
 export type CloudManagementTransport = (input: CloudManagementHttpRequest) => Promise<unknown>;
+function validSandboxForkArgs(body: Record<string, unknown> | undefined): boolean {
+  return (
+    !!body &&
+    typeof body.prompt === "string" &&
+    typeof body.context === "string" &&
+    typeof body.repository === "string" &&
+    !!parseCloudSandboxFork(body.fork)
+  );
+}
+
+function validNativeSandboxRequest(
+  input: CloudManagementHttpRequest,
+  body?: Record<string, unknown>,
+): boolean {
+  if (input.token !== undefined) return false;
+  if (input.path === "/api/v1/one-shot-fork/capabilities")
+    return input.method === "GET" && body === undefined;
+  if (input.method !== "POST" || !body || !cloudToken(body.ticket)) return false;
+  if (input.path === "/api/v1/one-shot-fork/access") return Object.keys(body).length === 1;
+  return (
+    /^\/api\/v1\/one-shot-fork\/tasks\/[0-9a-f-]{36}$/.test(input.path) &&
+    !!cloudId(input.path.split("/")[5]) &&
+    Object.keys(body).length === 5 &&
+    validSandboxForkArgs(body)
+  );
+}
+
 /** Fixed HTTPS endpoints, bounded bodies/deadlines, no inherited cookies or redirects. */
 export function createCloudManagementTransport(
   ca?: ConnectionOptions["ca"],
@@ -32,8 +60,9 @@ export function createCloudManagementTransport(
     cloudOrigin(input.origin);
     const body = input.body === undefined ? undefined : cloudObject(input.body);
     const empty = body && Object.keys(body).length === 0;
-    const valid =
-      input.path === "/api/v1/cloud-management/capabilities"
+    const valid = input.path.startsWith("/api/v1/one-shot-fork/")
+      ? validNativeSandboxRequest(input, body)
+      : input.path === "/api/v1/cloud-management/capabilities"
         ? input.method === "GET" && body === undefined && input.token === undefined
         : input.path === "/api/v1/cloud-management/session"
           ? input.method === "POST" &&
@@ -52,10 +81,16 @@ export function createCloudManagementTransport(
                     typeof body.name === "string" &&
                     body.name.length > 0 &&
                     body.name.length <= 80)
-                : /^\/api\/v1\/projects\/([0-9a-f-]{36})\/(start|stop|open)$/.test(input.path) &&
-                  cloudId(input.path.split("/")[4]) &&
-                  input.method === "POST" &&
-                  empty);
+                : /^\/api\/v1\/one-shot-tasks\/[0-9a-f-]{36}$/.test(input.path)
+                  ? input.method === "POST" &&
+                    cloudId(input.path.split("/")[4]) &&
+                    body &&
+                    Object.keys(body).length === 4 &&
+                    validSandboxForkArgs(body)
+                  : /^\/api\/v1\/projects\/([0-9a-f-]{36})\/(start|stop|open)$/.test(input.path) &&
+                    cloudId(input.path.split("/")[4]) &&
+                    input.method === "POST" &&
+                    empty);
     if (!valid) throw new Error("云端管理请求无效。");
     const bytes = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
     if (bytes && bytes.length > 8192) throw new Error("云端管理请求过大。");

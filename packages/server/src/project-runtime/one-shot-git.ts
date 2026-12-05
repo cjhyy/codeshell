@@ -34,7 +34,13 @@ export function parseOneShotRepositoryLease(value: unknown): OneShotRepositoryLe
   return { url: url.href, base: input.base, authorization: input.authorization };
 }
 
-export async function prepareOneShotRepository(lease: OneShotRepositoryLease, id: string) {
+export async function prepareOneShotRepository(
+  lease: OneShotRepositoryLease,
+  id: string,
+  source?: { ref: string; commit: string },
+) {
+  if (source && lease.base !== source.ref)
+    throw new Error("Task lease does not cover the fork branch");
   const branch = "codeshell/tasks/" + id;
   const git = (args: string[], network = false) =>
     new Promise<string>((resolve, reject) => {
@@ -85,6 +91,8 @@ export async function prepareOneShotRepository(lease: OneShotRepositoryLease, id
     ["fetch", "--no-tags", "--no-recurse-submodules", "--depth=1", lease.url, lease.base],
     true,
   );
+  if (source && (await git(["rev-parse", "FETCH_HEAD"])).trim() !== source.commit)
+    throw new Error("The remote branch moved after the fork was prepared");
   await git(["checkout", "--no-recurse-submodules", "-B", branch, "FETCH_HEAD"]);
   return async () => {
     await git(["add", "-A", "--", "."]);

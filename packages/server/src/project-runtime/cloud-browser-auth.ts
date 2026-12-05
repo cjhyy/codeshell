@@ -376,6 +376,66 @@ export function createCloudBrowserAuth(options: {
     }
     throw new ProjectRegistryError(403, "此 Cloud 使用独立账号的浏览器工作台登录。");
   }
+  // The native sandbox endpoint has its own root-ticket admission. Browser
+  // cookies and native project-management grants cannot enter this route.
+  let forkExchanging = 0;
+  let forkAttempts = { until: now() + 60_000, count: 0 };
+  const sandboxForkAdmission: NonNullable<ProjectControlAuthority["sandboxForkAdmission"]> = {
+    allows(req) {
+      return (
+        uniqueHeader(req, "host") &&
+        uniqueHeader(req, "origin") &&
+        req.headers.host === new URL(options.publicOrigin).host &&
+        req.headers.origin === options.publicOrigin &&
+        req.headers.cookie === undefined &&
+        req.headers.authorization === undefined &&
+        req.headers["sec-fetch-site"] === undefined
+      );
+    },
+    async redeem(ticket) {
+      if (closed || typeof ticket !== "string" || !TOKEN.test(ticket))
+        throw new ProjectRegistryError(401, "Invalid sandbox Account ticket");
+      if (now() >= forkAttempts.until) forkAttempts = { until: now() + 60_000, count: 0 };
+      if (++forkAttempts.count > 60 || forkExchanging >= 4)
+        throw new ProjectRegistryError(429, "Sandbox Account verification capacity is exhausted");
+      forkExchanging++;
+      let principal: CloudAccountPrincipal;
+      try {
+        principal = await options.authority.redeem(ticket, options.installationId);
+      } catch {
+        // Account service errors may carry private details.
+        throw new ProjectRegistryError(401, "Invalid sandbox Account ticket");
+      } finally {
+        forkExchanging--;
+      }
+      if (
+        closed ||
+        !principalValid(principal) ||
+        principal.accountOrigin !== options.accountOrigin ||
+        principal.expiresAt <= now()
+      )
+        throw new ProjectRegistryError(401, "Invalid sandbox Account principal");
+      const owner = options.ownerForAccount(principal.accountOrigin, principal.accountId);
+      return {
+        owner,
+        async revalidate() {
+          const fresh = await options.authority
+            .validate({ ...principal }, options.installationId)
+            .catch(() => undefined);
+          if (
+            closed ||
+            !fresh ||
+            !principalValid(fresh) ||
+            fresh.expiresAt <= now() ||
+            (Object.keys(principal) as (keyof CloudAccountPrincipal)[]).some(
+              (key) => fresh[key] !== principal[key],
+            )
+          )
+            throw new ProjectRegistryError(401, "Sandbox Account authority expired");
+        },
+      };
+    },
+  };
   return {
     cookieName: CLOUD_BROWSER_COOKIE,
     store: {
@@ -389,6 +449,7 @@ export function createCloudBrowserAuth(options: {
     isOriginAllowed,
     isActive: (session) => !!entryFor(session),
     revalidate,
+    sandboxForkAdmission,
     close() {
       closed = true;
       for (const request of reading) request.destroy();

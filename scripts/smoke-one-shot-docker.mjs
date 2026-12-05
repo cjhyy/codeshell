@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -48,16 +48,14 @@ try {
   });
   assert.equal(build.status, 0, "Build the one-shot Docker fixture");
   imageSource = await docker("create", baseImage);
-  for (const name of ["control-error.js", "one-shot.js"]) {
-    await docker(
-      "cp",
-      imageSource + ":/opt/codeshell/packages/server/dist/project-runtime/" + name,
-      join(tmp, name),
-    );
-  }
-  await writeFile(join(tmp, "package.json"), '{"type":"module"}');
+  const server = imageSource + ":/opt/codeshell/packages/server";
+  // Preserve the image's package and relative imports when the controller
+  // runs on the host that owns the Docker socket.
+  await docker("cp", server + "/package.json", join(tmp, "package.json"));
+  await docker("cp", server + "/dist", join(tmp, "dist"));
 
-  const { OneShotTasks } = await import(pathToFileURL(join(tmp, "one-shot.js")).href);
+  const controllerPath = join(tmp, "dist", "project-runtime", "one-shot.js");
+  const { OneShotTasks } = await import(pathToFileURL(controllerPath).href);
   const image = await docker("image", "inspect", fixture, "--format", "{{.Id}}");
   tasks = new OneShotTasks(join(tmp, "receipts"), installation, { image, owners: ["a", "b"] });
   await tasks.recover();
