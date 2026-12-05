@@ -594,6 +594,8 @@ export class AgentServer {
         new SessionManager(this.sessionDiskRoot).getStorageDir(),
         this.notificationMailbox,
         (sessionId) => this.maybeWakeIdleSession(sessionId),
+        (sessionId, cwd) =>
+          this.baseChatManager?.get(sessionId)?.engine.allowsBackgroundReadiness(cwd) === true,
       );
     }
     this.legacyEngine = options.engine ?? null;

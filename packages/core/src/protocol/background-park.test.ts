@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backgroundShellManager } from "../runtime/background-shell.js";
 import { backgroundWaitRef } from "../runtime/background-wait.js";
+import { supportsOwnedServiceReadiness } from "../runtime/owned-service-readiness.js";
 import { BackgroundParkLedger } from "../session/background-park-ledger.js";
 import { createFakeEngine } from "../testing/create-fake-engine.js";
 import {
@@ -345,3 +348,143 @@ test("a mixed wait survives a cold start after the registered owners finish", as
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+async function armReadiness(host: BackgroundParkHost, root: string) {
+  const reservation = createServer();
+  const opened = once(reservation, "listening");
+  reservation.listen(0, "127.0.0.1");
+  await opened;
+  const port = (reservation.address() as AddressInfo).port;
+  await new Promise<void>((resolve) => reservation.close(() => resolve()));
+  const shell = backgroundShellManager.spawnBackground({
+    sessionId,
+    cwd: root,
+    command: `node -e 'require("node:net").createServer(s => s.destroy()).listen(${port}, "127.0.0.1")'`,
+    observeOnly: true,
+    servicePort: port,
+  });
+  if (!shell.ok) throw new Error(shell.error);
+  const workRef = backgroundShellManager.waitSnapshot(shell.shellId, sessionId)!.work_ref;
+  const readinessRef = backgroundShellManager.readinessRef(shell.shellId, sessionId, workRef);
+  expect(readinessRef).toBeDefined();
+  let activate: (() => boolean) | undefined;
+  const result = await waitBackgroundTool(
+    {
+      targets: [{ until: "ready", work_ref: workRef, readiness_ref: readinessRef }],
+      match: "all",
+      mode: "park",
+      timeout_ms: 6_000,
+    },
+    {
+      cwd: root,
+      sessionId,
+      originClientMessageId: origin,
+      armBackgroundPark: (request) => {
+        const prepared = host.prepare(sessionId, origin)(request);
+        activate = prepared?.activate;
+        return prepared?.id;
+      },
+    },
+  );
+  expect(JSON.parse(result).status).toBe("parked");
+  expect(activate?.()).toBe(true);
+  return { workRef, shellId: shell.shellId };
+}
+
+test.skipIf(!supportsOwnedServiceReadiness())(
+  "a parked readiness wait rechecks ownership and resumes the original session once",
+  async () => {
+    const { root } = createFixture();
+    const mailbox = new NotificationQueue();
+    const ran: string[] = [];
+    const engine = createFakeEngine({
+      getSessionManager: undefined,
+      prepareSessionCloseFinalization: undefined,
+      dispose: undefined,
+      isHeadless: () => false,
+      isGoalContinuationBlocked: () => false,
+      run: async (task) => {
+        ran.push(task);
+        return {
+          text: "finished",
+          reason: "completed",
+          sessionId,
+          turnCount: 1,
+          usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        };
+      },
+    });
+    const manager = new ChatSessionManager({ runtime: {} as never, engineFactory: () => engine });
+    const session = await manager.getOrCreate(sessionId, { cwd: root });
+    const { promise: wake, resolve: woken } = Promise.withResolvers<void>();
+    const host = new BackgroundParkHost(root, mailbox, woken, () => true);
+    try {
+      const { workRef } = await armReadiness(host, root);
+      expect(ran).toHaveLength(0);
+      await wake;
+      const runWake = () =>
+        wakeSessionForBackgroundResults({
+          sessionId,
+          manager,
+          rehydrate: async () => session,
+          approvalRouter: {} as never,
+          notificationMailbox: mailbox,
+          backgroundPark: host,
+          resolveWorkspace: async () => ({ cwd: root }),
+          onStream() {},
+        });
+      expect(await runWake()).toBe(true);
+      expect(await runWake()).toBe(false);
+      expect(ran).toHaveLength(1);
+      expect(ran[0]).toContain(JSON.stringify({ work_ref: workRef, status: "ready" }));
+      expect(host.status(sessionId)).toBe("inactive");
+    } finally {
+      host.close();
+      await backgroundShellManager.killSession(sessionId);
+      rmSync(root, { force: true, recursive: true });
+    }
+  },
+  12_000,
+);
+
+test.skipIf(!supportsOwnedServiceReadiness())(
+  "a stopped service or revoked network policy cannot deliver a cached readiness result",
+  async () => {
+    for (const interrupt of ["exit", "deny"] as const) {
+      const { root } = createFixture();
+      const { promise: wake, resolve: woken } = Promise.withResolvers<void>();
+      const retry = Promise.withResolvers<void>();
+      let wakeCount = 0;
+      let allowed = true;
+      const host = new BackgroundParkHost(
+        root,
+        new NotificationQueue(),
+        () => {
+          if (wakeCount++ === 0) woken();
+          else retry.resolve();
+        },
+        () => allowed,
+      );
+      try {
+        const { workRef, shellId } = await armReadiness(host, root);
+        await wake;
+        const claim = await host.claimForWake(sessionId, root, undefined, () => true);
+        expect(claim?.message).toContain('"status":"ready"');
+        if (interrupt === "exit") await backgroundShellManager.kill(shellId);
+        else allowed = false;
+        expect(claim?.begin()).toBe(false);
+        await retry.promise;
+        const update = await host.claimForWake(sessionId, root, undefined, () => true);
+        const status = interrupt === "exit" ? "condition_unreachable" : "unavailable";
+        expect(update?.message).toContain(`"work_ref":"${workRef}","status":"${status}"`);
+        expect(update?.begin()).toBe(true);
+        update?.accept();
+      } finally {
+        host.close();
+        await backgroundShellManager.killSession(sessionId);
+        rmSync(root, { force: true, recursive: true });
+      }
+    }
+  },
+  20_000,
+);

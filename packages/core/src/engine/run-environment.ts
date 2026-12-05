@@ -61,8 +61,7 @@ export class RunEnvironmentResolver {
     this.resolveBackend = deps.resolveBackend ?? resolveSandboxBackend;
   }
 
-  resolveSandboxConfig(run: RunEnvironmentInput): SandboxConfig {
-    const { cwd } = run;
+  private resolveConfiguredSandbox(cwd: string): SandboxConfig {
     const config = this.deps.config();
     const readSandbox = (scope: "user" | "project", path?: string) => {
       try {
@@ -74,12 +73,20 @@ export class RunEnvironmentResolver {
     };
     const globalSandbox = readSandbox("user");
     const projectSandbox = config.isSubAgent ? undefined : readSandbox("project", cwd);
-    const resolved = resolveSandboxConfig(
+    return resolveSandboxConfig(
       config.sandbox,
       projectSandbox,
       globalSandbox,
       config.headless === true,
     );
+  }
+
+  allowsBackgroundReadiness(cwd: string): boolean {
+    return this.resolveConfiguredSandbox(cwd).network !== "deny";
+  }
+
+  resolveSandboxConfig(run: RunEnvironmentInput): SandboxConfig {
+    const resolved = this.resolveConfiguredSandbox(run.cwd);
     if (
       run.sandboxMode !== undefined &&
       !["off", "auto", "seatbelt", "bwrap"].includes(run.sandboxMode)
