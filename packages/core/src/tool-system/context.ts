@@ -285,6 +285,7 @@ export interface ToolRunYieldController {
 }
 
 export interface ToolContext {
+  runSandboxProfile?: import("../session/run-permission-profile.js").RunSandboxProfile;
   instructionSnapshots?: readonly import("../skills/instruction-bindings.js").InstructionSnapshot[];
   /** Trusted Host resolver for an isolated PDF Node process; never model/settings input. */
   documentParserExecutable?: (signal?: AbortSignal) => Promise<string>;

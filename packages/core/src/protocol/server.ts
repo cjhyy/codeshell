@@ -3231,6 +3231,7 @@ export class AgentServer {
 
   private async handleQuery(req: RpcRequest): Promise<void> {
     const params = (req.params ?? {}) as unknown as QueryParams;
+    if (params.type === "permission_profile") return this.answerQuery(req, params, this.legacyEngine);
     // Global queries use a detached manager-owned engine; session queries still
     // resolve their exact owner through the unchanged resolver below.
     if (

@@ -174,12 +174,13 @@ export function withoutContextEvents<T>(events: readonly T[]): T[] {
 
 /**
  * Session state without the fields that hold engine context text
- * (`promptSubmitHookMessages`), for remote clients and exports. Anything
- * else is returned as it is.
+ * and the run's tool policy snapshot, for remote clients and exports.
  */
 export function withoutLocalContextState<T>(state: T): T {
-  if (!isRecord(state) || !Object.hasOwn(state, "promptSubmitHookMessages")) return state;
-  const { promptSubmitHookMessages: _local, ...shared } = state;
+  if (!isRecord(state) ||
+      (!Object.hasOwn(state, "promptSubmitHookMessages") && !Object.hasOwn(state, "runPermissionProfile")))
+    return state;
+  const { promptSubmitHookMessages: _local, runPermissionProfile: _profile, ...shared } = state;
   return shared as T;
 }
 

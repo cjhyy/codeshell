@@ -510,7 +510,7 @@ export const SettingsSchema = z
             connectRetries: z.number().int().min(0).max(MAX_MCP_CONNECT_RETRIES).optional(),
             // Opt-in: deliver MCP image content to vision models inline.
             inlineImages: z.boolean().optional(),
-            elicitation: z.literal("form").optional(),
+            elicitation: z.enum(["form", "url", "form-and-url"]).optional(),
           }),
         ),
       )
