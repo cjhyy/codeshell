@@ -18,7 +18,6 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRemoteApp, type RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
-import { remotePlatform } from "@codeshell/web/lib/platform";
 import type { MobileSessionMeta } from "@cjhyy/code-shell-core";
 import { useDemoApp, type PhoneApp } from "./demo-app";
 import { ChatItemView } from "./ChatItemView";
@@ -180,10 +179,7 @@ function PhoneWorkspace({
         onLogout={logout}
         onSwitchHost={() => onDisconnect()}
       />
-      {origin &&
-      app.status === "online" &&
-      view === "sessions" &&
-      !remotePlatform().accountRelay() ? (
+      {origin && app.status === "online" && view === "sessions" ? (
         <View style={{ paddingHorizontal: 12, paddingBottom: 6 }}>
           <PhonePanelBrowser key={origin} origin={origin} workspace={app.activeCwd ?? undefined} />
         </View>

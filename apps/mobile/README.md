@@ -16,7 +16,7 @@ original CLI session. Choose Chinese, English, or the system language.
 
 To connect across networks, generate an App connection link with a passkey from
 the account computer list and paste it into the phone. Open installed,
-Web-compatible workspace Panels in the App over the local network.
+Web-compatible workspace Panels in the App over LAN or account relay.
 
 ## Approval and reminder notifications
 

@@ -3,6 +3,11 @@ import { hostUrl, remotePlatform } from "@codeshell/web/lib/platform";
 import type { UILanguage } from "@codeshell/web/lib/uiLanguage";
 
 const ENTRY_PATH = "/mobile/";
+export interface PhonePanelPage {
+  uri: string;
+  headers?: Record<string, string>;
+}
+
 const API_PATH = "/api/v1/desktop/panel-entry";
 
 export async function openPhonePanelEntry(
@@ -10,9 +15,10 @@ export async function openPhonePanelEntry(
   language: UILanguage,
   workspace: string | undefined,
   signal: AbortSignal,
-): Promise<string> {
+): Promise<PhonePanelPage> {
   if (new URL(hostUrl("/")).origin !== origin) throw new Error("The Host changed");
-  const response = await remotePlatform().fetch(API_PATH, {
+  const platform = remotePlatform();
+  const response = await platform.fetch(API_PATH, {
     method: "POST",
     redirect: "error",
     credentials: "omit",
@@ -30,8 +36,13 @@ export async function openPhonePanelEntry(
     throw new Error("Invalid Panel entry");
   const entry = new URL(ENTRY_PATH, origin);
   entry.searchParams.set("phonePanels", language);
+  if (platform.accountRelay()) {
+    if (response.headers.get("x-codeshell-panel-relay") !== "1")
+      throw new Error("The account relay does not support phone Panels");
+    return { uri: entry.href, headers: { "X-CodeShell-Panel-Entry": ticket } };
+  }
   entry.hash = new URLSearchParams({ ticket }).toString();
-  return entry.href;
+  return { uri: entry.href };
 }
 
 export function allowPhonePanelNavigation(
