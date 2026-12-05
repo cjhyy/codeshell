@@ -4,7 +4,7 @@
     "kind": "self-contained",
     "status": "excluded",
     "reason": "Can spawn another agent, so an external runtime could recurse into itself, nest approvals, and escape concurrency/budget limits (§12.5). Unlike Bash or Browser, this is not a permission question: the recursion has no owner and no budget to charge, so exposing it would need a nesting model first.",
-    "contractFingerprint": "259ae29eb708b0e34db1177c4c2cc4e2ff72f286938510006af4bdaa3771d11a"
+    "contractFingerprint": "6ae12a9e219ad39224dee0ccac2674a19d5336e2bd4864f97be61a248b93353b"
   },
   {
     "tool": "Bash",
@@ -394,7 +394,7 @@
     "kind": "host-loopback",
     "status": "exposed",
     "reason": "Click / type / interact — the mutating third of the browser surface, and the one that combines with InjectCredential to act as the logged-in user. Exposed on the product owner's call, under the same ToolExecutor rules as every other entry here.",
-    "contractFingerprint": "0557218fcc63bd68e8b214c2106c0299835868f7f91f41a3a6afbbb912a0f4f3"
+    "contractFingerprint": "7db26b8b9fff1a747f538d7397341bf5f01abc3c778d018e668c25a5a3b73807"
   },
   {
     "tool": "browser_inspect",
