@@ -8,7 +8,14 @@
  * is resolved through `capabilitiesFor()`, not hardcoded.
  */
 
+import { createHash } from "node:crypto";
 import OpenAI from "openai";
+import type {
+  Response,
+  ResponseCreateParams,
+  ResponseStreamEvent,
+} from "openai/resources/responses/responses";
+import { responsesInput, responsesResult, responsesUsage } from "./openai-responses.js";
 import { withProviderRequestProjection } from "../../model-request-boundary/context.js";
 import {
   recordModelTraceAttemptError,
@@ -19,6 +26,7 @@ import type {
   ContentBlock,
   LLMConfig,
   LLMResponse,
+  OpenAIResponsesReplay,
   ToolCall,
   ToolDefinition,
   TokenUsage,
@@ -439,6 +447,7 @@ export class OpenAIClient extends LLMClientBase {
   }
 
   async createMessage(options: CreateMessageOptions): Promise<LLMResponse> {
+    if (this.config.openaiApi === "responses") return this.createResponsesMessage(options);
     let emittedOutput = false;
     const streamOptions = options.onChunk
       ? {
@@ -547,6 +556,140 @@ export class OpenAIClient extends LLMClientBase {
         maxAttempts: options.maxAttempts,
         shouldRetry: () => !emittedOutput,
       },
+    );
+  }
+
+  private async createResponsesMessage(options: CreateMessageOptions): Promise<LLMResponse> {
+    const maxTokens = clampMaxTokens(
+      options.maxTokens ?? this.maxTokens,
+      this.capability.maxOutputTokens,
+    );
+    const reasoning = options.reasoning ?? this.config.reasoning;
+    const settings = this.config.extraBody;
+    const temperature = options.temperature ?? settings?.temperature ?? this.temperature;
+    const connection = createHash("sha256")
+      .update(
+        JSON.stringify([this.config.modelKey, this.config.baseUrl, this.model, "openai-responses"]),
+      )
+      .digest("hex");
+    const replay = new WeakMap<OpenAI.ChatCompletionMessageParam, OpenAIResponsesReplay>();
+    const history = this.buildMessages(
+      options.systemPrompt,
+      options.messages,
+      undefined,
+      undefined,
+      replay,
+    );
+    const body: ResponseCreateParams = {
+      model: this.model,
+      input: responsesInput(history.messages, replay, connection),
+      store: false,
+      include: ["reasoning.encrypted_content"],
+      ...(maxTokens === undefined ? {} : { max_output_tokens: maxTokens }),
+      ...(!this.capability.rejectedParams.has("temperature") && typeof temperature === "number"
+        ? { temperature }
+        : {}),
+      ...(!this.capability.rejectedParams.has("top_p") && typeof settings?.top_p === "number"
+        ? { top_p: settings.top_p }
+        : {}),
+      ...(reasoning?.mode === "effort"
+        ? {
+            reasoning: {
+              effort: reasoning.effort as NonNullable<ResponseCreateParams["reasoning"]>["effort"],
+            },
+          }
+        : {}),
+      ...(options.tools?.length
+        ? {
+            tools: options.tools.map((tool) => ({
+              type: "function",
+              name: tool.name,
+              description: tool.description,
+              parameters: wireToolInputSchema(tool.inputSchema),
+              strict: false,
+            })),
+          }
+        : {}),
+    };
+    let emitted = false;
+    return this.withRetry(
+      async (signal) => {
+        try {
+          const invoke = { logicalCallId: options.requestBoundaryId };
+          const onChunk = options.stream ? options.onChunk : undefined;
+          let response: Response | undefined;
+          if (onChunk) {
+            const request = { ...body, stream: true as const };
+            const stream = await withProviderRequestProjection(
+              "openai-responses",
+              request,
+              () => this.client.responses.create(request, { signal }),
+              invoke,
+            );
+            let sequence = -1;
+            await runStreamWithWatchdog<ResponseStreamEvent>(stream, {
+              signal,
+              onChunk: (event) => {
+                if ("sequence_number" in event && typeof event.sequence_number === "number") {
+                  if (event.sequence_number <= sequence) return "";
+                  sequence = event.sequence_number;
+                }
+                if (
+                  event.type === "response.output_text.delta" ||
+                  event.type === "response.refusal.delta"
+                ) {
+                  emitted = true;
+                  onChunk({ type: "text", text: event.delta, tokens: countTokens(event.delta) });
+                } else if (event.type === "response.reasoning_summary_text.delta") {
+                  emitted = true;
+                  onChunk({ type: "thinking", text: event.delta });
+                } else if (
+                  event.type === "response.completed" ||
+                  event.type === "response.incomplete" ||
+                  event.type === "response.failed"
+                ) {
+                  response = event.response;
+                  if (event.response.usage)
+                    this.recordAttemptUsage(responsesUsage(event.response), options);
+                } else if (event.type === "error") {
+                  throw new LLMError("OpenAI Responses stream failed", "openai");
+                }
+                return "";
+              },
+            });
+          } else {
+            const request = { ...body, stream: false as const };
+            response = await withProviderRequestProjection(
+              "openai-responses",
+              request,
+              () => this.client.responses.create(request, { signal }),
+              invoke,
+            );
+          }
+          signal?.throwIfAborted();
+          if (!response)
+            throw new LLMError("OpenAI Responses stream ended without a result", "openai");
+          const usage = responsesUsage(response);
+          this.recordUsage(usage, options, response.usage != null);
+          const result = responsesResult(response, usage, connection);
+          recordModelTraceAttemptResult(result);
+          if (onChunk) {
+            for (const tool of result.toolCalls) {
+              onChunk({
+                type: "tool_use_start",
+                toolCall: { id: tool.id, toolName: tool.toolName },
+              });
+              onChunk({ type: "tool_use_end", toolCall: tool });
+            }
+            onChunk({ type: "stop", stopReason: result.stopReason });
+          }
+          return result;
+        } catch (error) {
+          recordModelTraceAttemptError(error);
+          this.handleApiError(error);
+        }
+      },
+      { signal: options.signal, shouldRetry: () => !emitted },
     );
   }
 
@@ -1083,6 +1226,7 @@ export class OpenAIClient extends LLMClientBase {
     messages: import("../../types.js").Message[],
     reasoning?: ReasoningSetting,
     promptCache?: PromptCacheRequestContext,
+    replay?: WeakMap<OpenAI.ChatCompletionMessageParam, OpenAIResponsesReplay>,
   ): {
     messages: OpenAI.ChatCompletionMessageParam[];
     stablePrefixEndIndex?: number;
@@ -1196,6 +1340,13 @@ export class OpenAIClient extends LLMClientBase {
         // the API call doesn't 400 on a structurally-empty turn.
         // reasoning_content alone does NOT satisfy OpenAI's requirement —
         // it's an extension field and not counted as "content".
+        if (replay && Array.isArray(msg.content)) {
+          const state = msg.content.find(
+            (block) => block.type === "reasoning" && block.openaiResponsesReplay,
+          )?.openaiResponsesReplay;
+          if (state && (param.content !== undefined || param.tool_calls !== undefined))
+            replay.set(param, state);
+        }
         if (param.content === undefined && param.tool_calls === undefined) {
           continue;
         }

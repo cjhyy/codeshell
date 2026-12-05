@@ -206,6 +206,7 @@ export abstract class LLMClientBase {
       ...(this.config.reasoningSummary !== undefined
         ? { reasoningSummary: this.config.reasoningSummary }
         : {}),
+      ...(this.config.openaiApi ? { openaiApi: this.config.openaiApi } : {}),
       ...(this.config.serviceTier !== undefined ? { serviceTier: this.config.serviceTier } : {}),
       temperature: this.temperature,
       ...(this.imageDetail !== undefined ? { imageDetail: this.imageDetail } : {}),

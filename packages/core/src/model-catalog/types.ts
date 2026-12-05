@@ -90,7 +90,7 @@ export const catalogEntrySchema = z.object({
    */
   adapterKind: id,
   /** LLM client protocol (text entries). */
-  protocol: z.enum(["openai-compat", "anthropic-style"]).optional(),
+  protocol: z.enum(["openai-compat", "openai-responses", "anthropic-style"]).optional(),
   /** HTTP shape — documentation/future only; runtime dispatches on adapterKind. */
   shape: z.enum(["generic-sync", "fal-queue"]).optional(),
   displayName: z.string().min(1).max(256),
