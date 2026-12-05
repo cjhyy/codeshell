@@ -147,7 +147,6 @@ describe("finalizeRunSuccess", () => {
         }),
         usageBaseline: state.tokenUsage,
         userContextMsg: null,
-        dynamicContextMsg: null,
         setCompactedMessages: (_sid, messages) => {
           cachedMessages = messages;
         },
@@ -242,7 +241,6 @@ describe("finalizeRunSuccess", () => {
         }),
         usageBaseline: { promptTokens: 9000, completionTokens: 900, totalTokens: 9900 },
         userContextMsg: null,
-        dynamicContextMsg: null,
         setCompactedMessages: () => {},
         setLastMessages: () => {},
         options: { onStream: (event) => events.push(event) },
@@ -324,7 +322,6 @@ describe("finalizeRunSuccess", () => {
       }),
       usageBaseline: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
       userContextMsg: null,
-      dynamicContextMsg: null,
       setCompactedMessages: () => undefined,
       setLastMessages: () => undefined,
       options: undefined,
@@ -390,7 +387,6 @@ describe("finalizeRunSuccess", () => {
       }),
       usageBaseline: state.tokenUsage,
       userContextMsg: null,
-      dynamicContextMsg: null,
       setCompactedMessages: () => {},
       setLastMessages: () => {},
       options: { onStream: () => {} },

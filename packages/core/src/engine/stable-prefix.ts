@@ -13,47 +13,32 @@
  *   - Otherwise everything before this run is settled, and the breakpoint at
  *     the run start lets the next run (or a retry after an in-run rewrite)
  *     resume from there.
- *   - A volatile context message is removed after the run, so the stable
- *     prefix can never extend past it. On a route with explicit breakpoints it
- *     rides the tail of every request (engine/volatile-context-tail.ts) and
- *     the breakpoint goes immediately before it: that is the only place from
- *     which both the next step and the next run can resume, and a breakpoint
- *     further back would re-bill this run's whole tail on every step. A
- *     pending rewrite still takes precedence when its boundary is earlier.
  *
  * See docs/todo/prompt-cache-optimization.md §五.
  */
 import type { Message } from "../types.js";
 
 export interface StablePrefixInput {
-  /** The message list about to be sent (volatile messages included). */
+  /** The message list about to be sent. */
   messages: readonly Message[];
-  isVolatile: (message: Message) => boolean;
   /** Earliest message a deferred rewrite batch would change, if one is pending. */
   pendingRewriteMessage?: Message;
   /** First message this run added to the history (see assembleRunMessages). */
   runStartMessage?: Message;
-  /** The volatile messages ride the request tail; the prefix ends just before them. */
-  volatileAtTail?: boolean;
 }
 
 /** Number of leading messages that form the stable prefix. */
 export function resolveStablePrefixMessageCount(input: StablePrefixInput): number {
   const { messages } = input;
-  // Messages are looked up by identity, never by an index computed against a
-  // differently shaped array (e.g. one with the volatile messages stripped).
+  // Resolve message identities against the final request.
   const indexOf = (message: Message | undefined): number =>
     message === undefined ? -1 : messages.indexOf(message);
 
-  const volatileIndex = messages.findIndex(input.isVolatile);
   let settled = indexOf(input.pendingRewriteMessage);
-  if (input.volatileAtTail && volatileIndex >= 0) {
-    return settled < 0 ? volatileIndex : Math.min(volatileIndex, settled);
-  }
 
   if (settled < 0) settled = indexOf(input.runStartMessage);
   // The reference was compacted away (or replaced): nothing narrower is known.
   if (settled < 0) settled = messages.length;
 
-  return volatileIndex >= 0 ? Math.min(volatileIndex, settled) : settled;
+  return settled;
 }

@@ -55,18 +55,6 @@ export function engineContextSections(args: {
   return sections.filter((section) => Boolean(section.text));
 }
 
-/**
- * A profile's "dynamic" runtime context is declared non-durable: it must not
- * reach the transcript and an earlier run's status must not stay visible. It
- * therefore stays out of the ledger and remains a per-run volatile message.
- * It starts at the tail; on a route with explicit cache breakpoints the turn
- * loop keeps it there for every request (engine/volatile-context-tail.ts), so
- * removing it next run costs no cached history at all.
- */
-export function runtimeContextMessage(text: string | undefined): Message | null {
-  return text ? { role: "user", content: [{ type: "text", text }] } : null;
-}
-
 interface LedgerChain {
   state: LedgerState;
   /** The latest snapshot event and every update after it. */
@@ -286,7 +274,6 @@ export function assembleRunMessages(args: {
   previousPromptSubmit?: readonly string[];
   ledger: RunContextLedger;
   runContextReminder?: string;
-  volatileContextMsg: Message | null;
 }): { retained: Message[]; runStartMessage: Message | undefined } {
   // The user task is the last message; everything before it is resumed history.
   const historyCount = args.messages.length - 1;
@@ -301,7 +288,6 @@ export function assembleRunMessages(args: {
     args.messages.push(message);
     reminders.push(message);
   }
-  if (args.volatileContextMsg) args.messages.push(args.volatileContextMsg);
   return {
     retained: [...(args.userContextMsg ? [args.userContextMsg] : []), ...reminders],
     runStartMessage,

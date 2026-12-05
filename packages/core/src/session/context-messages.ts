@@ -58,6 +58,11 @@ export function contextMessageMark(message: Message): ContextMessageMark | undef
   return marks.get(message);
 }
 
+export function isRunContextReminder(message: Message): boolean {
+  const mark = contextMessageMark(message);
+  return mark?.kind === "hook-reminder" && mark.reminder.runContext === true;
+}
+
 /**
  * The conversation the goal judge reads: history without engine context,
  * except the judge's own earlier stop-block verdicts, which stay in place.

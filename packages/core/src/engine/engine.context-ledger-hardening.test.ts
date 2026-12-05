@@ -427,11 +427,12 @@ describe("Engine context ledger hardening", () => {
     });
   });
 
-  describe("non-durable runtime context (dynamic placement)", () => {
+  describe("run-scoped profile context", () => {
     const worldProfile = {
       id: "world-test",
       runtimeContextTag: "test-world",
-      runtimeContextPlacement: "dynamic" as const,
+      buildRunContextReminder: (params: Readonly<Record<string, unknown>>) =>
+        `<test-world>${params.runtimeContext}</test-world>`,
     };
     const isWorld = (message: Message | undefined): boolean =>
       message !== undefined && textOf(message).includes("<test-world>");
@@ -457,33 +458,28 @@ describe("Engine context ledger hardening", () => {
       await run("first task", "WORLD-ONE");
       await run("second task", "WORLD-TWO");
       expect(state.requests).toHaveLength(4);
-      // Non-durable: never stored, and an earlier status is not visible later.
-      expect(JSON.stringify(events(sessionId))).not.toContain("WORLD-");
+      const reminders = events(sessionId).filter((event) =>
+        String(event.data.content).includes("<test-world>"),
+      );
+      expect(reminders.map((event) => event.data.hookReminder)).toEqual([
+        { runContext: true, expiresWithRun: true },
+        { runContext: true, expiresWithRun: true },
+      ]);
       expect(JSON.stringify(state.requests[3])).not.toContain("WORLD-ONE");
       return state;
     };
 
-    it("rides the true tail of every request on an explicit-breakpoint route", async () => {
-      const { requests, stablePrefix } = await runTwo({ promptCaching: "anthropic-explicit" });
-      for (const [index, request] of requests.entries()) {
-        expect(request.filter(isWorld)).toHaveLength(1);
-        expect(isWorld(request.at(-1))).toBe(true);
-        // The stable breakpoint sits on the message just before it.
-        expect(stablePrefix[index]).toBe(request.length - 1);
-      }
-      expect(textOf(requests[3]!.at(-1)!)).toContain("WORLD-TWO");
-      // History itself — everything but the trailing status — only grows.
-      expectAppendOnly(requests.map((request) => request.slice(0, -1)));
-    });
-
-    it("stays in place on a route without explicit breakpoints", async () => {
-      const { requests } = await runTwo({});
-      // Within a run each request extends the previous one in full, so the
-      // implicit previous-request save point keeps working.
-      expectAppendOnly(requests.slice(0, 3));
-      expect(isWorld(requests[0]!.at(-1))).toBe(true);
-      expect(isWorld(requests[2]!.at(-1))).toBe(false);
-      expect(requests[2]!.filter(isWorld)).toHaveLength(1);
-    });
+    for (const promptCaching of ["anthropic-explicit", undefined]) {
+      it(`keeps the reminder in place within a run on ${promptCaching ?? "the implicit route"}`, async () => {
+        const { requests, stablePrefix } = await runTwo({ promptCaching });
+        for (const [index, request] of requests.entries()) {
+          expect(request.filter(isWorld)).toHaveLength(1);
+          const task = index === 3 ? "second task" : "first task";
+          expect(stablePrefix[index]).toBe(request.findIndex((message) => textOf(message) === task));
+        }
+        expectAppendOnly(requests.slice(0, 3));
+        expect(textOf(requests[3]!.at(-1)!)).toContain("WORLD-TWO");
+      });
+    }
   });
 });
