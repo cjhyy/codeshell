@@ -1,5 +1,7 @@
+import { LogoutPrompt } from "./LogoutPrompt.js";
+import { submitWorkbenchPanelPrompt } from "./workbench-panel-prompt.js";
 import { localizedPanelTitle } from "./panel-title.js";
-import { useWorkbenchLanguage, currentWorkbenchText } from "./workbench-i18n.js";
+import { useWorkbenchLanguage } from "./workbench-i18n.js";
 import {
   WorkbenchCommands,
   useWorkbenchCommandKeys,
@@ -59,53 +61,7 @@ import {
 import "./app.css";
 import "./workbench-desktop.css";
 
-/** Both host controllers store drafts synchronously before send reads them. */
-export function submitWorkbenchPanelPrompt(
-  controller: WorkbenchController,
-  request: { prompt: string; sessionId: string; workspaceKey: string; modelTraceSource?: string },
-): { accepted: true } {
-  const translate = currentWorkbenchText;
-  if (
-    !controller.panelSessionId ||
-    !request.sessionId ||
-    request.workspaceKey !== controller.workspaceKey ||
-    request.sessionId !== controller.panelSessionId ||
-    request.sessionId !== controller.activeId
-  )
-    throw new Error(translate("panelTargetChanged"));
-  if (controller.connection !== "open" || controller.loading)
-    throw new Error(translate("panelDisconnected"));
-  if (controller.sendBlockedReason) throw new Error(controller.sendBlockedReason);
-  if (controller.readOnly) throw new Error(translate("panelReadOnly"));
-  if (
-    controller.running ||
-    controller.chat.run === "running" ||
-    controller.chat.run === "waiting" ||
-    controller.approvals.some(
-      (approval) =>
-        !approval.asynchronous && (!approval.sessionId || approval.sessionId === request.sessionId),
-    )
-  )
-    throw new Error(translate("panelBusy"));
-  if (controller.uncertain || controller.uploading || controller.uploadBusy)
-    throw new Error(translate("panelSending"));
-  if (controller.draft.length > 0 || controller.files.length > 0)
-    throw new Error(translate("panelDraft"));
-  if (!request.prompt.trim() || request.prompt.length > 20000)
-    throw new Error(translate("panelInvalid"));
-  controller.setDraft(request.prompt);
-  if (
-    !controller.send(
-      request.modelTraceSource ? { modelTraceSource: request.modelTraceSource } : undefined,
-    )
-  ) {
-    // The synchronous setter/send pair cannot interleave with another input
-    // event. A declined sender has not consumed our just-inserted draft.
-    controller.setDraft("");
-    throw new Error(translate("panelRejected"));
-  }
-  return { accepted: true };
-}
+export { submitWorkbenchPanelPrompt } from "./workbench-panel-prompt.js";
 
 export function Workbench({
   controller,
@@ -2000,59 +1956,5 @@ export function Workbench({
         />
       ) : null}
     </div>
-  );
-}
-
-/** The paired-device card looks informational, so signing out must be a deliberate second step. */
-function LogoutPrompt({
-  deviceName,
-  hostLabel,
-  connected,
-  onStay,
-  onLogout,
-}: {
-  deviceName: string;
-  hostLabel: string;
-  connected: boolean;
-  onStay: () => void;
-  onLogout: () => void;
-}) {
-  const { translate } = useWorkbenchLanguage();
-  const dialog = React.useRef<HTMLDialogElement>(null);
-  React.useEffect(() => {
-    const modal = dialog.current;
-    const opener = document.activeElement;
-    if (modal && !modal.open) modal.showModal();
-    return () => {
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
-    };
-  }, []);
-  return (
-    <dialog
-      className="navigation-prompt"
-      ref={dialog}
-      aria-labelledby="logout-prompt-title"
-      onCancel={(event) => {
-        event.preventDefault();
-        onStay();
-      }}
-      onClick={(event) => {
-        if (event.target === dialog.current) onStay();
-      }}
-    >
-      <h2 id="logout-prompt-title">{deviceName}</h2>
-      <p>
-        {translate(connected ? "deviceConnected" : "deviceDisconnected", { host: hostLabel })}
-        {translate("devicePairAgain")}
-      </p>
-      <div className="library-actions">
-        <button className="library-button primary" onClick={onStay} autoFocus>
-          {translate("cancel")}
-        </button>
-        <button className="library-button danger" onClick={onLogout}>
-          {translate("signOutDevice")}
-        </button>
-      </div>
-    </dialog>
   );
 }
