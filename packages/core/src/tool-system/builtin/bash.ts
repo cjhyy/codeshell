@@ -22,6 +22,7 @@ import { safeSpawnShell } from "../../runtime/safe-spawn.js";
 import { truncateHeadTail } from "../../runtime/truncate-output.js";
 import { buildSandboxEnv, mergeShellEnv, defaultShellBinary } from "../../runtime/spawn-common.js";
 import { backgroundShellManager } from "../../runtime/background-shell.js";
+import { isServicePort } from "../../runtime/owned-service-readiness.js";
 import type { ToolDefinition, ToolResult } from "../../types.js";
 import type { SandboxBackend } from "../sandbox/index.js";
 import type { ToolExecutionResult, ToolFailure } from "./index.js";
@@ -68,12 +69,19 @@ export const bashToolDef: ToolDefinition = {
           "needs a finite command to finish, or observe_only for an explicit completion receipt. " +
           "continue and wait_for_exit send a completion notification when the command exits. " +
           "Use the work_ref with native WaitBackground to read an observe_only receipt on demand. " +
-          "Verify service readiness separately. " +
+          "To verify an owned loopback listener, pass service_port with observe_only and give WaitBackground the readiness_ref. " +
           "Use BashOutput(shell_id) to inspect startup logs on demand, KillShell(shell_id) to stop one " +
           "before restarting it, ListShells() to enumerate. " +
           "Prefer KillShell over raw kill/pkill for managed background tasks so intentional stops " +
           "are tracked correctly and their whole process group is terminated. The process is " +
           "killed when the session/app exits.",
+      },
+      service_port: {
+        type: "integer",
+        minimum: 1,
+        maximum: 65535,
+        description:
+          "With a native observe_only background launch, request a readiness reference for this group's owned loopback TCP listener.",
       },
       background_behavior: {
         type: "string",
@@ -144,6 +152,22 @@ export async function bashTool(
     ...workspaceWriteShellEnv,
   };
 
+  const servicePort = isServicePort(args.service_port) ? args.service_port : undefined;
+  if (args.service_port !== undefined) {
+    const external = (ctx as (ToolContext & { externalRuntime?: boolean }) | undefined)
+      ?.externalRuntime;
+    if (
+      external === true ||
+      servicePort === undefined ||
+      args.run_in_background !== true ||
+      args.background_behavior !== "observe_only"
+    ) {
+      return fail(
+        "service_port requires a native observe_only background launch and an integer port.",
+      );
+    }
+  }
+
   // Process lifetime and turn continuation are separate: a service must leave
   // the model free to check readiness and use it while it is still running.
   if (args.run_in_background === true) {
@@ -153,7 +177,7 @@ export async function bashTool(
         "background_behavior is required for a background launch. Choose 'continue', 'wait_for_exit', or 'observe_only'.",
       );
     }
-    const backgroundResult = runInBackground(command, backgroundBehavior, ctx);
+    const backgroundResult = runInBackground(command, backgroundBehavior, ctx, servicePort);
     if (backgroundResult.startsWith("Error:")) return fail(backgroundResult);
     if (backgroundBehavior === "wait_for_exit") {
       ctx?.runYield?.request("background_notification");
@@ -249,6 +273,7 @@ function runInBackground(
   command: string,
   behavior: "continue" | "wait_for_exit" | "observe_only",
   ctx?: ToolContext,
+  servicePort?: number,
 ): string {
   if (ctx?.allowBackgroundShells === false) {
     return "Error: background shells are not available in automation/headless runs. Run the command in the foreground, or have a human start the dev server.";
@@ -272,15 +297,18 @@ function runInBackground(
     diagnosticPipe,
     waitForExit: behavior === "wait_for_exit",
     observeOnly: behavior === "observe_only",
+    servicePort,
   });
   if (!r.ok) {
     return `Error: ${r.error}`;
   }
   const workRef = mgr.waitSnapshot(r.shellId, sessionId)?.work_ref;
+  const readinessRef = workRef && mgr.readinessRef(r.shellId, sessionId, workRef);
   return [
     "Started background shell.",
     `shell_id: ${r.shellId}`,
     ...(workRef ? [`work_ref: ${workRef}`] : []),
+    ...(readinessRef ? [`readiness_ref: ${readinessRef}`] : []),
     `command: ${command}`,
     `(Use BashOutput("${r.shellId}") to read output; KillShell("${r.shellId}") to stop; ListShells() to enumerate.)`,
   ].join("\n");

@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { backgroundShellManager } from "../../runtime/background-shell.js";
 import { observeBackgroundWorkChange } from "../../runtime/background-work-lifecycle.js";
 import {
@@ -17,6 +18,7 @@ import { backgroundJobRegistry } from "./background-jobs.js";
 import { notificationQueue } from "./agent-notifications.js";
 
 const MAX_TARGETS = 16;
+const MAX_READINESS_TARGETS = 4;
 const MAX_TIMEOUT_MS = 10_000;
 const MAX_REFERENCE_LENGTH = 750;
 
@@ -27,7 +29,8 @@ export const waitBackgroundToolDef: ToolDefinition = {
     "to 10 seconds for all or any of the specified references to reach a terminal state. Pass the " +
     "exact work_ref from a launch receipt or action=list. A satisfied wait can include failures " +
     "or cancellations. Timing out or stopping the wait does not stop the work. On a supported " +
-    "interactive host, park can wait up to one hour for work launched with observe_only.",
+    "interactive host, park can wait up to one hour for work launched with observe_only. " +
+    "Use bounded mode with until=ready and the Bash readiness_ref to check an owned loopback service.",
   inputSchema: {
     type: "object",
     properties: {
@@ -41,6 +44,7 @@ export const waitBackgroundToolDef: ToolDefinition = {
           properties: {
             work_ref: { type: "string", maxLength: MAX_REFERENCE_LENGTH },
             until: { type: "string", enum: ["terminal", "ready"] },
+            readiness_ref: { type: "string", maxLength: 41 },
           },
           required: ["work_ref", "until"],
           additionalProperties: false,
@@ -169,10 +173,18 @@ export async function waitBackgroundTool(
     return JSON.stringify({ status: "invalid_request" });
 
   const references = new Map<string, NonNullable<ReturnType<typeof readBackgroundWaitRef>>>();
+  const readiness = new Map<string, string>();
   for (const target of targets) {
-    if (target?.until === "ready") return JSON.stringify({ status: "unsupported", until: "ready" });
     if (
-      target?.until !== "terminal" ||
+      target?.until === "ready" &&
+      (mode === "park" ||
+        ctx.sandbox?.network === "deny" ||
+        typeof target.readiness_ref !== "string")
+    ) {
+      return JSON.stringify({ status: "unsupported", until: "ready" });
+    }
+    if (
+      (target?.until !== "terminal" && target?.until !== "ready") ||
       typeof target.work_ref !== "string" ||
       target.work_ref.length > MAX_REFERENCE_LENGTH ||
       references.has(target.work_ref)
@@ -180,6 +192,16 @@ export async function waitBackgroundTool(
       return JSON.stringify({ status: "invalid_request" });
     const reference = readBackgroundWaitRef(target.work_ref);
     if (!reference) return JSON.stringify({ status: "unavailable" });
+    if (target.until === "ready") {
+      if (reference.kind !== "shell")
+        return JSON.stringify({ status: "unsupported", until: "ready" });
+      if (shells.readinessRef(reference.id, sessionId, target.work_ref) !== target.readiness_ref) {
+        return JSON.stringify({ status: "unavailable" });
+      }
+      readiness.set(target.work_ref, target.readiness_ref);
+      if (readiness.size > MAX_READINESS_TARGETS)
+        return JSON.stringify({ status: "invalid_request" });
+    }
     references.set(target.work_ref, reference);
   }
   const readTarget = (
@@ -216,6 +238,24 @@ export async function waitBackgroundTool(
   // Reject an unknown or foreign reference even when match=any could succeed.
   if (Array.from(references).some(([ref, target]) => !readTarget(ref, target)))
     return JSON.stringify({ status: "unavailable" });
+
+  if (readiness.size > 0) {
+    const result = await waitForOwnedReadiness(
+      (signal) =>
+        Promise.all(
+          Array.from(references, async ([ref, target]) => {
+            const readinessRef = readiness.get(ref);
+            return readinessRef
+              ? shells.checkReadiness(target.id, sessionId, ref, readinessRef, signal)
+              : (readTarget(ref, target) ?? { work_ref: ref, status: "unavailable" as const });
+          }),
+        ),
+      match,
+      timeoutMs,
+      ctx.signal,
+    );
+    return JSON.stringify(result);
+  }
 
   if (mode === "park") {
     const permissionMode = ctx.permissionMode ?? "default";
@@ -264,4 +304,28 @@ export async function waitBackgroundTool(
     },
   });
   return JSON.stringify(result);
+}
+
+async function waitForOwnedReadiness(
+  snapshot: (signal: AbortSignal) => Promise<BackgroundWaitSnapshot[]>,
+  match: "all" | "any",
+  timeoutMs: number,
+  caller?: AbortSignal,
+) {
+  const deadline = performance.now() + timeoutMs;
+  const limit = AbortSignal.timeout(timeoutMs);
+  const signal = caller ? AbortSignal.any([caller, limit]) : limit;
+  for (;;) {
+    const observed = await snapshot(signal);
+    const remaining = deadline - performance.now();
+    const expired = remaining <= 0 || limit.aborted;
+    const targets = expired
+      ? observed.map((target) =>
+          target.status === "ready" ? { ...target, status: "running" as const } : target,
+        )
+      : observed;
+    const outcome = resolveBackgroundWait(targets, match, expired, caller?.aborted);
+    if (outcome) return outcome;
+    await delay(Math.min(150, Math.max(1, remaining)), undefined, { signal }).catch(() => {});
+  }
 }
