@@ -23,6 +23,7 @@ import { ApprovalCard } from "./ApprovalCard";
 import { RoomApprovalInbox } from "./RoomApprovalInbox";
 import { MobileMessageDraft } from "./message-draft";
 import { ChatSettings } from "./ChatSettings";
+import { CliSessionBrowser } from "./CliSessionBrowser";
 import { ImageAttachments } from "./ImageAttachments";
 import { colors, ui } from "./theme";
 
@@ -54,7 +55,7 @@ export function RemoteScreen({
   origin: string;
   onDisconnect: (reason?: string) => void;
 }) {
-  const app = useRemoteApp();
+  const app = useRemoteApp({ sessionCatalog: "all" });
   return <PhoneWorkspace app={app} origin={origin} onDisconnect={onDisconnect} />;
 }
 
@@ -86,11 +87,21 @@ function PhoneWorkspace({
     };
   }, []);
   const [, refreshDraft] = useReducer((revision: number) => revision + 1, 0);
-  const view = selection ? "chat" : "sessions";
+  const roomId = app.activeRoomId;
+  const view = selection || roomId ? "chat" : "sessions";
   const sessionId = selection?.id ?? app.activeSessionId;
-  const draft = sessionId ? drafts.current.get(sessionId) : undefined;
+  const conversationId = roomId ?? sessionId;
+  const draftKey = roomId ? `room:${roomId}` : sessionId ? `session:${sessionId}` : undefined;
+  const draft = draftKey ? drafts.current.get(draftKey) : undefined;
 
   useEffect(() => {
+    if (roomId) {
+      if (draftKey && !drafts.current.has(draftKey)) {
+        drafts.current.set(draftKey, new MobileMessageDraft());
+        refreshDraft();
+      }
+      return;
+    }
     if (!selection) return;
     if (
       (selection.id && app.activeSessionId !== selection.id) ||
@@ -100,13 +111,13 @@ function PhoneWorkspace({
     } else if (!selection.id && app.activeSessionId) {
       setSelection({ ...selection, id: app.activeSessionId });
     }
-    if (sessionId && !drafts.current.has(sessionId)) {
+    if (draftKey && !drafts.current.has(draftKey)) {
       const next = new MobileMessageDraft();
       if (selection.copiedText) next.edit(selection.copiedText);
-      drafts.current.set(sessionId, next);
+      drafts.current.set(draftKey, next);
       refreshDraft();
     }
-  }, [selection, sessionId, app.activeSessionId, app.sessionCreationFailures]);
+  }, [selection, draftKey, roomId, app.activeSessionId, app.sessionCreationFailures]);
 
   useEffect(() => {
     if (app.status === "online") app.refreshSessions();
@@ -142,6 +153,7 @@ function PhoneWorkspace({
         view={view}
         onBack={() => {
           app.subagents?.close();
+          if (roomId) app.leaveRoom?.();
           setSelection(undefined);
         }}
         onLogout={logout}
@@ -158,7 +170,7 @@ function PhoneWorkspace({
             }
           }}
         />
-      ) : app.subagents?.view?.kind === "session" ? (
+      ) : !roomId && app.subagents?.view?.kind === "session" ? (
         <SubagentScreen
           agents={app.subagents}
           view={app.subagents.view}
@@ -166,16 +178,17 @@ function PhoneWorkspace({
           activeSessionId={app.activeSessionId}
           online={app.status === "online"}
         />
-      ) : sessionId && sessionId === app.activeSessionId && draft ? (
+      ) : conversationId && (roomId || sessionId === app.activeSessionId) && draft ? (
         <ChatView
-          key={sessionId}
+          key={draftKey}
           app={app}
-          sessionId={sessionId}
+          sessionId={conversationId}
+          roomId={roomId}
           composer={draft}
           refreshDraft={refreshDraft}
           bottomInset={insets.bottom}
           onNewNativeSession={
-            origin
+            origin && !roomId
               ? () => {
                   const cwd = app.activeCwd;
                   if (app.newSession(cwd === null ? { projectId: null } : cwd)) {
@@ -214,7 +227,11 @@ function Header({
   const online = app.status === "online";
   const active = app.sessions.find((s) => s.id === app.activeSessionId);
   const title =
-    view === "chat" ? app.chat.title || active?.title || "新对话" : app.deviceName || "CodeShell";
+    view === "chat"
+      ? app.activeRoomId
+        ? app.activeRoom?.name || "外部会话"
+        : app.chat.title || active?.title || "新对话"
+      : app.deviceName || "CodeShell";
   return (
     <View style={styles.header}>
       {view === "chat" ? (
@@ -311,7 +328,12 @@ function SessionList({ app, onOpen }: { app: PhoneApp; onOpen: (id?: string) => 
       </Pressable>
       <FlatList
         data={app.sessions}
-        ListHeaderComponent={<RoomApprovalInbox app={app} />}
+        ListHeaderComponent={
+          <>
+            <CliSessionBrowser app={app} />
+            <RoomApprovalInbox app={app} />
+          </>
+        }
         keyExtractor={(s) => s.id}
         renderItem={renderItem}
         refreshControl={
@@ -339,6 +361,7 @@ function SessionList({ app, onOpen }: { app: PhoneApp; onOpen: (id?: string) => 
 function ChatView({
   app,
   sessionId,
+  roomId,
   composer,
   refreshDraft,
   bottomInset,
@@ -347,6 +370,7 @@ function ChatView({
 }: {
   app: PhoneApp;
   sessionId: string;
+  roomId?: string;
   composer: MobileMessageDraft;
   refreshDraft: () => void;
   bottomInset: number;
@@ -358,13 +382,34 @@ function ChatView({
   const { text: draft, sending } = composer;
   const hasInput = Boolean(draft.trim() || composer.attachments.length);
   const running = app.chat.run === "running" || app.chat.run === "waiting";
-  const approvals = app.approvals.filter(
-    (a) => !a.sessionId || !app.activeSessionId || a.sessionId === app.activeSessionId,
+  const room = roomId && app.activeRoom?.id === roomId ? app.activeRoom : undefined;
+  const kind = roomId ? "room" : "session";
+  const loadingHistory = roomId ? app.loading.roomHistory || !room : app.loading.sessionHistory;
+  const writable = !roomId || (!!room && !room.observing && !app.ccModeRequest);
+  const online = app.status === "online";
+  const canSend = online && writable && !loadingHistory;
+  const approvals = app.approvals.filter((approval) =>
+    roomId
+      ? approval.roomId === roomId
+      : !approval.roomId &&
+        (!approval.sessionId || !app.activeSessionId || approval.sessionId === app.activeSessionId),
   );
+  const queue = app.turnQueue;
+  const queueId = queue?.target.kind === "room" ? queue.target.roomId : queue?.target.sessionId;
 
   useEffect(() => {
-    if (composer.reconcile(app, sessionId)) refreshDraft();
-  }, [composer, app.chat, app.turnQueue, app.activeSessionId, sessionId, refreshDraft, sending]);
+    if (composer.reconcile(app, sessionId, kind)) refreshDraft();
+  }, [
+    composer,
+    app.chat,
+    app.turnQueue,
+    app.activeSessionId,
+    app.activeRoomId,
+    sessionId,
+    kind,
+    refreshDraft,
+    sending,
+  ]);
 
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
@@ -372,8 +417,15 @@ function ChatView({
   };
 
   const send = () => {
+    if (!canSend) return;
     atBottom.current = true;
-    return composer.send(app.sendChat, sessionId, refreshDraft, app.permissionMode);
+    return composer.send(
+      app.sendChat,
+      sessionId,
+      refreshDraft,
+      room?.permissionMode ?? app.permissionMode,
+      kind,
+    );
   };
 
   return (
@@ -387,7 +439,8 @@ function ChatView({
           🎯 {app.chat.goal}
         </Text>
       ) : null}
-      {app.loading.sessionHistory ? (
+      {room?.observing && <ObserveOnlyRoom app={app} />}
+      {loadingHistory ? (
         <View style={[ui.row, styles.loading]}>
           <ActivityIndicator color={colors.muted} />
           <Text style={[ui.muted, { marginLeft: 8 }]}>正在载入会话…</Text>
@@ -418,7 +471,7 @@ function ChatView({
           ) : undefined
         }
         ListEmptyComponent={
-          app.loading.sessionHistory ? undefined : (
+          loadingHistory || room?.observing ? undefined : (
             <Text style={[ui.muted, styles.centerText]}>发一条消息开始</Text>
           )
         }
@@ -454,9 +507,9 @@ function ChatView({
           }
         />
       ))}
-      {app.turnQueue?.target.kind === "session" &&
-        app.turnQueue.target.sessionId === sessionId &&
-        app.turnQueue.entries
+      {queue?.target.kind === kind &&
+        queueId === sessionId &&
+        queue.entries
           .filter(
             (entry) =>
               entry.ownDevice && (entry.status === "draft" || entry.status === "uncertain"),
@@ -471,7 +524,7 @@ function ChatView({
                 <Pressable
                   accessibilityRole="button"
                   style={ui.ghostButton}
-                  disabled={app.status !== "online"}
+                  disabled={!canSend}
                   onPress={() => app.retryQueuedTurn?.(entry.id)}
                 >
                   <Text style={ui.ghostText}>重新发送</Text>
@@ -479,31 +532,41 @@ function ChatView({
               )}
             </View>
           ))}
-      {onNewNativeSession && app.setPermissionMode && (
-        <ChatSettings
-          app={app}
-          sessionId={sessionId}
-          composer={composer}
-          onChange={refreshDraft}
-          onNewNativeSession={onNewNativeSession}
-        />
-      )}
-      {onNewNativeSession && (
-        <ImageAttachments
-          draft={composer}
-          online={app.status === "online"}
-          onChange={refreshDraft}
-        />
+      {rememberScope &&
+        (room
+          ? app.setCcRoomPermissionMode || app.ccRoomModelSelection
+          : app.setPermissionMode) && (
+          <ChatSettings
+            app={app}
+            sessionId={sessionId}
+            composer={composer}
+            onChange={refreshDraft}
+            onNewNativeSession={onNewNativeSession}
+          />
+        )}
+      {rememberScope && writable && (
+        <ImageAttachments draft={composer} online={canSend} onChange={refreshDraft} />
       )}
       <View style={[styles.composer, { paddingBottom: Math.max(bottomInset, 8) }]}>
         <TextInput
           style={[ui.input, styles.composerInput]}
           value={draft}
+          editable={writable}
           onChangeText={(text) => {
             composer.edit(text);
             refreshDraft();
           }}
-          placeholder={app.status === "online" ? "给 CodeShell 发消息" : "连接恢复后可发送"}
+          placeholder={
+            room?.observing
+              ? "查看模式"
+              : !online
+                ? "连接恢复后可发送"
+                : room?.kind === "codex"
+                  ? "给 Codex 发消息"
+                  : room
+                    ? "给 Claude Code 发消息"
+                    : "给 CodeShell 发消息"
+          }
           placeholderTextColor={colors.muted}
           multiline
           accessibilityLabel="消息输入框"
@@ -511,19 +574,16 @@ function ChatView({
         {running && !hasInput ? (
           <Pressable
             style={[ui.button, styles.sendButton, { backgroundColor: colors.err }]}
+            disabled={!online || !writable}
             onPress={app.stopRun}
           >
             <Text style={ui.buttonText}>停止</Text>
           </Pressable>
         ) : (
           <Pressable
-            style={[
-              ui.button,
-              styles.sendButton,
-              (!hasInput || app.status !== "online") && { opacity: 0.5 },
-            ]}
+            style={[ui.button, styles.sendButton, (!hasInput || !canSend) && { opacity: 0.5 }]}
             onPress={send}
-            disabled={!hasInput || app.status !== "online" || sending}
+            disabled={!hasInput || !canSend || sending}
             accessibilityLabel="发送"
           >
             <Text style={ui.buttonText}>{sending ? "…" : "发送"}</Text>
@@ -534,7 +594,62 @@ function ChatView({
   );
 }
 
+function ObserveOnlyRoom({ app }: { app: PhoneApp }) {
+  const [confirm, setConfirm] = useState(false);
+  const pending = !!app.ccModeRequest?.takeOver;
+  const disabled = app.status !== "online" || pending;
+  return (
+    <View style={styles.observer}>
+      <Text style={ui.text}>正在只读查看外部会话。</Text>
+      {app.takeOverCcRoom &&
+        (confirm ? (
+          <>
+            <Text style={ui.muted}>
+              电脑会用逐次确认权限接管。若会话正在被其他进程使用，电脑会拒绝接管。
+            </Text>
+            <View style={styles.observerActions}>
+              <Pressable
+                accessibilityRole="button"
+                style={ui.ghostButton}
+                onPress={() => setConfirm(false)}
+              >
+                <Text style={ui.ghostText}>取消</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                style={ui.button}
+                disabled={disabled}
+                onPress={() => {
+                  setConfirm(false);
+                  app.takeOverCcRoom?.();
+                }}
+              >
+                <Text style={ui.buttonText}>确认接管</Text>
+              </Pressable>
+            </View>
+          </>
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            style={ui.ghostButton}
+            disabled={disabled}
+            onPress={() => setConfirm(true)}
+          >
+            <Text style={ui.ghostText}>{pending ? "正在接管…" : "继续对话 / 接管"}</Text>
+          </Pressable>
+        ))}
+      {app.ccTakeOverError ? (
+        <Text accessibilityRole="alert" style={ui.muted}>
+          {app.ccTakeOverError}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  observer: { paddingHorizontal: 12, paddingVertical: 8, gap: 8 },
+  observerActions: { ...ui.row, gap: 8 },
   center: { alignItems: "center", justifyContent: "center", paddingHorizontal: 28 },
   centerText: { textAlign: "center", marginVertical: 20, lineHeight: 20 },
   header: {
