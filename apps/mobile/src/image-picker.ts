@@ -1,3 +1,4 @@
+import type { PhoneTranslate } from "./phone-messages";
 import { Image, Platform } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import { File as LocalFile, Paths } from "expo-file-system";
@@ -18,8 +19,8 @@ const mimes = new Map<string, MobileImageMime>([
   ["gif", "image/gif"],
 ]);
 
-function pictureName(asset: PickedImage): string {
-  return ("name" in asset ? asset.name : asset.fileName) ?? asset.file?.name ?? "图片";
+function pictureName(asset: PickedImage, t: PhoneTranslate): string {
+  return ("name" in asset ? asset.name : asset.fileName) ?? asset.file?.name ?? t("image");
 }
 
 function removeCachedFile(file: LocalFile): void {
@@ -36,8 +37,8 @@ function dimensions(uri: string): Promise<{ width: number; height: number }> {
   );
 }
 
-async function nativeImage(asset: PickedImage, id: string): Promise<PhoneImage> {
-  const name = pictureName(asset);
+async function nativeImage(asset: PickedImage, id: string, t: PhoneTranslate): Promise<PhoneImage> {
+  const name = pictureName(asset, t);
   const original = new LocalFile(asset.uri);
   const ext = /\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase();
   const detectedType = (asset.mimeType || original.type).toLowerCase();
@@ -53,7 +54,7 @@ async function nativeImage(asset: PickedImage, id: string): Promise<PhoneImage> 
   let copy: LocalFile | undefined;
   try {
     if (!mime || original.size > MOBILE_MAX_IMAGE_BYTES) {
-      if (mime === "image/gif") throw new Error("GIF 超过 10 MB，请选择较小的动图。");
+      if (mime === "image/gif") throw new Error(t("gifTooLarge"));
       const { width, height } = "width" in asset ? asset : await dimensions(asset.uri);
       const scale = Math.min(1, 4096 / Math.max(width, height));
       const result = await manipulateAsync(
@@ -66,7 +67,7 @@ async function nativeImage(asset: PickedImage, id: string): Promise<PhoneImage> 
       normalizedName = name.replace(/\.[^.]+$/, "") + ".jpg";
     }
     if (!source.size || source.size > MOBILE_MAX_IMAGE_BYTES || !normalizedMime)
-      throw new Error("图片为空或超过 10 MB。");
+      throw new Error(t("imageSize"));
     copy = new LocalFile(Paths.cache, `codeshell-image-${id}`);
     source.copy(copy);
     const owned = copy;
@@ -89,12 +90,12 @@ async function nativeImage(asset: PickedImage, id: string): Promise<PhoneImage> 
   }
 }
 
-async function browserImage(asset: PickedImage): Promise<PhoneImage> {
+async function browserImage(asset: PickedImage, t: PhoneTranslate): Promise<PhoneImage> {
   let file = asset.file;
   if (!file) {
-    if (!/^(blob:|data:image\/)/.test(asset.uri)) throw new Error("无法读取所选图片。");
+    if (!/^(blob:|data:image\/)/.test(asset.uri)) throw new Error(t("cannotReadImage"));
     const blob = await fetch(asset.uri).then((response) => response.blob());
-    file = new File([blob], pictureName(asset), { type: asset.mimeType || blob.type });
+    file = new File([blob], pictureName(asset, t), { type: asset.mimeType || blob.type });
   }
   return { clientId: randomUUID(), file: await normalizeMobileImage(file) };
 }
@@ -102,6 +103,7 @@ async function browserImage(asset: PickedImage): Promise<PhoneImage> {
 export async function pickPhoneImages(
   kind: "photos" | "files",
   limit: number,
+  t: PhoneTranslate,
 ): Promise<PhoneImage[]> {
   const result =
     kind === "photos"
@@ -120,10 +122,12 @@ export async function pickPhoneImages(
   if (result.canceled) return [];
   const images: PhoneImage[] = [];
   try {
-    if (result.assets.length > limit) throw new Error(`还可添加 ${limit} 张图片。`);
+    if (result.assets.length > limit) throw new Error(t("imageSlots", { count: limit }));
     for (const asset of result.assets)
       images.push(
-        Platform.OS === "web" ? await browserImage(asset) : await nativeImage(asset, randomUUID()),
+        Platform.OS === "web"
+          ? await browserImage(asset, t)
+          : await nativeImage(asset, randomUUID(), t),
       );
     return images;
   } catch (error) {

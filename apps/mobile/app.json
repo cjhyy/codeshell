@@ -6,6 +6,22 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
+    "locales": {
+      "en": {
+        "ios": {
+          "NSCameraUsageDescription": "Scan the pairing QR code on your computer",
+          "NSLocalNetworkUsageDescription": "Connect to CodeShell on a computer on your local network",
+          "NSPhotoLibraryUsageDescription": "Choose a photo to send to the current conversation"
+        }
+      },
+      "zh": {
+        "ios": {
+          "NSCameraUsageDescription": "扫描电脑上的配对二维码",
+          "NSLocalNetworkUsageDescription": "连接同一局域网内电脑上的 CodeShell",
+          "NSPhotoLibraryUsageDescription": "选择要发给当前对话的图片"
+        }
+      }
+    },
     "ios": {
       "supportsTablet": true,
       "buildNumber": "3",

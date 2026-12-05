@@ -1,3 +1,4 @@
+import { PhoneLanguageControl, usePhoneLanguage } from "./phone-language";
 import { useRef, useState } from "react";
 import { Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
@@ -14,6 +15,7 @@ export function ConnectScreen({
   onDemo: () => void;
   onConnect: (target: HostTarget) => void;
 }) {
+  const { t } = usePhoneLanguage();
   const [text, setText] = useState("");
   const [error, setError] = useState(initialError);
   const scanningActive = useRef(false);
@@ -23,7 +25,7 @@ export function ConnectScreen({
   const submit = (value: string) => {
     const target = parseHostInput(value);
     if (!target) {
-      setError("请使用桌面端「手机遥控」生成的配对链接。公网地址需要 HTTPS。");
+      setError(t("invalidPairing"));
       return;
     }
     setError(undefined);
@@ -34,7 +36,7 @@ export function ConnectScreen({
     if (!permission?.granted) {
       const next = await requestPermission();
       if (!next.granted) {
-        setError("没有相机权限，可以改为粘贴配对链接。");
+        setError(t("noCamera"));
         return;
       }
     }
@@ -50,11 +52,11 @@ export function ConnectScreen({
         void Linking.openURL("https://codeshell.site/help/mobile/").catch(() => {
           scanningActive.current = false;
           setScanning(false);
-          setError("使用说明暂时无法打开，请访问 codeshell.site/help/mobile/。");
+          setError(t("helpFailed"));
         })
       }
     >
-      <Text style={ui.ghostText}>使用说明、隐私与支持</Text>
+      <Text style={ui.ghostText}>{t("help")}</Text>
     </Pressable>
   );
 
@@ -73,9 +75,9 @@ export function ConnectScreen({
           }}
         />
         <View style={styles.scanFooter}>
-          <Text style={[ui.text, { marginBottom: 12 }]}>对准桌面端「手机遥控」里的二维码</Text>
+          <Text style={[ui.text, { marginBottom: 12 }]}>{t("scanPrompt")}</Text>
           <Pressable style={ui.ghostButton} onPress={() => setScanning(false)}>
-            <Text style={ui.ghostText}>取消</Text>
+            <Text style={ui.ghostText}>{t("cancel")}</Text>
           </Pressable>
           {helpLink}
         </View>
@@ -86,34 +88,31 @@ export function ConnectScreen({
   return (
     <SafeAreaView style={ui.screen}>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.container}>
-        <Text style={styles.brand}>CodeShell</Text>
-        <Text style={[ui.title, { marginBottom: 8 }]}>连接自己的电脑</Text>
-        <Text style={[ui.muted, { marginBottom: 24 }]}>
-          手机与电脑连接同一 Wi-Fi，在桌面端打开「手机遥控」，选择局域网并生成配对码。
-        </Text>
+        <View style={[ui.row, { justifyContent: "space-between" }]}>
+          <Text style={styles.brand}>CodeShell</Text>
+          <PhoneLanguageControl />
+        </View>
+        <Text style={[ui.title, { marginBottom: 8 }]}>{t("connectComputer")}</Text>
+        <Text style={[ui.muted, { marginBottom: 24 }]}>{t("connectInstructions")}</Text>
 
         <Pressable
           style={ui.button}
-          onPress={() =>
-            void startScan().catch(() => setError("相机暂时不可用，可以粘贴配对链接。"))
-          }
+          onPress={() => void startScan().catch(() => setError(t("cameraUnavailable")))}
           accessibilityRole="button"
         >
-          <Text style={ui.buttonText}>扫码配对</Text>
+          <Text style={ui.buttonText}>{t("scan")}</Text>
         </Pressable>
 
         <Pressable
           onPress={onDemo}
           style={[ui.ghostButton, { marginTop: 12 }]}
           accessibilityRole="button"
-          accessibilityHint="无需配对电脑，可查看示例会话并体验审批"
+          accessibilityHint={t("demoHint")}
         >
-          <Text style={ui.ghostText}>体验本地演示</Text>
+          <Text style={ui.ghostText}>{t("demoStart")}</Text>
         </Pressable>
 
-        <Text style={[ui.muted, { marginTop: 28, marginBottom: 8 }]}>
-          或粘贴配对链接 / 电脑地址
-        </Text>
+        <Text style={[ui.muted, { marginTop: 28, marginBottom: 8 }]}>{t("pasteAddress")}</Text>
         <TextInput
           style={ui.input}
           value={text}
@@ -125,14 +124,14 @@ export function ConnectScreen({
           autoCorrect={false}
           keyboardType="url"
           onSubmitEditing={() => submit(text)}
-          accessibilityLabel="配对链接"
+          accessibilityLabel={t("pairingLink")}
         />
         <Pressable
           style={[ui.ghostButton, { marginTop: 12 }]}
           onPress={() => submit(text)}
           accessibilityRole="button"
         >
-          <Text style={ui.ghostText}>连接</Text>
+          <Text style={ui.ghostText}>{t("connect")}</Text>
         </Pressable>
 
         {error ? (
@@ -141,18 +140,18 @@ export function ConnectScreen({
           </Text>
         ) : null}
         <View style={styles.remote}>
-          <Text style={ui.title}>电脑在其他网络？</Text>
-          <Text style={ui.muted}>在浏览器登录同一账号，用 Passkey 连接已开启中继的电脑。</Text>
+          <Text style={ui.title}>{t("otherNetwork")}</Text>
+          <Text style={ui.muted}>{t("relayInstructions")}</Text>
           <Pressable
             style={ui.ghostButton}
             accessibilityRole="link"
             onPress={() =>
               void Linking.openURL("https://codeshell.site/app?target=choose").catch(() =>
-                setError("无法打开浏览器，请访问 codeshell.site/app。"),
+                setError(t("openBrowserFailed")),
               )
             }
           >
-            <Text style={ui.ghostText}>在浏览器打开电脑列表</Text>
+            <Text style={ui.ghostText}>{t("browserComputers")}</Text>
           </Pressable>
         </View>
         {helpLink}

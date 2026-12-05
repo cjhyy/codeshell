@@ -1,3 +1,4 @@
+import { usePhoneLanguage } from "./phone-language";
 import { useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import type { PendingApproval, RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
@@ -6,7 +7,7 @@ import { autoResolveText, useNow } from "@codeshell/web/approvalDeadline";
 import { colors, ui } from "./theme";
 
 const RISK_COLOR = { low: colors.ok, medium: colors.warn, high: colors.err } as const;
-const RISK_LABEL = { low: "低风险", medium: "中风险", high: "高风险" } as const;
+const RISK_LABEL = { low: "riskLow", medium: "riskMedium", high: "riskHigh" } as const;
 
 export function ApprovalCard({
   approval,
@@ -23,6 +24,7 @@ export function ApprovalCard({
   rememberScope?: boolean;
   online?: boolean;
 }) {
+  const { t, language } = usePhoneLanguage();
   const [answer, setAnswer] = useState("");
   const [scope, setScope] = useState<ApprovalScope>("once");
   const [pathScope, setPathScope] = useState<ApprovalPathScope>("file");
@@ -76,8 +78,8 @@ export function ApprovalCard({
   if (approval.questions?.length) {
     return (
       <View style={styles.card}>
-        <Text style={ui.title}>有一组问题需要回答</Text>
-        <Text style={ui.muted}>多问题表单暂未在 App 中支持，请在电脑上回答。</Text>
+        <Text style={ui.title}>{t("multipleQuestions")}</Text>
+        <Text style={ui.muted}>{t("answerOnDesktop")}</Text>
       </View>
     );
   }
@@ -87,13 +89,13 @@ export function ApprovalCard({
       <View style={ui.row}>
         <Text style={[ui.title, { flex: 1 }]} numberOfLines={1}>
           {isQuestion
-            ? "需要你回答"
+            ? t("answerNeeded")
             : oneTimeOnly
-              ? "审批权限模式切换"
-              : `请求使用 ${approval.toolName}`}
+              ? t("approvePermission")
+              : t("toolPermission", { tool: approval.toolName })}
         </Text>
         {!isQuestion && RISK_COLOR[risk] ? (
-          <Text style={{ color: RISK_COLOR[risk], fontSize: 12 }}>{RISK_LABEL[risk]}</Text>
+          <Text style={{ color: RISK_COLOR[risk], fontSize: 12 }}>{t(RISK_LABEL[risk])}</Text>
         ) : null}
       </View>
       {approval.summary ? (
@@ -105,10 +107,10 @@ export function ApprovalCard({
         <View style={{ marginTop: 8, gap: 6 }}>
           <Text style={ui.muted}>
             {remainingMs <= 0
-              ? "已到确认期限"
+              ? t("deadlinePassed")
               : approval.keepWaitable
                 ? autoResolveText(remainingMs, approval.recommended)
-                : `请在 ${new Date(deadline!).toLocaleTimeString()} 前确认`}
+                : t("deadlineTime", { time: new Date(deadline!).toLocaleTimeString(language) })}
           </Text>
           {canKeepWaiting && remainingMs > 0 ? (
             <Pressable
@@ -117,12 +119,12 @@ export function ApprovalCard({
               disabled={!editable || waitState === "pending"}
               onPress={hold}
             >
-              <Text style={ui.ghostText}>一直等</Text>
+              <Text style={ui.ghostText}>{t("keepWaiting")}</Text>
             </Pressable>
           ) : null}
           {waitState === "failed" ? (
             <Text accessibilityRole="alert" style={ui.text}>
-              没能改为一直等，请重试。
+              {t("keepWaitingFailed")}
             </Text>
           ) : null}
         </View>
@@ -142,7 +144,7 @@ export function ApprovalCard({
             >
               <Text style={ui.ghostText}>
                 {option}
-                {approval.recommendedOptions?.includes(option) ? "（推荐）" : ""}
+                {approval.recommendedOptions?.includes(option) ? t("recommended") : ""}
               </Text>
             </Pressable>
           ))}
@@ -159,7 +161,7 @@ export function ApprovalCard({
               setAnswer(value);
               if (value.trim() && waitState === "idle") hold();
             }}
-            placeholder="输入回答"
+            placeholder={t("enterAnswer")}
             placeholderTextColor={colors.muted}
           />
           <Pressable
@@ -167,7 +169,7 @@ export function ApprovalCard({
             disabled={!editable || !answer.trim()}
             onPress={() => respond(approval.requestId, "approve", { answer: answer.trim() })}
           >
-            <Text style={ui.buttonText}>发送</Text>
+            <Text style={ui.buttonText}>{t("send")}</Text>
           </Pressable>
         </View>
       ) : null}
@@ -175,26 +177,26 @@ export function ApprovalCard({
       {!isQuestion && canRemember ? (
         <View style={{ marginTop: 10, gap: 8 }}>
           <ScopePicker
-            label="授权范围"
+            label={t("approvalScope")}
             disabled={!editable}
             value={scope}
             onChange={setScope}
             options={[
-              ["once", "仅本次"],
-              ["session", "本会话"],
-              ["project", "本项目"],
+              ["once", t("once")],
+              ["session", t("sessionScope")],
+              ["project", t("projectScope")],
             ]}
           />
           {approval.pathScoped && scope !== "once" ? (
             <ScopePicker
-              label="文件范围"
+              label={t("fileScope")}
               disabled={!editable}
               value={pathScope}
               onChange={setPathScope}
               options={[
-                ["file", "当前文件"],
-                ["dir", "所在目录"],
-                ["tool", "此工具"],
+                ["file", t("currentFile")],
+                ["dir", t("parentDirectory")],
+                ["tool", t("toolScope")],
               ]}
             />
           ) : null}
@@ -208,7 +210,7 @@ export function ApprovalCard({
               disabled={!editable}
               onPress={() => respond(approval.requestId, "reject")}
             >
-              <Text style={ui.ghostText}>跳过</Text>
+              <Text style={ui.ghostText}>{t("skip")}</Text>
             </Pressable>
           ) : null
         ) : (
@@ -217,17 +219,17 @@ export function ApprovalCard({
               style={ui.ghostButton}
               onPress={() => respond(approval.requestId, "reject")}
               disabled={!editable}
-              accessibilityLabel={oneTimeOnly ? "保持当前模式" : "拒绝"}
+              accessibilityLabel={oneTimeOnly ? t("keepMode") : t("deny")}
             >
-              <Text style={ui.ghostText}>{oneTimeOnly ? "保持当前模式" : "拒绝"}</Text>
+              <Text style={ui.ghostText}>{oneTimeOnly ? t("keepMode") : t("deny")}</Text>
             </Pressable>
             <Pressable
               style={ui.button}
               disabled={!editable}
               onPress={acceptApproval}
-              accessibilityLabel={oneTimeOnly ? "批准全放行" : "允许"}
+              accessibilityLabel={oneTimeOnly ? t("approveFullAccess") : t("allow")}
             >
-              <Text style={ui.buttonText}>{oneTimeOnly ? "批准全放行" : "允许"}</Text>
+              <Text style={ui.buttonText}>{oneTimeOnly ? t("approveFullAccess") : t("allow")}</Text>
             </Pressable>
           </>
         )}
@@ -281,6 +283,7 @@ function RoomQuestions({
   reject: () => void;
   editable: boolean;
 }) {
+  const { t } = usePhoneLanguage();
   const [choices, setChoices] = useState<Record<string, string[]>>({});
   const [written, setWritten] = useState<Record<string, string>>({});
   const answers = Object.fromEntries(
@@ -329,9 +332,9 @@ function RoomQuestions({
           <TextInput
             style={ui.input}
             value={written[q.question] ?? ""}
-            accessibilityLabel={q.question + "，其他回答"}
+            accessibilityLabel={t("questionOtherAnswer", { question: q.question })}
             editable={editable}
-            placeholder="其他回答"
+            placeholder={t("otherAnswer")}
             onChangeText={(text) => {
               setWritten((current) => ({ ...current, [q.question]: text }));
               if (!q.multiSelect && text.trim())
@@ -346,7 +349,7 @@ function RoomQuestions({
         accessibilityRole="button"
         onPress={() => submit(answers)}
       >
-        <Text style={ui.buttonText}>提交全部回答</Text>
+        <Text style={ui.buttonText}>{t("submitAnswers")}</Text>
       </Pressable>
       <Pressable
         style={ui.ghostButton}
@@ -354,7 +357,7 @@ function RoomQuestions({
         disabled={!editable}
         onPress={reject}
       >
-        <Text style={ui.ghostText}>拒绝</Text>
+        <Text style={ui.ghostText}>{t("deny")}</Text>
       </Pressable>
     </View>
   );

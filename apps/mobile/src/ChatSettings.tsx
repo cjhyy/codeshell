@@ -1,3 +1,5 @@
+import type { PhoneMessageKey } from "./phone-messages";
+import { usePhoneLanguage } from "./phone-language";
 import { useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
@@ -8,12 +10,12 @@ import { colors, ui } from "./theme";
 
 type Mode = RemoteApp["permissionMode"];
 
-const permissions: { value: Mode; label: string }[] = [
-  { value: "default", label: "逐次确认" },
-  { value: "acceptEdits", label: "允许编辑" },
-  { value: "bypassPermissions", label: "跳过确认" },
+const permissions: { value: Mode; label: PhoneMessageKey }[] = [
+  { value: "default", label: "confirmEach" },
+  { value: "acceptEdits", label: "allowEdits" },
+  { value: "bypassPermissions", label: "skipConfirmation" },
 ];
-const codexPermissions = ["只读", "工作区读写", "完全访问"];
+const codexPermissions = ["readOnly", "workspaceWrite", "fullAccess"] as const;
 
 function Option({
   label,
@@ -53,12 +55,13 @@ export function ChatSettings({
   onChange: () => void;
   onNewNativeSession?: () => void;
 }) {
+  const { t, language } = usePhoneLanguage();
   const [visible, setVisible] = useState(false);
   const [confirmBypass, setConfirmBypass] = useState(false);
   const inRoom = app.activeRoomId === sessionId;
   const room = inRoom ? app.activeRoom : undefined;
   const mode = inRoom ? room?.permissionMode : app.permissionMode;
-  const roomBlock = inRoom ? cliSessionControlBlock(app) : undefined;
+  const roomBlock = inRoom ? cliSessionControlBlock(app, language) : undefined;
   const roomModelSupported = !inRoom || Boolean(app.ccRoomModelSelection && app.setCcRoomModel);
   const session = app.sessions.find((item) => item.id === sessionId);
   const externalProvider =
@@ -90,12 +93,14 @@ export function ChatSettings({
   const modeOptions = codexMode
     ? permissions.map((entry, index) => ({ ...entry, label: codexPermissions[index]! }))
     : permissions;
-  const modeLabel = modeOptions.find(({ value }) => value === mode)?.label ?? "读取权限中";
+  const modeLabel = t(
+    modeOptions.find(({ value }) => value === mode)?.label ?? "loadingPermissions",
+  );
   const modelLabel = inRoom
     ? (externalModels.find((item) => item.key === room?.modelKey)?.label ??
       room?.modelKey ??
-      "CLI 默认模型")
-    : (composer.model?.label ?? session?.model ?? "会话模型");
+      t("cliDefaultModel"))
+    : (composer.model?.label ?? session?.model ?? t("sessionModel"));
   const close = () => {
     setVisible(false);
     setConfirmBypass(false);
@@ -121,7 +126,7 @@ export function ChatSettings({
     <View style={styles.row}>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="模型和权限"
+        accessibilityLabel={t("modelAndPermission")}
         style={ui.ghostButton}
         onPress={() => {
           setVisible(true);
@@ -136,23 +141,17 @@ export function ChatSettings({
         <View style={styles.backdrop}>
           <View style={styles.sheet} accessibilityViewIsModal>
             <View style={styles.header}>
-              <Text style={ui.title}>模型和权限</Text>
+              <Text style={ui.title}>{t("modelAndPermission")}</Text>
               <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={close}>
-                <Text style={ui.ghostText}>关闭</Text>
+                <Text style={ui.ghostText}>{t("close")}</Text>
               </Pressable>
             </View>
             <ScrollView style={styles.list}>
-              <Text style={styles.section}>下条消息的模型</Text>
-              {blocked && (
-                <Text style={ui.muted}>
-                  {roomBlock ?? "连接就绪且当前任务和待确认消息处理完毕后可调整。"}
-                </Text>
-              )}
-              {!roomModelSupported && (
-                <Text style={ui.muted}>此电脑尚未支持切换外部会话的模型。</Text>
-              )}
+              <Text style={styles.section}>{t("nextModel")}</Text>
+              {blocked && <Text style={ui.muted}>{roomBlock ?? t("settingsWhenIdle")}</Text>}
+              {!roomModelSupported && <Text style={ui.muted}>{t("roomModelUnsupported")}</Text>}
               <Option
-                label={inRoom ? "CLI 默认模型" : "沿用会话模型"}
+                label={inRoom ? t("cliDefaultModel") : t("useSessionModel")}
                 selected={inRoom ? !room?.modelKey : !composer.model}
                 disabled={blocked || !roomModelSupported}
                 onPress={() => choose()}
@@ -189,10 +188,10 @@ export function ChatSettings({
                     onNewNativeSession();
                   }}
                 >
-                  <Text style={ui.ghostText}>新建默认模型会话</Text>
+                  <Text style={ui.ghostText}>{t("newDefaultModelSession")}</Text>
                 </Pressable>
               )}
-              {app.runtimeModelsLoading && <Text style={ui.muted}>正在读取模型…</Text>}
+              {app.runtimeModelsLoading && <Text style={ui.muted}>{t("loadingModels")}</Text>}
               {app.runtimeModelsError && (
                 <Text accessibilityRole="alert" style={ui.muted}>
                   {app.runtimeModelsError}
@@ -204,13 +203,13 @@ export function ChatSettings({
                 disabled={app.status !== "online" || app.runtimeModelsLoading}
                 onPress={refresh}
               >
-                <Text style={ui.ghostText}>刷新模型</Text>
+                <Text style={ui.ghostText}>{t("refreshModels")}</Text>
               </Pressable>
-              <Text style={styles.section}>权限模式</Text>
+              <Text style={styles.section}>{t("permissionMode")}</Text>
               {modeOptions.map(({ value, label }) => (
                 <Option
                   key={value}
-                  label={label}
+                  label={t(label)}
                   selected={value === mode}
                   disabled={blocked || (inRoom && !app.setCcRoomPermissionMode)}
                   onPress={() => {
@@ -222,14 +221,14 @@ export function ChatSettings({
               ))}
               {confirmBypass && (
                 <View style={styles.confirm}>
-                  <Text style={ui.text}>自动批准工具操作。Codex 完全访问还会关闭沙箱。</Text>
+                  <Text style={ui.text}>{t("bypassCaution")}</Text>
                   <View style={styles.header}>
                     <Pressable
                       accessibilityRole="button"
                       style={ui.ghostButton}
                       onPress={() => setConfirmBypass(false)}
                     >
-                      <Text style={ui.ghostText}>取消</Text>
+                      <Text style={ui.ghostText}>{t("cancel")}</Text>
                     </Pressable>
                     <Pressable
                       accessibilityRole="button"
@@ -241,7 +240,7 @@ export function ChatSettings({
                         setConfirmBypass(false);
                       }}
                     >
-                      <Text style={ui.buttonText}>确认切换</Text>
+                      <Text style={ui.buttonText}>{t("confirmSwitch")}</Text>
                     </Pressable>
                   </View>
                 </View>

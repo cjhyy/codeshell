@@ -1,3 +1,4 @@
+import { usePhoneLanguage } from "./phone-language";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { MOBILE_MAX_ATTACHMENTS } from "@codeshell/web/lib/mobileAttachments";
@@ -14,6 +15,7 @@ export function ImageAttachments({
   online: boolean;
   onChange: () => void;
 }) {
+  const { t } = usePhoneLanguage();
   const mounted = useRef(false);
   const busy = useRef(false);
   const [picking, setPicking] = useState(false);
@@ -34,16 +36,15 @@ export function ImageAttachments({
     setPicking(true);
     setError(undefined);
     try {
-      const images = await pickPhoneImages(kind, limit);
+      const images = await pickPhoneImages(kind, limit, t);
       if (!mounted.current) {
         for (const image of images) image.dispose?.();
         return;
       }
-      draft.addImages(images);
+      draft.addImages(images, t);
       onChange();
     } catch (cause) {
-      if (mounted.current)
-        setError(cause instanceof Error ? cause.message : "无法读取所选图片，请重试。");
+      if (mounted.current) setError(cause instanceof Error ? cause.message : t("pictureRetry"));
     } finally {
       busy.current = false;
       if (mounted.current) setPicking(false);
@@ -59,39 +60,39 @@ export function ImageAttachments({
           </Text>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`移除 ${image.file.name}`}
+            accessibilityLabel={t("removeAttachment", { name: image.file.name })}
             disabled={locked}
             onPress={() => {
               draft.removeImage(image.clientId);
               onChange();
             }}
           >
-            <Text style={ui.ghostText}>移除</Text>
+            <Text style={ui.ghostText}>{t("remove")}</Text>
           </Pressable>
         </View>
       ))}
       <View style={styles.actions}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="从照片选择图片"
+          accessibilityLabel={t("choosePhoto")}
           disabled={disabled}
           style={[ui.ghostButton, disabled && styles.disabled]}
           onPress={() => void pick("photos")}
         >
-          <Text style={ui.ghostText}>照片</Text>
+          <Text style={ui.ghostText}>{t("photos")}</Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="选择图片文件"
+          accessibilityLabel={t("chooseImageFile")}
           disabled={disabled}
           style={[ui.ghostButton, disabled && styles.disabled]}
           onPress={() => void pick("files")}
         >
-          <Text style={ui.ghostText}>图片文件</Text>
+          <Text style={ui.ghostText}>{t("imageFiles")}</Text>
         </Pressable>
         {picking && (
           <Text accessibilityLiveRegion="polite" style={ui.muted}>
-            正在准备图片…
+            {t("preparingImages")}
           </Text>
         )}
       </View>

@@ -1,3 +1,4 @@
+import { phoneTranslate, type PhoneTranslate } from "./phone-messages";
 import {
   MOBILE_MAX_ATTACHMENTS,
   MOBILE_MAX_ATTACHMENT_TOTAL_BYTES,
@@ -38,7 +39,10 @@ export class MobileMessageDraft {
     this.uncertain = undefined;
   }
 
-  addImages(images: PhoneImage[]): void {
+  addImages(
+    images: PhoneImage[],
+    t: PhoneTranslate = (key, args) => phoneTranslate("zh", key, args),
+  ): void {
     if (!images.length) return;
     const all = [...this.attachments, ...images];
     if (
@@ -48,7 +52,7 @@ export class MobileMessageDraft {
       all.reduce((bytes, image) => bytes + image.file.size, 0) > MOBILE_MAX_ATTACHMENT_TOTAL_BYTES
     ) {
       for (const image of images) image.dispose?.();
-      throw new Error("每条消息最多添加 4 张图片，共 20 MB。发送或等待回执时请稍候。");
+      throw new Error(t("attachmentLimit"));
     }
     this.attachments = all;
     this.revision++;

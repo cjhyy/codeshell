@@ -13,6 +13,7 @@ const browser = await chromium.launch({ executablePath: process.env.CODESHELL_TE
 try {
   const page = await browser.newPage({
     viewport: { width: 390, height: 844 },
+    locale: "zh-CN",
     isMobile: true,
     hasTouch: true,
   });
@@ -42,7 +43,9 @@ try {
     return route.continue();
   });
   let tickets = 0;
+  let sockets = 0;
   await page.routeWebSocket("**/ws", (ws) => {
+    sockets++;
     const send = (frame) => ws.send(JSON.stringify(frame));
     stream = (seq, event) => send({ type: "session.stream", sessionId: "book", seq, event });
     ws.onMessage((data) => {
@@ -118,6 +121,15 @@ try {
   await page.getByRole("button", { name: "取消" }).click();
   await page.getByRole("button", { name: "关闭" }).click();
   await page.getByLabel("消息输入框").fill("把笔记按章节整理");
+  await page.getByRole("button", { name: "界面语言" }).click();
+  await page.getByRole("radio", { name: "English" }).click();
+  assert.equal(await page.getByLabel("Message input").inputValue(), "把笔记按章节整理");
+  await page.getByRole("button", { name: "Model and permissions" }).click();
+  await page.getByRole("radio", { name: "Allow edits" }).waitFor();
+  await page.getByRole("button", { name: "Close" }).click();
+  assert.equal(sockets, 1);
+  await page.getByRole("button", { name: "App language" }).click();
+  await page.getByRole("radio", { name: "Follow system" }).click();
   await page.getByLabel("发送", { exact: true }).click();
   await page.waitForFunction(
     () => document.querySelector('[aria-label="消息输入框"]')?.value === "",
@@ -187,7 +199,7 @@ try {
   assert.deepEqual(externalRequests, []);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: phone sent model and permissions, cancelled bypass, and retried an expired image upload, and rendered streaming Markdown.",
+    "PASS: language changed without replacing the socket or draft, and the phone sent model, permission, and image choices and rendered streaming Markdown.",
   );
 } finally {
   await browser.close();

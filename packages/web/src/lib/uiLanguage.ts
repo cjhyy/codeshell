@@ -2,11 +2,19 @@ export type UILanguage = "zh" | "en";
 
 export const UI_LANGUAGE_STORAGE_KEY = "codeshell.uiLanguage";
 
+let runtimeLanguage: UILanguage | undefined;
+
+/** Set the in-memory preference for clients with their own storage, such as React Native. */
+export function setRuntimeUILanguage(language: UILanguage | undefined): void {
+  runtimeLanguage = language;
+}
+
 /** Read the stored UI language preference. Defaults to Chinese.
  * Guards against environments with no localStorage (node tests, non-DOM
  * callers) — translate() reaches here via helpers like bgCompletionText, so a
  * bare localStorage access would throw "localStorage is not defined". */
 export function loadUILanguage(): UILanguage {
+  if (runtimeLanguage) return runtimeLanguage;
   try {
     const raw = globalThis.localStorage?.getItem(UI_LANGUAGE_STORAGE_KEY);
     if (raw === "zh" || raw === "en") return raw;
