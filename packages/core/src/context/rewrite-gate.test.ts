@@ -271,6 +271,26 @@ for (const [name, run] of runners) {
       expect(resultTexts(await run(other, messages))[0]).toContain("collapsed");
     });
 
+    test("restores a recent durable stamp only on its own route and within the configured TTL", async () => {
+      const clock = { now: 30 * MINUTE };
+      const messages = [...snapTurn("s1", prose(500, "old")), ...snapTurn("s2", prose(500, "new"))];
+      const path = `/tmp/rewrite-gate-${name}/durable/transcript.jsonl`;
+      const config = { promptCacheTtlMs: 5 * MINUTE };
+      const resumed = makeManager(clock, config, path);
+      resumed.setPromptCacheRoute("saved-route", clock.now - 2 * MINUTE);
+      expect(await run(resumed, messages)).toEqual(messages);
+      expect(resumed.getPendingRewriteBoundaryMessage()).toBe(messages[1]);
+
+      const differentRoute = makeManager(clock, config, path);
+      differentRoute.setPromptCacheRoute("different-route");
+      expect(resultTexts(await run(differentRoute, messages))[0]).toContain("collapsed");
+      for (const stamp of [clock.now - 6 * MINUTE, clock.now + 1, Number.NaN]) {
+        const cold = makeManager(clock, config, path);
+        cold.setPromptCacheRoute("unused-route", stamp);
+        expect(resultTexts(await run(cold, messages))[0]).toContain("collapsed");
+      }
+    });
+
     test("a session without a transcript shares warmth by session id", async () => {
       const clock = { now: 1_000_000 };
       const messages = [...snapTurn("s1", prose(500, "old")), ...snapTurn("s2", prose(500, "new"))];
