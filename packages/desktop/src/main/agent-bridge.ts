@@ -60,20 +60,15 @@ import {
 } from "./main-output-publisher.js";
 import { WorkerSteerReadiness, type HostWorkerRequestOptions } from "./worker-steer-readiness.js";
 import { WorkerRunOwnership } from "./worker-run-ownership.js";
-import { createRequire } from "node:module";
 import { resolveNoRepoCwd } from "./no-repo-cwd.js";
 export { resolveNoRepoCwd } from "./no-repo-cwd.js";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
-import { app, BrowserWindow, ipcMain } from "electron";
-import { desktopManagedRuntimeRoot } from "./managed-runtime-service.js";
+import { BrowserWindow, ipcMain } from "electron";
+import { buildDesktopWorkerEnvironment, desktopWorkerEntry } from "./desktop-worker-environment.js";
 import { dlog } from "./desktop-logger.js";
 import {
-  hostMcpServersEnv,
   observeComputerUseRunControl,
   observeComputerUseRunEvent,
 } from "./computer-use/service.js";
-import { composeWorkerModuleEnv, readUserFeatureFlags } from "./capability-modules-env.js";
 import { ChildBrowserWorkerLifetime } from "./browser-runtime/child-browser-lifetime.js";
 import { consumeSessionIndexNotification } from "./desktop-host/session-index-changes.js";
 import { parseWorkerLine, type ParsedWorkerLine } from "./worker-line.js";
@@ -231,17 +226,6 @@ function describePanelFailure(result: AgentPanelHostResult): string {
 export type { QuickChatForkLifecycle } from "./quick-chat-fork-router.js";
 
 type WorkerAutomationCreate = (input: Record<string, unknown>) => Promise<Record<string, unknown>>;
-
-const require = createRequire(import.meta.url);
-const agentEntry = require.resolve("@cjhyy/code-shell-core/bin/agent-server-stdio");
-// Resolve host-owned AgentModules from the desktop package before spawning the
-// worker. In a workspace install Node dereferences the coding/core symlinks, so
-// a dynamic import performed from packages/core cannot see dependencies that
-// are linked only under packages/desktop/node_modules (Pet is one of them).
-// Passing absolute import URLs keeps development and packaged resolution
-// identical; the worker's loader fails loud on a missing module.
-const codingModule = import.meta.resolve("@cjhyy/code-shell-capability-coding");
-const petCapabilityModule = import.meta.resolve("@cjhyy/code-shell-pet/capability");
 
 function normalizeCredentialResolveParams(params: Record<string, unknown> | undefined): {
   cwd?: string;
@@ -490,38 +474,10 @@ export class AgentBridge implements PetStateBridge {
     private readonly onCronChanged: () => void | Promise<void> = reloadAutomations,
   ) {
     this.panelHostWindowRoutes = new PanelHostWindowRoutes(onSessionPanelOwnerChanged);
-    dlog("bridge", "ctor", { agentEntry, execPath: process.execPath });
+    dlog("bridge", "ctor", { agentEntry: desktopWorkerEntry, execPath: process.execPath });
     this.core = createDriver({
-      entryPath: agentEntry,
-      buildEnv: () => ({
-        ...process.env,
-        CODE_SHELL_REMOTE_LINK_CLIENT_SECRET: undefined,
-        CODE_SHELL_DOCUMENT_RUNTIME_ROOT: desktopManagedRuntimeRoot({
-          isPackaged: app.isPackaged,
-          resourcesPath: process.resourcesPath,
-          appPath: app.getAppPath(),
-        }),
-        ELECTRON_RUN_AS_NODE: "1",
-        CODESHELL_AGENT_STDIO: "1",
-        CODE_SHELL_NOTIFY_SESSION_INDEX: "1",
-        CODE_SHELL_CREDENTIAL_ACCESS: "host",
-        CODE_SHELL_MODEL_REQUEST_SIGNING: "host",
-        CODE_SHELL_OPERATION_BATCH_ACCESS: "host",
-        // This bridge handles workspace switches and authoritative Session runs.
-        CODE_SHELL_WORKSPACE_ACCESS: "host",
-        ...composeWorkerModuleEnv(
-          {
-            coding: codingModule,
-            pet: petCapabilityModule,
-            links: pathToFileURL(join(app.getAppPath(), "out/main/link-provider-module.mjs")).href,
-          },
-          readUserFeatureFlags(resolveNoRepoCwd()),
-          () => import.meta.resolve("@cjhyy/code-shell-capability-optimization-lab/capability"),
-        ),
-        // Host-owned MCP servers (Computer Use spike). Always set, so an
-        // inherited shell value is cleared when the spike is off.
-        CODE_SHELL_HOST_MCP_SERVERS: hostMcpServersEnv(),
-      }),
+      entryPath: desktopWorkerEntry,
+      buildEnv: buildDesktopWorkerEnvironment,
       fallbackCwd: resolveNoRepoCwd,
       log: (event, data) => dlog("bridge", event, data),
       dispatchInput: (generation, line, send) =>

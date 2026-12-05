@@ -203,11 +203,12 @@ function policyFromReviews(entries: readonly ExternalToolReview[]): ExternalTool
  */
 export function deriveExternalToolExposure(
   registry: ExternalExposureRegistry,
-  options: { goalController?: boolean; mimiHost?: boolean } = {},
+  options: { goalController?: boolean; mimiHost?: boolean; configuredMcpHost?: boolean } = {},
 ): ExternalToolExposurePolicy {
   const optedIn = {
     "goal-controller": options.goalController === true,
     "mimi-host": options.mimiHost === true,
+    "configured-mcp-host": options.configuredMcpHost === true,
   } as const;
   const reviews = new Map(REVIEWED_EXTERNAL_TOOL_EXPOSURE.map((entry) => [entry.tool, entry]));
   const accepted: ExternalToolReview[] = [];

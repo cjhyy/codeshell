@@ -11,6 +11,7 @@ export interface ToolVisibilityInputs {
   /** Host identity a guard may require, e.g. Panel needs `"desktop"`. */
   host?: string;
   hasBrowserAutomation?: boolean;
+  configuredMcpHost?: boolean;
   isSubAgent?: boolean;
   rootSessionId?: string;
   behaviorProfile?: string;
@@ -45,6 +46,7 @@ export function buildToolVisibility(
     ...(inputs.hasBrowserAutomation !== undefined
       ? { hasBrowserAutomation: inputs.hasBrowserAutomation }
       : {}),
+    ...(inputs.configuredMcpHost ? { configuredMcpHost: true } : {}),
     ...(inputs.isSubAgent !== undefined ? { isSubAgent: inputs.isSubAgent } : {}),
     ...(inputs.rootSessionId ? { rootSessionId: inputs.rootSessionId } : {}),
     ...(inputs.behaviorProfile !== undefined ? { behaviorProfile: inputs.behaviorProfile } : {}),

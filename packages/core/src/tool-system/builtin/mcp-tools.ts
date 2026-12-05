@@ -3,7 +3,7 @@
  */
 
 import type { ToolDefinition } from "../../types.js";
-import type { ToolContext } from "../context.js";
+import type { ToolContext, ToolVisibilityContext } from "../context.js";
 import type { BuiltinToolReturn } from "./index.js";
 
 // ─── MCPTool — invoke an MCP tool on a connected server ─────────
@@ -28,7 +28,29 @@ export const mcpToolDef: ToolDefinition = {
         description: "Arguments to pass to the tool",
       },
     },
-    required: ["server", "tool"],
+  },
+};
+
+export const configuredMcpExposure = {
+  external: {
+    kind: "self-contained",
+    status: "exposed",
+    requires: "configured-mcp-host",
+    reason:
+      "A trusted session Host owns the configured MCP connection and checks the server, tool and approval against current policy.",
+  } as const,
+  rewriteDefinition(definition: ToolDefinition, visibility: ToolVisibilityContext): ToolDefinition {
+    if (!visibility.configuredMcpHost)
+      return {
+        ...definition,
+        inputSchema: { ...definition.inputSchema, required: ["server", "tool"] },
+      };
+    return {
+      ...definition,
+      description:
+        "Call a CodeShell MCP tool with its original name. Omit tool to list tools for the selected server. Omit both fields to list configured servers.",
+      inputSchema: { ...definition.inputSchema, required: [] },
+    };
   },
 };
 
@@ -44,6 +66,20 @@ export async function mcpToolExecute(
   const signal = args.__signal as AbortSignal | undefined;
 
   try {
+    if (ctx?.configuredMcpTools) {
+      if (args.tool === undefined) {
+        if (args.server !== undefined && typeof args.server !== "string")
+          return { ok: false, error: "MCP discovery requires a server name or no arguments." };
+        return { ok: true, result: await ctx.configuredMcpTools.list(args.server) };
+      }
+      if (typeof server !== "string" || typeof tool !== "string" || !server || !tool)
+        return { ok: false, error: "MCP invocation requires both server and tool names." };
+      if (!toolArgs || typeof toolArgs !== "object" || Array.isArray(toolArgs))
+        return { ok: false, error: "MCP arguments must be an object." };
+      return await ctx.configuredMcpTools.call(server, tool, toolArgs);
+    }
+    if (typeof server !== "string" || typeof tool !== "string" || !server || !tool)
+      return { ok: false, error: "MCP invocation requires both server and tool names." };
     const { MCPManager } = await import("../mcp-manager.js");
     const manager = MCPManager.forContext(ctx);
     return await manager.callToolResult(server, tool, toolArgs, signal, ctx);
