@@ -34,7 +34,7 @@ beforeEach(() => {
     `
 import { Server } from ${JSON.stringify(import.meta.resolve("@modelcontextprotocol/sdk/server/index.js"))};
 import { StdioServerTransport } from ${JSON.stringify(import.meta.resolve("@modelcontextprotocol/sdk/server/stdio.js"))};
-import { InitializeRequestSchema, ListToolsRequestSchema, CallToolRequestSchema, ListResourcesRequestSchema, ReadResourceRequestSchema } from ${JSON.stringify(import.meta.resolve("@modelcontextprotocol/sdk/types.js"))};
+import { InitializeRequestSchema, ListToolsRequestSchema, CallToolRequestSchema, ListResourcesRequestSchema, ReadResourceRequestSchema, ElicitResultSchema } from ${JSON.stringify(import.meta.resolve("@modelcontextprotocol/sdk/types.js"))};
 import { appendFileSync, existsSync } from "node:fs";
 appendFileSync(${JSON.stringify(join(directory, "starts.log"))}, process.pid + "\\n");
 const server = new Server({ name: "chrome_devtools", version: "test" }, { capabilities: { tools: {}, resources: {} } });
@@ -47,16 +47,27 @@ if (existsSync(${JSON.stringify(join(directory, "block-initialize"))})) {
 server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [
   { name: existsSync(${JSON.stringify(join(directory, "changed-catalog"))}) ? "read_snapshot" : "take_snapshot", inputSchema: { type: "object", properties: { verbose: { type: "boolean" }, filePath: { type: "string" } } } },
   { name: "fail", inputSchema: { type: "object", properties: {} } },
-  { name: "crash", inputSchema: { type: "object", properties: {} } }
+  { name: "crash", inputSchema: { type: "object", properties: {} } },
+  { name: "form", inputSchema: { type: "object", properties: {} } }
 ] }));
 async function details(args) {
   const { roots } = await server.listRoots();
   return JSON.stringify({ roots, cwd: process.cwd(), pid: process.pid, args });
 }
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
+server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
   if (request.params.name === "crash") {
     appendFileSync(${JSON.stringify(join(directory, "crashes.log"))}, "crash\\n");
     process.exit(1);
+  }
+  if (request.params.name === "form") {
+    const answer = await extra.sendRequest({
+      method: "elicitation/create",
+      params: { mode: "form", message: "Pick a region", requestedSchema: {
+        type: "object", properties: { region: { type: "string", enum: ["east", "west"] } },
+        required: ["region"]
+      }},
+    }, ElicitResultSchema);
+    return { content: [{ type: "text", text: JSON.stringify({ answer, pid: process.pid }) }] };
   }
   return {
     isError: request.params.name === "fail",
@@ -100,6 +111,69 @@ async function call(ctx?: ToolContext, args: Record<string, unknown> = {}): Prom
   expect(result.isError, result.error ?? result.result).toBe(false);
   return JSON.parse(result.result!.split("\n")[1]);
 }
+
+test("interactive MCP forms use only the owning run and decline invalid answers", async () => {
+  const left = context("a");
+  const right = context("a");
+  let leftPrompts = 0;
+  let rightPrompts = 0;
+  left.askUser = async (prompt) => {
+    expect(prompt).toContain("Pick a region");
+    leftPrompts++;
+    return JSON.stringify({ region: leftPrompts === 1 ? "east" : "invalid" });
+  };
+  right.askUser = async () => {
+    rightPrompts++;
+    return JSON.stringify({ region: "west" });
+  };
+  servers.browser!.elicitation = "form";
+  await Promise.all([
+    manager.connectAll(servers, "left", undefined, left, true),
+    manager.connectAll(servers, "right", undefined, right, true),
+  ]);
+  const invoke = async (ctx: ToolContext) => {
+    const reply = await registry.executeTool("mcp_browser_form", {}, { ctx });
+    expect(reply.isError, reply.error ?? reply.result).toBe(false);
+    return JSON.parse(reply.result!.split("\n")[1]!);
+  };
+  const [a, b] = await Promise.all([invoke(left), invoke(right)]);
+  expect(a.answer).toEqual({ action: "accept", content: { region: "east" } });
+  expect(b.answer).toEqual({ action: "accept", content: { region: "west" } });
+  expect(a.pid).not.toBe(b.pid);
+  expect((await invoke(left)).answer).toEqual({ action: "decline" });
+  expect([leftPrompts, rightPrompts]).toEqual([2, 1]);
+  await manager.releaseRun(left);
+  const closed = await registry.executeTool("mcp_browser_form", {}, { ctx: left });
+  expect(closed.isError).toBe(true);
+  expect(rightPrompts).toBe(1);
+});
+
+test("stopping the owning MCP run withdraws its pending form", async () => {
+  const ctx = context("a");
+  const stopped = new AbortController();
+  ctx.signal = stopped.signal;
+  let enter!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve;
+  });
+  let promptSignal: AbortSignal | undefined;
+  ctx.askUser = (_prompt, options) => {
+    promptSignal = options?.signal;
+    enter();
+    return new Promise((_resolve, reject) => {
+      promptSignal!.addEventListener("abort", () => reject(promptSignal!.reason), { once: true });
+    });
+  };
+  servers.browser!.elicitation = "form";
+  await manager.connectAll(servers, "cancelled-form", undefined, ctx, true);
+  const call = registry.executeTool("mcp_browser_form", {}, { ctx });
+  await entered;
+  stopped.abort();
+  const result = await call;
+  expect(result.isError).toBe(true);
+  expect(promptSignal?.aborted).toBe(true);
+  await manager.releaseRun(ctx);
+});
 
 function rootUri(name: string): string {
   return pathToFileURL(canonicalPath(join(directory, name))).href;

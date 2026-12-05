@@ -20,7 +20,19 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
-import { seedOfflinePluginBootstrap } from "./electron-harness.mjs";
+import {
+  installVerifiedMacCopy,
+  macArchiveName,
+  readMacReleaseBuild,
+  unpackMacUpdate,
+  verifyMacTarget,
+} from "./mac-update-acceptance.mjs";
+import {
+  chooseViewOnlyIfPrompted,
+  expandSidebar,
+  seedOfflinePluginBootstrap,
+  seedViewOnlyWorkbench,
+} from "./electron-harness.mjs";
 import {
   assertHostedWindowsNsis,
   assertInstalledRegistration,
@@ -32,7 +44,8 @@ import {
 
 const run = promisify(execFile);
 const windows = process.platform === "win32";
-assert.ok(windows || process.platform === "linux");
+const macos = process.platform === "darwin";
+assert.ok(windows || macos || process.platform === "linux");
 assert.equal(process.env.GITHUB_REPOSITORY, "cjhyy/codeshell");
 assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
 assert.equal(process.env.GITHUB_EVENT_NAME, "workflow_dispatch");
@@ -48,8 +61,12 @@ const assets = new Map(),
 const source = sourceTag.slice(1),
   target = targetTag.slice(1);
 const name = (version) =>
-  windows ? `code-shell-Setup-${version}.exe` : `code-shell-${version}.AppImage`;
-const manifest = windows ? "latest.yml" : "latest-linux.yml";
+  macos
+    ? macArchiveName(version, process.arch)
+    : windows
+      ? `code-shell-Setup-${version}.exe`
+      : `code-shell-${version}.AppImage`;
+const manifest = macos ? "latest-mac.yml" : windows ? "latest.yml" : "latest-linux.yml";
 const receipt = {
   source,
   target,
@@ -72,7 +89,20 @@ async function hash(file) {
   for await (const chunk of createReadStream(file)) digest.update(chunk);
   return digest.digest("hex");
 }
-async function download(tag, names, dir) {
+async function download(tag, names, dir, buildRole) {
+  const buildId = macos && process.env["MAC_" + buildRole.toUpperCase() + "_BUILD"];
+  if (buildId) {
+    const build = await readMacReleaseBuild(buildId);
+    for (const assetName of names) {
+      // download-artifact already verified the outer artifact digest.
+      const file = join(process.env.RUNNER_TEMP, "mac-" + buildRole, assetName);
+      const size = (await stat(file)).size;
+      const digest = await hash(file);
+      receipt.assets.push({ tag, name: assetName, sha256: digest, ...build });
+      assets.set(assetName, { file, size, digest });
+    }
+    return;
+  }
   await mkdir(dir);
   const { stdout } = await run("gh", [
     "release",
@@ -177,18 +207,20 @@ const server = createServer((req, res) => {
   res.on("close", () => stream.destroy());
   stream.pipe(res);
 });
-let child, browser, appLog;
+let child, browser, appLog, workbench;
 try {
   await checkpoint("download");
   await download(
     sourceTag,
-    [name(source), ...(windows ? [name(source) + ".blockmap"] : [])],
+    [name(source), ...(windows || macos ? [name(source) + ".blockmap"] : [])],
     join(root, "source"),
+    "source",
   );
   await download(
     targetTag,
-    [name(target), manifest, ...(windows ? [name(target) + ".blockmap"] : [])],
+    [name(target), manifest, ...(windows || macos ? [name(target) + ".blockmap"] : [])],
     join(root, "target"),
+    "target",
   );
   assert.ok(
     (await readFile(assets.get(manifest).file, "utf8"))
@@ -202,14 +234,28 @@ try {
   await mkdir(profile, { recursive: true });
   await mkdir(join(home, ".code-shell"), { recursive: true });
   await seedOfflinePluginBootstrap(join(home, ".code-shell"));
+  if (macos) await seedViewOnlyWorkbench({ codeShellHome: join(home, ".code-shell") });
   await writeFile(
     join(home, ".code-shell", "settings.json"),
     JSON.stringify({ autoUpdates: true }),
   );
   const marker = join(home, ".code-shell", "update-acceptance-marker");
   await writeFile(marker, "owned profile survives " + source + " to " + target, { flag: "wx" });
-  let executable, installedProof, targetProof, initial;
-  if (windows) {
+  let executable, installedProof, targetProof, initial, mac;
+  if (macos) {
+    mac = await unpackMacUpdate({
+      root,
+      sourceZip: assets.get(name(source)).file,
+      targetZip: assets.get(name(target)).file,
+      source,
+      target,
+      signedSource: Boolean(process.env.MAC_SOURCE_BUILD),
+    });
+    receipt.macSignature = { compatible: mac.compatible, installedRequirement: mac.requirement };
+    executable = join(mac.bundle, "Contents/MacOS/code-shell");
+    installedProof = join(mac.bundle, "Contents/Resources/app.asar");
+    targetProof = await hash(join(mac.candidate, "Contents/Resources/app.asar"));
+  } else if (windows) {
     initial = await windowsInstallationSnapshot();
     assertNsisPreflight(initial);
     await run(assets.get(name(source)).file, nsisInstallArguments(installation, root), {
@@ -275,6 +321,7 @@ try {
   const page = await until(async () => {
     for (const page of browser.contexts().flatMap((c) => c.pages())) {
       if (!page.url().startsWith("file:")) continue;
+      if (macos && !(await page.locator('[data-sidebar-action="toggle"]').isVisible())) continue;
       if (
         await page
           .evaluate(() => typeof window.codeshell?.getAppVersion === "function")
@@ -283,38 +330,94 @@ try {
         return page;
     }
   }, "released workbench");
+  workbench = page;
   assert.equal(await page.evaluate(() => window.codeshell.getAppVersion()), source);
-  async function waitStatus(kind, timeout) {
+  if (macos) {
+    await chooseViewOnlyIfPrompted(page);
+    await expandSidebar(page);
+  }
+  async function waitStatus(kinds, timeout) {
+    const accepted = Array.isArray(kinds) ? kinds : [kinds];
     return until(
       async () => {
         const s = await page.evaluate(() => window.codeshell.getUpdaterStatus());
         if (receipt.states.at(-1) !== s.kind) receipt.states.push(s.kind);
+        if (accepted.includes(s.kind)) return s;
         if (s.kind === "error" || s.kind === "manual-required")
           throw Error(
             "Updater " + s.kind + ": " + String(s.message ?? s.reason ?? "").slice(0, 300),
           );
-        return s.kind === kind && s;
+        return false;
       },
-      kind,
+      accepted.join(" or "),
       timeout,
     );
   }
   await checkpoint("check");
   await page.evaluate(() => window.codeshell.checkForUpdate());
-  assert.equal((await waitStatus("available")).version, target);
-  await checkpoint("download-target");
-  await page.evaluate(() => window.codeshell.downloadUpdate());
-  assert.equal((await waitStatus("downloaded", 240_000)).version, target);
-  assert.ok(
-    requests.some((r) => r.name === manifest) && requests.some((r) => r.name === name(target)),
-  );
-  await checkpoint("install-target");
-  await page
-    .evaluate(() => window.codeshell.installUpdate())
-    .catch((err) => {
-      if (!/closed|destroyed/i.test(err.message)) throw err;
-    });
-  await until(() => child.exitCode !== null || child.signalCode, "original app exit");
+  const incompatible = mac && !mac.compatible;
+  const offered = await waitStatus(incompatible ? ["available", "manual-required"] : "available");
+  assert.equal(offered.version, target);
+  assert.ok(requests.some((request) => request.name === manifest));
+  async function applyUpdate() {
+    if (offered.kind === "manual-required") {
+      assert.equal(offered.reason, "mac-signature");
+      assert.equal(offered.url, "https://github.com/cjhyy/codeshell/releases/tag/" + targetTag);
+      return offered;
+    }
+    await checkpoint("download-target");
+    await page.evaluate(() => window.codeshell.downloadUpdate());
+    assert.equal((await waitStatus("downloaded", 240_000)).version, target);
+    assert.ok(
+      requests.some((r) => r.name === manifest) && requests.some((r) => r.name === name(target)),
+    );
+    await checkpoint("install-target");
+    await page
+      .evaluate(() => window.codeshell.installUpdate())
+      .catch((err) => {
+        if (!/closed|destroyed/i.test(err.message)) throw err;
+      });
+    if (incompatible) {
+      const rejected = await waitStatus(["error", "manual-required"], 180_000);
+      if (rejected.kind === "error") {
+        assert.match(
+          rejected.message,
+          /signature|signing requirement|code requirement|SQRLCodeSignature/i,
+        );
+      } else {
+        assert.equal(rejected.reason, "mac-signature");
+        assert.equal(rejected.version, target);
+        assert.equal(rejected.url, "https://github.com/cjhyy/codeshell/releases/tag/" + targetTag);
+      }
+      return rejected;
+    }
+  }
+  const manual = await applyUpdate();
+  if (manual) {
+    assert.ok(incompatible);
+    const sidebar = page.locator("#codeshell-sidebar-navigation");
+    const control =
+      manual.kind === "error" ? sidebar.getByRole("status") : sidebar.getByRole("button");
+    receipt.macFallback = { state: manual.kind, updaterMessage: manual.message };
+    const visible = await until(async () => {
+      for (const el of await control.all()) {
+        const title = await el.getAttribute("title");
+        if (!title || !(await el.isVisible())) continue;
+        if (manual.kind === "error" ? title.includes(manual.message) : title.includes(target)) {
+          return { label: await el.innerText(), title };
+        }
+      }
+    }, "visible updater explanation");
+    Object.assign(receipt.macFallback, visible);
+    await page.screenshot({ path: join(process.env.RUNNER_TEMP, "mac-update-ui.png") });
+    assert.equal(await hash(installedProof), receipt.sourceInstalledSha256);
+    await checkpoint("manual-replacement");
+    child.kill("SIGTERM");
+    await until(() => child.exitCode !== null || child.signalCode, "old Mac app exit");
+    await installVerifiedMacCopy(mac, root);
+  } else {
+    await until(() => child.exitCode !== null || child.signalCode, "original app exit");
+  }
   if (windows) {
     // The stock updater opens the assisted NSIS wizard after the user clicks Install.
     // The released installer can ask for the scope again even for an existing HKCU install.
@@ -360,6 +463,7 @@ try {
     "installed target digest",
     180_000,
   );
+  if (macos) await verifyMacTarget(mac.bundle, target);
   if (windows)
     await until(async () => {
       const snapshot = await windowsInstallationSnapshot();
@@ -375,9 +479,29 @@ try {
     "owned profile survives " + source + " to " + target,
   );
   await checkpoint("installed");
+  receipt.outcome = manual ? "manual-replacement" : "in-app-install";
   receipt.status = "passed";
 } catch (error) {
   receipt.failure = String(error.message ?? error).slice(0, 420);
+  if (macos && browser?.isConnected()) {
+    // Only stock windows in an isolated job with an empty profile and no credentials.
+    receipt.macWindows = [];
+    for (const tab of browser.contexts().flatMap((context) => context.pages())) {
+      if (!tab.url().startsWith("file:")) continue;
+      receipt.macWindows.push({
+        title: await tab.title().catch(() => ""),
+        text: (
+          await tab
+            .locator("body")
+            .innerText({ timeout: 1500 })
+            .catch(() => "")
+        ).slice(0, 1200),
+      });
+    }
+    await workbench
+      ?.screenshot({ path: join(process.env.RUNNER_TEMP, "mac-update-ui.png"), timeout: 5000 })
+      .catch(() => {});
+  }
   if (windows && receipt.phase === "install-target") {
     try {
       const snapshot = await windowsInstallationSnapshot();

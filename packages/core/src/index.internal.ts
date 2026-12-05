@@ -216,6 +216,7 @@ export {
   isLegacyLinkConnection,
   previewLegacyLinkCleanup,
   cleanupLegacyLinkConnections,
+  cleanupLegacyLinkConnectionsOnline,
   type LegacyLinkCleanupEntry,
 } from "./links/legacy-cleanup.js";
 export { createOperationHookHost } from "./links/operation-hook-host.js";
