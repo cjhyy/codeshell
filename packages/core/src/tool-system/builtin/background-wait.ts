@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { backgroundShellManager } from "../../runtime/background-shell.js";
 import { observeBackgroundWorkChange } from "../../runtime/background-work-lifecycle.js";
+import { supportsOwnedServiceReadiness } from "../../runtime/owned-service-readiness.js";
 import {
   backgroundWaitRef,
   backgroundParkWorkspaceKey,
@@ -25,7 +26,7 @@ const MAX_REFERENCE_LENGTH = 750;
 export const waitBackgroundToolDef: ToolDefinition = {
   name: "WaitBackground",
   description:
-    "List references for background shells, subagents and jobs owned by this session, or wait up " +
+    "List this session's background references and supported wait conditions, or wait up " +
     "to 10 seconds for all or any of the specified references to reach a terminal state. Pass the " +
     "exact work_ref from a launch receipt or action=list. A satisfied wait can include failures " +
     "or cancellations. Timing out or stopping the wait does not stop the work. On a supported " +
@@ -118,7 +119,11 @@ export function readLiveObservedBackgroundWait(
   return current?.status === "running" ? current : undefined;
 }
 
-function listTargets(sessionId: string, shells: typeof backgroundShellManager) {
+function listTargets(
+  sessionId: string,
+  shells: typeof backgroundShellManager,
+  allowReadiness: boolean,
+) {
   const candidates: { kind: BackgroundWaitKind; work_id: string; startedAt: number }[] = [
     ...shells.listForSession(sessionId).map(({ shellId, startedAt }) => ({
       kind: "shell" as const,
@@ -141,7 +146,12 @@ function listTargets(sessionId: string, shells: typeof backgroundShellManager) {
     .slice(0, 64)
     .flatMap(({ kind, work_id }) => {
       const current = currentTarget(kind, work_id, sessionId, shells);
-      return current ? [{ kind, work_id, ...current }] : [];
+      if (!current) return [];
+      const readinessRef =
+        allowReadiness && kind === "shell"
+          ? shells.readinessRef(work_id, sessionId, current.work_ref)
+          : undefined;
+      return [{ kind, work_id, ...current, ...(readinessRef && { readiness_ref: readinessRef }) }];
     });
 }
 
@@ -152,8 +162,18 @@ export async function waitBackgroundTool(
   const sessionId = ctx?.sessionId;
   if (!sessionId) return JSON.stringify({ status: "unavailable" });
   const shells = ctx.backgroundShells ?? backgroundShellManager;
+  const canCheckReadiness = () =>
+    ctx.sandbox?.network !== "deny" && supportsOwnedServiceReadiness();
   if (args.action === "list") {
-    return JSON.stringify({ status: "listed", targets: listTargets(sessionId, shells) });
+    const allowReadiness = canCheckReadiness();
+    return JSON.stringify({
+      status: "listed",
+      capabilities: {
+        conditions: allowReadiness ? ["terminal", "ready"] : ["terminal"],
+        modes: ctx.armBackgroundPark ? ["bounded", "park"] : ["bounded"],
+      },
+      targets: listTargets(sessionId, shells, allowReadiness),
+    });
   }
   const { targets, match, mode, timeout_ms: timeoutMs } = args;
   if (mode === "park" && !ctx.armBackgroundPark)
@@ -177,7 +197,7 @@ export async function waitBackgroundTool(
   for (const target of targets) {
     if (
       target?.until === "ready" &&
-      (ctx.sandbox?.network === "deny" || typeof target.readiness_ref !== "string")
+      (typeof target.readiness_ref !== "string" || !canCheckReadiness())
     ) {
       return JSON.stringify({ status: "unsupported", until: "ready" });
     }
