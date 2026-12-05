@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
   cloudId,
-  cloudManagementRequest,
+  cloudManagementHostRequest,
   type CloudAccountManager,
 } from "@cjhyy/code-shell-server/account";
 import { CloudManagementManager } from "../../main/cloud-management-manager.js";
@@ -51,7 +51,7 @@ export class HostedCloudProjects {
     if (method !== "projects/manage" || !raw) throw Error("Unknown project action");
     const { flow, input } = raw as { flow: string; input: unknown };
     cloudId(flow);
-    const request = cloudManagementRequest(input);
+    const request = cloudManagementHostRequest(input);
     return this.calls.run({ flow, signal }, () =>
       this.manager.manage(request, () => !signal.aborted),
     );
