@@ -1810,7 +1810,7 @@ export class TurnLoop {
                 met: boolean;
                 gaps: string;
                 waitingForUser?: string;
-                waitingOnBackground?: Array<{ kind: string; label: string }>;
+                waitingOnBackground?: Array<{ kind: string; label: string; id?: string }>;
               }
             | undefined;
           if (stopHook.continueSession && this.stopBlockCount < maxStopBlocks) {

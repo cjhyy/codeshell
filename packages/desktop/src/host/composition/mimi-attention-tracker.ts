@@ -41,7 +41,16 @@ export class MimiAttentionTracker {
   }
   start(): void {
     if (this.unsubscribe) return;
-    this.unsubscribe = this.options.source.subscribe(() => this.reconcile());
+    this.unsubscribe = this.options.source.subscribe((event) => {
+      // Session progress can arrive on every output frame. Only the following
+      // projection events replace or mutate the pending-decision collection.
+      if (
+        event.kind === "reset" ||
+        event.kind === "pending-upsert" ||
+        event.kind === "pending-remove"
+      )
+        this.reconcile();
+    });
     this.reconcile();
   }
 

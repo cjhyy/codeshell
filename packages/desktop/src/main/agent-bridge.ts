@@ -122,6 +122,7 @@ import {
 } from "@cjhyy/code-shell-core";
 import {
   SessionOutputCoverageStore,
+  linkExecutionFence,
   needsIndependentOutput,
   readOutputJournal,
 } from "@cjhyy/code-shell-core/internal";
@@ -1351,6 +1352,7 @@ export class AgentBridge implements PetStateBridge {
     this.modelRequestSigner?.dispose?.();
     for (const controller of this.localOAuthLinkActions.values()) controller.abort();
     this.localOAuthLinkActions.clear();
+    this.credentialInputs?.retireLinkDrains();
   }
 
   private maybeHandleCredentialAccessMessage(
@@ -1365,6 +1367,10 @@ export class AgentBridge implements PetStateBridge {
         }
       | undefined;
     if (parsed === undefined) return false;
+    if (parsed.method === "desktop/linkCleanupDrained") {
+      this.credentialInputs?.acknowledgeLinkDrain(parsed.params);
+      return true;
+    }
     if (
       parsed.method !== "desktop/credentialResolve" &&
       parsed.method !== "desktop/credentialMaterializeCookie" &&
@@ -1392,7 +1398,18 @@ export class AgentBridge implements PetStateBridge {
     };
     void (async () => {
       let reply: RemoteLinkActionReply;
+      let leaveLink: (() => void) | undefined;
       try {
+        if (
+          parsed.method === "desktop/remoteLinkAction" ||
+          parsed.method === "desktop/localOAuthLinkAction" ||
+          parsed.method === "desktop/mcpLinkAction"
+        ) {
+          const credentialId = parsed.params?.id;
+          if (typeof credentialId !== "string") throw new Error("Missing Link connection");
+          leaveLink = linkExecutionFence.admit(credentialId);
+          if (!leaveLink) throw new Error("Link connection is being cleaned up");
+        }
         if (parsed.method === "desktop/modelRequestSign") {
           if (!this.modelRequestSigner) throw new Error("Host request signing unavailable");
           try {
@@ -1542,6 +1559,7 @@ export class AgentBridge implements PetStateBridge {
           },
         };
       }
+      leaveLink?.();
       if (
         (parsed.method === "desktop/localOAuthLinkAction" ||
           parsed.method === "desktop/mcpLinkAction" ||
@@ -2096,43 +2114,27 @@ export class AgentBridge implements PetStateBridge {
     }
   }
 
-  /** Push the current host credential metadata to the live worker. */
   async pushCredentialSnapshot(cwd?: string): Promise<void> {
     if (cwd) this.credentialSnapshotCwds.add(cwd);
     if (!this.core.hasLiveWorker()) return;
     const epoch = this.localOAuthLinkEpoch;
-    const generation = this.core.workerGeneration?.() ?? epoch;
-    const inputs = (this.credentialInputs ??= new WorkerCredentialInputs());
-    await inputs
-      .snapshot(
-        generation,
-        async () => {
-          try {
-            return await this.buildLatestCredentialSnapshot();
-          } catch {
-            dlog("bridge", "credential_snapshot.unavailable", {});
-            return { revision: this.credentialSnapshotRevision, entries: [] };
-          }
-        },
-        (snapshot) => {
-          if (this.core.hasLiveWorker() && epoch === this.localOAuthLinkEpoch)
-            this.core.sendLine(
-              JSON.stringify({
-                jsonrpc: "2.0",
-                method: "desktop/credentialSnapshot",
-                params: snapshot,
-              }),
-            );
-        },
-      )
-      .catch(() => dlog("bridge", "credential_snapshot.unavailable", {}));
+    await (this.credentialInputs ??= new WorkerCredentialInputs()).publish(
+      this.core.workerGeneration?.() ?? epoch,
+      () => this.buildLatestCredentialSnapshot(),
+      () => this.credentialSnapshotRevision,
+      (line) => this.core.hasLiveWorker() && epoch === this.localOAuthLinkEpoch && this.core.sendLine(line),
+    );
   }
-  private async buildLatestCredentialSnapshot(): Promise<CredentialSnapshot> {
-    this.credentialSnapshotRevision += 1;
-    return buildCredentialSnapshot(
-      [...this.credentialSnapshotCwds],
-      this.credentialSnapshotRevision,
-      true,
+
+  private buildLatestCredentialSnapshot(): Promise<CredentialSnapshot> {
+    return buildCredentialSnapshot([...this.credentialSnapshotCwds], ++this.credentialSnapshotRevision, true);
+  }
+
+  async drainLinkCleanup(ids: readonly string[]): Promise<void> {
+    if (!this.core.hasLiveWorker() || !ids.length) return;
+    await (this.credentialInputs ??= new WorkerCredentialInputs()).drainLinks(
+      ids, () => this.workerGeneration(), () => this.buildLatestCredentialSnapshot(),
+      (line) => this.core.hasLiveWorker() && this.core.sendLine(line),
     );
   }
 

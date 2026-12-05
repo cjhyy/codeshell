@@ -56,12 +56,14 @@ export function rawApprovalResolvedRequestId(raw: unknown): string | null {
 
 export interface ApprovalRoute {
   requestId: string;
+  roomId?: string;
   sessionId?: string;
   connectionId?: string;
   generation?: number;
 }
 
 export function approvalRouteKey(route: ApprovalRoute): string {
+  if (route.roomId !== undefined) return JSON.stringify(["room", route.roomId, route.requestId]);
   return JSON.stringify([
     route.sessionId ?? null,
     route.connectionId ?? null,
@@ -71,6 +73,7 @@ export function approvalRouteKey(route: ApprovalRoute): string {
 }
 
 export function approvalMatchesRoute(approval: ApprovalRoute, route: ApprovalRoute): boolean {
+  if (approval.roomId !== route.roomId) return false;
   if (
     (approval.connectionId !== undefined || approval.generation !== undefined) &&
     (route.sessionId !== approval.sessionId ||

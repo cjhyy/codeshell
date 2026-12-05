@@ -60,6 +60,7 @@ export function connectMimiDispatch({
   } = options;
   return desktopHost.mimiDispatch.configure({
     worker: bridge,
+    appearance: options.appearance,
     hostCwd: resolveNoRepoCwd(),
     externalRuntime: createPetExternalRuntime({
       service: () => externalRuntime.control,

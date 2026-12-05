@@ -286,6 +286,22 @@ test("independent read mismatch never verifies the write response", async () => 
   expect(f.calls.filter((call) => call.action === "create_issue")).toHaveLength(1);
 });
 
+test("repeated LinkAction calls stop at two independent readbacks for the same write", async () => {
+  const f = await fixture();
+  f.setMatch(false);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const result = await f.invoke();
+    expect(result.kind).toBe("unverified_write");
+    expect(result.operation.error).toBe("postcondition_failed");
+  }
+  expect(f.calls.map((call) => call.action)).toEqual([
+    "list_issues",
+    "create_issue",
+    "get_issue",
+    "get_issue",
+  ]);
+});
+
 test("exact argument read denial prevents the POST instead of borrowing outer write approval", async () => {
   const f = await fixture();
   const result = await f.invoke({

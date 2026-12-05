@@ -65,11 +65,10 @@ export function applyTurnQueueState(
 }
 
 /**
- * This device's intent ids the authoritative snapshot proves were admitted
- * and are not of unknown outcome. An "uncertain" entry proves nothing more
- * than the composer already knows, so it does not release that intent.
+ * An admitted turn or a retained retryable draft now belongs to the Host list.
+ * Both release the original composer. An uncertain turn still belongs to it.
  */
-export function admittedOwnIntents(state: MobileTurnQueueState): string[] {
+export function hostOwnedComposerIntents(state: MobileTurnQueueState): string[] {
   return state.entries
     .filter((entry) => entry.ownDevice && entry.status !== "uncertain")
     .map((entry) => entry.clientMessageId);
@@ -80,6 +79,11 @@ export interface QueuedLocalMessage {
   attachments: MobileAttachmentSummary[] | Array<{ name: string; mime?: string; size: number }>;
   target: MobileTurnQueueTarget;
 }
+
+type PreparedMessages = Pick<
+  Map<string, { sessionId?: string; roomId?: string }>,
+  "get" | "delete"
+>;
 
 /**
  * Turns this tab queued. A native Session does not echo its user line on the
@@ -99,8 +103,64 @@ export class QueuedLocalMessages {
     }
   }
 
-  take(clientMessageId: string): QueuedLocalMessage | undefined {
+  /** Reconcile an accepted snapshot without retiring a pending send or a draft from another conversation. */
+  observeOwnedEntries(
+    state: MobileTurnQueueState,
+    preparedMessages: PreparedMessages,
+    sessionPins: Map<string, string>,
+    pendingAcks: Pick<ReadonlyMap<string, unknown>, "has">,
+  ): void {
+    for (const entry of state.entries) {
+      if (!entry.ownDevice) continue;
+      const id = entry.clientMessageId;
+      const prepared = preparedMessages.get(id);
+      const ownsPrepared =
+        prepared &&
+        (state.target.kind === "room"
+          ? prepared.roomId === state.target.roomId
+          : !prepared.roomId &&
+            (prepared.sessionId ?? sessionPins.get(id)) === state.target.sessionId);
+      // Queue ownership can outlive a tab. Retain the text for a future physical receipt.
+      if (
+        state.target.kind === "session" &&
+        (ownsPrepared || entry.status === "uncertain" || entry.status === "draft")
+      )
+        this.remember(id, {
+          text: entry.text,
+          attachments: entry.attachments,
+          target: state.target,
+        });
+      if (!ownsPrepared || entry.status === "uncertain" || pendingAcks.has(id)) continue;
+      preparedMessages.delete(id);
+      sessionPins.delete(id);
+    }
+  }
+
+  takeAccepted(
+    id: string,
+    sessionId: string,
+    preparedMessages: PreparedMessages,
+    sessionPins: Map<string, string>,
+  ) {
+    const queued = this.take(id, { kind: "session", sessionId });
+    const prepared = preparedMessages.get(id);
+    // A late receipt for an unqueued first send must preserve the Host-assigned
+    // session and original intent while its draft is still in the composer.
+    if (
+      queued &&
+      prepared &&
+      !prepared.roomId &&
+      (prepared.sessionId ?? sessionPins.get(id)) === sessionId
+    ) {
+      preparedMessages.delete(id);
+      sessionPins.delete(id);
+    }
+    return queued;
+  }
+
+  take(clientMessageId: string, target: MobileTurnQueueTarget): QueuedLocalMessage | undefined {
     const message = this.messages.get(clientMessageId);
+    if (!message || turnQueueKey(message.target) !== turnQueueKey(target)) return undefined;
     this.messages.delete(clientMessageId);
     return message;
   }

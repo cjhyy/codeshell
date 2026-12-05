@@ -346,6 +346,15 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
     };
 
     return {
+      recoverTransport: (signal) =>
+        queue(async (epoch) => {
+          if (signal.aborted || !entry.target) return false;
+          checkControl(epoch);
+          const target = entry.target;
+          target.driver = await this.deps.resumeDriver(target.host.webContents);
+          checkControl(epoch);
+          return !signal.aborted && entry.target === target;
+        }),
       requestHumanTakeover: () =>
         safely<BrowserResult>(async () => {
           checkLease();
@@ -545,6 +554,19 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
             use(async (target) =>
               allowed(target)
                 ? target.driver.selectOption(ref, value)
+                : { ok: false, detail: deniedDetail(target) },
+            ),
+          failResult,
+        ),
+      respondToDialog: (ref, accept, text) =>
+        safely(
+          () =>
+            use(async (target) =>
+              allowed(target)
+                ? (target.driver.respondToDialog?.(ref, accept, text) ?? {
+                    ok: false,
+                    detail: "Page dialogs unavailable",
+                  })
                 : { ok: false, detail: deniedDetail(target) },
             ),
           failResult,

@@ -1535,3 +1535,50 @@ button.ghost:hover:not(:disabled) {
   flex-basis: 100%;
   overflow-wrap: anywhere;
 }
+
+.command-dialog {
+  width: min(32rem, calc(100% - 2rem));
+  padding: 1rem;
+}
+.command-dialog > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.75rem;
+}
+.command-dialog h2 {
+  margin: 0;
+  font-size: 1.1rem;
+}
+.command-dialog input {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  padding: 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+}
+.command-dialog [role="listbox"] {
+  display: grid;
+  gap: 2px;
+  max-height: min(45vh, 24rem);
+  overflow-y: auto;
+  margin-top: 0.6rem;
+}
+.command-dialog [role="option"] {
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  padding: 0.6rem;
+  text-align: start;
+  font: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.command-dialog [role="option"][aria-selected="true"],
+.command-dialog [role="option"]:hover {
+  background: var(--hover);
+}

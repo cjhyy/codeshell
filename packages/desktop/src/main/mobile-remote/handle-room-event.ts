@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-import { submitRoomInputOnce } from "./room-input-receipts.js";
+import { roomInputReceipt, submitRoomInputOnce } from "./room-input-receipts.js";
 import { markAttachmentsSent } from "@cjhyy/code-shell-server/storage";
 import {
   ROOM_INPUT_ACCEPTED,
@@ -13,6 +12,7 @@ export type MobileRoomContext = Pick<
   OrchestratorCtx,
   | "roomManager"
   | "roomModes"
+  | "approvalBridge"
   | "roomHistory"
   | "roomToPublic"
   | "sendProjectList"
@@ -49,10 +49,23 @@ export async function handleRoomEvent(
   };
   try {
     if (event.type === "room.list") {
-      ctx.remote.broadcast({
-        type: "room.list.ok",
-        rooms: ctx.roomManager.listRooms().map((room) => ctx.roomToPublic(room)),
-      });
+      const rooms = ctx.roomManager.listRooms().map((room) => ctx.roomToPublic(room));
+      if (
+        event.includePendingApprovals &&
+        ctx.approvalBridge &&
+        (event.viewerId || event.deviceId)
+      ) {
+        const pending = ctx.approvalBridge.pendingToolIdsByRoom();
+        reply({
+          type: "room.list.ok",
+          rooms: rooms.map((room) => ({
+            ...room,
+            pendingApprovalIds: room.open ? (pending.get(room.id) ?? []) : [],
+          })),
+        });
+      } else {
+        ctx.remote.broadcast({ type: "room.list.ok", rooms });
+      }
       return;
     }
     if (event.type === "room.projects") {
@@ -174,13 +187,7 @@ export async function handleRoomEvent(
         return;
       }
       const text = typeof event.text === "string" ? event.text.trim() : "";
-      const receipt = {
-        clientMessageId,
-        clientDeviceId: event.deviceId ?? "legacy",
-        clientIntentHash: createHash("sha256")
-          .update(JSON.stringify([text, event.attachments ?? []]))
-          .digest("hex"),
-      };
+      const receipt = roomInputReceipt(event, clientMessageId, event.deviceId ?? "legacy");
       let accepted: boolean;
       try {
         accepted = await submitRoomInputOnce(ctx.roomManager, room.id, receipt, async () => {

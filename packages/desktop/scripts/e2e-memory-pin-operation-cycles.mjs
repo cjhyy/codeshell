@@ -256,32 +256,14 @@ children.spawn = function (command, args, options) {
   return spawn.call(this, command, args, options);
 };
 syncBuiltinESMExports();
-const { observeMemoryPort, observeNativeMemoryReads } = await import(${JSON.stringify(new URL("./memory-pin-host-guard.mjs", import.meta.url).href)});
+const { observeMemoryPort, observeNativeMemoryOperations } = await import(${JSON.stringify(new URL("./memory-pin-host-guard.mjs", import.meta.url).href)});
 if (process.type === "utility") observeMemoryPort(process.parentPort);
 if (process.type === "browser") {
-const { app, ipcMain, net, utilityProcess } = await import("electron");
-observeNativeMemoryReads(utilityProcess,state);
+const { app, net, utilityProcess } = await import("electron");
+observeNativeMemoryOperations(utilityProcess,state);
 net.request = deny; net.fetch = deny;
 app.on("web-contents-created", (_event, contents) => contents.session.webRequest.onBeforeRequest({urls:["http://*/*", "https://*/*"]}, (_details, done) => { state.networkAttempts++; done({cancel:true}); }));
-const handle = ipcMain.handle.bind(ipcMain);
-ipcMain.handle = (channel, listener) => handle(channel, !["memory:list", "memory:read", "memory:save"].includes(channel) ? listener : async (...args) => {
-  const input = args[1];
-  const call = {channel, scope:channel === "memory:save" ? input.scope : args[2], name:channel === "memory:save" ? input.name : channel === "memory:read" ? args[3] : null, status:"pending"};
-  state.calls.push(call); state.lastActivity = Date.now();
-  try {
-    const gate = state.gate;
-    if (gate && gate.channel === channel && gate.name === call.name) {
-      state.gate = null;
-      await new Promise(resolve => { state.release = resolve; });
-      state.release = null;
-      if (gate.fail) { call.status = "injected-error"; throw new Error("Owned pending memory save failed"); }
-    }
-    const result = await listener(...args);
-    call.status = channel === "memory:save" ? "committed" : "completed";
-    return result;
-  } catch (error) { if (call.status === "pending") call.status = "handler-error"; throw error; }
-  finally { state.lastActivity = Date.now(); }
-});
+
 }
 `,
   );
@@ -430,7 +412,7 @@ ipcMain.handle = (channel, listener) => handle(channel, !["memory:list", "memory
     "The negotiated Host port must read the seeded memory list",
   );
   receipt.seedWrites = (await mainState()).calls.filter(
-    (call) => call.channel === "memory:save" && call.status === "committed",
+    (call) => call.channel === "memory:save" && call.route === "workbench-port" && call.status === "committed",
   ).length;
   assert.equal(receipt.seedWrites, 3);
   await navigateSettingsMenu(win, /^(设置|Settings)$/);

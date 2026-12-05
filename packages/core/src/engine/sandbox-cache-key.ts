@@ -1,6 +1,6 @@
 /**
  * sandboxCacheKey — cache key for a resolved sandbox backend. Includes every
- * field that affects the backend (mode, network, writableRoots, deniedReads)
+ * field that affects the backend (mode, profile, network, writableRoots, deniedReads)
  * plus cwd. The key was previously `${mode}:${cwd}`, which ignored network /
  * roots / reads — so editing those in 设置页 hit the stale cached backend and
  * didn't take effect until app restart. Stable JSON shape so equal configs map
@@ -14,6 +14,7 @@ export function sandboxCacheKey(config: SandboxConfig, cwd: string): string {
     network: config.network,
     writableRoots: config.writableRoots,
     deniedReads: config.deniedReads,
+    profile: config.profile,
     cwd,
   });
 }

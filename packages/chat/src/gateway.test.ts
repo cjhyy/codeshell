@@ -194,9 +194,12 @@ describe("CodeShell remote command integration", () => {
       }),
     );
     await gateway.dispatch(wechat, { ...message("在吗"), channel: "wechat" });
-    const { idempotentSend: _hostOnly, ...wireOutbound } =
-      BUILTIN_CHANNEL_CAPABILITIES.wechat.outbound;
-    expect(observed.origin.capabilities.outbound).toEqual(wireOutbound);
+    const {
+      idempotentSend: _hostOnly,
+      textFormat: _format,
+      ...wireOutbound
+    } = BUILTIN_CHANNEL_CAPABILITIES.wechat.outbound;
+    expect(observed.origin.capabilities.outbound).toEqual({ ...wireOutbound, plainText: true });
     expect(observed.origin.channels).toEqual([
       { channel: "wechat", capabilities: observed.origin.capabilities },
     ]);
@@ -584,7 +587,7 @@ describe("CodeShell remote command integration", () => {
       messageId: "wechat-long-reply",
     });
 
-    expect(adapter.replies).toEqual([{ target: "chat-1", message: { text } }]);
+    expect(adapter.replies).toEqual([{ target: "chat-1", message: { text, textFormat: "plain" } }]);
   });
 
   test("keeps the text reply and rejects a relative host attachment path", async () => {

@@ -97,6 +97,14 @@ test("website login destinations reject external URLs, unknown routes and creden
       origin,
     ),
   ).toBe(`/app?project=${id}&session=chat_123&view=settings&section=models`);
+  for (const section of ["appearance", "shortcuts"]) {
+    const destination = `/app?project=${id}&session=chat_123&view=settings&section=${section}`;
+    expect(safeWebsiteReturn(destination + "&token=secret", origin)).toBe(destination);
+    expect(parseWorkbenchLocation(new URL(destination, origin))).toEqual({
+      view: "settings",
+      section,
+    });
+  }
   expect(safeWebsiteReturn("/settings/account/security?accessToken=secret", origin)).toBe(
     "/settings/account/security",
   );

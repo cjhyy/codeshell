@@ -143,6 +143,60 @@ function fixture(options: Partial<LinkServiceOptions> = {}) {
   services.push(service);
   return { cwd, userDirectory, store, service };
 }
+
+test("legacy cleanup publishes the disabled connection before draining and checks the same owner at removal", async () => {
+  const drain = deferred();
+  const disabled = deferred();
+  const f = fixture();
+  const states: string[] = [];
+  let authorized = true;
+  const context = { ownerId: owner.ownerId, authorize: () => authorized };
+  const service = createLinkService({
+    store: f.store,
+    legacyCleanup: {
+      operationRoots: [join(f.cwd, "operations")],
+      async drainDisabledConnections(entries) {
+        expect(entries.map((entry) => entry.id)).toEqual(["legacy"]);
+        expect(states.at(-1)).toBe("disabled");
+        disabled.resolve();
+        await drain.promise;
+      },
+    },
+    onChanged() {
+      const current = f.store.resolve("legacy");
+      states.push(current?.meta?.linkCleanupDisabled ? "disabled" : current ? "live" : "removed");
+    },
+  });
+  services.push(service);
+  f.store.save("user", {
+    id: "legacy",
+    type: "link",
+    label: "Legacy fixture",
+    secret: "synthetic",
+    meta: {
+      linkProvider: "github",
+      linkConnectionMethod: "fine-grained-pat",
+      linkExecutionRuntime: "local",
+      linkExecutionBackend: "http-token",
+    },
+  });
+
+  await expect(f.service.cleanupLegacyConnections(context)).rejects.toMatchObject({
+    code: "unavailable",
+  });
+  const first = service.cleanupLegacyConnections(context);
+  await disabled.promise;
+  authorized = false;
+  drain.resolve();
+  await expect(first).rejects.toMatchObject({ code: "login_required" });
+  expect(states).toEqual(["disabled", "disabled"]);
+  authorized = true;
+  await expect(service.cleanupLegacyConnections(context)).resolves.toMatchObject({
+    removed: [{ id: "legacy" }],
+  });
+  expect(states.at(-1)).toBe("removed");
+});
+
 function brokerFactory(
   options: {
     start?: Promise<void>;
