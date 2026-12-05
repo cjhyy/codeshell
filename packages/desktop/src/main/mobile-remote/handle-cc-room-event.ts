@@ -54,6 +54,27 @@ export async function handleCcRoomEvent(
     }
   };
   try {
+    if (event.type === "ccRoom.inspectApproval") {
+      if (
+        !event.viewerId ||
+        !deviceId ||
+        !ctx.remote.hasAuthenticatedViewer(event.viewerId, deviceId)
+      )
+        return;
+      const req = ctx.roomManager.isOpen(event.roomId)
+        ? ctx.approvalBridge
+            .pendingRequests(event.roomId)
+            .find((r) => r.requestId === event.requestId && r.purpose !== "room-permission-mode")
+        : undefined;
+      reply({
+        type: "ccRoom.inspectedApproval",
+        roomId: event.roomId,
+        requestId: event.requestId,
+        readId: event.readId,
+        ...(req ? { req } : {}),
+      });
+      return;
+    }
     if (event.type === "ccRoom.probe") {
       const kind = event.kind ?? "claude-code";
       const a = await ctx.readCcRoom("ccRoom/probe", { kind, force: event.force });

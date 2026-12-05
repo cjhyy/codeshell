@@ -65,6 +65,21 @@ async function validateReleaseRecovery({ github, context, tag, sourceRunId }) {
       `Source prerequisite did not succeed: ${name}`,
     );
   }
+  // The published rc.1–rc.5 macOS assets predate Developer ID. All subsequent
+  // 0.12+ releases must retain the signing and notarization check from the tag run.
+  const version = tag.slice(1);
+  if (requiresMacUpdateFloor(version) && !/^0\.12\.0-rc\.[1-5]$/.test(version)) {
+    const mac = jobs.find((job) => job.name === "package (macos-latest)");
+    const verification = mac.steps?.filter(
+      (step) => step.name === "verify Developer ID and notarization",
+    );
+    requireCondition(
+      verification?.length === 1 &&
+        verification[0].status === "completed" &&
+        verification[0].conclusion === "success",
+      "Source macOS package did not pass Developer ID and notarization verification",
+    );
+  }
   const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
     ...repo,
     run_id: runId,

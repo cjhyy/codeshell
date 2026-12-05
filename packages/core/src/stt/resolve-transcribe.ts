@@ -42,6 +42,30 @@ interface CredentialSource {
   [k: string]: unknown;
 }
 
+function isOfficialOpenAiCredential(credential: CredentialSource): boolean {
+  if (
+    !credential.apiKey ||
+    typeof credential.apiKey !== "string" ||
+    !OPENAI_CRED_CATALOG_IDS.has(credential.catalogId ?? "")
+  )
+    return false;
+  if (credential.baseUrl === undefined || credential.baseUrl === "") return true;
+  if (typeof credential.baseUrl !== "string") return false;
+  try {
+    const endpoint = new URL(credential.baseUrl);
+    return (
+      endpoint.origin === "https://api.openai.com" &&
+      !endpoint.username &&
+      !endpoint.password &&
+      !endpoint.search &&
+      !endpoint.hash &&
+      ["/", "/v1", "/v1/"].includes(endpoint.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function resolveTranscribeProvider(
   cwd: string,
   prefer?: string,
@@ -88,9 +112,7 @@ export function resolveTranscribeProvider(
   // resolve above already returned null.
   if (prefer) return null;
   if (Array.isArray(creds)) {
-    const openaiCred = creds.find(
-      (c) => typeof c.apiKey === "string" && c.apiKey && OPENAI_CRED_CATALOG_IDS.has(c.catalogId ?? ""),
-    );
+    const openaiCred = creds.find(isOfficialOpenAiCredential);
     if (openaiCred?.apiKey) {
       return {
         creds: { baseUrl: OPENAI_AUDIO_BASE_URL, apiKey: openaiCred.apiKey },
@@ -148,9 +170,7 @@ export function describeTranscribe(cwd: string): TranscribeDescription {
 
   // Fallback: reused OpenAI-family credential.
   if (Array.isArray(creds)) {
-    const openaiCred = creds.find(
-      (c) => typeof c.apiKey === "string" && c.apiKey && OPENAI_CRED_CATALOG_IDS.has(c.catalogId ?? ""),
-    );
+    const openaiCred = creds.find(isOfficialOpenAiCredential);
     if (openaiCred?.apiKey) {
       return {
         source: "fallback",

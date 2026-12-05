@@ -10,9 +10,8 @@
  * accessibility tree did not exist yet) is read once more, privately, and the
  * second answer replaces the first. Read path only; input is never repeated.
  *
- * Presentation: activity events are emitted after forwarding and never delay
- * input. The one exception is a screen capture, which waits (bounded) for the
- * host to hide the character so it cannot appear in the model's screenshot.
+ * Presentation: a screen capture waits for hiding; a click or edit with a
+ * known target gives the character a bounded opportunity to show that target.
  *
  * Build as a separate Node entry; it owns only the MCP client, never the daemon. */
 import { spawn } from "node:child_process";
@@ -20,15 +19,23 @@ import { randomUUID } from "node:crypto";
 import { createConnection, type Socket } from "node:net";
 import type { Readable, Writable } from "node:stream";
 import { describedApp, loadAppProfiles, withAppNotes } from "./app-profiles.js";
+import { translatedPoint, windowTranslation } from "./companion-layout.js";
 import { CUA_DRIVER_ENV } from "./driver-env.js";
 import {
+  browserTabRequest,
+  browserTabResponse,
   modelFacingResponse,
   sparseWebArea,
   withGeometry,
   withReadBudget,
   type GeometryPath,
 } from "./web-perception.js";
-import { CuaActivityTracker, type CuaActivityEvent } from "./cua-activity.js";
+import {
+  CuaActivityTracker,
+  hasInputTargetCue,
+  targetCueTimeoutMs,
+  type CuaActivityEvent,
+} from "./cua-activity.js";
 import {
   callDriverSide,
   CompanionWindowTracker,
@@ -129,11 +136,11 @@ export class CuaActivityChannel {
     if (socket && !socket.destroyed) socket.write(line);
   }
 
-  /** Event that needs the host's acknowledgement (screen-capture hiding). */
-  async send(event: CuaActivityEvent): Promise<boolean> {
+  /** The host can acknowledge hiding for capture or painting a known target. */
+  async send(event: CuaActivityEvent, timeoutMs = this.timeoutMs): Promise<boolean> {
     const line = this.line(event);
     if (!line || this.acknowledgements.size >= MAX_ACKS) return false;
-    const deadline = Date.now() + Math.min(ACK_TIMEOUT_MS, Math.max(1, this.timeoutMs));
+    const deadline = Date.now() + Math.max(1, timeoutMs);
     const socket = await this.connect();
     if (!socket || socket.destroyed || Date.now() >= deadline) return false;
     return new Promise<boolean>((resolve) => {
@@ -160,15 +167,17 @@ export class CuaActivityChannel {
     id: string,
     target: NonNullable<ReturnType<typeof applicationTarget>>,
     session: string,
-  ): Promise<boolean> {
+  ): Promise<(() => boolean) | undefined> {
     const socket = this.socket;
-    if (!socket || socket.destroyed || !this.gate()?.appGrants) return false;
-    return new Promise<boolean>((resolve) => {
+    if (!socket || socket.destroyed || !this.gate()?.appGrants) return;
+    const stillAllowed = () =>
+      this.socket === socket && !socket.destroyed && !!this.gate()?.appGrants;
+    return new Promise((resolve) => {
       const key = id + ":authorize";
       const finish = (ok: boolean) => {
         clearTimeout(timer);
         this.acknowledgements.delete(key);
-        resolve(ok && this.socket === socket && !socket.destroyed);
+        resolve(ok && stillAllowed() ? stillAllowed : undefined);
       };
       const timer = setTimeout(() => {
         socket.destroy();
@@ -453,13 +462,41 @@ export function annotateToolList(message: unknown): JsonRecord | undefined {
   const tools = offered.map((tool) => {
     const item = record(tool);
     if (!item || typeof item.name !== "string") return tool;
-    const note = INPUT_POLICY_NOTES[item.name];
-    const base = typeof item.description === "string" ? item.description : item.name;
-    if (base.includes(REFUSAL_POLICY_NOTE)) return tool;
+    const name = item.name;
+    const note = INPUT_POLICY_NOTES[name];
+    const base = typeof item.description === "string" ? item.description : name;
+    if (base.includes(REFUSAL_POLICY_NOTE)) return item;
     changed = true;
+    const schema = record(item.inputSchema);
     return {
       ...item,
-      description: [base, note, REFUSAL_POLICY_NOTE].filter(Boolean).join("\n\n"),
+      ...(name === "get_window_state" &&
+        schema && {
+          inputSchema: {
+            ...schema,
+            properties: {
+              ...record(schema.properties),
+              browser_tab_search: {
+                type: "string",
+                description:
+                  "Read only the Chromium tab strip in this pid and window_id. Case-insensitive title substring, or an empty string to list tabs. Returns selected state and current element tokens. Overrides page-read options.",
+              },
+            },
+          },
+        }),
+      // The stock 0.66 set_value description refers to an unregistered tool.
+      description: [
+        name === "set_value"
+          ? base.replace(
+              " For free-form text in web inputs use `type_text_chars`: WebKit ignores AXValue writes.",
+              "",
+            )
+          : base,
+        note,
+        REFUSAL_POLICY_NOTE,
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
     };
   });
   return changed ? { ...response, result: { ...result, tools } } : undefined;
@@ -487,6 +524,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   const profiles = loadAppProfiles(process.env.CODE_SHELL_CUA_APP_PROFILES, (file, reason) =>
     process.stderr.write(`CUA app profile ${file} skipped: ${reason}\n`),
   );
+  const tabSearches = new Map<string | number, string>();
   // App notes reach the model once per Session root and app, on the result of
   // the call that first describes that app. Bounded; content-free keys only.
   const noteRequests = new Map<string | number, string>();
@@ -513,7 +551,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   // their caller and `exited` reports the exit. Without a listener the
   // stream's `error` event would also be thrown as uncaught.
   child.stdin.on("error", () => {});
-  // One ordered presentation lane. Nothing on the input path awaits it.
+  // Keep target cues ordered with the preceding action's final position.
   let emitting = Promise.resolve();
   const enqueue = (work: () => Promise<unknown> | unknown): void => {
     emitting = emitting.then(work).then(
@@ -545,6 +583,24 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         }),
       ),
   });
+  const updateCueVisibility = async (event: CuaActivityEvent, inputStartedAt: number) => {
+    if (event.pid === undefined || event.windowId === undefined) return;
+    const target = { pid: event.pid, windowId: event.windowId };
+    const refresh = event.action !== "scroll" && hasInputTargetCue(event);
+    const change = refresh
+      ? await windows.inputVisibility(target, inputStartedAt)
+      : windows.visibility(target);
+    const visibility = change?.visibility;
+    event.visibility = visibility === "hidden" || visibility === "closed" ? visibility : undefined;
+    // The window may have moved since the agent observed this control, before
+    // the start event reached the host. Only a translation preserves its layout.
+    if (change?.frame && (refresh || !event.window)) {
+      const delta = windowTranslation(event.window, change.frame);
+      event.target = translatedPoint(event.target, delta);
+      event.avoidRect = translatedPoint(event.avoidRect, delta);
+      event.window = change.frame;
+    }
+  };
   const holdLimit = pinnedSession === undefined ? HOLD_MAX_MS : EXTERNAL_HOLD_MAX_MS;
   const holdForUser = (call: { sessionIds: string[] }, target: WindowTarget) =>
     holdWhileUserInTarget({
@@ -561,9 +617,27 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   let turnId: unknown;
   let turnDone = Promise.resolve();
   let completeTurn: (() => void) | undefined;
-  let appOperation: string | undefined;
+  let appOperation: { id: string; stillAllowed(): boolean } | undefined;
+  const beforeInput = async (
+    call: ToolCall,
+    target: WindowTarget | undefined,
+  ): Promise<JsonRecord | undefined> => {
+    const userYielded = !target || !channel.gate()?.userActive || (await holdForUser(call, target));
+    const decision = gateDecision(channel.gate(), call);
+    const reason = !decision.allow
+      ? decision.reason
+      : appOperation && !appOperation.stillAllowed()
+        ? "app-permission"
+        : !userYielded
+          ? "user-in-target"
+          : undefined;
+    if (!reason) return;
+    await channel.notice({ kind: "refused", reason, pid: target?.pid });
+    return refusalResponse(call.id, { allow: false, lane: decision.lane, reason });
+  };
   const releaseTurn = (): void => {
-    if (appOperation) channel.releaseApp(appOperation);
+    windows.setTypingCueActive(false);
+    if (appOperation) channel.releaseApp(appOperation.id);
     appOperation = undefined;
     completeTurn?.();
     completeTurn = undefined;
@@ -611,9 +685,11 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         if (endsLine) discarding = false;
         continue;
       }
-      const message = pinSessionLineage(parsed(part.bytes), pinnedSession);
+      let message = pinSessionLineage(parsed(part.bytes), pinnedSession);
       const call = toolCall(message);
       let bytes = part.bytes;
+      const inputStartedAt = performance.now();
+      let aimed: WindowTarget | undefined;
       // Only protocol traffic and classified calls may cross the app grant boundary.
       if (!call) {
         const frame = record(message);
@@ -641,10 +717,33 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         }
       }
       if (call) {
+        if (
+          call.name === "get_window_state" &&
+          call.args.browser_tab_search !== undefined &&
+          (typeof call.args.browser_tab_search !== "string" ||
+            !Number.isSafeInteger(call.args.pid) ||
+            Number(call.args.pid) <= 0 ||
+            !Number.isSafeInteger(call.args.window_id) ||
+            Number(call.args.window_id) <= 0)
+        ) {
+          await write(
+            process.stdout,
+            line({
+              jsonrpc: "2.0",
+              id: call.id,
+              error: {
+                code: -32602,
+                message:
+                  "browser_tab_search requires a title string and the pid and window_id from list_windows.",
+              },
+            }),
+          );
+          continue;
+        }
         // The first host push also carries user activity. Read it before deciding
         // whether this input should wait, then check the latest gate after the wait.
         if (!channel.gate()) await channel.waitForGate();
-        const aimed = inputTarget(call.name, call.args);
+        aimed = inputTarget(call.name, call.args);
         if (aimed && call.name !== "run_steps")
           aimed.windowId ??= tracker.elementWindowId(call.args);
         if (aimed && observing) windows.watch(aimed);
@@ -654,9 +753,8 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
             lane: inputLane(call.name, call.args),
             reason: "user-in-target" as const,
           };
-          enqueue(() =>
-            channel.notice({ kind: "refused", reason: refusal.reason, pid: aimed.pid }),
-          );
+          const pid = aimed.pid;
+          enqueue(() => channel.notice({ kind: "refused", reason: refusal.reason, pid }));
           await write(process.stdout, line(refusalResponse(call.id, refusal)));
           continue;
         }
@@ -668,13 +766,52 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           await write(process.stdout, line(refusalResponse(call.id, decision)));
           continue;
         }
+        const current = channel.gate();
+        const target = applicationTarget(call.name, call.args);
+        if (target !== null && (requiresAppGrants || current?.appGrants || !current)) {
+          const id = randomUUID();
+          const session = call.sessionIds.at(-1);
+          const stillAllowed =
+            target && session && current?.appGrants
+              ? await channel.authorize(id, target, session)
+              : undefined;
+          if (!stillAllowed?.() || !gateDecision(channel.gate(), call).allow) {
+            channel.releaseApp(id);
+            await write(
+              process.stdout,
+              line(
+                refusalResponse(call.id, {
+                  allow: false,
+                  lane: inputLane(call.name, call.args),
+                  reason: "app-permission",
+                }),
+              ),
+            );
+            continue;
+          }
+          appOperation = { id, stillAllowed };
+        }
         if (call.stripped) bytes = line(call.stripped);
-        const base = call.stripped ?? message;
+        const tabs = browserTabRequest(call.stripped ?? message);
+        if (tabs) {
+          tabSearches.set(call.id, call.args.browser_tab_search as string);
+          message = browserTabRequest(message) ?? message;
+          bytes = line(tabs);
+        }
+        const base = tabs ?? call.stripped ?? message;
         const shaped = withGeometry(base);
         const budgeted = withReadBudget(shaped?.request ?? base);
         const forwarded = budgeted ?? shaped?.request;
         if (forwarded) bytes = line(forwarded);
-        if (budgeted && !channel.gate()?.appGrants) {
+        // A deliberately filtered tree may contain an empty web area on a
+        // fully loaded page. Repeating the same query cannot expand its view.
+        if (
+          budgeted &&
+          !tabs &&
+          !channel.gate()?.appGrants &&
+          call.args.display_only !== true &&
+          ["query", "max_elements", "max_depth"].every((key) => call.args[key] === undefined)
+        ) {
           rereads.set(call.id, budgeted);
           remember(rereads, 16);
         }
@@ -699,51 +836,47 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         event = tracker.begin(message);
         const appId = event?.pid !== undefined ? appByPid.get(event.pid) : undefined;
         if (event && appId) event.appId = appId;
-        const seen =
-          event?.pid !== undefined && event.windowId !== undefined
-            ? windows.visibility({ pid: event.pid, windowId: event.windowId })?.visibility
-            : undefined;
-        if (event && (seen === "hidden" || seen === "closed")) event.visibility = seen;
-        // Screen capture is the only synchronous step: the character must be
-        // hidden before the driver captures pixels for the model.
+        // A batch step can name its own observed window. Its cue belongs to
+        // that window even when the whole batch has no single input target.
+        if (
+          call?.name === "run_steps" &&
+          event?.pid &&
+          event.windowId &&
+          event.target &&
+          (event.pid !== aimed?.pid || event.windowId !== aimed?.windowId)
+        ) {
+          windows.watch({ pid: event.pid, windowId: event.windowId });
+        }
+        if (event) await updateCueVisibility(event, inputStartedAt);
+        // The character must be hidden before the driver captures desktop pixels.
         if (event?.capture) {
           await channel.send(event);
           delivered.add(event.id);
         }
       }
       if (call) {
-        const current = channel.gate();
-        const target = applicationTarget(call.name, call.args);
-        if (target !== null && (requiresAppGrants || current?.appGrants || !current)) {
-          const id = randomUUID();
-          const session = call.sessionIds.at(-1);
-          if (
-            !target ||
-            !session ||
-            !current?.appGrants ||
-            !(await channel.authorize(id, target, session)) ||
-            !channel.gate()?.appGrants ||
-            !gateDecision(channel.gate(), call).allow
-          ) {
-            channel.releaseApp(id);
-            const end = tracker.finish({ id: call.id, error: { code: -32000 } });
-            if (end && delivered.delete(end.id)) await channel.post(end);
-            geometryPaths.delete(call.id);
-            noteRequests.delete(call.id);
-            rereads.delete(call.id);
-            await write(
-              process.stdout,
-              line(
-                refusalResponse(call.id, {
-                  allow: false,
-                  lane: inputLane(call.name, call.args),
-                  reason: "app-permission",
-                }),
-              ),
-            );
-            continue;
-          }
-          appOperation = id;
+        if (event && hasInputTargetCue(event)) {
+          const cue = event;
+          if (cue.action === "type") windows.setTypingCueActive(true);
+          delivered.add(cue.id);
+          // Complete earlier operation events first. While the renderer paints,
+          // the window tracker must still be able to report a move or cover.
+          await emitting;
+          await channel.send(cue, targetCueTimeoutMs(cue.action) + 50);
+        }
+        // Recheck after any asynchronous window read, approval or presentation
+        // wait. A newly covered window may no longer have a cue to acknowledge.
+        const refusal = await beforeInput(call, aimed);
+        if (refusal) {
+          releaseTurn();
+          const end = tracker.finish(refusal);
+          if (end && delivered.delete(end.id)) await channel.post(end);
+          tabSearches.delete(call.id);
+          geometryPaths.delete(call.id);
+          noteRequests.delete(call.id);
+          rereads.delete(call.id);
+          await write(process.stdout, line(refusal));
+          continue;
         }
       }
       if (
@@ -760,8 +893,14 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       if (observing) {
         if (event && !event.capture) {
           const started = event;
-          delivered.add(started.id);
-          enqueue(() => channel.post(started));
+          if (!delivered.has(started.id)) {
+            delivered.add(started.id);
+            enqueue(() => channel.post(started));
+          }
+          if (started.action === "drag" && call) {
+            const drop = tracker.dispatchedDrag(call.id);
+            if (drop) enqueue(() => channel.post(drop));
+          }
           cursor.track(started, message);
         }
         void cursor.observeForwarded(message);
@@ -773,7 +912,27 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   })();
   const outgoing = (async () => {
     for await (const part of cuaWireParts(child.stdout)) {
-      if (part.overflow) disableObserver();
+      if (part.overflow) {
+        const id = requestId(turnId);
+        if (id !== undefined && tabSearches.has(id)) {
+          // An unparseable frame cannot be attributed or safely title-filtered.
+          // Close this driver connection before any unfiltered bytes can escape.
+          await write(
+            process.stdout,
+            line({
+              jsonrpc: "2.0",
+              id,
+              error: {
+                code: -32603,
+                message: "Chrome tab inventory exceeded the readable response size.",
+              },
+            }),
+          );
+          stop();
+          return;
+        }
+        disableObserver();
+      }
       let message = part.inspect ? parsed(part.bytes) : undefined;
       // Always consume our late private reply, even after observation is disabled.
       if (part.inspect && cursor.consumeResponse(message)) continue;
@@ -816,7 +975,9 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         }
       }
       const root = id !== undefined ? noteRequests.get(id) : undefined;
-      if (id !== undefined && root !== undefined && response) {
+      const search = id !== undefined ? tabSearches.get(id) : undefined;
+      if (id !== undefined) tabSearches.delete(id);
+      if (id !== undefined && (root !== undefined || search !== undefined) && response) {
         noteRequests.delete(id);
         const app = describedApp(response.result);
         const profile = app && profiles.match(app);
@@ -824,8 +985,16 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           appByPid.set(app.pid, profile.id);
           remember(appByPid, 128);
         }
+        const view =
+          search !== undefined
+            ? browserTabResponse(response, search, profile?.id === "chrome")
+            : response;
+        if (view !== response) {
+          outgoing = view;
+          bytes = line(view);
+        }
         const key = `${root}\u0000${profile?.id}`;
-        const noteful = profile && !noted.has(key) ? withAppNotes(response, profile) : undefined;
+        const noteful = profile && !noted.has(key) ? withAppNotes(view, profile) : undefined;
         if (noteful) {
           noted.add(key);
           remember(noted, 512);

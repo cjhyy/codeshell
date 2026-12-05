@@ -10,6 +10,7 @@ import type {
   BrowserReadOptions,
   BrowserResult,
   BrowserScrollState,
+  BrowserPageDialog,
   BrowserSnapshot,
   BrowserTab,
   BrowserWaitCondition,
@@ -31,7 +32,7 @@ import type {
   JSHandle,
   KeyInput,
   Page,
-} from "puppeteer-core/lib/esm/puppeteer/puppeteer-core-browser.js";
+} from "puppeteer-core/lib/puppeteer/puppeteer-core-browser.js";
 import { collectPageNodes, readFrameText } from "./dom-observation.js";
 import { observeScrollProgress } from "./scroll-observation.js";
 import { createPuppeteerInspector } from "./browser-inspector.js";
@@ -61,6 +62,11 @@ export interface PuppeteerScreenshotRequest {
 export interface PuppeteerBrowserDriverOptions {
   /** Host-provided priority policy for the current physical page input. */
   beforeInput?: (signal: AbortSignal) => Promise<void>;
+  dialogs?: {
+    readonly current?: BrowserPageDialog;
+    interruptible<T>(operation: () => Promise<T>): Promise<T>;
+    answer(ref: string, accept: boolean, text?: string): Promise<BrowserResult>;
+  };
   inputSignal?: () => AbortSignal | undefined;
   chooseUploadFile?: (origin: string, signal: AbortSignal) => Promise<string | undefined>;
   saveDownload?: (
@@ -208,7 +214,33 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
     return { url: this.page.url(), documentId: this.documentId() };
   }
 
-  snapshot(): Promise<BrowserSnapshot> {
+  async respondToDialog(ref: string, accept: boolean, text?: string): Promise<BrowserResult> {
+    try {
+      this.checkActive();
+      const dialogs = this.options.dialogs;
+      if (!dialogs || dialogs.current?.ref !== ref) return this.stale(ref);
+      const input = this.options.inputSignal?.();
+      const signal = input ? AbortSignal.any([this.abort.signal, input]) : this.abort.signal;
+      await this.options.beforeInput?.(signal);
+      signal.throwIfAborted();
+      this.checkActive();
+      return await dialogs.answer(ref, accept, text);
+    } catch (error) {
+      return this.failure(error);
+    }
+  }
+
+  async snapshot(): Promise<BrowserSnapshot> {
+    const dialogSnapshot = (dialog: BrowserPageDialog): BrowserSnapshot => ({
+      url: this.page.url(),
+      documentId: this.documentId(),
+      elements: [],
+      identity: this.options.identity,
+      dialog,
+    });
+    const current = this.options.dialogs?.current;
+    if (current && !this.disposed && this.options.isActive?.() !== false)
+      return dialogSnapshot(current);
     return this.enqueue(async () => {
       try {
         this.checkActive();
@@ -246,6 +278,10 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
           identity: this.options.identity,
         };
       }
+    }).catch((error) => {
+      const dialog = this.options.dialogs?.current;
+      if (dialog && !this.disposed) return dialogSnapshot(dialog);
+      return { ...this.failure(error), url: this.page.url(), elements: [] };
     });
   }
 
@@ -1298,10 +1334,17 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
         if (cancelled()) throw new DriverError("BLOCKED", "browser action was cancelled");
       },
     };
-    const run = () => action(scope);
-    const pending = this.tail.then(run, run);
-    this.tail = pending.catch(() => undefined);
-    return pending;
+    const dialogs = this.options.dialogs;
+    const run = () => {
+      if (dialogs) scope.check();
+      return action(scope);
+    };
+    const queue = () => {
+      const pending = this.tail.then(run, run);
+      this.tail = pending.catch(() => undefined);
+      return pending;
+    };
+    return dialogs ? dialogs.interruptible(queue) : queue();
   }
 }
 

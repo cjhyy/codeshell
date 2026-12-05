@@ -1326,6 +1326,8 @@ export interface MCPServerConfig {
    * models and oversized images still fall back to the spill path.
    */
   inlineImages?: boolean;
+  /** Use a dedicated Run connection for user-confirmed MCP forms. */
+  elicitation?: "form";
 }
 
 /**

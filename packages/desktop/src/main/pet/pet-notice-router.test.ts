@@ -72,11 +72,15 @@ describe("PetNoticeRouter attention", () => {
   test("waits the full 15s grace and cancels resolved work", () => {
     const clock = new FakeClock();
     let current = snapshot();
+    let snapshotReads = 0;
     let sourceListener: ((event: DesktopPetProjectionEvent) => void) | undefined;
     const events: unknown[] = [];
     const policy = new MimiAttentionTracker({
       source: {
-        getSnapshot: () => current,
+        getSnapshot: () => {
+          snapshotReads++;
+          return current;
+        },
         subscribe: (listener) => {
           sourceListener = listener;
           return () => {};
@@ -93,6 +97,16 @@ describe("PetNoticeRouter attention", () => {
     policy.subscribe((event) => events.push(event));
     policy.start();
 
+    const readsAfterStart = snapshotReads;
+    for (let i = 0; i < 1_000; i++)
+      sourceListener?.({
+        kind: "session-remove",
+        sessionId: "work",
+        version: i + 5,
+        generation: 2,
+        observedAt: i,
+      });
+    expect(snapshotReads).toBe(readsAfterStart);
     clock.advance(14_999);
     expect(policy.getSnapshot().surfaceablePendingCount).toBe(0);
     clock.advance(1);

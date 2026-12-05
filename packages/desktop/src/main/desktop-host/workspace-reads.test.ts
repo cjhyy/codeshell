@@ -3,6 +3,7 @@ import { readCurrentWorkspace } from "./workspace-reads.js";
 import type { HostRequestContext } from "./authority.js";
 
 const context: HostRequestContext = {
+  documentSignal: new AbortController().signal,
   identity: { webContentsId: 1, frameGeneration: 1, frameToken: "test", windowKind: "workbench" },
   assertCurrent() {},
 };

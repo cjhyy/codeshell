@@ -24,6 +24,7 @@ export function companionActionLabel(state: MimiCompanionState): string {
     };
     return clicks[state.element] ?? labels.click;
   }
+  if (state.activity.action === "working" && state.element === "slider") return "调节滑块";
   if (state.activity.action === "scroll" && state.element === "list") return "翻看列表";
   return labels[state.activity.action];
 }
