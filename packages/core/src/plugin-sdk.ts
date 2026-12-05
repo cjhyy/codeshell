@@ -220,6 +220,29 @@ export interface PluginHostCapabilities {
     openUrl(input: { url: string }): Promise<void>;
     revealPath(input: { path: string }): Promise<void>;
   };
+  automations: {
+    list(): Promise<PluginAutomationSummary[]>;
+    create(input: PluginAutomationInput): Promise<PluginAutomationSummary>;
+  };
+}
+
+export interface PluginAutomationInput {
+  name: string;
+  schedule: string;
+  prompt: string;
+  timezone?: string;
+  once?: boolean;
+  continueInSession?: boolean;
+  permissionLevel?: "read-only" | "workspace-write" | "full";
+}
+
+export interface PluginAutomationSummary {
+  id: string;
+  name: string;
+  schedule: string;
+  enabled: boolean;
+  once: boolean;
+  nextRun: number | null;
 }
 
 export type PluginSetup = (ctx: PluginContext) => void | Promise<void>;

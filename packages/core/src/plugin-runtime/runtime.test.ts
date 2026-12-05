@@ -326,6 +326,78 @@ describe("native plugin runtime", () => {
     expect(deliveries).toHaveLength(2);
   });
 
+  test("native automation lists the owning Session and confirms the exact schedule before creation", async () => {
+    const name = "automation-tool";
+    const key = `${name}@local`;
+    const dir = writeSource(
+      name,
+      `
+      export default { setup(ctx) {
+        ctx.tools.register({ name: "lookup", description: "Local automation fixture",
+          inputSchema: { type: "object", properties: {} },
+          async execute({ input }) {
+            const automation = ctx.host.use("automations");
+            const result = input.job ? await automation.create(input.job) : await automation.list();
+            return { content: JSON.stringify(result) };
+          }
+        });
+      } };
+    `,
+      ["lookup"],
+    );
+    const manifest = join(dir, ".codeshell-plugin", "plugin.json");
+    const declaration = JSON.parse(readFileSync(manifest, "utf8"));
+    declaration.contributes = { tools: ["lookup"] };
+    declaration.hostCapabilities = ["automations"];
+    writeFileSync(manifest, JSON.stringify(declaration));
+    await installPluginFromPath(dir, name, "t1");
+    approvePlugin(key);
+    setNativePluginHostCapability(key, "automations", true);
+    const calls: PluginHostCall[] = [];
+    const summary = {
+      id: "fixture",
+      name: "Recall",
+      schedule: "5m",
+      enabled: true,
+      once: false,
+      nextRun: null,
+    };
+    await start(true, async (input) => {
+      calls.push(input);
+      return input.method === "list" ? [summary] : summary;
+    });
+    const perform = (
+      input: Record<string, unknown>,
+      approval?: ToolContext["requestDelegatedToolApproval"],
+    ) =>
+      moduleOf().engine!.tools![0]!.tool.execute(input, {
+        sessionId: "child-session",
+        rootSessionId: "owning-session",
+        cwd: home,
+        requestDelegatedToolApproval: approval,
+      } as ToolContext);
+    expect(await perform({})).toEqual({ ok: true, result: JSON.stringify([summary]) });
+    expect(calls[0]).toMatchObject({ method: "list", sessionId: "owning-session", input: {} });
+    const job = { name: "Recall", schedule: "5m", prompt: "Inspect the fixture" };
+    expect(
+      await perform({ job: { ...job, cwd: "/foreign" } }, async () => {
+        throw new Error("Foreign workspace must be refused before approval");
+      }),
+    ).toMatchObject({ ok: false, error: expect.stringContaining("INVALID_ARGUMENT") });
+    expect(await perform({ job }, async () => ({ approved: false }))).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("APPROVAL_DENIED"),
+    });
+    expect(calls).toHaveLength(1);
+    expect(
+      await perform({ job }, async (approval) => {
+        expect(approval.args).toMatchObject({ ...job, permissionLevel: "read-only" });
+        return { approved: true };
+      }),
+    ).toEqual({ ok: true, result: JSON.stringify(summary) });
+    expect(calls[1]).toMatchObject({ method: "create", sessionId: "owning-session", input: job });
+  });
+
   function hook(toolName: string, sessionId = "s-1", index = 0): Promise<HookResult> {
     return Promise.resolve(
       moduleOf(index).engine!.hooks![0]!.handler({

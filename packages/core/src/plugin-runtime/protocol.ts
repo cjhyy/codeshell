@@ -106,7 +106,7 @@ export type WorkerToPluginMessage =
   | { t: "cancel"; id: number }
   | { t: "background"; run: boolean; capabilities?: PluginHostCapability[] }
   | { t: "ping"; id: number; capabilities?: PluginHostCapability[] }
-  | { t: "host-call-result"; id: number; error?: string };
+  | { t: "host-call-result"; id: number; error?: string; result?: unknown };
 
 export interface PluginErrorPayload {
   code: string;

@@ -4,12 +4,18 @@ import {
   nativePluginHostCapabilityGranted,
   type NativePluginHostCapability,
 } from "@cjhyy/code-shell-core";
+import type { PluginAutomationInput } from "@cjhyy/code-shell-core/plugin";
+import { parsePluginAutomationInput } from "@cjhyy/code-shell-core/internal";
 import { isFeatureEnabled } from "@cjhyy/code-shell-core/extension";
 import { readUserFeatureFlags } from "./capability-modules-env.js";
 import { dlog } from "./desktop-logger.js";
 import type { ParsedWorkerLine } from "./worker-line.js";
 
-const methods = { notifications: ["send"], external: ["openUrl", "revealPath"] } as const;
+const methods = {
+  notifications: ["send"],
+  external: ["openUrl", "revealPath"],
+  automations: ["list", "create"],
+} as const;
 const requestsPerWindow = 30;
 const windowMs = 10_000;
 
@@ -17,6 +23,12 @@ interface DesktopEffects {
   showSystemNotification(input: { title: string; subtitle: string; body?: string }): boolean;
   openExternal(url: string): Promise<void>;
   showItemInFolder(path: string): void;
+  automation?(
+    sessionId: string,
+    operation: { method: "list" } | { method: "create"; input: PluginAutomationInput },
+    assertCurrent: () => void,
+    requestId: string,
+  ): Promise<unknown>;
 }
 
 const desktop = {
@@ -32,6 +44,14 @@ const desktop = {
       showSystemNotification,
       openExternal: (url) => shell.openExternal(url),
       showItemInFolder: (path) => shell.showItemInFolder(path),
+      automation: async (sessionId, operation, assertCurrent, id) =>
+        (await import("./native-plugin-automations.js")).runNativePluginAutomation(
+          sessionId,
+          operation,
+          assertCurrent,
+          undefined,
+          id,
+        ),
     };
   },
 };
@@ -42,7 +62,8 @@ function requestedEffect(
   method: unknown,
   rawInput: unknown,
   sessionId: unknown,
-): ((effects: DesktopEffects) => void | Promise<void>) | undefined {
+  requestId: string,
+): ((effects: DesktopEffects, assertCurrent: () => void) => unknown) | undefined {
   if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return;
   const input = rawInput as Record<string, unknown>;
   if (capability === "notifications" && method === "send") {
@@ -61,6 +82,22 @@ function requestedEffect(
     };
   }
   if (typeof sessionId !== "string" || !sessionId || sessionId.length > 256) return;
+  if (capability === "automations") {
+    const operation =
+      method === "list"
+        ? Object.keys(input).length === 0
+          ? { method: "list" as const }
+          : undefined
+        : (() => {
+            const job = parsePluginAutomationInput(input);
+            return job && { method: "create" as const, input: job };
+          })();
+    if (!operation) return;
+    return (effects, assertCurrent) => {
+      if (!effects.automation) throw new Error("NOT_SUPPORTED");
+      return effects.automation(sessionId, operation, assertCurrent, requestId);
+    };
+  }
   if (method === "openUrl") {
     const { url } = input;
     if (Object.keys(input).length !== 1 || typeof url !== "string" || url.length > 2048) return;
@@ -147,13 +184,18 @@ export function createNativePluginHostCapabilities(
     }
     if (
       action !== "call" ||
-      (capability !== "notifications" && capability !== "external") ||
-      !methods[capability].some((name) => name === method)
+      typeof capability !== "string" ||
+      !Object.hasOwn(methods, capability)
     ) {
       reply("NOT_SUPPORTED");
       return true;
     }
-    const dispatch = requestedEffect(installKey, capability, method, input, sessionId);
+    const name = capability as NativePluginHostCapability;
+    if (!methods[name].some((supported) => supported === method)) {
+      reply("NOT_SUPPORTED");
+      return true;
+    }
+    const dispatch = requestedEffect(installKey, name, method, input, sessionId, id);
     if (!dispatch) {
       reply("INVALID_ARGUMENT");
       return true;
@@ -161,15 +203,12 @@ export function createNativePluginHostCapabilities(
     void deps
       .load()
       .then(async (effects) => {
-        if (generation() !== originGeneration) return;
-        if (!deps.authorize(installKey, digest, capability)) {
-          reply("PERMISSION_DENIED");
-          return;
-        }
-        if (Date.now() >= expiresAtMs) {
-          reply("TIMEOUT");
-          return;
-        }
+        const assertCurrent = () => {
+          if (generation() !== originGeneration) throw new Error("CANCELLED");
+          if (!deps.authorize(installKey, digest, name)) throw new Error("PERMISSION_DENIED");
+          if (Date.now() >= expiresAtMs) throw new Error("TIMEOUT");
+        };
+        assertCurrent();
         const clock = performance.now();
         for (const [key, value] of rates) if (value.expires <= clock) rates.delete(key);
         const rate = rates.get(installKey) ?? { expires: clock + windowMs, used: 0 };
@@ -179,13 +218,17 @@ export function createNativePluginHostCapabilities(
         }
         ++rate.used;
         rates.set(installKey, rate);
-        await dispatch(effects);
+        const result = await dispatch(effects, assertCurrent);
+        if (name === "automations" && method === "list") assertCurrent();
         dlog("bridge", "plugin.host_action.accepted", { installKey, capability, method });
-        reply();
+        reply(undefined, result ?? true);
       })
       .catch((error: unknown) =>
         reply(
-          error instanceof Error && error.message === "PATH_CHANGED"
+          error instanceof Error &&
+            /^(PATH_CHANGED|PERMISSION_DENIED|TIMEOUT|CANCELLED|SESSION_REQUIRED|NOT_SUPPORTED|RESULT_TOO_LARGE)$/.test(
+              error.message,
+            )
             ? "PATH_CHANGED"
             : "OPERATION_FAILED",
         ),

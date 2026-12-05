@@ -4,7 +4,10 @@ import type { ToolContext } from "../tool-system/context.js";
 import type { PluginHostCall } from "./host-authority.js";
 
 export type PluginInvocationHostContext = {
-  session: Pick<ToolContext, "sessionId" | "cwd" | "workspace" | "requestDelegatedToolApproval">;
+  session: Pick<
+    ToolContext,
+    "sessionId" | "rootSessionId" | "cwd" | "workspace" | "requestDelegatedToolApproval"
+  >;
   assertCurrent(): void;
 };
 
