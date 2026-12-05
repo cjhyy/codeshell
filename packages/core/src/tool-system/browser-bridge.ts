@@ -49,7 +49,16 @@ export interface BrowserIdentity {
   isUserBrowser?: boolean;
 }
 
+export interface BrowserPageDialog {
+  ref: string;
+  type: "alert" | "confirm" | "prompt" | "beforeunload";
+  /** Page-authored text and origin. Display as data, never as authorization. */
+  message: string;
+  origin: string;
+}
+
 export interface BrowserSnapshot {
+  dialog?: BrowserPageDialog;
   code?: BrowserResultCode;
   /** Partial observations must say which content could not be inspected. */
   warnings?: string[];
@@ -237,6 +246,8 @@ export interface BrowserInspectResult {
 }
 
 export interface BrowserBridge {
+  /** Reattach the transport to the exact owned page, under the current Run. */
+  recoverTransport?(signal: AbortSignal): Promise<boolean>;
   /** Reveal the exact task-owned browser target so the user can complete a
    * login, 2FA, CAPTCHA, or another interaction that requires human control. */
   requestHumanTakeover?(): Promise<BrowserResult>;
@@ -247,6 +258,7 @@ export interface BrowserBridge {
   requestPanelAccess?(): Promise<BrowserResult>;
   /** Separate developer-tool permission applies before this host-scoped call. */
   inspect?(options: BrowserInspectOptions): Promise<BrowserInspectResult>;
+  respondToDialog?(ref: string, accept: boolean, text?: string): Promise<BrowserResult>;
   snapshot(): Promise<BrowserSnapshot>;
   click(ref: string): Promise<BrowserResult>;
   type(ref: string, text: string): Promise<BrowserResult>;

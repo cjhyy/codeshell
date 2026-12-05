@@ -314,6 +314,7 @@ export class PetManagerTurnScheduler {
 
       if (admission.kind === "leader") {
         try {
+          command.onAdmitted?.();
           const result = await this.dispatchNow(command);
           return result.ok && result.type === "chat"
             ? { ...result, inputDisposition: result.inputDisposition ?? "turn" }

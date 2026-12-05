@@ -78,3 +78,4 @@ export {
   type ImmediateDelegationReceipt,
   type ImmediateDelegationRequest,
 } from "./immediate-delegation.js";
+export * from "./persona.js";

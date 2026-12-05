@@ -75,6 +75,7 @@ async function fixture(
     generic?: boolean;
     hosts?: WebsiteComputer[];
     access?: () => Promise<Response>;
+    client?: "browser" | "native-app";
   } = {},
 ) {
   ensureMiniDom();
@@ -84,6 +85,7 @@ async function fixture(
       ? null
       : (options.requestedComputer ?? host.hostId);
   const navigations: string[] = [];
+  const copied: string[] = [];
   const url = Object.assign(
     new URL(
       `/app?target=choose${requestedComputer === undefined ? "" : `&computer=${requestedComputer ?? ""}`}`,
@@ -102,6 +104,11 @@ async function fixture(
   let cookieQueue = Promise.resolve();
   install(globalThis, "navigator", {
     value: {
+      clipboard: {
+        async writeText(value: string) {
+          copied.push(value);
+        },
+      },
       credentials: {
         async get() {
           passkeys++;
@@ -184,11 +191,15 @@ async function fixture(
       return Response.json({ stepUpToken: "S".repeat(43), expiresAt: Date.now() + 60000 });
     if (path === `/api/v1/account/web/remote-hosts/${host.hostId}/client-access`) {
       expect(JSON.parse(String(init?.body))).toEqual({
-        client: "browser",
+        client: options.client ?? "browser",
         stepUpToken: "S".repeat(43),
       });
       expect(new Headers(init?.headers).get("X-CodeShell-CSRF")).toBe("C".repeat(43));
-      return options.access ? options.access() : Response.json(claim());
+      if (options.access) return options.access();
+      const value = claim();
+      if (options.client === "native-app")
+        value.claimUrl = value.claimUrl.replace("/__relay/claim#", "/__relay/claim/native#");
+      return Response.json(value);
     }
     throw new Error(`Unexpected owned computer entry request ${path}`);
   }) as typeof fetch;
@@ -224,6 +235,7 @@ async function fixture(
     calls,
     url,
     navigations,
+    copied,
     state,
     button,
     unmount,
@@ -266,6 +278,20 @@ test("a selected computer goes through an explicit Passkey to the full workbench
   expect(view.passkeys()).toBe(1);
   expect(view.navigations).toEqual([claim().claimUrl]);
   expect(view.calls.some((call) => /projects|chat|sessions/.test(call.path))).toBe(false);
+});
+
+test("Passkey can issue an app-only link while keeping the account page open", async () => {
+  const view = await fixture({ client: "native-app" });
+  await view.click("生成 App 连接链接");
+  await until(() => !!view.button("复制 App 连接链接"));
+  expect(view.passkeys()).toBe(1);
+  expect(view.copied).toEqual([]);
+  expect(view.navigations).toEqual([]);
+  await view.click("复制 App 连接链接");
+  expect(view.copied).toEqual([
+    claim().claimUrl.replace("/__relay/claim#", "/__relay/claim/native#"),
+  ]);
+  expect(view.button("复制 App 连接链接")).toBeUndefined();
 });
 
 test("missing, malformed and offline selected computers never choose another target", async () => {

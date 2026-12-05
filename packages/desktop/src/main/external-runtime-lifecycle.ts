@@ -1,4 +1,5 @@
 import type { ExternalRuntimeLiveSession } from "./external-runtime-live-session.js";
+import { delegatedWorkGeneration, stopDelegatedWork } from "./external-runtime-delegated-work.js";
 import { goalReplyKey } from "../shared/goal-questions.js";
 import { askUserApprovalRequest } from "./external-runtime-approvals.js";
 import type { ExternalRuntimeSessionView } from "./external-runtime-control.js";
@@ -282,18 +283,9 @@ export class ExternalRuntimeLifecycle {
   }
 
   workGeneration(sessionId: string, clientMessageId: string, runId?: string) {
-    const entry = this.sessions.get(sessionId);
-    if (
-      !entry?.lifecycle.active ||
-      entry.lifecycle.faulted ||
-      !entry.recorder.hasOpenRun ||
-      !this.authorityStillCurrent(entry.cwd, entry.authority) ||
-      entry.recorder.outputClientMessageId !== clientMessageId ||
-      !entry.recorder.outputRunId ||
-      (runId && runId !== entry.recorder.outputRunId)
-    )
-      return undefined;
-    return { runtimeEpoch: entry.runtimeEpoch, runId: entry.recorder.outputRunId };
+    return delegatedWorkGeneration(this.sessions.get(sessionId), clientMessageId, runId, (entry) =>
+      this.authorityStillCurrent(entry.cwd, entry.authority),
+    );
   }
 
   async controlDelegatedWork(
@@ -308,16 +300,9 @@ export class ExternalRuntimeLifecycle {
     if (!generation || generation.runtimeEpoch !== expected.runtimeEpoch) return false;
     const entry = this.sessions.get(sessionId)!;
     if (action === "cancel") {
-      if (entry.delegatedStop) return false;
-      const barrier = Promise.withResolvers<void>();
-      entry.delegatedStop = barrier.promise;
-      try {
-        await this.interruptCurrent(sessionId, undefined, expected, true, true);
-        return true;
-      } finally {
-        entry.delegatedStop = undefined;
-        barrier.resolve();
-      }
+      return stopDelegatedWork(entry, () =>
+        this.interruptCurrent(sessionId, undefined, expected, true, true),
+      );
     }
     const admitted = Promise.withResolvers<boolean>();
     const input = { text, displayText: text, clientMessageId: inputId };

@@ -51,7 +51,7 @@ export type WorkerCommand =
   | { type: "output"; call: number; command: OutputMutation }
   | { type: "snapshot"; call: number; sessionId: string; sinceSeq: number }
   | { type: "start"; generation: number; cwd: string; env: NodeJS.ProcessEnv }
-  | { type: "write"; generation: number; line: string }
+  | { type: "write"; generation: number; line: string; mobileChat?: true }
   | {
       type: "request";
       generation: number;

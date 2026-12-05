@@ -115,6 +115,8 @@ export interface PetChatInputAttachment {
 }
 
 export interface PetChatRequest {
+  /** Ephemeral correlation for the currently connected inbound adapter. */
+  typingRequestId?: string;
   message: string;
   attachments?: PetChatInputAttachment[];
   origin?: {

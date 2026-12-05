@@ -118,6 +118,8 @@ export interface QueuedInputRange {
 
 export interface RunParams {
   editableQueuedInput?: QueuedInputRange;
+  /** Offered only for this turn, subject to a server-owned connection grant. */
+  clientTools?: readonly import("./client-tool-contract.js").ClientToolDeclaration[];
   /** Request a private readiness receipt once this run can accept agent/steer. */
   notifySteerReady?: boolean;
   /** Diagnostic origin label only; Hosts author this independently of Panel JSON. */
@@ -672,6 +674,8 @@ export interface StreamEventNotification {
 /** Multi-session stream event envelope — carries the originating sessionId. */
 export interface AgentStreamEventNotification {
   sessionId: string;
+  /** Present on output produced by a particular agent/run request, including child events. */
+  requestId?: string | number;
   event: StreamEvent;
 }
 

@@ -1,3 +1,6 @@
+import { PageDialogs } from "./page-dialogs.js";
+import { loadBrowserAutomationPolicy } from "./load-policy.js";
+import { isDomainAllowed } from "./policy.js";
 import { browserInputSignal, waitForBrowserInput } from "./input-control.js";
 import { guestRecordForId } from "./active-guest.js";
 import type { WebContents } from "electron";
@@ -5,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import type {
   Browser,
   ConnectionTransport,
-} from "puppeteer-core/lib/esm/puppeteer/puppeteer-core-browser.js";
+} from "puppeteer-core/lib/puppeteer/puppeteer-core-browser.js";
 import type { PuppeteerBrowserDriver } from "../../browser-library/puppeteer-browser-driver.js";
 import { saveBrowserDownload } from "./electron-download.js";
 import { captureElectronPage } from "./electron-screenshot.js";
@@ -149,6 +152,23 @@ export function getElectronBrowser(wc: WebContents): Promise<PuppeteerBrowserDri
   const previous = targets.get(wc);
   if (previous?.active && previous.pending) return previous.pending;
   installFacade();
+  const dialogs = new PageDialogs(
+    (origin) => isDomainAllowed(origin, loadBrowserAutomationPolicy()),
+    (accept, text, session) => {
+      if (
+        !target.active ||
+        targets.get(wc) !== target ||
+        wc.isDestroyed() ||
+        (session && !target.childSessions.has(session))
+      )
+        throw new Error(PAUSED);
+      return wc.debugger.sendCommand(
+        "Page.handleJavaScriptDialog",
+        { accept, ...(text === undefined ? {} : { promptText: text }) },
+        session,
+      );
+    },
+  );
   const target: TargetConnection = {
     wc,
     token: nextToken++,
@@ -161,6 +181,15 @@ export function getElectronBrowser(wc: WebContents): Promise<PuppeteerBrowserDri
         target.childSessions.add(params.sessionId);
       if (method === "Target.detachedFromTarget" && params?.sessionId)
         target.childSessions.delete(params.sessionId);
+      if (!sessionId || target.childSessions.has(sessionId)) {
+        if (method === "Page.javascriptDialogOpening") {
+          target.driver?.cancelPendingActions();
+          dialogs.opening(params.type, params.message, params.url, sessionId || undefined);
+        } else if (method === "Page.javascriptDialogClosed")
+          dialogs.closing(sessionId || undefined);
+      }
+      if (method === "Target.detachedFromTarget" && params?.sessionId)
+        dialogs.closing(params.sessionId);
       // Official ExtensionTransport filters each event by its connection token.
       for (const listener of listeners)
         listener({ tabId: target.token, sessionId: sessionId || undefined }, method, params);
@@ -181,7 +210,7 @@ export function getElectronBrowser(wc: WebContents): Promise<PuppeteerBrowserDri
   const timer = setTimeout(() => invalidate(target, true), CONNECT_TIMEOUT_MS);
   const opening = (async () => {
     const [{ connect, ExtensionTransport }, { PuppeteerBrowserDriver }] = await Promise.all([
-      import("puppeteer-core/lib/esm/puppeteer/puppeteer-core-browser.js"),
+      import("puppeteer-core/lib/puppeteer/puppeteer-core-browser.js"),
       import("../../browser-library/puppeteer-browser-driver.js"),
     ]);
     if (!target.active) throw new Error(PAUSED);
@@ -202,6 +231,7 @@ export function getElectronBrowser(wc: WebContents): Promise<PuppeteerBrowserDri
     if (pages.length !== 1)
       throw new Error("Single-target browser connection returned an invalid page set");
     target.driver = new PuppeteerBrowserDriver(pages[0], {
+      dialogs,
       documentNamespace: `electron:${randomUUID()}`,
       inputSignal: browserInputSignal,
       beforeInput: (signal) =>

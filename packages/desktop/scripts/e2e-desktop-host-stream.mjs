@@ -26,6 +26,8 @@ let providerReached = false;
 let providerPhase = "text";
 const releaseProvider = Promise.withResolvers();
 const releaseSuffix = Promise.withResolvers();
+const crashReached = Promise.withResolvers();
+const finishCrashedResponse = Promise.withResolvers();
 let app, model, win;
 const processLog = [];
 async function waitFor(check, message, ms = 15_000) {
@@ -71,6 +73,19 @@ try {
   model = await startMockProviderServer({
     scriptResponse: async (body) => {
       const messages = body.messages ?? [];
+      if (providerPhase === "worker-crash" && body.stream) {
+        return {
+          textChunks: ["before worker exit", "after exit"],
+          afterChunk: async (i) => {
+            if (i === 0) {
+              crashReached.resolve();
+              await finishCrashedResponse.promise;
+            }
+          },
+        };
+      }
+      if (providerPhase === "worker-recovered" && body.stream)
+        return { textChunks: ["Replacement worker completed."] };
       if (providerPhase === "text") {
         providerReached = true;
         await releaseProvider.promise;
@@ -94,7 +109,12 @@ try {
       return { scenario: "tool-call", toolCall: call };
     },
   });
-  const fixture = await prepareConfinedElectronFixture({ appDir, isolated, origin: model.origin });
+  const fixture = await prepareConfinedElectronFixture({
+    appDir,
+    isolated,
+    origin: model.origin,
+    enableWorkerCrash: true,
+  });
   const cwd = join(isolated.codeShellHome, "no-repo");
   await mkdir(cwd, { recursive: true });
   await seedOfflinePluginBootstrap(isolated.codeShellHome);
@@ -361,6 +381,96 @@ try {
   console.log(
     "PASS: workbench reload rejoins the journal tail and restores exactly one actionable worker question",
   );
+  providerPhase = "worker-crash";
+  const broken = "host-worker-crash-in-flight";
+  const repaired = "host-worker-after-crash";
+  await win.evaluate(() => {
+    delete window.__agentProbe.result;
+    delete window.__agentProbe.error;
+  });
+  await run("Hold the synthetic response.", broken, cwd);
+  const beforeCrash = await fixture.assertWorker(app);
+  await Promise.race([
+    crashReached.promise,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(Error("Worker never reached the fixture")), 15000).unref(),
+    ),
+  ]);
+  const originalWorker = beforeCrash.spawned.at(-1);
+  const originalPid = originalWorker.pid;
+  await writeFile(join(isolated.home, `worker-${originalPid}.crash`), "", {
+    flag: "wx",
+    mode: 0o600,
+  });
+  await win.waitForFunction(
+    () => window.__agentProbe.error || window.__agentProbe.result,
+    undefined,
+    { timeout: 25000 },
+  );
+  const interrupted = await win.evaluate(() => ({
+    error: window.__agentProbe.error,
+    result: window.__agentProbe.result,
+  }));
+  assert(
+    interrupted.error || interrupted.result?.error || interrupted.result?.ok === false,
+    "Worker death must not acknowledge successful completion: " + JSON.stringify(interrupted),
+  );
+  finishCrashedResponse.resolve();
+  assert.equal(
+    (await fixture.assertWorker(app, { requireWorker: false })).mainPid,
+    beforeCrash.mainPid,
+  );
+
+  providerPhase = "worker-recovered";
+  await win.evaluate(() => {
+    delete window.__agentProbe.result;
+    delete window.__agentProbe.error;
+  });
+  await run("Verify the replacement worker.", repaired, cwd);
+  let replacement;
+  await waitFor(
+    async () => {
+      replacement = await fixture.assertWorker(app);
+      return replacement.spawned.some(
+        (row) => !beforeCrash.spawned.some((prior) => prior.pid === row.pid),
+      );
+    },
+    "Host did not start a replacement worker",
+    25000,
+  );
+  const replacementWorker = replacement.spawned.find(
+    (row) => !beforeCrash.spawned.some((prior) => prior.pid === row.pid),
+  );
+  assert.equal(
+    replacementWorker.ppid,
+    originalWorker.ppid,
+    "The replacement must start in the same Host process",
+  );
+  await win.waitForFunction(
+    (id) =>
+      window.__agentProbe.events.some(
+        ({ env }) => env.sessionId === id && env.event.type === "turn_complete",
+      ),
+    repaired,
+  );
+  const recovery = await win.evaluate(
+    (id) =>
+      window.__agentProbe.events
+        .filter(({ env }) => env.sessionId === id)
+        .map(({ env }) => env.event),
+    repaired,
+  );
+  assert.equal(recovery.filter((event) => event.type === "turn_complete").length, 1);
+  assert(
+    recovery
+      .filter((event) => event.type === "text_delta")
+      .map((event) => event.text)
+      .join("")
+      .includes("Replacement worker completed."),
+  );
+  console.log(
+    "PASS: killing the fixture's live agent worker interrupts its turn; the same workbench completes one turn through its replacement",
+  );
 } catch (error) {
   console.error(processLog.join("").slice(-7000));
   console.error(
@@ -387,6 +497,7 @@ try {
   );
   throw error;
 } finally {
+  finishCrashedResponse.resolve();
   releaseProvider.resolve();
   releaseSuffix.resolve();
   try {

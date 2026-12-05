@@ -20,6 +20,7 @@ export async function runMimiGatewayTurn(
   deps: {
     manager: Pick<PetDispatchService, "getSessionId" | "dispatch">;
     pending?: PetPendingNoticeSource;
+    admitTyping?(id: string, origin: NonNullable<MimiGatewayInput["origin"]>): void;
     native: {
       [K in keyof MimiGatewayNative]: (...args: Parameters<MimiGatewayNative[K]>) => Promise<void>;
     };
@@ -73,6 +74,11 @@ export async function runMimiGatewayTurn(
     clientMessageId,
     ...(attachments.length > 0 && { attachments }),
     ...(deps.pending && { pendingNotices: deps.pending }),
+    ...(origin &&
+      input.typingRequestId &&
+      deps.admitTyping && {
+        onAdmitted: () => deps.admitTyping!(input.typingRequestId!, origin),
+      }),
     source: {
       kind: "im-gateway",
       ...(input.handoff && {

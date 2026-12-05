@@ -592,7 +592,7 @@ utilityProcess.fork = function (...args) {
     await ownerWindow.dispose();
     await otherWindow.dispose();
   }
-  await verifyPairedHostTerminal(first, terminalId, started.pid);
+  await verifyPairedHostTerminal(application, first, terminalId, started.pid, { projectId, cwd: mount });
   await assert.rejects(first.evaluate((root) => window.codeshell.ccRoom.readHistory(root,"../other",4),mount),/Invalid CLI history request/);
   await assert.rejects(first.evaluate((root) => window.codeshell.ccRoom.listSessions(root),unregistered),/authority was revoked/);
   await first.evaluate(() => window.codeshell.renameSession("index-visible","Renamed through Host"));

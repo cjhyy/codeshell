@@ -83,6 +83,7 @@ export async function runLongTaskClosureTurn(
   const gatewayReplyCapability: PetGatewayReplyCapability | undefined = task.completionTarget
     ? {
         button: task.completionTarget.replyButton ?? "link",
+        ...(task.completionTarget.channel === "wechat" && { textFormat: "plain" as const }),
         attachments: replyAttachmentKinds,
         maxTextLength: 8_000,
         maxAttachments: 4,
@@ -154,7 +155,7 @@ export async function runLongTaskClosureTurn(
         (await host.options.longTasks?.context()) as PetLongTaskContext | undefined,
       ),
     };
-    const personalization = await host.currentPersonalization();
+    const stableContext = await host.currentVoiceContext();
     const contextInput = await host.prepareWorldContextInput(
       {
         message: task.objective,
@@ -170,7 +171,6 @@ export async function runLongTaskClosureTurn(
       generation: snapshot.generation,
       observedAt: snapshot.observedAt,
       workerState: snapshot.workerState,
-      ...(personalization ? { personalization } : {}),
       ...recall,
       contextAssociation: contextAssociationFor(contextInput),
       ...(task.completionTarget
@@ -230,6 +230,7 @@ export async function runLongTaskClosureTurn(
         petRuntimeContext: runtimeContext,
         petWorkspaces,
         profileParams: {
+          stableContext,
           runtimeContext,
           workspaces: petWorkspaces,
           reusableSessions: petReusableSessions,
@@ -466,6 +467,7 @@ async function executeClosureGatewayReply(
   if (task.completionTarget?.kind !== "im-gateway") return [];
   const capability: PetGatewayReplyCapability = {
     button: task.completionTarget.replyButton ?? "link",
+    ...(task.completionTarget.channel === "wechat" && { textFormat: "plain" as const }),
     attachments: task.completionTarget.replyAttachmentKinds ?? [],
     maxTextLength: 8_000,
     maxAttachments: 4,

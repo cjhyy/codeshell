@@ -10,7 +10,6 @@ import {
   type PetWorkDelegation,
 } from "@cjhyy/code-shell-pet";
 import { sessionSelectorId } from "@cjhyy/code-shell-pet/disclosure";
-import type { PetPersonalization } from "../../shared/pet-settings.js";
 import type { PetContextEventKind } from "./pet-context-links.js";
 import type { PetDispatchOptions, PetHostActionExecution } from "./pet-dispatch-service.js";
 
@@ -272,7 +271,7 @@ export function readPetHostActionRequests(
 export interface PetManagerTurnHost {
   readonly options: PetDispatchOptions;
   getReplyAttachmentRoots(): Promise<string[]>;
-  currentPersonalization(): Promise<PetPersonalization | undefined>;
+  currentVoiceContext(): Promise<string>;
   prepareWorldContextInput(
     input: Omit<PetWorldContextInput, "groundedTasks" | "associationState">,
     knownTasks?: PetGroundedTaskRef[],

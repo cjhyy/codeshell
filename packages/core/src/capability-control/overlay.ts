@@ -158,22 +158,31 @@ const PROFILE_MERGED_OVERRIDE_BUCKETS = [
   "pluginHooks",
 ] as const;
 
-/**
- * 合并两层三态 overlay：`top`（用户手写 capabilityOverrides）按 key 赢过
- * `base`（profile.overrides 快照）。Pet visibility 属于 host/project 策略，
- * 不可由 portable profile 注入；只保留 top 的直接项目设置。
- */
-export function mergeCapabilityOverrides(
-  base: CapabilityOverrides | undefined,
-  top: CapabilityOverrides | undefined,
-): CapabilityOverrides | undefined {
-  const merged: NonNullable<CapabilityOverrides> = {};
-  for (const bucket of PROFILE_MERGED_OVERRIDE_BUCKETS) {
-    const combined = { ...(base?.[bucket] ?? {}), ...(top?.[bucket] ?? {}) };
-    if (Object.keys(combined).length > 0) merged[bucket] = combined;
+/** Direct settings from the same project merge per token in every configured bucket. */
+function mergeProjectLayers(
+  project: CapabilityOverrides,
+  local: CapabilityOverrides,
+): CapabilityOverrides {
+  const merged = new Map<string, Record<string, CapabilityOverride>>();
+  for (const layer of [project, local]) {
+    for (const [bucket, values] of Object.entries(layer ?? {})) {
+      if (values && Object.keys(values).length)
+        merged.set(bucket, { ...merged.get(bucket), ...values });
+    }
   }
-  if (top?.pet && Object.keys(top.pet).length > 0) merged.pet = { ...top.pet };
-  return Object.keys(merged).length > 0 ? merged : undefined;
+  return merged.size ? Object.fromEntries(merged) : undefined;
+}
+
+/** Portable profiles may supply engine capability overrides. Other buckets belong
+ * to the host and can only originate in the project's direct settings. */
+export function mergeCapabilityOverrides(
+  profile: CapabilityOverrides,
+  direct: CapabilityOverrides,
+): CapabilityOverrides {
+  const portable = Object.fromEntries(
+    PROFILE_MERGED_OVERRIDE_BUCKETS.map((bucket) => [bucket, profile?.[bucket]]),
+  );
+  return mergeProjectLayers(portable, direct);
 }
 
 /**
@@ -195,15 +204,7 @@ export function effectiveProjectOverrides(
     const local = settings.getForScope("local", cwd) as {
       capabilityOverrides?: CapabilityOverrides;
     };
-    // Both project layers are direct settings, unlike portable profile
-    // overrides. Preserve their host visibility keys while merging per token.
-    const direct = mergeCapabilityOverrides(scoped.capabilityOverrides, {
-      ...local.capabilityOverrides,
-      pet: {
-        ...scoped.capabilityOverrides?.pet,
-        ...local.capabilityOverrides?.pet,
-      },
-    });
+    const direct = mergeProjectLayers(scoped.capabilityOverrides, local.capabilityOverrides);
     return mergeCapabilityOverrides(explicitProfileOverrides ?? scoped.profile?.overrides, direct);
   } catch {
     return undefined;

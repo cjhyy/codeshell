@@ -354,17 +354,29 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
       : current();
   }
   sendLine(line: string): boolean {
+    return this.writeLine(line, false);
+  }
+
+  private writeLine(line: string, mobileChat: boolean): boolean {
     return (
       !!this.active &&
       this.dispatchInput(line, () =>
-        this.post({ type: "write", generation: this.generation, line }),
+        this.post({
+          type: "write",
+          generation: this.generation,
+          line,
+          ...(mobileChat && { mobileChat: true }),
+        }),
       )
     );
   }
 
   injectWorkerMessage(line: string, meta: WorkerFrameMeta): void {
     const prepared = this.options.prepareInbound?.(line, meta);
-    this.sendLine(prepared?.line ?? line);
+    this.writeLine(
+      prepared?.line ?? line,
+      meta.origin === "mobile" && meta.mirrorMobileChat === true,
+    );
   }
 
   async request(

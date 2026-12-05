@@ -1,3 +1,4 @@
+import { markdownToPlainText } from "./plain-text.js";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
@@ -151,7 +152,6 @@ export function createDesktopNotificationHandler(
     now?: () => number;
   } = {},
 ): (event: DesktopControlEvent, context: DesktopEventContext) => Promise<DesktopEventDelivery> {
-
   const progress = new NotificationDeliveryProgress(options.progressStore);
   const now = options.now ?? Date.now;
   const configuredTargetKeys = new Set(
@@ -179,7 +179,21 @@ export function createDesktopNotificationHandler(
     const eventKey = event.deliveryKey
       ? `${event.deliveryKey.slice(0, 32)}:0`
       : `${context.streamId}:${event.id}`;
-    await progress.begin(eventKey);
+    const destinations = eventTargets.map((destination) => {
+      const { channel, accountId } = destination;
+      const matches = adapters.filter(
+        (adapter) =>
+          adapter.channel === channel &&
+          (accountId === undefined || adapter.accountId === accountId),
+      );
+      return { destination, adapter: matches.length === 1 ? matches[0] : undefined };
+    });
+    await progress.begin(
+      eventKey,
+      destinations.some(
+        ({ adapter }) => adapter && channelCapabilities(adapter).outbound.textFormat === "plain",
+      ),
+    );
 
     // One stop for all targets: the first check that trips ends every target's sends.
     let stopped: DeliveryStopped | undefined;
@@ -193,13 +207,12 @@ export function createDesktopNotificationHandler(
     };
 
     const results = await Promise.allSettled(
-      eventTargets.map(async (destination) => {
+      destinations.map(async ({ destination, adapter }) => {
         const { channel, target, accountId, threadId } = destination;
-        const targetKey = notificationTargetProgressKey(channel, accountId || threadId
-          ? JSON.stringify([target, accountId, threadId]) : target);
-        const matches = adapters.filter((candidate) => candidate.channel === channel &&
-          (accountId === undefined || candidate.accountId === accountId));
-        const adapter = matches.length === 1 ? matches[0] : undefined;
+        const targetKey = notificationTargetProgressKey(
+          channel,
+          accountId || threadId ? JSON.stringify([target, accountId, threadId]) : target,
+        );
         if (!adapter) {
           throw new TargetSendFailure(
             new Error(`Notification adapter is unavailable: ${channel}`),
@@ -227,7 +240,12 @@ export function createDesktopNotificationHandler(
         const supportedEventAttachments = (event.attachments ?? []).filter((attachment) =>
           capabilities.outbound.attachments.includes(attachment.kind),
         );
-        const chunks = splitNotificationTextForChannel(event.text, channel, capabilities);
+        const plain = capabilities.outbound.textFormat === "plain";
+        const body =
+          plain && progress.formatsPlainText(eventKey)
+            ? markdownToPlainText(event.text)
+            : event.text;
+        const chunks = splitNotificationTextForChannel(body, channel, capabilities);
         let attachmentIndex = Math.min(
           progress.attachmentIndex(eventKey, targetKey),
           supportedEventAttachments.length,
@@ -257,6 +275,7 @@ export function createDesktopNotificationHandler(
           await send(
             {
               text: chunks[chunkIndex]!,
+              ...(plain && { textFormat: "plain" }),
               ...(chunkIndex === 0 && event.title ? { title: event.title } : {}),
               ...(isLast && event.button ? { button: event.button } : {}),
               ...(isLast && combineAttachments ? { attachments: combinedAttachments } : {}),

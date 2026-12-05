@@ -6,6 +6,7 @@
  */
 import { useState, useMemo, useEffect, useRef } from "react";
 import { Box, Text, useInput } from "../../render/index.js";
+import { createVimState } from "../vim-mode.js";
 import TextInput from "./TextInput.js";
 import { createHistoryNavigator, addToHistory } from "../input-history.js";
 
@@ -41,6 +42,9 @@ interface CommandInputProps {
    *  (e.g. the AgentDock) owns the keyboard. The text input still renders;
    *  only the useInput body short-circuits. */
   disabled?: boolean;
+  dictationRevision?: number;
+  vimEnabled?: boolean;
+  running?: boolean;
 }
 
 const MAX_VISIBLE = 8;
@@ -53,7 +57,12 @@ export function CommandInput({
   placeholder,
   onArrowOut,
   disabled,
+  dictationRevision = 0,
+  vimEnabled = false,
+  running = false,
 }: CommandInputProps) {
+  const [vim, setVim] = useState(createVimState);
+  const inserting = !vimEnabled || vim.mode === "insert";
   const [selectedIndex, setSelectedIndex] = useState(0);
   const historyRef = useRef(createHistoryNavigator());
   // Track whether the current value came from history navigation —
@@ -67,7 +76,8 @@ export function CommandInput({
 
   // Show autocomplete when input starts with "/" and no space yet (still typing cmd name),
   // but NOT when the value was filled by history navigation.
-  const showAutocomplete = !fromHistory && value.startsWith("/") && !value.includes(" ");
+  const showAutocomplete =
+    inserting && !fromHistory && value.startsWith("/") && !value.includes(" ");
   const filter = value.slice(1).toLowerCase();
 
   const filtered = useMemo(() => {
@@ -90,7 +100,7 @@ export function CommandInput({
   }, [filtered.length, selectedIndex]);
 
   useInput((ch, key) => {
-    if (disabled) return;
+    if (disabled || !inserting || (key.escape && vimEnabled)) return;
     // Autocomplete navigation takes priority
     if (showAutocomplete && filtered.length > 0) {
       if (key.upArrow) {
@@ -228,15 +238,25 @@ export function CommandInput({
       {/* Input line */}
       <Box flexDirection="column">
         <Box>
+          {vimEnabled && (
+            <Text dim>
+              {vim.mode === "command"
+                ? ":" + vim.commandBuffer + " "
+                : vim.mode.toUpperCase() + " "}
+            </Text>
+          )}
           <Text>{"❯ "}</Text>
           <TextInput
+            vim={vimEnabled ? vim : undefined}
+            onVim={setVim}
+            running={running}
             value={value}
             onChange={handleChange}
             onSubmit={handleSubmit}
             placeholder={placeholder ?? "Ask anything… (/ for commands, ↑ for history)"}
             focus={!disabled}
             hint={inlineHint}
-            cursorResetCounter={cursorResetCounter}
+            cursorResetCounter={cursorResetCounter + dictationRevision}
           />
         </Box>
       </Box>

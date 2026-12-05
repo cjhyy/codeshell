@@ -696,7 +696,13 @@ export function useHostSubscriptions({
         bucket,
         partition: browserPartitionForBucket(bucket),
       });
-      setBusyForKey(bucket, true);
+      const alreadyFinished =
+        source === "mobile" &&
+        meta.clientMessageId &&
+        Object.values(transcriptsRef.current[bucket]?.streamRuns ?? {}).some(
+          (run) => run.clientMessageId === meta.clientMessageId && (run.completed || run.stopped),
+        );
+      if (!alreadyFinished) setBusyForKey(bucket, true);
       if (meta.prompt.trim()) {
         let clientMessageId = meta.clientMessageId;
         if (!clientMessageId) {

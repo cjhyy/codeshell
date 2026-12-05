@@ -3,7 +3,12 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
-import { buildPetLongTaskContext } from "@cjhyy/code-shell-pet";
+import {
+  buildPetLongTaskContext,
+  formatPetPersona,
+  readPetPersonaSettings,
+  resolvePetPersona,
+} from "@cjhyy/code-shell-pet";
 import { readSettings } from "../../main/settings-service.js";
 import {
   PetDispatchService,
@@ -14,6 +19,7 @@ import { createReusableSessionResolver } from "../../main/pet/reusable-session-r
 import {
   petChatModelKeyFromSettings,
   petPersonalizationFromSettings,
+  petPersonaSettingValue,
 } from "../../shared/pet-settings.js";
 import type { MimiRecordCall, MimiRecords } from "../../shared/mimi-records.js";
 import { immediateWorkPrefix } from "../../main/pet/pet-long-task-stop.js";
@@ -45,7 +51,10 @@ export class HostedMimiDispatch {
     private readonly listSessions: ListSessions,
     private readonly tasks: HostedMimiTasks,
     private readonly projection: PetDispatchOptions["aggregator"],
-    private readonly replies: Pick<Parameters<typeof runMimiGatewayTurn>[1], "render" | "receipt">,
+    private readonly replies: Pick<
+      Parameters<typeof runMimiGatewayTurn>[1],
+      "render" | "receipt" | "admitTyping"
+    >,
     private readonly runTask: (command: MimiTaskCommand, signal?: AbortSignal) => Promise<unknown>,
     private readonly runRecord: (command: MimiRecordCall, signal?: AbortSignal) => Promise<unknown>,
     private readonly turnStorage: (
@@ -136,8 +145,17 @@ export class HostedMimiDispatch {
           const settings = await readSettings("user");
           return petChatModelKeyFromSettings(settings) ?? sessionModelKeyFromSettings(settings);
         },
-        personalization: async () =>
-          petPersonalizationFromSettings(await readSettings("user").catch(() => null)),
+        voiceContext: async () => {
+          const [settings, appearance] = await Promise.all([
+            readSettings("user"),
+            native("appearance")().catch(() => "mimi-sprite"),
+          ]);
+          const persona = readPetPersonaSettings(petPersonaSettingValue(settings));
+          return formatPetPersona(
+            resolvePetPersona(persona, appearance),
+            petPersonalizationFromSettings(settings),
+          );
+        },
         externalRuntime: {
           run: native("externalRun", true),
           stop: native("externalStop", true),

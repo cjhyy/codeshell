@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { composeRunSystemPrompt } from "@cjhyy/code-shell-core/internal";
 import type { ImmediateDelegationRequest } from "@cjhyy/code-shell-pet/protocol";
 import { PET_BEHAVIOR_PROFILE } from "@cjhyy/code-shell-pet";
 import { PET_MANAGER_TOOL_CATALOG } from "@cjhyy/code-shell-pet/capability";
@@ -17,9 +19,14 @@ export type ExternalRuntimeToolPreset =
 /** Stable identity: what only a restart can change. Per-run params are not part of it. */
 export function externalToolPresetId(preset: ExternalRuntimeToolPreset): string {
   if (preset.preset === "pet-notice-reply") return "pet-notice-reply-interpreter";
+  const voice = preset.profileParams?.stableContext;
+  const voiceId =
+    typeof voice === "string" && voice
+      ? ":" + createHash("sha256").update(voice).digest("hex")
+      : "";
   return `pet-manager:${managerCatalog(preset)
     .map((tool) => tool.definition.name)
-    .join(",")}`;
+    .join(",")}${voiceId}`;
 }
 
 function managerCatalog(preset: Extract<ExternalRuntimeToolPreset, { preset: "pet-manager" }>) {
@@ -102,7 +109,11 @@ export class ExternalRuntimeToolPresets {
     return {
       id,
       catalog: managerCatalog(preset),
-      instructions: PET_BEHAVIOR_PROFILE.systemPromptAppend ?? "",
+      instructions: composeRunSystemPrompt({
+        baseSystemPrompt: PET_BEHAVIOR_PROFILE.systemPromptAppend ?? "",
+        profile: PET_BEHAVIOR_PROFILE,
+        profileParams: preset.profileParams ?? {},
+      }),
       context: {},
       services: () => this.runs.get(sessionId)?.services ?? {},
       visibility: () => ({
