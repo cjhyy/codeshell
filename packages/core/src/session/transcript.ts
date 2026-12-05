@@ -519,8 +519,20 @@ export class Transcript {
     return event;
   }
 
+  appendReplacingContextLedgerSnapshot(
+    content: string,
+    state: string,
+  ): TranscriptEvent | undefined {
+    return this.appendDurableContextEvent("message", {
+      role: "user",
+      content,
+      injected: true,
+      contextLedger: { kind: "snapshot", state, revokesEarlier: true },
+    });
+  }
+
   private appendDurableContextEvent(
-    type: "context_note" | "context_checkpoint" | "range_archive",
+    type: "context_note" | "context_checkpoint" | "range_archive" | "message",
     data: Record<string, unknown>,
   ): TranscriptEvent | undefined {
     // A missing earlier event makes a durable cursor unreliable, even when
@@ -860,7 +872,7 @@ export class Transcript {
     const emittedToolUseIds = new Set<string>();
 
     for (const event of events) {
-      if (revokedLedger.has(event)) continue; // context told for another workspace
+      if (revokedLedger.has(event)) continue; // ledger history superseded by a replacement
       // Span bookkeeping runs on message events only: exit before entry so
       // adjacent spans (A.to === B.from) hand over on the boundary message.
       if (event.type === "message") {
