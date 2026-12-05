@@ -1,4 +1,5 @@
 import { checkBrowserDownloads } from "./check-browser-downloads.js";
+import { checkBrowserHandoff } from "./check-browser-handoff.js";
 import { checkPageDialogs } from "./check-page-dialogs.js";
 /**
  * Real-Electron smoke for the unattended browser path.
@@ -111,6 +112,14 @@ async function main(): Promise<void> {
   app.setPath("userData", userData);
   app.setPath("sessionData", userData);
   await app.whenReady();
+  if (process.argv.includes("--handoff-host")) {
+    try {
+      console.log(JSON.stringify(await checkBrowserHandoff()));
+    } finally {
+      app.quit();
+    }
+    return;
+  }
   if (process.argv.includes("--downloads")) {
     try { console.log(JSON.stringify(await checkBrowserDownloads(home))); }
     finally { app.quit(); }

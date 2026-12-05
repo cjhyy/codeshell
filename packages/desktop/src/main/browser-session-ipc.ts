@@ -1,4 +1,6 @@
+import { readBrowserActivity } from "./browser-runtime/activity.js";
 import { BrowserWindow, ipcMain } from "electron";
+import { browserTakeovers } from "./browser-runtime/takeover.js";
 import { AgentBridge } from "./agent-bridge.js";
 import { requireRendererProjectPath } from "./renderer-project-path.js";
 import { migrateCredentialStore } from "./credential-migration.js";
@@ -182,6 +184,33 @@ export function registerBrowserSessionIpc(deps: BrowserSessionIpcDeps) {
     cancelBrowserRunForSession(sessionId);
     return builtInBrowserHandoffGrants.status(sessionId);
   });
+
+  ipcMain.handle("browser-runtime:activity", async (event, rawSessionId: unknown, ids: unknown) => {
+    const access = await prepareRendererBrowserSession(event, rawSessionId);
+    if (
+      !Array.isArray(ids) ||
+      ids.length > 32 ||
+      ids.some((id) => typeof id !== "string" || id.length > 256)
+    )
+      throw new Error("Invalid browser activity selection");
+    const activity = await readBrowserActivity(access.sessionId, ids);
+    access.assertCurrent();
+    return activity;
+  });
+
+  ipcMain.handle(
+    "browser-runtime:takeover",
+    async (event, rawSessionId: unknown, id: unknown, action: unknown) => {
+      const access = await prepareRendererBrowserSession(event, rawSessionId);
+      if (
+        typeof id !== "string" ||
+        id.length !== 36 ||
+        (action !== "status" && action !== "open" && action !== "return")
+      )
+        throw new Error("Invalid browser handoff action.");
+      return browserTakeovers.present(access.sessionId, id, action, () => access.assertCurrent());
+    },
+  );
 
   ipcMain.handle("browser-runtime:handoff-status", async (event, rawSessionId: unknown) => {
     const { sessionId } = await prepareRendererBrowserSession(event, rawSessionId);

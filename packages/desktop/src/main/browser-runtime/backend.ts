@@ -13,6 +13,8 @@ export interface BrowserRuntimeBackendAcquireOptions {
 }
 
 export interface BrowserRuntimeBackendLease {
+  /** Host-only access to the already opened target during a human handoff. */
+  takeoverContents?(): import("electron").WebContents | undefined;
   readonly kind: BrowserRuntimeBackendKind;
   readonly bridge: BrowserBridge;
   /** Whether this concrete target can be revealed without changing sessions. */

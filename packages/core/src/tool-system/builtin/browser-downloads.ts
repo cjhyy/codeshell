@@ -20,7 +20,7 @@ async function followDownload(
   let receipt = first;
   let eventCount = 0;
   let registered = false;
-  let finalText = "";
+  let finalText: string;
   let outcome: "completed" | "failed" | "cancelled" = "failed";
   try {
     for (;;) {

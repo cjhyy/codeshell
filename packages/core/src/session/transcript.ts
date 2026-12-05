@@ -557,7 +557,7 @@ export class Transcript {
       clientMessageId?: string;
       displayText?: string;
       authority?: "user" | "agent" | "system" | "policy";
-      source?: "agent-direction" | "goal-control";
+      source?: "agent-direction" | "goal-control" | "host-input";
       envelopeIds?: string[];
       correlationIds?: string[];
       /** Context-ledger snapshot/update (see context-messages.ts). Always injected. */
