@@ -107,6 +107,7 @@ export interface PluginInstallEntry {
   /** Explicit nested-tool grant for these exact installed bytes. */
   approvedNativeToolCallDigest?: string;
   approvedNativeModelDigest?: string;
+  approvedNativeSessionReadDigest?: string;
   /**
    * What the native manifest declared when it was last approved. Display
    * metadata only: it is the baseline for showing what an update adds or drops.

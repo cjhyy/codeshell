@@ -123,7 +123,7 @@ import { logger, runWithSid } from "../logging/logger.js";
 import { UsageLedger } from "../cost-ledger/store.js";
 import { descendantSessionIds } from "../cost-ledger/receipt-files.js";
 import { withEngineAuxiliaryModelTrace, withEngineRunTrace } from "./model-trace-scope.js";
-import { createNativePluginModelCaller } from "./native-plugin-model.js";
+import { createNativePluginRunServices } from "./native-plugin-model.js";
 import { withUsageOwner, type UsageOwner } from "../cost-ledger/context.js";
 import type { UsagePurpose, UsageQuery, ExternalBilledUsage } from "../cost-ledger/types.js";
 import { recordSessionStart } from "../logging/session-recorder.js";
@@ -2904,11 +2904,11 @@ export class Engine {
     const requestOwner = currentUsageOwner();
     if (!requestOwner || requestOwner.sessionId !== sid)
       throw new Error("Main request has no matching Session owner");
-    toolCtx.completePluginModel = createNativePluginModelCaller({
-      owner: requestOwner,
-      clients: { main: llmClient, aux: auxSummaryClient },
-      recordUsage: recordExternalBilledUsage,
-    });
+    Object.assign(toolCtx, createNativePluginRunServices({
+      owner: requestOwner, clients: { main: llmClient, aux: auxSummaryClient },
+      recordUsage: recordExternalBilledUsage, manager: this.sessionManager, source: session.state,
+      hiddenKinds: this.composition.protocol.hiddenSessionKinds, isProfileCurrent: toolCtx.isSourceProfileCurrent,
+    }));
     const requestSubject = createModelRequestSubject(
       requestOwner, this.sessionManager.getStorageDir(), isEphemeralSessionState(session.state),
     );

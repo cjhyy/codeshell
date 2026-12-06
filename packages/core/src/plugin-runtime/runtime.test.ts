@@ -15,8 +15,10 @@ import { compileComposition } from "../composition/compiler.js";
 import { currentUsageOwner, recordOwnedUsage } from "../cost-ledger/context.js";
 import { UsageLedger } from "../cost-ledger/store.js";
 import { createNativePluginModelCaller } from "../engine/native-plugin-model.js";
+import { createNativePluginSessionReader } from "../engine/native-plugin-sessions.js";
 import { HookRegistry } from "../hooks/registry.js";
 import type { CreateMessageOptions } from "../llm/types.js";
+import { SessionManager } from "../session/session-manager.js";
 import { appendInstallEntry, readInstalledPlugins } from "../plugins/installedPlugins.js";
 import { installPluginFromPath } from "../plugins/installer/install.js";
 import { updatePluginByName } from "../plugins/installer/update.js";
@@ -747,6 +749,123 @@ describe("native plugin runtime", () => {
     expect(ledger.summary({ scope: "session", sessionId: sid }).byPurpose).toMatchObject([
       { purpose: "plugin", requests: 5, totalTokens: 70 },
     ]);
+  });
+
+  test("native session reads are explicitly granted and limited to the owning workspace", async () => {
+    const name = "session-reader";
+    const key = `${name}@local`;
+    const dir = writeSource(
+      name,
+      `export default { setup(ctx) {
+        ctx.tools.register({
+          name: "lookup", description: "Read test conversations", inputSchema: { type: "object" },
+          async execute({ input }) {
+            if (!ctx.core.has("sessions.read")) return { content: "unavailable" };
+            const output = input.sessionId
+              ? await ctx.core.sessions.read(input.sessionId)
+              : await ctx.core.sessions.list();
+            return { content: JSON.stringify(output) };
+          }
+        });
+      } };`,
+      ["lookup"],
+    );
+    const manifest = join(dir, ".codeshell-plugin", "plugin.json");
+    const declaration = JSON.parse(readFileSync(manifest, "utf8"));
+    declaration.contributes = { tools: ["lookup"] };
+    declaration.coreCapabilities = ["sessions.read"];
+    writeFileSync(manifest, JSON.stringify(declaration));
+    await installPluginFromPath(dir, name, "t1");
+    approvePlugin(key);
+    await start();
+
+    const root = join(home, "project");
+    const manager = new SessionManager(join(home, "session-storage"));
+    const source = manager.create(root, "fixture", "fixture", "source");
+    manager.registerSessionGeneration(source.state.sessionId);
+    const target = manager.create(root, "fixture", "fixture", "same-project");
+    const cross = manager.create(join(home, "different-project"), "fixture", "fixture", "cross");
+    manager.create(root, "fixture", "fixture", "hidden-kind", null, undefined, "hidden");
+    manager.create(root, "fixture", "fixture", "child", source.state.sessionId);
+    const profile = manager.create(root, "fixture", "fixture", "different-profile");
+    manager.updateSessionState(profile.state.sessionId, { workspaceProfile: "private" });
+    manager.create(root, "fixture", "fixture", "qchat-test", null, undefined, "work", true);
+    cross.transcript.appendMessage("assistant", "different project reply");
+    const prompt = target.transcript.appendMessage("user", "Visible prompt");
+    target.transcript.appendPromptRewrite({
+      messageEventId: prompt.id,
+      content: "private hook rewrite",
+    });
+    target.transcript.appendMessage("user", "private internal material", {
+      hookReminder: { runContext: true },
+    });
+    target.transcript.appendMessage("assistant", [
+      { type: "text", text: "Visible reply" },
+      { type: "tool_result", tool_use_id: "synthetic", content: "private tool output" },
+    ]);
+    let profileCurrent = true;
+    const pluginSessions = createNativePluginSessionReader({
+      manager,
+      source: source.state,
+      hiddenKinds: ["hidden"],
+      isProfileCurrent: () => profileCurrent,
+    });
+    const tool = moduleOf().engine!.tools![0]!.tool;
+    const invoke = (sessionId?: string) =>
+      tool.execute({ sessionId }, {
+        sessionId: source.state.sessionId,
+        pluginSessions,
+      } as ToolContext);
+    expect(await invoke()).toEqual({ ok: true, result: "unavailable" });
+    setNativePluginCoreCapability(key, "sessions.read", true);
+    const listing = await invoke();
+    expect(listing.ok).toBe(true);
+    expect(
+      JSON.parse(listing.result as string)
+        .map((row: { sessionId: string }) => row.sessionId)
+        .sort(),
+    ).toEqual(["same-project", "source"]);
+    const transcript = await invoke(target.state.sessionId);
+    expect(JSON.parse(transcript.result as string)).toEqual({
+      sessionId: target.state.sessionId,
+      messages: [
+        { role: "user", content: "Visible prompt" },
+        { role: "assistant", content: "Visible reply" },
+      ],
+      truncated: false,
+    });
+    for (const id of [
+      "cross",
+      "hidden-kind",
+      "child",
+      "different-profile",
+      "qchat-test",
+      "../outside",
+    ]) {
+      expect(await invoke(id)).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("SESSION_UNAVAILABLE"),
+      });
+    }
+    for (let index = 0; index < 40; index++)
+      target.transcript.appendMessage("assistant", `Reply ${index}`);
+    const recent = JSON.parse((await invoke(target.state.sessionId)).result as string);
+    expect(recent.truncated).toBe(true);
+    expect(recent.messages).toHaveLength(32);
+    expect(recent.messages.at(-1)).toEqual({ role: "assistant", content: "Reply 39" });
+    profileCurrent = false;
+    expect(await invoke()).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("PERMISSION_DENIED"),
+    });
+    profileCurrent = true;
+    manager.incrementSessionGeneration(source.state.sessionId);
+    expect(await invoke()).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("PERMISSION_DENIED"),
+    });
+    setNativePluginCoreCapability(key, "sessions.read", false);
+    expect(await invoke()).toEqual({ ok: true, result: "unavailable" });
   });
 
   function hook(toolName: string, sessionId = "s-1", index = 0): Promise<HookResult> {

@@ -62,6 +62,8 @@ const USAGE = [
   "  /plugin native revoke-tools <install-key>",
   "  /plugin native grant-model <install-key>",
   "  /plugin native revoke-model <install-key>",
+  "  /plugin native grant-sessions <install-key>",
+  "  /plugin native revoke-sessions <install-key>",
   "  /plugin hooks list",
   "  /plugin hooks diff <plugin-or-install-key>",
   "  /plugin hooks approve <plugin-or-install-key>",
@@ -273,7 +275,7 @@ export async function runPluginCommand(
   if (sub === "native") {
     const op = args[1] ?? "list";
     const capabilityCommand =
-      /^(grant|revoke)-(notifications|external|automations|tools|model)$/.exec(op);
+      /^(grant|revoke)-(notifications|external|automations|tools|model|sessions)$/.exec(op);
     if (capabilityCommand) {
       const installKey = args[2];
       if (!installKey) return `Usage: /plugin native ${op} <install-key>`;
@@ -284,7 +286,8 @@ export async function runPluginCommand(
           | "external"
           | "automations"
           | "tools"
-          | "model";
+          | "model"
+          | "sessions";
         let label = `desktop ${capability}`;
         if (capability === "tools" || capability === "model") {
           setNativePluginCoreCapability(
@@ -293,6 +296,9 @@ export async function runPluginCommand(
             grant,
           );
           label = capability === "tools" ? "nested tools" : "model calls";
+        } else if (capability === "sessions") {
+          setNativePluginCoreCapability(installKey, "sessions.read", grant);
+          label = "session transcript reads";
         } else {
           setNativePluginHostCapability(installKey, capability, grant);
         }

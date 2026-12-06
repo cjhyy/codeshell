@@ -117,11 +117,17 @@ the plugin and grant each capability for its reviewed installation.
 | `tools.call` | `ctx.core.tools.call(name, input)` uses the owning session's existing tool permissions and hooks.      | `/plugin native grant-tools <install-key>` |
 | `llm`        | `ctx.core.llm.complete({ model, system, messages })` uses `"main"` or `"aux"` from the owning session. | `/plugin native grant-model <install-key>` |
 
-Both calls require an active tool handler. Model messages contain only user and
+Core calls require an active tool handler. Model messages contain only user and
 assistant text. Each request allows up to 1,024 output tokens, with six requests
 per minute per plugin process. Usage is attributed to the session and plugin.
 The result contains `text` and `truncated`. Use the corresponding
 `revoke-tools` or `revoke-model` command to remove a grant.
+
+Declare `sessions.read` and use `/plugin native grant-sessions <install-key>`
+to enable `ctx.core.sessions.list()` and `.read(sessionId)`. They return up to
+50 visible sessions in the active workspace and profile, and up to 32 recent
+conversation messages per transcript. The response reports truncation.
+Use `revoke-sessions` to remove this grant.
 
 What a hook can change depends on the event (see `PluginHookReply` in
 `packages/core/src/plugin-sdk.ts`). A hook can make a permission decision
@@ -202,7 +208,7 @@ Desktop asks only a worker that is already running.
 
 ## Not in plugin API 1
 
-- Core session read and injection, and session event subscriptions.
+- Core session injection and session event subscriptions.
 - Restricting a plugin's file, network or process access.
 - Allow rules in presets; plugins can only ask or deny.
 - Loading a new plugin, or new declarations, without restarting the worker.
