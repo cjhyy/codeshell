@@ -26,6 +26,10 @@ breaking.
 - With a session-injection grant, native plugins can record attributed conversation text or queue one follow-up turn in an authorized session.
 - Native plugin tools can discover panels and call explicitly granted Panel App tools through their owning session. Writable calls require session confirmation.
 - On iOS and Android, demo mode is available before pairing. Pairing help is available before granting camera access.
+- The built-in browser keeps long downloads running after the turn ends. When a download finishes, the Host resumes the session with the saved path.
+- When a page needs the user's sign-in, two-factor code or verification, the agent hands that tab over with a card in the conversation. "Done, return control" gives the page back to the original session with a fresh observation. Scheduled browser tasks can continue after the login.
+- Consecutive browser steps appear as one activity card. The Host-captured preview is shown only to the user, and the agent's next sentence states the result.
+- The browser panel and pop-out windows show the agent's pointer where it clicks and types.
 
 ### Changed
 
@@ -35,6 +39,7 @@ breaking.
 - Web registration needs a username and password. Profile settings show active sessions and login methods. Administrators can see registrations in the past seven days on compatible Account services.
 - Mobile 1.0.1 adds a browser entry for account relay, limits HTTP pairing to local addresses, and saves pairing credentials for the exact Host origin. Scan a new pairing code once when upgrading.
 - The self-hosted Docker image includes the Host workspace and locked dependency patches.
+- Browser and desktop actions follow one confirmation policy. The agent asks before it sends, pays, deletes or discloses something, names the recipient, account or amount, and leaves credentials and human checks to the user.
 
 ### Fixed
 
@@ -43,6 +48,8 @@ breaking.
 - DriveAgent checks the actual working directory against the caller's path permissions, including on resume. For writable runs in a worktree, extra directories resolve inside that checkout.
 - Goal completion and confirmed cancellation are saved when the same tool batch commits a host reply.
 - A buffered native Goal control expires if the Host has not accepted it by its deadline. The Host also rechecks the caller's authority before accepting the control.
+- Tools loaded through ToolSearch also accept their arguments in an `arguments` field, and the error names the expected `args` field.
+- In the terminal UI, `/review`, `/commit`, `/autofix-pr`, `/security-review` and `/init` stream their reply, and keep the partial reply when the connection drops.
 
 ### Panel source revisions
 
