@@ -222,6 +222,12 @@ export interface PluginContext {
         handler: (event: PluginSessionEvent) => void | Promise<void>,
       ): void;
     };
+    readonly session: {
+      inject(
+        text: string,
+        options?: PluginSessionInjectionOptions,
+      ): Promise<PluginSessionInjectionReceipt>;
+    };
   };
   readonly host: {
     readonly kind: string;
@@ -256,6 +262,17 @@ export interface PluginSessionTranscript {
   sessionId: string;
   messages: Array<{ role: "user" | "assistant"; content: string }>;
   truncated: boolean;
+}
+
+export interface PluginSessionInjectionOptions {
+  sessionId?: string;
+  wake?: boolean;
+}
+
+export interface PluginSessionInjectionReceipt {
+  sessionId: string;
+  messageId: string;
+  status: "recorded" | "queued" | "started" | "completed";
 }
 
 export interface PluginCoreToolResult {

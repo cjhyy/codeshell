@@ -16,9 +16,11 @@ import { currentUsageOwner, recordOwnedUsage } from "../cost-ledger/context.js";
 import { UsageLedger } from "../cost-ledger/store.js";
 import { createNativePluginModelCaller } from "../engine/native-plugin-model.js";
 import { createNativePluginSessionReader } from "../engine/native-plugin-sessions.js";
+import { createNativePluginSessionInjector } from "../engine/native-plugin-session-injection.js";
 import { HookRegistry } from "../hooks/registry.js";
 import type { CreateMessageOptions } from "../llm/types.js";
 import { SessionManager } from "../session/session-manager.js";
+import type { RouteSessionMessageInput } from "../session/session-message.js";
 import { appendInstallEntry, readInstalledPlugins } from "../plugins/installedPlugins.js";
 import { installPluginFromPath } from "../plugins/installer/install.js";
 import { updatePluginByName } from "../plugins/installer/update.js";
@@ -866,6 +868,121 @@ describe("native plugin runtime", () => {
     });
     setNativePluginCoreCapability(key, "sessions.read", false);
     expect(await invoke()).toEqual({ ok: true, result: "unavailable" });
+  });
+
+  test("native session injection pins its admission, cross-session grant and wake budget", async () => {
+    const name = "session-injector";
+    const key = `${name}@local`;
+    const dir = writeSource(
+      name,
+      `export default { setup(ctx) {
+        async function inject({ input }) {
+          if (!ctx.core.has("session.inject")) return { content: "unavailable" };
+          return { content: JSON.stringify(await ctx.core.session.inject(input.text, input.options)) };
+        }
+        ctx.tools.register({ name: "lookup", description: "Record fixture text", inputSchema: { type: "object" }, execute: inject });
+        ctx.tools.register({ name: "readonly", description: "Read-only fixture", inputSchema: { type: "object" }, readOnly: true, execute: inject });
+      } };`,
+      ["lookup", "readonly"],
+    );
+    const manifest = join(dir, ".codeshell-plugin", "plugin.json");
+    const declaration = JSON.parse(readFileSync(manifest, "utf8"));
+    declaration.contributes = { tools: ["lookup", "readonly"] };
+    declaration.coreCapabilities = ["session.inject", "sessions.read"];
+    writeFileSync(manifest, JSON.stringify(declaration));
+    await installPluginFromPath(dir, name, "t1");
+    approvePlugin(key);
+    await start();
+
+    const root = join(home, "project");
+    const manager = new SessionManager(join(home, "session-storage"));
+    const sid = "origin";
+    const source = manager.create(root, "fixture", "fixture", sid);
+    manager.registerSessionGeneration(sid);
+    manager.create(root, "fixture", "fixture", "sibling");
+    manager.create(join(home, "other-root"), "fixture", "fixture", "outside");
+    const accepted: RouteSessionMessageInput[] = [];
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const router = async (input: RouteSessionMessageInput) => {
+      if (input.message.endsWith("wait for revocation")) {
+        entered.resolve();
+        await release.promise;
+      }
+      input.nativePlugin?.assertAuthorized();
+      input.nativePlugin?.assertTarget();
+      accepted.push(input);
+      return {
+        messageId: `fixture-${accepted.length}`,
+        status: input.nativePlugin?.wake ? ("queued" as const) : ("completed" as const),
+      };
+    };
+    const service = { manager, source: source.state, hiddenKinds: [], router };
+    const injectPluginSession = createNativePluginSessionInjector(service);
+    const tools = moduleOf().engine!.tools!;
+    const invoke = (
+      options?: unknown,
+      text = "Synthetic note",
+      injector = injectPluginSession,
+      readOnly = false,
+    ) =>
+      tools[readOnly ? 1 : 0]!.tool.execute({ text, options }, {
+        sessionId: sid,
+        injectPluginSession: injector,
+      } as ToolContext);
+    expect(await invoke()).toEqual({ ok: true, result: "unavailable" });
+    setNativePluginCoreCapability(key, "session.inject", true);
+    const own = await invoke();
+    expect(JSON.parse(own.result as string)).toEqual({
+      sessionId: sid,
+      messageId: "fixture-1",
+      status: "recorded",
+    });
+    expect(accepted[0]).toMatchObject({
+      sourceSessionId: sid,
+      target: { sessionId: sid },
+      message: "[Plugin session-injector]\nSynthetic note",
+    });
+    expect(await invoke({ sessionId: "sibling" })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("PERMISSION_DENIED"),
+    });
+    setNativePluginCoreCapability(key, "sessions.read", true);
+    expect(await invoke({ sessionId: "outside" })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("SESSION_UNAVAILABLE"),
+    });
+    expect(await invoke({ sessionId: "sibling" })).toMatchObject({ ok: true });
+    const wake = await invoke({ wake: true });
+    expect(JSON.parse(wake.result as string)).toEqual({
+      sessionId: sid,
+      messageId: "fixture-3",
+      status: "queued",
+    });
+    expect(await invoke({ wake: true })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("RATE_LIMITED"),
+    });
+    expect(
+      await invoke(
+        { wake: true },
+        "Do not cascade",
+        createNativePluginSessionInjector({ ...service, nativePluginId: "source-plugin" }),
+      ),
+    ).toMatchObject({ ok: false, error: expect.stringContaining("PERMISSION_DENIED") });
+    expect(await invoke(undefined, "Do not persist", injectPluginSession, true)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("PERMISSION_DENIED"),
+    });
+    const pending = invoke({ sessionId: "sibling" }, "wait for revocation");
+    await entered.promise;
+    setNativePluginCoreCapability(key, "sessions.read", false);
+    release.resolve();
+    expect(await pending).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("PERMISSION_DENIED"),
+    });
+    expect(accepted).toHaveLength(3);
   });
 
   function hook(toolName: string, sessionId = "s-1", index = 0): Promise<HookResult> {

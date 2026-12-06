@@ -230,6 +230,7 @@ const coreCapabilityFields = {
   llm: "approvedNativeModelDigest",
   "sessions.read": "approvedNativeSessionReadDigest",
   events: "approvedNativeEventsDigest",
+  "session.inject": "approvedNativeSessionInjectionDigest",
 } as const;
 export type NativePluginCoreCapability = keyof typeof coreCapabilityFields;
 type NativeCapabilityField =
@@ -369,6 +370,7 @@ export function revokePlugin(target: string, beforeCommit?: () => void): PluginA
             "approvedNativeModelDigest",
             "approvedNativeSessionReadDigest",
             "approvedNativeEventsDigest",
+            "approvedNativeSessionInjectionDigest",
           ] as const) {
             if (entry[field] !== undefined) {
               delete entry[field];

@@ -557,7 +557,8 @@ export class Transcript {
       clientMessageId?: string;
       displayText?: string;
       authority?: "user" | "agent" | "system" | "policy";
-      source?: "agent-direction" | "goal-control";
+      source?: "agent-direction" | "goal-control" | "native-plugin";
+      nativePluginId?: string;
       envelopeIds?: string[];
       correlationIds?: string[];
       /** Context-ledger snapshot/update (see context-messages.ts). Always injected. */
@@ -588,6 +589,7 @@ export class Transcript {
       ...(opts?.displayText ? { displayText: opts.displayText } : {}),
       ...(opts?.authority ? { authority: opts.authority } : {}),
       ...(opts?.source ? { source: opts.source } : {}),
+      ...(opts?.nativePluginId ? { nativePluginId: opts.nativePluginId } : {}),
       ...(opts?.envelopeIds ? { envelopeIds: opts.envelopeIds } : {}),
       ...(opts?.correlationIds ? { correlationIds: opts.correlationIds } : {}),
       ...(opts?.contextLedger ? { contextLedger: opts.contextLedger } : {}),
@@ -1293,21 +1295,26 @@ export class Transcript {
     filePath: string,
     mutate: (transcript: Pick<Transcript, "appendMessage" | "hasClientMessageId">) => void,
     maxTailBytes = 4 * 1024 * 1024,
+    options?: { requireExisting?: boolean },
   ): void {
-    withVerifiedAppend(filePath, (fd, appendLine, assertOpen) => {
-      const transcript = new Transcript(filePath, (_, line) => appendLine(line), {
-        [openedTranscript]: true,
-      });
-      Transcript.readAppendTail(transcript, fd, maxTailBytes);
-      mutate({
-        hasClientMessageId: (id) => transcript.hasClientMessageId(id),
-        appendMessage: (...args) => {
-          assertOpen();
-          return transcript.appendMessage(...args);
-        },
-      });
-      if (transcript.dirty) throw Error("Transcript receipt write failed");
-    });
+    withVerifiedAppend(
+      filePath,
+      (fd, appendLine, assertOpen) => {
+        const transcript = new Transcript(filePath, (_, line) => appendLine(line), {
+          [openedTranscript]: true,
+        });
+        Transcript.readAppendTail(transcript, fd, maxTailBytes);
+        mutate({
+          hasClientMessageId: (id) => transcript.hasClientMessageId(id),
+          appendMessage: (...args) => {
+            assertOpen();
+            return transcript.appendMessage(...args);
+          },
+        });
+        if (transcript.dirty) throw Error("Transcript receipt write failed");
+      },
+      options,
+    );
   }
 
   private static readAppendTail(

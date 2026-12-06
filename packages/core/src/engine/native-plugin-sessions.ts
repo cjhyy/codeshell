@@ -26,12 +26,14 @@ function sameSessionScope(source: SessionState, target: SessionState): boolean {
   );
 }
 
-export function createNativePluginSessionReader(input: {
+export interface NativePluginSessionScopeOptions {
   manager: SessionManager;
   source: SessionState;
   hiddenKinds: readonly string[];
   isProfileCurrent?: () => boolean;
-}): NonNullable<ToolContext["pluginSessions"]> {
+}
+
+export function createNativePluginSessionScope(input: NativePluginSessionScopeOptions) {
   const { manager, hiddenKinds, isProfileCurrent } = input;
   const source = { ...input.source, project: input.source.project && { ...input.source.project } };
   const storage = manager.getStorageDir();
@@ -60,9 +62,24 @@ export function createNativePluginSessionReader(input: {
     !hiddenKinds.includes(normalizedSessionKind(state.kind)) &&
     !state.archivedAt &&
     !state.parentSessionId;
-  const checkTarget = (sessionId: string) => {
-    if (!visible(readState(sessionId))) throw new Error("SESSION_UNAVAILABLE");
+  const checkTarget = (sessionId: string, allowSource = false) => {
+    const target = readState(sessionId);
+    if (allowSource && sessionId === source.sessionId) {
+      if (!sameSessionScope(source, target) || isEphemeralSessionState(target) || target.archivedAt)
+        throw new Error("SESSION_UNAVAILABLE");
+    } else if (!visible(target)) {
+      throw new Error("SESSION_UNAVAILABLE");
+    }
+    return target;
   };
+  return { storage, checkSource, visible, checkTarget };
+}
+
+export function createNativePluginSessionReader(
+  input: NativePluginSessionScopeOptions,
+): NonNullable<ToolContext["pluginSessions"]> {
+  const { manager } = input;
+  const { storage, checkSource, visible, checkTarget } = createNativePluginSessionScope(input);
   return {
     list() {
       checkSource();

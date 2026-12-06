@@ -135,6 +135,15 @@ in `setup` for `turn.start`, `turn.end`, or `session.close`. Each notification
 carries the session ID. `turn.end` also carries an `ended` or `error` status.
 Use `revoke-events` to remove this grant.
 
+Declare `session.inject` and use `/plugin native grant-injection <install-key>`
+to enable `ctx.core.session.inject(text, options?)`. A plain injection records
+attributed conversation text for the current session's next model turn.
+Set `wake: true` to queue one follow-up turn. Set `sessionId` to target another
+visible session in the same workspace and profile, with the additional
+`sessions.read` grant. Each run can inject up to 16 messages and request one
+wake. A plugin-triggered run may record additional text. Use
+`revoke-injection` to remove this grant.
+
 What a hook can change depends on the event (see `PluginHookReply` in
 `packages/core/src/plugin-sdk.ts`). A hook can make a permission decision
 stricter (`deny`, `ask`), never grant one. Native hooks run at priority 80, in
@@ -214,7 +223,6 @@ Desktop asks only a worker that is already running.
 
 ## Not in plugin API 1
 
-- Core session injection.
 - Restricting a plugin's file, network or process access.
 - Allow rules in presets; plugins can only ask or deny.
 - Loading a new plugin, or new declarations, without restarting the worker.

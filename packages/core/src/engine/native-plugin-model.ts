@@ -2,10 +2,12 @@ import { withUsageOwner, type UsageOwner } from "../cost-ledger/context.js";
 import { isTruncatedStop } from "../llm/stop-reason.js";
 import { withModelTraceContext } from "../model-traces/context.js";
 import type { SessionManager } from "../session/session-manager.js";
+import type { SessionMessageRouter } from "../session/session-message.js";
 import type { ToolContext } from "../tool-system/context.js";
 import type { SessionState, TokenUsage } from "../types.js";
 import type { EngineLlmClient } from "./auxiliary-pipeline.js";
 import { createNativePluginSessionReader } from "./native-plugin-sessions.js";
+import { createNativePluginSessionInjector } from "./native-plugin-session-injection.js";
 
 const MAX_PLUGIN_MODEL_OUTPUT_TOKENS = 1_024;
 
@@ -15,16 +17,15 @@ export function createNativePluginRunServices(
     source: SessionState;
     hiddenKinds: readonly { key: string }[];
     isProfileCurrent?: () => boolean;
+    router?: SessionMessageRouter;
+    nativePluginId?: string;
   },
-): Pick<ToolContext, "completePluginModel" | "pluginSessions"> {
+): Pick<ToolContext, "completePluginModel" | "pluginSessions" | "injectPluginSession"> {
+  const session = { ...input, hiddenKinds: input.hiddenKinds.map(({ key }) => key) };
   return {
     completePluginModel: createNativePluginModelCaller(input),
-    pluginSessions: createNativePluginSessionReader({
-      manager: input.manager,
-      source: input.source,
-      hiddenKinds: input.hiddenKinds.map(({ key }) => key),
-      isProfileCurrent: input.isProfileCurrent,
-    }),
+    pluginSessions: createNativePluginSessionReader(session),
+    injectPluginSession: createNativePluginSessionInjector(session),
   };
 }
 

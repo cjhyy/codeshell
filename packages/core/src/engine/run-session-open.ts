@@ -189,6 +189,9 @@ export function openRunSession(
       injected: options?.injected === true,
       clientMessageId: options?.clientMessageId,
       displayText: options?.displayText?.trim() || undefined,
+      ...(options?.nativePluginId
+        ? { source: "native-plugin" as const, nativePluginId: options.nativePluginId }
+        : {}),
       ...(options?.agentDirection
         ? {
             authority: "agent" as const,
@@ -226,6 +229,9 @@ export function openRunSession(
       injected: options?.injected === true,
       clientMessageId: options?.clientMessageId,
       displayText: options?.displayText?.trim() || undefined,
+      ...(options?.nativePluginId
+        ? { source: "native-plugin" as const, nativePluginId: options.nativePluginId }
+        : {}),
       ...(options?.agentDirection
         ? {
             authority: "agent" as const,
