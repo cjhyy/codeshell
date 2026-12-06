@@ -34,6 +34,7 @@ import {
   createDockerCandidateFixture,
 } from "./docker-candidate-setup.mjs";
 import { createDockerBrowserGuard } from "./docker-candidate-browser-guard.mjs";
+import { startDetachedCandidateNode } from "./docker-candidate-fixture-child.mjs";
 import { downloadFixtureServerSource } from "./smoke-cloud-download.mjs";
 
 const root = resolve(
@@ -314,7 +315,6 @@ async function installFixture(container) {
   await docker(["exec", "-i", container, "node", "--input-type=module"], {
     input: `
     import { mkdirSync, writeFileSync, openSync } from "node:fs";
-    import { spawn } from "node:child_process";
     import { previewLocalPanelApp, installReviewedLocalPanelApp } from ${JSON.stringify(containerCore)};
     const source = "/tmp/project-smoke-panel";
     for (const path of [source + "/.codeshell-panel", source + "/app", source + "/app/tools", "/workspace/.code-shell"])
@@ -347,7 +347,7 @@ async function installFixture(container) {
     }), { mode: 0o600 });
     writeFileSync("/workspace/model-fixture.mjs", ${JSON.stringify(modelSource)});
     const out = openSync("/workspace/model-output.log", "a");
-    spawn(process.execPath, ["/workspace/model-fixture.mjs"], { detached: true, stdio: ["ignore", out, out] }).unref();
+    await (${startDetachedCandidateNode.toString()})("/workspace/model-fixture.mjs", out);
     console.log("Fixture installed");
   `,
   });

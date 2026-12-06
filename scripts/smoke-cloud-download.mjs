@@ -2,6 +2,7 @@
 /* global window, document */
 import assert from "node:assert/strict";
 import { assertDockerBrowserGuard } from "./docker-candidate-browser-guard.mjs";
+import { startDetachedCandidateNode } from "./docker-candidate-fixture-child.mjs";
 import { mkdir, readdir, readFile, writeFile, lstat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
@@ -146,7 +147,7 @@ export async function verifyCloudDownload({
   await docker(["exec", "-i", container, "node", "--input-type=module"], {
     input: `
     import { mkdirSync, writeFileSync, openSync } from "node:fs";
-    import { spawn, execFile } from "node:child_process";
+    import { execFile } from "node:child_process";
     import { promisify } from "node:util";
     const exec = promisify(execFile);
     const { previewLocalPanelApp, installReviewedLocalPanelApp } = await import(${JSON.stringify(containerCore)});
@@ -166,7 +167,7 @@ export async function verifyCloudDownload({
     const sourceCode = ${JSON.stringify(downloadFixtureServerSource)};
     writeFileSync("/workspace/fixture/server.mjs", sourceCode);
     const output = openSync("/workspace/fixture/server.log", "a");
-    spawn(process.execPath, ["/workspace/fixture/server.mjs"], { detached: true, stdio: ["ignore", output, output] }).unref();
+    await (${startDetachedCandidateNode.toString()})("/workspace/fixture/server.mjs", output);
     console.log("installed");
   `,
   });
