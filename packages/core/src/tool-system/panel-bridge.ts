@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 /** One panel the active host can present to the user. */
 export interface AgentPanelDescriptor {
   id: string;
@@ -24,6 +26,21 @@ export interface PanelInvokeResult {
   toolName: string;
   result?: unknown;
   detail?: string;
+}
+
+/** Origin and declaration checked again at the host immediately before dispatch. */
+export interface NativePluginPanelInvocation {
+  installKey: string;
+  digest: string;
+  declarationDigest: string;
+  expiresAtMs: number;
+}
+
+export function nativePluginPanelDeclarationDigest(tool: AgentPanelToolDescriptor): string {
+  const { name, description, inputSchema, readOnly } = tool;
+  return createHash("sha256")
+    .update(JSON.stringify([name, description, inputSchema, readOnly]))
+    .digest("hex");
 }
 
 /**
@@ -58,5 +75,6 @@ export interface PanelHostBridge {
     panelId: string,
     toolName: string,
     args: Record<string, unknown>,
+    nativePlugin?: NativePluginPanelInvocation,
   ): Promise<PanelInvokeResult>;
 }

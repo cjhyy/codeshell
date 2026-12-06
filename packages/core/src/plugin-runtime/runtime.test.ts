@@ -33,6 +33,10 @@ import {
 } from "../plugins/native/approval.js";
 import type { PluginHostAuthority, PluginHostCall } from "./host-authority.js";
 import type { ToolContext } from "../tool-system/context.js";
+import {
+  nativePluginPanelDeclarationDigest,
+  type PanelHostBridge,
+} from "../tool-system/panel-bridge.js";
 import { ToolExecutor } from "../tool-system/executor.js";
 import { PermissionClassifier } from "../tool-system/permission.js";
 import { ToolRegistry } from "../tool-system/registry.js";
@@ -338,6 +342,141 @@ describe("native plugin runtime", () => {
       }),
     ).toMatchObject({ ok: false, error: expect.stringContaining("PERMISSION_DENIED") });
     expect(deliveries).toHaveLength(2);
+  });
+
+  test("native Panel calls use separate grants and confirm the exact writable tool", async () => {
+    const appId = `fixture-${"a".repeat(56)}`;
+    const panelId = `panel-app:${appId}`;
+    const capability = `panel:${appId}` as const;
+    const name = "panel-tool";
+    const key = `${name}@local`;
+    const dir = writeSource(
+      name,
+      `
+      export default { setup(ctx) {
+        ctx.tools.register({ name: "lookup", description: "Local Panel App fixture",
+          inputSchema: { type: "object", properties: {} },
+          async execute({ input }) {
+            if (input.action === "list")
+              return { content: JSON.stringify(await ctx.host.use("panels").list()) };
+            if (input.action === "open") {
+              await ctx.host.use("panels").open(input.panelId);
+              return { content: "opened" };
+            }
+            const panel = ctx.host.use(${JSON.stringify(capability)});
+            const result = input.action === "tools"
+              ? await panel.tools()
+              : await panel.invoke(input.toolName, input.args);
+            return { content: JSON.stringify(result) };
+          }
+        });
+      } };
+      `,
+      ["lookup"],
+    );
+    writeFileSync(
+      join(dir, ".codeshell-plugin", "plugin.json"),
+      JSON.stringify({
+        schemaVersion: 2,
+        apiVersion: 1,
+        main: "./index.js",
+        contributes: { tools: ["lookup"] },
+        hostCapabilities: ["panels", capability],
+      }),
+    );
+    await installPluginFromPath(dir, name, "t1");
+    approvePlugin(key);
+    setNativePluginHostCapability(key, "panels", true);
+    await start();
+
+    const descriptor = { id: panelId, title: "Fixture", source: "panel-app" } as const;
+    const inputSchema = {
+      type: "object",
+      properties: { value: { type: "string" } },
+      required: ["value"],
+      additionalProperties: false,
+    };
+    const readTool = { name: "read", description: "Read", readOnly: true, inputSchema };
+    const writeTool = { name: "write", description: "Write", readOnly: false, inputSchema };
+    const calls: Parameters<NonNullable<PanelHostBridge["invoke"]>>[] = [];
+    const opened: string[] = [];
+    let installed = true;
+    const panels: PanelHostBridge = {
+      list: async () => ({ items: installed ? [descriptor] : [] }),
+      open: async (id) => {
+        opened.push(id);
+        return { ok: true, panelId: id };
+      },
+      tools: async (id) => {
+        expect(id).toBe(panelId);
+        return installed ? { items: [readTool, writeTool] } : { items: [], failed: "missing" };
+      },
+      invoke: async (...args) => {
+        calls.push(args);
+        return { ok: true, panelId: args[0], toolName: args[1], result: args[2] };
+      },
+    };
+    const perform = (
+      input: Record<string, unknown>,
+      requestDelegatedToolApproval?: ToolContext["requestDelegatedToolApproval"],
+    ) =>
+      moduleOf().engine!.tools![0]!.tool.execute(input, {
+        sessionId: "owning-session",
+        panels,
+        requestDelegatedToolApproval,
+      } as ToolContext);
+    expect(await perform({ action: "list" })).toEqual({
+      ok: true,
+      result: JSON.stringify([descriptor]),
+    });
+    expect(await perform({ action: "open", panelId })).toEqual({ ok: true, result: "opened" });
+    expect(opened).toEqual([panelId]);
+    expect(await perform({ action: "tools" })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("PERMISSION_DENIED"),
+    });
+    setNativePluginHostCapability(key, capability, true);
+    installed = false;
+    expect(await perform({ action: "tools" })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("PANEL_UNAVAILABLE"),
+    });
+    installed = true;
+    const listed = await perform({ action: "tools" });
+    expect(listed.ok).toBe(true);
+    expect(JSON.parse(listed.result as string)).toEqual([readTool, writeTool]);
+    const args = { value: "fixture" };
+    expect(await perform({ toolName: "read", args })).toEqual({
+      ok: true,
+      result: JSON.stringify(args),
+    });
+    expect(calls[0]).toEqual([
+      panelId, "read", args,
+      expect.objectContaining({
+        installKey: key,
+        declarationDigest: nativePluginPanelDeclarationDigest(readTool),
+      }),
+    ]);
+    const write = { toolName: "write", args };
+    expect(await perform(write, async () => ({ approved: false }))).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("APPROVAL_DENIED"),
+    });
+    expect(calls).toHaveLength(1);
+    expect(
+      await perform(write, async (approval) => {
+        expect(approval).toMatchObject({
+          toolName: "Panel",
+          args: { action: "invoke", panel_id: panelId, tool_name: "write", arguments: args },
+        });
+        return { approved: true };
+      }),
+    ).toEqual({ ok: true, result: JSON.stringify(args) });
+    expect(await perform(write, async () => {
+      setNativePluginHostCapability(key, capability, false);
+      return { approved: true };
+    })).toMatchObject({ ok: false, error: expect.stringContaining("PERMISSION_DENIED") });
+    expect(calls).toHaveLength(2);
   });
 
   test("native automation lists the owning Session and confirms the exact schedule before creation", async () => {

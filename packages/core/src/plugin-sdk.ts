@@ -282,6 +282,14 @@ export interface PluginCoreToolResult {
 }
 
 export interface PluginHostCapabilities {
+  panels: {
+    list(): Promise<import("./tool-system/panel-bridge.js").AgentPanelDescriptor[]>;
+    open(panelId: string): Promise<void>;
+  };
+  [capability: `panel:${string}`]: {
+    tools(): Promise<import("./tool-system/panel-bridge.js").AgentPanelToolDescriptor[]>;
+    invoke(toolName: string, args: Record<string, unknown>): Promise<unknown>;
+  };
   notifications: {
     send(input: { title: string; body?: string }): Promise<void>;
   };

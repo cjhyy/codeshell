@@ -43,7 +43,7 @@ refuses a registration the manifest did not announce.
 | `contributes.tools`                                  | Short tool names: lower-case letters, digits and single underscores, at most 32 characters. The model sees `plugin__<plugin>__<tool>` (at most 64 characters). |
 | `contributes.presets` / `promptSections` / `context` | Names offered as `<plugin>:<name>`; context sections use the ledger key `plugin-<plugin>-<name>`.                                                              |
 | `contributes.background`                             | The plugin runs `ctx.effect` logic while it is loaded.                                                                                                         |
-| `coreCapabilities` / `hostCapabilities`              | Declared for review. Plugin API 1 grants none of them.                                                                                                         |
+| `coreCapabilities` / `hostCapabilities`              | Declare capabilities for review and grant each separately for the installed digest.                                                                           |
 
 The plugin's own name (the part of the install key before `@`) must match
 `^[a-z][a-z0-9-]{0,31}$`, because it is embedded in every public name.
@@ -143,6 +143,18 @@ visible session in the same workspace and profile, with the additional
 `sessions.read` grant. Each run can inject up to 16 messages and request one
 wake. A plugin-triggered run may record additional text. Use
 `revoke-injection` to remove this grant.
+
+Declare `panels` and use `/plugin native grant-panels <install-key>` to enable
+`ctx.host.use("panels").list()` and `.open(panelId)`. The list returns the stable
+IDs available to the active desktop session. To list or invoke an installed
+Panel App's declared Agent tools, separately declare `panel:<app-id>` and use
+`/plugin native grant-panel <install-key> <app-id>`. The returned provider has
+`tools()` and `invoke(toolName, args)`. A missing or unavailable panel returns
+`PANEL_UNAVAILABLE`. A writable tool needs confirmation from the current session
+and can only run under a writable plugin tool. A concurrency-safe plugin tool may
+discover panels and tools. Use `revoke-panels` and `revoke-panel` to withdraw the
+two grants. The optional `companionPanel` manifest entry associates a Panel App
+by its ID.
 
 What a hook can change depends on the event (see `PluginHookReply` in
 `packages/core/src/plugin-sdk.ts`). A hook can make a permission decision

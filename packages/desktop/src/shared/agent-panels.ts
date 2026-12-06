@@ -1,3 +1,5 @@
+import type { NativePluginPanelInvocation } from "@cjhyy/code-shell-core";
+
 export type AgentPanelSource = "builtin" | "builtin-panel-app" | "panel-app";
 
 export interface AgentPanelDescriptorWire {
@@ -22,6 +24,7 @@ export interface AgentPanelHostRequest {
   panelId?: string;
   toolName?: string;
   arguments?: Record<string, unknown>;
+  nativePlugin?: NativePluginPanelInvocation;
 }
 
 export type AgentPanelHostResult =
@@ -34,4 +37,19 @@ export type AgentPanelHostResult =
 export interface AgentPanelHostResponse {
   requestId: string;
   result: AgentPanelHostResult;
+}
+export function isNativePluginPanelInvocation(value: unknown): value is NativePluginPanelInvocation {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const { installKey, digest, declarationDigest, expiresAtMs } = value as Record<string, unknown>;
+  const isDigest = (input: unknown): boolean =>
+    typeof input === "string" && /^[a-f0-9]{64}$/.test(input);
+  return (
+    typeof installKey === "string" &&
+    installKey.length > 0 &&
+    installKey.length <= 512 &&
+    isDigest(digest) &&
+    isDigest(declarationDigest) &&
+    typeof expiresAtMs === "number" &&
+    Number.isSafeInteger(expiresAtMs)
+  );
 }

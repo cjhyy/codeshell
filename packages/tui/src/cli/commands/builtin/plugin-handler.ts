@@ -58,6 +58,10 @@ const USAGE = [
   "  /plugin native revoke-external <install-key>",
   "  /plugin native grant-automations <install-key>",
   "  /plugin native revoke-automations <install-key>",
+  "  /plugin native grant-panels <install-key>",
+  "  /plugin native revoke-panels <install-key>",
+  "  /plugin native grant-panel <install-key> <app-id>",
+  "  /plugin native revoke-panel <install-key> <app-id>",
   "  /plugin native grant-tools <install-key>",
   "  /plugin native revoke-tools <install-key>",
   "  /plugin native grant-model <install-key>",
@@ -279,28 +283,37 @@ export async function runPluginCommand(
   if (sub === "native") {
     const op = args[1] ?? "list";
     const capabilityCommand =
-      /^(grant|revoke)-(notifications|external|automations|tools|model|sessions|events|injection)$/.exec(
+      /^(grant|revoke)-(notifications|external|automations|panels|panel|tools|model|sessions|events|injection)$/.exec(
         op,
       );
     if (capabilityCommand) {
       const installKey = args[2];
-      if (!installKey) return `Usage: /plugin native ${op} <install-key>`;
+      const appId = args[3];
+      const requiresApp = capabilityCommand[2] === "panel";
+      if (!installKey || (requiresApp && !appId))
+        return `Usage: /plugin native ${op} <install-key>${requiresApp ? " <app-id>" : ""}`;
       try {
         const grant = capabilityCommand[1] === "grant";
         const capability = capabilityCommand[2] as
           | "notifications"
           | "external"
           | "automations"
+          | "panels"
+          | "panel"
           | "tools"
           | "model"
           | "sessions"
           | "events"
           | "injection";
         let label = `desktop ${capability}`;
-        if (
+        if (capability === "panel") {
+          setNativePluginHostCapability(installKey, `panel:${appId}`, grant);
+          label = `Panel App ${appId}`;
+        } else if (
           capability === "notifications" ||
           capability === "external" ||
-          capability === "automations"
+          capability === "automations" ||
+          capability === "panels"
         ) {
           setNativePluginHostCapability(installKey, capability, grant);
         } else {

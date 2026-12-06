@@ -29,6 +29,7 @@ import {
   nativePluginCoreCapabilityGranted,
   nativePluginHostCapabilityGranted,
 } from "../plugins/native/approval.js";
+import { isNativePanelCapability } from "../plugins/native/panel-capabilities.js";
 import {
   callPluginBoundTool,
   MAX_PLUGIN_NESTED_TOOL_DEPTH,
@@ -39,6 +40,7 @@ import {
 } from "./core-services.js";
 import type { PluginHostAuthority } from "./host-authority.js";
 import { preparePluginAutomationCall } from "./automation-host-action.js";
+import { callPluginPanelHost } from "./panel-host-action.js";
 import {
   approvePluginExternalAction,
   type PluginInvocationHostContext,
@@ -522,9 +524,11 @@ export class PluginProcess {
 
   private availableHostCapabilities(): PluginHostCapability[] {
     const { installKey, hostGrant } = this.spec;
-    if (!this.options.callHost || !hostGrant) return [];
-    return hostGrant.capabilities.filter((capability) =>
-      nativePluginHostCapabilityGranted(installKey, hostGrant.digest, capability),
+    if (!hostGrant) return [];
+    return hostGrant.capabilities.filter(
+      (capability) =>
+        (this.options.callHost || isNativePanelCapability(capability)) &&
+        nativePluginHostCapabilityGranted(installKey, hostGrant.digest, capability),
     );
   }
 
@@ -544,7 +548,6 @@ export class PluginProcess {
     let result: unknown;
     try {
       if (
-        !host ||
         !hostGrant ||
         !this.accepting ||
         !this.availableHostCapabilities().includes(raw.capability)
@@ -554,7 +557,7 @@ export class PluginProcess {
       const call = this.calls.get(raw.invocationId ?? 0);
       if (call?.message.kind === "event") throw new Error("PERMISSION_DENIED");
       const { digest } = hostGrant;
-      if (raw.capability === "notifications" && raw.method === "send") {
+      if (host && raw.capability === "notifications" && raw.method === "send") {
         if (!(raw.invocationId === undefined ? this.backgroundRunning : call?.sent))
           throw new Error("PERMISSION_DENIED");
         await host({
@@ -564,7 +567,7 @@ export class PluginProcess {
           method: "send",
           input: raw.input,
         });
-      } else if (raw.capability === "external" || raw.capability === "automations") {
+      } else if (raw.capability !== "notifications") {
         const context = call?.hostContext;
         const lifetime = call?.hostLifetime;
         if (!call?.sent || !context || !lifetime) throw new Error("SESSION_REQUIRED");
@@ -572,25 +575,41 @@ export class PluginProcess {
         call.sessionActionPending = true;
         try {
           const capability = raw.capability;
-          const prepare =
-            capability === "external" ? approvePluginExternalAction : preparePluginAutomationCall;
-          const action = await prepare(
-            installKey,
-            digest,
-            raw.method,
-            raw.input,
-            {
-              ...context,
-              assertCurrent: () => {
-                if (!this.accepting || !this.availableHostCapabilities().includes(capability))
-                  throw new Error("PERMISSION_DENIED");
-                context.assertCurrent();
-              },
+          const currentContext = {
+            ...context,
+            assertCurrent: () => {
+              if (!this.accepting || !this.availableHostCapabilities().includes(capability))
+                throw new Error("PERMISSION_DENIED");
+              context.assertCurrent();
             },
-            lifetime.signal,
-          );
-          const value = await host(action);
-          if (capability === "automations") result = value;
+          };
+          if (isNativePanelCapability(capability)) {
+            if (call.message.kind !== "tool") throw new Error("SESSION_REQUIRED");
+            result = await callPluginPanelHost(
+              installKey,
+              digest,
+              capability,
+              raw.method,
+              raw.input,
+              currentContext,
+              lifetime.signal,
+            );
+          } else if (host && (capability === "external" || capability === "automations")) {
+            const prepare =
+              capability === "external" ? approvePluginExternalAction : preparePluginAutomationCall;
+            const action = await prepare(
+              installKey,
+              digest,
+              raw.method,
+              raw.input,
+              currentContext,
+              lifetime.signal,
+            );
+            const value = await host(action);
+            if (capability === "automations") result = value;
+          } else {
+            throw new Error("NOT_SUPPORTED");
+          }
           if (!fitsPluginMessage(result)) throw new Error("OPERATION_FAILED");
         } finally {
           call.sessionActionPending = false;

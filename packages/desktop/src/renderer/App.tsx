@@ -1296,6 +1296,7 @@ function App() {
                 bucket: request.bucket,
                 toolName,
                 arguments: args,
+                ...(request.nativePlugin ? { nativePlugin: request.nativePlugin } : {}),
               }),
           });
           compatibilityApi.respondAgentPanelRequest?.(response);

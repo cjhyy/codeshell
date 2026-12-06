@@ -27,6 +27,7 @@ import {
   type InstallRecordOptions,
 } from "../pluginTreeDigest.js";
 import type { PluginInstallEntry } from "../types.js";
+import { isNativePanelCapability, type NativePanelCapability } from "./panel-capabilities.js";
 import {
   diffNativeSurface,
   NATIVE_PLUGIN_API_VERSION,
@@ -224,7 +225,8 @@ const hostCapabilityFields = {
   external: "approvedNativeExternalDigest",
   automations: "approvedNativeAutomationDigest",
 } as const;
-export type NativePluginHostCapability = keyof typeof hostCapabilityFields;
+type FixedNativeHostCapability = keyof typeof hostCapabilityFields;
+export type NativePluginHostCapability = FixedNativeHostCapability | NativePanelCapability;
 const coreCapabilityFields = {
   "tools.call": "approvedNativeToolCallDigest",
   llm: "approvedNativeModelDigest",
@@ -234,13 +236,13 @@ const coreCapabilityFields = {
 } as const;
 export type NativePluginCoreCapability = keyof typeof coreCapabilityFields;
 type NativeCapabilityField =
-  | (typeof hostCapabilityFields)[NativePluginHostCapability]
+  | (typeof hostCapabilityFields)[FixedNativeHostCapability]
   | (typeof coreCapabilityFields)[NativePluginCoreCapability];
 
 function nativePluginCapabilityGranted(
   installKey: string,
   digest: string,
-  field: NativeCapabilityField,
+  readGrant: (entry: PluginInstallEntry) => string | undefined,
 ): boolean {
   const { plugins } = readInstalledPlugins();
   const entry = Object.hasOwn(plugins, installKey) ? plugins[installKey]?.at(-1) : undefined;
@@ -248,7 +250,7 @@ function nativePluginCapabilityGranted(
     !!entry &&
     entry.contentDigest === digest &&
     entry.approvedNativeDigest === digest &&
-    entry[field] === digest &&
+    readGrant(entry) === digest &&
     pluginContentState(entry) === "approved"
   );
 }
@@ -258,9 +260,13 @@ export function nativePluginHostCapabilityGranted(
   digest: string,
   capability: NativePluginHostCapability,
 ): boolean {
+  if (isNativePanelCapability(capability))
+    return nativePluginCapabilityGranted(installKey, digest, (entry) =>
+      entry.approvedNativePanelGrants?.[capability],
+    );
   return (
     Object.hasOwn(hostCapabilityFields, capability) &&
-    nativePluginCapabilityGranted(installKey, digest, hostCapabilityFields[capability])
+    nativePluginCapabilityGranted(installKey, digest, (entry) => entry[hostCapabilityFields[capability]])
   );
 }
 
@@ -271,7 +277,7 @@ export function nativePluginCoreCapabilityGranted(
 ): boolean {
   return (
     Object.hasOwn(coreCapabilityFields, capability) &&
-    nativePluginCapabilityGranted(installKey, digest, coreCapabilityFields[capability])
+    nativePluginCapabilityGranted(installKey, digest, (entry) => entry[coreCapabilityFields[capability]])
   );
 }
 
@@ -288,6 +294,10 @@ export function setNativePluginHostCapability(
   capability: NativePluginHostCapability,
   grant: boolean,
 ): void {
+  if (isNativePanelCapability(capability)) {
+    setNativePluginCapability(installKey, capability, undefined, "hostCapabilities", grant);
+    return;
+  }
   if (!Object.hasOwn(hostCapabilityFields, capability)) throw new Error("Unknown Host capability");
   setNativePluginCapability(
     installKey,
@@ -316,7 +326,7 @@ export function setNativePluginCoreCapability(
 function setNativePluginCapability(
   installKey: string,
   capability: string,
-  field: NativeCapabilityField,
+  field: NativeCapabilityField | undefined,
   declaration: "hostCapabilities" | "coreCapabilities",
   grant: boolean,
 ): void {
@@ -325,9 +335,15 @@ function setNativePluginCapability(
       ? data.plugins[installKey]?.at(-1)
       : undefined;
     if (!entry) throw new Error("An exact installed plugin key is required");
+    const previous = field ? entry[field] : entry.approvedNativePanelGrants?.[capability];
     if (!grant) {
-      if (entry[field] === undefined) return {};
-      delete entry[field];
+      if (previous === undefined) return {};
+      if (field) delete entry[field];
+      else {
+        delete entry.approvedNativePanelGrants?.[capability];
+        if (!Object.keys(entry.approvedNativePanelGrants ?? {}).length)
+          delete entry.approvedNativePanelGrants;
+      }
       return { value: data };
     }
     const inspection = inspectNativePlugin(installKey, entry);
@@ -340,8 +356,9 @@ function setNativePluginCapability(
     ) {
       throw new Error(`Approve the installed plugin declaring ${capability} before granting it`);
     }
-    if (entry[field] === tree.digest) return {};
-    entry[field] = tree.digest;
+    if (previous === tree.digest) return {};
+    if (field) entry[field] = tree.digest;
+    else (entry.approvedNativePanelGrants ??= {})[capability] = tree.digest;
     return { value: data };
   });
 }
@@ -371,6 +388,7 @@ export function revokePlugin(target: string, beforeCommit?: () => void): PluginA
             "approvedNativeSessionReadDigest",
             "approvedNativeEventsDigest",
             "approvedNativeSessionInjectionDigest",
+            "approvedNativePanelGrants",
           ] as const) {
             if (entry[field] !== undefined) {
               delete entry[field];
