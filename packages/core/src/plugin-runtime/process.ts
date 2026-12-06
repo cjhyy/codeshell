@@ -25,6 +25,8 @@ import { finished } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "../utils/file-mutex.js";
 import { buildSandboxEnv, groupAlive, killProcessGroup } from "../runtime/spawn-common.js";
+import { nativePluginNotificationsGranted } from "../plugins/native/approval.js";
+import type { PluginNotificationAuthority } from "./notification-authority.js";
 import {
   EFFECT_CLEANUP_MS,
   fitsPluginMessage,
@@ -78,6 +80,7 @@ export interface PluginProcessSpec {
   pidDir: string;
   apiVersion: number;
   hostKind: string;
+  notificationDigest?: string;
 }
 
 /**
@@ -87,6 +90,7 @@ export interface PluginProcessSpec {
 export type PluginExitReason = "requested" | "setup" | "unresponsive" | "crashed";
 
 export interface PluginProcessOptions {
+  sendNotification?: PluginNotificationAuthority;
   /** Foreground plugin-author host only. Receives the same lines as the plugin log. */
   developmentLog?: (line: string) => void;
   /** Overridable for tests; defaults to the compiled entry next to this file. */
@@ -138,6 +142,8 @@ export class PluginProcess {
   private active = 0;
   private pingTimer: ReturnType<typeof setTimeout> | undefined;
   private pingId = 0;
+  private lastNotificationId = 0;
+  private backgroundRunning = false;
   private log: WriteStream | undefined;
   private logBytes = 0;
   private pidFile: string | undefined;
@@ -293,7 +299,7 @@ export class PluginProcess {
           main: spec.main,
           dataDir: spec.dataDir,
         },
-        host: { kind: spec.hostKind },
+        host: { kind: spec.hostKind, notifications: this.notificationsAvailable() },
       });
     });
   }
@@ -352,7 +358,10 @@ export class PluginProcess {
   /** Start or stop the plugin's background effects. */
   setBackground(run: boolean): void {
     if (!run) void this.stopBackground();
-    else if (this.ready) this.post({ t: "background", run });
+    else if (this.ready) {
+      this.backgroundRunning = true;
+      this.post({ t: "background", run, notifications: this.notificationsAvailable() });
+    }
   }
 
   /**
@@ -361,6 +370,7 @@ export class PluginProcess {
    * generation starts its effects.
    */
   stopBackground(timeoutMs = EFFECT_CLEANUP_MS): Promise<void> {
+    this.backgroundRunning = false;
     if (!this.ready || this.exitReason || !this.child?.connected) return Promise.resolve();
     return new Promise<void>((resolve) => {
       const done = () => {
@@ -428,7 +438,7 @@ export class PluginProcess {
       if (!this.calls.has(call.id)) continue;
       call.sent = true;
       this.active += 1;
-      this.post(call.message);
+      this.post({ ...call.message, notifications: this.notificationsAvailable() });
     }
   }
 
@@ -444,8 +454,46 @@ export class PluginProcess {
     }
   }
 
+  private notificationsAvailable(): boolean {
+    const { installKey, notificationDigest } = this.spec;
+    return !!(
+      this.options.sendNotification &&
+      notificationDigest &&
+      nativePluginNotificationsGranted(installKey, notificationDigest)
+    );
+  }
+
+  private async sendNotification(raw: Extract<PluginToWorkerMessage, { t: "host-notification" }>) {
+    if (!Number.isSafeInteger(raw.id) || raw.id <= this.lastNotificationId) return;
+    this.lastNotificationId = raw.id;
+    const { installKey, notificationDigest } = this.spec;
+    const notify = this.options.sendNotification;
+    let error: string | undefined = "PERMISSION_DENIED";
+    try {
+      if (
+        notify &&
+        this.accepting &&
+        (this.active > 0 || this.backgroundRunning) &&
+        notificationDigest &&
+        this.notificationsAvailable() &&
+        fitsPluginMessage(raw.input)
+      ) {
+        await notify({ installKey, digest: notificationDigest, input: raw.input });
+        error = undefined;
+      }
+    } catch (failure) {
+      error =
+        failure instanceof Error && /^[A-Z_]{3,25}$/.test(failure.message)
+          ? failure.message
+          : "OPERATION_FAILED";
+    }
+    this.post({ t: "host-notification-result", id: raw.id, error });
+  }
+
   private onMessage(raw: PluginToWorkerMessage): void {
-    if (raw.t === "result") {
+    if (raw.t === "host-notification") {
+      void this.sendNotification(raw);
+    } else if (raw.t === "result") {
       const call = this.calls.get(raw.id);
       if (!call) return;
       if (raw.ok) this.settle(call, undefined, raw.value);
@@ -484,7 +532,7 @@ export class PluginProcess {
     // synchronous loop cannot, and no cancel will ever reach it.
     if (wasSent && !this.pingTimer && this.ready && !this.exitReason) {
       const id = ++this.pingId;
-      this.post({ t: "ping", id });
+      this.post({ t: "ping", id, notifications: this.notificationsAvailable() });
       this.pingTimer = setTimeout(() => {
         this.pingTimer = undefined;
         this.writeLog("error", "no answer to a liveness check; killing the process");

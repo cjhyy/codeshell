@@ -9,6 +9,7 @@ import { SettingsManager } from "@cjhyy/code-shell-core";
 import {
   approvePlugin,
   revokePlugin,
+  setNativePluginNotifications,
   listNativePlugins,
   reviewNativePlugin,
   type NativePluginReview,
@@ -50,6 +51,8 @@ const USAGE = [
   "  /plugin revoke <plugin-or-install-key>",
   "  /plugin native list",
   "  /plugin native review <plugin-or-install-key>",
+  "  /plugin native grant-notifications <install-key>",
+  "  /plugin native revoke-notifications <install-key>",
   "  /plugin hooks list",
   "  /plugin hooks diff <plugin-or-install-key>",
   "  /plugin hooks approve <plugin-or-install-key>",
@@ -260,6 +263,17 @@ export async function runPluginCommand(
 
   if (sub === "native") {
     const op = args[1] ?? "list";
+    if (op === "grant-notifications" || op === "revoke-notifications") {
+      const installKey = args[2];
+      if (!installKey) return `Usage: /plugin native ${op} <install-key>`;
+      try {
+        const grant = op === "grant-notifications";
+        setNativePluginNotifications(installKey, grant);
+        return `${grant ? "Granted" : "Revoked"} desktop notifications for ${installKey}`;
+      } catch (error) {
+        return `Failed to ${op}: ${error instanceof Error ? error.message : String(error)}`;
+      }
+    }
     if (op === "list") {
       const plugins = listNativePlugins();
       if (plugins.length === 0) return `No installed native plugins.\n${NATIVE_HOST_NOTE}`;

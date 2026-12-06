@@ -7,6 +7,8 @@ import {
 } from "@cjhyy/code-shell-core";
 import { getInteractiveApprovalBackend } from "@cjhyy/code-shell-core/internal";
 import { createDesktopWorkerHost, type DesktopWorkerHostHandlers } from "./worker-host-runtime.js";
+import { createNativePluginNotifications } from "./native-plugin-notifications.js";
+import { parseWorkerLine } from "./worker-line.js";
 
 const hosts: ReturnType<typeof createDesktopWorkerHost>[] = [];
 afterEach(() => {
@@ -32,6 +34,7 @@ function fixture() {
     panel: route("panel"),
     hostAction: route("hostAction"),
     automation: route("automation"),
+    pluginCapability: route("pluginCapability"),
     sendLine: (line) => workerReplies.push(line),
   });
   hosts.push(host);
@@ -64,6 +67,61 @@ function approval(toolName: string, args: Record<string, unknown> = {}) {
 }
 
 describe("Desktop worker Host adapter", () => {
+  test("plugin notices recheck the live grant and Worker generation before delivery", async () => {
+    const notices: unknown[] = [];
+    const replies: Array<{ result?: boolean; error?: { message: string } }> = [];
+    let granted = true;
+    let generation = 1;
+    const route = createNativePluginNotifications(
+      (line) => replies.push(JSON.parse(line)),
+      () => generation,
+      {
+        authorize: () => granted,
+        load: async () => ({
+          showSystemNotification(input) {
+            notices.push(input);
+            return true;
+          },
+        }),
+      },
+    );
+    const invoke = (number: number, title = "Fixture") => {
+      const line = JSON.stringify({
+        jsonrpc: "2.0",
+        id: `native-plugin-notification-${number.toString(16).padStart(36, "0")}`,
+        method: "desktop/capability",
+        params: {
+          action: "call",
+          capability: "notifications",
+          method: "send",
+          installKey: "fixture@local",
+          digest: "f".repeat(64),
+          input: { title },
+          expiresAtMs: Date.now() + 1_000,
+        },
+      });
+      expect(route(line, parseWorkerLine(line))).toBe(true);
+    };
+    invoke(1);
+    granted = false;
+    await Promise.resolve();
+    expect(replies.at(-1)?.error?.message).toBe("PERMISSION_DENIED");
+    granted = true;
+    invoke(2);
+    ++generation;
+    await Promise.resolve();
+    expect(replies).toHaveLength(1);
+    expect(notices).toHaveLength(0);
+    invoke(3, "invalid\ntitle");
+    expect(replies.at(-1)?.error?.message).toBe("INVALID_ARGUMENT");
+    for (let number = 4; number <= 34; number++) invoke(number);
+    await Promise.resolve();
+    expect(notices).toHaveLength(30);
+    expect(replies.at(-2)?.result).toBe(true);
+    expect(notices[0]).toMatchObject({ title: "Fixture", subtitle: "fixture@local" });
+    expect(replies.at(-1)?.error?.message).toBe("RATE_LIMITED");
+  });
+
   test.each([
     "credentialResolve",
     "credentialMaterializeCookie",
@@ -89,6 +147,7 @@ describe("Desktop worker Host adapter", () => {
   test.each([
     ["desktop/automationCreate", "automation"],
     ["desktop/operationBatch", "operationBatch"],
+    ["desktop/capability", "pluginCapability"],
   ] as const)("keeps supported %s requests on their Desktop authority", (method, route) => {
     const f = fixture();
     const line = JSON.stringify({ jsonrpc: "2.0", id: 0, method, params: {} });

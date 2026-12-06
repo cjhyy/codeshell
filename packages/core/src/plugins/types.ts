@@ -98,6 +98,8 @@ export interface PluginInstallEntry {
    * approvals so approving one kind never starts another.
    */
   approvedNativeDigest?: string;
+  /** Explicit desktop notification grant for these exact installed bytes. */
+  approvedNativeNotificationDigest?: string;
   /**
    * What the native manifest declared when it was last approved. Display
    * metadata only: it is the baseline for showing what an update adds or drops.
