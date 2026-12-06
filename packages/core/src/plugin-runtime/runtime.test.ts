@@ -33,10 +33,7 @@ import {
 } from "../plugins/native/approval.js";
 import type { PluginHostAuthority, PluginHostCall } from "./host-authority.js";
 import type { ToolContext } from "../tool-system/context.js";
-import {
-  nativePluginPanelDeclarationDigest,
-  type PanelHostBridge,
-} from "../tool-system/panel-bridge.js";
+import type { PanelHostBridge } from "../tool-system/panel-bridge.js";
 import { ToolExecutor } from "../tool-system/executor.js";
 import { PermissionClassifier } from "../tool-system/permission.js";
 import { ToolRegistry } from "../tool-system/registry.js";
@@ -454,7 +451,7 @@ describe("native plugin runtime", () => {
       panelId, "read", args,
       expect.objectContaining({
         installKey: key,
-        declarationDigest: nativePluginPanelDeclarationDigest(readTool),
+        declaration: readTool,
       }),
     ]);
     const write = { toolName: "write", args };

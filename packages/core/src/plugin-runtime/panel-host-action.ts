@@ -1,6 +1,5 @@
 import type { NativePanelCapability } from "../plugins/native/panel-capabilities.js";
 import { safePanelToolDescriptors } from "../tool-system/builtin/panel.js";
-import { nativePluginPanelDeclarationDigest } from "../tool-system/panel-bridge.js";
 import { validateToolArgsStrict } from "../tool-system/validation.js";
 import type { PluginInvocationHostContext } from "./external-host-action.js";
 
@@ -72,7 +71,6 @@ export async function callPluginPanelHost(
   if (boundTool.concurrencySafe || (boundTool.readOnly && !tool.readOnly))
     throw new Error("PERMISSION_DENIED");
   if (validateToolArgsStrict(toolName, args, tool.inputSchema)) throw new Error("INVALID_ARGUMENT");
-  const declarationDigest = nativePluginPanelDeclarationDigest(tool);
   if (!tool.readOnly) {
     if (!session.requestDelegatedToolApproval) throw new Error("SESSION_REQUIRED");
     const decision = await session.requestDelegatedToolApproval({
@@ -87,7 +85,7 @@ export async function callPluginPanelHost(
   const result = await bridge.invoke(panelId, toolName, args, {
     installKey,
     digest,
-    declarationDigest,
+    declaration: tool,
     expiresAtMs: Date.now() + INVOCATION_START_WINDOW_MS,
   });
   check();

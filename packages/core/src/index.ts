@@ -160,7 +160,6 @@ export type {
   PanelInvokeResult,
   PanelOpenResult,
 } from "./tool-system/panel-bridge.js";
-export { nativePluginPanelDeclarationDigest } from "./tool-system/panel-bridge.js";
 export { fileCache, invalidateFileCache } from "./tool-system/builtin/file-cache.js";
 export { validateToolArgs, validateToolArgsStrict } from "./tool-system/validation.js";
 export { createOffBackend } from "./tool-system/sandbox/off.js";

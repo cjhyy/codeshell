@@ -363,7 +363,12 @@ describe("panel action interception", () => {
     const nativePlugin = {
       installKey: "fixture@local",
       digest: "a".repeat(64),
-      declarationDigest: "b".repeat(64),
+      declaration: {
+        name: "read",
+        description: "Read fixture",
+        inputSchema: { type: "object" },
+        readOnly: true,
+      },
       expiresAtMs: Date.now() + 1000,
     };
     const invoke = {

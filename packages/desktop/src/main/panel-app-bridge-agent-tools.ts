@@ -6,9 +6,9 @@
  */
 import { BrowserWindow, type WebContents } from "electron";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   nativePluginHostCapabilityGranted,
-  nativePluginPanelDeclarationDigest,
   validateToolArgsStrict,
 } from "@cjhyy/code-shell-core";
 import { panelExecutionGate } from "@cjhyy/code-shell-server/panels";
@@ -102,7 +102,12 @@ export async function panelInvokeAgentTool(
     nativePlugin !== undefined &&
     (!isNativePluginPanelInvocation(nativePlugin) ||
       nativePlugin.expiresAtMs <= Date.now() ||
-      nativePlugin.declarationDigest !== nativePluginPanelDeclarationDigest(declaration) ||
+      !isDeepStrictEqual(nativePlugin.declaration, {
+        name: declaration.name,
+        description: declaration.description,
+        inputSchema: declaration.inputSchema,
+        readOnly: declaration.readOnly,
+      }) ||
       !nativePluginHostCapabilityGranted(
         nativePlugin.installKey,
         nativePlugin.digest,
