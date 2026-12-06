@@ -29,7 +29,10 @@ import {
   waitForRunApproval,
 } from "./smoke-project-diagnostics.mjs";
 import { nextProjectFixtureResponse } from "./smoke-project-model-fixture.mjs";
-import { createDockerCandidateFixture } from "./docker-candidate-setup.mjs";
+import {
+  candidateGuardReceiptFailure,
+  createDockerCandidateFixture,
+} from "./docker-candidate-setup.mjs";
 import { createDockerBrowserGuard } from "./docker-candidate-browser-guard.mjs";
 import { downloadFixtureServerSource } from "./smoke-cloud-download.mjs";
 
@@ -1027,6 +1030,7 @@ try {
         }),
       ]);
     } catch (error) {
+      console.error("Candidate cleanup failed at check: rpc-socket-close");
       cleanupFailures.push(error);
       success = false;
       process.exitCode = 1;
@@ -1040,6 +1044,7 @@ try {
     if (!installationId && existsSync(registryPath))
       installationId = JSON.parse(readFileSync(registryPath, "utf8")).installationId;
   } catch (error) {
+    console.error("Candidate cleanup failed at check: installation-registry");
     cleanupFailures.push(error);
     success = false;
     process.exitCode = 1;
@@ -1120,6 +1125,9 @@ try {
     try {
       guardedFixture.writeSuccessReceipt(join(root, "..", "evidence"));
     } catch (error) {
+      console.error(
+        `Candidate guard receipt failed at check: ${candidateGuardReceiptFailure(error)}`,
+      );
       cleanupFailures.push(error);
       success = false;
       process.exitCode = 1;

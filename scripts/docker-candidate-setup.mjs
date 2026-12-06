@@ -50,6 +50,17 @@ const label = "io.codeshell.project-runtime.installation";
 const deny = () => {
   throw new Error("Docker candidate setup custody refused");
 };
+const receiptFailures = new WeakMap();
+function receiptFailure(check, cause) {
+  const error = new Error("Docker candidate guard receipt verification failed", { cause });
+  receiptFailures.set(error, check);
+  return error;
+}
+
+export function candidateGuardReceiptFailure(error) {
+  return receiptFailures.get(error) ?? "unexpected";
+}
+
 async function deadline(promise, milliseconds, message) {
   let timer;
   try {
@@ -646,25 +657,22 @@ export async function createDockerCandidateFixture({
         );
       },
       writeSuccessReceipt(evidenceDir) {
-        const driver = parseRows(
-          candidateFile(join(privateRoot, "driver.jsonl"), {
-            privateFile: true,
-            maximum: 4 * 1024 * 1024,
-          }).bytes,
-        );
-        const controller = parseRows(
-          candidateFile(controllerPolicy.receipt, {
-            privateFile: true,
-            maximum: 4 * 1024 * 1024,
-          }).bytes,
-        );
+        const readReceipt = (path, check) => {
+          try {
+            return parseRows(
+              candidateFile(path, { privateFile: true, maximum: 4 * 1024 * 1024 }).bytes,
+            );
+          } catch (error) {
+            throw receiptFailure(check, error);
+          }
+        };
+        const driver = readReceipt(join(privateRoot, "driver.jsonl"), "driver-records");
+        const controller = readReceipt(controllerPolicy.receipt, "controller-records");
         const acks = controller.filter((row) => row.event === "native-egress-ack");
-        if (
-          acks.length < 3 ||
-          !runtimeRows.has("offline") ||
-          !driver.some((row) => row.event === "driver-closed")
-        )
-          deny();
+        if (acks.length < 3) throw receiptFailure("native-egress-count");
+        if (!runtimeRows.has("offline")) throw receiptFailure("offline-runtime");
+        if (!driver.some((row) => row.event === "driver-closed"))
+          throw receiptFailure("driver-closed");
         const hostEntries = [...driver, ...controller].filter((row) => row.event === "pre-core");
         for (const rows of [driver, controller, ...runtimeRows.values()]) {
           const entries = rows.filter((row) => row.event === "pre-core");
@@ -672,7 +680,7 @@ export async function createDockerCandidateFixture({
             !entries.length ||
             entries.some((row) => row.negativeProbes !== 6 || row.dnsNegativeProbes !== 4)
           )
-            deny();
+            throw receiptFailure("preload-probes");
           for (const row of rows.filter((row) => row.event === "child-started" && row.isNode))
             if (
               !(rows === driver || rows === controller ? hostEntries : entries).some(
@@ -684,7 +692,11 @@ export async function createDockerCandidateFixture({
                   entry.argvHash === row.argvHash,
               )
             )
-              deny();
+              throw receiptFailure(
+                rows === driver || rows === controller
+                  ? "host-child-preload"
+                  : "runtime-child-preload",
+              );
         }
         for (const rows of runtimeRows.values())
           for (const row of rows.filter((row) => row.event === "bootstrap-released"))
@@ -697,8 +709,7 @@ export async function createDockerCandidateFixture({
                   ack.policyHash === row.policyHash,
               )
             )
-              deny();
-        mkdirSync(evidenceDir, { recursive: true });
+              throw receiptFailure("native-egress-bootstrap");
         const receipt = {
           version: 1,
           controllerPolicyHash: policyHash,
@@ -750,7 +761,8 @@ export async function createDockerCandidateFixture({
               ),
             })),
         };
-        if (receipt.nativeProcesses.some((row) => !row.closed)) deny();
+        if (receipt.nativeProcesses.some((row) => !row.closed))
+          throw receiptFailure("native-child-closed");
         if (
           videoRequired &&
           (!receipt.videoListenerBindings.length ||
@@ -758,11 +770,16 @@ export async function createDockerCandidateFixture({
               (row) => row.host !== "127.0.0.1" || row.port !== 18794,
             ))
         )
-          deny();
-        writeFileSync(
-          join(evidenceDir, "docker-candidate-guard-receipt.json"),
-          JSON.stringify(receipt, null, 2) + "\n",
-        );
+          throw receiptFailure("video-listener-binding");
+        try {
+          mkdirSync(evidenceDir, { recursive: true });
+          writeFileSync(
+            join(evidenceDir, "docker-candidate-guard-receipt.json"),
+            JSON.stringify(receipt, null, 2) + "\n",
+          );
+        } catch (error) {
+          throw receiptFailure("receipt-output", error);
+        }
       },
       offlineRecoveryArguments(workspace, recoveryEntry) {
         const projects = registry();
