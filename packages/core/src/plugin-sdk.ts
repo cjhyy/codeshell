@@ -208,9 +208,17 @@ export interface PluginContext {
   readonly host: {
     readonly kind: string;
     has(name: string): boolean;
-    use(name: "notifications"): {
-      send(input: { title: string; body?: string }): Promise<void>;
-    };
+    use<K extends keyof PluginHostCapabilities>(name: K): PluginHostCapabilities[K];
+  };
+}
+
+export interface PluginHostCapabilities {
+  notifications: {
+    send(input: { title: string; body?: string }): Promise<void>;
+  };
+  external: {
+    openUrl(input: { url: string }): Promise<void>;
+    revealPath(input: { path: string }): Promise<void>;
   };
 }
 

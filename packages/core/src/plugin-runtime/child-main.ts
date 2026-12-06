@@ -9,8 +9,9 @@
  */
 
 import { join } from "node:path";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { pathToFileURL } from "node:url";
-import type { PluginContext } from "../plugin-sdk.js";
+import type { PluginContext, PluginHostCapabilities } from "../plugin-sdk.js";
 import {
   DEFAULT_HOOK_TIMEOUT_MS,
   DEFAULT_TOOL_TIMEOUT_MS,
@@ -21,6 +22,7 @@ import {
   PLUGIN_PROTOCOL_VERSION,
   type NativeDeclarations,
   type PluginInvocationKind,
+  type PluginHostCapability,
   type PluginProcessInit,
   type PluginToWorkerMessage,
   type WorkerToPluginMessage,
@@ -58,35 +60,51 @@ let registering = false;
 /** The running effects: aborted through `controller`, cleaned up once `started` settles. */
 let background: { controller: AbortController; started: Promise<unknown[]> } | undefined;
 let leaving = false;
-let notificationsAvailable = false;
-let nextNotification = 0;
-const notifications = new Map<number, (error?: string) => void>();
+let hostCapabilities: readonly PluginHostCapability[] = [];
+let nextHostCall = 0;
+const hostCalls = new Map<number, (error?: string) => void>();
+const invocation = new AsyncLocalStorage<number>();
 
 function send(message: PluginToWorkerMessage): void {
   // The worker going away closes the channel; there is nobody left to tell.
   if (process.connected) process.send?.(message);
 }
 
-function notify(input: { title: string; body?: string }): Promise<void> {
-  if (!notificationsAvailable || (!running.size && !background))
+function hostCall(capability: PluginHostCapability, method: string, input: unknown): Promise<void> {
+  const invocationId = invocation.getStore();
+  const signal = (invocationId === undefined ? background?.controller : running.get(invocationId))
+    ?.signal;
+  if (!hostCapabilities.includes(capability) || !signal || signal.aborted)
+    return Promise.reject(new PluginError("PERMISSION_DENIED", "Host capability is unavailable"));
+  if (capability === "external" && invocationId === undefined)
     return Promise.reject(
-      new PluginError("PERMISSION_DENIED", "Desktop notifications are unavailable"),
+      new PluginError("SESSION_REQUIRED", "External actions require a running tool"),
     );
-  if (notifications.size >= 16 || !fitsPluginMessage(input))
-    return Promise.reject(new PluginError("RATE_LIMITED", "Too many pending notifications"));
+  if (hostCalls.size >= 16 || !fitsPluginMessage(input))
+    return Promise.reject(new PluginError("RATE_LIMITED", "Too many pending Host calls"));
   return new Promise((resolve, reject) => {
-    const id = ++nextNotification;
+    const id = ++nextHostCall;
+    const abort = () => finish("CANCELLED");
     const finish = (error?: string) => {
-      if (!notifications.delete(id)) return;
-      clearTimeout(timer);
-      if (error) reject(new PluginError(error, "Desktop notification was not acknowledged"));
+      if (!hostCalls.delete(id)) return;
+      signal.removeEventListener("abort", abort);
+      if (error)
+        reject(new PluginError(error, "Host action was refused or could not be confirmed"));
       else resolve();
     };
-    const timer = setTimeout(() => finish("TIMEOUT"), 5_000);
-    notifications.set(id, finish);
-    send({ t: "host-notification", id, input });
+    hostCalls.set(id, finish);
+    signal.addEventListener("abort", abort, { once: true });
+    send({ t: "host-call", id, invocationId, capability, method, input });
   });
 }
+
+const hostProviders: PluginHostCapabilities = {
+  notifications: Object.freeze({ send: (input) => hostCall("notifications", "send", input) }),
+  external: Object.freeze({
+    openUrl: (input) => hostCall("external", "openUrl", input),
+    revealPath: (input) => hostCall("external", "revealPath", input),
+  }),
+};
 
 function log(level: "debug" | "info" | "warn" | "error", parts: unknown[]): void {
   const message = parts
@@ -276,14 +294,14 @@ function buildContext(init: PluginProcessInit): PluginContext {
     }),
     host: Object.freeze({
       kind: init.host.kind,
-      has: (name: string) => name === "notifications" && notificationsAvailable,
-      use(name: string) {
-        if (name !== "notifications" || !notificationsAvailable)
+      has: (name: string) => hostCapabilities.some((available) => available === name),
+      use<K extends PluginHostCapability>(name: K): PluginHostCapabilities[K] {
+        if (!hostCapabilities.includes(name) || !Object.hasOwn(hostProviders, name))
           throw new PluginError(
             "PERMISSION_DENIED",
             "The requested Host capability is unavailable",
           );
-        return Object.freeze({ send: notify });
+        return hostProviders[name];
       },
     }),
   });
@@ -321,7 +339,10 @@ async function invoke(message: Extract<WorkerToPluginMessage, { t: "invoke" }>):
     if (!handler) {
       throw new PluginError("NOT_REGISTERED", `no ${message.kind} named "${message.name}"`);
     }
-    const value = (await handler(message.payload, { signal: controller.signal })) ?? null;
+    const value =
+      (await invocation.run(message.id, () =>
+        handler(message.payload, { signal: controller.signal }),
+      )) ?? null;
     if (!fitsPluginMessage(value)) {
       throw new PluginError("RESULT_TOO_LARGE", "the result does not fit in one message");
     }
@@ -338,6 +359,7 @@ async function invoke(message: Extract<WorkerToPluginMessage, { t: "invoke" }>):
     });
   } finally {
     running.delete(message.id);
+    controller.abort();
   }
 }
 
@@ -435,7 +457,7 @@ function fail(what: string, error: unknown): void {
 process.on("message", (raw: WorkerToPluginMessage) => {
   switch (raw?.t) {
     case "init":
-      notificationsAvailable = raw.host.notifications === true;
+      hostCapabilities = raw.host.capabilities ?? [];
       startUp(raw).then(
         () => send({ t: "ready", declarations }),
         (error) =>
@@ -443,30 +465,30 @@ process.on("message", (raw: WorkerToPluginMessage) => {
       );
       break;
     case "invoke":
-      notificationsAvailable = raw.notifications === true;
+      hostCapabilities = raw.capabilities ?? [];
       void invoke(raw);
       break;
     case "cancel":
       running.get(raw.id)?.abort();
       break;
     case "background":
-      notificationsAvailable = raw.notifications === true;
+      hostCapabilities = raw.capabilities ?? [];
       if (raw.run) startBackground();
       else void stopBackground().then(() => send({ t: "background-stopped" }));
       break;
     case "ping":
-      notificationsAvailable = raw.notifications === true;
+      hostCapabilities = raw.capabilities ?? [];
       send({ t: "pong", id: raw.id });
       break;
-    case "host-notification-result":
-      notifications.get(raw.id)?.(raw.error);
+    case "host-call-result":
+      hostCalls.get(raw.id)?.(raw.error);
       break;
   }
 });
 
 // Stopped by the worker, or the worker is gone: nothing is left to serve.
 process.on("disconnect", () => {
-  for (const finish of notifications.values()) finish("CANCELLED");
+  for (const finish of hostCalls.values()) finish("CANCELLED");
   void leave();
 });
 

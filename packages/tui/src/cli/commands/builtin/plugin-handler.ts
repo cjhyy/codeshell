@@ -9,7 +9,7 @@ import { SettingsManager } from "@cjhyy/code-shell-core";
 import {
   approvePlugin,
   revokePlugin,
-  setNativePluginNotifications,
+  setNativePluginHostCapability,
   listNativePlugins,
   reviewNativePlugin,
   type NativePluginReview,
@@ -53,6 +53,8 @@ const USAGE = [
   "  /plugin native review <plugin-or-install-key>",
   "  /plugin native grant-notifications <install-key>",
   "  /plugin native revoke-notifications <install-key>",
+  "  /plugin native grant-external <install-key>",
+  "  /plugin native revoke-external <install-key>",
   "  /plugin hooks list",
   "  /plugin hooks diff <plugin-or-install-key>",
   "  /plugin hooks approve <plugin-or-install-key>",
@@ -263,13 +265,17 @@ export async function runPluginCommand(
 
   if (sub === "native") {
     const op = args[1] ?? "list";
-    if (op === "grant-notifications" || op === "revoke-notifications") {
+    if (
+      op === "grant-notifications" || op === "revoke-notifications" ||
+      op === "grant-external" || op === "revoke-external"
+    ) {
       const installKey = args[2];
       if (!installKey) return `Usage: /plugin native ${op} <install-key>`;
       try {
-        const grant = op === "grant-notifications";
-        setNativePluginNotifications(installKey, grant);
-        return `${grant ? "Granted" : "Revoked"} desktop notifications for ${installKey}`;
+        const grant = op.startsWith("grant-");
+        const capability = op.endsWith("-external") ? "external" : "notifications";
+        setNativePluginHostCapability(installKey, capability, grant);
+        return `${grant ? "Granted" : "Revoked"} desktop ${capability} for ${installKey}`;
       } catch (error) {
         return `Failed to ${op}: ${error instanceof Error ? error.message : String(error)}`;
       }

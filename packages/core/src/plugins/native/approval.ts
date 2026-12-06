@@ -219,41 +219,66 @@ export function approvePlugin(target: string, beforeCommit?: () => void): Plugin
   );
 }
 
-export function nativePluginNotificationsGranted(installKey: string, digest: string): boolean {
+const hostCapabilityFields = {
+  notifications: "approvedNativeNotificationDigest",
+  external: "approvedNativeExternalDigest",
+} as const;
+export type NativePluginHostCapability = keyof typeof hostCapabilityFields;
+
+export function nativePluginHostCapabilityGranted(
+  installKey: string,
+  digest: string,
+  capability: NativePluginHostCapability,
+): boolean {
+  if (!Object.hasOwn(hostCapabilityFields, capability)) return false;
   const { plugins } = readInstalledPlugins();
   const entry = Object.hasOwn(plugins, installKey) ? plugins[installKey]?.at(-1) : undefined;
   return (
     !!entry &&
     entry.contentDigest === digest &&
     entry.approvedNativeDigest === digest &&
-    entry.approvedNativeNotificationDigest === digest &&
+    entry[hostCapabilityFields[capability]] === digest &&
     pluginContentState(entry) === "approved"
   );
 }
 
 export function setNativePluginNotifications(installKey: string, grant: boolean): void {
+  setNativePluginHostCapability(installKey, "notifications", grant);
+}
+
+export function nativePluginNotificationsGranted(installKey: string, digest: string): boolean {
+  return nativePluginHostCapabilityGranted(installKey, digest, "notifications");
+}
+
+export function setNativePluginHostCapability(
+  installKey: string,
+  capability: NativePluginHostCapability,
+  grant: boolean,
+): void {
+  if (!Object.hasOwn(hostCapabilityFields, capability)) throw new Error("Unknown Host capability");
+  const field = hostCapabilityFields[capability];
   mutateInstalledPlugins((data) => {
     const entry = Object.hasOwn(data.plugins, installKey)
       ? data.plugins[installKey]?.at(-1)
       : undefined;
     if (!entry) throw new Error("An exact installed plugin key is required");
     if (!grant) {
-      if (entry.approvedNativeNotificationDigest === undefined) return {};
-      delete entry.approvedNativeNotificationDigest;
+      if (entry[field] === undefined) return {};
+      delete entry[field];
       return { value: data };
     }
     const inspection = inspectNativePlugin(installKey, entry);
     const tree = pluginTreeDigest(entry.installPath);
     if (
       inspection.state !== "approved" ||
-      !inspection.manifest?.hostCapabilities.includes("notifications") ||
+      !inspection.manifest?.hostCapabilities.includes(capability) ||
       !tree.ok ||
       tree.digest !== entry.contentDigest
     ) {
-      throw new Error("Approve the installed plugin declaring notifications before granting it");
+      throw new Error(`Approve the installed plugin declaring ${capability} before granting it`);
     }
-    if (entry.approvedNativeNotificationDigest === tree.digest) return {};
-    entry.approvedNativeNotificationDigest = tree.digest;
+    if (entry[field] === tree.digest) return {};
+    entry[field] = tree.digest;
     return { value: data };
   });
 }
@@ -276,6 +301,7 @@ export function revokePlugin(target: string, beforeCommit?: () => void): PluginA
             "approvedNativeDigest",
             "approvedContentDigest",
             "approvedNativeNotificationDigest",
+            "approvedNativeExternalDigest",
           ] as const) {
             if (entry[field] !== undefined) {
               delete entry[field];

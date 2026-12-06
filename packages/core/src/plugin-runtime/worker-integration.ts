@@ -25,7 +25,7 @@ import {
   type NativePluginsStatusReply,
 } from "./queries.js";
 import { NativePluginRuntime, type NativePluginStatus } from "./runtime.js";
-import type { PluginNotificationAuthority } from "./notification-authority.js";
+import type { PluginHostAuthority } from "./host-authority.js";
 
 export * from "./queries.js";
 
@@ -141,7 +141,7 @@ export interface WorkerNativePlugins {
 }
 
 export interface WorkerNativePluginsOptions {
-  sendNotification?: PluginNotificationAuthority;
+  callHost?: PluginHostAuthority;
   deferInitial?: boolean;
   hostKind: string;
   /** The host's own modules; the plugin modules have to compile next to them. */
@@ -201,7 +201,7 @@ export async function startWorkerNativePlugins(
 
   // The queries above only run once the worker serves requests.
   const runtime = new NativePluginRuntime({
-    sendNotification: options.sendNotification,
+    callHost: options.callHost,
     hostKind: options.hostKind,
     liveGenerations: process.env.CODE_SHELL_NATIVE_PLUGIN_GENERATIONS !== "0",
     baseModules: modules,
