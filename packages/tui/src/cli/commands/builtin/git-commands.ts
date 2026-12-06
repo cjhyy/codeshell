@@ -2,6 +2,7 @@
  * Git workflow slash commands — /commit, /diff, /branch, /review, /pr-comments
  */
 
+import { runCommandTurn } from "../run-command-turn.js";
 import type { SlashCommand } from "../registry.js";
 import {
   isGitRepo,
@@ -94,8 +95,11 @@ export const gitCommands: SlashCommand[] = [
           `Use conventional commit format if the recent messages use it. ` +
           `Keep it under 72 characters for the first line.`;
 
-        const result = await ctx.client.run(prompt, ctx.sessionId);
-        ctx.setSessionId(result.sessionId);
+        const result = await runCommandTurn(ctx, prompt, "/commit", {
+          token: guardToken,
+          controller: ac,
+        });
+        if (!result) return;
         // A failed or interrupted run may still carry text from an earlier
         // round; never turn that into a commit.
         if (result.reason !== "completed") {
@@ -197,8 +201,10 @@ export const gitCommands: SlashCommand[] = [
           maxChars: review.content.length,
         });
 
-        const result = await ctx.client.run(prompt, ctx.sessionId);
-        ctx.setSessionId(result.sessionId);
+        await runCommandTurn(ctx, prompt, ["/review", arg.trim()].filter(Boolean).join(" "), {
+          token: guardToken,
+          controller: ac,
+        });
       } catch (err) {
         ctx.addStatus(`Review failed: ${(err as Error).message}`);
       } finally {
@@ -269,8 +275,10 @@ export const gitCommands: SlashCommand[] = [
           `## Review Comments:\n${comments.slice(0, 5000)}\n\n` +
           `Fix all the issues in the codebase. Use the Edit and Read tools.`;
 
-        const result = await ctx.client.run(prompt, ctx.sessionId);
-        ctx.setSessionId(result.sessionId);
+        await runCommandTurn(ctx, prompt, `/autofix-pr ${arg.trim()}`, {
+          token: guardToken,
+          controller: ac,
+        });
       } catch (err) {
         ctx.addStatus(`Autofix failed: ${(err as Error).message}`);
       } finally {

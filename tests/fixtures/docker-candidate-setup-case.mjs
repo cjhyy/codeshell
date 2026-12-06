@@ -5,7 +5,10 @@ import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { createDockerCandidateFixture } from "../../scripts/docker-candidate-setup.mjs";
+import {
+  candidateGuardReceiptFailure,
+  createDockerCandidateFixture,
+} from "../../scripts/docker-candidate-setup.mjs";
 
 const root = process.argv[2],
   cut = process.argv[3];
@@ -51,7 +54,8 @@ mkdirSync(dataDir, { mode: 0o700 });
 let closeAttempted = false;
 let failed = false,
   failure,
-  fixture;
+  fixture,
+  receiptFailure;
 try {
   fixture = await createDockerCandidateFixture({
     scratch: root,
@@ -86,6 +90,13 @@ try {
   }
   closeAttempted = true;
   await fixture.close();
+  if (cut === "missing-controller-receipt") {
+    try {
+      fixture.writeSuccessReceipt(join(root, "evidence"));
+    } catch (error) {
+      receiptFailure = candidateGuardReceiptFailure(error);
+    }
+  }
 } catch (error) {
   failed = true;
   failure = error;
@@ -110,6 +121,7 @@ const names = (error) =>
   error instanceof AggregateError ? error.errors.flatMap(names) : [String(error)];
 const result = {
   failed,
+  receiptFailure,
   errors: failed ? names(failure) : [],
   cause: failure?.cause ? String(failure.cause) : undefined,
   state: JSON.parse(readFileSync(state)),

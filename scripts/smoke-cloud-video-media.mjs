@@ -26,7 +26,14 @@ function audioFixture() {
 }
 
 /** Exercise the installed source-monitor UI and observe its actual media element. */
-export async function verifyCloudSourcePlayback({ frame, assetId, kind, until }) {
+export async function verifyCloudSourcePlayback({
+  frame,
+  assetId,
+  kind,
+  until,
+  setStep = () => {},
+  step = "video-source-playback",
+}) {
   await frame.evaluate(() => {
     const original = HTMLMediaElement.prototype.play;
     window.__cloudSourcePlayback = { original, media: undefined };
@@ -36,9 +43,14 @@ export async function verifyCloudSourcePlayback({ frame, assetId, kind, until })
     };
   });
   try {
+    setStep(`${step}-select`);
     await frame.locator('#studio .rail [data-tab="media"]').click();
-    await frame.locator(`[data-preview-asset="${assetId}"]`).click();
-    await frame.locator('[data-action="play"]').first().click();
+    const asset = `[data-preview-asset="${assetId}"]`;
+    await frame.locator(`${asset} .asset-thumbnail`).click();
+    await frame.locator(`${asset}.is-previewing`).waitFor({ state: "visible" });
+    setStep(`${step}-activate`);
+    await frame.locator('.transport [data-action="play"]').click();
+    setStep(`${step}-observe`);
     await until(() =>
       frame.evaluate((kind) => {
         const media = window.__cloudSourcePlayback.media;
@@ -188,7 +200,14 @@ export async function verifyCloudVideoMedia({ page, frame, call, readDocument, u
   console.log(
     "PASS: cloud Video imports actual WAV bytes and persists native-inspected source metadata",
   );
-  await verifyCloudSourcePlayback({ frame, assetId: asset.id, kind: "audio", until });
+  await verifyCloudSourcePlayback({
+    frame,
+    assetId: asset.id,
+    kind: "audio",
+    until,
+    setStep,
+    step: "video-media-audio-playback",
+  });
   setStep("video-media-render");
   await frame.locator(`[data-add-asset="${asset.id}"]`).click();
   await frame.locator('[data-action="export"]').first().click();
