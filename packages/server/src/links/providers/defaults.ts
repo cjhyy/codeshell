@@ -1,23 +1,20 @@
 import { executeLinkOperation } from "../runtime/operation.js";
 import {
+  FIGMA_MCP_ACTION_IDS,
   GITHUB_SOURCE_ACTIONS,
   githubSourceEndpoint,
   normalizeGithubSourceResult,
   slackSourceParams,
   normalizeSlackSourceResult,
-} from "@cjhyy/code-shell-core/extension";
-import { githubIssueStateParameters } from "@cjhyy/code-shell-core/extension";
-import {
-  githubRepositoryParameters,
-  githubSetStarredParameters,
-} from "@cjhyy/code-shell-core/extension";
-import {
   FIGMA_RESPONSE_BYTES,
   FIGMA_RESPONSE_TOO_LARGE,
   figmaActionEndpoint,
   figmaActionParameters,
   normalizeFigmaActionResult,
-} from "@cjhyy/code-shell-core/extension";
+  githubIssueStateParameters,
+  githubRepositoryParameters,
+  githubSetStarredParameters,
+} from "@cjhyy/code-shell-link";
 import {
   asArray,
   asRecord,
@@ -36,7 +33,6 @@ import type {
   LocalLinkIdentity,
   LocalLinkProviderSpec,
 } from "@cjhyy/code-shell-core/extension";
-import { FIGMA_MCP_ACTION_IDS } from "@cjhyy/code-shell-link";
 
 /** Temporary injectable helper seam; keeps source and built Host module identities consistent. */
 export type LinkProviderRuntime = Pick<
