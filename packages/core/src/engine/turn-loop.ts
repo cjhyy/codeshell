@@ -34,6 +34,7 @@ import type { LiveChildState } from "../tool-system/builtin/agent-registry.js";
 import { newTurnId } from "./turn-state.js";
 import { outputUserMessage } from "./run-output-user-message.js";
 import { measureRequestContext } from "./request-context-sizes.js";
+import { toolSchemaDigest } from "../tool-system/tool-surface-generations.js";
 import { ModelFacade, type ModelCallRecordingOptions } from "./model-facade.js";
 import { formatFriendlyError } from "./friendly-error.js";
 import { ToolExecutor } from "../tool-system/executor.js";
@@ -938,6 +939,7 @@ export class TurnLoop {
                 runId: diagnostic.runId,
                 step: this.turnCount,
                 requestId,
+                ...this.deps.runToolSurface?.describeRequest(tools),
                 ...sample,
               });
             } catch {
@@ -1288,6 +1290,9 @@ export class TurnLoop {
             count: this.sensitiveToolResultRedactions.size,
           });
         } else {
+          this.calibrateRequestToolSchema(
+            this.deps.runToolSurface?.requestSnapshot() ?? this.currentTools,
+          );
           // Context management (async — may trigger LLM summarization)
           messages = await this.manageContextMessages(messages);
           markGap("contextMs");
@@ -2465,17 +2470,24 @@ export class TurnLoop {
     };
   }
 
-  /**
-   * Call model with streaming fallback.
-   * If streaming fails, emit tombstone and retry non-streaming.
-   */
+  private calibrateRequestToolSchema(
+    tools: readonly import("../types.js").ToolDefinition[],
+  ): string {
+    const digest = toolSchemaDigest(tools);
+    if (this.deps.contextManager.setRequestToolSchemaDigest?.(digest)) {
+      this.deps.ctxOverheadStore.set(this.deps.sessionId, 0);
+    }
+    return digest;
+  }
+
   private async refreshModelToolPrefix(): Promise<void> {
     const tools =
       this.deps.getTools?.() ?? this.deps.runToolSurface?.requestSnapshot() ?? this.deps.tools;
     const previousTools = this.modelStepTools ?? this.deps.tools;
     const behaviorToolNames = this.deps.runToolSurface?.behaviorSnapshot();
-    const toolsChanged =
-      tools !== previousTools && JSON.stringify(tools) !== JSON.stringify(previousTools);
+    const digest = this.calibrateRequestToolSchema(tools);
+    const toolsChanged = tools !== previousTools && digest !== toolSchemaDigest(previousTools);
+    if (toolsChanged) this.deps.ctxOverheadStore.set(this.deps.sessionId, 0);
     const behaviorChanged =
       behaviorToolNames !== this.modelStepBehaviorToolNames &&
       JSON.stringify(behaviorToolNames) !== JSON.stringify(this.modelStepBehaviorToolNames);
