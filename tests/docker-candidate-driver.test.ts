@@ -167,6 +167,59 @@ test("a reviewed detached child reparented to init proves its launcher only by t
   expect(check(preload({ ppid: 9, launcherPid: 41 }))?.split(",")[1]).toBe("proof=parent");
 });
 
+test("only a child its launcher killed before preload may lack a preload proof", () => {
+  const child = {
+    event: "child-started",
+    pid: 1,
+    childPid: 42,
+    isNode: true,
+    childRole: "installer",
+    childPolicyHash: "policy",
+    argvHash: "argv",
+  };
+  const kill = (pid = 1) => ({
+    event: "child-kill-requested",
+    pid,
+    childPid: 42,
+    signal: "SIGTERM",
+  });
+  const closed = (signal: string | null, code: number | null = null) => ({
+    event: "child-closed",
+    pid: 1,
+    childPid: 42,
+    code,
+    signal,
+  });
+  const check = (rows: Record<string, unknown>[]) =>
+    candidateChildPreloadMismatch(child, [], [child, ...rows]);
+  // A Panel task cancelled right after it started.
+  expect(check([kill(), closed("SIGTERM")])).toBeNull();
+  expect(
+    check([closed("SIGTERM")])
+      ?.split(",")
+      .slice(1, 3)
+      .join(","),
+  ).toBe("proof=missing,exit=signal");
+  expect(
+    check([kill(), closed(null, 0)])
+      ?.split(",")
+      .slice(1, 3)
+      .join(","),
+  ).toBe("proof=missing,exit=success");
+  expect(
+    check([kill(7), closed("SIGTERM")])
+      ?.split(",")
+      .slice(1, 3)
+      .join(","),
+  ).toBe("proof=missing,exit=signal");
+  expect(
+    check([closed("SIGTERM"), kill()])
+      ?.split(",")
+      .slice(1, 3)
+      .join(","),
+  ).toBe("proof=missing,exit=signal");
+});
+
 test("static Panel inventory accepts the frozen Video bundle size but remains bounded at 16 MiB", () => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), "candidate-panel-inventory-")));
   const entry = join(directory, "main.mjs");

@@ -93,6 +93,31 @@ export function candidateChildPreloadMismatch(child, entries, rows) {
       }
     }
   }
+  // A child its own launcher killed before the child's preload finished never
+  // reached its entry: the preload records before the entry runs. Accept that
+  // only for a signal exit preceded by the launcher's recorded kill request.
+  if (ordered && !candidates.length && !interrupted) {
+    const closedAt = rows.findIndex(
+      (entry, index) =>
+        index > start &&
+        entry.event === "child-closed" &&
+        entry.pid === child.pid &&
+        entry.childPid === child.childPid,
+    );
+    if (
+      closedAt > start &&
+      rows[closedAt].signal &&
+      rows
+        .slice(start + 1, closedAt)
+        .some(
+          (entry) =>
+            entry.event === "child-kill-requested" &&
+            entry.pid === child.pid &&
+            entry.childPid === child.childPid,
+        )
+    )
+      return null;
+  }
   const matchingPid = candidates.filter((entry) => entry.pid === child.childPid);
   // PPID proves the parent link. Only a child reparented to init may instead
   // present the launcher PID its admitting guard stamped into its environment.

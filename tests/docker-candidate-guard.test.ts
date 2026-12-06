@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { candidateHash, candidateFile } from "../scripts/docker-candidate-guard.mjs";
+import { candidateChildPreloadMismatch } from "../scripts/docker-candidate-setup.mjs";
 import {
   candidateCreateArguments,
   candidateInspection,
@@ -156,6 +157,24 @@ test("real Node installs guard before entry and every permitted descendant, with
     value.receipt.find((event) => event.event === "pre-core" && event.pid === started.childPid)
       ?.launcherPid,
   ).toBe(started.pid);
+});
+
+test("a launcher's kills of its own reviewed children are recorded before they close", async () => {
+  const value = await actualNode(() => {}, "docker-candidate-kill-case.mjs");
+  expect(value.stderr).toBe("");
+  expect(value.code).toBe(0);
+  expect(value.stdout).toContain("PASS launcher killed its reviewed children");
+  const rows = value.receipt;
+  const started = rows.filter((row) => row.event === "child-started");
+  expect(started).toHaveLength(2);
+  for (const child of started) {
+    const at = (event: string) =>
+      rows.findIndex((row) => row.event === event && row.childPid === child.childPid);
+    expect(at("child-kill-requested")).toBeGreaterThan(rows.indexOf(child));
+    expect(at("child-closed")).toBeGreaterThan(at("child-kill-requested"));
+    const entries = rows.filter((row) => row.event === "pre-core");
+    expect(candidateChildPreloadMismatch(child, entries, rows)).toBeNull();
+  }
 });
 
 test("a failed reviewed child keeps stdout and stderr through promisified execFile", async () => {
