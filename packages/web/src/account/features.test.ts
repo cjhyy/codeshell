@@ -52,6 +52,44 @@ describe("account feature contract", () => {
     }
     expect(readAccountFeatures({ ...otherFields, features: offered })).toEqual(offered);
   });
+  test("account chat accepts the service contract and rejects unbounded or unsupported attachment capabilities", () => {
+    const params = {
+      streaming: true,
+      stop: true,
+      attachments: {
+        maxFiles: 4,
+        maxBytes: 512 * 1024,
+        maxTextBytes: 48 * 1024,
+        textTypes: ["text/plain", "text/markdown"],
+        imageTypes: ["image/png", "image/jpeg"],
+        imageProviders: ["openai", "openrouter"],
+      },
+    };
+    const read = (params: unknown) =>
+      parseAccountFeatures({ "cloud.chat": { version: 1, enabled: true, params } });
+    const features = read({ ...params, token: "never-copy" });
+    expect(features["cloud.chat"]?.params).toEqual(params);
+    expect(
+      resolveAccountFeatures({ deployment: features, account: features, signedIn: true })[
+        "cloud.chat"
+      ],
+    ).toMatchObject({ state: "ready", params });
+    for (const bad of [
+      undefined,
+      { ...params, stop: false },
+      { ...params, attachments: { ...params.attachments, maxBytes: 1024 ** 3 } },
+      {
+        ...params,
+        attachments: { ...params.attachments, imageProviders: ["https://example.invalid"] },
+      },
+    ])
+      expect(read(bad)).toEqual({});
+    expect(
+      parseAccountFeatures({
+        "cloud.chat": { version: 1, enabled: false, reason: "not_configured" },
+      }),
+    ).toEqual({ "cloud.chat": { version: 1, enabled: false, reason: "not_configured" } });
+  });
   test("phone feature declarations cannot choose navigation destinations", () => {
     for (const directoryPath of [
       "/devices",

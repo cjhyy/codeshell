@@ -16,6 +16,7 @@ import {
 } from "./runner.js";
 import type { SharedCronOptions } from "./shared-clock.js";
 import type { CronStore } from "./store.js";
+export { parsePluginAutomationInput } from "./plugin-input.js";
 
 export interface StartAutomationDeps {
   /** Persistence backend (injected; module never picks a path itself). */

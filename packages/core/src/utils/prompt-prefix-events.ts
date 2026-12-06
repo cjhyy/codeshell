@@ -26,8 +26,12 @@ export type PromptPrefixRewrite =
   | "clear_context"
   /** The run's user-context head (instructions) differs from the previous run's. */
   | "user_context_head"
+  /** Budget and guard reminders from an earlier run expired. */
+  | "run_reminder_expired"
   /** The workspace changed: context told for the old one was revoked (run-context-ledger.ts). */
   | "workspace_root_changed"
+  /** A cold context ledger was replaced by one fresh snapshot. */
+  | "context_ledger_repacked"
   /** Context-limit recovery dropped the oldest rounds. */
   | "context_limit_recovery"
   /** A truncated reply continued: the trailing assistant text is re-sent longer. */
@@ -35,12 +39,6 @@ export type PromptPrefixRewrite =
 
 export interface PromptPrefixObserver {
   rewrite(scope: string, kind: PromptPrefixRewrite): void;
-  /**
-   * One message left its place in history: a run's non-durable runtime
-   * context moved to the request tail or was removed after the run. Every
-   * other message must still extend the previous request.
-   */
-  messageLeft(scope: string, message: Message): void;
   /** `scope` is the session; `messages` are exactly what the request carries. */
   request(scope: string, messages: readonly Message[]): void;
 }
@@ -53,10 +51,6 @@ export function notePromptPrefixRewrite(
   kind: PromptPrefixRewrite,
 ): void {
   if (scope !== undefined) (globalThis as Holder)[OBSERVER]?.rewrite(scope, kind);
-}
-
-export function notePromptMessageLeft(scope: string | undefined, message: Message): void {
-  if (scope !== undefined) (globalThis as Holder)[OBSERVER]?.messageLeft(scope, message);
 }
 
 export function notePromptRequest(scope: string, messages: readonly Message[]): void {

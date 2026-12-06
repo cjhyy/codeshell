@@ -45,6 +45,67 @@ describe("ModelTraceStore", () => {
     directory = mkdtempSync(join(tmpdir(), "codeshell-trace-store-"));
   });
   afterEach(() => rmSync(directory, { recursive: true, force: true }));
+  test("historical lifecycle-only executions paginate without requests or captured payloads", async () => {
+    const store = new ModelTraceStore({ storageDir: directory });
+    const now = Date.now();
+    const event = {
+      kind: "lifecycle" as const,
+      name: "execution",
+      startedAt: now,
+      status: "running",
+      inputState: "recorded" as const,
+      input: "private contents",
+      outputState: "not-recorded" as const,
+    };
+    for (const traceId of ["r-1", "r-2", "r-3", "r-4"]) {
+      store.writeEvent({ ...event, id: "span", traceId });
+    }
+    store.writeEvent({
+      ...event,
+      traceId: "r-1",
+      id: "tool",
+      kind: "tool",
+      status: "completed",
+      sessionId: "other",
+    });
+    store.writeEvent({ ...event, traceId: "old", id: "expired", startedAt: now - 8 * 86_400_000 });
+    await store.flushMaintenance();
+    const reader = new ModelTraceStore({ storageDir: directory });
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await reader.executionEvents({ cursor, limit: 1 });
+      expect(page.items).toHaveLength(1);
+      expect(page.items[0]).not.toHaveProperty("input");
+      expect(seen.has(page.items[0]!.traceId)).toBe(false);
+      seen.add(page.items[0]!.traceId);
+      cursor = page.nextCursor;
+    } while (cursor);
+    expect([...seen].sort()).toEqual(["r-1", "r-2", "r-3", "r-4"]);
+    expect(
+      (await reader.executionEvents({ traceId: "r-1" })).items.map((e) => e.id).sort(),
+    ).toEqual(["span", "tool"]);
+    expect(
+      (await reader.executionEvents({ traceId: "r-1", withoutSession: true })).items.map(
+        (e) => e.id,
+      ),
+    ).toEqual(["span"]);
+    store.writeEvent({
+      ...event,
+      traceId: "r-1",
+      id: "span",
+      endedAt: now + 5,
+      status: "cancelled",
+    });
+    expect(
+      (await reader.executionEvents({ traceId: "r-1", withoutSession: true })).items[0],
+    ).toMatchObject({ status: "cancelled", endedAt: now + 5 });
+    expect(reader.list().total).toBe(0);
+    expect(reader.sessions().total).toBe(0);
+    await expect(reader.executionEvents({ cursor: "invalid" })).rejects.toThrow("Invalid");
+    await reader.flushMaintenance();
+    await store.flushMaintenance();
+  });
   test("configuration is private, validated and hot across store instances", () => {
     const store = new ModelTraceStore({ storageDir: directory });
     expect(store.getConfig()).toEqual({

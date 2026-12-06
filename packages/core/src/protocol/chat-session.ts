@@ -87,6 +87,7 @@ export interface TurnOpts {
   /** Host-owned Tasks must remain process-local when run through this queue. */
   ephemeral?: boolean;
   modelTraceSource?: string;
+  nativePluginId?: string;
   /** Generic per-run parameters consumed by the active behavior profile. */
   profileParams?: Record<string, unknown>;
   /** Digital human to bind durably to this Work Session. */
@@ -619,6 +620,7 @@ export class ChatSession {
         skillAllowlist: next.opts.skillAllowlist,
         ephemeral: next.opts.ephemeral,
         modelTraceSource: next.opts.modelTraceSource,
+        nativePluginId: next.opts.nativePluginId,
         profileParams: next.opts.profileParams,
         workspaceProfile: next.opts.workspaceProfile,
         sessionMessageTargets: next.opts.sessionMessageTargets,

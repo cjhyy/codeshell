@@ -27,6 +27,8 @@ const { AgentBridge } = await import("../agent-bridge.js");
 const { WorkerBridgeCore } = await import("../../../../server/src/worker-bridge-core.js");
 const { SessionManager } = await import("../../../../core/src/session/session-manager.js");
 const { handleClientEvent } = await import("../mobile-remote/handle-client-event.js");
+const { createGoalControlClaimClient } =
+  await import("../../../../core/src/protocol/goal-control-admission.js");
 
 const cwd = mkdtempSync(join(tmpdir(), "offline-goal-ingress-"));
 try {
@@ -52,6 +54,30 @@ try {
   bridge.sessionMainRootMigrationClaims = new Set();
   bridge.fallbackSessions = sessions;
   bridge.safeSend = () => {};
+  const workbenchReplies = [];
+  const workbench = {
+    id: 1,
+    mainFrame: { isDestroyed: () => false },
+    isDestroyed: () => false,
+    send: (_channel, line) => workbenchReplies.push(JSON.parse(line)),
+  };
+  const workbenchGoal = (id, method, params) =>
+    bridge.handleRendererCommand(
+      workbench,
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        method,
+        params: { sessionId: state.sessionId, ...params },
+      }),
+    );
+  await workbenchGoal("workbench-disk", "agent/goalUpdate", {
+    objective: "finish offline",
+    expectedGoalId: "original",
+    expectedRevision: 1,
+  });
+  assert.equal(workbenchReplies[0]?.id, "workbench-disk");
+  assert.equal(workbenchReplies[0]?.result?.revision, 2);
   const replies = [];
   const ctx = {
     getBridge: () => bridge,
@@ -73,7 +99,7 @@ try {
     viewerId: "viewer",
     requestId: "clear-1",
     expectedGoalId: "original",
-    expectedRevision: 1,
+    expectedRevision: 2,
   });
   assert.equal(replies[0]?.ok, true, JSON.stringify(replies));
   assert.equal(sessions.readActiveGoal(state.sessionId), undefined);
@@ -135,18 +161,28 @@ try {
         maxTurns: 1,
       }),
   });
-  let deliver;
+  const inbound = new Set();
+  const deliver = (message) => {
+    for (const callback of inbound) callback(message);
+  };
+  const transport = {
+    send: (reply) => {
+      const line = JSON.stringify(reply);
+      if (reply.method === "desktop/goalControlClaim") bridge.handleWorkerLine(line);
+      else if (!bridge.core.settleMatchingRequest(line)) bridge.publishFallbackReply(line);
+    },
+    onMessage: (callback) => inbound.add(callback),
+    close() {
+      inbound.clear();
+    },
+  };
+  const claims = createGoalControlClaimClient(transport);
   const server = new AgentServer({
     chatManager: manager,
     readActiveGoalFromDisk: (id) => sessions.readActiveGoal(id),
     updateActiveGoalOnDisk: (id, patch) => sessions.updateActiveGoal(id, patch)?.goal,
-    transport: {
-      send: (reply) => bridge.publishFallbackReply(JSON.stringify(reply)),
-      onMessage: (callback) => {
-        deliver = callback;
-      },
-      close() {},
-    },
+    transport,
+    claimGoalControl: claims.claim,
   });
   let workerStarts = 0;
   let ready = false;
@@ -173,16 +209,30 @@ try {
       expectedGoalId: goal.goalId,
       expectedRevision: 1,
     });
-    // The real control deadline expires while the cold worker is not ready.
-    // Expiring the response tap never cancels the command already in stdin.
+    // Release an already-buffered command after the actual Host deadline.
     assert.equal(replies.at(-1)?.ok, false, JSON.stringify(replies.at(-1)));
-    assert.match(replies.at(-1)?.message, /未确认/);
+    assert.match(replies.at(-1)?.message, /已超时，未执行/);
     assert.equal(sessions.readActiveGoal(state.sessionId).paused, true);
     assert.equal(calls, 0);
     assert.equal(waitingInput.length, 1);
     assert.equal(bridge.outboundTaps.size, 0);
     ready = true;
     for (const line of waitingInput.splice(0)) deliver(JSON.parse(line));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(calls, 0);
+    assert.equal(sessions.readActiveGoal(state.sessionId).paused, true);
+    assert.equal(sessions.readActiveGoal(state.sessionId).revision, 1);
+    await handleClientEvent(ctx, {
+      type: "goal.update",
+      sessionId: state.sessionId,
+      deviceId: "device",
+      viewerId: "viewer",
+      requestId: "resume-new",
+      paused: false,
+      expectedGoalId: goal.goalId,
+      expectedRevision: 1,
+    });
+    assert.equal(replies.at(-1)?.ok, true, JSON.stringify(replies.at(-1)));
     await modelEntered;
     assert.equal(workerStarts, 1);
     assert.equal(calls, 1);
@@ -204,6 +254,22 @@ try {
     assert.equal(replies.at(-1)?.ok, false);
     assert.equal(sessions.readActiveGoal(state.sessionId).revision, 2);
     assert.equal(bridge.outboundTaps.size, 0);
+    const clearParams = { expectedGoalId: goal.goalId, expectedRevision: 2 };
+    ready = false;
+    const revoked = workbenchGoal("workbench-revoked", "agent/goalClear", clearParams);
+    assert.equal(waitingInput.length, 1);
+    workbench.mainFrame = { isDestroyed: () => false };
+    ready = true;
+    for (const line of waitingInput.splice(0)) deliver(JSON.parse(line));
+    await revoked;
+    assert.equal(workbenchReplies.length, 1);
+    assert.equal(sessions.readActiveGoal(state.sessionId).revision, 2);
+    await workbenchGoal("workbench-stale", "agent/goalDelete", {
+      ...clearParams,
+      expectedRevision: 1,
+    });
+    assert.equal(workbenchReplies.at(-1)?.id, "workbench-stale");
+    assert.equal(workbenchReplies.at(-1)?.result?.deleted, false);
     await handleClientEvent(ctx, {
       type: "goal.clear",
       sessionId: state.sessionId,
@@ -217,6 +283,7 @@ try {
     assert.equal(replies.at(-1)?.cleared, true);
     assert.equal(sessions.readActiveGoal(state.sessionId), undefined);
   } finally {
+    claims.dispose();
     await server.close();
     await manager.closeAllAsync();
     PROVIDER_REGISTRY.clear();
@@ -228,7 +295,7 @@ try {
       workerSpawned: false,
       coldResume: true,
       staleRejected: true,
-      delayedReadyAfterTimeout: true,
+      delayedCommandRejected: true,
     }),
   );
 } finally {

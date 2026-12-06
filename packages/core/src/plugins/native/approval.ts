@@ -23,9 +23,11 @@ import { pluginMcpApprovalState, type PluginMcpApprovalState } from "../pluginMc
 import {
   approvePluginContent,
   pluginContentState,
+  pluginTreeDigest,
   type InstallRecordOptions,
 } from "../pluginTreeDigest.js";
 import type { PluginInstallEntry } from "../types.js";
+import { isNativePanelCapability, type NativePanelCapability } from "./panel-capabilities.js";
 import {
   diffNativeSurface,
   NATIVE_PLUGIN_API_VERSION,
@@ -218,6 +220,149 @@ export function approvePlugin(target: string, beforeCommit?: () => void): Plugin
   );
 }
 
+const hostCapabilityFields = {
+  notifications: "approvedNativeNotificationDigest",
+  external: "approvedNativeExternalDigest",
+  automations: "approvedNativeAutomationDigest",
+} as const;
+type FixedNativeHostCapability = keyof typeof hostCapabilityFields;
+export type NativePluginHostCapability = FixedNativeHostCapability | NativePanelCapability;
+const coreCapabilityFields = {
+  "tools.call": "approvedNativeToolCallDigest",
+  llm: "approvedNativeModelDigest",
+  "sessions.read": "approvedNativeSessionReadDigest",
+  events: "approvedNativeEventsDigest",
+  "session.inject": "approvedNativeSessionInjectionDigest",
+} as const;
+export type NativePluginCoreCapability = keyof typeof coreCapabilityFields;
+type NativeCapabilityField =
+  | (typeof hostCapabilityFields)[FixedNativeHostCapability]
+  | (typeof coreCapabilityFields)[NativePluginCoreCapability];
+
+function nativePluginCapabilityGranted(
+  installKey: string,
+  digest: string,
+  readGrant: (entry: PluginInstallEntry) => string | undefined,
+): boolean {
+  const { plugins } = readInstalledPlugins();
+  const entry = Object.hasOwn(plugins, installKey) ? plugins[installKey]?.at(-1) : undefined;
+  return (
+    !!entry &&
+    entry.contentDigest === digest &&
+    entry.approvedNativeDigest === digest &&
+    readGrant(entry) === digest &&
+    pluginContentState(entry) === "approved"
+  );
+}
+
+export function nativePluginHostCapabilityGranted(
+  installKey: string,
+  digest: string,
+  capability: NativePluginHostCapability,
+): boolean {
+  if (isNativePanelCapability(capability))
+    return nativePluginCapabilityGranted(installKey, digest, (entry) =>
+      entry.approvedNativePanelGrants?.[capability],
+    );
+  return (
+    Object.hasOwn(hostCapabilityFields, capability) &&
+    nativePluginCapabilityGranted(installKey, digest, (entry) => entry[hostCapabilityFields[capability]])
+  );
+}
+
+export function nativePluginCoreCapabilityGranted(
+  installKey: string,
+  digest: string,
+  capability: NativePluginCoreCapability,
+): boolean {
+  return (
+    Object.hasOwn(coreCapabilityFields, capability) &&
+    nativePluginCapabilityGranted(installKey, digest, (entry) => entry[coreCapabilityFields[capability]])
+  );
+}
+
+export function setNativePluginNotifications(installKey: string, grant: boolean): void {
+  setNativePluginHostCapability(installKey, "notifications", grant);
+}
+
+export function nativePluginNotificationsGranted(installKey: string, digest: string): boolean {
+  return nativePluginHostCapabilityGranted(installKey, digest, "notifications");
+}
+
+export function setNativePluginHostCapability(
+  installKey: string,
+  capability: NativePluginHostCapability,
+  grant: boolean,
+): void {
+  if (isNativePanelCapability(capability)) {
+    setNativePluginCapability(installKey, capability, undefined, "hostCapabilities", grant);
+    return;
+  }
+  if (!Object.hasOwn(hostCapabilityFields, capability)) throw new Error("Unknown Host capability");
+  setNativePluginCapability(
+    installKey,
+    capability,
+    hostCapabilityFields[capability],
+    "hostCapabilities",
+    grant,
+  );
+}
+
+export function setNativePluginCoreCapability(
+  installKey: string,
+  capability: NativePluginCoreCapability,
+  grant: boolean,
+): void {
+  if (!Object.hasOwn(coreCapabilityFields, capability)) throw new Error("Unknown Core capability");
+  setNativePluginCapability(
+    installKey,
+    capability,
+    coreCapabilityFields[capability],
+    "coreCapabilities",
+    grant,
+  );
+}
+
+function setNativePluginCapability(
+  installKey: string,
+  capability: string,
+  field: NativeCapabilityField | undefined,
+  declaration: "hostCapabilities" | "coreCapabilities",
+  grant: boolean,
+): void {
+  mutateInstalledPlugins((data) => {
+    const entry = Object.hasOwn(data.plugins, installKey)
+      ? data.plugins[installKey]?.at(-1)
+      : undefined;
+    if (!entry) throw new Error("An exact installed plugin key is required");
+    const previous = field ? entry[field] : entry.approvedNativePanelGrants?.[capability];
+    if (!grant) {
+      if (previous === undefined) return {};
+      if (field) delete entry[field];
+      else {
+        delete entry.approvedNativePanelGrants?.[capability];
+        if (!Object.keys(entry.approvedNativePanelGrants ?? {}).length)
+          delete entry.approvedNativePanelGrants;
+      }
+      return { value: data };
+    }
+    const inspection = inspectNativePlugin(installKey, entry);
+    const tree = pluginTreeDigest(entry.installPath);
+    if (
+      inspection.state !== "approved" ||
+      !inspection.manifest?.[declaration].includes(capability) ||
+      !tree.ok ||
+      tree.digest !== entry.contentDigest
+    ) {
+      throw new Error(`Approve the installed plugin declaring ${capability} before granting it`);
+    }
+    if (previous === tree.digest) return {};
+    if (field) entry[field] = tree.digest;
+    else (entry.approvedNativePanelGrants ??= {})[capability] = tree.digest;
+    return { value: data };
+  });
+}
+
 /**
  * Revoke everything executable in a plugin, the approval of the plugin itself
  * included. The approved surface is kept: it is display metadata and the
@@ -232,7 +377,19 @@ export function revokePlugin(target: string, beforeCommit?: () => void): PluginA
         for (const entry of data.plugins[installKey] ?? []) {
           let changed = revokeHookEntry(entry);
           changed = revokeMcpEntry(entry) || changed;
-          for (const field of ["approvedNativeDigest", "approvedContentDigest"] as const) {
+          for (const field of [
+            "approvedNativeDigest",
+            "approvedContentDigest",
+            "approvedNativeNotificationDigest",
+            "approvedNativeExternalDigest",
+            "approvedNativeAutomationDigest",
+            "approvedNativeToolCallDigest",
+            "approvedNativeModelDigest",
+            "approvedNativeSessionReadDigest",
+            "approvedNativeEventsDigest",
+            "approvedNativeSessionInjectionDigest",
+            "approvedNativePanelGrants",
+          ] as const) {
             if (entry[field] !== undefined) {
               delete entry[field];
               changed = true;

@@ -9,6 +9,8 @@ import { SettingsManager } from "@cjhyy/code-shell-core";
 import {
   approvePlugin,
   revokePlugin,
+  setNativePluginHostCapability,
+  setNativePluginCoreCapability,
   listNativePlugins,
   reviewNativePlugin,
   type NativePluginReview,
@@ -50,6 +52,26 @@ const USAGE = [
   "  /plugin revoke <plugin-or-install-key>",
   "  /plugin native list",
   "  /plugin native review <plugin-or-install-key>",
+  "  /plugin native grant-notifications <install-key>",
+  "  /plugin native revoke-notifications <install-key>",
+  "  /plugin native grant-external <install-key>",
+  "  /plugin native revoke-external <install-key>",
+  "  /plugin native grant-automations <install-key>",
+  "  /plugin native revoke-automations <install-key>",
+  "  /plugin native grant-panels <install-key>",
+  "  /plugin native revoke-panels <install-key>",
+  "  /plugin native grant-panel <install-key> <app-id>",
+  "  /plugin native revoke-panel <install-key> <app-id>",
+  "  /plugin native grant-tools <install-key>",
+  "  /plugin native revoke-tools <install-key>",
+  "  /plugin native grant-model <install-key>",
+  "  /plugin native revoke-model <install-key>",
+  "  /plugin native grant-sessions <install-key>",
+  "  /plugin native revoke-sessions <install-key>",
+  "  /plugin native grant-events <install-key>",
+  "  /plugin native revoke-events <install-key>",
+  "  /plugin native grant-injection <install-key>",
+  "  /plugin native revoke-injection <install-key>",
   "  /plugin hooks list",
   "  /plugin hooks diff <plugin-or-install-key>",
   "  /plugin hooks approve <plugin-or-install-key>",
@@ -260,6 +282,57 @@ export async function runPluginCommand(
 
   if (sub === "native") {
     const op = args[1] ?? "list";
+    const capabilityCommand =
+      /^(grant|revoke)-(notifications|external|automations|panels|panel|tools|model|sessions|events|injection)$/.exec(
+        op,
+      );
+    if (capabilityCommand) {
+      const installKey = args[2];
+      const appId = args[3];
+      const requiresApp = capabilityCommand[2] === "panel";
+      if (!installKey || (requiresApp && !appId))
+        return `Usage: /plugin native ${op} <install-key>${requiresApp ? " <app-id>" : ""}`;
+      try {
+        const grant = capabilityCommand[1] === "grant";
+        const capability = capabilityCommand[2] as
+          | "notifications"
+          | "external"
+          | "automations"
+          | "panels"
+          | "panel"
+          | "tools"
+          | "model"
+          | "sessions"
+          | "events"
+          | "injection";
+        let label = `desktop ${capability}`;
+        if (capability === "panel") {
+          setNativePluginHostCapability(installKey, `panel:${appId}`, grant);
+          label = `Panel App ${appId}`;
+        } else if (
+          capability === "notifications" ||
+          capability === "external" ||
+          capability === "automations" ||
+          capability === "panels"
+        ) {
+          setNativePluginHostCapability(installKey, capability, grant);
+        } else {
+          const coreGrants = {
+            tools: ["tools.call", "nested tools"],
+            model: ["llm", "model calls"],
+            sessions: ["sessions.read", "session transcript reads"],
+            events: ["events", "session lifecycle events"],
+            injection: ["session.inject", "session injection"],
+          } as const;
+          const [name, description] = coreGrants[capability];
+          setNativePluginCoreCapability(installKey, name, grant);
+          label = description;
+        }
+        return `${grant ? "Granted" : "Revoked"} ${label} for ${installKey}`;
+      } catch (error) {
+        return `Failed to ${op}: ${error instanceof Error ? error.message : String(error)}`;
+      }
+    }
     if (op === "list") {
       const plugins = listNativePlugins();
       if (plugins.length === 0) return `No installed native plugins.\n${NATIVE_HOST_NOTE}`;

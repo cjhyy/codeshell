@@ -45,6 +45,8 @@ import { assertSafeSessionId, SessionManager, sessionsRoot } from "../session/se
 import { validateSettings, type ValidatedSettings } from "../settings/schema.js";
 import { AgentServer } from "../protocol/server.js";
 import { StdioTransport } from "../protocol/transport.js";
+import { createGoalControlClaimClient } from "../protocol/goal-control-admission.js";
+import { createPluginHostAuthority } from "../plugin-runtime/host-authority.js";
 import { createNotification, Methods } from "../protocol/types.js";
 import { setCronChangedSink, setCronCreateAuthority } from "../tool-system/builtin/cron.js";
 import { setModelCatalogChangedSink } from "../tool-system/builtin/edit-model-catalog.js";
@@ -79,7 +81,7 @@ import { resolveSessionAgentConfig, resolveSessionCwd } from "./stdio-session-co
 import { hasWorkspaceHostBridge } from "./stdio-host-config.js";
 import { configureModelTracing } from "../model-traces/index.js";
 import { MEMORY_CLOSURE_IDLE_MS } from "../services/memory-closure.js";
-import { registerOpenRouterCatalogCache } from "../data/openrouter-sync.js";
+import { registerOpenRouterCatalogCache } from "../utils/openrouter-sync.js";
 import { codeShellHome } from "../utils/paths.js";
 
 /**
@@ -126,11 +128,13 @@ const documentParserExecutable = documentRuntimeRoot
 // Start serving protocol methods with the host modules. Session Engines wait for
 // the approved declarations on their first open and capture one immutable generation.
 const hostModules = await loadConfiguredAgentModules();
+let pluginHost: ReturnType<typeof createPluginHostAuthority> | undefined;
 const nativePlugins = nativePluginsRequested()
   ? await startWorkerNativePlugins({
       hostKind: "desktop",
       modules: hostModules,
       deferInitial: true,
+      callHost: (input) => pluginHost?.send(input) ?? Promise.reject(new Error("NOT_SUPPORTED")),
     })
   : undefined;
 const composition =
@@ -416,6 +420,10 @@ nativePlugins?.bindSessions(
         ? {
             cwd: engine.getConfig().cwd,
             disabledPlugins: () => engine.getEffectiveDisabledLists().disabledPlugins,
+            durable: () => {
+              const state = engine.getSessionManager().readSessionState(sessionId);
+              return Boolean(state && !state.ephemeral);
+            },
           }
         : undefined;
     },
@@ -450,6 +458,8 @@ cronScheduler.loadJobs();
 registerOpenRouterCatalogCache(join(codeShellHome(), "cache", "openrouter-models.json"));
 
 const stdioTransport = new StdioTransport(process.stdin, process.stdout);
+const goalControlClaims = createGoalControlClaimClient(stdioTransport);
+if (nativePlugins) pluginHost = createPluginHostAuthority(stdioTransport);
 if (process.env.CODE_SHELL_NOTIFY_SESSION_INDEX === "1") {
   observeBackgroundWorkChange((change) =>
     stdioTransport.send(createNotification("host/backgroundWorkChanged", { ...change })),
@@ -518,6 +528,7 @@ const goalDiskReader = new SessionManager(
 const agentServer = new AgentServer({
   chatManager,
   transport: stdioTransport,
+  claimGoalControl: goalControlClaims.claim,
   composition,
   workspaceBridge: workspaceBridgeEnabled,
   panelBridge: true,
@@ -548,6 +559,8 @@ installGracefulShutdown(
     async close() {
       // Release outstanding Main roundtrips before awaiting active Engine runs.
       requestSigner?.dispose?.();
+      goalControlClaims.dispose();
+      pluginHost?.close();
       try {
         await agentServer.close();
       } finally {

@@ -201,14 +201,14 @@ export function registerBrowserSessionIpc(deps: BrowserSessionIpcDeps) {
   ipcMain.handle(
     "browser-runtime:takeover",
     async (event, rawSessionId: unknown, id: unknown, action: unknown) => {
-      const { sessionId } = await prepareRendererBrowserSession(event, rawSessionId);
+      const access = await prepareRendererBrowserSession(event, rawSessionId);
       if (
         typeof id !== "string" ||
         id.length !== 36 ||
         (action !== "status" && action !== "open" && action !== "return")
       )
         throw new Error("Invalid browser handoff action.");
-      return browserTakeovers.present(sessionId, id, action);
+      return browserTakeovers.present(access.sessionId, id, action, () => access.assertCurrent());
     },
   );
 

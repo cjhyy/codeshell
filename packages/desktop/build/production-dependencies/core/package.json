@@ -22,6 +22,7 @@
     "pdfjs-dist": "6.4.299"
   },
   "overrides": {
+    "builder-util-runtime": "9.7.1",
     "react": "19.2.6",
     "proxy-addr": "2.0.8",
     "tar": "8.1.2"

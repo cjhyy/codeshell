@@ -57,6 +57,7 @@ export function createDesktopWebService(options: {
   /** The project a workspace's Panels bind to; native binds every project root at its primary. */
   resolvePanelProjectPath?: (cwd: string) => string;
   getBridge: () => AgentBridge | null;
+  removeSession?: (sessionId: string) => Promise<void>;
   remoteLink?: () => RemoteLinkConfiguration | undefined;
   captureRemoteAuthority?: CaptureLinkAccountAccess;
   resolveWorkspace: (input: string | undefined, deviceId: string) => Promise<string | undefined>;
@@ -68,6 +69,7 @@ export function createDesktopWebService(options: {
   phoneFeature?: () => AccountFeatureView;
 }) {
   const panelProjectPath = options.resolvePanelProjectPath ?? resolvePanelAppBindingProjectPath;
+  const removeSession = options.removeSession;
   const contexts = new WeakMap<IncomingMessage, DesktopWebRequestContext>();
   const links = new Map<string, { handler: ReturnType<typeof createLinkHttp>; active: number }>();
   const panels = new Map<string, { handler: ReturnType<typeof createPanelHttp>; active: number }>();
@@ -93,6 +95,9 @@ export function createDesktopWebService(options: {
     }),
     withConfigurationMutation: withMutation,
     isRunning: (id) => options.getBridge()?.isSessionRunning(id) ?? false,
+    removeSession: removeSession
+      ? (id, withCurrent) => withCurrent(() => removeSession(id))
+      : undefined,
     onSessionsChanged: options.onSessionsChanged,
     accountComputers: () => {
       const relay = options.relayStatus?.();

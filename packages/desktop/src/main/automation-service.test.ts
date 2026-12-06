@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach } from "bun:test";
 import { CronScheduler } from "@cjhyy/code-shell-core/internal";
+import { runNativePluginAutomation } from "./native-plugin-automations.js";
 import {
   reloadAutomations,
   setAutomationScheduler,
@@ -56,6 +57,97 @@ beforeEach(() => {
 });
 
 describe("automation-service", () => {
+  test("native plugin automation derives its workspace and rechecks authority before writing", async () => {
+    try {
+      await createAutomation({
+        name: "Different project",
+        schedule: "1h",
+        prompt: "Other private prompt",
+        authoritySessionId: "session-secondary",
+      });
+      const input = {
+        name: "Plugin task",
+        schedule: "1h",
+        prompt: "Review the fixtures",
+        continueInSession: true,
+      };
+      const job = await runNativePluginAutomation(
+        "session-job-hunt",
+        { method: "create", input },
+        () => {},
+        authorityDeps,
+      );
+      expect(job).toMatchObject({ name: input.name, schedule: "1h" });
+      expect(job).not.toHaveProperty("prompt");
+      expect(listAutomations().find((item) => item.name === input.name)).toMatchObject({
+        projectId: "project-1",
+        rootId: "root-primary",
+        resumeSessionId: "session-job-hunt",
+        permissionLevel: "read-only",
+      });
+      expect(
+        await runNativePluginAutomation(
+          "session-job-hunt",
+          { method: "list" },
+          () => {},
+          authorityDeps,
+        ),
+      ).toEqual([job]);
+      let authorized = true;
+      await expect(
+        runNativePluginAutomation(
+          "session-job-hunt",
+          { method: "create", input },
+          () => {
+            if (!authorized) throw new Error("PERMISSION_DENIED");
+          },
+          {
+            ...authorityDeps,
+            resolveSessionAuthority: async (id) => {
+              const session = await authorityDeps.resolveSessionAuthority(id);
+              authorized = false;
+              return session;
+            },
+          },
+        ),
+      ).rejects.toThrow("PERMISSION_DENIED");
+      expect(listAutomations()).toHaveLength(2);
+    } finally {
+      sched.stopAll();
+    }
+  });
+
+  test("native standalone jobs in a no-repo Session stay discoverable and a repeated receipt creates once", async () => {
+    try {
+      const active = "session-no-repo";
+      const input = { name: "Workspace-free fixture", schedule: "1h", prompt: "Inspect fixtures" };
+      const create = () =>
+        runNativePluginAutomation(
+          active,
+          { method: "create", input },
+          () => {},
+          authorityDeps,
+          "same-fixture-receipt",
+        );
+      const first = await create();
+      expect(await create()).toEqual(first);
+      expect(
+        await runNativePluginAutomation(active, { method: "list" }, () => {}, authorityDeps),
+      ).toEqual([first]);
+      expect(
+        await runNativePluginAutomation(
+          "session-job-hunt",
+          { method: "list" },
+          () => {},
+          authorityDeps,
+        ),
+      ).toEqual([]);
+      expect(listAutomations()).toHaveLength(1);
+    } finally {
+      sched.stopAll();
+    }
+  });
+
   test("listAutomations returns [] when no scheduler is set", () => {
     setAutomationScheduler(null);
     expect(listAutomations()).toEqual([]);

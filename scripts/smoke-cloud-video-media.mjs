@@ -26,7 +26,14 @@ function audioFixture() {
 }
 
 /** Exercise the installed source-monitor UI and observe its actual media element. */
-export async function verifyCloudSourcePlayback({ frame, assetId, kind, until }) {
+export async function verifyCloudSourcePlayback({
+  frame,
+  assetId,
+  kind,
+  until,
+  setStep = () => {},
+  step = "video-source-playback",
+}) {
   await frame.evaluate(() => {
     const original = HTMLMediaElement.prototype.play;
     window.__cloudSourcePlayback = { original, media: undefined };
@@ -36,9 +43,14 @@ export async function verifyCloudSourcePlayback({ frame, assetId, kind, until })
     };
   });
   try {
+    setStep(`${step}-select`);
     await frame.locator('#studio .rail [data-tab="media"]').click();
-    await frame.locator(`[data-preview-asset="${assetId}"]`).click();
-    await frame.locator('[data-action="play"]').first().click();
+    const asset = `[data-preview-asset="${assetId}"]`;
+    await frame.locator(`${asset} .asset-thumbnail`).click();
+    await frame.locator(`${asset}.is-previewing`).waitFor({ state: "visible" });
+    setStep(`${step}-activate`);
+    await frame.locator('.transport [data-action="play"]').click();
+    setStep(`${step}-observe`);
     await until(() =>
       frame.evaluate((kind) => {
         const media = window.__cloudSourcePlayback.media;
@@ -80,7 +92,81 @@ export async function verifyCloudSourcePlayback({ frame, assetId, kind, until })
   }
 }
 
-export async function verifyCloudVideoMedia({ page, frame, call, readDocument, until }) {
+export async function reopenCloudVideoPanel(page) {
+  await page.getByRole("button", { name: "返回面板", exact: true }).click();
+  await page
+    .locator(".panels-card")
+    .filter({ has: page.locator("small", { hasText: /^video-studio$/ }) })
+    .getByRole("button", { name: "打开面板", exact: true })
+    .click();
+  const iframe = page.locator("iframe.panel-host-frame");
+  await iframe.waitFor();
+  const frame = await (await iframe.elementHandle()).contentFrame();
+  await frame.locator("#editor-workspace").waitFor({ timeout: 150000 });
+  return {
+    frame,
+    call: (method, params = {}) =>
+      frame.evaluate(({ method, params }) => window.codeshellPanel.call(method, params), {
+        method,
+        params,
+      }),
+  };
+}
+
+export async function openCloudVideoResult({ page, frame, rendered, setStep }) {
+  const result = rendered.result?.result ?? rendered.result;
+  const assetId = result.video.id;
+  assert.match(assetId, /^asset-[a-f0-9]{64}$/);
+  const preview = page.locator('section.panel-host-preview[aria-label="文件预览"]').filter({
+    has: page.locator(`video[src$="/resources/${assetId}"],video[src*="/resources/${assetId}?"]`),
+  });
+  const openResult = async (prefix) => {
+    if (await preview.isVisible()) return;
+    setStep(`${prefix}-activate`);
+    const button = frame
+      .locator(`[data-job-id="${rendered.id}"]`)
+      .getByRole("button", { name: "预览与保存", exact: true });
+    let finished = false;
+    let activationError;
+    // The iframe click can time out after its handler opens the parent route.
+    // Treat the exact video appearing as the proof on either binding, without
+    // first waiting for the child-frame action to finish.
+    void button.click({ timeout: 30_000, noWaitAfter: true }).then(
+      () => {
+        if (!finished) setStep(`${prefix}-visible`);
+      },
+      (error) => {
+        activationError = error;
+      },
+    );
+    try {
+      await preview.waitFor({ state: "visible", timeout: 30_000 });
+    } catch (error) {
+      if (!(await preview.isVisible())) throw activationError ?? error;
+    } finally {
+      finished = true;
+    }
+  };
+  try {
+    await openResult("video-media-preview");
+  } catch (error) {
+    if (error?.name !== "TimeoutError") throw error;
+    setStep("video-media-preview-reopen");
+    const reopened = await reopenCloudVideoPanel(page);
+    frame = reopened.frame;
+    setStep("video-media-preview-recover-job");
+    const recovered = await reopened.call("tasks.get", { id: rendered.id });
+    assert.equal(recovered.id, rendered.id);
+    assert.equal(recovered.status, "succeeded");
+    assert.deepEqual(recovered.result, rendered.result);
+    await frame.locator(".editor-export-jobs-trigger").click({ timeout: 30_000 });
+    await openResult("video-media-preview-recovered");
+    console.log("PASS: reopened the same verified cloud Video render using a fresh Panel binding");
+  }
+  return { frame, preview };
+}
+
+export async function verifyCloudVideoMedia({ page, frame, call, readDocument, until, setStep }) {
   const original = audioFixture();
   await frame.locator("[data-editor-media-input]").setInputFiles({
     name: "cloud-source.wav",
@@ -114,7 +200,15 @@ export async function verifyCloudVideoMedia({ page, frame, call, readDocument, u
   console.log(
     "PASS: cloud Video imports actual WAV bytes and persists native-inspected source metadata",
   );
-  await verifyCloudSourcePlayback({ frame, assetId: asset.id, kind: "audio", until });
+  await verifyCloudSourcePlayback({
+    frame,
+    assetId: asset.id,
+    kind: "audio",
+    until,
+    setStep,
+    step: "video-media-audio-playback",
+  });
+  setStep("video-media-render");
   await frame.locator(`[data-add-asset="${asset.id}"]`).click();
   await frame.locator('[data-action="export"]').first().click();
   const dialog = frame.locator("#editor-workspace .ew-dialog[open]");
@@ -156,10 +250,10 @@ export async function verifyCloudVideoMedia({ page, frame, call, readDocument, u
   const result = rendered.result?.result ?? rendered.result;
   assert.equal(result.verified, true);
   assert.match(result.video.id, /^asset-[a-f0-9]{64}$/);
-  const row = frame.locator(`[data-job-id="${rendered.id}"]`);
-  await row.getByRole("button", { name: "预览与保存", exact: true }).click();
-  const preview = page.getByRole("region", { name: "文件预览", exact: true });
-  await preview.waitFor();
+  const opened = await openCloudVideoResult({ page, frame, rendered, setStep });
+  const { preview } = opened;
+  frame = opened.frame;
+  setStep("video-media-delivery");
   await until(() =>
     preview
       .locator("video")
@@ -167,13 +261,20 @@ export async function verifyCloudVideoMedia({ page, frame, call, readDocument, u
         (video) => video.readyState >= 1 && video.videoWidth === 320 && video.videoHeight === 180,
       ),
   );
-  const pending = page.waitForEvent("download");
-  await preview.getByRole("link", { name: "保存到此设备", exact: true }).click();
-  const saved = await readFile(await (await pending).path());
+  setStep("video-media-save");
+  const [download] = await Promise.all([
+    page.waitForEvent("download", { timeout: 30_000 }),
+    preview
+      .locator("a[download]")
+      .filter({ hasText: /^保存到此设备$/ })
+      .click({ timeout: 30_000 }),
+  ]);
+  const saved = await readFile(await download.path());
   assert.equal(`asset-${createHash("sha256").update(saved).digest("hex")}`, result.video.id);
   console.log(
     "PASS: cloud Video renders actual MP4, decodes the preview and saves exact verified output bytes",
   );
+  setStep("video-media-import-render");
   // Re-import the actual output, then play it in the editor (not the outer workbench viewer).
   await page.getByRole("button", { name: "关闭预览", exact: true }).click();
   await frame.locator("[data-editor-media-input]").setInputFiles({

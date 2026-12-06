@@ -303,7 +303,7 @@ describe("AgentBridge host reservation maps", () => {
   });
 });
 
-test("actual mobile ingress clears offline and observes delayed cold resume after timeout", () => {
+  test("native ingress fences offline and buffered Goal controls with the current authority", () => {
   const directory = mkdtempSync(join(tmpdir(), "offline-goal-child-"));
   try {
     const child = spawnSync(
@@ -321,7 +321,7 @@ test("actual mobile ingress clears offline and observes delayed cold resume afte
       workerSpawned: false,
       coldResume: true,
       staleRejected: true,
-      delayedReadyAfterTimeout: true,
+      delayedCommandRejected: true,
     });
   } finally {
     rmSync(directory, { recursive: true, force: true });

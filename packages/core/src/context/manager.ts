@@ -49,6 +49,7 @@ import {
   decideRewriteBatch,
   diffRewrittenMessages,
   type ExternalRewritePlanner,
+  isPromptCacheWarm,
   notePromptCacheRequest,
   planRewriteBatch,
   promptCacheLastRequestAt,
@@ -171,6 +172,8 @@ export class ContextManager {
   private lastActualAtMessageCount: number | undefined;
   /** Heuristic token estimate for the same messages as lastActualTokens. */
   private lastActualAnchorEstimate: number | undefined;
+  private lastActualToolSchemaDigest?: string;
+  private currentToolSchemaDigest?: string;
   private lastActualRecordedAt: number | undefined;
   private lastActualProvider: string | undefined;
   private lastActualModel: string | undefined;
@@ -178,6 +181,7 @@ export class ContextManager {
   private transcriptPath: string | undefined;
   /** Cache-warmth key for a session without a transcript path (see rewrite-gate.ts). */
   private sessionWarmthKey: string | undefined;
+  private promptCacheRoute: string | undefined;
   private promptPrefixScope: string | undefined;
   /** Notified whenever any compaction tier fires, including microcompact. */
   private onCompact: OnCompactFn | undefined;
@@ -223,12 +227,7 @@ export class ContextManager {
   recordNotesCompaction(beforeMessages: Message[], afterMessages: Message[]): void {
     const before = this.estimateTokensHybrid(beforeMessages);
     this.lastSummary = undefined;
-    this.lastActualTokens = undefined;
-    this.lastActualAtMessageCount = undefined;
-    this.lastActualAnchorEstimate = undefined;
-    this.lastActualRecordedAt = undefined;
-    this.lastActualProvider = undefined;
-    this.lastActualModel = undefined;
+    this.clearActualUsageAnchor();
     this.suppressNoOpMicroSummaryUntilCompact = false;
     this.reportCompact({
       strategy: "notes",
@@ -236,6 +235,27 @@ export class ContextManager {
       after: estimateTokens(afterMessages),
       historyChanged: true,
     });
+  }
+
+  /** Calibrated usage belongs to the wire schema the provider saw. */
+  setRequestToolSchemaDigest(digest: string): boolean {
+    this.currentToolSchemaDigest = digest;
+    if (!this.lastActualToolSchemaDigest || this.lastActualToolSchemaDigest === digest) {
+      if (this.lastActualTokens !== undefined) this.lastActualToolSchemaDigest = digest;
+      return false;
+    }
+    this.clearActualUsageAnchor();
+    return true;
+  }
+
+  private clearActualUsageAnchor(): void {
+    this.lastActualTokens = undefined;
+    this.lastActualAtMessageCount = undefined;
+    this.lastActualAnchorEstimate = undefined;
+    this.lastActualRecordedAt = undefined;
+    this.lastActualProvider = undefined;
+    this.lastActualModel = undefined;
+    this.lastActualToolSchemaDigest = undefined;
   }
 
   /**
@@ -253,6 +273,7 @@ export class ContextManager {
       messageCount,
       ...(estimateAtAnchor !== undefined ? { estimateAtAnchor } : {}),
       recordedAt: Date.now(),
+      toolSchemaDigest: this.currentToolSchemaDigest,
     });
   }
 
@@ -270,12 +291,25 @@ export class ContextManager {
       return undefined;
     }
 
+    const schemaDigest =
+      typeof anchor.toolSchemaDigest === "string" && /^[0-9a-f]{64}$/.test(anchor.toolSchemaDigest)
+        ? anchor.toolSchemaDigest
+        : undefined;
+    if (
+      schemaDigest &&
+      this.currentToolSchemaDigest &&
+      schemaDigest !== this.currentToolSchemaDigest
+    ) {
+      return undefined;
+    }
+
     this.lastActualTokens = anchor.promptTokens;
     this.lastActualAtMessageCount = anchor.messageCount;
     this.lastActualAnchorEstimate = anchor.estimateAtAnchor;
     this.lastActualRecordedAt = positiveFinite(anchor.recordedAt) ? anchor.recordedAt : Date.now();
     this.lastActualProvider = anchor.provider;
     this.lastActualModel = anchor.model;
+    this.lastActualToolSchemaDigest = schemaDigest ?? this.currentToolSchemaDigest;
 
     return this.getActualUsageAnchor();
   }
@@ -297,6 +331,9 @@ export class ContextManager {
       recordedAt: this.lastActualRecordedAt,
       ...(this.lastActualProvider ? { provider: this.lastActualProvider } : {}),
       ...(this.lastActualModel ? { model: this.lastActualModel } : {}),
+      ...(this.lastActualToolSchemaDigest
+        ? { toolSchemaDigest: this.lastActualToolSchemaDigest }
+        : {}),
     };
   }
 
@@ -442,9 +479,22 @@ export class ContextManager {
     this.publishLocalWarmth();
   }
 
-  /** Key under which this session's cache warmth is shared across instances. */
+  /** Restore a successful primary request stamp validated for this run's route. */
+  setPromptCacheRoute(route: string, lastRequestAt?: number): void {
+    if (this.promptCacheRoute !== route) this.localLastRequestAt = undefined;
+    this.promptCacheRoute = route;
+    if (lastRequestAt === undefined || !Number.isSafeInteger(lastRequestAt) || lastRequestAt < 0)
+      return;
+    if (isPromptCacheWarm(lastRequestAt, this.now(), this.config.promptCacheTtlMs))
+      this.noteModelRequestCompleted(lastRequestAt);
+  }
+
+  /** Key under which this session and provider route share warmth across instances. */
   private warmthKey(): string | undefined {
-    return this.transcriptPath ?? this.sessionWarmthKey;
+    const key = this.transcriptPath ?? this.sessionWarmthKey;
+    return key === undefined || this.promptCacheRoute === undefined
+      ? key
+      : JSON.stringify([key, this.promptCacheRoute]);
   }
 
   private publishLocalWarmth(): void {
@@ -478,6 +528,23 @@ export class ContextManager {
 
   private now(): number {
     return this.config.now?.() ?? Date.now();
+  }
+
+  private lastPromptCacheRequestAt(): number | undefined {
+    const key = this.warmthKey();
+    const shared = key === undefined ? undefined : promptCacheLastRequestAt(key);
+    const local = this.localLastRequestAt;
+    return shared === undefined || local === undefined
+      ? (shared ?? local)
+      : Math.max(shared, local);
+  }
+
+  isPromptCacheWarm(): boolean {
+    return isPromptCacheWarm(
+      this.lastPromptCacheRequestAt(),
+      this.now(),
+      this.config.promptCacheTtlMs,
+    );
   }
 
   /**
@@ -520,14 +587,9 @@ export class ContextManager {
         ? (plan.firstChangedIndex ?? externalDiff?.firstChangedIndex)
         : Math.min(plan.firstChangedIndex, externalDiff.firstChangedIndex);
 
-    const warmthKey = this.warmthKey();
-    const shared = warmthKey === undefined ? undefined : promptCacheLastRequestAt(warmthKey);
     const reason = decideRewriteBatch({
       now: this.now(),
-      lastRequestAt:
-        shared === undefined || this.localLastRequestAt === undefined
-          ? (shared ?? this.localLastRequestAt)
-          : Math.max(shared, this.localLastRequestAt),
+      lastRequestAt: this.lastPromptCacheRequestAt(),
       promptCacheTtlMs: this.config.promptCacheTtlMs,
       pendingSavedTokens: savedTokens,
       totalTokens: baseTokens,

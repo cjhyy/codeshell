@@ -32,7 +32,21 @@ export const EFFECT_CLEANUP_MS = 1_500;
 /** Events whose handler may ask to fail closed when the plugin cannot answer. */
 export const DENY_ON_ERROR_EVENTS = ["pre_tool_use", "on_permission_check"] as const;
 
-export type PluginInvocationKind = "hook" | "tool" | "context";
+export type PluginInvocationKind = "hook" | "tool" | "context" | "event";
+export type PluginHostCapability = keyof import("../plugin-sdk.js").PluginHostCapabilities;
+export const pluginCoreCapabilities = [
+  "tools.call",
+  "llm",
+  "sessions.read",
+  "events",
+  "session.inject",
+] as const;
+export type PluginCoreCapability = (typeof pluginCoreCapabilities)[number];
+export const pluginSessionEventKinds = [
+  "turn.start",
+  "turn.end",
+  "session.close",
+] as const satisfies readonly import("../plugin-sdk.js").PluginSessionEventKind[];
 
 export interface NativeHookDeclaration {
   event: string;
@@ -82,6 +96,7 @@ export interface NativeDeclarations {
   promptSections: Array<{ name: string; text: string }>;
   context: Array<{ name: string }>;
   background: boolean;
+  events?: import("../plugin-sdk.js").PluginSessionEventKind[];
 }
 
 export interface PluginProcessInit {
@@ -89,15 +104,35 @@ export interface PluginProcessInit {
   protocol: number;
   apiVersion: number;
   plugin: { name: string; installKey: string; root: string; main: string; dataDir: string };
-  host: { kind: string };
+  host: { kind: string; capabilities?: PluginHostCapability[] };
+  coreCapabilities?: PluginCoreCapability[];
 }
 
 export type WorkerToPluginMessage =
   | PluginProcessInit
-  | { t: "invoke"; id: number; kind: PluginInvocationKind; name: string; payload: unknown }
+  | {
+      t: "invoke";
+      id: number;
+      kind: PluginInvocationKind;
+      name: string;
+      payload: unknown;
+      capabilities?: PluginHostCapability[];
+      coreCapabilities?: PluginCoreCapability[];
+    }
   | { t: "cancel"; id: number }
-  | { t: "background"; run: boolean }
-  | { t: "ping"; id: number };
+  | {
+      t: "background";
+      run: boolean;
+      capabilities?: PluginHostCapability[];
+      coreCapabilities?: PluginCoreCapability[];
+    }
+  | {
+      t: "ping";
+      id: number;
+      capabilities?: PluginHostCapability[];
+      coreCapabilities?: PluginCoreCapability[];
+    }
+  | { t: "host-call-result" | "core-call-result"; id: number; error?: string; result?: unknown };
 
 export interface PluginErrorPayload {
   code: string;
@@ -110,6 +145,21 @@ export type PluginToWorkerMessage =
   | { t: "result"; id: number; ok: true; value: unknown }
   | { t: "result"; id: number; ok: false; error: PluginErrorPayload }
   | { t: "pong"; id: number }
+  | {
+      t: "host-call";
+      id: number;
+      invocationId?: number;
+      capability: PluginHostCapability;
+      method: string;
+      input: unknown;
+    }
+  | {
+      t: "core-call";
+      id: number;
+      invocationId?: number;
+      capability: PluginCoreCapability;
+      input: unknown;
+    }
   | { t: "log"; level: "debug" | "info" | "warn" | "error"; message: string }
   /** Answers `background` with `run: false` once every cleanup has run. */
   | { t: "background-stopped" };

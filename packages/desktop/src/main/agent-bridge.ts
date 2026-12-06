@@ -60,20 +60,16 @@ import {
 } from "./main-output-publisher.js";
 import { WorkerSteerReadiness, type HostWorkerRequestOptions } from "./worker-steer-readiness.js";
 import { WorkerRunOwnership } from "./worker-run-ownership.js";
-import { createRequire } from "node:module";
 import { resolveNoRepoCwd } from "./no-repo-cwd.js";
 export { resolveNoRepoCwd } from "./no-repo-cwd.js";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
-import { app, BrowserWindow, ipcMain } from "electron";
-import { desktopManagedRuntimeRoot } from "./managed-runtime-service.js";
+import { BrowserWindow, ipcMain } from "electron";
+import { buildDesktopWorkerEnvironment, desktopWorkerEntry } from "./desktop-worker-environment.js";
 import { dlog } from "./desktop-logger.js";
+import { createNativePluginHostCapabilities } from "./native-plugin-host-capabilities.js";
 import {
-  hostMcpServersEnv,
   observeComputerUseRunControl,
   observeComputerUseRunEvent,
 } from "./computer-use/service.js";
-import { composeWorkerModuleEnv, readUserFeatureFlags } from "./capability-modules-env.js";
 import { ChildBrowserWorkerLifetime } from "./browser-runtime/child-browser-lifetime.js";
 import { consumeSessionIndexNotification } from "./desktop-host/session-index-changes.js";
 import { parseWorkerLine, type ParsedWorkerLine } from "./worker-line.js";
@@ -156,6 +152,11 @@ import {
   registerSessionBucket,
 } from "./browser-driver/active-guest.js";
 import { buildNoChildFallbackReply, goalResumeSessionId } from "./agent-bridge-fallback.js";
+import {
+  bindGoalControlWorker,
+  claimColdGoalControl,
+  handleGoalControlClaim,
+} from "./goal-control-admission.js";
 import { QuickChatForkRouter, type QuickChatForkLifecycle } from "./quick-chat-fork-router.js";
 import {
   forgetHostSessionMaps,
@@ -231,17 +232,6 @@ function describePanelFailure(result: AgentPanelHostResult): string {
 export type { QuickChatForkLifecycle } from "./quick-chat-fork-router.js";
 
 type WorkerAutomationCreate = (input: Record<string, unknown>) => Promise<Record<string, unknown>>;
-
-const require = createRequire(import.meta.url);
-const agentEntry = require.resolve("@cjhyy/code-shell-core/bin/agent-server-stdio");
-// Resolve host-owned AgentModules from the desktop package before spawning the
-// worker. In a workspace install Node dereferences the coding/core symlinks, so
-// a dynamic import performed from packages/core cannot see dependencies that
-// are linked only under packages/desktop/node_modules (Pet is one of them).
-// Passing absolute import URLs keeps development and packaged resolution
-// identical; the worker's loader fails loud on a missing module.
-const codingModule = import.meta.resolve("@cjhyy/code-shell-capability-coding");
-const petCapabilityModule = import.meta.resolve("@cjhyy/code-shell-pet/capability");
 
 function normalizeCredentialResolveParams(params: Record<string, unknown> | undefined): {
   cwd?: string;
@@ -463,6 +453,10 @@ export class AgentBridge implements PetStateBridge {
     panel: (line, parsedLine) => this.maybeHandlePanelAction(line, parsedLine),
     hostAction: (line, parsedLine) => this.maybeHandleHostAction(line, parsedLine),
     automation: (line, parsedLine) => this.maybeHandleAutomationAuthorityMessage(line, parsedLine),
+    pluginCapability: createNativePluginHostCapabilities(
+      (line) => this.core.sendLine(line),
+      () => this.workerGeneration(),
+    ),
     sendLine: (line) => this.core.sendLine(line),
   });
 
@@ -490,38 +484,10 @@ export class AgentBridge implements PetStateBridge {
     private readonly onCronChanged: () => void | Promise<void> = reloadAutomations,
   ) {
     this.panelHostWindowRoutes = new PanelHostWindowRoutes(onSessionPanelOwnerChanged);
-    dlog("bridge", "ctor", { agentEntry, execPath: process.execPath });
+    dlog("bridge", "ctor", { agentEntry: desktopWorkerEntry, execPath: process.execPath });
     this.core = createDriver({
-      entryPath: agentEntry,
-      buildEnv: () => ({
-        ...process.env,
-        CODE_SHELL_REMOTE_LINK_CLIENT_SECRET: undefined,
-        CODE_SHELL_DOCUMENT_RUNTIME_ROOT: desktopManagedRuntimeRoot({
-          isPackaged: app.isPackaged,
-          resourcesPath: process.resourcesPath,
-          appPath: app.getAppPath(),
-        }),
-        ELECTRON_RUN_AS_NODE: "1",
-        CODESHELL_AGENT_STDIO: "1",
-        CODE_SHELL_NOTIFY_SESSION_INDEX: "1",
-        CODE_SHELL_CREDENTIAL_ACCESS: "host",
-        CODE_SHELL_MODEL_REQUEST_SIGNING: "host",
-        CODE_SHELL_OPERATION_BATCH_ACCESS: "host",
-        // This bridge handles workspace switches and authoritative Session runs.
-        CODE_SHELL_WORKSPACE_ACCESS: "host",
-        ...composeWorkerModuleEnv(
-          {
-            coding: codingModule,
-            pet: petCapabilityModule,
-            links: pathToFileURL(join(app.getAppPath(), "out/main/link-provider-module.mjs")).href,
-          },
-          readUserFeatureFlags(resolveNoRepoCwd()),
-          () => import.meta.resolve("@cjhyy/code-shell-capability-optimization-lab/capability"),
-        ),
-        // Host-owned MCP servers (Computer Use spike). Always set, so an
-        // inherited shell value is cleared when the spike is off.
-        CODE_SHELL_HOST_MCP_SERVERS: hostMcpServersEnv(),
-      }),
+      entryPath: desktopWorkerEntry,
+      buildEnv: buildDesktopWorkerEnvironment,
       fallbackCwd: resolveNoRepoCwd,
       log: (event, data) => dlog("bridge", event, data),
       dispatchInput: (generation, line, send) =>
@@ -642,6 +608,13 @@ export class AgentBridge implements PetStateBridge {
     const message = parsedLine.message as
       | { method?: unknown; params?: unknown; id?: unknown }
       | undefined;
+    if (
+      message?.method === "desktop/goalControlClaim" &&
+      handleGoalControlClaim(this, message, this.workerGeneration(), (reply) =>
+        this.core.sendLine(reply),
+      )
+    )
+      return;
     if (this.steerReadiness.consume(message)) return;
     if (consumeWorkerPerfLine(message)) return;
     if (message?.method === "host/backgroundWorkChanged") {
@@ -1074,6 +1047,8 @@ export class AgentBridge implements PetStateBridge {
     }
     const resumeId = goalResumeSessionId(parsed);
     if (resumeId) this.core.ensureWorker(this.sessionsForFallback().readSessionMainRoot(resumeId));
+    if (parsed.method === "agent/admittedGoalControl")
+      bindGoalControlWorker(this, parsed, this.workerGeneration());
     return { line: outLine, method: parsed.method };
   }
 
@@ -1098,18 +1073,22 @@ export class AgentBridge implements PetStateBridge {
     );
     if (!window) throw new Error("Workbench window was closed");
     const { method, params } = request;
-    for (const id of [params.sessionId, params.sourceSessionId, params.targetSessionId]) {
-      if (typeof id !== "string") continue;
-      const owner = this.panelOwnerWebContentsId(id);
-      if (owner !== undefined && owner !== window.webContents.id)
-        throw new Error("Session is owned by another window");
-    }
+    const assertSessionOwner = () => {
+      assertCurrent();
+      for (const id of [params.sessionId, params.sourceSessionId, params.targetSessionId]) {
+        if (typeof id !== "string") continue;
+        const owner = this.panelOwnerWebContentsId(id);
+        if (owner !== undefined && owner !== window.webContents.id)
+          throw new Error("Session is owned by another window");
+      }
+    };
+    assertSessionOwner();
     const line = JSON.stringify({ jsonrpc: "2.0", id: request.id, method, params });
     return new Promise((resolve, reject) => {
       try {
         this.handleRendererCommand(window.webContents, line, {
           facts: {},
-          assertCurrent,
+          assertCurrent: assertSessionOwner,
           reply: resolve,
         }).catch(reject);
       } catch (error) {
@@ -1129,6 +1108,7 @@ export class AgentBridge implements PetStateBridge {
         claimSessionPanelOwner: (id, owner) => this.claimSessionPanelOwner(id, owner),
         core: this.core,
         externalGoalRpcHandler: this.externalGoalRpcHandler,
+        goalControlOwner: this,
         handleAgentRunMetadata: (p) => this.handleAgentRunMetadata(p),
         publishFallbackReply: (l) => this.publishFallbackReply(l),
         quickChatForkLifecycle: this.quickChatForkLifecycle,
@@ -1809,6 +1789,7 @@ export class AgentBridge implements PetStateBridge {
             panelId: parsed.panelId,
             toolName: parsed.toolName,
             arguments: parsed.arguments,
+            ...(parsed.nativePlugin ? { nativePlugin: parsed.nativePlugin } : {}),
           });
         }
       }
@@ -2518,7 +2499,9 @@ export class AgentBridge implements PetStateBridge {
       this.core.injectWorkerMessage(line, meta);
       if (!this.core.canSend() && parsed.id !== undefined) {
         this.webConfiguration.settleRun(parsed.id);
-        const fallback = buildNoChildFallbackReply(parsed, this.sessionsForFallback());
+        const fallback = buildNoChildFallbackReply(parsed, this.sessionsForFallback(), () =>
+          claimColdGoalControl(this, parsed, this.workerGeneration()),
+        );
         if (fallback !== null) this.publishFallbackReply(fallback);
       }
     } catch (error) {

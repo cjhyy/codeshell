@@ -1,14 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import {
-  existsSync,
-  linkSync,
-  opendirSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-  type Dir,
-} from "node:fs";
+import { existsSync, opendirSync, type Dir } from "node:fs";
 import { join, resolve } from "node:path";
+import { writeFileAtomic } from "../utils/file-mutex.js";
 import type { StorageDatabase } from "../storage/driver.js";
 import type { TokenUsage } from "../types.js";
 import type { UsageOwner } from "./context.js";
@@ -25,6 +18,7 @@ import {
 import { summarizeReceipts } from "./summary.js";
 import type {
   ExternalBilledUsage,
+  PromptCacheUsageDiagnostic,
   UsageIdentity,
   UsageQuery,
   UsageReceipt,
@@ -52,6 +46,7 @@ const PURPOSES = new Set([
   "context_package",
   "manual_compact",
   "subagent",
+  "plugin",
   "external",
 ]);
 const MIN_BUCKET_MS = 5 * 60_000;
@@ -295,6 +290,7 @@ export class UsageLedger {
       owner.ledger !== this ||
       ![identity.provider, identity.model].every(textId) ||
       (identity.providerKind !== undefined && !textId(identity.providerKind)) ||
+      (owner.source !== undefined && !textId(owner.source)) ||
       (physicalRequestId !== undefined && !/^[a-f0-9]{64}$/.test(physicalRequestId)) ||
       (external !== undefined && physicalRequestId !== undefined)
     )
@@ -324,7 +320,7 @@ export class UsageLedger {
       provider: identity.provider,
       model: identity.model,
       ...(identity.providerKind ? { providerKind: identity.providerKind } : {}),
-      source: external?.source ?? "provider",
+      source: external?.source ?? owner.source ?? "provider",
       startedAt: this.now(),
       outcome: "pending",
       usage: null,
@@ -358,6 +354,12 @@ export class UsageLedger {
   finish(receipt: UsageReceipt, outcome: "completed" | "failed"): void {
     receipt.outcome = outcome;
     receipt.settledAt = this.now();
+    this.persist(receipt);
+  }
+
+  recordPromptCache(receipt: UsageReceipt, promptCache: PromptCacheUsageDiagnostic): void {
+    if (receipt.outcome !== "completed" || receipt.transmission === "not-sent") return;
+    receipt.promptCache = promptCache;
     this.persist(receipt);
   }
 
@@ -665,34 +667,17 @@ export class UsageLedger {
   private persist(receipt: UsageReceipt, exclusive = false): "written" | "exists" | "failed" {
     if (!this.root) return "written";
     const location = receiptDirectory(this.root, receipt.sessionId);
-    const temporary = join(location.directory, `.${receipt.requestId}.${randomUUID()}.tmp`);
     try {
       ensureReceiptDirectory(location);
       const raw = JSON.stringify(receipt);
       if (Buffer.byteLength(raw) > MAX_RECEIPT_BYTES)
         throw new Error("Usage receipt exceeds limit");
-      writeFileSync(temporary, raw, { mode: 0o600, flag: "wx" });
       const target = join(location.directory, `${receipt.requestId}.json`);
-      if (exclusive) {
-        linkSync(temporary, target);
-        unlinkSync(temporary);
-      } else renameSync(temporary, target);
+      writeFileAtomic(target, raw, { mode: 0o600, exclusive, createParent: false });
       return "written";
     } catch (error) {
-      if (exclusive && (error as NodeJS.ErrnoException).code === "EEXIST") {
-        try {
-          unlinkSync(temporary);
-        } catch {
-          /* Already removed. */
-        }
-        return "exists";
-      }
+      if (exclusive && (error as NodeJS.ErrnoException).code === "EEXIST") return "exists";
       this.persistenceErrors++;
-      try {
-        unlinkSync(temporary);
-      } catch {
-        /* May not have been created. */
-      }
       return "failed";
     }
   }

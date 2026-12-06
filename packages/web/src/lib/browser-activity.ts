@@ -19,12 +19,7 @@ export function browserActivityNeedsAttention(result?: string): boolean {
   return !!result && /^(Browser handoff:|Download [a-f0-9-]+ \(|Downloaded to )/i.test(result);
 }
 
-export interface BrowserActivityPage {
-  title: string;
-  url: string;
-  /** JPEG, restricted to the owning Desktop or paired mobile viewer. */
-  thumbnail?: string;
-}
+export type { BrowserActivityPage } from "@cjhyy/code-shell-core";
 
 export function browserDownloadId(result?: string): string | undefined {
   return /^Download ([a-f0-9-]{36}) \(/i.exec(result ?? "")?.[1];

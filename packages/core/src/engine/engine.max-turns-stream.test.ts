@@ -10,12 +10,16 @@ import { asyncAgentRegistry } from "../tool-system/builtin/agent-registry.js";
 import { notificationQueue } from "../tool-system/builtin/agent-notifications.js";
 import type { CreateMessageOptions } from "../llm/types.js";
 import type { LLMResponse, StreamEvent } from "../types.js";
+import { persistContextReminder, RUN_LIMIT_REMINDERS } from "./context-reminders.js";
+import { readHookReminderData } from "../session/context-messages.js";
+import { setPromptPrefixObserver } from "../utils/prompt-prefix-events.js";
 
 const fakeProvider = "fake-engine-max-turns-stream";
 type Scenario = {
   calls: number;
   responses: LLMResponse[];
   afterCall?: (callNumber: number) => void;
+  onRequest?: (options: CreateMessageOptions) => void;
 };
 const scenarios = new Map<string, Scenario>();
 
@@ -27,6 +31,7 @@ class FakeMaxTurnsClient extends LLMClientBase {
     if (!scenario) throw new Error(`missing fake scenario: ${this.model}`);
     const response = scenario.responses[Math.min(scenario.calls, scenario.responses.length - 1)]!;
     scenario.calls++;
+    scenario.onRequest?.(options);
     scenario.afterCall?.(scenario.calls);
     this.recordUsage(
       response.usage ?? { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
@@ -58,6 +63,73 @@ afterEach(() => {
 });
 
 describe("Engine max_turns stream terminal", () => {
+  it("expires the previous run's limits in live and reopened history while retaining durable reminders", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "engine-run-reminder-scope-"));
+    const model = `${fakeProvider}-${crypto.randomUUID()}`;
+    const sessionId = "s-reminder-scope";
+    const oldLimit = "Warning: you have only 1 turn remaining";
+    const humanInput = RUN_LIMIT_REMINDERS.last;
+    const delivered = "<system-reminder>Background worker delivered result A.</system-reminder>";
+    const prompts: string[][] = [];
+    const first = makeEngine(dir, model, 2);
+    let reopened: Engine | undefined;
+    const expirations: string[] = [];
+    const previousObserver = setPromptPrefixObserver({
+      rewrite: (scope, kind) => {
+        if (kind === "run_reminder_expired") expirations.push(scope);
+      },
+      request() {},
+    });
+    scenarios.set(model, {
+      calls: 0,
+      responses: [{ text: "Fixture completed.", toolCalls: [], stopReason: "stop" }],
+      onRequest: ({ messages, systemPrompt }) => {
+        if (!systemPrompt.includes("Working directory:")) return;
+        prompts.push(
+          messages.flatMap((message) =>
+            typeof message.content === "string" ? [message.content] : [],
+          ),
+        );
+      },
+    });
+
+    try {
+      const options = { sessionId, cwd: dir };
+      expect((await first.run(humanInput, options)).reason).toBe("completed");
+      expect(prompts[0]!.filter((message) => message.includes(oldLimit))).toHaveLength(1);
+
+      expect((await first.run("same engine, new run", options)).reason).toBe("completed");
+      expect(prompts[1]!.filter((message) => message.includes(oldLimit))).toHaveLength(1);
+      await first.dispose();
+
+      reopened = makeEngine(dir, model, 8);
+      const transcript = reopened.getSessionManager().resume(sessionId).transcript;
+      expect(
+        transcript
+          .getEvents("message")
+          .filter((event) => readHookReminderData(event)?.expiresWithRun),
+      ).toHaveLength(2);
+      persistContextReminder(transcript, { role: "user", content: delivered });
+      persistContextReminder(transcript, { role: "user", content: RUN_LIMIT_REMINDERS.oneTurn });
+      expect((await reopened.run("resume with a fresh budget", options)).reason).toBe("completed");
+
+      expect(prompts[2]).toContain(humanInput);
+      expect(prompts[2]).toContain(delivered);
+      expect(prompts[2]!.some((message) => message.includes(oldLimit))).toBe(false);
+      expect(expirations).toEqual([sessionId, sessionId]);
+      const history = reopened.getSessionManager().resume(sessionId).transcript;
+      expect(
+        history.getEvents("message").filter((event) => readHookReminderData(event)?.expiresWithRun),
+      ).toHaveLength(2);
+    } finally {
+      setPromptPrefixObserver(previousObserver);
+      await reopened?.dispose();
+      await first.dispose();
+      scenarios.delete(model);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("does not advance an earlier completed snapshot after forced last-turn text", async () => {
     const dir = mkdtempSync(join(tmpdir(), "engine-forced-summary-snapshot-"));
     const model = `${fakeProvider}-${crypto.randomUUID()}`;

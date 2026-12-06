@@ -1194,7 +1194,7 @@ test("output journal is explicitly negotiated on first pairing and subsequent au
               ...(ccRoomModelSelection ? { ccRoomModelSelection: 1 } : {}),
               ...(enabled && basePages ? { legacyBasePages: 1 } : {}),
               ...(enabled && densePages ? { outputJournalPageFrames: 2048 } : {}),
-              ...(enabled && historyView ? { historyView: 1 } : {}),
+              ...(enabled && historyView ? { historyView: 1, browserActivity: 1 } : {}),
             }
           : undefined,
       );

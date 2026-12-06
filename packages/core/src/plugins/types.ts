@@ -98,6 +98,20 @@ export interface PluginInstallEntry {
    * approvals so approving one kind never starts another.
    */
   approvedNativeDigest?: string;
+  /** Explicit desktop notification grant for these exact installed bytes. */
+  approvedNativeNotificationDigest?: string;
+  /** Explicit desktop external-action grant for these exact installed bytes. */
+  approvedNativeExternalDigest?: string;
+  /** Explicit desktop automation grant for these exact installed bytes. */
+  approvedNativeAutomationDigest?: string;
+  /** Explicit nested-tool grant for these exact installed bytes. */
+  approvedNativeToolCallDigest?: string;
+  approvedNativeModelDigest?: string;
+  approvedNativeSessionReadDigest?: string;
+  approvedNativeEventsDigest?: string;
+  approvedNativeSessionInjectionDigest?: string;
+  /** Panel catalog and individual Panel App grants, each pinned to an install digest. */
+  approvedNativePanelGrants?: Record<string, string>;
   /**
    * What the native manifest declared when it was last approved. Display
    * metadata only: it is the baseline for showing what an update adds or drops.

@@ -21,8 +21,12 @@ describe("reviewed external tool declarations", () => {
   test("the core catalog exactly matches its checked-in review", () => {
     const names = new Set(BUILTIN_TOOLS.map((tool) => tool.definition.name));
     const expected = REVIEWED_EXTERNAL_TOOL_EXPOSURE.filter(
-      // Host-registered executors (requires) are reviewed with their Host's catalog.
-      (entry) => names.has(entry.tool) && entry.requires === undefined,
+      // MCPTool is declared in Core and gated on the configured Host transport.
+      // Host Goal controllers have replacement declarations in the Host catalog.
+      (entry) =>
+        names.has(entry.tool) &&
+        (entry.requires === undefined ||
+          (entry.tool === "MCPTool" && entry.requires === "configured-mcp-host")),
     );
     expect(() =>
       assertExternalToolReviewSnapshot(createExternalToolReviewSnapshot(BUILTIN_TOOLS), expected),

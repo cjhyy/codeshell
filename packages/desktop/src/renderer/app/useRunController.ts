@@ -8,6 +8,7 @@ import {
   compactPromptTokensWithBaseline,
   compactWasNoop,
 } from "../chat/compactFeedback";
+import { externalRuntimeSessionInstructions } from "../../shared/external-runtime-session-instructions.js";
 import { titleFromWire } from "../chat/attachments";
 import { flushSessionPersistence } from "../sessionPersistence";
 import {
@@ -697,16 +698,13 @@ export function useRunController({
     // inherit there instead of replacing the goal with a renderer snapshot.
     const hasActiveGoal =
       !sendOpts.suppressGoal && (!!opts.goal || (!!goalBeforeSend && !goalBeforeSend.paused));
-    const externalDeveloperInstructions = [
-      opts.sessionBrief ? `CodeShell Session brief:\n${opts.sessionBrief}` : undefined,
-      opts.sessionMessageTargets?.length
-        ? `Related CodeShell Sessions:\n${opts.sessionMessageTargets
-            .map((target) => `- ${target.title}: ${target.sessionId} (${target.workspaceRoot})`)
-            .join("\n")}`
-        : undefined,
-    ]
-      .filter(Boolean)
-      .join("\n\n");
+    const sessionContextKey = externalRuntime
+      ? externalRuntimeSessionInstructions(
+          engineSessionId,
+          opts.sessionBrief,
+          opts.sessionMessageTargets,
+        )
+      : undefined;
     let directorySaved = false;
     const pendingLaunch = { cancelled: false };
     pendingLaunchesRef.current.set(bucket, pendingLaunch);
@@ -735,9 +733,7 @@ export function useRunController({
               transcriptsRef.current[bucket]?.messages ??
                 (bucket === activeBucket ? state.messages : []),
             ),
-            ...(externalDeveloperInstructions
-              ? { developerInstructions: externalDeveloperInstructions }
-              : {}),
+            sessionContextKey,
             // Main pins and resolves the Profile; its role text no longer rides
             // in renderer-built instructions.
             ...(opts.workspaceProfile ? { workspaceProfile: opts.workspaceProfile } : {}),

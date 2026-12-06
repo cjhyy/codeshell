@@ -4,6 +4,7 @@ export {
   cloudObject,
   cloudId,
   cloudOrigin,
+  cloudManagementHostRequest,
   cloudManagementRequest,
   cloudProject,
   cloudManagementTarget,

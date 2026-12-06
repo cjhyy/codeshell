@@ -1,3 +1,4 @@
+import { petProfileParams, petRuntimeWorld } from "./test-utils/pet-run-world.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -75,7 +76,7 @@ async function fixture() {
 }
 
 function delegationResult(params: Record<string, unknown>, objective: string): WorkerResult {
-  const workspace = (params.petWorkspaces as Array<{ id: string; name: string }>).find(
+  const workspace = (petProfileParams(params).workspaces as Array<{ id: string; name: string }>).find(
     (entry) => entry.name === "CodeShell",
   )!;
   return {
@@ -138,7 +139,7 @@ describe("Mimi attachment delegation context", () => {
       const worlds: Record<string, unknown>[] = [];
       const worker = {
         requestWorker: async (_method: string, params: Record<string, unknown>) => {
-          worlds.push(JSON.parse(String(params.petRuntimeContext)));
+          worlds.push(petRuntimeWorld(params));
           if (params.task === "3")
             return delegationResult(
               params,
@@ -182,7 +183,7 @@ describe("Mimi attachment delegation context", () => {
       starts,
       worker: {
         requestWorker: async (_method, params) => {
-          worlds.push(JSON.parse(String(params.petRuntimeContext)));
+          worlds.push(petRuntimeWorld(params));
           return params.task === "read"
             ? delegationResult(params, `读取 \`${data.attachment.absPath}\``)
             : { ok: true, result: { text: "收到截图。" } };
@@ -495,7 +496,7 @@ describe("Mimi attachment delegation context", () => {
       },
       worker: {
         requestWorker: async (_method, params) => {
-          worlds.push(JSON.parse(String(params.petRuntimeContext)));
+          worlds.push(petRuntimeWorld(params));
           if (!String(params.clientMessageId).startsWith("pet-followup-"))
             return { ok: true, result: { text: "收到截图。", reason: "completed" } };
           const profile = params.profileParams as {

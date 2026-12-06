@@ -147,7 +147,11 @@ export async function verifyCloudVideoRecovery({
           if (!new URL(request.url()).pathname.includes("/panels/runtime/")) return;
           try {
             const method = request.postDataJSON()?.method;
-            if (typeof method === "string") started.set(request, { method, at: Date.now() });
+            if (typeof method === "string" && /^[A-Za-z][A-Za-z0-9.]{0,63}$/.test(method)) {
+              const entry = { method, status: "pending" };
+              started.set(request, { entry, at: Date.now() });
+              bridgeTimings.push(entry);
+            }
           } catch {
             // Asset requests have no JSON body. Never record URLs, grants or parameters.
           }
@@ -155,11 +159,15 @@ export async function verifyCloudVideoRecovery({
         page.on("response", (response) => {
           const request = started.get(response.request());
           if (request)
-            bridgeTimings.push({
-              method: request.method,
+            Object.assign(request.entry, {
               milliseconds: Date.now() - request.at,
               status: response.status(),
             });
+        });
+        page.on("requestfailed", (request) => {
+          const value = started.get(request);
+          if (value)
+            Object.assign(value.entry, { milliseconds: Date.now() - value.at, status: "failed" });
         });
         page.on("pageerror", (error) => errors.push(error.message));
         await page.goto(`${serverUrl}/?project=${project}`);
@@ -197,6 +205,35 @@ export async function verifyCloudVideoRecovery({
       step = "video-page-errors";
       assert.deepEqual(errors, [], "Installed Video must not raise page errors");
     } catch (error) {
+      // Record only DOM state. Keep grants, media URLs, text and filenames
+      // out of the uploaded diagnostics.
+      const previewStates = await Promise.all(
+        pages.map((page) =>
+          page
+            .evaluate(() => {
+              const surface = document.querySelector(
+                'section.panel-host-preview[aria-label="文件预览"]',
+              );
+              const video = surface?.querySelector("video");
+              const download = surface?.querySelector("a[download]");
+              return {
+                previewPresent: Boolean(surface),
+                previewVisible: Boolean(surface?.getClientRects().length),
+                previewInert: Boolean(surface?.closest("[inert]")),
+                hasDownload: Boolean(download),
+                videoReadyState: video?.readyState ?? 0,
+                videoWidth: video?.videoWidth ?? 0,
+                videoHeight: video?.videoHeight ?? 0,
+                videoError: video?.error?.code ?? null,
+              };
+            })
+            .catch(() => ({ unavailable: true })),
+        ),
+      );
+      await writeFile(
+        join(evidenceDir, "cloud-video-preview-state.json"),
+        JSON.stringify(previewStates),
+      );
       await writeFile(join(scratch, "video-bridge-timings.json"), JSON.stringify(bridgeTimings));
       await writeFile(
         join(evidenceDir, "cloud-video-bridge-timings.json"),
@@ -347,6 +384,9 @@ export async function verifyCloudVideoRecovery({
       ...reopened,
       until,
       readDocument: () => readDocument(projectA),
+      setStep: (value) => {
+        step = value;
+      },
     });
     step = "video-final-document";
     finalDocument = (await readDocument(projectA)).document;

@@ -32,8 +32,13 @@ import { SettingsManager } from "../settings/manager.js";
 import { buildToolVisibility, type ToolVisibilityInputs } from "./tool-visibility.js";
 import { composePermissionRules } from "../engine/permission-controller.js";
 import type { CapabilityOverrides } from "../settings/schema.js";
-import { readSessionToolPolicy, SessionToolPolicyError } from "./session-tool-policy.js";
+import {
+  readSessionToolPolicy,
+  SessionToolPolicyError,
+  type SessionToolPolicyOptions,
+} from "./session-tool-policy.js";
 import { prepareToolPolicySnapshot, snapshotMcpToolPolicies } from "./prepare-tool-policy.js";
+import { ConfiguredSessionMcp } from "./session-configured-mcp.js";
 import { resolveToolPolicySnapshot } from "./tool-policy-snapshot.js";
 
 /**
@@ -155,6 +160,9 @@ export interface CreateSessionToolHostOptions {
   getProfileOverrides?: () => CapabilityOverrides;
   /** Already-authorized Host MCP connections. Defaults to none; never creates connections. */
   mcpServers?: Readonly<Record<string, MCPServerConfig>>;
+  /** Allow this trusted Host to resolve CodeShell's configured MCP servers. */
+  configuredMcp?: boolean;
+  resolveConfiguredMcpServers?: SessionToolPolicyOptions["resolveConfiguredMcpServers"];
   /**
    * Whether the project at `cwd` has been trusted by the user.
    *
@@ -295,6 +303,10 @@ export function createSessionToolHost(options: CreateSessionToolHostOptions): Se
   }
 
   const { registry, exposure } = options;
+  const configuredMcp =
+    options.configuredMcp && options.projectTrusted && !options.planMode
+      ? new ConfiguredSessionMcp()
+      : undefined;
   const ownsHooks = options.hooks === undefined;
   const hooks = options.hooks ?? configuredHooks(options);
   // "Allow for this session" is remembered the way a Native Engine remembers
@@ -352,12 +364,14 @@ export function createSessionToolHost(options: CreateSessionToolHostOptions): Se
     // context rollover. Never expose native working-memory controls here.
     contextStrategy: undefined,
     contextNotes: undefined,
+    configuredMcpTools: undefined,
     planMode: options.planMode,
     permissionMode: options.permissionMode,
     pathAccess: options.pathAccess ?? "default",
     toolVisibility: buildToolVisibility({
       ...options.visibility,
       contextStrategy: undefined,
+      configuredMcpHost: configuredMcp !== undefined,
       hasBrowserAutomation:
         options.contextOverrides?.browser !== undefined ||
         options.contextOverrides?.delegatedBrowserAvailable === true,
@@ -385,7 +399,11 @@ export function createSessionToolHost(options: CreateSessionToolHostOptions): Se
     ),
   );
   toolCtx.allowedToolNames = fixedAllowedToolNames;
-  const policyOptions = { ...options, mcpServers: structuredClone(options.mcpServers ?? {}) };
+  const policyOptions = {
+    ...options,
+    configuredMcp: configuredMcp !== undefined,
+    mcpServers: structuredClone(options.mcpServers ?? {}),
+  };
   const fixedAllowedMcpServers = options.contextOverrides?.allowedMcpServers
     ? new Set(options.contextOverrides.allowedMcpServers)
     : undefined;
@@ -434,6 +452,7 @@ export function createSessionToolHost(options: CreateSessionToolHostOptions): Se
       host: options.visibility.host,
       isSubAgent: options.visibility.isSubAgent,
       contextStrategy: undefined,
+      configuredMcpHost: configuredMcp !== undefined,
       workspace: this.workspace,
       hasBrowserAutomation: this.browser !== undefined || this.delegatedBrowserAvailable === true,
       sessionMessageTargets: this.sessionMessages?.targets ?? liveVisibility.sessionMessageTargets,
@@ -544,7 +563,7 @@ export function createSessionToolHost(options: CreateSessionToolHostOptions): Se
         (signal): signal is AbortSignal => signal !== undefined,
       );
       const signal = signals.length > 1 ? AbortSignal.any(signals) : sessionSignal;
-      const callContext = {
+      const callContext: ToolContext = {
         ...toolCtx,
         ...(options.getStreamCallback ? { streamCallback: options.getStreamCallback() } : {}),
         ...(run
@@ -563,6 +582,28 @@ export function createSessionToolHost(options: CreateSessionToolHostOptions): Se
             }
           : {}),
       };
+      if (configuredMcp && call.name === "MCPTool") {
+        let initialServers: Readonly<Record<string, MCPServerConfig>>;
+        try {
+          initialServers = readSessionToolPolicy(policyOptions).mcpServers;
+        } catch (error) {
+          if (!(error instanceof SessionToolPolicyError)) throw error;
+          return failClosed(call.id, call.name, error.message);
+        }
+        callContext.configuredMcpTools = configuredMcp.bind({
+          context: callContext,
+          initialServers,
+          currentServers: () => {
+            signal.throwIfAborted();
+            run?.assertCurrent();
+            callContext.refreshRunToolEligibility?.();
+            if (!callContext.allowedToolNames?.has("MCPTool"))
+              throw new Error("Configured MCP is unavailable in the current session.");
+            return readSessionToolPolicy(policyOptions).mcpServers;
+          },
+          denied: (name, args) => permission.classify(name, args) === "deny",
+        });
+      }
       const execute = async (): Promise<ToolResult> => {
         const emit = async (event: import("../types.js").StreamEvent): Promise<void> => {
           try {
@@ -614,6 +655,7 @@ export function createSessionToolHost(options: CreateSessionToolHostOptions): Se
       lifetime.abort();
       approvals?.clear();
       if (ownsHooks) hooks.clear();
+      await configuredMcp?.dispose();
     },
   };
 }

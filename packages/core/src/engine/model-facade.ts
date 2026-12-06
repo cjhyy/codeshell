@@ -4,6 +4,8 @@
 
 import { assistantHistoryContent } from "./assistant-history-content.js";
 import type { LLMClientBase } from "../llm/client-base.js";
+import { ModelAttemptBudget } from "../llm/model-attempt-budget.js";
+import { withUsageReceiptCapture } from "../cost-ledger/context.js";
 import { randomUUID } from "node:crypto";
 import {
   withModelRequestBoundary,
@@ -26,10 +28,14 @@ import { sanitizeMessages } from "../logging/sanitize-messages.js";
 import { cacheHitRateFromUsage } from "../session/usage.js";
 import {
   createPromptPrefixFingerprint,
+  promptCacheSectionFingerprints,
+  type PromptCacheRequestSections,
   type PromptPrefixFingerprint,
 } from "./prompt-cache-diagnostics.js";
+import { sessionPromptDiagnosticKey } from "./session-prompt-diagnostic-key.js";
 
 export interface ModelCallRecordingOptions {
+  attemptBudget?: ModelAttemptBudget;
   observeDispatch?: (
     requestId: string,
     system: string,
@@ -40,6 +46,18 @@ export interface ModelCallRecordingOptions {
   sensitiveToolResultRedactions?: ReadonlyMap<string, string>;
   /** Cache boundary metadata; scopeId and headId are filled in by the facade. */
   promptCache?: Omit<PromptCacheRequestContext, "scopeId" | "headId">;
+}
+
+function withModelResponseReceipt(
+  binding: ModelRequestBinding | undefined,
+  boundary: ModelCallRecordingOptions["requestBoundary"],
+  logicalCallId: string,
+  signal: AbortSignal | undefined,
+  call: (signal: AbortSignal | undefined) => Promise<LLMResponse>,
+): Promise<LLMResponse> {
+  return withUsageReceiptCapture(logicalCallId, () =>
+    withModelRequestBoundary(binding, { ...boundary, logicalCallId }, signal, call),
+  );
 }
 
 function nextReqId(): string {
@@ -86,9 +104,14 @@ export class ModelFacade {
     ).getEffectivePromptCacheStrategy?.();
   }
 
+  getPromptDiagnosticKey(): Uint8Array {
+    return sessionPromptDiagnosticKey(this.transcript);
+  }
+
   getPromptPrefixFingerprint(
     systemPrompt: string,
     tools: readonly ToolDefinition[],
+    sections?: PromptCacheRequestSections,
   ): PromptPrefixFingerprint {
     const client = this.client as LLMClientBase & {
       getPromptCacheConfigIdentity?: () => Readonly<Record<string, unknown>>;
@@ -99,12 +122,21 @@ export class ModelFacade {
       model: client.model ?? "unknown",
       identityVersion: "legacy-client-v1",
     };
-    return createPromptPrefixFingerprint(
-      systemPrompt,
-      tools,
-      client.getPromptCacheConfigIdentity?.() ?? fallbackIdentity,
-      client.getPromptCacheScopeIdentity?.() ?? fallbackIdentity,
-    );
+    const key = this.getPromptDiagnosticKey();
+    return {
+      ...createPromptPrefixFingerprint(
+        systemPrompt,
+        tools,
+        client.getPromptCacheConfigIdentity?.() ?? fallbackIdentity,
+        client.getPromptCacheScopeIdentity?.() ?? fallbackIdentity,
+        key,
+      ),
+      version: 2,
+      ...(sections && {
+        systemSections: promptCacheSectionFingerprints(sections.systemSections, key),
+        ...(sections.userContextHash ? { userContextHash: sections.userContextHash } : {}),
+      }),
+    };
   }
 
   async call(
@@ -115,6 +147,9 @@ export class ModelFacade {
     signal?: AbortSignal,
     recordingOptions?: ModelCallRecordingOptions,
   ): Promise<LLMResponse> {
+    const attemptBudget = recordingOptions?.attemptBudget;
+    attemptBudget?.assertCapacity();
+    if (attemptBudget) signal = attemptBudget.signal(signal);
     const startMs = Date.now();
     const msgCount = messages.length;
 
@@ -138,14 +173,16 @@ export class ModelFacade {
 
     let response: LLMResponse;
     try {
-      response = await withModelRequestBoundary(
+      response = await withModelResponseReceipt(
         this.requestBinding,
-        { ...recordingOptions?.requestBoundary, logicalCallId: reqId },
+        recordingOptions?.requestBoundary,
+        reqId,
         signal,
         (requestSignal) => {
           recordingOptions?.observeDispatch?.(reqId, systemPrompt, tools, messages);
           return this.client.createMessage({
             requestBoundaryId: reqId,
+            ...(attemptBudget ? { attemptBudget, maxAttempts: attemptBudget.remaining } : {}),
             diagnosticRedactions: recordingOptions?.sensitiveToolResultRedactions,
             systemPrompt,
             messages,
@@ -185,6 +222,7 @@ export class ModelFacade {
           });
         },
       );
+      attemptBudget?.assertDeadline();
     } catch (err) {
       recordLLMError(sid, reqId, err, Date.now() - startMs);
       throw err;
@@ -230,6 +268,9 @@ export class ModelFacade {
     signal?: AbortSignal,
     recordingOptions?: ModelCallRecordingOptions,
   ): Promise<LLMResponse> {
+    const attemptBudget = recordingOptions?.attemptBudget;
+    attemptBudget?.assertCapacity();
+    if (attemptBudget) signal = attemptBudget.signal(signal);
     const startMs = Date.now();
     const msgCount = messages.length;
 
@@ -252,14 +293,16 @@ export class ModelFacade {
 
     let response: LLMResponse;
     try {
-      response = await withModelRequestBoundary(
+      response = await withModelResponseReceipt(
         this.requestBinding,
-        { ...recordingOptions?.requestBoundary, logicalCallId: reqId },
+        recordingOptions?.requestBoundary,
+        reqId,
         signal,
         (requestSignal) => {
           recordingOptions?.observeDispatch?.(reqId, systemPrompt, tools, messages);
           return this.client.createMessage({
             requestBoundaryId: reqId,
+            ...(attemptBudget ? { attemptBudget, maxAttempts: attemptBudget.remaining } : {}),
             diagnosticRedactions: recordingOptions?.sensitiveToolResultRedactions,
             systemPrompt,
             messages,
@@ -274,6 +317,7 @@ export class ModelFacade {
           });
         },
       );
+      attemptBudget?.assertDeadline();
     } catch (err) {
       recordLLMError(sid, reqId, err, Date.now() - startMs);
       throw err;
@@ -307,6 +351,18 @@ export class ModelFacade {
 
     this.recordResponse(response);
     return response;
+  }
+
+  createAttemptBudget(): ModelAttemptBudget {
+    const configuredAttempts = this.client.retryMaxAttempts;
+    const configuredTimeout = this.client.timeout;
+    const attempts =
+      Number.isSafeInteger(configuredAttempts) && configuredAttempts > 0 ? configuredAttempts : 3;
+    const timeoutMs = Number.isFinite(configuredTimeout) ? configuredTimeout * 2 : 120_000;
+    return new ModelAttemptBudget(
+      attempts,
+      Math.min(2_147_483_647, Math.max(120_000, Math.ceil(timeoutMs))),
+    );
   }
 
   /** Optional summarize function for tool use summaries. */

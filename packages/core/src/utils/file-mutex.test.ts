@@ -13,8 +13,10 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -32,6 +34,41 @@ const MUTEX_MODULE = join(import.meta.dir, "file-mutex.ts");
 function tmp(): string {
   return mkdtempSync(join(tmpdir(), "file-mutex-"));
 }
+
+describe("writeFileAtomic", () => {
+  test("publishes once in exclusive mode and removes staging files after a collision", () => {
+    const dir = tmp();
+    try {
+      const file = join(dir, "state.json");
+      const settings = { mode: 0o600, exclusive: true };
+      writeFileAtomic(file, Buffer.from("first"), settings);
+      expect(() => writeFileAtomic(file, "second", settings)).toThrow(
+        expect.objectContaining({ code: "EEXIST" }),
+      );
+      expect(readFileSync(file, "utf8")).toBe("first");
+      expect(readdirSync(dir)).toEqual(["state.json"]);
+      if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+
+      writeFileAtomic(file, "replacement", 0o600);
+      expect(readFileSync(file, "utf8")).toBe("replacement");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("does not recreate a parent owned by the caller", () => {
+    const dir = tmp();
+    try {
+      const file = join(dir, "removed", "state.json");
+      expect(() => writeFileAtomic(file, "next", { createParent: false })).toThrow(
+        expect.objectContaining({ code: "ENOENT" }),
+      );
+      expect(readdirSync(dir)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("mutateJsonFile", () => {
   test("reloads inside the lock so it never writes back a stale snapshot", () => {

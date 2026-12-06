@@ -80,3 +80,21 @@ test("close and session deletion cancel pending readers, including during open a
   expect(second.dispose).toHaveBeenCalledTimes(1);
   expect(await jobs.present("s", "two", "status")).toBeNull();
 });
+
+test("a window that loses session ownership during tab opening cannot return the browser", async () => {
+  const jobs = new BrowserTakeovers();
+  const browser = target();
+  const opening = deferred<TakeoverTarget>();
+  const started = jobs.start("s", "s", "one", "login", () => opening.promise);
+  let current = true;
+  const returning = jobs.present("s", "one", "return", () => {
+    if (!current) throw new Error("Window changed session");
+  });
+  current = false;
+  opening.resolve(browser.resource);
+  await started;
+  await expect(returning).rejects.toThrow("Window changed session");
+  expect(browser.resume).not.toHaveBeenCalled();
+  expect((await jobs.status("s", "one")).takeover?.state).toBe("waiting");
+  jobs.cancelSession("s");
+});

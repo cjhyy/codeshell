@@ -649,9 +649,33 @@ export function installDockerCandidateGuard(
       childArgvHash: candidateHash(JSON.stringify(args[0] === "-e" ? args.slice(2) : args)),
       options: {
         ...options,
-        env: { ...env, CODESHELL_DOCKER_CANDIDATE_ROLE: descriptor.role ?? role },
+        env: {
+          ...env,
+          CODESHELL_DOCKER_CANDIDATE_ROLE: descriptor.role ?? role,
+          // The admitting process stamps itself; a reviewed detached child may
+          // outlive it and be reparented to init before its own preload.
+          CODESHELL_DOCKER_CANDIDATE_LAUNCHER: String(process.pid),
+        },
       },
     };
+  };
+  // Kill requests this process makes for a child it started, through the
+  // child handle or its process group, so a child stopped before its own
+  // preload can be told apart from one that skipped it.
+  const livingChildren = new Set();
+  const recordKill = (pid, signal) => {
+    if (livingChildren.has(pid))
+      record("child-kill-requested", {
+        childPid: pid,
+        signal:
+          typeof signal === "string" || typeof signal === "number" ? String(signal) : "SIGTERM",
+      });
+  };
+  const nativeKill = process.kill;
+  process.kill = function (pid, signal) {
+    const target = Math.abs(Number(pid));
+    if (Number.isSafeInteger(target)) recordKill(target, signal);
+    return nativeKill.call(this, pid, signal);
   };
   for (const method of ["spawn", "execFile"])
     children[method] = function (command, args, options, callback) {
@@ -680,15 +704,31 @@ export function installDockerCandidateGuard(
         childPolicyHash: allowed.childPolicyHash,
         argvHash: allowed.childArgvHash,
       });
-      child.once("close", (code, signal) =>
-        record("child-closed", { childPid: child.pid, code, signal }),
-      );
+      if (Number.isSafeInteger(child.pid)) livingChildren.add(child.pid);
+      // A launcher may stop its own child before that child's preload finishes.
+      const kill = child.kill;
+      child.kill = function (signal) {
+        recordKill(child.pid, signal);
+        return kill.call(this, signal);
+      };
+      child.once("close", (code, signal) => {
+        livingChildren.delete(child.pid);
+        record("child-closed", { childPid: child.pid, code, signal });
+      });
       return child;
     };
   children.execFile[Symbol.for("nodejs.util.promisify.custom")] = (command, args, options) =>
     new Promise((resolve, reject) =>
+      // Match Node's promisified execFile: a failure keeps its captured output.
       children.execFile(command, args, options, (error, stdout, stderr) =>
-        error ? reject(error) : resolve({ stdout, stderr }),
+        error
+          ? reject(
+              Object.assign(error, {
+                stdout: error.stdout ?? stdout,
+                stderr: error.stderr ?? stderr,
+              }),
+            )
+          : resolve({ stdout, stderr }),
       ),
     );
   for (const method of ["spawnSync", "exec", "execSync", "execFileSync", "fork"])
@@ -721,10 +761,13 @@ export function installDockerCandidateGuard(
     negativeProbes: probes.length,
     dnsNegativeProbes: dnsProbes.length,
   });
+  const launcher = Number(process.env.CODESHELL_DOCKER_CANDIDATE_LAUNCHER);
+  delete process.env.CODESHELL_DOCKER_CANDIDATE_LAUNCHER;
   record("pre-core", {
     negativeProbes: probes.length,
     dnsNegativeProbes: dnsProbes.length,
     argvHash: candidateHash(JSON.stringify(process.argv.slice(1))),
+    ...(Number.isSafeInteger(launcher) && launcher > 0 ? { launcherPid: launcher } : {}),
   });
   let WebSocket;
   if (loadStockWebSocket !== undefined) {

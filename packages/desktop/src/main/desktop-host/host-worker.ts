@@ -58,6 +58,13 @@ export function bindHostWorker(
   };
   function checkNativeWrite(method: unknown, params: unknown) {
     if (
+      method === "agent/admittedGoalControl" &&
+      params &&
+      typeof params === "object" &&
+      "goalControlMethod" in params
+    )
+      method = params.goalControlMethod;
+    if (
       !observers.historyFence ||
       !isDesktopAgentMethod(method) ||
       !params ||

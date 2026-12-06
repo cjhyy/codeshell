@@ -13,11 +13,20 @@
 
 import { join } from "node:path";
 import { compileComposition } from "../composition/compiler.js";
+import type { PluginHostAuthority } from "./host-authority.js";
+import {
+  CONTEXT_TIMEOUT_MS,
+  pluginCoreCapabilities,
+  type PluginHostCapability,
+} from "./protocol.js";
 import type { AgentModule, PluginAgentModule, ResolvedComposition } from "../composition/types.js";
 import { readInstalledPlugins } from "../plugins/installedPlugins.js";
+import { isNativePanelCapability } from "../plugins/native/panel-capabilities.js";
+import type { PluginSessionEvent, PluginSessionEventKind } from "../plugin-sdk.js";
 import {
   inspectNativePlugin,
   nativeManifestProblem,
+  nativePluginCoreCapabilityGranted,
   type NativePluginState,
 } from "../plugins/native/approval.js";
 import {
@@ -47,6 +56,7 @@ import {
   PluginProcess,
   reapLeftoverPluginProcesses,
   type PluginExitReason,
+  type PluginInvokeOptions,
   type PluginProcessSpec,
 } from "./process.js";
 import type { NativeDeclarations, PluginInvocationKind } from "./protocol.js";
@@ -70,6 +80,15 @@ const NOT_THE_PLUGINS_FAULT: ReadonlySet<string> = new Set([
   "CANCELLED",
   "MESSAGE_TOO_LARGE",
   "BUSY",
+  "SESSION_REQUIRED",
+  "SESSION_UNAVAILABLE",
+  "APPROVAL_DENIED",
+  "PERMISSION_DENIED",
+  "NOT_SUPPORTED",
+  "RATE_LIMITED",
+  "TOOL_UNAVAILABLE",
+  "TOOL_RECURSION",
+  "PANEL_UNAVAILABLE",
 ]);
 
 /**
@@ -110,6 +129,7 @@ export interface NativePluginStatus {
 
 export interface NativePluginRuntimeOptions {
   hostKind: string;
+  callHost?: PluginHostAuthority;
   /** The host's own modules; plugin modules must compile alongside them. */
   baseModules: readonly AgentModule[];
   /** Plugins switched off for a session; without a session, the user-level list. */
@@ -165,6 +185,8 @@ class PluginSlot implements NativePluginCalls {
   lastError: string | undefined;
   private crashes: number[] = [];
   private consecutiveFailures = 0;
+  private eventDelivery = Promise.resolve();
+  private pendingEvents = 0;
   /** Counters of processes that are gone, so the totals survive a restart. */
   private retired = { calls: 0, failures: 0, timeouts: 0 };
   /** Bumped when an update takes over, so a start still on its way up cannot displace it. */
@@ -187,10 +209,37 @@ class PluginSlot implements NativePluginCalls {
     public runDigest: string,
     readonly revision: string,
     readonly background: boolean,
+    readonly events: readonly PluginSessionEventKind[],
     process: PluginProcess,
   ) {
     this.process = process;
     this.lastCallAt = runtime.now();
+  }
+
+  observeSessionEvent(event: PluginSessionEvent, disabledPlugins: readonly string[]): void {
+    if (!this.events.includes(event.kind) || disabledPlugins.includes(this.candidate.plugin))
+      return;
+    if (this.pendingEvents >= 32) return;
+    const allowed = () =>
+      !this.blocked(event.sessionId) &&
+      this.spec.coreGrant?.capabilities.includes("events") === true &&
+      nativePluginCoreCapabilityGranted(this.spec.installKey, this.spec.coreGrant.digest, "events");
+    if (!allowed()) return;
+    this.pendingEvents++;
+    this.eventDelivery = this.eventDelivery
+      .then(async () => {
+        if (allowed())
+          await this.invoke("event", event.kind, event, {
+            timeoutMs: CONTEXT_TIMEOUT_MS,
+            allowEvent: allowed,
+          });
+      })
+      .catch(() => {
+        // Keep lifecycle callbacks isolated. PluginSlot tracks handler failures.
+      })
+      .finally(() => {
+        this.pendingEvents--;
+      });
   }
 
   blocked(sessionId: string | undefined): NativeCallBlock | undefined {
@@ -223,7 +272,7 @@ class PluginSlot implements NativePluginCalls {
     kind: PluginInvocationKind,
     name: string,
     payload: unknown,
-    options: { timeoutMs: number; signal?: AbortSignal },
+    options: PluginInvokeOptions,
   ): Promise<unknown> {
     const refused = this.refusal();
     if (refused) throw refused;
@@ -473,6 +522,7 @@ export class NativePluginRuntime {
     // In use from now on: snapshot collection measures age from the last start.
     touchNativeSnapshot(spec.root);
     return new PluginProcess(spec, {
+      callHost: this.options.callHost,
       developmentLog:
         this.options.development?.installKey === spec.installKey
           ? this.options.development.log
@@ -488,7 +538,18 @@ export class NativePluginRuntime {
     candidate: Candidate,
     root: string,
     manifest: NativePluginManifest,
+    snapshotDigest: string,
   ): PluginProcessSpec {
+    const hostCapabilities: PluginHostCapability[] = manifest.hostCapabilities.filter(
+      (name): name is PluginHostCapability =>
+        name === "notifications" ||
+        name === "external" ||
+        name === "automations" ||
+        isNativePanelCapability(name),
+    );
+    const coreCapabilities = pluginCoreCapabilities.filter((name) =>
+      manifest.coreCapabilities.includes(name),
+    );
     return {
       moduleId: candidate.moduleId,
       plugin: candidate.plugin,
@@ -500,6 +561,12 @@ export class NativePluginRuntime {
       pidDir: this.pidDir,
       apiVersion: manifest.apiVersion,
       hostKind: this.options.hostKind,
+      hostGrant: hostCapabilities.length
+        ? { digest: snapshotDigest, capabilities: hostCapabilities }
+        : undefined,
+      coreGrant: coreCapabilities.length
+        ? { digest: snapshotDigest, capabilities: coreCapabilities }
+        : undefined,
     };
   }
 
@@ -561,7 +628,7 @@ export class NativePluginRuntime {
     }
     const unusable = nativeManifestProblem(candidate.installKey, read.manifest);
     if (unusable) throw new Error(unusable.error);
-    const spec = this.specFor(candidate, snapshot.root, read.manifest);
+    const spec = this.specFor(candidate, snapshot.root, read.manifest, snapshot.digest);
     const onExit: { current?: (reason: PluginExitReason) => void } = {};
     const process = this.createProcess(spec, (reason) => onExit.current?.(reason));
     const declarations = await process.start();
@@ -640,6 +707,7 @@ export class NativePluginRuntime {
         runDigest,
         revision,
         declarations.background,
+        declarations.events ?? [],
         process,
       );
       const module = buildNativeModule({
@@ -741,6 +809,11 @@ export class NativePluginRuntime {
   /** The modules to compile into the composition, in registry order. */
   pluginModules(): PluginAgentModule[] {
     return [...this.accepted];
+  }
+
+  observeSessionEvent(event: PluginSessionEvent, disabledPlugins: readonly string[]): void {
+    if (this.closed) return;
+    for (const slot of this.slots.values()) slot.observeSessionEvent(event, disabledPlugins);
   }
 
   /** Run `task` after every refresh or restart queued before it, one at a time. */

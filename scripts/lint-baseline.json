@@ -28,7 +28,6 @@
     "packages/tui/src/cli/commands/builtin/core-commands.ts | @typescript-eslint/no-unused-vars | unusedVar": 2,
     "packages/tui/src/cli/commands/builtin/image-command.ts | no-useless-assignment | unnecessaryAssignment": 1,
     "packages/tui/src/cli/commands/builtin/more-commands.ts | @typescript-eslint/no-require-imports | noRequireImports": 1,
-    "packages/tui/src/cli/commands/run.ts | no-useless-assignment | unnecessaryAssignment": 1,
     "packages/tui/src/native-ts/yoga-layout/index.ts | no-useless-assignment | unnecessaryAssignment": 2,
     "packages/tui/src/render/Ansi.tsx | @typescript-eslint/ban-ts-comment | tsDirectiveComment": 1,
     "packages/tui/src/render/Ansi.tsx | @typescript-eslint/no-unused-vars | unusedVar": 2,

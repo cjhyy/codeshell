@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import * as capabilityApi from "./index.capability.js";
 import * as protocolApi from "./index.protocol.js";
+import * as settingsApi from "./settings-schema.js";
 import * as teamApi from "./index.team.js";
 import type {
   BoundChannel as _BoundChannel,
@@ -29,6 +30,7 @@ describe("Pet package public entry contracts", () => {
     expect(Object.keys(protocolApi).sort()).toEqual([
       "GET_PET_PROJECTION_SNAPSHOT_METHOD",
       "LOCAL_PET_OWNER",
+      "MAX_RUNTIME_CONTEXT_LENGTH",
       "NOTICE_CHANNEL_MAX_LENGTH",
       "NOTICE_EVENTS",
       "NOTICE_NOTE_MAX_LENGTH",
@@ -57,12 +59,18 @@ describe("Pet package public entry contracts", () => {
       "parsePetNoticesQuery",
       "petTriggerChanges",
       "readPetPersonaSettings",
+      "readPetWorldContext",
       "resolvePetPersona",
+      "serializePetWorldJson",
     ]);
     expect(Object.keys(teamApi).sort()).toEqual([
       "DIGITAL_HUMAN_ID_RE",
       "DIGITAL_HUMAN_TEAM_ID_RE",
       "parseDigitalHumanTeam",
+    ]);
+    expect(Object.keys(settingsApi).sort()).toEqual([
+      "PetNotificationSettingsSchema",
+      "PetSettingsSchema",
     ]);
 
     expect(capabilityApi.createPetModule).toBe(rootApi.createPetModule);
@@ -110,6 +118,10 @@ describe("Pet package public entry contracts", () => {
         types: "./dist/index.disclosure.d.ts",
         import: "./dist/index.disclosure.js",
       },
+      "./settings": {
+        types: "./dist/settings-schema.d.ts",
+        import: "./dist/settings-schema.js",
+      },
     });
     expect(rootTsconfig.compilerOptions.paths["@cjhyy/code-shell-pet/capability"]).toEqual([
       "packages/pet/src/index.capability.ts",
@@ -122,6 +134,9 @@ describe("Pet package public entry contracts", () => {
     ]);
     expect(rootTsconfig.compilerOptions.paths["@cjhyy/code-shell-pet/disclosure"]).toEqual([
       "packages/pet/src/index.disclosure.ts",
+    ]);
+    expect(rootTsconfig.compilerOptions.paths["@cjhyy/code-shell-pet/settings"]).toEqual([
+      "packages/pet/src/settings-schema.ts",
     ]);
     expect(rootTsconfig.compilerOptions.paths["@cjhyy/code-shell-pet/*"]).toBeUndefined();
   });

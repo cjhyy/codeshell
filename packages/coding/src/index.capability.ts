@@ -24,6 +24,7 @@ import {
   switchSessionWorkspaceToolDef,
 } from "./tools/worktree.js";
 import { branchExists, isGitWorktreeRoot } from "./git/worktree.js";
+import { subAgentWorktree } from "./git/worktree/subagent.js";
 import { checkQuotaTool, checkQuotaToolDef } from "./tools/check-quota.js";
 import {
   DRIVE_AGENT_TOOL_TIMEOUT_MS,
@@ -64,10 +65,8 @@ export const CODING_TOOLS: readonly BuiltinTool[] = [
       isReadOnly: false,
       isConcurrencySafe: false,
       timeoutMs: DRIVE_AGENT_TOOL_TIMEOUT_MS,
-      pathPolicy: [
-        { kind: "arg", arg: "attachmentPaths", operation: "read" },
-        { kind: "arg", arg: "additionalReadDirs", operation: "read" },
-      ],
+      // Resolve and authorize the actual directories inside the driver.
+      pathPolicyExempt: true,
     },
     driveAgentTool,
     {
@@ -109,10 +108,7 @@ export const CODING_TOOLS: readonly BuiltinTool[] = [
       isReadOnly: false,
       isConcurrencySafe: false,
       timeoutMs: DRIVE_AGENT_TOOL_TIMEOUT_MS,
-      pathPolicy: [
-        { kind: "arg", arg: "attachmentPaths", operation: "read" },
-        { kind: "arg", arg: "additionalReadDirs", operation: "read" },
-      ],
+      pathPolicyExempt: true,
     },
     driveClaudeCodeTool,
     { presetTags: ["general", "terminal-coding"], availability: unavailableInQuickChat },
@@ -365,6 +361,7 @@ const CODING_FILE_HISTORY = [
 const CODING_SESSION_WORKSPACE = {
   validateRoot: (root: string) => isGitWorktreeRoot(root),
   branchExists: (mainRoot: string, branch: string) => branchExists(mainRoot, branch),
+  subAgentWorktree,
 } as const;
 
 function codingAdjustToolSelection(names: Set<string>, context: { host?: string }): void {

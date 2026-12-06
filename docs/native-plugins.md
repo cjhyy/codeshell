@@ -43,7 +43,7 @@ refuses a registration the manifest did not announce.
 | `contributes.tools`                                  | Short tool names: lower-case letters, digits and single underscores, at most 32 characters. The model sees `plugin__<plugin>__<tool>` (at most 64 characters). |
 | `contributes.presets` / `promptSections` / `context` | Names offered as `<plugin>:<name>`; context sections use the ledger key `plugin-<plugin>-<name>`.                                                              |
 | `contributes.background`                             | The plugin runs `ctx.effect` logic while it is loaded.                                                                                                         |
-| `coreCapabilities` / `hostCapabilities`              | Declared for review. Plugin API 1 grants none of them.                                                                                                         |
+| `coreCapabilities` / `hostCapabilities`              | Declare capabilities for review and grant each separately for the installed digest.                                                                           |
 
 The plugin's own name (the part of the install key before `@`) must match
 `^[a-z][a-z0-9-]{0,31}$`, because it is embedded in every public name.
@@ -107,7 +107,54 @@ against the manifest. The handlers stay in the plugin process.
   a cleanup function. When the plugin is stopped, updated, revoked or the worker
   exits, the signal is aborted and the cleanup runs, within 1.5 s. An update
   cleans up the old copy's effects before the new copy starts its own.
-- `ctx.core.has(name)` and `ctx.host.has(name)`: always false in plugin API 1.
+- `ctx.core.has(name)` and `ctx.host.has(name)` check the current capability grants.
+
+Declare Core capabilities in the manifest's `coreCapabilities` array. Approve
+the plugin and grant each capability for its reviewed installation.
+
+| Declaration  | Tool handler API                                                                                       | Grant command                              |
+| ------------ | ------------------------------------------------------------------------------------------------------ | ------------------------------------------ |
+| `tools.call` | `ctx.core.tools.call(name, input)` uses the owning session's existing tool permissions and hooks.      | `/plugin native grant-tools <install-key>` |
+| `llm`        | `ctx.core.llm.complete({ model, system, messages })` uses `"main"` or `"aux"` from the owning session. | `/plugin native grant-model <install-key>` |
+
+Core calls require an active tool handler. Model messages contain only user and
+assistant text. Each request allows up to 1,024 output tokens, with six requests
+per minute per plugin process. Usage is attributed to the session and plugin.
+The result contains `text` and `truncated`. Use the corresponding
+`revoke-tools` or `revoke-model` command to remove a grant.
+
+Declare `sessions.read` and use `/plugin native grant-sessions <install-key>`
+to enable `ctx.core.sessions.list()` and `.read(sessionId)`. They return up to
+50 visible sessions in the active workspace and profile, and up to 32 recent
+conversation messages per transcript. The response reports truncation.
+Use `revoke-sessions` to remove this grant.
+
+Declare `events` and use `/plugin native grant-events <install-key>` to receive
+read-only lifecycle notifications. Register `ctx.core.events.on(kind, handler)`
+in `setup` for `turn.start`, `turn.end`, or `session.close`. Each notification
+carries the session ID. `turn.end` also carries an `ended` or `error` status.
+Use `revoke-events` to remove this grant.
+
+Declare `session.inject` and use `/plugin native grant-injection <install-key>`
+to enable `ctx.core.session.inject(text, options?)`. A plain injection records
+attributed conversation text for the current session's next model turn.
+Set `wake: true` to queue one follow-up turn. Set `sessionId` to target another
+visible session in the same workspace and profile, with the additional
+`sessions.read` grant. Each run can inject up to 16 messages and request one
+wake. A plugin-triggered run may record additional text. Use
+`revoke-injection` to remove this grant.
+
+Declare `panels` and use `/plugin native grant-panels <install-key>` to enable
+`ctx.host.use("panels").list()` and `.open(panelId)`. The list returns the stable
+IDs available to the active desktop session. To list or invoke an installed
+Panel App's declared Agent tools, separately declare `panel:<app-id>` and use
+`/plugin native grant-panel <install-key> <app-id>`. The returned provider has
+`tools()` and `invoke(toolName, args)`. A missing or unavailable panel returns
+`PANEL_UNAVAILABLE`. A writable tool needs confirmation from the current session
+and can only run under a writable plugin tool. A concurrency-safe plugin tool may
+discover panels and tools. Use `revoke-panels` and `revoke-panel` to withdraw the
+two grants. The optional `companionPanel` manifest entry associates a Panel App
+by its ID.
 
 What a hook can change depends on the event (see `PluginHookReply` in
 `packages/core/src/plugin-sdk.ts`). A hook can make a permission decision
@@ -188,7 +235,6 @@ Desktop asks only a worker that is already running.
 
 ## Not in plugin API 1
 
-- Calling core or host capabilities (`ctx.core`, `ctx.host`).
 - Restricting a plugin's file, network or process access.
 - Allow rules in presets; plugins can only ask or deny.
 - Loading a new plugin, or new declarations, without restarting the worker.

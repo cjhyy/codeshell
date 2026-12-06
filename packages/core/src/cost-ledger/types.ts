@@ -1,3 +1,8 @@
+import type {
+  PromptCacheDropAttribution,
+  PromptCacheDiagnosticSample,
+  PromptPrefixFingerprint,
+} from "../engine/prompt-cache-diagnostics.js";
 import type { TokenUsage } from "../types.js";
 
 export type UsagePurpose =
@@ -10,12 +15,23 @@ export type UsagePurpose =
   | "context_package"
   | "manual_compact"
   | "subagent"
+  | "plugin"
   | "external";
 
 export interface UsageIdentity {
   provider: string;
   model: string;
   providerKind?: string;
+}
+
+export interface PromptCacheUsageDiagnostic {
+  requestKind: PromptCacheDiagnosticSample["requestKind"];
+  fingerprint: PromptPrefixFingerprint;
+  drop?: {
+    previousCacheReadTokens: number;
+    currentCacheReadTokens: number;
+    attribution: PromptCacheDropAttribution;
+  };
 }
 
 export interface UsageReceipt extends UsageIdentity {
@@ -36,6 +52,8 @@ export interface UsageReceipt extends UsageIdentity {
   /** A preflight rejection proves no handoff to fetch; legacy receipts leave this absent. */
   transmission?: "not-sent";
   usage: TokenUsage | null;
+  /** Keyed fingerprints and bounded attribution, without request or response content. */
+  promptCache?: PromptCacheUsageDiagnostic;
   estimatedCostUsd: number | null;
   pricing: {
     source: "model-metadata" | "openrouter-snapshot";

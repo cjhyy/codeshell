@@ -1,6 +1,7 @@
 import { checkTakeoverCard } from "./check-takeover-card.js";
 import { checkPanelPointer } from "./check-panel-pointer.js";
 import { checkBrowserDownloads } from "./check-browser-downloads.js";
+import { checkBrowserHandoff } from "./check-browser-handoff.js";
 import { checkPageDialogs } from "./check-page-dialogs.js";
 /**
  * Real-Electron smoke for the unattended browser path.
@@ -113,6 +114,14 @@ async function main(): Promise<void> {
   app.setPath("userData", userData);
   app.setPath("sessionData", userData);
   await app.whenReady();
+  if (process.argv.includes("--handoff-host")) {
+    try {
+      console.log(JSON.stringify(await checkBrowserHandoff()));
+    } finally {
+      app.quit();
+    }
+    return;
+  }
   if (process.argv.includes("--takeover-card")) {
     try {
       console.log(JSON.stringify(await checkTakeoverCard(home)));

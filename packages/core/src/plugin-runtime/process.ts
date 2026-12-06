@@ -26,6 +26,26 @@ import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "../utils/file-mutex.js";
 import { buildSandboxEnv, groupAlive, killProcessGroup } from "../runtime/spawn-common.js";
 import {
+  nativePluginCoreCapabilityGranted,
+  nativePluginHostCapabilityGranted,
+} from "../plugins/native/approval.js";
+import { isNativePanelCapability } from "../plugins/native/panel-capabilities.js";
+import {
+  callPluginBoundTool,
+  MAX_PLUGIN_NESTED_TOOL_DEPTH,
+  parsePluginModelInput,
+  parsePluginSessionInjection,
+  readPluginSessions,
+  type PluginBoundTool,
+} from "./core-services.js";
+import type { PluginHostAuthority } from "./host-authority.js";
+import { preparePluginAutomationCall } from "./automation-host-action.js";
+import { callPluginPanelHost } from "./panel-host-action.js";
+import {
+  approvePluginExternalAction,
+  type PluginInvocationHostContext,
+} from "./external-host-action.js";
+import {
   EFFECT_CLEANUP_MS,
   fitsPluginMessage,
   PING_TIMEOUT_MS,
@@ -33,6 +53,8 @@ import {
   SETUP_TIMEOUT_MS,
   type NativeDeclarations,
   type PluginInvocationKind,
+  type PluginHostCapability,
+  type PluginCoreCapability,
   type PluginToWorkerMessage,
   type WorkerToPluginMessage,
 } from "./protocol.js";
@@ -40,6 +62,7 @@ import {
 /** Calls beyond this many wait their turn instead of piling onto the process. */
 export const MAX_IN_FLIGHT_CALLS = 16;
 const MAX_QUEUED_CALLS = 256;
+const MAX_MODEL_CALLS_PER_MINUTE = 6;
 const MAX_LOG_BYTES = 1024 * 1024;
 const STOP_GRACE_MS = 2_000;
 /** How long the log waits for output still in the pipes after the process left. */
@@ -78,6 +101,8 @@ export interface PluginProcessSpec {
   pidDir: string;
   apiVersion: number;
   hostKind: string;
+  hostGrant?: { digest: string; capabilities: PluginHostCapability[] };
+  coreGrant?: { digest: string; capabilities: PluginCoreCapability[] };
 }
 
 /**
@@ -87,6 +112,7 @@ export interface PluginProcessSpec {
 export type PluginExitReason = "requested" | "setup" | "unresponsive" | "crashed";
 
 export interface PluginProcessOptions {
+  callHost?: PluginHostAuthority;
   /** Foreground plugin-author host only. Receives the same lines as the plugin log. */
   developmentLog?: (line: string) => void;
   /** Overridable for tests; defaults to the compiled entry next to this file. */
@@ -119,6 +145,19 @@ interface PendingCall {
   signal?: AbortSignal;
   onAbort?: () => void;
   sent: boolean;
+  hostContext?: PluginInvocationHostContext;
+  hostLifetime?: AbortController;
+  sessionActionPending?: boolean;
+  coreActionPending?: boolean;
+  allowEvent?: () => boolean;
+}
+
+export interface PluginInvokeOptions {
+  timeoutMs: number;
+  signal?: AbortSignal;
+  hostContext?: PluginInvocationHostContext;
+  /** Revalidate before sending Session data, including after queueing. */
+  allowEvent?: () => boolean;
 }
 
 function defaultEntry(): string {
@@ -138,6 +177,10 @@ export class PluginProcess {
   private active = 0;
   private pingTimer: ReturnType<typeof setTimeout> | undefined;
   private pingId = 0;
+  private lastCapabilityCallId = 0;
+  private activeCoreCalls = 0;
+  private modelCalls: number[] = [];
+  private backgroundRunning = false;
   private log: WriteStream | undefined;
   private logBytes = 0;
   private pidFile: string | undefined;
@@ -293,7 +336,8 @@ export class PluginProcess {
           main: spec.main,
           dataDir: spec.dataDir,
         },
-        host: { kind: spec.hostKind },
+        host: { kind: spec.hostKind, capabilities: this.availableHostCapabilities() },
+        coreCapabilities: this.availableCoreCapabilities(),
       });
     });
   }
@@ -303,7 +347,7 @@ export class PluginProcess {
     kind: PluginInvocationKind,
     name: string,
     payload: unknown,
-    options: { timeoutMs: number; signal?: AbortSignal },
+    options: PluginInvokeOptions,
   ): Promise<unknown> {
     return new Promise((resolve, reject) => {
       if (!this.ready || this.exitReason) {
@@ -331,6 +375,9 @@ export class PluginProcess {
         reject,
         sent: false,
         signal: options.signal,
+        hostContext: options.hostContext,
+        allowEvent: options.allowEvent,
+        hostLifetime: options.hostContext ? new AbortController() : undefined,
         // The deadline covers the wait for a free slot too: what the caller
         // experiences is the time until an answer, wherever it was spent.
         timer: setTimeout(() => this.onTimeout(call), options.timeoutMs),
@@ -352,7 +399,15 @@ export class PluginProcess {
   /** Start or stop the plugin's background effects. */
   setBackground(run: boolean): void {
     if (!run) void this.stopBackground();
-    else if (this.ready) this.post({ t: "background", run });
+    else if (this.ready) {
+      this.backgroundRunning = true;
+      this.post({
+        t: "background",
+        run,
+        capabilities: this.availableHostCapabilities(),
+        coreCapabilities: this.availableCoreCapabilities(),
+      });
+    }
   }
 
   /**
@@ -361,6 +416,7 @@ export class PluginProcess {
    * generation starts its effects.
    */
   stopBackground(timeoutMs = EFFECT_CLEANUP_MS): Promise<void> {
+    this.backgroundRunning = false;
     if (!this.ready || this.exitReason || !this.child?.connected) return Promise.resolve();
     return new Promise<void>((resolve) => {
       const done = () => {
@@ -423,13 +479,35 @@ export class PluginProcess {
   }
 
   private pump(): void {
-    while (this.active < MAX_IN_FLIGHT_CALLS && this.queue.length > 0) {
-      const call = this.queue.shift()!;
+    while (this.queue.length > 0) {
+      // A plugin awaiting a nested execution can also receive that execution's
+      // hooks. Reserve bounded slots for those callbacks and nested tools.
+      const index = this.active < MAX_IN_FLIGHT_CALLS ? 0 : this.nestedQueueIndex();
+      if (index < 0) return;
+      const [call] = this.queue.splice(index, 1);
       if (!this.calls.has(call.id)) continue;
+      if (call.message.kind === "event" && !call.allowEvent?.()) {
+        this.settle(call, new PluginCallError("PERMISSION_DENIED", "session event is unavailable"));
+        continue;
+      }
       call.sent = true;
       this.active += 1;
-      this.post(call.message);
+      this.post({
+        ...call.message,
+        capabilities: this.availableHostCapabilities(),
+        coreCapabilities: this.availableCoreCapabilities(),
+      });
     }
+  }
+
+  private nestedQueueIndex(): number {
+    if (this.active >= MAX_IN_FLIGHT_CALLS + MAX_PLUGIN_NESTED_TOOL_DEPTH + 1) return -1;
+    return this.queue.findIndex(
+      (call) =>
+        this.calls.has(call.id) &&
+        ((call.hostContext?.boundTool?.chain.length ?? 0) > 1 ||
+          (this.activeCoreCalls > 0 && call.message.kind === "hook")),
+    );
   }
 
   private post(message: WorkerToPluginMessage): void {
@@ -444,8 +522,216 @@ export class PluginProcess {
     }
   }
 
+  private availableHostCapabilities(): PluginHostCapability[] {
+    const { installKey, hostGrant } = this.spec;
+    if (!hostGrant) return [];
+    return hostGrant.capabilities.filter(
+      (capability) =>
+        (this.options.callHost || isNativePanelCapability(capability)) &&
+        nativePluginHostCapabilityGranted(installKey, hostGrant.digest, capability),
+    );
+  }
+
+  private availableCoreCapabilities(): PluginCoreCapability[] {
+    const { installKey, coreGrant } = this.spec;
+    return (
+      coreGrant?.capabilities.filter((capability) =>
+        nativePluginCoreCapabilityGranted(installKey, coreGrant.digest, capability),
+      ) ?? []
+    );
+  }
+
+  private async handleHostCall(raw: Extract<PluginToWorkerMessage, { t: "host-call" }>) {
+    const { installKey, hostGrant } = this.spec;
+    const host = this.options.callHost;
+    let error: string | undefined;
+    let result: unknown;
+    try {
+      if (
+        !hostGrant ||
+        !this.accepting ||
+        !this.availableHostCapabilities().includes(raw.capability)
+      )
+        throw new Error("PERMISSION_DENIED");
+      if (!fitsPluginMessage(raw.input)) throw new Error("INVALID_ARGUMENT");
+      const call = this.calls.get(raw.invocationId ?? 0);
+      if (call?.message.kind === "event") throw new Error("PERMISSION_DENIED");
+      const { digest } = hostGrant;
+      if (host && raw.capability === "notifications" && raw.method === "send") {
+        if (!(raw.invocationId === undefined ? this.backgroundRunning : call?.sent))
+          throw new Error("PERMISSION_DENIED");
+        await host({
+          installKey,
+          digest,
+          capability: "notifications",
+          method: "send",
+          input: raw.input,
+        });
+      } else if (raw.capability !== "notifications") {
+        const context = call?.hostContext;
+        const lifetime = call?.hostLifetime;
+        if (!call?.sent || !context || !lifetime) throw new Error("SESSION_REQUIRED");
+        if (call.sessionActionPending) throw new Error("RATE_LIMITED");
+        call.sessionActionPending = true;
+        try {
+          const capability = raw.capability;
+          const currentContext = {
+            ...context,
+            assertCurrent: () => {
+              if (!this.accepting || !this.availableHostCapabilities().includes(capability))
+                throw new Error("PERMISSION_DENIED");
+              context.assertCurrent();
+            },
+          };
+          if (isNativePanelCapability(capability)) {
+            if (call.message.kind !== "tool") throw new Error("SESSION_REQUIRED");
+            result = await callPluginPanelHost(
+              installKey,
+              digest,
+              capability,
+              raw.method,
+              raw.input,
+              currentContext,
+              lifetime.signal,
+            );
+          } else if (host && (capability === "external" || capability === "automations")) {
+            const prepare =
+              capability === "external" ? approvePluginExternalAction : preparePluginAutomationCall;
+            const action = await prepare(
+              installKey,
+              digest,
+              raw.method,
+              raw.input,
+              currentContext,
+              lifetime.signal,
+            );
+            const value = await host(action);
+            if (capability === "automations") result = value;
+          } else {
+            throw new Error("NOT_SUPPORTED");
+          }
+          if (!fitsPluginMessage(result)) throw new Error("OPERATION_FAILED");
+        } finally {
+          call.sessionActionPending = false;
+        }
+      } else {
+        throw new Error("NOT_SUPPORTED");
+      }
+    } catch (failure) {
+      error =
+        failure instanceof Error && /^[A-Z_]{3,25}$/.test(failure.message)
+          ? failure.message
+          : "OPERATION_FAILED";
+    }
+    this.post({ t: "host-call-result", id: raw.id, ...(error ? { error } : { result }) });
+  }
+
+  private async handleCoreCall(raw: Extract<PluginToWorkerMessage, { t: "core-call" }>) {
+    const call = this.calls.get(raw.invocationId ?? 0);
+    const context = call?.hostContext;
+    const parent = context?.boundTool;
+    const lifetime = call?.hostLifetime;
+    const check = () => {
+      if (!this.accepting || !this.availableCoreCapabilities().includes(raw.capability))
+        throw new Error("PERMISSION_DENIED");
+      context?.assertCurrent();
+    };
+    try {
+      check();
+      if (!call?.sent || call.message.kind !== "tool" || !parent || !lifetime)
+        throw new Error("SESSION_REQUIRED");
+      if (call.coreActionPending) throw new Error("RATE_LIMITED");
+      call.coreActionPending = true;
+      try {
+        let result: unknown;
+        switch (raw.capability) {
+          case "llm":
+            result = await this.completeModel(
+              parent.completeModel,
+              raw.input,
+              check,
+              lifetime.signal,
+            );
+            break;
+          case "sessions.read":
+            if (lifetime.signal.aborted) throw new Error("CANCELLED");
+            result = readPluginSessions(parent.sessions, raw.input);
+            check();
+            break;
+          case "session.inject": {
+            const request = parsePluginSessionInjection(raw.input);
+            if (!parent.injectSession) throw new Error("SESSION_REQUIRED");
+            if (parent.readOnly) throw new Error("PERMISSION_DENIED");
+            const crossSession =
+              request.sessionId !== undefined && request.sessionId !== context.session.sessionId;
+            const checkInjection = () => {
+              check();
+              if (crossSession && !this.availableCoreCapabilities().includes("sessions.read"))
+                throw new Error("PERMISSION_DENIED");
+            };
+            checkInjection();
+            result = await parent.injectSession(
+              { id: this.spec.moduleId, name: this.spec.plugin },
+              request,
+              lifetime.signal,
+              checkInjection,
+            );
+            break;
+          }
+          case "tools.call":
+            result = await this.callNestedTool(parent, raw.input, check, lifetime.signal);
+            break;
+        }
+        this.post({ t: "core-call-result", id: raw.id, result });
+      } finally {
+        call.coreActionPending = false;
+      }
+    } catch (error) {
+      const code =
+        error instanceof Error && /^[A-Z_]{3,25}$/.test(error.message)
+          ? error.message
+          : "OPERATION_FAILED";
+      this.post({ t: "core-call-result", id: raw.id, error: code });
+    }
+  }
+
+  private async callNestedTool(...args: Parameters<typeof callPluginBoundTool>) {
+    this.activeCoreCalls++;
+    try {
+      return await callPluginBoundTool(...args);
+    } finally {
+      this.activeCoreCalls--;
+    }
+  }
+
+  private async completeModel(
+    complete: PluginBoundTool["completeModel"],
+    input: unknown,
+    assertCurrent: () => void,
+    signal: AbortSignal,
+  ) {
+    if (!complete) throw new Error("SESSION_REQUIRED");
+    const request = parsePluginModelInput(input);
+    const now = performance.now();
+    this.modelCalls = this.modelCalls.filter((started) => now - started < 60_000);
+    if (this.modelCalls.length >= MAX_MODEL_CALLS_PER_MINUTE) throw new Error("RATE_LIMITED");
+    if (signal.aborted) throw new Error("CANCELLED");
+    assertCurrent();
+    this.modelCalls.push(now);
+    const result = await complete(this.spec.moduleId, request, signal);
+    if (signal.aborted) throw new Error("CANCELLED");
+    assertCurrent();
+    if (!fitsPluginMessage(result)) throw new Error("RESULT_TOO_LARGE");
+    return result;
+  }
+
   private onMessage(raw: PluginToWorkerMessage): void {
-    if (raw.t === "result") {
+    if (raw.t === "host-call" || raw.t === "core-call") {
+      if (!Number.isSafeInteger(raw.id) || raw.id <= this.lastCapabilityCallId) return;
+      this.lastCapabilityCallId = raw.id;
+      if (raw.t === "host-call") void this.handleHostCall(raw);
+      else void this.handleCoreCall(raw);
+    } else if (raw.t === "result") {
       const call = this.calls.get(raw.id);
       if (!call) return;
       if (raw.ok) this.settle(call, undefined, raw.value);
@@ -484,7 +770,12 @@ export class PluginProcess {
     // synchronous loop cannot, and no cancel will ever reach it.
     if (wasSent && !this.pingTimer && this.ready && !this.exitReason) {
       const id = ++this.pingId;
-      this.post({ t: "ping", id });
+      this.post({
+        t: "ping",
+        id,
+        capabilities: this.availableHostCapabilities(),
+        coreCapabilities: this.availableCoreCapabilities(),
+      });
       this.pingTimer = setTimeout(() => {
         this.pingTimer = undefined;
         this.writeLog("error", "no answer to a liveness check; killing the process");
@@ -495,6 +786,7 @@ export class PluginProcess {
 
   private settle(call: PendingCall, error?: PluginCallError, value?: unknown): void {
     if (!this.calls.delete(call.id)) return;
+    call.hostLifetime?.abort();
     clearTimeout(call.timer);
     if (call.onAbort) call.signal?.removeEventListener("abort", call.onAbort);
     if (call.sent) this.active -= 1;

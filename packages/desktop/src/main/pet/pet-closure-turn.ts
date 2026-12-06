@@ -16,7 +16,7 @@ import {
   readPetHostActionRequests,
   readPetWorkDelegations,
   reusableSessionId,
-  stringifyBoundedPetWorld,
+  boundPetWorld,
   workspaceIdForPath,
   type PetManagerTurnHost,
 } from "./pet-dispatch-helpers.js";
@@ -159,7 +159,7 @@ export async function runLongTaskClosureTurn(
       [{ taskId: task.id, sessionId: task.sessionId, objective: task.objective.slice(0, 800) }],
     );
     const recall = await host.recallWorld(contextInput);
-    const runtimeContext = stringifyBoundedPetWorld({
+    const runtimeContext = boundPetWorld({
       version: snapshot.version,
       generation: snapshot.generation,
       observedAt: snapshot.observedAt,
@@ -220,8 +220,6 @@ export async function runLongTaskClosureTurn(
         // turn. Reusing a deduped id would replay an empty Engine result and
         // silently lose the prior DelegateWork decision.
         clientMessageId: `pet-closure:${task.id}:${task.attempt}:${task.status}:${randomUUID()}`,
-        petRuntimeContext: runtimeContext,
-        petWorkspaces,
         profileParams: {
           stableContext,
           runtimeContext,

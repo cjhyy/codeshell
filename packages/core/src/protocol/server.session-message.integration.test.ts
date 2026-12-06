@@ -241,4 +241,156 @@ describe("AgentServer cross-Session messaging with a real Engine", () => {
       await f.close();
     }
   });
+
+  test("records a native plugin message without starting a turn and replays it in a later wake", async () => {
+    const f = await fixture();
+    const nativePlugin = {
+      id: "plugin-fixture-12345678",
+      wake: false,
+      assertAuthorized() {},
+      assertTarget() {},
+    };
+    try {
+      const note = "[Plugin fixture]\nRetain the synthetic release checklist.";
+      const saved = await f.routing.routeSessionMessage({
+        ...f.input,
+        message: note,
+        nativePlugin,
+      });
+      expect(saved.status).toBe("completed");
+      expect(f.calls).toEqual([]);
+      expect(f.readState("target").turnCount).toBe(0);
+      const noteEvents = f
+        .readTranscript("target")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(noteEvents.at(-1)).toMatchObject({
+        type: "message",
+        data: {
+          role: "user",
+          content: note,
+          source: "native-plugin",
+          nativePluginId: nativePlugin.id,
+          clientMessageId: saved.messageId,
+        },
+      });
+      const wake = "[Plugin fixture]\nSummarize the checklist.";
+      const followUp = await f.routing.routeSessionMessage({
+        ...f.input,
+        message: wake,
+        nativePlugin: { ...nativePlugin, wake: true },
+      });
+      await f.manager.get("target")?.settled;
+      expect(f.readState("target").turnCount).toBe(1);
+      expect(f.calls[0]?.messages).toContainEqual({ role: "user", content: note });
+      expect(f.calls[0]?.messages).toContainEqual({ role: "user", content: wake });
+      const followUpEvents = f
+        .readTranscript("target")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(
+        followUpEvents.filter(
+          (event) => event.type === "message" && event.data.clientMessageId === followUp.messageId,
+        ),
+      ).toMatchObject([
+        { data: { content: wake, source: "native-plugin", nativePluginId: nativePlugin.id } },
+      ]);
+      expect(f.mailbox.getSnapshot("source")).toEqual([]);
+      expect(f.sent).toContainEqual(
+        expect.objectContaining({
+          params: expect.objectContaining({
+            sessionId: "target",
+            event: { type: "session_user_message", text: note, clientMessageId: saved.messageId },
+          }),
+        }),
+      );
+    } finally {
+      await f.close();
+    }
+  });
+
+  test("revocation while opening the target prevents native plugin mutation and wake admission", async () => {
+    const f = await fixture();
+    try {
+      const before = f.readTranscript("target");
+      let checks = 0;
+      await expect(
+        f.routing.routeSessionMessage({
+          ...f.input,
+          nativePlugin: {
+            id: "plugin-fixture-12345678",
+            wake: true,
+            assertAuthorized() {
+              if (++checks === 3) throw new Error("PERMISSION_DENIED");
+            },
+            assertTarget() {},
+          },
+        }),
+      ).rejects.toThrow("PERMISSION_DENIED");
+      expect(f.calls).toEqual([]);
+      expect(f.readTranscript("target")).toBe(before);
+      expect(f.sent).not.toContainEqual(
+        expect.objectContaining({
+          params: expect.objectContaining({ sessionId: "target" }),
+        }),
+      );
+    } finally {
+      await f.close();
+    }
+  });
+
+  test("a plugin wake of its own busy Session starts after the active turn", async () => {
+    const f = await fixture(true, true);
+    try {
+      const source = f.manager.get("source")!;
+      const current = source.enqueueTurn("Finish this synthetic turn first.", {
+        cwd: f.input.target.workspaceRoot,
+        workspaceContext: f.context,
+      });
+      const deadline = Date.now() + 3_000;
+      while (!f.calls.length && Date.now() < deadline)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(f.calls).toHaveLength(1);
+      const text = "[Plugin fixture]\nRun the queued follow-up.";
+      const receipt = await f.routing.routeSessionMessage({
+        ...f.input,
+        target: f.input.catalog[0]!,
+        message: text,
+        nativePlugin: {
+          id: "plugin-fixture-12345678",
+          wake: true,
+          assertAuthorized() {},
+          assertTarget() {},
+        },
+      });
+      expect(receipt.status).toBe("queued");
+      expect(f.calls).toHaveLength(1);
+      expect(f.readTranscript("source")).not.toContain(text);
+      f.releaseResponse();
+      await current;
+      const settleDeadline = Date.now() + 3_000;
+      const requestedFollowup = () =>
+        f.calls.filter((call) => call.messages.some((message) => message.content === text));
+      while (!requestedFollowup().length && Date.now() < settleDeadline)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      await source.settled;
+      expect(requestedFollowup()).toHaveLength(1);
+      const prompts = f
+        .readTranscript("source")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .filter(
+          (event) => event.type === "message" && event.data.role === "user" && !event.data.injected,
+        );
+      expect(prompts.map((event) => event.data.content)).toEqual([
+        "Finish this synthetic turn first.",
+        text,
+      ]);
+    } finally {
+      await f.close();
+    }
+  });
 });

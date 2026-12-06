@@ -6,24 +6,12 @@
  * here (those go through the user's own Edit, by design).
  * See docs/superpowers/specs/2026-06-15-unified-model-catalog-design.md §7.
  */
-import { randomUUID } from "node:crypto";
-import {
-  chmodSync,
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { catalogEntrySchema, userCatalogFileSchema, type CatalogEntry } from "./types.js";
 import { upsertCatalogEntry } from "./upsert.js";
-import { acquireFileLock } from "../utils/file-mutex.js";
+import { readBoundedRegularFile } from "../utils/bounded-file.js";
+import { acquireFileLock, writeFileAtomic } from "../utils/file-mutex.js";
 
 const MAX_USER_CATALOG_BYTES = 4 * 1024 * 1024;
 const BACKUP_STAMP_RE = /^[A-Za-z0-9._-]{1,128}$/;
@@ -45,30 +33,22 @@ function pathEntry(path: string): ReturnType<typeof lstatSync> | undefined {
 }
 
 function readExistingCatalog(path: string): { raw: string; entries: CatalogEntry[] } | undefined {
-  const metadata = pathEntry(path);
-  if (!metadata) return undefined;
-  if (
-    metadata.isSymbolicLink() ||
-    !metadata.isFile() ||
-    metadata.size > MAX_USER_CATALOG_BYTES
-  ) {
-    throw new Error("catalog must be a bounded regular file");
-  }
-  const descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  let raw: string;
   try {
-    const opened = fstatSync(descriptor);
-    if (!opened.isFile() || opened.size > MAX_USER_CATALOG_BYTES) {
-      throw new Error("catalog must be a bounded regular file");
-    }
-    const raw = readFileSync(descriptor, "utf8");
-    try {
-      const parsed = userCatalogFileSchema.safeParse(JSON.parse(raw));
-      return { raw, entries: parsed.success ? parsed.data : [] };
-    } catch {
-      return { raw, entries: [] };
-    }
-  } finally {
-    closeSync(descriptor);
+    raw = readBoundedRegularFile(
+      path,
+      MAX_USER_CATALOG_BYTES,
+      "catalog must be a bounded regular file",
+    ).toString("utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  try {
+    const parsed = userCatalogFileSchema.safeParse(JSON.parse(raw));
+    return { raw, entries: parsed.success ? parsed.data : [] };
+  } catch {
+    return { raw, entries: [] };
   }
 }
 
@@ -96,18 +76,8 @@ function writeCatalogAtomic(path: string, entries: CatalogEntry[]): void {
   if (target && (target.isSymbolicLink() || !target.isFile())) {
     throw new Error("catalog target must be a regular file");
   }
-  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temporary, serialized, {
-      encoding: "utf8",
-      mode: 0o600,
-      flag: "wx",
-    });
-    renameSync(temporary, path);
-    if (process.platform !== "win32") chmodSync(path, 0o600);
-  } finally {
-    rmSync(temporary, { force: true });
-  }
+  writeFileAtomic(path, serialized, { mode: 0o600, createParent: false });
+  if (process.platform !== "win32") chmodSync(path, 0o600);
 }
 
 /**
@@ -122,7 +92,10 @@ export function saveCatalogEntry(
   // Validate the incoming entry first — never write a malformed catalog.
   const parsed = catalogEntrySchema.safeParse(entry);
   if (!parsed.success) {
-    return { ok: false, error: `invalid catalog entry: ${parsed.error.issues.map((i) => i.message).join("; ")}` };
+    return {
+      ok: false,
+      error: `invalid catalog entry: ${parsed.error.issues.map((i) => i.message).join("; ")}`,
+    };
   }
   const valid: CatalogEntry = parsed.data;
   if (!BACKUP_STAMP_RE.test(opts.stamp)) return { ok: false, error: "invalid backup stamp" };
@@ -139,7 +112,10 @@ export function saveCatalogEntry(
     writeCatalogAtomic(opts.path, upsertCatalogEntry(existing?.entries ?? [], valid));
     return { ok: true, action, backup };
   } catch (e) {
-    return { ok: false, error: `could not write catalog: ${e instanceof Error ? e.message : String(e)}` };
+    return {
+      ok: false,
+      error: `could not write catalog: ${e instanceof Error ? e.message : String(e)}`,
+    };
   } finally {
     release?.();
   }

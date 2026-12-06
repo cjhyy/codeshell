@@ -31,6 +31,7 @@ import {
 } from "./docker-candidate-adapter.mjs";
 import { candidateRuntimeModules } from "./docker-candidate-controller.mjs";
 import { fixturePorts } from "./docker-candidate-netns.mjs";
+import { summarizeCandidateDockerTrace } from "./smoke-project-diagnostics.mjs";
 import {
   validateCandidateChromiumArguments,
   validateCandidateDriverDocker,
@@ -49,6 +50,149 @@ const label = "io.codeshell.project-runtime.installation";
 const deny = () => {
   throw new Error("Docker candidate setup custody refused");
 };
+const receiptFailures = new WeakMap();
+function receiptFailure(check, cause) {
+  const error = new Error("Docker candidate guard receipt verification failed", { cause });
+  receiptFailures.set(error, check);
+  return error;
+}
+
+export function candidateGuardReceiptFailure(error) {
+  return receiptFailures.get(error) ?? "unexpected";
+}
+
+/** Summarize a missing exact proof without logging argv, environments or hashes. */
+export function candidateChildPreloadMismatch(child, entries, rows) {
+  // One container's guard file survives project restarts while its PID
+  // namespace starts over, so equal PID numbers recur across generations. When
+  // the child-started row and its candidates share that one ordered file, only
+  // the first preload of the child's PID after its start can be the child's
+  // own, bounded by the child's close and by the next runtime boot.
+  const start = rows.indexOf(child);
+  const ordered = start >= 0 && entries.every((entry) => rows.includes(entry));
+  let interrupted = false;
+  let candidates = entries;
+  if (ordered) {
+    candidates = [];
+    for (let index = start + 1; index < rows.length; index++) {
+      const entry = rows[index];
+      if (
+        entry.event === "child-closed" &&
+        entry.pid === child.pid &&
+        entry.childPid === child.childPid
+      )
+        break;
+      if (entry.event !== "pre-core") continue;
+      if (entry.pid === child.childPid) {
+        candidates = [entry];
+        break;
+      }
+      if (entry.role === "runtime") {
+        interrupted = true;
+        break;
+      }
+    }
+  }
+  // A child its own launcher killed before the child's preload finished never
+  // reached its entry: the preload records before the entry runs. Accept that
+  // only for a signal exit preceded by the launcher's recorded kill request.
+  if (ordered && !candidates.length && !interrupted) {
+    const closedAt = rows.findIndex(
+      (entry, index) =>
+        index > start &&
+        entry.event === "child-closed" &&
+        entry.pid === child.pid &&
+        entry.childPid === child.childPid,
+    );
+    if (
+      closedAt > start &&
+      rows[closedAt].signal &&
+      rows
+        .slice(start + 1, closedAt)
+        .some(
+          (entry) =>
+            entry.event === "child-kill-requested" &&
+            entry.pid === child.pid &&
+            entry.childPid === child.childPid,
+        )
+    )
+      return null;
+  }
+  const matchingPid = candidates.filter((entry) => entry.pid === child.childPid);
+  // PPID proves the parent link. Only a child reparented to init may instead
+  // present the launcher PID its admitting guard stamped into its environment.
+  const matchingParent = matchingPid.filter(
+    (entry) => entry.ppid === child.pid || (entry.ppid === 1 && entry.launcherPid === child.pid),
+  );
+  const matchingRole = matchingParent.filter((entry) => entry.role === child.childRole);
+  const matchingPolicy = matchingRole.filter((entry) => entry.policyHash === child.childPolicyHash);
+  if (matchingPolicy.some((entry) => entry.argvHash === child.argvHash)) return null;
+  const proof = !Number.isSafeInteger(child.childPid)
+    ? "no-child-pid"
+    : !matchingPid.length
+      ? interrupted
+        ? "interrupted"
+        : "missing"
+      : !matchingParent.length
+        ? matchingPid.every((entry) => entry.ppid === 1)
+          ? "reparented"
+          : "parent"
+        : !matchingRole.length
+          ? "role"
+          : !matchingPolicy.length
+            ? "policy"
+            : "argv";
+  const closed = rows.find(
+    (entry) =>
+      entry.event === "child-closed" &&
+      entry.pid === child.pid &&
+      entry.childPid === child.childPid,
+  );
+  const exit = !closed
+    ? "pending"
+    : closed.code === 0
+      ? "success"
+      : closed.signal
+        ? "signal"
+        : "error";
+  const knownRoles = ["driver", "controller", "runtime", "worker", "installer", "model"];
+  const role = knownRoles.includes(child.childRole) ? child.childRole : "unknown";
+  const summary = `role=${role},proof=${proof},exit=${exit}`;
+  if (!ordered) return summary;
+  // Bounded context for an ordered receipt: the starting process's own role,
+  // how it ended, and which runtime boot the start belongs to.
+  const label = (value) => (knownRoles.includes(value) ? value : "unknown");
+  const parentPreload = rows
+    .slice(0, start)
+    .findLast((entry) => entry.event === "pre-core" && entry.pid === child.pid);
+  const parentClosed = rows.find(
+    (entry) => entry.event === "child-closed" && entry.childPid === child.pid,
+  );
+  const parentExit = !parentClosed
+    ? "pending"
+    : parentClosed.code === 0
+      ? "success"
+      : parentClosed.signal
+        ? "signal"
+        : "error";
+  const boots = rows.filter((entry) => entry.event === "pre-core" && entry.role === "runtime");
+  const boot = rows
+    .slice(0, start)
+    .filter((entry) => entry.event === "pre-core" && entry.role === "runtime").length;
+  return `${summary},parent=${parentPreload ? label(parentPreload.role) : "unseen"},parentExit=${parentExit},boot=${boot}/${boots.length}`;
+}
+
+/** Whether a started Node child in one ordered guard file has neither preloaded nor closed. */
+export function candidateChildPreloadsInFlight(rows) {
+  const entries = rows.filter((row) => row.event === "pre-core");
+  return rows.some(
+    (row) =>
+      row.event === "child-started" &&
+      row.isNode &&
+      candidateChildPreloadMismatch(row, entries, rows)?.includes(",proof=missing,exit=pending"),
+  );
+}
+
 async function deadline(promise, milliseconds, message) {
   let timer;
   try {
@@ -619,14 +763,24 @@ export async function createDockerCandidateFixture({
         installed.allowOrigin(origin);
       },
       async captureRuntime(container) {
-        const output = await docker([
-          "exec",
-          container,
-          "node",
-          "-e",
-          'process.stdout.write(require("node:fs").readFileSync("/data/home/.candidate/guard.jsonl","utf8"))',
-        ]);
-        const rows = parseRows(output);
+        // A Node child started just before capture may still be loading its
+        // preload. Wait, bounded, until every started Node child has either
+        // recorded its own preload or closed, so the receipt judges settled rows.
+        let output;
+        let rows;
+        const settleDeadline = Date.now() + 15_000;
+        for (;;) {
+          output = await docker([
+            "exec",
+            container,
+            "node",
+            "-e",
+            'process.stdout.write(require("node:fs").readFileSync("/data/home/.candidate/guard.jsonl","utf8"))',
+          ]);
+          rows = parseRows(output);
+          if (!candidateChildPreloadsInFlight(rows) || Date.now() >= settleDeadline) break;
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
         const released = rows.filter((row) => row.event === "bootstrap-released").at(-1);
         if (!released || !HASH.test(released.containerId)) deny();
         runtimeRows.set(released.containerId, rows);
@@ -634,26 +788,33 @@ export async function createDockerCandidateFixture({
           mode: 0o600,
         });
       },
+      controllerTrace() {
+        return summarizeCandidateDockerTrace(
+          parseRows(
+            candidateFile(controllerPolicy.receipt, {
+              privateFile: true,
+              maximum: 4 * 1024 * 1024,
+            }).bytes,
+          ),
+        );
+      },
       writeSuccessReceipt(evidenceDir) {
-        const driver = parseRows(
-          candidateFile(join(privateRoot, "driver.jsonl"), {
-            privateFile: true,
-            maximum: 4 * 1024 * 1024,
-          }).bytes,
-        );
-        const controller = parseRows(
-          candidateFile(join(privateRoot, "controller.jsonl"), {
-            privateFile: true,
-            maximum: 4 * 1024 * 1024,
-          }).bytes,
-        );
+        const readReceipt = (path, check) => {
+          try {
+            return parseRows(
+              candidateFile(path, { privateFile: true, maximum: 4 * 1024 * 1024 }).bytes,
+            );
+          } catch (error) {
+            throw receiptFailure(check, error);
+          }
+        };
+        const driver = readReceipt(join(privateRoot, "driver.jsonl"), "driver-records");
+        const controller = readReceipt(controllerPolicy.receipt, "controller-records");
         const acks = controller.filter((row) => row.event === "native-egress-ack");
-        if (
-          acks.length < 3 ||
-          !runtimeRows.has("offline") ||
-          !driver.some((row) => row.event === "driver-closed")
-        )
-          deny();
+        if (acks.length < 3) throw receiptFailure("native-egress-count");
+        if (!runtimeRows.has("offline")) throw receiptFailure("offline-runtime");
+        if (!driver.some((row) => row.event === "driver-closed"))
+          throw receiptFailure("driver-closed");
         const hostEntries = [...driver, ...controller].filter((row) => row.event === "pre-core");
         for (const rows of [driver, controller, ...runtimeRows.values()]) {
           const entries = rows.filter((row) => row.event === "pre-core");
@@ -661,19 +822,16 @@ export async function createDockerCandidateFixture({
             !entries.length ||
             entries.some((row) => row.negativeProbes !== 6 || row.dnsNegativeProbes !== 4)
           )
-            deny();
-          for (const row of rows.filter((row) => row.event === "child-started" && row.isNode))
-            if (
-              !(rows === driver || rows === controller ? hostEntries : entries).some(
-                (entry) =>
-                  entry.pid === row.childPid &&
-                  entry.ppid === row.pid &&
-                  entry.role === row.childRole &&
-                  entry.policyHash === row.childPolicyHash &&
-                  entry.argvHash === row.argvHash,
-              )
-            )
-              deny();
+            throw receiptFailure("preload-probes");
+          const host = rows === driver || rows === controller;
+          for (const row of rows.filter((row) => row.event === "child-started" && row.isNode)) {
+            const mismatch = candidateChildPreloadMismatch(row, host ? hostEntries : entries, rows);
+            if (mismatch) {
+              const check = host ? "host-child-preload" : "runtime-child-preload";
+              const scope = rows === runtimeRows.get("offline") ? ",scope=offline" : "";
+              throw receiptFailure(`${check} (${mismatch}${scope})`);
+            }
+          }
         }
         for (const rows of runtimeRows.values())
           for (const row of rows.filter((row) => row.event === "bootstrap-released"))
@@ -686,8 +844,7 @@ export async function createDockerCandidateFixture({
                   ack.policyHash === row.policyHash,
               )
             )
-              deny();
-        mkdirSync(evidenceDir, { recursive: true });
+              throw receiptFailure("native-egress-bootstrap");
         const receipt = {
           version: 1,
           controllerPolicyHash: policyHash,
@@ -739,7 +896,8 @@ export async function createDockerCandidateFixture({
               ),
             })),
         };
-        if (receipt.nativeProcesses.some((row) => !row.closed)) deny();
+        if (receipt.nativeProcesses.some((row) => !row.closed))
+          throw receiptFailure("native-child-closed");
         if (
           videoRequired &&
           (!receipt.videoListenerBindings.length ||
@@ -747,11 +905,16 @@ export async function createDockerCandidateFixture({
               (row) => row.host !== "127.0.0.1" || row.port !== 18794,
             ))
         )
-          deny();
-        writeFileSync(
-          join(evidenceDir, "docker-candidate-guard-receipt.json"),
-          JSON.stringify(receipt, null, 2) + "\n",
-        );
+          throw receiptFailure("video-listener-binding");
+        try {
+          mkdirSync(evidenceDir, { recursive: true });
+          writeFileSync(
+            join(evidenceDir, "docker-candidate-guard-receipt.json"),
+            JSON.stringify(receipt, null, 2) + "\n",
+          );
+        } catch (error) {
+          throw receiptFailure("receipt-output", error);
+        }
       },
       offlineRecoveryArguments(workspace, recoveryEntry) {
         const projects = registry();

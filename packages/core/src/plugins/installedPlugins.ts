@@ -23,6 +23,7 @@ import type {
 } from "./types.js";
 import { mutateJsonFile } from "../utils/file-mutex.js";
 import { readInstalledPluginSnapshot } from "./installedPluginSnapshot.js";
+import { isNativePanelCapability } from "./native/panel-capabilities.js";
 
 const MAX_PLUGIN_KEYS = 2_048;
 const MAX_INSTALLS_PER_KEY = 16;
@@ -123,10 +124,25 @@ function installEntryOf(value: unknown): PluginInstallEntry | undefined {
     "contentDigest",
     "approvedContentDigest",
     "approvedNativeDigest",
+    "approvedNativeNotificationDigest",
+    "approvedNativeExternalDigest",
+    "approvedNativeAutomationDigest",
+    "approvedNativeToolCallDigest",
+    "approvedNativeModelDigest",
+    "approvedNativeSessionReadDigest",
+    "approvedNativeEventsDigest",
+    "approvedNativeSessionInjectionDigest",
   ] as const) {
     const digest = raw[field];
     if (typeof digest === "string" && DIGEST_RE.test(digest)) entry[field] = digest;
   }
+  const panelGrants = Object.entries(recordOf(raw.approvedNativePanelGrants) ?? {})
+    .filter((grant): grant is [string, string] => {
+      const [key, digest] = grant;
+      return isNativePanelCapability(key) && typeof digest === "string" && DIGEST_RE.test(digest);
+    })
+    .slice(0, 32);
+  if (panelGrants.length) entry.approvedNativePanelGrants = Object.fromEntries(panelGrants);
   if (
     Array.isArray(raw.approvedHookSnapshot) &&
     raw.approvedHookSnapshot.length <= MAX_HOOK_REVIEW_ITEMS
@@ -162,7 +178,14 @@ function nativeSurfaceOf(value: unknown): StoredNativePluginSurface | undefined 
   for (const list of NATIVE_SURFACE_LISTS) {
     const items = raw[list];
     if (!Array.isArray(items) || items.length > 64) return undefined;
-    if (!items.every((item) => boundedString(item, 64) !== undefined)) return undefined;
+    if (
+      !items.every(
+        (item) =>
+          boundedString(item, 64) !== undefined ||
+          (list === "hostCapabilities" && typeof item === "string" && isNativePanelCapability(item)),
+      )
+    )
+      return undefined;
     lists[list] = [...(items as string[])];
   }
   const companionPanel = boundedString(raw.companionPanel, 64);

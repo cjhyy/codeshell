@@ -46,12 +46,6 @@ export class PromptPrefixGuard implements PromptPrefixObserver {
     this.rewrites.push(kind);
   }
 
-  messageLeft(scope: string, message: Message): void {
-    const previous = this.last.get(scope);
-    const index = previous?.lastIndexOf(canonical(message)) ?? -1;
-    if (index !== -1) previous!.splice(index, 1);
-  }
-
   request(scope: string, messages: readonly Message[]): void {
     // Keep content shapes exact. Providers differ in whether a text block and
     // a string serialize alike; the provider-neutral guard cannot assume that.

@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import { SessionManager, type EngineResult } from "@cjhyy/code-shell-core";
-import { PET_BEHAVIOR_PROFILE, validatePetRunParams } from "@cjhyy/code-shell-pet";
+import {
+  MAX_MIMI_LEDGER_CONTEXT_LENGTH,
+  PET_BEHAVIOR_PROFILE,
+  validatePetRunParams,
+} from "@cjhyy/code-shell-pet";
+import { MAX_RUNTIME_CONTEXT_LENGTH, readPetWorldContext } from "@cjhyy/code-shell-pet/protocol";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
 import type { ExternalRuntimeControl } from "../external-runtime-control.js";
 import type { ExternalRuntimeToolPreset } from "../external-runtime-tool-presets.js";
@@ -8,6 +13,7 @@ import { removeExternalRuntimeBinding } from "../external-runtime-binding.js";
 import { buildExternalRuntimeHandoffFromEvents } from "../external-runtime-handoff.js";
 import { getSessionEvents } from "../rawTranscript.js";
 import { assertDesktopSessionId } from "../session-validation.js";
+import { stringifyBoundedPetWorld } from "./pet-dispatch-helpers.js";
 
 type Service = Pick<ExternalRuntimeControl, "ensure" | "send" | "stop">;
 type Response = { ok: true; result: EngineResult } | { ok: false; message: string };
@@ -144,11 +150,16 @@ export function createPetExternalRuntime(deps: {
       await service.stop(sessionId);
       throw error;
     }
-    // The changing world is input context, not durable system instructions.
-    const runtimeContext =
-      typeof toolProfile.profileParams?.runtimeContext === "string"
-        ? toolProfile.profileParams.runtimeContext.replace(/</g, "\\u003c")
-        : "{}";
+    // External providers receive the same bounded world the native manager
+    // uses, rendered here with both sets of fields for their text input.
+    const profileParams = toolProfile.profileParams ?? {};
+    const current = Object.prototype.hasOwnProperty.call(profileParams, "runtimeContext")
+      ? profileParams.runtimeContext
+      : params.petRuntimeContext;
+    const runtimeContext = stringifyBoundedPetWorld({
+      ...readPetWorldContext(current, MAX_RUNTIME_CONTEXT_LENGTH),
+      ...readPetWorldContext(profileParams.ledgerContext, MAX_MIMI_LEDGER_CONTEXT_LENGTH),
+    });
     const usageBefore = manager.readSessionState(sessionId)?.tokenUsage;
     const outcome = await service.send(sessionId, {
       text: `${PET_BEHAVIOR_PROFILE.runtimeContextHeading}\n<pet-world>\n${runtimeContext}\n</pet-world>\n\n${task}`,

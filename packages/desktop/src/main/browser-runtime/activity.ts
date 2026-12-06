@@ -3,8 +3,7 @@ import { constants } from "node:fs";
 import { lstat, open, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { WebContents } from "electron";
-import { sessionsRoot } from "@cjhyy/code-shell-core";
-import type { BrowserActivityPage } from "@cjhyy/code-shell-web";
+import { sessionsRoot, type BrowserActivityPage } from "@cjhyy/code-shell-core";
 import { setTimeout as delay } from "node:timers/promises";
 import type { BrowserActionRequest } from "../browser-driver/automation-host.js";
 
@@ -63,6 +62,8 @@ export async function readBrowserActivity(sessionId: string, toolCallIds: readon
   const ordered = [...entries].reverse();
   const page = ordered.find((entry) => wanted.has(entry.toolCallId));
   if (!page) return null;
+  const latest = await directory(sessionId).catch(() => undefined);
+  if (latest?.dev !== binding.dev || latest.ino !== binding.ino) return null;
   const thumbnail = ordered.find(
     (entry) => wanted.has(entry.toolCallId) && entry.url === page.url && entry.thumbnail,
   )?.thumbnail;

@@ -4,7 +4,7 @@ import { petContextOriginForSource } from "./pet-context-links.js";
 import {
   contextAssociationFor,
   readPetHostActionRequests,
-  stringifyBoundedPetWorld,
+  boundPetWorld,
   type PetManagerTurnHost,
 } from "./pet-dispatch-helpers.js";
 import type { PetSessionReport, PetSessionReportResult } from "./pet-dispatch-service.js";
@@ -105,7 +105,7 @@ export async function runSessionReportTurn(
       : [],
   );
   const recall = await host.recallWorld(contextInput);
-  const runtimeContext = stringifyBoundedPetWorld({
+  const runtimeContext = boundPetWorld({
     version: snapshot.version,
     generation: snapshot.generation,
     observedAt: snapshot.observedAt,
@@ -154,7 +154,7 @@ export async function runSessionReportTurn(
     : canGatewayReply && completionTarget
       ? "This report belongs to a host-bound originating IM conversation. " +
         "Compose the concise user-facing update and call GatewayReply exactly once. " +
-        "Include attachment_paths only when sessionReport names exact paths inside allowedRoots and the user asked to receive those artifacts. " +
+        "Include attachment_paths only when sessionReport names exact absolute paths and the user asked to receive those artifacts. The host checks the allowed roots. " +
         "After GatewayReply is accepted, stop; do not call it again."
       : "No external reply route is attached to this report. Do not call GatewayReply and do not claim external delivery. " +
         "Absorb the report into your manager conversation and respond with a concise acknowledgement, follow-up, or decision.";
@@ -174,7 +174,6 @@ export async function runSessionReportTurn(
       injected: true,
       requireExisting: true,
       clientMessageId: `pet-report:${report.reportId}`,
-      petRuntimeContext: runtimeContext,
       profileParams: {
         stableContext,
         runtimeContext,

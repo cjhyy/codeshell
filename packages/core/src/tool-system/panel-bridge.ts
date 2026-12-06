@@ -26,6 +26,14 @@ export interface PanelInvokeResult {
   detail?: string;
 }
 
+/** Origin and declaration checked again at the host immediately before dispatch. */
+export interface NativePluginPanelInvocation {
+  installKey: string;
+  digest: string;
+  declaration: AgentPanelToolDescriptor;
+  expiresAtMs: number;
+}
+
 /**
  * A discovery result that can distinguish "the host has none" from "the request
  * never completed".
@@ -58,5 +66,6 @@ export interface PanelHostBridge {
     panelId: string,
     toolName: string,
     args: Record<string, unknown>,
+    nativePlugin?: NativePluginPanelInvocation,
   ): Promise<PanelInvokeResult>;
 }

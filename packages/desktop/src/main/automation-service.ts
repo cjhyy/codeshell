@@ -157,11 +157,13 @@ export function getAutomation(id: string): AutomationSummary | null {
 export async function createAutomation(
   input: CreateAutomationInput,
   authorityDeps: AutomationAuthorityDeps,
+  assertCurrent?: () => void,
 ): Promise<AutomationSummary> {
   if (input.resumeSessionId !== undefined) assertDesktopSessionId(input.resumeSessionId);
   const authority = await resolveAutomationCreateAuthority(input, authorityDeps);
   const s = requireScheduler();
   syncFromStore();
+  assertCurrent?.();
   const job = s.create(input.name, input.schedule, input.prompt, {
     ...(authority.cwd !== undefined ? { cwd: authority.cwd } : {}),
     ...(typeof authority.projectId === "string" ? { projectId: authority.projectId } : {}),

@@ -30,12 +30,15 @@ import {
 import type { AgentPreset } from "../preset/index.js";
 import type { ToolContext } from "../tool-system/context.js";
 import type { RegisteredTool } from "../types.js";
+import type { PluginInvocationHostContext } from "./external-host-action.js";
+import { capturePluginBoundTool } from "./core-services.js";
 import { PluginCallError } from "./process.js";
 import {
   CONTEXT_TIMEOUT_MS,
   DENY_ON_ERROR_EVENTS,
   MAX_HOOK_TIMEOUT_MS,
   MAX_TOOL_TIMEOUT_MS,
+  pluginSessionEventKinds,
   type NativeDeclarations,
   type NativeHookDeclaration,
   type NativeToolDeclaration,
@@ -61,7 +64,7 @@ export interface NativePluginCalls {
     kind: PluginInvocationKind,
     name: string,
     payload: unknown,
-    options: { timeoutMs: number; signal?: AbortSignal },
+    options: { timeoutMs: number; signal?: AbortSignal; hostContext?: PluginInvocationHostContext },
   ): Promise<unknown>;
   /**
    * Set when calls from this session must not reach the plugin at all. Takes
@@ -155,6 +158,16 @@ function firstProblem(
     "context",
   ] as const) {
     if (!Array.isArray(declarations[list])) return `declarations.${list} is not a list`;
+  }
+  if (declarations.events !== undefined) {
+    if (
+      !Array.isArray(declarations.events) ||
+      declarations.events.length > pluginSessionEventKinds.length ||
+      declarations.events.some((kind) => !pluginSessionEventKinds.includes(kind)) ||
+      duplicate(declarations.events) !== undefined ||
+      !manifest.coreCapabilities.includes("events")
+    )
+      return "invalid or undeclared session event subscriptions";
   }
 
   const events = declarations.hooks.map((hook) => hook?.event);
@@ -419,7 +432,25 @@ function toolContribution(
         "tool",
         tool.name,
         { input: plainData(args) ?? {}, sessionId: ctx?.sessionId, cwd: ctx?.cwd },
-        { timeoutMs: tool.timeoutMs, signal: ctx?.signal },
+        {
+          timeoutMs: tool.timeoutMs,
+          signal: ctx?.signal,
+          ...(ctx?.sessionId && {
+            hostContext: {
+              session: ctx,
+              boundTool: capturePluginBoundTool(
+                definition.name,
+                tool.readOnly,
+                tool.concurrencySafe,
+                ctx,
+              ),
+              assertCurrent: () => {
+                if (calls.blocked(ctx.rootSessionId ?? ctx.sessionId))
+                  throw new Error("PERMISSION_DENIED");
+              },
+            },
+          }),
+        },
       );
       if (typeof reply === "string") return { ok: true as const, result: reply };
       const content = (reply as { content?: unknown } | null)?.content;

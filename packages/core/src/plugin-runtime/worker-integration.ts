@@ -15,6 +15,7 @@ import { closeSync, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import type { AgentModule, PluginAgentModule, ResolvedComposition } from "../composition/types.js";
 import { installedPluginsPath } from "../plugins/installedPlugins.js";
 import { logger } from "../logging/logger.js";
+import type { ProtocolObserver } from "../tool-system/capability-module.js";
 import {
   NATIVE_PLUGINS_LOG_QUERY,
   NATIVE_PLUGINS_MODULE_ID,
@@ -25,6 +26,7 @@ import {
   type NativePluginsStatusReply,
 } from "./queries.js";
 import { NativePluginRuntime, type NativePluginStatus } from "./runtime.js";
+import type { PluginHostAuthority } from "./host-authority.js";
 
 export * from "./queries.js";
 
@@ -44,6 +46,7 @@ export function nativePluginsRequested(env: NodeJS.ProcessEnv = process.env): bo
 export interface NativePluginSessions {
   disabledPlugins(sessionId: string | undefined): readonly string[];
   cwd(sessionId: string | undefined): string | undefined;
+  canObserveEvents?(sessionId: string): boolean;
   /** Settings changed: answer from scratch next time. */
   forget?(): void;
 }
@@ -52,7 +55,9 @@ export interface NativePluginSessionSource {
   /** The live top-level session, if there is one. */
   session(
     sessionId: string,
-  ): { cwd: string | undefined; disabledPlugins(): readonly string[] } | undefined;
+  ):
+    | { cwd: string | undefined; disabledPlugins(): readonly string[]; durable?: () => boolean }
+    | undefined;
   /** The user-level list, for calls that belong to no live session. */
   userDisabledPlugins(): readonly string[];
   now?(): number;
@@ -89,6 +94,9 @@ export function createNativePluginSessions(
     },
     cwd(sessionId) {
       return sessionId ? source.session(sessionId)?.cwd : undefined;
+    },
+    canObserveEvents(sessionId) {
+      return !sessionId.startsWith("qchat-") && source.session(sessionId)?.durable?.() === true;
     },
     forget() {
       answers.clear();
@@ -140,6 +148,7 @@ export interface WorkerNativePlugins {
 }
 
 export interface WorkerNativePluginsOptions {
+  callHost?: PluginHostAuthority;
   deferInitial?: boolean;
   hostKind: string;
   /** The host's own modules; the plugin modules have to compile next to them. */
@@ -178,6 +187,41 @@ export async function startWorkerNativePlugins(
   const bridge: AgentModule = {
     id: NATIVE_PLUGINS_MODULE_ID,
     protocol: {
+      createObserver: () => {
+        const observed = new Map<string, { running: boolean; disabled: readonly string[] }>();
+        return {
+          onSessionStream(sessionId, event) {
+            if (event.type !== "session_started" || !sessions?.canObserveEvents?.(sessionId))
+              return;
+            if (observed.get(sessionId)?.running) return;
+            if (!observed.has(sessionId) && observed.size >= 2_048) {
+              const oldestIdle = [...observed].find(([, entry]) => !entry.running);
+              if (!oldestIdle) return;
+              observed.delete(oldestIdle[0]);
+            }
+            const disabled = [...sessions.disabledPlugins(sessionId)];
+            observed.set(sessionId, { running: true, disabled });
+            runtime.observeSessionEvent({ kind: "turn.start", sessionId }, disabled);
+          },
+          onRunBoundary(sessionId, phase) {
+            const entry = observed.get(sessionId);
+            if (!entry?.running || phase === "start") return;
+            entry.running = false;
+            entry.disabled = [...(sessions?.disabledPlugins(sessionId) ?? entry.disabled)];
+            runtime.observeSessionEvent(
+              { kind: "turn.end", sessionId, status: phase === "error" ? "error" : "ended" },
+              entry.disabled,
+            );
+          },
+          onSessionClosed(sessionId) {
+            const entry = observed.get(sessionId);
+            if (!entry) return;
+            observed.delete(sessionId);
+            runtime.observeSessionEvent({ kind: "session.close", sessionId }, entry.disabled);
+          },
+          onServerClose: () => observed.clear(),
+        } satisfies ProtocolObserver;
+      },
       queries: {
         [NATIVE_PLUGINS_STATUS_QUERY]: (): NativePluginsStatusReply => ({
           plugins: runtime.status(),
@@ -199,6 +243,7 @@ export async function startWorkerNativePlugins(
 
   // The queries above only run once the worker serves requests.
   const runtime = new NativePluginRuntime({
+    callHost: options.callHost,
     hostKind: options.hostKind,
     liveGenerations: process.env.CODE_SHELL_NATIVE_PLUGIN_GENERATIONS !== "0",
     baseModules: modules,

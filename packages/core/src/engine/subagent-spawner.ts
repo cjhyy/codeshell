@@ -2,7 +2,7 @@ import type { LLMConfig, StreamCallback, StreamEvent } from "../types.js";
 import type { AgentPresetName } from "../preset/index.js";
 import type { ModelPool } from "../llm/model-pool.js";
 import type { SubAgentSpawner } from "../tool-system/context.js";
-import type { EngineConfig } from "./types.js";
+import type { EngineConfig, EngineResult } from "./types.js";
 import type { ChildEngineRunner } from "./run-types.js";
 import type { ChildEngineRuntime, EngineRunOptions } from "./run-types.js";
 import type {
@@ -24,8 +24,11 @@ import {
   type SandboxMode,
 } from "../tool-system/sandbox/index.js";
 import type { MCPServerConfig } from "../types.js";
+import type { SessionWorkspaceCapability } from "../capabilities/index.js";
+import { logger } from "../logging/logger.js";
 
 export const NESTED_AGENT_TOOLS = ["Agent", "AgentStatus", "AgentCancel", "AgentSendInput"];
+const WORKSPACE_SWITCH_TOOLS = ["EnterWorktree", "ExitWorktree", "SwitchSessionWorkspace"];
 
 export function resolveChildLlm(
   modelKey: string | undefined,
@@ -130,6 +133,8 @@ export interface CreateSubAgentSpawnerDeps {
   getSessionContinuation?: SubAgentSpawner["getSessionContinuation"];
   childRunner: ChildEngineRunner;
   parentStream?: StreamCallback;
+  subAgentWorktree?: SessionWorkspaceCapability["subAgentWorktree"];
+  recordDelivery?: import("../session/session-manager.js").SessionManager["recordSubAgentDelivery"];
 }
 
 class ChildRunSupervisor implements LiveChildControl {
@@ -306,6 +311,8 @@ class ChildRunSupervisor implements LiveChildControl {
 }
 
 export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgentSpawner {
+  const worktreeCapability = deps.subAgentWorktree;
+  const canIsolate = worktreeCapability && deps.parentConfig.projectTrusted !== false;
   return {
     parentStream: deps.parentStream,
     describe: () => ({
@@ -316,7 +323,18 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
     sessionExists: deps.sessionExists,
     getSessionParentId: deps.getSessionParentId,
     getSessionContinuation: deps.getSessionContinuation,
+    prepareWorktree: canIsolate
+      ? (agentId, signal) => worktreeCapability.create(deps.cwd, agentId, signal)
+      : undefined,
     spawn: async (request) => {
+      const worktree = request.continuation?.worktree;
+      if (
+        worktree &&
+        (!canIsolate || !(await worktreeCapability.validate(deps.cwd, worktree, request.signal)))
+      ) {
+        throw new Error(`Sub-agent worktree is unavailable or no longer matches: ${worktree.root}`);
+      }
+      request.signal.throwIfAborted();
       if (!request.resumeSessionId) {
         try {
           deps.appendParentSubagent(request.agentId, request.description);
@@ -327,18 +345,27 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
 
       const scope = resolveChildToolScope(
         request.toolAllowlist,
-        deps.parentConfig.disabledBuiltinTools,
-        deps.parentConfig.enabledBuiltinTools,
+        worktree
+          ? [...(deps.parentConfig.disabledBuiltinTools ?? []), ...WORKSPACE_SWITCH_TOOLS]
+          : deps.parentConfig.disabledBuiltinTools,
+        worktree
+          ? deps.parentConfig.enabledBuiltinTools?.filter(
+              (tool) => !WORKSPACE_SWITCH_TOOLS.includes(tool),
+            )
+          : deps.parentConfig.enabledBuiltinTools,
       );
       const parentSessionId = deps.getParentSessionId?.() ?? deps.parentSessionId;
+      const sandbox = resolveChildSandbox(request.sandboxMode, deps.parentSandbox);
       const childConfig: EngineConfig = {
         llm: resolveChildLlm(request.model, deps.modelPool, deps.parentConfig.llm),
         clientDefaults: {
           ...(deps.parentConfig.clientDefaults ?? {}),
           retryMaxAttempts: 2,
         },
-        cwd: deps.cwd,
-        workspaceContext: deps.workspaceContext ?? deps.parentConfig.workspaceContext,
+        cwd: worktree?.root ?? deps.cwd,
+        workspaceContext: worktree
+          ? undefined
+          : (deps.workspaceContext ?? deps.parentConfig.workspaceContext),
         permissionMode: deps.permissionMode,
         preset: deps.presetName,
         enabledBuiltinTools: scope.enabled,
@@ -369,7 +396,7 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
         approvalBackend: deps.parentConfig.approvalBackend,
         approvalRouter: deps.parentConfig.approvalRouter,
         skillAllowlist: request.skillAllowlist,
-        sandbox: resolveChildSandbox(request.sandboxMode, deps.parentSandbox),
+        sandbox: worktree ? { ...sandbox, writableRoots: [worktree.root] } : sandbox,
         mcpServers: resolveChildMcpServers(request.mcpAllowlist, deps.parentConfig.mcpServers),
         settingsScope: deps.parentConfig.settingsScope ?? "project",
         isSubAgent: true,
@@ -377,6 +404,35 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
       };
       const destination = request.streamOverride ?? deps.parentStream;
       const childSessionId = request.resumeSessionId ?? request.agentId;
+      const withDelivery = async (
+        result: Pick<EngineResult, "text" | "sessionId" | "usage"> &
+          Partial<Pick<EngineResult, "reason">>,
+      ) => {
+        if (
+          result.reason === "completed" &&
+          parentSessionId &&
+          worktree &&
+          worktreeCapability?.captureDelivery &&
+          deps.recordDelivery &&
+          !request.signal.aborted
+        ) {
+          try {
+            const snapshot = await worktreeCapability.captureDelivery(
+              deps.cwd,
+              worktree,
+              request.signal,
+            );
+            if (snapshot && !request.signal.aborted) {
+              const id = nanoid();
+              deps.recordDelivery(childSessionId, parentSessionId, worktree, { id, ...snapshot });
+              return { ...result, deliveryId: id };
+            }
+          } catch {
+            logger.warn("agent.worktree_delivery_unavailable", { agentId: request.agentId });
+          }
+        }
+        return result;
+      };
       const host = parentSessionId
         ? deps.parentConfig.createChildHostBindings?.({
             parentSessionId,
@@ -412,7 +468,7 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
             throw new Error(`child session ${childSessionId} already has a live transcript writer`);
           }
           host?.activate?.();
-          return await supervisor.run(request.prompt, {
+          const result = await supervisor.run(request.prompt, {
             signal: request.signal,
             onStream: wrapChildRuntimeStream(destination, request.agentId, request.onProgressEvent),
             sessionId: childSessionId,
@@ -420,6 +476,7 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
             toolAllowlist: request.toolAllowlist === undefined ? undefined : scope.enabled,
             onAgentProgress: request.onAgentProgress,
           });
+          return await withDelivery(result);
         }
         host?.activate?.();
         const result = await deps.childRunner.runChild(childConfig, request.prompt, {
@@ -429,7 +486,7 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
           subAgentContinuation: request.continuation,
           toolAllowlist: request.toolAllowlist === undefined ? undefined : scope.enabled,
         });
-        return result;
+        return await withDelivery(result);
       } finally {
         try {
           host?.dispose();

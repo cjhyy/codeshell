@@ -3,32 +3,13 @@
  */
 
 import { z } from "zod";
-import { normalizeDnsDomain } from "../utils/dns-domain.js";
 import { WorkspaceSourceBindingSchema } from "../utils/source-bindings.js";
 import { PanelAppPackagePinsSchema } from "../utils/panel-app-schema.js";
 import {
   MAX_MCP_CONNECT_RETRIES,
   MAX_MCP_CONNECT_TIMEOUT_MS,
 } from "../utils/mcp-connection-policy.js";
-const petPersonaFields = z
-  .object({
-    personality: z.string().max(2_000).optional().catch(undefined),
-    speakingStyle: z.string().max(2_000).optional().catch(undefined),
-    examples: z.string().max(2_000).optional().catch(undefined),
-  })
-  .optional()
-  .catch(undefined);
 const DEFAULT_WORKTREE_BRANCH_PREFIX = "worktree/";
-/** 24-hour local clock time, "00:00" to "23:59". */
-const PET_HH_MM = /^(?:[01]\d|2[0-3]):[0-5]\d$/u;
-/** One of Mimi's briefs: on/off and its local time; each field falls back on its own. */
-const PET_BRIEF_SLOT = z
-  .object({
-    enabled: z.boolean().optional().catch(undefined),
-    time: z.string().regex(PET_HH_MM).optional().catch(undefined),
-  })
-  .optional()
-  .catch(undefined);
 const McpToolNameListSchema = z
   .array(
     z
@@ -76,25 +57,26 @@ function normalizeWorktreeBranchPrefix(prefix: string): string {
 export const CapabilityOverrideSchema = z.enum(["inherit", "on", "off"]);
 export type CapabilityOverride = z.infer<typeof CapabilityOverrideSchema>;
 
-export const CapabilityOverridesSchema = z
-  .object({
-    skills: z.record(z.string(), CapabilityOverrideSchema).optional(),
-    plugins: z.record(z.string(), CapabilityOverrideSchema).optional(),
-    agents: z.record(z.string(), CapabilityOverrideSchema).optional(),
-    mcp: z.record(z.string(), CapabilityOverrideSchema).optional(),
-    builtin: z.record(z.string(), CapabilityOverrideSchema).optional(),
-    /** Per-project Pet capability preferences layered over the user baseline. */
-    pet: z.record(z.string(), CapabilityOverrideSchema).optional(),
-    /**
-     * Per-hook overlay for PLUGIN-provided hooks, keyed by
-     * `pluginHookKey()` (`<plugin>:<RawEvent>:<command>`). Finer-grained
-     * than `plugins` (which kills a whole plugin): "off" suppresses one
-     * hook for this project only. Only "off" is meaningful today — plugin
-     * hooks have no global disable list to force back "on" from.
-     */
-    pluginHooks: z.record(z.string(), CapabilityOverrideSchema).optional(),
-  })
-  .optional();
+export const PortableCapabilityOverridesSchema = z.object({
+  skills: z.record(z.string(), CapabilityOverrideSchema).optional(),
+  plugins: z.record(z.string(), CapabilityOverrideSchema).optional(),
+  agents: z.record(z.string(), CapabilityOverrideSchema).optional(),
+  mcp: z.record(z.string(), CapabilityOverrideSchema).optional(),
+  builtin: z.record(z.string(), CapabilityOverrideSchema).optional(),
+  /**
+   * Per-hook overlay for PLUGIN-provided hooks, keyed by
+   * `pluginHookKey()` (`<plugin>:<RawEvent>:<command>`). Finer-grained
+   * than `plugins` (which kills a whole plugin): "off" suppresses one
+   * hook for this project only. Only "off" is meaningful today — plugin
+   * hooks have no global disable list to force back "on" from.
+   */
+  pluginHooks: z.record(z.string(), CapabilityOverrideSchema).optional(),
+});
+
+/** A direct project layer can carry tri-state settings owned by installed capabilities. */
+export const CapabilityOverridesSchema = PortableCapabilityOverridesSchema.catchall(
+  z.record(z.string(), CapabilityOverrideSchema).optional().catch(undefined),
+).optional();
 export type CapabilityOverrides = z.infer<typeof CapabilityOverridesSchema>;
 
 const WorktreeBranchPrefixSchema = z
@@ -135,125 +117,6 @@ export const SettingsSchema = z
      * Can also be disabled via env var `DISABLE_AUTOUPDATER=1`.
      */
     autoUpdates: z.boolean().default(true),
-
-    /**
-     * Pet (Mimi) global-view preferences.
-     */
-    pet: z
-      .object({
-        /**
-         * Show external Codex CLI/App sessions in the Pet global view. When off,
-         * the host does not scan or tail Codex session files at all. Default off.
-         */
-        showExternalCodexSessions: z.boolean().default(false),
-        /** Same, for external Claude Code CLI sessions. Default off. */
-        showExternalClaudeSessions: z.boolean().default(false),
-        /**
-         * Auto-extract durable memories + an event-journal entry from each closed
-         * Mimi topic segment. When off, segment closure still archives the model
-         * context (so it cannot grow without bound) but writes no journal/memory.
-         * Default on.
-         */
-        memoryAutoExtract: z.boolean().default(true),
-        /**
-         * Permission mode for Work Sessions Mimi delegates. "inherit" (the
-         * default when absent) follows the owner's default Session mode, with
-         * plan downgraded to default; "auto" uses the engine's auto mode
-         * (low-risk calls run, the rest fail without asking); "ask" always uses
-         * the default mode. An unknown value falls back to inherit.
-         */
-        delegatedPermissionMode: z.enum(["inherit", "auto", "ask"]).optional().catch(undefined),
-        /**
-         * Mimi-only presentation and standing preferences. These are injected
-         * only into Pet manager turns; ordinary work Sessions continue to use
-         * the separate agent.* personalization fields above.
-         */
-        persona: z
-          .object({
-            preset: z
-              .enum(["follow-character", "mimi", "shiro", "maki"])
-              .optional()
-              .catch(undefined),
-            overrides: z
-              .object({ mimi: petPersonaFields, shiro: petPersonaFields, maki: petPersonaFields })
-              .optional()
-              .catch(undefined),
-          })
-          .optional()
-          .catch(undefined),
-        personalization: z
-          .object({
-            responseLanguage: z.string().max(120).optional(),
-            userProfile: z.string().max(2_000).optional(),
-            communicationStyle: z.string().max(2_000).optional(),
-            customInstructions: z.string().max(6_000).optional(),
-          })
-          .optional(),
-        /**
-         * How Mimi reaches the owner about work Sessions (desktop notices and
-         * IM pushes). Every field is optional and bounded; an out-of-range or
-         * malformed value is dropped (the host default applies) instead of
-         * invalidating the whole settings file.
-         */
-        notifications: z
-          .object({
-            /**
-             * Local-time window when only decisions are pushed. `enabled: false`
-             * turns it off while keeping the times. A null (which the settings
-             * writer treats as "delete this key") resets it to the host default.
-             */
-            quietHours: z
-              .object({
-                start: z.string().regex(PET_HH_MM),
-                end: z.string().regex(PET_HH_MM),
-                enabled: z.boolean().optional(),
-              })
-              .optional()
-              .catch(undefined),
-            /** Ordinary IM pushes per local clock hour (resets on the hour). */
-            maxPerHour: z.number().int().min(1).max(60).optional().catch(undefined),
-            /** Decision (P0) IM pushes per local clock hour (resets on the hour). */
-            maxP0PerHour: z.number().int().min(1).max(120).optional().catch(undefined),
-            /** Seconds a burst of notices is merged into one digest. */
-            mergeWindowSec: z.number().int().min(0).max(3_600).optional().catch(undefined),
-            /** Seconds of system idle after which the owner counts as away. */
-            presenceIdleSec: z.number().int().min(30).max(1_800).optional().catch(undefined),
-            /** User-owned DNS domains and their subdomains for explicitly opened notice links. */
-            openHosts: z
-              .array(z.string().refine((s) => !!normalizeDnsDomain(s)))
-              .max(32)
-              .optional()
-              .catch(undefined),
-            /** Where a desktop-started delegation's result goes when no rule names a channel. */
-            delegatedFromDesktop: z.enum(["auto", "desktop"]).optional().catch(undefined),
-            /** Morning brief and evening wrap-up (system rules; both off by default). */
-            briefs: z
-              .object({ morning: PET_BRIEF_SLOT, evening: PET_BRIEF_SLOT })
-              .optional()
-              .catch(undefined),
-            /** Mimi's heartbeat: checks for new facts every 30 min within active hours (off by default). */
-            heartbeat: z
-              .object({
-                enabled: z.boolean().optional().catch(undefined),
-                activeHours: z
-                  .object({ start: z.string().regex(PET_HH_MM), end: z.string().regex(PET_HH_MM) })
-                  .optional()
-                  .catch(undefined),
-              })
-              .optional()
-              .catch(undefined),
-            /** Fixed local times ("HH:MM", at most six) the digest is sent at; absent: as soon as allowed. */
-            digestSlots: z.array(z.string().regex(PET_HH_MM)).max(6).optional().catch(undefined),
-            /**
-             * Temporary snooze (epoch ms): until then only decisions are pushed;
-             * the rest waits for the digest. Past instants simply stop applying.
-             */
-            snoozeUntil: z.number().int().positive().optional().catch(undefined),
-          })
-          .optional()
-          .catch(undefined),
-      })
-      .prefault({}),
 
     /**
      * Image generation is a general capability, decoupled from LLM providers
@@ -607,7 +470,7 @@ export const SettingsSchema = z
       .object({
         active: z.string(),
         preset: z.string().optional(),
-        overrides: CapabilityOverridesSchema,
+        overrides: PortableCapabilityOverridesSchema.optional(),
       })
       .optional(),
 

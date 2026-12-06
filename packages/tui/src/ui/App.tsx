@@ -24,7 +24,7 @@ import { FullscreenLayout, useUnseenDivider } from "./components/FullscreenLayou
 import type { VirtualMessageListHandle } from "./components/VirtualMessageList.js";
 import { ChatMessageList, isSelectableChatEntry } from "./components/ChatMessageList.js";
 import { FullscreenModeContext, INITIAL_FULLSCREEN_MODE } from "./fullscreen-mode.js";
-import { AgentClient } from "@cjhyy/code-shell-core";
+import { AgentClient, type RunResult } from "@cjhyy/code-shell-core";
 import { formatUsageCost } from "@cjhyy/code-shell-core";
 import { useVoiceInput } from "./hooks/useVoiceInput.js";
 import { useSessionUsage } from "./hooks/useSessionUsage.js";
@@ -42,7 +42,7 @@ import {
   type QuestionDraft,
 } from "./pending-questions.js";
 import { CommandRegistry } from "../cli/commands/registry.js";
-import type { RestoredChatEntry } from "../cli/commands/registry.js";
+import type { PreparedCommand, RestoredChatEntry } from "../cli/commands/registry.js";
 import { QueryGuard } from "./query-guard.js";
 import { AgentDock, getVisibleAgents, MAX_VISIBLE } from "./components/AgentDock.js";
 import { asyncAgentRegistry } from "@cjhyy/code-shell-core/internal";
@@ -1552,10 +1552,15 @@ export function App({
         goal?: string;
         displayText?: string;
         disableGoal?: boolean;
+        prepared?: PreparedCommand;
       },
-    ): Promise<boolean> => {
-      const guardToken = queryGuard.reserve();
-      if (guardToken === null) return false;
+    ): Promise<{ accepted: boolean; result?: RunResult }> => {
+      const prepared = opts.prepared;
+      if (prepared && !queryGuard.ownsLocalRun(prepared.token, prepared.controller)) {
+        return { accepted: false };
+      }
+      const guardToken = prepared?.token ?? queryGuard.reserve();
+      if (guardToken === null) return { accepted: false };
       const runCancellationEpoch = cancellationEpochRef.current;
       const runWasCancelled = () => cancellationEpochRef.current !== runCancellationEpoch;
       streamingTokensRef.current = 0;
@@ -1569,11 +1574,10 @@ export function App({
       // emits task_update on resume so the UI re-hydrates without a
       // module-level reset.
 
-      const abortController = new AbortController();
-      if (!queryGuard.tryStart(abortController, guardToken)) {
+      if (!prepared && !queryGuard.tryStart(new AbortController(), guardToken)) {
         // Race-safety check — should be unreachable since reserve just succeeded
         queryGuard.cancelReservation(guardToken);
-        return false;
+        return { accepted: false };
       }
       localRunTokenRef.current = guardToken;
 
@@ -1608,12 +1612,13 @@ export function App({
       }
 
       let streamPresentationFinalized = false;
+      let turnResult: RunResult | undefined;
       try {
-        // For real user input: prepend any pending staged context.
+        // Prepared commands already contain their own input. Keep staged context for the next chat message.
         // Injections do not honor pendingContext (it belongs to the user
         // turn that staged it).
         let engineMessage = message;
-        if (!opts.asInjection && pendingContextRef.current) {
+        if (!prepared && !opts.asInjection && pendingContextRef.current) {
           engineMessage = `<context>\n${pendingContextRef.current}\n</context>\n\n${message}`;
           pendingContextRef.current = null;
         }
@@ -1621,7 +1626,7 @@ export function App({
         // desktop renderer uses (see `packages/desktop/src/renderer/chat/
         // attachments.ts`) so the engine's parse-task pipeline handles
         // both UIs identically. Injection turns don't get images either.
-        if (!opts.asInjection && pendingImagesRef.current.length > 0) {
+        if (!prepared && !opts.asInjection && pendingImagesRef.current.length > 0) {
           // Strip the trailing "[name, size]" caption line each
           // image-command block tacks on for the status echo — it's
           // not part of the wire format the engine parses.
@@ -1668,9 +1673,8 @@ export function App({
         // ESC / Ctrl+C took us through the optimistic-cancel path — UI is
         // already idle, history rewound. Don't append turn-duration / status
         // entries from this resolution (would arrive 1–7s after ESC).
-        if (runWasCancelled()) {
-          return true;
-        }
+        if (runWasCancelled()) return { accepted: true };
+        turnResult = result;
 
         if (!streamPresentationFinalized) {
           finalizeStreamPresentation();
@@ -1701,6 +1705,16 @@ export function App({
           ]);
         }
       } catch (err) {
+        // A disconnected transport can reject before delivering its response callback.
+        // Finish only the stream still owned by this turn.
+        if (
+          !streamPresentationFinalized &&
+          !runWasCancelled() &&
+          localRunTokenRef.current === guardToken
+        ) {
+          finalizeStreamPresentation();
+          streamPresentationFinalized = true;
+        }
         if (goal && stagedGoalEpoch !== null) {
           const goalSessionId = sidRef.current ?? sessionId;
           if (goalSessionId) {
@@ -1746,10 +1760,11 @@ export function App({
         setThinkingContent(null);
         clearThinkingBuffer();
       }
-      return true;
+      return { accepted: true, result: runWasCancelled() ? undefined : turnResult };
     },
     [
       client,
+      queryGuard,
       sessionId,
       model,
       clearThinkingBuffer,
@@ -1981,7 +1996,7 @@ export function App({
         activeGoalLegacy: activeGoalLegacyRef.current,
         submitGoal: (objective: string) => {
           void submitToEngine(objective, { asInjection: false, goal: objective }).then(
-            (accepted) => {
+            ({ accepted }) => {
               if (!accepted) setQueuedInputs((prev) => [`/goal ${objective}`, ...prev]);
             },
           );
@@ -1995,7 +2010,11 @@ export function App({
             asInjection: false,
             displayText,
             disableGoal: promptOpts.disableGoal,
-          }),
+          }).then(({ accepted }) => accepted),
+        runPreparedCommand: (prompt: string, displayText: string, prepared: PreparedCommand) =>
+          submitToEngine(prompt, { asInjection: false, displayText, prepared }).then(
+            ({ result }) => result,
+          ),
         updateGoal: async (patch: { objective?: string; paused?: boolean }) => {
           const goalSessionId = sidRef.current ?? sessionId;
           const expectedGoalId = activeGoalIdRef.current;

@@ -139,10 +139,17 @@ export class BrowserTakeovers {
     return this.result(entry);
   }
 
-  async present(sessionId: string, id: string, action: "status" | "open" | "return") {
+  async present(
+    sessionId: string,
+    id: string,
+    action: "status" | "open" | "return",
+    assertCurrent?: () => void,
+  ) {
     const entry = this.entries.get(id);
     if (!entry || entry.sessionId !== sessionId) return null;
     if (entry.opening) await entry.opening;
+    assertCurrent?.();
+    if (this.entries.get(id) !== entry) return null;
     const target = entry.target;
     if (entry.receipt.state === "waiting" && target) {
       if (action === "open") await target.show();
@@ -172,6 +179,8 @@ export class BrowserTakeovers {
         await entry.returning;
       }
     }
+    assertCurrent?.();
+    if (this.entries.get(id) !== entry) return null;
     return { ...entry.receipt, preview: entry.preview };
   }
 

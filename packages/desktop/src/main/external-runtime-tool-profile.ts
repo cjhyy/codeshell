@@ -8,11 +8,12 @@ import {
   BUILTIN_AGENT_PRESETS,
   BUILTIN_TOOLS,
   ToolRegistry,
+  mergePluginMcpServers,
   type GoalConfig,
   type PermissionMode,
 } from "@cjhyy/code-shell-core";
 import { CODING_TOOLS } from "@cjhyy/code-shell-capability-coding/capability";
-import { claudePermissionModeFor } from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import { claudePermissionModeFor, type ExternalRuntimeSessionOptions } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { EXTERNAL_GOAL_TOOLS } from "./external-runtime-goals.js";
 import {
   EXTERNAL_MIMI_TOOL_CATALOG,
@@ -24,6 +25,18 @@ import {
   type createExternalMainToolDispatch,
   delegateExternalMainTools,
 } from "./external-runtime-interactive-tools.js";
+
+export function externalConfiguredMcpOptions(configuredMcp: boolean): Pick<
+  ExternalRuntimeSessionOptions, "configuredMcp" | "resolveConfiguredMcpServers"
+> {
+  return configuredMcp
+    ? {
+        configuredMcp: true,
+        resolveConfiguredMcpServers: (settings, disabled) =>
+          mergePluginMcpServers(settings.mcpServers ?? {}, disabled, settings.mcpServerOverrides ?? {}),
+      }
+    : {};
+}
 
 /** Main-owned restriction for a capability's external runtime. Never accepted over IPC. */
 export interface ExternalRuntimeToolProfile {
@@ -51,6 +64,7 @@ export function externalToolHostContext(context: Partial<ToolContext>): Partial<
 export function createExternalRuntimeToolSurface(options: {
   toolProfile?: ExternalRuntimeToolProfile;
   hostToolsEnabled: boolean;
+  configuredMcp?: boolean;
   planMode: boolean;
   sessionId: string;
   createMainToolDispatch: typeof createExternalMainToolDispatch;
@@ -113,6 +127,7 @@ export function createExternalRuntimeToolSurface(options: {
           ...FIRST_PHASE_EXPOSURE,
           toolNames: new Set([
             ...FIRST_PHASE_EXPOSURE.toolNames,
+            ...(options.configuredMcp ? ["MCPTool"] : []),
             ...(goalToolsAvailable ? EXTERNAL_GOAL_TOOLS : []),
             ...mimiTools,
           ]),

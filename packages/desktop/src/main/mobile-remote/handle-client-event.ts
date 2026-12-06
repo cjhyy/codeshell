@@ -14,6 +14,7 @@ import {
   type RoomPublic,
 } from "@cjhyy/code-shell-server/mobile-remote";
 import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
+import { openGoalControlAdmission } from "../goal-control-admission.js";
 import { transcriptUserDisplay } from "@cjhyy/code-shell-web";
 import { listDiskSessions } from "@cjhyy/code-shell-server/storage";
 import type { AgentBridge } from "../agent-bridge.js";
@@ -44,7 +45,7 @@ import {
   type MobileOutputHistoryService,
 } from "./output-history-commands.js";
 import { captureMobileHistoryWrite, submitMobileHistoryWrite } from "./output-history-chat.js";
-import { prepareMobileNativeModel } from "./native-model.js";
+import { answerMobileModelCatalog, prepareMobileNativeModel } from "./native-model.js";
 import type { MobileNativeSubmissions } from "./native-submissions.js";
 import { captureMobileRunAdmission, cancelMobileRunAdmissions } from "./run-admission.js";
 
@@ -213,8 +214,21 @@ export function injectAndAwaitResult(
   params: Record<string, unknown>,
   meta: WorkerFrameMeta,
   timeoutMs: number = agentRunTimeoutMs(method),
+  assertGoalAuthority?: () => void,
 ): Promise<{ ok: true; result: unknown } | { ok: false; message: string; code?: number }> {
   const id = `mobile-${method.replace(/\W+/g, "-")}-${Date.now()}-${mobileRequestSeq++}`;
+  const admission =
+    assertGoalAuthority && typeof params.sessionId === "string"
+      ? openGoalControlAdmission(
+          b,
+          { requestId: id, method, sessionId: params.sessionId, assertCurrent: assertGoalAuthority },
+          timeoutMs,
+        )
+      : undefined;
+  const payload = admission
+    ? { ...params, goalControlMethod: method, goalControlAdmission: admission.ticket }
+    : params;
+  const wireMethod = admission ? "agent/admittedGoalControl" : method;
   return new Promise((resolveResult) => {
     let settled = false;
     const done = (
@@ -222,6 +236,7 @@ export function injectAndAwaitResult(
     ): void => {
       if (settled) return;
       settled = true;
+      admission?.close();
       clearTimeout(timer);
       unsub();
       resolveResult(v);
@@ -251,14 +266,20 @@ export function injectAndAwaitResult(
       () =>
         done({
           ok: false,
-          message: method.startsWith("agent/goal")
-            ? "目标操作结果未确认，主机可能仍在处理；请刷新状态后再操作。"
-            : "worker did not respond",
+          message:
+            admission && !admission.close()
+              ? "目标操作在主机接受前已超时，未执行。"
+              : method.startsWith("agent/goal")
+                ? "目标操作结果未确认，主机可能仍在处理；请刷新状态后再操作。"
+                : "worker did not respond",
         }),
       timeoutMs,
     );
     try {
-      b.injectWorkerMessage(JSON.stringify({ jsonrpc: "2.0", id, method, params }), meta);
+      b.injectWorkerMessage(
+        JSON.stringify({ jsonrpc: "2.0", id, method: wireMethod, params: payload }),
+        meta,
+      );
     } catch (error) {
       done({ ok: false, message: error instanceof Error ? error.message : String(error) });
     }
@@ -388,17 +409,11 @@ export async function handleClientEvent(
       !ctx.remote.hasAuthenticatedViewer(event.viewerId, event.deviceId)
     )
       return;
-    try {
-      const models = (await ctx.externalRuntimeModels?.()) ?? [];
-      if (ctx.remote.hasAuthenticatedViewer(event.viewerId, event.deviceId))
-        ctx.remote.sendToViewer(event.viewerId, { type: "runtime.models.ok", models });
-    } catch {
-      ctx.remote.sendToViewer(event.viewerId, {
-        type: "runtime.models.ok",
-        models: [],
-        message: "暂时无法读取桌面的外部运行时模型。请稍后刷新。",
-      });
-    }
+    await answerMobileModelCatalog(ctx, {
+      ...event,
+      viewerId: event.viewerId,
+      deviceId: event.deviceId,
+    });
     return;
   }
   // ── Child transcripts and controls for the currently selected native Session ──
@@ -876,7 +891,8 @@ export async function handleClientEvent(
     }
     const sessionId = selectedSessionId;
     const pending = await ctx.pendingApprovals.find(sessionId, event.approvalId);
-    if (event.viewerId && deviceId && !ctx.remote.hasAuthenticatedViewer(event.viewerId,deviceId)) return;
+    if (event.viewerId && deviceId && !ctx.remote.hasAuthenticatedViewer(event.viewerId, deviceId))
+      return;
     if (
       !pending ||
       (event.connectionId !== undefined && event.connectionId !== pending.connectionId) ||
@@ -937,7 +953,8 @@ export async function handleClientEvent(
     const pending = ctx.externalCommands?.isExternal(sessionId, event.viewerId)
       ? undefined
       : await ctx.pendingApprovals.find(sessionId, event.approvalId);
-    if (event.viewerId && deviceId && !ctx.remote.hasAuthenticatedViewer(event.viewerId,deviceId)) return;
+    if (event.viewerId && deviceId && !ctx.remote.hasAuthenticatedViewer(event.viewerId, deviceId))
+      return;
     if (
       !pending ||
       (event.connectionId !== undefined && event.connectionId !== pending.connectionId) ||
@@ -1181,10 +1198,14 @@ export async function handleClientEvent(
       if (cold?.external) throw Error("External Goal controls require the Desktop owner");
       const res = cold
         ? { ok: true as const, result: cold.goal }
-        : await injectAndAwaitResult(bridge, method, params, {
-            origin: "mobile",
-            producer: "mobile-goal-control",
-          });
+        : await injectAndAwaitResult(
+            bridge,
+            method,
+            params,
+            { origin: "mobile", producer: "mobile-goal-control" },
+            undefined,
+            event.type === "goal.get" ? undefined : authority.assertCurrent,
+          );
       authority.assertCurrent();
       if (!res.ok) throw new Error(res.message);
       const value = res.result as {

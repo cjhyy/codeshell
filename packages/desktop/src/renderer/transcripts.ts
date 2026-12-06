@@ -22,7 +22,7 @@
  */
 
 import type { RendererStreamEvent } from "../preload/types";
-import type { SessionIndex, SessionSummary } from "../shared/session-catalog";
+import { NO_REPO_KEY, type SessionIndex, type SessionSummary } from "../shared/session-catalog";
 import { getSessionPersistence } from "./sessionPersistence";
 export type { SessionIndex, SessionSummary } from "../shared/session-catalog";
 import type { MessagesReducerState } from "./types";
@@ -39,7 +39,7 @@ const pendingSessionIndices = new WeakMap<
   Map<string, { previous: string | null; value: string }>
 >();
 /** Legacy byte value for the no-project conversation bucket. */
-export const NO_REPO_KEY = "__no_repo__";
+export { NO_REPO_KEY };
 
 /** Fold persisted transcript stream events through the renderer's canonical reducer. */
 export function applyTranscriptStreamEvent(

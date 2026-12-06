@@ -29,8 +29,12 @@ import {
   waitForRunApproval,
 } from "./smoke-project-diagnostics.mjs";
 import { nextProjectFixtureResponse } from "./smoke-project-model-fixture.mjs";
-import { createDockerCandidateFixture } from "./docker-candidate-setup.mjs";
+import {
+  candidateGuardReceiptFailure,
+  createDockerCandidateFixture,
+} from "./docker-candidate-setup.mjs";
 import { createDockerBrowserGuard } from "./docker-candidate-browser-guard.mjs";
+import { startDetachedCandidateNode } from "./docker-candidate-fixture-child.mjs";
 import { downloadFixtureServerSource } from "./smoke-cloud-download.mjs";
 
 const root = resolve(
@@ -311,7 +315,6 @@ async function installFixture(container) {
   await docker(["exec", "-i", container, "node", "--input-type=module"], {
     input: `
     import { mkdirSync, writeFileSync, openSync } from "node:fs";
-    import { spawn } from "node:child_process";
     import { previewLocalPanelApp, installReviewedLocalPanelApp } from ${JSON.stringify(containerCore)};
     const source = "/tmp/project-smoke-panel";
     for (const path of [source + "/.codeshell-panel", source + "/app", source + "/app/tools", "/workspace/.code-shell"])
@@ -344,7 +347,7 @@ async function installFixture(container) {
     }), { mode: 0o600 });
     writeFileSync("/workspace/model-fixture.mjs", ${JSON.stringify(modelSource)});
     const out = openSync("/workspace/model-output.log", "a");
-    spawn(process.execPath, ["/workspace/model-fixture.mjs"], { detached: true, stdio: ["ignore", out, out] }).unref();
+    await (${startDetachedCandidateNode.toString()})("/workspace/model-fixture.mjs", out);
     console.log("Fixture installed");
   `,
   });
@@ -999,9 +1002,16 @@ try {
   failed = true;
   primaryFailure = error;
   console.error(`Docker sandbox smoke failed: ${JSON.stringify(summarizeFailure(error))}`);
+  let dockerTrace;
+  try {
+    dockerTrace = guardedFixture?.controllerTrace();
+  } catch {
+    // The controller may have failed before it opened its private receipt.
+  }
   console.log(
     JSON.stringify({
       smokeProgress: summarizeSmokeProgress(smokeStage, child),
+      dockerTrace,
       rpcDiagnostics: [...rpcClients].map(([label, rpc]) => summarizeRpc(label, rpc)),
     }),
   );
@@ -1020,6 +1030,7 @@ try {
         }),
       ]);
     } catch (error) {
+      console.error("Candidate cleanup failed at check: rpc-socket-close");
       cleanupFailures.push(error);
       success = false;
       process.exitCode = 1;
@@ -1033,6 +1044,7 @@ try {
     if (!installationId && existsSync(registryPath))
       installationId = JSON.parse(readFileSync(registryPath, "utf8")).installationId;
   } catch (error) {
+    console.error("Candidate cleanup failed at check: installation-registry");
     cleanupFailures.push(error);
     success = false;
     process.exitCode = 1;
@@ -1113,6 +1125,9 @@ try {
     try {
       guardedFixture.writeSuccessReceipt(join(root, "..", "evidence"));
     } catch (error) {
+      console.error(
+        `Candidate guard receipt failed at check: ${candidateGuardReceiptFailure(error)}`,
+      );
       cleanupFailures.push(error);
       success = false;
       process.exitCode = 1;

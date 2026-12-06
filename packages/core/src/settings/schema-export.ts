@@ -11,16 +11,21 @@
  * write it explicitly during startup as a best-effort editor aid.
  */
 
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { z } from "zod";
+import { join } from "node:path";
+import { z, type ZodRawShape } from "zod";
+import { writeFileAtomic } from "../utils/file-mutex.js";
 import { SettingsSchema } from "./schema.js";
 
 /**
  * Generate the JSON Schema for the settings object. Keep the named draft-7 definition used by existing editor references.
  */
-export function settingsJsonSchema(): Record<string, unknown> {
-  const { $schema, ...settings } = z.toJSONSchema(SettingsSchema, {
+export function settingsJsonSchema(extensionFields: ZodRawShape = {}): Record<string, unknown> {
+  for (const key of Object.keys(extensionFields)) {
+    if (Object.hasOwn(SettingsSchema.shape, key))
+      throw new Error(`Cannot redefine setting "${key}"`);
+  }
+  const schema = SettingsSchema.extend(extensionFields);
+  const { $schema, ...settings } = z.toJSONSchema(schema, {
     target: "draft-07",
     io: "input",
     unrepresentable: "any",
@@ -39,15 +44,10 @@ export function settingsJsonSchema(): Record<string, unknown> {
 }
 
 /**
- * Write the schema to `<dir>/settings.schema.json` using the same atomic
- * tmp-file + rename dance as SettingsManager.atomicWriteJson, so a concurrent
- * reader never sees a half-written file. Returns the absolute output path.
+ * Atomically write the schema to `<dir>/settings.schema.json` and return its path.
  */
-export function writeSettingsSchemaFile(dir: string): string {
+export function writeSettingsSchemaFile(dir: string, extensionFields?: ZodRawShape): string {
   const out = join(dir, "settings.schema.json");
-  mkdirSync(dirname(out), { recursive: true });
-  const tmp = `${out}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, JSON.stringify(settingsJsonSchema(), null, 2), "utf-8");
-  renameSync(tmp, out);
+  writeFileAtomic(out, JSON.stringify(settingsJsonSchema(extensionFields), null, 2));
   return out;
 }

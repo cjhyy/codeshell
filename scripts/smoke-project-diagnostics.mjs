@@ -59,12 +59,38 @@ const panelSteps = new Set([
   "video-record-deduplicate",
   "video-record-playback",
   "video-media",
+  "video-media-render",
+  "video-media-preview",
+  "video-media-audio-playback-select",
+  "video-media-audio-playback-activate",
+  "video-media-audio-playback-observe",
+  "video-media-preview-activate",
+  "video-media-preview-visible",
+  "video-media-preview-reopen",
+  "video-media-preview-recover-job",
+  "video-media-preview-recovered-activate",
+  "video-media-preview-recovered-visible",
+  "video-media-save",
+  "video-media-delivery",
+  "video-media-import-render",
   "video-final-document",
   "video-restart-document",
   "video-restart-tasks",
   "video-restart-resources",
   "video-restart-playback",
   "video-restart-backup",
+  "quant-open-panel",
+  "quant-project-context",
+  "quant-research-activate",
+  "quant-research-storage",
+  "quant-csv-controls",
+  "quant-local-backtest",
+  "quant-save",
+  "quant-reopen",
+  "quant-isolation",
+  "quant-restart",
+  "quant-page-errors",
+  "download-provider-install",
 ]);
 const panelUiSteps = new Set([
   "launch",
@@ -532,6 +558,38 @@ export function summarizeSmokeProgress(stage, controller) {
         : undefined,
     },
   };
+}
+
+export function summarizeCandidateDockerTrace(rows) {
+  const events = [
+    "docker-command",
+    "docker-command-failed",
+    "bootstrap-inspected",
+    "helper-starting",
+    "bootstrap-firewall-confirmed",
+    "native-egress-ack",
+  ];
+  const operations = ["info", "image", "inspect", "resource", "create", "start", "stop", "remove"];
+  const resources = ["container", "network", "volume"];
+  const phases = ["authorize", "native", "missing-resource", "inspect", "bootstrap"];
+  return rows
+    .filter((row) => events.includes(row.event))
+    .slice(-32)
+    .map((row) => ({
+      event: row.event,
+      operation: operations.includes(row.operation) ? row.operation : undefined,
+      resource: resources.includes(row.resource) ? row.resource : undefined,
+      phase: phases.includes(row.phase) ? row.phase : undefined,
+      nativeCategories: Array.isArray(row.nativeCategories)
+        ? ["seccomp", "namespace", "permission", "filesystem", "runtime"].filter((category) =>
+            row.nativeCategories.includes(category),
+          )
+        : undefined,
+      exitCode:
+        Number.isInteger(row.exitCode) && row.exitCode >= 0 && row.exitCode <= 255
+          ? row.exitCode
+          : undefined,
+    }));
 }
 
 function guardRefusal(error) {

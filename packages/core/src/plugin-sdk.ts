@@ -202,10 +202,125 @@ export interface PluginContext {
   effect(effect: PluginEffect): void;
   /**
    * Capabilities a plugin declares in `coreCapabilities` and `hostCapabilities`.
-   * API version 1 grants none of them yet: `has` answers false.
+   * The host exposes only explicitly granted capabilities.
    */
-  readonly core: { has(name: string): boolean };
-  readonly host: { readonly kind: string; has(name: string): boolean };
+  readonly core: {
+    has(name: string): boolean;
+    readonly llm: {
+      complete(input: PluginModelInput): Promise<PluginModelResult>;
+    };
+    readonly tools: {
+      call(name: string, input: Record<string, unknown>): Promise<PluginCoreToolResult>;
+    };
+    readonly sessions: {
+      list(): Promise<PluginSessionSummary[]>;
+      read(sessionId: string): Promise<PluginSessionTranscript>;
+    };
+    readonly events: {
+      on(
+        kind: PluginSessionEventKind,
+        handler: (event: PluginSessionEvent) => void | Promise<void>,
+      ): void;
+    };
+    readonly session: {
+      inject(
+        text: string,
+        options?: PluginSessionInjectionOptions,
+      ): Promise<PluginSessionInjectionReceipt>;
+    };
+  };
+  readonly host: {
+    readonly kind: string;
+    has(name: string): boolean;
+    use<K extends keyof PluginHostCapabilities>(name: K): PluginHostCapabilities[K];
+  };
+}
+
+export interface PluginModelInput {
+  model: "main" | "aux";
+  system?: string;
+  messages: Array<{ role: "user" | "assistant"; content: string }>;
+}
+
+export interface PluginModelResult {
+  text: string;
+  truncated: boolean;
+}
+
+export interface PluginSessionSummary {
+  sessionId: string;
+  title?: string;
+  lastActiveAt: number;
+}
+
+export type PluginSessionEvent =
+  | { kind: "turn.start" | "session.close"; sessionId: string }
+  | { kind: "turn.end"; sessionId: string; status: "ended" | "error" };
+export type PluginSessionEventKind = PluginSessionEvent["kind"];
+
+export interface PluginSessionTranscript {
+  sessionId: string;
+  messages: Array<{ role: "user" | "assistant"; content: string }>;
+  truncated: boolean;
+}
+
+export interface PluginSessionInjectionOptions {
+  sessionId?: string;
+  wake?: boolean;
+}
+
+export interface PluginSessionInjectionReceipt {
+  sessionId: string;
+  messageId: string;
+  status: "recorded" | "queued" | "started" | "completed";
+}
+
+export interface PluginCoreToolResult {
+  content: string;
+  isError?: boolean;
+  contentBlocks?: import("./types.js").ContentBlock[];
+}
+
+export interface PluginHostCapabilities {
+  panels: {
+    list(): Promise<import("./tool-system/panel-bridge.js").AgentPanelDescriptor[]>;
+    open(panelId: string): Promise<void>;
+  };
+  [capability: `panel:${string}`]: {
+    tools(): Promise<import("./tool-system/panel-bridge.js").AgentPanelToolDescriptor[]>;
+    invoke(toolName: string, args: Record<string, unknown>): Promise<unknown>;
+  };
+  notifications: {
+    send(input: { title: string; body?: string }): Promise<void>;
+  };
+  external: {
+    openUrl(input: { url: string }): Promise<void>;
+    revealPath(input: { path: string }): Promise<void>;
+  };
+  automations: {
+    list(): Promise<PluginAutomationSummary[]>;
+    create(input: PluginAutomationInput): Promise<PluginAutomationSummary>;
+  };
+}
+
+export interface PluginAutomationInput {
+  name: string;
+  schedule: string;
+  prompt: string;
+  timezone?: string;
+  once?: boolean;
+  continueInSession?: boolean;
+  permissionLevel?: "read-only" | "workspace-write" | "full";
+}
+
+export interface PluginAutomationSummary {
+  id: string;
+  name: string;
+  schedule: string;
+  timezone: string;
+  enabled: boolean;
+  once: boolean;
+  nextRun: number | null;
 }
 
 export type PluginSetup = (ctx: PluginContext) => void | Promise<void>;

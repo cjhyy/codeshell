@@ -409,6 +409,7 @@ export type BackgroundWorkInfo =
       worktreePath?: string;
       worktreeBranch?: string;
       worktreeBaseRef?: string;
+      hasWorktreeDelivery?: true;
       worktreeCleanup?: "auto" | "keep" | "detach" | "discard";
       worktreeLifecycle?: "running" | "kept" | "detached" | "discarded" | "cleanup-failed";
     }>;
@@ -1593,7 +1594,7 @@ export interface CodeshellApi
   browserActivity(
     sessionId: string,
     ids: string[],
-  ): Promise<import("@cjhyy/code-shell-web").BrowserActivityPage | null>;
+  ): Promise<import("@cjhyy/code-shell-core").BrowserActivityPage | null>;
   browserTakeover(
     sessionId: string,
     id: string,

@@ -52,9 +52,15 @@ export function createRunFailureHandler(
       delete args.session.state.lastCompletionKind;
       delete args.session.state.lastModelStop;
       args.persistFinalRunState(args.session.state);
+      recordSessionEnd(args.session.state.sessionId, {
+        runId: args.runId,
+        reason: "aborted_streaming",
+        turns: 0,
+      });
       args.options?.onStream?.({
         type: "turn_complete",
         reason: "aborted_streaming",
+        runId: args.runId,
         text: err.message,
       });
       const held: EngineResult = {
@@ -186,7 +192,6 @@ export async function finalizeRunSuccess(args: {
   getRunCacheUsage: () => TokenUsage;
   usageBaseline: TokenUsage;
   userContextMsg: Message | null;
-  dynamicContextMsg: Message | null;
   setCompactedMessages: (sid: string, messages: Message[]) => void;
   setLastMessages: (messages: Message[]) => void;
   options: EngineRunOptions | undefined;
@@ -225,7 +230,6 @@ export async function finalizeRunSuccess(args: {
     getRunUsage,
     usageBaseline,
     userContextMsg,
-    dynamicContextMsg,
     options,
     cwd,
     llmClient,
@@ -275,12 +279,7 @@ export async function finalizeRunSuccess(args: {
       : originalResult;
   if (blockCompletion) options?.onStream?.({ type: "error", error: result.text });
   args.setLastMessages(result.messages);
-  const cachedMessages = stripInjectedContextMessages(
-    result.messages,
-    userContextMsg,
-    dynamicContextMsg,
-    session.state.sessionId,
-  );
+  const cachedMessages = stripInjectedContextMessages(result.messages, userContextMsg);
   args.setCompactedMessages(session.state.sessionId, cachedMessages);
 
   logger.info("engine.done", {
@@ -363,6 +362,7 @@ export async function finalizeRunSuccess(args: {
         firstUserText,
         result.text,
         recordExternalBilledUsage,
+        options?.signal,
       )
         .then((title) => {
           if (title) {
@@ -506,6 +506,7 @@ export async function finalizeRunSuccess(args: {
 /** engine.ts catch 体:初始化失败 → model_error 终态 + 错误结果。 */
 export function buildRunFailureResult(args: {
   err: unknown;
+  runId?: string;
   session: SessionBundle;
   options: EngineRunOptions | undefined;
   reason?: "model_error" | "aborted_streaming";
@@ -521,7 +522,8 @@ export function buildRunFailureResult(args: {
   delete session.state.lastCompletionKind;
   delete session.state.lastModelStop;
   args.persistFinalRunState(session.state);
-  session.transcript.appendError(error, { phase: "initialization" });
+  const identity = args.runId ? { runId: args.runId } : {};
+  session.transcript.appendError(error, { phase: "initialization", ...identity });
   logger.error("engine.run_lifecycle_failed", {
     sessionId: session.state.sessionId,
     error: err instanceof Error ? err.message : String(err),
@@ -531,11 +533,11 @@ export function buildRunFailureResult(args: {
     turns: session.state.turnCount,
   });
   try {
-    options?.onStream?.({ type: "error", error });
+    options?.onStream?.({ type: "error", error, ...identity });
   } finally {
     // A failed journal append latches the stream's recovery fence. Still send
     // the non-success terminal through that fence so the live clock can stop.
-    options?.onStream?.({ type: "turn_complete", reason });
+    options?.onStream?.({ type: "turn_complete", reason, ...identity });
   }
 
   const usage = session.state.tokenUsage;

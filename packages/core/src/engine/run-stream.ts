@@ -1,12 +1,13 @@
 /** Run-local task tracking and durable Goal progress projection. */
 import type { SessionBundle, SessionManager } from "../session/session-manager.js";
 import { randomUUID } from "node:crypto";
-import type { StreamCallback, StreamEvent, TaskInfo } from "../types.js";
+import type { StreamCallback, StreamEvent, TaskInfo, TranscriptEvent } from "../types.js";
 import { outputJournalCutover, SessionOutputJournal } from "../session/output-journal.js";
 import { outputCoverageIncarnation } from "../session/output-coverage-state.js";
 import { outputUserMessage } from "./run-output-user-message.js";
 import { stampStreamEvent } from "../session/stream-timing.js";
 import { isStreamDelta, OutputDeltaJournal } from "../session/output-delta-journal.js";
+import { isPendingRunInput } from "../session/run-input-admission.js";
 
 export function createRunOutputJournalPolicy(
   manager: SessionManager,
@@ -80,13 +81,21 @@ export function buildWrappedOnStream(args: {
     /** Upper bound before streamed deltas are journaled without a durable event. */
     deltaFlushMs?: number;
   };
-}): StreamCallback & { finish(): void } {
+}): StreamCallback & { admitRunInput(runId: string): void; finish(): void } {
   const { userOnStream, getSession, setLatestTodos } = args;
   let journal: SessionOutputJournal | undefined;
   let childJournal: SessionOutputJournal | undefined;
   let childIncarnation: string | undefined;
   let failed = false;
   let streamingClosed = false;
+  const appendInput = (input: TranscriptEvent, runId: string) => {
+    const { sessionId, cwd } = getSession().state;
+    journal?.append({
+      ...outputUserMessage(input.data, sessionId, cwd),
+      runId,
+      timestamp: input.timestamp,
+    });
+  };
   const failure = (independent = false) => {
     failed = true;
     try {
@@ -133,6 +142,16 @@ export function buildWrappedOnStream(args: {
   };
   const onStream: StreamCallback = (event) => {
     event = stampStreamEvent(args.prepareEvent?.(event) ?? event);
+    if (
+      args.outputJournal &&
+      (event.type === "tool_use_start" ||
+        event.type === "tool_use_args_delta" ||
+        event.type === "tool_execution_settled" ||
+        event.type === "tool_result") &&
+      !event.agentId
+    ) {
+      event = { ...event, runId: args.outputJournal.getRunId() };
+    }
     if (!("agentId" in event && event.agentId) && args.outputJournal?.allowLateMetadata?.(event))
       return userOnStream?.({ ...event, outputCursor: undefined });
     if (event.outputCursor)
@@ -223,11 +242,7 @@ export function buildWrappedOnStream(args: {
           session.state.outputJournalIdentity = journal.identityPin;
           // Hosts already publish the submitted bubble. The journal owns one
           // synthetic copy for replay after the frozen legacy transcript base.
-          journal.append({
-            ...outputUserMessage(events[index].data, session.state.sessionId, session.state.cwd),
-            runId,
-            timestamp: events[index].timestamp,
-          });
+          if (!isPendingRunInput(events[index])) appendInput(events[index], runId);
         }
       } catch (error) {
         if (
@@ -269,6 +284,18 @@ export function buildWrappedOnStream(args: {
     userOnStream?.(event);
   };
   return Object.assign(onStream, {
+    admitRunInput(runId: string) {
+      const { transcript } = getSession();
+      const input = transcript.getEvents().find((event) => event.id === runId);
+      if (!input || !isPendingRunInput(input)) throw new Error("Missing pending synthetic input");
+      transcript.admitRunInput(runId);
+      try {
+        appendInput(input, runId);
+      } catch (error) {
+        failure();
+        throw error;
+      }
+    },
     finish() {
       streamingClosed = true;
       try {

@@ -4,10 +4,23 @@
 import type { OpenAIResponsesReplay } from "./llm/openai-responses-replay.js";
 export type { OpenAIResponsesReplay } from "./llm/openai-responses-replay.js";
 
-import type { RuntimeThreadObservation, StreamEventMetadata } from "./protocol/stream-event.js";
+import type { ProtocolStreamObservation, StreamEventMetadata } from "./protocol/stream-event.js";
 import type { TurnDiffSnapshot } from "./session/turn-diff-types.js";
 export type { TurnDiffFile, TurnDiffSnapshot } from "./session/turn-diff-types.js";
 import type { GoalConfig, GoalLifecycleV1, GoalTerminal } from "./goal/lifecycle.js";
+
+export interface SubAgentWorktree {
+  root: string;
+  repositoryRoot: string;
+  branch: string;
+  baseRef: string;
+}
+
+export interface SubAgentDelivery {
+  id: string;
+  headRef: string;
+  hasUncommittedChanges: boolean;
+}
 
 /** Trusted lifecycle metadata; never accepted from an Agent tool's model input. */
 export interface SubAgentContinuation {
@@ -25,6 +38,7 @@ export interface SubAgentContinuation {
   mcpAllowlist?: string[];
   appendSystemPrompt?: string;
   readOnlySession: boolean;
+  worktree?: SubAgentWorktree;
 }
 
 // ─── Content & Messages ───────────────────────────────────────────
@@ -265,6 +279,7 @@ export type TranscriptEventType =
   // added to model context; duplicate submits replay the original EngineResult
   // instead of returning a synthetic empty response.
   | "run_result"
+  | "run_input_admitted"
   | "goal_progress"
   // User interrupted the in-flight turn (pressed Stop). Persisted so a resume
   // can rebuild the renderer's "stopped" marker — without it the interrupted
@@ -337,6 +352,7 @@ export interface ContextUsageAnchor {
   recordedAt: number;
   provider?: string;
   model?: string;
+  toolSchemaDigest?: string;
 }
 
 /** Provenance for a user-visible session fork. Optional on legacy sessions. */
@@ -503,6 +519,7 @@ export interface SessionState {
   parentSessionId?: string | null;
   /** Frozen, trusted sub-agent spawn scope used for continuation after restart. */
   subAgentContinuation?: SubAgentContinuation;
+  subAgentDeliveries?: SubAgentDelivery[];
   /**
    * Durable archival timestamp (ms). Absent = not archived. Generic session
    * lifecycle marker: list surfaces filter it out by default. Set/cleared via
@@ -977,7 +994,7 @@ type StreamEventPayload =
   | { type: "goal_cleared"; goalId?: string; revision?: number }
   | { type: "error"; error: string; agentId?: string }
   | { type: "tombstone"; messageId: string; agentId?: string }
-  | RuntimeThreadObservation
+  | ProtocolStreamObservation
   | { type: "task_update"; tasks: TaskInfo[]; agentId?: string }
   // 记忆被召回(用户拍板可见性):MemoryRead 命中一条记忆时发出,渲染端显示
   // 「📖 读取了记忆 X」,让用户肉眼看到持久记忆真的被用上了。usageCount 记账
@@ -1011,6 +1028,7 @@ type StreamEventPayload =
       text?: string;
       error?: string;
       agentType?: string;
+      delivery?: { childSessionId: string; id: string };
     }
   | {
       // Periodic liveness ping for backgrounded agents (B). The worker emits

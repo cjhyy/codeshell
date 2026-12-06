@@ -11,7 +11,8 @@ import { parseWorkerLine, type ParsedWorkerLine } from "../worker-line.js";
  * requestId with the JSON result string.
  */
 
-import { Methods } from "@cjhyy/code-shell-core";
+import { Methods, type NativePluginPanelInvocation } from "@cjhyy/code-shell-core";
+import { isNativePluginPanelInvocation } from "../../shared/agent-panels.js";
 import type { BrowserActionRequest } from "./automation-host.js";
 
 /** Trusted worker envelope, separate from model-provided browser arguments. */
@@ -331,6 +332,7 @@ export interface ParsedPanelAction {
   panelId?: string;
   toolName?: string;
   arguments?: Record<string, unknown>;
+  nativePlugin?: NativePluginPanelInvocation;
 }
 
 export function parsePanelActionLine(
@@ -354,6 +356,12 @@ export function parsePanelActionLine(
   }
   if (args.action !== "list" && typeof args.panelId !== "string") return null;
   if (args.action === "invoke" && typeof args.toolName !== "string") return null;
+  const nativePlugin = args.nativePlugin;
+  if (
+    nativePlugin !== undefined &&
+    (args.action !== "invoke" || !isNativePluginPanelInvocation(nativePlugin))
+  )
+    return null;
   if (
     args.action === "invoke" &&
     (args.arguments === null || typeof args.arguments !== "object" || Array.isArray(args.arguments))
@@ -366,6 +374,7 @@ export function parsePanelActionLine(
     action: args.action,
     panelId: typeof args.panelId === "string" ? args.panelId : undefined,
     ...(typeof args.toolName === "string" ? { toolName: args.toolName } : {}),
+    ...(isNativePluginPanelInvocation(nativePlugin) ? { nativePlugin } : {}),
     ...(args.arguments && typeof args.arguments === "object" && !Array.isArray(args.arguments)
       ? { arguments: args.arguments as Record<string, unknown> }
       : {}),

@@ -71,6 +71,7 @@ import {
 import { cronListToolDef } from "./cron-list.definition.js";
 import { skillToolDef, skillTool } from "./skill.js";
 import {
+  configuredMcpExposure,
   mcpToolDef,
   mcpToolExecute,
   listMcpResourcesToolDef,
@@ -915,7 +916,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
       isConcurrencySafe: true,
     },
     execute: mcpToolExecute,
-    exposure: expose(HARNESS_TAGS),
+    exposure: expose(HARNESS_TAGS, configuredMcpExposure),
   },
   {
     definition: {
@@ -1171,13 +1172,9 @@ const BUILTIN_CONTRIBUTIONS: Array<{
       ],
     }),
   },
-  // Browser automation — 3 semantic tools driving the in-app webview via the
-  // BrowserBridge (CDP). All serial on one webview (isConcurrencySafe:false).
-  // browser_observe is read-only. browser_act is allowed for every action: an
-  // ordinary click or field write is not asked about. The host confirms
-  // high-consequence actions (pay / order / delete, secret-shaped input) with
-  // the user when they happen, and enforces the domain list. Tools self-gate
-  // to unavailable when no bridge is wired (headless).
+  // Browser tools share a session-owned target. The Host enforces target ownership,
+  // domain policy and input control. The model applies the shared confirmation
+  // guidance at the point of commitment. A missing bridge disables browser tools.
   {
     definition: {
       ...browserObserveToolDef,

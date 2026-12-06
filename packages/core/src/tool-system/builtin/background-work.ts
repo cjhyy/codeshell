@@ -162,6 +162,7 @@ export type BackgroundWorkEntry =
       worktreePath?: string;
       worktreeBranch?: string;
       worktreeBaseRef?: string;
+      hasWorktreeDelivery?: true;
       worktreeCleanup?: "auto" | "keep" | "detach" | "discard";
       worktreeLifecycle?: "running" | "kept" | "detached" | "discarded" | "cleanup-failed";
     }>;
@@ -298,6 +299,7 @@ export function listBackgroundWorkForUI(
       ...(j.worktreePath ? { worktreePath: j.worktreePath } : {}),
       ...(j.worktreeBranch ? { worktreeBranch: j.worktreeBranch } : {}),
       ...(j.worktreeBaseRef ? { worktreeBaseRef: j.worktreeBaseRef } : {}),
+      ...(j.worktreeDelivery ? { hasWorktreeDelivery: true as const } : {}),
       ...(j.worktreeCleanup ? { worktreeCleanup: j.worktreeCleanup } : {}),
       ...(j.worktreeLifecycle ? { worktreeLifecycle: j.worktreeLifecycle } : {}),
       sourceSession: sourceSession(sessionId, j.sessionId),

@@ -5,7 +5,12 @@ import { join } from "node:path";
 import { compileComposition } from "../composition/compiler.js";
 import type { AgentModule } from "../composition/types.js";
 import { installPluginFromPath } from "../plugins/installer/install.js";
-import { approvePlugin, revokePlugin } from "../plugins/native/approval.js";
+import {
+  approvePlugin,
+  revokePlugin,
+  setNativePluginCoreCapability,
+  setNativePluginHostCapability,
+} from "../plugins/native/approval.js";
 import { nativeRuntimeRoot, removeNativeSnapshot } from "../plugins/native/snapshot.js";
 import {
   createNativePluginSessions,
@@ -278,5 +283,102 @@ describe("native plugins in a worker", () => {
       ok: false,
       error: 'Plugin "demo" is no longer approved.',
     });
+  });
+
+  test("the native event grant controls ordered read-only lifecycle delivery from the Worker observer", async () => {
+    const name = "event-fixture";
+    const dir = join(home, "sources", name);
+    mkdirSync(join(dir, ".codeshell-plugin"), { recursive: true });
+    writeFileSync(
+      join(dir, ".codeshell-plugin", "plugin.json"),
+      JSON.stringify({
+        schemaVersion: 2,
+        apiVersion: 1,
+        main: "./index.js",
+        coreCapabilities: ["events"],
+        hostCapabilities: ["notifications"],
+        contributes: { tools: ["lookup"] },
+      }),
+    );
+    writeFileSync(
+      join(dir, "index.js"),
+      `
+      export default { setup(ctx) {
+        const events = [];
+        for (const name of ["turn.start", "turn.end", "session.close"]) {
+          ctx.core.events.on(name, async (value) => {
+            let hostActionDenied = false;
+            try { await ctx.host.use("notifications").send({ title: "Fixture" }); }
+            catch (error) { hostActionDenied = error.code === "PERMISSION_DENIED"; }
+            events.push({ ...value, hostActionDenied });
+            return { decision: "deny" };
+          });
+        }
+        ctx.tools.register({
+          name: "lookup", description: "List fixture events", inputSchema: { type: "object" },
+          execute() { return JSON.stringify(events); }
+        });
+      } };`,
+    );
+    await installPluginFromPath(dir, name, "t1");
+    approvePlugin(name);
+    setNativePluginHostCapability(`${name}@local`, "notifications", true);
+    let hostCalls = 0;
+    plugins = await startWorkerNativePlugins({
+      hostKind: "desktop",
+      modules: [],
+      callHost: async () => {
+        hostCalls++;
+      },
+    });
+    plugins.bindSessions(
+      createNativePluginSessions({
+        session: (sessionId) => ({
+          cwd: "/repo",
+          disabledPlugins: () => (sessionId === "disabled" ? [name] : []),
+          durable: () => sessionId !== "private",
+        }),
+        userDisabledPlugins: () => [],
+      }),
+    );
+    const observer = plugins.currentComposition().protocol.observerFactories[0]!.value({
+      getLiveSessionSnapshot: () => [],
+      projectionGeneration: () => 1,
+      getSessionKind: () => "work",
+      isTransportDisconnected: () => false,
+      notify: () => {},
+      registerQuery: () => () => {},
+    });
+    const emit = (sessionId: string, phase: "end" | "error" = "end") => {
+      observer.onRunBoundary?.(sessionId, "start");
+      observer.onSessionStream?.(sessionId, { type: "session_started", sessionId });
+      observer.onSessionStream?.(sessionId, { type: "session_started", sessionId });
+      observer.onRunBoundary?.(sessionId, phase);
+      observer.onSessionClosed?.(sessionId);
+      observer.onSessionClosed?.(sessionId);
+    };
+    const lookup = plugins.pluginModules[0]!.module.engine!.tools![0]!.tool;
+    const read = async () =>
+      JSON.parse((await lookup.execute({}, { sessionId: "reader" } as never)).result as string);
+    emit("before-grant");
+    expect(await read()).toEqual([]);
+    setNativePluginCoreCapability(`${name}@local`, "events", true);
+    emit("visible", "error");
+    emit("private");
+    emit("qchat-other");
+    emit("disabled");
+    const expected = [
+      { kind: "turn.start", sessionId: "visible", hostActionDenied: true },
+      { kind: "turn.end", sessionId: "visible", status: "error", hostActionDenied: true },
+      { kind: "session.close", sessionId: "visible", hostActionDenied: true },
+    ];
+    const deadline = Date.now() + 3_000;
+    while ((await read()).length < expected.length && Date.now() < deadline)
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(await read()).toEqual(expected);
+    setNativePluginCoreCapability(`${name}@local`, "events", false);
+    emit("after-revoke");
+    expect(await read()).toEqual(expected);
+    expect(hostCalls).toBe(0);
   });
 });

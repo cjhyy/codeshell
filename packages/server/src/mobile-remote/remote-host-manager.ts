@@ -418,10 +418,12 @@ export class RemoteHostManager extends EventEmitter {
         return;
       }
       const serve = () => {
-        // All ordinary routes retain the tunnel passcode gate. Only a Host-verified
-        // short-lived Panel asset capability may use independent authorization.
-        const account = relay ? this.captureRelayRequest(req) : undefined;
-        if (!account) {
+        // The isolated phone Panel has a separate, route-scoped Host session.
+        const baseUrl = this.publicBaseUrl ?? this.started?.url;
+        const panel =
+          relay && baseUrl ? this.opts.webApi?.captureRelayPanel?.(req, res, baseUrl) : undefined;
+        const account = relay && !panel ? this.captureRelayRequest(req) : undefined;
+        if (!account && !panel) {
           if (
             relay &&
             (req.headers["x-codeshell-host-access"] !== undefined ||
@@ -453,7 +455,6 @@ export class RemoteHostManager extends EventEmitter {
           return;
         }
         if (req.url?.startsWith("/api/v1/") && this.opts.webApi) {
-          const baseUrl = this.publicBaseUrl ?? this.started?.url;
           if (!baseUrl) {
             res.writeHead(503);
             res.end("remote host is starting");
@@ -462,10 +463,13 @@ export class RemoteHostManager extends EventEmitter {
           void this.opts.webApi
             .handle(req, res, {
               baseUrl,
-              isAccessAuthorized: account?.isAuthorized ?? gate?.captureValidity(),
+              isAccessAuthorized:
+                panel?.isAuthorized ?? account?.isAuthorized ?? gate?.captureValidity(),
+              ...(panel ? { accessDeviceId: panel.deviceId } : {}),
               ...(account
                 ? {
                     accessDeviceId: account.deviceId,
+                    nativeAccountRelay: account.clientKind === "native-app",
                     isCapabilityAuthorized: account.isCapabilityAuthorized,
                   }
                 : {}),
@@ -496,6 +500,16 @@ export class RemoteHostManager extends EventEmitter {
         // Match the route family exactly ("/mobile", "/mobile/…", "/mobile?…",
         // "/mobile#…") — NOT a sibling like "/mobilexyz", which falls to 404.
         if (req.url && /^\/mobile(?:[/?#]|$)/.test(req.url)) {
+          if (
+            pathname === "/mobile/" &&
+            new URL(req.url, "http://localhost").searchParams.has("phonePanels")
+          ) {
+            res.setHeader(
+              "permissions-policy",
+              "camera=(), microphone=(), geolocation=(), display-capture=(), usb=(), serial=(), payment=()",
+            );
+            res.setHeader("referrer-policy", "no-referrer");
+          }
           serveMobile(req, res, {
             rootDir: this.mobileRootDir,
             devUrl: publicAccess ? undefined : this.mobileDevUrl,

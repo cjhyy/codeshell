@@ -28,6 +28,8 @@ import {
 } from "./agent-progress.js";
 import type { ProgressPayload } from "./agent-notifications.js";
 
+let pendingBackgroundWorktrees = 0;
+
 /**
  * Invoke a stream callback that came from outside the engine's own
  * TurnLoop wrap (e.g. `subAgentSpawner.parentStream`, which is the
@@ -266,6 +268,13 @@ export const agentToolDef: ToolDefinition = {
         type: "number",
         description: "Maximum turns for the sub-agent (default: 15)",
       },
+      isolation: {
+        type: "string",
+        enum: ["worktree"],
+        description:
+          "Start the native child in a separate Git worktree from the current commit. " +
+          "The worktree is retained with the child's changes for review and follow-up.",
+      },
       background_behavior: {
         type: "string",
         enum: ["observe_only"],
@@ -369,9 +378,13 @@ async function runSubAgent(
   // that no longer exists. The child Engine is a fresh instance; plan-mode
   // isolation between parent and child is enforced via separate Engine
   // instances (finalized in T6).
-  const { text, usage } = await spawner.spawn({ ...opts, streamOverride });
+  const { text, usage, deliveryId, sessionId } = await spawner.spawn({ ...opts, streamOverride });
   if (usage) opts.recordBilledUsage?.(usage);
-  const finalText = text || `Agent completed but produced no text output.`;
+  const output = text || "Agent completed but produced no text output.";
+  const worktree = opts.continuation?.worktree;
+  const finalText = worktree
+    ? `Worktree: ${worktree.root} (branch ${worktree.branch})\n\n${output}`
+    : output;
   safeEmit(startEndSink, {
     type: "agent_end",
     agentId,
@@ -379,6 +392,7 @@ async function runSubAgent(
     description,
     text: finalText,
     agentType,
+    ...(deliveryId ? { delivery: { childSessionId: sessionId, id: deliveryId } } : {}),
   });
   emitSubAgentHook(opts.hooks, "subagent_finish", { agentId, description, text: finalText });
   return finalText;
@@ -457,6 +471,38 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
   }
   const agentId = nanoid(8);
   const parentStream = spawner.parentStream;
+  if (args.isolation !== undefined && args.isolation !== "worktree") {
+    return 'Error: isolation must be "worktree" when specified.';
+  }
+  if (
+    runInBackground &&
+    asyncAgentRegistry.runningCount() + pendingBackgroundWorktrees >= MAX_BACKGROUND_AGENTS
+  ) {
+    return (
+      `Error: too many background agents running (limit ${MAX_BACKGROUND_AGENTS}). ` +
+      "Wait for some to finish or cancel one with AgentCancel(agent_id) before launching more."
+    );
+  }
+  let worktree: SubAgentContinuation["worktree"];
+  if (args.isolation === "worktree") {
+    if (ctx.planMode || ctx.engine?.planMode) {
+      return "Error: Agent worktree creation is unavailable in plan mode.";
+    }
+    if (!ctx.sessionId || !spawner.prepareWorktree) {
+      return "Error: Agent worktree isolation requires a trusted coding workspace with a saved session.";
+    }
+    if (runInBackground) pendingBackgroundWorktrees++;
+    try {
+      worktree = await spawner.prepareWorktree(agentId, parentSignal);
+    } catch (error) {
+      return `Error: could not create Agent worktree: ${(error as Error).message}`;
+    } finally {
+      if (runInBackground) pendingBackgroundWorktrees--;
+    }
+    if (parentSignal?.aborted || ctx.engine?.planMode) {
+      return `Agent stopped before running. Worktree retained at ${worktree.root}.`;
+    }
+  }
   const continuation: SubAgentContinuation | undefined = ctx.sessionId
     ? structuredClone({
         version: 1,
@@ -473,6 +519,7 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
         appendSystemPrompt: overrides.appendSystemPrompt,
         readOnlySession:
           overrides.resolvedType === "researcher" || overrides.resolvedType === "explorer",
+        ...(worktree ? { worktree } : {}),
       })
     : undefined;
 
@@ -484,12 +531,6 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
   // (background agents survive the spawning turn). Cancellation goes
   // through AgentCancel(agent_id).
   if (runInBackground) {
-    if (asyncAgentRegistry.runningCount() >= MAX_BACKGROUND_AGENTS) {
-      return (
-        `Error: too many background agents running (limit ${MAX_BACKGROUND_AGENTS}). ` +
-        `Wait for some to finish or cancel one with AgentCancel(agent_id) before launching more.`
-      );
-    }
     const controller = new AbortController();
     const runtimeGeneration = asyncAgentRegistry.allocateRuntimeGeneration(agentId);
     const progressTracker = createAgentProgressTracker(agentId);
@@ -729,6 +770,7 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
       `agent_id: ${agentId} (internal — do not show to user)`,
       ...(workRef ? [`work_ref: ${workRef}`] : []),
       `description: ${description}`,
+      ...(worktree ? [`Worktree: ${worktree.root} (branch ${worktree.branch})`] : []),
       ``,
       agentFollowUpHint(agentId),
       ...(observeOnly

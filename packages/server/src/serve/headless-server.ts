@@ -55,6 +55,7 @@ import {
   readHubSessionState,
   readHubTranscript,
 } from "../hub/session-management.js";
+import { createHubSessionDeletion } from "./session-deletion.js";
 import { createHubFiles } from "../hub/files.js";
 import { createSessionHttpResponses } from "../session-http-responses.js";
 import { WorkerBridgeCore, previewLine, type WorkerBridgeLog } from "../worker-bridge-core.js";
@@ -227,6 +228,9 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
   const pendingResponsesByTab = new Map<number, number>();
   // Independent of response routing: leaving a tab does not stop its worker run.
   const runningSessions = new Map<string, string>();
+  // Keep manual compaction reserved until the worker replies, even if its tab disconnects.
+  const compactingSessions = new Map<string, string>();
+  const isCompacting = (sessionId: string) => [...compactingSessions.values()].includes(sessionId);
   const runOwners = new Map<string, string>();
   const runReplay = new HubRunReplay(
     undefined,
@@ -340,6 +344,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     pendingWorkerResponses.clear();
     pendingResponsesByTab.clear();
     runningSessions.clear();
+    compactingSessions.clear();
     streamRuns.clear();
     runOwners.clear();
     runReplay.clear();
@@ -352,7 +357,11 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     const now = Date.now();
     for (const [requestId, route] of pendingWorkerResponses) {
       // Runs answer only at turn end, potentially hours later.
-      if (hubAuth && (route.method === "agent/run" || route.approvalId)) continue;
+      if (
+        hubAuth &&
+        (route.method === "agent/run" || route.approvalId || compactingSessions.has(requestId))
+      )
+        continue;
       if (now - route.insertedAt < pendingResponseTtlMs) continue;
       deletePendingWorkerResponse(requestId);
       sendToTab(
@@ -576,8 +585,15 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     if (receipt) {
       runUploads.delete(String(message.id));
       if (message.error) receipt.release();
-      else void receipt.commit().catch(() => log("upload.finalize_failed"));
+      else {
+        const release = sessionDeletion.prepareRun(runningSessions.get(String(message.id)));
+        void receipt
+          .commit()
+          .catch(() => log("upload.finalize_failed"))
+          .finally(release);
+      }
     }
+    compactingSessions.delete(String(message.id));
     const runSessionId = runningSessions.get(String(message.id));
     runInputs.delete(String(message.id));
     if (runSessionId) {
@@ -649,6 +665,12 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       );
     },
   });
+  const sessionDeletion = createHubSessionDeletion(
+    bridge,
+    sessionRootDir,
+    workspaceCwd,
+    (id) => isRunning(id) || isCompacting(id) || leases.hasSession(id),
+  );
   bridge.subscribeLines(routeWorkerLine);
 
   const withConfigurationMutation = async <T>(write: () => Promise<T>): Promise<T> => {
@@ -656,6 +678,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       configurationChanging ||
       preparingRuns > 0 ||
       runningSessions.size > 0 ||
+      compactingSessions.size > 0 ||
       (panels?.activeTaskCount() ?? 0) > 0 ||
       (panelAutomations?.activeCount() ?? 0) > 0 ||
       pendingWorkerResponses.size > 0
@@ -768,7 +791,8 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         sessionRootDir,
         dataDir: opts.dataDir,
         isAuthorized: configurationOptions.isAuthorized,
-        isRunning,
+        isRunning: (id) => isRunning(id) || isCompacting(id),
+        remove: sessionDeletion.remove,
         sessionIndex: getSessionIndex,
         onChanged: (sessionId) => {
           void sessionIndex?.changed(sessionId).catch(() => {});
@@ -1092,9 +1116,26 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           if (!closing && ws.readyState === ws.OPEN) sendToTab(ws, reply, "host-session-query");
           return;
         }
-        const policyReply = authorizeServeRequest(parsed, sessionManager, workspaceCwd, isRunning);
+        const compact =
+          !!hubAuth && parsed.method === "agent/query" && parsed.params?.type === "compact";
+        const policyReply = authorizeServeRequest(
+          parsed,
+          sessionManager,
+          workspaceCwd,
+          isRunning,
+          compact,
+        );
         if (policyReply) {
           sendToTab(ws, policyReply, "request-policy");
+          return;
+        }
+        const requestedSession = parsed.params?.sessionId;
+        if (typeof requestedSession === "string" && sessionDeletion.isDeleting(requestedSession)) {
+          sendToTab(
+            ws,
+            hostQueryError(parsed.id ?? null, -32009, "会话正在删除。"),
+            "session-busy",
+          );
           return;
         }
         if (
@@ -1204,6 +1245,9 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         let preparedUploads: PreparedHubUploads | undefined;
         let uploadsTransferred = false;
         const preparingRun = !!hubAuth && parsed.method === "agent/run";
+        const releasePreparation = preparingRun
+          ? sessionDeletion.prepareRun(requestedSession)
+          : undefined;
         if (preparingRun) preparingRuns++;
         try {
           if (hubAuth && parsed.method === "agent/run") {
@@ -1351,7 +1395,32 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
                 return;
               }
             }
+            const target = workerMessage.params?.sessionId;
+            if (typeof target === "string" && (compact || parsed.method === "agent/run")) {
+              if (
+                sessionDeletion.isDeleting(target) ||
+                isCompacting(target) ||
+                (compact && (isRunning(target) || leases.hasSession(target)))
+              ) {
+                sendToTab(
+                  ws,
+                  hostQueryError(workerMessage.id, -32009, "请等待当前会话操作完成。"),
+                  "session-busy",
+                );
+                return;
+              }
+              if (compact && compactingSessions.size >= 64) {
+                sendToTab(
+                  ws,
+                  hostQueryError(workerMessage.id, -32000, "too many pending compactions"),
+                  "compact-limit",
+                );
+                return;
+              }
+            }
             const workerRequestId = `serve-${tabId}-${nextWorkerRequestId++}`;
+            if (compact && typeof target === "string")
+              compactingSessions.set(workerRequestId, target);
             pendingWorkerResponses.set(workerRequestId, {
               tab: ws,
               originalId: workerMessage.id,
@@ -1410,6 +1479,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           }
           bridge.injectWorkerMessage(workerLine, { origin: "serve", producer: "serve-ws" });
         } finally {
+          releasePreparation?.();
           if (preparingRun) preparingRuns--;
           if (!uploadsTransferred) preparedUploads?.release();
           if (approvalId && !approvalRouted) {
@@ -1517,7 +1587,12 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           if (closing || configurationChanging || configurationReloadFailed || preparingRuns > 0)
             throw Error("Project configuration or run preparation is busy");
           const sessionId = job.resumeSessionId!;
-          if (isRunning(sessionId) || runningSessions.size >= 64)
+          if (
+            isRunning(sessionId) ||
+            isCompacting(sessionId) ||
+            sessionDeletion.isDeleting(sessionId) ||
+            runningSessions.size >= 64
+          )
             throw Error("The automation Session is busy; this occurrence was not dispatched");
           if (resolve(readHubSessionState(sessionRootDir, sessionId).cwd) !== workspaceCwd)
             throw Error("Automation Session changed workspace");
@@ -1843,8 +1918,15 @@ function authorizeServeRequest(
   sessionManager: SessionManager,
   workspaceCwd: string,
   isRunning: (sessionId: string) => boolean = () => false,
+  compact = false,
 ): string | undefined {
-  if (!message.method || !SERVE_ALLOWED_WORKER_METHODS.has(message.method)) {
+  if (
+    compact &&
+    Object.keys(message.params ?? {}).some((key) => key !== "type" && key !== "sessionId")
+  ) {
+    return hostQueryError(message.id ?? null, -32602, "compact takes only a sessionId");
+  }
+  if (!compact && (!message.method || !SERVE_ALLOWED_WORKER_METHODS.has(message.method))) {
     return hostQueryError(message.id ?? null, -32601, "Method is not available in Web serve mode");
   }
 
@@ -1870,7 +1952,11 @@ function authorizeServeRequest(
 
   try {
     const session = readOptionalHubSessionState(sessionManager, sessionId);
-    if (session && resolve(session.cwd) === workspaceCwd) return undefined;
+    if (session && resolve(session.cwd) === workspaceCwd) {
+      if (compact && session.archivedAt)
+        return hostQueryError(message.id ?? null, -32009, "Session is archived");
+      return undefined;
+    }
     if (!session && !sessionManager.exists(sessionId) && message.method === "agent/run")
       return undefined;
   } catch {

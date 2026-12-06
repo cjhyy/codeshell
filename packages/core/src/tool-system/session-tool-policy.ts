@@ -1,7 +1,7 @@
 import { computeEffectiveDisabledLists } from "../capability-control/disabled-lists.js";
 import { effectiveBuiltinLists, effectiveProjectOverrides } from "../capability-control/overlay.js";
 import { SettingsManager, type SettingsScope } from "../settings/manager.js";
-import type { CapabilityOverrides } from "../settings/schema.js";
+import type { CapabilityOverrides, ValidatedSettings } from "../settings/schema.js";
 import type { MCPServerConfig } from "../types.js";
 
 export interface SessionToolPolicyOptions {
@@ -12,6 +12,11 @@ export interface SessionToolPolicyOptions {
   getProfileOverrides?: () => CapabilityOverrides;
   /** Already-authorized Host connections; disk configuration can only narrow them. */
   mcpServers?: Readonly<Record<string, MCPServerConfig>>;
+  configuredMcp?: boolean;
+  resolveConfiguredMcpServers?(
+    settings: ValidatedSettings,
+    disabledPlugins: string[],
+  ): Readonly<Record<string, MCPServerConfig>>;
 }
 
 export class SessionToolPolicyError extends Error {
@@ -48,6 +53,13 @@ export function readSessionToolPolicy(options: SessionToolPolicyOptions) {
     const overrides = effectiveProjectOverrides(settings, cwd, profile);
     const merged = settings.get();
     const agent = merged.agent;
+    const disabled = computeEffectiveDisabledLists(settings, cwd, profile);
+    const configuredMcp = options.configuredMcp === true && options.projectTrusted;
+    const servers = configuredMcp
+      ? (options.resolveConfiguredMcpServers?.(merged, disabled.disabledPlugins) ??
+        merged.mcpServers ??
+        {})
+      : (options.mcpServers ?? {});
     const builtin = effectiveBuiltinLists(
       agent?.enabledBuiltinTools ?? [],
       agent?.disabledBuiltinTools ?? [],
@@ -55,10 +67,10 @@ export function readSessionToolPolicy(options: SessionToolPolicyOptions) {
     );
     return {
       disabledBuiltins: new Set(builtin.disabledBuiltinTools),
-      ...computeEffectiveDisabledLists(settings, cwd, profile),
+      ...disabled,
       featureFlags: merged.featureFlags,
       mcpServers: Object.fromEntries(
-        Object.entries(options.mcpServers ?? {}).map(([name, baseline]) => {
+        Object.entries(servers).map(([name, baseline]) => {
           const configured = merged.mcpServers?.[name];
           const override = overrides?.mcp?.[name];
           const allowedTools =
@@ -72,7 +84,7 @@ export function readSessionToolPolicy(options: SessionToolPolicyOptions) {
             {
               ...baseline,
               enabled:
-                baseline.enabled !== false &&
+                (baseline.enabled !== false || (configuredMcp && override === "on")) &&
                 override !== "off" &&
                 (override === "on" || configured?.enabled !== false),
               ...(allowedTools === undefined ? {} : { allowedTools: [...allowedTools] }),

@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { backgroundJobRegistry } from "@cjhyy/code-shell-core/extension";
+import { backgroundJobRegistry } from "@cjhyy/code-shell-core/internal";
 import { ExternalAgentSessionStore } from "../cc-orchestrator/external-agent-session-store.js";
 import { driveAgentJobsTool, makeDriveAgentTool } from "./drive-agent.js";
 
@@ -41,6 +42,57 @@ afterEach(() => {
 });
 
 describe("DriveAgent worktree isolation lifecycle", () => {
+  test("retains the exact delivery of a completed background worktree after detaching", async () => {
+    const { root, repo } = createRepo("drive-wt-delivery-");
+    try {
+      const baseRef = git(repo, ["rev-parse", "HEAD"]);
+      let headRef = "";
+      const store = new ExternalAgentSessionStore(join(root, "sessions.json"));
+      const tool = makeDriveAgentTool(
+        async ({ cwd }) => {
+          writeFileSync(join(cwd, "tracked.txt"), "delivered\n");
+          git(cwd, ["commit", "-qam", "implementation"]);
+          writeFileSync(join(cwd, "README.md"), "last commit\n");
+          git(cwd, ["add", "."]);
+          git(cwd, ["commit", "-qm", "docs"]);
+          headRef = git(cwd, ["rev-parse", "HEAD"]);
+          return {
+            sessionId: "drive-child",
+            finalText: "done",
+            isError: false,
+            exitCode: 0,
+            lines: [],
+          };
+        },
+        undefined,
+        { sessionStore: store },
+      );
+      await tool({ prompt: "fixture", cwd: repo, isolation: "worktree", cleanup: "detach" }, {
+        cwd: repo,
+        sessionId: "drive-owner",
+      } as any);
+      const job = backgroundJobRegistry.listForSession("drive-owner")[0]!;
+      await waitForTerminal(job.jobId);
+      expect(existsSync(job.worktreePath!)).toBe(false);
+      const saved = backgroundJobRegistry.readDelivery("drive-owner", job.jobId, job.startedAt);
+      expect(saved).toMatchObject({
+        repositoryRoot: realpathSync(repo),
+        baseRef,
+        headRef,
+        hasUncommittedChanges: false,
+      });
+      expect(git(repo, ["diff", `${saved!.baseRef}..${saved!.headRef}`])).toContain("delivered");
+      expect(
+        backgroundJobRegistry.readDelivery("other-owner", job.jobId, job.startedAt),
+      ).toBeUndefined();
+      expect(
+        backgroundJobRegistry.readDelivery("drive-owner", job.jobId, job.startedAt + 1),
+      ).toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test.each(["default", "bypassPermissions"])(
     "cleanup respects an active foreground %s run",
     async (permissionMode) => {
@@ -433,57 +485,61 @@ describe("DriveAgent worktree isolation lifecycle", () => {
     }
   });
 
-  test("a worktree-isolated writable run accepts additionalReadDirs inside the caller's workspace", async () => {
-    const { root, repo } = createRepo("drive-wt-readdirs-");
-    try {
-      // Present in the original workspace but not committed, so the worktree
-      // copy does not contain it — the caller's relative path must still work.
-      mkdirSync(join(repo, "logs"));
-      writeFileSync(join(repo, "logs", "app.log"), "line\n");
-      const store = new ExternalAgentSessionStore(join(root, "sessions.json"));
-      let runnerCwd = "";
-      let seenDirectories: string[] | undefined;
-      const tool = makeDriveAgentTool(
-        async (options) => {
-          runnerCwd = options.cwd;
-          seenDirectories = options.additionalReadDirs;
-          return {
-            sessionId: "external-readdirs",
-            finalText: "finished",
-            isError: false,
-            exitCode: 0,
-            lines: [],
-          };
-        },
-        undefined,
-        { sessionStore: store },
-      );
+  test.each(["default", "acceptEdits"] as const)(
+    "resolves worktree additionalReadDirs with permission mode %s",
+    async (permissionMode) => {
+      const { root, repo } = createRepo("drive-wt-readdirs-");
+      try {
+        mkdirSync(join(repo, "logs"));
+        writeFileSync(join(repo, "logs", "app.log"), "line\n");
+        git(repo, ["add", "logs/app.log"]);
+        git(repo, ["commit", "-qm", "Add fixture logs"]);
+        const store = new ExternalAgentSessionStore(join(root, "sessions.json"));
+        let runnerCwd = "";
+        let seenDirectories: string[] | undefined;
+        const tool = makeDriveAgentTool(
+          async (options) => {
+            runnerCwd = realpathSync(options.cwd);
+            seenDirectories = options.additionalReadDirs;
+            return {
+              sessionId: "external-readdirs",
+              finalText: "finished",
+              isError: false,
+              exitCode: 0,
+              lines: [],
+            };
+          },
+          undefined,
+          { sessionStore: store },
+        );
 
-      const output = await tool(
-        {
+        const args = {
           prompt: "read the workspace logs",
           cwd: repo,
           isolation: "worktree",
           cleanup: "auto",
           background: false,
+          permissionMode,
           additionalReadDirs: ["logs"],
-        },
-        { cwd: repo, sessionId: "codeshell-readdirs" } as any,
-      );
-
-      // Resolution and containment must share one base (the caller's original
-      // workspace): a directory inside it is authorized even though the run
-      // itself executes in the worktree copy.
-      expect(output).not.toContain("require permissionMode:'default'");
-      expect(runnerCwd).not.toBe(repo);
-      expect(seenDirectories).toEqual([realpathSync(join(repo, "logs"))]);
-      // The clean run's worktree is auto-discarded by cleanup:"auto".
-      expect(existsSync(runnerCwd)).toBe(false);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-      rmSync(join(root, ".worktrees"), { recursive: true, force: true });
-    }
-  });
+        };
+        const context = { cwd: repo, sessionId: "codeshell-readdirs" };
+        const output = await tool(args, context);
+        expect(output).toContain("finished");
+        expect(runnerCwd).not.toBe(realpathSync(repo));
+        const expectedRoot = permissionMode === "default" ? realpathSync(repo) : runnerCwd;
+        expect(seenDirectories).toEqual([join(expectedRoot, "logs")]);
+        // The clean run's worktree is auto-discarded by cleanup:"auto".
+        expect(existsSync(runnerCwd)).toBe(false);
+        if (permissionMode === "acceptEdits") {
+          const outside = await tool({ ...args, additionalReadDirs: [join(repo, "logs")] }, context);
+          expect(outside).toContain("refusing to widen a writable DriveAgent run");
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+        rmSync(join(root, ".worktrees"), { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe("completion capture before worktree finalization", () => {

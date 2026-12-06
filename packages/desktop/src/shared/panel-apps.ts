@@ -1,3 +1,5 @@
+import type { NativePluginPanelInvocation } from "@cjhyy/code-shell-core";
+
 export const PANEL_APP_API_VERSION = 14 as const;
 
 export const PANEL_APP_PERMISSION_NAMES = [
@@ -94,6 +96,7 @@ export interface PanelAppAgentToolInvocation {
   bucket: string;
   toolName: string;
   arguments: Record<string, unknown>;
+  nativePlugin?: NativePluginPanelInvocation;
 }
 
 /** Conditional project-binding state; revision is distinct from the guest package revision. */
