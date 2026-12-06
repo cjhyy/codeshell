@@ -206,6 +206,9 @@ export interface PluginContext {
    */
   readonly core: {
     has(name: string): boolean;
+    readonly llm: {
+      complete(input: PluginModelInput): Promise<PluginModelResult>;
+    };
     readonly tools: {
       call(name: string, input: Record<string, unknown>): Promise<PluginCoreToolResult>;
     };
@@ -215,6 +218,17 @@ export interface PluginContext {
     has(name: string): boolean;
     use<K extends keyof PluginHostCapabilities>(name: K): PluginHostCapabilities[K];
   };
+}
+
+export interface PluginModelInput {
+  model: "main" | "aux";
+  system?: string;
+  messages: Array<{ role: "user" | "assistant"; content: string }>;
+}
+
+export interface PluginModelResult {
+  text: string;
+  truncated: boolean;
 }
 
 export interface PluginCoreToolResult {

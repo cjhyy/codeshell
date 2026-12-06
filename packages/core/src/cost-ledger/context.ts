@@ -17,6 +17,7 @@ export interface UsageOwner {
   ancestors: readonly string[];
   ancestorAccountingIds: readonly string[];
   purpose: UsagePurpose;
+  source?: string;
 }
 
 const owners = new AsyncLocalStorage<UsageOwner>();

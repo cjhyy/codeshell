@@ -12,7 +12,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compileComposition } from "../composition/compiler.js";
+import { currentUsageOwner, recordOwnedUsage } from "../cost-ledger/context.js";
+import { UsageLedger } from "../cost-ledger/store.js";
+import { createNativePluginModelCaller } from "../engine/native-plugin-model.js";
 import { HookRegistry } from "../hooks/registry.js";
+import type { CreateMessageOptions } from "../llm/types.js";
 import { appendInstallEntry, readInstalledPlugins } from "../plugins/installedPlugins.js";
 import { installPluginFromPath } from "../plugins/installer/install.js";
 import { updatePluginByName } from "../plugins/installer/update.js";
@@ -623,6 +627,126 @@ describe("native plugin runtime", () => {
     expect((await pending).isError).toBe(true);
     expect(approvalSignal?.aborted).toBe(true);
     expect(mutableArgs).toEqual(["approved"]);
+  });
+
+  test("native model calls are separately granted, rate limited and billed to the active Session", async () => {
+    const name = "model-fixture";
+    const key = `${name}@local`;
+    const dir = writeSource(
+      name,
+      `
+      export default { setup(ctx) {
+        ctx.tools.register({
+          name: "lookup",
+          description: "Synthetic model call",
+          inputSchema: { type: "object" },
+          async execute({ input }) {
+            if (!ctx.core.has("llm")) return { content: "unavailable" };
+            const result = await ctx.core.llm.complete(input);
+            return { content: JSON.stringify(result) };
+          }
+        });
+      } };
+    `,
+      ["lookup"],
+    );
+    const manifest = join(dir, ".codeshell-plugin", "plugin.json");
+    const declaration = JSON.parse(readFileSync(manifest, "utf8"));
+    declaration.contributes = { tools: ["lookup"] };
+    declaration.coreCapabilities = ["llm"];
+    writeFileSync(manifest, JSON.stringify(declaration));
+    await installPluginFromPath(dir, name, "t1");
+    approvePlugin(key);
+    await start();
+
+    const sid = "native-model-session";
+    const ledger = new UsageLedger({ sessionsRoot: home });
+    const owner = ledger.owner(sid, "native-model-run");
+    const usage = { promptTokens: 12, completionTokens: 2, totalTokens: 14 };
+    const calls: Array<{
+      route: string;
+      request: CreateMessageOptions;
+      owner: ReturnType<typeof currentUsageOwner>;
+    }> = [];
+    const usageTotals: number[] = [];
+    const entered = Promise.withResolvers<AbortSignal>();
+    const client = (route: string) => ({
+      async createMessage(request: CreateMessageOptions) {
+        calls.push({ route, request, owner: currentUsageOwner() });
+        if (request.systemPrompt === "pause") {
+          const signal = request.signal!;
+          entered.resolve(signal);
+          await new Promise<void>((_, reject) =>
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+          );
+        }
+        recordOwnedUsage({ provider: "synthetic", model: route }, usage);
+        return { text: route, toolCalls: [], usage, reasoningContent: "private reasoning" };
+      },
+    });
+    const completePluginModel = createNativePluginModelCaller({
+      owner,
+      clients: { main: client("main"), aux: client("aux") },
+      recordUsage: (value) => usageTotals.push(value.totalTokens),
+    });
+    const stop = new AbortController();
+    const tool = moduleOf().engine!.tools![0]!.tool;
+    const invoke = (model: string, extra = {}, signal?: AbortSignal) =>
+      tool.execute({ model, messages: [{ role: "user", content: "Synthetic input" }], ...extra }, {
+        sessionId: sid,
+        completePluginModel,
+        signal,
+      } as ToolContext);
+
+    expect(await invoke("main")).toEqual({ ok: true, result: "unavailable" });
+    setNativePluginCoreCapability(key, "llm", true);
+    expect(await invoke("main")).toMatchObject({
+      ok: true,
+      result: '{"text":"main","truncated":false}',
+    });
+    expect(await invoke("aux")).toMatchObject({
+      ok: true,
+      result: '{"text":"aux","truncated":false}',
+    });
+    expect(await invoke("https://external.invalid")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("INVALID_ARGUMENT"),
+    });
+    expect(await invoke("main", { sessionId: "another-session" })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("INVALID_ARGUMENT"),
+    });
+    const cancelled = invoke("main", { system: "pause" }, stop.signal);
+    const providerSignal = await entered.promise;
+    stop.abort();
+    expect(await cancelled).toMatchObject({ ok: false });
+    expect(providerSignal.aborted).toBe(true);
+    for (let i = 0; i < 3; i++) expect(await invoke("aux")).toMatchObject({ ok: true });
+    expect(await invoke("main")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("RATE_LIMITED"),
+    });
+    setNativePluginCoreCapability(key, "llm", false);
+    expect(await invoke("main")).toEqual({ ok: true, result: "unavailable" });
+    expect(calls.map(({ route }) => route)).toEqual(["main", "aux", "main", "aux", "aux", "aux"]);
+    for (const call of calls) {
+      expect(call.owner).toMatchObject({
+        sessionId: sid,
+        runId: "native-model-run",
+        purpose: "plugin",
+        source: `plugin:${moduleOf().id}`,
+      });
+      expect(call.request).toMatchObject({
+        maxTokens: 1024,
+        tools: [],
+        billingEnabled: true,
+        requestVisible: false,
+      });
+    }
+    expect(usageTotals).toEqual([14, 14, 14, 14, 14]);
+    expect(ledger.summary({ scope: "session", sessionId: sid }).byPurpose).toMatchObject([
+      { purpose: "plugin", requests: 5, totalTokens: 70 },
+    ]);
   });
 
   function hook(toolName: string, sessionId = "s-1", index = 0): Promise<HookResult> {
