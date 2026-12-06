@@ -2,6 +2,7 @@
  * Abstract base class for all LLM provider clients.
  */
 
+import { createHash } from "node:crypto";
 import type { PromptCacheStrategy } from "./prompt-cache.js";
 import type { ClientDefaults, LLMConfig, LLMResponse, TokenUsage } from "../types.js";
 import type { CreateMessageOptions, LLMUsageTracker } from "./types.js";
@@ -214,6 +215,25 @@ export abstract class LLMClientBase {
       model: this.model,
       endpoint: normalizeCacheEndpoint(this.config.baseUrl),
     };
+  }
+
+  /** Process-local connection revision for optional model work. Never log this key. */
+  getAuxiliaryConnectionKey(): string {
+    const headers = Object.entries(this.config.httpHeaders ?? {}).sort(([a], [b]) =>
+      a.localeCompare(b),
+    );
+    return createHash("sha256")
+      .update(
+        JSON.stringify([
+          this.config.modelKey,
+          this.getPromptCacheScopeIdentity(),
+          this.config.baseUrl,
+          this.config.apiKey,
+          this.config.authCommand,
+          headers,
+        ]),
+      )
+      .digest("hex");
   }
 
   /** Zero all accumulated usage. Used when starting a fresh accounting window

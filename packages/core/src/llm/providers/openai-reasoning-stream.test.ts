@@ -134,6 +134,28 @@ describe("OpenAI-compatible reasoning over real SSE", () => {
     });
   }
 
+  test("a best-effort request with one attempt does not retry a transient provider failure", async () => {
+    let attempts = 0;
+    const server = await fixture((_req, res) => {
+      attempts += 1;
+      res.writeHead(503, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "fixture unavailable" } }));
+    });
+    try {
+      await expect(
+        server.client("openai", 3).createMessage({
+          systemPrompt: "local test",
+          messages: [{ role: "user", content: "local test" }],
+          usagePurpose: "tool_summary",
+          maxAttempts: 1,
+        }),
+      ).rejects.toThrow();
+      expect(attempts).toBe(1);
+    } finally {
+      await server.close();
+    }
+  });
+
   test("does not infer thinking from answer text or unrelated provider metadata", async () => {
     const server = await fixture((_req, res) => {
       res.writeHead(200, { "content-type": "text/event-stream" });
