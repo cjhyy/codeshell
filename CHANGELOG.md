@@ -20,6 +20,7 @@ breaking.
 - Native sessions can wait for background work or a service they started, then resume when the selected condition is met. Long waits can resume from a persisted receipt.
 - Native plugins can receive separate grants to send desktop notifications, open HTTPS links, reveal workspace files, and manage workspace automations. External actions and automation creation use the owning session's approval policy.
 - Native plugin tools with an explicit installation grant can call tools through the owning session's permissions, hooks, and cancellation.
+- A separate grant lets native plugin tools use the session's configured main or auxiliary model. The worker handles credentials and records usage for the session and plugin.
 - On iOS and Android, demo mode is available before pairing. Pairing help is available before granting camera access.
 
 ### Changed
