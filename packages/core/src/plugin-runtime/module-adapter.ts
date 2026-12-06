@@ -38,6 +38,7 @@ import {
   DENY_ON_ERROR_EVENTS,
   MAX_HOOK_TIMEOUT_MS,
   MAX_TOOL_TIMEOUT_MS,
+  pluginSessionEventKinds,
   type NativeDeclarations,
   type NativeHookDeclaration,
   type NativeToolDeclaration,
@@ -157,6 +158,16 @@ function firstProblem(
     "context",
   ] as const) {
     if (!Array.isArray(declarations[list])) return `declarations.${list} is not a list`;
+  }
+  if (declarations.events !== undefined) {
+    if (
+      !Array.isArray(declarations.events) ||
+      declarations.events.length > pluginSessionEventKinds.length ||
+      declarations.events.some((kind) => !pluginSessionEventKinds.includes(kind)) ||
+      duplicate(declarations.events) !== undefined ||
+      !manifest.coreCapabilities.includes("events")
+    )
+      return "invalid or undeclared session event subscriptions";
   }
 
   const events = declarations.hooks.map((hook) => hook?.event);
@@ -427,7 +438,12 @@ function toolContribution(
           ...(ctx?.sessionId && {
             hostContext: {
               session: ctx,
-              boundTool: capturePluginBoundTool(definition.name, tool.readOnly, tool.concurrencySafe, ctx),
+              boundTool: capturePluginBoundTool(
+                definition.name,
+                tool.readOnly,
+                tool.concurrencySafe,
+                ctx,
+              ),
               assertCurrent: () => {
                 if (calls.blocked(ctx.rootSessionId ?? ctx.sessionId))
                   throw new Error("PERMISSION_DENIED");

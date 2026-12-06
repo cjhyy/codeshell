@@ -108,6 +108,7 @@ export interface PluginInstallEntry {
   approvedNativeToolCallDigest?: string;
   approvedNativeModelDigest?: string;
   approvedNativeSessionReadDigest?: string;
+  approvedNativeEventsDigest?: string;
   /**
    * What the native manifest declared when it was last approved. Display
    * metadata only: it is the baseline for showing what an update adds or drops.

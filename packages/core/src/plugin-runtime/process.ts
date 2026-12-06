@@ -146,6 +146,15 @@ interface PendingCall {
   hostLifetime?: AbortController;
   sessionActionPending?: boolean;
   coreActionPending?: boolean;
+  allowEvent?: () => boolean;
+}
+
+export interface PluginInvokeOptions {
+  timeoutMs: number;
+  signal?: AbortSignal;
+  hostContext?: PluginInvocationHostContext;
+  /** Revalidate before sending Session data, including after queueing. */
+  allowEvent?: () => boolean;
 }
 
 function defaultEntry(): string {
@@ -335,7 +344,7 @@ export class PluginProcess {
     kind: PluginInvocationKind,
     name: string,
     payload: unknown,
-    options: { timeoutMs: number; signal?: AbortSignal; hostContext?: PluginInvocationHostContext },
+    options: PluginInvokeOptions,
   ): Promise<unknown> {
     return new Promise((resolve, reject) => {
       if (!this.ready || this.exitReason) {
@@ -364,6 +373,7 @@ export class PluginProcess {
         sent: false,
         signal: options.signal,
         hostContext: options.hostContext,
+        allowEvent: options.allowEvent,
         hostLifetime: options.hostContext ? new AbortController() : undefined,
         // The deadline covers the wait for a free slot too: what the caller
         // experiences is the time until an answer, wherever it was spent.
@@ -473,6 +483,10 @@ export class PluginProcess {
       if (index < 0) return;
       const [call] = this.queue.splice(index, 1);
       if (!this.calls.has(call.id)) continue;
+      if (call.message.kind === "event" && !call.allowEvent?.()) {
+        this.settle(call, new PluginCallError("PERMISSION_DENIED", "session event is unavailable"));
+        continue;
+      }
       call.sent = true;
       this.active += 1;
       this.post({
@@ -537,6 +551,7 @@ export class PluginProcess {
         throw new Error("PERMISSION_DENIED");
       if (!fitsPluginMessage(raw.input)) throw new Error("INVALID_ARGUMENT");
       const call = this.calls.get(raw.invocationId ?? 0);
+      if (call?.message.kind === "event") throw new Error("PERMISSION_DENIED");
       const { digest } = hostGrant;
       if (raw.capability === "notifications" && raw.method === "send") {
         if (!(raw.invocationId === undefined ? this.backgroundRunning : call?.sent))

@@ -20,6 +20,7 @@ import type {
   PluginModelResult,
   PluginSessionSummary,
   PluginSessionTranscript,
+  PluginSessionEventKind,
 } from "../plugin-sdk.js";
 import {
   DEFAULT_HOOK_TIMEOUT_MS,
@@ -31,6 +32,7 @@ import {
   PLUGIN_PROTOCOL_VERSION,
   type NativeDeclarations,
   type PluginInvocationKind,
+  pluginSessionEventKinds,
   type PluginHostCapability,
   type PluginCoreCapability,
   type PluginProcessInit,
@@ -54,6 +56,7 @@ const handlers: Record<PluginInvocationKind, Map<string, Handler>> = {
   hook: new Map(),
   tool: new Map(),
   context: new Map(),
+  event: new Map(),
 };
 const declarations: NativeDeclarations = {
   hooks: [],
@@ -342,6 +345,18 @@ function buildContext(init: PluginProcessInit): PluginContext {
             input: { method: "read", sessionId },
           }),
       }),
+      events: Object.freeze({
+        on(kind: PluginSessionEventKind, handler: unknown) {
+          requireRegistering("ctx.core.events.on");
+          if (!pluginSessionEventKinds.includes(kind) || handlers.event.has(kind))
+            throw new PluginError(
+              "INVALID_REGISTRATION",
+              "Unknown or duplicate event subscription",
+            );
+          handlers.event.set(kind, requireFunction(handler, `event "${kind}"`));
+          (declarations.events ??= []).push(kind);
+        },
+      }),
     }),
     host: Object.freeze({
       kind: init.host.kind,
@@ -386,14 +401,17 @@ async function invoke(message: Extract<WorkerToPluginMessage, { t: "invoke" }>):
   const controller = new AbortController();
   running.set(message.id, controller);
   try {
+    if (message.kind === "event" && !coreCapabilities.includes("events"))
+      throw new PluginError("PERMISSION_DENIED", "This event grant is unavailable");
     const handler = handlers[message.kind]?.get(message.name);
     if (!handler) {
       throw new PluginError("NOT_REGISTERED", `no ${message.kind} named "${message.name}"`);
     }
-    const value =
+    const reply =
       (await invocation.run(message.id, () =>
         handler(message.payload, { signal: controller.signal }),
       )) ?? null;
+    const value = message.kind === "event" ? null : reply;
     if (!fitsPluginMessage(value)) {
       throw new PluginError("RESULT_TOO_LARGE", "the result does not fit in one message");
     }
