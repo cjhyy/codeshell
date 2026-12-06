@@ -7,7 +7,9 @@ export function resolveModelToolCall(
   surface: RunToolSurface,
 ): { call: ToolCall } | { error: string } {
   if (call.toolName !== "CallTool") return { call };
-  const { name, args: input } = call.args;
+  const { name } = call.args;
+  // OpenAI-style models often name the field "arguments"; "args" wins when both are sent.
+  const input = call.args.args ?? call.args.arguments;
   if (call.invalidArguments || typeof name !== "string" || !name || name === "CallTool") {
     return {
       error:
@@ -34,7 +36,7 @@ export function resolveModelToolCall(
   }
   if (!args || typeof args !== "object" || Array.isArray(args)) {
     return {
-      error: `CallTool args must be a JSON object matching ${name}'s inputSchema: ${JSON.stringify(surface.getDefinition(name)?.inputSchema)}`,
+      error: `CallTool needs ${name}'s arguments in its "args" field, as a JSON object matching ${name}'s inputSchema: ${JSON.stringify(surface.getDefinition(name)?.inputSchema)}`,
     };
   }
   return {
