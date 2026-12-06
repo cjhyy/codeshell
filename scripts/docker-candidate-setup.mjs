@@ -63,7 +63,37 @@ export function candidateGuardReceiptFailure(error) {
 
 /** Summarize a missing exact proof without logging argv, environments or hashes. */
 export function candidateChildPreloadMismatch(child, entries, rows) {
-  const matchingPid = entries.filter((entry) => entry.pid === child.childPid);
+  // One container's guard file survives project restarts while its PID
+  // namespace starts over, so equal PID numbers recur across generations. When
+  // the child-started row and its candidates share that one ordered file, only
+  // the first preload of the child's PID after its start can be the child's
+  // own, bounded by the child's close and by the next runtime boot.
+  const start = rows.indexOf(child);
+  const ordered = start >= 0 && entries.every((entry) => rows.includes(entry));
+  let interrupted = false;
+  let candidates = entries;
+  if (ordered) {
+    candidates = [];
+    for (let index = start + 1; index < rows.length; index++) {
+      const entry = rows[index];
+      if (
+        entry.event === "child-closed" &&
+        entry.pid === child.pid &&
+        entry.childPid === child.childPid
+      )
+        break;
+      if (entry.event !== "pre-core") continue;
+      if (entry.pid === child.childPid) {
+        candidates = [entry];
+        break;
+      }
+      if (entry.role === "runtime") {
+        interrupted = true;
+        break;
+      }
+    }
+  }
+  const matchingPid = candidates.filter((entry) => entry.pid === child.childPid);
   const matchingParent = matchingPid.filter((entry) => entry.ppid === child.pid);
   const matchingRole = matchingParent.filter((entry) => entry.role === child.childRole);
   const matchingPolicy = matchingRole.filter((entry) => entry.policyHash === child.childPolicyHash);
@@ -71,9 +101,13 @@ export function candidateChildPreloadMismatch(child, entries, rows) {
   const proof = !Number.isSafeInteger(child.childPid)
     ? "no-child-pid"
     : !matchingPid.length
-      ? "missing"
+      ? interrupted
+        ? "interrupted"
+        : "missing"
       : !matchingParent.length
-        ? "parent"
+        ? matchingPid.every((entry) => entry.ppid === 1)
+          ? "reparented"
+          : "parent"
         : !matchingRole.length
           ? "role"
           : !matchingPolicy.length
@@ -81,7 +115,9 @@ export function candidateChildPreloadMismatch(child, entries, rows) {
             : "argv";
   const closed = rows.find(
     (entry) =>
-      entry.event === "child-closed" && entry.pid === child.pid && entry.childPid === child.childPid,
+      entry.event === "child-closed" &&
+      entry.pid === child.pid &&
+      entry.childPid === child.childPid,
   );
   const exit = !closed
     ? "pending"
@@ -91,10 +127,19 @@ export function candidateChildPreloadMismatch(child, entries, rows) {
         ? "signal"
         : "error";
   const knownRoles = ["driver", "controller", "runtime", "worker", "installer", "model"];
-  const role = knownRoles.includes(child.childRole)
-    ? child.childRole
-    : "unknown";
+  const role = knownRoles.includes(child.childRole) ? child.childRole : "unknown";
   return `role=${role},proof=${proof},exit=${exit}`;
+}
+
+/** Whether a started Node child in one ordered guard file has neither preloaded nor closed. */
+export function candidateChildPreloadsInFlight(rows) {
+  const entries = rows.filter((row) => row.event === "pre-core");
+  return rows.some(
+    (row) =>
+      row.event === "child-started" &&
+      row.isNode &&
+      candidateChildPreloadMismatch(row, entries, rows)?.endsWith(",proof=missing,exit=pending"),
+  );
 }
 
 async function deadline(promise, milliseconds, message) {
@@ -667,14 +712,24 @@ export async function createDockerCandidateFixture({
         installed.allowOrigin(origin);
       },
       async captureRuntime(container) {
-        const output = await docker([
-          "exec",
-          container,
-          "node",
-          "-e",
-          'process.stdout.write(require("node:fs").readFileSync("/data/home/.candidate/guard.jsonl","utf8"))',
-        ]);
-        const rows = parseRows(output);
+        // A Node child started just before capture may still be loading its
+        // preload. Wait, bounded, until every started Node child has either
+        // recorded its own preload or closed, so the receipt judges settled rows.
+        let output;
+        let rows;
+        const settleDeadline = Date.now() + 15_000;
+        for (;;) {
+          output = await docker([
+            "exec",
+            container,
+            "node",
+            "-e",
+            'process.stdout.write(require("node:fs").readFileSync("/data/home/.candidate/guard.jsonl","utf8"))',
+          ]);
+          rows = parseRows(output);
+          if (!candidateChildPreloadsInFlight(rows) || Date.now() >= settleDeadline) break;
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
         const released = rows.filter((row) => row.event === "bootstrap-released").at(-1);
         if (!released || !HASH.test(released.containerId)) deny();
         runtimeRows.set(released.containerId, rows);

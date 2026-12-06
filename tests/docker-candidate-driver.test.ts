@@ -10,6 +10,7 @@ import {
 } from "../scripts/docker-candidate-driver.mjs";
 import {
   candidateChildPreloadMismatch,
+  candidateChildPreloadsInFlight,
   candidatePanelEntryHashes,
   candidatePrivateEnvironment,
 } from "../scripts/docker-candidate-setup.mjs";
@@ -39,23 +40,82 @@ test("child preload receipt diagnoses exact mismatches using only bounded labels
     policyHash: "policy-private",
     argvHash: "argv-private",
   };
-  const exited = [
-    { event: "child-closed", pid: 41, childPid: 42, code: null, signal: "SIGTERM" },
-  ];
+  const exited = [{ event: "child-closed", pid: 41, childPid: 42, code: null, signal: "SIGTERM" }];
   expect(candidateChildPreloadMismatch(child, [exact], [])).toBeNull();
   expect(candidateChildPreloadMismatch(child, [exact, { ...exact, ppid: 1 }], [])).toBeNull();
   expect(candidateChildPreloadMismatch(child, [], exited)).toBe(
     "role=installer,proof=missing,exit=signal",
   );
   expect(candidateChildPreloadMismatch(child, [{ ...exact, ppid: 1 }], [])).toBe(
+    "role=installer,proof=reparented,exit=pending",
+  );
+  expect(candidateChildPreloadMismatch(child, [{ ...exact, ppid: 7 }], [])).toBe(
     "role=installer,proof=parent,exit=pending",
   );
   expect(candidateChildPreloadMismatch(child, [{ ...exact, argvHash: "different" }], [])).toBe(
     "role=installer,proof=argv,exit=pending",
   );
-  expect(
-    candidateChildPreloadMismatch({ ...child, childRole: "do not log" }, [exact], []),
-  ).toBe("role=unknown,proof=role,exit=pending");
+  expect(candidateChildPreloadMismatch({ ...child, childRole: "do not log" }, [exact], [])).toBe(
+    "role=unknown,proof=role,exit=pending",
+  );
+});
+
+test("ordered runtime receipts ignore PID numbers reused by an earlier or later generation", () => {
+  const started = (pid: number, childPid: number) => ({
+    event: "child-started",
+    pid,
+    childPid,
+    isNode: true,
+    childRole: "installer",
+    childPolicyHash: "policy",
+    argvHash: "argv",
+  });
+  const preCore = (pid: number, ppid: number, role = "installer") => ({
+    event: "pre-core",
+    pid,
+    ppid,
+    role,
+    policyHash: "policy",
+    argvHash: "argv",
+  });
+  const preload = (rows: Record<string, unknown>[]) =>
+    rows.filter((row) => row.event === "pre-core");
+  const check = (rows: Record<string, unknown>[], child: Record<string, unknown>) =>
+    candidateChildPreloadMismatch(child, preload(rows), rows);
+
+  // Generation 1 child 42 preloaded under 41; generation 2 reuses 42 under
+  // parent 30 and has not preloaded yet when the guard file is read.
+  const earlier = started(41, 42);
+  const later = started(30, 42);
+  const rows = [
+    preCore(1, 0, "runtime"),
+    earlier,
+    preCore(42, 41),
+    preCore(1, 0, "runtime"),
+    later,
+  ];
+  expect(check(rows, earlier)).toBeNull();
+  expect(check(rows, later)).toBe("role=installer,proof=missing,exit=pending");
+  expect(candidateChildPreloadsInFlight(rows)).toBe(true);
+  const settled = [...rows, preCore(42, 30)];
+  expect(check(settled, later)).toBeNull();
+  expect(candidateChildPreloadsInFlight(settled)).toBe(false);
+
+  // A child cut off by the project stop before its preload is not credited
+  // with the next generation's process that reuses its PID.
+  const cut = started(41, 42);
+  const restarted = [cut, preCore(1, 0, "runtime"), preCore(42, 9)];
+  expect(check(restarted, cut)).toBe("role=installer,proof=interrupted,exit=pending");
+  expect(candidateChildPreloadsInFlight(restarted)).toBe(false);
+
+  // A closed child is not credited with a later process that reuses its PID.
+  const closed = started(41, 42);
+  const reused = [
+    closed,
+    { event: "child-closed", pid: 41, childPid: 42, code: 1, signal: null },
+    preCore(42, 41),
+  ];
+  expect(check(reused, closed)).toBe("role=installer,proof=missing,exit=error");
 });
 
 test("static Panel inventory accepts the frozen Video bundle size but remains bounded at 16 MiB", () => {
