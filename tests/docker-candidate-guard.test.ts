@@ -151,6 +151,26 @@ test("real Node installs guard before entry and every permitted descendant, with
   expect(
     value.receipt.some((event) => event.event === "pre-core" && event.pid === started.childPid),
   ).toBe(true);
+  // Each admitted child records the guarded process that admitted it.
+  expect(
+    value.receipt.find((event) => event.event === "pre-core" && event.pid === started.childPid)
+      ?.launcherPid,
+  ).toBe(started.pid);
+});
+
+test("a failed reviewed child keeps stdout and stderr through promisified execFile", async () => {
+  const value = await actualNode((config) => {
+    const [child] = config.children;
+    writeFileSync(
+      child.entry,
+      "process.stderr.write('Error: Another project controller owns this data directory');process.exit(3);",
+      { mode: 0o600 },
+    );
+    child.entryHash = candidateHash(readFileSync(child.entry));
+  }, "docker-candidate-execfile-output-case.mjs");
+  expect(value.stderr).toBe("");
+  expect(value.code).toBe(0);
+  expect(value.stdout).toContain("PASS guarded execFile failure keeps its output");
 });
 
 test("actual Node refuses unreviewed Workers through ESM and CommonJS before their entry runs", async () => {
